@@ -223,7 +223,7 @@ impl<'a> Parser<'a> {
     /// Whether `id` continues what stands to its left, as its record says: an infix operator's
     /// first operand, a token's first side (`..`, `.`, `in`) or a type's first field is `lhs`.
     /// A quote, a `(`, a gate word or `else` names none, so it starts what follows it.
-    fn reads_left(&self, id: DyadPtr) -> bool {
+    pub(super) fn reads_left(&self, id: DyadPtr) -> bool {
         use crate::identities::meta;
         // An operation written in Logos reads to its left as the native version whose name it
         // took: stand-in for #500.
