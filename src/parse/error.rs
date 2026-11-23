@@ -384,6 +384,8 @@ pub enum ParseError {
     FallibleUnread,
     /// `free` over a `T!`, which would throw its error away.
     FreeOfFallible,
+    /// A name that holds a `T!` its scope closes without reading.
+    FallibleNameUnread(Box<String>),
     /// `holds` with no member's name after it.
     HoldsNeedsMember,
     /// A name after `holds` that is no member of the union, and the union's members.

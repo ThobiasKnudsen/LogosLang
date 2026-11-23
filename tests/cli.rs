@@ -8323,6 +8323,52 @@ fn a_t_bang_nobody_reads_is_refused_where_it_is_written() {
     assert_eq!(line(&src), "4", "{src}");
 }
 
+/// R140: a name that holds a `T!` nothing reads is refused where it is declared, as its scope
+/// closes, the program's top level at its end; `free` alone is no read. A read in a nested
+/// function, a `move` on, `try` and `holds` are, on both tiers.
+#[test]
+fn a_name_whose_t_bang_nothing_reads_is_refused_where_it_is_declared() {
+    let half = "half := fn (n := i32 ?) -> i32! ( n / 2 )";
+    let free = "error: `free` throws away a value nobody wants, and a `T!` may hold an error";
+    for (tail, mark, name, printed) in [
+        ("p := alloc 1 of i32 5, 1", "p :=", "p", ""),
+        ("f := fn () -> i32 ( r := half(8), 1 ), f()", "r :=", "r", ""),
+        ("for i in 0..2 ( r := half(i), print «{i}» ), print «x»", "r :=", "r", ""),
+        ("r := half(8), s := move r, print «x»", "s :=", "s", "x\n"),
+        ("r := mut half(8), r = half(2), print «x»", "r :=", "r", "x\n"),
+        ("r := half(8), free r, print «x»", "r, print", "", ""),
+        ("f := fn () -> i32 ( r := half(8), free r, 1 ), f()", "r, 1", "", ""),
+    ] {
+        let src = format!("{half}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), printed), "{src}\nstderr: {stderr}");
+        let at = half.len() + 2 + tail.find(mark).expect("the mark is in the line") + 1;
+        let message = match name {
+            "" => free.to_string(),
+            name => {
+                format!("error: `{name}` holds a value or an error, a `T!`, and nothing reads it")
+            }
+        };
+        assert!(stderr.contains(&format!("1:{at}: {message}")), "{src}\nstderr: {stderr}");
+    }
+    for compile in ["", "f.compile(), "] {
+        for (f, want) in [
+            ("f := fn () -> i32 ( r := half(8), if r holds err ( 0 ) else ( r.value ) )", "4\n"),
+            ("f := fn () -> i32 ( r := half(8), if r holds err ( return 0 ), free r, 7 )", "7\n"),
+            ("f := fn () -> i32! ( r := half(8), x := try r, x + 1 )", "5\n"),
+            ("f := fn () -> i32 ( r := half(8), s := move r, s.value )", "4\n"),
+            ("k := fn (r := i32! ?) -> i32 ( 1 ), f := fn () -> i32 ( r := half(8), k(r) )", "1\n"),
+        ] {
+            let call = if f.contains("-> i32!") { "f().value" } else { "f()" };
+            let src = format!("{half}, {f}, {compile}print «{{{call}}}»");
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(0), want), "{src}\nstderr: {stderr}");
+        }
+    }
+    let src = format!("{half}, r := half(8), g := fn () -> i32 ( r.value ), print «{{g()}}»");
+    assert_eq!(line(&src), "4", "{src}");
+}
+
 /// R140: a function that gives `void!` holds `value` where its body ends and `err` where a raise
 /// or a `try` leaves it; its body gives nothing, as a `-> void` one's, ending what it holds on
 /// either way out; on both tiers.
