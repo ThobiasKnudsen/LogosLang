@@ -560,14 +560,22 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        // With nothing to its right `union` stands as itself, as every word that reads its right
-        // side does.
-        if !self.finds_right_side(tape) {
-            return Ok(Constructed::Decline);
-        }
-        if !self.at_open() {
-            return Err(ParseError::UnionNeedsMembers);
-        }
+        // `union` is a word of the one rank whose `( … )` is its own (›Every identity has a
+        // `parse_rank`, and `(` works in two steps‹ [[R259]]); with nothing it takes to its right
+        // it stands as itself.
+        let Some(members) = self.own_bracket(tape) else {
+            return match self.type_operand(tape, 1)? {
+                Some(other) => Err(self.fail_at(other.start, ParseError::UnionNeedsMembers)),
+                None => Ok(Constructed::Decline),
+            };
+        };
+        let node = self.read_own_bracket(tape, members, |p| p.union_body())?;
+        tape.place(node);
+        Ok(Constructed::Placed)
+    }
+
+    /// The union a `( members )` read from its opener at the frontier makes.
+    fn union_body(&mut self) -> Result<DyadPtr, ParseError> {
         let own_name = self.name_given(&[self.types.type_, self.types.union.union]);
         let opened_at = self.cx.pos;
         self.expect_open()?;
@@ -604,14 +612,12 @@ impl<'a> Parser<'a> {
             return Err(self.fail_at(opened_at, e));
         }
         // SAFETY: the lines are holes just built with their bindings, their types type nodes.
-        let node = unsafe {
+        unsafe {
             self.check_members(&lines[1..], &bindings[1..])
                 .map_err(|e| self.fail_at(opened_at, e))?;
             let mint = self.mint_union(scope, body, &lines, &bindings)?;
-            self.named_type(own_name, mint, std::ptr::null_mut())?
-        };
-        tape.place(node);
-        Ok(Constructed::Placed)
+            self.named_type(own_name, mint, std::ptr::null_mut())
+        }
     }
 
     /// `offset`'s constructor: the byte to its right, a `u64`, then the value after it, given with
