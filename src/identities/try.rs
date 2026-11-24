@@ -75,12 +75,7 @@ pub(crate) unsafe fn build(
     let none = std::ptr::null_mut();
     // Built first, so the hop it adds can name it as its location; its parts are written below.
     let node = store.alloc_words(types.try_.try_, &[none; 5]);
-    let (first, read) = if kept {
-        let words = [operand, types.try_.kept_leaf, fallible];
-        (operand, store.alloc_words(types.try_.kept, &words))
-    } else {
-        (none, operand)
-    };
+    let (first, read) = read_once(store, types, operand, fallible, kept);
     // `passed` makes the longer error of its own and the command line only reads it, so the error
     // is read and the union frees it.
     let error = union::build_member(store, types, read, fallible, err, union::Access::Read);
@@ -100,6 +95,26 @@ pub(crate) unsafe fn build(
     let parts = [first, check, given, types.try_.leaf, super::hole::type_in(value)];
     std::ptr::copy_nonoverlapping(parts.as_ptr(), dyad::value(node) as *mut DyadPtr, parts.len());
     (node, ret)
+}
+
+/// How a node over `operand`, a value of the `T!` `fallible`, reads it, as `(first, read)`: a
+/// `kept` operand is `first`, run once before anything reads it, and `read` reads it where its
+/// line holds it; any other is a place, `read` itself, with nothing to run first.
+///
+/// # Safety
+/// `operand` must be a reduced dyad of the type `fallible`.
+pub(crate) unsafe fn read_once(
+    store: &mut Store,
+    types: &Core,
+    operand: DyadPtr,
+    fallible: DyadPtr,
+    kept: bool,
+) -> (DyadPtr, DyadPtr) {
+    if !kept {
+        return (std::ptr::null_mut(), operand);
+    }
+    let words = [operand, types.try_.kept_leaf, fallible];
+    (operand, store.alloc_words(types.try_.kept, &words))
 }
 
 /// # Safety
