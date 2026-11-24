@@ -9130,6 +9130,92 @@ fn catch_is_refused_over_no_t_bang_and_with_an_arm_that_gives_no_t() {
     }
 }
 
+/// R140: `catch (e) ( … )` names the error for its arm, the `err` member, one element per hop;
+/// `e` borrows it, as a parameter borrows its argument, so the `T!` still ends it; on both tiers.
+#[test]
+fn catch_names_the_error_for_its_arm() {
+    let big = "error.big := «a number is too big»";
+    let half =
+        "half := fn (n := i32 ?) -> i32! ( if n > 100 ( error.big «{n} is too big» ), n / 2 )";
+    for compile in ["", "g.compile(), "] {
+        for (g, call, want) in [
+            (
+                "g := fn (n := i32 ?) -> i32 ( \
+                 half(n) catch (e) ( print «{e[0].message} {e.size}», 0 ) )",
+                "{g(300)} {g(8)}",
+                "300 is too big 1\n0 4",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32 ( r := half(n), r catch (e) ( print «{e[0].message}», 7 ) )",
+                "{g(300)} {g(8)}",
+                "300 is too big\n7 4",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32! ( \
+                 x := half(n) catch (e) ( error.big «again: {e[0].message}» ), x + 1 )",
+                "{g(8).value} {g(300).err[0].message}",
+                "5 again: 300 is too big",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32 ( half(n) catch (e) ( \
+                 half(n * 2) catch (d) ( print «{e[0].message} {d[0].message}», 1 ) ) )",
+                "{g(300)} {g(8)}",
+                "300 is too big 600 is too big\n1 4",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32 ( half(n) catch (e) ( c := e, free e, \
+                 print «{c[0].message}», 0 ) )",
+                "{g(300)} {g(8)} {g(301)}",
+                "300 is too big\n301 is too big\n0 4 0",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32 ( if half(n) catch (e) ( 0 ) == 0 ( 1 ) else ( 2 ) )",
+                "{g(300)} {g(8)}",
+                "1 2",
+            ),
+        ] {
+            let src = format!("{big}, {half}, {g}, {compile}print «{call}»");
+            assert_eq!(line(&src), want, "{src}");
+        }
+    }
+    let src = format!(
+        "{big}, {half}, x := half(300) catch (e) ( print «{{e[0].message}}», 0 ), \
+         y := half(8) catch (e)( 1 ), print «{{x}} {{y}}»"
+    );
+    assert_eq!(line(&src), "300 is too big\n0 4", "{src}");
+}
+
+/// R140: the name `catch (e)` gives is the arm's alone, a new name that only borrows the error.
+#[test]
+fn catch_e_is_refused_outside_its_arm_and_over_a_name_already_in_scope() {
+    let head = "error.big := «a number is too big», \
+                half := fn (n := i32 ?) -> i32! ( if n > 100 ( error.big «{n} is too big» ), n / 2 )";
+    for (tail, mark, message) in [
+        ("x := half(300) catch (e) ( 0 ), print «{e}»", "e}", "error: `e` is not in scope here"),
+        (
+            "e := i32 1, x := half(300) catch (e) ( 0 ), x",
+            "e) (",
+            "error: `e` is already declared and still in scope",
+        ),
+        (
+            "x := half(300) catch (e) ( c := move e, 1 ), x",
+            ", 1 )",
+            "error: this name borrows what it holds, so it cannot move it",
+        ),
+        (
+            "x := half(300) catch (e) ( print «x» ), x",
+            "(e)",
+            "error: a `catch` arm gives the value its `T!` would have given, or leaves",
+        ),
+    ] {
+        let src = format!("{head}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}\nstderr: {stderr}");
+        let at = head.chars().count() + 2 + tail[..tail.find(mark).unwrap()].chars().count() + 1;
+        assert!(stderr.contains(&format!("1:{at}: {message}")), "{src}\nstderr: {stderr}");
+    }
+}
+
 /// R140: a function that gives `void!` holds `value` where its body ends and `err` where a raise
 /// or a `try` leaves it; its body gives nothing, as a `-> void` one's, ending what it holds on
 /// either way out; on both tiers.
