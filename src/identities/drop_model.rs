@@ -189,6 +189,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     // never reaches here: `=` constructs first and takes the lone `free` as the slot's name.
     let free_ =
         keyword(cx, "free", meta::prec::ONE_RANK, &["place", "pointee", "op"], |p, _id, tape| {
+            let at = tape.at(1).map(|cell| cell.start);
             let (place, ended) = match p.place_operand_cell(tape)? {
                 Taken::Place(place, ended) => (place, ended),
                 Taken::Hole(at) => return Err(p.fail_at(at, ParseError::FreeOfHole)),
@@ -210,6 +211,12 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
                 }
             };
             let name = ended.as_ref().filter(|e| e.is_name());
+            // The `T!` a name holds that `free` alone reads is thrown away unread.
+            if let (Some(e), Some(at)) = (name, at) {
+                if p.only_read_at(e.binding, at) {
+                    return Err(p.fail_at(at, ParseError::FreeOfFallible));
+                }
+            }
             // SAFETY: `name` holds the binding the resolver returned.
             let holder = name.is_some_and(|e| unsafe { p.name_holds(e.binding) });
             // SAFETY: `place` is a reduced dyad from the store.
@@ -2180,7 +2187,7 @@ mod tests {
             "q := fn (a := i32 ?) -> i32 ( a ), free (q(dyad (i32, 7))), 1",
             "x := mut i32 ?, x = dyad (i32, 7), 1",
             "x := i32 dyad (i32, 7), 1",
-            "x := i32 lossy (dyad (f64, 5.5)), 1",
+            "x := try i32 lossy (dyad (f64, 5.5)), 1",
             "for 0..3 ( x := mut i64 ?, x = dyad (i32, 2) ), 1",
             "g := fn () -> dyad ( i32 5 ), q := fn (a := i32 ?) -> i32 ( a ), free (q(g())), 1",
             "g := fn () -> dyad ( i32 5 ), x := mut i32 ?, x = g(), 1",

@@ -609,6 +609,11 @@ pub fn parse_message(e: &ParseError) -> String {
              `r := f(), if r holds err ( … )`"
                 .into()
         }
+        ParseError::FallibleNameUnread(name) => format!(
+            "`{name}` holds a value or an error, a `T!`, and nothing reads it: an error must be \
+             handled, passed on with `try`, as in `x := try {name}`, or read with `if`, as in \
+             `if {name} holds err ( … )`"
+        ),
         ParseError::FreeOfFallible => {
             "`free` throws away a value nobody wants, and a `T!` may hold an error, which must be \
              handled: passed on with `try`, as in `x := try f()`, or read with `if`, as in \
