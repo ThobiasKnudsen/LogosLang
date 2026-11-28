@@ -131,8 +131,9 @@ impl<'a> Parser<'a> {
     /// a `free`, a `static` function or a `{ … }` entry is about, which it reads (›Fields are read
     /// with a dot outside their type, and bare inside it‹ [[R234]]). Where the line does not reach
     /// the value it is refused as the body's locals are, and inside a parse, whose fields go
-    /// through `tape[0]`. A field of a type whose value the line is about none of has no value to
-    /// be read from, and is refused too. A name `:=` declares is no read.
+    /// through `tape[0]`. Where the line is about no value of the field's type, the name stands
+    /// for the field's declaration, read only through `.` (`x.type` in a signature), and a bare
+    /// read of it is refused. A name `:=` declares is no read.
     pub(super) fn own_field(&self, cell: &Cell, next: Option<DyadPtr>) -> Result<bool, ParseError> {
         let types = self.types;
         let binding = cell.binding(types);
@@ -153,6 +154,9 @@ impl<'a> Parser<'a> {
         };
         let name = || Box::new(cell.spelling().trim_start_matches('.').to_string());
         if !self.value_def().is_some_and(|about| std::ptr::eq(about, def)) {
+            if next == Some(types.dot_) {
+                return Ok(false);
+            }
             return Err(ParseError::FieldWithoutValue(name()));
         }
         self.reach_value(def)?;
@@ -779,7 +783,8 @@ impl<'a> Parser<'a> {
                 // Only the name's own type is gated by it: a `dyad` place's `.type` is the type of
                 // the node it holds, which the place's gates do not reach.
                 use crate::identities::gate;
-                let (own, gates) = gate::parts(gate::word_of_name(self.types, named));
+                let word = gate::word_of_name(self.types, named);
+                let (own, gates) = gate::parts(self.types, word);
                 let gated =
                     if own == t { gate::gated(self.rt.store, self.types, gates, t) } else { t };
                 return Ok((gated, 0));
@@ -1505,7 +1510,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(DyadPtr, usize, DyadPtr), ParseError> {
         let (field, binding) = self.find_field(record_logos, nstart, nlen)?;
         self.read_gate(binding)?;
-        Ok((field, Binding::read(binding).offset, binding))
+        Ok((field, crate::identities::instance::field_byte(self.types, binding), binding))
     }
 
     /// Against `record_logos`'s own scope alone: an enclosing binding of the
@@ -1725,12 +1730,9 @@ impl<'a> Parser<'a> {
         if !gate::has(leaf, types.mut_) || self.check_write(cell).is_ok() {
             return leaf;
         }
-        let gates: Vec<_> = gate::set_of(leaf).into_iter().filter(|&g| g != types.mut_).collect();
-        if gates.is_empty() {
-            return gate::under(leaf);
-        }
-        let mint = gate::mint_of(self.rt.store, types, &gates);
-        gate::over(self.rt.store, types, mint, gate::under(leaf))
+        let (under, gates) = gate::parts(types, leaf);
+        let gates = gate::without(self.rt.store, types, gates, types.mut_);
+        gate::gated(self.rt.store, types, gates, under)
     }
 
     /// `&` of a value nothing names: the value lands in an unspelled name of the open scope, as
@@ -1921,7 +1923,8 @@ impl<'a> Parser<'a> {
             // The binding is a value of type `binding` laid out in the store's arena, the
             // program frame: its field is a place read through two bindings, as `p.x` is.
             let (_, _, field_binding) = self.resolve_field(types.binding_, nstart, nlen)?;
-            let record = self.binding_record_place(lhs, Binding::read(field_binding).offset);
+            let at = crate::identities::instance::field_byte(types, field_binding);
+            let record = self.binding_record_place(lhs, at);
             return Ok(crate::identities::instance::build_field(
                 self.rt.store,
                 types,
