@@ -1943,6 +1943,8 @@ impl<'a> Parser<'a> {
             }
         };
         if let Some((out, _)) = record_out {
+            // SAFETY: `callee` is a reduced dyad from the store.
+            unsafe { self.note_call_effect(callee) };
             // The record result is copied out where the call runs: into the name that
             // takes it, else scratch.
             return Ok(crate::identities::by_copy::build_result(

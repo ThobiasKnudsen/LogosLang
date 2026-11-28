@@ -16533,9 +16533,12 @@ fn a_type_s_place_and_changing_reads_find_its_mint() {
 
 /// A held `type ( … )` whose construction does or reads what the walk where it is written does
 /// not know is built at every reach, as one with no key is ([[R383]]): a call through `self` past
-/// the `static fn` lines of the type body it is written in, a called function with a line parsed
-/// only where it runs, a `free` that runs where a value ends, the address of a name that can
-/// change, and a fixed name that holds a map. The tier is the called function's.
+/// the `static fn` lines of the type body it is written in, a member read through a call or a
+/// bracket, a function declared in the walked code and called there, a called function with a
+/// line parsed only where it runs, a `free` that runs where a value ends, the address of a name
+/// that can change or of what a bracket gives, and a fixed name that holds a map. A range after
+/// `for` is read, and a call that gives a record hands its callee's effect on. The tier is the
+/// called function's.
 #[test]
 fn a_type_s_construction_the_walk_does_not_know_is_built_at_every_reach() {
     let mut cases = vec![
@@ -16604,8 +16607,74 @@ fn a_type_s_construction_the_walk_does_not_know_is_built_at_every_reach() {
                 .to_string(),
             "10 20\n",
         ),
+        (
+            "mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             k := fn () -> i32 ( print «k», 1 ), k() ), g := static pub i32 self.h() ) ), \
+             print «{mk() == mk()}»"
+                .to_string(),
+            "k\nk\ntrue\n",
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &(y) ), \
+             y = y + d, t.p@ ), w := fn () -> i32 ( pad := i32 1, h(2) ), print «{h(1)} {w()}»"
+                .to_string(),
+            "6 7\n",
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &(y) ), \
+             t.p@ = 40 + d, y ), w := fn () -> i32 ( pad := i32 1, h(2) ), print «{h(1)} {w()}»"
+                .to_string(),
+            "41 42\n",
+        ),
+        (
+            "lo := mut i32 0, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             s := mut i32 0, for lo..3 ( s = 7 ), s ), g := static pub i32 self.h() ) ), \
+             a := type mk(), lo = 5, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "7 0\n",
+        ),
+        (
+            "P := type ( a := pub i32 ?, b := pub i32 ? ), \
+             f := fn () -> i32 ( k := fn () -> P ( print «k», P(1, 2) ), k().a ), \
+             for 0..2 ( t := type ( g := static pub i32 f() ), print «{t.g}» )"
+                .to_string(),
+            "k\n1\nk\n1\n",
+        ),
     ];
     for compile in ["", "f.compile(), "] {
+        let callee = compile.replace("f.", "T.h.");
+        cases.push((
+            format!(
+                "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( \
+                 m + self.x ) ), {callee}for i in 0..2 ( t := type ( g := static pub i32 T(10).h() ), \
+                 print «{{t.g}}», m = 5 )"
+            ),
+            "11\n15\n",
+        ));
+        cases.push((
+            format!(
+                "T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( print «h», self.x ) ), \
+                 {callee}mk := fn () -> type ( type ( g := static pub i32 T(10).h() ) ), \
+                 print «{{mk() == mk()}}»"
+            ),
+            "h\nh\ntrue\n",
+        ));
+        cases.push((
+            format!(
+                "T := type ( h := static pub fn () -> i32 ( print «h», 1 ) ), {callee}\
+                 mk := fn () -> type ( type ( g := static pub i32 (T).h() ) ), \
+                 print «{{mk() == mk()}}»"
+            ),
+            "h\nh\ntrue\n",
+        ));
+        cases.push((
+            format!(
+                "P := type ( a := pub i32 ?, b := pub i32 ? ), \
+                 f := fn () -> i32 ( k := fn () -> P ( print «k», P(1, 2) ), k().a ), {compile}\
+                 mk := fn () -> type ( type ( g := static pub i32 f() ) ), print «{{mk() == mk()}}»"
+            ),
+            "k\nk\ntrue\n",
+        ));
         cases.push((
             format!(
                 "w := type ( x := pub i32 ?, free := static pub fn () -> void ( print «freed» ) ), \

@@ -76,6 +76,8 @@ struct Walker<'w, 'a> {
     /// The body of each `static fn` line of a type body, by the body's opener and the line's
     /// name: what a call through `self` in that type body runs.
     siblings: HashMap<(usize, &'w str), (usize, usize)>,
+    /// The `.` and member cells a read through a name the walk knows has read.
+    consumed: HashSet<usize>,
     /// Each function folded in so far, with whether a call of it has an effect.
     folded: HashMap<DyadPtr, bool>,
     walk: Walk,
@@ -331,6 +333,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             later: vec![0; cells.len()],
             declared: HashMap::new(),
             siblings: HashMap::new(),
+            consumed: HashSet::new(),
             folded: HashMap::new(),
             walk,
         };
@@ -506,15 +509,24 @@ impl<'w, 'a> Walker<'w, 'a> {
         effect
     }
 
-    /// One cell of a line that runs where the type is built; true where it has an effect.
+    /// One cell of a line that runs where the type is built; true where it has an effect. A cell
+    /// is no read and no effect only where the walk knows what it is; any other is unseen.
     fn cell(&mut self, k: usize, called: &mut Called<'w>) -> bool {
         let types = self.p.types;
         let id = self.id(k);
+        if self.consumed.contains(&k) {
+            return false;
+        }
+        if k > 0 && self.tight(k - 1) {
+            self.walk.unseen = true;
+            return false;
+        }
         let structural = [types.sep_, types.declare_tok].contains(&id)
             || self.p.is_opener(id)
             || self.p.is_closer(id);
-        let declares = self.id(k + 1) == types.declare_tok || k > 0 && self.id(k - 1) == types.for_;
-        if structural || declares || k > 0 && self.tight(k - 1) {
+        let declares = self.id(k + 1) == types.declare_tok
+            || k > 0 && self.id(k - 1) == types.for_ && self.id(k + 1) == types.in_;
+        if structural || declares {
             return false;
         }
         if id == types.print.print || id == types.alloc_ {
@@ -528,24 +540,30 @@ impl<'w, 'a> Walker<'w, 'a> {
             return false;
         }
         if id == types.amp_ {
-            self.walk.unseen |= self.changes(k + 1);
+            self.walk.unseen |= !self.fixed_name(k + 1);
             return false;
         }
         let cell = self.cells[k];
         let binding = cell.binding(types);
+        if cell.spelling() == SELF_WORD {
+            return self.self_read(k, self.type_around(k), called);
+        }
         if binding.is_null() {
-            if cell.spelling() == SELF_WORD {
-                return self.self_read(k, self.type_around(k), called);
-            }
-            self.walk.unseen |= !(cell.is_fresh(types) && self.declared_inside(k));
+            // A name declared in the walked code holds what that code made; what calling it or
+            // reading through it runs is not walked.
+            let local = cell.is_fresh(types) && self.declared_inside(k);
+            self.walk.unseen |= !local || self.id(k + 1) == types.open_ || self.tight(k + 1);
             return false;
         }
         if binding == self.own_name {
             return self.self_read(k, 0, called);
         }
         // SAFETY: a lexed cell's binding is a binding dyad from the store.
-        if unsafe { Binding::read(binding).body_word } || cell.spelling() == SELF_WORD {
-            return self.self_read(k, self.type_around(k), called);
+        if unsafe { Binding::read(binding).body_word } {
+            // SAFETY: as above.
+            let word = unsafe { types.through(binding) };
+            self.walk.unseen |= !self.plain_word(word) || self.tight(k + 1);
+            return false;
         }
         self.note(binding);
         if self.tight(k + 1) {
@@ -572,12 +590,28 @@ impl<'w, 'a> Walker<'w, 'a> {
         }
     }
 
-    /// Whether the cell at `k` names a place declared outside the type that can change, which
-    /// another reach may find at another address.
-    fn changes(&self, k: usize) -> bool {
-        let binding = self.cells.get(k).map_or(std::ptr::null_mut(), |c| c.binding(self.p.types));
+    /// Whether the cell at `k` names a place declared outside the type that cannot change, which
+    /// every reach finds at the same address.
+    fn fixed_name(&self, k: usize) -> bool {
+        let Some(cell) = self.cells.get(k) else {
+            return false;
+        };
+        let types = self.p.types;
+        let binding = cell.binding(types);
         // SAFETY: a lexed cell's binding is a binding dyad from the store.
-        !binding.is_null() && binding != self.own_name && unsafe { self.p.can_change(binding) }
+        !binding.is_null()
+            && binding != self.own_name
+            && cell.spelling() != SELF_WORD
+            && unsafe {
+                types.is_storage(binding)
+                    && !Binding::read(binding).body_word
+                    && !self.p.can_change(binding)
+            }
+    }
+
+    /// The `.` at `k + 1` and the member after it, read by the walk.
+    fn consume(&mut self, k: usize) {
+        self.consumed.extend([k + 1, k + 2]);
     }
 
     /// `self`, or the name the type's declaration gives it, read in the type body opened at
@@ -592,6 +626,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             self.walk.unseen = true;
             return false;
         }
+        self.consume(k);
         if self.id(k + 3) != types.open_ {
             return false;
         }
@@ -632,6 +667,7 @@ impl<'w, 'a> Walker<'w, 'a> {
                 return false;
             };
             self.note(member_binding);
+            self.consume(j);
             j += 2;
             // SAFETY: a member's binding is a binding dyad from the store.
             unsafe {
