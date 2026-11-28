@@ -1311,27 +1311,32 @@ impl<'a> Parser<'a> {
     }
 
     /// The code being read does what a caller of the innermost open function sees: that
-    /// function's `FN_EFFECT`.
+    /// function's [`EFFECT_RUNS`].
     pub(crate) fn note_effect(&mut self) {
+        self.note_effect_bits(EFFECT_RUNS);
+    }
+
+    /// The code being read does or reads what no walk follows: the innermost open function's
+    /// [`EFFECT_UNSEEN`].
+    pub(crate) fn note_unseen(&mut self) {
+        self.note_effect_bits(EFFECT_UNSEEN);
+    }
+
+    fn note_effect_bits(&mut self, bits: u64) {
         if let Some(frame) = self.cx.frames.last_mut() {
-            frame.effect = true;
+            frame.effect |= bits;
         }
     }
 
-    /// A node built here calls `callee` each time the code being read runs: where the callee does
-    /// what a caller sees, so does that code. A body a parse or a constructor runs while the code
-    /// is read is no such call.
+    /// A node built here calls `callee` each time the code being read runs: what the callee does
+    /// that a caller sees, or that no walk follows, so does that code. A body a parse or a
+    /// constructor runs while the code is read is no such call.
     ///
     /// # Safety
     /// `callee` must be null or a dyad from the store.
     pub(crate) unsafe fn note_call_effect(&mut self, callee: DyadPtr) {
-        let types = self.types;
-        if !callee.is_null()
-            && dyad::ty(callee) == types.fn_type
-            && (fn_effect(types, callee) || fn_receiver(types, callee) & RECEIVER_WRITES != 0)
-        {
-            self.note_effect();
-        }
+        let bits = fn_effect(self.types, callee);
+        self.note_effect_bits(bits);
     }
 
     /// Whether the place an `=` writes, as `=` read it, lies in the innermost open function's own

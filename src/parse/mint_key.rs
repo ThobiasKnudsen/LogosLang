@@ -11,10 +11,11 @@ use std::collections::{HashMap, HashSet};
 use super::*;
 use crate::binding::Frame;
 use crate::dyad;
+use crate::identities::drop_model::{teardown_of_type, Teardown};
 use crate::identities::held_type::Construction;
 use crate::identities::read::{place_layout, Read};
 use crate::identities::type_mint::{self, KeyPart};
-use crate::identities::{gate, hole, meta};
+use crate::identities::{gate, hole, is_type_value, meta};
 
 /// What a held `type ( … )` reached again asks of its top body's build; stand-in for R383.
 #[derive(Debug, Default)]
@@ -41,7 +42,7 @@ pub(super) struct Walk {
     reads: Vec<DyadPtr>,
     /// Where the last line with an effect ends in the text; none where no line has one.
     pub(super) effect_end: Option<usize>,
-    /// The code reads what the walk cannot follow, so the body is built at every reach.
+    /// The code does or reads what the walk does not know, so the body is built at every reach.
     pub(super) unseen: bool,
 }
 
@@ -72,8 +73,11 @@ struct Walker<'w, 'a> {
     /// The spellings each bracket declares, seen from anywhere inside it. A type body's own lines
     /// declare members, which no bare name reaches, so they are not among them.
     declared: HashMap<usize, HashSet<&'w str>>,
-    /// The body of each `static fn` line of the type, by its name: what a call through `self` runs.
-    siblings: HashMap<&'w str, (usize, usize)>,
+    /// The body of each `static fn` line of a type body, by the body's opener and the line's
+    /// name: what a call through `self` in that type body runs.
+    siblings: HashMap<(usize, &'w str), (usize, usize)>,
+    /// Each function folded in so far, with whether a call of it has an effect.
+    folded: HashMap<DyadPtr, bool>,
     walk: Walk,
 }
 
@@ -102,7 +106,8 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether a place of type `ty` holds no address, so a name that cannot change holds a value
-    /// that cannot change: a number, a type, or a record of such.
+    /// that cannot change: a number, a type, a text, or a record a `type ( … )` with no `parse`
+    /// declares of such.
     ///
     /// # Safety
     /// `ty` must be null or a type node from the store.
@@ -113,7 +118,8 @@ impl<'a> Parser<'a> {
             Some((Read::Container(t), _)) => t == types.type_ || t == types.string_,
             Some((Read::Aggregate, _)) => {
                 let fields = crate::identities::array::items(meta::record_fields_of(ty));
-                fields.iter().all(|&field| self.holds_no_address(hole::type_in(field)))
+                meta::constructor_of(ty).is_null()
+                    && fields.iter().all(|&field| self.holds_no_address(hole::type_in(field)))
             }
             _ => false,
         }
@@ -131,8 +137,7 @@ impl<'a> Parser<'a> {
             return None;
         }
         if !types.is_storage(held) {
-            let node =
-                crate::identities::is_type_value(types, held) || dyad::ty(held) == types.fn_type;
+            let node = is_type_value(types, held) || dyad::ty(held) == types.fn_type;
             return node.then_some(KeyPart::Node(held));
         }
         let at = self.rt.place_addr(held)?;
@@ -286,6 +291,9 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// The type bodies a call through `self` has walked into on one line, by opener and name.
+type Called<'w> = HashSet<(usize, &'w str)>;
+
 impl<'w, 'a> Walker<'w, 'a> {
     fn over(p: &'w Parser<'a>, cells: &'w [Cell], own_name: DyadPtr) -> Self {
         let ids: Vec<DyadPtr> = cells
@@ -323,6 +331,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             later: vec![0; cells.len()],
             declared: HashMap::new(),
             siblings: HashMap::new(),
+            folded: HashMap::new(),
             walk,
         };
         walker.find_bodies();
@@ -346,7 +355,20 @@ impl<'w, 'a> Walker<'w, 'a> {
                 && [types.type_, types.union.union].contains(&self.id(opener - 1))
     }
 
-    /// Marks each `fn`'s body as one that runs later, and notes the `static fn` lines of the type.
+    /// The opener of the innermost type body `k` stands in, the type `self` names there.
+    fn type_around(&self, k: usize) -> usize {
+        let mut at = self.around[k];
+        while let Some(opener) = at {
+            if self.type_body(opener) {
+                return opener;
+            }
+            at = self.around[opener];
+        }
+        0
+    }
+
+    /// Marks each `fn`'s body as one that runs later, and notes the `static fn` lines of each type
+    /// body.
     fn find_bodies(&mut self) {
         let types = self.p.types;
         for k in 0..self.cells.len() {
@@ -368,19 +390,23 @@ impl<'w, 'a> Walker<'w, 'a> {
             for later in &mut self.later[open..=close] {
                 *later += 1;
             }
-            if self.around[k] == Some(0) {
+            if let Some(at) = self.around[k].filter(|&at| self.type_body(at)) {
                 let line = self.line_start(k);
                 if self.id(line + 1) == types.declare_tok {
-                    self.siblings.insert(self.cells[line].spelling(), (open, close));
+                    self.siblings.insert((at, self.cells[line].spelling()), (open, close));
                 }
             }
         }
     }
 
-    /// The first cell of the line of the top body `k` stands in.
+    /// The first cell of the line `k` stands in, in the bracket around it.
     fn line_start(&self, k: usize) -> usize {
+        let at = self.around[k];
         let mut j = k;
-        while j > 1 && !(self.id(j - 1) == self.p.types.sep_ && self.around[j - 1] == Some(0)) {
+        while j > 0
+            && Some(j - 1) != at
+            && !(self.id(j - 1) == self.p.types.sep_ && self.around[j - 1] == at)
+        {
             j -= 1;
         }
         j
@@ -434,11 +460,10 @@ impl<'w, 'a> Walker<'w, 'a> {
             .find(|&j| self.id(j) == self.p.types.open_)
     }
 
-    /// Whether the fresh spelling at `k` names what a bracket around it declares, or a word each
-    /// type body declares.
+    /// Whether the fresh spelling at `k` names what a bracket around it declares, or `self`.
     fn declared_inside(&self, k: usize) -> bool {
         let spelling = self.cells[k].spelling();
-        if spelling == SELF_WORD || spelling == "layout" {
+        if spelling == SELF_WORD {
             return true;
         }
         let mut at = self.around[k];
@@ -461,7 +486,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             if k < end && !(self.id(k) == self.p.types.sep_ && self.around[k] == Some(0)) {
                 continue;
             }
-            let mut called = HashSet::new();
+            let mut called = Called::new();
             if self.walk_cells(start, k, 0, &mut called) && k > start {
                 self.walk.effect_end = Some(self.cells[k - 1].end());
             }
@@ -471,13 +496,7 @@ impl<'w, 'a> Walker<'w, 'a> {
 
     /// Walks the cells `from..to` that stand in `level` bodies that run later, and in no body
     /// inside those; true where one has an effect.
-    fn walk_cells(
-        &mut self,
-        from: usize,
-        to: usize,
-        level: u32,
-        called: &mut HashSet<&'w str>,
-    ) -> bool {
+    fn walk_cells(&mut self, from: usize, to: usize, level: u32, called: &mut Called<'w>) -> bool {
         let mut effect = false;
         for k in from..to {
             if self.later[k] <= level && !self.cells[k].constructed {
@@ -487,7 +506,8 @@ impl<'w, 'a> Walker<'w, 'a> {
         effect
     }
 
-    fn cell(&mut self, k: usize, called: &mut HashSet<&'w str>) -> bool {
+    /// One cell of a line that runs where the type is built; true where it has an effect.
+    fn cell(&mut self, k: usize, called: &mut Called<'w>) -> bool {
         let types = self.p.types;
         let id = self.id(k);
         let structural = [types.sep_, types.declare_tok].contains(&id)
@@ -507,30 +527,37 @@ impl<'w, 'a> Walker<'w, 'a> {
             self.walk.unseen |= !self.type_after(k);
             return false;
         }
+        if id == types.amp_ {
+            self.walk.unseen |= self.changes(k + 1);
+            return false;
+        }
         let cell = self.cells[k];
         let binding = cell.binding(types);
         if binding.is_null() {
             if cell.spelling() == SELF_WORD {
-                return self.sibling_call(k, called);
+                return self.self_read(k, self.type_around(k), called);
             }
-            if cell.is_fresh(types) && !self.declared_inside(k) {
-                self.walk.unseen = true;
-            }
+            self.walk.unseen |= !(cell.is_fresh(types) && self.declared_inside(k));
             return false;
+        }
+        if binding == self.own_name {
+            return self.self_read(k, 0, called);
         }
         // SAFETY: a lexed cell's binding is a binding dyad from the store.
-        let fields = unsafe { Binding::read(binding) };
-        if fields.pattern {
-            return false;
-        }
-        if binding == self.own_name || fields.body_word || cell.spelling() == SELF_WORD {
-            return self.sibling_call(k, called);
+        if unsafe { Binding::read(binding).body_word } || cell.spelling() == SELF_WORD {
+            return self.self_read(k, self.type_around(k), called);
         }
         self.note(binding);
         if self.tight(k + 1) {
             return self.member_chain(k, binding);
         }
-        self.outer_cell(k, binding)
+        // SAFETY: as above.
+        unsafe {
+            if self.p.can_change(binding) {
+                self.walk.unseen |= self.used_as_code(k, binding);
+            }
+            self.outer(binding, true)
+        }
     }
 
     fn note(&mut self, binding: DyadPtr) {
@@ -545,23 +572,42 @@ impl<'w, 'a> Walker<'w, 'a> {
         }
     }
 
-    /// `self.h(…)` of a `static fn` line of the type: the call runs its body now.
-    fn sibling_call(&mut self, k: usize, called: &mut HashSet<&'w str>) -> bool {
-        if !self.tight(k + 1) || self.id(k + 3) != self.p.types.open_ {
+    /// Whether the cell at `k` names a place declared outside the type that can change, which
+    /// another reach may find at another address.
+    fn changes(&self, k: usize) -> bool {
+        let binding = self.cells.get(k).map_or(std::ptr::null_mut(), |c| c.binding(self.p.types));
+        // SAFETY: a lexed cell's binding is a binding dyad from the store.
+        !binding.is_null() && binding != self.own_name && unsafe { self.p.can_change(binding) }
+    }
+
+    /// `self`, or the name the type's declaration gives it, read in the type body opened at
+    /// `body`: the type itself, a member it makes, or a call of one of its `static fn` lines,
+    /// which runs that line's body now. Any other read through it the walk does not know.
+    fn self_read(&mut self, k: usize, body: usize, called: &mut Called<'w>) -> bool {
+        let types = self.p.types;
+        if !self.tight(k + 1) {
+            return false;
+        }
+        if self.id(k + 1) == types.colon_ || k + 2 >= self.cells.len() || self.tight(k + 3) {
+            self.walk.unseen = true;
+            return false;
+        }
+        if self.id(k + 3) != types.open_ {
             return false;
         }
         let name = self.cells[k + 2].spelling();
-        let Some(&(open, close)) = self.siblings.get(name) else {
+        let Some(&(open, close)) = self.siblings.get(&(body, name)) else {
+            self.walk.unseen = true;
             return false;
         };
-        if !called.insert(name) {
+        if !called.insert((body, name)) {
             return false;
         }
         self.walk_cells(open + 1, close, self.later[open], called)
     }
 
-    /// `name.m.…` from a name declared outside the type: a `static` member of a type is followed
-    /// to what it holds; any other member is a read the walk cannot follow.
+    /// `name.m.…` from a name declared outside the type that cannot change: each member a
+    /// `static` of the type before it, the last read as a name declared outside is.
     fn member_chain(&mut self, k: usize, binding: DyadPtr) -> bool {
         let p = self.p;
         let types = p.types;
@@ -571,76 +617,148 @@ impl<'w, 'a> Walker<'w, 'a> {
             return false;
         }
         // SAFETY: as above.
-        let mut at = unsafe { types.through(binding) };
+        let mut owner = unsafe { types.through(binding) };
         let mut j = k;
-        while self.tight(j + 1) {
+        loop {
             if self.id(j + 1) == types.colon_ || j + 2 >= self.cells.len() {
                 self.walk.unseen = true;
                 return false;
             }
             let name = self.cells[j + 2].spelling();
-            // SAFETY: `at` is a dyad from the store.
-            let Some((member, member_binding)) = (unsafe { meta::is_record_type(at) }
-                .then(|| unsafe { p.static_member_of(at, name) }))
-            .flatten() else {
+            // SAFETY: `owner` is a dyad from the store.
+            let Some((member, member_binding)) = (unsafe { p.static_member_of(owner, name) })
+            else {
                 self.walk.unseen = true;
                 return false;
             };
             self.note(member_binding);
             j += 2;
-            // SAFETY: `member_binding` is a binding dyad and `member` a dyad from the store.
+            // SAFETY: a member's binding is a binding dyad from the store.
             unsafe {
+                if !self.tight(j + 1) {
+                    return self.outer(member_binding, true);
+                }
                 if p.can_change(member_binding) {
-                    self.read(member_binding);
-                    self.walk.unseen |= self.tight(j + 1);
+                    self.walk.unseen = true;
                     return false;
                 }
-                if dyad::ty(member) == types.fn_type {
-                    self.walk.unseen |= self.tight(j + 1);
-                    return self.fold(member);
-                }
             }
-            at = member;
+            owner = member;
         }
-        // SAFETY: `at` is a dyad from the store.
-        self.walk.unseen |= unsafe { self.runs_logos(at) };
-        false
     }
 
-    /// A name declared outside the type, not followed by a member. A fixed name that holds an
-    /// address is not followed to what it points at, which can change.
-    fn outer_cell(&mut self, k: usize, binding: DyadPtr) -> bool {
-        let p = self.p;
-        let types = p.types;
-        // SAFETY: `binding` is a binding dyad and its dyad one from the store.
-        unsafe {
-            if p.can_change(binding) {
-                self.read(binding);
-                self.walk.unseen |= self.used_as_code(k, binding);
-                return false;
-            }
-            if types.is_storage(binding) && !p.holds_no_address(types.type_of(binding)) {
-                self.walk.unseen = true;
-                return false;
-            }
-            let held = types.through(binding);
-            if !held.is_null() && dyad::ty(held) == types.fn_type {
-                return self.fold(held);
-            }
-            self.walk.unseen |= self.runs_logos(held);
-        }
-        false
-    }
-
-    /// Whether `ty` is a type whose values a `parse` or a `run` written in Logos makes or runs,
-    /// which the walk does not follow.
+    /// A name declared outside the type, read where the type is built (`built`) or in the body
+    /// of a function a line calls: a read where it can change; where it cannot, a value with no
+    /// address, a function whose body is folded in, or what [`Self::known`] knows. Anything else
+    /// is unseen. True where it has an effect.
     ///
     /// # Safety
-    /// `ty` must be null or a dyad from the store.
-    unsafe fn runs_logos(&self, ty: DyadPtr) -> bool {
-        meta::is_record_type(ty)
-            && (!meta::written_parse_of(ty, self.p.types.fn_type).is_null()
-                || !meta::run_body_of(ty).is_null())
+    /// `binding` must be a binding dyad from the store.
+    unsafe fn outer(&mut self, binding: DyadPtr, built: bool) -> bool {
+        let p = self.p;
+        let types = p.types;
+        if p.can_change(binding) {
+            self.read(binding);
+            return false;
+        }
+        if types.is_storage(binding) {
+            self.walk.unseen |= !p.holds_no_address(types.type_of(binding));
+            return false;
+        }
+        let held = types.through(binding);
+        if !held.is_null() && dyad::ty(held) == types.fn_type {
+            return self.fold(held);
+        }
+        self.walk.unseen |= !self.known(held, built);
+        false
+    }
+
+    /// Whether the walk knows what `id`, held by a name that cannot change, does where it is read:
+    /// a value with no address, a word that builds from what it is given alone, or a type whose
+    /// values run no code written in Logos there. In a body a line calls (`!built`), a word whose
+    /// effect the function's own slot holds is known, and so is a type with a `parse` or a `run`
+    /// written in Logos: the `parse` ran when the body was read, and the `run` is a call the
+    /// function's slots hold.
+    ///
+    /// # Safety
+    /// `id` must be null or a dyad from the store.
+    unsafe fn known(&self, id: DyadPtr, built: bool) -> bool {
+        let types = self.p.types;
+        if id.is_null() {
+            return false;
+        }
+        if !is_type_value(types, id) {
+            return self.p.holds_no_address(dyad::ty(id));
+        }
+        if self.p.is_gate_word(id) || self.plain_word(id) || !built && self.slot_word(id) {
+            return true;
+        }
+        if !matches!(teardown_of_type(types, id), Teardown::Nothing | Teardown::Dyad) {
+            return false;
+        }
+        let logos = meta::is_record_type(id)
+            && (!meta::written_parse_of(id, types.fn_type).is_null()
+                || !meta::run_body_of(id).is_null());
+        if logos {
+            return !built;
+        }
+        id == types.void_ || place_layout(types, id).is_some()
+    }
+
+    /// The words the walk knows build from what they are given alone, reading and writing
+    /// nothing else, the machine instructions among them.
+    fn plain_word(&self, id: DyadPtr) -> bool {
+        let t = self.p.types;
+        t.instructions.contains(id)
+            || [
+                t.open_,
+                t.close_,
+                t.open_sq_,
+                t.close_sq_,
+                t.open_curly_,
+                t.close_curly_,
+                t.sep_,
+                t.declare_tok,
+                t.declare_,
+                t.dot_,
+                t.unknown,
+                t.arrow_,
+                t.fn_type,
+                t.union.union,
+                t.own_,
+                t.offset,
+                t.if_,
+                t.else_,
+                t.while_,
+                t.for_,
+                t.in_,
+                t.of_,
+                t.dotdot_,
+                t.return_,
+                t.quote_,
+                t.hash_,
+                t.comment_,
+                t.lt,
+                t.gt,
+                t.eq,
+                t.le,
+                t.ge,
+                t.ne,
+                t.and_,
+                t.or_,
+                t.not_,
+                t.minus,
+                t.negate,
+                t.subset,
+            ]
+            .contains(&id)
+    }
+
+    /// The words whose effect a function's [`FN_EFFECT`] holds, or whose place a name the body
+    /// reads gives.
+    fn slot_word(&self, id: DyadPtr) -> bool {
+        let t = self.p.types;
+        [t.print.print, t.alloc_, t.assign, t.at_, t.amp_].contains(&id)
     }
 
     /// Whether the changing name at `k` is used as code, so what runs depends on its value: a
@@ -652,13 +770,24 @@ impl<'w, 'a> Walker<'w, 'a> {
         let types = self.p.types;
         let next = self.id(k + 1);
         let ends = next.is_null() || next == types.sep_ || self.p.is_closer(next);
-        let held = types.through(Binding::read(binding).names(binding));
-        let typed = if types.is_storage(held) { types.type_of(held) } else { dyad::ty(held) };
-        if typed == types.fn_type || !held.is_null() && dyad::ty(held) == types.fn_type {
+        if self.holds_fn(binding) {
             return next == types.open_;
         }
-        let a_type = typed == types.type_ || crate::identities::is_type_value(types, held);
+        let held = types.through(Binding::read(binding).names(binding));
+        let typed = if types.is_storage(held) { types.type_of(held) } else { dyad::ty(held) };
+        let a_type = typed == types.type_ || is_type_value(types, held);
         a_type && !ends && next != types.unknown
+    }
+
+    /// Whether `binding` holds a function, or is declared to.
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store.
+    unsafe fn holds_fn(&self, binding: DyadPtr) -> bool {
+        let types = self.p.types;
+        let held = types.through(Binding::read(binding).names(binding));
+        let typed = if types.is_storage(held) { types.type_of(held) } else { dyad::ty(held) };
+        typed == types.fn_type || !held.is_null() && dyad::ty(held) == types.fn_type
     }
 
     /// Whether `@` at `k` forms a pointer type, `@i32` or `@ mut T`, rather than reading through
@@ -674,7 +803,7 @@ impl<'w, 'a> Walker<'w, 'a> {
         // SAFETY: a cell's identity and binding are null or dyads from the store.
         unsafe {
             p.is_gate_word(id)
-                || crate::identities::is_type_value(types, id)
+                || is_type_value(types, id)
                 || !binding.is_null()
                     && (binding == self.own_name
                         || types.is_storage(binding) && types.type_of(binding) == types.type_)
@@ -711,27 +840,34 @@ impl<'w, 'a> Walker<'w, 'a> {
         }
     }
 
-    /// A call of the function `f`: its effect is the line's, and the outer names its body reads
-    /// are the code's.
+    /// A call of the function `f`: the outer names its body reads are the code's, each read as
+    /// [`Self::outer`] reads one in a body a line calls, and its effect is the line's. A function
+    /// whose body is still being read, or does or reads what no walk follows, is unseen, and so is
+    /// a changing name it reads that holds a function, whose body is known only when it runs.
     ///
     /// # Safety
     /// `f` must be a `fn` node from the store.
     unsafe fn fold(&mut self, f: DyadPtr) -> bool {
         let p = self.p;
         let types = p.types;
-        // A function whose body is still being read has no list of its reads yet.
-        if p.cx.frames.iter().any(|open| open.frame == f) {
+        let bits = fn_effect(types, f);
+        if p.cx.frames.iter().any(|open| open.frame == f) || bits & EFFECT_UNSEEN != 0 {
             self.walk.unseen = true;
             return false;
         }
+        if let Some(&effect) = self.folded.get(&f) {
+            return effect;
+        }
+        self.folded.insert(f, false);
+        let mut effect = bits & EFFECT_RUNS != 0;
         for &binding in fn_outer(f) {
             self.note(binding);
-            if p.can_change(binding) {
-                self.read(binding);
-            } else if types.is_storage(binding) && !p.holds_no_address(types.type_of(binding)) {
+            if p.can_change(binding) && self.holds_fn(binding) {
                 self.walk.unseen = true;
             }
+            effect |= self.outer(binding, false);
         }
-        fn_effect(types, f) || fn_receiver(types, f) & RECEIVER_WRITES != 0
+        self.folded.insert(f, effect);
+        effect
     }
 }

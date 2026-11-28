@@ -5332,7 +5332,8 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
             71,
         ),
         (format!("{bump}, for 0..3 ( t := type ( g := static i32 bump() ) ), c"), 3),
-        // A write into the function's own frame is no effect; one a held line makes outside it is.
+        // A write into the function's own frame is no effect; a line parsed only where it runs is
+        // not followed, so the type is built at every reach.
         (
             format!(
                 "sq := fn (x := i32 ?) -> i32 ( y := mut i32 0, y = x * x, y ), \
@@ -5355,13 +5356,122 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
                 .to_string(),
             15,
         ),
+        // A call through `self` is followed only into a `static fn` line of the type body it is
+        // written in; through a member, or into a type a `static` names, it is not.
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( inner := static pub type ( \
+             h := static pub fn () -> i32 ( m ) ), g := static pub i32 self.inner.h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        (
+            format!(
+                "{bump}, mk := fn () -> type ( type ( inner := static pub type ( \
+                 h := static pub fn () -> i32 ( bump() ) ), g := static pub i32 self.inner.h() ) ), \
+                 a := type mk(), b := type mk(), c"
+            ),
+            2,
+        ),
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( 7 ), \
+             inner := static pub type ( h := static pub fn () -> i32 ( m ), \
+             g := static pub i32 self.h() ) ) ), \
+             a := type mk(), m = 2, b := type mk(), a.inner.g * 10 + b.inner.g"
+                .to_string(),
+            12,
+        ),
+        (
+            "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), \
+             mk := fn () -> type ( type ( al := static pub type T, g := static pub i32 self.al.h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        // A called function with a line parsed only where it runs is not followed.
+        (
+            "n := mut i32 1, get := fn () -> i32 ( n ), \
+             f := fn (a := dyad ?) -> i32 ( y := i32 a + get(), y ), \
+             mk := fn () -> type ( type ( g := static pub i32 f(i32 4) ) ), \
+             p := type mk(), n = 2, q := type mk(), p.g * 10 + q.g"
+                .to_string(),
+            56,
+        ),
+        (
+            format!(
+                "{bump}, cfg := type ( b := static pub fn () -> i32 ( bump() ) ), \
+                 f := fn (a := dyad ?) -> i32 ( y := i32 a + cfg.b(), y ), \
+                 mk := fn () -> type ( type ( g := static pub i32 f(i32 4) ) ), \
+                 p := type mk(), q := type mk(), c"
+            ),
+            2,
+        ),
+        // A value whose type's `free` runs where it ends, in a called function.
+        (
+            "c := mut i32 0, w := type ( x := pub i32 ?, free := static pub fn () -> void ( \
+             c = c + 1 ) ), f := fn () -> i32 ( a := w(1), 5 ), \
+             mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+             p := type mk(), q := type mk(), c"
+                .to_string(),
+            2,
+        ),
+        // The address of a name that can change is another at another call.
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &y ), \
+             y = y + d, t.p@ ), w := fn () -> i32 ( pad := i32 1, h(2) ), h(1) * 10 + w()"
+                .to_string(),
+            67,
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &y ), \
+             t.p@ = 40 + d, y ), w := fn () -> i32 ( pad := i32 1, h(2) ), h(1) * 100 + w()"
+                .to_string(),
+            4142,
+        ),
+        // A fixed name that holds a map holds entries that can change.
+        (
+            "tab := hashmap i32 -> i32, tab[1] = 10, \
+             mk := fn () -> type ( type ( v := static pub i32 tab[1] ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
+                .to_string(),
+            1020,
+        ),
+        (
+            "tab := hashmap i32 -> i32, tab[1] = 10, get := fn () -> i32 ( tab[1] ), \
+             mk := fn () -> type ( type ( v := static pub i32 get() ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
+                .to_string(),
+            1020,
+        ),
+        (
+            "get := fn (t := hashmap i32 -> i32 ?) -> i32 ( t[1] ), \
+             tab := hashmap i32 -> i32, tab[1] = 10, \
+             mk := fn () -> type ( type ( v := static pub i32 get(tab) ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
+                .to_string(),
+            1020,
+        ),
     ];
     for (src, want) in cases {
         assert_eq!(run_in_pass(&src), want, "{src}");
     }
-    let compiled =
-        "arr := fn (t := type ?) -> type ( type ( v := pub t ?, n := static pub mut i32 0 ) ), \
-         g := fn () -> i32 ( a := type arr(i32), a.n = a.n + 1, a.n ), g.compile(), \
-         g() * 10 + g()";
-    assert_eq!(run_in_pass(compiled), 12);
+    // The functions a held type calls, compiled.
+    let compiled = [
+        (
+            "c := mut i32 0, w := type ( x := pub i32 ?, free := static pub fn () -> void ( \
+             c = c + 1 ) ), f := fn () -> i32 ( a := w(1), 5 ), f.compile(), \
+             mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+             p := type mk(), q := type mk(), c",
+            2,
+        ),
+        (
+            "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), T.h.compile(), \
+             mk := fn () -> type ( type ( al := static pub type T, g := static pub i32 self.al.h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g",
+            12,
+        ),
+    ];
+    for (src, want) in compiled {
+        assert_eq!(run_in_pass(src), want, "{src}");
+    }
 }

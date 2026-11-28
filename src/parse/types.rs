@@ -1661,7 +1661,9 @@ impl<'a> Parser<'a> {
         for &binding in &walk.outer {
             self.note_outer_read(binding);
         }
-        if walk.unseen || walk.effect_end.is_some() {
+        if walk.unseen {
+            self.note_unseen();
+        } else if walk.effect_end.is_some() {
             self.note_effect();
         }
         let cells = self.rt.store.keep_tape(fragment);

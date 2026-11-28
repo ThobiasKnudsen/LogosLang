@@ -16495,10 +16495,19 @@ fn a_type_s_place_and_changing_reads_find_its_mint() {
     let bump = "bump := fn () -> i32 ( print «bump», 1 )";
     let arr =
         "arr := fn (t := type ?) -> type ( type ( v := pub t ?, n := static pub mut i32 0 ) )";
-    let mut cases = vec![(
-        format!("{bump}, for 0..3 ( t := type ( g := static i32 bump() ), print «iter» )"),
-        "bump\niter\nbump\niter\nbump\niter\n",
-    )];
+    let mut cases = vec![
+        (
+            format!("{bump}, for 0..3 ( t := type ( g := static i32 bump() ), print «iter» )"),
+            "bump\niter\nbump\niter\nbump\niter\n",
+        ),
+        (
+            format!(
+                "{arr}, g := fn (t := type ?) -> i32 ( a := type arr(t), a.n = a.n + 1, a.n ), \
+                 print «{{g(i32)}} {{g(i32)}} {{g(f64)}} {{g(i32)}}»"
+            ),
+            "1 2 1 3\n",
+        ),
+    ];
     for compile in [false, true] {
         let tier = |f: &str| if compile { format!("{f}.compile(), ") } else { String::new() };
         cases.push((
@@ -16520,6 +16529,108 @@ fn a_type_s_place_and_changing_reads_find_its_mint() {
         ));
     }
     assert_runs(&cases);
+}
+
+/// A held `type ( … )` whose construction does or reads what the walk where it is written does
+/// not know is built at every reach, as one with no key is ([[R383]]): a call through `self` past
+/// the `static fn` lines of the type body it is written in, a called function with a line parsed
+/// only where it runs, a `free` that runs where a value ends, the address of a name that can
+/// change, and a fixed name that holds a map. The tier is the called function's.
+#[test]
+fn a_type_s_construction_the_walk_does_not_know_is_built_at_every_reach() {
+    let mut cases = vec![
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( inner := static pub type ( \
+             h := static pub fn () -> i32 ( m ) ), g := static pub i32 self.inner.h() ) ), \
+             a := type mk(), m = 2, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "mk := fn () -> type ( type ( inner := static pub type ( \
+             h := static pub fn () -> i32 ( print «h», 1 ) ), g := static pub i32 self.inner.h() ) ), \
+             print «{mk() == mk()}»"
+                .to_string(),
+            "h\nh\ntrue\n",
+        ),
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( 7 ), \
+             inner := static pub type ( h := static pub fn () -> i32 ( m ), \
+             g := static pub i32 self.h() ) ) ), \
+             a := type mk(), m = 2, b := type mk(), print «{a.inner.g} {b.inner.g}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "n := mut i32 1, get := fn () -> i32 ( n ), \
+             f := fn (a := dyad ?) -> i32 ( y := i32 a + get(), y ), \
+             mk := fn () -> type ( type ( g := static pub i32 f(i32 4) ) ), \
+             p := type mk(), n = 2, q := type mk(), print «{p.g} {q.g}»"
+                .to_string(),
+            "5 6\n",
+        ),
+        (
+            "cfg := type ( bump := static pub fn () -> i32 ( print «bump», 1 ) ), \
+             f := fn (a := dyad ?) -> i32 ( y := i32 a + cfg.bump(), y ), \
+             mk := fn () -> type ( type ( g := static pub i32 f(i32 4) ) ), \
+             p := type mk(), q := type mk(), print «{p == q} {p.g}»"
+                .to_string(),
+            "bump\nbump\ntrue 5\n",
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &y ), \
+             y = y + d, t.p@ ), w := fn () -> i32 ( pad := i32 1, h(2) ), print «{h(1)} {w()}»"
+                .to_string(),
+            "6 7\n",
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &y ), \
+             t.p@ = 40 + d, y ), w := fn () -> i32 ( pad := i32 1, h(2) ), print «{h(1)} {w()}»"
+                .to_string(),
+            "41 42\n",
+        ),
+        (
+            "tab := hashmap i32 -> i32, tab[1] = 10, \
+             mk := fn () -> type ( type ( v := static pub i32 tab[1] ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), print «{a.v} {b.v}»"
+                .to_string(),
+            "10 20\n",
+        ),
+        (
+            "get := fn (t := hashmap i32 -> i32 ?) -> i32 ( t[1] ), \
+             tab := hashmap i32 -> i32, tab[1] = 10, \
+             mk := fn () -> type ( type ( v := static pub i32 get(tab) ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), print «{a.v} {b.v}»"
+                .to_string(),
+            "10 20\n",
+        ),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!(
+                "w := type ( x := pub i32 ?, free := static pub fn () -> void ( print «freed» ) ), \
+                 f := fn () -> i32 ( a := w(1), 5 ), {compile}\
+                 mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+                 p := type mk(), q := type mk(), print «{{p == q}}»"
+            ),
+            "freed\nfreed\ntrue\n",
+        ));
+        cases.push((
+            format!(
+                "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), {}\
+                 mk := fn () -> type ( type ( al := static pub type T, \
+                 g := static pub i32 self.al.h() ) ), \
+                 a := type mk(), m = 2, b := type mk(), print «{{a.g}} {{b.g}}»",
+                compile.replace("f.", "T.h.")
+            ),
+            "1 2\n",
+        ));
+    }
+    assert_runs(&cases);
+    // What a function does that the walk reads is the seed's own, no field of the function.
+    let (code, _, stderr) = run_line("f := fn () -> i32 ( print «x», 1 ), print «{f.effect}»");
+    assert_ne!(code, Some(0));
+    assert!(stderr.contains("this value's type has no field `effect`"), "{stderr}");
 }
 
 /// ›`array` is a chooser‹ [[R223]]: `array` and `^` keep no memo of their own, and each still has
