@@ -86,9 +86,6 @@ struct Context<'a> {
     filling: Vec<DyadPtr>,
     /// Where each of those right sides starts in the source.
     filling_at: Vec<usize>,
-    /// The binding of the last declaration that reduced: what a gate word to
-    /// its left marks.
-    last_declared: DyadPtr,
     /// The binding of the name left of the `.` being constructed, or null.
     member_root: DyadPtr,
     /// The bindings the member read under construction reaches, root first: what `.` writes
@@ -182,9 +179,10 @@ struct Context<'a> {
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
-    /// While a type body's field declaration reads its type: a hole there names the
-    /// field's type and needs no place, so a type without one, `square_brackets ?`, may stand.
-    field_hole: bool,
+    /// While a type body's field declaration reads its type, the bracket depth of its line: a hole
+    /// there names the field's type and needs no place, so a type without one, `square_brackets
+    /// ?`, may stand, and a value read at that depth is the field's own.
+    field_hole: Option<usize>,
     /// While a function's signature reads the `T` of `-> T`, built included: `own` there marks
     /// the result.
     result_type: bool,
@@ -224,7 +222,6 @@ impl<'a> Context<'a> {
             pending_binding: std::ptr::null_mut(),
             filling: Vec::new(),
             filling_at: Vec::new(),
-            last_declared: std::ptr::null_mut(),
             member_root: std::ptr::null_mut(),
             member_path: Vec::new(),
             run_fields: None,
@@ -258,7 +255,7 @@ impl<'a> Context<'a> {
             narrow_next: None,
             member_fn_depth: None,
             once_at: None,
-            field_hole: false,
+            field_hole: None,
             result_type: false,
             ended_log: Vec::new(),
             dropping: 0,
@@ -279,7 +276,6 @@ impl<'a> Context<'a> {
             dir: outer.dir.clone(),
             root: outer.root.clone(),
             held_depth: outer.held_depth,
-            last_declared: outer.last_declared,
             last_write: outer.last_write,
             reader: outer.reader,
             ..Context::top(source, scopes)

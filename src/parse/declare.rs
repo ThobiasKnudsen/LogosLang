@@ -7,6 +7,7 @@
 use super::*;
 use crate::dyad;
 use crate::identities::drop_model::{teardown_of, teardown_of_type, ExitItem, Teardown};
+use crate::identities::gate::Gates;
 
 /// What follows a member in a path, which decides whether the path reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1115,14 +1116,9 @@ impl<'a> Parser<'a> {
     /// The gates of the value the name `binding` took, written before it, are the gates of the
     /// name's type (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹
     /// [[R381]]).
-    pub(super) fn gate_name(&mut self, binding: DyadPtr, mint: DyadPtr) {
-        use crate::identities::gate::{add_to_name, words_of};
-        // SAFETY: `mint` is null or a gate mint, and `binding` is a binding dyad from the store.
-        unsafe {
-            for gate in words_of(mint) {
-                add_to_name(self.rt.store, self.types, binding, gate);
-            }
-        }
+    pub(super) fn gate_name(&mut self, binding: DyadPtr, gates: Gates) {
+        // SAFETY: `binding` is a binding dyad from the store.
+        unsafe { crate::identities::gate::add_to_name(self.rt.store, self.types, binding, gates) }
     }
 
     /// Whether the cell at the center is the first of the value being read, only gate words
@@ -1166,10 +1162,10 @@ impl<'a> Parser<'a> {
     }
 
     /// The value of the `:=` at the cursor where it waits for the run, held from after the gate
-    /// words that open it, whether it is a place with no value, and the gate mint of those words,
+    /// words that open it, whether it is a place with no value, and the gates of those words,
     /// which gate the place the run fills; `None`, the cursor where it was, for a value parsed
     /// here.
-    fn waiting_gated(&mut self) -> Result<Option<(Cell, bool, DyadPtr)>, ParseError> {
+    fn waiting_gated(&mut self) -> Result<Option<(Cell, bool, Gates)>, ParseError> {
         let at = self.cx.pos;
         let (words, after) = self.gates_ahead();
         self.cx.pos = after;
@@ -1177,9 +1173,9 @@ impl<'a> Parser<'a> {
             self.cx.pos = at;
             return Ok(None);
         };
-        let mut gates = std::ptr::null_mut();
+        let mut gates = Gates::NONE;
         for gate in words {
-            // SAFETY: `gates` is null or a gate mint, and `gate` is a gate word.
+            // SAFETY: `gate` is a gate word.
             let joined =
                 unsafe { crate::identities::gate::joined(self.rt.store, self.types, gates, gate) };
             gates = joined.ok_or_else(|| self.fail_at(at, ParseError::DoubleGate))?;
@@ -1226,16 +1222,29 @@ impl<'a> Parser<'a> {
             self.cx.pos = tok.start;
             return Err(ParseError::EmptySpelling);
         }
-        let name: &str = &name;
+        let node = self.declare_value(&name, pattern, tok.start)?;
+        tape.remove(-1); // the name token, consumed
+        tape.place(node);
+        Ok(Constructed::Placed)
+    }
+
+    /// `name := value` read from after its `:=`, the name written at `at` as the spelling it
+    /// declares, or with `pattern` the pattern: the declaration's node.
+    pub(super) fn declare_value(
+        &mut self,
+        name: &str,
+        pattern: bool,
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
         // The binding is the name's home before its node exists (DESIGN ›An unknown spelling is
         // a node of type `unknown_name`; `:=` makes the binding, and the node comes with the
         // value‹ [[R251]]).
-        let declared = self.declare_spelling(name, pattern, std::ptr::null_mut(), tok.start);
+        let declared = self.declare_spelling(name, pattern, std::ptr::null_mut(), at);
         let binding = match declared {
             Ok(binding) => binding,
             Err(e) => {
                 // The stuck point is the name itself (it is what shadows).
-                self.cx.pos = tok.start;
+                self.cx.pos = at;
                 return Err(e);
             }
         };
@@ -1245,7 +1254,7 @@ impl<'a> Parser<'a> {
         self.cx.filling.push(binding);
         self.cx.filling_at.push(self.cx.pos);
         let (mut typed_at_run, mut unwritten) = (false, false);
-        let mut held_gates = std::ptr::null_mut();
+        let mut held_gates = Gates::NONE;
         let value = self.waiting_gated().and_then(|held| match held {
             Some((held, hole, gates)) => {
                 (typed_at_run, unwritten, held_gates) = (true, hole, gates);
@@ -1255,18 +1264,17 @@ impl<'a> Parser<'a> {
         });
         self.cx.filling.pop();
         self.cx.filling_at.pop();
-        self.cx.last_declared = binding;
         self.cx.pending_binding = std::ptr::null_mut();
         let cell = if typed_at_run { value? } else { self.declared_value(value?)? };
         if self.is_bare_unknown(&cell) {
-            return Err(self.untyped(tok.start, false));
+            return Err(self.untyped(at, false));
         }
         // The gates the value's own gate words wrote are the name's (›Gates are type nodes:
         // `x := mut i32 5`; the record holds no gates‹ [[R381]]); the value lands without them.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
         let (value, gates) = unsafe { crate::identities::gate::value_parts(self.types, cell.dyad) }
             .unwrap_or((cell.dyad, held_gates));
-        // SAFETY: `gates` is null or a gate mint.
+        // SAFETY: `gates` came from this store.
         let written =
             unsafe { crate::identities::gate::words_of(gates) }.contains(&self.types.mut_);
         // SAFETY: `binding` is the binding just declared; `value` a reduced dyad from the store.
@@ -1284,11 +1292,7 @@ impl<'a> Parser<'a> {
                 Binding::set_unread(binding, true);
             }
         }
-        let node =
-            crate::identities::declare::build(self.rt.store, self.types, binding, value, declared);
-        tape.remove(-1); // the name token, consumed
-        tape.place(node);
-        Ok(Constructed::Placed)
+        Ok(crate::identities::declare::build(self.rt.store, self.types, binding, value, declared))
     }
 
     /// What `:=` makes of its right side, read as a type and the value after it, for a name, a
@@ -1303,14 +1307,15 @@ impl<'a> Parser<'a> {
         }
         // A type a line computes, gated: the place is made of the type, with both sets of gates.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        let (value, written) = unsafe { gate::value_parts(self.types, cell.dyad) }
-            .unwrap_or((cell.dyad, std::ptr::null_mut()));
+        let (value, written) =
+            unsafe { gate::value_parts(self.types, cell.dyad) }.unwrap_or((cell.dyad, Gates::NONE));
         let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
         let Some((place, own)) = place else { return Ok(cell) };
-        // SAFETY: `written` and `own` are null or gate mints, and `place` a node just built.
+        let field = self.in_field_line();
+        // SAFETY: `place` is a node just built.
         let place = unsafe {
             let gates = gate::union(self.rt.store, self.types, written, own);
-            gate::give(self.rt.store, self.types, gates, place, false)
+            gate::give(self.rt.store, self.types, gates, place, false, field)
         }
         .map_err(|e| self.fail_at(cell.start, e))?;
         let mut cell = cell;
@@ -1326,7 +1331,7 @@ impl<'a> Parser<'a> {
     pub(super) fn empty_place_of(
         &mut self,
         value: DyadPtr,
-    ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
+    ) -> Result<Option<(DyadPtr, Gates)>, ParseError> {
         let types = self.types;
         // SAFETY: a parsed value is null or a reduced dyad from the store.
         let gives_type = unsafe {
@@ -1372,7 +1377,7 @@ impl<'a> Parser<'a> {
         // The gates a gate word put on a type a place holds join the type's own.
         // SAFETY: `value` is a reduced dyad from the store.
         let (value, gates) = unsafe { crate::identities::gate::value_parts(types, value) }
-            .unwrap_or((value, std::ptr::null_mut()));
+            .unwrap_or((value, Gates::NONE));
         // SAFETY: `value` is a reduced dyad from the store, and `type` a type node.
         let landed = unsafe { crate::identities::land(self.rt.store, types, value, types.type_) }
             .map_err(|e| self.fail_at(operand.start, e))?;
@@ -1382,9 +1387,9 @@ impl<'a> Parser<'a> {
             crate::identities::type_identity_of(types, read)
         };
         let held = match known {
-            // SAFETY: `t` is a type node, and `gates` null or a gate mint.
+            // SAFETY: `t` is a type node.
             Some(t) => unsafe { crate::identities::gate::gated(self.rt.store, types, gates, t) },
-            None if gates.is_null() => landed,
+            None if gates.is_none() => landed,
             None => return Err(self.fail_at(operand.start, ParseError::TypeKnownOnlyAtRun)),
         };
         tape.place_type_value(held);
@@ -1601,16 +1606,18 @@ impl<'a> Parser<'a> {
             // line does not wait for it: stand-in for #292.
             let ty = self.type_known_now(ty)?;
             // A gated type gives a node of the type it gates, gated as `mut i32 5` is.
-            let (ty, gates) = crate::identities::gate::parts(ty);
+            let (ty, gates) = crate::identities::gate::parts(types, ty);
             let node =
                 crate::identities::dyad_place::build_of_type(self.rt.store, types, ty, value)?;
             // The node holds the value, and ends it with itself.
             self.take(value);
             (node, gates)
         };
-        // SAFETY: `gates` is null or a gate mint, and `node` a node just built.
-        let node =
-            unsafe { crate::identities::gate::give(self.rt.store, types, gates, node, false) }?;
+        let field = self.in_field_line();
+        // SAFETY: `node` is a node just built.
+        let node = unsafe {
+            crate::identities::gate::give(self.rt.store, types, gates, node, false, field)
+        }?;
         tape.remove(1);
         tape.place(node);
         Ok(Constructed::Placed)
@@ -1649,9 +1656,11 @@ impl<'a> Parser<'a> {
 
     /// [`Self::valueless_place`] of `t`, gated as `t` is: `mut i32 ?` is `i32 ?` gated `mut`.
     fn gated_place(&mut self, t: DyadPtr) -> Result<DyadPtr, ParseError> {
+        use crate::identities::gate;
         let (node, gates) = self.valueless_place(t)?;
-        // SAFETY: `gates` is null or a gate mint, and `node` a node just built.
-        unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, node, false) }
+        let field = self.in_field_line();
+        // SAFETY: `node` is a node just built.
+        unsafe { gate::give(self.rt.store, self.types, gates, node, false, field) }
     }
 
     /// The type `t` at the center, whose parse takes the value to its right, finding `?` alone
@@ -1676,13 +1685,13 @@ impl<'a> Parser<'a> {
 
     /// What `T ?` makes of the type `t`, the valueless form a declaration takes, whose type
     /// `hole::declared_type` reads: an empty node of a type whose nodes run (›`array` is a
-    /// chooser‹ [[R223]]), else the valueless marker; with the gate mint of a gated `t`, which
+    /// chooser‹ [[R223]]), else the valueless marker; with the gates of a gated `t`, which
     /// [`Self::gated_place`] gates the place with.
-    pub(super) fn valueless_place(&mut self, t: DyadPtr) -> Result<(DyadPtr, DyadPtr), ParseError> {
+    pub(super) fn valueless_place(&mut self, t: DyadPtr) -> Result<(DyadPtr, Gates), ParseError> {
         let types = self.types;
         // SAFETY: `t` is a type node from the store.
         unsafe {
-            let (under, gates) = crate::identities::gate::parts(t);
+            let (under, gates) = crate::identities::gate::parts(types, t);
             if crate::identities::meta::is_record_type(under)
                 && !crate::identities::meta::run_body_of(under).is_null()
             {
@@ -1690,7 +1699,8 @@ impl<'a> Parser<'a> {
             }
             // The valueless marker `[T][null]`: the name `:=` gives it is laid out at the type's
             // width by the reading rule, so allocation and read cannot disagree.
-            if crate::identities::read::place_layout(types, under).is_none() && !self.cx.field_hole
+            if crate::identities::read::place_layout(types, under).is_none()
+                && self.cx.field_hole.is_none()
             {
                 return Err(ParseError::NonNumericDeclaredType);
             }
