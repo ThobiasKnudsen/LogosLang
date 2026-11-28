@@ -127,10 +127,12 @@ pub(crate) mod prec {
     /// below `:=`/`=`; the right cell is lexed lazily inside the constructor.
     pub const TIGHT: f64 = 92.5;
     /// One rank, built before every operation, of the words that take the nearest value to their
-    /// right and no operation: `type`, the number types and `rational_number`, the gate words `mut`,
-    /// `pub`, `static`, `own` and `lossy`, `alloc`, and `free` (stand-in for #384). Each associates
-    /// right, so of two in a row the one nearer the value is built first (›Every identity has a
-    /// `parse_rank`, and `(` works in two steps‹ [[R259]]).
+    /// right and no operation: the types a program writes before a value ([`value_type_record`]),
+    /// the gate words `mut`, `pub`, `static`, `own` and `lossy`, `alloc`, and `free`
+    /// (stand-in for #384). Each associates right, so of two in a row the one nearer the value is
+    /// built first (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
+    ///
+    /// [`value_type_record`]: super::value_type_record
     pub const ONE_RANK: f64 = 82.0;
     /// A pointer type taking the pointer to its right, `@i32 &a`: below `&`, whose pointer it
     /// takes, above the one rank, whose words take its hole whole, `own @i32 ?`. ›A parse is ranked
@@ -190,7 +192,22 @@ pub(crate) fn record(store: &mut Store, kind: u8, parse_rank: f64) -> *mut u8 {
 
 /// A record with no payload, for a type whose values are their nodes' addresses.
 pub(crate) fn record_of_nodes(store: &mut Store, kind: u8, parse_rank: f64) -> *mut u8 {
-    let mut blob = header(kind, Assoc::Left, parse_rank);
+    of_nodes(store, header(kind, Assoc::Left, parse_rank))
+}
+
+/// The record of a type a program writes before a value, `i64 m`, `bool true`: in the one rank,
+/// associating right (›A type's `parse` decides what converts into it; unwritten, a value converts
+/// only into a type that holds it exactly‹ [[R155]]).
+pub(crate) fn value_type_record(store: &mut Store, kind: u8) -> *mut u8 {
+    record_assoc(store, kind, prec::ONE_RANK, Assoc::Right)
+}
+
+/// As [`value_type_record`], for a type whose values are their nodes' addresses.
+pub(crate) fn value_type_record_of_nodes(store: &mut Store, kind: u8) -> *mut u8 {
+    of_nodes(store, header(kind, Assoc::Right, prec::ONE_RANK))
+}
+
+fn of_nodes(store: &mut Store, mut blob: [u8; PAYLOAD_OFF]) -> *mut u8 {
     blob[NODE_VALUE_OFF] = 1;
     store.alloc_bytes(&blob)
 }

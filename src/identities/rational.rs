@@ -22,12 +22,7 @@ use crate::Core;
 /// its own built as it is lexed, whose node is of the type (›Unknown spellings are two pattern
 /// identities‹ [[R252]]).
 pub(super) fn register(cx: &mut Cx) -> DyadPtr {
-    let record = meta::record_assoc(
-        cx.store,
-        meta::FRACTION_TAG,
-        meta::prec::ONE_RANK,
-        crate::parse::Assoc::Right,
-    );
+    let record = meta::value_type_record(cx.store, meta::FRACTION_TAG);
     let id = cx.store.alloc_head(cx.type_, record);
     // `rational_number ?` is a place of the type, `rational_number 1` the literal as a runtime
     // value.

@@ -132,12 +132,7 @@ impl NumType {
 /// Associating right, so of two in a row the one nearer the value is built first: `i64 i32 5` is
 /// `i64 (i32 5)` (›A parse is ranked by what it takes from its right‹ [[R116]]).
 pub(crate) fn register_type(cx: &mut Cx, spelling: &str, nt: NumType) -> DyadPtr {
-    let record = super::meta::record_assoc(
-        cx.store,
-        nt as u8,
-        super::meta::prec::ONE_RANK,
-        crate::parse::Assoc::Right,
-    );
+    let record = super::meta::value_type_record(cx.store, nt as u8);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare(spelling, id);
     cx.metas.insert(id, construct);

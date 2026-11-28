@@ -14143,6 +14143,40 @@ fn number_types_and_lossy_take_the_value_to_their_right_rightmost_first() {
 }
 
 /// ›A type's `parse` decides what converts into it; unwritten, a value converts only into a type
+/// that holds it exactly‹ [[R155]], ›Every identity has a `parse_rank`, and `(` works in two
+/// steps‹ [[R259]]: `bool` and `string` take the value to their right in the number types' rank,
+/// also through a name that holds the type, and a gate word before them gates it; a value they do
+/// not hold exactly is refused where it is written. On both tiers.
+#[test]
+fn bool_and_string_take_the_value_to_their_right() {
+    let mut cases = vec![(
+        "bool.parse_rank == i32.parse_rank and string.parse_rank == i32.parse_rank".to_string(),
+        "true\n",
+    )];
+    for (f, call, want) in [
+        ("fn () -> bool ( s := mut bool true, s = not s, s )", "f()", "false\n"),
+        ("fn () -> string ( s := string «a», s )", "f()", "a\n"),
+        ("fn () -> bool ( t := type bool, s := t true, s )", "f()", "true\n"),
+        ("fn () -> string ( t := type string, s := t «z», s )", "f()", "z\n"),
+        ("fn (c := i32 ?) -> bool ( bool (c == 1) )", "f(1)", "true\n"),
+    ] {
+        cases.push((format!("f := {f}, {call}"), want));
+        cases.push((format!("f := {f}, f.compile(), {call}"), want));
+    }
+    assert_runs(&cases);
+    for (src, want) in [
+        ("x := bool 1", "1:11: error: this literal has no exact value in the type it lands in"),
+        ("x := i32 5, b := bool x", "1:23: error: these types do not match"),
+        ("x := string true", "1:13: error: these types do not match"),
+        ("f := fn () -> bool ( bool 1 ), f.compile(), f()", "1:27: error: this literal has no"),
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// ›A type's `parse` decides what converts into it; unwritten, a value converts only into a type
 /// that holds it exactly‹ [[R155]], ›Gates are type nodes: `x := mut i32 5`; the record holds no
 /// gates‹ [[R381]]: `lossy` is a gate word. It gates the value to its right, which a name, a
 /// parameter or a field keeps in its type, and a number type converts a value of a `lossy` type
