@@ -46,6 +46,42 @@ fn an_unreadable_path_fails_cleanly() {
 }
 
 #[test]
+fn a_name_read_inside_its_own_declaration_is_refused_where_the_line_scan_meets_it() {
+    // The line scan meets each `c` after its `:=` declared it and before its value exists: in a
+    // quote's `{…}`, which is scanned on its own, and in a bracket of a body that runs later.
+    for (src, column) in [
+        ("c := i32 0 print «{c}»", 20),
+        ("c := print «{c}»", 14),
+        ("c := i32 0 print «a {c + 1} b»", 22),
+        ("c := i32 0 abort «{c}»", 20),
+        ("c := i32 (print «{c}», 1)", 19),
+        ("f := fn () -> i32 ( c := i32 0 print «{c}», c ), f.compile(), f()", 40),
+        ("f := fn () -> i32 ( c := i32 ( c ), c ), f()", 32),
+        ("f := fn () -> i32 ( c := i32 ( c ), c ), f.compile(), f()", 32),
+        ("f := fn () -> i32 ( c := mut i32 ( c = 1, 0 ), c ), f()", 36),
+        ("f := fn () -> i32 ( c := i32 ( while c < 1 ( 1 ), 0 ), c ), f()", 38),
+    ] {
+        let out = logos().arg(src).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{src}");
+        let caret = " ".repeat(column - 1);
+        let want = format!(
+            "<command line>:1:{column}: error: `c` is used inside its own declaration, before its \
+             value is built\n  {src}\n  {caret}^\n"
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stderr), want, "{src}");
+        assert!(out.stdout.is_empty(), "{src}");
+    }
+    for (src, want) in [
+        ("c := i32 0, print «{c}»", "0\n"),
+        ("f := fn () -> i32 ( c := i32 4, print «{c}», c ), f.compile(), f()", "4\n4\n"),
+    ] {
+        let out = logos().arg(src).output().unwrap();
+        assert!(out.status.success(), "{src}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{src}");
+    }
+}
+
+#[test]
 fn an_import_exposes_pub_and_hides_private() {
     let out =
         logos().arg("import file «tests/fixtures/lib_pub.logos», double(21)").output().unwrap();

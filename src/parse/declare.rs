@@ -107,10 +107,7 @@ impl<'a> Parser<'a> {
         value: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         let types = self.types;
-        if place.is_null()
-            || dyad::ty(place) != types.binding_
-            || !Binding::read(place).typed_at_run
-        {
+        if !crate::binding::typed_at_run(types, place) {
             return Ok(value);
         }
         let held = self.settled_type(place);

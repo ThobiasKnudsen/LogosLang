@@ -508,16 +508,15 @@ impl<'a> Parser<'a> {
                     declares.get_or_insert(at);
                 }
             }
-            // SAFETY: a resolved token's identity is a dyad from the store, and so is the one
-            // before the `.`.
+            // SAFETY: a resolved token's identity is null or a dyad from the store, and so is the
+            // one before the `.`: null for a name whose `:=` is still building its value.
             unsafe {
                 if prev != Some(types.dot_) {
                     type_callee = self.returns_type(id);
                     if read_kind(types, id) == Read::Container(types.type_) {
                         run_type = Some(chain);
                     }
-                    run_write = crate::dyad::ty(id) == types.binding_
-                        && Binding::read(id).typed_at_run
+                    run_write = crate::binding::typed_at_run(types, id)
                         && self.peek_token().is_some_and(|(next, _)| next == types.assign);
                 }
                 if prev != Some(types.dot_) && self.needs_value(id) {

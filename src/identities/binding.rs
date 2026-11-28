@@ -465,6 +465,16 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
     }
 }
 
+/// Whether `p` is a name whose line gives its type when it runs, so a write into it converts
+/// into that type (›A type known only when the program runs still works; what needs it is parsed
+/// when its line runs‹ [[R377]]).
+///
+/// # Safety
+/// `p` must be null or a valid dyad from the store.
+pub unsafe fn typed_at_run(types: &Core, p: DyadPtr) -> bool {
+    !p.is_null() && dyad::ty(p) == types.binding_ && Binding::read(p).typed_at_run
+}
+
 /// Give the `binding` type its layout and spelling at the end of the build: its fields
 /// wait for `dyad`, `@`, and `array` to exist. Each is read from outside, so each is `pub`,
 /// its type a gate node of the gate mint `pub_mint`.
