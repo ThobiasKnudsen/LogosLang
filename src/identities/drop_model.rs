@@ -3357,6 +3357,23 @@ mod tests {
                 ParseError::HandsOnMade("mut own @i32".into()),
             ),
             (
+                "mk := fn () -> mut pub @ mut i32 ( (alloc 1 of mut i32 5).value )",
+                ParseError::HandsOnMade("mut pub own @ mut i32".into()),
+            ),
+            ("mk := fn () -> mut @i32! ( try alloc 1 of i32 5 )", owning()),
+            (
+                "pp := type @i32,\nmk := fn () -> mut pp ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMade("mut own pp".into()),
+            ),
+            (
+                "pp := type mut @i32,\nmk := fn () -> pp ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMadeNamed("mut own @T".into()),
+            ),
+            (
+                "tt := type @i32!,\nmk := fn () -> tt ( try alloc 1 of i32 5 )",
+                ParseError::HandsOnMadeNamed("(own @T)!".into()),
+            ),
+            (
                 "c := i32 1,\nmk := fn () -> @i32! \
                  ( if (c == 1) (try alloc 1 of i32 5) else (try alloc 1 of i32 6) )",
                 owning(),

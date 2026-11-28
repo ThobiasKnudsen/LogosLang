@@ -358,6 +358,9 @@ pub enum ParseError {
     /// A function hands on a value made in it, as its last value or through a `return`, and its
     /// result, a pointer, lacks `own`: the result as it is written with `own`.
     HandsOnMade(String),
+    /// As [`Self::HandsOnMade`], where the result does not write its pointer out, as through a
+    /// name, so no `own` stands right before it: the result with its pointer written out, `@T`.
+    HandsOnMadeNamed(String),
     /// A function whose result says `-> own @T` hands on a borrow, as its last value or through a
     /// `return`.
     OwnResultBorrows,

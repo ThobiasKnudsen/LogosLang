@@ -14247,18 +14247,83 @@ fn a_result_type_a_relation_marks_gives_what_its_body_gives() {
             (format!("{bag}, f := fn () -> mut bag ( bag(1) ), {c}print «{{f().n}}»"), "1\nfreed 1\n"),
         ]);
     }
-    cases.push((
-        "f := fn () -> mut own @i32 ( (alloc 1 of i32 5).value ), p := f(), p@".to_owned(),
-        "5\n",
-    ));
+    // A raise, a `return` of an error and a `try` fill the `T!` the relation marks.
+    let errors = "error.too_big := «a number is too big», error.odd := «odd»";
+    let raises = "if n > 100 ( error.too_big «{n} is too big» ), n / 2";
+    for rt in ["mut i32!", "pub i32!"] {
+        for (h, hg, g) in
+            [("", "", ""), ("half.compile(), ", "half.compile(), g.compile(), ", "g.compile(), ")]
+        {
+            cases.extend([
+                (
+                    format!(
+                        "{errors}, half := fn (n := i32 ?) -> {rt} ( {raises} ), {h}r := half(300), \
+                         print «{{r holds err}} {{r.err.size}} {{r.err[0].message}}», \
+                         print «{{half(8).value}}»"
+                    ),
+                    "true 1 300 is too big\n4\n",
+                ),
+                (
+                    format!(
+                        "{errors}, half := fn (n := i32 ?) -> i32! ( {raises} ), \
+                         g := fn (n := i32 ?) -> {rt} ( x := try half(n), x + 1 ), {hg}r := g(300), \
+                         print «{{g(8).value}} {{r holds err}} {{r.err.size}} {{r.err[0].message}}»"
+                    ),
+                    "5 true 2 300 is too big\n",
+                ),
+                (
+                    format!(
+                        "{errors}, g := fn (n := i32 ?) -> {rt} \
+                         ( if n % 2 == 1 ( return error.odd «not even» ), n / 2 ), \
+                         {g}print «{{g(8).value}} {{g(7).err[0].message}}»"
+                    ),
+                    "4 not even\n",
+                ),
+                (
+                    format!(
+                        "half := fn (n := i32 ?) -> i32! ( n / 2 ), t := type {rt}, \
+                         g := fn (n := i32 ?) -> t ( x := try half(n), x + 1 ), \
+                         {hg}print «{{g(8).value}}»"
+                    ),
+                    "5\n",
+                ),
+            ]);
+        }
+    }
+    cases.extend([
+        ("f := fn () -> mut own @i32 ( (alloc 1 of i32 5).value ), p := f(), p@".to_owned(), "5\n"),
+        (
+            "pp := type @i32, f := fn () -> mut own pp ( (alloc 1 of i32 5).value ), p := f(), \
+             print «{p@}», free p"
+                .to_owned(),
+            "5\n",
+        ),
+    ]);
     assert_runs(&cases);
-    let src = "f := fn () -> mut @i32 ( (alloc 1 of i32 5).value ), 0";
-    let (code, stdout, stderr) = run_line(src);
-    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
-    assert!(
-        stderr.contains("this function hands on a value it made: write `-> mut own @i32`"),
-        "{src}: stderr: {stderr}"
-    );
+    // The refusal names a spelling the parse takes: `own` right before the pointer, which a
+    // result reaching it through a name has it written out for.
+    let made = "this function hands on a value it made";
+    for (src, want) in [
+        ("f := fn () -> mut @i32 ( (alloc 1 of i32 5).value ), 0", "write `-> mut own @i32`"),
+        ("mk := fn () -> mut @i32! ( try alloc 1 of i32 5 ), 0", "write `-> (own @i32)!`"),
+        (
+            "pp := type @i32, f := fn () -> mut pp ( (alloc 1 of i32 5).value ), 0",
+            "write `-> mut own pp`",
+        ),
+        (
+            "pp := type mut @i32, f := fn () -> pp ( (alloc 1 of i32 5).value ), 0",
+            "write it out, `-> mut own @T`, `T` the type it points to",
+        ),
+        (
+            "t := type ( a := pub mut @i32 ?, b := pub u8 ? ), x := i32 1, v := t(&x, 2), \
+             f := fn () -> v.a.type ( (alloc 1 of i32 5).value ), 0",
+            "write it out, `-> pub mut own @T`, `T` the type it points to",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(made) && stderr.contains(want), "{src}: stderr: {stderr}");
+    }
 }
 
 /// What a number type's lower rank leaves refused: an `if` arm the type cannot hold, a type a
