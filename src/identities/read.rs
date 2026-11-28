@@ -333,6 +333,17 @@ pub unsafe fn place_kind(types: &Core, t: DyadPtr) -> Read {
     }
 }
 
+/// The type identity `t` is, read through its top relation node: `mut i32` is laid out, ended and
+/// read as `i32`, and only a relation's own check asks the node (›A type's attributes are one
+/// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]); `offset` and
+/// `static` say where a place lies, which its holder reads. `None` where `t` is no type identity.
+///
+/// # Safety
+/// `t` must be null or a valid dyad from the store.
+pub(crate) unsafe fn type_under(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
+    super::type_identity_of(types, t).map(|t| super::gate::under(t))
+}
+
 /// What a place of `t` reads as and how many bytes it takes, or `None` when no place of
 /// `t` can exist. The allocation side of `read_kind`: a read of a place must agree with
 /// its allocation, or two frame slots overlap and no read-side check can catch it.
@@ -340,7 +351,7 @@ pub unsafe fn place_kind(types: &Core, t: DyadPtr) -> Read {
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
-    let t = super::type_identity_of(types, t)?;
+    let t = type_under(types, t)?;
     let kind = meta::kind_of(t)?;
     if meta::value_is_node(t, types.fn_type) {
         return Some((Read::Container(t), 8));
@@ -377,7 +388,7 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
 pub unsafe fn place_align(types: &Core, t: DyadPtr) -> usize {
     match place_layout(types, t) {
         Some((Read::Scalar(nt), _)) => nt.bytes(),
-        Some((Read::Aggregate, _)) => meta::record_align_of(types.through(t)),
+        Some((Read::Aggregate, _)) => type_under(types, t).map_or(8, |t| meta::record_align_of(t)),
         _ => 8,
     }
 }
@@ -446,7 +457,7 @@ pub unsafe fn carry_of(types: &Core, t: DyadPtr) -> Option<Carry> {
         }
         (Read::Rational, width) => Some(Carry::Bytes(width)),
         (Read::Aggregate, width) => {
-            let t = super::type_identity_of(types, t)?;
+            let t = type_under(types, t)?;
             (!meta::record_body_of(t).is_null()).then_some(Carry::Bytes(width))
         }
         _ => None,

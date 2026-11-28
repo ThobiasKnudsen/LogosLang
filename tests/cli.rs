@@ -14219,6 +14219,48 @@ fn a_gated_value_nobody_names_keeps_its_gate_where_it_lands() {
     }
 }
 
+/// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+/// none‹ [[R381]]: a result type a relation marks is laid out, carried and ended as the type it
+/// marks, so a call gives what its body gives, its `.type` keeps the relation, and a name it
+/// lands in takes none. On both tiers.
+#[test]
+fn a_result_type_a_relation_marks_gives_what_its_body_gives() {
+    let pt = "pt := type ( a := pub mut i32 ?, b := pub mut i32 ? )";
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static pub fn () -> void ( print «freed {self.n}» ) )";
+    let mut cases = Vec::new();
+    for c in ["", "f.compile(), "] {
+        cases.extend([
+            (
+                format!("f := fn () -> mut i32 ( 3 ), {c}y := f(), print «{{f()}} {{y}} {{y.type}} {{f().type}}»"),
+                "3 3 i32 mut i32\n",
+            ),
+            (format!("f := fn () -> pub i32 ( 3 + 4 ), {c}print «{{f()}}»"), "7\n"),
+            (format!("f := fn () -> mut f64 ( 2.5 ), {c}y := f(), print «{{y + 1.0}}»"), "3.5\n"),
+            (format!("t := type pub i32, f := fn () -> t ( 5 ), {c}print «{{f()}}»"), "5\n"),
+            (format!("{pt}, f := fn () -> mut pt ( pt(1, 2) ), {c}r := f(), print «{{r.a}} {{r.b}}»"), "1 2\n"),
+            (
+                format!("f := fn (n := i32 ?) -> mut i32 ( if n > 0 ( return 7 ), 2 ), {c}print «{{f(5)}} {{f(0)}}»"),
+                "7 2\n",
+            ),
+            (format!("f := fn () -> mut i32! ( 3 ), {c}x := try f(), print «{{x}}»"), "3\n"),
+            (format!("{bag}, f := fn () -> mut bag ( bag(1) ), {c}print «{{f().n}}»"), "1\nfreed 1\n"),
+        ]);
+    }
+    cases.push((
+        "f := fn () -> mut own @i32 ( (alloc 1 of i32 5).value ), p := f(), p@".to_owned(),
+        "5\n",
+    ));
+    assert_runs(&cases);
+    let src = "f := fn () -> mut @i32 ( (alloc 1 of i32 5).value ), 0";
+    let (code, stdout, stderr) = run_line(src);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+    assert!(
+        stderr.contains("this function hands on a value it made: write `-> mut own @i32`"),
+        "{src}: stderr: {stderr}"
+    );
+}
+
 /// What a number type's lower rank leaves refused: an `if` arm the type cannot hold, a type a
 /// `-` subtracts from (›`-` negates where a space stands before it and none after, or no value
 /// stands to its left; any other `-` subtracts‹ [[R157]]), a bracket read through `.`, a type

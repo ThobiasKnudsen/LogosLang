@@ -390,9 +390,18 @@ unsafe fn check_handed(
         (Some(false), Some(_)) if owns => Err(ParseError::OwnResultBorrows),
         (Some(false), None) if owns => Err(ParseError::RunReturnBorrows),
         (Some(true), Some(text)) if !owns => {
+            // `own` stands right before the pointer, after the relations written over it.
+            let own = |t: &str| match t.find('@') {
+                Some(at) => format!("{}own {}", &t[..at], &t[at..]),
+                None => format!("own {t}"),
+            };
             let owning = match text.trim().strip_suffix('!').filter(|_| fallible.is_some()) {
-                Some(value) => format!("(own {})!", value.trim()),
-                None => format!("own {text}"),
+                Some(value) => {
+                    let value = value.trim();
+                    let bare = value.strip_prefix('(').and_then(|v| v.strip_suffix(')'));
+                    format!("({})!", own(bare.unwrap_or(value).trim()))
+                }
+                None => own(text),
             };
             Err(ParseError::HandsOnMade(owning))
         }
@@ -978,8 +987,13 @@ impl<'a> Parser<'a> {
         self.cx.scopes.push_barrier();
         self.cx.scopes.push(scope);
         self.cx.runtime_depth += 1;
-        // A `void!` body gives nothing, as a `void` one, and its end fills `value`.
+        // The body's value lands in the type the result's relations mark; the node keeps them for
+        // a call's `.type`.
         // SAFETY: `output` is a type node from the store.
+        let output =
+            unsafe { crate::identities::read::type_under(self.types, output) }.unwrap_or(output);
+        // A `void!` body gives nothing, as a `void` one, and its end fills `value`.
+        // SAFETY: as above.
         let filled_at_end = unsafe { crate::identities::union::void_value_of(self.types, output) };
         let gives_nothing = output == self.types.void_ || filled_at_end.is_some();
         let value = if gives_nothing { BlockValue::Void } else { BlockValue::Returned };
