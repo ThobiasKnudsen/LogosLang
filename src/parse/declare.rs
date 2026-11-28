@@ -274,8 +274,9 @@ impl<'a> Parser<'a> {
 
     /// `binding`, a member of the type `scope` is a scope of, entered under `spelling` there and
     /// checked against its siblings alone: in a type body, every member its fields' scope and its
-    /// own scope hold (›Members are dot-only; strictness has no exceptions‹ [[R336]]). A failure
-    /// is reported at `at`.
+    /// own scope hold, which are one scope's declarations (›Name resolution: a bare name is the
+    /// innermost declaration of its spelling, each leading dot skips one more outward, and a
+    /// spelling is declared again only in another scope‹ [[R335]]). A failure is reported at `at`.
     pub(super) fn declare_member(
         &mut self,
         scope: DyadPtr,
@@ -288,9 +289,8 @@ impl<'a> Parser<'a> {
             _ => vec![scope],
         };
         // SAFETY: the caller hands a binding dyad from the store.
-        let declared = unsafe {
-            self.cx.scopes.declare_member(self.trie, spelling, binding, scope, &siblings)
-        };
+        let declared =
+            unsafe { self.cx.scopes.declare_in(self.trie, spelling, binding, scope, &siblings) };
         if let Err(e) = declared {
             self.cx.pos = at;
             return Err(ParseError::Resolve(e));
@@ -298,16 +298,28 @@ impl<'a> Parser<'a> {
         Ok(binding)
     }
 
-    /// Enter a minted binding under its spelling in the open scope; a failure is reported
-    /// at `at`.
+    /// Enter a minted binding under its spelling in the open scope, refused where the spelling is
+    /// live there; a line of a function's body is checked against its parameters too, as one
+    /// scope with them: stand-in for Question 387. A failure is reported at `at`.
     pub(crate) fn enter_binding(
         &mut self,
         spelling: &str,
         binding: DyadPtr,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
+        let scopes = &self.cx.scopes;
+        let scope = scopes.current().expect("declare needs an open scope");
+        let params = self
+            .cx
+            .frames
+            .last()
+            .filter(|f| scopes.depth() == f.below + 2)
+            .and_then(|f| scopes.open.get(f.below).copied());
+        let siblings: Vec<DyadPtr> = std::iter::once(scope).chain(params).collect();
         // SAFETY: the caller hands a binding dyad from the store.
-        if let Err(e) = unsafe { self.cx.scopes.declare(self.trie, spelling, binding) } {
+        let declared =
+            unsafe { self.cx.scopes.declare_in(self.trie, spelling, binding, scope, &siblings) };
+        if let Err(e) = declared {
             self.cx.pos = at;
             return Err(ParseError::Resolve(e));
         }
@@ -324,7 +336,7 @@ impl<'a> Parser<'a> {
         let scope = self.cx.scopes.current().expect("declare needs an open scope");
         let binding = self.mint_binding(identity, scope, name.as_bytes());
         // SAFETY: `binding` was minted by `Binding::alloc` just above.
-        if let Err(e) = unsafe { self.cx.scopes.declare_field(self.trie, name, binding) } {
+        if let Err(e) = unsafe { self.cx.scopes.declare(self.trie, name, binding) } {
             self.cx.pos = at;
             return Err(ParseError::Resolve(e));
         }
@@ -877,7 +889,7 @@ impl<'a> Parser<'a> {
             scope.push(crate::identities::meta::record_scope_of(t));
             let fields =
                 crate::identities::array::items(crate::identities::meta::record_fields_of(t));
-            scope.resolve_member(self.trie, name).ok().filter(|r| fields.contains(&r.identity))
+            scope.resolve(self.trie, name).ok().filter(|r| fields.contains(&r.identity))
         };
         if !parent.is_null() && Binding::has_ended_path(parent) {
             let dead = match &field {
@@ -1202,9 +1214,8 @@ impl<'a> Parser<'a> {
         // declines.
         let Some(tok) = tape.at(-1).copied() else {
             return Ok(Constructed::Decline);
-        };
-        // Copied out: the cell's text is independent of the `&mut self` the
-        // declaration and value parse need.
+        }; // Copied out: the cell's text is independent of the `&mut self` the
+           // declaration and value parse need.
         let (name, pattern): (String, bool) = if tok.constructed {
             // SAFETY: a constructed cell holds a node from the store; a `regex` node's value
             // is a text blob.
