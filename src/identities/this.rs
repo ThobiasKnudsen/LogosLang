@@ -209,6 +209,21 @@ pub(crate) unsafe fn empty_node(store: &mut Store, ty: DyadPtr) -> DyadPtr {
     store.alloc_words(ty, &slots)
 }
 
+/// The new node `tape[0].type = T` makes of `ty`, for the parse to fill (›A type body describes
+/// one level‹ [[R222]]): [`empty_node`] for a type whose values are nodes, a type with nothing in
+/// it for a type whose values are types; `None` for any other type, whose new node no rule says
+/// yet.
+///
+/// # Safety
+/// `ty` must be null or a valid dyad from the store.
+pub(crate) unsafe fn fresh_node(store: &mut Store, types: &Core, ty: DyadPtr) -> Option<DyadPtr> {
+    if meta::is_record_type(ty) && !is_plain(types, ty) {
+        return Some(empty_node(store, ty));
+    }
+    (!ty.is_null() && meta::kind_of(ty) == Some(meta::TYPEREC_TAG))
+        .then(|| super::type_mod::empty(store, types, ty))
+}
+
 /// Whether a field of `ty` holds a node itself, a `type`, a `dyad` or text, as its value.
 ///
 /// # Safety
@@ -519,11 +534,15 @@ pub(crate) unsafe fn build_named_write(
 }
 
 /// The index among `ty`'s fields of the one spelled `name` and its binding, resolved in the
-/// type's own scope as a parse's field is resolved where the type is known.
+/// type's own scope as a parse's field is resolved where the type is known; a type with no
+/// record of fields, such as `type`, has none.
 ///
 /// # Safety
-/// `ty` must be a record type from the store.
+/// `ty` must be a valid dyad from the store.
 unsafe fn field_named(rt: &Runtime, ty: DyadPtr, name: &str) -> Option<(usize, DyadPtr)> {
+    if !meta::is_record_type(ty) {
+        return None;
+    }
     let mut scope = crate::parse::ScopeStack::new();
     scope.push(meta::record_scope_of(ty));
     let found = scope.resolve_member(rt.index()?, name).ok().filter(|r| r.matched == name.len())?;

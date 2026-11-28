@@ -948,10 +948,41 @@ fn a_parse_that_stamps_a_chosen_type_refuses_what_that_type_cannot_take() {
         (format!("{missing}, x := i32 4, q x"), "has no field `w`"),
         (format!("{narrow}, x := i64 4, q x"), "these types do not match"),
         (format!("{}, x := i32 4, q x", stamp("3")), "`tape[0].type = T` takes a type"),
-        (format!("{}, x := i32 4, q x", stamp("i32")), "with a `run` or a `parse` of its own"),
+        (format!("{}, x := i32 4, q x", stamp("i32")), "and of no other type yet"),
+        (format!("{}, q 1", stamp("type, tape[0].size_bytes = 4")), "has no field `size_bytes`"),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
+#[test]
+fn a_parse_stamps_its_node_with_type_and_makes_a_type_with_nothing_in_it() {
+    let mk =
+        "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+              parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = type, \
+              tape.is_constructed[0] = true, tape.remove(1) ) )";
+    let size = "fn () -> u64 ( t := type mk ( a := pub i32 ? ), t.size_bytes )";
+    let typed = "fn () -> bool ( t := type mk ( a := pub i32 ? ), t.type == type )";
+    for (src, want) in [
+        (
+            format!(
+                "{mk}, t := type mk ( a := pub i32 ?, b := pub u8 ? ), \
+                 print «{{t.size_bytes}} {{t.type == type}}»"
+            ),
+            "0 true",
+        ),
+        (
+            format!("{mk}, a := type mk 1, b := type mk 2, print «{{a == b}} {{a == a}}»"),
+            "false true",
+        ),
+        (format!("{mk}, f := {size}, f()"), "0"),
+        (format!("{mk}, f := {size}, f.compile(), f()"), "0"),
+        (format!("{mk}, f := {typed}, f()"), "true"),
+        (format!("{mk}, f := {typed}, f.compile(), f()"), "true"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
     }
 }
 
@@ -13310,7 +13341,7 @@ fn a_parse_stamps_its_own_cell_before_it_writes_a_field() {
         (
             "r := type ( n := u64 ? ), q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
              tape[0].type = r, tape.is_constructed[0] = true ) ), q",
-            "with a `run` or a `parse` of its own",
+            "and of no other type yet",
         ),
         (
             "q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
