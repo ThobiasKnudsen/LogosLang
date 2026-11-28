@@ -248,6 +248,10 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::EmptySpelling => {
             "a declared spelling must not be empty: no text could ever lex as it".into()
         }
+        ParseError::NotAName(spelling) => format!(
+            "`{spelling}` cannot stand left of `:=`: a declaration's left side is a bare name, or a \
+             spelling of other characters quoted as `lex «…»`"
+        ),
         ParseError::StrayInterpolationClose => {
             "this `}` closes no `{`: write `\\}` to print a brace".into()
         }
@@ -713,6 +717,11 @@ pub(crate) fn resolve_message(e: &ResolveError) -> String {
         ResolveError::Unbuilt(n) => {
             format!("`{n}` is used inside its own declaration, before its value is built")
         }
+        ResolveError::ReadAbove(n) => format!(
+            "`{n}` is read above this line, in this scope, as the `{n}` further out, and the seed \
+             does not yet let a name be read above its declaration: declare `{n}` above that \
+             read, or give this one another name"
+        ),
         ResolveError::Tied => {
             "two spellings match here with the same lex_rank; give one of them a higher lex_rank"
                 .into()

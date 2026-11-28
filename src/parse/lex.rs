@@ -248,6 +248,7 @@ impl<'a> Parser<'a> {
             }
             cell
         };
+        self.note_read(&cell);
         // A place holding a node is read by the pass wherever it stands as an operand, and the
         // read is honest only if everything parsed before it has run; so where parse order is
         // run order, its cell is the point the pass runs to. A box, `type ?` or `dyad ?`, is
@@ -314,7 +315,7 @@ impl<'a> Parser<'a> {
         if cell.constructed || cell.is_fresh(types) || !cell.binding(types).is_null() {
             return None;
         }
-        let named = self.cx.scopes.resolve(self.trie, cell.spelling()).ok()?;
+        let named = self.cx.scopes.resolve_written(self.trie, cell.spelling()).ok()?;
         if named.matched != cell.len || named.binding.is_null() {
             return None;
         }
@@ -496,6 +497,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The name `cell` lexed to is noted in every open scope inside the one that declares it
+    /// ([`ScopeStack::note_read`]): stand-in for #356.
+    fn note_read(&mut self, cell: &Cell) {
+        let binding = cell.binding(self.types);
+        if binding.is_null() {
+            return;
+        }
+        // SAFETY: a cell's binding is a binding dyad from the store.
+        let scope = unsafe { Binding::read(binding).scope };
+        self.cx.scopes.note_read(cell.spelling().trim_start_matches('.'), scope, cell.start);
+    }
+
     /// A name whose `:=` is still driving its value: its binding has no node yet and is
     /// no storage, so a use of it would read nothing.
     fn unbuilt(&self, cell: &Cell) -> bool {
@@ -530,9 +543,30 @@ impl<'a> Parser<'a> {
     /// [`token`] at `pos` in the source.
     pub(super) fn token_at(&mut self, pos: usize, fresh: bool) -> Result<Resolved, ParseError> {
         let source = self.cx.source;
-        token(&self.cx.scopes, self.trie, &source[pos..], fresh, Left::Value)
+        let left = self.left_in_source(pos, Left::Value);
+        token(&self.cx.scopes, self.trie, &source[pos..], fresh, left)
             .map(|(r, _)| r)
             .map_err(|e| self.lex_error(pos, e))
+    }
+
+    /// What stands left of the token at `pos`, for a lookup in the source with no cells to ask:
+    /// a `.` after a space, an opener, a `,` or nothing stands where no value does and skips one
+    /// declaration of the name after it, as [`lex_token`] reads it (›Name resolution: a bare name
+    /// is the innermost declaration of its spelling, each leading dot skips one more outward, and
+    /// a spelling is declared again only in another scope‹ [[R335]]); any other token is read
+    /// as `otherwise` says.
+    fn left_in_source(&self, pos: usize, otherwise: Left) -> Left {
+        let bytes = self.cx.source.as_bytes();
+        if bytes.get(pos) != Some(&b'.') {
+            return otherwise;
+        }
+        match pos.checked_sub(1).map(|p| bytes[p]) {
+            None => Left::Nothing,
+            Some(b) if b.is_ascii_whitespace() || matches!(b, b'(' | b'[' | b'{' | b',') => {
+                Left::Nothing
+            }
+            Some(_) => otherwise,
+        }
     }
 
     /// A token that did not lex: an unclosed `«` or `{` is reported where it stands, `base`
@@ -570,8 +604,8 @@ impl<'a> Parser<'a> {
         if self.cx.pos >= source.len() {
             return None;
         }
-        let (r, _) =
-            token(&self.cx.scopes, self.trie, &source[self.cx.pos..], false, Left::Value).ok()?;
+        let left = self.left_in_source(self.cx.pos, Left::Value);
+        let (r, _) = token(&self.cx.scopes, self.trie, &source[self.cx.pos..], false, left).ok()?;
         Some((r.identity, r.matched))
     }
 
@@ -684,7 +718,11 @@ impl<'a> Parser<'a> {
         if no_spelling(rest) {
             return None;
         }
-        let left = if self.cx.member_asleep { Left::Member } else { Left::Value };
+        let left = if self.cx.member_asleep {
+            Left::Member
+        } else {
+            self.left_in_source(start, Left::Value)
+        };
         let (r, _) = token(&self.cx.scopes, self.trie, rest, true, left).ok()?;
         self.cx.pos = start + r.matched;
         Some((start, r.matched, r.fresh))

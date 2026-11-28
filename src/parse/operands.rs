@@ -1060,7 +1060,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 (unsafe { b.names(cell.dyad) }, cell.dyad, b.scope)
             } else {
-                let r = match self.cx.scopes.resolve(self.trie, cell.spelling()) {
+                let r = match self.cx.scopes.resolve_written(self.trie, cell.spelling()) {
                     Ok(r) => r,
                     Err(e) => {
                         self.cx.pos = cell.start;

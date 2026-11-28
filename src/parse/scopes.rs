@@ -68,6 +68,8 @@ pub enum ResolveError {
     Dead(String),
     /// Declared, but its `:=` is still driving its value: the node does not exist yet.
     Unbuilt(String),
+    /// A declaration below a use, in its scope, that read the spelling further out.
+    ReadAbove(String),
     /// Two spellings of equal `lex_rank` match the same length: an
     /// inconsistency in the definitions, never a pick by declaration order.
     Tied,
@@ -173,6 +175,9 @@ pub struct ScopeStack {
     /// Stack depths where a body that runs again or later begins; `move`/`free`
     /// of a name declared below one is refused (DESIGN ›Memory and concurrency‹).
     barriers: Vec<usize>,
+    /// Per open scope, each spelling a use inside it read from a scope further out: where the
+    /// first such use stands, and whether one stands anywhere else: stand-in for #356.
+    read_outward: HashMap<DyadPtr, HashMap<String, (usize, bool)>>,
 }
 
 impl Default for ScopeStack {
@@ -189,6 +194,7 @@ impl ScopeStack {
             journal: Vec::new(),
             pending: Vec::new(),
             barriers: Vec::new(),
+            read_outward: HashMap::new(),
         }
     }
 
@@ -211,6 +217,7 @@ impl ScopeStack {
     pub fn pop(&mut self) -> Option<DyadPtr> {
         let s = self.open.pop()?;
         self.set.remove(&s);
+        self.read_outward.remove(&s);
         // SAFETY: every pending binding is a binding dyad from the store.
         self.pending.retain(|p| unsafe { Binding::read(p.binding).scope } != s);
         Some(s)
@@ -378,23 +385,20 @@ impl ScopeStack {
             if m.matched == 0 || cuts_word || spans_path || (fresh && !include_fresh) {
                 continue;
             }
-            // At the frontier "range covers the point" is exactly "not dead". The spelling's
-            // declarations are one per open scope, innermost first, and `skip` passes over as
-            // many. Two in one scope are the spelling's two identities, and what stands left of
-            // it picks one.
-            let live = || {
-                m.bindings
-                    .iter()
-                    .copied()
-                    .filter(|&r| self.is_open(fields(r).scope) && !fields(r).is_dead())
-            };
+            // A declaration's range is its whole scope, so a dead one still holds its scope's
+            // level, and gives way only to the declaration its scope makes again after it. The
+            // levels are the open scopes that declare the spelling, innermost first, and `skip`
+            // passes over as many. Two live in one scope are the spelling's two identities, and
+            // what stands left of it picks one.
+            let open = || m.bindings.iter().copied().filter(|&r| self.is_open(fields(r).scope));
             let mut levels: Vec<usize> =
-                live().filter_map(|r| self.position(fields(r).scope)).collect();
+                open().filter_map(|r| self.position(fields(r).scope)).collect();
             levels.sort_unstable_by(|a, b| b.cmp(a));
             levels.dedup();
             let level = levels.get(skip).copied();
-            let twins: Vec<DyadPtr> = live()
+            let twins: Vec<DyadPtr> = open()
                 .filter(|&r| level.is_some() && self.position(fields(r).scope) == level)
+                .filter(|&r| !fields(r).is_dead())
                 .collect();
             let binding = match twins[..] {
                 [] => None,
@@ -415,10 +419,10 @@ impl ScopeStack {
             };
             let Some(binding) = binding else {
                 let spelling = text[..m.matched].to_string();
-                if !levels.is_empty() {
-                    why_none = Some(ResolveError::NothingOutward(spelling));
-                } else if m.bindings.iter().any(|&r| self.is_open(fields(r).scope)) {
+                if level.is_some() {
                     why_none = Some(ResolveError::Dead(spelling));
+                } else if !levels.is_empty() {
+                    why_none = Some(ResolveError::NothingOutward(spelling));
                 } else if why_none.is_none() {
                     why_none = Some(ResolveError::OutOfScope(spelling));
                 }
@@ -513,6 +517,50 @@ impl ScopeStack {
         trie.insert(&key, binding);
         self.journal.push(Journal::Declared { name: key, scope });
         self.pending.push(Pending { binding, endpoint: Endpoint::Start });
+    }
+
+    /// A use at `at` read `spelling` from a declaration of `scope`: every open scope inside that
+    /// one notes it, since a declaration of the spelling there, below the use, would be what the
+    /// use reads: stand-in for #356.
+    pub fn note_read(&mut self, spelling: &str, scope: DyadPtr, at: usize) {
+        let Some(from) = self.position(scope) else { return };
+        for &inside in &self.open[from + 1..] {
+            let reads = self.read_outward.entry(inside).or_default();
+            match reads.get_mut(spelling) {
+                Some((first, elsewhere)) => *elsewhere |= *first != at,
+                None => {
+                    reads.insert(spelling.to_string(), (at, false));
+                }
+            }
+        }
+    }
+
+    /// Whether a declaration of `name` into `scope`, written at `at`, stands below a use in that
+    /// scope that read the spelling further out, none of `siblings`, the scopes it is checked
+    /// against as one, declaring it already: the seed sees a name only below its declaration, so
+    /// the use would change what it reads: stand-in for #356.
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store.
+    pub unsafe fn read_above(
+        &self,
+        trie: &RegexTrie,
+        name: &str,
+        binding: DyadPtr,
+        scope: DyadPtr,
+        siblings: &[DyadPtr],
+        at: usize,
+    ) -> bool {
+        let Some(&(first, elsewhere)) = self.read_outward.get(&scope).and_then(|r| r.get(name))
+        else {
+            return false;
+        };
+        // SAFETY: the caller's contract, and every pointer the trie stores is a binding dyad.
+        let key = unsafe { Binding::read(binding) }.key(name);
+        let declared = trie.bindings_for_key(&key).is_some_and(|b| {
+            b.iter().any(|&r| siblings.contains(&unsafe { Binding::read(r) }.scope))
+        });
+        (first != at || elsewhere) && !declared
     }
 
     /// The live binding of one of `scopes` that a declaration of `name`, keyed as `binding`'s

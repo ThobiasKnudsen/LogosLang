@@ -232,6 +232,9 @@ pub enum ParseError {
     CategoryApart(Box<String>),
     /// `lex «» := …`: a spelling of no text, which no lex could ever match.
     EmptySpelling,
+    /// `+ := …` or `.x := …`: left of `:=` stands neither a name nor a quoted spelling; carries
+    /// what stands there.
+    NotAName(Box<String>),
     /// A `}` in a `print` quote with no `{` before it.
     StrayInterpolationClose,
     /// `tape.insert(k, …)` was handed something that is not a tape: `insert`

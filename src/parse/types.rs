@@ -629,7 +629,16 @@ impl<'a> Parser<'a> {
         );
         let scope = self.cx.scopes.current().expect("a type's line is declared in its scope");
         let binding = self.mint_binding(line, scope, name.as_bytes());
-        bindings.push(self.declare_member(scope, name, binding, at)?);
+        // No program text wrote it, so no line stands above it: a member's type read before it
+        // is declared reads an outer spelling.
+        // SAFETY: `binding` was minted by `Binding::alloc` just above.
+        let declared =
+            unsafe { self.cx.scopes.declare_in(self.trie, name, binding, scope, &[scope]) };
+        if let Err(e) = declared {
+            self.cx.pos = at;
+            return Err(ParseError::Resolve(e));
+        }
+        bindings.push(binding);
         lines.push(line);
         Ok(())
     }
@@ -803,7 +812,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
             }
-            let (start, len) = self.lex_spelling().ok_or(ParseError::ExpectedField)?;
+            let (start, len, fresh) = self.lex_spelling_fresh().ok_or(ParseError::ExpectedField)?;
             // `self.cx.source` is `&'a str` (Copy), so the slice is independent
             // of the `&mut self` needed below.
             let source = self.cx.source;
@@ -811,6 +820,9 @@ impl<'a> Parser<'a> {
             if list == FieldList::Members && name == crate::identities::union::TAG_LINE {
                 self.cx.pos = start;
                 return Err(ParseError::UnionMemberTag);
+            }
+            if matches!(self.peek_token(), Some((id, _)) if id == self.types.declare_tok) {
+                self.refuse_unnamed(name, fresh, start)?;
             }
             let word = self.cx.scopes.resolve(self.trie, name).ok().map(|r| r.identity);
             // A gate word gates a value, so none stands where a line's name does.
@@ -889,6 +901,16 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
+            // The binding is the name's home from its `:=`, so on its own line the name is the
+            // innermost of its spelling, and `.name` the one outside (›An unknown spelling is a
+            // node of type `unknown_name`; `:=` makes the binding, and the node comes with the
+            // value‹ [[R251]]).
+            let binding = self.mint_binding(std::ptr::null_mut(), scope, name.as_bytes());
+            if list == FieldList::Parameters {
+                self.enter_binding(name, binding, start)?;
+            } else {
+                self.declare_member(scope, name, binding, start)?;
+            }
             // `name := T ?` declares the field's type through the hole `?` built, and so does
             // `name := T`. A default, `size := u64 0`, is a constant: the field's dyad is that
             // value, and each new node starts with it in the field's slot.
@@ -961,14 +983,8 @@ impl<'a> Parser<'a> {
                 declared,
                 default,
             );
-            // The field's name is not stored on the record: declaring it puts
-            // a binding in the one name index (DESIGN ›Name resolution is scope-filtered‹).
-            let binding = self.mint_binding(field, scope, name.as_bytes());
-            if list == FieldList::Parameters {
-                self.enter_binding(name, binding, start)?;
-            } else {
-                self.declare_member(scope, name, binding, start)?;
-            }
+            // SAFETY: `binding` was minted above; `field` is the place just built.
+            unsafe { Binding::set_dyad(binding, field) };
             // SAFETY: `gates` came from this store.
             let public = unsafe { gate::words_of(gates) }.contains(&self.types.pub_);
             if public && list == FieldList::Parameters {

@@ -13269,6 +13269,175 @@ fn a_bare_name_is_the_innermost_declaration_and_a_dot_skips_one() {
     }
 }
 
+/// Each program run as written and with `f` compiled before its last call, `, f(`, prints `out`.
+fn assert_both_tiers(cases: &[(&str, &str)]) {
+    for &(src, out) in cases {
+        let call =
+            src.rfind(", f(").unwrap_or_else(|| panic!("{src}: no `, f(` to compile before"));
+        let compiled = format!("{}, f.compile(){}", &src[..call], &src[call..]);
+        for src in [src.to_string(), compiled] {
+            assert_eq!(run_line(&src), (Some(0), format!("{out}\n"), String::new()), "{src}");
+        }
+    }
+}
+
+/// Each program prints `out`.
+fn assert_prints(cases: &[(&str, &str)]) {
+    for &(src, out) in cases {
+        assert_eq!(run_line(src), (Some(0), format!("{out}\n"), String::new()), "{src}");
+    }
+}
+
+/// Each program is refused with an error that holds `expect`.
+fn assert_refused(cases: &[(&str, &str)]) {
+    for &(src, expect) in cases {
+        let (code, _, stderr) = run_line(src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(expect), "{src}: stderr: {stderr}");
+    }
+}
+
+#[test]
+fn a_dead_inner_name_holds_its_level_and_a_name_read_in_its_own_declaration_is_refused() {
+    assert_refused(&[
+        (
+            "x := i32 1, f := fn () -> i32 ( x := mut i32 2, free x, x ), f()",
+            "1:57: error: `x` is dead here",
+        ),
+        (
+            "x := i32 1, f := fn () -> i32 ( x := mut i32 2, free x, x ), f.compile(), f()",
+            "1:57: error: `x` is dead here",
+        ),
+        ("x := i32 1, ( x := mut i32 2, free x, print «{x}» )", "1:47: error: `x` is dead here"),
+        (
+            "a := try alloc 1 of i32 7, ( a := try alloc 1 of i32 8, b := move a, print «{a@}» )",
+            "1:78: error: `a` is dead here",
+        ),
+        (
+            "x := i32 1, f := fn () -> i32 ( x := i32 x + 1, x ), f()",
+            "1:42: error: `x` is used inside its own declaration, before its value is built",
+        ),
+        (
+            "x := i32 1, f := fn () -> i32 ( x := i32 x + 1, x ), f.compile(), f()",
+            "1:42: error: `x` is used inside its own declaration, before its value is built",
+        ),
+        (
+            "x := i32 1, for i in 0..2 ( x := i32 x + 1, print «{x}» )",
+            "1:38: error: `x` is used inside its own declaration, before its value is built",
+        ),
+    ]);
+    assert_both_tiers(&[
+        ("x := i32 1, f := fn () -> i32 ( x := mut i32 2, free x, .x ), f()", "1"),
+        ("x := i32 1, f := fn () -> i32 ( x := i32 .x + 1, x ), f()", "2"),
+    ]);
+    assert_prints(&[(
+        "x := i32 1, ( x := mut i32 2, free x, x := i32 5, print «{x} {.x}» )",
+        "5 1",
+    )]);
+}
+
+#[test]
+fn a_field_or_a_parameter_spelled_like_an_outer_name_reads_that_name_with_a_dot() {
+    let rect = "texture := type ( w := pub i32 ? ), rect := type ( texture := pub .texture ? ), ";
+    assert_both_tiers(&[
+        (&format!("{rect}f := fn () -> i32 ( r := rect (texture (3)), r.texture.w ), f()"), "3"),
+        ("t := type i32, f := fn (t := .t ?) -> i32 ( t ), f(2)", "2"),
+    ]);
+    assert_refused(&[
+        (
+            "texture := type ( w := i32 ? ), rect := type ( texture := texture ? ), print «ok»",
+            "1:59: error: `texture` is used inside its own declaration",
+        ),
+        (
+            "t := type i32, f := fn (t := t ?) -> i32 ( t ), f(2)",
+            "1:30: error: `t` is used inside its own declaration",
+        ),
+    ]);
+}
+
+#[test]
+fn the_left_of_a_declaration_is_a_name_or_a_quoted_spelling() {
+    let not_a_name = |s: &str| format!("`{s}` cannot stand left of `:=`");
+    assert_refused(&[
+        (
+            "x := i32 3, ( x := i32 1, .x := i32 9, print «{x} {.x}» )",
+            &format!("1:27: error: {}", not_a_name(".x")),
+        ),
+        ("x := i32 3, ( .x := i32 1, print «{x}» )", &format!("1:15: error: {}", not_a_name(".x"))),
+        (".x := i32 1, print «{x}»", &format!("1:1: error: {}", not_a_name(".x"))),
+        ("( := i32 1", &format!("1:1: error: {}", not_a_name("("))),
+        (":= := i32 1, print «ok»", &format!("1:1: error: {}", not_a_name(":="))),
+        ("+ := i32 1, print «ok»", &format!("1:1: error: {}", not_a_name("+"))),
+        ("t := type ( + := i32 ? ), print «ok»", &format!("1:13: error: {}", not_a_name("+"))),
+        ("t := type ( .x := i32 ? ), print «ok»", &format!("1:13: error: {}", not_a_name(".x"))),
+        (
+            "x := i32 1, f := fn (.x := i32 ?) -> i32 ( 1 ), f(2)",
+            &format!("1:22: error: {}", not_a_name(".x")),
+        ),
+    ]);
+    assert_prints(&[
+        ("fn := i32 3, fn", "3"),
+        ("true := false, true", "false"),
+        ("i32 := type i64, i32", "i64"),
+        ("lex «+» := i32 1, print «ok»", "ok"),
+        ("$$ := i32 5, $$", "5"),
+    ]);
+}
+
+#[test]
+fn a_leading_dot_stands_where_no_value_does_after_a_word_that_reads_ahead() {
+    assert_both_tiers(&[
+        ("x := i32 1, f := fn () -> i32 ( x := i32 2, return .x ), f()", "1"),
+        ("x := i32 1, f := fn () -> i32 ( x := i32 2, if .x == 1 ( 10 ) else ( 20 ) ), f()", "10"),
+        ("x := i32 1, f := fn () -> i32 ( x := i32 2, x + .x ), f()", "3"),
+    ]);
+    assert_prints(&[
+        ("x := i32 1, ( x := i32 2, if .x == 1 ( print «one» ) else ( print «other» ) )", "one"),
+        ("x := mut i32 0, ( x := i32 5, while .x < 3 ( .x = .x + 1 ), print «{.x}» )", "3"),
+        ("a := try alloc 1 of i32 7, ( a := i32 1, b := move .a, print «{b@}» )", "7"),
+        ("x := i32 1, ( x := i32 2, y := i32 immediate .x, print «{y}» )", "1"),
+        ("print «{*.parse_rank} {+.parse_rank}»", "70.0 60.0"),
+        ("pt := type ( a := pub i32 ? ), m := pt (4), a := i32 9, ( a := i32 1, print «{m.a} {m . a}» )", "4 4"),
+    ]);
+    assert_refused(&[
+        (
+            "a := try alloc 1 of i32 7, ( a := i32 1, free .a ), print «{a}»",
+            "1:61: error: `a` is dead here",
+        ),
+        // A space before the dot leaves no value to its left: `m .a` is two values.
+        (
+            "pt := type ( a := pub i32 ? ), m := pt (4), a := i32 9, ( a := i32 1, m .a )",
+            "1:73: error: expected one expression, found more",
+        ),
+    ]);
+}
+
+// A name is not yet seen above its declaration: stand-in for #356.
+#[test]
+fn a_declaration_below_a_read_of_its_spelling_further_out_is_refused() {
+    let read_above = |at: &str, n: &str| format!("{at}: error: `{n}` is read above this line");
+    assert_refused(&[
+        ("x := i32 1, ( y := i32 x, x := i32 2, print «{y}» )", &read_above("1:27", "x")),
+        ("x := i32 1, f := fn () -> i32 ( y := i32 x, x := i32 2, y ), f()", &read_above("1:45", "x")),
+        ("n := i32 5, ( k := i32 n + 1, n := i32 2, print «{k}» )", &read_above("1:31", "n")),
+        ("n := i32 5, m := { k := pub (i32 n + 1), n := pub i32 2 }, m.k", &read_above("1:42", "n")),
+        ("a := i32 10, m := { f := pub fn () -> i32 ( a ), a := pub i32 1 }, m.f()", &read_above("1:50", "a")),
+        (
+            "n := i32 5, t := type ( k := static pub fn () -> i32 ( n ), n := static pub i32 2 ), t.k()",
+            &read_above("1:61", "n"),
+        ),
+        ("x := i32 1, ( print «{x}», x := i32 2 )", &read_above("1:28", "x")),
+        ("x := i32 1, ( ( print «{x}» ), x := i32 2 )", &read_above("1:32", "x")),
+        ("x := i32 1, i32 := type i64, x", &read_above("1:13", "i32")),
+    ]);
+    assert_prints(&[
+        ("n := i32 5, t := type ( n := static pub i32 2, k := static pub fn () -> i32 ( n ) ), t.k()", "2"),
+        ("x := i32 1, ( x := mut i32 2, free x, y := i32 .x, x := i32 3, print «{x} {y}» )", "3 1"),
+        ("f := fn (n := i32 ?) -> i32 ( free n, n := i32 4, n ), f(1)", "4"),
+        ("i32 := type i64, x := i32 1, x.type", "i64"),
+    ]);
+}
+
 /// ›Name resolution: a bare name is the innermost declaration of its spelling, each leading dot
 /// skips one more outward, and a spelling is declared again only in another scope‹ [[R335]]: a
 /// `static` member's name is read as the spelling it declares, as a field's is, so it may spell a
