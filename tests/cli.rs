@@ -13438,6 +13438,29 @@ fn a_declaration_below_a_read_of_its_spelling_further_out_is_refused() {
     ]);
 }
 
+#[test]
+fn a_member_or_an_inner_declaration_spelled_like_an_outer_name_is_no_read_of_it() {
+    let pt = "x := i32 1, pt := type ( x := pub i32 ? ), ";
+    let h = "h := fn () -> i32 ( 1 ), pt := type ( h := pub static fn () -> i32 ( 7 ) ), ";
+    assert_prints(&[
+        ("a := i32 1, ( m := { a := pub i32 5 }, print «{m.a}», a := i32 2, print «{a}» )", "5\n2"),
+        (&format!("{pt}( v := pt (3), print «{{v.x}}», x := i32 2, print «{{x}}» )"), "3\n2"),
+        (&format!("{h}( v := pt (), n := i32 v.h(), h := i32 2, print «{{n}} {{h}}» )"), "7 2"),
+        (
+            "a := i32 1, m := { a := pub i32 5 }, ( b := i32 m.a, c := i32 a, print «{b} {c}» )",
+            "5 1",
+        ),
+        ("a := i32 1, ( ( a := i32 5 ), a := i32 2, print «{a}» )", "2"),
+        ("x := i32 1, ( y := i32 x, ( x := i32 2 ), print «{y}» )", "1"),
+    ]);
+    assert_both_tiers(&[
+        (&format!("{pt}f := fn () -> i32 ( v := pt (3), y := i32 v.x, x := i32 2, x + y ), f()"), "5"),
+        (&format!("{h}f := fn () -> i32 ( v := pt (), n := i32 v.h(), h := i32 2, n + h ), f()"), "9"),
+        ("a := i32 1, f := fn () -> i32 ( m := { a := pub i32 5 }, b := i32 m.a, a := i32 2, a + b ), f()", "7"),
+        ("a := i32 1, f := fn () -> i32 ( ( a := i32 5 ), a := i32 2, a ), f()", "2"),
+    ]);
+}
+
 /// ›Name resolution: a bare name is the innermost declaration of its spelling, each leading dot
 /// skips one more outward, and a spelling is declared again only in another scope‹ [[R335]]: a
 /// `static` member's name is read as the spelling it declares, as a field's is, so it may spell a

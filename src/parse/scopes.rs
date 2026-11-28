@@ -555,11 +555,13 @@ impl ScopeStack {
         else {
             return false;
         };
-        // SAFETY: the caller's contract, and every pointer the trie stores is a binding dyad.
+        // SAFETY: the caller hands a binding dyad from the store.
         let key = unsafe { Binding::read(binding) }.key(name);
-        let declared = trie.bindings_for_key(&key).is_some_and(|b| {
-            b.iter().any(|&r| siblings.contains(&unsafe { Binding::read(r) }.scope))
-        });
+        // SAFETY: every pointer the trie stores is a binding dyad from the store.
+        let scope_of = |r: DyadPtr| unsafe { Binding::read(r) }.scope;
+        let declared = trie
+            .bindings_for_key(&key)
+            .is_some_and(|b| b.iter().any(|&r| siblings.contains(&scope_of(r))));
         (first != at || elsewhere) && !declared
     }
 

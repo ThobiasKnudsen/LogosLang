@@ -219,6 +219,11 @@ impl<'a> Parser<'a> {
             Some(feed) => feed.in_run_order,
             None => true,
         };
+        let types = self.types;
+        let member = tape
+            .iter_back()
+            .next()
+            .is_some_and(|c| !c.constructed && c.identity(types) == types.dot_);
         let mut cell = if self.cx.feed.is_some() {
             let Some(cell) = self.feed_take() else { return Ok(None) };
             cell
@@ -248,7 +253,10 @@ impl<'a> Parser<'a> {
             }
             cell
         };
-        self.note_read(&cell);
+        // A member's spelling, right of `.`, reads no declaration of the open scopes.
+        if !member {
+            self.note_read(&cell);
+        }
         // A place holding a node is read by the pass wherever it stands as an operand, and the
         // read is honest only if everything parsed before it has run; so where parse order is
         // run order, its cell is the point the pass runs to. A box, `type ?` or `dyad ?`, is
@@ -502,6 +510,13 @@ impl<'a> Parser<'a> {
     fn note_read(&mut self, cell: &Cell) {
         let binding = cell.binding(self.types);
         if binding.is_null() {
+            return;
+        }
+        // The spelling a `:=` right of it declares again is no read of the one further out.
+        let pos = self.cx.pos;
+        let declares = self.peek_token().is_some_and(|(next, _)| next == self.types.declare_tok);
+        self.cx.pos = pos;
+        if declares {
             return;
         }
         // SAFETY: a cell's binding is a binding dyad from the store.
