@@ -757,14 +757,15 @@ fn run_slot(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The pointer replaced and nothing more; the flag is the constructor's line.
+/// The pointer replaced and nothing more: the node is handed back as it is, so a type is a type
+/// with nothing after it; the flag is the constructor's line.
 fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let dyad = rt.run(*ops.add(2))? as DyadPtr;
-        if !(*tape).set_dyad(k, dyad) {
+        if !(*tape).set_dyad(k, dyad, false) {
             return Err(RunError::OffTape);
         }
         rt.stamp(dyad);
@@ -772,7 +773,9 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The cell takes the new node `this::fresh_node` makes of the type.
+/// The cell takes the new node `this::fresh_node` makes of the type, a value of it, so a new node
+/// of `type` is a type held as a value (›`?` is one value, the unknown; `key := T` declares
+/// without a value, and `key := T ?` is refused‹ [[R103]]).
 fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a stamp node from `build_stamp`; its type operand gives a type node or
     // null.
@@ -784,7 +787,7 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let Some(fresh) = super::this::fresh_node(rt.store(), &*types, ty) else {
             return Err(RunError::StampNotANodeType);
         };
-        if !(*tape).set_dyad(k, fresh) {
+        if !(*tape).set_dyad(k, fresh, dyad::ty(fresh) == (*types).type_) {
             return Err(RunError::OffTape);
         }
         rt.restamp(fresh);

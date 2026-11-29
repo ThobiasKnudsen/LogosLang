@@ -966,27 +966,33 @@ fn stamper(ty: &str) -> String {
     )
 }
 
+/// The new node a parse's `tape[0].type = type` makes is a value, so a name holds it with `type`
+/// written first or without it (›`?` is one value, the unknown; `key := T` declares without a
+/// value, and `key := T ?` is refused‹ [[R103]]).
 #[test]
 fn a_parse_stamps_its_node_with_type_and_makes_a_type_with_nothing_in_it() {
     let mk = stamper("type");
-    let size = "fn () -> u64 ( t := type mk ( a := pub i32 ? ), t.size_bytes )";
-    let typed = "fn () -> bool ( t := type mk ( a := pub i32 ? ), t.type == type )";
-    for (src, want) in [
-        (
-            format!(
-                "{mk}, t := type mk ( a := pub i32 ?, b := pub u8 ? ), \
-                 print «{{t.size_bytes}} {{t.type == type}}»"
+    for made in ["type mk", "mk"] {
+        let size = format!("fn () -> u64 ( t := {made} ( a := pub i32 ? ), t.size_bytes )");
+        let typed = format!("fn () -> bool ( t := {made} 1, t.type == type )");
+        for (src, want) in [
+            (
+                format!(
+                    "{mk}, t := {made} ( a := pub i32 ?, b := pub u8 ? ), \
+                     print «{{t.size_bytes}} {{t.type == type}}»"
+                ),
+                "0 true",
             ),
-            "0 true",
-        ),
-        (format!("{mk}, a := type mk 1, print «{{a == a}}»"), "true"),
-        (format!("{mk}, f := {size}, f()"), "0"),
-        (format!("{mk}, f := {size}, f.compile(), f()"), "0"),
-        (format!("{mk}, f := {typed}, f()"), "true"),
-        (format!("{mk}, f := {typed}, f.compile(), f()"), "true"),
-    ] {
-        let (code, stdout, stderr) = run_line(&src);
-        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+            (format!("{mk}, a := {made} 1, print «{{a == a}}»"), "true"),
+            (format!("{mk}, t := {made} 1, v := t (), print «{{v.type == t}}»"), "true"),
+            (format!("{mk}, f := {size}, f()"), "0"),
+            (format!("{mk}, f := {size}, f.compile(), f()"), "0"),
+            (format!("{mk}, f := {typed}, f()"), "true"),
+            (format!("{mk}, f := {typed}, f.compile(), f()"), "true"),
+        ] {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+        }
     }
 }
 
@@ -13842,12 +13848,16 @@ fn a_mut_name_that_holds_a_type_is_written() {
 
 /// ›`?` is one value, the unknown; `key := T ?` declares without a value‹ [[R103]]: a right side
 /// that gives a type, with nothing after it, declares the place `T ?` makes of that type, however
-/// the type is written, for a name, a field and a parameter, on both tiers.
+/// the type is written, a type a parse hands back with `tape[0] = T` among them, for a name, a
+/// field and a parameter, on both tiers.
 #[test]
 fn a_type_a_line_computes_declares_a_place_of_it() {
     let array = "import file «./identities/array.logos»";
     let pick = "pick := fn (n := i32 ?) -> type ( if n == 1 (i64) else (i32) )";
     let k = "k := fn (t := type ?) -> type ( t )";
+    let back = "r := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
+                right, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = i32, \
+                tape.is_constructed[0] = true, tape.remove(1) ) )";
     // The name is an empty place, read only after a write.
     for (src, name) in [
         (format!("{pick}, u := pick(1), u"), "u"),
@@ -13870,6 +13880,10 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
         ("m := hashmap type -> type, m[i32] = i64, x := m[i32], x".into(), "x"),
         ("c := true, x := if c (i32) else (i64), x".into(), "x"),
         ("p := try alloc 1 of mut type ?, p@ = i32, t := p@, t".into(), "t"),
+        ("x := i32, x".into(), "x"),
+        ("f := fn () -> i32 ( x := i32, x ), f.compile(), f()".into(), "x"),
+        (format!("{back}, t := r 1, t"), "t"),
+        (format!("{back}, f := fn () -> i32 ( t := r 1, t ), f.compile(), f()"), "t"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
@@ -13897,6 +13911,7 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
         ("f := fn () -> string ( t := mut «a».type, t = «b», t ), f.compile(), f()".into(), "b"),
         ("a := i32 5, t := mut a.type, t = 3, t + a".into(), "8"),
         ("t := mut type ?, t = i32, x := mut t, x = 7, x".into(), "7"),
+        (format!("{back}, t := mut r 1, t = 5, t.type"), "mut i32"),
         ("x := mut (if true (i32) else (i64)), x = 3, x".into(), "3"),
         ("c := true, x := mut (if c (i32) else (i64)), x = 3, x.type".into(), "mut i32"),
         (
