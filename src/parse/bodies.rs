@@ -2543,12 +2543,9 @@ impl<'a> Parser<'a> {
         }
         let used =
             matches!(value, BlockValue::Used | BlockValue::Body | BlockValue::Condition) && own;
-        // One line, and nothing for the end to run: the line stands for the block's value, so a
-        // `.` reads the line's node (›`x.type` reads the type word of the node a name or an
-        // expression stands for‹ [[R279]]), and what it holds to its end the line the block
-        // stands in holds, unless that line runs it again. The group a `(` landed is still the
-        // scope, which a taker of the bracket reads (›A scope's value is what it evaluates to,
-        // and `return` is an optional early exit from the enclosing function‹ [[R207]]).
+        // One line whose end runs nothing: the block gives its line's value, and the line around it
+        // holds what the block held (›A scope's value is what it evaluates to, and `return` is an
+        // optional early exit from the enclosing function‹ [[R207]]).
         let ends_run = closed.exit.iter().any(ExitItem::held_somewhere);
         let lends = value == BlockValue::Used && own;
         if values > 0 && exprs.len() == 1 && !ends_run && (closed.held.is_empty() || lends) {
