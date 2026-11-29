@@ -68,7 +68,8 @@ pub(crate) const TOKEN_TAG: u8 = 19;
 pub(crate) const CALLABLE_TAG: u8 = 20;
 /// Values are calling-convention identities; the value slot holds the name string node.
 pub(crate) const CONVENTION_TAG: u8 = 21;
-/// Values are `[len: u64][data: @dyad]`, 16 bytes; a list never lives inline in a node.
+/// Values are the seed's growing arrays of `dyad@`, laid out by identities/array.rs; a list never
+/// lives inline in a node.
 pub(crate) const ARRAY_TAG: u8 = 22;
 /// A record type node's record: payload `[scope: @dyad][fields: @dyad][body: @dyad][free: @dyad]
 /// [bracket builder: @dyad][field bindings: @dyad][align: usize]`, 56 bytes, locked at

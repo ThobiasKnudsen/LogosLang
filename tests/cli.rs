@@ -5897,6 +5897,24 @@ fn a_field_of_an_array_is_written_only_through_a_mut_name() {
     assert_eq!((code, stdout.trim()), (Some(0), "2"), "stderr: {stderr}");
 }
 
+/// ›An array expression is a node of `array`, and its run makes the value‹ [[R224]]: an array
+/// not marked `mut` in front is static, its value `ptr` and `size` with no `capacity`.
+#[test]
+fn a_static_array_holds_its_size_and_no_capacity() {
+    let arrays = "import file «./identities/array.logos», ";
+    for (src, printed) in [
+        (format!("{arrays}t := type array i32, print «{{t.size_bytes}}»"), "16"),
+        ("hops := type error, print «{hops.size_bytes}»".to_string(), "16"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    let read = format!("{arrays}a := array i32 [1, 2, 3], a.capacity");
+    let (code, _, stderr) = run_line(&read);
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("unknown name `capacity`"), "stderr: {stderr}");
+}
+
 #[test]
 fn a_write_through_a_pointer_needs_mut_on_every_field_after_the_dereference() {
     let t = |gate: &str| format!("t := type ( n := pub {gate}i64 ? )");
