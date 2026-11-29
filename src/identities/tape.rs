@@ -32,6 +32,8 @@ pub struct TapeIds {
     pub slot_leaf: DyadPtr,
     pub write: DyadPtr,
     pub write_leaf: DyadPtr,
+    /// The leaf of a write of `dyad (type X)` ([`crate::parse::Cell::as_value`]).
+    pub write_value_leaf: DyadPtr,
     /// `tape[0].type = T` for a `T` the parse gets as it runs: `[tape, k, type, op]`, a new
     /// node of that type placed in the cell, the node the parse builds from there.
     pub stamp: DyadPtr,
@@ -148,6 +150,8 @@ pub(super) fn register(
     };
     let (slot, slot_leaf) = read(cx, &["tape", "k"], run_slot);
     let (write, write_leaf) = op(cx, &["tape", "k", "cell", "op"], run_write);
+    let write_value_leaf =
+        callable::mint_native(cx.store, cs.callable, run_write_value, cs.seed_native);
     let (stamp, stamp_leaf) = op(cx, &["tape", "k", "type", "op"], run_stamp);
     let (is_constructed, is_constructed_leaf) = read(cx, &["tape", "k"], run_is_constructed);
     let (flag_write, flag_write_leaf) = op(cx, &["tape", "k", "flag", "op"], run_flag_write);
@@ -195,6 +199,7 @@ pub(super) fn register(
         slot_leaf,
         write,
         write_leaf,
+        write_value_leaf,
         stamp,
         stamp_leaf,
         is_constructed,
@@ -323,7 +328,8 @@ pub(crate) unsafe fn build_slot(
     Ok(node(store, types.tape.slot, types.tape.slot_leaf, &[recv, k], output))
 }
 
-/// The cell takes the node placing makes of `cell` when the write runs.
+/// The cell takes the node placing makes of `cell` when the write runs; where `as_value`, the
+/// parse wrote `dyad (type X)`, and the line holds X as a value.
 ///
 /// # Safety
 /// `slot` must be a slot node from `build_slot`.
@@ -332,11 +338,13 @@ pub(crate) unsafe fn build_write(
     types: &Core,
     slot: DyadPtr,
     cell: DyadPtr,
+    as_value: bool,
 ) -> DyadPtr {
     let ops = dyad::value(slot) as *const DyadPtr;
     let (recv, k) = (*ops, *ops.add(1));
     let cell = super::place::build(store, types, cell);
-    act(store, types.tape.write, types.tape.write_leaf, &[recv, k, cell])
+    let leaf = if as_value { types.tape.write_value_leaf } else { types.tape.write_leaf };
+    act(store, types.tape.write, leaf, &[recv, k, cell])
 }
 
 /// The cell takes a new node of the type `ty` gives when the stamp runs.
@@ -757,14 +765,26 @@ fn run_slot(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The pointer replaced and nothing more; the flag is the constructor's line.
 fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    write(rt, node, false)
+}
+
+/// `tape[k] = dyad (type X)`: the cell holds X as a value, as the stamp's new node of `type` is
+/// one (›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
+/// refused‹ [[R103]]).
+fn run_write_value(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    write(rt, node, true)
+}
+
+/// The pointer replaced and nothing more, the cell holding a type as a value where it did or
+/// `as_value` says so; the flag is the constructor's line.
+fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let dyad = rt.run(*ops.add(2))? as DyadPtr;
-        let held = (*tape).in_reach(k).is_some_and(|c| c.type_value);
+        let held = as_value || (*tape).in_reach(k).is_some_and(|c| c.type_value);
         if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);
         }
