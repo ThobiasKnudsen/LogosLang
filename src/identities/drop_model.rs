@@ -1694,7 +1694,7 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
     if t.is_null() {
         return Teardown::Nothing;
     }
-    let t = super::type_identity_of(types, t).unwrap_or(t);
+    let t = super::read::type_under(types, t).unwrap_or(t);
     if t == types.dyad_ {
         return Teardown::Dyad;
     }
@@ -3347,9 +3347,31 @@ mod tests {
         let owning = || ParseError::HandsOnMade("(own @i32)!".into());
         for (src, e) in [
             ("mk := fn () -> @i32! ( try alloc 1 of i32 5 )", owning()),
+            ("mk := fn () -> (@i32)! ( try alloc 1 of i32 5 )", owning()),
             (
-                "mk := fn () -> (@i32)! ( try alloc 1 of i32 5 )",
-                ParseError::HandsOnMade("(own (@i32))!".into()),
+                "mk := fn () -> (mut @i32)! ( try alloc 1 of i32 5 )",
+                ParseError::HandsOnMade("(mut own @i32)!".into()),
+            ),
+            (
+                "mk := fn () -> mut @i32 ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMade("mut own @i32".into()),
+            ),
+            (
+                "mk := fn () -> mut pub @ mut i32 ( (alloc 1 of mut i32 5).value )",
+                ParseError::HandsOnMade("mut pub own @ mut i32".into()),
+            ),
+            ("mk := fn () -> mut @i32! ( try alloc 1 of i32 5 )", owning()),
+            (
+                "pp := type @i32,\nmk := fn () -> mut pp ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMade("mut own pp".into()),
+            ),
+            (
+                "pp := type mut @i32,\nmk := fn () -> pp ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMadeNamed("mut own @T".into()),
+            ),
+            (
+                "tt := type @i32!,\nmk := fn () -> tt ( try alloc 1 of i32 5 )",
+                ParseError::HandsOnMadeNamed("(own @T)!".into()),
             ),
             (
                 "c := i32 1,\nmk := fn () -> @i32! \

@@ -905,6 +905,41 @@ fn diff_nullary_fn(src: &str, expect: i64) {
     assert_eq!(jit, interp, "jit != interpreter: {src}");
 }
 
+/// A result type a relation marks is laid out as the type it marks, so the body's value lands in
+/// it as in the plain type, on both tiers (›A type's attributes are one relation node, its type:
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]).
+#[test]
+fn a_result_type_a_relation_marks_is_laid_out_as_the_type_it_marks() {
+    diff_nullary_fn("fn () -> mut i32 ( 3 )", 3);
+    diff_nullary_fn("fn () -> pub i32 ( 3 + 4 )", 7);
+    for tail in ["", "f.compile(), "] {
+        assert_eq!(
+            run_script(&format!("f := fn () -> mut i64 ( 3 ), {tail}f() + 1")),
+            4,
+            "{tail:?}"
+        );
+        assert_eq!(
+            run_script(&format!("t := type pub i32, f := fn () -> t ( 5 ), {tail}f()")),
+            5,
+            "{tail:?}"
+        );
+        assert_eq!(
+            run_script(&format!("f := fn () -> mut i32! ( 3 ), {tail}try f()")),
+            3,
+            "{tail:?}"
+        );
+    }
+    let (mut store, _trie, core) = new_core();
+    // SAFETY: `mut` is a gate word and `i32` a type node, both from this core's store.
+    unsafe {
+        let mut_ = gate::of_words(&mut store, &core, &[core.mut_]);
+        let marked = gate::gated(&mut store, &core, mut_, core.i32_);
+        assert_eq!(read::type_under(&core, marked), Some(core.i32_));
+        assert_eq!(read::place_layout(&core, marked), read::place_layout(&core, core.i32_));
+        assert_eq!(read::carry_of(&core, marked), read::carry_of(&core, core.i32_));
+    }
+}
+
 #[test]
 fn subtraction_and_multiplication_match_between_tiers() {
     diff_nullary_fn("fn () -> i32 ( 10 - 3 )", 7);
