@@ -137,7 +137,7 @@ impl<'a> Parser<'a> {
     pub(super) fn own_field(&self, cell: &Cell, next: Option<DyadPtr>) -> Result<bool, ParseError> {
         let types = self.types;
         let binding = cell.binding(types);
-        if cell.constructed || binding.is_null() || next == Some(types.declare_tok) {
+        if cell.constructed || binding.is_null() || next == Some(types.declare_) {
             return Ok(false);
         }
         let identity = cell.identity(types);

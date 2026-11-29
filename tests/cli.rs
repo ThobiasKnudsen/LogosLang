@@ -1373,6 +1373,43 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
     assert!(stderr.contains("give different types"), "stderr: {stderr}");
 }
 
+/// A `:=` line's `.type` is `:=`, one identity whether written or read off a line (›A `:=`
+/// node's fields are `lhs` and `rhs`‹ [[R274]], ›`.gives` reads the type a node gives when it
+/// runs, on any node; `.type` stays the node's own type‹ [[R387]]): inside a parse two
+/// declaration lines share it and a `print` line has another, and outside one a declaration
+/// reached by path reads the same. A value that gives `:=` stands as that value; a name bound to
+/// `:=` declares, as one bound to `if` branches.
+#[test]
+fn a_declaration_lines_type_is_the_declaration_identity() {
+    let body = "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+                parse := static pub fn (tape := parsing_tape) -> void! ( print «{tape[1].dyads[0].type == tape[1].dyads[1].type} \
+                {tape[1].dyads[0].type == tape[1].dyads[2].type} {void == tape[1].dyads[0].type} \
+                {tape[1].dyads[0].gives == void}», tape.is_constructed[0] = true, tape.remove(1) ) ), \
+                x := mk ( a := pub i32 ?, b := pub u8 ?, print «hi» ), 0";
+    let lines = "a := i32 1, b := a + 1, c := a + 2";
+    let mut cases = vec![
+        (body.to_owned(), "true false false true\n0\n"),
+        (
+            format!(
+                "{lines}, t := type b:start.type, \
+                 print «{{b:start.type == c:start.type}} {{void == c:start.type}} {{t == c:start.type}}»"
+            ),
+            "true false true\n",
+        ),
+        (format!("{lines}, u := type b:start.type, n u i32 5, print «{{n + 1}}»"), "6\n"),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!(
+                "{lines}, f := fn () -> bool ( b:start.type == c:start.type and void != c:start.type ), \
+                 {compile}f()"
+            ),
+            "true\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
 #[test]
 fn a_tape_read_checked_against_a_number_type_reads_as_that_number() {
     let q = |ty: &str, body: &str| {

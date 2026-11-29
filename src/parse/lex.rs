@@ -514,7 +514,7 @@ impl<'a> Parser<'a> {
         }
         // The spelling a `:=` right of it declares again is no read of the one further out.
         let pos = self.cx.pos;
-        let declares = self.peek_token().is_some_and(|(next, _)| next == self.types.declare_tok);
+        let declares = self.peek_token().is_some_and(|(next, _)| next == self.types.declare_);
         self.cx.pos = pos;
         if declares {
             return;

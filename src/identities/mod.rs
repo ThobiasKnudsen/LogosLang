@@ -253,7 +253,6 @@ pub struct Core {
     pub at_: DyadPtr,
     /// The constructor leaf every pointer type carries: a written conversion, `@i32 &a`.
     pub pointer_ctor: DyadPtr,
-    pub declare_tok: DyadPtr,
     pub ops: ops::OpLeaves,
     pub lower: LowerTable,
 }
@@ -398,7 +397,7 @@ impl Core {
         let (open_, close_) = paren::register(&mut cx);
         let (return_, return_leaf) = return_mod::register(&mut cx, &callables);
         op_leaves.return_ = return_leaf;
-        let (declare_, declare_leaf, declare_tok) = declare::register(&mut cx, &callables);
+        let (declare_, declare_leaf) = declare::register(&mut cx, &callables);
         op_leaves.declare_ = declare_leaf;
         let gate::GateIds { words: [pub_, mut_, static_, lossy], offset, relation } =
             gate::register(&mut cx);
@@ -658,7 +657,6 @@ impl Core {
             dot_,
             at_,
             pointer_ctor,
-            declare_tok,
             ops: op_leaves,
             lower,
         };

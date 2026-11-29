@@ -366,7 +366,7 @@ impl<'a> Parser<'a> {
             if top {
                 line_start.get_or_insert(at);
             }
-            let leads = id != types.declare_tok && !self.is_gate_word(id);
+            let leads = id != types.declare_ && !self.is_gate_word(id);
             if top && leads && found.declaration.is_none() && declares.is_none() {
                 lead += 1;
             }
@@ -511,7 +511,7 @@ impl<'a> Parser<'a> {
                 let word = self.cx.source[at..at + r.matched].to_string();
                 found.refused.get_or_insert((at, word));
             }
-            if id == types.declare_tok {
+            if id == types.declare_ {
                 if top && lead == 1 && found.declaration.is_none() && declares.is_none() {
                     found.declaration = Some(at);
                 } else {
@@ -687,7 +687,7 @@ impl<'a> Parser<'a> {
             && match prev {
                 None => top,
                 Some(p) => {
-                    p == types.declare_tok
+                    p == types.declare_
                         || p == types.return_
                         || (p == types.assign && target_holds_dyad)
                 }
