@@ -169,7 +169,7 @@ struct Context<'a> {
     held: DyadPtr,
     /// While a held `type (…)` is built at its run, what its key in `type_mint` asks of the build.
     place_key: mint_key::PlaceKey,
-    /// While a held `type (…)` is first built at its run, what it hears of its construction.
+    /// While a held `type (…)` is built at its run, what it hears of its construction.
     recording: Option<mint_key::Recording>,
     /// The contents of the type body built last, for a test to compare a build with the mint its
     /// key found.

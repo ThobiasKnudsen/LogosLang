@@ -5320,99 +5320,150 @@ fn a_file_is_read_from_outside_only_by_its_pub_names() {
     assert_eq!(script_parse_err(&format!("{lib}.helper(1)")), not_pub("helper"));
 }
 
-/// [[R383]]'s place key: a held `type ( … )` reached again with the same values of its reads that
-/// can change finds the mint kept for them, which its writable `static` `k` shows, and one reached
-/// with other values is built; a line with an effect runs at every reach, counted through a `mut`
-/// counter. A test's build at every hit is compared with the mint it found.
+/// [[R383]]'s place key: a held `type ( … )` reached again finds the mint of a build whose every
+/// read that can change holds the value that build heard, which a `static` float shows, since
+/// contents with a float find no mint; a reach whose reads differ from every build's is built and
+/// kept by what it heard, even where the code it reads is another, and a type with a writable
+/// `static` is new at every reach. A line with an effect runs at every reach, counted through a
+/// `mut` counter. A test's build at every hit is compared with the mint it found.
 #[test]
 fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
-    let k = "k := static pub mut i32 0";
+    let k = "k := static pub f64 0.5";
     let bump = "c := mut i32 0, bump := fn () -> i32 ( c = c + 1, 1 )";
+    let same = "same := fn (x := type ?, y := type ?) -> i32 ( if x == y ( 1 ) else ( 0 ) )";
     let cases = [
         (
-            "arr := fn (t := type ?) -> type ( type ( v := pub t ?, n := static pub mut i32 0 ) ), \
-             a := type arr(i32), a.n = 7, b := type arr(i32), c := type arr(f64), b.n * 10 + c.n"
-                .to_string(),
-            70,
+            format!(
+                "{same}, arr := fn (t := type ?) -> type ( type ( v := pub t ?, {k} ) ), \
+                 a := type arr(i32), b := type arr(i32), c := type arr(f64), \
+                 same(a, b) * 10 + same(a, c)"
+            ),
+            10,
+        ),
+        (
+            format!(
+                "{same}, arr := fn (t := type ?) -> type ( type ( v := pub t ?, \
+                 n := static pub mut i32 0 ) ), a := type arr(i32), a.n = 7, b := type arr(i32), \
+                 same(a, b) * 10 + b.n"
+            ),
+            0,
         ),
         // A parameter of the function the type is written in.
         (
             format!(
-                "mk := fn (x := i32 ?) -> type ( type ( n := static pub i32 x, {k} ) ), \
-                 a := type mk(1), a.k = 3, b := type mk(2), c := type mk(1), c.k * 100 + b.n * 10 + c.n"
+                "{same}, mk := fn (x := i32 ?) -> type ( type ( n := static pub i32 x, {k} ) ), \
+                 a := type mk(1), b := type mk(2), c := type mk(1), \
+                 same(a, c) * 100 + b.n * 10 + c.n"
             ),
-            321,
+            121,
         ),
         // A `mut` name, read in the type and through a call.
         (
             format!(
-                "m := mut i32 1, mk := fn () -> type ( type ( n := static pub i32 m, {k} ) ), \
-                 a := type mk(), a.k = 3, m = 5, b := type mk(), m = 1, c := type mk(), \
-                 c.k * 100 + b.n * 10 + c.n"
+                "{same}, m := mut i32 1, mk := fn () -> type ( type ( n := static pub i32 m, {k} ) ), \
+                 a := type mk(), m = 5, b := type mk(), m = 1, c := type mk(), \
+                 same(a, c) * 100 + b.n * 10 + c.n"
             ),
-            351,
+            151,
         ),
         (
             format!(
-                "m := mut i32 1, get := fn () -> i32 ( m ), \
+                "{same}, m := mut i32 1, get := fn () -> i32 ( m ), \
                  mk := fn () -> type ( type ( n := static pub i32 get(), {k} ) ), \
-                 a := type mk(), a.k = 3, m = 5, b := type mk(), m = 1, c := type mk(), \
-                 c.k * 100 + b.n * 10 + c.n"
+                 a := type mk(), m = 5, b := type mk(), m = 1, c := type mk(), \
+                 same(a, c) * 100 + b.n * 10 + c.n"
             ),
-            351,
+            151,
         ),
         // A writable `static` of another type.
         (
             format!(
-                "o := type ( count := static pub mut i32 0 ), \
+                "{same}, o := type ( count := static pub mut i32 0 ), \
                  mk := fn () -> type ( type ( n := static pub i32 o.count, {k} ) ), \
-                 a := type mk(), a.k = 3, o.count = 5, b := type mk(), o.count = 0, c := type mk(), \
-                 c.k * 100 + b.n * 10 + c.n"
+                 a := type mk(), o.count = 5, b := type mk(), o.count = 0, c := type mk(), \
+                 same(a, c) * 100 + b.n * 10 + c.n"
             ),
-            350,
+            150,
         ),
         // A loop variable.
         (
             format!(
-                "s := mut i32 0, for j in 0..2 ( for i in 0..2 ( t := type ( v := static pub i32 i, {k} ), \
-                 t.k = t.k + 1, s = s * 10 + t.k ) ), s"
+                "{same}, a := mut type i32, b := mut type i32, s := mut i32 0, \
+                 for j in 0..2 ( for i in 0..2 ( t := type ( v := static pub i32 i, {k} ), \
+                 if j == 0 ( if i == 0 ( a = t ) else ( b = t ) ) \
+                 else ( if i == 0 ( s = s * 10 + same(t, a) ) else ( s = s * 10 + same(t, b) ) ) ) ), \
+                 s * 10 + same(a, b)"
             ),
-            1122,
+            110,
         ),
         // A local of the function the type is written in.
         (
             format!(
-                "mk := fn (x := i32 ?) -> type ( y := i32 x * 2, type ( n := static pub i32 y, {k} ) ), \
-                 a := type mk(3), a.k = 1, b := type mk(10), c := type mk(3), c.k * 100 + a.n + b.n"
+                "{same}, mk := fn (x := i32 ?) -> type ( y := i32 x * 2, \
+                 type ( n := static pub i32 y, {k} ) ), \
+                 a := type mk(3), b := type mk(10), c := type mk(3), same(a, c) * 100 + a.n + b.n"
             ),
             126,
         ),
-        // A line with an effect runs at every reach; what it reads joins the key.
+        // A read that holds a type, and an `if` its value decides, read other names at another
+        // value: each build is found by its own reads.
         (
             format!(
-                "{bump}, mk := fn () -> type ( type ( {k}, g := static i32 bump() ) ), \
-                 a := type mk(), a.k = 7, c = 0, b := type mk(), b.k * 10 + c"
+                "{same}, m1 := mut i32 1, m2 := mut i32 10, \
+                 A := type ( h := static pub fn () -> i32 ( m1 ) ), \
+                 B := type ( h := static pub fn () -> i32 ( m2 ) ), \
+                 mk := fn (t := type ?) -> type ( type ( {k}, g := static pub i32 t.h() ) ), \
+                 a := type mk(A), b := type mk(B), c := type mk(A), d := type mk(B), m2 = 20, \
+                 e := type mk(B), same(a, c) * 1000 + same(b, d) * 100 + same(b, e) * 10 + e.g"
             ),
-            71,
+            1120,
         ),
         (
             format!(
-                "{bump}, mk := fn () -> type ( type ( h := static fn () -> i32 ( bump() ), \
-                 g := static pub i32 h(), {k} ) ), \
-                 a := type mk(), a.k = 7, c = 0, b := type mk(), b.k * 10 + c"
+                "{same}, m := mut i32 1, n := mut i32 5, mk := fn (t := type ?) -> type ( type ( \
+                 {k}, g := static pub i32 if t == i32 ( m ) else ( n ) ) ), \
+                 a := type mk(i32), b := type mk(f64), c := type mk(i32), d := type mk(f64), n = 6, \
+                 e := type mk(f64), same(a, c) * 1000 + same(b, d) * 100 + same(b, e) * 10 + e.g"
             ),
-            71,
+            1106,
+        ),
+        // A line with an effect runs at every reach; what it reads and gives joins the key,
+        // wherever it lands.
+        (
+            format!(
+                "{same}, {bump}, mk := fn () -> type ( type ( {k}, g := static i32 bump() ) ), \
+                 a := type mk(), c = 0, b := type mk(), same(a, b) * 10 + c"
+            ),
+            11,
+        ),
+        (
+            format!(
+                "{same}, {bump}, mk := fn () -> type ( type ( h := static fn () -> i32 ( bump() ), \
+                 g := static pub i32 h(), {k} ) ), \
+                 a := type mk(), c = 0, b := type mk(), same(a, b) * 10 + c"
+            ),
+            11,
         ),
         (format!("{bump}, for 0..3 ( t := type ( g := static i32 bump() ) ), c"), 3),
+        (
+            format!(
+                "{same}, pick := fn () -> type ( k := static mut i32 0, k = k + 1, \
+                 if k % 2 == 1 ( i32 ) else ( f64 ) ), \
+                 mk := fn () -> type ( type ( {k}, v := pub pick() ? ) ), \
+                 a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
+                 same(a, c) * 100 + same(b, d) * 10 + same(a, b)"
+            ),
+            110,
+        ),
         // A write into the function's own frame is no effect; a line parsed only where it runs is
         // known only then, so the type is built at every reach.
         (
             format!(
-                "sq := fn (x := i32 ?) -> i32 ( y := mut i32 0, y = x * x, y ), \
+                "{same}, sq := fn (x := i32 ?) -> i32 ( y := mut i32 0, y = x * x, y ), \
                  mk := fn () -> type ( type ( g := static pub i32 sq(3), {k} ) ), \
-                 a := type mk(), a.k = 7, b := type mk(), b.k * 100 + b.g"
+                 a := type mk(), b := type mk(), same(a, b) * 100 + b.g"
             ),
-            709,
+            109,
         ),
         (
             "n := mut i32 0, set := fn (a := dyad ?) -> i32 ( n = a, 1 ), \
@@ -5457,36 +5508,36 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         // it.
         (
             format!(
-                "e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 4, \
+                "{same}, e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 4, \
                  g := static pub i32 e, {k} ) ), \
-                 a := type mk(), a.k = 3, e = 1, b := type mk(), b.k * 10 + b.g"
+                 a := type mk(), e = 1, b := type mk(), same(a, b) * 10 + b.g"
             ),
-            34,
+            14,
         ),
         (
             format!(
-                "h := mut i32 9, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( 5 ), \
-                 g := static pub i32 h(), {k} ) ), \
-                 a := type mk(), a.k = 3, h = 1, b := type mk(), b.k * 10 + b.g"
+                "{same}, h := mut i32 9, mk := fn () -> type ( type ( \
+                 h := static pub fn () -> i32 ( 5 ), g := static pub i32 h(), {k} ) ), \
+                 a := type mk(), h = 1, b := type mk(), same(a, b) * 10 + b.g"
             ),
-            35,
+            15,
         ),
         (
             format!(
-                "e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 4, \
+                "{same}, e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 4, \
                  g := static pub i32 .e, {k} ) ), \
-                 a := type mk(), a.k = 3, e = 1, b := type mk(), b.k * 10 + b.g"
+                 a := type mk(), e = 1, b := type mk(), same(a, b) * 10 + b.g"
             ),
             1,
         ),
         (
             format!(
-                "m := mut i32 1, mk := fn () -> type ( type ( n := static pub mut i32 0, \
-                 h := static pub fn () -> i32 ( n = m, n ), g := static pub i32 h(), {k} ) ), \
-                 a := type mk(), a.k = 3, m = 2, b := type mk(), m = 1, c := type mk(), \
-                 c.k * 100 + b.k * 10 + b.g"
+                "{same}, m := mut i32 1, mk := fn () -> type ( type ( n := static pub mut i32 0, \
+                 h := static pub fn () -> i32 ( n = m, n ), g := static pub i32 h() ) ), \
+                 a := type mk(), m = 2, b := type mk(), m = 1, c := type mk(), \
+                 same(a, c) * 100 + same(a, b) * 10 + b.g"
             ),
-            302,
+            2,
         ),
         (
             "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), \

@@ -126,6 +126,37 @@ impl Carry for OpenType {
 }
 
 impl OpenType {
+    /// The rank and the side the body gives its type, as its key holds them.
+    pub(super) fn rank_key(&self) -> [KeyPart; 2] {
+        [
+            KeyPart::Word(self.parse_rank.to_bits()),
+            KeyPart::Word(matches!(self.assoc, Assoc::Right).into()),
+        ]
+    }
+
+    /// The function `f` written in the body, as its key holds it: its parameters' types and its
+    /// result type, the type being built as the same in every build.
+    ///
+    /// # Safety
+    /// `f` must be a `fn` node from the store.
+    pub(super) unsafe fn signature_key(&self, f: DyadPtr) -> Vec<KeyPart> {
+        let own = |ty: DyadPtr| {
+            if ty == self.self_type {
+                KeyPart::Word(0)
+            } else {
+                KeyPart::Node(ty)
+            }
+        };
+        let parts = dyad::value(f) as *const DyadPtr;
+        let params = crate::identities::array::items(crate::identities::meta::record_fields_of(
+            *parts.add(FN_INPUT),
+        ));
+        let mut key: Vec<KeyPart> =
+            params.iter().map(|&p| own(crate::identities::hole::type_in(p))).collect();
+        key.push(own(*parts.add(FN_OUTPUT)));
+        key
+    }
+
     /// The `{ … }` of `scope`, its value of the record `ty`, read where a `fn` written in it is:
     /// `fields` its names written above the `fn` that hold bytes, the value's first fields in
     /// order. It fills no slot.
@@ -795,7 +826,7 @@ impl<'a> Parser<'a> {
             if relaxed {
                 // A type body's line has run as it was read, its `static` made there.
                 self.cx.open.last_mut().expect("the type body's scope is open").runs.clear();
-                if self.place_check()? {
+                if self.place_check(fields, bindings)? {
                     return Ok(());
                 }
             }
@@ -1001,7 +1032,7 @@ impl<'a> Parser<'a> {
             }
         }
         if relaxed {
-            self.place_check()?;
+            self.place_check(fields, bindings)?;
         }
         Ok(())
     }
@@ -1022,8 +1053,12 @@ impl<'a> Parser<'a> {
         // SAFETY: `node` is the declare node just built.
         let binding = unsafe { crate::identities::declare::binding_of(node) };
         self.cx.definitions.last_mut().expect("read above").statics.push(binding);
-        // SAFETY: the pending bindings were minted by this parser's declares.
-        unsafe { self.cx.scopes.settle_item(body, node) };
+        // SAFETY: `binding` is the binding just declared; the pending bindings were minted by this
+        // parser's declares.
+        unsafe {
+            self.hear_static(binding);
+            self.cx.scopes.settle_item(body, node);
+        }
         self.settle_body_prose();
         Ok(())
     }
@@ -1539,7 +1574,7 @@ impl<'a> Parser<'a> {
         opened_at: usize,
     ) -> (Vec<KeyPart>, bool) {
         use crate::identities::read::{place_layout, Read};
-        use crate::identities::{hole, meta, numtype};
+        use crate::identities::{hole, numtype};
         let types = self.types;
         let mut keys = true;
         let gates = |binding: DyadPtr| {
@@ -1558,14 +1593,6 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 *keys = false;
-                KeyPart::Node(ty)
-            }
-        };
-        // A function's value and result typed by the type being built are the same in every build.
-        let own = |ty: DyadPtr| {
-            if ty == def.self_type {
-                KeyPart::Word(0)
-            } else {
                 KeyPart::Node(ty)
             }
         };
@@ -1602,13 +1629,9 @@ impl<'a> Parser<'a> {
                 }
             } else if dyad::ty(held) == types.fn_type {
                 key.push(KeyPart::Node(types.fn_type));
-                let parts = dyad::value(held) as *const DyadPtr;
                 if self.written_in(held, def) {
                     written_here = true;
-                    let input = *parts.add(FN_INPUT);
-                    let params = crate::identities::array::items(meta::record_fields_of(input));
-                    key.extend(params.iter().map(|&p| own(hole::type_in(p))));
-                    key.push(own(*parts.add(FN_OUTPUT)));
+                    key.extend(def.signature_key(held));
                 } else {
                     key.push(KeyPart::Node(held));
                 }
@@ -1620,8 +1643,7 @@ impl<'a> Parser<'a> {
                 key.push(KeyPart::Node(dyad::ty(held)));
             }
         }
-        key.push(KeyPart::Word(def.parse_rank.to_bits()));
-        key.push(KeyPart::Word(matches!(def.assoc, Assoc::Right).into()));
+        key.extend(def.rank_key());
         keys &= !key.iter().any(|part| matches!(part, KeyPart::Node(node) if node.is_null()));
         if written_here {
             keys &= !self.cx.held.is_null();
@@ -1702,20 +1724,12 @@ impl<'a> Parser<'a> {
         // that function's names is no capture; nothing is claimed in them.
         let depth = open_fns.len();
         let frames = open_fns.iter().map(|&f| OpenFn::reopened(f)).collect();
-        let (place_key, recording) = match place_key {
-            mint_key::PlaceKey::First(place) => {
-                let recording = Self::recording(place, base_depth, depth, held.name);
-                (mint_key::PlaceKey::None, Some(recording))
-            }
-            key => (key, None),
-        };
-
         let cx = Context {
             frames,
             held_depth: depth,
             held: node,
             place_key,
-            recording,
+            recording: Some(Self::recording(base_depth, depth, held.name)),
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
             ..Context::nested(&self.cx, text, nested)
         };
