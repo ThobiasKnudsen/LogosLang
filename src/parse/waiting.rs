@@ -223,7 +223,7 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             }
             let r = self.token_at(at, true)?;
-            let id = r.identity;
+            let id = self.stands_for(r.binding, r.identity);
             if id == types.sep_ || self.is_closer(id) || id == types.else_ {
                 return Ok(None);
             }
@@ -316,7 +316,7 @@ impl<'a> Parser<'a> {
             let at = self.cx.pos;
             let ends_here = at >= self.cx.source.len();
             let r = if ends_here { None } else { Some(self.token_at(at, true)?) };
-            let id = r.as_ref().map(|r| r.identity);
+            let id = r.as_ref().map(|r| self.stands_for(r.binding, r.identity));
             let boundary = ends_here
                 || id.is_some_and(|id| {
                     id == types.sep_ || self.is_closer(id) || (bare_branch && id == types.else_)
@@ -354,7 +354,7 @@ impl<'a> Parser<'a> {
             if top {
                 line_start.get_or_insert(at);
             }
-            let leads = id != types.declare_tok && !self.is_gate_word(id);
+            let leads = id != types.declare_ && !self.is_gate_word(id);
             if top && leads && found.declaration.is_none() && declares.is_none() {
                 lead += 1;
             }
@@ -499,7 +499,7 @@ impl<'a> Parser<'a> {
                 let word = self.cx.source[at..at + r.matched].to_string();
                 found.refused.get_or_insert((at, word));
             }
-            if id == types.declare_tok {
+            if id == types.declare_ {
                 if top && lead == 1 && found.declaration.is_none() && declares.is_none() {
                     found.declaration = Some(at);
                 } else {
@@ -674,7 +674,7 @@ impl<'a> Parser<'a> {
             && match prev {
                 None => top,
                 Some(p) => {
-                    p == types.declare_tok
+                    p == types.declare_
                         || p == types.return_
                         || (p == types.assign && target_holds_dyad)
                 }
@@ -774,7 +774,6 @@ impl<'a> Parser<'a> {
     /// dot skips one more outward, and a spelling is declared again only in another scope‹
     /// [[R335]]).
     fn declared_around(&self, cells: &[Cell], k: usize) -> bool {
-        let types = self.types;
         let mut open = Vec::new();
         let mut inside = vec![None; cells.len()];
         let mut closed_at = vec![cells.len(); cells.len()];
@@ -793,7 +792,7 @@ impl<'a> Parser<'a> {
         let name = cells[k].spelling();
         (0..cells.len()).any(|j| {
             cells[j].spelling() == name
-                && cells.get(j + 1).is_some_and(|c| c.identity(types) == types.declare_tok)
+                && cells.get(j + 1).is_some_and(|c| self.is_written_declare(c))
                 && inside[j].is_none_or(|o| o < k && k < closed_at[o])
         })
     }

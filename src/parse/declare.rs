@@ -1161,6 +1161,12 @@ impl<'a> Parser<'a> {
         true
     }
 
+    /// Whether `cell` is the `:=` written where it stands, pointing at the spelling's own binding,
+    /// as opposed to a name or a value that holds `:=`, `b:start.type` read off a declaration.
+    pub(super) fn is_written_declare(&self, cell: &Cell) -> bool {
+        cell.binding(self.types) == self.types.declare_binding
+    }
+
     /// The gate words that open the value at the cursor, as written, and where they end; nothing
     /// is consumed.
     pub(super) fn gates_ahead(&mut self) -> (Vec<DyadPtr>, usize) {
@@ -1226,6 +1232,13 @@ impl<'a> Parser<'a> {
         let Some(tok) = tape.at(-1).copied() else {
             return Ok(Constructed::Decline);
         };
+        // Only the `:=` written here declares. A value that gives `:=`, `void == b:start.type`,
+        // wakes this parse where it stands and is declined, and a declined node stands as its
+        // own value (›A constructor's outcome is read off its own node; no holding, no
+        // re-invocation‹ [[R261]]).
+        if !tape.at(0).is_some_and(|c| self.is_written_declare(c)) {
+            return Ok(Constructed::Decline);
+        }
         let (name, pattern): (String, bool) = if tok.constructed {
             // SAFETY: a constructed cell holds a node from the store; a `regex` node's value
             // is a text blob.

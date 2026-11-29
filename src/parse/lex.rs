@@ -486,9 +486,23 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `Cell::identity` through `settled_type`: what the driver dispatches on.
+    /// `Cell::identity` through `settled_type`, as [`Self::stands_for`] reads it: what the driver
+    /// dispatches on.
     pub(crate) fn cell_identity(&self, cell: &Cell) -> DyadPtr {
-        self.settled_type(cell.identity(self.types))
+        self.stands_for(cell.binding(self.types), self.settled_type(cell.identity(self.types)))
+    }
+
+    /// What a spelling the trie resolved to `binding`, holding `identity`, stands for in the parse:
+    /// `identity`, except that only the `:=` written there is `:=`. A name that holds `:=` stands
+    /// for its binding, which wakes no parse, so it is read as the value it holds. Every read that
+    /// asks a resolved name for its constructor goes through this.
+    pub(super) fn stands_for(&self, binding: DyadPtr, identity: DyadPtr) -> DyadPtr {
+        let held = !binding.is_null() && binding != self.types.declare_binding;
+        if held && identity == self.types.declare_ {
+            binding
+        } else {
+            identity
+        }
     }
 
     /// The held cell whose spelling starts at the cursor, if any, and ends within the source, which
@@ -555,7 +569,7 @@ impl<'a> Parser<'a> {
     /// Whether the next token is `:=`, which declares the spelling just lexed; the cursor stays.
     fn declares_next(&mut self) -> bool {
         let pos = self.cx.pos;
-        let declares = self.peek_token().is_some_and(|(next, _)| next == self.types.declare_tok);
+        let declares = self.peek_token().is_some_and(|(next, _)| next == self.types.declare_);
         self.cx.pos = pos;
         declares
     }
@@ -592,7 +606,7 @@ impl<'a> Parser<'a> {
         if cell.is_fresh(self.types) {
             return None;
         }
-        Some((cell.identity(self.types), cell.len))
+        Some((self.stands_for(cell.binding(self.types), cell.identity(self.types)), cell.len))
     }
 
     /// [`token`] at `pos` in the source.
@@ -662,7 +676,7 @@ impl<'a> Parser<'a> {
         let left = self.left_in_source(self.cx.pos, Left::Value);
         let (r, _) =
             token(&self.cx.scopes, self.trie, &source[self.cx.pos..], false, left, true).ok()?;
-        Some((r.identity, r.matched))
+        Some((self.stands_for(r.binding, r.identity), r.matched))
     }
 
     /// The identity of the token after the cursor, `None` at the end or where nothing resolves;
@@ -684,13 +698,19 @@ impl<'a> Parser<'a> {
             let i = self.feed_index()?;
             let mut cell = self.cx.feed.as_ref()?.cells[i];
             self.feed_resolve(&mut cell);
-            return Some((!cell.is_fresh(self.types)).then(|| cell.identity(self.types)));
+            let id = self.stands_for(cell.binding(self.types), cell.identity(self.types));
+            return Some((!cell.is_fresh(self.types)).then_some(id));
         }
         self.skip_whitespace();
         let source = self.cx.source;
         let rest = source.get(self.cx.pos..).filter(|rest| !rest.is_empty())?;
         let resolved = token(&self.cx.scopes, self.trie, rest, true, Left::Nothing, true);
-        Some(resolved.ok().filter(|(r, _)| !r.fresh).map(|(r, _)| r.identity))
+        Some(
+            resolved
+                .ok()
+                .filter(|(r, _)| !r.fresh)
+                .map(|(r, _)| self.stands_for(r.binding, r.identity)),
+        )
     }
 
     pub(super) fn consume_token(&mut self, id: DyadPtr) -> bool {

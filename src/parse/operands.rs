@@ -1078,7 +1078,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 (unsafe { b.names(lexed) }, lexed, b.scope)
             };
-            if !woke && self.ctor_of(identity).is_some() {
+            if !woke && self.ctor_of(self.stands_for(binding, identity)).is_some() {
                 return Err(ParseError::MissingOperand);
             }
             if identity == self.types.unknown {
