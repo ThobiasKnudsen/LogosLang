@@ -328,7 +328,7 @@ impl<'a> Parser<'a> {
             }
             // SAFETY: as above, and not null.
             let name = unsafe { Binding::spelling(lexed) };
-            if self.consume_token(self.types.declare_tok) {
+            if self.consume_token(self.types.declare_) {
                 return self.declare_category(tape, &name, word);
             }
             self.cx.pos = word;
@@ -341,13 +341,13 @@ impl<'a> Parser<'a> {
             self.cx.pos = word;
             return Err(ParseError::ErrorNeedsCategory);
         }
-        if self.consume_token(self.types.declare_tok) {
+        if self.consume_token(self.types.declare_) {
             self.cx.pos = word;
             return Err(ParseError::ErrorNeedsCategory);
         }
         if let Some((at, len)) = self.lex_spelling() {
             let name = format!("error.{}", &self.cx.source[at..at + len]);
-            let declares = self.consume_token(self.types.declare_tok);
+            let declares = self.consume_token(self.types.declare_);
             if declares || self.quote_follows() {
                 // One word: a path written apart is no name the lex could read.
                 if at != end + 1 {

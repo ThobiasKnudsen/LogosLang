@@ -1,0 +1,3 @@
+# A pub name that holds `:=`, the type of a declaration line read off it.
+a := i32 1,
+u := pub type a:start.type

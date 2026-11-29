@@ -1069,7 +1069,7 @@ impl<'a> Parser<'a> {
                         return Err(ParseError::Resolve(e));
                     }
                 };
-                if self.ctor_of(r.identity).is_some() {
+                if self.ctor_of(self.stands_for(r.binding, r.identity)).is_some() {
                     return Err(ParseError::MissingOperand);
                 }
                 (r.identity, r.binding, r.scope)
