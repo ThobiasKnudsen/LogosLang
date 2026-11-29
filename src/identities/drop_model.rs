@@ -84,7 +84,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             let init = p.take_right(tape)?;
             // The gates a gate word wrote on the value gate the type the pointer points at.
             // SAFETY: `init` is a reduced dyad just parsed.
-            match unsafe { super::gate::value_parts(types, init) } {
+            match unsafe { super::gate::value_parts(init) } {
                 Some((init, gates)) => (gates, Some(init)),
                 None => (super::gate::Gates::NONE, Some(init)),
             }

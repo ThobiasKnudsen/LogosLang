@@ -668,6 +668,81 @@ fn a_gated_type_s_members_are_the_type_s_it_gates() {
     }
 }
 
+/// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+/// none‹ [[R381]]: the node's array of attributes is its member `attributes`, each `offset N` an
+/// instance of its own holding its number in its field `byte`, and a value with no attribute has
+/// no relation node. A member the marked type declares under that spelling is the type's.
+#[test]
+fn a_relation_node_s_attributes_are_read_from_logos() {
+    let t = "t := type ( a := offset 4 pub i32, b := pub mut u8 )";
+    let own = "t := type ( attributes := static pub i32 3, a := pub i32 )";
+    for (src, printed) in [
+        ("x := mut pub i32 5, print «{x.type.attributes.size}»".to_string(), "2\n"),
+        ("t := type mut i32, print «{t.attributes.size} {t == i32}»".into(), "1 true\n"),
+        (
+            format!(
+                "{t}, v := t (70000, 9), \
+                 print «{{v.a.type.attributes.size}} {{v.a.type.attributes[1].byte}}»"
+            ),
+            "2 4\n",
+        ),
+        (format!("{own}, u := type mut t, print «{{u.attributes}}»"), "3\n"),
+        (format!("{own}, x := mut t (1), print «{{x.attributes}} {{x.type.attributes}}»"), "3 3\n"),
+        ("t := type ( attributes := pub i32, a := pub i32 ), x := mut t (1, 2), print «{x.attributes}»".into(), "1\n"),
+        (
+            "f := fn () -> u64 ( x := mut pub i32 5, x.type.attributes.size ), f.compile(), print «{f()}»".into(),
+            "2\n",
+        ),
+        (
+            "f := fn (a := mut i32 ?) -> u64 ( a.type.attributes.size ), f.compile(), print «{f(4)}»".into(),
+            "1\n",
+        ),
+        (
+            format!("{t}, f := fn (v := t) -> u64 ( v.a.type.attributes[1].byte ), f.compile(), print «{{f(t (1, 2))}}»"),
+            "4\n",
+        ),
+        (
+            format!("{own}, f := fn (x := mut t ?) -> i32 ( x.type.attributes ), f.compile(), print «{{f(t (1))}}»"),
+            "3\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    for (src, message) in [
+        (
+            "x := i32 5, print «{x.type.attributes.size}»".to_string(),
+            "does not fit the node's type",
+        ),
+        ("x := mut i32 5, print «{x.type.attributes[1]}»".into(), "does not fit the node's type"),
+        (
+            "t := type ( attributes := pub i32, a := pub i32 ), x := mut t (1, 2), print «{x.type.attributes}»".into(),
+            "is a place in each node",
+        ),
+        // The first attribute of `offset 4 pub i32` is `pub`'s instance, which holds no byte.
+        (format!("{t}, v := t (7, 9), print «{{v.a.type.attributes[0].byte}}»"), "no field `byte`"),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A parse that takes a type to its right by `tape[1].type == type` takes a marked type as the type
+/// it marks (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding
+/// holds none‹ [[R381]]): `wrap (mut i32)` holds an `i32` its value can write.
+#[test]
+fn a_chooser_takes_a_marked_type_as_a_type() {
+    let wrap = "import file «./tests/fixtures/wrap.logos»";
+    for (tail, printed) in [
+        ("w := mut wrap (mut i32), w.v = 7, print «{w.v} {w.get()}»", "7 7\n"),
+        ("f := fn () -> i32 ( w := mut wrap (mut i32), w.v = 7, w.v ), print «{f()}»", "7\n"),
+    ] {
+        let src = format!("{wrap}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
 /// `m`, a type written in Logos with `static` members and a `run`; `q`, a prefix whose parse makes
 /// a node of `m`; and `p`, a postfix whose parse prints `read` of the node to its left.
 fn static_reader(m_body: &str, read: &str) -> String {

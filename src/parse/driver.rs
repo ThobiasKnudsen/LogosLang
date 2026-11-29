@@ -557,7 +557,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `id` is null or a resolved dyad from the store.
         unsafe {
             if read_kind(self.types, id) == Read::Identity {
-                crate::identities::gate::parts(self.types, id)
+                crate::identities::gate::parts(id)
             } else {
                 (id, Gates::NONE)
             }
@@ -775,8 +775,7 @@ impl<'a> Parser<'a> {
             // A value a gate word read whole has had its turn.
             // SAFETY: a constructed cell's dyad is null or a node from the store.
             let gated = !gave
-                && (!gates.is_none()
-                    || unsafe { crate::identities::gate::is_value(self.types, cell.dyad) });
+                && (!gates.is_none() || unsafe { crate::identities::gate::is_value(cell.dyad) });
             if !same && !reparsed && !gated && !cell.bracket && self.wakes(cell.dyad, gave) {
                 tape.set_constructed(0, false);
             }
