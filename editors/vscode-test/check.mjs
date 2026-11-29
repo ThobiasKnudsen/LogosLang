@@ -1,0 +1,118 @@
+// Copyright 2026 Thobias Melfjord Knudsen
+// SPDX-License-Identifier: Apache-2.0
+
+// Tokenizes Logos with the grammar of editors/vscode, as VS Code does, and names each token's
+// color group from that extension's own color rules. With no arguments it checks the lines in
+// `cases`; with file paths it prints every line of each file with each token's group.
+
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import textmate from 'vscode-textmate';
+import oniguruma from 'vscode-oniguruma';
+
+const require = createRequire(import.meta.url);
+const extension = new URL('../vscode/', import.meta.url);
+
+await oniguruma.loadWASM(await readFile(require.resolve('vscode-oniguruma/release/onig.wasm')));
+const registry = new textmate.Registry({
+  onigLib: Promise.resolve({
+    createOnigScanner: (patterns) => new oniguruma.OnigScanner(patterns),
+    createOnigString: (text) => new oniguruma.OnigString(text),
+  }),
+  loadGrammar: async (scopeName) => {
+    if (scopeName !== 'source.logos') return null;
+    const path = new URL('syntaxes/logos.tmLanguage.json', extension);
+    return textmate.parseRawGrammar(await readFile(path, 'utf8'), path.pathname);
+  },
+});
+const grammar = await registry.loadGrammar('source.logos');
+
+const manifest = JSON.parse(await readFile(new URL('package.json', extension), 'utf8'));
+const rules = manifest.contributes.configurationDefaults[
+  'editor.tokenColorCustomizations'
+].textMateRules.map((rule) => ({
+  group: rule.name.replace(/^Logos: /, ''),
+  selectors: [rule.scope].flat(),
+}));
+
+// The innermost scope a rule names decides, as a theme picks the rule for the deepest scope.
+function groupOf(scopes) {
+  for (const scope of [...scopes].reverse()) {
+    for (const { group, selectors } of rules) {
+      if (selectors.some((s) => scope === s || scope.startsWith(`${s}.`))) return group;
+    }
+  }
+  return 'none';
+}
+
+function tokenize(source) {
+  let stack = textmate.INITIAL;
+  return source.split('\n').map((line) => {
+    const { tokens, ruleStack } = grammar.tokenizeLine(line, stack);
+    stack = ruleStack;
+    return tokens
+      .map((t) => ({ text: line.slice(t.startIndex, t.endIndex).trim(), group: groupOf(t.scopes) }))
+      .filter((t) => t.text !== '');
+  });
+}
+
+const show = (tokens) => tokens.map((t) => `${t.text}⟨${t.group}⟩`).join(' ');
+
+const C = 'comment', K = 'control flow', O = 'operator', T = 'type', A = 'edge attribute';
+const L = 'literal', N = 'new word', R = 'read again';
+const cases = [
+  ['x := mut i32 5,', [['x', N], [':=', O], ['mut', A], ['i32', T], ['5', L], [',', K]]],
+  ['print «{x.type} ok»,', [
+    ['print', R], ['«', K], ['{', K], ['x', R], ['.', O], ['type', R], ['}', K], ['ok', L],
+    ['»', K], [',', K],
+  ]],
+  ['f := fn (a := i32 ?) -> i32 ( a + 1 )', [
+    ['f', N], [':=', O], ['fn', T], ['(', K], ['a', N], [':=', O], ['i32', T], ['?', L],
+    [')', K], ['->', O], ['i32', T], ['(', K], ['a', R], ['+', O], ['1', L], [')', K],
+  ]],
+  ['# comment', [['# comment', C]]],
+  ['v.x', [['v', R], ['.', O], ['x', R]]],
+  ['g := fn (a, b := u8 ?) -> bool ( not a and b )', [
+    ['g', N], [':=', O], ['fn', T], ['(', K], ['a', N], [',', K], ['b', N], [':=', O],
+    ['u8', T], ['?', L], [')', K], ['->', O], ['bool', T], ['(', K], ['not', O], ['a', R],
+    ['and', O], ['b', R], [')', K],
+  ]],
+  ['^ := type ( parse_rank = *.parse_rank + 1 ),', [
+    ['^', N], [':=', O], ['type', T], ['(', K], ['parse_rank', R], ['=', O], ['*.', O],
+    ['parse_rank', R], ['+', O], ['1', L], [')', K], [',', K],
+  ]],
+  ['error.not_whole := «a power is \\{not\\} «whole {x}»»', [
+    ['error', R], ['.', O], ['not_whole', N], [':=', O], ['«', K], ['a power is', L],
+    ['\\{', L], ['not', L], ['\\}', L], ['«', L], ['whole {x}', L], ['»', L], ['»', K],
+  ]],
+  ['p := (alloc n of mut v.t ?).value, free p, move q, import file «a.logos»', [
+    ['p', N], [':=', O], ['(', K], ['alloc', R], ['n', R], ['of', R], ['mut', A], ['v', R],
+    ['.', O], ['t', R], ['?', L], [')', K], ['.', O], ['value', R], [',', K], ['free', K],
+    ['p', R], [',', K], ['move', K], ['q', R], [',', K], ['import', K], ['file', T],
+    ['«', K], ['a.logos', L], ['»', K],
+  ]],
+  ['x := -1.5 # «a comment\nover two lines» y', [
+    ['x', N], [':=', O], ['-', O], ['1.5', L], ['# «', C], ['a comment', C],
+    ['over two lines', C], ['»', C], ['y', R],
+  ]],
+];
+
+const files = process.argv.slice(2);
+if (files.length === 0) {
+  let failed = 0;
+  for (const [source, expected] of cases) {
+    const got = tokenize(source).flat();
+    const want = expected.map(([text, group]) => ({ text, group }));
+    if (show(got) !== show(want)) {
+      failed += 1;
+      console.log(`FAIL ${JSON.stringify(source)}\n  got  ${show(got)}\n  want ${show(want)}`);
+    }
+  }
+  console.log(`check: ${cases.length - failed} of ${cases.length} lines get their groups`);
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+for (const file of files) {
+  const lines = tokenize(await readFile(file, 'utf8'));
+  lines.forEach((tokens, i) => console.log(`${file}:${i + 1}: ${show(tokens)}`));
+}

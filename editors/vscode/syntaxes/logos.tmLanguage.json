@@ -1,0 +1,172 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Logos",
+  "scopeName": "source.logos",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#quote" },
+        { "include": "#fn-parameters" },
+        { "include": "#braces" },
+        { "include": "#new-word" },
+        { "include": "#member" },
+        { "include": "#control" },
+        { "include": "#attribute" },
+        { "include": "#type" },
+        { "include": "#literal" },
+        { "include": "#word-operator" },
+        { "include": "#name" },
+        { "include": "#operator" },
+        { "include": "#bracket" },
+        { "include": "#comma" }
+      ]
+    },
+    "comment": {
+      "patterns": [
+        {
+          "begin": "#[ \\t]*«",
+          "end": "»",
+          "name": "comment.block.logos",
+          "patterns": [{ "include": "#comment-quote" }]
+        },
+        { "match": "#.*$", "name": "comment.line.number-sign.logos" }
+      ]
+    },
+    "comment-quote": {
+      "patterns": [
+        { "match": "\\\\[«»{}\\\\]" },
+        { "begin": "«", "end": "»", "patterns": [{ "include": "#comment-quote" }] }
+      ]
+    },
+    "quote": {
+      "begin": "«",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.logos" } },
+      "end": "»",
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.logos" } },
+      "name": "meta.quote.logos",
+      "patterns": [
+        { "include": "#escape" },
+        { "include": "#interpolation" },
+        { "include": "#quote-in-text" },
+        { "include": "#text" }
+      ]
+    },
+    "escape": {
+      "match": "\\\\[«»{}\\\\]",
+      "name": "constant.character.escape.logos"
+    },
+    "text": {
+      "match": "(?:[^«»{\\\\]|\\\\(?![«»{}\\\\]))+",
+      "name": "string.quoted.logos"
+    },
+    "quote-in-text": {
+      "begin": "«",
+      "end": "»",
+      "name": "string.quoted.logos",
+      "patterns": [{ "include": "#escape" }, { "include": "#quote-in-text" }]
+    },
+    "interpolation": {
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.logos" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.logos" } },
+      "name": "meta.interpolation.logos",
+      "patterns": [{ "include": "#code" }]
+    },
+    "fn-parameters": {
+      "begin": "(?<![A-Za-z0-9_])(fn)\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "support.type.logos" },
+        "2": { "name": "punctuation.bracket.logos" }
+      },
+      "end": "\\)",
+      "endCaptures": { "0": { "name": "punctuation.bracket.logos" } },
+      "patterns": [
+        { "include": "#bare-parameter" },
+        { "include": "#parens" },
+        { "include": "#code" }
+      ]
+    },
+    "bare-parameter": {
+      "match": "(?<=[(,])\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*[,)])",
+      "captures": { "1": { "name": "variable.other.declaration.logos" } }
+    },
+    "parens": {
+      "begin": "\\(",
+      "beginCaptures": { "0": { "name": "punctuation.bracket.logos" } },
+      "end": "\\)",
+      "endCaptures": { "0": { "name": "punctuation.bracket.logos" } },
+      "patterns": [{ "include": "#parens" }, { "include": "#code" }]
+    },
+    "braces": {
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.bracket.logos" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.bracket.logos" } },
+      "patterns": [{ "include": "#code" }]
+    },
+    "new-word": {
+      "patterns": [
+        {
+          "match": "(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*(?=\\s*:=)",
+          "name": "variable.other.declaration.logos"
+        },
+        {
+          "match": "(?<![^\\s(\\[{,])[^A-Za-z0-9_\\s()\\[\\]{},«»#?]+?(?=\\s*:=)",
+          "name": "variable.other.declaration.logos"
+        }
+      ]
+    },
+    "member": {
+      "match": "(?<=[.:])[A-Za-z_][A-Za-z0-9_]*",
+      "name": "variable.other.member.logos"
+    },
+    "control": {
+      "match": "(?<![A-Za-z0-9_])(?:if|else|for|while|return|break|defer|try|abort|move|free|import)(?![A-Za-z0-9_])",
+      "name": "keyword.control.logos"
+    },
+    "attribute": {
+      "match": "(?<![A-Za-z0-9_])(?:pub|mut|static|lossy|own|offset)(?![A-Za-z0-9_])",
+      "name": "storage.modifier.logos"
+    },
+    "type": {
+      "match": "(?<![A-Za-z0-9_])(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|void|bool|string|type|dyad|scope|fn|union|direction|language|rational_number|unknown_name|binding|square_brackets|parsing_tape|hashmap|regex|file|array|number|pointer|proof|hop|hops|type_mint|arithmetic)(?![A-Za-z0-9_])",
+      "name": "support.type.logos"
+    },
+    "literal": {
+      "patterns": [
+        {
+          "match": "(?<![A-Za-z0-9_])(?:true|false|left|right)(?![A-Za-z0-9_])",
+          "name": "constant.language.logos"
+        },
+        { "match": "\\?", "name": "constant.language.logos" },
+        {
+          "match": "(?<![A-Za-z0-9_])[0-9]+(?:\\.[0-9]+)?",
+          "name": "constant.numeric.logos"
+        }
+      ]
+    },
+    "word-operator": {
+      "match": "(?<![A-Za-z0-9_])(?:and|or|xor|implies|not|is|in|holds)(?![A-Za-z0-9_])",
+      "name": "keyword.operator.logos"
+    },
+    "name": {
+      "match": "(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*",
+      "name": "variable.other.logos"
+    },
+    "operator": {
+      "match": "[^A-Za-z0-9_\\s()\\[\\]{},«»#?]+",
+      "name": "keyword.operator.logos"
+    },
+    "bracket": {
+      "match": "[()\\[\\]}]",
+      "name": "punctuation.bracket.logos"
+    },
+    "comma": {
+      "match": ",",
+      "name": "punctuation.separator.comma.logos"
+    }
+  }
+}

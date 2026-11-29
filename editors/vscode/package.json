@@ -1,0 +1,92 @@
+{
+  "name": "logos",
+  "displayName": "Logos",
+  "description": "Syntax highlighting for the Logos language, in colors of its own.",
+  "version": "0.0.1",
+  "publisher": "logoslang",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ThobiasKnudsen/LogosLang"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "logos",
+        "aliases": ["Logos", "logos"],
+        "extensions": [".logos"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "logos",
+        "scopeName": "source.logos",
+        "path": "./syntaxes/logos.tmLanguage.json"
+      }
+    ],
+    "configurationDefaults": {
+      "editor.tokenColorCustomizations": {
+        "textMateRules": [
+          {
+            "name": "Logos: comment",
+            "scope": ["comment.line.number-sign.logos", "comment.block.logos"],
+            "settings": { "foreground": "#7F848E" }
+          },
+          {
+            "name": "Logos: control flow",
+            "scope": [
+              "keyword.control.logos",
+              "punctuation.bracket.logos",
+              "punctuation.separator.comma.logos",
+              "punctuation.definition.string.begin.logos",
+              "punctuation.definition.string.end.logos",
+              "punctuation.section.interpolation.begin.logos",
+              "punctuation.section.interpolation.end.logos"
+            ],
+            "settings": { "foreground": "#C678DD" }
+          },
+          {
+            "name": "Logos: operator",
+            "scope": "keyword.operator.logos",
+            "settings": { "foreground": "#E5C07B" }
+          },
+          {
+            "name": "Logos: type",
+            "scope": "support.type.logos",
+            "settings": { "foreground": "#4EC9B0" }
+          },
+          {
+            "name": "Logos: edge attribute",
+            "scope": "storage.modifier.logos",
+            "settings": { "foreground": "#FF7B72" }
+          },
+          {
+            "name": "Logos: literal",
+            "scope": [
+              "constant.numeric.logos",
+              "constant.language.logos",
+              "string.quoted.logos",
+              "constant.character.escape.logos"
+            ],
+            "settings": { "foreground": "#98C379" }
+          },
+          {
+            "name": "Logos: new word",
+            "scope": "variable.other.declaration.logos",
+            "settings": { "foreground": "#FFFFFF" }
+          },
+          {
+            "name": "Logos: read again",
+            "scope": ["variable.other.logos", "variable.other.member.logos"],
+            "settings": { "foreground": "#61AFEF" }
+          }
+        ]
+      }
+    }
+  }
+}
