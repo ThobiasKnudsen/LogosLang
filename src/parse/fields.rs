@@ -1661,6 +1661,7 @@ impl<'a> Parser<'a> {
                         && read_kind(types, place) == Read::Container(types.type_) =>
                 {
                     self.check_capture(node)?;
+                    self.hear_address(place);
                     let at_dyad = crate::identities::pointer::at_dyad(self.rt.store, types);
                     let held = crate::identities::pointer::build_address(
                         self.rt.store,
@@ -1722,6 +1723,7 @@ impl<'a> Parser<'a> {
         pointee: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         self.check_capture(node)?;
+        self.hear_address(place);
         let types = self.types;
         Ok(crate::identities::pointer::build_address(
             self.rt.store,
@@ -2301,6 +2303,7 @@ impl<'a> Parser<'a> {
         };
         self.read_gate(binding)?;
         self.cx.member_path = vec![binding];
+        self.note_outer_read(binding);
         Ok(Some(identity))
     }
 
@@ -2346,7 +2349,11 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `logos` must be a valid dyad from the store.
-    unsafe fn static_member_of(&self, logos: DyadPtr, name: &str) -> Option<(DyadPtr, DyadPtr)> {
+    pub(super) unsafe fn static_member_of(
+        &self,
+        logos: DyadPtr,
+        name: &str,
+    ) -> Option<(DyadPtr, DyadPtr)> {
         use crate::identities::meta;
         if !meta::is_record_type(logos) {
             return None;

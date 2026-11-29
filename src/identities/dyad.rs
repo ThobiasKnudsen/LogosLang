@@ -3,7 +3,7 @@
 
 //! The node: one block, its type word first and its value bytes after it, its identity
 //! its address. `dyad` is also the spelled type whose constructor builds a node,
-//! `dyad (type, value)`. DESIGN ›A dyad is a type and a value: one block, the type word
+//! `dyad (value)`. DESIGN ›A dyad is a type and a value: one block, the type word
 //! first, and its identity is its address‹.
 
 use super::{meta, Cx};
