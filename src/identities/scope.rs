@@ -239,7 +239,6 @@ unsafe fn extend_slot(
         return;
     }
     let slot = (dyad::value(node) as *mut DyadPtr).add(at);
-    // Empty, so `push` knows its capacity.
     if (*slot).is_null() {
         *slot = array::build(store, array_ty, &[]);
     }
