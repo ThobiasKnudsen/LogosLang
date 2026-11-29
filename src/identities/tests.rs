@@ -5427,8 +5427,8 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
             ),
             1106,
         ),
-        // A line with an effect runs at every reach; what it reads and gives joins the key,
-        // wherever it lands.
+        // A line with an effect runs at every reach; what it reads joins the key, a function's
+        // own writable `static` among them, and so does what it gives.
         (
             format!(
                 "{same}, {bump}, mk := fn () -> type ( type ( {k}, g := static i32 bump() ) ), \
@@ -5447,13 +5447,23 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         (format!("{bump}, for 0..3 ( t := type ( g := static i32 bump() ) ), c"), 3),
         (
             format!(
+                "{same}, pick := fn () -> type ( k := static mut i32 0, k = 1 - k, \
+                 if k == 1 ( i32 ) else ( f64 ) ), \
+                 mk := fn () -> type ( type ( {k}, v := pub pick() ? ) ), \
+                 a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
+                 same(a, c) * 100 + same(b, d) * 10 + same(a, b)"
+            ),
+            110,
+        ),
+        (
+            format!(
                 "{same}, pick := fn () -> type ( k := static mut i32 0, k = k + 1, \
                  if k % 2 == 1 ( i32 ) else ( f64 ) ), \
                  mk := fn () -> type ( type ( {k}, v := pub pick() ? ) ), \
                  a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
                  same(a, c) * 100 + same(b, d) * 10 + same(a, b)"
             ),
-            110,
+            0,
         ),
         // A write into the function's own frame is no effect; a line parsed only where it runs is
         // known only then, so the type is built at every reach.

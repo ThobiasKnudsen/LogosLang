@@ -125,38 +125,27 @@ impl Carry for OpenType {
     }
 }
 
+/// What a type body has built, as [`Parser::contents`] reads it for the type's contents and for
+/// the key of its place.
+pub(super) struct Contents {
+    pub(super) key: Vec<KeyPart>,
+    /// Every value in it has a key: none is a record, a pointer, a text or a `static` not yet
+    /// written.
+    pub(super) exact: bool,
+    /// The contents find a mint: they are exact, and hold no float and no writable `static`.
+    pub(super) shared: bool,
+    /// A body is written in it, a slot's or a function's.
+    pub(super) written_here: bool,
+}
+
+impl Contents {
+    fn no_key(&mut self) {
+        self.exact = false;
+        self.shared = false;
+    }
+}
+
 impl OpenType {
-    /// The rank and the side the body gives its type, as its key holds them.
-    pub(super) fn rank_key(&self) -> [KeyPart; 2] {
-        [
-            KeyPart::Word(self.parse_rank.to_bits()),
-            KeyPart::Word(matches!(self.assoc, Assoc::Right).into()),
-        ]
-    }
-
-    /// The function `f` written in the body, as its key holds it: its parameters' types and its
-    /// result type, the type being built as the same in every build.
-    ///
-    /// # Safety
-    /// `f` must be a `fn` node from the store.
-    pub(super) unsafe fn signature_key(&self, f: DyadPtr) -> Vec<KeyPart> {
-        let own = |ty: DyadPtr| {
-            if ty == self.self_type {
-                KeyPart::Word(0)
-            } else {
-                KeyPart::Node(ty)
-            }
-        };
-        let parts = dyad::value(f) as *const DyadPtr;
-        let params = crate::identities::array::items(crate::identities::meta::record_fields_of(
-            *parts.add(FN_INPUT),
-        ));
-        let mut key: Vec<KeyPart> =
-            params.iter().map(|&p| own(crate::identities::hole::type_in(p))).collect();
-        key.push(own(*parts.add(FN_OUTPUT)));
-        key
-    }
-
     /// The `{ … }` of `scope`, its value of the record `ty`, read where a `fn` written in it is:
     /// `fields` its names written above the `fn` that hold bytes, the value's first fields in
     /// order. It fills no slot.
@@ -1551,16 +1540,13 @@ impl<'a> Parser<'a> {
     }
 
     /// The contents of the `type ( … )` body just built, as its key in `type_mint` after the
-    /// former: each field's spelling, gates, type, byte and whole default; each `static` member's
-    /// spelling and gates with the type it holds, the whole value it holds, or the function it
-    /// holds; the rank and the side; and, where a body is written in it, a slot's or a
-    /// function's, the place the `type ( … )` itself is written, since a body is the same only
-    /// where it is written. With it, whether those contents key a mint: not for a type that is
-    /// never found by them, one that holds a writable `static`, a value with no key (a float, a
-    /// record, a pointer, a text), or a body while it is built where it is read, which happens
-    /// once; such a value is described by its bits or its type (›Every type is minted by its
-    /// contents through `type_mint`; the name that holds a `type ( … )` gives it its identity‹
-    /// [[R383]]).
+    /// former: [`Self::contents`], and, where a body is written in it, a slot's or a function's,
+    /// the place the `type ( … )` itself is written, since a body is the same only where it is
+    /// written. With it, whether those contents key a mint: not for a type that is never found by
+    /// them, one that holds a writable `static`, a value with no key (a float, a record, a
+    /// pointer, a text), or a body while it is built where it is read, which happens once
+    /// (›Every type is minted by its contents through `type_mint`; the name that holds a
+    /// `type ( … )` gives it its identity‹ [[R383]]).
     ///
     /// # Safety
     /// `def` must be the definition `parse_type_body` just closed, `fields` and `bindings` its
@@ -1573,84 +1559,133 @@ impl<'a> Parser<'a> {
         offsets: &[usize],
         opened_at: usize,
     ) -> (Vec<KeyPart>, bool) {
-        use crate::identities::read::{place_layout, Read};
-        use crate::identities::{hole, numtype};
-        let types = self.types;
-        let mut keys = true;
-        let gates = |binding: DyadPtr| {
-            use crate::identities::gate::{set_of, word_of_name};
-            // SAFETY: `binding` is a binding dyad of the body just built.
-            unsafe { set_of(word_of_name(types, binding)) }.into_iter().map(KeyPart::Node)
-        };
-        // SAFETY: `ty` is a type node and `at` a place of it.
-        let whole = |ty: DyadPtr, at: *const u8, keys: &mut bool| match unsafe {
-            place_layout(types, ty)
-        } {
-            Some((Read::Scalar(nt), _)) => {
-                *keys &= !nt.is_float();
-                // SAFETY: as above.
-                KeyPart::Word(unsafe { numtype::read_scalar_nt(nt, at) } as u64)
-            }
-            _ => {
-                *keys = false;
-                KeyPart::Node(ty)
-            }
-        };
-        let mut key = Vec::new();
-        for ((&field, &binding), &offset) in fields.iter().zip(bindings).zip(offsets) {
-            // A field's type as it was declared, its gate node with it.
-            let ty = hole::type_in(field);
-            key.push(KeyPart::Name(Binding::spelling(binding)));
-            key.push(KeyPart::Node(hole::gated_type_in(field)));
-            key.push(KeyPart::Word(offset as u64));
-            let default = hole::default_in(field);
-            if !default.is_null() {
-                key.push(whole(ty, dyad::value(default), &mut keys));
-            }
-        }
-        let mut written_here =
-            !def.ctor.is_null() || !def.run_body.is_null() || !def.instances_free.is_null();
-        for &binding in &def.statics {
-            keys &= !crate::identities::gate::name_has(types, binding, types.mut_);
-            key.push(KeyPart::Name(Binding::spelling(binding)));
-            key.extend(gates(binding));
-            // A member still unwritten holds no value to tell it by.
-            if Binding::read(binding).unread {
-                keys = false;
-                continue;
-            }
-            let held = types.through(Binding::read(binding).names(binding));
-            if types.is_storage(held) {
-                let ty = types.type_of(held);
-                key.push(KeyPart::Node(ty));
-                match self.rt.place_addr(held) {
-                    Some(at) => key.push(whole(ty, at, &mut keys)),
-                    None => keys = false,
-                }
-            } else if dyad::ty(held) == types.fn_type {
-                key.push(KeyPart::Node(types.fn_type));
-                if self.written_in(held, def) {
-                    written_here = true;
-                    key.extend(def.signature_key(held));
-                } else {
-                    key.push(KeyPart::Node(held));
-                }
-            } else if crate::identities::is_type_value(types, held) {
-                key.push(KeyPart::Node(types.type_));
-                key.push(KeyPart::Node(held));
-            } else {
-                keys = false;
-                key.push(KeyPart::Node(dyad::ty(held)));
-            }
-        }
-        key.extend(def.rank_key());
-        keys &= !key.iter().any(|part| matches!(part, KeyPart::Node(node) if node.is_null()));
+        let Contents { mut key, shared, written_here, .. } =
+            self.contents(def, fields, bindings, Some(offsets));
+        let mut keys = shared;
         if written_here {
             keys &= !self.cx.held.is_null();
             key.push(KeyPart::Word(self.cx.held as u64));
             key.push(KeyPart::Word(opened_at as u64));
         }
         (key, keys)
+    }
+
+    /// What `def`'s body has built, as a key: each field's spelling, gates, type, byte where
+    /// `offsets` gives it, and whole default; each `static` member's spelling and gates with the
+    /// type it holds, the whole value it holds, or the function it holds, one written in the body
+    /// by its parameters' and result's types; and the rank and the side. A value with no key is
+    /// described by its type.
+    ///
+    /// # Safety
+    /// `fields` must be fields `def`'s body has built and `bindings` their names; its statics
+    /// must be binding dyads of the body.
+    pub(super) unsafe fn contents(
+        &self,
+        def: &OpenType,
+        fields: &[DyadPtr],
+        bindings: &[DyadPtr],
+        offsets: Option<&[usize]>,
+    ) -> Contents {
+        use crate::identities::read::{place_layout, Read};
+        use crate::identities::{hole, numtype};
+        let types = self.types;
+        let mut c = Contents {
+            key: Vec::new(),
+            exact: true,
+            shared: true,
+            written_here: !def.ctor.is_null()
+                || !def.run_body.is_null()
+                || !def.instances_free.is_null(),
+        };
+        let gates = |binding: DyadPtr| {
+            use crate::identities::gate::{set_of, word_of_name};
+            // SAFETY: `binding` is a binding dyad of the body.
+            unsafe { set_of(word_of_name(types, binding)) }.into_iter().map(KeyPart::Node)
+        };
+        // SAFETY: `ty` is a type node and `at` a place of it.
+        let whole =
+            |ty: DyadPtr, at: *const u8, c: &mut Contents| match unsafe { place_layout(types, ty) }
+            {
+                Some((Read::Scalar(nt), _)) => {
+                    c.shared &= !nt.is_float();
+                    // SAFETY: as above.
+                    KeyPart::Word(unsafe { numtype::read_scalar_nt(nt, at) } as u64)
+                }
+                _ => {
+                    c.no_key();
+                    KeyPart::Node(ty)
+                }
+            };
+        // A function's value and result typed by the type being built are the same in every build.
+        let own = |ty: DyadPtr| {
+            if ty == def.self_type {
+                KeyPart::Word(0)
+            } else {
+                KeyPart::Node(ty)
+            }
+        };
+        for (i, (&field, &binding)) in fields.iter().zip(bindings).enumerate() {
+            // A field's type as it was declared, its gate node with it.
+            let ty = hole::type_in(field);
+            c.key.push(KeyPart::Name(Binding::spelling(binding)));
+            c.key.push(KeyPart::Node(hole::gated_type_in(field)));
+            if let Some(offsets) = offsets {
+                c.key.push(KeyPart::Word(offsets[i] as u64));
+            }
+            let default = hole::default_in(field);
+            if !default.is_null() {
+                let part = whole(ty, dyad::value(default), &mut c);
+                c.key.push(part);
+            }
+        }
+        for &binding in &def.statics {
+            c.shared &= !crate::identities::gate::name_has(types, binding, types.mut_);
+            c.key.push(KeyPart::Name(Binding::spelling(binding)));
+            c.key.extend(gates(binding));
+            // A member still unwritten holds no value to tell it by.
+            if Binding::read(binding).unread {
+                c.no_key();
+                continue;
+            }
+            let held = types.through(Binding::read(binding).names(binding));
+            if types.is_storage(held) {
+                let ty = types.type_of(held);
+                c.key.push(KeyPart::Node(ty));
+                match self.rt.place_addr(held) {
+                    Some(at) => {
+                        let part = whole(ty, at, &mut c);
+                        c.key.push(part);
+                    }
+                    None => c.no_key(),
+                }
+            } else if dyad::ty(held) == types.fn_type {
+                c.key.push(KeyPart::Node(types.fn_type));
+                if self.written_in(held, def) {
+                    c.written_here = true;
+                    let parts = dyad::value(held) as *const DyadPtr;
+                    let input = *parts.add(FN_INPUT);
+                    let params = crate::identities::array::items(
+                        crate::identities::meta::record_fields_of(input),
+                    );
+                    c.key.extend(params.iter().map(|&p| own(hole::type_in(p))));
+                    c.key.push(own(*parts.add(FN_OUTPUT)));
+                } else {
+                    c.key.push(KeyPart::Node(held));
+                }
+            } else if crate::identities::is_type_value(types, held) {
+                c.key.push(KeyPart::Node(types.type_));
+                c.key.push(KeyPart::Node(held));
+            } else {
+                c.no_key();
+                c.key.push(KeyPart::Node(dyad::ty(held)));
+            }
+        }
+        c.key.push(KeyPart::Word(def.parse_rank.to_bits()));
+        c.key.push(KeyPart::Word(matches!(def.assoc, Assoc::Right).into()));
+        if c.key.iter().any(|part| matches!(part, KeyPart::Node(node) if node.is_null())) {
+            c.no_key();
+        }
+        c
     }
 
     /// A `type (…)` in a body that runs later reads that run's values, so it is

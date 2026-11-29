@@ -36,6 +36,9 @@ pub(super) struct OpenFn {
     pub(super) gives_at: Option<usize>,
     /// The function's `FN_EFFECT` bits.
     pub(super) effect: u64,
+    /// The writable `static`s declared in the body so far, a function's written in it among them:
+    /// the function's `FN_STATICS` list.
+    pub(super) statics: Vec<DyadPtr>,
 }
 
 impl OpenFn {
@@ -53,6 +56,7 @@ impl OpenFn {
             slot_body: false,
             gives_at: None,
             effect: 0,
+            statics: Vec::new(),
         }
     }
 }
@@ -385,7 +389,11 @@ pub const FN_RECEIVER: usize = 6;
 /// slot, past [`FN_FIELDS`], so no program reads it.
 pub const FN_EFFECT: usize = 7;
 
-pub const FN_SLOTS: usize = FN_EFFECT + 1;
+/// An `array` of the bindings of the writable `static`s the body declares, or null: what a call
+/// reads besides its arguments and its outer names. The seed's own slot, as [`FN_EFFECT`] is.
+pub const FN_STATICS: usize = 8;
+
+pub const FN_SLOTS: usize = FN_STATICS + 1;
 
 /// The fields a program reads, in slot order.
 pub const FN_FIELDS: [&str; FN_EFFECT] =
@@ -564,6 +572,19 @@ pub unsafe fn fn_outer<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
         &[]
     } else {
         crate::identities::array::items(outer)
+    }
+}
+
+/// Empty for a function that declares none, and for one whose body is still being parsed.
+///
+/// # Safety
+/// As [`fn_outer`].
+pub unsafe fn fn_statics<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
+    let statics = *(dyad::value(fn_node) as *const DyadPtr).add(FN_STATICS);
+    if statics.is_null() {
+        &[]
+    } else {
+        crate::identities::array::items(statics)
     }
 }
 
@@ -1105,6 +1126,7 @@ impl<'a> Parser<'a> {
             slot_body: result.is_none() && !run_body,
             gives_at: None,
             effect: 0,
+            statics: Vec::new(),
         });
         // SAFETY: `input` is the record just built, `params` its bindings.
         unsafe {
@@ -1145,8 +1167,16 @@ impl<'a> Parser<'a> {
         self.cx.runtime_depth -= 1;
         self.cx.scopes.pop();
         self.cx.scopes.pop_barrier();
-        let OpenFn { size: frame_size, outer, returns, result: place, gives_at, effect, .. } =
-            self.cx.frames.pop().expect("parse_fn pushed a frame");
+        let OpenFn {
+            size: frame_size,
+            outer,
+            returns,
+            result: place,
+            gives_at,
+            effect,
+            statics,
+            ..
+        } = self.cx.frames.pop().expect("parse_fn pushed a frame");
         let body = body?;
         if let Some(at) = gives_at.filter(|_| !place.is_null()) {
             return Err(self.fail_at(at, ParseError::ResultWrittenGives));
@@ -1231,6 +1261,11 @@ impl<'a> Parser<'a> {
         } else {
             std::ptr::null_mut()
         };
+        let statics = if statics.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            crate::identities::array::build(self.rt.store, self.types.array_, &statics)
+        };
         // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above, nothing else's.
         unsafe {
             let slots = dyad::value(node) as *mut DyadPtr;
@@ -1238,6 +1273,7 @@ impl<'a> Parser<'a> {
             *slots.add(FN_FRAME) = frame;
             *slots.add(FN_OUTER) = outer;
             *slots.add(FN_EFFECT) = effect;
+            *slots.add(FN_STATICS) = statics;
         }
         Ok(node)
     }

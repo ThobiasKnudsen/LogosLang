@@ -1009,8 +1009,14 @@ impl<'a> Parser<'a> {
         // is a binding dyad from the store.
         unsafe {
             self.run_held(depth, node, &plan, |p| p.run_on_pass(node).map_err(ParseError::Run))?;
-            let named = self.types.through(crate::identities::declare::binding_of(node));
+            let binding = crate::identities::declare::binding_of(node);
+            let named = self.types.through(binding);
             crate::identities::declare::set_declared(node, named);
+            if crate::identities::gate::name_has(self.types, binding, self.types.mut_) {
+                for frame in &mut self.cx.frames {
+                    frame.statics.push(binding);
+                }
+            }
         }
         self.rt.stack_release(mark);
         Ok(Constructed::Placed)

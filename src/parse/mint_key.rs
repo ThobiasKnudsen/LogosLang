@@ -114,10 +114,10 @@ impl Recording {
         false
     }
 
-    /// A call of the function `f`: the outer names its body reads are the construction's, each
-    /// read as [`Self::outer`] reads one in a body it calls, and its effect is the line's. A
-    /// function whose body is still being read, or does or reads what the parser does not record,
-    /// is unseen.
+    /// A call of the function `f`: the outer names its body reads and the writable `static`s it
+    /// declares are the construction's, each read as [`Self::outer`] reads one in a body it
+    /// calls, and its effect is the line's. A function whose body is still being read, or does or
+    /// reads what the parser does not record, is unseen.
     ///
     /// # Safety
     /// `f` must be a `fn` node from the store.
@@ -132,7 +132,7 @@ impl Recording {
         }
         self.folded.insert(f, false);
         let mut effect = bits & EFFECT_RUNS != 0;
-        for &binding in fn_outer(f) {
+        for &binding in fn_outer(f).iter().chain(fn_statics(f)) {
             if !self.inside(p, binding) {
                 effect |= self.outer(p, binding, false);
             }
@@ -417,41 +417,15 @@ impl<'a> Parser<'a> {
         reads.iter().map(|&binding| self.read_value_key(binding)).collect()
     }
 
-    /// What the open type body has built so far, wherever a line with an effect put what it gave:
-    /// each field by its spelling, its type with its gates and its default; each `static` member
-    /// by its spelling and value, a function written in the body by its signature; and the rank
-    /// and the side. `None` where a value has no key.
+    /// What the open type body has built so far, read as its contents are; `None` where a value
+    /// in it has no key.
     ///
     /// # Safety
     /// `fields` must be the fields the open definition has built so far and `bindings` their
     /// names; its statics must be binding dyads of the body being built.
     unsafe fn built_key(&self, fields: &[DyadPtr], bindings: &[DyadPtr]) -> Option<Vec<KeyPart>> {
-        let types = self.types;
-        let def = self.cx.definitions.last()?;
-        let mut key = Vec::new();
-        for (&field, &binding) in fields.iter().zip(bindings) {
-            key.push(KeyPart::Name(Binding::spelling(binding)));
-            key.push(KeyPart::Node(hole::gated_type_in(field)));
-            let default = hole::default_in(field);
-            if !default.is_null() {
-                let Some((Read::Scalar(nt), _)) = place_layout(types, hole::type_in(field)) else {
-                    return None;
-                };
-                let bits = crate::identities::numtype::read_scalar_nt(nt, dyad::value(default));
-                key.push(KeyPart::Word(bits as u64));
-            }
-        }
-        for &binding in &def.statics {
-            key.push(KeyPart::Name(Binding::spelling(binding)));
-            let held = types.through(Binding::read(binding).names(binding));
-            if !held.is_null() && dyad::ty(held) == types.fn_type && self.written_in(held, def) {
-                key.extend(def.signature_key(held));
-            } else {
-                key.push(self.value_key(binding)?);
-            }
-        }
-        key.extend(def.rank_key());
-        Some(key)
+        let contents = self.contents(self.cx.definitions.last()?, fields, bindings, None);
+        contents.exact.then_some(contents.key)
     }
 
     /// Whether the function `f` is written in the type body `def` is reading.
