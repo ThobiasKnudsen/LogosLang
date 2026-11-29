@@ -17298,7 +17298,6 @@ fn what_holds_a_question_mark_in_place_of_code_is_defined() {
         "f := fn () -> i32 ( ( print «a», ? ) )",
         "f := fn () -> void ( ( print «b», ( print «a», ? ) ), print «after» )",
         "f := fn () -> i32 ( print «s», ?, print «t» )",
-        "f := fn () -> i32 ( print «s», ?, print «t» ), f.compile()",
         "k := type ( has := static fn (t := type ?, relation := type ?) -> bool ( ? ), \
          check_slots := static fn (made := type ?) -> void! ( ? ) )",
         "import file «tests/fixtures/unwritten.logos»",
@@ -17341,7 +17340,6 @@ fn a_line_that_may_reach_a_question_mark_in_place_of_code_is_refused() {
         ("g := fn (c := bool ?) -> void ( while c ( ? ) ), g(false)".into(), "", "1:43"),
         ("f := fn () -> void ( defer ( print «a», ? ), print «body» ), f()".into(), "", "1:41"),
         ("f := fn () -> void ( ( print «a», ? ), print «after» ), f()".into(), "", "1:35"),
-        ("f := fn () -> i32 ( print «s», ?, print «t» ), f.compile(), f()".into(), "", "1:32"),
         (format!("{f}, pt := type ( a := static i32 f() )"), "", "1:21"),
         (format!("{f}, g := fn () -> i32 ( immediate f() )"), "", "1:21"),
         (format!("{k}, print «{{k 2}}»"), "", "run body of `k`:1:3"),
@@ -17380,6 +17378,32 @@ fn a_question_mark_in_place_of_code_found_only_at_run_stops_the_run_there() {
         ),
         "stderr: {stderr}"
     );
+}
+
+/// `f.compile()` is a build, so it is refused where `f` may reach a `?` written in place of code,
+/// itself or through a call (›`undefined`, `?`, `@void` and `native`‹ [[R135]]); a function that
+/// reaches none compiles.
+#[test]
+fn a_compile_of_a_function_that_may_reach_a_question_mark_is_refused() {
+    let f = "f := fn () -> i32 ( print «s», ?, print «t» )";
+    for (src, place) in [
+        (format!("{f}, print «a», f.compile()"), "1:32"),
+        (format!("{f}, g := fn () -> i32 ( f() ), print «a», g.compile()"), "1:32"),
+        ("area := fn (r := f64 ?) -> f64 ( ? ), print «a», area.compile()".into(), "1:34"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), "a\n"), "{src}: stderr: {stderr}");
+        let refusal = format!(
+            "run error: compile() failed: this function may reach the `?` at {place}, which \
+             stands in place of code not written yet, so it cannot be built until that code is \
+             written"
+        );
+        assert!(stderr.contains(&refusal), "{src}: stderr: {stderr}");
+    }
+    assert_runs(&[(
+        "f := fn () -> i32 ( 1 ), g := fn () -> i32 ( f() ), g.compile(), print «{g()}»".into(),
+        "1\n",
+    )]);
 }
 
 /// The lines after a `?` written in place of code are checked as usual, a `?` after a line that

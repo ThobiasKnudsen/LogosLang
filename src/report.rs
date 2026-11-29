@@ -928,6 +928,10 @@ pub fn compile_message(e: &CompileError) -> String {
                 work_stack()
             )
         }
+        CompileError::Unwritten(place) => format!(
+            "this function may reach the `?` at {place}, which stands in place of code not \
+             written yet, so it cannot be built until that code is written"
+        ),
     }
 }
 
