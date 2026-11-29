@@ -707,17 +707,18 @@ impl<'a> Parser<'a> {
     }
 
     /// A node reached by path, as a value: itself when reading it runs
-    /// nothing (a name, a literal, a place), else its address, so reading a
-    /// path never runs code.
+    /// nothing (a name, a literal, a place, a block standing for one of them), else its address,
+    /// so reading a path never runs code.
     ///
     /// # Safety
     /// `node` must be a node from the store.
     unsafe fn path_operand(&mut self, node: DyadPtr) -> DyadPtr {
         use crate::identities::read::{read_kind, Read};
         let types = self.types;
-        let runs = dyad::ty(node) != types.binding_
-            && (dyad::ty(node) == types.scope
-                || matches!(read_kind(types, node), Read::Executable(_)));
+        let value = crate::identities::scope::value_of(types, node);
+        let runs = dyad::ty(value) != types.binding_
+            && (dyad::ty(value) == types.scope
+                || matches!(read_kind(types, value), Read::Executable(_)));
         if runs {
             self.reach(node)
         } else {
@@ -787,9 +788,9 @@ impl<'a> Parser<'a> {
                 // A value a gate word gave stands with its gate node for its type word, which
                 // reducing it to its operand hops: `(mut i32 5).type` is `mut i32`.
                 // SAFETY: a cell holds null or a dyad from the store.
-                let gated = unsafe { crate::identities::gate::is_value(left.value()) };
+                let gated = unsafe { crate::identities::gate::is_value(left.value(self.types)) };
                 if which == TypeRead::Own && left.constructed && gated {
-                    return Ok((dyad::ty(left.value()), 0));
+                    return Ok((dyad::ty(left.value(self.types)), 0));
                 }
                 // A name's type is read with its relation node, a field's too: with `x := mut i32
                 // 5`, `x.type` is `mut i32` (›`x.type` reads the type word of the node a name or an
@@ -912,7 +913,7 @@ impl<'a> Parser<'a> {
                         self.construct_applied(callee, member, (nstart, nlen), bracket)?;
                     let Some(applied) = applied else { return Ok((member, 0)) };
                     self.cx.member_type_value = applied.type_value;
-                    return Ok((applied.value(), 1));
+                    return Ok((applied.value(self.types), 1));
                 }
                 if let Some(read) = self.reached_member(node, name, index, key.is_some())? {
                     return Ok(read);
@@ -1162,7 +1163,8 @@ impl<'a> Parser<'a> {
         let Some(left) = tape.at(-1).copied() else {
             return Err(ParseError::MissingOperand);
         };
-        let (lhs, root) = (self.operand_dyad(left)?, left.binding(self.types));
+        let read = self.read_operand(left)?;
+        let (lhs, root) = (self.settled_dyad(read), left.binding(self.types));
         // The member is read by its spelling at the offset it was lexed at, so a
         // keyword there (`.type`, `.error`) reads as a name and never wakes.
         self.cx.member_asleep = true;
@@ -1193,7 +1195,11 @@ impl<'a> Parser<'a> {
             (plain && next == Some(self.types.assign), plain && next == Some(self.types.dot_));
         let source = self.cx.source;
         // A name its value's parse woke stands constructed and still holds its binding.
-        let woke = tape.at(-1).filter(|c| c.constructed && !c.value().is_null()).map(|c| c.value());
+        let woke = tape
+            .at(-1)
+            .filter(|c| c.constructed)
+            .map(|c| c.read_node(self.types))
+            .filter(|d| !d.is_null());
         // SAFETY: a constructed cell's dyad is a dyad from the store.
         let named = woke.filter(|&d| unsafe { dyad::ty(d) } == self.types.binding_).unwrap_or(root);
         let path_root = if named.is_null() { left.root } else { named };
@@ -1489,7 +1495,7 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         let (scope, key) = self.parse_block(true, LinesEnd::Closer)?;
-        let key = key.value();
+        let key = key.value(self.types);
         self.take_closer(self.types.open_sq_)?;
         // An index right after a tape value is the element read, a slot node
         // the identity to its left owns; after a `.` it stays a passive cell.
@@ -1868,7 +1874,7 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         let lhs = match tape.at(-1).copied() {
-            Some(cell) => self.as_operand(cell)?,
+            Some(cell) => self.read_operand(cell)?,
             None => return Err(ParseError::MissingOperand),
         };
         let Some(m) = self.cell_at(tape, 1)? else {

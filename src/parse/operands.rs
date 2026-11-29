@@ -87,8 +87,8 @@ impl<'a> Parser<'a> {
     pub(super) fn is_comment_cell(&self, cell: &Cell) -> bool {
         // SAFETY: a cell's dyad is null or a dyad from the store.
         cell.constructed
-            && !cell.value().is_null()
-            && unsafe { dyad::ty(cell.value()) } == self.types.comment_
+            && !cell.value(self.types).is_null()
+            && unsafe { dyad::ty(cell.value(self.types)) } == self.types.comment_
     }
 
     /// Whether the side read now is one that `if`, `while` or `for` takes its first node from,
@@ -282,7 +282,7 @@ impl<'a> Parser<'a> {
     /// surface‹); a fresh-name token re-resolves its span for the precise error.
     pub(crate) fn as_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         match cell {
-            c if c.constructed => Ok(c.value()),
+            c if c.constructed => Ok(c.value(self.types)),
             c => {
                 let (id, binding) = if c.is_fresh(self.types) {
                     match self.resolve_fresh(c.spelling()) {
@@ -328,11 +328,33 @@ impl<'a> Parser<'a> {
     /// inspect or bind the value itself rather than store a use of it.
     pub(crate) fn operand_dyad(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         let p = self.as_operand(cell)?;
+        Ok(self.settled_dyad(p))
+    }
+
+    /// The operand `p` read through the reading rule, as [`Self::operand_dyad`] reads it.
+    pub(crate) fn settled_dyad(&self, p: DyadPtr) -> DyadPtr {
         // SAFETY: `p` is a dyad from the store.
         let d = unsafe { self.types.through(p) };
         // A box the pass has already filled reads as what it holds; an
         // assignment's target does not come through here, so `a = f64` still writes the box.
-        Ok(self.settled_type(d))
+        self.settled_type(d)
+    }
+
+    /// [`Self::as_operand`] as `.` and `:` read their left: the node its expression stands for
+    /// ([`Cell::read_node`]), not the value it gives. A node whose value is read from another, a
+    /// block standing for its line, is read through its address, as a node reached by path is
+    /// (›Reading a path runs nothing‹ [[R273]]).
+    pub(crate) fn read_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
+        if !cell.constructed {
+            return self.as_operand(cell);
+        }
+        let node = cell.read_node(self.types);
+        // SAFETY: a constructed cell holds null or a node from the store.
+        if unsafe { crate::identities::scope::value_of(self.types, node) } == node {
+            Ok(node)
+        } else {
+            Ok(self.reach(node))
+        }
     }
 
     /// `value` where `=` or a call lands it: a box the pass has filled with a type stands for that
@@ -452,8 +474,10 @@ impl<'a> Parser<'a> {
         }
         // A side the pass ran while a later side was read stands for the value its run gave.
         for i in 0..N.saturating_sub(1) {
-            if let Some(ran) = tape.at(ks[i]).filter(|ran| ran.value() != cells[i].value()) {
-                read[i] = ran.value();
+            if let Some(ran) =
+                tape.at(ks[i]).filter(|ran| ran.value(self.types) != cells[i].value(self.types))
+            {
+                read[i] = ran.value(self.types);
             }
         }
         Ok(Some(read))
@@ -533,7 +557,7 @@ impl<'a> Parser<'a> {
             }
             TapeRead::Gives => Ok(self
                 .operands(tape, [k], Taker::Parse)?
-                .map_or(cell.value(), |[operand]| operand)),
+                .map_or(cell.value(self.types), |[operand]| operand)),
         }
     }
 
@@ -618,10 +642,11 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let Some(cell) = tape.at(0).copied() else { return Ok(None) };
-        if !cell.constructed || cell.bracket || cell.type_value || cell.value().is_null() {
+        if !cell.constructed || cell.bracket || cell.type_value || cell.value(self.types).is_null()
+        {
             return Ok(None);
         }
-        let node = cell.value();
+        let node = cell.value(self.types);
         // SAFETY: a constructed cell holds a node from the store.
         let gives_type = unsafe {
             !types.is_storage(node)
@@ -770,7 +795,7 @@ impl<'a> Parser<'a> {
     fn runs_standing(&self, cell: &Cell) -> bool {
         use crate::identities::read::{read_kind, Dispatch, Read};
         let types = self.types;
-        let node = if cell.constructed { cell.value() } else { cell.binding(types) };
+        let node = if cell.constructed { cell.value(self.types) } else { cell.binding(types) };
         if node.is_null() {
             return false;
         }
@@ -1032,7 +1057,7 @@ impl<'a> Parser<'a> {
             return Err(ParseError::MissingOperand);
         };
         // A name whose instances' `parse` woke it stands constructed and still holds its binding.
-        let value = cell.value();
+        let value = cell.value(self.types);
         // SAFETY: a cell's dyad is null or a dyad from the store.
         let woke = cell.constructed
             && !value.is_null()
@@ -1128,7 +1153,7 @@ impl<'a> Parser<'a> {
             FieldPath::NoField => {
                 // Judged as written: a call's place lies in its callee, reached through a parameter.
                 // SAFETY: the cell's dyad is a reduced dyad from the store.
-                if owns && unsafe { self.reached_through_borrow(cell.value()) } {
+                if owns && unsafe { self.reached_through_borrow(cell.value(self.types)) } {
                     return Err(self.fail_at(at, ParseError::EndThroughBorrow));
                 }
                 return Ok(None);
@@ -1222,7 +1247,7 @@ impl<'a> Parser<'a> {
             && cell.held.is_none()
             && cell.binding(types).is_null()
             && !cell.is_fresh(types)
-            && self.wakes(cell.value(), true)
+            && self.wakes(cell.value(self.types), true)
         {
             cell.constructed = true;
             return Ok(Some(cell));
@@ -1379,7 +1404,7 @@ impl<'a> Parser<'a> {
     fn place_owner(&self, place: &Cell) -> Option<DyadPtr> {
         use crate::identities::{hole, numtype};
         let types = self.types;
-        let root = if place.root.is_null() { place.value() } else { place.root };
+        let root = if place.root.is_null() { place.value(self.types) } else { place.root };
         // SAFETY: a cell's dyad, root and path are null or dyads from the store, a path an
         // `array` of binding dyads.
         unsafe {

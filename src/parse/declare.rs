@@ -28,7 +28,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn check_write(&self, target: &Cell) -> Result<(), ParseError> {
         use crate::identities::read::{place_of, Place};
         use crate::identities::this;
-        let node = target.value();
+        let node = target.value(self.types);
         // SAFETY: `target` holds a reduced dyad from the store and a null or `array` path; a
         // fill's binding and an `x:f` read's are binding dyads.
         unsafe {
@@ -131,7 +131,7 @@ impl<'a> Parser<'a> {
             if !cell.path.is_null() {
                 return crate::identities::array::items(cell.path).to_vec();
             }
-            let node = cell.value();
+            let node = cell.value(self.types);
             if node.is_null()
                 || !this::is_field_read(self.types, node)
                 || this::is_fill(self.types, node)
@@ -203,7 +203,7 @@ impl<'a> Parser<'a> {
         } else if !self.cx.member_root.is_null() {
             self.check_gates(&[self.cx.member_root])?;
         }
-        self.check_through_pointer(receiver.value())
+        self.check_through_pointer(receiver.value(self.types))
     }
 
     /// `=` over a field of the value a `static` function is reading.
@@ -707,7 +707,7 @@ impl<'a> Parser<'a> {
             && unsafe { crate::identities::array::items(place.path) }.first() == Some(&place.root);
         let path = if from_name { place.path } else { std::ptr::null_mut() };
         self.cx.last_write =
-            LastWrite { node, scope, place: place.value(), fill: place.target, path };
+            LastWrite { node, scope, place: place.value(self.types), fill: place.target, path };
     }
 
     /// The type a check has narrowed the cell, line or field to, the innermost check first.
@@ -1001,7 +1001,7 @@ impl<'a> Parser<'a> {
         if !matches!(built?, Constructed::Placed) {
             return Ok(Constructed::Decline);
         }
-        let node = tape.at(0).expect("the declaration was just placed").value();
+        let node = tape.at(0).expect("the declaration was just placed").value(self.types);
         self.drain()?;
         let plan = self.take_made_since(&before);
         let depth = self.cx.open.len() - 1;
@@ -1247,10 +1247,10 @@ impl<'a> Parser<'a> {
             // SAFETY: a constructed cell holds a node from the store; a `regex` node's value
             // is a text blob.
             let quoted = unsafe {
-                if dyad::ty(tok.value()) == self.types.regex_ {
-                    Some((crate::identities::string::text(tok.value()), true))
+                if dyad::ty(tok.value(self.types)) == self.types.regex_ {
+                    Some((crate::identities::string::text(tok.value(self.types)), true))
                 } else {
-                    crate::identities::lex::quoted(self.types, tok.value())
+                    crate::identities::lex::quoted(self.types, tok.value(self.types))
                         .map(|text| (text, false))
                 }
             };
@@ -1335,8 +1335,9 @@ impl<'a> Parser<'a> {
         // The gates the value's own gate words wrote are the name's (›Gates are type nodes:
         // `x := mut i32 5`; the record holds no gates‹ [[R381]]); the value lands without them.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        let (value, gates) = unsafe { crate::identities::gate::value_parts(cell.value()) }
-            .unwrap_or((cell.value(), held_gates));
+        let (value, gates) =
+            unsafe { crate::identities::gate::value_parts(cell.value(self.types)) }
+                .unwrap_or((cell.value(self.types), held_gates));
         // SAFETY: `gates` came from this store.
         let written =
             unsafe { crate::identities::gate::words_of(gates) }.contains(&self.types.mut_);
@@ -1371,8 +1372,8 @@ impl<'a> Parser<'a> {
         }
         // A type a line computes, gated: the place is made of the type, with both sets of gates.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        let (value, written) =
-            unsafe { gate::value_parts(cell.value()) }.unwrap_or((cell.value(), Gates::NONE));
+        let (value, written) = unsafe { gate::value_parts(cell.value(self.types)) }
+            .unwrap_or((cell.value(self.types), Gates::NONE));
         let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
         let Some((place, own)) = place else { return Ok(cell) };
         let field = self.in_field_line();
@@ -1463,7 +1464,7 @@ impl<'a> Parser<'a> {
     /// A declaration's right side is `?` alone, with no type to its left.
     pub(super) fn is_bare_unknown(&self, cell: &Cell) -> bool {
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        !cell.hole && unsafe { self.types.through(cell.value()) } == self.types.unknown
+        !cell.hole && unsafe { self.types.through(cell.value(self.types)) } == self.types.unknown
     }
 
     /// A new name, field or parameter written without its type, the checked error where it is

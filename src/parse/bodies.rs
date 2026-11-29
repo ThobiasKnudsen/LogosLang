@@ -856,7 +856,7 @@ impl<'a> Parser<'a> {
             crate::identities::array::items(crate::identities::meta::record_field_bindings_of(ty));
         if let Some(feed) = self.cx.feed.as_mut() {
             for cell in &mut feed.cells {
-                if let Some(i) = field_bindings.iter().position(|&f| f == cell.value()) {
+                if let Some(i) = field_bindings.iter().position(|&f| f == cell.value(self.types)) {
                     cell.set_node(names_now[i]);
                 }
             }
@@ -930,7 +930,7 @@ impl<'a> Parser<'a> {
         if let (Ok(origin), Some(feed)) =
             (members.resolve(self.trie, STATIC_FIELD), self.cx.feed.as_mut())
         {
-            for cell in feed.cells.iter_mut().filter(|c| c.value() == origin.binding) {
+            for cell in feed.cells.iter_mut().filter(|c| c.value(self.types) == origin.binding) {
                 cell.set_node(binding);
             }
         }
@@ -1349,7 +1349,7 @@ impl<'a> Parser<'a> {
         let mut cell = *tape.at(0).expect("the word's own cell");
         cell.set_node(self.result_place(cell.start)?);
         self.check_unwritten(&cell)?;
-        Ok(cell.value())
+        Ok(cell.value(self.types))
     }
 
     /// `return a` of a name a scope the `return` leaves holds: the operand becomes `move a`, and
@@ -1397,10 +1397,10 @@ impl<'a> Parser<'a> {
             return Err(self.fail_at(at, ParseError::ReturnInDefer));
         }
         // SAFETY: `body` is the reduced dyad just parsed.
-        if unsafe { flow::of(self.types, body.value()) }.gives {
+        if unsafe { flow::of(self.types, body.value(self.types)) }.gives {
             return Err(self.fail_at(body.start, ParseError::DeferGives));
         }
-        Ok(body.value())
+        Ok(body.value(self.types))
     }
 
     /// `if cond then` with an optional `else else`: the node is
@@ -1600,7 +1600,7 @@ impl<'a> Parser<'a> {
         self.cx.next_block = BlockValue::Condition;
         let cond = self.parse_block(false, LinesEnd::Condition);
         self.cx.next_block = BlockValue::Used;
-        let cond = cond?.1.value();
+        let cond = cond?.1.value(self.types);
         // SAFETY: `cond` is the reduced dyad just parsed.
         if unsafe { crate::identities::read::output_type(self.types, cond) } != self.types.bool_ {
             return Err(ParseError::NonBoolCondition);
@@ -1798,7 +1798,7 @@ impl<'a> Parser<'a> {
         let parts: Vec<(DyadPtr, usize)> = self
             .drive_until_open(RightSide::Range)?
             .into_iter()
-            .map(|(c, s)| (c.value(), s))
+            .map(|(c, s)| (c.value(self.types), s))
             .collect();
         let dotdot = self.types.dotdot_;
         let types = self.types;
@@ -2131,7 +2131,7 @@ impl<'a> Parser<'a> {
     /// `[expr0 … exprN, null]` yielding the trailing one, itself the scope
     /// its declarations live in (DESIGN ›A scope's value is what it evaluates to‹).
     pub fn parse_sequence(&mut self) -> Result<DyadPtr, ParseError> {
-        self.parse_sequence_cell().map(|c| c.value())
+        self.parse_sequence_cell().map(|c| c.value(self.types))
     }
 
     /// [`Self::parse_sequence`] as the cell, its facts with it.
@@ -2148,7 +2148,8 @@ impl<'a> Parser<'a> {
             let line = self.one_of(items)?;
             let open = self.cx.open.last_mut().expect("the condition's scope is open");
             let handed = std::mem::take(&mut open.prose);
-            let lines = before.into_iter().chain([line.value()]).chain(handed).chain(after);
+            let lines =
+                before.into_iter().chain([line.value(self.types)]).chain(handed).chain(after);
             for item in lines {
                 // SAFETY: `item` is the line just parsed or a comment lifted out of it.
                 unsafe { self.close_line(item) };
@@ -2163,13 +2164,14 @@ impl<'a> Parser<'a> {
             };
             let mut line = item?;
             // SAFETY: a line is a reduced dyad from the store.
-            let prose =
-                unsafe { crate::identities::numtype::is_comment_type(dyad::ty(line.value())) };
+            let prose = unsafe {
+                crate::identities::numtype::is_comment_type(dyad::ty(line.value(self.types)))
+            };
             if !prose {
                 self.check_line_runs(&mut line, held_back)?;
             }
             // SAFETY: `line` is the line `next_cell` just returned.
-            unsafe { self.close_line(line.value()) };
+            unsafe { self.close_line(line.value(self.types)) };
             if !prose {
                 tail = Some((line, self.cx.pos));
             }
@@ -2235,7 +2237,7 @@ impl<'a> Parser<'a> {
         }
         let open = self.cx.open.last().expect("checked above");
         // SAFETY: a line is a reduced dyad from the store.
-        let flow = unsafe { flow::of(self.types, line.value()) };
+        let flow = unsafe { flow::of(self.types, line.value(self.types)) };
         if let Some(e) = open.gives_none.clone().filter(|_| flow.gives) {
             return Err(self.fail_at(line.start, e));
         }
@@ -2244,13 +2246,13 @@ impl<'a> Parser<'a> {
         }
         let open = self.cx.open.last_mut().expect("checked above");
         // SAFETY: as above.
-        let passes = unsafe { flow::passes_value(self.types, line.value()) };
+        let passes = unsafe { flow::passes_value(self.types, line.value(self.types)) };
         if std::mem::take(&mut open.moves_through) && !passes {
             return Err(self.fail_at(line.start, ParseError::HeldTakenOnTheWay));
         }
         if std::mem::take(&mut open.gives_held) && flow.gives {
             // SAFETY: as above.
-            if let Some(e) = unsafe { self.gives_held(line.value()) } {
+            if let Some(e) = unsafe { self.gives_held(line.value(self.types)) } {
                 return Err(self.fail_at(line.start, e));
             }
         }
@@ -2260,7 +2262,7 @@ impl<'a> Parser<'a> {
         let open = self.cx.open.last().expect("checked above");
         if flow.gives && open.top {
             // SAFETY: as above.
-            if let Err(e) = unsafe { flow::check_line_value(self.types, line.value()) } {
+            if let Err(e) = unsafe { flow::check_line_value(self.types, line.value(self.types)) } {
                 return Err(self.fail_at(line.start, e));
             }
         }
@@ -2300,7 +2302,7 @@ impl<'a> Parser<'a> {
     fn give_held_out(&mut self, line: &mut Cell) -> Result<(), ParseError> {
         let types = self.types;
         // SAFETY: a line is a reduced dyad from the store.
-        let place = unsafe { types.through(line.value()) };
+        let place = unsafe { types.through(line.value(self.types)) };
         let reach = self.cx.open.iter().rposition(|o| !o.passes_out).unwrap_or(0);
         // SAFETY: `place` is a dyad from the store.
         let lent = unsafe { crate::identities::drop_model::lent_place(types, place) };
@@ -2347,7 +2349,7 @@ impl<'a> Parser<'a> {
             }
         }
         let open = &mut self.cx.open[inner];
-        if let Some(pending) = open.unrun.last_mut().filter(|u| u.node == line.value()) {
+        if let Some(pending) = open.unrun.last_mut().filter(|u| u.node == line.value(self.types)) {
             pending.node = moved;
         }
         line.set_node(moved);
@@ -2553,11 +2555,11 @@ impl<'a> Parser<'a> {
             if let Some(open) = self.cx.open.last_mut() {
                 open.made.append(&mut closed.held);
             }
-            let line = tail.map(|(cell, _)| cell).filter(|c| c.value() == exprs[0]);
+            let line = tail.map(|(cell, _)| cell).filter(|c| c.value(self.types) == exprs[0]);
             // SAFETY: `exprs` are reduced dyads from the store.
             let line = line.unwrap_or_else(|| unsafe { Cell::built(exprs[0]) });
             if used {
-                self.hand_on_block(line.value(), handed);
+                self.hand_on_block(line.value(self.types), handed);
             }
             if !cell {
                 return Ok((scope, line));
@@ -2775,7 +2777,7 @@ impl<'a> Parser<'a> {
         }
         let open = self.cx.open.last_mut().expect("a node is built in an open scope");
         // SAFETY: a constructed cell holds null or a node from the store.
-        if matches!(unsafe { read_kind(self.types, cell.value()) }, Read::Executable(_)) {
+        if matches!(unsafe { read_kind(self.types, cell.value(self.types)) }, Read::Executable(_)) {
             open.runs.push(cell.start);
         } else {
             open.runs.retain(|&s| !holds_offset((cell.start, cell.end()), s));

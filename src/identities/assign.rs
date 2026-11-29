@@ -88,7 +88,7 @@ fn construct(
 ) -> Result<crate::parse::Constructed, ParseError> {
     let types = p.types();
     let place = read_target(p, tape)?;
-    let target = place.value();
+    let target = place.value(types);
     let value = p.parse_expression()?;
     let value = p.held_type_or(value);
     // SAFETY: `target` and `value` are reduced dyads from the store.

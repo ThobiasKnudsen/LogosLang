@@ -54,9 +54,11 @@ pub(super) fn register_exec(cx: &mut Cx, scope_: DyadPtr, cs: &Callables) -> Dya
 /// # Safety
 /// As [`super::place::whole`].
 unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
-    match line_of(node) {
-        Some(line) => super::place::place(rt, line, at),
-        None => super::place::whole(rt, node, at),
+    let line = value_of(rt.types(), node);
+    if line == node {
+        super::place::whole(rt, node, at)
+    } else {
+        super::place::place(rt, line, at)
     }
 }
 
@@ -150,17 +152,28 @@ pub(crate) unsafe fn fill_as_line(types: &Core, node: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(AS_LINE) = std::ptr::without_provenance_mut(1);
 }
 
-/// What a reader of `node`'s value takes, read through: for a block that stands for its line, a
-/// node a parse holds as it took it from its tape, that line.
+/// What a reader of `node`'s value reads: for a block that stands for its line, that line, read
+/// through every such block; any other node itself (›A scope's value is what it evaluates to, and
+/// `return` is an optional early exit from the enclosing function‹ [[R207]]). A tape cell asks it
+/// of the node it holds, and so does every reader of a node a parse holds.
 ///
 /// # Safety
 /// `node` must be null or a valid dyad from the store.
-pub(crate) unsafe fn value_node(types: &Core, node: DyadPtr) -> DyadPtr {
-    let node = types.through(node);
-    if node.is_null() || dyad::ty(node) != types.scope {
-        return node;
+pub(crate) unsafe fn value_of(types: &Core, node: DyadPtr) -> DyadPtr {
+    let mut node = node;
+    while !node.is_null() && dyad::ty(node) == types.scope {
+        let Some(line) = line_of(node) else { break };
+        node = line;
     }
-    line_of(node).map_or(node, |line| value_node(types, line))
+    node
+}
+
+/// [`value_of`] the node `node` names, read through its binding, and of that its binding.
+///
+/// # Safety
+/// As [`value_of`].
+pub(crate) unsafe fn value_node(types: &Core, node: DyadPtr) -> DyadPtr {
+    types.through(value_of(types, types.through(node)))
 }
 
 /// The line the block `node` stands for, where [`fill_as_line`] closed it; `None` for a block of
@@ -407,7 +420,8 @@ pub(crate) unsafe fn parent_of(node: DyadPtr) -> DyadPtr {
 fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a sequence node; its first slot is its expression array.
     unsafe {
-        if let Some(line) = line_of(node) {
+        let line = value_of(rt.types(), node);
+        if line != node {
             return rt.run(line);
         }
         run_given(rt, node).map(|given| given.unwrap_or(0))
@@ -421,7 +435,8 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// # Safety
 /// `node` must be a sequence node from the store.
 pub(super) unsafe fn run_given(rt: &mut Runtime, node: DyadPtr) -> Result<Option<i64>, RunError> {
-    if let Some(line) = line_of(node) {
+    let line = value_of(rt.types(), node);
+    if line != node {
         return rt.run_line(line);
     }
     let Some(exprs) = exprs_of(node) else {
@@ -481,7 +496,8 @@ unsafe fn run_lines(
 fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run`].
     unsafe {
-        if let Some(line) = line_of(node) {
+        let line = value_of(lw.types(), node);
+        if line != node {
             return lw.lower(line);
         }
         let Some(exprs) = exprs_of(node) else {
@@ -496,7 +512,8 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
 /// # Safety
 /// As [`run`].
 pub(super) unsafe fn lower_given(lw: &mut Lowerer, node: DyadPtr) -> Result<(), CompileError> {
-    if let Some(line) = line_of(node) {
+    let line = value_of(lw.types(), node);
+    if line != node {
         return super::flow::lower_line(lw, line);
     }
     let Some(exprs) = exprs_of(node) else {
