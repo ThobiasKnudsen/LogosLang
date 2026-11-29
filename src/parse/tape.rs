@@ -43,17 +43,23 @@ pub struct Cell {
     /// The valueless place `?` built, no declaration having taken it yet.
     pub hole: bool,
     /// A type held as a value of `type`: what `type` made of what stood after it, `type i32` or
-    /// `type ( … )`, or the new node a parse's `tape[0].type = type` made, which a later
-    /// `tape[0] = t` leaves so; any other cell that gives a type, a parse's own word it wrote a
-    /// type into among them, is that type with nothing after it.
+    /// `type ( … )`; `dyad (type X)` ([`Cell::as_value`]); or a parse's own word whose cell the
+    /// stamp `tape[0].type = type` or a write of `dyad (type X)` made one, which a later
+    /// `tape[0] = t` leaves so. Any other cell that gives a type, a parse's own word it wrote a
+    /// type into plainly among them, is that type with nothing after it.
     pub type_value: bool,
+    /// `dyad (type X)`: X as a value, a type held as a value that a parse's `tape[k] = …` hands
+    /// its line as a value too, as the stamp's new node of `type` is one, where `tape[k] = type X`
+    /// hands back the type.
+    pub as_value: bool,
 }
 
 impl Cell {
-    const NO_FACTS: (DyadPtr, (DyadPtr, DyadPtr), DyadPtr, bool, bool) = (
+    const NO_FACTS: (DyadPtr, (DyadPtr, DyadPtr), DyadPtr, bool, bool, bool) = (
         std::ptr::null_mut(),
         (std::ptr::null_mut(), std::ptr::null_mut()),
         std::ptr::null_mut(),
+        false,
         false,
         false,
     );
@@ -64,11 +70,12 @@ impl Cell {
         self.root = from.root;
         self.hole = from.hole;
         self.type_value = from.type_value;
+        self.as_value = from.as_value;
     }
 
     /// The cell placed over `dyad`, its facts cleared.
     pub(super) fn over(&mut self, dyad: DyadPtr) {
-        let (path, target, root, hole, type_value) = Self::NO_FACTS;
+        let (path, target, root, hole, type_value, as_value) = Self::NO_FACTS;
         self.dyad = dyad;
         self.constructed = true;
         self.bracket = false;
@@ -78,6 +85,7 @@ impl Cell {
         self.root = root;
         self.hole = hole;
         self.type_value = type_value;
+        self.as_value = as_value;
     }
 }
 
@@ -86,7 +94,7 @@ impl Cell {
     /// `text` must outlive every read of the cell's spelling; `dyad` must be a
     /// dyad from the store.
     pub unsafe fn lexed(dyad: DyadPtr, text: &str, start: usize, len: usize) -> Self {
-        let (path, target, root, hole, type_value) = Self::NO_FACTS;
+        let (path, target, root, hole, type_value, as_value) = Self::NO_FACTS;
         Cell {
             dyad,
             constructed: false,
@@ -100,13 +108,14 @@ impl Cell {
             root,
             hole,
             type_value,
+            as_value,
         }
     }
 
     /// # Safety
     /// `dyad` must be null or a dyad from the store.
     pub unsafe fn built(dyad: DyadPtr) -> Self {
-        let (path, target, root, hole, type_value) = Self::NO_FACTS;
+        let (path, target, root, hole, type_value, as_value) = Self::NO_FACTS;
         Cell {
             dyad,
             constructed: true,
@@ -120,6 +129,7 @@ impl Cell {
             root,
             hole,
             type_value,
+            as_value,
         }
     }
 
@@ -622,6 +632,13 @@ impl ParsingTape {
         self.at_mut(0).expect("placed above").type_value = true;
     }
 
+    /// [`Self::place_type_value`], marked so that a parse's write of it hands its line the type
+    /// as a value too ([`Cell::as_value`]).
+    pub fn place_as_value(&mut self, dyad: DyadPtr) {
+        self.place_type_value(dyad);
+        self.at_mut(0).expect("placed above").as_value = true;
+    }
+
     /// The value `cell` stands at the center with the facts it was built with, its node the one a
     /// gate word gave over it.
     pub fn place_gated(&mut self, cell: Cell) {
@@ -679,6 +696,7 @@ impl Carry for Cell {
             root,
             hole,
             type_value,
+            as_value,
         } = *self;
         dyad.carry(out);
         constructed.carry(out);
@@ -688,7 +706,7 @@ impl Carry for Cell {
         (start, len).carry(out);
         (path, target.0, target.1).carry(out);
         root.carry(out);
-        (hole, type_value).carry(out);
+        (hole, type_value, as_value).carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
@@ -701,7 +719,7 @@ impl Carry for Cell {
         let (start, len) = <(usize, usize)>::uncarry(inp);
         let (path, t0, t1) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
         let root = DyadPtr::uncarry(inp);
-        let (hole, type_value) = <(bool, bool)>::uncarry(inp);
+        let (hole, type_value, as_value) = <(bool, bool, bool)>::uncarry(inp);
         Cell {
             dyad,
             constructed,
@@ -715,6 +733,7 @@ impl Carry for Cell {
             root,
             hole,
             type_value,
+            as_value,
         }
     }
 }
