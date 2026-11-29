@@ -335,7 +335,8 @@ pub unsafe fn place_kind(types: &Core, t: DyadPtr) -> Read {
 
 /// What a place of `t` reads as and how many bytes it takes, or `None` when no place of
 /// `t` can exist. The allocation side of `read_kind`: a read of a place must agree with
-/// its allocation, or two frame slots overlap and no read-side check can catch it.
+/// its allocation, or two frame slots overlap and no read-side check can catch it. A place
+/// that holds the value's address takes a word; any other, the `size_bytes` the type keeps.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
@@ -348,23 +349,21 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     if let super::drop_model::Teardown::Behind(t) = super::drop_model::teardown_of_type(types, t) {
         return Some((Read::Behind(t), 8));
     }
-    match kind {
-        meta::FRACTION_TAG => Some((Read::Rational, 16)),
-        k if k < VOID_TAG => {
-            let nt = numtype::of_type_node(t);
-            Some((Read::Scalar(nt), nt.bytes()))
-        }
-        ADDR_TAG => Some((Read::Pointer(numtype::pointee_of(t)), 8)),
-        meta::TYPEREC_TAG | meta::DYAD_TAG => Some((Read::Container(t), 8)),
+    let read = match kind {
+        meta::FRACTION_TAG => Read::Rational,
+        k if k < VOID_TAG => Read::Scalar(numtype::of_type_node(t)),
+        ADDR_TAG => Read::Pointer(numtype::pointee_of(t)),
+        meta::TYPEREC_TAG | meta::DYAD_TAG => Read::Container(t),
         meta::RECORD_TAG => {
             // A node of a type with a run is a call, so the type has no place.
             if !meta::run_body_of(t).is_null() {
                 return None;
             }
-            Some((Read::Aggregate, (meta::record_size_of(t) as usize).max(1)))
+            Read::Aggregate
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some((read, (meta::size_bytes_of(t)? as usize).max(1)))
 }
 
 /// The byte a place of `t` starts at a multiple of, as C aligns it (›Foreign code is a
@@ -380,24 +379,6 @@ pub unsafe fn place_align(types: &Core, t: DyadPtr) -> usize {
         Some((Read::Aggregate, _)) => meta::record_align_of(types.through(t)),
         _ => 8,
     }
-}
-
-/// The bytes a value of the type `t` takes, its `size_bytes` (›`.size_bytes` is a `u64`‹
-/// [[R282]]): a type laid out from its fields, the size its layout kept; any other type, the
-/// bytes a place of it takes; `void` and an operation, whose nodes are its mints', none
-/// (›`array` is a chooser‹ [[R223]]). `None` for a type the seed holds no value of, a parse-only
-/// lexeme.
-///
-/// # Safety
-/// `t` must be a type identity node from the store.
-pub unsafe fn instance_bytes(types: &Core, t: DyadPtr) -> Option<u64> {
-    if meta::is_record_type(t) {
-        return Some(meta::record_size_of(t));
-    }
-    if let Some((_, width)) = place_layout(types, t) {
-        return Some(width as u64);
-    }
-    (numtype::is_void_type(t) || meta::chooser(t).is_some()).then_some(0)
 }
 
 /// How a whole value moves into a place and back out of one. Either way the write is the

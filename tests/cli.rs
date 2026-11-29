@@ -450,6 +450,56 @@ fn tape_reader(body: &str) -> String {
     )
 }
 
+/// A type keeps the `size_bytes` its build wrote, so every reader gives the one size: the type
+/// read by its name, through a parameter, on a parse's tape, and as the field of another type, on
+/// either tier (›`.size_bytes` is a `u64`‹ [[R282]]).
+#[test]
+fn a_type_s_size_bytes_is_the_one_its_build_kept() {
+    let types =
+        "pt := type ( a := pub u8 ?, b := pub f64 ? ), q := type ( c := pub u8 ?, d := pub pt ? )";
+    for (tail, printed) in [
+        ("print «{pt.size_bytes} {q.size_bytes}»".to_string(), "16 24\n"),
+        ("f := fn () -> u64 ( pt.size_bytes + q.size_bytes ), f.compile(), f()".into(), "40\n"),
+        ("g := fn (t := type ?) -> u64 ( t.size_bytes ), g(q)".into(), "24\n"),
+        (format!("{}, c := type ch q", tape_reader("print «{tape[1].size_bytes}»")), "24\n"),
+    ] {
+        let src = format!("{types}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
+/// `size_bytes` is a field `type` declares without `mut`, so only `type`'s own code writes it
+/// (›Fields start writable by the type's own code‹ [[R126]]): a program's write is refused. In
+/// another type's parse, `tape[0].size_bytes` is that type's own field, which the parse fills once
+/// `tape[0]` is a node of it, as `type`'s parse fills a type's.
+#[test]
+fn only_type_s_own_code_writes_a_type_s_size_bytes() {
+    for src in ["pt := mut type ( a := pub i32 ? ), pt.size_bytes = 16", "i32.size_bytes = 8"] {
+        let (code, _, stderr) = run_line(src);
+        assert!(code != Some(0) && stderr.contains("error:"), "{src}: stderr: {stderr}");
+    }
+    let maker = |declared: &str| {
+        format!(
+            "mk := type ( {declared}parse_rank := static pub fn.parse_rank, \
+             associativity := static pub right, parse := static pub fn (tape := parsing_tape) -> void! ( \
+             tape[0].type = mk, tape[0].size_bytes = u64 16, tape.is_constructed[0] = true ) ), x := mk"
+        )
+    };
+    let src = format!("{}, 1", maker(""));
+    let (code, _, stderr) = run_line(&src);
+    let message = "no field `size_bytes` is declared above in the type body";
+    assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    for (tail, printed) in [
+        ("print «{x.size_bytes} {mk.size_bytes}»", "16 8\n"),
+        ("f := fn () -> u64 ( x.size_bytes + mk.size_bytes ), f.compile(), f()", "24\n"),
+    ] {
+        let src = format!("{}, {tail}", maker("size_bytes := pub u64 ?, "));
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
 /// A member a tape read does not answer itself is the member of the node the tape holds when the
 /// parse runs, so its line waits for the run, as a name's does (›`x.type` reads the type word of
 /// the node a name or an expression stands for‹ [[R279]], ›A type known only when the program runs
