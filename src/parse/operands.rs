@@ -277,12 +277,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The one seam every constructor goes through: a reduced dyad passes; a
-    /// resolved token yields the name's binding (DESIGN ›The dyad's read
-    /// surface‹); a fresh-name token re-resolves its span for the precise error. A name read
-    /// before its line has built its value is refused here, wherever its cell was lexed
-    /// (›Every name of a scope is seen from anywhere in it; written order counts in four cases
-    /// only‹ [[R372]]).
+    /// A cell as a constructor's operand: a reduced dyad passes; a resolved token yields the
+    /// name's binding (DESIGN ›The dyad's read surface‹); a fresh-name token re-resolves its span
+    /// for the precise error.
     pub(crate) fn as_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         match cell {
             c if c.constructed => Ok(c.dyad),
@@ -298,12 +295,6 @@ impl<'a> Parser<'a> {
                 } else {
                     (self.cell_identity(&c), c.binding(self.types))
                 };
-                // SAFETY: `binding` is null or the binding dyad the cell or the resolver gave.
-                if unsafe { crate::binding::unbuilt(self.types, binding) } {
-                    self.cx.pos = c.start;
-                    let spelling = c.spelling().to_string();
-                    return Err(ParseError::Resolve(ResolveError::Unbuilt(spelling)));
-                }
                 // SAFETY: `id` is a resolved dyad from the store.
                 unsafe { self.check_capture(id)? };
                 self.check_made(binding)?;

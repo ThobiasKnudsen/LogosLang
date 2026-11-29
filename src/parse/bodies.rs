@@ -664,7 +664,8 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         let types = self.types;
         let text = crate::identities::run_body::text_of(held);
-        let cells = (*crate::identities::run_body::cells_of(held)).held_cells();
+        let lexed = &*crate::identities::run_body::cells_of(held);
+        let cells = lexed.held_cells();
         // The type's own scope over what encloses its fields', whose names the run's parameters
         // are.
         let mut chain = vec![crate::identities::meta::record_body_of(ty)];
@@ -674,10 +675,7 @@ impl<'a> Parser<'a> {
             chain.push(scope);
             scope = crate::identities::scope::parent_of(scope);
         }
-        let mut nested = ScopeStack::new();
-        for &scope in chain.iter().rev() {
-            nested.push(scope);
-        }
+        let nested = ScopeStack::reopened(&chain, lexed.unreadable.clone());
         let base_depth = nested.depth();
         let spec = self.rt.store.alloc_words(types.fn_type, &[std::ptr::null_mut(); FN_SLOTS]);
         crate::identities::run_body::insert(self.rt.store, types, held, key, spec);
@@ -1036,7 +1034,7 @@ impl<'a> Parser<'a> {
         };
         if !binding.is_null() {
             // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
-            unsafe { Binding::set_dyad(binding, node) };
+            unsafe { self.cx.scopes.publish(binding, node) };
         }
         // A type's `run` body is a function for `return`, its result place the node's value
         // (›A scope's value is what it evaluates to, and `return` is an optional early exit from

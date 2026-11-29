@@ -1290,8 +1290,7 @@ impl<'a> Parser<'a> {
         // A `fn` literal opening the value points the binding at its node before its body
         // parses; the binding is also the one a `lex_rank = …` line in the value writes.
         self.cx.pending_binding = binding;
-        self.cx.filling.push(binding);
-        self.cx.filling_at.push(self.cx.pos);
+        self.cx.scopes.begin_building(binding, Some(self.cx.pos));
         let (mut typed_at_run, mut unwritten) = (false, false);
         let mut held_gates = Gates::NONE;
         let value = self.waiting_gated().and_then(|held| match held {
@@ -1301,8 +1300,7 @@ impl<'a> Parser<'a> {
             }
             None => self.parse_expression_cell(),
         });
-        self.cx.filling.pop();
-        self.cx.filling_at.pop();
+        self.cx.scopes.end_building();
         self.cx.pending_binding = std::ptr::null_mut();
         let cell = if typed_at_run { value? } else { self.declared_value(value?)? };
         if self.is_bare_unknown(&cell) {

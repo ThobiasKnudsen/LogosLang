@@ -46,7 +46,7 @@ fn an_unreadable_path_fails_cleanly() {
 }
 
 #[test]
-fn a_name_read_inside_its_own_declaration_is_refused_where_it_becomes_an_operand() {
+fn a_name_read_in_a_quote_or_a_later_body_inside_its_own_declaration_is_refused() {
     // Each `c` is read after its `:=` declared it and before its value exists: in a quote's
     // `{…}`, which is built as it is lexed, and in a bracket of a body that runs later.
     for (src, column) in [
@@ -82,8 +82,8 @@ fn a_name_read_inside_its_own_declaration_is_refused_where_it_becomes_an_operand
 }
 
 /// A body held and built later reads its names from cells lexed once, and a name among them whose
-/// value is not built yet is refused as one lexed from the source is: in a type body a function
-/// declares or gives back and in a type's `run` body, whichever reader takes it.
+/// line has not run is refused as one lexed from the source is: in a type body a function
+/// declares or gives back and in a type's `run` body.
 #[test]
 fn a_held_body_refuses_a_name_read_inside_its_own_declaration() {
     let unbuilt = |at: &str, name: &str| {
@@ -185,6 +185,175 @@ fn a_held_body_refuses_a_name_read_inside_its_own_declaration() {
             "mk := fn (n := i32 ?) -> type ( type ( n := static pub i32 .n ) ), a := type mk(1), \
              print «{a.n}»",
             "1",
+        ),
+    ]);
+}
+
+/// `move` and `free` read their operand by its spelling, and the name being declared is refused
+/// there as anywhere a name is read; in the REPL the session goes on.
+#[test]
+fn move_and_free_refuse_the_name_being_declared() {
+    let unbuilt = |at: &str, name: &str| {
+        format!(
+            "{at}: error: `{name}` is used inside its own declaration, before its value is built"
+        )
+    };
+    let parse =
+        "m := type ( lhs := pub i32 ?, output_type := static pub type i32, run := static pub \
+                 fn () -> output_type ( lhs ) ), q := type ( parse_rank := static pub 60, parse := \
+                 static pub fn (tape := parsing_tape) -> void! ( c := i32 ( move c ), tape[0].type \
+                 = m, tape[0].lhs = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), x \
+                 := i32 3, q x";
+    let mut cases: Vec<(String, String)> = [
+        ("c := i32 0 move c", "1:17", "c"),
+        ("c := i32 0 free c", "1:17", "c"),
+        ("c := i32 ( move c )", "1:17", "c"),
+        ("c := i32 ( free c, 0 )", "1:17", "c"),
+        ("c := i32 ( x := move c, 0 )", "1:22", "c"),
+        ("c := i32 ( defer free c, 0 )", "1:23", "c"),
+        ("c := @i32 ( move c )", "1:18", "c"),
+        ("c := ( c := i32 5, move .c ), print «{c}»", "1:25", "c"),
+        ("c := ( c := i32 5, free .c, c ), print «{c}»", "1:25", "c"),
+        (parse, "1:231", "c"),
+        (
+            "f := fn () -> i32 ( m := type ( k := static pub i32 ( c := i32 ( move c ), 1 ) ), 1 ), \
+             f()",
+            "type body:1:41",
+            "c",
+        ),
+        (
+            "f := fn () -> i32 ( m := type ( k := static pub i32 ( c := i32 ( free c, 0 ), 1 ) ), \
+             1 ), f()",
+            "type body:1:41",
+            "c",
+        ),
+        (
+            "f := fn () -> i32 ( m := type ( k := static pub i32 ( free k, 0 ) ), 1 ), f()",
+            "type body:1:30",
+            "k",
+        ),
+    ]
+    .into_iter()
+    .map(|(src, at, name)| (src.to_string(), unbuilt(at, name)))
+    .collect();
+    for body in ["c := i32 0 move c", "c := i32 ( free c, 0 ), c"] {
+        for compile in ["", "f.compile(), "] {
+            let src = format!("f := fn () -> i32 ( {body} ), {compile}f()");
+            cases.push((src, unbuilt("1:37", "c")));
+        }
+    }
+    for (src, want) in &cases {
+        assert_refused(&[(src.as_str(), want.as_str())]);
+    }
+    let (echoes, stderr) = repl("d := i32 0 move d\nprint «after»\n");
+    assert_eq!(echoes, ["after"], "stderr: {stderr}");
+    assert!(stderr.contains(&unbuilt("<repl>:1:17", "d")), "stderr: {stderr}");
+}
+
+/// A name can be read only once its line has run (›Every name of a scope is seen from anywhere
+/// in it; written order counts in four cases only‹ [[R372]]), and that is decided where its
+/// spelling is looked up: a name declared in a bracket inside reads there, a `.` before it reads
+/// the one further out, which is still being built, and a name whose `fn` or `type (…)` gave its
+/// node reads that node.
+#[test]
+fn a_name_is_read_once_its_line_has_run() {
+    let unbuilt = |at: &str, name: &str| {
+        format!(
+            "{at}: error: `{name}` is used inside its own declaration, before its value is built"
+        )
+    };
+    let waits = "f := fn () -> i32 ( t := mut type i32, t = i32, x := t 1, c := ";
+    let made = "pt := type ( c := pub i32 ? ), v := pt (5), ";
+    let mut runs: Vec<(String, &str)> = [
+        ("c := ( c := i32 1, c ), print «{c}»", "1"),
+        ("c := ( if true ( c := i32 1, c ) else ( i32 2 ) ), print «{c}»", "1"),
+        ("c := ( for i in 0..3 ( c := i32 i, if c == 2 ( c ) ), i32 9 ), print «{c}»", "2"),
+        ("c := ( c := i32 1, c ), d := ( c := i32 5, c + .c ), print «{c} {d}»", "1 6"),
+        ("t := mut type i32, t = i32, x := t 1, c := ( c := i32 4, c + x ), print «{c}»", "5"),
+        (
+            "c := ( c := i32 5, f := fn () -> i32 ( m := type ( k := static pub i32 c ), m.k ), \
+             f() ), print «{c}»",
+            "5",
+        ),
+        ("node := type ( next := pub @node ? ), print «ok»", "ok"),
+        (
+            "f := fn (n := i32 ?) -> i32 ( m := type ( k := static pub i32 ( if n == 0 (1) else \
+             (n * f(n - 1)) ) ), m.k ), print «{f(3)}»",
+            "6",
+        ),
+    ]
+    .into_iter()
+    .map(|(src, out)| (src.to_string(), out))
+    .collect();
+    runs.push((format!("{waits}( c := i32 4, c + x ), c ), print «{{f()}}»"), "5"));
+    runs.push((format!("{waits}( c := i32 4, c ) + x, c ), print «{{f()}}»"), "5"));
+    runs.push((format!("{made}c := i32 ( v.c ), print «{{c}}»"), "5"));
+    runs.push((format!("{made}c := v.c, d := i32 ( v.c + 1 ), print «{{c}} {{d}}»"), "5 6"));
+    let fns = [
+        ("f := fn () -> i32 ( c := ( c := i32 1, c ), c )".to_string(), "f()", "1"),
+        ("f := fn (n := i32 ?) -> i32 ( if n == 0 (1) else (n * f(n - 1)) )".into(), "f(4)", "24"),
+        (
+            "f := fn () -> i32 ( h := fn (n := i32 ?) -> i32 ( if n == 0 (1) else (n * h(n - 1)) \
+             ), h(4) )"
+                .into(),
+            "f()",
+            "24",
+        ),
+        (format!("{made}f := fn () -> i32 ( c := i32 ( v.c + 1 ), c )"), "f()", "6"),
+    ];
+    for (f, call, out) in &fns {
+        for compile in ["", "f.compile(), "] {
+            runs.push((format!("{f}, {compile}print «{{{call}}}»"), *out));
+        }
+    }
+    for (src, out) in &runs {
+        assert_prints(&[(src.as_str(), *out)]);
+    }
+    let held = |line: &str| format!("run error: building this `type (…)` failed:\n{line}");
+    assert_refused(&[
+        ("c := ( c := i32 1, .c ), print «{c}»", &unbuilt("1:20", "c")),
+        ("c := ( c := i32 5, c + .c ), print «{c}»", &unbuilt("1:24", "c")),
+        ("d := ( g := fn () -> i32 ( d + 1 ), i32 5 ), print «{d}»", &unbuilt("1:28", "d")),
+        (
+            "c := ( f := fn () -> i32 ( m := type ( k := static pub i32 c ), m.k ), f() ), print \
+             «{c}»",
+            &held(&unbuilt("type body:1:23", "c")),
+        ),
+        (
+            "c := ( f := fn () -> i32 ( m := type ( k := static pub fn () -> i32 ( c + 1 ) ), \
+             m.k() ), f() ), print «{c}»",
+            &held(&unbuilt("type body:1:34", "c")),
+        ),
+        (
+            "c := ( c := i32 5, f := fn () -> i32 ( m := type ( k := static pub i32 .c ), m.k ), \
+             f() ), print «{c}»",
+            &held(&unbuilt("type body:1:23", "c")),
+        ),
+        (
+            "c := ( f := fn () -> i32 ( m := type ( k := static pub i32 c ), m.k ), c := i32 5, \
+             f() ), print «{c}»",
+            &held("type body:1:23: error: unknown name `c`"),
+        ),
+        (
+            "f := fn (n := i32 ?) -> i32 ( m := type ( n := static pub i32 ( n + 1 ) ), m.n ), \
+             print «{f(1)} {f(5)}»",
+            &held(&unbuilt("type body:1:25", "n")),
+        ),
+        (
+            "k := i32 7, m := type ( k := static pub i32 ( k + 1 ) ), print «{m.k}»",
+            &unbuilt("1:47", "k"),
+        ),
+        (
+            "f := fn (b := dyad ?) -> i32 ( c := i32 ( b + c ), c ), print «{f(4)}»",
+            &unbuilt("held line:1:11", "c"),
+        ),
+    ]);
+    assert_prints(&[
+        ("k := i32 7, m := type ( k := static pub i32 ( .k + 1 ) ), print «{m.k}»", "8"),
+        (
+            "f := fn (n := i32 ?) -> i32 ( m := type ( n := static pub i32 ( .n + 1 ) ), m.n ), \
+             print «{f(1)} {f(5)}»",
+            "2 6",
         ),
     ]);
 }
@@ -13753,6 +13922,11 @@ fn a_field_or_a_parameter_spelled_like_an_outer_name_reads_that_name_with_a_dot(
         (&format!("{rect}f := fn () -> i32 ( r := rect (texture (3)), r.texture.w ), f()"), "3"),
         ("t := type i32, f := fn (t := .t ?) -> i32 ( t ), f(2)", "2"),
     ]);
+    assert_prints(&[(
+        "f := fn () -> i32 ( texture := type ( w := pub i32 ? ), \
+         rect := type ( texture := pub .texture ? ), r := rect (texture (3)), r.texture.w ), f()",
+        "3",
+    )]);
     assert_refused(&[
         (
             "texture := type ( w := i32 ? ), rect := type ( texture := texture ? ), print «ok»",
@@ -13761,6 +13935,15 @@ fn a_field_or_a_parameter_spelled_like_an_outer_name_reads_that_name_with_a_dot(
         (
             "t := type i32, f := fn (t := t ?) -> i32 ( t ), f(2)",
             "1:30: error: `t` is used inside its own declaration",
+        ),
+        (
+            "f := fn () -> i32 ( texture := type ( w := i32 ? ), \
+             rect := type ( texture := texture ? ), 1 ), f()",
+            "type body:1:14: error: `texture` is used inside its own declaration",
+        ),
+        (
+            "f := fn () -> i32 ( t := type i32, g := fn (t := t ?) -> i32 ( t ), g(2) ), f()",
+            "1:50: error: `t` is used inside its own declaration",
         ),
     ]);
 }

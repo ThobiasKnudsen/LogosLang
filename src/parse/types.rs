@@ -917,7 +917,9 @@ impl<'a> Parser<'a> {
             let mut default = std::ptr::null_mut();
             let line = relaxed.then_some(self.cx.open.len());
             let outer = std::mem::replace(&mut self.cx.field_hole, line);
+            self.cx.scopes.begin_building(binding, None);
             let value = self.parse_expression_cell().and_then(|c| self.declared_value(c));
+            self.cx.scopes.end_building();
             self.cx.field_hole = outer;
             let cell = value?;
             // A field line's comments are the body's, as a `static` line's are; a parameter's
@@ -1242,11 +1244,9 @@ impl<'a> Parser<'a> {
         }
         let node = self.rt.store.alloc_leaf(id);
         if !own_name.is_none() {
-            // The body's lines name the type they are building (DESIGN ›An unknown spelling is
-            // a node of type `unknown_name`; `:=` makes the binding, and the node comes with
-            // the value‹ [[R251]]).
+            // The body's lines name the type they are building.
             // SAFETY: the binding is the one `:=` is filling, live for the whole drive.
-            unsafe { Binding::set_dyad(own_name.binding, node) };
+            unsafe { self.cx.scopes.publish(own_name.binding, node) };
         }
         self.build_type_body(node, own_name)
     }
@@ -1359,7 +1359,7 @@ impl<'a> Parser<'a> {
         if let Some(rank) = def.lex_rank {
             // The rank is the name's, not the type's: it goes on the binding of
             // the declaration this body is the value of.
-            let Some(&binding) = self.cx.filling.last() else {
+            let Some((binding, _)) = self.cx.scopes.filling() else {
                 return Err(ParseError::LexRankNeedsName);
             };
             // SAFETY: `binding` is a binding dyad `:=` minted before driving its value, live for the whole drive.
@@ -1426,8 +1426,8 @@ impl<'a> Parser<'a> {
             let found = self.cx.scopes.resolve(self.trie, word).ok();
             found.is_some_and(|r| r.matched == word.len() && self.is_gate_word(r.identity))
         };
-        match (self.cx.filling.last(), self.cx.filling_at.last()) {
-            (Some(&binding), Some(&at))
+        match self.cx.scopes.filling() {
+            Some((binding, at))
                 if self.cx.source.get(at..self.cx.pos).is_some_and(|t| {
                     t.split_whitespace().skip_while(gate).eq(words.iter().copied())
                 }) =>
@@ -1662,10 +1662,7 @@ impl<'a> Parser<'a> {
             chain.push(at);
             at = crate::identities::scope::parent_of(at);
         }
-        let mut nested = ScopeStack::new();
-        for &scope in chain.iter().rev() {
-            nested.push(scope);
-        }
+        let nested = ScopeStack::reopened(&chain, (*held.cells).unreadable.clone());
         let base_depth = nested.depth();
         // One frame per function open where the body was written, so a read of
         // that function's names is no capture; nothing is claimed in them.

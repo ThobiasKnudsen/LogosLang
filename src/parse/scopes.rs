@@ -66,7 +66,7 @@ pub enum ResolveError {
     /// Declared in an open scope but made dead by a `move` or `free`; only
     /// `:=` may follow (DESIGN ›Name resolution is scope-filtered‹).
     Dead(String),
-    /// Declared, but its `:=` is still driving its value: the node does not exist yet.
+    /// Declared, but its line has not run yet: its `:=` is still building its value.
     Unbuilt(String),
     /// A declaration below a use, in its scope, that read the spelling further out.
     ReadAbove(String),
@@ -129,6 +129,17 @@ struct Pending {
     endpoint: Endpoint,
 }
 
+/// A declaration whose `:=` is building its value.
+#[derive(Debug)]
+struct Building {
+    binding: DyadPtr,
+    /// Where its right side starts in the source; none for a field or a parameter, whose right
+    /// side is the type of its place and names nothing.
+    at: Option<usize>,
+    /// Its `fn` or `type (…)` literal has pointed it at its node, which a read takes.
+    published: bool,
+}
+
 /// A bare name or a field path `name.f.g` a `move` or `free` is about to end, handed back so
 /// the keyword's constructor can mark it dead with the node it built.
 #[derive(Debug)]
@@ -178,6 +189,12 @@ pub struct ScopeStack {
     /// Per open scope, each spelling a use inside it read from a scope further out: where the
     /// first such use stands, and whether one stands anywhere else: stand-in for #356.
     read_outward: HashMap<DyadPtr, HashMap<String, (usize, bool)>>,
+    /// The declarations whose `:=` is building its value, innermost last: a line can read a name
+    /// only after that name's line has run (›Every name of a scope is seen from anywhere in it;
+    /// written order counts in four cases only‹ [[R372]]).
+    building: Vec<Building>,
+    /// In a body built later, the declarations that were building where it was written.
+    carried: Vec<DyadPtr>,
 }
 
 impl Default for ScopeStack {
@@ -195,7 +212,64 @@ impl ScopeStack {
             pending: Vec::new(),
             barriers: Vec::new(),
             read_outward: HashMap::new(),
+            building: Vec::new(),
+            carried: Vec::new(),
         }
+    }
+
+    /// The scopes of `chain`, innermost first, open again for a body built later, with
+    /// `unreadable`, the declarations that were building their values where it was written.
+    pub fn reopened(chain: &[DyadPtr], unreadable: Vec<DyadPtr>) -> Self {
+        let mut stack = Self::new();
+        for &scope in chain.iter().rev() {
+            stack.push(scope);
+        }
+        stack.carried = unreadable;
+        stack
+    }
+
+    /// `binding`'s `:=` builds its value, whose right side starts at `at` (none for a field or a
+    /// parameter), until [`Self::end_building`].
+    pub fn begin_building(&mut self, binding: DyadPtr, at: Option<usize>) {
+        self.building.push(Building { binding, at, published: false });
+    }
+
+    pub fn end_building(&mut self) {
+        self.building.pop();
+    }
+
+    /// The innermost declaration this parse is building whose right side is its value, with
+    /// where that starts: the binding a `lex_rank = …` line writes and the name a type takes its
+    /// identity from.
+    pub fn filling(&self) -> Option<(DyadPtr, usize)> {
+        self.building.iter().rev().find_map(|b| Some((b.binding, b.at?)))
+    }
+
+    /// `binding`, which `:=` is building, points at `node`, its value's own node, and a read takes
+    /// it from now on (›An unknown spelling is a node of type `unknown_name`; `:=` makes the
+    /// binding, and the node comes with the value‹ [[R251]]).
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store; this writes its `dyad`.
+    pub unsafe fn publish(&mut self, binding: DyadPtr, node: DyadPtr) {
+        // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
+        unsafe { Binding::set_dyad(binding, node) };
+        if let Some(b) = self.building.iter_mut().rev().find(|b| b.binding == binding) {
+            b.published = true;
+        }
+    }
+
+    /// The declarations no read may take yet, those carried included: what a body lexed here and
+    /// built later starts from.
+    pub fn unreadable(&self) -> Vec<DyadPtr> {
+        let building = self.building.iter().filter(|b| !b.published).map(|b| b.binding);
+        self.carried.iter().copied().chain(building).collect()
+    }
+
+    /// Not a declaration still building its value, unless its literal has published its node.
+    fn readable(&self, binding: DyadPtr) -> bool {
+        !self.carried.contains(&binding)
+            && !self.building.iter().any(|b| b.binding == binding && !b.published)
     }
 
     pub fn push(&mut self, scope: DyadPtr) {
@@ -315,6 +389,12 @@ impl ScopeStack {
         self.select(trie, spelling, false, left)
     }
 
+    /// The declaration `name` names here, whether or not a read may take it yet: what a leading
+    /// dot written before the name skips.
+    pub fn declared(&self, trie: &RegexTrie, name: &str) -> Result<Resolved, ResolveError> {
+        self.select_skipping(trie, name, false, Left::Value, 0, false)
+    }
+
     /// `text` resolved where `left` stands left of it. With `fresh` the fresh-spelling patterns
     /// compete too: a spelling nothing declared answers with `fresh` set and the run's length.
     pub fn resolve_after(
@@ -331,8 +411,8 @@ impl ScopeStack {
     /// a match ending between two word characters is no candidate; of the
     /// rest, highest `lex_rank` first, longest match at equal rank. A spelling's declarations
     /// count innermost first, and each leading dot skips one ([`skipping_dots`]). Lexed, `.x`
-    /// with no declaration that far out answers as a fresh spelling, so a body lexed before its
-    /// own declarations exist finds them where it is built.
+    /// with no declaration that far out, or one no read may take yet, answers as a fresh
+    /// spelling, so a body lexed before its own declarations exist finds them where it is built.
     fn select(
         &self,
         trie: &RegexTrie,
@@ -342,12 +422,16 @@ impl ScopeStack {
     ) -> Result<Resolved, ResolveError> {
         let dots = skipping_dots(text, left);
         if dots == 0 {
-            return self.select_skipping(trie, text, include_fresh, left, 0);
+            return self.select_skipping(trie, text, include_fresh, left, 0, true);
         }
         let name = &text[dots..];
-        let found = match self.select_skipping(trie, name, false, Left::Nothing, dots) {
-            Err(ResolveError::NothingOutward(_) | ResolveError::Unknown(_)) if include_fresh => {
-                let run = self.select_skipping(trie, name, true, Left::Nothing, 0)?;
+        let found = match self.select_skipping(trie, name, false, Left::Nothing, dots, true) {
+            Err(
+                ResolveError::NothingOutward(_)
+                | ResolveError::Unknown(_)
+                | ResolveError::Unbuilt(_),
+            ) if include_fresh => {
+                let run = self.select_skipping(trie, name, true, Left::Nothing, 0, true)?;
                 Resolved { fresh: true, ..run }
             }
             found => found?,
@@ -356,7 +440,9 @@ impl ScopeStack {
     }
 
     /// [`Self::select`] over `text` with no leading dot, the declaration `skip` levels outward of
-    /// the innermost.
+    /// the innermost. With `judged`, one whose line has not run yet is still the one chosen: lexed,
+    /// it is a spelling no declaration makes readable here, which a `:=` may declare in a scope
+    /// inside; read, it is refused ([`Self::readable`]).
     fn select_skipping(
         &self,
         trie: &RegexTrie,
@@ -364,6 +450,7 @@ impl ScopeStack {
         include_fresh: bool,
         left: Left,
         skip: usize,
+        judged: bool,
     ) -> Result<Resolved, ResolveError> {
         if text.is_empty() {
             return Err(ResolveError::Unknown(String::new()));
@@ -375,7 +462,7 @@ impl ScopeStack {
         let fields = |r: DyadPtr| unsafe { Binding::read(r) };
         // One candidate per binding, at its longest match: an optional tail
         // reports every end, an alternation holds the binding on each path.
-        let mut cands: Vec<(DyadPtr, usize, bool)> = Vec::new();
+        let mut cands: Vec<(DyadPtr, usize, bool, bool)> = Vec::new();
         let mut why_none: Option<ResolveError> = None;
         for m in &matches {
             let cuts_word =
@@ -428,34 +515,39 @@ impl ScopeStack {
                 }
                 continue;
             };
-            match cands.iter_mut().find(|(r, _, _)| *r == binding) {
+            let readable = !judged || self.readable(binding);
+            if !readable && include_fresh {
+                continue;
+            }
+            match cands.iter_mut().find(|(r, _, _, _)| *r == binding) {
                 Some(e) => e.1 = e.1.max(m.matched),
-                None => cands.push((binding, m.matched, fresh)),
+                None => cands.push((binding, m.matched, fresh, readable)),
             }
         }
-        let mut best: Option<(f64, usize, Resolved)> = None;
+        let mut best: Option<(f64, usize, Resolved, bool)> = None;
         let mut tied = false;
-        for (binding, matched, fresh) in cands {
+        for (binding, matched, fresh, readable) in cands {
             let f = fields(binding);
             // Off its binding: a second name for one identity ranks on its own.
             let rank = f.lex_rank;
             let better = match &best {
                 None => true,
-                Some((r, n, _)) => rank > *r || (rank == *r && matched > *n),
+                Some((r, n, _, _)) => rank > *r || (rank == *r && matched > *n),
             };
             if better {
                 // SAFETY: `binding` is a binding dyad from the store.
                 let identity = unsafe { f.names(binding) };
                 let r = Resolved { fresh, matched, binding, identity, scope: f.scope };
-                best = Some((rank, matched, r));
+                best = Some((rank, matched, r, readable));
                 tied = false;
-            } else if matches!(&best, Some((r, n, _)) if rank == *r && matched == *n) {
+            } else if matches!(&best, Some((r, n, _, _)) if rank == *r && matched == *n) {
                 tied = true;
             }
         }
         match best {
             Some(_) if tied => Err(ResolveError::Tied),
-            Some((_, _, r)) => Ok(r),
+            Some((_, matched, _, false)) => Err(ResolveError::Unbuilt(text[..matched].to_string())),
+            Some((_, _, r, true)) => Ok(r),
             None => Err(why_none.unwrap_or_else(|| ResolveError::Unknown(unknown_spelling(text)))),
         }
     }

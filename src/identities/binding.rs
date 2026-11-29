@@ -452,19 +452,6 @@ pub unsafe fn typed_at_run(types: &Core, p: DyadPtr) -> bool {
     !p.is_null() && dyad::ty(p) == types.binding_ && Binding::read(p).typed_at_run
 }
 
-/// Whether `p` is a name whose `:=` is still building its value: it has no node yet and is no
-/// storage, so a read of it would read nothing.
-///
-/// # Safety
-/// `p` must be null or a valid dyad from the store.
-pub unsafe fn unbuilt(types: &Core, p: DyadPtr) -> bool {
-    if p.is_null() || dyad::ty(p) != types.binding_ {
-        return false;
-    }
-    let b = Binding::read(p);
-    b.dyad.is_null() && b.frame.is_null()
-}
-
 /// Give the `binding` type its layout and spelling at the end of the build: its fields
 /// wait for `dyad`, `@`, and `array` to exist. Each is read from outside, so each is `pub`,
 /// its type a relation node holding `pub_gates`.

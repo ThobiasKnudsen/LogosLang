@@ -166,6 +166,7 @@ pub fn lex_fragment(
         lex_scopes(scopes, trie, store, types, text, opened, &mut tape.inner)?;
     }
     tape.set_cursor(0);
+    tape.unreadable = scopes.unreadable();
     Ok(tape)
 }
 
@@ -241,14 +242,10 @@ impl<'a> Parser<'a> {
                 start,
                 tape.iter_back(),
             );
-            let Some((mut cell, _)) = lexed.map_err(|e| self.lex_error(start, e))? else {
+            let Some((cell, _)) = lexed.map_err(|e| self.lex_error(start, e))? else {
                 return Ok(None);
             };
             self.cx.pos = cell.end();
-            // SAFETY: a lexed cell's dyad is a dyad from the store.
-            if unsafe { crate::binding::unbuilt(self.types, cell.dyad) } {
-                self.keep_fresh(&mut cell);
-            }
             cell
         };
         // A member's spelling, right of `.`, reads no declaration of the open scopes.
@@ -467,9 +464,7 @@ impl<'a> Parser<'a> {
     /// `spelling` as a cell holds it, a leading dot included. Under a held body's construction it
     /// is a declaration the body makes itself, at the feed's base depth and above, or, written
     /// with a dot, one further out that a declaration the body makes moves it to: a name declared
-    /// after the body, in a scope it is written in, is not one it could see. A name whose value is
-    /// not built yet is the one it reads wherever it was declared, since the body is being built
-    /// inside that name's own declaration.
+    /// after the body, in a scope it is written in, is not one it could see.
     pub(super) fn resolve_fresh(&self, spelling: &str) -> Result<Resolved, ResolveError> {
         let r = self.cx.scopes.resolve_written(self.trie, spelling)?;
         let Some(feed) = &self.cx.feed else { return Ok(r) };
@@ -477,9 +472,8 @@ impl<'a> Parser<'a> {
             |r: &Resolved| self.cx.scopes.position(r.scope).is_some_and(|p| p >= feed.base_depth);
         let name = spelling.trim_start_matches('.');
         let moved = name.len() < spelling.len()
-            && self.cx.scopes.resolve(self.trie, name).is_ok_and(|r| own(&r));
-        // SAFETY: a resolved binding is a binding dyad from the store.
-        if own(&r) || moved || unsafe { crate::binding::unbuilt(self.types, r.binding) } {
+            && self.cx.scopes.declared(self.trie, name).is_ok_and(|r| own(&r));
+        if own(&r) || moved {
             Ok(r)
         } else {
             Err(ResolveError::Unknown(spelling.to_string()))
@@ -490,29 +484,19 @@ impl<'a> Parser<'a> {
     /// then: a declaration of its spelling the body makes is the innermost there, and a leading dot
     /// counts it too ([`Self::resolve_fresh`]). Any other cell keeps what it lexed to where it was
     /// written, and an unresolved one stays as it was lexed, a fresh one for the boundary to
-    /// report. A declaration whose value is not built yet leaves it fresh ([`Self::keep_fresh`]).
+    /// report. One whose declaration there has not run its line is the fresh spelling, as the
+    /// lexer gives such a name.
     fn feed_resolve(&mut self, cell: &mut Cell) {
-        if cell.constructed || !cell.is_fresh(self.types) && cell.binding(self.types).is_null() {
+        let types = self.types;
+        if cell.constructed || !cell.is_fresh(types) && cell.binding(types).is_null() {
             return;
         }
-        let Ok(r) = self.resolve_fresh(cell.spelling()) else { return };
-        if r.matched != cell.len {
-            return;
-        }
-        // SAFETY: a resolved binding is a binding dyad from the store.
-        if unsafe { crate::binding::unbuilt(self.types, r.binding) } {
-            self.keep_fresh(cell);
-        } else {
-            cell.dyad = r.binding;
-        }
-    }
-
-    /// A name whose value is not built yet has no node, so its cell is still the fresh spelling
-    /// it was before `:=` declared it (›An unknown spelling is a node of type `unknown_name`; `:=`
-    /// makes the binding, and the node comes with the value‹ [[R251]]).
-    fn keep_fresh(&mut self, cell: &mut Cell) {
-        if !cell.is_fresh(self.types) {
-            cell.dyad = crate::identities::fresh::node(self.rt.store, self.types, cell.spelling());
+        match self.resolve_fresh(cell.spelling()) {
+            Ok(r) if r.matched == cell.len => cell.dyad = r.binding,
+            Err(ResolveError::Unbuilt(_)) if !cell.is_fresh(types) => {
+                cell.dyad = crate::identities::fresh::node(self.rt.store, types, cell.spelling());
+            }
+            _ => {}
         }
     }
 

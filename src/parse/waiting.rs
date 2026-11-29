@@ -222,7 +222,7 @@ impl<'a> Parser<'a> {
             if at >= self.cx.source.len() {
                 return Ok(None);
             }
-            let r = self.scanned_token(at)?;
+            let r = self.token_at(at, true)?;
             let id = r.identity;
             if id == types.sep_ || self.is_closer(id) || id == types.else_ {
                 return Ok(None);
@@ -249,18 +249,6 @@ impl<'a> Parser<'a> {
                 .then(|| prev.is_some_and(|p| self.is_value_infix(p)));
             prev = Some(id);
         }
-    }
-
-    /// The token a scan reads at `at`. A name whose value is not built yet, the one its own line
-    /// declares, has no identity to scan: the scan fails, and the parse reports it where it reads
-    /// it, as it reports any such name.
-    fn scanned_token(&mut self, at: usize) -> Result<Resolved, ParseError> {
-        let r = self.token_at(at, true)?;
-        if r.identity.is_null() {
-            let spelling = self.cx.source[at..at + r.matched].to_string();
-            return Err(ParseError::Resolve(ResolveError::Unbuilt(spelling)));
-        }
-        Ok(r)
     }
 
     /// Whether a `(` after `prev` in a condition opens its body: not where the condition is still
@@ -327,7 +315,7 @@ impl<'a> Parser<'a> {
             self.skip_whitespace();
             let at = self.cx.pos;
             let ends_here = at >= self.cx.source.len();
-            let r = if ends_here { None } else { Some(self.scanned_token(at)?) };
+            let r = if ends_here { None } else { Some(self.token_at(at, true)?) };
             let id = r.as_ref().map(|r| r.identity);
             let boundary = ends_here
                 || id.is_some_and(|id| {
@@ -922,10 +910,7 @@ impl<'a> Parser<'a> {
             chain.push(at);
             at = crate::identities::scope::parent_of(at);
         }
-        let mut nested = ScopeStack::new();
-        for &scope in chain.iter().rev() {
-            nested.push(scope);
-        }
+        let nested = ScopeStack::reopened(&chain, line.cells.unreadable.clone());
         let base_depth = nested.depth();
         // One frame per function open where the line was written, so a read of their names is
         // no capture and a name declared in the line is laid out in the program frame.
