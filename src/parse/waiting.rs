@@ -739,6 +739,8 @@ impl<'a> Parser<'a> {
             self.check_held_read(binding, start + cell.start)?;
             self.note_outer_read(binding);
         }
+        // What the line calls and does is known only once it is parsed where it runs.
+        self.note_unseen();
         self.cx.pos = end;
         // SAFETY: `held` is the store's copy of the line, which holds each kept cell's spelling
         // `start` bytes before the source did.
@@ -931,20 +933,7 @@ impl<'a> Parser<'a> {
         // One frame per function open where the line was written, so a read of their names is
         // no capture and a name declared in the line is laid out in the program frame.
         let depth = open_fns.len();
-        let frames = open_fns
-            .iter()
-            .map(|&f| OpenFn {
-                frame: f,
-                size: 0,
-                below: 0,
-                outer: Vec::new(),
-                open_below: 0,
-                returns: Vec::new(),
-                result: std::ptr::null_mut(),
-                slot_body: false,
-                gives_at: None,
-            })
-            .collect();
+        let frames = open_fns.iter().map(|&f| OpenFn::reopened(f)).collect();
         let cx = Context {
             pos: line.cut,
             frames,
