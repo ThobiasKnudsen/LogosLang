@@ -6411,32 +6411,27 @@ fn a_dyad_is_built_from_a_value_of_its_type() {
     );
     assert_eq!(echoes, ["7", "true", "true", "8"], "stderr: {stderr}");
     assert!(stderr.is_empty(), "stderr: {stderr}");
-    let (_e, stderr) = repl(b"dyad (i32)\n");
-    assert!(stderr.contains("cannot make a node of this value's type yet"), "stderr: {stderr}");
 
     // A bool cell used to carry the node as its value, so every bool dyad read true.
     let (echoes, stderr) = repl("print «{dyad (bool true)}»\ndyad (bool false)\n");
     assert_eq!(echoes, ["true", "false"], "stderr: {stderr}");
 
-    for src in [
-        &b"dyad (bool 0)\n"[..],
-        b"p := dyad (@i32 5)\n",
-        b"dyad (void 0)\n",
-        b"g := type (x := i32 ?)\ndyad (g 5)\n",
-        b"dyad (i32 f64 2.5)\n",
-        b"dyad (dyad 5)\n",
+    let whole = "error: `dyad (v)` cannot make a node of this value's type yet: it takes a value \
+                 whose type's value moves whole";
+    for (src, at) in [
+        ("dyad (i32)", "1:11"),
+        ("dyad (type i32)", "1:16"),
+        ("d := dyad («hi»), d", "1:17"),
+        ("d := dyad (dyad (i32 7))", "1:25"),
     ] {
-        let (echoes, stderr) = repl(src);
-        assert!(
-            echoes.is_empty() && !stderr.is_empty(),
-            "{}: stderr: {stderr}",
-            String::from_utf8_lossy(src)
-        );
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(&format!("{at}: {whole}")), "{src}: stderr: {stderr}");
     }
 }
 
 #[test]
-fn a_dyad_of_a_type_is_a_new_node_each_time_its_line_runs() {
+fn a_dyad_is_a_new_node_each_time_its_line_runs() {
     for (src, want) in [
         ("m := i32 3, d := dyad (i32 m), d", "3"),
         ("d := dyad (i32 7), d", "7"),
@@ -6499,6 +6494,7 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
         ("x := mut i32 5, d := dyad (x = 6), 0", "1:34: error: this gives nothing, and a value"),
         ("c := true, d := dyad (if c (i32 1) else (i64 2))", "known only when the program runs"),
         ("d := dyad ()", "this bracket is a scope of 0 lines"),
+        ("d := dyad (# «only»), d", "this bracket is a scope of 0 lines"),
         ("d := dyad (i32, 7, 8)", "this bracket is a scope of 3 lines"),
     ] {
         let (code, stdout, stderr) = run_line(src);
@@ -6514,8 +6510,8 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
 #[test]
 fn a_comma_makes_a_dyad_bracket_a_scope_of_two_lines_which_is_refused() {
     let want = "error: `dyad` takes a bracket of one line, the value it makes a node of, and this \
-                bracket is a scope of 2 lines, a `,` ending a line: write the type and its value \
-                as one line, as in `dyad (mut i32 5)`";
+                bracket is a scope of 2 lines: write that value as one line, as in \
+                `dyad (mut i32 5)`";
     for (src, at) in [
         ("d := dyad (mut i32, 5), 0", "1:23"),
         ("f := fn () -> dyad ( dyad (mut i32, 5) ), f.compile(), f()", "1:39"),

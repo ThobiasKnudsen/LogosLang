@@ -2156,7 +2156,7 @@ mod tests {
     }
 
     #[test]
-    fn dyad_of_a_type_frees_the_node_each_run_made() {
+    fn a_dyad_frees_the_node_each_run_made() {
         for src in [
             "d := dyad (i32 7), 1",
             "m := i32 3, d := dyad (i32 m), 1",

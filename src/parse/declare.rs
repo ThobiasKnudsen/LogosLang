@@ -1634,7 +1634,8 @@ impl<'a> Parser<'a> {
     /// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]). The bracket
     /// is a scope, so a `,` in it ends a line (›A scope's value is what it evaluates to, and
     /// `return` is an optional early exit from the enclosing function‹ [[R207]]), and a bracket of
-    /// any other number of lines is refused. Without a bracket, `dyad` stands as its value.
+    /// any other number of lines is refused; a `defer` or comment line is not counted. Without a
+    /// bracket, `dyad` stands as its value.
     pub(crate) fn construct_dyad(
         &mut self,
         tape: &mut ParsingTape,

@@ -383,8 +383,7 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::DyadTakesOneLine(lines) => format!(
             "`dyad` takes a bracket of one line, the value it makes a node of, and this bracket is \
-             a scope of {lines} lines, a `,` ending a line: write the type and its value as one \
-             line, as in `dyad (mut i32 5)`"
+             a scope of {lines} lines: write that value as one line, as in `dyad (mut i32 5)`"
         ),
         ParseError::RunPlaceNotData => {
             "this place's type is known only when its line runs, and a place is laid out then \
