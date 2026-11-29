@@ -181,8 +181,8 @@ pub struct Core {
     pub static_: DyadPtr,
     /// The type of every relation node, and the former `type_mint` keeps them under.
     pub relation: DyadPtr,
-    /// `offset`, the attribute a type body's field takes its byte from, a word only a type body
-    /// knows, and the type of its instances, each holding its byte.
+    /// `offset`, the attribute a type body's field takes its byte from, and the type of its
+    /// instances, each holding its byte.
     pub offset: DyadPtr,
     /// `[byte, type, op, output_type]`: an `offset` whose byte its line gives when it runs, over a
     /// type, giving that type with `offset` holding the byte among its attributes.

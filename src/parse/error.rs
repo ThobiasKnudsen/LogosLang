@@ -385,6 +385,8 @@ pub enum ParseError {
     UnionLine,
     /// `pub` before a union's member, which every scope reads.
     UnionMemberPub,
+    /// `offset` in a union member's type, which the union lays out itself.
+    UnionMemberOffset,
     /// A member named as the union's own line, `tag`.
     UnionMemberTag,
     /// A member of a union, named here, whose value does not move whole into a place.

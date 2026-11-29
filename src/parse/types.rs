@@ -797,7 +797,7 @@ impl<'a> Parser<'a> {
     /// A union holds only members whose values move whole into its room, or a `void` one, which
     /// holds nothing (`void!`, ›Target: a constructor returns `void!`, so a user's syntax error is
     /// a recoverable value‹ [[R142]]), and a member's type takes no `pub`, every member being read
-    /// from outside.
+    /// from outside, and no `offset`, the union laying its members out at one byte.
     ///
     /// # Safety
     /// `members` must be holes from the store, each over a type node, and `bindings` their
@@ -812,6 +812,10 @@ impl<'a> Parser<'a> {
             let gated = crate::identities::hole::gated_type_in(member);
             if crate::identities::gate::has(gated, self.types.pub_) {
                 return Err(ParseError::UnionMemberPub);
+            }
+            // stand-in for #603
+            if crate::identities::gate::has(gated, self.types.offset) {
+                return Err(ParseError::UnionMemberOffset);
             }
             let ty = crate::identities::hole::type_in(member);
             if ty != self.types.void_ && crate::identities::read::carry_of(self.types, ty).is_none()
@@ -1336,17 +1340,6 @@ impl<'a> Parser<'a> {
         self.expect_open()?;
         let opened_at = self.cx.pos;
         let depth = self.cx.scopes.depth();
-        // `offset` is a word of the body's lines and nowhere outside them, in a scope of its own
-        // so that a member read through the type never finds it; a body inside another has its
-        // own.
-        let words = self.open_scope();
-        let offset = self.mint_binding(self.types.offset, words, b"offset");
-        // SAFETY: `offset` was minted by `Binding::alloc` just above.
-        let declared = unsafe { self.cx.scopes.declare(self.trie, "offset", offset) };
-        if let Err(e) = declared {
-            self.cx.scopes.pop();
-            return Err(ParseError::Resolve(e));
-        }
         // The fields' scope stands below the type's own, so the body's lines are read in the
         // type's scope with its fields open around them.
         let field_scope = self.open_scope();

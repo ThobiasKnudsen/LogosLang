@@ -13824,8 +13824,8 @@ fn a_member_named_bare_in_its_own_types_code_is_that_member() {
 /// ›Name resolution: a bare name is the innermost declaration of its spelling, each leading dot
 /// skips one more outward, and a spelling is declared again only in another scope‹ [[R335]]: a
 /// member is checked against its own scope alone, so it may take the spelling of a word its body
-/// knows, `offset` or a `parse`'s `tape`, or `self`, and is read through `.` from outside and bare
-/// in its own type's code, as any other.
+/// knows, the root's `offset` or a `parse`'s `tape`, or `self`, and is read through `.` from
+/// outside and bare in its own type's code, as any other.
 #[test]
 fn a_member_may_take_the_spelling_of_a_body_word() {
     assert_runs(&[
@@ -15246,10 +15246,36 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
                 .to_string(),
             "true false true\n",
         ),
+        // `offset` is a root word: a program's own name hides it, and `.offset` reaches it.
         (
-            "offset := i32 5, t := type ( a := offset 2 i32 ), print «{offset} {t.size_bytes}»"
+            "offset := i32 5, t := type ( a := .offset 2 i32 ), print «{offset} {t.size_bytes}»"
                 .to_string(),
             "5 8\n",
+        ),
+        ("x := offset 1 i32 5, print «{x} {x.type}»".to_string(), "5 offset 1 i32\n"),
+        ("f := fn (n := i32 ?) -> i32 ( n ), print «{f(offset 1 i32 5)}»".to_string(), "5\n"),
+        (
+            "t := type ( f := static pub fn () -> i32 ( x := offset 1 i32 5, x ) ), print «{t.f()}»"
+                .to_string(),
+            "5\n",
+        ),
+        ("at := mut u64 4, print «{offset at i32}»".to_string(), "offset 4 i32\n"),
+        // A parse makes `offset at T` over the byte it works out.
+        (
+            "k := type ( a := pub i32 ?, parse_rank := static pub 60, parse := static pub fn \
+             (tape := parsing_tape) -> void! ( at := mut u64 2, at = at * 2, \
+             t := type offset at i32, print «{t} {t == i32}», tape[0].type = k, \
+             tape[0].a = tape[1], tape.remove(1), tape.is_constructed[0] = true ) ), \
+             x := k 5, print «{x.a}»"
+                .to_string(),
+            "offset 4 i32 true\n5\n",
+        ),
+        (
+            "g := fn (n := u64 ?, t := type ?) -> type ( offset n t ), x := type g(4, pub i32), \
+             s := type ( c := x, d := pub u8 ), w := s (5, 6), \
+             print «{s.size_bytes} {w.c} {w.d} {w.c.type}»"
+                .to_string(),
+            "12 5 6 offset 4 pub i32\n",
         ),
         (
             format!(
@@ -15367,6 +15393,13 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ));
         cases.push((
             format!(
+                "h := fn (n := u64 ?, t := type ?) -> type ( offset n t ), \
+                 {compile}print «{{h(4, i32)}} {{h(4, i32) == i32}} {{h(8, pub i32)}}»"
+            ),
+            "offset 4 i32 true offset 8 pub i32\n",
+        ));
+        cases.push((
+            format!(
                 "{t4}, x := type v.a.type, s := type ( c := x, d := pub mut u8 ), \
                  h := fn (w := s ?) -> i32 ( w.c * 10 + w.d ), \
                  {compile}print «{{h(s (5, 6))}} {{s.size_bytes}}»"
@@ -15389,7 +15422,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ));
     }
     assert_runs(&cases);
-    let form = "`offset` stands right of a field's `:=`, under no pointer, and takes the byte";
+    let form = "`offset` takes the byte, then the value it marks, and stands under no pointer";
     let byte = "the byte `offset` gives is a `u64`, such as `4`, or a name holding one";
     let at_run = "known only when the program runs, and this needs it now";
     for (src, message) in [
@@ -15412,20 +15445,15 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             format!("{t4}, n := u64 4, s := type ( c := offset n v.a.type ), 0"),
             "already gates the value",
         ),
-        (
-            "t := type ( f := static pub fn () -> i32 ( x := offset 1 i32 5, x ) ), t.f()"
-                .to_string(),
-            "`offset` is not in scope here",
-        ),
         ("t := type ( a := offset 1073741821 i32 ), 0".to_string(), "the store's whole room"),
         (
             "t := type ( a := offset 9223372036854775800 i32 ), 0".to_string(),
             "the store's whole room",
         ),
-        ("x := offset 1 i32, 0".to_string(), "`offset` is not in scope here"),
         (
             "u := type union ( a := offset 1 i32, b := f64 ), 0".to_string(),
-            "`offset` is not in scope here",
+            "a union lays its members out at one byte, after its tag, so a member takes no \
+             `offset`",
         ),
     ] {
         let (code, _, stderr) = run_line(&src);

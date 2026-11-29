@@ -609,6 +609,10 @@ pub fn parse_message(e: &ParseError) -> String {
              still lets it be written from outside"
                 .into()
         }
+        ParseError::UnionMemberOffset => {
+            "a union lays its members out at one byte, after its tag, so a member takes no `offset`"
+                .into()
+        }
         ParseError::UnionMemberTag => {
             "a union's own first line is `tag`, the byte that says which member it holds, so no \
              member is named `tag`"
@@ -662,9 +666,9 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::OffsetForm => {
-            "`offset` stands right of a field's `:=`, under no pointer, and takes the byte the \
-             field starts at, then the field's type: `a := offset 4 mut i32`; a byte worked out \
-             by a sum stands in brackets: `a := offset (1 + 1) mut i32`"
+            "`offset` takes the byte, then the value it marks, and stands under no pointer: \
+             `a := offset 4 mut i32`; a byte worked out by a sum stands in brackets: \
+             `a := offset (1 + 1) mut i32`"
                 .into()
         }
         ParseError::OffsetByte => {

@@ -7,10 +7,13 @@
 //! and the one instance of each word; no relation node is no attribute.
 //! ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]
 
+use cranelift_codegen::ir::Value;
+
 use super::callable::{self, Callables};
 use super::type_mint::KeyPart;
 use super::{hole, meta, type_mint, Cx};
 use crate::binding::Binding;
+use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{Constructed, ParseError};
@@ -50,10 +53,9 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
         cx.metas.insert(id, construct);
         id
     });
-    // Only a type body knows `offset`, which declares it in a scope of its own (›Inside a type
-    // body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
     let record = meta::token_record(cx, meta::prec::ONE_RANK, crate::parse::Assoc::Right, &[]);
     let offset = cx.store.alloc_head(cx.type_, record);
+    cx.declare("offset", offset);
     cx.metas.insert(offset, |p, _id, tape| p.construct_offset(tape));
     let record = meta::record(cx.store, meta::RELATION_TAG, meta::prec::INERT);
     let relation = cx.store.alloc_head(cx.type_, record);
@@ -66,6 +68,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
         &["byte", "type", "op", "output_type"],
     );
     let offset_late = cx.store.alloc_head(cx.type_, record);
+    cx.lower.insert(offset_late, lower_late);
     let offset_late_leaf = callable::mint_native(cx.store, cs.callable, run_late, cs.seed_native);
     GateIds { words, offset, relation, offset_late, offset_late_leaf }
 }
@@ -79,13 +82,39 @@ fn run_late(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let ops = dyad::value(node) as *const DyadPtr;
         let byte = rt.run(*ops)? as u64;
         let t = rt.run(*ops.add(1))? as usize as DyadPtr;
-        if has(t, rt.types().offset) {
-            return Err(RunError::Parse(Box::new(ParseError::DoubleGate)));
-        }
-        let types: *const Core = rt.types();
-        let gates = offset(rt.store(), &*types, byte);
-        Ok(gated(rt.store(), &*types, gates, t) as i64)
+        marked_late(rt, byte, t)
     }
+}
+
+/// The type `t` with `offset byte` among its attributes, as an `offset` node gives it when its
+/// line runs.
+///
+/// # Safety
+/// `t` must be a type node from the store.
+unsafe fn marked_late(rt: &mut Runtime, byte: u64, t: DyadPtr) -> Result<i64, RunError> {
+    if has(t, rt.types().offset) {
+        return Err(RunError::Parse(Box::new(ParseError::DoubleGate)));
+    }
+    let types: *const Core = rt.types();
+    let gates = offset(rt.store(), &*types, byte);
+    Ok(gated(rt.store(), &*types, gates, t) as i64)
+}
+
+fn lower_late(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as `run_late`.
+    unsafe {
+        let ops = dyad::value(node) as *const DyadPtr;
+        let byte = lw.lower(*ops)?;
+        let t = lw.lower(*ops.add(1))?;
+        lw.call_seed(compiled_late as *const () as usize, &[byte, t])
+    }
+}
+
+/// # Safety
+/// Called only by compiled code, with its context, `byte` a `u64` and `t` a type node's address.
+unsafe extern "C" fn compiled_late(ctx: *mut crate::run::Context, byte: i64, t: i64) -> i64 {
+    // SAFETY: the caller's contract.
+    crate::run::interpret_step(ctx, |rt| unsafe { marked_late(rt, byte as u64, t as usize as _) })
 }
 
 /// The attributes a relation node holds apart from the type it marks, carried as that node, so
