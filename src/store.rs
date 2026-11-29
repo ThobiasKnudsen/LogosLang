@@ -374,8 +374,52 @@ impl Store {
     pub fn alloc_binding(&mut self, ty: DyadPtr, rec: Binding) -> DyadPtr {
         debug_assert!(std::mem::align_of::<Binding>() <= 8, "the arena bumps to 8");
         let (node, value) = self.node_block(ty, std::mem::size_of::<Binding>());
-        // SAFETY: the block holds one record at its size and alignment; `Binding` has no `Drop`.
-        unsafe { (value as *mut Binding).write(rec) };
+        let p = value as *mut Binding;
+        // Field by field into the zeroed block, so the record's padding stays zero: a written
+        // record copies padding whose bytes are whatever the stack held, and the start graph is
+        // compared and carried byte by byte.
+        let Binding {
+            dyad,
+            scope,
+            start,
+            end,
+            name,
+            lex_rank,
+            frame,
+            offset,
+            unwritten,
+            paths,
+            origin,
+            over,
+            unmade,
+            pattern,
+            unread,
+            typed_at_run,
+            holds,
+            receiver,
+        } = rec;
+        // SAFETY: the block holds one record at its size and alignment; each write is one field
+        // of it.
+        unsafe {
+            std::ptr::addr_of_mut!((*p).dyad).write(dyad);
+            std::ptr::addr_of_mut!((*p).scope).write(scope);
+            std::ptr::addr_of_mut!((*p).start).write(start);
+            std::ptr::addr_of_mut!((*p).end).write(end);
+            std::ptr::addr_of_mut!((*p).name).write(name);
+            std::ptr::addr_of_mut!((*p).lex_rank).write(lex_rank);
+            std::ptr::addr_of_mut!((*p).frame).write(frame);
+            std::ptr::addr_of_mut!((*p).offset).write(offset);
+            std::ptr::addr_of_mut!((*p).unwritten).write(unwritten);
+            std::ptr::addr_of_mut!((*p).paths).write(paths);
+            std::ptr::addr_of_mut!((*p).origin).write(origin);
+            std::ptr::addr_of_mut!((*p).over).write(over);
+            std::ptr::addr_of_mut!((*p).unmade).write(unmade);
+            std::ptr::addr_of_mut!((*p).pattern).write(pattern);
+            std::ptr::addr_of_mut!((*p).unread).write(unread);
+            std::ptr::addr_of_mut!((*p).typed_at_run).write(typed_at_run);
+            std::ptr::addr_of_mut!((*p).holds).write(holds);
+            std::ptr::addr_of_mut!((*p).receiver).write(receiver);
+        }
         node
     }
 
@@ -530,6 +574,25 @@ mod tests {
         }
         let st = s.stats();
         assert_eq!((st.nodes, st.node_bytes), (4, 24 + 16 + 16 + 16));
+    }
+
+    /// A binding node's bytes past its record's last field are zero, whatever the padding of the
+    /// record it was given held: two starts built at different stack depths write one graph.
+    #[test]
+    fn a_binding_node_holds_no_byte_its_record_did_not_write() {
+        let mut s = Store::new();
+        let mut rec = Binding::new(tag(1) as DyadPtr, tag(2) as DyadPtr, tag(3) as DyadPtr);
+        let end = std::mem::offset_of!(Binding, receiver) + std::mem::size_of::<bool>();
+        let size = std::mem::size_of::<Binding>();
+        assert!(end < size, "the record has padding after its last field");
+        // SAFETY: the bytes past `end` are the record's padding, part of its own storage.
+        unsafe {
+            std::ptr::write_bytes((&mut rec as *mut Binding as *mut u8).add(end), 0xaa, size - end)
+        };
+        let node = s.alloc_binding(tag(9) as DyadPtr, rec);
+        // SAFETY: the node's value holds one record of `size` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(dyad::value(node), size) };
+        assert!(bytes[end..].iter().all(|&b| b == 0), "padding {:02x?}", &bytes[end..]);
     }
 
     #[test]
