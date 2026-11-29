@@ -315,26 +315,6 @@ fn a_name_is_read_once_its_line_has_run() {
         ("c := ( c := i32 5, c + .c ), print «{c}»", &unbuilt("1:24", "c")),
         ("d := ( g := fn () -> i32 ( d + 1 ), i32 5 ), print «{d}»", &unbuilt("1:28", "d")),
         (
-            "c := ( f := fn () -> i32 ( m := type ( k := static pub i32 c ), m.k ), f() ), print \
-             «{c}»",
-            &held(&unbuilt("type body:1:23", "c")),
-        ),
-        (
-            "c := ( f := fn () -> i32 ( m := type ( k := static pub fn () -> i32 ( c + 1 ) ), \
-             m.k() ), f() ), print «{c}»",
-            &held(&unbuilt("type body:1:34", "c")),
-        ),
-        (
-            "c := ( c := i32 5, f := fn () -> i32 ( m := type ( k := static pub i32 .c ), m.k ), \
-             f() ), print «{c}»",
-            &held(&unbuilt("type body:1:23", "c")),
-        ),
-        (
-            "c := ( f := fn () -> i32 ( m := type ( k := static pub i32 c ), m.k ), c := i32 5, \
-             f() ), print «{c}»",
-            &held("type body:1:23: error: unknown name `c`"),
-        ),
-        (
             "f := fn (n := i32 ?) -> i32 ( m := type ( n := static pub i32 ( n + 1 ) ), m.n ), \
              print «{f(1)} {f(5)}»",
             &held(&unbuilt("type body:1:25", "n")),
@@ -345,7 +325,7 @@ fn a_name_is_read_once_its_line_has_run() {
         ),
         (
             "f := fn (b := dyad ?) -> i32 ( c := i32 ( b + c ), c ), print «{f(4)}»",
-            &unbuilt("held line:1:11", "c"),
+            &unbuilt("1:47", "c"),
         ),
     ]);
     assert_prints(&[
@@ -356,6 +336,250 @@ fn a_name_is_read_once_its_line_has_run() {
             "2 6",
         ),
     ]);
+}
+
+/// Whether a name is still building its value stands on its binding, so every reader asks it
+/// alike: a body built inside a declaration it was not lexed in, a spelling no word pattern
+/// takes, a held body built once its name's line has run, `move`, a member and a condition.
+#[test]
+fn every_reader_asks_the_binding_whether_a_name_is_still_building() {
+    let unbuilt = |at: &str, name: &str| {
+        format!(
+            "{at}: error: `{name}` is used inside its own declaration, before its value is built"
+        )
+    };
+    let held = |line: &str| format!("run error: building this `type (…)` failed:\n{line}");
+    let run_body = |body: &str, rest: &str| {
+        format!(
+            "m := type ( lhs := pub i32 ?, output_type := static pub type i32, run := static pub fn \
+             () -> output_type ( {body} ) ), q := type ( parse_rank := static pub 60, parse := \
+             static pub fn (tape := parsing_tape) -> void! ( tape[0].type = m, tape[0].lhs = \
+             tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), {rest}"
+        )
+    };
+    let cannot_compile = "run error: compile() failed: this cannot be compiled yet";
+    let mut refused: Vec<(String, String)> = Vec::new();
+    for (src, at, name) in [
+        (
+            "mk := fn () -> type ( type ( a := static pub i32 ( .a + 1 ) ) ), @a := type mk(), \
+             print «{a.a}»",
+            "type body:1:25",
+            "a",
+        ),
+        (
+            "mk := fn () -> type ( m := type ( a := static pub i32 ( .a + 1 ) ), i32 ), @a := mk() \
+             5, print «{a}»",
+            "type body:1:25",
+            "a",
+        ),
+        (
+            "f := fn () -> i32 ( m := type ( c := static pub i32 ( .c + 1 ) ), m.c ), @c := \
+             immediate f(), print «{c}»",
+            "type body:1:25",
+            "c",
+        ),
+        (
+            "f := fn () -> i32 ( m := type ( c := static pub i32 ( .c + 1 ) ), m.c ), @c := i32 ( \
+             immediate f() ), print «{c}»",
+            "type body:1:25",
+            "c",
+        ),
+        (
+            "mk := fn () -> type ( type ( k := static pub i32 ( move a ) ) ), @a := type mk(), \
+             print «{a.k}»",
+            "type body:1:30",
+            "a",
+        ),
+        (
+            "mk := fn () -> type ( type ( k := static pub i32 ( free a, 0 ) ) ), @a := type mk(), \
+             print «{a.k}»",
+            "type body:1:30",
+            "a",
+        ),
+        (
+            "mk := fn () -> type ( m := type ( k := static pub i32 ( move a ) ), i32 ), @a := mk() \
+             5, print «{a}»",
+            "type body:1:30",
+            "a",
+        ),
+        (
+            "mk := fn () -> type ( m := type ( k := static pub i32 ( move a ) ), i32 ), @a := mut \
+             mk() ?, a = 5, print «{a}»",
+            "type body:1:30",
+            "a",
+        ),
+        (
+            "f := fn () -> i32 ( m := type ( k := static pub i32 ( move c ) ), m.k ), @c := \
+             immediate f(), print «{c}»",
+            "type body:1:30",
+            "c",
+        ),
+        (
+            "f := fn () -> i32 ( m := type ( k := static pub i32 ( move c ) ), m.k ), @c := i32 ( \
+             immediate f() ), print «{c}»",
+            "type body:1:30",
+            "c",
+        ),
+    ] {
+        let callee = &src[..src.find(" :=").expect("each program declares its function first")];
+        refused.push((src.replace('@', ""), held(&unbuilt(at, name))));
+        refused.push((src.replace('@', &format!("{callee}.compile(), ")), cannot_compile.into()));
+    }
+    for (body, rest, at) in [
+        ("c := i32 lhs, c + .c", "c := i32 ( q 3 ), print «{c}»", "1:21"),
+        ("c := i32 lhs, c + .c", "c := q 3, print «{c}»", "1:21"),
+        ("c := i32 lhs, c + .c", "c := i32 0 q 3", "1:21"),
+        ("c := i32 lhs, .c", "c := i32 ( q 3 ), print «{c}»", "1:17"),
+        ("c := i32 lhs, print «{.c}», c", "c := i32 ( q 3 ), print «{c}»", "1:25"),
+        ("c := i32 lhs, if .c == 0 ( c ) else ( c )", "c := i32 ( q 3 ), print «{c}»", "1:20"),
+    ] {
+        refused.push((run_body(body, rest), unbuilt(&format!("run body of `q`:{at}"), "c")));
+    }
+    let spellings = [
+        ("f := fn () -> i32 ( lex «+-» := i32 ( 5 +- 2 ), +- ), @print «{f()}»", "1:41", "+-"),
+        (
+            "f := fn () -> i32 ( lex «!=» := i32 ( if 1 != 2 ( 1 ) else ( 0 ) ), 1 ), @print \
+             «{f()}»",
+            "1:44",
+            "!=",
+        ),
+        ("a := { b := pub i32 7 }, lex «a.b» := i32 ( a.b ), print «{a.b}»", "1:45", "a.b"),
+        ("lex «+-» := i32 ( 5 +- 2 )", "1:21", "+-"),
+        ("regex «[0-9]+k» := i32 ( 5k )", "1:26", "5k"),
+        ("lex «!=» := i32 ( if 1 != 2 ( 1 ) else ( 0 ) ), print «done»", "1:24", "!="),
+        ("lex «<=» := i32 ( if 1 <= 2 ( 1 ) else ( 0 ) ), print «done»", "1:24", "<="),
+        ("lex «+-» := i32 ( if 5 +- 2 == 3 ( 1 ) else ( 0 ) ), print «done»", "1:24", "+-"),
+        ("lex «?!» := bool ( if true ?! ( true ) else ( false ) ), print «done»", "1:28", "?!"),
+    ];
+    for (src, at, name) in spellings {
+        for compile in ["", "f.compile(), "] {
+            if compile.is_empty() || src.contains('@') {
+                refused.push((src.replace('@', compile), unbuilt(at, name)));
+            }
+        }
+    }
+    refused.push((
+        "regex «[0-9]+» := i32 ( 12 ), print «done»".into(),
+        "1:25: error: two spellings match here with the same lex_rank".into(),
+    ));
+    let unknown =
+        |at: &str, name: &str| held(&format!("type body:{at}: error: unknown name `{name}`"));
+    refused.extend([
+        (
+            "c := ( f := fn () -> i32 ( m := type ( k := static pub i32 ( move c ) ), m.k ), c := \
+             i32 5, y := f(), c + y ), print «{c}»"
+                .into(),
+            unknown("1:30", "c"),
+        ),
+        (
+            "c := ( f := fn () -> i32 ( m := type ( k := static pub i32 ( move d ) ), m.k ), d := \
+             i32 5, y := f(), d + y ), print «{c}»"
+                .into(),
+            unknown("1:30", "d"),
+        ),
+        (
+            "f := fn () -> i32 ( m := type ( k := static pub i32 ( move d ) ), m.k ), d := i32 5, \
+             print «{f()}»"
+                .into(),
+            unknown("1:30", "d"),
+        ),
+        (
+            "f := fn () -> i32 ( m := type ( k := static pub i32 d ), m.k ), d := i32 5, print \
+             «{f()}»"
+                .into(),
+            unknown("1:23", "d"),
+        ),
+        (
+            "f := fn () -> i32 ( m := type ( k := static pub i32 ( move c ) ), m.k ), c := i32 ( \
+             f() ), print «{c}»"
+                .into(),
+            unknown("1:30", "c"),
+        ),
+        (
+            "f := fn () -> i32 ( t := mut type i32, t = i32, c := t 0 print «{c}», 1 ), f()".into(),
+            unbuilt("1:66", "c"),
+        ),
+    ]);
+    for (src, at, name) in [
+        ("c := type ( k := static pub i32 ( c.k ) )", "1:37", "k"),
+        ("c := type ( k := static pub i32 ( c.k + 1 ) ), print «{c.k}»", "1:37", "k"),
+        ("c := type ( k := static pub i32 ( p := &c.k, 0 ) ), print «{c.k}»", "1:43", "k"),
+        ("c := type ( k := static pub i32 ( move c.k ) ), print «{c.k}»", "1:42", "k"),
+        ("c := type ( k := static pub i32 ( free c.k, 0 ) ), print «{c.k}»", "1:42", "k"),
+        ("c := type ( k := static pub i32 ( print «{c.k}», 0 ) ), print «{c.k}»", "1:45", "k"),
+        ("c := type ( k := static pub mut i32 ( c.k = 1, 0 ) ), print «{c.k}»", "1:41", "k"),
+        ("c := type ( k := static pub i32 ( c.k.type, 0 ) ), print «{c.k}»", "1:37", "k"),
+        ("c := type ( a := pub c.a ? )", "1:24", "a"),
+    ] {
+        refused.push((src.into(), unbuilt(at, name)));
+    }
+    for (src, want) in &refused {
+        assert_refused(&[(src.as_str(), want.as_str())]);
+    }
+    let mut runs: Vec<(String, &str)> = [
+        (
+            "a := i32 4, mk := fn () -> type ( type ( a := static pub i32 ( .a + 1 ) ) ), b := type \
+             mk(), print «{b.a}»"
+                .to_string(),
+            "5",
+        ),
+        (
+            format!(
+                "c := i32 10, {}",
+                run_body("c := i32 lhs, c + .c", "d := i32 ( q 3 ), print «{d}»")
+            ),
+            "13",
+        ),
+        ("regex «[0-9]+k» := type ( next := pub @5k ? ), print «ok»".into(), "ok"),
+        ("regex «[0-9]+k» := type ( v := static pub type 5k ), print «{(5k).v == 5k}»".into(), "true"),
+        ("lex «7x» := type ( next := pub @(7x) ? ), print «ok»".into(), "ok"),
+        ("lex «nd» := type ( next := pub @nd ? ), print «ok»".into(), "ok"),
+        ("lex «@!» := type ( next := pub @(@!) ? ), print «ok»".into(), "ok"),
+        (
+            "c := { v := pub i32 1, k := pub fn () -> i32 ( m := type ( j := static pub i32 ( c.v + \
+             1 ) ), m.j ) }, print «{c.k()}»"
+                .into(),
+            "2",
+        ),
+        (
+            "c := { k := pub fn (n := i32 ?) -> i32 ( m := type ( j := static pub i32 ( if n == 0 ( \
+             0 ) else ( c.k(n - 1) + 1 ) ) ), m.j ) }, print «{c.k(2)}»"
+                .into(),
+            "2",
+        ),
+        ("p := { c := pub i32 1 }, c := i32 ( p.c ), print «{c}»".into(), "1"),
+    ]
+    .into_iter()
+    .collect();
+    for compile in ["", "(5k).w.compile(), "] {
+        runs.push((
+            format!(
+                "regex «[0-9]+k» := type ( w := static pub fn () -> i32 ( x := type 5k, 1 ) ), \
+                 {compile}print «{{(5k).w()}}»"
+            ),
+            "1",
+        ));
+    }
+    for compile in ["", "f.compile(), "] {
+        runs.push((
+            format!(
+                "f := fn () -> i32 ( p := {{ c := pub i32 1 }}, c := i32 ( p.c ), c ), {compile}print \
+                 «{{f()}}»"
+            ),
+            "1",
+        ));
+    }
+    for (src, out) in &runs {
+        assert_prints(&[(src.as_str(), *out)]);
+    }
+    for src in [
+        "c := { v := pub i32 1, k := pub fn () -> i32 ( m := type ( j := static pub i32 ( c.v + 1 \
+         ) ), m.j ) }, c.k.compile(), print «{c.k()}»",
+        "c := { k := pub fn (n := i32 ?) -> i32 ( m := type ( j := static pub i32 ( if n == 0 ( 0 \
+         ) else ( c.k(n - 1) + 1 ) ) ), m.j ) }, c.k.compile(), print «{c.k(2)}»",
+    ] {
+        assert_refused(&[(src, cannot_compile)]);
+    }
 }
 
 #[test]

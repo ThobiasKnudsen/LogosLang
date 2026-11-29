@@ -136,8 +136,6 @@ struct Building {
     /// Where its right side starts in the source; none for a field or a parameter, whose right
     /// side is the type of its place and names nothing.
     at: Option<usize>,
-    /// Its `fn` or `type (…)` literal has pointed it at its node, which a read takes.
-    published: bool,
 }
 
 /// A bare name or a field path `name.f.g` a `move` or `free` is about to end, handed back so
@@ -189,12 +187,9 @@ pub struct ScopeStack {
     /// Per open scope, each spelling a use inside it read from a scope further out: where the
     /// first such use stands, and whether one stands anywhere else: stand-in for #356.
     read_outward: HashMap<DyadPtr, HashMap<String, (usize, bool)>>,
-    /// The declarations whose `:=` is building its value, innermost last: a line can read a name
-    /// only after that name's line has run (›Every name of a scope is seen from anywhere in it;
-    /// written order counts in four cases only‹ [[R372]]).
+    /// The declarations this parse is building the values of, innermost last; each binding says
+    /// so itself ([`Binding::building`]), for every parse that meets it.
     building: Vec<Building>,
-    /// In a body built later, the declarations that were building where it was written.
-    carried: Vec<DyadPtr>,
 }
 
 impl Default for ScopeStack {
@@ -213,29 +208,27 @@ impl ScopeStack {
             barriers: Vec::new(),
             read_outward: HashMap::new(),
             building: Vec::new(),
-            carried: Vec::new(),
         }
-    }
-
-    /// The scopes of `chain`, innermost first, open again for a body built later, with
-    /// `unreadable`, the declarations that were building their values where it was written.
-    pub fn reopened(chain: &[DyadPtr], unreadable: Vec<DyadPtr>) -> Self {
-        let mut stack = Self::new();
-        for &scope in chain.iter().rev() {
-            stack.push(scope);
-        }
-        stack.carried = unreadable;
-        stack
     }
 
     /// `binding`'s `:=` builds its value, whose right side starts at `at` (none for a field or a
-    /// parameter), until [`Self::end_building`].
-    pub fn begin_building(&mut self, binding: DyadPtr, at: Option<usize>) {
-        self.building.push(Building { binding, at, published: false });
+    /// parameter), until [`Self::end_building`]: no read may take it meanwhile (›Every name of a
+    /// scope is seen from anywhere in it; written order counts in four cases only‹ [[R372]]).
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store; this writes its `building`.
+    pub unsafe fn begin_building(&mut self, binding: DyadPtr, at: Option<usize>) {
+        // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
+        unsafe { Binding::set_building(binding, true) };
+        self.building.push(Building { binding, at });
     }
 
+    /// The innermost declaration [`Self::begin_building`] opened has its value: a read may take it.
     pub fn end_building(&mut self) {
-        self.building.pop();
+        if let Some(b) = self.building.pop() {
+            // SAFETY: `begin_building`'s caller gave a binding dyad from the store.
+            unsafe { Binding::set_building(b.binding, false) };
+        }
     }
 
     /// The innermost declaration this parse is building whose right side is its value, with
@@ -253,23 +246,10 @@ impl ScopeStack {
     /// `binding` must be a binding dyad from the store; this writes its `dyad`.
     pub unsafe fn publish(&mut self, binding: DyadPtr, node: DyadPtr) {
         // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
-        unsafe { Binding::set_dyad(binding, node) };
-        if let Some(b) = self.building.iter_mut().rev().find(|b| b.binding == binding) {
-            b.published = true;
+        unsafe {
+            Binding::set_dyad(binding, node);
+            Binding::set_building(binding, false);
         }
-    }
-
-    /// The declarations no read may take yet, those carried included: what a body lexed here and
-    /// built later starts from.
-    pub fn unreadable(&self) -> Vec<DyadPtr> {
-        let building = self.building.iter().filter(|b| !b.published).map(|b| b.binding);
-        self.carried.iter().copied().chain(building).collect()
-    }
-
-    /// Not a declaration still building its value, unless its literal has published its node.
-    fn readable(&self, binding: DyadPtr) -> bool {
-        !self.carried.contains(&binding)
-            && !self.building.iter().any(|b| b.binding == binding && !b.published)
     }
 
     pub fn push(&mut self, scope: DyadPtr) {
@@ -375,7 +355,7 @@ impl ScopeStack {
     }
 
     pub fn resolve(&self, trie: &RegexTrie, name: &str) -> Result<Resolved, ResolveError> {
-        self.select(trie, name, false, Left::Value)
+        self.select(trie, name, false, Left::Value, true)
     }
 
     /// As `resolve`, for `spelling` as a cell holds it: a leading `.` skips one declaration, as
@@ -386,7 +366,7 @@ impl ScopeStack {
         spelling: &str,
     ) -> Result<Resolved, ResolveError> {
         let left = if spelling.starts_with('.') { Left::Nothing } else { Left::Value };
-        self.select(trie, spelling, false, left)
+        self.select(trie, spelling, false, left, true)
     }
 
     /// The declaration `name` names here, whether or not a read may take it yet: what a leading
@@ -397,21 +377,24 @@ impl ScopeStack {
 
     /// `text` resolved where `left` stands left of it. With `fresh` the fresh-spelling patterns
     /// compete too: a spelling nothing declared answers with `fresh` set and the run's length.
+    /// With `judged`, a declaration still building its value is no read here; without, it is
+    /// the name the spelling stands for, as a body read only where it is built records it.
     pub fn resolve_after(
         &self,
         trie: &RegexTrie,
         text: &str,
         fresh: bool,
         left: Left,
+        judged: bool,
     ) -> Result<Resolved, ResolveError> {
-        self.select(trie, text, fresh, left)
+        self.select(trie, text, fresh, left, judged)
     }
 
     /// The one selection rule (DESIGN ›The scope's constructor is the driver‹):
     /// a match ending between two word characters is no candidate; of the
     /// rest, highest `lex_rank` first, longest match at equal rank. A spelling's declarations
     /// count innermost first, and each leading dot skips one ([`skipping_dots`]). Lexed, `.x`
-    /// with no declaration that far out, or one no read may take yet, answers as a fresh
+    /// with no declaration that far out, or one still building its value, answers as a fresh
     /// spelling, so a body lexed before its own declarations exist finds them where it is built.
     fn select(
         &self,
@@ -419,19 +402,20 @@ impl ScopeStack {
         text: &str,
         include_fresh: bool,
         left: Left,
+        judged: bool,
     ) -> Result<Resolved, ResolveError> {
         let dots = skipping_dots(text, left);
         if dots == 0 {
-            return self.select_skipping(trie, text, include_fresh, left, 0, true);
+            return self.select_skipping(trie, text, include_fresh, left, 0, judged);
         }
         let name = &text[dots..];
-        let found = match self.select_skipping(trie, name, false, Left::Nothing, dots, true) {
+        let found = match self.select_skipping(trie, name, false, Left::Nothing, dots, judged) {
             Err(
                 ResolveError::NothingOutward(_)
                 | ResolveError::Unknown(_)
                 | ResolveError::Unbuilt(_),
             ) if include_fresh => {
-                let run = self.select_skipping(trie, name, true, Left::Nothing, 0, true)?;
+                let run = self.select_skipping(trie, name, true, Left::Nothing, 0, judged)?;
                 Resolved { fresh: true, ..run }
             }
             found => found?,
@@ -440,9 +424,9 @@ impl ScopeStack {
     }
 
     /// [`Self::select`] over `text` with no leading dot, the declaration `skip` levels outward of
-    /// the innermost. With `judged`, one whose line has not run yet is still the one chosen: lexed,
-    /// it is a spelling no declaration makes readable here, which a `:=` may declare in a scope
-    /// inside; read, it is refused ([`Self::readable`]).
+    /// the innermost. With `judged`, one still building its value ([`Binding::building`]) is
+    /// still the one chosen, at its own extent: lexed, it is a fresh spelling, which a `:=` may
+    /// declare in a scope inside; read, it is refused.
     fn select_skipping(
         &self,
         trie: &RegexTrie,
@@ -515,10 +499,7 @@ impl ScopeStack {
                 }
                 continue;
             };
-            let readable = !judged || self.readable(binding);
-            if !readable && include_fresh {
-                continue;
-            }
+            let readable = !judged || !fields(binding).building;
             match cands.iter_mut().find(|(r, _, _, _)| *r == binding) {
                 Some(e) => e.1 = e.1.max(m.matched),
                 None => cands.push((binding, m.matched, fresh, readable)),
@@ -546,6 +527,9 @@ impl ScopeStack {
         }
         match best {
             Some(_) if tied => Err(ResolveError::Tied),
+            Some((_, _, r, false)) if include_fresh => {
+                Ok(Resolved { fresh: true, identity: std::ptr::null_mut(), ..r })
+            }
             Some((_, matched, _, false)) => Err(ResolveError::Unbuilt(text[..matched].to_string())),
             Some((_, _, r, true)) => Ok(r),
             None => Err(why_none.unwrap_or_else(|| ResolveError::Unknown(unknown_spelling(text)))),

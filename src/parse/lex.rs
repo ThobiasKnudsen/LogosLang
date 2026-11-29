@@ -24,15 +24,16 @@ pub type ExtentFn = fn(&str) -> Result<Extent, ResolveError>;
 /// rule's winner, its extent the trie's match unless its record says it reads its own
 /// (DESIGN ›Unknown spellings are two pattern identities‹), with the scopes such a token
 /// opened. With `fresh` the fresh-spelling patterns compete too, and `left` is what stands
-/// left of `text`.
+/// left of `text`; `judged` as [`ScopeStack::resolve_after`] takes it.
 pub(crate) fn token(
     scopes: &ScopeStack,
     trie: &RegexTrie,
     text: &str,
     fresh: bool,
     left: Left,
+    judged: bool,
 ) -> Result<(Resolved, Opened), ResolveError> {
-    let mut r = scopes.resolve_after(trie, text, fresh, left)?;
+    let mut r = scopes.resolve_after(trie, text, fresh, left, judged)?;
     // SAFETY: a resolved identity is null or a dyad from the store.
     let Some(read) = (unsafe { crate::identities::meta::extent_reader(r.identity) }) else {
         return Ok((r, Vec::new()));
@@ -46,7 +47,8 @@ pub(crate) fn token(
 /// `unknown_name` holding it, built into `store`, the pattern's construction done at the
 /// lex. The cell comes with the `{…}` scopes it opened, as ranges of `text`. `None` at the
 /// end of the text; `text` must outlive the cell. `before` is the cells lexed left of it on
-/// its tape, nearest first.
+/// its tape, nearest first; `judged` as [`token`] takes it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn lex_token<'c>(
     scopes: &ScopeStack,
     trie: &RegexTrie,
@@ -55,6 +57,7 @@ pub(crate) fn lex_token<'c>(
     text: &str,
     pos: usize,
     before: impl IntoIterator<Item = &'c Cell>,
+    judged: bool,
 ) -> Result<Option<(Cell, Opened)>, ResolveError> {
     let bytes = text.as_bytes();
     let mut start = pos;
@@ -83,7 +86,7 @@ pub(crate) fn lex_token<'c>(
     } else {
         Left::Value
     };
-    let (r, opened) = token(scopes, trie, &text[start..], true, left)?;
+    let (r, opened) = token(scopes, trie, &text[start..], true, left, judged)?;
     let dyad = if r.fresh {
         crate::identities::fresh::node(store, types, &text[start..start + r.matched])
     } else {
@@ -146,9 +149,9 @@ fn reads_member_of(types: &Core, cell: &Cell) -> bool {
 }
 
 /// Every token of `text` as an unconstructed cell on a fresh tape centered on
-/// its first cell: the fragment `insert` splices (DESIGN ›Text is the quote‹), and a
-/// held body lexed once. The cells of the `{…}` scopes its quotes opened are lexed with
-/// them, beside the frontier. `text` must outlive the fragment's reads.
+/// its first cell: the fragment `insert` splices (DESIGN ›Text is the quote‹). The cells of
+/// the `{…}` scopes its quotes opened are lexed with them, beside the frontier. `text` must
+/// outlive the fragment's reads.
 pub fn lex_fragment(
     scopes: &ScopeStack,
     trie: &RegexTrie,
@@ -156,22 +159,46 @@ pub fn lex_fragment(
     types: &Core,
     text: &str,
 ) -> Result<ParsingTape, ResolveError> {
+    lex_tape(scopes, trie, store, types, text, true)
+}
+
+/// As [`lex_fragment`], for a body or a line lexed once and read only where it is built: a name
+/// still building its value lexes to its binding, which that read judges (›Every name of a scope is seen from
+/// anywhere in it; written order counts in four cases only‹ [[R372]]).
+pub(super) fn lex_held(
+    scopes: &ScopeStack,
+    trie: &RegexTrie,
+    store: &mut Store,
+    types: &Core,
+    text: &str,
+) -> Result<ParsingTape, ResolveError> {
+    lex_tape(scopes, trie, store, types, text, false)
+}
+
+fn lex_tape(
+    scopes: &ScopeStack,
+    trie: &RegexTrie,
+    store: &mut Store,
+    types: &Core,
+    text: &str,
+    judged: bool,
+) -> Result<ParsingTape, ResolveError> {
     let mut tape = ParsingTape::new();
     let mut pos = 0;
     while let Some((cell, opened)) =
-        lex_token(scopes, trie, store, types, text, pos, tape.iter_back())?
+        lex_token(scopes, trie, store, types, text, pos, tape.iter_back(), judged)?
     {
         tape.push(cell);
         pos = cell.end();
-        lex_scopes(scopes, trie, store, types, text, opened, &mut tape.inner)?;
+        lex_scopes(scopes, trie, store, types, text, opened, &mut tape.inner, judged)?;
     }
     tape.set_cursor(0);
-    tape.unreadable = scopes.unreadable();
     Ok(tape)
 }
 
 /// The cells of each scope, a scope inside one included; `text` is cut at the scope's end,
 /// so its lexing stops there.
+#[allow(clippy::too_many_arguments)]
 fn lex_scopes(
     scopes: &ScopeStack,
     trie: &RegexTrie,
@@ -180,17 +207,19 @@ fn lex_scopes(
     text: &str,
     opened: Opened,
     into: &mut Vec<Cell>,
+    judged: bool,
 ) -> Result<(), ResolveError> {
     for scope in opened {
         let mut pos = scope.start;
         let mut own: Vec<Cell> = Vec::new();
+        let text_in = &text[..scope.end];
         while let Some((cell, deeper)) =
-            lex_token(scopes, trie, store, types, &text[..scope.end], pos, own.iter().rev())?
+            lex_token(scopes, trie, store, types, text_in, pos, own.iter().rev(), judged)?
         {
             into.push(cell);
             own.push(cell);
             pos = cell.end();
-            lex_scopes(scopes, trie, store, types, text, deeper, into)?;
+            lex_scopes(scopes, trie, store, types, text, deeper, into, judged)?;
         }
     }
     Ok(())
@@ -241,11 +270,24 @@ impl<'a> Parser<'a> {
                 source,
                 start,
                 tape.iter_back(),
+                true,
             );
             let Some((cell, _)) = lexed.map_err(|e| self.lex_error(start, e))? else {
                 return Ok(None);
             };
             self.cx.pos = cell.end();
+            // A name still building its value is read nowhere in its declaration, though a `:=`
+            // in a scope inside may declare its spelling again (›Every name of a scope is seen
+            // from anywhere in it; written order counts in four cases only‹ [[R372]]).
+            if !member && cell.is_fresh(types) {
+                let named = self.cx.scopes.resolve_written(self.trie, cell.spelling());
+                if let Err(e @ ResolveError::Unbuilt(_)) = named {
+                    if !self.declares_next() {
+                        self.cx.pos = cell.start;
+                        return Err(ParseError::Resolve(e));
+                    }
+                }
+            }
             cell
         };
         // A member's spelling, right of `.`, reads no declaration of the open scopes.
@@ -484,20 +526,33 @@ impl<'a> Parser<'a> {
     /// then: a declaration of its spelling the body makes is the innermost there, and a leading dot
     /// counts it too ([`Self::resolve_fresh`]). Any other cell keeps what it lexed to where it was
     /// written, and an unresolved one stays as it was lexed, a fresh one for the boundary to
-    /// report. One whose declaration there has not run its line is the fresh spelling, as the
-    /// lexer gives such a name.
+    /// report. One that names, here or where it was lexed, a declaration still building its value
+    /// is the fresh spelling, as the lexer gives such a name.
     fn feed_resolve(&mut self, cell: &mut Cell) {
         let types = self.types;
         if cell.constructed || !cell.is_fresh(types) && cell.binding(types).is_null() {
             return;
         }
-        match self.resolve_fresh(cell.spelling()) {
-            Ok(r) if r.matched == cell.len => cell.dyad = r.binding,
-            Err(ResolveError::Unbuilt(_)) if !cell.is_fresh(types) => {
-                cell.dyad = crate::identities::fresh::node(self.rt.store, types, cell.spelling());
+        let unbuilt = match self.resolve_fresh(cell.spelling()) {
+            Ok(r) if r.matched == cell.len => {
+                cell.dyad = r.binding;
+                false
             }
-            _ => {}
+            Err(ResolveError::Unbuilt(_)) => true,
+            // SAFETY: a cell's binding is null or a binding dyad from the store.
+            _ => unsafe { crate::binding::building(types, cell.binding(types)) },
+        };
+        if unbuilt && !cell.is_fresh(types) {
+            cell.dyad = crate::identities::fresh::node(self.rt.store, types, cell.spelling());
         }
+    }
+
+    /// Whether the next token is `:=`, which declares the spelling just lexed; the cursor stays.
+    fn declares_next(&mut self) -> bool {
+        let pos = self.cx.pos;
+        let declares = self.peek_token().is_some_and(|(next, _)| next == self.types.declare_tok);
+        self.cx.pos = pos;
+        declares
     }
 
     /// The name `cell` lexed to is noted in every open scope inside the one that declares it
@@ -508,10 +563,7 @@ impl<'a> Parser<'a> {
             return;
         }
         // The spelling a `:=` right of it declares again is no read of the one further out.
-        let pos = self.cx.pos;
-        let declares = self.peek_token().is_some_and(|(next, _)| next == self.types.declare_tok);
-        self.cx.pos = pos;
-        if declares {
+        if self.declares_next() {
             return;
         }
         // SAFETY: a cell's binding is a binding dyad from the store.
@@ -542,7 +594,7 @@ impl<'a> Parser<'a> {
     pub(super) fn token_at(&mut self, pos: usize, fresh: bool) -> Result<Resolved, ParseError> {
         let source = self.cx.source;
         let left = self.left_in_source(pos, Left::Value);
-        token(&self.cx.scopes, self.trie, &source[pos..], fresh, left)
+        token(&self.cx.scopes, self.trie, &source[pos..], fresh, left, true)
             .map(|(r, _)| r)
             .map_err(|e| self.lex_error(pos, e))
     }
@@ -603,7 +655,8 @@ impl<'a> Parser<'a> {
             return None;
         }
         let left = self.left_in_source(self.cx.pos, Left::Value);
-        let (r, _) = token(&self.cx.scopes, self.trie, &source[self.cx.pos..], false, left).ok()?;
+        let (r, _) =
+            token(&self.cx.scopes, self.trie, &source[self.cx.pos..], false, left, true).ok()?;
         Some((r.identity, r.matched))
     }
 
@@ -631,7 +684,7 @@ impl<'a> Parser<'a> {
         self.skip_whitespace();
         let source = self.cx.source;
         let rest = source.get(self.cx.pos..).filter(|rest| !rest.is_empty())?;
-        let resolved = token(&self.cx.scopes, self.trie, rest, true, Left::Nothing);
+        let resolved = token(&self.cx.scopes, self.trie, rest, true, Left::Nothing, true);
         Some(resolved.ok().filter(|(r, _)| !r.fresh).map(|(r, _)| r.identity))
     }
 
@@ -721,7 +774,7 @@ impl<'a> Parser<'a> {
         } else {
             self.left_in_source(start, Left::Value)
         };
-        let (r, _) = token(&self.cx.scopes, self.trie, rest, true, left).ok()?;
+        let (r, _) = token(&self.cx.scopes, self.trie, rest, true, left, true).ok()?;
         self.cx.pos = start + r.matched;
         Some((start, r.matched, r.fresh))
     }

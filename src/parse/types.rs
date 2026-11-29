@@ -917,7 +917,8 @@ impl<'a> Parser<'a> {
             let mut default = std::ptr::null_mut();
             let line = relaxed.then_some(self.cx.open.len());
             let outer = std::mem::replace(&mut self.cx.field_hole, line);
-            self.cx.scopes.begin_building(binding, None);
+            // SAFETY: `binding` was minted above.
+            unsafe { self.cx.scopes.begin_building(binding, None) };
             let value = self.parse_expression_cell().and_then(|c| self.declared_value(c));
             self.cx.scopes.end_building();
             self.cx.field_hole = outer;
@@ -1623,7 +1624,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let fragment = lex_fragment(&self.cx.scopes, self.trie, self.rt.store, types, held)
+        let fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
             .map_err(ParseError::Resolve)?;
         let cells = self.rt.store.keep_tape(fragment);
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
@@ -1662,7 +1663,10 @@ impl<'a> Parser<'a> {
             chain.push(at);
             at = crate::identities::scope::parent_of(at);
         }
-        let nested = ScopeStack::reopened(&chain, (*held.cells).unreadable.clone());
+        let mut nested = ScopeStack::new();
+        for &scope in chain.iter().rev() {
+            nested.push(scope);
+        }
         let base_depth = nested.depth();
         // One frame per function open where the body was written, so a read of
         // that function's names is no capture; nothing is claimed in them.
@@ -1801,8 +1805,9 @@ impl<'a> Parser<'a> {
                 // SAFETY: `text` is the string node just built; its bytes live for the store.
                 let held = unsafe { crate::identities::string::text(text) };
                 let held = std::str::from_utf8(held).expect("copied from the source text");
-                let fragment = lex_fragment(&self.cx.scopes, self.trie, self.rt.store, types, held)
-                    .map_err(ParseError::Resolve)?;
+                let fragment =
+                    lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
+                        .map_err(ParseError::Resolve)?;
                 let cells = self.rt.store.keep_tape(fragment);
                 let body = crate::identities::run_body::build(self.rt.store, types, text, cells);
                 self.cx.definitions.last_mut().expect("checked above").run_body = body;

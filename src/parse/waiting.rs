@@ -710,7 +710,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let fragment = lex_fragment(&self.cx.scopes, self.trie, self.rt.store, types, held)
+        let fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
             .map_err(|e| self.lex_error(start, e))?;
         let held_cells = fragment.held_cells();
         for (k, cell) in held_cells.iter().enumerate() {
@@ -718,6 +718,15 @@ impl<'a> Parser<'a> {
             let binding = cell.binding(types);
             if self.note_held_use(&held_cells, k)? || binding.is_null() {
                 continue;
+            }
+            // A name still building its value is read nowhere in its declaration, though a `:=`
+            // in a scope inside may declare its spelling again.
+            // SAFETY: a cell's binding is a binding dyad from the store.
+            if unsafe { crate::binding::building(types, binding) }
+                && !self.declared_around(&held_cells, k)
+            {
+                let name = cell.spelling().trim_start_matches('.').to_string();
+                return Err(ParseError::Resolve(ResolveError::Unbuilt(name)));
             }
             // SAFETY: a resolved cell's identity is a dyad from the store.
             unsafe { self.check_capture(cell.identity(types))? };
@@ -755,6 +764,36 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: `node` was just built in the store.
         Ok(unsafe { Cell::built(node) })
+    }
+
+    /// Whether the held line declares the spelling of `cells[k]` itself, in a bracket around it
+    /// or at its top: the name read there is then that declaration, which the line's build finds
+    /// (›Name resolution: a bare name is the innermost declaration of its spelling, each leading
+    /// dot skips one more outward, and a spelling is declared again only in another scope‹
+    /// [[R335]]).
+    fn declared_around(&self, cells: &[Cell], k: usize) -> bool {
+        let types = self.types;
+        let mut open = Vec::new();
+        let mut inside = vec![None; cells.len()];
+        let mut closed_at = vec![cells.len(); cells.len()];
+        for (i, cell) in cells.iter().enumerate() {
+            let id = self.cell_identity(cell);
+            if self.is_closer(id) {
+                if let Some(o) = open.pop() {
+                    closed_at[o] = i;
+                }
+            }
+            inside[i] = open.last().copied();
+            if self.is_opener(id) {
+                open.push(i);
+            }
+        }
+        let name = cells[k].spelling();
+        (0..cells.len()).any(|j| {
+            cells[j].spelling() == name
+                && cells.get(j + 1).is_some_and(|c| c.identity(types) == types.declare_tok)
+                && inside[j].is_none_or(|o| o < k && k < closed_at[o])
+        })
     }
 
     /// Whether `cells[k]`, a cell of a held line, is no outer name: a member spelled after `.` or
@@ -910,7 +949,10 @@ impl<'a> Parser<'a> {
             chain.push(at);
             at = crate::identities::scope::parent_of(at);
         }
-        let nested = ScopeStack::reopened(&chain, line.cells.unreadable.clone());
+        let mut nested = ScopeStack::new();
+        for &scope in chain.iter().rev() {
+            nested.push(scope);
+        }
         let base_depth = nested.depth();
         // One frame per function open where the line was written, so a read of their names is
         // no capture and a name declared in the line is laid out in the program frame.

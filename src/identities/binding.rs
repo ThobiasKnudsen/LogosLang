@@ -69,6 +69,10 @@ pub struct Binding {
     pub unread: bool,
     /// Its line gives its type when it runs, and a write converts into that type.
     pub typed_at_run: bool,
+    /// Its `:=`, field line or parameter line is building its value, and no `fn` or `type (…)`
+    /// literal has pointed it at its node yet: no read may take it (›Every name of a scope is
+    /// seen from anywhere in it; written order counts in four cases only‹ [[R372]]).
+    pub building: bool,
     /// The binding site made the name the owner of the node it holds (›Holding is decided at
     /// the binding site, parameters included‹ [[R61]]).
     pub holds: bool,
@@ -105,6 +109,7 @@ impl Binding {
             pattern: false,
             unread: false,
             typed_at_run: false,
+            building: false,
             holds: false,
             receiver: false,
         }
@@ -369,6 +374,12 @@ impl Binding {
 
     /// # Safety
     /// As `Binding::read`.
+    pub unsafe fn set_building(dyad: DyadPtr, building: bool) {
+        (*Self::shared(dyad)).building = building;
+    }
+
+    /// # Safety
+    /// As `Binding::read`.
     pub unsafe fn set_holds(dyad: DyadPtr) {
         (*Self::shared(dyad)).holds = true;
     }
@@ -450,6 +461,14 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
 /// `p` must be null or a valid dyad from the store.
 pub unsafe fn typed_at_run(types: &Core, p: DyadPtr) -> bool {
     !p.is_null() && dyad::ty(p) == types.binding_ && Binding::read(p).typed_at_run
+}
+
+/// Whether `p` is a name still building its value, which no read may take yet ([`Binding::building`]).
+///
+/// # Safety
+/// `p` must be null or a valid dyad from the store.
+pub unsafe fn building(types: &Core, p: DyadPtr) -> bool {
+    !p.is_null() && dyad::ty(p) == types.binding_ && Binding::read(p).building
 }
 
 /// Give the `binding` type its layout and spelling at the end of the build: its fields

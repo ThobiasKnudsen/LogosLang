@@ -1290,7 +1290,8 @@ impl<'a> Parser<'a> {
         // A `fn` literal opening the value points the binding at its node before its body
         // parses; the binding is also the one a `lex_rank = …` line in the value writes.
         self.cx.pending_binding = binding;
-        self.cx.scopes.begin_building(binding, Some(self.cx.pos));
+        // SAFETY: `binding` is the binding `declare_spelling` just minted.
+        unsafe { self.cx.scopes.begin_building(binding, Some(self.cx.pos)) };
         let (mut typed_at_run, mut unwritten) = (false, false);
         let mut held_gates = Gates::NONE;
         let value = self.waiting_gated().and_then(|held| match held {

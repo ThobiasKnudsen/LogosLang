@@ -221,9 +221,6 @@ pub struct ParsingTape {
     /// The cells of the `{…}` scopes its quotes opened, lexed with them: no frontier holds
     /// them, a held body's construction reads them by position.
     pub(crate) inner: Vec<Cell>,
-    /// The declarations no read could take where it was lexed ([`ScopeStack::unreadable`]): a
-    /// held body built from it starts from them.
-    pub(crate) unreadable: Vec<DyadPtr>,
     /// Each removed cell, in the order removed, with where the cell after it started then, so
     /// with the source up to there, which holds what it was built from: what a constructor took.
     taken: Vec<(Cell, usize)>,
@@ -724,19 +721,8 @@ impl Carry for Cell {
 
 impl Carry for ParsingTape {
     fn carry(&self, out: &mut Out) {
-        let ParsingTape {
-            nodes,
-            head,
-            tail,
-            center,
-            len,
-            edits,
-            sealed,
-            inner,
-            unreadable,
-            taken,
-            takers,
-        } = self;
+        let ParsingTape { nodes, head, tail, center, len, edits, sealed, inner, taken, takers } =
+            self;
         debug_assert!(takers.is_empty(), "a tape is carried while no constructor runs on it");
         out.usize(nodes.len());
         for &Node { cell, prev, next, linked } in nodes {
@@ -746,7 +732,6 @@ impl Carry for ParsingTape {
         (*head, *tail, *center).carry(out);
         (*len, *edits, *sealed).carry(out);
         inner.carry(out);
-        unreadable.carry(out);
         taken.carry(out);
     }
 
@@ -762,7 +747,6 @@ impl Carry for ParsingTape {
         let (head, tail, center) = Carry::uncarry(inp);
         let (len, edits, sealed) = Carry::uncarry(inp);
         let inner = Carry::uncarry(inp);
-        let unreadable = Carry::uncarry(inp);
         ParsingTape {
             nodes,
             head,
@@ -772,7 +756,6 @@ impl Carry for ParsingTape {
             edits,
             sealed,
             inner,
-            unreadable,
             taken: Carry::uncarry(inp),
             takers: Vec::new(),
         }

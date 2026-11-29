@@ -1054,24 +1054,33 @@ impl<'a> Parser<'a> {
                 }
             }
         } else {
-            let (identity, binding, scope) = if woke {
-                // SAFETY: checked above to be a binding dyad.
-                let b = unsafe { Binding::read(cell.dyad) };
-                // SAFETY: as above.
-                (unsafe { b.names(cell.dyad) }, cell.dyad, b.scope)
-            } else {
-                let r = match self.cx.scopes.resolve_written(self.trie, cell.spelling()) {
+            // The name the lexer resolved, as every operand's is ([`Self::as_operand`]); a fresh
+            // spelling is resolved again for the precise error, and a name read through to the
+            // node it holds by its spelling.
+            let lexed = if woke { cell.dyad } else { cell.binding(self.types) };
+            let (identity, binding, scope) = if lexed.is_null() {
+                let resolved = if cell.is_fresh(self.types) {
+                    self.resolve_fresh(cell.spelling())
+                } else {
+                    self.cx.scopes.resolve_written(self.trie, cell.spelling())
+                };
+                let r = match resolved {
                     Ok(r) => r,
                     Err(e) => {
                         self.cx.pos = cell.start;
                         return Err(ParseError::Resolve(e));
                     }
                 };
-                if self.ctor_of(r.identity).is_some() {
-                    return Err(ParseError::MissingOperand);
-                }
                 (r.identity, r.binding, r.scope)
+            } else {
+                // SAFETY: a woke cell's dyad and a lexed cell's binding are binding dyads.
+                let b = unsafe { Binding::read(lexed) };
+                // SAFETY: as above.
+                (unsafe { b.names(lexed) }, lexed, b.scope)
             };
+            if !woke && self.ctor_of(identity).is_some() {
+                return Err(ParseError::MissingOperand);
+            }
             if identity == self.types.unknown {
                 tape.remove(1);
                 return Ok(Taken::Hole(cell.start));
