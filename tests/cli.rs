@@ -15387,7 +15387,21 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
                 .to_string(),
             "true false\n",
         ),
-        (format!("{t4}, q := @ offset 4 pub mut i32 &v.a, q@ = 9, print «{{v.a}}»"), "9\n"),
+        // `&` keeps a field's permissions and leaves its `offset` out.
+        (
+            format!(
+                "{t4}, q := &v.a, q@ = 9, print «{{v.a}} {{q.type == (@ pub mut i32)}} \
+                 {{q.type == (@ offset 4 pub mut i32)}}»"
+            ),
+            "9 true false\n",
+        ),
+        (
+            "x := static mut i32 5, p := &x, p@ = 6, y := offset 1 mut i32 2, q := &y, \
+             r := &(offset 1 i32 3), print «{p.type == (@ mut i32)} {x} \
+             {q.type == (@ mut i32)} {r.type == (@ i32)} {r@}»"
+                .to_string(),
+            "true 6 true true 3\n",
+        ),
         (
             "t := type ( p := pub @ mut @ offset 2 i32 ), n := u64 4, \
              s := type ( p := pub @ offset n i32 ), print «{t.size_bytes} {s.size_bytes}»"
@@ -15584,11 +15598,29 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ));
         cases.push((
             format!(
-                "{t4}, s := type ( p := pub @ offset 4 pub mut i32, c := pub u8 ), \
+                "{t4}, s := type ( p := pub @ pub mut i32, c := pub u8 ), \
                  h := fn (w := s ?) -> i32 ( w.p@ = w.p@ + 1, w.p@ ), \
                  {compile}print «{{h(s (&v.a, 7))}} {{v.a}} {{s.size_bytes}}»"
             ),
             "70001 70001 16\n",
+        ));
+        // Pointers to two fields at two bytes are one type, which `&` gives in a `fn` too.
+        cases.push((
+            format!(
+                "t := type ( a := pub mut i32 ), u := type ( k := pub mut i32, a := pub mut i32 ), \
+                 l := mut t (1), r := mut u (3, 4), \
+                 h := fn (c := bool ?) -> i32 ( p := if c ( &l.a ) else ( &r.a ), p@ ), \
+                 {compile}print «{{h(false)}} {{h(true)}}»"
+            ),
+            "4 1\n",
+        ));
+        cases.push((
+            format!(
+                "t := type ( a := pub mut i32, b := pub mut i32 ), v := mut t (1, 2), \
+                 h := fn () -> bool ( p := mut &v.a, p = &v.b, p@ = 7, \
+                 (&v.a).type == (&v.b).type ), {compile}print «{{h()}} {{v.b}}»"
+            ),
+            "true 7\n",
         ));
         cases.push((
             format!(
@@ -15708,6 +15740,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             unmatched,
         ),
         ("x := mut i32 7, q := @ offset 4 mut i32 &x, 0".to_string(), unmatched),
+        (format!("{t4}, q := @ offset 4 pub mut i32 &v.a, 0"), unmatched),
         (
             "p := try alloc 1 of offset 4 mut i32 5, q := @ offset 0 mut i32 p, 0".to_string(),
             unmatched,
