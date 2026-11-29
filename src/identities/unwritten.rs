@@ -3,14 +3,11 @@
 
 //! Code not written yet: a line that is `?` alone where its scope runs its lines. The node
 //! `[unknown, place, op, output_type]` keeps the `?` written there and the text of its place;
-//! running it ends the run there, and it has no spelling of its own.
-//! ›`undefined`, `?`, `@void` and `native`‹ [[R135]]
-
-use cranelift_codegen::ir::Value;
+//! running it ends the run there, it has no spelling of its own, and a function that may reach
+//! one is never built. ›`undefined`, `?`, `@void` and `native`‹ [[R135]]
 
 use super::callable::{self, Callables};
 use super::{meta, string, Cx};
-use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::run::{RunError, Runtime};
@@ -34,7 +31,6 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> UnwrittenIds {
         &["unknown", "place", "op", "output_type"],
     );
     let unwritten = cx.store.alloc_head(cx.type_, record);
-    cx.lower.insert(unwritten, lower);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
     UnwrittenIds { unwritten, leaf }
 }
@@ -64,17 +60,4 @@ unsafe fn reached(node: DyadPtr) -> RunError {
 fn run(_rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: the run reaches this leaf only through a node `build` made.
     Err(unsafe { reached(node) })
-}
-
-fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
-    let node = lw.node_addr(node);
-    lw.call_seed(compiled_unwritten as *const () as usize, &[node])?;
-    Ok(lw.const_i32(0))
-}
-
-/// # Safety
-/// Called only by compiled code, with its context and a node [`build`] made.
-unsafe extern "C" fn compiled_unwritten(ctx: *mut crate::run::Context, node: DyadPtr) -> i64 {
-    // SAFETY: the caller's contract.
-    crate::run::interpret_step(ctx, |_rt| Err(unsafe { reached(node) }))
 }

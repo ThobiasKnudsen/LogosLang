@@ -261,18 +261,15 @@ pub(super) struct OpenScope {
     /// In such a cell, the first line refused as a line of a scope, with where it starts: the
     /// refusal stands once the cell's line closes, unless a reader took the lines as data.
     held_back: Option<(usize, ParseError)>,
-    /// In such a cell, its lines that are `?` alone, and those of the blocks standing as its
-    /// lines: code not written yet where the cell turns out to be code.
+    /// In such a cell, its lines that are `?` alone: code not written yet unless a reader takes
+    /// the cell's lines as data before the line it stands in closes.
     unknown: Vec<UnknownLine>,
-    /// In such a cell, the first line after one of those, where it starts: a line after a value,
-    /// where the cell turns out to be one.
-    after_unknown: Option<usize>,
     /// A `{ … }`'s lines: the value they make.
     pub(super) kept: Option<KeptValue>,
 }
 
 /// A line that is `?` alone, of a `( … )` a reader may yet take as data: the scope holding it,
-/// its index there, and the code not written yet it stands for where the scope is code.
+/// its index there, and the code not written yet it stands as until a reader takes the lines.
 #[derive(Clone, Copy)]
 pub(super) struct UnknownLine {
     scope: DyadPtr,
@@ -280,15 +277,6 @@ pub(super) struct UnknownLine {
     node: DyadPtr,
     /// Where the `?` starts.
     start: usize,
-}
-
-/// A `( … )` closed with [`UnknownLine`]s: the cell as the line it stands in holds it, those
-/// lines, and the first line after one of them. The line the cell stands in decides, once it
-/// closes, whether the cell is data, code or a value.
-pub(super) struct HeldUnknown {
-    cell: DyadPtr,
-    lines: Vec<UnknownLine>,
-    after: Option<usize>,
 }
 
 /// The value a `{ … }` makes, while its lines are read: the record a `fn` written in it reads its
@@ -633,24 +621,6 @@ pub(crate) unsafe fn fn_unknown(types: &Core, f: DyadPtr) -> DyadPtr {
     *(dyad::value(f) as *const DyadPtr).add(FN_UNKNOWN)
 }
 
-/// The blocks `node` runs as lines of the scope it stands in: itself where it is a block, and
-/// each block standing as one of a block's lines, at any depth.
-///
-/// # Safety
-/// `node` must be null or a reduced dyad from the store.
-unsafe fn block_lines(types: &Core, node: DyadPtr) -> Vec<DyadPtr> {
-    let mut blocks = Vec::new();
-    let mut next = vec![node];
-    while let Some(at) = next.pop() {
-        if at.is_null() || dyad::ty(at) != types.scope {
-            continue;
-        }
-        blocks.push(at);
-        next.extend_from_slice(crate::identities::scope::exprs_of(at).unwrap_or_default());
-    }
-    blocks
-}
-
 /// The [`FN_RECEIVER`] bits; `0` for anything but a built function node.
 ///
 /// # Safety
@@ -797,7 +767,8 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         let types = self.types;
         let text = crate::identities::run_body::text_of(held);
-        let cells = (*crate::identities::run_body::cells_of(held)).held_cells();
+        let tape = &*crate::identities::run_body::cells_of(held);
+        let (cells, origin) = (tape.held_cells(), tape.written_at());
         // The type's own scope over what encloses its fields', whose names the run's parameters
         // are.
         let mut chain = vec![crate::identities::meta::record_body_of(ty)];
@@ -815,10 +786,9 @@ impl<'a> Parser<'a> {
         let spec = self.rt.store.alloc_words(types.fn_type, &[std::ptr::null_mut(); FN_SLOTS]);
         crate::identities::run_body::insert(self.rt.store, types, held, key, spec);
 
-        let label = format!("run body of `{spelling}`");
         let cx = Context {
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: false }),
-            file: Some(label.as_str().into()),
+            origin,
             ..Context::nested(&self.cx, text, nested)
         };
         let g = self.enter(cx);
@@ -841,7 +811,7 @@ impl<'a> Parser<'a> {
                 Err(ParseError::RunBodyFailed {
                     name: spelling.to_string(),
                     rendered: crate::report::render(
-                        &label,
+                        &format!("run body of `{spelling}`"),
                         text,
                         inner_pos,
                         &crate::report::parse_message(&e),
@@ -1457,12 +1427,10 @@ impl<'a> Parser<'a> {
     /// whose error nobody there receives.
     pub(crate) fn parse_deferred(&mut self) -> Result<DyadPtr, ParseError> {
         let from = self.returns_len();
-        let held = self.cx.held_unknown.len();
         self.cx.deferring.push(self.cx.frames.len());
         let body = self.parse_expression_cell();
         self.cx.deferring.pop();
-        let mut body = body?;
-        self.deferred_code(&mut body, held)?;
+        let body = body?;
         if let Some(at) = self.returns_from(from).first().map(|r| r.at) {
             return Err(self.fail_at(at, ParseError::ReturnInDefer));
         }
@@ -2284,16 +2252,18 @@ impl<'a> Parser<'a> {
         if !open.own_lines() {
             return Ok(());
         }
-        let after_unknown = open.cell && !open.unknown.is_empty();
         // The cells this line holds that no reader took as data are scopes, refused as such.
-        let refusals = self.cx.held_back.split_off(held.0);
-        let unknowns = self.cx.held_unknown.split_off(held.1);
-        let cells = refusals.iter().map(|r| r.0).chain(unknowns.iter().map(|u| u.cell));
-        let unread: Vec<DyadPtr> = cells.filter(|&c| self.rt.take_unread_lines(c)).collect();
-        if let Some((_, start, e)) = refusals.into_iter().find(|r| unread.contains(&r.0)) {
+        let mut unread = None;
+        for (cell, start, e) in self.cx.held_back.split_off(held.0) {
+            if self.rt.take_unread_lines(cell) {
+                unread.get_or_insert((start, e));
+            }
+        }
+        if let Some((start, e)) = unread {
             return Err(self.fail_at(start, e));
         }
-        let carried = self.settle_unknown(line, unknowns, &unread)?;
+        let unknowns = self.cx.held_unknown.split_off(held.1);
+        self.settle_unknown(unknowns)?;
         let open = self.cx.open.last_mut().expect("checked above");
         let refused = match open.ended_by {
             Some(Flow { gives: true, .. }) => Some(ParseError::LineAfterValue),
@@ -2307,11 +2277,8 @@ impl<'a> Parser<'a> {
             }
             return Err(self.fail_at(line.start, e));
         }
-        if after_unknown {
-            open.after_unknown.get_or_insert(line.start);
-        }
-        if carried || self.is_bare_unknown(line) {
-            return self.unknown_line(line, carried);
+        if self.written_alone(line) {
+            return self.unknown_line(line);
         }
         let open = self.cx.open.last().expect("checked above");
         // SAFETY: a line is a reduced dyad from the store.
@@ -2344,128 +2311,82 @@ impl<'a> Parser<'a> {
                 return Err(self.fail_at(line.start, e));
             }
         }
-        if flow.ends_lines_after() {
+        if flow.ends_scope() {
             self.cx.open.last_mut().expect("checked above").ended_by = Some(flow);
         }
         Ok(())
     }
 
-    /// `line`, `?` alone, of the innermost scope, whose lines are its own: code not written yet,
-    /// noted where it is written, which ends the run where it is reached and no line after it.
-    /// In a `( … )` cell a reader may yet take as data it waits for the cell's line to close, as
-    /// a line that `carried` such lines of a block standing as it does. Nothing else of it is
-    /// checked.
-    fn unknown_line(&mut self, line: &mut Cell, carried: bool) -> Result<(), ParseError> {
-        if carried {
-            return Ok(());
+    /// Whether `line`, a line of the innermost scope, whose lines are its own, is `?` written
+    /// alone: code not written yet (›`undefined`, `?`, `@void` and `native`‹ [[R135]]). What is
+    /// written decides, not the value the line gives. A quote's `{…}` and a bare branch hold an
+    /// expression, not lines, so a `?` there is the value.
+    fn written_alone(&self, line: &Cell) -> bool {
+        let bytes = self.cx.source.as_bytes();
+        if !self.is_bare_unknown(line) || bytes.get(line.start) != Some(&b'?') {
+            return false;
         }
+        let next = bytes[line.start + 1..].iter().find(|b| !b.is_ascii_whitespace());
+        if !matches!(next, None | Some(b',' | b')' | b'}' | b'#')) {
+            return false;
+        }
+        let depth = self.cx.open.len();
+        let in_quote = depth >= 2 && self.cx.open[depth - 2].quote.is_some();
+        !in_quote && self.cx.else_ends != Some(depth)
+    }
+
+    /// `line`, `?` written alone: code not written yet, noted where it is written, which ends the
+    /// run where it is reached; the lines after it are read as usual. In a `( … )` cell it is so
+    /// unless a reader takes the cell's lines as data before the line the cell stands in closes,
+    /// which decides it then ([`Self::settle_unknown`]).
+    fn unknown_line(&mut self, line: &mut Cell) -> Result<(), ParseError> {
         let place = self.place_text(line.start);
         let node = crate::identities::unwritten::build(self.rt.store, self.types, &place);
-        let scope = self.cx.scopes.current().expect("a line is read inside an open scope");
+        let written = std::mem::replace(&mut line.dyad, node);
+        line.bracket = false;
         let open = self.cx.open.last_mut().expect("a line is read inside an open scope");
         if open.cell {
-            open.unknown.push(UnknownLine { scope, at: open.lines, node, start: line.start });
+            let (scope, at) = (open.scope.expect("a cell is a block"), open.lines);
+            open.unknown.push(UnknownLine { scope, at, node, start: line.start });
+            self.rt.hold_unwritten(scope, at, written);
             return Ok(());
         }
-        line.dyad = node;
-        line.bracket = false;
         // SAFETY: `node` is the `unwritten` node just built.
         unsafe { self.note_unwritten(node) }.map_err(|e| self.fail_at(line.start, e))
     }
 
-    /// The cells `held` that `line` holds, closed with lines that are `?` alone, decided as it
-    /// closes: one a reader took as data, not among `unread`, keeps its `?`s; one that stands
-    /// as a block among the line's lines is code, its `?`s code not written yet, or, in a cell,
-    /// carried on to it, which decides in turn; any other is a value, and the line after its
-    /// first `?` is one after a value. Whether a cell was carried on.
-    fn settle_unknown(
-        &mut self,
-        line: &Cell,
-        held: Vec<HeldUnknown>,
-        unread: &[DyadPtr],
-    ) -> Result<bool, ParseError> {
-        if held.is_empty() {
-            return Ok(false);
-        }
-        // SAFETY: a line is a reduced dyad from the store.
-        let blocks = unsafe { block_lines(self.types, line.dyad) };
-        let in_cell = self.cx.open.last().expect("a line is read inside an open scope").cell;
-        let mut carried = false;
-        for cell in held.into_iter().filter(|h| unread.contains(&h.cell)) {
-            if !blocks.contains(&cell.cell) {
-                if let Some(at) = cell.after {
-                    return Err(self.fail_at(at, ParseError::LineAfterValue));
-                }
-                continue;
-            }
-            if in_cell {
-                let open = self.cx.open.last_mut().expect("checked above");
-                open.unknown.extend(cell.lines);
-                carried = true;
-                continue;
-            }
-            self.unknown_as_code(cell, &blocks)?;
-        }
-        Ok(carried)
-    }
-
-    /// `body`, a `defer`'s, is code, which no reader takes as data: where it is a `( … )`, a
-    /// `?` alone there, and in a block among its lines, the cells closed since `held`, is code
-    /// not written yet.
-    fn deferred_code(&mut self, body: &mut Cell, held: usize) -> Result<(), ParseError> {
-        if !body.is_bracket() {
+    /// The lines that are `?` alone of the cells the line just read holds, `held`, decided as it
+    /// closes ([`Self::unknown_as_code`]); in a cell they wait for the line it stands in.
+    fn settle_unknown(&mut self, held: Vec<UnknownLine>) -> Result<(), ParseError> {
+        let open = self.cx.open.last_mut().expect("a line is read inside an open scope");
+        if open.cell {
+            open.unknown.extend(held);
             return Ok(());
         }
-        if self.is_bare_unknown(body) {
-            let place = self.place_text(body.start);
-            let node = crate::identities::unwritten::build(self.rt.store, self.types, &place);
-            // SAFETY: `node` is the `unwritten` node just built.
-            unsafe { self.note_unwritten(node) }.map_err(|e| self.fail_at(body.start, e))?;
-            body.dyad = node;
-            return Ok(());
-        }
-        // SAFETY: `body` is the reduced dyad just parsed.
-        let blocks = unsafe { block_lines(self.types, body.dyad) };
-        let mut at = held;
-        while at < self.cx.held_unknown.len() {
-            if !blocks.contains(&self.cx.held_unknown[at].cell) {
-                at += 1;
-                continue;
-            }
-            let cell = self.cx.held_unknown.remove(at);
-            // A refusal held back on the same cell still waits for the line to close.
-            if !self.cx.held_back.iter().any(|r| r.0 == cell.cell) {
-                self.rt.take_unread_lines(cell.cell);
-            }
-            self.unknown_as_code(cell, &blocks)?;
-        }
-        Ok(())
+        self.unknown_as_code(held)
     }
 
-    /// `cell` is code, `blocks` the blocks it runs as lines: each of its `?`s stands as code not
-    /// written yet, noted where it is written.
-    fn unknown_as_code(&mut self, cell: HeldUnknown, blocks: &[DyadPtr]) -> Result<(), ParseError> {
-        for &block in blocks {
-            // SAFETY: `blocks` are scope nodes from the store.
-            unsafe { crate::identities::scope::forget_flow(block) };
-        }
-        for unknown in cell.lines {
-            // SAFETY: `unknown.scope` holds a line at `unknown.at`, a `?` its node stands for.
-            unsafe { crate::identities::scope::set_item(unknown.scope, unknown.at, unknown.node) };
-            // SAFETY: `unknown.node` is an `unwritten` node.
-            unsafe { self.note_unwritten(unknown.node) }
-                .map_err(|e| self.fail_at(unknown.start, e))?;
+    /// Each of `held` whose cell no reader took as data is code not written yet, noted where it
+    /// is written; the others are the value `?` again.
+    fn unknown_as_code(&mut self, held: Vec<UnknownLine>) -> Result<(), ParseError> {
+        for unknown in held {
+            if self.rt.take_unwritten(unknown.scope, unknown.at) {
+                // SAFETY: `unknown.node` is an `unwritten` node.
+                unsafe { self.note_unwritten(unknown.node) }
+                    .map_err(|e| self.fail_at(unknown.start, e))?;
+            }
         }
         Ok(())
     }
 
     /// Where `at` in the source being read is, as a report names it.
     fn place_text(&self, at: usize) -> String {
-        let (line, col) = crate::report::line_col(self.cx.source, at);
-        match &self.cx.file {
-            Some(file) => format!("{file}:{line}:{col}"),
-            None => format!("{line}:{col}"),
-        }
+        self.origin_at(at).place()
+    }
+
+    /// Where the author wrote byte `at` of the source being read, a held copy's included.
+    pub(super) fn origin_at(&self, at: usize) -> crate::report::Origin {
+        self.cx.origin.at(self.cx.source, at)
     }
 
     /// Why `line`, a line of the innermost scope, may not give a name the scope holds as the
@@ -2671,8 +2592,11 @@ impl<'a> Parser<'a> {
             self.rt.hold_back_lines(scope);
             self.cx.held_back.push((scope, start, e));
         }
+        // A line that is `?` alone stays a line of its cell, which a reader taking the cell's lines
+        // as data turns back into the value `?`.
         let unknown = std::mem::take(&mut closed.unknown);
-        let after_unknown = closed.after_unknown.take();
+        let own_unknown = unknown.iter().any(|u| u.scope == scope);
+        self.cx.held_unknown.extend(unknown);
         self.hand_on_notes(&mut closed);
         if closed.arguments {
             self.hand_on_address_holds(&mut closed);
@@ -2747,7 +2671,12 @@ impl<'a> Parser<'a> {
         // holds, unless that line runs it again.
         let ends_run = closed.exit.iter().any(ExitItem::held_somewhere);
         let lends = value == BlockValue::Used && own;
-        if values > 0 && exprs.len() == 1 && !ends_run && (closed.held.is_empty() || lends) {
+        if values > 0
+            && exprs.len() == 1
+            && !ends_run
+            && !own_unknown
+            && (closed.held.is_empty() || lends)
+        {
             if let Some(open) = self.cx.open.last_mut() {
                 open.made.append(&mut closed.held);
             }
@@ -2757,7 +2686,6 @@ impl<'a> Parser<'a> {
             if used {
                 self.hand_on_block(cell.dyad, handed);
             }
-            self.hold_unknown(&cell, unknown, after_unknown);
             return Ok((scope, cell));
         }
         let exit: Vec<DyadPtr> =
@@ -2772,21 +2700,7 @@ impl<'a> Parser<'a> {
         if used {
             self.hand_on_block(scope, handed);
         }
-        self.hold_unknown(&cell, unknown, after_unknown);
         Ok((scope, cell))
-    }
-
-    /// The lines of a `( … )` cell just closed that are `?` alone, `lines`, wait for the line the
-    /// cell stands in to close, as [`Runtime::hold_back_lines`] holds a refusal, unless the cell
-    /// is that one line itself, which whatever takes the cell reads as the `?` it is.
-    ///
-    /// [`Runtime::hold_back_lines`]: crate::run::Runtime::hold_back_lines
-    fn hold_unknown(&mut self, cell: &Cell, lines: Vec<UnknownLine>, after: Option<usize>) {
-        if lines.is_empty() || self.is_bare_unknown(cell) {
-            return;
-        }
-        self.rt.hold_back_lines(cell.dyad);
-        self.cx.held_unknown.push(HeldUnknown { cell: cell.dyad, lines, after });
     }
 
     /// `closed`, a scope just closed inside the line being parsed: what it runs when that line
@@ -3039,11 +2953,19 @@ impl<'a> Parser<'a> {
 
     /// `parse`, a part the author asks the pass to run once where it is written, an `immediate`
     /// operand or a `static` initializer: every part of it runs in the pass, and a read of a name
-    /// that only the run gives a value is refused (`once_at`).
-    pub(super) fn parse_in_pass<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+    /// that only the run gives a value is refused (`once_at`). It runs before the line it stands
+    /// in closes, so the `?`s of its cells are decided once it is read.
+    pub(super) fn parse_in_pass<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
         let once_at = self.cx.once_at.replace(self.cx.frames.len());
         let depth = std::mem::replace(&mut self.cx.runtime_depth, 0);
-        let parsed = parse(self);
+        let held = self.cx.held_unknown.len();
+        let parsed = parse(self).and_then(|parsed| {
+            let cells = self.cx.held_unknown.split_off(held);
+            self.unknown_as_code(cells).map(|()| parsed)
+        });
         self.cx.once_at = once_at;
         self.cx.runtime_depth = depth;
         parsed
@@ -3094,12 +3016,18 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The line of the innermost scope being read, already handed to the pass to run, is taken
-    /// back: a refused line never runs.
-    pub(super) fn unpend_current_line(&mut self) {
-        let open = self.cx.open.last_mut().expect("a line is read inside an open scope");
+    /// The line being read is refused and never runs, nor any part of it not run yet: the
+    /// innermost top level, whose lines the pass runs as they close, takes it back, and every
+    /// scope open inside it, each a part of it, its pending lines.
+    pub(super) fn unpend_refused_line(&mut self) {
+        let top = self.cx.open.iter().rposition(|o| o.top).unwrap_or(0);
+        let (outer, inner) = self.cx.open.split_at_mut(top + 1);
+        let open = &mut outer[top];
         let at = open.lines;
         open.unrun.retain(|l| l.line != at);
+        for open in inner {
+            open.unrun.clear();
+        }
     }
 
     /// Run everything parsed and not yet run, outermost scope first, and hand back the line

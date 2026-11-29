@@ -22,8 +22,8 @@ pub(crate) struct Flow {
     pub gives: bool,
     /// Some path through it ends with no value and goes on to the next line.
     pub falls: bool,
-    /// Some path through it reaches a `?` written in place of code, which ends the run there and
-    /// may go on to the next line once that code is written.
+    /// Some path through it ends at a `?` written in place of code, which stands for any code:
+    /// it may give, go on or leave.
     pub unwritten: bool,
 }
 
@@ -32,24 +32,17 @@ impl Flow {
     pub(crate) const VALUE: Flow = Flow { gives: true, falls: false, unwritten: false };
     /// A `return`, a raise or an `abort`: every path leaves.
     pub(crate) const LEAVES: Flow = Flow { gives: false, falls: false, unwritten: false };
-    /// A `?` written in place of code: the run ends there.
     const UNWRITTEN: Flow = Flow { gives: false, falls: false, unwritten: true };
 
-    /// Every path ends the scope, so the run never goes on to the next line.
+    /// Every path ends the scope, so a line written after it never runs.
     pub(crate) fn ends_scope(self) -> bool {
-        !self.falls
-    }
-
-    /// Every path ends the scope, none through code not written yet, so a line written after it
-    /// never runs.
-    pub(crate) fn ends_lines_after(self) -> bool {
         !self.falls && !self.unwritten
     }
 
     /// The scope's value where the scope is used as one: refused where a path gives none.
     fn as_value(self) -> Result<(), ParseError> {
         match self {
-            Flow { gives: false, .. } => Err(ParseError::StatementAsValue),
+            Flow { gives: false, unwritten: false, .. } => Err(ParseError::StatementAsValue),
             Flow { falls: true, .. } => Err(ParseError::EndsWithoutValue),
             _ => Ok(()),
         }
@@ -122,14 +115,14 @@ unsafe fn flow_of(
             if let Some(kept) = scope::kept_flow(node).filter(|_| given.is_none()) {
                 return Ok(kept);
             }
+            // A line after a `?` is read as after any line that goes on; the block ends as the
+            // last line it reaches ends.
             let mut flow = Flow::STATEMENT;
             for line in line_slots(lines) {
                 let line =
                     flow_of(types, line, given.as_mut().map(|g| &mut **g as &mut dyn Given))?;
-                flow.gives |= line.gives;
-                flow.unwritten |= line.unwritten;
+                flow = Flow { gives: flow.gives || line.gives, ..line };
                 if line.ends_scope() {
-                    flow.falls = false;
                     break;
                 }
             }
@@ -150,7 +143,7 @@ unsafe fn flow_of(
         }
         Some(Passing::Body(body)) => {
             let body = flow_of(types, body, given)?;
-            Ok(Flow { falls: true, ..body })
+            Ok(Flow { gives: body.gives, ..Flow::STATEMENT })
         }
         None if read::output_type(types, node) == types.void_ => Ok(Flow::STATEMENT),
         None => {
@@ -293,27 +286,31 @@ unsafe fn value_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseErro
             return Err(ParseError::MissingElse);
         }
         // An arm that gives nothing makes the `if` give nothing, whichever arm it is, so a
-        // sibling arm's two types are no use of a value.
+        // sibling arm's two types are no use of a value. An arm only a `?` gives may give either.
         let mut arms = Vec::with_capacity(2);
+        let mut unwritten = 0;
         for arm in [*then, *els] {
             match arm_read(types, arm) {
                 Ok(v) => arms.push(v),
                 Err(ParseError::StatementAsValue) => return Err(ParseError::ArmGivesNothing),
+                Err(ParseError::UnwrittenValue) => unwritten += 1,
                 Err(ParseError::ArmsDiffer) => {}
                 Err(e) => return Err(e),
             }
         }
-        return match arms[..] {
-            [a, b] if super::same_type(a.ty, b.ty) => {
+        return match (&arms[..], unwritten) {
+            ([a, b], _) if super::same_type(a.ty, b.ty) => {
                 let made = super::drop_model::arms_end_alike(a.made, b.made)?;
-                Ok(ValueRead { made, ..a })
+                Ok(ValueRead { made, ..*a })
             }
+            ([a], 1) => Ok(*a),
+            ([], 2) => Err(ParseError::UnwrittenValue),
             _ => Err(ParseError::ArmsDiffer),
         };
     }
     let (flow, read) = given_read(types, node)?;
     flow.as_value()?;
-    Ok(read.expect("a block that gives on some path has a node that gives"))
+    read.ok_or(ParseError::UnwrittenValue)
 }
 
 /// What a line gives where nothing lands it, at a program's or a file's top level: every node
@@ -367,6 +364,9 @@ unsafe fn arm_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseError>
         }
         if leaves(types, ty) {
             return Err(ParseError::StatementAsValue);
+        }
+        if ty == types.unwritten.unwritten {
+            return Err(ParseError::UnwrittenValue);
         }
     }
     let ty = read::value_type(types, node)?;

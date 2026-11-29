@@ -723,8 +723,9 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let fragment = lex_fragment(&self.cx.scopes, self.trie, self.rt.store, types, held)
+        let mut fragment = lex_fragment(&self.cx.scopes, self.trie, self.rt.store, types, held)
             .map_err(|e| self.lex_error(start, e))?;
+        fragment.origin = Some(self.origin_at(start));
         let held_cells = fragment.held_cells();
         for (k, cell) in held_cells.iter().enumerate() {
             self.cx.pos = start + cell.start;
@@ -918,7 +919,7 @@ impl<'a> Parser<'a> {
         let bytes = crate::identities::string::text(text);
         let text: &'a str = std::str::from_utf8(bytes).expect("copied from the source text");
         let line = &*line;
-        let cells = line.cells.held_cells();
+        let (cells, origin) = (line.cells.held_cells(), line.cells.written_at());
         let mut chain = Vec::new();
         let mut at = scope;
         while !at.is_null() {
@@ -943,7 +944,7 @@ impl<'a> Parser<'a> {
             definitions: line.definitions.clone(),
             run_fields: line.run_fields.clone(),
             next_block: if into.is_null() { BlockValue::Thrown } else { BlockValue::Returned },
-            file: Some("held line".into()),
+            origin,
             ..Context::nested(&self.cx, text, nested)
         };
         let lays_out = line.lays_out;

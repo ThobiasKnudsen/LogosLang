@@ -22,6 +22,38 @@ pub fn line_col(source: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
+/// Where the first byte of a text being read was written, as a report names a place: the file,
+/// `None` for the command line, and the line and column there. A held copy of a body or a line
+/// is read from a text of its own, which starts where the author wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub file: Option<String>,
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Origin {
+    /// A text read from its start: a file's, or the command line's.
+    pub fn start(file: Option<String>) -> Self {
+        Origin { file, line: 1, col: 1 }
+    }
+
+    /// Where byte `offset` of `source`, the text this is the origin of, was written.
+    pub fn at(&self, source: &str, offset: usize) -> Origin {
+        let (line, col) = line_col(source, offset);
+        let col = if line == 1 { self.col + col - 1 } else { col };
+        Origin { file: self.file.clone(), line: self.line + line - 1, col }
+    }
+
+    /// `file:line:col`, or `line:col` on the command line.
+    pub fn place(&self) -> String {
+        match &self.file {
+            Some(file) => format!("{file}:{}:{}", self.line, self.col),
+            None => format!("{}:{}", self.line, self.col),
+        }
+    }
+}
+
 /// `file:line:col: error: message`, the source line, and a caret under the
 /// column. A tab in the line stays a tab in the pad, so the caret aligns
 /// however tabs render.
@@ -112,6 +144,11 @@ pub fn parse_message(e: &ParseError) -> String {
             "this may reach the `?` at {place}, which stands in place of code not written yet, \
              so it cannot run until that code is written"
         ),
+        ParseError::UnwrittenValue => {
+            "only a `?` written in place of code gives this value, so its type is known only once \
+             that code is written"
+                .into()
+        }
         ParseError::HeldGivenUnmoved => {
             "this block gives a name it holds, and its end frees that name: give it with `move`, \
              as in `if c (move a)`"

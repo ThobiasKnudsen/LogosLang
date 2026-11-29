@@ -18099,73 +18099,113 @@ fn is_refuses_what_is_no_collection() {
     }
 }
 
-/// A `?` written in place of code is code not written yet, under any result type and on any
-/// path, and the lines after it are read as usual: what holds it is defined (›`undefined`, `?`,
-/// `@void` and `native`‹ [[R135]]).
+/// A line that is `?` written alone in a bracket of lines is code not written yet, under any
+/// result type and on any path, and the lines after it are read as usual: what holds it is
+/// defined. Every other `?` is the value `?`, whatever gives it (›`undefined`, `?`, `@void` and
+/// `native`‹ [[R135]]).
 #[test]
 fn what_holds_a_question_mark_in_place_of_code_is_defined() {
     let mut cases: Vec<(String, &str)> = [
-        "area := fn (r := f64 ?) -> f64 ( ? )",
+        "area := fn (r := f64) -> f64 ( ? )",
         "f := fn () -> void ( ? )",
         "f := fn () -> void! ( ? )",
         "f := fn () -> dyad ( ? )",
         "f := fn () -> type ( ? )",
-        "f := fn (c := bool ?) -> i32 ( if c (?) else (1) )",
-        "f := fn (c := bool ?) -> void ( while c ( ? ) )",
-        "f := fn (n := i32 ?) -> i32 ( if n == 0 (?) else (f(n - 1)) )",
+        "f := fn (c := bool) -> i32 ( if c (?) else (1) )",
+        "f := fn (c := bool) -> void ( while c ( ? ) )",
+        "f := fn (n := i32) -> i32 ( if n == 0 (?) else (f(n - 1)) )",
         "f := fn () -> void ( defer ( print «a», ? ), print «body» )",
         "f := fn () -> i32 ( ( print «a», ? ) )",
         "f := fn () -> void ( ( print «b», ( print «a», ? ) ), print «after» )",
-        "f := fn () -> i32 ( print «s», ?, print «t» )",
-        "k := type ( has := static fn (t := type ?, relation := type ?) -> bool ( ? ), \
-         check_slots := static fn (made := type ?) -> void! ( ? ) )",
+        "f := fn () -> i32 ( print «s», ?, 1 )",
+        "f := fn (c := bool) -> i32 ( if c ( return 1 ) else ( ? ), 2 )",
+        "f := fn (c := bool) -> i32 ( x := if c ( ? ) else ( i32 1 ), x + 1 )",
+        "f := fn (c := bool) -> i32! ( return.value = 1, if c ( ?, return ), return.value = 2, \
+         return )",
+        "k := type ( has := static fn (t := type, relation := type) -> bool ( ? ), \
+         check_slots := static fn (made := type) -> void! ( ? ) )",
         "import file «tests/fixtures/unwritten.logos»",
     ]
     .iter()
     .map(|src| (format!("{src}, print «defined»"), "defined\n"))
     .collect();
-    cases
-        .push(("pt := type ( a := pub dyad ? ), p := pt (?), print «{p.a == ?}»".into(), "true\n"));
-    cases.push(("x := i32 3, print «{x.type != ?}»".into(), "true\n"));
+    let lines = "import file «tests/fixtures/scope_cell_lines.logos»";
+    for (src, printed) in [
+        ("pt := type ( a := pub dyad ? ), p := pt (?), print «{p.a == ?}»".into(), "true\n"),
+        ("x := i32 3, print «{x.type != ?}»".into(), "true\n"),
+        ("f := fn () -> type ( return ? ), f()".into(), "type ?\n"),
+        (
+            "f := fn () -> type ( return ? ), g := fn () -> type ( f() ), print «{g() == ?}»"
+                .into(),
+            "true\n",
+        ),
+        (
+            "f := fn (t := type) -> type ( t ), g := fn () -> type ( f(?) ), print «{g() == ?}»"
+                .into(),
+            "true\n",
+        ),
+        ("m := mut hashmap i32 -> type, m[1] = ?, m[1]".into(), "type ?\n"),
+        (format!("{lines}, first (?, 8)"), "type ?\n"),
+        (format!("{lines}, last (8, ?)"), "type ?\n"),
+        (
+            "f := fn (c := bool) -> type ( if c ( i32 ) else ? ), print «{f(false) == ?}»".into(),
+            "true\n",
+        ),
+        ("print «{?}»".into(), "type ?\n"),
+        ("print «x{?}y»".into(), "xtype ?y\n"),
+    ] {
+        cases.push((src, printed));
+    }
     assert_runs(&cases);
 }
 
 /// A line the pass runs that may reach a `?` written in place of code, by any path and through
-/// any call, is refused once the lines before it have run, and never runs itself (›`undefined`,
-/// `?`, `@void` and `native`‹ [[R135]]).
+/// any call, is refused once the lines before it have run, and neither it nor a part of it not
+/// run yet runs; a `-> type` call it holds has run as the line was read. The refusal names
+/// where the author wrote the `?` (›`undefined`, `?`, `@void` and `native`‹ [[R135]]).
 #[test]
 fn a_line_that_may_reach_a_question_mark_in_place_of_code_is_refused() {
-    let area = "area := fn (r := f64 ?) -> f64 ( ? )";
+    let area = "area := fn (r := f64) -> f64 ( ? )";
     let f = "f := fn () -> i32 ( ? )";
     let k = "k := type ( a := i32 ?, output_type := static type i32, run := static pub fn () -> output_type ( ? ), \
              parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = k, \
              tape[0].a = tape[1], tape.remove(1), tape.is_constructed[0] = true ) )";
+    let side =
+        "side := fn () -> i32 ( print «s», 1 ), add := fn (a := i32, b := i32) -> i32 ( a + b )";
+    let h = "h := fn () -> type ( print «h», i32 ), g := fn (t := type, n := i32) -> i32 ( n )";
     let cases = [
-        (format!("{area}, print «a», area(2.0)"), "a\n", "1:34"),
-        (format!("{area}, print «a», print «{{area(2.0)}}»"), "a\n", "1:34"),
+        (format!("{area}, print «a», area(2.0)"), "a\n", "1:32"),
+        (format!("{area}, print «a», print «{{area(2.0)}}»"), "a\n", "1:32"),
         ("print «a», ?".into(), "a\n", "1:12"),
         ("?".into(), "", "1:1"),
         ("print «a», y := i32 2, print «{y}», ?, print «never»".into(), "a\n2\n", "1:37"),
         ("print «a», ( print «b», ? ), print «c»".into(), "a\n", "1:25"),
+        (format!("{f}, print «a», ( print «b», f() ), print «c»"), "a\n", "1:21"),
+        (format!("{f}, {side}, print «a», print «{{add(side(), f())}}»"), "a\n", "1:21"),
+        (format!("{f}, {h}, print «a», print «{{g(h(), f())}}»"), "a\nh\n", "1:21"),
+        ("( ( ( ( ( ? ) ) ) ) )".into(), "", "1:11"),
+        ("o := { ? }, print «a»".into(), "", "1:8"),
         ("n := i32 3, if n == 3 (print «a») else (?)".into(), "", "1:41"),
         (format!("{f}, g := fn () -> i32 ( f() ), print «{{g()}}»"), "", "1:21"),
         (
             format!(
-                "{f}, g := fn (c := bool ?) -> i32 ( if c (f()) else (0) ), print «{{g(false)}}»"
+                "{f}, g := fn (c := bool) -> i32 ( if c (f()) else (0) ), print «{{g(false)}}»"
             ),
             "",
             "1:21",
         ),
-        ("g := fn (c := bool ?) -> void ( while c ( ? ) ), g(false)".into(), "", "1:43"),
+        ("g := fn (c := bool) -> void ( while c ( ? ) ), g(false)".into(), "", "1:41"),
+        ("f := fn () -> void ( defer ( ? ) ), print «a», f()".into(), "a\n", "1:30"),
         ("f := fn () -> void ( defer ( print «a», ? ), print «body» ), f()".into(), "", "1:41"),
         ("f := fn () -> void ( ( print «a», ? ), print «after» ), f()".into(), "", "1:35"),
         (format!("{f}, pt := type ( a := static i32 f() )"), "", "1:21"),
         (format!("{f}, g := fn () -> i32 ( immediate f() )"), "", "1:21"),
-        (format!("{k}, print «{{k 2}}»"), "", "run body of `k`:1:3"),
+        ("g := fn () -> dyad ( immediate ( ? ) ), print «b»".into(), "", "1:34"),
+        (format!("{k}, print «{{k 2}}»"), "", "1:98"),
         (
             "import file «tests/fixtures/unwritten.logos», print «{area(2.0)}»".into(),
             "",
-            "tests/fixtures/unwritten.logos:1:38",
+            "tests/fixtures/unwritten.logos:1:36",
         ),
         (
             "import file «tests/fixtures/unwritten_line.logos»".into(),
@@ -18182,21 +18222,39 @@ fn a_line_that_may_reach_a_question_mark_in_place_of_code_is_refused() {
     }
 }
 
-/// A `?` a run finds only as it runs, through a call the parse cannot see, stops the run where it
-/// is reached, after the lines before it ran.
+/// A `?` a run finds only as it runs, through a call the parse cannot see or in a copy the run
+/// parses, stops the run where it is reached, after the lines before it ran, on both tiers.
 #[test]
 fn a_question_mark_in_place_of_code_found_only_at_run_stops_the_run_there() {
-    let (code, stdout, stderr) = run_line(
-        "pt := type ( f := pub static fn () -> i32 ( ? ) ), g := fn (t := type ?) -> i32 ( t.f() ), \
-         print «a», print «{g(pt)}»",
-    );
-    assert_eq!((code, stdout.as_str()), (Some(1), "a\n"), "stderr: {stderr}");
-    assert!(
-        stderr.contains(
-            "run error: the `?` at 1:45 is reached, and the code there is not written yet"
+    let pt = "pt := type ( f := pub static fn () -> i32 ( ? ) ), \
+              g := fn (t := type) -> i32 ( t.f() )";
+    let f = "f := fn () -> i32 ( ? )";
+    for (src, place) in [
+        (format!("{pt}, print «a», print «{{g(pt)}}»"), "1:45"),
+        (
+            format!("{pt}, h := fn () -> i32 ( g(pt) ), h.compile(), print «a», print «{{h()}}»"),
+            "1:45",
         ),
-        "stderr: {stderr}"
-    );
+        (
+            format!(
+                "{f}, g := fn (t := type) -> void ( x := mut t ?, x = f() ), print «a», g(i32)"
+            ),
+            "1:21",
+        ),
+        (
+            "g := fn () -> i32 ( pt := type ( a := pub static fn () -> i32 ( ? ) ), pt.a() ), \
+             print «a», print «{g()}»"
+                .into(),
+            "1:65",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), "a\n"), "{src}: stderr: {stderr}");
+        let reached = format!(
+            "run error: the `?` at {place} is reached, and the code there is not written yet"
+        );
+        assert!(stderr.contains(&reached), "{src}: stderr: {stderr}");
+    }
 }
 
 /// `f.compile()` is a build, so it is refused where `f` may reach a `?` written in place of code,
@@ -18204,11 +18262,11 @@ fn a_question_mark_in_place_of_code_found_only_at_run_stops_the_run_there() {
 /// reaches none compiles.
 #[test]
 fn a_compile_of_a_function_that_may_reach_a_question_mark_is_refused() {
-    let f = "f := fn () -> i32 ( print «s», ?, print «t» )";
+    let f = "f := fn () -> i32 ( print «s», ?, 1 )";
     for (src, place) in [
         (format!("{f}, print «a», f.compile()"), "1:32"),
         (format!("{f}, g := fn () -> i32 ( f() ), print «a», g.compile()"), "1:32"),
-        ("area := fn (r := f64 ?) -> f64 ( ? ), print «a», area.compile()".into(), "1:34"),
+        ("area := fn (r := f64) -> f64 ( ? ), print «a», area.compile()".into(), "1:32"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(1), "a\n"), "{src}: stderr: {stderr}");
@@ -18225,14 +18283,34 @@ fn a_compile_of_a_function_that_may_reach_a_question_mark_is_refused() {
     )]);
 }
 
-/// The lines after a `?` written in place of code are checked as usual, a `?` after a line that
-/// always leaves never runs, and a `?` where a value is wanted is the value `?`, checked as one.
+/// The `?` written in place of code stands for any code, so the lines after it are checked as
+/// they are after any other line, a `?` after a line that always leaves never runs, and a `?`
+/// where a value is wanted is the value `?`, checked as one; a value only such a `?` gives has no
+/// type yet.
 #[test]
 fn the_lines_around_a_question_mark_are_checked_as_usual() {
+    let unknown_type = "only a `?` written in place of code gives this value";
+    let checked = |arm: &str| {
+        format!(
+            "c := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[1].type != type) {arm}, \
+             t := type tape[1], tape[0] = t, tape.remove(1), tape.is_constructed[0] = true ) )"
+        )
+    };
+    let unchecked = checked("( ? )");
     assert_refused(&[
         ("x := mut i32 0, x = ?", "these types do not match"),
-        ("x := (?), print «b»", "a name needs a type"),
+        ("x := (?), print «b»", unknown_type),
+        ("f := fn (c := bool) -> i32 ( x := if c ( ? ) else ( ? ), x + 1 )", unknown_type),
         ("f := fn () -> void ( ?, 5 )", "a value nobody wants is thrown away with `free`"),
         ("f := fn () -> i32 ( return 1, ? )", "this line never runs"),
+        ("f := fn () -> i32 ( ?, «text» )", "these types do not match"),
+        ("f := fn () -> i32 ( ( ?, «text» ) )", "these types do not match"),
+        (
+            "f := fn () -> i32 ( print «s», ?, print «t» )",
+            "this gives nothing, and a value is needed",
+        ),
+        (unchecked.as_str(), "the declared or assigned type must be a type value"),
     ]);
+    assert_runs(&[(format!("{}, x := type c i32, x", checked("abort «no»")), "i32\n")]);
 }

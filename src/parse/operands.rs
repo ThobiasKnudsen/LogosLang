@@ -1532,7 +1532,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `node` must be an `unwritten` node from the store.
     unsafe fn reaches(&mut self, node: DyadPtr) -> ParseError {
-        self.unpend_current_line();
+        self.unpend_refused_line();
         let at = self.cx.pos;
         if let Err(e) = self.drain() {
             return e;
