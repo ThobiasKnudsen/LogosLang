@@ -1089,7 +1089,8 @@ impl<'a> Runtime<'a> {
         self.activations.pop();
         self.stack.release(mark);
         // A `-> void` body yields unit, matching the compiled tier's `return 0`.
-        if crate::identities::numtype::is_void_type(*fields.add(FN_OUTPUT)) {
+        let out = crate::identities::read::type_under(self.types, *fields.add(FN_OUTPUT));
+        if out.is_some_and(|t| crate::identities::numtype::is_void_type(t)) {
             result.map(|_| 0)
         } else {
             result

@@ -368,9 +368,9 @@ pub const FN_FIELDS: [&str; FN_SLOTS] =
 
 /// Refuses a value a function hands on through a pointer result, `made` as `handed_ends` reads
 /// it, that the result does not say: a borrow under an owning `@T`, or, where the result is
-/// written (`written`, the source after `->`), a value made under a plain one. A `T!` result is
-/// read as its `T`. A result of any other type owns what it gets either way (›A last value moves
-/// out‹ [[R66]]). No `written` is a `run`.
+/// written (`written`, the source after `->`), a value made under a plain one. The result is read
+/// through its relations, and a `T!` result as its `T`. A result of any other type owns what it
+/// gets either way (›A last value moves out‹ [[R66]]). No `written` is a `run`.
 ///
 /// # Safety
 /// `output` must be the result type node of the function whose body closes.
@@ -380,23 +380,125 @@ unsafe fn check_handed(
     written: Option<&str>,
     made: Option<bool>,
 ) -> Result<(), ParseError> {
-    let fallible = crate::identities::union::fallible_members(types, output);
-    let output = fallible.map_or(output, |(value, _)| crate::identities::hole::type_in(value));
-    if !crate::identities::numtype::is_pointer_type(output) {
+    let Some(result) = PointerResult::of(types, output) else {
         return Ok(());
-    }
-    let owns = !crate::identities::meta::destructor_of(output).is_null();
+    };
+    let owns = !crate::identities::meta::destructor_of(result.pointer).is_null();
     match (made, written) {
         (Some(false), Some(_)) if owns => Err(ParseError::OwnResultBorrows),
         (Some(false), None) if owns => Err(ParseError::RunReturnBorrows),
-        (Some(true), Some(text)) if !owns => {
-            let owning = match text.trim().strip_suffix('!').filter(|_| fallible.is_some()) {
-                Some(value) => format!("(own {})!", value.trim()),
-                None => format!("own {text}"),
-            };
-            Err(ParseError::HandsOnMade(owning))
-        }
+        (Some(true), Some(text)) if !owns => Err(match result.rewritten(types, text) {
+            Some(owning) => ParseError::HandsOnMade(owning),
+            None => ParseError::HandsOnMadeNamed(result.written_out(types)),
+        }),
         _ => Ok(()),
+    }
+}
+
+/// A pointer result as its type is built: the gates of the relation over the whole, those of the
+/// relation over the `T` of a `T!` whose `T` is the pointer, and the pointer under them.
+struct PointerResult {
+    outer: Vec<DyadPtr>,
+    member: Option<Vec<DyadPtr>>,
+    pointer: DyadPtr,
+}
+
+impl PointerResult {
+    /// `output` read apart; `None` where it is no pointer and no `T!` of one.
+    ///
+    /// # Safety
+    /// `output` must be null or a type node from the store.
+    unsafe fn of(types: &Core, output: DyadPtr) -> Option<Self> {
+        use crate::identities::{gate, hole, union};
+        let top = crate::identities::type_identity_of(types, output).unwrap_or(output);
+        let under = gate::under(top);
+        let (member, pointer) = match union::fallible_members(types, under) {
+            Some((value, _)) => {
+                let t = hole::gated_type_in(value);
+                (Some(gate::set_of(t)), gate::under(t))
+            }
+            None => (None, under),
+        };
+        crate::identities::numtype::is_pointer_type(pointer).then(|| Self {
+            outer: gate::set_of(top),
+            member,
+            pointer,
+        })
+    }
+
+    /// `written`, the source after `->`, with `own` right before the pointer, where its leading
+    /// relation words are the type's own and so the rest spells the pointer, which alone `own`
+    /// stands before (›Three fail-closed ownership rules, and `-> own @T`‹ [[R62]]). A relation
+    /// over a `T!` is left off: a result's type ends at its first `(`, so nothing writes one over
+    /// `(own @T)!`.
+    fn rewritten(&self, types: &Core, written: &str) -> Option<String> {
+        let (outer, rest) = after_gates(types, written, &self.outer)?;
+        Some(match &self.member {
+            None => with_words(outer, &format!("own {rest}")),
+            Some(member) => {
+                let (inner, pointer) = after_gates(types, rest.strip_suffix('!')?, member)?;
+                format!("({})!", with_words(inner, &format!("own {pointer}")))
+            }
+        })
+    }
+
+    /// The result with its pointer type written out, `@T`, `own` right before it, as
+    /// [`Self::rewritten`] writes it.
+    fn written_out(&self, types: &Core) -> String {
+        let spelled = |gates: &[DyadPtr]| {
+            let words = crate::identities::gate::words(types);
+            let spelled = gates.iter().filter_map(|&g| words.iter().find(|&&(id, _)| id == g));
+            spelled.map(|&(_, word)| word).collect::<Vec<_>>().join(" ")
+        };
+        match &self.member {
+            None => with_words(&spelled(&self.outer), "own @T"),
+            Some(member) => format!("({})!", with_words(&spelled(member), "own @T")),
+        }
+    }
+}
+
+/// `text`, with brackets that enclose all of it taken off, split after its leading gate words
+/// where those words are the gates `gates`: the words as written, and what follows them.
+fn after_gates<'t>(types: &Core, text: &'t str, gates: &[DyadPtr]) -> Option<(&'t str, &'t str)> {
+    let mut text = text.trim();
+    while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        let mut depth = 0usize;
+        let enclosed = inner.chars().all(|c| {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => return false,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            true
+        });
+        if !enclosed {
+            break;
+        }
+        text = inner.trim();
+    }
+    let words = crate::identities::gate::words(types);
+    let mut rest = text;
+    let mut found = Vec::new();
+    loop {
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let Some(&(gate, _)) = words.iter().find(|&&(_, word)| word == &rest[..end]) else {
+            break;
+        };
+        found.push(gate);
+        rest = rest[end..].trim_start();
+    }
+    let mut gates = gates.to_vec();
+    found.sort_unstable();
+    gates.sort_unstable();
+    (found == gates).then(|| (text[..text.len() - rest.len()].trim_end(), rest))
+}
+
+fn with_words(words: &str, rest: &str) -> String {
+    if words.is_empty() {
+        rest.to_string()
+    } else {
+        format!("{words} {rest}")
     }
 }
 
@@ -978,8 +1080,14 @@ impl<'a> Parser<'a> {
         self.cx.scopes.push_barrier();
         self.cx.scopes.push(scope);
         self.cx.runtime_depth += 1;
-        // A `void!` body gives nothing, as a `void` one, and its end fills `value`.
+        // The body's value lands in the type the result's relations mark; the node keeps them for
+        // a call's `.type`.
+        let declared = output;
         // SAFETY: `output` is a type node from the store.
+        let output =
+            unsafe { crate::identities::read::type_under(self.types, output) }.unwrap_or(output);
+        // A `void!` body gives nothing, as a `void` one, and its end fills `value`.
+        // SAFETY: as above.
         let filled_at_end = unsafe { crate::identities::union::void_value_of(self.types, output) };
         let gives_nothing = output == self.types.void_ || filled_at_end.is_some();
         let value = if gives_nothing { BlockValue::Void } else { BlockValue::Returned };
@@ -1029,7 +1137,7 @@ impl<'a> Parser<'a> {
             unsafe { *(dyad::value(node) as *mut DyadPtr).add(FN_OUTPUT) = owned };
             owned
         } else {
-            output
+            declared
         };
         // The last value, once its type is, and every `return`'s operand, which a `return` makes
         // the call's value, are checked against the result type a call reads.

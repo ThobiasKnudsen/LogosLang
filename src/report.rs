@@ -552,6 +552,11 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::HandsOnMade(owning) => {
             format!("this function hands on a value it made: write `-> {owning}`")
         }
+        ParseError::HandsOnMadeNamed(owning) => format!(
+            "this function hands on a value it made, and `own` stands only right before a \
+             pointer, which its result does not write out: write it out, `-> {owning}`, `T` the \
+             type it points to"
+        ),
         ParseError::OwnResultBorrows => {
             "this function hands on a borrow, but its result says `-> own`, which hands on a \
              value made here; make or move the value, or write the result without `own`"

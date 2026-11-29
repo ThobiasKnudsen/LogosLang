@@ -450,6 +450,56 @@ fn tape_reader(body: &str) -> String {
     )
 }
 
+/// A type keeps the `size_bytes` its build wrote, so every reader gives the one size: the type
+/// read by its name, through a parameter, on a parse's tape, and as the field of another type, on
+/// either tier (›`.size_bytes` is a `u64`‹ [[R282]]).
+#[test]
+fn a_type_s_size_bytes_is_the_one_its_build_kept() {
+    let types =
+        "pt := type ( a := pub u8 ?, b := pub f64 ? ), q := type ( c := pub u8 ?, d := pub pt ? )";
+    for (tail, printed) in [
+        ("print «{pt.size_bytes} {q.size_bytes}»".to_string(), "16 24\n"),
+        ("f := fn () -> u64 ( pt.size_bytes + q.size_bytes ), f.compile(), f()".into(), "40\n"),
+        ("g := fn (t := type ?) -> u64 ( t.size_bytes ), g(q)".into(), "24\n"),
+        (format!("{}, c := type ch q", tape_reader("print «{tape[1].size_bytes}»")), "24\n"),
+    ] {
+        let src = format!("{types}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
+/// `size_bytes` is a field `type` declares without `mut`, so only `type`'s own code writes it
+/// (›Fields start writable by the type's own code‹ [[R126]]): a program's write is refused. In
+/// another type's parse, `tape[0].size_bytes` is that type's own field, which the parse fills once
+/// `tape[0]` is a node of it, as `type`'s parse fills a type's.
+#[test]
+fn only_type_s_own_code_writes_a_type_s_size_bytes() {
+    for src in ["pt := mut type ( a := pub i32 ? ), pt.size_bytes = 16", "i32.size_bytes = 8"] {
+        let (code, _, stderr) = run_line(src);
+        assert!(code != Some(0) && stderr.contains("error:"), "{src}: stderr: {stderr}");
+    }
+    let maker = |declared: &str| {
+        format!(
+            "mk := type ( {declared}parse_rank := static pub fn.parse_rank, \
+             associativity := static pub right, parse := static pub fn (tape := parsing_tape) -> void! ( \
+             tape[0].type = mk, tape[0].size_bytes = u64 16, tape.is_constructed[0] = true ) ), x := mk"
+        )
+    };
+    let src = format!("{}, 1", maker(""));
+    let (code, _, stderr) = run_line(&src);
+    let message = "no field `size_bytes` is declared above in the type body";
+    assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    for (tail, printed) in [
+        ("print «{x.size_bytes} {mk.size_bytes}»", "16 8\n"),
+        ("f := fn () -> u64 ( x.size_bytes + mk.size_bytes ), f.compile(), f()", "24\n"),
+    ] {
+        let src = format!("{}, {tail}", maker("size_bytes := pub u64 ?, "));
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
 /// A member a tape read does not answer itself is the member of the node the tape holds when the
 /// parse runs, so its line waits for the run, as a name's does (›`x.type` reads the type word of
 /// the node a name or an expression stands for‹ [[R279]], ›A type known only when the program runs
@@ -14570,6 +14620,113 @@ fn a_gated_value_nobody_names_keeps_its_gate_where_it_lands() {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
         assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+/// none‹ [[R381]]: a result type a relation marks is laid out, carried and ended as the type it
+/// marks, so a call gives what its body gives, its `.type` keeps the relation, and a name it
+/// lands in takes none. On both tiers.
+#[test]
+fn a_result_type_a_relation_marks_gives_what_its_body_gives() {
+    let pt = "pt := type ( a := pub mut i32 ?, b := pub mut i32 ? )";
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static pub fn () -> void ( print «freed {n}» ) )";
+    let mut cases = Vec::new();
+    for c in ["", "f.compile(), "] {
+        cases.extend([
+            (
+                format!("f := fn () -> mut i32 ( 3 ), {c}y := f(), print «{{f()}} {{y}} {{y.type}} {{f().type}}»"),
+                "3 3 i32 mut i32\n",
+            ),
+            (format!("f := fn () -> pub i32 ( 3 + 4 ), {c}print «{{f()}}»"), "7\n"),
+            (format!("f := fn () -> mut f64 ( 2.5 ), {c}y := f(), print «{{y + 1.0}}»"), "3.5\n"),
+            (format!("t := type pub i32, f := fn () -> t ( 5 ), {c}print «{{f()}}»"), "5\n"),
+            (format!("{pt}, f := fn () -> mut pt ( pt(1, 2) ), {c}r := f(), print «{{r.a}} {{r.b}}»"), "1 2\n"),
+            (
+                format!("f := fn (n := i32 ?) -> mut i32 ( if n > 0 ( return 7 ), 2 ), {c}print «{{f(5)}} {{f(0)}}»"),
+                "7 2\n",
+            ),
+            (format!("f := fn () -> mut i32! ( 3 ), {c}x := try f(), print «{{x}}»"), "3\n"),
+            (format!("{bag}, f := fn () -> mut bag ( bag(1) ), {c}print «{{f().n}}»"), "1\nfreed 1\n"),
+        ]);
+    }
+    // A raise, a `return` of an error and a `try` fill the `T!` the relation marks.
+    let errors = "error.too_big := «a number is too big», error.odd := «odd»";
+    let raises = "if n > 100 ( error.too_big «{n} is too big» ), n / 2";
+    for rt in ["mut i32!", "pub i32!"] {
+        for (h, hg, g) in
+            [("", "", ""), ("half.compile(), ", "half.compile(), g.compile(), ", "g.compile(), ")]
+        {
+            cases.extend([
+                (
+                    format!(
+                        "{errors}, half := fn (n := i32 ?) -> {rt} ( {raises} ), {h}r := half(300), \
+                         print «{{r holds err}} {{r.err.size}} {{r.err[0].message}}», \
+                         print «{{half(8).value}}»"
+                    ),
+                    "true 1 300 is too big\n4\n",
+                ),
+                (
+                    format!(
+                        "{errors}, half := fn (n := i32 ?) -> i32! ( {raises} ), \
+                         g := fn (n := i32 ?) -> {rt} ( x := try half(n), x + 1 ), {hg}r := g(300), \
+                         print «{{g(8).value}} {{r holds err}} {{r.err.size}} {{r.err[0].message}}»"
+                    ),
+                    "5 true 2 300 is too big\n",
+                ),
+                (
+                    format!(
+                        "{errors}, g := fn (n := i32 ?) -> {rt} \
+                         ( if n % 2 == 1 ( return error.odd «not even» ), n / 2 ), \
+                         {g}print «{{g(8).value}} {{g(7).err[0].message}}»"
+                    ),
+                    "4 not even\n",
+                ),
+                (
+                    format!(
+                        "half := fn (n := i32 ?) -> i32! ( n / 2 ), t := type {rt}, \
+                         g := fn (n := i32 ?) -> t ( x := try half(n), x + 1 ), \
+                         {hg}print «{{g(8).value}}»"
+                    ),
+                    "5\n",
+                ),
+            ]);
+        }
+    }
+    cases.extend([
+        ("f := fn () -> mut own @i32 ( (alloc 1 of i32 5).value ), p := f(), p@".to_owned(), "5\n"),
+        (
+            "pp := type @i32, f := fn () -> mut own pp ( (alloc 1 of i32 5).value ), p := f(), \
+             print «{p@}», free p"
+                .to_owned(),
+            "5\n",
+        ),
+    ]);
+    assert_runs(&cases);
+    // The refusal names a spelling the parse takes: `own` right before the pointer, which a
+    // result reaching it through a name has it written out for.
+    let made = "this function hands on a value it made";
+    for (src, want) in [
+        ("f := fn () -> mut @i32 ( (alloc 1 of i32 5).value ), 0", "write `-> mut own @i32`"),
+        ("mk := fn () -> mut @i32! ( try alloc 1 of i32 5 ), 0", "write `-> (own @i32)!`"),
+        (
+            "pp := type @i32, f := fn () -> mut pp ( (alloc 1 of i32 5).value ), 0",
+            "write `-> mut own pp`",
+        ),
+        (
+            "pp := type mut @i32, f := fn () -> pp ( (alloc 1 of i32 5).value ), 0",
+            "write it out, `-> mut own @T`, `T` the type it points to",
+        ),
+        (
+            "t := type ( a := pub mut @i32 ?, b := pub u8 ? ), x := i32 1, v := t(&x, 2), \
+             f := fn () -> v.a.type ( (alloc 1 of i32 5).value ), 0",
+            "write it out, `-> pub mut own @T`, `T` the type it points to",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(made) && stderr.contains(want), "{src}: stderr: {stderr}");
     }
 }
 
