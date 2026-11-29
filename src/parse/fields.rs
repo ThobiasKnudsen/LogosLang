@@ -241,7 +241,7 @@ impl<'a> Parser<'a> {
         }
         let def = self.cx.definitions.last_mut().expect("is_node_cell found a parse body");
         if types.through(value) == def.self_type {
-            return Ok(tape::build_write(self.rt.store, types, cell, def.this_param));
+            return Ok(tape::build_write(self.rt.store, types, cell, def.this_param, false));
         }
         if crate::identities::read::output_type(types, value) != types.type_ {
             return Err(ParseError::StampNeedsType);
