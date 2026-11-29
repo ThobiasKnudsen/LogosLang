@@ -43,9 +43,9 @@ pub struct Cell {
     /// The valueless place `?` built, no declaration having taken it yet.
     pub hole: bool,
     /// A type held as a value of `type`: what `type` made of what stood after it, `type i32` or
-    /// `type ( … )`, or the new node a parse's `tape[0].type = type` made; any other cell that
-    /// gives a type, a type a parse handed back with `tape[0] = t` among them, is that type with
-    /// nothing after it.
+    /// `type ( … )`, or the new node a parse's `tape[0].type = type` made, which a later
+    /// `tape[0] = t` leaves so; any other cell that gives a type, a parse's own word it wrote a
+    /// type into among them, is that type with nothing after it.
     pub type_value: bool,
 }
 

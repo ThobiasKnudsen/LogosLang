@@ -757,15 +757,15 @@ fn run_slot(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The pointer replaced and nothing more: the node is handed back as it is, so a type is a type
-/// with nothing after it; the flag is the constructor's line.
+/// The pointer replaced and nothing more; the flag is the constructor's line.
 fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let dyad = rt.run(*ops.add(2))? as DyadPtr;
-        if !(*tape).set_dyad(k, dyad, false) {
+        let held = (*tape).in_reach(k).is_some_and(|c| c.type_value);
+        if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);
         }
         rt.stamp(dyad);

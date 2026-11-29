@@ -886,7 +886,9 @@ impl<'a> Parser<'a> {
                     }
                     let applied =
                         self.construct_applied(callee, member, (nstart, nlen), bracket)?;
-                    return Ok(applied.map_or((member, 0), |node| (node, 1)));
+                    let Some(applied) = applied else { return Ok((member, 0)) };
+                    self.cx.member_type_value = applied.type_value;
+                    return Ok((applied.dyad, 1));
                 }
                 if let Some(read) = self.reached_member(node, name, index, key.is_some())? {
                     return Ok(read);
@@ -1200,6 +1202,7 @@ impl<'a> Parser<'a> {
         };
         self.cx.member_root = named;
         self.cx.member_path.clear();
+        self.cx.member_type_value = false;
         // A member of a `dyad` value is the member of the node it holds, `.type` included, and a
         // record a `dyad` place holds is reached through the place each time the line runs, so
         // it is written in place (›A `dyad ?` place is transparent: a placeholder for a new node
@@ -1233,6 +1236,7 @@ impl<'a> Parser<'a> {
         });
         self.cx.member_root = std::ptr::null_mut();
         let path = std::mem::take(&mut self.cx.member_path);
+        let type_value = std::mem::take(&mut self.cx.member_type_value);
         let (node, consumed) = access?;
         if writes {
             // SAFETY: `node` is the place just built.
@@ -1250,6 +1254,7 @@ impl<'a> Parser<'a> {
         tape.place(node);
         let cell = tape.at_mut(0).expect("placed above");
         cell.path = path;
+        cell.type_value = type_value;
         if plain && !through {
             cell.target = reached;
             cell.root = path_root;

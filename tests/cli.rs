@@ -1007,13 +1007,17 @@ fn a_parse_that_stamps_a_chosen_type_refuses_what_that_type_cannot_take() {
     }
 }
 
+/// A word `name` at application rank whose parse is `body`.
+fn word(name: &str, body: &str) -> String {
+    format!(
+        "{name} := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
+         right, parse := static pub fn (tape := parsing_tape) -> void! ( {body} ) )"
+    )
+}
+
 /// `mk`'s parse stamps its node with the type `ty` and takes the operand to its right.
 fn stamper(ty: &str) -> String {
-    format!(
-        "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
-         parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = {ty}, \
-         tape.is_constructed[0] = true, tape.remove(1) ) )"
-    )
+    word("mk", &format!("tape[0].type = {ty}, tape.is_constructed[0] = true, tape.remove(1)"))
 }
 
 /// The new node a parse's `tape[0].type = type` makes is a value, so a name holds it with `type`
@@ -1062,6 +1066,66 @@ fn a_parse_makes_no_new_node_of_union_or_language() {
                 "{src}: stderr: {stderr}"
             );
         }
+    }
+}
+
+/// A parse's `tape[k] = x` replaces the node and leaves the cell holding a type as a value if it
+/// did, so a cell `type` built stays so, and a stamp of `type` keeps its node a value through a
+/// later write of the same cell.
+#[test]
+fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
+    let same = word("q", "tape[1] = tape[1], tape.remove(0)");
+    let mint = word(
+        "q",
+        "tape[0].type = type, k := type_mint.step(0, q), found := type type_mint.kept(k), \
+         if found != ? ( tape[0] = found ) else ( type_mint.keep(k, tape[0]) ), \
+         tape.is_constructed[0] = true, tape.remove(1)",
+    );
+    let then_i32 = word(
+        "q",
+        "tape[0].type = type, tape[0] = i32, tape.is_constructed[0] = true, tape.remove(1)",
+    );
+    let held = "fn () -> type ( t := q (type i32), t )";
+    let kept = "f := fn () -> bool ( a := q 1, a.type == type ), \
+                g := fn () -> bool ( b := q 2, b.type == type )";
+    for (src, want) in [
+        (format!("{same}, t := q (type i32), t"), "i32"),
+        (format!("{same}, f := {held}, f()"), "i32"),
+        (format!("{same}, f := {held}, f.compile(), f()"), "i32"),
+        (format!("{same}, t := q (type ( a := pub i32 )), v := t (4), print «{{v.a}}»"), "4"),
+        (format!("{same}, t := mut q (type i32), t = i64, t"), "i64"),
+        (
+            format!("{mint}, a := q 1, b := q 2, print «{{a.type == type}} {{b.type == type}}»"),
+            "true true",
+        ),
+        (format!("{mint}, {kept}, print «{{f()}} {{g()}}»"), "true true"),
+        (format!("{mint}, {kept}, f.compile(), g.compile(), print «{{f()}} {{g()}}»"), "true true"),
+        (format!("{then_i32}, t := q 1, t"), "i32"),
+        (format!("{then_i32}, f := fn () -> type ( t := q 1, t ), f.compile(), f()"), "i32"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// The same parse gives the same whether its word is imported or read as a member of its file.
+#[test]
+fn a_parse_reached_as_a_member_of_a_file_gives_what_it_wrote() {
+    let import = "import file «./tests/fixtures/stamp_type.logos»";
+    let file = "m := logos file «./tests/fixtures/stamp_type.logos»";
+    let typed = |made: &str| format!("fn () -> bool ( t := {made} (1), t.type == type )");
+    for (src, want) in [
+        (format!("{import}, t := mk (1), t"), "type"),
+        (format!("{file}, t := m.mk (1), t"), "type"),
+        (format!("{file}, t := type m.mk (1), t"), "type"),
+        (format!("{import}, f := {}, f.compile(), f()", typed("mk")), "true"),
+        (format!("{file}, f := {}, f()", typed("m.mk")), "true"),
+        (format!("{file}, f := {}, f.compile(), f()", typed("m.mk")), "true"),
+        (format!("{import}, t := mut mk (1), t = i32, t"), "i32"),
+        (format!("{file}, t := mut m.mk (1), t = i32, t"), "i32"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
     }
 }
 
