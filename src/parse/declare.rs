@@ -1158,10 +1158,10 @@ impl<'a> Parser<'a> {
         true
     }
 
-    /// Whether `cell` is a spelling written where it stands that names `:=`, `:=` itself or a name
-    /// bound to it, as opposed to the identity a value gave, `b:start.type` read off a declaration.
+    /// Whether `cell` is the `:=` written where it stands, pointing at the spelling's own binding,
+    /// as opposed to a name or a value that holds `:=`, `b:start.type` read off a declaration.
     pub(super) fn is_written_declare(&self, cell: &Cell) -> bool {
-        !cell.binding(self.types).is_null() && cell.identity(self.types) == self.types.declare_
+        cell.binding(self.types) == self.types.declare_binding
     }
 
     /// The gate words that open the value at the cursor, as written, and where they end; nothing
@@ -1229,9 +1229,10 @@ impl<'a> Parser<'a> {
         let Some(tok) = tape.at(-1).copied() else {
             return Ok(Constructed::Decline);
         };
-        // A value that gives `:=` wakes it where the value stands, `void == b:start.type`, with
-        // no name written for it: it stands as its own value (›A constructor's outcome is read
-        // off its own node; no holding, no re-invocation‹ [[R261]]).
+        // Only the `:=` written here declares. A value that gives `:=`, `void == b:start.type`,
+        // wakes this parse where it stands and is declined, and a declined node stands as its
+        // own value (›A constructor's outcome is read off its own node; no holding, no
+        // re-invocation‹ [[R261]]).
         if !tape.at(0).is_some_and(|c| self.is_written_declare(c)) {
             return Ok(Constructed::Decline);
         }

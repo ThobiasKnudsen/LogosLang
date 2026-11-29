@@ -1,11 +1,10 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! `:=`, the declaration operator, one identity: its spelling names it and its
-//! nodes are its own, `[lhs, rhs, declared, op]`, the binding, the right side
-//! as written, and what the seed made of it, so anything downstream sees that
-//! a declaration happened without re-reading source. Running one runs
-//! `declared` for effect and yields unit.
+//! `:=`, the declaration operator, one identity for its spelling and its nodes,
+//! `[lhs, rhs, declared, op]`: the binding, the right side as written, and what
+//! the seed made of it, so a reader sees a declaration without the source.
+//! Running one runs `declared` for effect and yields unit.
 
 use cranelift_codegen::ir::Value;
 
@@ -27,8 +26,9 @@ const DECL_DECLARED: usize = 2;
 /// The trie longest-matches `:=` over the binding read `:`. The spelling and the nodes it builds
 /// are one identity, so a `:=` line's `.type` is `:=` (›`.gives` reads the type a node gives when
 /// it runs, on any node; `.type` stays the node's own type‹ [[R387]]), its first fields `lhs` and
-/// `rhs` (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]). Returns `(declare identity, leaf)`.
-pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
+/// `rhs` (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]). Returns `(declare identity, leaf,
+/// the binding of the spelling)`.
+pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPtr) {
     let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
@@ -37,11 +37,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
         &["lhs", "rhs", "declared", "op"],
     );
     let declare = cx.store.alloc_head(cx.type_, record);
-    cx.declare(":=", declare);
+    let spelling = cx.declare(":=", declare);
     cx.metas.insert(declare, |p, _id, tape| p.construct_decl(tape));
     cx.lower.insert(declare, lower);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
-    (declare, leaf)
+    (declare, leaf, spelling)
 }
 
 pub(crate) fn build(

@@ -223,7 +223,7 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             }
             let r = self.scanned_token(at)?;
-            let id = r.identity;
+            let id = self.stands_for(r.binding, r.identity);
             if id == types.sep_ || self.is_closer(id) || id == types.else_ {
                 return Ok(None);
             }
@@ -328,7 +328,7 @@ impl<'a> Parser<'a> {
             let at = self.cx.pos;
             let ends_here = at >= self.cx.source.len();
             let r = if ends_here { None } else { Some(self.scanned_token(at)?) };
-            let id = r.as_ref().map(|r| r.identity);
+            let id = r.as_ref().map(|r| self.stands_for(r.binding, r.identity));
             let boundary = ends_here
                 || id.is_some_and(|id| {
                     id == types.sep_ || self.is_closer(id) || (bare_branch && id == types.else_)
