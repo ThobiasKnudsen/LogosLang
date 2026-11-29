@@ -26,14 +26,11 @@ pub enum ParseError {
     /// holds no value there: a parameter or local of the function around it, or a
     /// name declared in the loop or branch around it.
     OnceReadsUnmade,
-    /// A field read bare or through `self` inside a parse, where it goes through `tape[0]`.
+    /// A field read bare inside a parse, where it goes through `tape[0]`.
     BareFieldInParse(Box<String>),
-    /// A member of a type around the innermost one, named bare: no `self` here reaches it.
-    MemberOfTypeAround(Box<String>),
-    /// `self` with no member after it.
-    SelfReachesMember,
-    /// `self.x` where what `self` stands for has no member `x`.
-    NoMemberThroughSelf(Box<String>),
+    /// A field named bare where the line is about no value of its type: the type body's own
+    /// lines, or a type inside it.
+    FieldWithoutValue(Box<String>),
     /// `tape[0].type = …` anywhere but on a parse's own cell.
     StampOutsideParse,
     /// `tape[0].type = T` for a `T` that gives no type.
@@ -235,6 +232,9 @@ pub enum ParseError {
     CategoryApart(Box<String>),
     /// `lex «» := …`: a spelling of no text, which no lex could ever match.
     EmptySpelling,
+    /// `+ := …` or `.x := …`: left of `:=` stands neither a name nor a quoted spelling; carries
+    /// what stands there.
+    NotAName(Box<String>),
     /// A `}` in a `print` quote with no `{` before it.
     StrayInterpolationClose,
     /// `tape.insert(k, …)` was handed something that is not a tape: `insert`

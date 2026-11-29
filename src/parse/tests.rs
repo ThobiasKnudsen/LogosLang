@@ -375,7 +375,7 @@ fn a_logos_constructor_runs_when_its_identity_appears() {
     let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, scopes);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run := static pub fn () -> self.output_type ( sq(self.a) ), \
+            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
             parse_rank := static pub (*.parse_rank + 1), \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
@@ -419,7 +419,7 @@ fn every_record_type_runs_the_constructor_its_own_slot_holds() {
     let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, s);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run := static pub fn () -> self.output_type ( sq(self.a) ), \
+            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
             parse_rank := static pub (*.parse_rank + 1), \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
@@ -713,7 +713,7 @@ fn out_of_scope_is_distinct_from_unknown() {
 }
 
 #[test]
-fn shadowing_is_rejected() {
+fn a_spelling_is_declared_again_only_in_another_scope() {
     let mut trie = RegexTrie::new();
     let mut scopes = ScopeStack::new();
     let (outer, inner) = (dyad(100), dyad(101));
@@ -722,17 +722,20 @@ fn shadowing_is_rejected() {
     unsafe { scopes.declare(&mut trie, "a", rec(dyad(1))) }.unwrap();
     assert_eq!(
         unsafe { scopes.declare(&mut trie, "a", rec(dyad(2))) },
-        Err(ResolveError::Shadowed("a".into()))
+        Err(ResolveError::Redeclared("a".into()))
     );
     scopes.push(inner);
-    assert_eq!(
-        unsafe { scopes.declare(&mut trie, "a", rec(dyad(3))) },
-        Err(ResolveError::Shadowed("a".into()))
-    );
+    unsafe { scopes.declare(&mut trie, "a", rec(dyad(3))) }.unwrap();
+    assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, dyad(3));
+    assert_eq!(scopes.resolve_written(&trie, ".a").unwrap().identity, dyad(1));
+    assert_eq!(scopes.resolve_written(&trie, ".a").unwrap().matched, 2);
+    scopes.pop();
+    assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, dyad(1));
+    assert_eq!(scopes.resolve_written(&trie, ".a"), Err(ResolveError::NothingOutward("a".into())));
 }
 
 #[test]
-fn a_spelling_is_shadowed_only_by_one_that_matches_it_whole() {
+fn a_spelling_is_redeclared_only_by_one_that_matches_it_whole() {
     let mut trie = RegexTrie::new();
     let mut scopes = ScopeStack::new();
     scopes.push(dyad(100));
@@ -741,7 +744,7 @@ fn a_spelling_is_shadowed_only_by_one_that_matches_it_whole() {
     assert_eq!(scopes.resolve(&trie, "@!").unwrap().identity, dyad(2));
     assert_eq!(
         unsafe { scopes.declare(&mut trie, "@!", rec(dyad(3))) },
-        Err(ResolveError::Shadowed("@!".into()))
+        Err(ResolveError::Redeclared("@!".into()))
     );
 }
 

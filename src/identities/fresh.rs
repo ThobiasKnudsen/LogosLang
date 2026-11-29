@@ -23,6 +23,14 @@ pub(crate) const WORD: &str = "[A-Za-z_][A-Za-z0-9_]*";
 /// separator, a quote mark, or the comment mark.
 pub(crate) const SYMBOL: &str = r"[^A-Za-z0-9_\s()\[\],«»#]+";
 
+/// Whether `WORD` matches the whole of `spelling`.
+pub(crate) fn is_word(spelling: &str) -> bool {
+    static WHOLE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    WHOLE
+        .get_or_init(|| regex::Regex::new(&format!("^(?:{WORD})$")).expect("`WORD` is a pattern"))
+        .is_match(spelling)
+}
+
 /// How the lexer tells a fresh run from a declared spelling, by the key the index matched.
 pub(crate) fn is_fresh_key(key: &str) -> bool {
     key == WORD || key == SYMBOL
