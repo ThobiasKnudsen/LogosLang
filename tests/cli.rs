@@ -14513,7 +14513,7 @@ fn a_gated_value_nobody_names_keeps_its_gate_where_it_lands() {
 fn a_result_type_a_relation_marks_gives_what_its_body_gives() {
     let pt = "pt := type ( a := pub mut i32 ?, b := pub mut i32 ? )";
     let bag = "bag := type ( n := pub mut i32 ?, \
-               free := static pub fn () -> void ( print «freed {self.n}» ) )";
+               free := static pub fn () -> void ( print «freed {n}» ) )";
     let mut cases = Vec::new();
     for c in ["", "f.compile(), "] {
         cases.extend([
