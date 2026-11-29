@@ -9,7 +9,7 @@
 use std::ops::Range;
 
 use super::numtype::STRING_TAG;
-use super::{meta, Cx};
+use super::{meta, value_type, Cx};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{Constructed, Extent, ParseError, Parser, ParsingTape, ResolveError};
@@ -20,10 +20,11 @@ use crate::store::Store;
 /// mints `«`, the reader of a quote's own text, apart from the type, so no name of the type
 /// reaches it (›Unknown spellings are two pattern identities‹ [[R252]]). Returns `«`.
 pub(crate) fn register(cx: &mut Cx) -> DyadPtr {
-    let record = meta::record_of_nodes(cx.store, STRING_TAG, meta::prec::INERT);
+    let record = meta::value_type_record_of_nodes(cx.store, STRING_TAG);
     // SAFETY: `string_` is the string type node the build allocated, its value null until now.
     unsafe { dyad::set_head(cx.string_, record) };
     cx.declare("string", cx.string_);
+    cx.metas.insert(cx.string_, value_type::exact);
 
     let record = meta::token_record(cx, meta::prec::LITERAL, crate::parse::Assoc::Left, &[]);
     let quote = cx.store.alloc_head(cx.type_, record);

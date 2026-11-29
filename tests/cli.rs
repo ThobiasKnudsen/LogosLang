@@ -6514,7 +6514,7 @@ fn a_dyad_is_built_from_a_type_and_a_value() {
     assert_eq!(echoes, ["7", "true", "true", "8"], "stderr: {stderr}");
     assert!(stderr.is_empty(), "stderr: {stderr}");
     let (_e, stderr) = repl(b"dyad (i32)\n");
-    assert!(!stderr.is_empty(), "two operands, not one");
+    assert!(stderr.contains("cannot make a node of this type yet"), "stderr: {stderr}");
 
     // A bool cell used to carry the node as its value, so every bool dyad read true.
     let (echoes, stderr) = repl("print «{dyad (bool, true)}»\ndyad (bool, false)\n");
@@ -6564,6 +6564,48 @@ fn a_dyad_of_a_type_is_a_new_node_each_time_its_line_runs() {
     let (code, _, stderr) = run_line("f := fn (t := type ?) -> dyad ( dyad (t, 7) ), f(i32)");
     assert_eq!(code, Some(1), "stderr: {stderr}");
     assert!(stderr.contains("known only when the program runs"), "stderr: {stderr}");
+}
+
+/// ›A parse is ranked by what it takes from its right‹ [[R116]],
+/// ›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]: `dyad (x)`
+/// is that node of the type `x` gives, gated as a gate word gave `x`, and a named `x` lands as a
+/// copy, which takes no gate but `own` (›Gates are type nodes: `x := mut i32 5`; the record holds
+/// no gates‹ [[R381]]). A line that gives nothing, an `if` whose arms give two types, and `dyad x`
+/// without a bracket are refused. On both tiers.
+#[test]
+fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
+    let bag =
+        "bag := type ( n := pub mut i32 ?, free := static fn () -> void ( print «freed {n}» ) )";
+    let mut cases = vec![
+        ("x := i32 5, d := dyad (x), print «{d.type} {d == i32 5}»".to_string(), "i32 true\n"),
+        ("x := mut i32 5, d := dyad (x), x = 6, print «{x} {d}»".to_string(), "6 5\n"),
+        ("d := dyad (mut i32 5), d = 7, print «{d}»".to_string(), "7\n"),
+        ("x := i32 5, d := dyad (mut x), d = 7, print «{d} {x}»".to_string(), "7 5\n"),
+        ("d := dyad (true), print «{d.type} {d}»".to_string(), "bool true\n"),
+        ("c := true, d := dyad (if c (i32 1) else (i32 2)), print «{d}»".to_string(), "1\n"),
+        ("c := type ( r := pub f64 ? ), d := dyad (c (1.5)), print «{d.r}»".to_string(), "1.5\n"),
+        (format!("{bag}, b := bag (8), d := dyad (b), print «end»"), "end\nfreed 8\nfreed 8\n"),
+    ];
+    let mk = "mk := fn (m := i32 ?) -> dyad ( dyad (m) )";
+    let is_five = "f := fn (x := i32 ?) -> bool ( dyad (x) == i32 5 )";
+    for c in ["", "mk.compile(), f.compile(), "] {
+        let defs = format!("{mk}, {is_five}, {c}");
+        cases.push((format!("{defs}a := mk(i32 3), b := mk(i32 4), print «{{a}} {{b}}»"), "3 4\n"));
+        cases.push((format!("{defs}print «{{f(5)}} {{f(6)}}»"), "true false\n"));
+    }
+    assert_runs(&cases);
+    for (src, want) in [
+        ("x := i32 5, d := dyad x", "1:23: error: expected one expression, found more"),
+        ("x := mut i32 5, d := dyad (x), d = 7", "1:36: error: `d` is not `mut`"),
+        ("x := mut i32 5, d := dyad (x = 6), 0", "1:34: error: this gives nothing, and a value"),
+        ("c := true, d := dyad (if c (i32 1) else (i64 2))", "known only when the program runs"),
+        ("d := dyad ()", "argument count does not match"),
+        ("d := dyad (i32, 7, 8)", "argument count does not match"),
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
 }
 
 #[test]
@@ -14793,6 +14835,59 @@ fn number_types_and_lossy_take_the_value_to_their_right_rightmost_first() {
         cases.push((format!("f := {f}, f.compile(), {call}"), want));
     }
     assert_runs(&cases);
+}
+
+/// ›A type's `parse` decides what converts into it; unwritten, a value converts only into a type
+/// that holds it exactly‹ [[R155]], ›Every identity has a `parse_rank`, and `(` works in two
+/// steps‹ [[R259]]: `bool`, `string` and `direction` take the value to their right in the number
+/// types' rank, also through a name that holds the type, an outer name written `.x` and a member
+/// written bare in its own type's code, two in a row associating right, and a gate word before them
+/// gates it; a value they do not hold exactly is refused where it is written. On both tiers.
+#[test]
+fn bool_string_and_direction_take_the_value_to_their_right() {
+    let mut cases = vec![
+        (
+            "bool.parse_rank == i32.parse_rank and string.parse_rank == i32.parse_rank".to_string(),
+            "true\n",
+        ),
+        ("direction.parse_rank == i32.parse_rank".to_string(), "true\n"),
+    ];
+    for (f, call, want) in [
+        ("fn () -> bool ( s := mut bool true, s = not s, s )", "f()", "false\n"),
+        ("fn () -> string ( s := string «a», s )", "f()", "a\n"),
+        ("fn () -> bool ( t := type bool, s := t true, s )", "f()", "true\n"),
+        ("fn () -> string ( t := type string, s := t «z», s )", "f()", "z\n"),
+        ("fn (c := i32 ?) -> bool ( bool (c == 1) )", "f(1)", "true\n"),
+        ("fn () -> bool ( x := mut direction right, x = left, x == left )", "f()", "true\n"),
+        ("fn (d := direction ?) -> bool ( direction d == right )", "f(right)", "true\n"),
+    ] {
+        cases.push((format!("f := {f}, {call}"), want));
+        cases.push((format!("f := {f}, f.compile(), {call}"), want));
+    }
+    let member = "t := type ( flag := pub bool ?, h := pub static fn () -> bool ( bool flag ) )";
+    for defs in [
+        "x := true, f := fn () -> bool ( x := bool .x, x )".to_string(),
+        format!("{member}, f := fn () -> bool ( v := t (true), v.h() )"),
+        "f := fn () -> bool ( x := bool bool true, x )".to_string(),
+        "f := fn () -> bool ( x := direction direction right, x == right )".to_string(),
+    ] {
+        cases.push((format!("{defs}, f()"), "true\n"));
+        cases.push((format!("{defs}, f.compile(), f()"), "true\n"));
+    }
+    assert_runs(&cases);
+    for (src, want) in [
+        ("x := bool 1", "1:11: error: this literal has no exact value in the type it lands in"),
+        ("x := i32 5, b := bool x", "1:23: error: these types do not match"),
+        ("x := string true", "1:13: error: these types do not match"),
+        ("f := fn () -> bool ( bool 1 ), f.compile(), f()", "1:27: error: this literal has no"),
+        ("x := direction 1", "1:16: error: this literal has no exact value"),
+        ("x := direction true", "1:16: error: these types do not match"),
+        ("x := bool left", "1:11: error: these types do not match"),
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
 }
 
 /// ›A type's `parse` decides what converts into it; unwritten, a value converts only into a type
