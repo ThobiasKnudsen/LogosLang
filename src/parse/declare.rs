@@ -1360,8 +1360,8 @@ impl<'a> Parser<'a> {
     /// field and a parameter alike (›`?` is one value, the unknown; `key := T` declares without a
     /// value, and `key := T ?` is refused‹ [[R103]]): a type with nothing after it gives the place
     /// `T ?` makes of it, a type a line computes too; a value stands as it is, a type held as a
-    /// value among them ([`Cell::type_value`]: `type i32`, `type (…)`, a parse's new node of
-    /// `type`).
+    /// value among them ([`Cell::type_value`]: `type i32`, `type (…)`, `dyad (type i32)`, a
+    /// parse's own word whose cell its stamp of `type` or its write of `dyad (type X)` made one).
     pub(super) fn declared_value(&mut self, cell: Cell) -> Result<Cell, ParseError> {
         use crate::identities::gate;
         if cell.hole || cell.type_value {

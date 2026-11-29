@@ -43,9 +43,10 @@ pub struct Cell {
     /// The valueless place `?` built, no declaration having taken it yet.
     pub hole: bool,
     /// A type held as a value of `type`: what `type` made of what stood after it, `type i32` or
-    /// `type ( … )`, or the new node a parse's `tape[0].type = type` made, which a later
-    /// `tape[0] = t` leaves so; any other cell that gives a type, a parse's own word it wrote a
-    /// type into among them, is that type with nothing after it.
+    /// `type ( … )`; `dyad (type X)` ([`Cell::as_value`]); or a parse's own word whose cell the
+    /// stamp `tape[0].type = type` or a write of `dyad (type X)` made one, which a later
+    /// `tape[0] = t` leaves so. Any other cell that gives a type, a parse's own word it wrote a
+    /// type into plainly among them, is that type with nothing after it.
     pub type_value: bool,
     /// `dyad (type X)`: X as a value, a type held as a value that a parse's `tape[k] = …` hands
     /// its line as a value too, as the stamp's new node of `type` is one, where `tape[k] = type X`
@@ -631,8 +632,8 @@ impl ParsingTape {
         self.at_mut(0).expect("placed above").type_value = true;
     }
 
-    /// [`Self::place_type_value`], the type a value a parse's write hands its line as well
-    /// ([`Cell::as_value`]).
+    /// [`Self::place_type_value`], marked so that a parse's write of it hands its line the type
+    /// as a value too ([`Cell::as_value`]).
     pub fn place_as_value(&mut self, dyad: DyadPtr) {
         self.place_type_value(dyad);
         self.at_mut(0).expect("placed above").as_value = true;

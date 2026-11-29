@@ -1207,42 +1207,45 @@ fn a_dyad_of_a_type_held_as_a_value_is_that_type() {
     }
 }
 
-/// A parse's `tape[0] = dyad (type X)` makes its line hold X, where `tape[0] = X` and
-/// `tape[0] = type X` hand back the type, so the line declares an empty place of it; a later
-/// write of the cell keeps it a value.
+/// A parse's `tape[0] = dyad (type X)` makes its line hold X, where `tape[0] = X`,
+/// `tape[0] = type X` and `tape[0] = al i32` over such an alias `al` hand back the type, so the
+/// line declares an empty place of it; a later plain write of the cell keeps it a value.
 #[test]
 fn a_parse_that_writes_dyad_of_a_type_makes_its_line_hold_the_type() {
+    let end = "tape.is_constructed[0] = true, tape.remove(1)";
     let alias = |rhs: &str| {
-        let body = format!(
-            "if tape[1].type != type error.p «no», tape[0] = {rhs}, tape.is_constructed[0] = \
-             true, tape.remove(1)"
-        );
+        let body = format!("if tape[1].type != type error.p «no», tape[0] = {rhs}, {end}");
         format!("error.p := «p», {}", word("al", &body))
     };
     let value = alias("dyad (type tape[1])");
+    let outer = |rhs: &str| format!("{value}, {}", word("q", &format!("tape[0] = {rhs}, {end}")));
     let held = "fn () -> bool ( t := al i32, t == i32 )";
-    let empty = "fn () -> i32 ( t := mut al i32, t = 5, t )";
-    let then_i64 = word(
-        "q",
-        "tape[0] = dyad (type i32), tape[0] = i64, tape.is_constructed[0] = true, tape.remove(1)",
-    );
+    let type_of = |made: &str| format!("f := fn () -> type ( t := {made}, t ), f.compile(), f()");
+    let then_i64 = word("q", &format!("tape[0] = dyad (type i32), tape[0] = i64, {end}"));
     let mut cases = vec![
         (format!("{value}, t := al i32, print «{{t == i32}} {{t}}»"), "true i32"),
         (format!("{value}, t := al i32, y := t 5, y"), "5"),
         (format!("{value}, f := {held}, f()"), "true"),
         (format!("{value}, f := {held}, f.compile(), f()"), "true"),
         (format!("{then_i64}, t := q 1, t"), "i64"),
-        (format!("{then_i64}, f := fn () -> type ( t := q 1, t ), f.compile(), f()"), "i64"),
+        (format!("{then_i64}, {}", type_of("q 1")), "i64"),
+        (format!("{}, t := q 1, t", outer("dyad (al i32)")), "i32"),
+        (format!("{}, {}", outer("dyad (al i32)"), type_of("q 1")), "i32"),
     ];
-    for declares in [alias("tape[1]"), alias("type tape[1]")] {
-        cases.push((format!("{declares}, t := mut al i32, t = 5, t"), "5"));
+    for (declares, made) in
+        [(alias("tape[1]"), "al i32"), (alias("type tape[1]"), "al i32"), (outer("al i32"), "q 1")]
+    {
+        let empty = format!("fn () -> i32 ( t := mut {made}, t = 5, t )");
+        cases.push((format!("{declares}, t := mut {made}, t = 5, t"), "5"));
         cases.push((format!("{declares}, f := {empty}, f.compile(), f()"), "5"));
-        let src = format!("{declares}, t := al i32, t");
-        let (code, _, stderr) = run_line(&src);
-        assert!(
-            code != Some(0) && stderr.contains("`t` is read before it is written"),
-            "{src}: stderr: {stderr}"
-        );
+        for src in [format!("{declares}, t := {made}, t"), format!("{declares}, {}", type_of(made))]
+        {
+            let (code, _, stderr) = run_line(&src);
+            assert!(
+                code != Some(0) && stderr.contains("`t` is read before it is written"),
+                "{src}: stderr: {stderr}"
+            );
+        }
     }
     for (src, want) in cases {
         let (code, stdout, stderr) = run_line(&src);
@@ -6626,14 +6629,25 @@ fn a_dyad_is_built_from_a_value_of_its_type() {
 
     let whole = "error: `dyad (v)` cannot make a node of this value's type yet: it takes a value \
                  whose type's value moves whole";
+    // A name that holds a type is told to write `type` before it.
+    let named = "`dyad (type t)` for a name `t` that holds a type";
     for (src, at) in [
         ("dyad (i32)", "1:11"),
         ("d := dyad («hi»), d", "1:17"),
         ("d := dyad (dyad (i32 7))", "1:25"),
+        ("t := dyad (type i32), u := dyad (t), u", "1:36"),
+        ("u := type i32, t := dyad (u), t", "1:29"),
     ] {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
         assert!(stderr.contains(&format!("{at}: {whole}")), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(named), "{src}: stderr: {stderr}");
+    }
+    for src in [
+        "t := dyad (type i32), u := dyad (type t), u == i32",
+        "u := type i32, dyad (type u) == i32",
+    ] {
+        assert_eq!(line(src), "true", "{src}");
     }
 }
 
