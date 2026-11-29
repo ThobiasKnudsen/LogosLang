@@ -6156,7 +6156,7 @@ fn a_dyad_is_built_from_a_type_and_a_value() {
     assert_eq!(echoes, ["7", "true", "true", "8"], "stderr: {stderr}");
     assert!(stderr.is_empty(), "stderr: {stderr}");
     let (_e, stderr) = repl(b"dyad (i32)\n");
-    assert!(!stderr.is_empty(), "two operands, not one");
+    assert!(stderr.contains("cannot make a node of this type yet"), "stderr: {stderr}");
 
     // A bool cell used to carry the node as its value, so every bool dyad read true.
     let (echoes, stderr) = repl("print «{dyad (bool, true)}»\ndyad (bool, false)\n");
@@ -6206,6 +6206,41 @@ fn a_dyad_of_a_type_is_a_new_node_each_time_its_line_runs() {
     let (code, _, stderr) = run_line("f := fn (t := type ?) -> dyad ( dyad (t, 7) ), f(i32)");
     assert_eq!(code, Some(1), "stderr: {stderr}");
     assert!(stderr.contains("known only when the program runs"), "stderr: {stderr}");
+}
+
+/// ›A parse is ranked by what it takes from its right‹ [[R116]],
+/// ›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]: `dyad (x)`
+/// is that node of the type `x` gives, holding a copy of a named `x` and none of its gates
+/// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]), and `dyad x`
+/// without a bracket is refused. On both tiers.
+#[test]
+fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
+    let bag =
+        "bag := type ( n := pub mut i32 ?, free := static fn () -> void ( print «freed {n}» ) )";
+    let mut cases = vec![
+        ("x := i32 5, d := dyad (x), print «{d.type} {d == i32 5}»".to_string(), "i32 true\n"),
+        ("x := mut i32 5, d := dyad (x), x = 6, print «{x} {d}»".to_string(), "6 5\n"),
+        ("d := dyad (true), print «{d.type} {d}»".to_string(), "bool true\n"),
+        ("c := type ( r := pub f64 ? ), d := dyad (c (1.5)), print «{d.r}»".to_string(), "1.5\n"),
+        (format!("{bag}, b := bag (8), d := dyad (b), print «end»"), "end\nfreed 8\nfreed 8\n"),
+    ];
+    let mk = "mk := fn (m := i32 ?) -> dyad ( dyad (m) )";
+    let is_five = "f := fn (x := i32 ?) -> bool ( dyad (x) == i32 5 )";
+    for c in ["", "mk.compile(), f.compile(), "] {
+        let defs = format!("{mk}, {is_five}, {c}");
+        cases.push((format!("{defs}a := mk(i32 3), b := mk(i32 4), print «{{a}} {{b}}»"), "3 4\n"));
+        cases.push((format!("{defs}print «{{f(5)}} {{f(6)}}»"), "true false\n"));
+    }
+    assert_runs(&cases);
+    for (src, want) in [
+        ("x := i32 5, d := dyad x", "1:23: error: expected one expression, found more"),
+        ("d := dyad ()", "argument count does not match"),
+        ("d := dyad (i32, 7, 8)", "argument count does not match"),
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
 }
 
 #[test]
