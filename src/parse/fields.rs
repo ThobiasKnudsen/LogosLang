@@ -892,7 +892,7 @@ impl<'a> Parser<'a> {
                 // name of a function or a type is.
                 if let Some(member) = self.file_member(node, name) {
                     let member = member.inspect_err(|_| self.cx.pos = nstart)?;
-                    let callee = self.types.through(member);
+                    let callee = self.stands_for(member, self.types.through(member));
                     let bracket = tape.at(2).filter(|c| c.is_bracket()).copied();
                     let Some(bracket) = bracket.filter(|_| self.is_identity_node(callee)) else {
                         return Ok((member, 0));

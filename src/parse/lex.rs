@@ -457,7 +457,8 @@ impl<'a> Parser<'a> {
 
     /// What a spelling the trie resolved to `binding`, holding `identity`, stands for in the parse:
     /// `identity`, except that only the `:=` written there is `:=`. A name that holds `:=` stands
-    /// for its binding, which wakes no parse, so it is read as the value it holds.
+    /// for its binding, which wakes no parse, so it is read as the value it holds. Every read that
+    /// asks a resolved name for its constructor goes through this.
     pub(super) fn stands_for(&self, binding: DyadPtr, identity: DyadPtr) -> DyadPtr {
         let held = !binding.is_null() && binding != self.types.declare_binding;
         if held && identity == self.types.declare_ {

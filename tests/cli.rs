@@ -1549,9 +1549,9 @@ fn a_declaration_lines_type_is_the_declaration_identity() {
 
 /// Only the `:=` written there declares: a name, a member, a call or a line's `.type` that holds
 /// `:=` stands as that value (›A tape node is a pointer to the binding the trie resolved‹
-/// [[R246]]). It compares from either side, is passed, returned and held again, plain, `mut`,
-/// `static`, `pub`, imported or local to a `fn` on both tiers, and declares no name, field,
-/// parameter, category or spelling.
+/// [[R246]]). It compares from either side, is passed, returned, held again, freed and moved,
+/// plain, `mut`, `static`, `pub`, imported, a file's member or local to a `fn` on both tiers, and
+/// declares no name, field, parameter, category or spelling.
 #[test]
 fn a_value_that_holds_the_declaration_identity_stands_as_that_value() {
     let a = "a := i32 1";
@@ -1582,6 +1582,16 @@ fn a_value_that_holds_the_declaration_identity_stands_as_that_value() {
             "true\n",
         ),
         (format!("{import}, b := i32 2, print «{{b:start.type == u}} {{u == b:start.type}}»"), "true true\n"),
+        (
+            "m := logos file «tests/fixtures/holds_declare.logos», b := i32 2, \
+             print «{m.u == b:start.type} {b:start.type == m.u}»"
+                .to_owned(),
+            "true true\n",
+        ),
+        (format!("{u}, free u, 0"), "0\n"),
+        (format!("{u}, free u, u := i32 3, u"), "3\n"),
+        (format!("{u}, defer free u, 0"), "0\n"),
+        (format!("{import}, free u, 0"), "0\n"),
     ];
     for compile in ["", "f.compile(), "] {
         for body in [
@@ -1591,6 +1601,9 @@ fn a_value_that_holds_the_declaration_identity_stands_as_that_value() {
         ] {
             runs.push((format!("{body}, {compile}f()"), "true\n"));
         }
+        let freed =
+            format!("{a}, f := fn () -> i32 ( u := type a:start.type, free u, 1 ), {compile}f()");
+        runs.push((freed, "1\n"));
     }
     assert_runs(&runs);
     let unknown_n = [
@@ -1607,15 +1620,20 @@ fn a_value_that_holds_the_declaration_identity_stands_as_that_value() {
         format!("{u}, f := fn () -> i32 ( n u i32 5, n ), f()"),
         format!("{u}, f := fn () -> i32 ( n u i32 5, n ), f.compile(), f()"),
     ];
-    let declares = [
+    let others = [
         (format!("{u}, pt := type ( x u pub i32 ? ), v := pt(4), v.x"), "unknown name `x`"),
         (format!("{u}, f := fn (p u i32 ?) -> i32 ( p + 1 ), f(2)"), "a name needs a type"),
         (format!("{u}, lex «@!» u i32 5, @!"), "expected one expression, found more"),
         (format!("{u}, error.p u «p», 0"), "this read does not fit the node's type"),
+        // What `move` of any type held in a name gives, `d := type if, v := move d`.
+        (
+            format!("{u}, v := move u, v == a:start.type"),
+            "1:42: error: declarations of non-numeric types",
+        ),
     ];
     let refused = unknown_n.iter().map(|src| (src.as_str(), "unknown name `n`"));
     assert_refused(
-        &refused.chain(declares.iter().map(|(src, e)| (src.as_str(), *e))).collect::<Vec<_>>(),
+        &refused.chain(others.iter().map(|(src, e)| (src.as_str(), *e))).collect::<Vec<_>>(),
     );
 }
 
