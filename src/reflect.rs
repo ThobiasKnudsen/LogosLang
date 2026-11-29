@@ -359,7 +359,9 @@ mod tests {
             ("mut", prec::ONE_RANK, true),
             ("own", prec::ONE_RANK, true),
             ("alloc", prec::ONE_RANK, true),
-            ("bool", prec::INERT, false),
+            ("bool", prec::ONE_RANK, true),
+            ("string", prec::ONE_RANK, true),
+            ("direction", prec::ONE_RANK, true),
             ("void", prec::INERT, false),
         ];
         for &(spelling, parse_rank, has_ctor) in cases {

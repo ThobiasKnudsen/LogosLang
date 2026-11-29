@@ -1630,11 +1630,15 @@ impl<'a> Parser<'a> {
 
     /// `dyad (T, v)`: `v` lands in `T` where the line is written, and each run of the line makes
     /// a new node of `T` holding it (›`dyad (T, v)` makes a new node of `T` holding `v` each time
-    /// its line runs‹ [[R371]]). Without a bracket, `dyad` stands as its value.
+    /// its line runs‹ [[R371]]). `dyad (v)` makes it of the type `v` gives, gated as a gate word
+    /// gave `v`; a named `v` lands as a copy, which takes no gate but `own` (›Gates are type nodes:
+    /// `x := mut i32 5`; the record holds no gates‹ [[R381]]). Without a bracket, `dyad` stands as
+    /// its value.
     pub(crate) fn construct_dyad(
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
+        use crate::identities::gate;
         let types = self.types;
         let Some(bracket) = self.cell_at(tape, 1)?.filter(|c| c.is_bracket()) else {
             return Ok(Constructed::Decline);
@@ -1642,14 +1646,27 @@ impl<'a> Parser<'a> {
         // SAFETY: the bracket cell holds a node from the store; its arguments are reduced dyads.
         let (node, gates) = unsafe {
             let args = self.args_of(bracket.dyad);
-            let [ty, value] = args[..] else {
-                return Err(ParseError::CtorArity);
+            let (ty, gates, value) = match args[..] {
+                [ty, value] => {
+                    // A box the pass has not filled holds its type only when the program runs,
+                    // and the line does not wait for it: stand-in for #292.
+                    let ty = self.type_known_now(ty)?;
+                    // A gated type gives a node of the type it gates, gated as `mut i32 5` is.
+                    let (ty, gates) = gate::parts(ty);
+                    (ty, gates, value)
+                }
+                [value] => {
+                    let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);
+                    let ty = match crate::identities::read::value_type(types, value) {
+                        // Arms of two types give one only when the line runs, and the line does
+                        // not wait for it: stand-in for #292.
+                        Err(ParseError::ArmsDiffer) => return Err(ParseError::TypeKnownOnlyAtRun),
+                        ty => ty?,
+                    };
+                    (ty, gates, value)
+                }
+                _ => return Err(ParseError::CtorArity),
             };
-            // A box the pass has not filled holds its type only when the program runs, and the
-            // line does not wait for it: stand-in for #292.
-            let ty = self.type_known_now(ty)?;
-            // A gated type gives a node of the type it gates, gated as `mut i32 5` is.
-            let (ty, gates) = crate::identities::gate::parts(ty);
             let node =
                 crate::identities::dyad_place::build_of_type(self.rt.store, types, ty, value)?;
             // The node holds the value, and ends it with itself.
@@ -1658,9 +1675,7 @@ impl<'a> Parser<'a> {
         };
         let field = self.in_field_line();
         // SAFETY: `node` is a node just built.
-        let node = unsafe {
-            crate::identities::gate::give(self.rt.store, types, gates, node, false, field)
-        }?;
+        let node = unsafe { gate::give(self.rt.store, types, gates, node, false, field) }?;
         tape.remove(1);
         tape.place(node);
         Ok(Constructed::Placed)
