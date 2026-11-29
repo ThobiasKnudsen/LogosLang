@@ -1302,10 +1302,21 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// The code being read reads `binding`: a held build's recording hears it, and
+    /// [`Self::note_frames_read`] lists it.
+    pub(super) fn note_outer_read(&mut self, binding: DyadPtr) {
+        if binding.is_null() {
+            return;
+        }
+        // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
+        unsafe { self.hear_read(binding) };
+        self.note_frames_read(binding);
+    }
+
     /// For every open function whose barrier the binding's scope lies below,
     /// the read is of an outer name and the binding joins its `FN_OUTER` list
     /// once; a scope on no stack (a section's) lies below every function.
-    pub(super) fn note_outer_read(&mut self, binding: DyadPtr) {
+    fn note_frames_read(&mut self, binding: DyadPtr) {
         if binding.is_null() || self.cx.frames.is_empty() {
             return;
         }
@@ -1319,6 +1330,90 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The code being read does what a caller of the innermost open function sees: that
+    /// function's [`EFFECT_RUNS`].
+    pub(crate) fn note_effect(&mut self) {
+        self.note_effect_bits(EFFECT_RUNS);
+    }
+
+    /// The code being read does or reads what is known only when it runs: the innermost open
+    /// function's [`EFFECT_UNSEEN`].
+    pub(crate) fn note_unseen(&mut self) {
+        self.note_effect_bits(EFFECT_UNSEEN);
+    }
+
+    fn note_effect_bits(&mut self, bits: u64) {
+        self.hear_effect(bits);
+        if let Some(frame) = self.cx.frames.last_mut() {
+            frame.effect |= bits;
+        }
+    }
+
+    /// A node built here calls `callee` each time the code being read runs: what the callee does
+    /// that a caller sees, or that is known only when it runs, so does that code, and a held
+    /// build's recording folds the callee in. A body a parse or a constructor runs while the code
+    /// is read is no such call.
+    ///
+    /// # Safety
+    /// `callee` must be null or a dyad from the store.
+    pub(crate) unsafe fn note_call_effect(&mut self, callee: DyadPtr) {
+        let bits = fn_effect(self.types, callee);
+        self.note_effect_bits(bits);
+        self.hear_call(callee);
+    }
+
+    /// An `=` writes `place`, as `=` read it: what a caller sees where the place lies outside the
+    /// innermost open function's own frame, and, while a held build records, outside the type.
+    pub(crate) fn note_place_write(&mut self, place: &Cell) {
+        let owner = self.place_owner(place);
+        // SAFETY: an owner is a binding dyad from the store.
+        unsafe { self.hear_write(owner) };
+        let own = match (owner, self.cx.frames.last()) {
+            // SAFETY: as above.
+            (Some(root), Some(frame)) => unsafe {
+                Binding::read(root).storage(self.types)
+                    == Some(crate::binding::Frame::Call(frame.frame))
+            },
+            _ => false,
+        };
+        if let (false, Some(frame)) = (own, self.cx.frames.last_mut()) {
+            frame.effect |= EFFECT_RUNS;
+        }
+    }
+
+    /// The name whose bytes the place `=` writes lies in: the name itself, or the name a field of
+    /// it is reached from by `.` alone and through no pointer; `None` for any other place.
+    fn place_owner(&self, place: &Cell) -> Option<DyadPtr> {
+        use crate::identities::{hole, numtype};
+        let types = self.types;
+        let root = if place.root.is_null() { place.dyad } else { place.root };
+        // SAFETY: a cell's dyad, root and path are null or dyads from the store, a path an
+        // `array` of binding dyads.
+        unsafe {
+            if root.is_null() || dyad::ty(root) != types.binding_ {
+                return None;
+            }
+            if place.root.is_null() {
+                return Some(root);
+            }
+            if place.path.is_null() {
+                return None;
+            }
+            let path = crate::identities::array::items(place.path);
+            if path.first() != Some(&root) {
+                return None;
+            }
+            let mut ty = types.type_of(root);
+            for &field in path.iter().skip(1) {
+                if ty.is_null() || numtype::is_pointer_type(ty) {
+                    return None;
+                }
+                ty = hole::type_in(Binding::read(field).dyad);
+            }
+            Some(root)
+        }
+    }
+
     /// A call is a use of every outer name the callee's body reads (DESIGN
     /// ›`move` and `free` are static‹): each listed binding is checked as a bare
     /// use here would be, and joins the lists of the functions being parsed.
@@ -1326,12 +1421,35 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `callee` must be null or a dyad from the store.
     pub(crate) unsafe fn check_call_reads(&mut self, callee: DyadPtr) -> Result<(), ParseError> {
+        // SAFETY: as this function's.
+        for &binding in unsafe { self.checked_reads(callee)? } {
+            self.note_frames_read(binding);
+        }
+        Ok(())
+    }
+
+    /// A body run here, while the code around it is read, a parse's or a constructor's, uses
+    /// every outer name it reads here, each checked as [`Self::check_call_reads`] checks it; the
+    /// functions being parsed do not read them when they run.
+    ///
+    /// # Safety
+    /// `f` must be null or a dyad from the store.
+    pub(crate) unsafe fn check_reads_now(&mut self, f: DyadPtr) -> Result<(), ParseError> {
+        // SAFETY: as this function's.
+        unsafe { self.checked_reads(f) }.map(|_| ())
+    }
+
+    /// The outer names `callee`'s body reads, each checked as a bare use here would be.
+    ///
+    /// # Safety
+    /// `callee` must be null or a dyad from the store.
+    unsafe fn checked_reads<'l>(&self, callee: DyadPtr) -> Result<&'l [DyadPtr], ParseError> {
         if callee.is_null() {
-            return Ok(());
+            return Ok(&[]);
         }
         // SAFETY: `callee` is a dyad from the store.
         if unsafe { dyad::ty(callee) } != self.types.fn_type {
-            return Ok(());
+            return Ok(&[]);
         }
         // SAFETY: `callee` is a function node; its list holds binding dyads.
         let outer = unsafe { fn_outer(callee) };
@@ -1370,8 +1488,7 @@ impl<'a> Parser<'a> {
             if fields.is_dead() || unsafe { Binding::has_ended_path(binding) } {
                 return Err(ParseError::Resolve(ResolveError::Dead(name())));
             }
-            self.note_outer_read(binding);
         }
-        Ok(())
+        Ok(outer)
     }
 }
