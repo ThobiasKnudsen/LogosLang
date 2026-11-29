@@ -125,14 +125,14 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             }
             tape.remove(1);
             let types = p.types();
-            // SAFETY: `hole.dyad` is what the signature just read after `own`, from the store.
-            let owned = unsafe { own_result(p.store(), types, hole.dyad) }?;
+            // SAFETY: `hole.value()` is what the signature just read after `own`, from the store.
+            let owned = unsafe { own_result(p.store(), types, hole.value()) }?;
             tape.place(owned);
             return Ok(crate::parse::Constructed::Placed);
         }
         tape.remove(1);
-        own_hole(p, hole.dyad)?;
-        tape.place(hole.dyad);
+        own_hole(p, hole.value())?;
+        tape.place(hole.value());
         tape.at_mut(0).expect("placed above").hole = true;
         Ok(crate::parse::Constructed::Placed)
     });

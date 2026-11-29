@@ -1430,7 +1430,10 @@ fn a_parse_written_in_logos_decides_what_a_side_that_gives_no_value_is() {
 /// type‹ [[R387]]: inside a parse as outside it, `.type` of an operation is its mint, of an `if`
 /// `if` and of a bracket `scope`, while `.gives` of each is what it gives when it runs, worked out
 /// as `:=` works it out (›A scope's value is what it evaluates to, and `return` is an optional
-/// early exit from the enclosing function‹ [[R207]]); a value and a call give their own type.
+/// early exit from the enclosing function‹ [[R207]]); a value and a call give their own type. An
+/// `if`'s and a bracket's `output_type` is worked out the same way when asked (›A mint's output
+/// type is written in its `output_type := static …` declaration; a type that does not mint has its
+/// parse write it into each node‹ [[R194]]).
 #[test]
 fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
     let after = |reads: &str, operand: &str| {
@@ -1450,6 +1453,9 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
         (after(&both("if", "i32"), "(if c (x) else (i32 2))"), "true true\n0\n"),
         (after(&both("scope", "i32"), "( print «a», x )"), "true true\n0\n"),
         (after(&both("scope", "void"), "( print «a», print «b» )"), "true true\n0\n"),
+        (after("{tape[-1].output_type == i32}", "( print «a», x )"), "true\n0\n"),
+        (after("{tape[-1].output_type == void}", "( print «a», print «b» )"), "true\n0\n"),
+        (after("{tape[-1].output_type == i32}", "(if c (x) else (i32 2))"), "true\n0\n"),
         (after(&both("i64", "i64"), "g()"), "true true\n0\n"),
         (after(&both("i32", "i32"), "x"), "true true\n0\n"),
         (after(&both("rational_number", "rational_number"), "2"), "true true\n0\n"),
@@ -1480,7 +1486,9 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
                 "f := fn () -> bool ( x := i32 3, c := true, \
                  (x + 2).gives == i32 and (x + 2).type != i32 and x.gives == i32 \
                  and (if c (x) else (x)).gives == i32 and (if c (x) else (x)).type == if \
-                 and ( print «a», x ).gives == i32 and (print «a»).gives == void ), {compile}f()"
+                 and ( print «a», x ).gives == i32 and (print «a»).gives == void \
+                 and ( print «a», x ).output_type == i32 and (if c (x) else (x)).output_type == i32 \
+                 and ( print «a», print «b» ).output_type == void ), {compile}f()"
             ),
             "true\n",
         ));

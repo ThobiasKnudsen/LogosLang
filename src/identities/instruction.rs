@@ -137,7 +137,7 @@ fn construct(
     id: DyadPtr,
     tape: &mut ParsingTape,
 ) -> Result<Constructed, ParseError> {
-    let Some(bracket) = p.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.dyad)
+    let Some(bracket) = p.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.node())
     else {
         return Ok(Constructed::Decline);
     };

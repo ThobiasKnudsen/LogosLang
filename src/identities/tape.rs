@@ -611,7 +611,7 @@ fn run_cell_identity(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let cell = read_cell(rt, dyad::value(node) as *const DyadPtr)?;
-        Ok(rt.through(cell.dyad) as i64)
+        Ok(rt.through(cell.node()) as i64)
     }
 }
 
@@ -753,7 +753,7 @@ fn run_slot(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let (tape, k) = tape_at(rt, dyad::value(node) as *const DyadPtr)?;
         let taken = rt.read_on_tape(tape, k, TapeRead::Cell)?;
-        Ok(taken.unwrap_or_else(|| cell_on(rt, tape, k).dyad) as i64)
+        Ok(taken.unwrap_or_else(|| cell_on(rt, tape, k).node()) as i64)
     }
 }
 
@@ -857,7 +857,7 @@ fn run_remove(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         }
         // A bracket taken off the tape never runs, so its lines are no scope's.
         if let Some(cell) = (*tape).remove(k) {
-            rt.note_lines_read(cell.dyad);
+            rt.note_lines_read(cell.node());
         }
         Ok(0)
     }
@@ -902,7 +902,7 @@ unsafe fn slot_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, Ru
         return Ok(rt.through(held));
     }
     let cell = read_cell(rt, ops)?;
-    Ok(rt.through(cell.dyad))
+    Ok(rt.through(cell.node()))
 }
 
 /// The identity's name, never the appearance's text (that is `t.spelling[k]`); a cell
@@ -961,7 +961,7 @@ pub(crate) fn run_line_type(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunE
             };
             match rt.read_on_tape(tape, k, read)? {
                 Some(operand) => operand,
-                None => crate::binding::through(rt.types(), cell_on(rt, tape, k).dyad),
+                None => crate::binding::through(rt.types(), cell_on(rt, tape, k).node()),
             }
         } else {
             line_of_type_read(rt, node)?

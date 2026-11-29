@@ -87,8 +87,8 @@ impl<'a> Parser<'a> {
     pub(super) fn is_comment_cell(&self, cell: &Cell) -> bool {
         // SAFETY: a cell's dyad is null or a dyad from the store.
         cell.constructed
-            && !cell.dyad.is_null()
-            && unsafe { dyad::ty(cell.dyad) } == self.types.comment_
+            && !cell.value().is_null()
+            && unsafe { dyad::ty(cell.value()) } == self.types.comment_
     }
 
     /// Whether the side read now is one that `if`, `while` or `for` takes its first node from,
@@ -282,7 +282,7 @@ impl<'a> Parser<'a> {
     /// surface‹); a fresh-name token re-resolves its span for the precise error.
     pub(crate) fn as_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         match cell {
-            c if c.constructed => Ok(c.dyad),
+            c if c.constructed => Ok(c.value()),
             c => {
                 let (id, binding) = if c.is_fresh(self.types) {
                     match self.resolve_fresh(c.spelling()) {
@@ -452,8 +452,8 @@ impl<'a> Parser<'a> {
         }
         // A side the pass ran while a later side was read stands for the value its run gave.
         for i in 0..N.saturating_sub(1) {
-            if let Some(ran) = tape.at(ks[i]).filter(|ran| ran.dyad != cells[i].dyad) {
-                read[i] = ran.dyad;
+            if let Some(ran) = tape.at(ks[i]).filter(|ran| ran.value() != cells[i].value()) {
+                read[i] = ran.value();
             }
         }
         Ok(Some(read))
@@ -498,7 +498,7 @@ impl<'a> Parser<'a> {
             && cell.is_fresh(self.types)
             && matches!(self.resolve_fresh(cell.spelling()), Err(e) if !matches!(e, ResolveError::Dead(_)));
         if unknown {
-            return Ok(cell.dyad);
+            return Ok(cell.node());
         }
         self.as_operand(cell)
     }
@@ -520,9 +520,10 @@ impl<'a> Parser<'a> {
         let types = self.types;
         let Some(cell) = tape.in_reach(k).copied() else { return Ok(types.tape.nothing) };
         // SAFETY: a lexed or built cell holds a dyad from the store.
-        let bracket = unsafe { crate::identities::tape::bracket_kind(types, cell.dyad) }.is_some();
+        let bracket =
+            unsafe { crate::identities::tape::bracket_kind(types, cell.node()) }.is_some();
         if read != TapeRead::Gives && (!self.is_operand_cell(&cell) || bracket) {
-            return Ok(cell.dyad);
+            return Ok(cell.node());
         }
         match read {
             TapeRead::Cell => self.name_read(cell, Taker::Parse),
@@ -530,9 +531,9 @@ impl<'a> Parser<'a> {
                 let name = self.name_read(cell, Taker::Parse)?;
                 self.read_through_value(tape, k, name)
             }
-            TapeRead::Gives => {
-                Ok(self.operands(tape, [k], Taker::Parse)?.map_or(cell.dyad, |[operand]| operand))
-            }
+            TapeRead::Gives => Ok(self
+                .operands(tape, [k], Taker::Parse)?
+                .map_or(cell.value(), |[operand]| operand)),
         }
     }
 
@@ -617,10 +618,10 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let Some(cell) = tape.at(0).copied() else { return Ok(None) };
-        if !cell.constructed || cell.bracket || cell.type_value || cell.dyad.is_null() {
+        if !cell.constructed || cell.bracket || cell.type_value || cell.value().is_null() {
             return Ok(None);
         }
-        let node = cell.dyad;
+        let node = cell.value();
         // SAFETY: a constructed cell holds a node from the store.
         let gives_type = unsafe {
             !types.is_storage(node)
@@ -769,7 +770,7 @@ impl<'a> Parser<'a> {
     fn runs_standing(&self, cell: &Cell) -> bool {
         use crate::identities::read::{read_kind, Dispatch, Read};
         let types = self.types;
-        let node = if cell.constructed { cell.dyad } else { cell.binding(types) };
+        let node = if cell.constructed { cell.value() } else { cell.binding(types) };
         if node.is_null() {
             return false;
         }
@@ -1031,34 +1032,35 @@ impl<'a> Parser<'a> {
             return Err(ParseError::MissingOperand);
         };
         // A name whose instances' `parse` woke it stands constructed and still holds its binding.
+        let value = cell.value();
         // SAFETY: a cell's dyad is null or a dyad from the store.
         let woke = cell.constructed
-            && !cell.dyad.is_null()
-            && unsafe { dyad::ty(cell.dyad) } == self.types.binding_;
+            && !value.is_null()
+            && unsafe { dyad::ty(value) } == self.types.binding_;
         // A bare field of the body's value reaches its place as a path does.
         // SAFETY: as above.
         let field = !cell.constructed
-            && !cell.dyad.is_null()
-            && unsafe { crate::identities::this::is_field_read(self.types, cell.dyad) };
+            && !value.is_null()
+            && unsafe { crate::identities::this::is_field_read(self.types, value) };
         let taken = if cell.constructed && !woke || field {
             // SAFETY: as above.
-            if unsafe { self.types.is_hole(cell.dyad) } {
+            if unsafe { self.types.is_hole(value) } {
                 Taken::Hole(cell.start)
             } else {
                 // SAFETY: as above.
                 match unsafe {
-                    crate::identities::read::place_node(self.rt.store, self.types, cell.dyad)
+                    crate::identities::read::place_node(self.rt.store, self.types, value)
                 } {
                     Some(place) => Taken::Place(place, self.ended_path(place, &cell)?),
-                    None => Taken::Value(cell.dyad, cell.start),
+                    None => Taken::Value(value, cell.start),
                 }
             }
         } else {
             let (identity, binding, scope) = if woke {
                 // SAFETY: checked above to be a binding dyad.
-                let b = unsafe { Binding::read(cell.dyad) };
+                let b = unsafe { Binding::read(value) };
                 // SAFETY: as above.
-                (unsafe { b.names(cell.dyad) }, cell.dyad, b.scope)
+                (unsafe { b.names(value) }, value, b.scope)
             } else {
                 let r = match self.cx.scopes.resolve_written(self.trie, cell.spelling()) {
                     Ok(r) => r,
@@ -1126,7 +1128,7 @@ impl<'a> Parser<'a> {
             FieldPath::NoField => {
                 // Judged as written: a call's place lies in its callee, reached through a parameter.
                 // SAFETY: the cell's dyad is a reduced dyad from the store.
-                if owns && unsafe { self.reached_through_borrow(cell.dyad) } {
+                if owns && unsafe { self.reached_through_borrow(cell.value()) } {
                     return Err(self.fail_at(at, ParseError::EndThroughBorrow));
                 }
                 return Ok(None);
@@ -1220,7 +1222,7 @@ impl<'a> Parser<'a> {
             && cell.held.is_none()
             && cell.binding(types).is_null()
             && !cell.is_fresh(types)
-            && self.wakes(cell.dyad, true)
+            && self.wakes(cell.value(), true)
         {
             cell.constructed = true;
             return Ok(Some(cell));

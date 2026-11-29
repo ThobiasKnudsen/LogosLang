@@ -14,7 +14,11 @@ use crate::start_graph::{Carry, In, Out};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {
     /// The binding or the node.
-    pub dyad: DyadPtr,
+    dyad: DyadPtr,
+    /// For the group a `(` landed, the node a reader of its value takes, its line; null for any
+    /// other cell (›A scope's value is what it evaluates to, and `return` is an optional early
+    /// exit from the enclosing function‹ [[R207]]).
+    stands_for: DyadPtr,
     pub constructed: bool,
     /// The constructed cell is the group a `(` landed, so the identity to its
     /// left may claim it (`X (…)` is X's decision); goes when the seed stops
@@ -70,6 +74,7 @@ impl Cell {
     pub(super) fn over(&mut self, dyad: DyadPtr) {
         let (path, target, root, hole, type_value) = Self::NO_FACTS;
         self.dyad = dyad;
+        self.stands_for = std::ptr::null_mut();
         self.constructed = true;
         self.bracket = false;
         self.held = None;
@@ -78,6 +83,18 @@ impl Cell {
         self.root = root;
         self.hole = hole;
         self.type_value = type_value;
+    }
+
+    /// The cell over `group`, the node a `(` landed, standing for this cell's value, with its
+    /// facts.
+    pub(super) fn grouped(self, group: DyadPtr) -> Self {
+        Cell { dyad: group, stands_for: self.value(), ..self }
+    }
+
+    /// The cell a native or a reader writes `dyad` into, its facts kept.
+    pub(crate) fn set_node(&mut self, dyad: DyadPtr) {
+        self.dyad = dyad;
+        self.stands_for = std::ptr::null_mut();
     }
 }
 
@@ -89,6 +106,7 @@ impl Cell {
         let (path, target, root, hole, type_value) = Self::NO_FACTS;
         Cell {
             dyad,
+            stands_for: std::ptr::null_mut(),
             constructed: false,
             bracket: false,
             held: None,
@@ -109,6 +127,7 @@ impl Cell {
         let (path, target, root, hole, type_value) = Self::NO_FACTS;
         Cell {
             dyad,
+            stands_for: std::ptr::null_mut(),
             constructed: true,
             bracket: false,
             held: None,
@@ -157,10 +176,26 @@ impl Cell {
         lexed.then(|| (self.start, self.end()))
     }
 
-    /// The binding read through to its dyad, or a node itself.
+    /// The binding or the node itself; for the group a `(` landed, the group, whose lines a
+    /// taker of the bracket reads.
+    pub fn node(&self) -> DyadPtr {
+        self.dyad
+    }
+
+    /// What a reader of the cell's value takes: the node, or for the group a `(` landed the line
+    /// it stands for.
+    pub fn value(&self) -> DyadPtr {
+        if self.stands_for.is_null() {
+            self.dyad
+        } else {
+            self.stands_for
+        }
+    }
+
+    /// The value's binding read through to its dyad, or a node itself.
     pub fn identity(&self, types: &Core) -> DyadPtr {
         // SAFETY: a cell's dyad is null or a dyad from the store.
-        unsafe { types.through(self.dyad) }
+        unsafe { types.through(self.value()) }
     }
 
     /// Null when the cell holds no binding (a fresh spelling, a minted
@@ -271,6 +306,7 @@ impl ParsingTape {
         };
         let c = &mut self.nodes[n].cell;
         c.dyad = dyad;
+        c.stands_for = std::ptr::null_mut();
         c.bracket = false;
         c.type_value = type_value;
         self.edits += 1;
@@ -628,13 +664,16 @@ impl ParsingTape {
         self.edits += 1;
         let center = self.at_mut(0).expect("the construct's cell is at the center");
         *center = cell;
+        center.stands_for = std::ptr::null_mut();
         center.bracket = false;
     }
 
-    /// A bracket standing as its one expression stands with that expression's facts.
+    /// The group a `(` landed, with what it stands for and the facts of the line it stands for.
     pub fn place_bracket_cell(&mut self, cell: Cell) {
         self.place_bracket(cell.dyad);
-        self.at_mut(0).expect("placed above").facts_from(&cell);
+        let center = self.at_mut(0).expect("placed above");
+        center.facts_from(&cell);
+        center.stands_for = cell.stands_for;
     }
 
     /// The cell `handle` names, which the pass ran, stands for the value its run gave: its span
@@ -657,6 +696,7 @@ impl ParsingTape {
         self.remove(1);
         let cell = self.at_mut(0).expect("the center survives its neighbours");
         cell.dyad = dyad;
+        cell.stands_for = std::ptr::null_mut();
         cell.constructed = true;
         cell.bracket = false;
         cell.start = left.start;
@@ -668,6 +708,7 @@ impl Carry for Cell {
     fn carry(&self, out: &mut Out) {
         let Cell {
             dyad,
+            stands_for,
             constructed,
             bracket,
             held,
@@ -680,7 +721,7 @@ impl Carry for Cell {
             hole,
             type_value,
         } = *self;
-        dyad.carry(out);
+        (dyad, stands_for).carry(out);
         constructed.carry(out);
         bracket.carry(out);
         held.carry(out);
@@ -692,7 +733,7 @@ impl Carry for Cell {
     }
 
     fn uncarry(inp: &mut In) -> Self {
-        let dyad = DyadPtr::uncarry(inp);
+        let (dyad, stands_for) = <(DyadPtr, DyadPtr)>::uncarry(inp);
         let (constructed, bracket) = (bool::uncarry(inp), bool::uncarry(inp));
         let held = Option::<usize>::uncarry(inp);
         let text = Option::<(*mut u8, usize)>::uncarry(inp).and_then(|(at, len)| {
@@ -704,6 +745,7 @@ impl Carry for Cell {
         let (hole, type_value) = <(bool, bool)>::uncarry(inp);
         Cell {
             dyad,
+            stands_for,
             constructed,
             bracket,
             held,

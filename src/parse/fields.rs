@@ -608,10 +608,18 @@ impl<'a> Parser<'a> {
         name: &str,
         call: Option<Vec<DyadPtr>>,
     ) -> Result<Option<(DyadPtr, usize)>, ParseError> {
+        use crate::identities::{mint, read};
         if let Some(field) = self.node_field(node, name)? {
             return Ok(Some((field, 0)));
         }
-        self.static_member_access(tape, node, left, dyad::ty(node), name, call)
+        let member = self.static_member_access(tape, node, left, dyad::ty(node), name, call)?;
+        if member.is_none()
+            && name == mint::STATIC_FIELD
+            && read::stores_no_output(self.types, node)
+        {
+            return Ok(Some((read::gives(self.types, node)?, 0)));
+        }
+        Ok(member)
     }
 
     /// Whether a read of `t`'s field `name` moves a whole value of its declared type
@@ -779,9 +787,9 @@ impl<'a> Parser<'a> {
                 // A value a gate word gave stands with its gate node for its type word, which
                 // reducing it to its operand hops: `(mut i32 5).type` is `mut i32`.
                 // SAFETY: a cell holds null or a dyad from the store.
-                let gated = unsafe { crate::identities::gate::is_value(left.dyad) };
+                let gated = unsafe { crate::identities::gate::is_value(left.value()) };
                 if which == TypeRead::Own && left.constructed && gated {
-                    return Ok((dyad::ty(left.dyad), 0));
+                    return Ok((dyad::ty(left.value()), 0));
                 }
                 // A name's type is read with its relation node, a field's too: with `x := mut i32
                 // 5`, `x.type` is `mut i32` (›`x.type` reads the type word of the node a name or an
@@ -904,7 +912,7 @@ impl<'a> Parser<'a> {
                         self.construct_applied(callee, member, (nstart, nlen), bracket)?;
                     let Some(applied) = applied else { return Ok((member, 0)) };
                     self.cx.member_type_value = applied.type_value;
-                    return Ok((applied.dyad, 1));
+                    return Ok((applied.value(), 1));
                 }
                 if let Some(read) = self.reached_member(node, name, index, key.is_some())? {
                     return Ok(read);
@@ -1172,7 +1180,7 @@ impl<'a> Parser<'a> {
         // bracket is the member's argument list.
         self.read_arguments(tape, 2)?;
         let index = self.index_at(tape, 2);
-        let bracket = tape.at(2).filter(|c| c.is_bracket()).map(|c| c.dyad);
+        let bracket = tape.at(2).filter(|c| c.is_bracket()).map(|c| c.node());
         // SAFETY: a bracket cell is a node from the store.
         let call = bracket.map(|d| unsafe { self.args_of(d) });
         let key = self.index_node_at(tape, 2);
@@ -1185,7 +1193,7 @@ impl<'a> Parser<'a> {
             (plain && next == Some(self.types.assign), plain && next == Some(self.types.dot_));
         let source = self.cx.source;
         // A name its value's parse woke stands constructed and still holds its binding.
-        let woke = tape.at(-1).filter(|c| c.constructed && !c.dyad.is_null()).map(|c| c.dyad);
+        let woke = tape.at(-1).filter(|c| c.constructed && !c.value().is_null()).map(|c| c.value());
         // SAFETY: a constructed cell's dyad is a dyad from the store.
         let named = woke.filter(|&d| unsafe { dyad::ty(d) } == self.types.binding_).unwrap_or(root);
         let path_root = if named.is_null() { left.root } else { named };
@@ -1448,7 +1456,7 @@ impl<'a> Parser<'a> {
         if !c.constructed {
             return None;
         }
-        let d = c.dyad;
+        let d = c.node();
         // SAFETY: a dyad cell is a node from the store; a `square_brackets` node's value
         // holds its `dyads` first, as a scope's does.
         unsafe {
@@ -1481,7 +1489,7 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         let (scope, key) = self.parse_block(true, LinesEnd::Closer)?;
-        let key = key.dyad;
+        let key = key.value();
         self.take_closer(self.types.open_sq_)?;
         // An index right after a tape value is the element read, a slot node
         // the identity to its left owns; after a `.` it stays a passive cell.

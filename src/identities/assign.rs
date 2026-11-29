@@ -70,7 +70,7 @@ pub(crate) fn read_target(
     let Some(mut target) = p.side_at(tape, -1)? else {
         return Err(ParseError::MissingOperand);
     };
-    target.dyad = p.as_operand(target)?;
+    target.set_node(p.as_operand(target)?);
     target.constructed = true;
     tape.remove(-1);
     // The place is reached when the `=` runs, after its right side.
@@ -88,7 +88,7 @@ fn construct(
 ) -> Result<crate::parse::Constructed, ParseError> {
     let types = p.types();
     let place = read_target(p, tape)?;
-    let target = place.dyad;
+    let target = place.value();
     let value = p.parse_expression()?;
     let value = p.held_type_or(value);
     // SAFETY: `target` and `value` are reduced dyads from the store.

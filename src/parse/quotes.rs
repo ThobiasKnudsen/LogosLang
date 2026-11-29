@@ -674,7 +674,7 @@ impl<'a> Parser<'a> {
             // SAFETY: as above.
             let prose =
                 |&e: &DyadPtr| unsafe { crate::identities::numtype::is_comment_type(dyad::ty(e)) };
-            (!lines.iter().all(prose)).then_some(value.dyad)
+            (!lines.iter().all(prose)).then_some(value.value())
         });
         (self.cx.cuts, self.cx.cuts_end) = (cuts, cuts_end);
         self.cx.source = whole;

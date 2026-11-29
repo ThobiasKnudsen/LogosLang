@@ -450,7 +450,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Constructed, ParseError> {
         let (_, value) = self.parse_kept_block()?;
         self.take_closer(self.types.open_curly_)?;
-        tape.place(value.dyad);
+        tape.place(value.value());
         Ok(Constructed::Placed)
     }
 
@@ -927,8 +927,8 @@ impl<'a> Parser<'a> {
             }
             use crate::identities::gate;
             // SAFETY: a parsed cell holds a reduced dyad from the store.
-            let (value, gates) =
-                unsafe { gate::value_parts(cell.dyad) }.unwrap_or((cell.dyad, gate::Gates::NONE));
+            let (value, gates) = unsafe { gate::value_parts(cell.value()) }
+                .unwrap_or((cell.value(), gate::Gates::NONE));
             if self.is_bare_unknown(&cell) {
                 return Err(self.untyped(start, relaxed));
             }
@@ -1059,8 +1059,8 @@ impl<'a> Parser<'a> {
                 // `static direction`, which the value's own check refuses.
                 // SAFETY: a parsed cell holds a reduced dyad from the store.
                 let (value, gates) = unsafe {
-                    crate::identities::gate::value_parts(cell.dyad)
-                        .unwrap_or_else(|| crate::identities::gate::parts(cell.dyad))
+                    crate::identities::gate::value_parts(cell.value())
+                        .unwrap_or_else(|| crate::identities::gate::parts(cell.value()))
                 };
                 // SAFETY: `gates` came from this store.
                 let words = unsafe { crate::identities::gate::words_of(gates) };
