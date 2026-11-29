@@ -116,9 +116,12 @@ unsafe fn flow_of(
                 return Ok(kept);
             }
             // A line after a `?` is read as after any line that goes on; the block ends as the
-            // last line it reaches ends.
+            // last line of its run it reaches ends.
             let mut flow = Flow::STATEMENT;
             for line in line_slots(lines) {
+                if !(*line).is_null() && is_prose(types, *line) {
+                    continue;
+                }
                 let line =
                     flow_of(types, line, given.as_mut().map(|g| &mut **g as &mut dyn Given))?;
                 flow = Flow { gives: flow.gives || line.gives, ..line };

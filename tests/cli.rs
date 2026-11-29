@@ -18256,6 +18256,7 @@ fn what_holds_a_question_mark_in_place_of_code_is_defined() {
         "f := fn (c := bool) -> void ( while c ( ? ) )",
         "f := fn (n := i32) -> i32 ( if n == 0 (?) else (f(n - 1)) )",
         "f := fn () -> void ( defer ( print «a», ? ), print «body» )",
+        "f := fn () -> i32 ( ?, defer print «d» )",
         "f := fn () -> i32 ( ( print «a», ? ) )",
         "f := fn () -> void ( ( print «b», ( print «a», ? ) ), print «after» )",
         "f := fn () -> i32 ( print «s», ?, 1 )",
@@ -18266,6 +18267,7 @@ fn what_holds_a_question_mark_in_place_of_code_is_defined() {
         "k := type ( has := static fn (t := type, relation := type) -> bool ( ? ), \
          check_slots := static fn (made := type) -> void! ( ? ) )",
         "import file «tests/fixtures/unwritten.logos»",
+        "import file «tests/fixtures/unwritten_prose.logos»",
     ]
     .iter()
     .map(|src| (format!("{src}, print «defined»"), "defined\n"))
@@ -18314,6 +18316,7 @@ fn a_line_that_may_reach_a_question_mark_in_place_of_code_is_refused() {
     let side =
         "side := fn () -> i32 ( print «s», 1 ), add := fn (a := i32, b := i32) -> i32 ( a + b )";
     let h = "h := fn () -> type ( print «h», i32 ), g := fn (t := type, n := i32) -> i32 ( n )";
+    let prose = "tests/fixtures/unwritten_prose.logos";
     let cases = [
         (format!("{area}, print «a», area(2.0)"), "a\n", "1:32"),
         (format!("{area}, print «a», print «{{area(2.0)}}»"), "a\n", "1:32"),
@@ -18354,12 +18357,28 @@ fn a_line_that_may_reach_a_question_mark_in_place_of_code_is_refused() {
             "tests/fixtures/unwritten_line.logos:2:1",
         ),
     ];
-    for (src, printed, place) in cases {
-        let (code, stdout, stderr) = run_line(&src);
+    let refused = |src: &str, printed: &str, place: &str| {
+        let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), printed), "{src}: stderr: {stderr}");
         let refusal =
             format!("may reach the `?` at {place}, which stands in place of code not written yet");
         assert!(stderr.contains(&refusal), "{src}: stderr: {stderr}");
+    };
+    for (src, printed, place) in cases {
+        refused(&src, printed, place);
+    }
+    // Prose after the `?`, on its line or the next, is no line of the run.
+    for (call, at) in [
+        ("same_line()", "2:5"),
+        ("own_line()", "5:5"),
+        ("in_arm(true)", "10:9"),
+        ("after_if(true)", "17:12"),
+        ("deferred()", "20:5"),
+        ("k 2", "27:9"),
+        ("pt.f()", "34:9"),
+    ] {
+        let src = format!("import file «{prose}», print «a», print «{{{call}}}»");
+        refused(&src, "a\n", &format!("{prose}:{at}"));
     }
 }
 
