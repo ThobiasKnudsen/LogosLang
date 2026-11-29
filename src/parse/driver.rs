@@ -1243,8 +1243,8 @@ impl<'a> Parser<'a> {
             let Some((connective, a, b)) = (unsafe { group::members(types, side) }) else {
                 continue;
             };
-            let a = self.over_member(logos_constructor, written, tape, -1..=1, k, a)?;
-            let b = self.over_member(logos_constructor, written, tape, -1..=1, k, b)?;
+            let (a, _) = self.over_member(logos_constructor, written, tape, -1..=1, k, a)?;
+            let (b, _) = self.over_member(logos_constructor, written, tape, -1..=1, k, b)?;
             let joined = group::join(self.rt.store, types, connective, a, b)?;
             tape.reduce_here(joined);
             return Ok(Some(Constructed::Placed));
@@ -1273,9 +1273,17 @@ impl<'a> Parser<'a> {
         let Some((connective, a, b)) = (unsafe { group::members(self.types, value) }) else {
             return Ok(None);
         };
-        let a = self.over_member(construct, id, tape, -2..=0, -2, a)?;
-        let b = self.over_member(construct, id, tape, -2..=0, -2, b)?;
-        let joined = group::join(self.rt.store, self.types, connective, a, b)?;
+        let mut asked = [a, b];
+        for member in &mut asked {
+            let (built, standing) = self.over_member(construct, id, tape, -2..=0, -2, *member)?;
+            // A word that took no `is` asked nothing, as over one value.
+            if standing > 1 {
+                let right = tape.at(0).map_or(self.cx.pos, |c| c.start);
+                return Err(self.fail_at(right, ParseError::IsNotTaken));
+            }
+            *member = built;
+        }
+        let joined = group::join(self.rt.store, self.types, connective, asked[0], asked[1])?;
         tape.reduce_left(2, joined);
         Ok(Some(Constructed::Placed))
     }
@@ -1295,7 +1303,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The node `construct` builds for `id` over the cells `window` of `tape` around the center,
-    /// the one at `k` replaced by `member`, one member of a group there.
+    /// the one at `k` replaced by `member`, one member of a group there, and how many of the
+    /// window's cells stand after it, its own among them.
     fn over_member(
         &mut self,
         construct: ConstructFn,
@@ -1304,7 +1313,7 @@ impl<'a> Parser<'a> {
         window: std::ops::RangeInclusive<isize>,
         k: isize,
         member: DyadPtr,
-    ) -> Result<DyadPtr, ParseError> {
+    ) -> Result<(DyadPtr, usize), ParseError> {
         let mut over = ParsingTape::new();
         let center = -*window.start();
         for i in window {
@@ -1316,9 +1325,15 @@ impl<'a> Parser<'a> {
         }
         over.set_cursor(center as usize);
         let start = over.at(0).map_or(self.cx.pos, |c| c.start);
+        // What runs in the node built here runs in the one `tape`'s cell becomes, which the line
+        // notes once that is built.
+        let runs = self.cx.open.last().map(|o| o.runs.clone());
         self.run_ctor(construct, id, &mut over, self.cx.discovering)?;
+        if let (Some(runs), Some(open)) = (runs, self.cx.open.last_mut()) {
+            open.runs = runs;
+        }
         match over.at(0) {
-            Some(c) if c.constructed => Ok(c.dyad),
+            Some(c) if c.constructed => Ok((c.dyad, over.len())),
             _ => {
                 self.cx.pos = start;
                 Err(ParseError::CellLeftUnconstructed(Box::new(

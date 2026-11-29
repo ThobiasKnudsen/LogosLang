@@ -389,6 +389,37 @@ pub(crate) unsafe fn reads_folded_field(types: &Core, node: DyadPtr) -> bool {
     !record.is_null() && record != pointee && meta::is_record_type(record)
 }
 
+/// The binding of the field a dereference reads folded into it, `p@.a` or `p@.a.b`, found by its
+/// byte in the record its pointer points at; null where no field of that type lies there.
+///
+/// # Safety
+/// `node` must be a deref node from `build_deref`.
+pub(crate) unsafe fn folded_field(types: &Core, node: DyadPtr) -> DyadPtr {
+    let (ptr, pointee, offset) = deref_parts(node);
+    let target = super::read::output_type(types, ptr);
+    if target.is_null() || !super::numtype::is_pointer_type(target) {
+        return std::ptr::null_mut();
+    }
+    let (mut record, mut offset) = (super::numtype::pointee_of(target), offset as usize);
+    while !record.is_null() && meta::is_record_type(record) {
+        let bindings = super::array::items(meta::record_field_bindings_of(record));
+        let mut within = None;
+        for ((field, at), &binding) in super::instance::field_offsets(types, record).zip(bindings) {
+            let ty = super::hole::type_in(field);
+            if at == offset && ty == pointee {
+                return binding;
+            }
+            let inner = super::gate::under(ty);
+            if at <= offset && meta::is_record_type(inner) && within.is_none_or(|(a, _)| at >= a) {
+                within = Some((at, inner));
+            }
+        }
+        let Some((at, inner)) = within else { break };
+        (record, offset) = (inner, offset - at);
+    }
+    std::ptr::null_mut()
+}
+
 /// The type of `place` with its gates, what `&place` points at: the marks
 /// [`super::gate::marked_type`] reads of `name`, the name `place` was read from, or else of
 /// `place`; its type with no gate where those mark another type.

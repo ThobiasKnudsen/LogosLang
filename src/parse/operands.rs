@@ -136,6 +136,7 @@ impl<'a> Parser<'a> {
             use crate::identities::meta::prec;
             rank == prec::ONE_RANK || rank > prec::POINTER_TYPE
         };
+        // The attribute words by a list, stand-in for #286.
         let attribute = |c: &Cell| {
             let id = self.cell_identity(c);
             self.is_gate_word(id) || id == self.types.offset

@@ -18223,6 +18223,15 @@ fn is_asks_the_collection_s_own_parse() {
         ),
         ("x := (i32 or bool) is number, x".to_owned(), "true\n"),
         (format!("{PRIME}, print «{{(7 or 8) is prime}} {{(7 and 8) is prime}}»"), "true false\n"),
+        (
+            "print «{(i32 or bool or i64) is number} {((i32 or bool) or i64) is number} \
+             {(i32 or (bool or i64)) is number} {(@i32 or bool or i64) is pointer} \
+             {((bool or string) and i64) is number}»"
+                .to_owned(),
+            "true true true true false\n",
+        ),
+        ("x := ((i32 or bool) and i64) is number, x".to_owned(), "true\n"),
+        ("if (i32 or bool or i64) is number ( print «y» ) else ( print «n» )".to_owned(), "y\n"),
     ];
     for compile in ["", "f.compile(), "] {
         cases.push((
@@ -18232,8 +18241,8 @@ fn is_asks_the_collection_s_own_parse() {
         let both = if compile.is_empty() { "" } else { "f.compile(), g.compile(), " };
         cases.push((
             format!(
-                "f := fn () -> bool ( (i32 or bool) is number ), \
-                 g := fn () -> bool ( (i32 and bool) is number ), {both}print «{{f()}} {{g()}}»"
+                "f := fn () -> bool ( (i32 or bool or i64) is number ), \
+                 g := fn () -> bool ( ((bool or string) and i64) is number ), {both}print «{{f()}} {{g()}}»"
             ),
             "true false\n",
         ));
@@ -18261,11 +18270,22 @@ fn is_asks_the_collection_s_own_parse() {
 
 /// A value right of `is` whose own parse does not take `is` checks nothing, and is refused where
 /// it is written (›`x is c` is membership‹ [[R281]]): a type with no parse, a number, a type with
-/// a member `contains`; a right side known only at run is that error.
+/// a member `contains`, a bracket, over one value or a group alike; a right side known only at run
+/// is that error.
 #[test]
 fn is_refuses_what_is_no_collection() {
-    let counts = "counts := type ( contains := pub static fn (n := u64 ?) -> bool ( true ) )";
-    for src in ["i32 is bool", "i32 is 5", &format!("{counts}, 7 is counts")] {
+    let counts = "counts := type ( contains := pub static fn (n := u64 ?) -> bool ( true ) ), \
+                  7 is counts";
+    let refused = [
+        "i32 is bool",
+        "i32 is 5",
+        counts,
+        "print «{i32 is (number)}»",
+        "x := (i32 or bool) is bool, 0",
+        "print «{(i32 or bool) is 5}»",
+        "print «{(i32 or bool) is (number)}»",
+    ];
+    for src in refused {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}");
         assert!(
@@ -18373,8 +18393,30 @@ fn is_reads_the_marks_of_every_value() {
             "true false false\n",
         ),
         ("o := type ( e := pub static type i32 ), o.e 3".to_owned(), "3\n"),
+        (
+            "pt := type ( a := pub mut i32 ?, b := pub i32 ? ), v := mut pt(1, 2), p := &v, \
+             print «{v.a is mut} {p@.a is mut} {p@.a is pub} {p@.b is mut}», p@.a = 5, v.a"
+                .to_owned(),
+            "true true true false\n5\n",
+        ),
+        (
+            "in := type ( x := pub i32 ?, y := pub mut i32 ? ), \
+             out := type ( k := pub i64 ?, i := pub mut in ? ), v := mut out(1, in(2, 3)), p := &v, \
+             print «{p@.i.y is mut} {p@.i.x is mut} {p@.k is mut}»"
+                .to_owned(),
+            "true false false\n",
+        ),
     ];
     for compile in ["", "f.compile(), g.compile(), pt.m.compile(), "] {
+        let fg = if compile.is_empty() { "" } else { "f.compile(), g.compile(), " };
+        cases.push((
+            format!(
+                "pt := type ( a := pub mut i32 ?, b := pub i32 ? ), v := mut pt(1, 2), p := &v, \
+                 f := fn (r := @ mut pt ?) -> bool ( r@.a is mut and not r@.b is mut ), \
+                 g := fn (r := mut pt ?) -> bool ( r.a is mut ), {fg}print «{{f(p)}} {{g(v)}}»"
+            ),
+            "true true\n",
+        ));
         cases.push((
             format!(
                 "pt := type ( a := mut i32 ?, b := i32 ?, \
@@ -18387,4 +18429,60 @@ fn is_reads_the_marks_of_every_value() {
         ));
     }
     assert_runs(&cases);
+}
+
+/// A value of a `lossy` type converts with loss wherever it is read, through a pointer, as a
+/// field through a pointer and as a field bare in its type's function too (›A type's `parse`
+/// decides what converts into it; unwritten, a value converts only into a type that holds it
+/// exactly‹ [[R155]]), on both tiers; a value with no `lossy` still converts only exactly.
+#[test]
+fn a_lossy_value_converts_with_loss_however_it_is_read() {
+    let mut cases = vec![
+        ("x := lossy i64 300, p := &x, n := u8 p@, n".to_owned(), "44\n"),
+        (
+            "pt := type ( a := pub lossy i64 ?, b := pub i64 ? ), v := pt(300, 300), p := &v, \
+             n := u8 p@.a, m := u8 v.a, print «{n} {m}»"
+                .to_owned(),
+            "44 44\n",
+        ),
+    ];
+    for compile in ["", "f.compile(), pt.k.compile(), "] {
+        cases.push((
+            format!(
+                "x := lossy i64 300, f := fn (r := @ lossy i64 ?) -> u8 ( n := u8 r@, n ), \
+                 pt := type ( a := lossy i64 ?, k := static pub fn () -> u8 ( n := u8 a, n ) ), \
+                 v := pt(300), {compile}print «{{f(&x)}} {{v.k()}}»"
+            ),
+            "44 44\n",
+        ));
+    }
+    assert_runs(&cases);
+    let (code, _, stderr) = run_line("x := i64 300, p := &x, n := u8 p@, n");
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("these types do not match"), "stderr: {stderr}");
+}
+
+/// Inside a parse, a tape read lands in a place of a number type as the number its line holds,
+/// however the place takes it: a typed declaration, a conversion with loss, a field a call fills,
+/// an `if` arm (›A tape read checked against a number type reads as that number‹ [[R229]]); a line
+/// that holds no such number is the checked error where the parse runs.
+#[test]
+fn a_tape_read_lands_as_the_number_its_line_holds() {
+    let parse = |line: &str, after: &str| {
+        format!(
+            "pt := type ( a := pub i32 ? ), p := type ( parse_rank := static pub 50, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {line}, tape.remove(-1), \
+             tape[0] = i32 1, tape.is_constructed[0] = true ) ), y := {after} p, 0"
+        )
+    };
+    let cases = [
+        (parse("x := i32 tape[-1], print «{x + 1}»", "3"), "4\n0\n"),
+        (parse("x := i32 lossy (tape[-1]), print «{x}»", "3"), "3\n0\n"),
+        (parse("v := pt(tape[-1]), print «{v.a}»", "3"), "3\n0\n"),
+        (parse("x := if true ( i32 tape[-1] ) else ( i32 0 ), print «{x}»", "3"), "3\n0\n"),
+    ];
+    assert_runs(&cases);
+    let (code, _, stderr) = run_line(&parse("x := i32 tape[-1], print «{x}»", "«a»"));
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("it holds no literal or constant of it"), "stderr: {stderr}");
 }
