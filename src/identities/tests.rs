@@ -500,6 +500,42 @@ fn parses_a_record_with_typed_fields() {
     assert_eq!(inner.resolve(&trie, "y").unwrap().identity, fy);
 }
 
+/// Every type keeps its `size_bytes` in its record, written where the type is built, and a place
+/// of the type takes what the record keeps (›`.size_bytes` is a `u64`‹ [[R282]]).
+#[test]
+fn every_type_keeps_its_size_bytes_where_it_is_built() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+
+    let pt = {
+        let mut p =
+            Parser::new("type (a := u8 ?, b := f64 ?)", &mut store, &mut trie, &core, scopes);
+        p.parse_expression().unwrap()
+    };
+    // SAFETY: each node is a type node of `core` or the record type just parsed, no value of
+    // which is laid out.
+    unsafe {
+        for (t, bytes) in [
+            (core.numtypes[NumType::U8 as usize], Some(1)),
+            (core.i32_, Some(4)),
+            (core.void_, Some(0)),
+            (core.rational, Some(16)),
+            (core.type_, Some(8)),
+            (core.dyad_, Some(8)),
+            (core.string_, Some(8)),
+            (core.eq, Some(0)),
+            (core.if_, None),
+            (pt, Some(16)),
+        ] {
+            assert_eq!(meta::size_bytes_of(t), bytes);
+        }
+        meta::keep_size_bytes(pt, 24);
+        assert_eq!(meta::record_size_of(pt), 24);
+        assert_eq!(read::place_layout(&core, pt).map(|(_, width)| width), Some(24));
+    }
+}
+
 #[test]
 fn every_new_name_says_its_type() {
     for src in [
