@@ -1498,6 +1498,147 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
     assert!(stderr.contains("give different types"), "stderr: {stderr}");
 }
 
+/// A `:=` line's `.type` is `:=`, one identity whether written or read off a line (›A `:=`
+/// node's fields are `lhs` and `rhs`‹ [[R274]], ›`.gives` reads the type a node gives when it
+/// runs, on any node; `.type` stays the node's own type‹ [[R387]]): inside a parse, at top level
+/// or reached from a `fn` on both tiers, two declaration lines share it and a `print` line has
+/// another, and outside one a declaration reached by path reads the same and reads as `:=`.
+#[test]
+fn a_declaration_lines_type_is_the_declaration_identity() {
+    let mk = |reads: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( print «{reads}», \
+             tape.is_constructed[0] = true, tape.remove(1) ) )"
+        )
+    };
+    let lines = "a := i32 1, b := a + 1, c := a + 2";
+    let all = mk("{tape[1].dyads[0].type == tape[1].dyads[1].type} \
+                  {tape[1].dyads[0].type == tape[1].dyads[2].type} {void == tape[1].dyads[0].type} \
+                  {tape[1].dyads[0].gives == void}");
+    let mut cases = vec![
+        (format!("{all}, x := mk ( a := pub i32 ?, b := pub u8 ?, print «hi» ), 0"), "true false false true\n0\n"),
+        (
+            format!(
+                "{lines}, t := type b:start.type, \
+                 print «{{b:start.type == c:start.type}} {{void == c:start.type}} {{t == c:start.type}}»"
+            ),
+            "true false true\n",
+        ),
+        (format!("{lines}, print «{{b:start.type.arity}} {{b:start.type.roles[0]}}»"), "4 lhs\n"),
+        (":=.arity".to_owned(), "4\n"),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!(
+                "{lines}, f := fn () -> bool ( b:start.type == c:start.type and void != c:start.type ), \
+                 {compile}f()"
+            ),
+            "true\n",
+        ));
+    }
+    assert_runs(&cases);
+    let two =
+        mk("{tape[1].dyads[0].type == tape[1].dyads[1].type} {void == tape[1].dyads[0].type}");
+    let from_fn =
+        format!("{two}, f := fn () -> i32 ( x := mk ( a := pub i32 ?, b := pub u8 ?, print «hi» ), 5 ), f()");
+    assert_both_tiers(&[(&from_fn, "true false\n5")]);
+    assert_refused(&[(
+        "a := i32 1, a:start.type := 5",
+        "1:20: error: `.` cannot stand left of `:=`",
+    )]);
+}
+
+/// Only the `:=` written there declares: a name, a member, a call or a line's `.type` that holds
+/// `:=` stands as that value (›A tape node is a pointer to the binding the trie resolved‹
+/// [[R246]]). It compares from either side, is passed, returned, held again, freed and moved,
+/// plain, `mut`, `static`, `pub`, imported, a file's member or local to a `fn` on both tiers, and
+/// declares no name, field, parameter, category or spelling.
+#[test]
+fn a_value_that_holds_the_declaration_identity_stands_as_that_value() {
+    let a = "a := i32 1";
+    let u = "a := i32 1, u := type a:start.type";
+    let import = "import file «tests/fixtures/holds_declare.logos»";
+    let mut runs = vec![
+        (
+            format!("{a}, b := a + 1, c := a + 2, t := type b:start.type, print «{{c:start.type == t}}»"),
+            "true\n",
+        ),
+        (format!("{u}, print «{{void == u}} {{a:start.type != u}} {{u == a:start.type}}»"), "false false true\n"),
+        (format!("{u}, if u == a:start.type ( print «decl» ) else ( print «other» )"), "decl\n"),
+        (format!("{u}, if a:start.type == u ( print «decl» ) else ( print «other» )"), "decl\n"),
+        (format!("{u}, true and u == a:start.type"), "true\n"),
+        (format!("{u}, f := fn (t := type ?) -> bool ( t == a:start.type ), f(u)"), "true\n"),
+        (format!("{u}, (u) == a:start.type"), "true\n"),
+        (format!("{u}, w := type u, w == u"), "true\n"),
+        (format!("{u}, w := mut type i32, w = u, w == a:start.type"), "true\n"),
+        (format!("{u}, g := fn () -> type ( return u ), g() == a:start.type"), "true\n"),
+        (format!("{a}, u := static type a:start.type, a:start.type == u"), "true\n"),
+        (format!("{a}, u := pub type a:start.type, a:start.type == u"), "true\n"),
+        (format!("{a}, u := mut type a:start.type, print «{{a:start.type == u}} {{u == a:start.type}}»"), "true true\n"),
+        (
+            format!(
+                "{a}, k := type a:start.type, \
+                 s := type ( same := static pub fn (x := type ?) -> bool ( k == x ) ), s.same(a:start.type)"
+            ),
+            "true\n",
+        ),
+        (format!("{import}, b := i32 2, print «{{b:start.type == u}} {{u == b:start.type}}»"), "true true\n"),
+        (
+            "m := logos file «tests/fixtures/holds_declare.logos», b := i32 2, \
+             print «{m.u == b:start.type} {b:start.type == m.u}»"
+                .to_owned(),
+            "true true\n",
+        ),
+        (format!("{u}, free u, 0"), "0\n"),
+        (format!("{u}, free u, u := i32 3, u"), "3\n"),
+        (format!("{u}, defer free u, 0"), "0\n"),
+        (format!("{import}, free u, 0"), "0\n"),
+    ];
+    for compile in ["", "f.compile(), "] {
+        for body in [
+            format!("{u}, f := fn () -> bool ( a:start.type == u )"),
+            format!("{a}, f := fn () -> bool ( u := type a:start.type, a:start.type == u )"),
+            format!("{a}, f := fn () -> bool ( u := mut type a:start.type, a:start.type == u )"),
+        ] {
+            runs.push((format!("{body}, {compile}f()"), "true\n"));
+        }
+        let freed =
+            format!("{a}, f := fn () -> i32 ( u := type a:start.type, free u, 1 ), {compile}f()");
+        runs.push((freed, "1\n"));
+    }
+    assert_runs(&runs);
+    let unknown_n = [
+        format!("{u}, n u i32 5, n"),
+        format!("{a}, u := static type a:start.type, n u i32 5, n"),
+        format!("{a}, u := pub type a:start.type, n u i32 5, n"),
+        format!("{a}, u := mut type a:start.type, n u i32 5, n"),
+        format!("{import}, n u i32 5, n"),
+        format!("{a}, n a:start.type i32 5, n"),
+        format!("{u}, n (u) i32 5, n"),
+        format!("{a}, o := type ( e := static pub type a:start.type ), n o.e i32 5, n"),
+        format!("{a}, p := {{ d := pub type a:start.type }}, n p.d i32 5, n"),
+        format!("{a}, mk := fn () -> type ( a:start.type ), n mk() i32 5, n"),
+        format!("{u}, f := fn () -> i32 ( n u i32 5, n ), f()"),
+        format!("{u}, f := fn () -> i32 ( n u i32 5, n ), f.compile(), f()"),
+    ];
+    let others = [
+        (format!("{u}, pt := type ( x u pub i32 ? ), v := pt(4), v.x"), "unknown name `x`"),
+        (format!("{u}, f := fn (p u i32 ?) -> i32 ( p + 1 ), f(2)"), "a name needs a type"),
+        (format!("{u}, lex «@!» u i32 5, @!"), "expected one expression, found more"),
+        (format!("{u}, error.p u «p», 0"), "this read does not fit the node's type"),
+        // What `move` of any type held in a name gives, `d := type if, v := move d`.
+        (
+            format!("{u}, v := move u, v == a:start.type"),
+            "1:42: error: declarations of non-numeric types",
+        ),
+    ];
+    let refused = unknown_n.iter().map(|src| (src.as_str(), "unknown name `n`"));
+    assert_refused(
+        &refused.chain(others.iter().map(|(src, e)| (src.as_str(), *e))).collect::<Vec<_>>(),
+    );
+}
+
 #[test]
 fn a_tape_read_checked_against_a_number_type_reads_as_that_number() {
     let q = |ty: &str, body: &str| {

@@ -139,6 +139,10 @@ pub struct Core {
     pub for_: DyadPtr,
     pub return_: DyadPtr,
     pub declare_: DyadPtr,
+    /// The binding the trie resolves `:=` to: a node pointing at it is the `:=` written there,
+    /// the one that declares, where a name or a value that holds `:=` stands as that value (›A
+    /// tape node is a pointer to the binding the trie resolved‹ [[R246]]).
+    pub declare_binding: DyadPtr,
     pub compile_: DyadPtr,
     /// `rational_number`, the numeric literal's type.
     pub rational: DyadPtr,
@@ -257,7 +261,6 @@ pub struct Core {
     pub at_: DyadPtr,
     /// The constructor leaf every pointer type carries: a written conversion, `@i32 &a`.
     pub pointer_ctor: DyadPtr,
-    pub declare_tok: DyadPtr,
     pub ops: ops::OpLeaves,
     pub lower: LowerTable,
 }
@@ -401,7 +404,7 @@ impl Core {
         let (open_, close_) = paren::register(&mut cx);
         let (return_, return_leaf) = return_mod::register(&mut cx, &callables);
         op_leaves.return_ = return_leaf;
-        let (declare_, declare_leaf, declare_tok) = declare::register(&mut cx, &callables);
+        let (declare_, declare_leaf, declare_binding) = declare::register(&mut cx, &callables);
         op_leaves.declare_ = declare_leaf;
         let gate::GateIds {
             words: [pub_, mut_, static_, lossy],
@@ -588,6 +591,7 @@ impl Core {
             for_,
             return_,
             declare_,
+            declare_binding,
             compile_,
             rational,
             string_,
@@ -668,7 +672,6 @@ impl Core {
             dot_,
             at_,
             pointer_ctor,
-            declare_tok,
             ops: op_leaves,
             lower,
         };

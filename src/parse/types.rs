@@ -924,7 +924,7 @@ impl<'a> Parser<'a> {
                 self.cx.pos = start;
                 return Err(ParseError::UnionMemberTag);
             }
-            if matches!(self.peek_token(), Some((id, _)) if id == self.types.declare_tok) {
+            if matches!(self.peek_token(), Some((id, _)) if id == self.types.declare_) {
                 self.refuse_unnamed(name, fresh, start)?;
             }
             let word = self.cx.scopes.resolve(self.trie, name).ok().map(|r| r.identity);
@@ -954,7 +954,7 @@ impl<'a> Parser<'a> {
             // stand-in for Question 358
             if relaxed
                 && name == LEX_RANK
-                && matches!(self.peek_token(), Some((id, _)) if id == self.types.declare_tok)
+                && matches!(self.peek_token(), Some((id, _)) if id == self.types.declare_)
             {
                 self.cx.pos = start;
                 return Err(ParseError::LexRankDeclared);
@@ -963,7 +963,7 @@ impl<'a> Parser<'a> {
                 if assigns {
                     return Err(self.slot_filled(kind, start));
                 }
-                if !self.consume_token(self.types.declare_tok) {
+                if !self.consume_token(self.types.declare_) {
                     self.cx.pos = start;
                     return Err(ParseError::TypeBodyLine);
                 }
@@ -973,7 +973,7 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
-            if !self.consume_token(self.types.declare_tok) {
+            if !self.consume_token(self.types.declare_) {
                 // A bare field name stands alone on its line; `x = 5` in a type body is refused
                 // whatever `x` names (›Slot words are known only inside a type body‹ [[R220]]).
                 let alone = self.at_close()

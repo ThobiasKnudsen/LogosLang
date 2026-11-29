@@ -183,7 +183,6 @@ fn known_word(t: &Core, id: DyadPtr) -> bool {
             t.open_curly_,
             t.close_curly_,
             t.sep_,
-            t.declare_tok,
             t.declare_,
             t.dot_,
             t.unknown,
