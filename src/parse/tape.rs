@@ -20,9 +20,8 @@ pub struct Cell {
     /// exit from the enclosing function‹ [[R207]]).
     stands_for: DyadPtr,
     pub constructed: bool,
-    /// The constructed cell is the group a `(` landed, so the identity to its
-    /// left may claim it (`X (…)` is X's decision); goes when the seed stops
-    /// unwrapping a one-expression group to its expression.
+    /// The constructed cell is the group a `(` landed, so the identity to its left may claim it
+    /// (`X (…)` is X's decision), also once the pass has run it and its node is the value it gave.
     pub bracket: bool,
     /// One past the closer of a bracket paired and not built: the word that takes it builds it
     /// (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).

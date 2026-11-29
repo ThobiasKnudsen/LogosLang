@@ -1041,11 +1041,22 @@ pub(crate) unsafe fn type_read_key(types: &Core, read: DyadPtr) -> Option<(DyadP
     cell_key(types, read)
 }
 
+/// The value the cell or line a read names holds: a bracket of one line holds its line's (›A
+/// scope's value is what it evaluates to, and `return` is an optional early exit from the
+/// enclosing function‹ [[R207]]).
+///
+/// # Safety
+/// As [`read_target`].
+unsafe fn value_target(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, RunError> {
+    let read = read_target(rt, ops)?;
+    Ok(super::scope::value_node(rt.types(), read))
+}
+
 /// Checked again here: a tape edited between the check and this read may hold another cell.
 fn run_cell_value(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
-        let cell = read_target(rt, dyad::value(node) as *const DyadPtr)?;
+        let cell = value_target(rt, dyad::value(node) as *const DyadPtr)?;
         // A gated type, `mut i32`, is a type (›Gates are type nodes: `x := mut i32 5`; the record
         // holds no gates‹ [[R381]]).
         if dyad::ty(super::gate::under(cell)) == rt.types().type_ {
@@ -1111,7 +1122,7 @@ fn run_cell_number(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let cell = read_target(rt, ops)?;
+        let cell = value_target(rt, ops)?;
         constant_value(rt.types(), cell, *ops.add(3))
     }
 }
@@ -1135,7 +1146,7 @@ fn run_cell_node(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let cell = read_target(rt, ops)?;
+        let cell = value_target(rt, ops)?;
         let ty = *ops.add(3);
         if super::node_output(rt.types(), cell) != Some(ty) {
             return Err(RunError::CellNotANode);
@@ -1184,7 +1195,7 @@ fn run_cell_into(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let mut line = read_target(rt, ops)?;
+        let mut line = value_target(rt, ops)?;
         let ty = *ops.add(3);
         if !super::meta::is_node_valued(ty, rt.types().fn_type) {
             if let Some((from, carry)) = made_value(rt.types(), line, ty) {

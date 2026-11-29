@@ -1967,7 +1967,7 @@ impl<'a> Parser<'a> {
             if crate::identities::hole::type_in(field) == types.type_ {
                 continue;
             }
-            let slot = types.through(*slots.add(i));
+            let slot = crate::identities::scope::value_node(types, *slots.add(i));
             let comptime = match read_kind(types, slot) {
                 Read::Scalar(_) | Read::Rational => !types.is_storage(slot),
                 // A literal handed on by `rational_number`, or into a rational field.

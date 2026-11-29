@@ -2444,10 +2444,12 @@ impl<'a> Parser<'a> {
         }
         let used =
             matches!(value, BlockValue::Used | BlockValue::Body | BlockValue::Condition) && own;
-        // One line, and nothing for the end to run: the line stands as itself, so a `.` reads
-        // the line's node (›`x.type` reads the type word of the node a name or an expression
-        // stands for‹ [[R279]]), and what it holds to its end the line the block stands in
-        // holds, unless that line runs it again.
+        // One line, and nothing for the end to run: the line stands for the block's value, so a
+        // `.` reads the line's node (›`x.type` reads the type word of the node a name or an
+        // expression stands for‹ [[R279]]), and what it holds to its end the line the block
+        // stands in holds, unless that line runs it again. The group a `(` landed is still the
+        // scope, which a taker of the bracket reads (›A scope's value is what it evaluates to,
+        // and `return` is an optional early exit from the enclosing function‹ [[R207]]).
         let ends_run = closed.exit.iter().any(ExitItem::held_somewhere);
         let lends = value == BlockValue::Used && own;
         if values > 0 && exprs.len() == 1 && !ends_run && (closed.held.is_empty() || lends) {
@@ -2456,11 +2458,16 @@ impl<'a> Parser<'a> {
             }
             let line = tail.map(|(cell, _)| cell).filter(|c| c.value() == exprs[0]);
             // SAFETY: `exprs` are reduced dyads from the store.
-            let cell = line.unwrap_or_else(|| unsafe { Cell::built(exprs[0]) });
+            let line = line.unwrap_or_else(|| unsafe { Cell::built(exprs[0]) });
             if used {
-                self.hand_on_block(cell.value(), handed);
+                self.hand_on_block(line.value(), handed);
             }
-            return Ok((scope, cell.grouped(cell.value())));
+            if !cell {
+                return Ok((scope, line));
+            }
+            // SAFETY: `scope` was minted by `open_scope` above, is unaliased and holds one line.
+            unsafe { crate::identities::scope::fill_as_line(self.types, scope) };
+            return Ok((scope, line.grouped(scope)));
         }
         let exit: Vec<DyadPtr> =
             closed.exit.iter().map(|h| h.build(self.rt.store, self.types)).collect();

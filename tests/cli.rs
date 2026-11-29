@@ -549,7 +549,9 @@ fn a_parse_reads_a_member_of_the_node_its_tape_holds() {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
     }
-    // A line of a bracket, and the node left of the parse.
+    // A line of a bracket, and the bracket left of the parse, which reaches it as its scope
+    // (›A scope's value is what it evaluates to, and `return` is an optional early exit from the
+    // enclosing function‹ [[R207]]).
     for (src, printed) in [
         (
             "q := type ( parse_rank := static pub fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( \
@@ -559,9 +561,9 @@ fn a_parse_reads_a_member_of_the_node_its_tape_holds() {
         ),
         (
             "p := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
-             print «{tape[-1].lhs} {tape[-1].output_type}», tape.remove(-1), tape[0] = i32 1, \
-             tape.is_constructed[0] = true ) ), x := i32 3, (x + 2) p",
-            "3 i32\n1\n",
+             print «{tape[-1].dyads[0].lhs} {tape[-1].output_type} {tape[-1].type == scope}», \
+             tape.remove(-1), tape[0] = i32 1, tape.is_constructed[0] = true ) ), x := i32 3, (x + 2) p",
+            "3 i32 true\n1\n",
         ),
     ] {
         let (code, stdout, stderr) = run_line(src);
@@ -727,9 +729,11 @@ fn a_relation_node_s_attributes_are_read_from_logos() {
     }
 }
 
-/// A parse that takes a type to its right by `tape[1].type == type` takes a marked type as the type
+/// A parse that takes a type to its right by `tape[1].gives == type` takes a marked type as the type
 /// it marks (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding
-/// holds none‹ [[R381]]): `wrap (mut i32)` holds an `i32` its value can write.
+/// holds none‹ [[R381]]): `wrap (mut i32)` holds an `i32` its value can write. The bracket reaches
+/// the parse as its scope, whose `.type` is `scope` (›A scope's value is what it evaluates to, and
+/// `return` is an optional early exit from the enclosing function‹ [[R207]]).
 #[test]
 fn a_chooser_takes_a_marked_type_as_a_type() {
     let wrap = "import file «./tests/fixtures/wrap.logos»";
@@ -763,17 +767,28 @@ fn a_parse_reads_a_static_member_through_the_node_its_tape_holds() {
     let statics = "output_type := pub static type i32, k := pub static i32 7, \
                    f := pub static fn () -> i32 ( 9 )";
     for (src, printed) in [
-        (format!("{}, x := i32 3, (q x) p", static_reader(statics, "tape[-1].lhs")), "3\n1\n"),
-        (format!("{}, x := i32 3, (q x) p", static_reader(statics, "tape[-1].k")), "7\n1\n"),
+        (format!("{}, x := i32 3, q x p", static_reader(statics, "tape[-1].lhs")), "3\n1\n"),
+        (format!("{}, x := i32 3, q x p", static_reader(statics, "tape[-1].k")), "7\n1\n"),
+        (
+            format!("{}, x := i32 3, q x p", static_reader(statics, "tape[-1].output_type")),
+            "i32\n1\n",
+        ),
+        (format!("{}, x := i32 3, q x p", static_reader(statics, "tape[-1].f()")), "9\n1\n"),
+        // A bracket reaches the parse as its scope (›A scope's value is what it evaluates to, and
+        // `return` is an optional early exit from the enclosing function‹ [[R207]]): its line is
+        // read through `dyads`, and its `output_type` is its line's.
+        (
+            format!("{}, x := i32 3, (q x) p", static_reader(statics, "tape[-1].dyads[0].lhs")),
+            "3\n1\n",
+        ),
         (
             format!("{}, x := i32 3, (q x) p", static_reader(statics, "tape[-1].output_type")),
             "i32\n1\n",
         ),
-        (format!("{}, x := i32 3, (q x) p", static_reader(statics, "tape[-1].f()")), "9\n1\n"),
         // The parse runs where its line is parsed, on either tier.
         (
             format!(
-                "{}, x := i32 3, f := fn () -> i32 ( (q x) p ), f.compile(), f()",
+                "{}, x := i32 3, f := fn () -> i32 ( q x p ), f.compile(), f()",
                 static_reader(statics, "tape[-1].k")
             ),
             "7\n1\n",
@@ -811,7 +826,7 @@ fn a_parse_reads_a_static_member_through_the_node_its_tape_holds() {
     // The member's own gate decides, through a node as through the type.
     let hidden = "output_type := pub static type i32, k := static i32 7";
     for src in [
-        format!("{}, x := i32 3, (q x) p", static_reader(hidden, "tape[-1].k")),
+        format!("{}, x := i32 3, q x p", static_reader(hidden, "tape[-1].k")),
         format!("{}, m.k", static_reader(hidden, "0")),
     ] {
         let (code, _, stderr) = run_line(&src);
@@ -1350,29 +1365,35 @@ fn a_word_an_operation_starts_finds_the_operation_no_side_of_it() {
 /// A parse written in Logos reads its tape in the frame of the call whose line it parses, not in
 /// its own: `tape[k].type` of a `dyad` entry of a `{ … }` declared in a `fn` body is the type of
 /// the node the entry holds (›`x.type` reads the type word of the node a name or an expression
-/// stands for‹ [[R279]]), as it is at the top level, and the parse's own local reads its own frame
-/// again after.
+/// stands for‹ [[R279]]), as it is at the top level, and `.gives` of a bracket holding the entry is
+/// that type too; the parse's own local reads its own frame again after.
 #[test]
 fn a_parse_written_in_logos_reads_a_local_of_the_call_whose_line_it_parses() {
-    let parse = |k: &str, at: &str| {
+    let parse = |k: &str, at: &str, read: &str| {
         format!(
-            "{k} := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( n := i32 40, print «{{tape[{at}].type}} {{n}}», \
+            "{k} := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( n := i32 40, print «{{tape[{at}].{read}}} {{n}}», \
              tape.remove({at}), tape[0] = i32 1, tape.is_constructed[0] = true ) )"
         )
     };
     let entry = "m := { d := pub dyad (i64, 3) }";
     for (src, out) in [
-        (format!("{}, f := fn () -> i32 ( {entry}, m.d k ), f()", parse("k", "-1")), "i64 40\n1\n"),
         (
-            format!("{}, f := fn () -> i32 ( {entry}, (m.d) k ), f()", parse("k", "-1")),
+            format!("{}, f := fn () -> i32 ( {entry}, m.d k ), f()", parse("k", "-1", "type")),
             "i64 40\n1\n",
         ),
-        (format!("{}, {entry}, m.d k", parse("k", "-1")), "i64 40\n1\n"),
-        (format!("{}, f := fn () -> i32 ( {entry}, j m.d ), f()", parse("j", "1")), "i64 40\n1\n"),
+        (
+            format!("{}, f := fn () -> i32 ( {entry}, (m.d) k ), f()", parse("k", "-1", "gives")),
+            "i64 40\n1\n",
+        ),
+        (format!("{}, {entry}, m.d k", parse("k", "-1", "type")), "i64 40\n1\n"),
+        (
+            format!("{}, f := fn () -> i32 ( {entry}, j m.d ), f()", parse("j", "1", "type")),
+            "i64 40\n1\n",
+        ),
         (
             format!(
                 "{}, g := fn () -> i32 ( f := fn () -> i32 ( {entry}, m.d k ), f() + 1 ), g()",
-                parse("k", "-1")
+                parse("k", "-1", "type")
             ),
             "i64 40\n2\n",
         ),
@@ -1385,9 +1406,11 @@ fn a_parse_written_in_logos_reads_a_local_of_the_call_whose_line_it_parses() {
 /// What gives no value is the reader's to decide (›A `tape[k]` read past the lexed frontier lexes
 /// on demand for every constructor‹ [[R231]]): to a parse written in Logos a side that gives
 /// nothing gives `void`, while its own type stays its node's (›`.gives` reads the type a node
-/// gives when it runs, on any node; `.type` stays the node's own type‹ [[R387]]), a spelling no
-/// live name has is an `unknown_name`, and a dead name is refused wherever the parse reads it,
-/// `tape[k]` too.
+/// gives when it runs, on any node; `.type` stays the node's own type‹ [[R387]]), a bracket's
+/// `scope` and its line's `if` (›A scope's value is what it evaluates to, and `return` is an
+/// optional early exit from the enclosing function‹ [[R207]]), a
+/// spelling no live name has is an `unknown_name`, and a dead name is refused wherever the parse
+/// reads it, `tape[k]` too.
 #[test]
 fn a_parse_written_in_logos_decides_what_a_side_that_gives_no_value_is() {
     let k = |body: &str, operand: &str| {
@@ -1401,7 +1424,8 @@ fn a_parse_written_in_logos_decides_what_a_side_that_gives_no_value_is() {
     for (operand, read, t) in [
         ("(print «a»)", "gives", "void"),
         ("(if c (i32 1))", "gives", "void"),
-        ("(if c (i32 1))", "type", "if"),
+        ("(if c (i32 1))", "type", "scope"),
+        ("(if c (i32 1))", "dyads[0].type", "if"),
         ("zz", "type", "unknown_name"),
     ] {
         let (code, stdout, stderr) = run_line(&k(&read_is(read, t), operand));
@@ -1449,8 +1473,11 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
     let mut cases = vec![
         (after(&both("i32", "i32"), "(x + 2)"), "false true\n0\n"),
         (after("{tape[-1].output_type == i32}", "(x + 2)"), "true\n0\n"),
-        (after("{tape[-1].type.output_type == i32}", "(x + 2)"), "true\n0\n"),
-        (after(&both("if", "i32"), "(if c (x) else (i32 2))"), "true true\n0\n"),
+        // A bracket reaches the parse as its scope, and its line through `dyads` (›Every `( )` is
+        // a scope that produces a value‹ [[R207]]).
+        (after("{tape[-1].dyads[0].type.output_type == i32}", "(x + 2)"), "true\n0\n"),
+        (after(&both("scope", "i32"), "(if c (x) else (i32 2))"), "true true\n0\n"),
+        (after("{tape[-1].dyads[0].type == if}", "(if c (x) else (i32 2))"), "true\n0\n"),
         (after(&both("scope", "i32"), "( print «a», x )"), "true true\n0\n"),
         (after(&both("scope", "void"), "( print «a», print «b» )"), "true true\n0\n"),
         (after("{tape[-1].output_type == i32}", "( print «a», x )"), "true\n0\n"),
@@ -1478,7 +1505,7 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
                 tape[0] = i32 1, tape.is_constructed[0] = true ) ), x := i32 3";
     for compile in ["", "f.compile(), "] {
         cases.push((
-            format!("{made}, f := fn () -> i32 ( (q x) p ), {compile}f()"),
+            format!("{made}, f := fn () -> i32 ( q x p ), {compile}f()"),
             "true true true\n1\n",
         ));
         cases.push((
@@ -1502,6 +1529,63 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
     let (code, _, stderr) = run_line(&after("{tape[-1].gives}", "( if c (i32 1), i64 2 )"));
     assert_eq!(code, Some(1), "stderr: {stderr}");
     assert!(stderr.contains("give different types"), "stderr: {stderr}");
+}
+
+/// A bracket of one line reaches a parse as its scope, as a bracket of more lines does, and a
+/// scope's `output_type` is what its last line gives (›A scope's value is what it evaluates to,
+/// and `return` is an optional early exit from the enclosing function‹ [[R207]]); a reader of the
+/// bracket's value still reads its line, so `(x + i32 1).type` is `+`'s mint and `(7) + i32 1` is
+/// `8`, on both tiers.
+#[test]
+fn a_bracket_of_one_line_reaches_a_parse_as_its_scope() {
+    let ch = "ch := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+              parse := static pub fn (tape := parsing_tape) -> void! ( print «{tape[1].type == scope} \
+              {tape[1].dyads.size} {tape[1].dyads[0].lhs:name}», tape.remove(1), tape.is_constructed[0] = true ) )";
+    let v = "v := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
+             print «{tape[-1].type == scope} {tape[-1].output_type == i32} {tape[-1].gives == i32} \
+             {tape[-1].dyads.size}», tape.remove(-1), tape[0] = i32 0, tape.is_constructed[0] = true ) )";
+    let values = "x := (2 + 3), y := ((9)), z := mut (i32), z = 4";
+    let mut cases = vec![
+        (format!("{ch}, c := type ch ( a := pub i32 ? )"), "true 1 a\n"),
+        (format!("{ch}, c := type ch ( a := i32, b := i32 )"), "true 2 a\n"),
+        (
+            "n := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( print «{tape[1].dyads.size}», \
+             tape.remove(1), tape.is_constructed[0] = true ) ), c := type n ( 5 )"
+                .into(),
+            "1\n",
+        ),
+        (format!("x := i32 3, {v}, y := (x + i32 1) v, 0"), "true true true 1\n0\n"),
+        (
+            "x := i32 3, print «{(x + i32 1).type == i32} {(x + i32 1).output_type == i32}»".into(),
+            "false true\n",
+        ),
+        (format!("{values}, print «{{x}} {{y}} {{z}} {{(7) + i32 1}}»"), "5 9 4 8\n"),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!("{ch}, f := fn () -> i32 ( c := type ch ( a := pub i32 ? ), 1 ), {compile}f()"),
+            "true 1 a\n1\n",
+        ));
+        cases.push((
+            format!("x := i32 3, {v}, f := fn () -> i32 ( y := (x + i32 1) v, 0 ), {compile}f()"),
+            "true true true 1\n0\n",
+        ));
+        cases.push((
+            format!(
+                "f := fn () -> i32 ( {values}, x + y + z + ((7) + i32 1) ), {compile}print «{{f()}}»"
+            ),
+            "26\n",
+        ));
+        cases.push((
+            format!(
+                "f := fn () -> bool ( x := i32 3, (x + i32 1).type != i32 and \
+                 (x + i32 1).output_type == i32 ), {compile}f()"
+            ),
+            "true\n",
+        ));
+    }
+    assert_runs(&cases);
 }
 
 #[test]
@@ -3338,7 +3422,7 @@ fn an_integer_lies_inside_a_float_that_holds_every_value_of_it() {
 #[test]
 fn a_line_checked_against_a_float_reads_as_that_float() {
     let q = "q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
-             if (not tape[1].type ⊆ f64) (abort «not within f64»), \
+             if (not tape[1].gives ⊆ f64) (abort «not within f64»), \
              print «{tape[1] + 0.5}», tape.remove(1), tape[0] = i32 1, tape.is_constructed[0] = true ) )";
     let out = logos().args([&format!("{q}, q (i32 3)")]).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
@@ -4275,7 +4359,7 @@ fn a_pointer_s_right_side_is_built_by_its_own_constructors() {
 #[test]
 fn a_parse_body_checks_that_an_index_type_fits_the_size_type() {
     let q = "q := type ( size := static u64 0, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
-             if (not tape[1].type ⊆ tape[0].size.type) \
+             if (not tape[1].gives ⊆ tape[0].size.type) \
              (abort «the index type is not within the size type»), \
              tape.remove(1), tape[0] = i32 1, tape.is_constructed[0] = true ) )";
     let out = logos().args([&format!("{q}, q (u32 3)")]).output().unwrap();
