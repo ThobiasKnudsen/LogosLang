@@ -706,7 +706,7 @@ impl<'a> Parser<'a> {
         let Some(ty) = tape::cell_key(types, read).and_then(|k| self.narrowed_to(k)) else {
             return read;
         };
-        if ty == types.type_ {
+        if crate::identities::gate::nodes_are_types(types, ty) {
             tape::build_cell_value(self.rt.store, types, read)
         } else if crate::identities::meta::is_node_valued(ty, types.fn_type) {
             tape::build_cell_node(self.rt.store, types, read, ty)
@@ -1272,7 +1272,7 @@ impl<'a> Parser<'a> {
         // The gates the value's own gate words wrote are the name's (›Gates are type nodes:
         // `x := mut i32 5`; the record holds no gates‹ [[R381]]); the value lands without them.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        let (value, gates) = unsafe { crate::identities::gate::value_parts(self.types, cell.dyad) }
+        let (value, gates) = unsafe { crate::identities::gate::value_parts(cell.dyad) }
             .unwrap_or((cell.dyad, held_gates));
         // SAFETY: `gates` came from this store.
         let written =
@@ -1308,7 +1308,7 @@ impl<'a> Parser<'a> {
         // A type a line computes, gated: the place is made of the type, with both sets of gates.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
         let (value, written) =
-            unsafe { gate::value_parts(self.types, cell.dyad) }.unwrap_or((cell.dyad, Gates::NONE));
+            unsafe { gate::value_parts(cell.dyad) }.unwrap_or((cell.dyad, Gates::NONE));
         let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
         let Some((place, own)) = place else { return Ok(cell) };
         let field = self.in_field_line();
@@ -1376,8 +1376,8 @@ impl<'a> Parser<'a> {
         let types = self.types;
         // The gates a gate word put on a type a place holds join the type's own.
         // SAFETY: `value` is a reduced dyad from the store.
-        let (value, gates) = unsafe { crate::identities::gate::value_parts(types, value) }
-            .unwrap_or((value, Gates::NONE));
+        let (value, gates) =
+            unsafe { crate::identities::gate::value_parts(value) }.unwrap_or((value, Gates::NONE));
         // SAFETY: `value` is a reduced dyad from the store, and `type` a type node.
         let landed = unsafe { crate::identities::land(self.rt.store, types, value, types.type_) }
             .map_err(|e| self.fail_at(operand.start, e))?;
@@ -1606,7 +1606,7 @@ impl<'a> Parser<'a> {
             // line does not wait for it: stand-in for #292.
             let ty = self.type_known_now(ty)?;
             // A gated type gives a node of the type it gates, gated as `mut i32 5` is.
-            let (ty, gates) = crate::identities::gate::parts(types, ty);
+            let (ty, gates) = crate::identities::gate::parts(ty);
             let node =
                 crate::identities::dyad_place::build_of_type(self.rt.store, types, ty, value)?;
             // The node holds the value, and ends it with itself.
@@ -1691,7 +1691,7 @@ impl<'a> Parser<'a> {
         let types = self.types;
         // SAFETY: `t` is a type node from the store.
         unsafe {
-            let (under, gates) = crate::identities::gate::parts(types, t);
+            let (under, gates) = crate::identities::gate::parts(t);
             if crate::identities::meta::is_record_type(under)
                 && !crate::identities::meta::run_body_of(under).is_null()
             {

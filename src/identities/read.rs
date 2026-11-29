@@ -150,7 +150,7 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
                     | meta::CALLABLE_TAG
                     | meta::CONVENTION_TAG
                     | meta::TOKEN_TAG
-                    | meta::GATE_TAG
+                    | meta::RELATION_TAG
             ));
             Read::Opaque
         }
@@ -182,7 +182,7 @@ pub unsafe fn output_type(types: &Core, node: DyadPtr) -> DyadPtr {
 pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
     use crate::parse::FN_OUTPUT;
     let node = crate::binding::through(types, node);
-    if super::gate::is_value(types, node) {
+    if super::gate::is_value(node) {
         return dyad::ty(node);
     }
     let node = types.through(node);
@@ -262,7 +262,8 @@ pub(crate) unsafe fn gives(
 
 /// The type word of the node `node` is, as `.type` reads it (›`x.type` reads the type word of the
 /// node a name or an expression stands for‹ [[R279]]): an operation's mint, an `if`'s `if`, a
-/// bracket's kind; a value's own type with its gate node, and a call's the type it returns.
+/// bracket's kind, `relation` for a relation node; a value's own type with its relation node, and
+/// a call's the type it returns.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -271,10 +272,21 @@ pub(crate) unsafe fn own_type(types: &Core, node: DyadPtr) -> DyadPtr {
     if let Some(bracket) = super::tape::bracket_kind(types, node) {
         return bracket;
     }
-    match operator_node(types, node) {
-        Some(node) => dyad::ty(node),
-        None => given_type(types, node),
+    own_word(types, node).unwrap_or_else(|| given_type(types, node))
+}
+
+/// The type word `.type` reads of a node that stands as itself: an operation's mint, and
+/// `relation` for a relation node, a type that is also a relation (›A type's attributes are one
+/// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]). `None` for a node
+/// `.type` reads as the type of the value it gives.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn own_word(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    if super::gate::is_node(node) {
+        return Some(dyad::ty(node));
     }
+    operator_node(types, node).map(|node| dyad::ty(node))
 }
 
 /// The operation `node` is, read as its node, reached through the copy that carries its record
