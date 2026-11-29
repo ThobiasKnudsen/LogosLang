@@ -145,6 +145,7 @@ fn construct(
         p.note_receiver_write(target);
     }
     p.note_write(node, &place);
+    p.note_place_write(&place);
     tape.place(node);
     Ok(crate::parse::Constructed::Placed)
 }

@@ -137,7 +137,7 @@ impl<'a> Parser<'a> {
     pub(super) fn own_field(&self, cell: &Cell, next: Option<DyadPtr>) -> Result<bool, ParseError> {
         let types = self.types;
         let binding = cell.binding(types);
-        if cell.constructed || binding.is_null() || next == Some(types.declare_tok) {
+        if cell.constructed || binding.is_null() || next == Some(types.declare_) {
             return Ok(false);
         }
         let identity = cell.identity(types);
@@ -892,7 +892,7 @@ impl<'a> Parser<'a> {
                 // name of a function or a type is.
                 if let Some(member) = self.file_member(node, name) {
                     let member = member.inspect_err(|_| self.cx.pos = nstart)?;
-                    let callee = self.types.through(member);
+                    let callee = self.stands_for(member, self.types.through(member));
                     let bracket = tape.at(2).filter(|c| c.is_bracket()).copied();
                     let Some(bracket) = bracket.filter(|_| self.is_identity_node(callee)) else {
                         return Ok((member, 0));
@@ -1630,6 +1630,7 @@ impl<'a> Parser<'a> {
                         && read_kind(types, place) == Read::Container(types.type_) =>
                 {
                     self.check_capture(node)?;
+                    self.hear_address(place);
                     let at_dyad = crate::identities::pointer::at_dyad(self.rt.store, types);
                     let held = crate::identities::pointer::build_address(
                         self.rt.store,
@@ -1691,6 +1692,7 @@ impl<'a> Parser<'a> {
         pointee: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         self.check_capture(node)?;
+        self.hear_address(place);
         let types = self.types;
         Ok(crate::identities::pointer::build_address(
             self.rt.store,
@@ -2258,6 +2260,7 @@ impl<'a> Parser<'a> {
         };
         self.read_gate(binding)?;
         self.cx.member_path = vec![binding];
+        self.note_outer_read(binding);
         // The name, as a bare name stands for its value, so what reads its marks finds them.
         Ok(Some(if binding.is_null() { identity } else { binding }))
     }
@@ -2304,7 +2307,11 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `logos` must be a valid dyad from the store.
-    unsafe fn static_member_of(&self, logos: DyadPtr, name: &str) -> Option<(DyadPtr, DyadPtr)> {
+    pub(super) unsafe fn static_member_of(
+        &self,
+        logos: DyadPtr,
+        name: &str,
+    ) -> Option<(DyadPtr, DyadPtr)> {
         use crate::identities::meta;
         if !meta::is_record_type(logos) {
             return None;

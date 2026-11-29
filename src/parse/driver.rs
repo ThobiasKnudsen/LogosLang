@@ -324,8 +324,8 @@ impl<'a> Parser<'a> {
             return false;
         }
         match side {
-            Some(c) => !c.constructed && self.cell_identity(c) == self.types.declare_tok,
-            None => self.peek_token().is_some_and(|(next, _)| next == self.types.declare_tok),
+            Some(c) => self.is_written_declare(c),
+            None => self.peek_token().is_some_and(|(next, _)| next == self.types.declare_),
         }
     }
 
@@ -763,6 +763,8 @@ impl<'a> Parser<'a> {
                     self.cx.pos = cell.start;
                     return Err(e);
                 }
+                // SAFETY: as above.
+                unsafe { self.note_call_effect(callee) };
             }
             let ran = self.run_type_where_built(tape)?.is_some();
             if ran {
@@ -1341,8 +1343,8 @@ impl<'a> Parser<'a> {
         // operand, which it reads as written (›How a Logos constructor builds its node‹ [[R362]]).
         let from = tape.at(-1).or(tape.at(0)).map_or(self.cx.pos, |c| c.start);
         self.run_first(tape, from)?;
-        // Its run is a call: a use of every outer name its body reads.
-        if let Err(e) = self.check_call_reads(f) {
+        // Its run is a call here: a use of every outer name its body reads.
+        if let Err(e) = self.check_reads_now(f) {
             if let Some(c) = tape.at(0) {
                 self.cx.pos = c.start;
             }
