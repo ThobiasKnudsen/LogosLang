@@ -221,8 +221,8 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
     }
 }
 
-/// The error value's native type: the address of a block of an array value's three words, which
-/// error.logos's `hops` keeps too, so a place of either holds the same word. `array`, which
+/// The error value's native type: the address of a block of a static array's two words, `ptr`
+/// then `size`, which error.logos's `hops` keeps too, so a place of either holds the same word. `array`, which
 /// `hops` is built from, has `parse` bodies that give `void!`, whose `err` is the error value, so
 /// the native type is made before any file is read and the `T!`s made before error.logos is
 /// read hold it (›A dependency cycle among core identities is broken with native versions
@@ -231,7 +231,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
 pub(super) fn native(store: &mut Store, core: &Core) -> ErrorIds {
     let scope = super::scope::mint(store, core.scope, std::ptr::null_mut());
     let none = super::array::build(store, core.array_, &[]);
-    let extent = super::array::EXTENT;
+    let extent = super::array::STATIC_EXTENT;
     let (rank, assoc, parse) = (meta::prec::APPLY, crate::parse::Assoc::Left, core.derived_parse);
     let record = meta::record_layout(store, scope, none, none, extent, scope, rank, assoc, parse);
     let block = store.alloc_head(core.type_, record);
@@ -572,7 +572,7 @@ mod tests {
             let block = numtype::pointee_of(native);
             assert_eq!(meta::record_size_of(block), meta::record_size_of(hops));
             assert_eq!(meta::record_align_of(block), meta::record_align_of(hops));
-            let words = [("ptr", array::PTR), ("size", array::SIZE), ("capacity", array::CAPACITY)];
+            let words = [("ptr", array::PTR), ("size", array::SIZE)];
             let laid: Vec<(String, usize)> = array::items(meta::record_field_bindings_of(hops))
                 .iter()
                 .map(|&b| (Binding::spelling(b), super::super::instance::field_byte(&core, b)))

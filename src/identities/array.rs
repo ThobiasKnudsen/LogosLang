@@ -1,11 +1,10 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! `array`: every array value is three words, `[ptr | size | capacity]`, the elements' run, how
-//! many it holds and how many it has room for (›An array expression is a node of `array`, and its
-//! run makes the value‹ [[R224]]). identities/array.logos lays its values out so, and this file is
-//! where Rust does: the seed's array of `dyad@`, whose node holds the three words as its value, and
-//! any node that keeps an array among its own words, which grows it with [`push_at`].
+//! `array`: where Rust lays out an array's words (›An array expression is a node of `array`, and
+//! its run makes the value‹ [[R224]]). A static array is `[ptr | size]`; a growing one adds
+//! `capacity`, so every reader here reads either form. The seed's own arrays of `dyad@` are the
+//! growing form, each node holding the three words as its value, and only they grow.
 
 use crate::dyad::DyadPtr;
 use crate::store::Store;
@@ -13,15 +12,17 @@ use crate::store::Store;
 use super::{meta, Cx};
 use crate::dyad;
 
-/// Byte offset of the pointer to the elements.
+/// Byte offset of the pointer to the elements, in either form.
 pub(crate) const PTR: usize = 0;
-/// Byte offset of how many elements the array holds.
+/// Byte offset of how many elements the array holds, in either form.
 pub(crate) const SIZE: usize = 8;
-/// Byte offset of how many elements its run has room for.
-pub(crate) const CAPACITY: usize = 16;
-/// What an array value takes: its three words.
-pub(crate) const EXTENT: meta::Extent = meta::Extent { size_bytes: 24, align: 8 };
-/// The room a run that is full is grown to at least.
+/// Byte offset of how many elements the run has room for, in the growing form only.
+const CAPACITY: usize = 16;
+/// A static array's two words.
+pub(crate) const STATIC_EXTENT: meta::Extent = meta::Extent { size_bytes: 16, align: 8 };
+/// A growing array's three words.
+const GROWING_EXTENT: meta::Extent = meta::Extent { size_bytes: 24, align: 8 };
+/// The room a growing array's first run has.
 const FIRST_ROOM: u64 = 4;
 
 pub(super) fn register(cx: &mut Cx) -> DyadPtr {
@@ -29,10 +30,10 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
     cx.store.alloc_head(cx.type_, record)
 }
 
-/// A new array of `items`, its room exactly theirs.
+/// A new array of `items` in the growing form, its room exactly theirs.
 pub(crate) fn build(store: &mut Store, array_: DyadPtr, items: &[DyadPtr]) -> DyadPtr {
     let data = store.alloc_operands(items);
-    let mut value = [0u8; EXTENT.size_bytes as usize];
+    let mut value = [0u8; GROWING_EXTENT.size_bytes as usize];
     let count = items.len() as u64;
     for (at, word) in [(PTR, data as u64), (SIZE, count), (CAPACITY, count)] {
         value[at..at + 8].copy_from_slice(&word.to_ne_bytes());
@@ -41,24 +42,22 @@ pub(crate) fn build(store: &mut Store, array_: DyadPtr, items: &[DyadPtr]) -> Dy
 }
 
 /// Appends `item` to the array node `node`, in place, so whoever holds it sees the new size.
+/// When `size` has reached `capacity`, the elements move to a run of twice the room, or of
+/// [`FIRST_ROOM`] from none; the store keeps the old run, as it keeps every node. Only a node of
+/// the seed's array type is of the growing form, so any other node is refused.
 ///
 /// # Safety
-/// As [`push_at`], over the node's value.
+/// `node` must be a dyad from the store; `item` too.
 pub(crate) unsafe fn push(store: &mut Store, node: DyadPtr, item: DyadPtr) {
-    push_at(store, dyad::value(node), item);
-}
-
-/// Appends `item` to the array whose three words start at `at`, in place. When `size` has
-/// reached `capacity`, the elements move to a run of twice the room, at least [`FIRST_ROOM`]; the
-/// store keeps the old run, as it keeps every node.
-///
-/// # Safety
-/// `at` must hold an array's three words as this file lays them out, its run of `dyad@`s from
-/// the store.
-pub(crate) unsafe fn push_at(store: &mut Store, at: *mut u8, item: DyadPtr) {
+    assert_eq!(
+        meta::kind_of(dyad::ty(node)),
+        Some(meta::ARRAY_TAG),
+        "only a growing array is pushed onto"
+    );
+    let at = dyad::value(node);
     let (size, capacity) = (word(at, SIZE), word(at, CAPACITY));
     let data = if size == capacity {
-        let room = (capacity * 2).max(FIRST_ROOM);
+        let room = if capacity == 0 { FIRST_ROOM } else { capacity * 2 };
         let mut grown = vec![std::ptr::null_mut(); room as usize];
         grown[..size as usize].copy_from_slice(items_at(at));
         let grown = store.alloc_operands(&grown) as *mut DyadPtr;
@@ -98,10 +97,10 @@ pub(crate) unsafe fn items<'a>(node: DyadPtr) -> &'a [DyadPtr] {
     items_at(dyad::value(node))
 }
 
-/// The elements of the array whose three words start at `at`.
+/// The elements of the array whose words start at `at`, in either form.
 ///
 /// # Safety
-/// As [`push_at`]; the store must outlive the returned slice.
+/// `at` must hold an array's words, its run of `dyad@`s outliving the returned slice.
 pub(crate) unsafe fn items_at<'a>(at: *const u8) -> &'a [DyadPtr] {
     let size = word(at, SIZE) as usize;
     if size == 0 {
@@ -111,7 +110,7 @@ pub(crate) unsafe fn items_at<'a>(at: *const u8) -> &'a [DyadPtr] {
 }
 
 /// # Safety
-/// `at` must hold an array's three words.
+/// `at` must hold an array's words, of a form that has the one at `offset`.
 unsafe fn word(at: *const u8, offset: usize) -> u64 {
     std::ptr::read_unaligned(at.add(offset) as *const u64)
 }
@@ -195,5 +194,45 @@ mod tests {
             assert_eq!(word(at, PTR), run);
             assert_eq!(items(node), [e[0], e[5]]);
         }
+    }
+
+    #[test]
+    fn a_full_run_of_one_grows_to_two() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        let e = elements(&core);
+        let node = build(&mut store, core.array_, &e[..1]);
+        // SAFETY: as above.
+        unsafe {
+            push(&mut store, node, e[1]);
+            assert_eq!(word(dyad::value(node), CAPACITY), 2);
+            assert_eq!(items(node), &e[..2]);
+        }
+    }
+
+    #[test]
+    fn the_readers_read_a_static_array_s_two_words() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        let e = elements(&core);
+        let mut words = [0u8; STATIC_EXTENT.size_bytes as usize];
+        // SAFETY: `words` is a static array's two words, its run `e`, which outlives the read.
+        unsafe {
+            set(words.as_mut_ptr(), PTR, e.as_ptr() as u64);
+            set(words.as_mut_ptr(), SIZE, e.len() as u64);
+            assert_eq!(items_at(words.as_ptr()), e);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "only a growing array is pushed onto")]
+    fn a_node_of_no_growing_array_is_refused() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        // SAFETY: both are nodes of the store, and `push` turns the first away before it writes.
+        unsafe { push(&mut store, core.scope, core.void_) };
     }
 }

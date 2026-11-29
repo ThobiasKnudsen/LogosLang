@@ -37,7 +37,6 @@ passed := fn (below := hops ?, location := @dyad ?) -> hops (
     p := (alloc count of mut hop ?).value,
     w := p + 0,
     longer.ptr = move p,
-    longer.capacity = count,
     for hop_at in 0..below.size (
         (w + hop_at)@ = below[hop_at],
         longer.size = hop_at + 1

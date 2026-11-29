@@ -5897,30 +5897,22 @@ fn a_field_of_an_array_is_written_only_through_a_mut_name() {
     assert_eq!((code, stdout.trim()), (Some(0), "2"), "stderr: {stderr}");
 }
 
-/// ›An array expression is a node of `array`, and its run makes the value‹ [[R224]]: a value
-/// holds `capacity` beside `ptr` and `size`, and a copy or an error value keeps it.
+/// ›An array expression is a node of `array`, and its run makes the value‹ [[R224]]: an array
+/// not marked `mut` in front is static, its value `ptr` and `size` with no `capacity`.
 #[test]
-fn an_array_value_holds_its_capacity_beside_its_size() {
+fn a_static_array_holds_its_size_and_no_capacity() {
     let arrays = "import file «./identities/array.logos», ";
-    let copied = "f := fn (n := i32 ?) -> u64 ( a := array i32 [n, 2, 3], b := a, b.capacity * 10 + a.size ), ";
-    let raised =
-        "error.e := «e», f := fn () -> i32! ( error.e «x» ), g := fn () -> i32! ( try f() ), ";
     for (src, printed) in [
-        (format!("{arrays}a := array i32 [1, 2, 3], print «{{a.size}} {{a.capacity}} {{a[2]}}»"), "3 3 3"),
-        (format!("{arrays}x := mut array i32 [1, 2], x = [3, 4, 5], print «{{x.size}} {{x.capacity}} {{x[2]}}»"), "3 3 5"),
-        (
-            format!("{arrays}a := array (array i32) [[1, 2], [3]], b := a, print «{{b[1].capacity}} {{b.capacity}} {{b[0][1]}}»"),
-            "1 2 2",
-        ),
-        (format!("{arrays}{copied}print «{{f(7)}}»"), "33"),
-        (format!("{arrays}{copied}f.compile(), print «{{f(7)}}»"), "33"),
-        (format!("{raised}r := f(), print «{{r.err.size}} {{r.err.capacity}}»"), "1 1"),
-        (format!("{raised}r := g(), print «{{r.err.size}} {{r.err.capacity}}»"), "2 2"),
-        (format!("{raised}f.compile(), g.compile(), r := g(), print «{{r.err.size}} {{r.err.capacity}}»"), "2 2"),
+        (format!("{arrays}t := type array i32, print «{{t.size_bytes}}»"), "16"),
+        ("hops := type error, print «{hops.size_bytes}»".to_string(), "16"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.trim()), (Some(0), printed), "{src}: stderr: {stderr}");
     }
+    let read = format!("{arrays}a := array i32 [1, 2, 3], a.capacity");
+    let (code, _, stderr) = run_line(&read);
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("unknown name `capacity`"), "stderr: {stderr}");
 }
 
 #[test]
