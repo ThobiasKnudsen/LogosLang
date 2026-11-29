@@ -17200,21 +17200,43 @@ fn a_place_keeps_one_mint_on_both_tiers() {
 }
 
 /// R383's rules (2) and (3): a writable `static` is never shared, so a type that holds one is
-/// found by no other build, and a body is the same only where it is written, so one `type ( … )`
+/// new at every reach, and a body is the same only where it is written, so one `type ( … )`
 /// built again is one type and the same text written twice is two. A `static` that holds a float
-/// keeps its type apart until a rule says how a float is minted.
+/// keeps its type from another place's until a rule says how a float is minted.
 #[test]
 fn a_writable_static_and_a_body_keep_types_apart() {
     let k = "k := fn (t := type ?) -> type ( t )";
     let body = "x := pub i32 ?, twice := pub static fn () -> i32 ( x * 2 )";
     let run = "x := pub i32 ?, run := static pub fn () -> void ( x + 1 )";
-    let mut cases = vec![(
-        format!(
-            "a := fn () -> type ( type ( n := pub static mut i32 0 ) ), {k}, c1 := type k(a()), \
-             c2 := type k(a()), c1.n = 1, print «{{c1 == c2}} {{c1.n}} {{c2.n}}»"
+    let mut_n = "type ( n := pub static mut i32 0 )";
+    let mut cases = vec![
+        (
+            format!(
+                "c1 := {mut_n}, c2 := {mut_n}, c1.n = 1, print «{{c1 == c2}} {{c1.n}} {{c2.n}}»"
+            ),
+            "false 1 0\n",
         ),
-        "false 1 0\n",
-    )];
+        (
+            format!(
+                "a := fn () -> type ( {mut_n} ), b := fn () -> type ( {mut_n} ), {k}, \
+                 c1 := type k(a()), c2 := type k(a()), c3 := type k(b()), c1.n = 1, \
+                 print «{{c1 == c2}} {{c1 == c3}} {{c1.n}} {{c2.n}} {{c3.n}}»"
+            ),
+            "false false 1 0 0\n",
+        ),
+        (
+            "for 0..3 ( t := type ( n := static pub mut i32 0 ), t.n = t.n + 1, print «{t.n}» )"
+                .to_string(),
+            "1\n1\n1\n",
+        ),
+        (
+            "mk := fn () -> type ( type ( inner := static pub type ( n := static pub mut i32 0 ), \
+             g := static pub i32 1 ) ), a := type mk(), a.inner.n = 5, b := type mk(), \
+             print «{a == b} {b.inner.n}»"
+                .to_string(),
+            "false 0\n",
+        ),
+    ];
     for compile in ["", "g.compile(), "] {
         for inside in [body, run] {
             cases.push((
@@ -17228,30 +17250,731 @@ fn a_writable_static_and_a_body_keep_types_apart() {
         cases.push((
             format!(
                 "a := fn () -> type ( type ( x := static f64 0.0 ) ), \
-                 g := fn () -> bool ( a() == a() ), {compile}g()"
+                 b := fn () -> type ( type ( x := static f64 0.0 ) ), \
+                 g := fn () -> bool ( a() == a() and a() != b() ), {compile}g()"
             ),
-            "false\n",
+            "true\n",
         ));
     }
     assert_runs(&cases);
 }
 
-/// A `static` line runs at each build, before the type is looked up, so a second build of one
-/// type runs it again; whether it should is open at [[R383]], and [[R297]] has the lines made at
-/// each build.
+/// The place a `type ( … )` is written, with the values of its reads that can change, finds the
+/// mint kept for them ([[R383]], [[R297]]): a `static` line with an effect runs at every reach,
+/// and the rest of the type is not built again. A `static` float, whose contents find no mint,
+/// shows the mint the place finds, on both tiers.
 #[test]
-fn a_static_line_runs_at_each_build_of_one_type() {
-    let src = |compile: &str| {
-        format!(
-            "bump := fn () -> i32 ( print «bump», 1 ), mk3 := fn (t := type ?) -> type ( \
-             type ( e := static type t, g := static bump() ) ), print «defined», \
-             same := fn () -> bool ( mk3(i32) == mk3(i32) ), {compile}print «{{same()}}»"
-        )
-    };
-    assert_runs(&[
-        (src(""), "defined\nbump\nbump\ntrue\n"),
-        (src("same.compile(), "), "defined\nbump\nbump\ntrue\n"),
-    ]);
+fn a_type_s_place_and_changing_reads_find_its_mint() {
+    let bump = "bump := fn () -> i32 ( print «bump», 1 )";
+    let arr = "arr := fn (t := type ?) -> type ( type ( v := pub t ?, k := static pub f64 0.5 ) )";
+    let mut cases = vec![
+        (
+            format!("{bump}, for 0..3 ( t := type ( g := static i32 bump() ), print «iter» )"),
+            "bump\niter\nbump\niter\nbump\niter\n",
+        ),
+        (
+            format!("{arr}, print «{{arr(i32) == arr(i32)}} {{arr(i32) == arr(f64)}}»"),
+            "true false\n",
+        ),
+    ];
+    for compile in [false, true] {
+        let tier = |f: &str| if compile { format!("{f}.compile(), ") } else { String::new() };
+        cases.push((
+            format!(
+                "{bump}, mk3 := fn (t := type ?) -> type ( \
+                 type ( e := static type t, g := static bump() ) ), print «defined», \
+                 same := fn () -> bool ( mk3(i32) == mk3(i32) ), {}print «{{same()}}»",
+                tier("same")
+            ),
+            "defined\nbump\nbump\ntrue\n",
+        ));
+        cases.push((
+            format!(
+                "{arr}, g := fn (t := type ?) -> bool ( arr(t) == arr(i32) ), \
+                 {}print «{{g(i32)}} {{g(f64)}}»",
+                tier("g")
+            ),
+            "true false\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
+/// Each build of a held `type ( … )` records what its construction reads and does as the parser
+/// reads it ([[R383]]): a call through a member, a member read through a call or a bracket, a
+/// function declared in the construction and called there, a range after `for`, a call that gives
+/// a record, a parameter read in a member's result type or in a `static` the member's name hides,
+/// a name a branch declares, and the arm of an `if` that a type decides. A reach finds only a
+/// build whose own reads hold their values, so a read that holds another type, or another arm
+/// taken, reads other names and is built anew; what a line with an effect reads joins the key, a
+/// called function's own writable `static` among them, so a reach whose counter has moved builds
+/// anew. What it cannot know until the code runs builds the type at every reach, as
+/// one with no key is: a called function with a line parsed only where it runs, a `free` that runs
+/// where a value ends, the address of a name that can change or of what a bracket gives, and a
+/// fixed name that holds a map. The tier is the called function's.
+#[test]
+fn a_type_s_build_records_what_its_construction_reads() {
+    let ab =
+        "m1 := mut i32 1, m2 := mut i32 10, A := type ( h := static pub fn () -> i32 ( m1 ) ), \
+              B := type ( h := static pub fn () -> i32 ( m2 ) )";
+    let reach = "a := type mk(A), b := type mk(B), m2 = 20, c := type mk(B), \
+                 print «{a.g} {b.g} {c.g}»";
+    let by_t = "mk := fn (t := type ?) -> type ( type ( g := static pub i32 t.h() ) )";
+    let uid = "uid := fn () -> i32 ( k := static mut i32 0, k = k + 1, print «uid {k}», k )";
+    let e1 = [
+        (format!("{ab}, {by_t}, {reach}"), "1 10 20\n"),
+        (
+            format!(
+                "{ab}, {by_t}, a := type mk(B), b := type mk(A), m1 = 2, c := type mk(A), \
+                 print «{{a.g}} {{b.g}} {{c.g}}»"
+            ),
+            "10 1 2\n",
+        ),
+        (
+            format!(
+                "A := type ( h := static pub fn () -> i32 ( 1 ) ), \
+                 B := type ( h := static pub fn () -> i32 ( print «B.h», 2 ) ), {by_t}, \
+                 a := type mk(A), b := type mk(B), c := type mk(B), print «{{a.g}} {{b.g}} {{c.g}}»"
+            ),
+            "B.h\nB.h\n1 2 2\n",
+        ),
+        (
+            "A := type ( set := static pub fn () -> i32 ( 1 ) ), c := mut i32 0, \
+             B := type ( set := static pub fn () -> i32 ( c = c + 1, 2 ) ), \
+             mk := fn (t := type ?) -> type ( type ( g := static pub i32 t.set() ) ), \
+             a := type mk(A), b := type mk(B), d := type mk(B), e := type mk(B), print «{c}»"
+                .to_string(),
+            "3\n",
+        ),
+        (
+            "A := type ( k := static pub mut i32 1 ), B := type ( k := static pub mut i32 10 ), \
+             mk := fn (t := type ?) -> type ( type ( g := static pub i32 t.k ) ), \
+             a := type mk(A), b := type mk(B), B.k = 20, c := type mk(B), \
+             print «{a.g} {b.g} {c.g}»"
+                .to_string(),
+            "1 10 20\n",
+        ),
+        (
+            format!(
+                "{ab}, tt := mut type A, mk := fn () -> type ( type ( g := static pub i32 tt.h() ) ), \
+                 a := type mk(), tt = B, b := type mk(), m2 = 20, c := type mk(), \
+                 print «{{a.g}} {{b.g}} {{c.g}}»"
+            ),
+            "1 10 20\n",
+        ),
+        (
+            "m1 := mut i32 1, m2 := mut i32 10, \
+             A := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m1 + x ) ), \
+             B := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m2 + x ) ), \
+             mk := fn (t := type ?) -> type ( type ( g := static pub i32 t(0).h() ) ), \
+             a := type mk(A), b := type mk(B), m2 = 20, c := type mk(B), \
+             print «{a.g} {b.g} {c.g}»"
+                .to_string(),
+            "1 10 20\n",
+        ),
+        (
+            format!(
+                "{ab}, sel := fn (n := i32 ?) -> type ( if n == 1 ( A ) else ( B ) ), \
+                 mk := fn (n := i32 ?) -> type ( type ( g := static pub i32 sel(n).h() ) ), \
+                 a := type mk(1), b := type mk(2), m2 = 20, c := type mk(2), \
+                 print «{{a.g}} {{b.g}} {{c.g}}»"
+            ),
+            "1 10 20\n",
+        ),
+        (
+            format!(
+                "{ab}, mk := fn (n := i32 ?) -> type ( type ( \
+                 tt := static pub type if n == 1 ( A ) else ( B ), g := static pub i32 tt.h() ) ), \
+                 a := type mk(1), b := type mk(2), m2 = 20, c := type mk(2), \
+                 print «{{a.g}} {{b.g}} {{c.g}}»"
+            ),
+            "1 10 20\n",
+        ),
+        (
+            format!(
+                "{ab}, mk := fn (t := type ?) -> type ( type ( al := static pub type t, \
+                 g := static pub i32 al.h() ) ), {reach}"
+            ),
+            "1 10 20\n",
+        ),
+        (
+            format!(
+                "{ab}, tt := mut type A, for i in 0..3 ( t := type ( g := static pub i32 tt.h() ), \
+                 print «{{t.g}}», tt = B, if i == 1 m2 = 20 )"
+            ),
+            "1\n10\n20\n",
+        ),
+    ];
+    let e2 = [
+        (
+            "m := mut i32 1, n := mut i32 5, mk := fn (t := type ?) -> type ( type ( \
+             g := static pub i32 if t == i32 ( m ) else ( n ) ) ), \
+             a := type mk(i32), b := type mk(f64), n = 6, c := type mk(f64), \
+             print «{a.g} {b.g} {c.g}»",
+            "1 5 6\n",
+        ),
+        (
+            "bump := fn () -> i32 ( print «bump», 2 ), mk := fn (t := type ?) -> type ( type ( \
+             g := static pub i32 if t == i32 ( 1 ) else ( bump() ) ) ), \
+             a := type mk(i32), b := type mk(f64), c := type mk(f64), print «{a.g} {b.g} {c.g}»",
+            "bump\nbump\n1 2 2\n",
+        ),
+        (
+            "m := mut i32 1, n2 := mut i32 5, \
+             sel := fn (n := i32 ?) -> type ( if n == 1 ( i32 ) else ( f64 ) ), \
+             mk := fn (n := i32 ?) -> type ( type ( \
+             g := static pub i32 if sel(n) == i32 ( m ) else ( n2 ) ) ), \
+             a := type mk(1), b := type mk(2), n2 = 6, c := type mk(2), print «{a.g} {b.g} {c.g}»",
+            "1 5 6\n",
+        ),
+    ];
+    let pick = "pick := fn () -> type ( k := static mut i32 0, k = 1 - k, \
+                if k == 1 ( i32 ) else ( f64 ) )";
+    let e3 = [
+        (
+            "pick := fn () -> type ( k := static mut i32 0, k = k + 1, \
+             if k % 2 == 1 ( i32 ) else ( f64 ) ), \
+             mk := fn () -> type ( type ( f := static pub f64 0.5, v := pub pick() ? ) ), \
+             a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
+             print «{a == b} {a == c} {b == d} {a.size_bytes} {b.size_bytes}»"
+                .to_string(),
+            "false false false 4 8\n",
+        ),
+        (
+            format!(
+                "{pick}, mk := fn () -> type ( type ( v := pub pick() ? ) ), \
+                 a := type mk(), b := type mk(), print «{{a == b}} {{a.size_bytes}} {{b.size_bytes}}»"
+            ),
+            "false 4 8\n",
+        ),
+        (
+            format!(
+                "{pick}, mk := fn () -> type ( type ( f := static pub f64 0.5, v := pub pick() ? ) ), \
+                 a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
+                 print «{{a == b}} {{a == c}} {{b == d}} {{a.size_bytes}} {{b.size_bytes}}»"
+            ),
+            "false true true 4 8\n",
+        ),
+        (
+            format!(
+                "{uid}, mk := fn () -> type ( type ( v := pub @(if uid() == 1 ( i32 ) else ( f64 )) ? ) ), \
+                 a := type mk(), b := type mk(), print «{{a == b}}»"
+            ),
+            "uid 1\nuid 2\nfalse\n",
+        ),
+        (
+            format!(
+                "{uid}, mk := fn () -> type ( type ( \
+                 h := static pub fn (a := (if uid() == 1 ( i32 ) else ( f64 )) ?) -> i32 ( 7 ) ) ), \
+                 a := type mk(), b := type mk(), print «{{a == b}}»"
+            ),
+            "uid 1\nuid 2\nfalse\n",
+        ),
+    ];
+    let mut cases = vec![
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( inner := static pub type ( \
+             h := static pub fn () -> i32 ( m ) ), g := static pub i32 inner.h() ) ), \
+             a := type mk(), m = 2, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "mk := fn () -> type ( type ( inner := static pub type ( \
+             h := static pub fn () -> i32 ( print «h», 1 ) ), g := static pub i32 inner.h() ) ), \
+             print «{mk() == mk()}»"
+                .to_string(),
+            "h\nh\ntrue\n",
+        ),
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( 7 ), \
+             inner := static pub type ( h := static pub fn () -> i32 ( m ), \
+             g := static pub i32 h() ) ) ), \
+             a := type mk(), m = 2, b := type mk(), print «{a.inner.g} {b.inner.g}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "n := mut i32 1, get := fn () -> i32 ( n ), \
+             f := fn (a := dyad ?) -> i32 ( y := i32 a + get(), y ), \
+             mk := fn () -> type ( type ( g := static pub i32 f(i32 4) ) ), \
+             p := type mk(), n = 2, q := type mk(), print «{p.g} {q.g}»"
+                .to_string(),
+            "5 6\n",
+        ),
+        (
+            "cfg := type ( bump := static pub fn () -> i32 ( print «bump», 1 ) ), \
+             f := fn (a := dyad ?) -> i32 ( y := i32 a + cfg.bump(), y ), \
+             mk := fn () -> type ( type ( g := static pub i32 f(i32 4) ) ), \
+             p := type mk(), q := type mk(), print «{p == q} {p.g}»"
+                .to_string(),
+            "bump\nbump\ntrue 5\n",
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &y ), \
+             y = y + d, t.p@ ), w := fn () -> i32 ( pad := i32 1, h(2) ), print «{h(1)} {w()}»"
+                .to_string(),
+            "6 7\n",
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &y ), \
+             t.p@ = 40 + d, y ), w := fn () -> i32 ( pad := i32 1, h(2) ), print «{h(1)} {w()}»"
+                .to_string(),
+            "41 42\n",
+        ),
+        (
+            "tab := hashmap i32 -> i32, tab[1] = 10, \
+             mk := fn () -> type ( type ( v := static pub i32 tab[1] ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), print «{a.v} {b.v}»"
+                .to_string(),
+            "10 20\n",
+        ),
+        (
+            "get := fn (t := hashmap i32 -> i32 ?) -> i32 ( t[1] ), \
+             tab := hashmap i32 -> i32, tab[1] = 10, \
+             mk := fn () -> type ( type ( v := static pub i32 get(tab) ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), print «{a.v} {b.v}»"
+                .to_string(),
+            "10 20\n",
+        ),
+        (
+            "mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             k := fn () -> i32 ( print «k», 1 ), k() ), g := static pub i32 h() ) ), \
+             print «{mk() == mk()}»"
+                .to_string(),
+            "k\nk\ntrue\n",
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &(y) ), \
+             y = y + d, t.p@ ), w := fn () -> i32 ( pad := i32 1, h(2) ), print «{h(1)} {w()}»"
+                .to_string(),
+            "6 7\n",
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &(y) ), \
+             t.p@ = 40 + d, y ), w := fn () -> i32 ( pad := i32 1, h(2) ), print «{h(1)} {w()}»"
+                .to_string(),
+            "41 42\n",
+        ),
+        (
+            "lo := mut i32 0, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             s := mut i32 0, for lo..3 ( s = 7 ), s ), g := static pub i32 h() ) ), \
+             a := type mk(), lo = 5, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "7 0\n",
+        ),
+        (
+            "P := type ( a := pub i32 ?, b := pub i32 ? ), \
+             f := fn () -> i32 ( k := fn () -> P ( print «k», P(1, 2) ), k().a ), \
+             for 0..2 ( t := type ( g := static pub i32 f() ), print «{t.g}» )"
+                .to_string(),
+            "k\n1\nk\n1\n",
+        ),
+        (
+            "mk := fn (n := i32 ?) -> type ( type ( n := static pub i32 n ) ), \
+             a := type mk(1), b := type mk(2), print «{a.n} {b.n}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "mk := fn (t := type ?) -> type ( type ( t := static pub type t, v := pub t ? ) ), \
+             a := type mk(i32), b := type mk(f64), print «{a == b} {a.t} {b.t}»"
+                .to_string(),
+            "false i32 f64\n",
+        ),
+        ("for i in 0..3 ( t := type ( i := static pub i32 i ), print «{t.i}» )".to_string(), "0\n1\n2\n"),
+        (
+            "e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 e ) ), \
+             a := type mk(), e = 1, b := type mk(), print «{a.e} {b.e}»"
+                .to_string(),
+            "9 1\n",
+        ),
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             m := i32 m, m ), g := static pub i32 h() ) ), \
+             a := type mk(), m = 2, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "i := mut i32 3, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             s := mut i32 0, for i in 0..(i) ( s = 7 ), s ), g := static pub i32 h() ) ), \
+             a := type mk(), i = 0, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "7 0\n",
+        ),
+        (
+            "x := mut i32 1, f := fn () -> i32 ( t := type ( x := static pub i32 x ), t.x ), \
+             mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+             a := type mk(), x = 2, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "mk := fn (t := type ?) -> type ( type ( v := pub i32 ?, \
+             h := static pub fn () -> (t) ( 7 ) ) ), a := type mk(i32), b := type mk(f64), \
+             x := a.h(), y := b.h(), print «{a == b} {x.type} {y.type}»"
+                .to_string(),
+            "false i32 f64\n",
+        ),
+        (
+            "m := mut i32 1, sel := fn (n := i32 ?) -> type ( if n == 1 ( i32 ) else ( f64 ) ), \
+             mk := fn () -> type ( type ( h := static pub fn () -> (sel(m)) ( 7 ) ) ), \
+             a := type mk(), m = 2, b := type mk(), x := a.h(), y := b.h(), \
+             print «{a == b} {x.type} {y.type}»"
+                .to_string(),
+            "false i32 f64\n",
+        ),
+        (
+            "mk := fn (t := type ?) -> type ( type ( v := pub i32 ?, \
+             h := static pub fn () -> ((t)) ( 7 ) ) ), a := type mk(i32), b := type mk(f64), \
+             print «{a == b}»"
+                .to_string(),
+            "false\n",
+        ),
+        (
+            "mk := fn () -> type ( type ( h := static pub fn () -> (i32) ( print «h», 1 ), \
+             w := static pub mut i32 0 ) ), a := type mk(), a.w = 5, b := type mk(), \
+             print «{b.w} {b.h()}»"
+                .to_string(),
+            "h\n0 1\n",
+        ),
+        (
+            "y := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             if 1 == 1 y := i32 5, y ), g := static pub i32 h() ) ), \
+             a := type mk(), y = 2, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "y := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             if 1 == 1 y := i32 5, y = 9, 1 ), g := static pub i32 h() ) ), \
+             a := type mk(), y = 2, b := type mk(), print «{a == b} {y}»"
+                .to_string(),
+            "true 9\n",
+        ),
+        (
+            "y := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             if 1 == 2 ( 0 ) else y := i32 5, y ), g := static pub i32 h() ) ), \
+             a := type mk(), y = 2, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "y := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             for 0..1 y := i32 5, y ), g := static pub i32 h() ) ), \
+             a := type mk(), y = 2, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "1 2\n",
+        ),
+        (
+            "m := mut i32 1, n := mut i32 5, tt := type i32, \
+             mk := fn () -> type ( type ( g := static pub i32 if tt == fn ( m ) else ( n ) ) ), \
+             a := type mk(), n = 6, b := type mk(), print «{a.g} {b.g}»"
+                .to_string(),
+            "5 6\n",
+        ),
+        (
+            "m := mut i32 1, n := mut i32 5, mk := fn () -> type ( type ( \
+             h := static pub fn (t := type ?) -> i32 ( if t != fn ( m ) else ( n ) ), \
+             g := static pub i32 h(i32) ) ), a := type mk(), m = 6, b := type mk(), \
+             print «{a.g} {b.g}»"
+                .to_string(),
+            "1 6\n",
+        ),
+        (
+            "tt := type i32, mk := fn () -> type ( type ( \
+             g := static pub i32 if tt == fn ( 0 ) else ( print «no fn», 1 ) ) ), \
+             print «{mk() == mk()}»"
+                .to_string(),
+            "no fn\nno fn\ntrue\n",
+        ),
+        (
+            "tt := type i32, c := mut i32 0, bump := fn () -> i32 ( c = 9, 1 ), \
+             mk := fn () -> type ( type ( g := static pub i32 if tt == fn ( 0 ) else ( bump() ) ) ), \
+             a := type mk(), c = 0, b := type mk(), print «{a == b} {c}»"
+                .to_string(),
+            "true 9\n",
+        ),
+        (
+            "T := type ( x := pub i32 ?, h := static pub fn (c := i32 ?) -> i32 ( \
+             if c == 1 ( t := type ( g := static pub i32 x ), t.g ) else ( x ) ) ), \
+             o := T(4), print «{o.h(0)}»"
+                .to_string(),
+            "4\n",
+        ),
+    ];
+    cases.extend(e1);
+    cases.extend(e2.map(|(src, want)| (src.to_string(), want)));
+    cases.extend(e3);
+    for compile in ["", "f.compile(), "] {
+        let callees = |names: &[&str]| {
+            let calls = names.iter().map(|f| format!("{f}.compile(), "));
+            if compile.is_empty() {
+                String::new()
+            } else {
+                calls.collect()
+            }
+        };
+        cases.push((format!("{ab}, {}{by_t}, {reach}", callees(&["A.h", "B.h"])), "1 10 20\n"));
+        cases.push((
+            format!(
+                "bump := fn () -> i32 ( print «bump», 2 ), {}mk := fn (t := type ?) -> type ( \
+                 type ( g := static pub i32 if t == i32 ( 1 ) else ( bump() ) ) ), \
+                 a := type mk(i32), b := type mk(f64), c := type mk(f64), \
+                 print «{{a.g}} {{b.g}} {{c.g}}»",
+                callees(&["bump"])
+            ),
+            "bump\nbump\n1 2 2\n",
+        ));
+        cases.push((
+            format!(
+                "{uid}, {}mk := fn () -> type ( type ( \
+                 h := static pub fn () -> (if uid() == 1 ( i32 ) else ( f64 )) ( 7 ) ) ), \
+                 a := type mk(), b := type mk(), x := a.h(), y := b.h(), \
+                 print «{{a == b}} {{x.type}} {{y.type}}»",
+                callees(&["uid"])
+            ),
+            "uid 1\nuid 2\nfalse i32 f64\n",
+        ));
+        cases.push((
+            format!(
+                "f := fn (a := i32 ?) -> i32 ( a ), {compile}\
+                 mk := fn (n := i32 ?) -> type ( type ( n := static pub i32 f(n) ) ), \
+                 a := type mk(1), b := type mk(2), print «{{a.n}} {{b.n}}»"
+            ),
+            "1 2\n",
+        ));
+        let callee = compile.replace("f.", "T.h.");
+        cases.push((
+            format!(
+                "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( \
+                 m + x ) ), {callee}for i in 0..2 ( t := type ( g := static pub i32 T(10).h() ), \
+                 print «{{t.g}}», m = 5 )"
+            ),
+            "11\n15\n",
+        ));
+        cases.push((
+            format!(
+                "T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( print «h», x ) ), \
+                 {callee}mk := fn () -> type ( type ( g := static pub i32 T(10).h() ) ), \
+                 print «{{mk() == mk()}}»"
+            ),
+            "h\nh\ntrue\n",
+        ));
+        cases.push((
+            format!(
+                "T := type ( h := static pub fn () -> i32 ( print «h», 1 ) ), {callee}\
+                 mk := fn () -> type ( type ( g := static pub i32 (T).h() ) ), \
+                 print «{{mk() == mk()}}»"
+            ),
+            "h\nh\ntrue\n",
+        ));
+        cases.push((
+            format!(
+                "P := type ( a := pub i32 ?, b := pub i32 ? ), \
+                 f := fn () -> i32 ( k := fn () -> P ( print «k», P(1, 2) ), k().a ), {compile}\
+                 mk := fn () -> type ( type ( g := static pub i32 f() ) ), print «{{mk() == mk()}}»"
+            ),
+            "k\nk\ntrue\n",
+        ));
+        cases.push((
+            format!(
+                "w := type ( x := pub i32 ?, free := static pub fn () -> void ( print «freed» ) ), \
+                 f := fn () -> i32 ( a := w(1), 5 ), {compile}\
+                 mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+                 p := type mk(), q := type mk(), print «{{p == q}}»"
+            ),
+            "freed\nfreed\ntrue\n",
+        ));
+        cases.push((
+            format!(
+                "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), {}\
+                 mk := fn () -> type ( type ( al := static pub type T, \
+                 g := static pub i32 al.h() ) ), \
+                 a := type mk(), m = 2, b := type mk(), print «{{a.g}} {{b.g}}»",
+                compile.replace("f.", "T.h.")
+            ),
+            "1 2\n",
+        ));
+    }
+    assert_runs(&cases);
+    // A member's result type read from a parameter is checked against its body at every build.
+    let (code, _, stderr) = run_line(
+        "mk := fn (t := type ?) -> type ( type ( v := pub i32 ?, \
+         h := static pub fn () -> (t) ( 300 ) ) ), a := type mk(i32), b := type mk(u8), \
+         print «{a == b} {b.h()}»",
+    );
+    assert_ne!(code, Some(0));
+    assert!(stderr.contains("this literal has no exact value in the type it lands in"), "{stderr}");
+    // What a function does that the record reads is the seed's own, no field of the function.
+    let (code, _, stderr) = run_line("f := fn () -> i32 ( print «x», 1 ), print «{f.effect}»");
+    assert_ne!(code, Some(0));
+    assert!(stderr.contains("this value's type has no field `effect`"), "{stderr}");
+}
+
+/// What a line with an effect reads is in the key of a held `type ( … )`, and the writable
+/// `static`s of a function it calls are among those reads, as its outer names are ([[R297]],
+/// [[R383]]): where a counter has moved, the line gives another value, so a later line that reads
+/// a name the line wrote, or a `static` whose type the line gave, is built anew. A `static` that
+/// cannot change keeps the type found. The tier is the called functions'.
+#[test]
+fn a_called_function_s_writable_static_is_read_by_the_construction() {
+    let uid = "uid := fn () -> i32 ( k := static mut i32 0, k = k + 1, k )";
+    let pick = "pick := fn () -> type ( k := static mut i32 0, k = k + 1, \
+                if k == 1 ( i32 ) else ( i64 ) )";
+    let twice = "x := type mk(), c = 0, y := type mk(), print «{x.g} {y.g} {x == y}»";
+    let mut cases = Vec::new();
+    for compile in [false, true] {
+        let tier = |names: &[&str]| -> String {
+            match compile {
+                true => names.iter().map(|f| format!("{f}.compile(), ")).collect(),
+                false => String::new(),
+            }
+        };
+        let defs = format!(
+            "c := mut i32 0, {uid}, bump := fn () -> i32 ( c = uid(), 7 ), {}",
+            tier(&["uid", "bump"])
+        );
+        cases.push((
+            format!(
+                "{defs}for i in 0..3 ( c = 0, t := type ( b := static pub i32 bump(), \
+                 g := static pub i32 c ), print «{{t.g}} {{c}}» )"
+            ),
+            "1 1\n2 2\n3 3\n",
+        ));
+        cases.push((
+            format!(
+                "{defs}mk := fn () -> type ( type ( b := static pub i32 bump(), \
+                 g := static pub i32 c ) ), {twice}"
+            ),
+            "1 2 false\n",
+        ));
+        cases.push((
+            format!(
+                "{defs}mk := fn () -> type ( type ( a := static pub i32 c, \
+                 b := static pub i32 bump(), g := static pub i32 c ) ), {twice}"
+            ),
+            "1 2 false\n",
+        ));
+        cases.push((
+            format!(
+                "{defs}getc := fn () -> i32 ( c ), {}mk := fn () -> type ( type ( \
+                 b := static pub i32 bump(), g := static pub i32 getc() ) ), {twice}",
+                tier(&["getc"])
+            ),
+            "1 2 false\n",
+        ));
+        cases.push((
+            format!(
+                "{defs}mk := fn () -> type ( type ( b := static pub i32 bump(), \
+                 v := pub (if c == 1 ( i32 ) else ( f64 )) ? ) ), \
+                 x := type mk(), c = 0, y := type mk(), \
+                 print «{{x.size_bytes}} {{y.size_bytes}} {{x == y}}»"
+            ),
+            "4 8 false\n",
+        ));
+        cases.push((
+            format!(
+                "{defs}mk := fn () -> type ( type ( b := static pub i32 bump(), \
+                 h := static pub fn () -> (if c == 1 ( i32 ) else ( f64 )) ( 7 ) ) ), \
+                 x := type mk(), c = 0, y := type mk(), p := x.h(), q := y.h(), \
+                 print «{{p.type}} {{q.type}} {{x == y}}»"
+            ),
+            "i32 f64 false\n",
+        ));
+        cases.push((
+            format!(
+                "c := mut i32 0, {uid}, mid := fn () -> i32 ( uid() ), \
+                 bump := fn () -> i32 ( c = mid(), 7 ), {}mk := fn () -> type ( type ( \
+                 b := static pub i32 bump(), g := static pub i32 c ) ), {twice}",
+                tier(&["uid", "mid", "bump"])
+            ),
+            "1 2 false\n",
+        ));
+        cases.push((
+            format!(
+                "c := mut i32 0, bump := fn () -> i32 ( \
+                 uid := fn () -> i32 ( k := static mut i32 0, k = k + 1, k ), c = uid(), 7 ), {}\
+                 mk := fn () -> type ( type ( b := static pub i32 bump(), \
+                 g := static pub i32 c ) ), {twice}",
+                tier(&["bump"])
+            ),
+            "1 2 false\n",
+        ));
+        cases.push((
+            format!(
+                "T := type ( k := static pub mut i32 0 ), {uid}, \
+                 bump := fn () -> i32 ( T.k = uid(), 7 ), {}mk := fn () -> type ( type ( \
+                 b := static pub i32 bump(), g := static pub i32 T.k ) ), \
+                 x := type mk(), T.k = 0, y := type mk(), print «{{x.g}} {{y.g}} {{x == y}}»",
+                tier(&["uid", "bump"])
+            ),
+            "1 2 false\n",
+        ));
+        cases.push((
+            format!(
+                "m1 := mut i32 1, {uid}, B := type ( h := static pub fn () -> i32 ( \
+                 m1 = uid(), 7 ) ), {}mk := fn (t := type ?) -> type ( type ( \
+                 g := static pub i32 t.h(), w := static pub i32 m1, f := static pub f64 0.5 ) ), \
+                 a := type mk(B), m1 = 1, b := type mk(B), print «{{a.w}} {{b.w}} {{a == b}}»",
+                tier(&["uid", "B.h"])
+            ),
+            "1 2 false\n",
+        ));
+        cases.push((
+            format!(
+                "c := mut i32 0, ctr := fn (d := i32 ?) -> i32 ( k := static mut i32 0, \
+                 k = k + d, k ), set := fn () -> i32 ( c = ctr(0), 7 ), {}\
+                 mk := fn () -> type ( type ( b := static pub i32 set(), g := static pub i32 c, \
+                 f := static pub f64 0.5 ) ), x := type mk(), z := ctr(5), c = 0, \
+                 y := type mk(), print «{{x.g}} {{y.g}} {{x == y}}»",
+                tier(&["ctr", "set"])
+            ),
+            "0 5 false\n",
+        ));
+        cases.push((
+            format!(
+                "{pick}, {}mk := fn () -> type ( type ( g := static pub pick() 7 ) ), \
+                 a := type mk(), b := type mk(), print «{{a.g.type}} {{b.g.type}} {{a == b}}»",
+                tier(&["pick"])
+            ),
+            "pub static i32 pub static i64 false\n",
+        ));
+        cases.push((
+            format!(
+                "{pick}, {}for i in 0..2 ( t := type ( g := static pub pick() 7 ), \
+                 print «{{t.g.type}}» )",
+                tier(&["pick"])
+            ),
+            "pub static i32\npub static i64\n",
+        ));
+        cases.push((
+            format!(
+                "{uid}, {}mk := fn () -> type ( type ( g := static pub i32 uid(), \
+                 f := static pub f64 0.5 ) ), a := type mk(), b := type mk(), \
+                 print «{{a.g}} {{b.g}} {{a == b}}»",
+                tier(&["uid"])
+            ),
+            "1 2 false\n",
+        ));
+        cases.push((
+            format!(
+                "one := fn () -> i32 ( k := static i32 4, k ), {}mk := fn () -> type ( type ( \
+                 g := static pub i32 one(), f := static pub f64 0.5 ) ), print «{{mk() == mk()}}»",
+                tier(&["one"])
+            ),
+            "true\n",
+        ));
+    }
+    cases.push((
+        "c := mut i32 0, bump := fn () -> i32 ( c = c + 1, 7 ), mk := fn () -> type ( type ( \
+         b := static pub i32 bump(), g := static pub i32 c ) ), x := type mk(), c = 0, \
+         y := type mk(), z := type mk(), print «{x.g} {y.g} {z.g} {x == y} {y == z}»"
+            .to_string(),
+        "1 1 2 true false\n",
+    ));
+    assert_runs(&cases);
 }
 
 /// ›`array` is a chooser‹ [[R223]]: `array` and `^` keep no memo of their own, and each still has
