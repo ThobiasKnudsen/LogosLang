@@ -88,6 +88,7 @@ pub(crate) mod type_mint;
 mod type_mod;
 pub(crate) mod union;
 pub(crate) mod unwritten;
+mod value_type;
 pub(crate) mod waiting;
 #[path = "while.rs"]
 mod while_mod;
@@ -331,8 +332,7 @@ impl Core {
         // The single-native leaves (`and`, `convert`, …) are patched in below.
         let mut op_leaves = ops::register(&mut cx, &callables);
         let array_ = array::register(&mut cx);
-        let record =
-            meta::record_assoc(cx.store, meta::TYPEREC_TAG, meta::prec::ONE_RANK, Assoc::Right);
+        let record = meta::value_type_record(cx.store, meta::TYPEREC_TAG);
         // SAFETY: `type_` was minted above with a null value nothing has read.
         unsafe {
             dyad::set_head(type_, record);
