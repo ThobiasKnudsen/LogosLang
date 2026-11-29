@@ -208,25 +208,55 @@ pub(crate) unsafe fn is_lossy(types: &Core, node: DyadPtr) -> bool {
     of_value(types, node).is_some_and(|gates| has(gates.node, types.lossy))
 }
 
-/// The attributes of the value `node` gives, those of the relation node its type is, the one read
-/// of a value's marks: a name's, a parameter's or a field's as declared, a value an attribute word
-/// gave, a call's result. A name holding a type gives a value of `type`, so `t := type mut i32`
-/// has none. `None` where that type is known only when the program runs.
+/// The attributes of the value `node` gives, those of the relation node [`marked_type`] gives;
+/// `None` where that type is known only when the program runs.
 ///
 /// # Safety
 /// `node` must be null or a reduced dyad from the store.
 pub(crate) unsafe fn of_value(types: &Core, node: DyadPtr) -> Option<Gates> {
-    let node = crate::binding::through(types, node);
-    let t = if node.is_null() {
-        node
-    } else if dyad::ty(node) == types.binding_ {
-        word_of_name(types, node)
-    } else if dyad::ty(node) == types.field_ {
-        word_of_name(types, super::instance::field_parts(node).1)
-    } else {
-        super::read::given_type(types, node)
-    };
+    let t = marked_type(types, node);
     (!t.is_null()).then(|| parts(t).1)
+}
+
+/// The type the value `node` gives with its marks, as `is`, a name's gates and `&` read them
+/// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]): a name's as it
+/// was declared, its own relation node where it denotes a function, a type or a number
+/// (`n := pub 5`), a parameter's; a field's, read through a value or bare in its type's function;
+/// a place through a pointer, as the pointer's type marks what it points at; a value an attribute
+/// word gave, a call's result. A name's marks are not those of the type it holds:
+/// `t := type mut i32` has none. Null where that type is known only when the program runs.
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn marked_type(types: &Core, node: DyadPtr) -> DyadPtr {
+    use super::{numtype, pointer, this};
+    if !node.is_null() && dyad::ty(node) == types.binding_ {
+        let word = word_of_name(types, node);
+        if is_node(word) || Binding::read(node).is_storage() {
+            return word;
+        }
+    }
+    let node = crate::binding::through(types, node);
+    if node.is_null() {
+        return node;
+    }
+    let ty = dyad::ty(node);
+    if ty == types.binding_ {
+        return word_of_name(types, node);
+    }
+    if ty == types.field_ {
+        return word_of_name(types, super::instance::field_parts(node).1);
+    }
+    if this::is_field_read(types, node) && !this::field_binding_of(types, node).is_null() {
+        return word_of_name(types, this::field_binding_of(types, node));
+    }
+    if ty == types.deref_ && !pointer::reads_folded_field(types, node) {
+        let target = super::read::output_type(types, pointer::deref_parts(node).0);
+        if numtype::is_pointer_type(target) {
+            return numtype::gated_pointee_of(target);
+        }
+    }
+    super::read::given_type(types, node)
 }
 
 /// Whether `gates` hold `asked`: an attribute word, `offset` among them for any byte, or an
@@ -640,12 +670,12 @@ pub(crate) unsafe fn word_of_name(types: &Core, binding: DyadPtr) -> DyadPtr {
     }
 }
 
-/// Whether the name `binding` has the attribute `word`, read from the type of its value.
+/// Whether the name `binding` has the attribute `word`, as [`marked_type`] reads it.
 ///
 /// # Safety
 /// As [`word_of_name`]; `word` an attribute word's identity.
 pub(crate) unsafe fn name_has(types: &Core, binding: DyadPtr, word: DyadPtr) -> bool {
-    has(word_of_name(types, binding), word)
+    has(marked_type(types, binding), word)
 }
 
 /// Gives the name `binding` `gates` beside the attributes it has.

@@ -651,7 +651,7 @@ pub fn parse_message(e: &ParseError) -> String {
             let members = members.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
             format!("`{name}` is no member of this union, whose members are {members}")
         }
-        ParseError::NotACollection => {
+        ParseError::IsNotTaken => {
             "nothing to the right of `is` checks the left side: in `x is c`, `c`'s own parse sees \
              `is` on its left and checks, as `mut` does in `x is mut` and `number` in `t is number`"
                 .into()

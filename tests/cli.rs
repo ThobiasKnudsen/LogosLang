@@ -17342,10 +17342,34 @@ fn is_asks_the_collection_s_own_parse() {
                 .to_owned(),
             "true true\nfalse false\nfalse true\n0\n",
         ),
+        (
+            "p := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( \
+             print «{tape[-1] is number} {tape[-1] is pointer}», if tape[-1] is number ( print «y» ) \
+             else ( print «n» ), tape.remove(-1), tape[0] = i32 1, tape.is_constructed[0] = true ) ), \
+             y := i32 p, z := bool p, w := @i32 p, 0"
+                .to_owned(),
+            "true false\ny\nfalse false\nn\nfalse true\nn\n0\n",
+        ),
+        (
+            "print «{(i32 and bool) is number} {(i32 or bool) is number} {(i32 or i64) is number} \
+             {(bool or string) is number} {(i32 or bool) is pointer} {(@i32 or bool) is pointer}»"
+                .to_owned(),
+            "false true true false false true\n",
+        ),
+        ("x := (i32 or bool) is number, x".to_owned(), "true\n"),
+        (format!("{PRIME}, print «{{(7 or 8) is prime}} {{(7 and 8) is prime}}»"), "true false\n"),
     ];
     for compile in ["", "f.compile(), "] {
         cases.push((
             format!("f := fn (t := type ?) -> bool ( t is number ), {compile}print «{{f(i32)}} {{f(bool)}}»"),
+            "true false\n",
+        ));
+        let both = if compile.is_empty() { "" } else { "f.compile(), g.compile(), " };
+        cases.push((
+            format!(
+                "f := fn () -> bool ( (i32 or bool) is number ), \
+                 g := fn () -> bool ( (i32 and bool) is number ), {both}print «{{f()}} {{g()}}»"
+            ),
             "true false\n",
         ));
         cases.push((
@@ -17440,6 +17464,61 @@ fn is_asks_an_attribute_word() {
                  {compile}print «{{f()}} {{g(3)}} {{h(3)}}»"
             ),
             "true true false\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
+/// `x is w` reads the marks of every value the same way (›Gates are type nodes: `x := mut i32 5`;
+/// the record holds no gates‹ [[R381]]): a name that holds a number, a type or a function as one
+/// that holds a place, a member read through its type, a field read bare in its type's function,
+/// a place through a pointer, and each member of a group, joined by its word (›`and`/`or` on
+/// non-booleans build a group; every operator on a group applies to each member‹ [[R37]]); in a
+/// function on both tiers.
+#[test]
+fn is_reads_the_marks_of_every_value() {
+    let mut cases = vec![
+        (
+            "x := pub i32 5, n := pub 5, m := 5, math := pub type ( a := pub i32 ? ), \
+             print «{x is pub} {n is pub} {m is pub} {math is pub}»"
+                .to_owned(),
+            "true true false true\n",
+        ),
+        (
+            "v := pub mut type i32, w := pub mut fn () -> i32 ( 1 ), k := fn () -> i32 ( 1 ), \
+             print «{v is pub} {v is mut} {w is pub} {w is mut} {k is pub}»"
+                .to_owned(),
+            "true true true true false\n",
+        ),
+        (
+            "q := type ( c := static pub 5, d := static pub i32 7, f := static pub fn () -> i32 ( 1 ) ), \
+             print «{q.c is static} {q.d is static} {q.f is static} {q.c + 1} {q.f()}»"
+                .to_owned(),
+            "true true true 6 1\n",
+        ),
+        (
+            "x := mut i32 5, y := i32 4, p := &x, r := &y, \
+             print «{p@ is mut} {r@ is mut} {p is mut}», p@ = 6, x"
+                .to_owned(),
+            "true false false\n6\n",
+        ),
+        (
+            "a := mut i32 1, b := i32 2, print «{(a or b) is mut} {(a and b) is mut} {(b or b) is mut}»"
+                .to_owned(),
+            "true false false\n",
+        ),
+        ("o := type ( e := pub static type i32 ), o.e 3".to_owned(), "3\n"),
+    ];
+    for compile in ["", "f.compile(), g.compile(), pt.m.compile(), "] {
+        cases.push((
+            format!(
+                "pt := type ( a := mut i32 ?, b := i32 ?, \
+                 m := static pub fn () -> bool ( a = 9, a is mut and not b is mut ) ), \
+                 f := fn () -> bool ( n := pub 5, x := mut i32 5, p := &x, n is pub and p@ is mut ), \
+                 g := fn (a := mut i32 ?, b := i32 ?) -> bool ( (a or b) is mut and not (a and b) is mut ), \
+                 p := mut pt(4, 5), {compile}print «{{p.m()}} {{f()}} {{g(1, 2)}}»"
+            ),
+            "true true true\n",
         ));
     }
     assert_runs(&cases);

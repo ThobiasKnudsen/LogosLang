@@ -419,12 +419,12 @@ impl<'a> Parser<'a> {
             });
         }
         with.extend(args);
-        if self.in_pass_order() && self.returns_type(member) {
+        if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }
         // The call's result is no member: the path was the member's own.
         self.cx.member_path.clear();
-        self.build_fn_call(member, &with).map(Some)
+        self.build_fn_call(f, &with).map(Some)
     }
 
     /// The slot of the node being built that the field `f` names: `f`
@@ -1348,7 +1348,7 @@ impl<'a> Parser<'a> {
         let e = match self.type_known_now(collection) {
             Err(ParseError::TypeKnownOnlyAtRun) => ParseError::TypeKnownOnlyAtRun,
             Err(e) if e.type_given_by_running() => return Err(e),
-            _ => ParseError::NotACollection,
+            _ => ParseError::IsNotTaken,
         };
         Err(self.fail_at(right, e))
     }
@@ -2258,7 +2258,8 @@ impl<'a> Parser<'a> {
         };
         self.read_gate(binding)?;
         self.cx.member_path = vec![binding];
-        Ok(Some(identity))
+        // The name, as a bare name stands for its value, so what reads its marks finds them.
+        Ok(Some(if binding.is_null() { identity } else { binding }))
     }
 
     /// `lhs.name` read as a `static` member of `logos`, the type `lhs` is read through: the

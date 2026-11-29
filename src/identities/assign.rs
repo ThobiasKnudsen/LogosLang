@@ -247,15 +247,13 @@ pub(super) fn build_store(
     }
     // SAFETY: `rhs` is a reduced dyad from the store.
     let rhs = unsafe {
-        match super::tape::build_cell_into(store, types, rhs, place_type) {
-            Some(into) => into,
-            None if !through_pointer
-                && dyad::ty(lhs_d) == types.binding_
-                && super::drop_model::holds_dyad(types, lhs_d) =>
-            {
-                super::land_held(store, types, rhs, place_type, super::dyad_place::Holder::Owner)?
-            }
-            None => super::land(store, types, rhs, place_type)?,
+        if !through_pointer
+            && dyad::ty(lhs_d) == types.binding_
+            && super::drop_model::holds_dyad(types, lhs_d)
+        {
+            super::land_held(store, types, rhs, place_type, super::dyad_place::Holder::Owner)?
+        } else {
+            super::land(store, types, rhs, place_type)?
         }
     };
     // A value that owns nothing here, in an owning place, is freed by an owner that never had it.

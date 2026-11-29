@@ -389,28 +389,16 @@ pub(crate) unsafe fn reads_folded_field(types: &Core, node: DyadPtr) -> bool {
     !record.is_null() && record != pointee && meta::is_record_type(record)
 }
 
-/// The type of `place` with its gates, what `&place` points at: the gated type of `name`, the
-/// name `place` was read from, or what the pointer a dereference reads through points at. A
-/// place reached any other way, a field read through a dereference among them, gives its type
-/// with no gate.
+/// The type of `place` with its gates, what `&place` points at: the marks
+/// [`super::gate::marked_type`] reads of `name`, the name `place` was read from, or else of
+/// `place`; its type with no gate where those mark another type.
 ///
 /// # Safety
 /// `name` must be null or a binding dyad, and `place` a frame's place or a deref node, from the
 /// store.
 pub(crate) unsafe fn gated_place_type(types: &Core, name: DyadPtr, place: DyadPtr) -> DyadPtr {
     let plain = super::read::output_type(types, place);
-    let gated = if !name.is_null() {
-        super::gate::word_of_name(types, name)
-    } else if dyad::ty(place) == types.deref_ && !reads_folded_field(types, place) {
-        let target = super::read::output_type(types, deref_parts(place).0);
-        if super::numtype::is_pointer_type(target) {
-            super::numtype::gated_pointee_of(target)
-        } else {
-            plain
-        }
-    } else {
-        plain
-    };
+    let gated = super::gate::marked_type(types, if name.is_null() { place } else { name });
     if super::gate::under(gated) == plain {
         gated
     } else {

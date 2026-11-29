@@ -2662,15 +2662,22 @@ impl<'a> Parser<'a> {
 
     /// `cell` was just built where the pass runs a line once it has parsed it: a node that runs,
     /// a call or an operator, runs only then. A node that runs nothing holds nothing that runs, so
-    /// what the line noted inside it, the cells it took among it, left the line.
+    /// what the line noted inside it, the cells it took among it, left the line; so does a group,
+    /// which each operator over it applies to each member (›`and`/`or` on non-booleans build a
+    /// group; every operator on a group applies to each member‹ [[R37]]).
     pub(super) fn note_runs(&mut self, cell: &Cell) {
         use crate::identities::read::{read_kind, Read};
         if !self.in_pass_order() {
             return;
         }
+        let types = self.types;
         let open = self.cx.open.last_mut().expect("a node is built in an open scope");
         // SAFETY: a constructed cell holds null or a node from the store.
-        if matches!(unsafe { read_kind(self.types, cell.dyad) }, Read::Executable(_)) {
+        let runs = unsafe {
+            matches!(read_kind(types, cell.dyad), Read::Executable(_))
+                && crate::identities::group::members(types, cell.dyad).is_none()
+        };
+        if runs {
             open.runs.push(cell.start);
         } else {
             open.runs.retain(|&s| !holds_offset((cell.start, cell.end()), s));

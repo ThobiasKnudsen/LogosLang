@@ -1028,7 +1028,8 @@ pub(crate) unsafe fn resolve_binary(
     Ok(([lhs, rhs], nt))
 }
 
-/// What lands in a place of type `ty`: the value itself where its type is `ty`, a plain number
+/// What lands in a place of type `ty`: a tape's cell or line as `ty` takes it when the parse runs
+/// ([`tape::build_cell_into`]), the value itself where its type is `ty`, a plain number
 /// converted exactly, a value whose type lies inside `ty` under the conversion node a written
 /// `ty (value)` builds, and a number of a type gated `lossy` into a number type `ty` with loss;
 /// anything else is refused where it is written. An `if` lands each arm,
@@ -1132,6 +1133,12 @@ unsafe fn land_with(
     ty: DyadPtr,
     how: Landing,
 ) -> Result<DyadPtr, ParseError> {
+    // A conversion with loss converts what the line gives, which a cell's own landing never does.
+    if !how.lossy {
+        if let Some(into) = tape::build_cell_into(store, types, value, ty) {
+            return Ok(into);
+        }
+    }
     let Some((ty, (place, _))) =
         read::type_under(types, ty).and_then(|t| Some((t, read::place_layout(types, t)?)))
     else {
@@ -1556,8 +1563,6 @@ pub(crate) unsafe fn commit_call_args(
         let pty = params.get(i).map_or(std::ptr::null_mut(), |&p| hole::type_in(p));
         if pty.is_null() {
             read::value_type(types, *arg)?;
-        } else if let Some(into) = tape::build_cell_into(store, types, *arg, pty) {
-            *arg = into;
         } else if drop_model::param_holds(types, callee, i) && !is_receiver(callee, i) {
             *arg = land_held(store, types, *arg, pty, dyad_place::Holder::Call)?;
         } else {
