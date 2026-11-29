@@ -22,17 +22,12 @@ use crate::Core;
 /// its own built as it is lexed, whose node is of the type (›Unknown spellings are two pattern
 /// identities‹ [[R252]]).
 pub(super) fn register(cx: &mut Cx) -> DyadPtr {
-    let record = meta::record_assoc(
-        cx.store,
-        meta::FRACTION_TAG,
-        meta::prec::ONE_RANK,
-        crate::parse::Assoc::Right,
-    );
+    let record = meta::value_type_record(cx.store, meta::FRACTION_TAG);
     let id = cx.store.alloc_head(cx.type_, record);
     // `rational_number ?` is a place of the type, `rational_number 1` the literal as a runtime
     // value.
     cx.declare("rational_number", id);
-    cx.metas.insert(id, convert);
+    cx.metas.insert(id, |p, id, tape| super::value_type::landed_by(p, id, tape, land_number));
     let record = meta::record(cx.store, meta::FRACTION_TAG, meta::prec::LITERAL);
     let number = cx.store.alloc_head(cx.type_, record);
     // Unanchored: the lexer longest-matches a prefix. The span is unsigned, else `a-1` would
@@ -405,32 +400,23 @@ fn sticky_quotient(num: i64, den: i64, digits: usize) -> (i64, i32) {
     (if num < 0 { -m } else { m }, s)
 }
 
-/// The value to the right (`Parser::type_operand`): `rational_number 1` hands the literal on
-/// as a run-time value, its bytes the value's; `rational_number r` passes a rational value as it
-/// is; `?` makes its valueless place; a value of any other type is refused, as it is where it
-/// lands in a rational place. With no value to the right the type stands as itself.
-fn convert(p: &mut Parser, id: DyadPtr, tape: &mut ParsingTape) -> Result<Constructed, ParseError> {
-    let types = p.types();
-    let Some(operand) = p.type_operand(tape, 1)? else {
-        return Ok(Constructed::Decline);
-    };
-    if p.takes_unknown(tape, &operand, id)? {
-        return Ok(Constructed::Placed);
+/// `rational_number 1` hands the literal on as a run-time value, its bytes the value's; any other
+/// value lands as in a rational place, so a rational value passes as it is and a value of any
+/// other type is refused.
+///
+/// # Safety
+/// As [`super::land`].
+unsafe fn land_number(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+    ty: DyadPtr,
+) -> Result<DyadPtr, ParseError> {
+    let read = types.through(value);
+    if is_literal(types.rational, read) {
+        return Ok(super::by_copy::build_out(store, types, read));
     }
-    let value = p.as_operand(operand)?;
-    // SAFETY: `value` is a reduced dyad from the store.
-    let node = unsafe {
-        let read = types.through(value);
-        if is_literal(types.rational, read) {
-            Ok(super::by_copy::build_out(p.store(), types, read))
-        } else {
-            super::land(p.store(), types, value, types.rational)
-        }
-    }
-    .map_err(|e| p.fail_at(operand.start, e))?;
-    tape.remove(1);
-    tape.place(node);
-    Ok(Constructed::Placed)
+    super::land(store, types, value, ty)
 }
 
 /// A rational arithmetic node runs into a slot of its own, since its value is sixteen

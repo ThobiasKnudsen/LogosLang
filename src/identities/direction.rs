@@ -6,15 +6,16 @@
 //! values are `left` and `right`, the values of the type `direction`‹ [[R216]]).
 
 use super::numtype::{self, NumType};
-use super::{meta, Core, Cx};
+use super::{meta, value_type, Core, Cx};
 use crate::dyad::{self, DyadPtr};
 use crate::parse::Assoc;
 
 /// Returns `direction`, `left` and `right`, in that order.
 pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr, DyadPtr) {
-    let record = meta::record(cx.store, NumType::I32 as u8, meta::prec::INERT);
+    let record = meta::value_type_record(cx.store, NumType::I32 as u8);
     let direction = cx.store.alloc_head(cx.type_, record);
     cx.declare("direction", direction);
+    cx.metas.insert(direction, value_type::exact);
 
     let left = cx.store.alloc_blob(direction, &0i32.to_ne_bytes());
     cx.declare("left", left);
