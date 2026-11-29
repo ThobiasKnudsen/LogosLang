@@ -239,7 +239,7 @@ pub(crate) fn operand_record(
 }
 
 /// A parse-only token's record, `sides` the sides it stands between, `lhs` first where it
-/// continues what stands to its left (`..`, `.`, `:=`), none where it starts what follows it
+/// continues what stands to its left (`..`, `.`), none where it starts what follows it
 /// (`«`, `(`, a gate word).
 pub(crate) fn token_record(cx: &mut Cx, parse_rank: f64, assoc: Assoc, sides: &[&str]) -> *mut u8 {
     roles_record(cx, TOKEN_TAG, parse_rank, assoc, sides)
