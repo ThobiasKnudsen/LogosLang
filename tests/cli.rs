@@ -1183,6 +1183,114 @@ fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
     }
 }
 
+/// A Logos parse keeps the type it builds in `type_mint` under the key the seed's own `type`
+/// reaches for the same body, `type_mint.contents_key(tape[1])`: equal contents are one type, the
+/// seed's own `type ( … )` among them, and a writable `static`, a float, a function written in the
+/// body or a read that now holds another value give a new one (›Every type is minted by its
+/// contents through `type_mint`; the name that holds a `type ( … )` gives it its identity‹
+/// [[R383]]); stand-in for #668.
+#[test]
+fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
+    let ch = word(
+        "ch",
+        "tape[0].type = type, k := type_mint.contents_key(tape[1]), \
+         found := type type_mint.kept(k), \
+         if found != ? ( print «found», tape[0] = found ) \
+         else ( print «new», type_mint.keep(k, tape[0]) ), \
+         tape.is_constructed[0] = true, tape.remove(1)",
+    );
+    let pair = "x := pub i32 ?, y := pub i32 ?";
+    let counted = "n := static pub i32 m, x := pub i32 ?";
+    let counter = "n := static mut i32 0, x := pub i32 ?";
+    let read = "a := ch ( x := pub i32 ? ), a.type == type";
+    let one = "f := static fn () -> i32 ( 1 )";
+    for (src, want) in [
+        (
+            format!("{ch}, a := ch ( {pair} ), b := ch ( {pair} ), c := ch ( x := pub i64 ? ), 0"),
+            "new found new 0",
+        ),
+        (format!("{ch}, a := ch ( x := pub i32 ? ), b := ch ( x := pub i32 ? ), 0"), "new found 0"),
+        (format!("{ch}, a := ch ( x := pub i32 ? ), b := ch ( y := pub i32 ? ), 0"), "new new 0"),
+        (format!("{ch}, a := ch ( {counter} ), b := ch ( {counter} ), 0"), "new new 0"),
+        (
+            format!(
+                "m := mut i32 1, {ch}, a := ch ( {counted} ), m = 2, b := ch ( {counted} ), \
+                 m = 1, c := ch ( {counted} ), 0"
+            ),
+            "new new found 0",
+        ),
+        (
+            format!(
+                "{ch}, pt := type ( {pair} ), a := ch ( {pair} ), v := a (3, 4), \
+                 print «{{v.y}} {{a.size_bytes}}»"
+            ),
+            "found 4 8",
+        ),
+        (
+            format!(
+                "{ch}, pt := type ( size := pub u64 3, {pair} ), a := ch ( size := pub u64 3, \
+                 {pair} ), b := ch ( size := pub u64 4, {pair} ), 0"
+            ),
+            "found new 0",
+        ),
+        (
+            format!(
+                "{ch}, pt := type ( k := static pub i32 5 ), a := ch ( k := static pub i32 5 ), \
+                 b := ch ( k := static pub i32 6 ), print «{{a.k}}»"
+            ),
+            "found new 5",
+        ),
+        (
+            format!(
+                "{ch}, a := ch ( k := static f64 1.5 ), b := ch ( k := static f64 1.5 ), \
+                 c := ch ( {one} ), d := ch ( {one} ), 0"
+            ),
+            "new new new new 0",
+        ),
+        (
+            format!(
+                "{ch}, g := fn () -> bool ( {read} ), h := fn () -> bool ( {read} ), \
+                 print «{{g()}} {{h()}}»"
+            ),
+            "new found true true",
+        ),
+        (
+            format!(
+                "{ch}, g := fn () -> bool ( {read} ), h := fn () -> bool ( {read} ), \
+                 g.compile(), h.compile(), print «{{g()}} {{h()}}»"
+            ),
+            "new found true true",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        let printed = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!((code, printed.as_str()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+    for (src, want) in [
+        (
+            word(
+                "ch",
+                "k := type_mint.contents_key(5), tape.is_constructed[0] = true, tape.remove(1)",
+            ),
+            "takes one read of a node the tape holds",
+        ),
+        (
+            format!(
+                "{}, a := ch 5, 0",
+                word(
+                    "ch",
+                    "k := type_mint.contents_key(tape[1]), tape.is_constructed[0] = true, \
+                     tape.remove(1)"
+                )
+            ),
+            "this node is not a scope",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
 /// The same parse gives the same whether its word is imported or read as a member of its file.
 #[test]
 fn a_parse_reached_as_a_member_of_a_file_gives_what_it_wrote() {

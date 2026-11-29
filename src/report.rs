@@ -330,6 +330,11 @@ pub fn parse_message(e: &ParseError) -> String {
              parameter take only a node yet"
                 .into()
         }
+        ParseError::ContentsKeyTakesBody => {
+            "`type_mint.contents_key` takes one read of a node the tape holds, the type body a \
+             parse is handed, as in `type_mint.contents_key(tape[1])`"
+                .into()
+        }
         ParseError::WaitingLineHolds(word) => format!(
             "this line needs a type known only when it runs, a `dyad` value's or a type a name or \
              a call gives then, so it is parsed only when it runs, and such a line cannot hold \

@@ -273,14 +273,45 @@ impl OwnName {
     }
 }
 
-/// Each field's offset inside a value of `ty`, and the value's extent: a field whose type holds an
-/// `offset` gate starts at its byte, and every other at the next byte its type's alignment allows
-/// after the field written before it, as C lays out a struct, written onto the field's binding;
-/// the size reaches the end of the field that ends last, rounded up to the widest field's
+/// Each field's offset inside a value, with whether its `offset` gate gives it, and the value's
+/// extent: a field whose type holds an `offset` gate starts at its byte, and every other at the
+/// next byte its type's alignment allows after the field written before it, as C lays out a
+/// struct; the size reaches the end of the field that ends last, rounded up to the widest field's
 /// alignment, which is the record's (›Every name of a scope is seen from anywhere in it; written
 /// order counts in four cases only‹ [[R372]], ›Inside a type body, a field's byte is its `offset
 /// N` relation: `a := offset 1 mut i32`‹ [[R385]], ›`.size_bytes` is a `u64`‹ [[R282]]). `None`
 /// where a field would end past the store's whole room, which no value outgrows.
+///
+/// # Safety
+/// `fields` must be field holes from the store.
+unsafe fn field_bytes(
+    types: &Core,
+    fields: &[DyadPtr],
+) -> Option<(Vec<(usize, bool)>, crate::identities::meta::Extent)> {
+    use crate::identities::{gate, hole};
+    let (mut end, mut size, mut align) = (0usize, 0usize, 1);
+    let mut offsets = Vec::with_capacity(fields.len());
+    for &field in fields {
+        let t = hole::type_in(field);
+        let field_align = crate::identities::read::place_align(types, t);
+        let (offset, gated) = match gate::byte_of(types, hole::gated_type_in(field)) {
+            Some(byte) => (usize::try_from(byte).ok()?, true),
+            None => (end.checked_next_multiple_of(field_align)?, false),
+        };
+        end = offset.checked_add(crate::identities::by_copy::place_width(types, t))?;
+        if end > crate::store::ARENA_CAP {
+            return None;
+        }
+        size = size.max(end);
+        align = align.max(field_align);
+        offsets.push((offset, gated));
+    }
+    let size_bytes = size.checked_next_multiple_of(align)? as u64;
+    Some((offsets, crate::identities::meta::Extent { size_bytes, align }))
+}
+
+/// [`field_bytes`] of the fields of `ty`, each offset written onto the field's binding, which a
+/// field its `offset` gate places reads from the gate.
 ///
 /// # Safety
 /// `ty` must be a type node from the store, `fields` its field holes and `bindings` their
@@ -291,33 +322,15 @@ unsafe fn lay_out_fields(
     fields: &[DyadPtr],
     bindings: &[DyadPtr],
 ) -> Option<(Vec<usize>, crate::identities::meta::Extent)> {
-    use crate::identities::{gate, hole};
-    let (mut end, mut size, mut align) = (0usize, 0usize, 1);
-    let mut offsets = Vec::with_capacity(fields.len());
-    for (&field, &binding) in fields.iter().zip(bindings) {
-        let t = hole::type_in(field);
-        let field_align = crate::identities::read::place_align(types, t);
-        let offset = match gate::byte_of(types, hole::gated_type_in(field)) {
-            Some(byte) => {
-                Binding::set_field_frame(binding, ty);
-                usize::try_from(byte).ok()?
-            }
-            None => {
-                let offset = end.checked_next_multiple_of(field_align)?;
-                Binding::set_field_offset(binding, ty, offset);
-                offset
-            }
-        };
-        end = offset.checked_add(crate::identities::by_copy::place_width(types, t))?;
-        if end > crate::store::ARENA_CAP {
-            return None;
+    let (offsets, extent) = field_bytes(types, fields)?;
+    for (&binding, &(offset, gated)) in bindings.iter().zip(&offsets) {
+        if gated {
+            Binding::set_field_frame(binding, ty);
+        } else {
+            Binding::set_field_offset(binding, ty, offset);
         }
-        size = size.max(end);
-        align = align.max(field_align);
-        offsets.push(offset);
     }
-    let size_bytes = size.checked_next_multiple_of(align)? as u64;
-    Some((offsets, crate::identities::meta::Extent { size_bytes, align }))
+    Some((offsets.into_iter().map(|(offset, _)| offset).collect(), extent))
 }
 
 impl<'a> Parser<'a> {
@@ -1686,6 +1699,92 @@ impl<'a> Parser<'a> {
             c.no_key();
         }
         c
+    }
+
+    /// The place `type_mint.contents_key(b)` gives for `body`, the scope a Logos parse is handed
+    /// or, for a bracket of one line, that line: its contents under `type`, as [`Self::contents`]
+    /// reads a body the seed builds, each `static` line a member and every other line a field at
+    /// the byte C lays it out at, so equal contents reach the place where the seed's own
+    /// `type ( … )` keeps its mint. Contents that find no mint, among them a writable `static`, a
+    /// float and a body written in them, reach a place no other reach finds (›Every type is
+    /// minted by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
+    /// identity‹ [[R383]]); stand-in for #668.
+    ///
+    /// # Errors
+    /// `NotAScope` where `body` is neither a scope nor a declaration.
+    ///
+    /// # Safety
+    /// `body` must be a dyad from the store.
+    pub(super) unsafe fn body_key(&mut self, body: DyadPtr) -> Result<u64, crate::run::RunError> {
+        let types = self.types;
+        let lines = if dyad::ty(body) == types.scope {
+            crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec()
+        } else if dyad::ty(body) == types.declare_ {
+            vec![body]
+        } else {
+            return Err(crate::run::RunError::NotAScope(body));
+        };
+        let mut def = OpenType::kept(body, Vec::new(), std::ptr::null_mut());
+        let (mut fields, mut bindings) = (Vec::new(), Vec::new());
+        let mut declares = true;
+        for line in lines {
+            if dyad::ty(line) != types.declare_ {
+                declares = false;
+                continue;
+            }
+            let binding = crate::identities::declare::binding_of(line);
+            if crate::identities::gate::name_has(types, binding, types.static_) {
+                def.statics.push(binding);
+                continue;
+            }
+            match self.line_field(line, binding) {
+                Some(field) => {
+                    fields.push(field);
+                    bindings.push(binding);
+                }
+                None => declares = false,
+            }
+        }
+        let contents = field_bytes(types, &fields).map(|(offsets, _)| {
+            let offsets: Vec<usize> = offsets.into_iter().map(|(offset, _)| offset).collect();
+            self.contents(&def, &fields, &bindings, Some(&offsets))
+        });
+        let key = match contents {
+            Some(c) if declares && c.shared && !c.written_here => c.key,
+            _ => vec![KeyPart::Node(self.rt.store.alloc_leaf(types.type_))],
+        };
+        type_mint::find(self.rt.store, types, types.type_, &key).map(|(place, _)| place)
+    }
+
+    /// The field `line`, the declaration of `binding` in a body a Logos parse is handed, declares
+    /// as the seed's own type body builds it: the hole `name := T ?` left, or one over the type
+    /// the name was declared with, a whole value written there, `size := u64 0`, its default;
+    /// `None` where it declares no field the seed's type body takes.
+    ///
+    /// # Safety
+    /// `line` must be a declare node from the store and `binding` its binding.
+    unsafe fn line_field(&mut self, line: DyadPtr, binding: DyadPtr) -> Option<DyadPtr> {
+        use crate::identities::{gate, hole, read};
+        let types = self.types;
+        let word = Binding::gated(binding);
+        if hole::is_hole(types.unknown, word) {
+            return Some(word);
+        }
+        if !crate::identities::is_type_value(types, gate::under(word)) {
+            return None;
+        }
+        let rhs = types.through(crate::identities::declare::rhs_of(line));
+        let default =
+            if hole::is_hole(types.unknown, rhs) || crate::identities::is_type_value(types, rhs) {
+                std::ptr::null_mut()
+            } else if matches!(read::read_kind(types, rhs), read::Read::Scalar(_))
+                && !types.is_storage(rhs)
+            {
+                rhs
+            } else {
+                return None;
+            };
+        Some(hole::build(self.rt.store, types.unknown, word, default))
     }
 
     /// A `type (…)` in a body that runs later reads that run's values, so it is

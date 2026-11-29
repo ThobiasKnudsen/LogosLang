@@ -20,9 +20,10 @@ const FILE: carried::File = carried::File {
 };
 const NAME: &str = "type_mint";
 
-/// `type_mint`'s functions, which the formers written in the seed call.
+/// `type_mint`'s functions, which the formers written in the seed call, and the type itself.
 #[derive(Debug, Clone, Copy)]
 pub struct Members {
+    pub(crate) identity: DyadPtr,
     step: DyadPtr,
     step_name: DyadPtr,
     step_word: DyadPtr,
@@ -34,11 +35,48 @@ impl Members {
     /// What a core holds until the file is read.
     pub(super) const fn unread() -> Self {
         let null = std::ptr::null_mut();
-        Self { step: null, step_name: null, step_word: null, kept: null, keep: null }
+        Self {
+            identity: null,
+            step: null,
+            step_name: null,
+            step_word: null,
+            kept: null,
+            keep: null,
+        }
     }
 
     pub(crate) fn is_read(&self) -> bool {
         !self.step.is_null()
+    }
+}
+
+/// The member `type_mint.contents_key(b)`, which the seed answers itself: the place in `type_mint`
+/// a type body `b` a Logos parse is handed reaches by its contents, read as the seed reads a body
+/// it builds; stand-in for #668.
+pub(crate) const CONTENTS_KEY: &str = "contents_key";
+
+/// `contents_key`'s node, `[body, op, output_type]`: `body` a read of the tape node the body is.
+/// Returns `(identity, leaf)`.
+pub(super) fn register(cx: &mut super::Cx, cs: &super::callable::Callables) -> (DyadPtr, DyadPtr) {
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        crate::parse::Assoc::Left,
+        &["body", "op", "output_type"],
+    );
+    let id = cx.store.alloc_head(cx.type_, record);
+    let leaf =
+        super::callable::mint_native(cx.store, cs.callable, run_contents_key, cs.seed_native);
+    (id, leaf)
+}
+
+fn run_contents_key(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: the parser builds the node over a read the tape module names a node of.
+    unsafe {
+        let read = *(dyad::value(node) as *const DyadPtr);
+        let body = super::tape::named_line(rt, read).expect("a read of a tape node names one")?;
+        rt.contents_key(body).map(|place| place as i64)
     }
 }
 
@@ -65,6 +103,7 @@ pub(super) fn load(
         f
     };
     let members = Members {
+        identity: keeper.identity,
         step: member("step"),
         step_name: member("step_name"),
         step_word: member("step_word"),
