@@ -1360,8 +1360,8 @@ impl<'a> Parser<'a> {
     /// field and a parameter alike (›`?` is one value, the unknown; `key := T` declares without a
     /// value, and `key := T ?` is refused‹ [[R103]]): a type with nothing after it gives the place
     /// `T ?` makes of it, a type a line computes too; a value stands as it is, a type held as a
-    /// value among them ([`Cell::type_value`]: `type i32`, `type (…)`, a parse's new node of
-    /// `type`).
+    /// value among them ([`Cell::type_value`]: `type i32`, `type (…)`, `dyad (type i32)`, a
+    /// parse's own word whose cell its stamp of `type` or its write of `dyad (type X)` made one).
     pub(super) fn declared_value(&mut self, cell: Cell) -> Result<Cell, ParseError> {
         use crate::identities::gate;
         if cell.hole || cell.type_value {
@@ -1646,29 +1646,46 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `dyad (v)`: a new node of the type `v` gives, holding `v`, each time the line runs
+    /// `dyad v`: a new node of the type `v` gives, holding `v`, each time the line runs
     /// (›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]),
     /// gated as a gate word gave `v`; a named `v` lands as a copy, which takes no gate but `own`
-    /// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]). The bracket
-    /// is a scope, so a `,` in it ends a line (›A scope's value is what it evaluates to, and
-    /// `return` is an optional early exit from the enclosing function‹ [[R207]]), and a bracket of
-    /// any other number of lines is refused; a `defer` or comment line is not counted. Without a
-    /// bracket, `dyad` stands as its value.
+    /// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]). It takes
+    /// what a type a program writes before a value takes ([`Self::type_operand`]), so `dyad ?` is
+    /// its valueless place. A bracket is a scope, so a `,` in it ends a line (›A scope's value is
+    /// what it evaluates to, and `return` is an optional early exit from the enclosing function‹
+    /// [[R207]]), and a bracket of any other number of lines is refused; a `defer` or comment line
+    /// is not counted. A type held as a value, `dyad type X` or `dyad (type X)`, is X as a value,
+    /// no new node, so no second type ([`Cell::as_value`]). With nothing it takes to its right,
+    /// `dyad` stands as its value.
     pub(crate) fn construct_dyad(
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         use crate::identities::gate;
         let types = self.types;
-        let Some(bracket) = self.cell_at(tape, 1)?.filter(|c| c.is_bracket()) else {
+        let Some(operand) = self.type_operand(tape, 1)? else {
             return Ok(Constructed::Decline);
         };
-        // SAFETY: the bracket cell holds a node from the store; its lines are reduced dyads.
-        let (node, gates) = unsafe {
-            let lines = self.args_of(bracket.dyad);
+        if self.takes_unknown(tape, &operand, types.dyad_)? {
+            return Ok(Constructed::Placed);
+        }
+        let value = if operand.is_bracket() {
+            // SAFETY: the bracket cell holds a node from the store.
+            let lines = unsafe { self.args_of(operand.dyad) };
             let [value] = lines[..] else {
                 return Err(ParseError::DyadTakesOneLine(lines.len()));
             };
+            value
+        } else {
+            self.as_operand(operand)?
+        };
+        if operand.type_value {
+            tape.remove(1);
+            tape.place_as_value(value);
+            return Ok(Constructed::Placed);
+        }
+        // SAFETY: `value` is a reduced dyad from the store.
+        let (node, gates) = unsafe {
             let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);
             let ty = match crate::identities::read::value_type(types, value) {
                 // Arms of two types give one only when the line runs, and the line does not wait

@@ -76,9 +76,10 @@ pub unsafe fn types_read_the_same(l: DyadPtr, r: DyadPtr) -> bool {
             && head(l) == head(r))
 }
 
-/// At application rank, so `dyad (…)` reads the bracket to its right and `dyad` alone is the type.
+/// In the one rank, as a type a program writes before a value, so `dyad mut i32 5` takes the
+/// `mut i32 5` built before it, and `dyad` alone is the type.
 pub(super) fn register(cx: &mut Cx) -> DyadPtr {
-    let record = meta::record(cx.store, meta::DYAD_TAG, meta::prec::APPLY);
+    let record = meta::value_type_record(cx.store, meta::DYAD_TAG);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare("dyad", id);
     cx.metas.insert(id, |p, _id, tape| p.construct_dyad(tape));

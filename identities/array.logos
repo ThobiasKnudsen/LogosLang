@@ -72,7 +72,6 @@ array := pub type (
                         ),
 
                         # Takes a bracket at application's rank (DESIGN ›A parse is ranked by what it takes from its right‹).
-                        parse_rank := static pub dyad.parse_rank,
                         associativity := static pub left,
                         # Its `tape` is the mint's own, not `array`'s (›`tape` is a word the `parse` slot declares into its body‹ [[R191]]).
                         parse := static pub fn (tape := parsing_tape) -> void! (
