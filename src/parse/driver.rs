@@ -557,7 +557,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `id` is null or a resolved dyad from the store.
         unsafe {
             if read_kind(self.types, id) == Read::Identity {
-                crate::identities::gate::parts(self.types, id)
+                crate::identities::gate::parts(id)
             } else {
                 (id, Gates::NONE)
             }
@@ -772,12 +772,12 @@ impl<'a> Parser<'a> {
             let reparsed =
                 !ran && built && self.awake_type(cell.dyad) == Some(unsafe { dyad::ty(cell.dyad) });
             let gave = ran || matches!(outcome, Constructed::Gave);
-            // A value a gate word read whole has had its turn.
+            // A value a gate word read whole has had its turn, and so has a type held as a value.
             // SAFETY: a constructed cell's dyad is null or a node from the store.
             let gated = !gave
-                && (!gates.is_none()
-                    || unsafe { crate::identities::gate::is_value(self.types, cell.dyad) });
-            if !same && !reparsed && !gated && !cell.bracket && self.wakes(cell.dyad, gave) {
+                && (!gates.is_none() || unsafe { crate::identities::gate::is_value(cell.dyad) });
+            let had_turn = gated || cell.type_value;
+            if !same && !reparsed && !had_turn && !cell.bracket && self.wakes(cell.dyad, gave) {
                 tape.set_constructed(0, false);
             }
             self.note_made(cell.dyad);
@@ -1125,12 +1125,7 @@ impl<'a> Parser<'a> {
         let mut tape = ParsingTape::new();
         // SAFETY: `self.cx.source` outlives the parse; `id` came from the index.
         tape.push(unsafe { Cell::lexed(id, self.cx.source, start, len) });
-        match construct(self, id, &mut tape)? {
-            Constructed::Placed | Constructed::Gave => {
-                Ok(tape.cell(0).filter(|c| c.constructed).map(|c| c.dyad))
-            }
-            Constructed::Decline => Ok(None),
-        }
+        Ok(self.constructed_cell(construct, id, &mut tape)?.map(|c| c.dyad))
     }
 
     /// `id`'s constructor over the bracket a reader already read after `id`'s spelling, on a fresh
@@ -1142,7 +1137,7 @@ impl<'a> Parser<'a> {
         cell: DyadPtr,
         (start, len): (usize, usize),
         bracket: Cell,
-    ) -> Result<Option<DyadPtr>, ParseError> {
+    ) -> Result<Option<Cell>, ParseError> {
         let Some(construct) = self.ctor_of(id) else {
             return Ok(None);
         };
@@ -1152,9 +1147,20 @@ impl<'a> Parser<'a> {
         let own = tape.mark();
         tape.push(bracket);
         tape.restore(own);
-        match construct(self, id, &mut tape)? {
+        self.constructed_cell(construct, id, &mut tape)
+    }
+
+    /// The cell `construct` leaves at `tape`'s center, with the facts it gave the cell; `Ok(None)`
+    /// where it declined.
+    fn constructed_cell(
+        &mut self,
+        construct: ConstructFn,
+        id: DyadPtr,
+        tape: &mut ParsingTape,
+    ) -> Result<Option<Cell>, ParseError> {
+        match construct(self, id, tape)? {
             Constructed::Placed | Constructed::Gave => {
-                Ok(tape.cell(0).filter(|c| c.constructed).map(|c| c.dyad))
+                Ok(tape.cell(0).filter(|c| c.constructed).copied())
             }
             Constructed::Decline => Ok(None),
         }

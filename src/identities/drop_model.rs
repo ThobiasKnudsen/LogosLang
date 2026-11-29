@@ -84,7 +84,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             let init = p.take_right(tape)?;
             // The gates a gate word wrote on the value gate the type the pointer points at.
             // SAFETY: `init` is a reduced dyad just parsed.
-            match unsafe { super::gate::value_parts(types, init) } {
+            match unsafe { super::gate::value_parts(init) } {
                 Some((init, gates)) => (gates, Some(init)),
                 None => (super::gate::Gates::NONE, Some(init)),
             }
@@ -1694,7 +1694,7 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
     if t.is_null() {
         return Teardown::Nothing;
     }
-    let t = super::type_identity_of(types, t).unwrap_or(t);
+    let t = super::read::type_under(types, t).unwrap_or(t);
     if t == types.dyad_ {
         return Teardown::Dyad;
     }
@@ -2933,6 +2933,81 @@ mod tests {
         assert_eq!(run(&format!("{forgetful}b := bag (), 1")), (1, 1));
     }
 
+    /// A value laid out as an array's, whose `ptr` writes its elements, as an `array i32`'s
+    /// does not, so `append` runs on it; `rows (…)` makes one as `array i32 […]` does.
+    const ROW: &str = "row := type ( \
+            element_type := pub static type i32, \
+            ptr := pub mut own @ mut element_type ?, \
+            size := pub mut u64 0, \
+            capacity := pub mut u64 0, \
+            free := static pub fn () -> void ( for i in 0..size ( free (ptr + i)@ ), free ptr ), \
+            at := pub static fn (k := u64 ?) -> element_type ( (ptr + k)@ ), \
+            append := pub static fn (x := element_type ?) -> void ( \
+                if size == capacity ( \
+                    room := if capacity == 0 ( u64 4 ) else ( capacity * 2 ), \
+                    p := (alloc room of mut element_type ?).value, \
+                    w := p + 0, \
+                    for i in 0..size ( (w + i)@ = (ptr + i)@ ), \
+                    ptr = move p, \
+                    capacity = room \
+                ), \
+                (ptr + size)@ = x, \
+                size = size + 1 \
+            ), \
+            parse_rank := static pub dyad.parse_rank, \
+            parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
+        rows := type ( \
+            elements := scope ?, \
+            output_type := type ?, \
+            run := static pub fn () -> output_type ( \
+                v := mut output_type ?, \
+                p := (alloc elements.dyads.size of mut i32 ?).value, \
+                w := p + 0, \
+                v.ptr = move p, \
+                v.capacity = elements.dyads.size, \
+                for i in 0..elements.dyads.size ( (w + i)@ = elements.dyads[i], v.size = i + 1 ), \
+                move v \
+            ), \
+            parse_rank := static pub dyad.parse_rank, \
+            associativity := static pub left, \
+            parse := static pub fn (tape := parsing_tape) -> void! ( \
+                if (tape[1].type == scope) ( \
+                    tape[0].type = rows, tape[0].elements = tape[1], tape[0].output_type = row, tape.remove(1) \
+                ) else ( tape[0] = row ), \
+                tape.is_constructed[0] = true \
+            ) ),\n";
+
+    #[test]
+    fn append_moves_the_elements_to_a_block_twice_as_big_when_size_reaches_capacity() {
+        let grown = "f := fn (n := i32 ?) -> u64 ( \
+                     v := mut rows (1, 2), for k in 0..n ( v.append(k * 10) ), v.capacity * 100 + v.size ), ";
+        let summed = "g := fn (n := i32 ?) -> i32 ( \
+                      v := mut rows (1, 2), for k in 0..n ( v.append(k * 10) ), \
+                      s := mut i32 0, for i in 0..v.size ( s = s + v.at(i) ), s ), ";
+        for (tail, want) in [
+            // 2 fill the first block; the third moves them to 4, the fifth to 8, the ninth to 16.
+            (format!("{grown}f(7)"), 1609),
+            (format!("{grown}f(2)"), 404),
+            (format!("{grown}f(0)"), 202),
+            (format!("{grown}f.compile(), f(7)"), 1609),
+            (format!("{grown}f.compile(), f(2)"), 404),
+            (format!("{summed}g(7)"), 213),
+            (format!("{summed}g.compile(), g(7)"), 213),
+            (format!("{summed}g.compile(), g(2)"), 13),
+            (
+                "v := mut rows (1, 2), for k in 0..9 ( v.append(i32 k * 10) ), v.at(10)"
+                    .to_string(),
+                80,
+            ),
+            (
+                "v := mut rows (1, 2), for k in 0..9 ( v.append(i32 k * 10) ), v.at(1)".to_string(),
+                2,
+            ),
+        ] {
+            assert_eq!(run(&format!("{ROW}{tail}")), (want, 0), "{tail}");
+        }
+    }
+
     /// A plain record whose type fills `free`, kept behind its pointer, with a field of a node
     /// type and no word before it.
     const HELD: &str = "import file «./identities/array.logos», t := type array i32, \
@@ -3347,9 +3422,31 @@ mod tests {
         let owning = || ParseError::HandsOnMade("(own @i32)!".into());
         for (src, e) in [
             ("mk := fn () -> @i32! ( try alloc 1 of i32 5 )", owning()),
+            ("mk := fn () -> (@i32)! ( try alloc 1 of i32 5 )", owning()),
             (
-                "mk := fn () -> (@i32)! ( try alloc 1 of i32 5 )",
-                ParseError::HandsOnMade("(own (@i32))!".into()),
+                "mk := fn () -> (mut @i32)! ( try alloc 1 of i32 5 )",
+                ParseError::HandsOnMade("(mut own @i32)!".into()),
+            ),
+            (
+                "mk := fn () -> mut @i32 ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMade("mut own @i32".into()),
+            ),
+            (
+                "mk := fn () -> mut pub @ mut i32 ( (alloc 1 of mut i32 5).value )",
+                ParseError::HandsOnMade("mut pub own @ mut i32".into()),
+            ),
+            ("mk := fn () -> mut @i32! ( try alloc 1 of i32 5 )", owning()),
+            (
+                "pp := type @i32,\nmk := fn () -> mut pp ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMade("mut own pp".into()),
+            ),
+            (
+                "pp := type mut @i32,\nmk := fn () -> pp ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMadeNamed("mut own @T".into()),
+            ),
+            (
+                "tt := type @i32!,\nmk := fn () -> tt ( try alloc 1 of i32 5 )",
+                ParseError::HandsOnMadeNamed("(own @T)!".into()),
             ),
             (
                 "c := i32 1,\nmk := fn () -> @i32! \

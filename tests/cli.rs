@@ -594,6 +594,56 @@ fn tape_reader(body: &str) -> String {
     )
 }
 
+/// A type keeps the `size_bytes` its build wrote, so every reader gives the one size: the type
+/// read by its name, through a parameter, on a parse's tape, and as the field of another type, on
+/// either tier (›`.size_bytes` is a `u64`‹ [[R282]]).
+#[test]
+fn a_type_s_size_bytes_is_the_one_its_build_kept() {
+    let types =
+        "pt := type ( a := pub u8 ?, b := pub f64 ? ), q := type ( c := pub u8 ?, d := pub pt ? )";
+    for (tail, printed) in [
+        ("print «{pt.size_bytes} {q.size_bytes}»".to_string(), "16 24\n"),
+        ("f := fn () -> u64 ( pt.size_bytes + q.size_bytes ), f.compile(), f()".into(), "40\n"),
+        ("g := fn (t := type ?) -> u64 ( t.size_bytes ), g(q)".into(), "24\n"),
+        (format!("{}, c := type ch q", tape_reader("print «{tape[1].size_bytes}»")), "24\n"),
+    ] {
+        let src = format!("{types}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
+/// `size_bytes` is a field `type` declares without `mut`, so only `type`'s own code writes it
+/// (›Fields start writable by the type's own code‹ [[R126]]): a program's write is refused. In
+/// another type's parse, `tape[0].size_bytes` is that type's own field, which the parse fills once
+/// `tape[0]` is a node of it, as `type`'s parse fills a type's.
+#[test]
+fn only_type_s_own_code_writes_a_type_s_size_bytes() {
+    for src in ["pt := mut type ( a := pub i32 ? ), pt.size_bytes = 16", "i32.size_bytes = 8"] {
+        let (code, _, stderr) = run_line(src);
+        assert!(code != Some(0) && stderr.contains("error:"), "{src}: stderr: {stderr}");
+    }
+    let maker = |declared: &str| {
+        format!(
+            "mk := type ( {declared}parse_rank := static pub fn.parse_rank, \
+             associativity := static pub right, parse := static pub fn (tape := parsing_tape) -> void! ( \
+             tape[0].type = mk, tape[0].size_bytes = u64 16, tape.is_constructed[0] = true ) ), x := mk"
+        )
+    };
+    let src = format!("{}, 1", maker(""));
+    let (code, _, stderr) = run_line(&src);
+    let message = "no field `size_bytes` is declared above in the type body";
+    assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    for (tail, printed) in [
+        ("print «{x.size_bytes} {mk.size_bytes}»", "16 8\n"),
+        ("f := fn () -> u64 ( x.size_bytes + mk.size_bytes ), f.compile(), f()", "24\n"),
+    ] {
+        let src = format!("{}, {tail}", maker("size_bytes := pub u64 ?, "));
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
 /// A member a tape read does not answer itself is the member of the node the tape holds when the
 /// parse runs, so its line waits for the run, as a name's does (›`x.type` reads the type word of
 /// the node a name or an expression stands for‹ [[R279]], ›A type known only when the program runs
@@ -758,6 +808,81 @@ fn a_gated_type_s_members_are_the_type_s_it_gates() {
         ("x := mut i64 5, t := type x.type, print «{t} {t.size_bytes}»", "mut i64 8\n"),
     ] {
         let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
+/// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+/// none‹ [[R381]]: the node's array of attributes is its member `attributes`, each `offset N` an
+/// instance of its own holding its number in its field `byte`, and a value with no attribute has
+/// no relation node. A member the marked type declares under that spelling is the type's.
+#[test]
+fn a_relation_node_s_attributes_are_read_from_logos() {
+    let t = "t := type ( a := offset 4 pub i32, b := pub mut u8 )";
+    let own = "t := type ( attributes := static pub i32 3, a := pub i32 )";
+    for (src, printed) in [
+        ("x := mut pub i32 5, print «{x.type.attributes.size}»".to_string(), "2\n"),
+        ("t := type mut i32, print «{t.attributes.size} {t == i32}»".into(), "1 true\n"),
+        (
+            format!(
+                "{t}, v := t (70000, 9), \
+                 print «{{v.a.type.attributes.size}} {{v.a.type.attributes[1].byte}}»"
+            ),
+            "2 4\n",
+        ),
+        (format!("{own}, u := type mut t, print «{{u.attributes}}»"), "3\n"),
+        (format!("{own}, x := mut t (1), print «{{x.attributes}} {{x.type.attributes}}»"), "3 3\n"),
+        ("t := type ( attributes := pub i32, a := pub i32 ), x := mut t (1, 2), print «{x.attributes}»".into(), "1\n"),
+        (
+            "f := fn () -> u64 ( x := mut pub i32 5, x.type.attributes.size ), f.compile(), print «{f()}»".into(),
+            "2\n",
+        ),
+        (
+            "f := fn (a := mut i32 ?) -> u64 ( a.type.attributes.size ), f.compile(), print «{f(4)}»".into(),
+            "1\n",
+        ),
+        (
+            format!("{t}, f := fn (v := t) -> u64 ( v.a.type.attributes[1].byte ), f.compile(), print «{{f(t (1, 2))}}»"),
+            "4\n",
+        ),
+        (
+            format!("{own}, f := fn (x := mut t ?) -> i32 ( x.type.attributes ), f.compile(), print «{{f(t (1))}}»"),
+            "3\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    for (src, message) in [
+        (
+            "x := i32 5, print «{x.type.attributes.size}»".to_string(),
+            "does not fit the node's type",
+        ),
+        ("x := mut i32 5, print «{x.type.attributes[1]}»".into(), "does not fit the node's type"),
+        (
+            "t := type ( attributes := pub i32, a := pub i32 ), x := mut t (1, 2), print «{x.type.attributes}»".into(),
+            "is a place in each node",
+        ),
+        // The first attribute of `offset 4 pub i32` is `pub`'s instance, which holds no byte.
+        (format!("{t}, v := t (7, 9), print «{{v.a.type.attributes[0].byte}}»"), "no field `byte`"),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A parse that takes a type to its right by `tape[1].type == type` takes a marked type as the type
+/// it marks (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding
+/// holds none‹ [[R381]]): `wrap (mut i32)` holds an `i32` its value can write.
+#[test]
+fn a_chooser_takes_a_marked_type_as_a_type() {
+    let wrap = "import file «./tests/fixtures/wrap.logos»";
+    for (tail, printed) in [
+        ("w := mut wrap (mut i32), w.v = 7, print «{w.v} {w.get()}»", "7 7\n"),
+        ("f := fn () -> i32 ( w := mut wrap (mut i32), w.v = 7, w.v ), print «{f()}»", "7\n"),
+    ] {
+        let src = format!("{wrap}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
     }
 }
@@ -1093,10 +1218,133 @@ fn a_parse_that_stamps_a_chosen_type_refuses_what_that_type_cannot_take() {
         (format!("{missing}, x := i32 4, q x"), "has no field `w`"),
         (format!("{narrow}, x := i64 4, q x"), "these types do not match"),
         (format!("{}, x := i32 4, q x", stamp("3")), "`tape[0].type = T` takes a type"),
-        (format!("{}, x := i32 4, q x", stamp("i32")), "with a `run` or a `parse` of its own"),
+        (format!("{}, x := i32 4, q x", stamp("i32")), "and of no other type yet"),
+        (format!("{}, q 1", stamp("type, tape[0].size_bytes = 4")), "has no field `size_bytes`"),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A word `name` at application rank whose parse is `body`.
+fn word(name: &str, body: &str) -> String {
+    format!(
+        "{name} := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
+         right, parse := static pub fn (tape := parsing_tape) -> void! ( {body} ) )"
+    )
+}
+
+/// `mk`'s parse stamps its node with the type `ty` and takes the operand to its right.
+fn stamper(ty: &str) -> String {
+    word("mk", &format!("tape[0].type = {ty}, tape.is_constructed[0] = true, tape.remove(1)"))
+}
+
+/// The new node a parse's `tape[0].type = type` makes is a value, so a name holds it with `type`
+/// written first or without it (›`?` is one value, the unknown; `key := T` declares without a
+/// value, and `key := T ?` is refused‹ [[R103]]).
+#[test]
+fn a_parse_stamps_its_node_with_type_and_makes_a_type_with_nothing_in_it() {
+    let mk = stamper("type");
+    for made in ["type mk", "mk"] {
+        let size = format!("fn () -> u64 ( t := {made} ( a := pub i32 ? ), t.size_bytes )");
+        let typed = format!("fn () -> bool ( t := {made} 1, t.type == type )");
+        for (src, want) in [
+            (
+                format!(
+                    "{mk}, t := {made} ( a := pub i32 ?, b := pub u8 ? ), \
+                     print «{{t.size_bytes}} {{t.type == type}}»"
+                ),
+                "0 true",
+            ),
+            (format!("{mk}, a := {made} 1, print «{{a == a}}»"), "true"),
+            (format!("{mk}, t := {made} 1, v := t (), print «{{v.type == t}}»"), "true"),
+            (format!("{mk}, f := {size}, f()"), "0"),
+            (format!("{mk}, f := {size}, f.compile(), f()"), "0"),
+            (format!("{mk}, f := {typed}, f()"), "true"),
+            (format!("{mk}, f := {typed}, f.compile(), f()"), "true"),
+        ] {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn a_parse_makes_no_new_node_of_union_or_language() {
+    let typed = "fn () -> bool ( t := mk 1, v := t (), v.type.type == type )";
+    for ty in ["union", "language"] {
+        let mk = stamper(ty);
+        for src in [
+            format!("{mk}, t := mk 1, v := t (), print «{{v.type.type == type}} {{v.type.type == {ty}}}»"),
+            format!("{mk}, f := {typed}, f()"),
+            format!("{mk}, f := {typed}, f.compile(), f()"),
+        ] {
+            let (code, _, stderr) = run_line(&src);
+            assert!(
+                code != Some(0) && stderr.contains("of `type`, or of a type written"),
+                "{src}: stderr: {stderr}"
+            );
+        }
+    }
+}
+
+/// A parse's `tape[k] = x` replaces the node and leaves the cell holding a type as a value if it
+/// did, so a cell `type` built stays so, and a stamp of `type` keeps its node a value through a
+/// later write of the same cell.
+#[test]
+fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
+    let same = word("q", "tape[1] = tape[1], tape.remove(0)");
+    let mint = word(
+        "q",
+        "tape[0].type = type, k := type_mint.step(0, q), found := type type_mint.kept(k), \
+         if found != ? ( tape[0] = found ) else ( type_mint.keep(k, tape[0]) ), \
+         tape.is_constructed[0] = true, tape.remove(1)",
+    );
+    let then_i32 = word(
+        "q",
+        "tape[0].type = type, tape[0] = i32, tape.is_constructed[0] = true, tape.remove(1)",
+    );
+    let held = "fn () -> type ( t := q (type i32), t )";
+    let kept = "f := fn () -> bool ( a := q 1, a.type == type ), \
+                g := fn () -> bool ( b := q 2, b.type == type )";
+    for (src, want) in [
+        (format!("{same}, t := q (type i32), t"), "i32"),
+        (format!("{same}, f := {held}, f()"), "i32"),
+        (format!("{same}, f := {held}, f.compile(), f()"), "i32"),
+        (format!("{same}, t := q (type ( a := pub i32 )), v := t (4), print «{{v.a}}»"), "4"),
+        (format!("{same}, t := mut q (type i32), t = i64, t"), "i64"),
+        (
+            format!("{mint}, a := q 1, b := q 2, print «{{a.type == type}} {{b.type == type}}»"),
+            "true true",
+        ),
+        (format!("{mint}, {kept}, print «{{f()}} {{g()}}»"), "true true"),
+        (format!("{mint}, {kept}, f.compile(), g.compile(), print «{{f()}} {{g()}}»"), "true true"),
+        (format!("{then_i32}, t := q 1, t"), "i32"),
+        (format!("{then_i32}, f := fn () -> type ( t := q 1, t ), f.compile(), f()"), "i32"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// The same parse gives the same whether its word is imported or read as a member of its file.
+#[test]
+fn a_parse_reached_as_a_member_of_a_file_gives_what_it_wrote() {
+    let import = "import file «./tests/fixtures/stamp_type.logos»";
+    let file = "m := logos file «./tests/fixtures/stamp_type.logos»";
+    let typed = |made: &str| format!("fn () -> bool ( t := {made} (1), t.type == type )");
+    for (src, want) in [
+        (format!("{import}, t := mk (1), t"), "type"),
+        (format!("{file}, t := m.mk (1), t"), "type"),
+        (format!("{file}, t := type m.mk (1), t"), "type"),
+        (format!("{import}, f := {}, f.compile(), f()", typed("mk")), "true"),
+        (format!("{file}, f := {}, f()", typed("m.mk")), "true"),
+        (format!("{file}, f := {}, f.compile(), f()", typed("m.mk")), "true"),
+        (format!("{import}, t := mut mk (1), t = i32, t"), "i32"),
+        (format!("{file}, t := mut m.mk (1), t = i32, t"), "i32"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
     }
 }
 
@@ -5989,6 +6237,24 @@ fn a_field_of_an_array_is_written_only_through_a_mut_name() {
     let written = "a := mut array i32 [1, 2, 3], a.size = 2, a.size";
     let (code, stdout, stderr) = run_line(&format!("{arrays}{written}"));
     assert_eq!((code, stdout.trim()), (Some(0), "2"), "stderr: {stderr}");
+}
+
+/// ›An array expression is a node of `array`, and its run makes the value‹ [[R224]]: an array
+/// not marked `mut` in front is static, its value `ptr` and `size` with no `capacity`.
+#[test]
+fn a_static_array_holds_its_size_and_no_capacity() {
+    let arrays = "import file «./identities/array.logos», ";
+    for (src, printed) in [
+        (format!("{arrays}t := type array i32, print «{{t.size_bytes}}»"), "16"),
+        ("hops := type error, print «{hops.size_bytes}»".to_string(), "16"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    let read = format!("{arrays}a := array i32 [1, 2, 3], a.capacity");
+    let (code, _, stderr) = run_line(&read);
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("unknown name `capacity`"), "stderr: {stderr}");
 }
 
 #[test]
@@ -13739,7 +14005,7 @@ fn a_parse_stamps_its_own_cell_before_it_writes_a_field() {
         (
             "r := type ( n := u64 ? ), q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
              tape[0].type = r, tape.is_constructed[0] = true ) ), q",
-            "with a `run` or a `parse` of its own",
+            "and of no other type yet",
         ),
         (
             "q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
@@ -13933,12 +14199,16 @@ fn a_mut_name_that_holds_a_type_is_written() {
 
 /// ›`?` is one value, the unknown; `key := T ?` declares without a value‹ [[R103]]: a right side
 /// that gives a type, with nothing after it, declares the place `T ?` makes of that type, however
-/// the type is written, for a name, a field and a parameter, on both tiers.
+/// the type is written, a type a parse hands back with `tape[0] = T` among them, for a name, a
+/// field and a parameter, on both tiers.
 #[test]
 fn a_type_a_line_computes_declares_a_place_of_it() {
     let array = "import file «./identities/array.logos»";
     let pick = "pick := fn (n := i32 ?) -> type ( if n == 1 (i64) else (i32) )";
     let k = "k := fn (t := type ?) -> type ( t )";
+    let back = "r := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
+                right, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = i32, \
+                tape.is_constructed[0] = true, tape.remove(1) ) )";
     // The name is an empty place, read only after a write.
     for (src, name) in [
         (format!("{pick}, u := pick(1), u"), "u"),
@@ -13961,6 +14231,10 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
         ("m := hashmap type -> type, m[i32] = i64, x := m[i32], x".into(), "x"),
         ("c := true, x := if c (i32) else (i64), x".into(), "x"),
         ("p := try alloc 1 of mut type ?, p@ = i32, t := p@, t".into(), "t"),
+        ("x := i32, x".into(), "x"),
+        ("f := fn () -> i32 ( x := i32, x ), f.compile(), f()".into(), "x"),
+        (format!("{back}, t := r 1, t"), "t"),
+        (format!("{back}, f := fn () -> i32 ( t := r 1, t ), f.compile(), f()"), "t"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
@@ -13988,6 +14262,7 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
         ("f := fn () -> string ( t := mut «a».type, t = «b», t ), f.compile(), f()".into(), "b"),
         ("a := i32 5, t := mut a.type, t = 3, t + a".into(), "8"),
         ("t := mut type ?, t = i32, x := mut t, x = 7, x".into(), "7"),
+        (format!("{back}, t := mut r 1, t = 5, t.type"), "mut i32"),
         ("x := mut (if true (i32) else (i64)), x = 3, x".into(), "3"),
         ("c := true, x := mut (if c (i32) else (i64)), x = 3, x.type".into(), "mut i32"),
         (
@@ -14646,6 +14921,113 @@ fn a_gated_value_nobody_names_keeps_its_gate_where_it_lands() {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
         assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+/// none‹ [[R381]]: a result type a relation marks is laid out, carried and ended as the type it
+/// marks, so a call gives what its body gives, its `.type` keeps the relation, and a name it
+/// lands in takes none. On both tiers.
+#[test]
+fn a_result_type_a_relation_marks_gives_what_its_body_gives() {
+    let pt = "pt := type ( a := pub mut i32 ?, b := pub mut i32 ? )";
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static pub fn () -> void ( print «freed {n}» ) )";
+    let mut cases = Vec::new();
+    for c in ["", "f.compile(), "] {
+        cases.extend([
+            (
+                format!("f := fn () -> mut i32 ( 3 ), {c}y := f(), print «{{f()}} {{y}} {{y.type}} {{f().type}}»"),
+                "3 3 i32 mut i32\n",
+            ),
+            (format!("f := fn () -> pub i32 ( 3 + 4 ), {c}print «{{f()}}»"), "7\n"),
+            (format!("f := fn () -> mut f64 ( 2.5 ), {c}y := f(), print «{{y + 1.0}}»"), "3.5\n"),
+            (format!("t := type pub i32, f := fn () -> t ( 5 ), {c}print «{{f()}}»"), "5\n"),
+            (format!("{pt}, f := fn () -> mut pt ( pt(1, 2) ), {c}r := f(), print «{{r.a}} {{r.b}}»"), "1 2\n"),
+            (
+                format!("f := fn (n := i32 ?) -> mut i32 ( if n > 0 ( return 7 ), 2 ), {c}print «{{f(5)}} {{f(0)}}»"),
+                "7 2\n",
+            ),
+            (format!("f := fn () -> mut i32! ( 3 ), {c}x := try f(), print «{{x}}»"), "3\n"),
+            (format!("{bag}, f := fn () -> mut bag ( bag(1) ), {c}print «{{f().n}}»"), "1\nfreed 1\n"),
+        ]);
+    }
+    // A raise, a `return` of an error and a `try` fill the `T!` the relation marks.
+    let errors = "error.too_big := «a number is too big», error.odd := «odd»";
+    let raises = "if n > 100 ( error.too_big «{n} is too big» ), n / 2";
+    for rt in ["mut i32!", "pub i32!"] {
+        for (h, hg, g) in
+            [("", "", ""), ("half.compile(), ", "half.compile(), g.compile(), ", "g.compile(), ")]
+        {
+            cases.extend([
+                (
+                    format!(
+                        "{errors}, half := fn (n := i32 ?) -> {rt} ( {raises} ), {h}r := half(300), \
+                         print «{{r holds err}} {{r.err.size}} {{r.err[0].message}}», \
+                         print «{{half(8).value}}»"
+                    ),
+                    "true 1 300 is too big\n4\n",
+                ),
+                (
+                    format!(
+                        "{errors}, half := fn (n := i32 ?) -> i32! ( {raises} ), \
+                         g := fn (n := i32 ?) -> {rt} ( x := try half(n), x + 1 ), {hg}r := g(300), \
+                         print «{{g(8).value}} {{r holds err}} {{r.err.size}} {{r.err[0].message}}»"
+                    ),
+                    "5 true 2 300 is too big\n",
+                ),
+                (
+                    format!(
+                        "{errors}, g := fn (n := i32 ?) -> {rt} \
+                         ( if n % 2 == 1 ( return error.odd «not even» ), n / 2 ), \
+                         {g}print «{{g(8).value}} {{g(7).err[0].message}}»"
+                    ),
+                    "4 not even\n",
+                ),
+                (
+                    format!(
+                        "half := fn (n := i32 ?) -> i32! ( n / 2 ), t := type {rt}, \
+                         g := fn (n := i32 ?) -> t ( x := try half(n), x + 1 ), \
+                         {hg}print «{{g(8).value}}»"
+                    ),
+                    "5\n",
+                ),
+            ]);
+        }
+    }
+    cases.extend([
+        ("f := fn () -> mut own @i32 ( (alloc 1 of i32 5).value ), p := f(), p@".to_owned(), "5\n"),
+        (
+            "pp := type @i32, f := fn () -> mut own pp ( (alloc 1 of i32 5).value ), p := f(), \
+             print «{p@}», free p"
+                .to_owned(),
+            "5\n",
+        ),
+    ]);
+    assert_runs(&cases);
+    // The refusal names a spelling the parse takes: `own` right before the pointer, which a
+    // result reaching it through a name has it written out for.
+    let made = "this function hands on a value it made";
+    for (src, want) in [
+        ("f := fn () -> mut @i32 ( (alloc 1 of i32 5).value ), 0", "write `-> mut own @i32`"),
+        ("mk := fn () -> mut @i32! ( try alloc 1 of i32 5 ), 0", "write `-> (own @i32)!`"),
+        (
+            "pp := type @i32, f := fn () -> mut pp ( (alloc 1 of i32 5).value ), 0",
+            "write `-> mut own pp`",
+        ),
+        (
+            "pp := type mut @i32, f := fn () -> pp ( (alloc 1 of i32 5).value ), 0",
+            "write it out, `-> mut own @T`, `T` the type it points to",
+        ),
+        (
+            "t := type ( a := pub mut @i32 ?, b := pub u8 ? ), x := i32 1, v := t(&x, 2), \
+             f := fn () -> v.a.type ( (alloc 1 of i32 5).value ), 0",
+            "write it out, `-> pub mut own @T`, `T` the type it points to",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(made) && stderr.contains(want), "{src}: stderr: {stderr}");
     }
 }
 

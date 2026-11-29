@@ -314,8 +314,9 @@ fn a_handle_outlives_the_center_and_counts_edits() {
     assert_eq!(t.edits(), edits, "moving the center is not an edit");
     t.restore(own);
     assert_eq!(t.at(0).unwrap().dyad, dyad(11));
-    t.set_dyad(0, dyad(7));
+    t.set_dyad(0, dyad(7), true);
     assert!(t.cell_at_mark(own).unwrap().constructed, "a write keeps the flag");
+    assert!(t.cell_at_mark(own).unwrap().type_value, "a write says what the cell holds");
     assert_eq!(t.cell_at_mark(own).unwrap().dyad, dyad(7));
     assert_eq!(t.edits(), edits + 1, "a write is an edit");
     t.set_constructed(0, false);

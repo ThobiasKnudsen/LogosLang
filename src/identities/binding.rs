@@ -467,7 +467,7 @@ pub unsafe fn unbuilt(types: &Core, p: DyadPtr) -> bool {
 
 /// Give the `binding` type its layout and spelling at the end of the build: its fields
 /// wait for `dyad`, `@`, and `array` to exist. Each is read from outside, so each is `pub`,
-/// its type a gate node of the gate mint `pub_mint`.
+/// its type a relation node holding `pub_gates`.
 pub(super) fn register_type(
     cx: &mut Cx,
     scope_ty: DyadPtr,
@@ -475,7 +475,7 @@ pub(super) fn register_type(
     dyad_ty: DyadPtr,
     f64_ty: DyadPtr,
     u64_ty: DyadPtr,
-    pub_mint: DyadPtr,
+    pub_gates: super::gate::Gates,
 ) {
     let binding_ = cx.binding_;
     let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut());
@@ -495,8 +495,8 @@ pub(super) fn register_type(
         ("offset", u64_ty),
     ];
     for (i, (name, ty)) in typed.into_iter().enumerate() {
-        // SAFETY: `pub_mint` is a gate mint and `ty` a type node.
-        let gated = unsafe { super::gate::early_over(cx.store, pub_mint, ty) };
+        // SAFETY: `pub_gates` is what `gate::early_gates` gave, and `ty` a type node.
+        let gated = unsafe { super::gate::early_over(cx.store, pub_gates, ty) };
         let field = super::hole::build(cx.store, cx.unknown, gated, std::ptr::null_mut());
         let binding = cx.declare_in(scope, name, field);
         // SAFETY: `binding` was just minted by `declare_in`; `binding_` is the type node.

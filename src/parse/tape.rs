@@ -42,8 +42,10 @@ pub struct Cell {
     pub root: DyadPtr,
     /// The valueless place `?` built, no declaration having taken it yet.
     pub hole: bool,
-    /// The value `type` made of what stood after it, `type i32` or `type ( … )`: a type held as a
-    /// value of `type`, where any other cell that gives a type is that type with nothing after it.
+    /// A type held as a value of `type`: what `type` made of what stood after it, `type i32` or
+    /// `type ( … )`, or the new node a parse's `tape[0].type = type` made, which a later
+    /// `tape[0] = t` leaves so; any other cell that gives a type, a parse's own word it wrote a
+    /// type into among them, is that type with nothing after it.
     pub type_value: bool,
 }
 
@@ -260,15 +262,17 @@ impl ParsingTape {
         self.nodes[n].linked.then(|| &self.nodes[n].cell)
     }
 
-    /// A native's `tape[k] = …`: the pointer alone; the flag and the spelling
+    /// A native's write of a cell's node, `tape[k] = …` or `tape[k].type = T`: the pointer and
+    /// whether it is a type held as a value ([`Cell::type_value`]); the flag and the spelling
     /// stay. `false` off the tape or past its reach.
-    pub fn set_dyad(&mut self, offset: isize, dyad: DyadPtr) -> bool {
+    pub fn set_dyad(&mut self, offset: isize, dyad: DyadPtr, type_value: bool) -> bool {
         let Some(n) = self.reach_node(offset) else {
             return false;
         };
         let c = &mut self.nodes[n].cell;
         c.dyad = dyad;
         c.bracket = false;
+        c.type_value = type_value;
         self.edits += 1;
         true
     }

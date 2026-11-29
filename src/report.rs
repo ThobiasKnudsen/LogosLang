@@ -552,6 +552,11 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::HandsOnMade(owning) => {
             format!("this function hands on a value it made: write `-> {owning}`")
         }
+        ParseError::HandsOnMadeNamed(owning) => format!(
+            "this function hands on a value it made, and `own` stands only right before a \
+             pointer, which its result does not write out: write it out, `-> {owning}`, `T` the \
+             type it points to"
+        ),
         ParseError::OwnResultBorrows => {
             "this function hands on a borrow, but its result says `-> own`, which hands on a \
              value made here; make or move the value, or write the result without `own`"
@@ -793,8 +798,9 @@ pub fn run_message(e: &RunError) -> String {
         RunError::FieldBeforeStamp => {
             "`tape[0]` still holds the type: `tape[0].type = T` makes it a new node first".into()
         }
-        RunError::StampNotANodeType => "`tape[0].type = T` makes a node of a type written \
-                                        `type (…)` with a `run` or a `parse` of its own"
+        RunError::StampNotANodeType => "`tape[0].type = T` makes a new node of `type`, or of a \
+                                        type written `type (…)` with a `run` or a `parse` of its \
+                                        own, and of no other type yet"
             .into(),
         RunError::NoFieldNamed(name) => {
             format!("the type `tape[0]` was made a node of has no field `{name}`")

@@ -66,7 +66,8 @@ pub enum RunError {
     NoThis,
     /// A parse read or wrote a field of `tape[0]` while the cell still held the type.
     FieldBeforeStamp,
-    /// `tape[0].type = T` with a `T` that gave no type whose values are nodes when the parse ran.
+    /// `tape[0].type = T` with a `T` whose new node is not said: no type, or a type other than
+    /// `type` whose values are not nodes.
     StampNotANodeType,
     /// A parse read or wrote a field the type it stamped as it ran does not have.
     NoFieldNamed(Box<String>),
@@ -1088,7 +1089,8 @@ impl<'a> Runtime<'a> {
         self.activations.pop();
         self.stack.release(mark);
         // A `-> void` body yields unit, matching the compiled tier's `return 0`.
-        if crate::identities::numtype::is_void_type(*fields.add(FN_OUTPUT)) {
+        let out = crate::identities::read::type_under(self.types, *fields.add(FN_OUTPUT));
+        if out.is_some_and(|t| crate::identities::numtype::is_void_type(t)) {
             result.map(|_| 0)
         } else {
             result
