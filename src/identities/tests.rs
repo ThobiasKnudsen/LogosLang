@@ -2620,10 +2620,10 @@ fn a_result_type_is_written_as_a_type_place_is() {
 #[test]
 fn every_place_that_needs_a_type_now_answers_one_operand_alike() {
     let defs = ["x := i32 5", "u := mut type ?"];
-    for src in ["y := x ?", "y := dyad (x, 7)", "fn () -> x ( 7 )", "u = x"] {
+    for src in ["y := x ?", "fn () -> x ( 7 )", "u = x"] {
         assert_eq!(parse_err_after(&defs, src), ParseError::BadDeclaredType, "{src}");
     }
-    for src in ["y := 5 ?", "y := dyad (i32, 7) ?", "y := dyad (dyad (i32, 7), 7)"] {
+    for src in ["y := 5 ?", "y := dyad (i32 7) ?"] {
         assert_eq!(parse_err(src), ParseError::BadDeclaredType, "{src}");
     }
 
@@ -2633,7 +2633,7 @@ fn every_place_that_needs_a_type_now_answers_one_operand_alike() {
     }
     assert_eq!(parses("fn (t := type ?) -> i32 ( t 5 )"), Ok(()));
     let f = ["f := fn () -> dyad ( i32 5 )"];
-    for src in ["y := f() ?", "y := dyad (f(), 7)", "f() 5"] {
+    for src in ["y := f() ?", "f() 5"] {
         assert_eq!(parse_err_after(&f, src), ParseError::TypeKnownOnlyAtRun, "{src}");
     }
     // A member reads the node the call gives, as it reads a value a name holds.

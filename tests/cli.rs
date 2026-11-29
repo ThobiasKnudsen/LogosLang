@@ -1283,7 +1283,7 @@ fn a_parse_written_in_logos_reads_its_operands_as_a_built_in_operation_does() {
         ("c := true, x := ( if c (i32 1), i32 2 ) OP i32 5, x".to_owned(), Ok("5\n")),
         ("c := true, x := ( if c (i32 1), i64 2 ) OP i32 1, x".to_owned(), Err(arms)),
         ("n := i32 5, free n, x := n OP n".to_owned(), Err(dead)),
-        ("x := dyad (i32, 7) OP dyad (i32, 7), x".to_owned(), Ok("49\n")),
+        ("x := dyad (i32 7) OP dyad (i32 7), x".to_owned(), Ok("49\n")),
         ("g := fn () -> dyad ( i32 5 ), x := g() OP g(), x".to_owned(), Ok("25\n")),
         (
             "g := fn () -> dyad ( print «g», i32 2 ), h := fn () -> i32 ( print «h», 1 ), h() OP g()"
@@ -1299,7 +1299,7 @@ fn a_parse_written_in_logos_reads_its_operands_as_a_built_in_operation_does() {
     ];
     for compile in ["", "f.compile(), "] {
         cases.push((
-            format!("f := fn () -> i32 ( dyad (i32, 7) OP dyad (i32, 7) ), {compile}f()"),
+            format!("f := fn () -> i32 ( dyad (i32 7) OP dyad (i32 7) ), {compile}f()"),
             Ok("49\n"),
         ));
         cases.push((
@@ -1360,7 +1360,7 @@ fn a_parse_written_in_logos_reads_a_local_of_the_call_whose_line_it_parses() {
              tape.remove({at}), tape[0] = i32 1, tape.is_constructed[0] = true ) )"
         )
     };
-    let entry = "m := { d := pub dyad (i64, 3) }";
+    let entry = "m := { d := pub dyad (i64 3) }";
     for (src, out) in [
         (format!("{}, f := fn () -> i32 ( {entry}, m.d k ), f()", parse("k", "-1")), "i64 40\n1\n"),
         (
@@ -2101,7 +2101,7 @@ fn an_array_element_is_written_where_the_read_finds_it() {
         // A name freed before the last line leaves the body's end nothing to run.
         (
             "p := try alloc 1 of i32 0, \
-             g := fn (r := @i32 ?) -> i32 ( q := dyad (i32, 1), free q, r@ ), g(p) = 5, p@",
+             g := fn (r := @i32 ?) -> i32 ( q := dyad (i32 1), free q, r@ ), g(p) = 5, p@",
             "5",
         ),
         ("x := u8 3, a[0] = x, a[0]", "3"),
@@ -3538,7 +3538,7 @@ fn a_dyad_place_ends_the_value_it_holds_and_copies_it_deep() {
             ),
             ("d := mut dyad ?, d = bag (1), e := d, print «end»".to_string(), "end\nfreed 1\nfreed 1\n"),
             ("b := bag (7), d := mut dyad ?, d = b, print «end»".to_string(), "end\nfreed 7\nfreed 7\n"),
-            ("d := dyad (bag, bag (6)), print «end»".to_string(), "end\nfreed 6\n"),
+            ("d := dyad (bag (6)), print «end»".to_string(), "end\nfreed 6\n"),
             ("f := fn () -> dyad ( bag (9) ), y := mut bag ?, y = f(), print «end»".to_string(), "end\nfreed 9\n"),
             (format!("f := fn (a := dyad ?) -> i32 ( 1 ), {c}f(bag (3))"), "freed 3\n1\n"),
             (
@@ -3608,11 +3608,11 @@ fn an_if_that_makes_a_dyad_in_one_arm_and_borrows_one_in_another_is_refused() {
     // Refused wherever the value goes, as over `bag`: at a `free`'s operand, and where a `:=`
     // closes the `if`.
     for (tail, at) in [
-        ("free (if (c == 1) (dyad (bag, bag (6))) else (d)), print «end»", "(if"),
+        ("free (if (c == 1) (dyad (bag (6))) else (d)), print «end»", "(if"),
         ("free (if (c == 1) (mk()) else (d)), print «end»", "(if"),
-        ("x := if (c == 1) (dyad (bag, bag (6))) else (d), print «end»", ", print"),
+        ("x := if (c == 1) (dyad (bag (6))) else (d), print «end»", ", print"),
         ("x := if (c == 1) (d) else (mk()), print «end»", ", print"),
-        ("x := if (c == 1) (dyad (i32, 6)) else (d), print «end»", ", print"),
+        ("x := if (c == 1) (dyad (i32 6)) else (d), print «end»", ", print"),
         ("a := bag (5), x := if (c == 1) (bag (6)) else (a), print «end»", ", print"),
     ] {
         let src = format!("{head}{tail}");
@@ -3627,17 +3627,11 @@ fn an_if_that_makes_a_dyad_in_one_arm_and_borrows_one_in_another_is_refused() {
     // Arms alike hand the value on: each bag is freed once.
     for (tail, want) in [
         (
-            "free (if (c == 1) (dyad (bag, bag (6))) else (move d)), print «end»",
+            "free (if (c == 1) (dyad (bag (6))) else (move d)), print «end»",
             "freed 5\nfreed 6\nend\n",
         ),
-        (
-            "x := if (c == 1) (dyad (bag, bag (6))) else (move d), print «end»",
-            "freed 5\nend\nfreed 6\n",
-        ),
-        (
-            "x := if (c == 1) (mk()) else (dyad (bag, bag (7))), print «end»",
-            "end\nfreed 6\nfreed 5\n",
-        ),
+        ("x := if (c == 1) (dyad (bag (6))) else (move d), print «end»", "freed 5\nend\nfreed 6\n"),
+        ("x := if (c == 1) (mk()) else (dyad (bag (7))), print «end»", "end\nfreed 6\nfreed 5\n"),
         (
             "e := mut dyad ?, e = bag (7), x := if (c == 1) (d) else (e), print «end»",
             "end\nfreed 5\nfreed 7\nfreed 5\n",
@@ -3666,19 +3660,17 @@ fn an_if_that_makes_a_dyad_in_one_arm_and_borrows_one_in_another_is_refused() {
                 "freed 5\nend\n",
             ),
             (
-                format!("{}{c}free (f(i32 5)), print «end»", gives_dyad("dyad (bag, bag (lhs))")),
+                format!("{}{c}free (f(i32 5)), print «end»", gives_dyad("dyad (bag (lhs))")),
                 "freed 5\nend\n",
             ),
-            (format!("f := fn (m := i32 ?) -> i32 ( dyad (i32, m) ), {c}f(i32 3)"), "3\n"),
-            (format!("f := fn (m := i32 ?) -> i32 ( return dyad (i32, m) ), {c}f(i32 3)"), "3\n"),
+            (format!("f := fn (m := i32 ?) -> i32 ( dyad (i32 m) ), {c}f(i32 3)"), "3\n"),
+            (format!("f := fn (m := i32 ?) -> i32 ( return dyad (i32 m) ), {c}f(i32 3)"), "3\n"),
             (
-                format!("f := fn () -> bag ( dyad (bag, bag (6)) ), {c}x := f(), print «end»"),
+                format!("f := fn () -> bag ( dyad (bag (6)) ), {c}x := f(), print «end»"),
                 "end\nfreed 6\n",
             ),
             (
-                format!(
-                    "f := fn () -> bag ( return dyad (bag, bag (6)) ), {c}x := f(), print «end»"
-                ),
+                format!("f := fn () -> bag ( return dyad (bag (6)) ), {c}x := f(), print «end»"),
                 "end\nfreed 6\n",
             ),
         ] {
@@ -3688,7 +3680,7 @@ fn an_if_that_makes_a_dyad_in_one_arm_and_borrows_one_in_another_is_refused() {
             assert_eq!(stdout, want, "{src}");
         }
     }
-    let src = format!("{bag}f := fn () -> own bag ( dyad (bag, bag (6)) ), x := f()");
+    let src = format!("{bag}f := fn () -> own bag ( dyad (bag (6)) ), x := f()");
     let (code, _, stderr) = run_line(&src);
     assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
     assert!(stderr.contains("`own` stands only before a pointer"), "{src}: {stderr}");
@@ -3772,8 +3764,8 @@ fn a_plain_number_is_read_as_the_rational_it_is_whatever_holds_it() {
     let mut rows = vec![
         ("d := mut dyad ?, d = 1/3, d".to_string(), "1/3\n"),
         ("r := rational_number 1/3, d := mut dyad ?, d = r, d".to_string(), "1/3\n"),
-        ("r := 1/3, d := dyad (rational_number, r), d".to_string(), "1/3\n"),
-        ("d := dyad (rational_number, 1/3), d".to_string(), "1/3\n"),
+        ("r := 1/3, d := dyad (rational_number r), d".to_string(), "1/3\n"),
+        ("d := dyad (rational_number 1/3), d".to_string(), "1/3\n"),
         ("r := 1/2, 0".to_string(), "0\n"),
         ("1/2".to_string(), "1/2\n"),
         ("r := 1/2, r".to_string(), "1/2\n"),
@@ -4494,8 +4486,7 @@ fn a_map_a_dyad_place_holds_is_read_and_written_by_key() {
             ),
             "2\n",
         ),
-        // `e.type` is `mut hashmap u64 -> u64`, so the node it makes is gated `mut` already.
-        (format!("{e}, m := mut {{ d := pub dyad (e.type, e) }}, (m.d)[0] = 5, (m.d)[0]"), "5\n"),
+        (format!("{e}, m := mut {{ d := pub dyad (mut e) }}, (m.d)[0] = 5, (m.d)[0]"), "5\n"),
         // The right side runs first, so a map it puts in the `dyad` is the one written.
         (
             format!(
@@ -6285,7 +6276,7 @@ fn a_filled_box_names_the_type_it_holds_wherever_one_is_needed() {
         ("u := mut type ?, d := mut dyad ?, d = i32, u = d, u", "i32\n"),
         ("u := mut type ?, d := mut dyad ?, d = i32, u = d, x := u 5, x + 1", "6\n"),
         ("d := mut dyad ?, d = i32, y := mut d ?, y = 4, y + 1", "5\n"),
-        ("d := mut dyad ?, d = i32, y := dyad (d, 7), y + 1", "8\n"),
+        ("d := mut dyad ?, d = i32, y := dyad (d 7), y + 1", "8\n"),
         ("d := mut dyad ?, d = i32, mk := fn () -> d ( 7 ), mk.compile(), mk() + 1", "8\n"),
     ] {
         let out = logos().arg(src).output().unwrap();
@@ -6295,7 +6286,6 @@ fn a_filled_box_names_the_type_it_holds_wherever_one_is_needed() {
 
     for (src, at) in [
         ("x := i32 5, y := x ?, 1", "1:21"),
-        ("x := i32 5, y := dyad (x, 7), 1", "1:29"),
         ("x := i32 5, mk := fn () -> x ( 7 ), 1", "1:28"),
         ("x := i32 5, u := mut type ?, u = x, 1", "1:35"),
         ("d := mut dyad ?, d = i32 5, y := d ?, 1", "1:37"),
@@ -6414,52 +6404,52 @@ fn declaring_from_a_box_copies_it() {
 }
 
 #[test]
-fn a_dyad_is_built_from_a_type_and_a_value() {
+fn a_dyad_is_built_from_a_value_of_its_type() {
     let (echoes, stderr) = repl(
-        "c := dyad (i32, 7)\nprint «{c}»\nprint «{c.type == i32}»\n\
-              print «{dyad (i32, 7).type == i32}»\nc + 1\n",
+        "c := dyad (i32 7)\nprint «{c}»\nprint «{c.type == i32}»\n\
+              print «{dyad (i32 7).type == i32}»\nc + 1\n",
     );
     assert_eq!(echoes, ["7", "true", "true", "8"], "stderr: {stderr}");
     assert!(stderr.is_empty(), "stderr: {stderr}");
-    let (_e, stderr) = repl(b"dyad (i32)\n");
-    assert!(stderr.contains("cannot make a node of this type yet"), "stderr: {stderr}");
 
     // A bool cell used to carry the node as its value, so every bool dyad read true.
-    let (echoes, stderr) = repl("print «{dyad (bool, true)}»\ndyad (bool, false)\n");
+    let (echoes, stderr) = repl("print «{dyad (bool true)}»\ndyad (bool false)\n");
     assert_eq!(echoes, ["true", "false"], "stderr: {stderr}");
 
-    for src in [
-        &b"dyad (bool, 0)\n"[..],
-        b"p := dyad (@i32, 5)\n",
-        b"dyad (void, 0)\n",
-        b"g := type (x := i32 ?)\ndyad (g, 5)\n",
-        b"dyad (i32, f64 2.5)\n",
-        b"dyad (dyad, 5)\n",
+    let whole = "error: `dyad (v)` cannot make a node of this value's type yet: it takes a value \
+                 whose type's value moves whole";
+    for (src, at) in [
+        ("dyad (i32)", "1:11"),
+        ("dyad (type i32)", "1:16"),
+        ("d := dyad («hi»), d", "1:17"),
+        ("d := dyad (dyad (i32 7))", "1:25"),
     ] {
-        let (echoes, stderr) = repl(src);
-        assert!(
-            echoes.is_empty() && !stderr.is_empty(),
-            "{}: stderr: {stderr}",
-            String::from_utf8_lossy(src)
-        );
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(&format!("{at}: {whole}")), "{src}: stderr: {stderr}");
     }
 }
 
 #[test]
-fn a_dyad_of_a_type_is_a_new_node_each_time_its_line_runs() {
+fn a_dyad_is_a_new_node_each_time_its_line_runs() {
     for (src, want) in [
-        ("m := i32 3, d := dyad (i32, m), d", "3"),
-        ("d := dyad (i32, i32 4), d", "4"),
-        ("d := dyad (i32, 7), d", "7"),
-        ("d := dyad (i32, 7), d.type", "i32"),
-        ("m := i32 3, (dyad (i64, m)).type", "i64"),
-        ("t := mut type ?, t = i32, d := dyad (t, 7), d", "7"),
-        ("f := fn (m := i32 ?) -> i32 ( d := dyad (i32, m), d + 1 ), f(i32 3)", "4"),
-        ("g := fn (m := i32 ?) -> i32 ( d := dyad (i32, m), 0 ), g.compile(), g(i32 3)", "0"),
+        ("m := i32 3, d := dyad (i32 m), d", "3"),
+        ("d := dyad (i32 7), d", "7"),
+        ("d := dyad (i32 7), d.type", "i32"),
+        ("m := i32 3, (dyad (i64 m)).type", "i64"),
+        ("t := mut type ?, t = i32, d := dyad (t 7), d", "7"),
+        ("f := fn (m := i32 ?) -> i32 ( d := dyad (i32 m), d + 1 ), f(i32 3)", "4"),
+        ("g := fn (m := i32 ?) -> i32 ( d := dyad (i32 m), 0 ), g.compile(), g(i32 3)", "0"),
+        // A type a body's box holds is known only when the program runs, and the line waits.
+        (
+            "f := fn (t := type ?) -> dyad ( dyad (t 7) ), a := f(i32), b := f(i64), \
+             print «{a.type} {b.type} {a}»",
+            "i32 i64 7",
+        ),
     ] {
         assert_eq!(line(src), want, "{src}");
     }
-    let mk = "mk := fn (m := i32 ?) -> dyad ( dyad (i32, m) )";
+    let mk = "mk := fn (m := i32 ?) -> dyad ( dyad (i32 m) )";
     for c in ["", "mk.compile(), "] {
         for (src, want) in [
             (format!("{mk}, {c}a := mk(i32 3), b := mk(i32 4), print «{{a}} {{b}}»"), "3 4"),
@@ -6468,18 +6458,14 @@ fn a_dyad_of_a_type_is_a_new_node_each_time_its_line_runs() {
             assert_eq!(line(&src), want, "{src}");
         }
     }
-    // A type a body's box holds only when the program runs: stand-in for #292.
-    let (code, _, stderr) = run_line("f := fn (t := type ?) -> dyad ( dyad (t, 7) ), f(i32)");
-    assert_eq!(code, Some(1), "stderr: {stderr}");
-    assert!(stderr.contains("known only when the program runs"), "stderr: {stderr}");
 }
 
 /// ›A parse is ranked by what it takes from its right‹ [[R116]],
 /// ›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]: `dyad (x)`
 /// is that node of the type `x` gives, gated as a gate word gave `x`, and a named `x` lands as a
 /// copy, which takes no gate but `own` (›Gates are type nodes: `x := mut i32 5`; the record holds
-/// no gates‹ [[R381]]). A line that gives nothing, an `if` whose arms give two types, and `dyad x`
-/// without a bracket are refused. On both tiers.
+/// no gates‹ [[R381]]). A line that gives nothing, an `if` whose arms give two types, `dyad x`
+/// without a bracket and a bracket of other than one line are refused. On both tiers.
 #[test]
 fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
     let bag =
@@ -6507,8 +6493,9 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
         ("x := mut i32 5, d := dyad (x), d = 7", "1:36: error: `d` is not `mut`"),
         ("x := mut i32 5, d := dyad (x = 6), 0", "1:34: error: this gives nothing, and a value"),
         ("c := true, d := dyad (if c (i32 1) else (i64 2))", "known only when the program runs"),
-        ("d := dyad ()", "argument count does not match"),
-        ("d := dyad (i32, 7, 8)", "argument count does not match"),
+        ("d := dyad ()", "this bracket is a scope of 0 lines"),
+        ("d := dyad (# «only»), d", "this bracket is a scope of 0 lines"),
+        ("d := dyad (i32, 7, 8)", "this bracket is a scope of 3 lines"),
     ] {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
@@ -6516,17 +6503,36 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
     }
 }
 
+/// ›A scope's value is what it evaluates to, and `return` is an optional early exit from the
+/// enclosing function‹ [[R207]]: a `,` ends a line of a bracket, so `dyad (mut i32, 5)` is a scope
+/// of two lines, not a type and a value, and is refused where it is written, at the top level and
+/// in a body that is compiled.
+#[test]
+fn a_comma_makes_a_dyad_bracket_a_scope_of_two_lines_which_is_refused() {
+    let want = "error: `dyad` takes a bracket of one line, the value it makes a node of, and this \
+                bracket is a scope of 2 lines: write that value as one line, as in \
+                `dyad (mut i32 5)`";
+    for (src, at) in [
+        ("d := dyad (mut i32, 5), 0", "1:23"),
+        ("f := fn () -> dyad ( dyad (mut i32, 5) ), f.compile(), f()", "1:39"),
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(&format!("{at}: {want}")), "{src}: stderr: {stderr}");
+    }
+}
+
 #[test]
 fn an_operator_reads_through_a_dyad_no_name_holds() {
     let g = "g := fn () -> dyad ( i32 5 )";
     for (src, want) in [
-        ("dyad (i32, 7) + 1".to_string(), "8"),
-        ("1 + dyad (i32, 7)".to_string(), "8"),
-        ("dyad (i64, 7) * dyad (i64, 6)".to_string(), "42"),
-        ("dyad (rational_number, 1/2) * 4".to_string(), "2"),
-        ("x := dyad (i32, 7) == i32 7, x".to_string(), "true"),
+        ("dyad (i32 7) + 1".to_string(), "8"),
+        ("1 + dyad (i32 7)".to_string(), "8"),
+        ("dyad (i64 7) * dyad (i64 6)".to_string(), "42"),
+        ("dyad (rational_number 1/2) * 4".to_string(), "2"),
+        ("x := dyad (i32 7) == i32 7, x".to_string(), "true"),
         (
-            "f := fn (m := i32 ?) -> i32 ( dyad (i32, m) + 1 ), f.compile(), f(i32 3)".to_string(),
+            "f := fn (m := i32 ?) -> i32 ( dyad (i32 m) + 1 ), f.compile(), f(i32 3)".to_string(),
             "4",
         ),
         (format!("{g}, g() + 1"), "6"),
@@ -6698,7 +6704,7 @@ fn a_box_read_and_a_call_for_a_type_run_after_the_part_of_their_line_before_them
         (format!("{h}, {mk}, print «{{h()}} {{mk()}}»"), "h\nmk\n1 i32"),
         (format!("{h}, print «{{h()}} {{(t 5).type}}»"), "h\n1 i32"),
         (format!("{h}, print «{{h()}} {{t}} {{t 5}}»"), "h\n1 i32 5"),
-        (format!("{h}, print «{{h()}} {{dyad (t, 7)}}»"), "h\n1 7"),
+        (format!("{h}, print «{{h()}} {{dyad (t 7)}}»"), "h\n1 7"),
         (format!("{h}, print «{{h()}} {{t.size_bytes}}»"), "h\n1 4"),
     ] {
         assert_eq!(line(&src), want, "{src}");
@@ -7036,12 +7042,12 @@ fn a_value_the_parse_needs_in_an_argument_list_runs_after_the_earlier_arguments_
              tape[0].type = q, tape[0].v = tape[1].dyads[0], tape.remove(1), \
              tape.is_constructed[0] = true ) )";
     for (src, want) in [
-        (format!("{defs}, d := dyad (i32, 7), k(h(), d + 1)"), "h\n9"),
+        (format!("{defs}, d := dyad (i32 7), k(h(), d + 1)"), "h\n9"),
         (format!("{defs}, t := mut type ?, t = i32, k(h(), t 5)"), "h\n6"),
-        (format!("{defs}, d := dyad (i32, 7), k(h(), k(h(), d + 1))"), "h\nh\n10"),
-        (format!("{defs}, d := dyad (i32, 7), x := k(h(), d + 1), x"), "h\n9"),
-        (format!("{defs}, d := dyad (i32, 7), x := ( free (h()), k(h(), d + 1) ), x"), "h\nh\n9"),
-        (format!("{defs}, d := dyad (i32, 7), f := fn () -> i32 ( k(h(), d + 1) ), f()"), "h\n9"),
+        (format!("{defs}, d := dyad (i32 7), k(h(), k(h(), d + 1))"), "h\nh\n10"),
+        (format!("{defs}, d := dyad (i32 7), x := k(h(), d + 1), x"), "h\n9"),
+        (format!("{defs}, d := dyad (i32 7), x := ( free (h()), k(h(), d + 1) ), x"), "h\nh\n9"),
+        (format!("{defs}, d := dyad (i32 7), f := fn () -> i32 ( k(h(), d + 1) ), f()"), "h\n9"),
         (format!("{defs}, {g}, k(h(), immediate g())"), "h\ng\n3"),
         (format!("{defs}, {g}, print «{{h()}} {{immediate g()}}»"), "h\ng\n1 2"),
         (format!("{defs}, {mk}, kt(h(), mk())"), "h\nmk\n1"),
@@ -7065,7 +7071,7 @@ fn a_value_the_parse_needs_in_an_argument_list_runs_after_the_earlier_arguments_
     let gd = "gd := fn () -> dyad ( print «g», i32 2 )";
     let k2 = "k2 := fn (a := bag ?, b := i32 ?) -> i32 ( b )";
     for (src, want) in [
-        (format!("{defs}, {bag}, d := dyad (i32, 7), kb(mb(), h(), d + 1)"), "mb\nh\nfreed 4\n9"),
+        (format!("{defs}, {bag}, d := dyad (i32 7), kb(mb(), h(), d + 1)"), "mb\nh\nfreed 4\n9"),
         (format!("{defs}, {g}, {bag}, kb(mb(), h(), immediate g())"), "mb\nh\ng\nfreed 4\n3"),
         (format!("{bag}, {gd}, {k2}, k2(mb(), gd() + 1)"), "mb\ng\nfreed 4\n3"),
         (
@@ -7094,7 +7100,7 @@ fn a_comment_leading_a_line_leaves_that_line_what_it_made_and_runs() {
         "bag := type ( n := mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) )";
     for (src, want) in [
         (format!("{calls}, k(# «a» h(), g() + 1)"), "h\ng\n4"),
-        (format!("{calls}, d := dyad (i32, 7), k(# «a» h(), d + 1)"), "h\n9"),
+        (format!("{calls}, d := dyad (i32 7), k(# «a» h(), d + 1)"), "h\n9"),
         (format!("{bag}, # «a» free (bag(3)), print «x»"), "freed 3\nx"),
     ] {
         assert_eq!(line(&src), want, "{src}");
@@ -7107,18 +7113,14 @@ fn a_dyad_no_name_holds_is_read_through_as_a_named_one_is() {
     let f = "f := fn () -> dyad ( i32 5 )";
     let defs = format!("{g}, {f}");
     for (named, unnamed, want) in [
-        ("d := dyad (i32, 7), g(d)", "g(dyad (i32, 7))", "8"),
+        ("d := dyad (i32 7), g(d)", "g(dyad (i32 7))", "8"),
         ("d := f(), g(d)", "g(f())", "6"),
-        (
-            "d := dyad (i32, 7), x := mut i32 ?, x = d, x",
-            "x := mut i32 ?, x = dyad (i32, 7), x",
-            "7",
-        ),
+        ("d := dyad (i32 7), x := mut i32 ?, x = d, x", "x := mut i32 ?, x = dyad (i32 7), x", "7"),
         ("d := f(), x := mut i64 ?, x = d, x", "x := mut i64 ?, x = f(), x", "5"),
-        ("d := dyad (i32, 7), x := i32 d, x", "x := i32 dyad (i32, 7), x", "7"),
+        ("d := dyad (i32 7), x := i32 d, x", "x := i32 dyad (i32 7), x", "7"),
         (
-            "d := dyad (f64, 5.5), x := try i32 lossy (d), x",
-            "x := try i32 lossy (dyad (f64, 5.5)), x",
+            "d := dyad (f64 5.5), x := try i32 lossy (d), x",
+            "x := try i32 lossy (dyad (f64 5.5)), x",
             "5",
         ),
         (
@@ -7133,10 +7135,10 @@ fn a_dyad_no_name_holds_is_read_through_as_a_named_one_is() {
     }
     // A node whose type is known where it is written is read when its line runs, on both tiers.
     for (body, call, want) in [
-        ("h := fn (m := i32 ?) -> i32 ( dyad (i32, m) )", "h(i32 3)", "3"),
-        ("h := fn (m := i32 ?) -> i32 ( g(dyad (i32, m)) )", "h(i32 3)", "4"),
-        ("h := fn (m := i32 ?) -> i64 ( x := mut i64 ?, x = dyad (i32, m), x )", "h(i32 3)", "3"),
-        ("h := fn () -> rational_number ( dyad (rational_number, 1/2) )", "h()", "1/2"),
+        ("h := fn (m := i32 ?) -> i32 ( dyad (i32 m) )", "h(i32 3)", "3"),
+        ("h := fn (m := i32 ?) -> i32 ( g(dyad (i32 m)) )", "h(i32 3)", "4"),
+        ("h := fn (m := i32 ?) -> i64 ( x := mut i64 ?, x = dyad (i32 m), x )", "h(i32 3)", "3"),
+        ("h := fn () -> rational_number ( dyad (rational_number 1/2) )", "h()", "1/2"),
     ] {
         for src in
             [format!("{defs}, {body}, {call}"), format!("{defs}, {body}, h.compile(), {call}")]
@@ -7364,7 +7366,7 @@ fn lex_splices_text_built_fragments() {
     assert!(stderr.contains("unknown name `zz`"), "stderr: {stderr}");
     let (_echoes, stderr) = repl(
         b"y := lex 5\n\
-          bad2 := type (parse := static pub fn (tape := parsing_tape) -> void! ( tape.insert(1, dyad (i32, 1)) ))\n",
+          bad2 := type (parse := static pub fn (tape := parsing_tape) -> void! ( tape.insert(1, dyad (i32 1)) ))\n",
     );
     assert!(stderr.contains("`lex` must be followed by a «…» quote"), "stderr: {stderr}");
     assert!(stderr.contains("`insert` splices a tape"), "stderr: {stderr}");
@@ -9912,8 +9914,8 @@ fn a_float_converted_into_an_integer_type_gives_a_value_or_error_no_whole_number
         ("x := f64 2.5, n := try i32 lossy (x), n", "2\n", ""),
         ("y := lossy (f32 -7.5), n := try u8 y, n", "249\n", ""),
         ("pt := type ( v := pub lossy f64 ? ), p := pt(2.5), try i64 p.v", "2\n", ""),
-        ("d := dyad (f64, 5.5), x := try i32 lossy (d), x", "5\n", ""),
-        ("x := try i32 lossy (dyad (f64, 5.5)), x", "5\n", ""),
+        ("d := dyad (f64 5.5), x := try i32 lossy (d), x", "5\n", ""),
+        ("x := try i32 lossy (dyad (f64 5.5)), x", "5\n", ""),
         // A source of no float type has a value of every integer type.
         ("m := i64 7, i32 lossy (m)", "7\n", ""),
         ("i32 lossy 2.5", "2\n", ""),
@@ -15421,7 +15423,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ("t := type ( n := offset 1 static i32 0 ), 0".to_string(), no_field),
         (format!("{t4}, k := v.a.type ?, 0"), no_field),
         (format!("{t4}, k := v.a.type 3, 0"), no_field),
-        (format!("{t4}, d := dyad (v.a.type, 5), 0"), no_field),
+        (format!("{t4}, d := dyad (v.a.type 5), 0"), no_field),
         (format!("{t4}, g := fn () -> i32 ( k := v.a.type ?, k = 3, k ), g()"), no_field),
         (
             "t := type ( a := offset 4 mut i32, g := static pub fn (n := a.type ?) -> i32 ( \
@@ -16170,9 +16172,9 @@ fn a_curly_bracket_value_ends_its_entries_last_declared_first() {
                 "m := { b := bag (1), n := { c := bag (2), d := bag (3) }, e := bag (4) }, print «end»",
                 same("end\nfreed 4\nfreed 3\nfreed 2\nfreed 1\n"),
             ),
-            ("m := { e := dyad (bag, bag (6)), b := bag (1) }, print «end»", same("end\nfreed 1\nfreed 6\n")),
+            ("m := { e := dyad (bag (6)), b := bag (1) }, print «end»", same("end\nfreed 1\nfreed 6\n")),
             ("m := { b := bag (1) }, k := m, print «end»", same("end\nfreed 1\nfreed 1\n")),
-            ("m := { e := dyad (bag, bag (6)) }, k := m, print «end»", same("end\nfreed 6\nfreed 6\n")),
+            ("m := { e := dyad (bag (6)) }, k := m, print «end»", same("end\nfreed 6\nfreed 6\n")),
             ("m := { b := bag (1) }, k := move m, print «end»", same("end\nfreed 1\n")),
             ("m := { b := bag (1), c := bag (2) }, free m, print «end»", same("freed 2\nfreed 1\nend\n")),
             ("free ({ b := bag (1), c := bag (2) }), print «end»", same("freed 2\nfreed 1\nend\n")),
@@ -16190,7 +16192,7 @@ fn a_curly_bracket_value_ends_its_entries_last_declared_first() {
                 same("freed 2\nend\nfreed 3\nfreed 1\n"),
             ),
             (
-                "m := { e := pub dyad (bag, bag (6)), b := bag (1) }, free m.e, print «end»",
+                "m := { e := pub dyad (bag (6)), b := bag (1) }, free m.e, print «end»",
                 same("freed 6\nend\nfreed 1\n"),
             ),
             ("m := mut { b := pub mut bag (1) }, m.b = bag (3), print «end»", same("freed 1\nend\nfreed 3\n")),
@@ -16450,8 +16452,8 @@ fn a_dyad_entry_of_a_curly_bracket_reads_as_a_dyad_name_does() {
         ("x := D, x + 1", "i32", "4"),
         ("x := mut dyad ?, x = D, x + 1", "i32", "4"),
     ];
-    let dyad = "d := dyad (i32, 3)";
-    let held = "d := pub dyad (i32, 3)";
+    let dyad = "d := dyad (i32 3)";
+    let held = "d := pub dyad (i32 3)";
     for (read, ty, printed) in reads {
         let (name, entry) = (read.replace('D', "d"), read.replace('D', "m.d"));
         for src in [
@@ -16475,9 +16477,9 @@ fn a_dyad_entry_of_a_curly_bracket_reads_as_a_dyad_name_does() {
         }
     }
     for src in [
-        "m := { d := pub dyad (i32, 3) }, print «{m.d + 1}»",
-        "m := { d := dyad (i32, 3), f := pub fn () -> void ( print «{d + 1}» ) }, m.f()",
-        "m := { d := dyad (i32, 3), g := fn () -> i32 ( d + 1 ), f := pub fn () -> i32 ( g() ) }, m.f()",
+        "m := { d := pub dyad (i32 3) }, print «{m.d + 1}»",
+        "m := { d := dyad (i32 3), f := pub fn () -> void ( print «{d + 1}» ) }, m.f()",
+        "m := { d := dyad (i32 3), g := fn () -> i32 ( d + 1 ), f := pub fn () -> i32 ( g() ) }, m.f()",
     ] {
         assert_eq!(run_line(src), (Some(0), "4\n".into(), String::new()), "{src}");
     }
@@ -16487,17 +16489,16 @@ fn a_dyad_entry_of_a_curly_bracket_reads_as_a_dyad_name_does() {
     for (body, printed) in
         [("free m.b, print «in»", "freed 7\nin\n"), ("e := move m.b, print «in»", "in\nfreed 7\n")]
     {
-        let src = format!(
-            "{bag}f := fn () -> void ( m := {{ b := pub dyad (bag, bag (7)) }}, {body} ), f()"
-        );
+        let src =
+            format!("{bag}f := fn () -> void ( m := {{ b := pub dyad (bag (7)) }}, {body} ), f()");
         assert_eq!(run_line(&src), (Some(0), printed.into(), String::new()), "{src}");
     }
-    let (echoes, stderr) = repl(b"m := { d := pub dyad (i32, 3) }\nm.d + 1\n");
+    let (echoes, stderr) = repl(b"m := { d := pub dyad (i32 3) }\nm.d + 1\n");
     assert_eq!(echoes, ["4"], "stderr: {stderr}");
     // A function whose line waits for the run is not compiled, a `dyad` name's as an entry's.
     for src in [
-        "d := dyad (i32, 3), f := fn () -> i32 ( d + 1 ), f.compile(), f()",
-        "m := { d := dyad (i32, 3), f := pub fn () -> i32 ( d + 1 ) }, m.f.compile(), m.f()",
+        "d := dyad (i32 3), f := fn () -> i32 ( d + 1 ), f.compile(), f()",
+        "m := { d := dyad (i32 3), f := pub fn () -> i32 ( d + 1 ) }, m.f.compile(), m.f()",
     ] {
         let (code, _, stderr) = run_line(src);
         assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
@@ -16508,11 +16509,11 @@ fn a_dyad_entry_of_a_curly_bracket_reads_as_a_dyad_name_does() {
 /// ›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]: a field
 /// of a record a `dyad` holds is read through it, as through a name of the record (›Reading a path
 /// runs nothing‹ [[R273]]), for a `dyad` name, an entry of a `{ … }`, a parameter, a `-> dyad`
-/// call and `dyad (T, v)`, at the top level and in a body, whose line waits for the run.
+/// call and `dyad (v)`, at the top level and in a body, whose line waits for the run.
 #[test]
 fn a_field_of_a_record_a_dyad_holds_is_read_through_it() {
     let pt = "pt := type ( x := pub i32 ?, y := pub i32 ? ), ";
-    let made = "dyad (pt, pt (1, 2))";
+    let made = "dyad (pt (1, 2))";
     for (read, printed) in
         [("D.x", "1"), ("D.y + 1", "3"), ("D.x + D.y", "3"), ("D.y == 2", "true")]
     {
@@ -16538,15 +16539,15 @@ fn a_field_of_a_record_a_dyad_holds_is_read_through_it() {
         (format!("d := {made}, print «{{d.x}} {{d.y}}»"), "1 2"),
         ("f := fn (a := dyad ?) -> void ( print «{a.x}» ), f(pt (4, 2))".into(), "4"),
         (
-            "ln := type ( a := pt ?, b := pub pt ? ), d := dyad (ln, ln (pt (1, 2), pt (3, 4))), d.b.x"
+            "ln := type ( a := pt ?, b := pub pt ? ), d := dyad (ln (pt (1, 2), pt (3, 4))), d.b.x"
                 .into(),
             "3",
         ),
         // The read is of the node the place holds when its line runs.
         ("d := mut dyad ?, d = pt (1, 2), e := d.x, d = pt (7, 8), print «{e} {d.x}»".into(), "1 7"),
-        // Compiled where a `dyad` read compiles: `dyad (T, v)` in the body, and a caller of a
+        // Compiled where a `dyad` read compiles: `dyad (v)` in the body, and a caller of a
         // function whose line waits for the run.
-        ("g := fn (m := i32 ?) -> i32 ( dyad (pt, pt (m, 2)).y + m ), g.compile(), g(i32 7)".into(), "9"),
+        ("g := fn (m := i32 ?) -> i32 ( dyad (pt (m, 2)).y + m ), g.compile(), g(i32 7)".into(), "9"),
         (
             "f := fn (a := dyad ?) -> i32 ( a.x ), h := fn () -> i32 ( f(pt (1, 2)) ), h.compile(), h()"
                 .into(),
@@ -16564,7 +16565,7 @@ fn a_field_of_a_record_a_dyad_holds_is_read_through_it() {
         ("d := mut dyad ?, d = «hi», d.x", "this value's type has no field `x`"),
         ("f := fn (a := dyad ?) -> i32 ( a.x ), f(i64 5)", "this value's type has no field `x`"),
         ("p := pt (1, 2), p.z", "unknown name `z`"),
-        ("d := dyad (pt, pt (1, 2)), d.z", "unknown name `z`"),
+        ("d := dyad (pt (1, 2)), d.z", "unknown name `z`"),
         ("f := fn (a := dyad ?) -> i32 ( a.z ), f(pt (1, 2))", "unknown name `z`"),
     ] {
         let src = format!("{pt}{src}");
@@ -16583,7 +16584,7 @@ fn a_field_of_a_record_a_dyad_holds_is_read_through_it() {
 fn a_write_through_what_a_dyad_holds_lands_in_the_node_it_holds() {
     let pt = "pt := type ( x := pub mut i32 ?, y := pub i32 ?, \
               bump := pub static fn () -> void ( x = x + 1 ), get := pub static fn () -> i32 ( x ) ), ";
-    let made = "dyad (pt, pt (1, 2))";
+    let made = "dyad (pt (1, 2))";
     for (write, printed) in [
         ("D.x = i32 5", "5 2"),
         ("D.bump(), D.bump()", "3 2"),
@@ -16606,7 +16607,7 @@ fn a_write_through_what_a_dyad_holds_lands_in_the_node_it_holds() {
     for (src, printed) in [
         // A record inside the record the `dyad` holds.
         (
-            "ln := type ( a := pub mut pt ?, b := pub pt ? ), d := mut dyad (ln, ln (pt (1, 2), pt (3, 4))), \
+            "ln := type ( a := pub mut pt ?, b := pub pt ? ), d := mut dyad (ln (pt (1, 2), pt (3, 4))), \
              d.a.x = i32 7, d.a.bump(), print «{d.a.x} {d.b.x}»",
             "8 3\n",
         ),
