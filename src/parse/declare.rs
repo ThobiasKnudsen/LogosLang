@@ -1629,10 +1629,10 @@ impl<'a> Parser<'a> {
 
     /// `dyad (T, v)`: `v` lands in `T` where the line is written, and each run of the line makes
     /// a new node of `T` holding it (›`dyad (T, v)` makes a new node of `T` holding `v` each time
-    /// its line runs‹ [[R371]]). `dyad (v)` is that node of the type `v` gives, which takes none
-    /// of its gates, as a copy takes none (›Gates are type nodes: `x := mut i32 5`; the record
-    /// holds no gates‹ [[R381]]). Without a bracket, `dyad` stands as its value (›A parse is ranked
-    /// by what it takes from its right‹ [[R116]]).
+    /// its line runs‹ [[R371]]). `dyad (v)` makes it of the type `v` gives, gated as a gate word
+    /// gave `v`; a named `v` lands as a copy, which takes no gate but `own` (›Gates are type nodes:
+    /// `x := mut i32 5`; the record holds no gates‹ [[R381]]). Without a bracket, `dyad` stands as
+    /// its value.
     pub(crate) fn construct_dyad(
         &mut self,
         tape: &mut ParsingTape,
@@ -1655,8 +1655,14 @@ impl<'a> Parser<'a> {
                     (ty, gates, value)
                 }
                 [value] => {
-                    let ty = crate::identities::read::output_type(types, value);
-                    (gate::under(ty), Gates::NONE, value)
+                    let gates = gate::value_parts(types, value).map_or(Gates::NONE, |(_, g)| g);
+                    let ty = match crate::identities::read::value_type(types, value) {
+                        // Arms of two types give one only when the line runs, and the line does
+                        // not wait for it: stand-in for #292.
+                        Err(ParseError::ArmsDiffer) => return Err(ParseError::TypeKnownOnlyAtRun),
+                        ty => ty?,
+                    };
+                    (ty, gates, value)
                 }
                 _ => return Err(ParseError::CtorArity),
             };

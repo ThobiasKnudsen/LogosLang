@@ -18,9 +18,7 @@ use crate::Core;
 pub(super) type Lands =
     unsafe fn(&mut Store, &Core, DyadPtr, DyadPtr) -> Result<DyadPtr, ParseError>;
 
-/// What the type `id` takes on its right (`Parser::type_operand`): `?` makes its valueless place,
-/// a bracket gives the value it builds, and any other value lands as it stands. With nothing it
-/// takes there, the type stands as its own value.
+/// [`landed_by`] with [`super::land`], so a value lands only where `id` holds it exactly.
 pub(super) fn exact(
     p: &mut Parser,
     id: DyadPtr,
@@ -29,7 +27,9 @@ pub(super) fn exact(
     landed_by(p, id, tape, super::land)
 }
 
-/// As [`exact`], the value landing in `id` by `lands`.
+/// What the type `id` takes on its right (`Parser::type_operand`): `?` makes its valueless place,
+/// a bracket gives the value it builds, and any other value lands in `id` by `lands`. With nothing
+/// it takes there, the type stands as its own value.
 pub(super) fn landed_by(
     p: &mut Parser,
     id: DyadPtr,

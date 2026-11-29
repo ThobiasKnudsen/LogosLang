@@ -6278,9 +6278,10 @@ fn a_dyad_of_a_type_is_a_new_node_each_time_its_line_runs() {
 
 /// ›A parse is ranked by what it takes from its right‹ [[R116]],
 /// ›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]: `dyad (x)`
-/// is that node of the type `x` gives, holding a copy of a named `x` and none of its gates
-/// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]), and `dyad x`
-/// without a bracket is refused. On both tiers.
+/// is that node of the type `x` gives, gated as a gate word gave `x`, and a named `x` lands as a
+/// copy, which takes no gate but `own` (›Gates are type nodes: `x := mut i32 5`; the record holds
+/// no gates‹ [[R381]]). A line that gives nothing, an `if` whose arms give two types, and `dyad x`
+/// without a bracket are refused. On both tiers.
 #[test]
 fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
     let bag =
@@ -6288,7 +6289,10 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
     let mut cases = vec![
         ("x := i32 5, d := dyad (x), print «{d.type} {d == i32 5}»".to_string(), "i32 true\n"),
         ("x := mut i32 5, d := dyad (x), x = 6, print «{x} {d}»".to_string(), "6 5\n"),
+        ("d := dyad (mut i32 5), d = 7, print «{d}»".to_string(), "7\n"),
+        ("x := i32 5, d := dyad (mut x), d = 7, print «{d} {x}»".to_string(), "7 5\n"),
         ("d := dyad (true), print «{d.type} {d}»".to_string(), "bool true\n"),
+        ("c := true, d := dyad (if c (i32 1) else (i32 2)), print «{d}»".to_string(), "1\n"),
         ("c := type ( r := pub f64 ? ), d := dyad (c (1.5)), print «{d.r}»".to_string(), "1.5\n"),
         (format!("{bag}, b := bag (8), d := dyad (b), print «end»"), "end\nfreed 8\nfreed 8\n"),
     ];
@@ -6302,6 +6306,9 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
     assert_runs(&cases);
     for (src, want) in [
         ("x := i32 5, d := dyad x", "1:23: error: expected one expression, found more"),
+        ("x := mut i32 5, d := dyad (x), d = 7", "1:36: error: `d` is not `mut`"),
+        ("x := mut i32 5, d := dyad (x = 6), 0", "1:34: error: this gives nothing, and a value"),
+        ("c := true, d := dyad (if c (i32 1) else (i64 2))", "known only when the program runs"),
         ("d := dyad ()", "argument count does not match"),
         ("d := dyad (i32, 7, 8)", "argument count does not match"),
     ] {
@@ -14563,6 +14570,7 @@ fn bool_string_and_direction_take_the_value_to_their_right() {
         "x := true, f := fn () -> bool ( x := bool .x, x )".to_string(),
         format!("{member}, f := fn () -> bool ( v := t (true), v.h() )"),
         "f := fn () -> bool ( x := bool bool true, x )".to_string(),
+        "f := fn () -> bool ( x := direction direction right, x == right )".to_string(),
     ] {
         cases.push((format!("{defs}, f()"), "true\n"));
         cases.push((format!("{defs}, f.compile(), f()"), "true\n"));

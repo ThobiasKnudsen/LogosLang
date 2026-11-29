@@ -193,7 +193,8 @@ pub(crate) mod prec {
 
 /// A record with no payload.
 pub(crate) fn record(store: &mut Store, kind: u8, parse_rank: f64) -> *mut u8 {
-    record_assoc(store, kind, parse_rank, Assoc::Left)
+    debug_assert_ne!(kind, TOKEN_TAG, "a token's record names its sides: `token_record`");
+    store.alloc_bytes(&header(kind, Assoc::Left, parse_rank))
 }
 
 /// A record with no payload, for a type whose values are their nodes' addresses, a word each.
@@ -201,29 +202,27 @@ pub(crate) fn record_of_nodes(store: &mut Store, kind: u8, parse_rank: f64) -> *
     of_nodes(store, header(kind, Assoc::Left, parse_rank))
 }
 
-/// The record of a type a program writes before a value, `i64 m`, `bool true`: in the one rank,
-/// associating right (›A type's `parse` decides what converts into it; unwritten, a value converts
-/// only into a type that holds it exactly‹ [[R155]]).
+/// The record of a type a program writes before a value, `i64 m`, `bool true` (›A type's `parse`
+/// decides what converts into it; unwritten, a value converts only into a type that holds it
+/// exactly‹ [[R155]]).
 pub(crate) fn value_type_record(store: &mut Store, kind: u8) -> *mut u8 {
-    record_assoc(store, kind, prec::ONE_RANK, Assoc::Right)
+    store.alloc_bytes(&value_type_header(kind))
 }
 
 /// As [`value_type_record`], for a type whose values are their nodes' addresses.
 pub(crate) fn value_type_record_of_nodes(store: &mut Store, kind: u8) -> *mut u8 {
-    of_nodes(store, header(kind, Assoc::Right, prec::ONE_RANK))
+    of_nodes(store, value_type_header(kind))
+}
+
+/// In the one rank, associating right so that in a chain, `bool bool true`, the rightmost runs
+/// first and each finds its operand constructed.
+fn value_type_header(kind: u8) -> [u8; PAYLOAD_OFF] {
+    header(kind, Assoc::Right, prec::ONE_RANK)
 }
 
 fn of_nodes(store: &mut Store, mut blob: [u8; PAYLOAD_OFF]) -> *mut u8 {
     blob[NODE_VALUE_OFF] = 1;
     put_size(&mut blob, 8);
-    store.alloc_bytes(&blob)
-}
-
-/// Right for a prefix word, so that in a chain the rightmost runs first and each finds
-/// its operand constructed.
-pub(crate) fn record_assoc(store: &mut Store, kind: u8, parse_rank: f64, assoc: Assoc) -> *mut u8 {
-    debug_assert_ne!(kind, TOKEN_TAG, "a token's record names its sides: `token_record`");
-    let blob = header(kind, assoc, parse_rank);
     store.alloc_bytes(&blob)
 }
 
