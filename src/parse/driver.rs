@@ -169,21 +169,16 @@ impl<'a> Parser<'a> {
             if self.reads_result_place(&cell) {
                 cell.dyad = self.result_place(start)?;
             } else {
-                // `lex_cell` hands back where `self` starts for a member reached through it.
-                let bare = if cell.start != start {
-                    Ok(())
-                } else {
-                    let next = self.peek_token().map(|(id, _)| id);
-                    self.refuse_bare_member(&cell, next)
-                };
-                let field = bare.and_then(|()| self.own_field(&cell));
+                let next = self.peek_token().map(|(id, _)| id);
+                let field = self.own_field(&cell, next);
                 if field.is_err() {
                     self.cx.pos = start;
                 }
                 if field? {
                     // Left unbuilt, as a name is, so a value whose type has a parse wakes it:
                     // `items[1]`.
-                    cell.dyad = self.this_field(cell.spelling(), start)?;
+                    let name = cell.spelling().trim_start_matches('.');
+                    cell.dyad = self.this_field(name, start)?;
                 }
             }
         }
@@ -222,7 +217,8 @@ impl<'a> Parser<'a> {
                 let asleep = (self.cx.lex_mode == Some(RightSide::ReturnType) && reader)
                     || self.cx.member_asleep
                     || self.tight_read_takes(id)
-                    || self.waits_for_reads(id, tape.at(1), tape.at(2).is_some());
+                    || self.waits_for_reads(id, tape.at(1), tape.at(2).is_some())
+                    || self.declared_name(&cell, tape.at(1));
                 if prec >= crate::identities::meta::prec::OPEN
                     && !asleep
                     && (!lazy
@@ -295,6 +291,7 @@ impl<'a> Parser<'a> {
                     || prec == crate::identities::meta::prec::DECLARE;
                 let side = cells.get(i + 1).map(|(_, c)| c);
                 let asleep = (self.cx.lex_mode == Some(RightSide::ReturnType) && reader)
+                    || self.declared_name(&c, side)
                     || self.tight_read_takes(id)
                     || self.waits_for_reads(id, side, cells.len() > i + 2);
                 if asleep {
@@ -312,6 +309,24 @@ impl<'a> Parser<'a> {
         }
         tape.restore(mark);
         Ok(())
+    }
+
+    /// Whether `cell` is the spelling a `:=` right of it declares, in `side` or, where no cell
+    /// stands there, the token after the cursor: a scope inside another may declare it again
+    /// (›Name resolution: a bare name is the innermost declaration of its spelling, each leading
+    /// dot skips one more outward, and a spelling is declared again only in another scope‹
+    /// [[R335]]), so an outer function or type it names does not wake. A category wakes:
+    /// `error`'s own parse reads the `.X := «…»` to its right (›Error values are in v0.1.0; an
+    /// error names a category, which is a scoped name‹ [[R143]]).
+    fn declared_name(&mut self, cell: &Cell, side: Option<&Cell>) -> bool {
+        // SAFETY: a cell's binding is null or a binding dyad from the store.
+        if unsafe { crate::identities::error::is_category(self.types, cell.binding(self.types)) } {
+            return false;
+        }
+        match side {
+            Some(c) => !c.constructed && self.cell_identity(c) == self.types.declare_tok,
+            None => self.peek_token().is_some_and(|(next, _)| next == self.types.declare_tok),
+        }
     }
 
     /// Whether `id`, built at discovery below the reads after a node (`&`), waits there: until

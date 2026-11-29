@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The value a type's bodies work on: a parse's node, `tape[0]`, or a `free`'s or `static`
-//! function's value, its parameter `self`, a `dyad ?` place holding the value's address: a
-//! node's, or a plain record's bytes. A field read, `tape[0].f` or `self.f`, reaches field
+//! function's value, its unnamed first parameter, a `dyad ?` place holding the value's address:
+//! a node's, or a plain record's bytes. A field read, `tape[0].f` or a bare `f`, reaches field
 //! `f` of the value by its index: a node's slot holding the node the field
 //! holds, or for a field of a number or pointer type the value that node yields; a plain
 //! record's bytes at the field's offset. As `=`'s target, the write of the right side's
@@ -72,7 +72,7 @@ pub struct ThisIds {
     pub block_leaf: DyadPtr,
 }
 
-/// Neither has a spelling: `.` builds the read right of a parse's `tape[0]`, `self.x` in a
+/// Neither has a spelling: `.` builds the read right of a parse's `tape[0]`, a bare field in a
 /// `free` or `static` function builds it too, and `=` the write over it.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
     let op = |cx: &mut Cx, roles: &[&str], run: crate::run::RunFn| {
@@ -545,7 +545,7 @@ unsafe fn field_named(rt: &Runtime, ty: DyadPtr, name: &str) -> Option<(usize, D
     }
     let mut scope = crate::parse::ScopeStack::new();
     scope.push(meta::record_scope_of(ty));
-    let found = scope.resolve_member(rt.index()?, name).ok().filter(|r| r.matched == name.len())?;
+    let found = scope.resolve(rt.index()?, name).ok().filter(|r| r.matched == name.len())?;
     let fields = super::array::items(meta::record_fields_of(ty));
     Some((fields.iter().position(|&f| f == found.identity)?, found.binding))
 }
@@ -1287,9 +1287,9 @@ pub(crate) unsafe fn copy_of(store: &mut Store, template: DyadPtr) -> DyadPtr {
     store.alloc_words(ty, &slots)
 }
 
-/// The value a `run` hands on when it calls a `static` function through `self`: a new value of
-/// `ty` whose fields are the run's own, `places` its parameters in field order (›A `static`
-/// function called through `self` works on the value the calling body is about‹ [[R238]]). The
+/// The value a `run` hands on when it calls a `static` function bare: a new value of `ty` whose
+/// fields are the run's own, `places` its parameters in field order (›A bare call of a `static`
+/// function works on the value the calling body is about‹ [[R238]]). The
 /// node itself would not do: its fields hold the operands as written, which the run evaluates.
 pub(crate) fn build_pack(
     store: &mut Store,

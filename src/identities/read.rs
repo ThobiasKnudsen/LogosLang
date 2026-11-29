@@ -760,7 +760,7 @@ mod tests {
     fn a_node_of_a_run_type_is_a_call_of_its_function_and_a_leafless_record_is_named() {
         let (mut store, _trie, core, exprs) = parse_seq(
             "pw := type (\n\
-                 a := i32 ?, b := i32 ?, output_type := static type i32, run := static pub fn () -> self.output_type ( self.a ),\n\
+                 a := i32 ?, b := i32 ?, output_type := static type i32, run := static pub fn () -> output_type ( a ),\n\
                  parse_rank := static pub (*.parse_rank + 1),\n\
                  associativity := static pub right,\n\
                  parse := static pub fn (tape := parsing_tape) -> void! (\n\
@@ -965,7 +965,7 @@ mod tests {
         }
         let (_store, _trie, core, exprs) = parse_seq(
             "w := type ( x := i64 ?, y := i64 ? ),\n\
-             c := type ( a := i32 ?, run := static pub fn () -> void ( print «{self.a}» ) )",
+             c := type ( a := i32 ?, run := static pub fn () -> void ( print «{a}» ) )",
         );
         let types = &core;
         // SAFETY: the declared identities were just parsed.

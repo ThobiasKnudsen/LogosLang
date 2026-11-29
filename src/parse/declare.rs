@@ -275,8 +275,9 @@ impl<'a> Parser<'a> {
 
     /// `binding`, a member of the type `scope` is a scope of, entered under `spelling` there and
     /// checked against its siblings alone: in a type body, every member its fields' scope and its
-    /// own scope hold (›Members are dot-only; strictness has no exceptions‹ [[R336]]). A failure
-    /// is reported at `at`.
+    /// own scope hold, which are one scope's declarations (›Name resolution: a bare name is the
+    /// innermost declaration of its spelling, each leading dot skips one more outward, and a
+    /// spelling is declared again only in another scope‹ [[R335]]). A failure is reported at `at`.
     pub(super) fn declare_member(
         &mut self,
         scope: DyadPtr,
@@ -288,9 +289,27 @@ impl<'a> Parser<'a> {
             Some(def) if def.block.0 == scope || def.scope == scope => vec![def.block.0, def.scope],
             _ => vec![scope],
         };
+        self.declare_into(spelling, binding, scope, &siblings, at)
+    }
+
+    /// [`ScopeStack::declare_in`], refused also below a use in `scope` that read the spelling
+    /// further out (stand-in for #356); a failure is reported at `at`.
+    fn declare_into(
+        &mut self,
+        spelling: &str,
+        binding: DyadPtr,
+        scope: DyadPtr,
+        siblings: &[DyadPtr],
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
+        let scopes = &mut self.cx.scopes;
         // SAFETY: the caller hands a binding dyad from the store.
         let declared = unsafe {
-            self.cx.scopes.declare_member(self.trie, spelling, binding, scope, &siblings)
+            if scopes.read_above(self.trie, spelling, binding, scope, siblings, at) {
+                Err(ResolveError::ReadAbove(spelling.to_string()))
+            } else {
+                scopes.declare_in(self.trie, spelling, binding, scope, siblings)
+            }
         };
         if let Err(e) = declared {
             self.cx.pos = at;
@@ -299,20 +318,25 @@ impl<'a> Parser<'a> {
         Ok(binding)
     }
 
-    /// Enter a minted binding under its spelling in the open scope; a failure is reported
-    /// at `at`.
+    /// Enter a minted binding under its spelling in the open scope, refused where the spelling is
+    /// live there; a line of a function's body is checked against its parameters too, as one
+    /// scope with them: stand-in for Question 387. A failure is reported at `at`.
     pub(crate) fn enter_binding(
         &mut self,
         spelling: &str,
         binding: DyadPtr,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
-        // SAFETY: the caller hands a binding dyad from the store.
-        if let Err(e) = unsafe { self.cx.scopes.declare(self.trie, spelling, binding) } {
-            self.cx.pos = at;
-            return Err(ParseError::Resolve(e));
-        }
-        Ok(binding)
+        let scopes = &self.cx.scopes;
+        let scope = scopes.current().expect("declare needs an open scope");
+        let params = self
+            .cx
+            .frames
+            .last()
+            .filter(|f| scopes.depth() == f.below + 2)
+            .and_then(|f| scopes.open.get(f.below).copied());
+        let siblings: Vec<DyadPtr> = std::iter::once(scope).chain(params).collect();
+        self.declare_into(spelling, binding, scope, &siblings, at)
     }
 
     /// Checked against its siblings alone; a failure is reported at `at`.
@@ -325,7 +349,7 @@ impl<'a> Parser<'a> {
         let scope = self.cx.scopes.current().expect("declare needs an open scope");
         let binding = self.mint_binding(identity, scope, name.as_bytes());
         // SAFETY: `binding` was minted by `Binding::alloc` just above.
-        if let Err(e) = unsafe { self.cx.scopes.declare_field(self.trie, name, binding) } {
+        if let Err(e) = unsafe { self.cx.scopes.declare(self.trie, name, binding) } {
             self.cx.pos = at;
             return Err(ParseError::Resolve(e));
         }
@@ -878,7 +902,7 @@ impl<'a> Parser<'a> {
             scope.push(crate::identities::meta::record_scope_of(t));
             let fields =
                 crate::identities::array::items(crate::identities::meta::record_fields_of(t));
-            scope.resolve_member(self.trie, name).ok().filter(|r| fields.contains(&r.identity))
+            scope.resolve(self.trie, name).ok().filter(|r| fields.contains(&r.identity))
         };
         if !parent.is_null() && Binding::has_ended_path(parent) {
             let dead = match &field {
@@ -1192,15 +1216,13 @@ impl<'a> Parser<'a> {
     /// value's node once it exists (a `fn` publishes it before its body). Legal only
     /// opening its expression; anywhere else it declines.
     fn declare_here(&mut self, tape: &mut ParsingTape) -> Result<Constructed, ParseError> {
-        // The name is the cell to the left: a spelling, the node `regex «…»` placed, whose
-        // text is a pattern, or the node `lex «…»` placed, whose whole text is one spelling
-        // (DESIGN ›A pattern identity is declared `regex «…» := type (…)`‹); anything else
-        // declines.
+        // The name is the cell to the left: a word or a fresh spelling, the node `regex «…»`
+        // placed, whose text is a pattern, or the node `lex «…»` placed, whose whole text is one
+        // spelling (›A pattern identity is declared `regex «…» := type (…)`‹ [[R256]]); any
+        // other node declines, and any other spelling is refused.
         let Some(tok) = tape.at(-1).copied() else {
             return Ok(Constructed::Decline);
         };
-        // Copied out: the cell's text is independent of the `&mut self` the
-        // declaration and value parse need.
         let (name, pattern): (String, bool) = if tok.constructed {
             // SAFETY: a constructed cell holds a node from the store; a `regex` node's value
             // is a text blob.
@@ -1216,6 +1238,7 @@ impl<'a> Parser<'a> {
             };
             (String::from_utf8_lossy(text).into_owned(), pattern)
         } else {
+            self.refuse_unnamed(tok.spelling(), tok.is_fresh(self.types), tok.start)?;
             (tok.spelling().to_string(), false)
         };
         if name.is_empty() {
@@ -1226,6 +1249,25 @@ impl<'a> Parser<'a> {
         tape.remove(-1); // the name token, consumed
         tape.place(node);
         Ok(Constructed::Placed)
+    }
+
+    /// A spelling written bare left of `:=`, at `at`, is a name: a word, or a spelling no
+    /// declaration has yet; an operator, a bracket or a leading dot is refused, since a spelling
+    /// of other characters is declared quoted, `lex «+» := …` (›A pattern identity is declared
+    /// `regex «…» := type (…)`‹ [[R256]]), and `.x` reads a declaration further out, which no
+    /// declaration makes.
+    pub(super) fn refuse_unnamed(
+        &mut self,
+        spelling: &str,
+        fresh: bool,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        let skips = spelling.starts_with('.');
+        if !skips && (fresh || crate::identities::fresh::is_word(spelling)) {
+            return Ok(());
+        }
+        self.cx.pos = at;
+        Err(ParseError::NotAName(Box::new(spelling.to_string())))
     }
 
     /// `name := value` read from after its `:=`, the name written at `at` as the spelling it
