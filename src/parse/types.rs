@@ -492,7 +492,7 @@ impl<'a> Parser<'a> {
         if !self.at_open() {
             return Err(ParseError::UnionNeedsMembers);
         }
-        let own_name = self.name_given(&["type", "union"]);
+        let own_name = self.name_given(&[self.types.type_, self.types.union.union]);
         let opened_at = self.cx.pos;
         self.expect_open()?;
         let depth = self.cx.scopes.depth();
@@ -1269,7 +1269,7 @@ impl<'a> Parser<'a> {
     /// its `static` members; every other line must be prose, since nothing runs a type body later.
     /// In a body that runs later it is held, and built by the same code each time its node runs.
     pub fn parse_type_body(&mut self, id: DyadPtr) -> Result<DyadPtr, ParseError> {
-        let own_name = self.name_given(&["type"]);
+        let own_name = self.name_given(&[self.types.type_]);
         if self.cx.runtime_depth > 0 {
             return self.hold_type_body(own_name.binding);
         }
@@ -1464,26 +1464,37 @@ impl<'a> Parser<'a> {
     }
 
     /// The name that gives the type being read here its identity: the name of the declaration
-    /// whose whole right side up to the cursor is `words`, the former's own spelling with `type`
-    /// before it where the former gives a type, after the gate words that gate the value; none
-    /// where no declaration holds it so (›Every type is minted by its contents through
-    /// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
-    fn name_given(&self, words: &[&str]) -> OwnName {
-        let gate = |word: &&str| {
-            let found = self.cx.scopes.resolve(self.trie, word).ok();
-            found.is_some_and(|r| r.matched == word.len() && self.is_gate_word(r.identity))
-        };
-        match self.cx.scopes.filling() {
-            Some((binding, at))
-                if self.cx.source.get(at..self.cx.pos).is_some_and(|t| {
-                    t.split_whitespace().skip_while(gate).eq(words.iter().copied())
-                }) =>
-            {
-                let written = (!self.cx.held.is_null()).then_some((self.cx.held, at));
-                OwnName { binding, written }
+    /// whose whole right side up to the cursor, after the gate words that gate the value, names
+    /// `formers` in order, whatever spelling names each (`type`, `.type`, an alias), the
+    /// identity being what decides; none where no declaration holds it so (›Every type is minted
+    /// by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
+    /// identity‹ [[R383]]). The cursor stays.
+    fn name_given(&mut self, formers: &[DyadPtr]) -> OwnName {
+        let Some((binding, at)) = self.cx.scopes.filling() else { return OwnName::NONE };
+        let cursor = self.cx.pos;
+        let mut named = Vec::new();
+        let mut pos = at;
+        while let Some(gap) =
+            self.cx.source.get(pos..cursor).and_then(|t| t.find(|c: char| !c.is_whitespace()))
+        {
+            pos += gap;
+            match self.token_at(pos, false) {
+                Ok(r) if r.matched > 0 && pos + r.matched <= cursor => {
+                    named.push(self.stands_for(r.binding, r.identity));
+                    pos += r.matched;
+                }
+                _ => {
+                    self.cx.pos = cursor;
+                    return OwnName::NONE;
+                }
             }
-            _ => OwnName::NONE,
         }
+        self.cx.pos = cursor;
+        if !named.into_iter().skip_while(|&id| self.is_gate_word(id)).eq(formers.iter().copied()) {
+            return OwnName::NONE;
+        }
+        let written = (!self.cx.held.is_null()).then_some((self.cx.held, at));
+        OwnName { binding, written }
     }
 
     /// The mint `type_mint` keeps for the type just built at `node`: `node` itself where no

@@ -278,8 +278,8 @@ impl<'a> Parser<'a> {
     }
 
     /// A cell as a constructor's operand: a reduced dyad passes; a resolved token yields the
-    /// name's binding (DESIGN ›The dyad's read surface‹); a fresh-name token re-resolves its span
-    /// for the precise error.
+    /// name's binding (›The dyad's read surface: two fields, and the type answers the rest‹
+    /// [[R278]]); a fresh-name token re-resolves its span for the precise error.
     pub(crate) fn as_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         match cell {
             c if c.constructed => Ok(c.dyad),

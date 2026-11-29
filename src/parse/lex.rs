@@ -163,8 +163,8 @@ pub fn lex_fragment(
 }
 
 /// As [`lex_fragment`], for a body or a line lexed once and read only where it is built: a name
-/// still building its value lexes to its binding, which that read judges (›Every name of a scope is seen from
-/// anywhere in it; written order counts in four cases only‹ [[R372]]).
+/// still building its value lexes to its binding, which that read judges (›Every name of a scope
+/// is seen from anywhere in it; written order counts in four cases only‹ [[R372]]).
 pub(super) fn lex_held(
     scopes: &ScopeStack,
     trie: &RegexTrie,
@@ -250,10 +250,9 @@ impl<'a> Parser<'a> {
             None => true,
         };
         let types = self.types;
-        let member = tape
-            .iter_back()
-            .next()
-            .is_some_and(|c| !c.constructed && c.identity(types) == types.dot_);
+        let before = tape.iter_back().next().copied();
+        let member = before.is_some_and(|c| !c.constructed && c.identity(types) == types.dot_);
+        let prev = before.map(|c| self.cell_identity(&c));
         let mut cell = if self.cx.feed.is_some() {
             let Some(cell) = self.feed_take() else { return Ok(None) };
             cell
@@ -276,13 +275,13 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             };
             self.cx.pos = cell.end();
-            // A name still building its value is read nowhere in its declaration, though a `:=`
-            // in a scope inside may declare its spelling again (›Every name of a scope is seen
-            // from anywhere in it; written order counts in four cases only‹ [[R372]]).
+            // A name still building its value is read nowhere in its declaration, though a scope
+            // inside may declare its spelling again (›Every name of a scope is seen from anywhere
+            // in it; written order counts in four cases only‹ [[R372]]).
             if !member && cell.is_fresh(types) {
                 let named = self.cx.scopes.resolve_written(self.trie, cell.spelling());
                 if let Err(e @ ResolveError::Unbuilt(_)) = named {
-                    if !self.declares_next() {
+                    if !self.declares_next(prev) {
                         self.cx.pos = cell.start;
                         return Err(ParseError::Resolve(e));
                     }
@@ -292,7 +291,7 @@ impl<'a> Parser<'a> {
         };
         // A member's spelling, right of `.`, reads no declaration of the open scopes.
         if !member {
-            self.note_read(&cell);
+            self.note_read(&cell, prev);
         }
         // A place holding a node is read by the pass wherever it stands as an operand, and the
         // read is honest only if everything parsed before it has run; so where parse order is
@@ -566,23 +565,33 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether the next token is `:=`, which declares the spelling just lexed; the cursor stays.
-    fn declares_next(&mut self) -> bool {
-        let pos = self.cx.pos;
-        let declares = self.peek_token().is_some_and(|(next, _)| next == self.types.declare_);
-        self.cx.pos = pos;
-        declares
+    /// Whether the spelling between `prev` and `next`, what stands on either side of it, is the
+    /// name a declaration takes rather than a read: the left side of the `:=` written there, or
+    /// the name `for` takes before `in` (›Name resolution: a bare name is the innermost
+    /// declaration of its spelling, each leading dot skips one more outward, and a spelling is
+    /// declared again only in another scope‹ [[R335]]).
+    pub(super) fn takes_spelling(&self, prev: Option<DyadPtr>, next: Option<DyadPtr>) -> bool {
+        let types = self.types;
+        next == Some(types.declare_) || (prev == Some(types.for_) && next == Some(types.in_))
     }
 
-    /// The name `cell` lexed to is noted in every open scope inside the one that declares it
-    /// ([`ScopeStack::note_read`]): stand-in for #356.
-    fn note_read(&mut self, cell: &Cell) {
+    /// [`Self::takes_spelling`] for the spelling just lexed after `prev`; the cursor stays.
+    fn declares_next(&mut self, prev: Option<DyadPtr>) -> bool {
+        let pos = self.cx.pos;
+        let next = self.peek_token().map(|(next, _)| next);
+        self.cx.pos = pos;
+        self.takes_spelling(prev, next)
+    }
+
+    /// The name `cell` lexed to, after `prev`, is noted in every open scope inside the one that
+    /// declares it ([`ScopeStack::note_read`]): stand-in for #356.
+    fn note_read(&mut self, cell: &Cell, prev: Option<DyadPtr>) {
         let binding = cell.binding(self.types);
         if binding.is_null() {
             return;
         }
-        // The spelling a `:=` right of it declares again is no read of the one further out.
-        if self.declares_next() {
+        // The spelling a declaration takes again is no read of the one further out.
+        if self.declares_next(prev) {
             return;
         }
         // SAFETY: a cell's binding is a binding dyad from the store.

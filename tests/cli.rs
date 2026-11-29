@@ -338,6 +338,102 @@ fn a_name_is_read_once_its_line_has_run() {
     ]);
 }
 
+/// A line held for the run reads a spelling it declares itself from that declaration, as its
+/// build does: a nested function's parameter and a `for` name hide the name being declared
+/// outside (›Name resolution: a bare name is the innermost declaration of its spelling, each
+/// leading dot skips one more outward, and a spelling is declared again only in another scope‹
+/// [[R335]]), while a `.` past the name being declared, with nothing further out, is refused
+/// where the line is written, before its function runs.
+#[test]
+fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
+    let waits = "t := mut type i32, t = i32, w := t 1";
+    let runs = [
+        (
+            "c := ( f := fn (b := dyad ?) -> i32 ( b + ( g := fn (c := i32 ?) -> i32 ( c ), g(1) ) \
+             ), f(1) ), print «{c}»"
+                .to_string(),
+            "2",
+        ),
+        (
+            format!(
+                "c := {{ k := pub fn () -> i32 ( {waits}, y := ( g := fn (c := i32 ?) -> i32 ( c + \
+                 1 ), g(w) ), y ) }}, print «{{c.k()}}»"
+            ),
+            "2",
+        ),
+        (
+            format!(
+                "f := fn () -> i32 ( {waits}, c := ( g := fn (c := i32 ?) -> i32 ( c + 1 ), g(w) \
+                 ), c ), print «{{f()}}»"
+            ),
+            "2",
+        ),
+        (
+            format!(
+                "f := fn () -> i32 ( {waits}, c := ( for c in 0..2 ( print «{{c}}» ), w ), c ), \
+                 print «{{f()}}»"
+            ),
+            "0\n1\n1",
+        ),
+        (
+            format!(
+                "c := ( f := fn () -> i32 ( {waits}, if w == 1 ( for c in 0..2 ( print «{{c}}» ) \
+                 ), 7 ), f() ), print «{{c}}»"
+            ),
+            "0\n1\n7",
+        ),
+    ];
+    for (src, out) in &runs {
+        assert_prints(&[(src.as_str(), *out)]);
+    }
+    let further = "error: `.c` reads the declaration of `c` one scope further out than the \
+                   innermost, and none stands there";
+    for compile in ["", "f.compile(), "] {
+        let src = format!("f := fn () -> i32 ( {waits}, c := t ( .c, 0 ), c ), {compile}print «x»");
+        assert_refused(&[(src.as_str(), &format!("<command line>:1:68: {further}"))]);
+    }
+    let src = format!("c := ( f := fn () -> i32 ( {waits}, z := ( .c, w ), z ), f() )");
+    assert_refused(&[(src.as_str(), &format!("<command line>:1:73: {further}"))]);
+    // The `c` outside the loop's body, or beside the bracket that declares `c` again, is the one
+    // being built.
+    let unbuilt = "error: `c` is used inside its own declaration, before its value is built";
+    for (value, column) in
+        [("( for c in 0..2 ( 1 ), c + w )", 87), ("( ( c := i32 1, c ) + c + w )", 86)]
+    {
+        let src = format!("f := fn () -> i32 ( {waits}, c := {value}, c ), print «x»");
+        assert_refused(&[(src.as_str(), &format!("<command line>:1:{column}: {unbuilt}"))]);
+    }
+}
+
+/// A type names itself in its own body once its node exists, whatever spelling names the former
+/// that builds it: `type`, `.type` past a `type` being declared, or a name holding `type`; and the
+/// name that holds it gives it its identity alike (›Every type is minted by its contents through
+/// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+#[test]
+fn a_type_names_itself_whatever_spelling_names_its_former() {
+    assert_prints(&[
+        ("t := type ( o := pub t, k := static pub i32 3 ), print «{t.k}»", "3"),
+        ("type := .type ( o := pub type, k := static pub i32 3 ), print «{type.k}»", "3"),
+        ("type := pub .type ( next := pub @type, v := pub i32 ), print «ok»", "ok"),
+        ("x := type type, y := x ( o := pub y, k := static pub i32 3 ), print «{y.k}»", "3"),
+        (
+            "x := type type, s := { x := pub .x ( o := pub x, k := static pub i32 3 ) }, print \
+             «{s.x.k}»",
+            "3",
+        ),
+        (
+            "type := .type ( k := static pub i32 3 ), t := .type ( k := static pub i32 3 ), print \
+             «{type == t} {&type == &t}»",
+            "true false",
+        ),
+        (
+            "x := type type, y := x ( k := static pub i32 3 ), z := x ( k := static pub i32 3 ), \
+             print «{y == z} {&y == &z}»",
+            "true false",
+        ),
+    ]);
+}
+
 /// Whether a name is still building its value stands on its binding, so every reader asks it
 /// alike: a body built inside a declaration it was not lexed in, a spelling no word pattern
 /// takes, a held body built once its name's line has run, `move`, a member and a condition.
