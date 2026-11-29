@@ -2158,25 +2158,25 @@ mod tests {
     #[test]
     fn dyad_of_a_type_frees_the_node_each_run_made() {
         for src in [
-            "d := dyad (i32, 7), 1",
-            "m := i32 3, d := dyad (i32, m), 1",
-            "free (dyad (i32, 7)), 1",
-            "d := dyad (i32, 7), free d, 1",
-            "d := dyad (i32, 7), e := d, 1",
-            "d := mut dyad ?, d = dyad (i32, 7), d = dyad (i64, 8), 1",
-            "for 0..3 ( d := dyad (i32, 2) ), 1",
-            "free (dyad (i32, 7) + 1), 1",
-            "x := dyad (i32, 7) + dyad (i32, 1), 1",
-            "for 0..3 ( x := dyad (i32, 2) + 1 ), 1",
+            "d := dyad (i32 7), 1",
+            "m := i32 3, d := dyad (i32 m), 1",
+            "free (dyad (i32 7)), 1",
+            "d := dyad (i32 7), free d, 1",
+            "d := dyad (i32 7), e := d, 1",
+            "d := mut dyad ?, d = dyad (i32 7), d = dyad (i64 8), 1",
+            "for 0..3 ( d := dyad (i32 2) ), 1",
+            "free (dyad (i32 7) + 1), 1",
+            "x := dyad (i32 7) + dyad (i32 1), 1",
+            "for 0..3 ( x := dyad (i32 2) + 1 ), 1",
             "g := fn () -> dyad ( i32 5 ), free (g() + 1), 1",
             "g := fn () -> dyad ( i32 5 ), x := g() + g(), 1",
             "g := fn () -> dyad ( i32 5 ), x := ( free (g()), g() + 1 ), 1",
             "g := fn () -> dyad ( i32 5 ), k := fn (a := i32 ?, b := i32 ?) -> i32 ( a + b ), free (k(1, g() + 1)), 1",
-            "q := fn (a := i32 ?) -> i32 ( a ), free (q(dyad (i32, 7))), 1",
-            "x := mut i32 ?, x = dyad (i32, 7), 1",
-            "x := i32 dyad (i32, 7), 1",
-            "x := i32 lossy (dyad (f64, 5.5)), 1",
-            "for 0..3 ( x := mut i64 ?, x = dyad (i32, 2) ), 1",
+            "q := fn (a := i32 ?) -> i32 ( a ), free (q(dyad (i32 7))), 1",
+            "x := mut i32 ?, x = dyad (i32 7), 1",
+            "x := i32 dyad (i32 7), 1",
+            "x := i32 lossy (dyad (f64 5.5)), 1",
+            "for 0..3 ( x := mut i64 ?, x = dyad (i32 2) ), 1",
             "g := fn () -> dyad ( i32 5 ), q := fn (a := i32 ?) -> i32 ( a ), free (q(g())), 1",
             "g := fn () -> dyad ( i32 5 ), x := mut i32 ?, x = g(), 1",
             "g := fn () -> dyad ( i32 5 ), x := i64 (g()), 1",
@@ -2186,16 +2186,16 @@ mod tests {
             assert_eq!(run(src), (1, 0), "{src}");
         }
         for (body, call) in [
-            ("f := fn (m := i32 ?) -> i32 ( d := dyad (i32, m), 1 )", "f(i32 3)"),
-            ("f := fn (m := i32 ?) -> dyad ( dyad (i32, m) )", "a := f(i32 3), b := f(i32 4), 1"),
-            ("f := fn (m := i32 ?) -> dyad ( dyad (i32, m) )", "free (f(i32 3)), 1"),
-            ("f := fn (q := dyad ?) -> i32 ( 1 )", "f(dyad (i32, 7))"),
-            ("f := fn (m := i32 ?) -> i32 ( dyad (i32, m) * 1 )", "f(i32 1)"),
-            ("f := fn (m := i32 ?) -> i32 ( dyad (i32, m) )", "f(i32 1)"),
-            ("f := fn (m := i32 ?) -> i32 ( return dyad (i32, m) )", "f(i32 1)"),
-            ("f := fn (m := i32 ?) -> i32 ( x := mut i32 ?, x = dyad (i32, m), x )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( d := dyad (i32 m), 1 )", "f(i32 3)"),
+            ("f := fn (m := i32 ?) -> dyad ( dyad (i32 m) )", "a := f(i32 3), b := f(i32 4), 1"),
+            ("f := fn (m := i32 ?) -> dyad ( dyad (i32 m) )", "free (f(i32 3)), 1"),
+            ("f := fn (q := dyad ?) -> i32 ( 1 )", "f(dyad (i32 7))"),
+            ("f := fn (m := i32 ?) -> i32 ( dyad (i32 m) * 1 )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( dyad (i32 m) )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( return dyad (i32 m) )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( x := mut i32 ?, x = dyad (i32 m), x )", "f(i32 1)"),
             (
-                "q := fn (a := i32 ?) -> i32 ( a ), f := fn (m := i32 ?) -> i32 ( q(dyad (i32, m)) )",
+                "q := fn (a := i32 ?) -> i32 ( a ), f := fn (m := i32 ?) -> i32 ( q(dyad (i32 m)) )",
                 "f(i32 1)",
             ),
         ] {
@@ -2203,7 +2203,7 @@ mod tests {
                 assert_eq!(run(&src), (1, 0), "{src}");
             }
         }
-        let src = "f := fn (m := i32 ?) -> i32 ( d := dyad (i32, m), d + 1 ), free (f(i32 3)), 1";
+        let src = "f := fn (m := i32 ?) -> i32 ( d := dyad (i32 m), d + 1 ), free (f(i32 3)), 1";
         assert_eq!(run_hosted(src), (1, 0), "{src}");
     }
 
@@ -2778,7 +2778,7 @@ mod tests {
             ("p := try alloc 1 of mut r(1),\np@ = r(2),\nfree p@,\n1".into(), 1),
             ("free (r(1)),\n1".into(), 1),
             ("f := fn () -> r ( r(2) ),\nx := f(),\nx.n".into(), 2),
-            ("d := dyad (r, r(1)),\ne := d,\n1".into(), 1),
+            ("d := dyad (r(1)),\ne := d,\n1".into(), 1),
             (
                 "h := type ( b := mut r ?, free := static pub fn () -> void ( free b ) ),\na := r(1),\nv := h(a),\n1"
                     .into(),
@@ -3344,8 +3344,8 @@ mod tests {
             "g := fn (n := i32 ?, q := @i32 ?) -> @i32! \
              ( if (n == 0) (q) else (if (n == 1) (try alloc 1 of i32 5) else (try g(n - 1, q))) )",
             // A `dyad` ends the node it holds, so it makes or borrows as a pointer does.
-            "d := mut dyad ?,\nd = i32 5,\nx := if (c == 1) (dyad (i32, 6)) else (d),\n1",
-            "d := mut dyad ?,\nd = i32 5,\nfree (if (c == 1) (d) else (dyad (i32, 6))),\n1",
+            "d := mut dyad ?,\nd = i32 5,\nx := if (c == 1) (dyad (i32 6)) else (d),\n1",
+            "d := mut dyad ?,\nd = i32 5,\nfree (if (c == 1) (d) else (dyad (i32 6))),\n1",
         ] {
             assert_eq!(parse_err(&format!("{c}{src}")), ParseError::ArmsMakeAndBorrow, "{src}");
         }
