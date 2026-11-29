@@ -14,8 +14,8 @@ wrap := pub type (
             if mint == ? (
                 mint = type (
                     inner := pub static type t,
-                    v := pub mut self.inner,
-                    get := pub static fn () -> self.inner ( self.v ),
+                    v := pub mut inner,
+                    get := pub static fn () -> inner ( v ),
 
                     parse_rank := static pub dyad.parse_rank,
                     associativity := static pub left,

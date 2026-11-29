@@ -72,18 +72,9 @@ pub struct Binding {
     /// The binding site made the name the owner of the node it holds (›Holding is decided at
     /// the binding site, parameters included‹ [[R61]]).
     pub holds: bool,
-    /// A word its body got from the language, which no text declared: a type body's slot word
-    /// (›Slot words are known only inside a type body‹ [[R220]]), a `parse` body's `tape`
-    /// (›`tape` is a word the `parse` slot declares into its body‹ [[R191]]). A body inside
-    /// another has its own beside the outer one's, and a lookup finds the innermost.
-    pub body_word: bool,
-    /// The value a type's function works on, its `self`: a `static` function's, a `{ … }`
-    /// entry's and a `free`'s first parameter, which a call hands where it stands.
+    /// The unnamed value a type's function works on: a `static` function's, a `{ … }` entry's
+    /// and a `free`'s first parameter, which a call hands where it stands.
     pub receiver: bool,
-    /// A member of a type: a field, a `static` member, a union's line, or a `run`'s parameter
-    /// standing for a field. A bare lookup never finds it, and its name is checked against its
-    /// siblings alone (›Members are dot-only; strictness has no exceptions‹ [[R336]]).
-    pub member: bool,
 }
 
 /// Where a storage binding's bytes lie, with the offset into it.
@@ -115,9 +106,7 @@ impl Binding {
             unread: false,
             typed_at_run: false,
             holds: false,
-            body_word: false,
             receiver: false,
-            member: false,
         }
     }
 
@@ -356,20 +345,8 @@ impl Binding {
 
     /// # Safety
     /// As `Binding::read`.
-    pub unsafe fn set_body_word(dyad: DyadPtr) {
-        (*Self::shared(dyad)).body_word = true;
-    }
-
-    /// # Safety
-    /// As `Binding::read`.
     pub unsafe fn set_receiver(dyad: DyadPtr) {
         (*Self::shared(dyad)).receiver = true;
-    }
-
-    /// # Safety
-    /// As `Binding::read`.
-    pub unsafe fn set_member(dyad: DyadPtr) {
-        (*Self::shared(dyad)).member = true;
     }
 
     /// # Safety
