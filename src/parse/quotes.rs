@@ -458,9 +458,14 @@ impl<'a> Parser<'a> {
         // SAFETY: an open frame is a `fn` node, its signature written before its body parses,
         // and its result a type node from the store.
         unsafe {
-            let output = *(dyad::value(frame.frame) as *const DyadPtr).add(super::FN_OUTPUT);
-            match crate::identities::union::fallible_members(self.types, output) {
-                Some((_, err)) => Receiver::Caller { output, err },
+            let written = *(dyad::value(frame.frame) as *const DyadPtr).add(super::FN_OUTPUT);
+            let output = crate::identities::read::type_under(self.types, written);
+            let members = output.and_then(|output| {
+                crate::identities::union::fallible_members(self.types, output)
+                    .map(|(_, err)| (output, err))
+            });
+            match members {
+                Some((output, err)) => Receiver::Caller { output, err },
                 None => Receiver::Nobody,
             }
         }
