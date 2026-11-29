@@ -496,7 +496,8 @@ impl<'a> Parser<'a> {
 
     /// A field of a node reached by path, itself reached (DESIGN ›The dyad's
     /// read surface‹: a node's fields get you more nodes): a scope's `dyads`
-    /// and `dyads[k]`, an array's `size`. `None` leaves the read to [`Self::node_member`].
+    /// and `dyads[k]`, a relation node's `attributes` and `attributes[k]`, an array's `size`, an
+    /// `offset` instance's `byte`. `None` leaves the read to [`Self::node_member`].
     ///
     /// # Safety
     /// `node` must be a node from the store.
@@ -507,29 +508,43 @@ impl<'a> Parser<'a> {
         index: Option<usize>,
         bracket: bool,
     ) -> Result<Option<(DyadPtr, usize)>, ParseError> {
-        use crate::identities::{array, numtype::NumType, scope};
+        use crate::identities::{array, gate, numtype::NumType, scope};
         let types = self.types;
         let ty = dyad::ty(node);
-        if ty == types.scope && name == "dyads" {
-            let arr = scope::dyads(self.rt.store, types.array_, node);
-            if arr.is_null() {
-                return Err(ParseError::BadReflectRead);
-            }
-            return match index {
-                Some(k) => {
-                    let item = *array::items(arr).get(k).ok_or(ParseError::BadReflectRead)?;
-                    Ok(Some((self.path_operand(item), 1)))
-                }
-                // An index known only at run: every read here folds at parse.
-                None if bracket => Err(ParseError::BadReflectRead),
-                None => Ok(Some((self.reach(arr), 0))),
-            };
-        }
-        if ty == types.array_ && name == "size" {
+        // An element of `dyads` is a line, read as itself; one of `attributes` is the pointer to
+        // an attribute's instance (›A type's attributes are one relation node, its type: `x :=
+        // mut i32 5`; the binding holds none‹ [[R381]]), read where the type the node marks has
+        // no member of that spelling.
+        let (arr, pointers) = if ty == types.scope && name == "dyads" {
+            (scope::dyads(self.rt.store, types.array_, node), false)
+        } else if name == "attributes"
+            && gate::is_node(node)
+            && self.static_member_of(gate::under(node), name).is_none()
+            && !self.per_node_field_of(gate::under(node), name)
+        {
+            (array::build(self.rt.store, types.array_, gate::attributes(node)), true)
+        } else if ty == types.array_ && name == "size" {
             let size = array::items(node).len() as i64;
             return Ok(Some((self.scalar_value(NumType::U64, size), 0)));
+        } else if ty == types.offset && name == "byte" {
+            let byte = gate::byte_in(node) as i64;
+            return Ok(Some((self.scalar_value(NumType::U64, byte), 0)));
+        } else {
+            return Ok(None);
+        };
+        if arr.is_null() {
+            return Err(ParseError::BadReflectRead);
         }
-        Ok(None)
+        match index {
+            Some(k) => {
+                let item = *array::items(arr).get(k).ok_or(ParseError::BadReflectRead)?;
+                let item = if pointers { self.reach(item) } else { self.path_operand(item) };
+                Ok(Some((item, 1)))
+            }
+            // An index known only at run: every read here folds at parse.
+            None if bracket => Err(ParseError::BadReflectRead),
+            None => Ok(Some((self.reach(arr), 0))),
+        }
     }
 
     /// Field `name` of a node, as [`Parser::path_operand`] yields it: an
@@ -764,14 +779,15 @@ impl<'a> Parser<'a> {
                 // A value a gate word gave stands with its gate node for its type word, which
                 // reducing it to its operand hops: `(mut i32 5).type` is `mut i32`.
                 // SAFETY: a cell holds null or a dyad from the store.
-                let gated = unsafe { crate::identities::gate::is_value(self.types, left.dyad) };
+                let gated = unsafe { crate::identities::gate::is_value(left.dyad) };
                 if which == TypeRead::Own && left.constructed && gated {
                     return Ok((dyad::ty(left.dyad), 0));
                 }
-                // A name's type is read with its gate node, a field's too: with `x := mut i32 5`,
-                // `x.type` is `mut i32` (›`x.type` reads the type word of the node a name or an
-                // expression stands for‹ [[R279]], ›Gates are type nodes: `x := mut i32 5`; the
-                // record holds no gates‹ [[R381]]). What a name gives is its value, not its place.
+                // A name's type is read with its relation node, a field's too: with `x := mut i32
+                // 5`, `x.type` is `mut i32` (›`x.type` reads the type word of the node a name or an
+                // expression stands for‹ [[R279]], ›A type's attributes are one relation node, its
+                // type: `x := mut i32 5`; the binding holds none‹ [[R381]]). What a name gives is its
+                // value, not its place.
                 let named = match left.target.1 {
                     field if field.is_null() => self.cx.member_root,
                     field => field,
@@ -784,7 +800,7 @@ impl<'a> Parser<'a> {
                 // the node it holds, which the place's gates do not reach.
                 use crate::identities::gate;
                 let word = gate::word_of_name(self.types, named);
-                let (own, gates) = gate::parts(self.types, word);
+                let (own, gates) = gate::parts(word);
                 let gated =
                     if own == t { gate::gated(self.rt.store, self.types, gates, t) } else { t };
                 return Ok((gated, 0));
@@ -916,9 +932,12 @@ impl<'a> Parser<'a> {
             // A type's fields are its identity's; a value that is no type has its node's.
             match self.type_known_now(lhs) {
                 Ok(t) => {
-                    // A gated type's members are the type's it gates: `(mut i32).size_bytes` is
-                    // `i32`'s (›Gates are type nodes: `x := mut i32 5`; the record holds no
-                    // gates‹ [[R381]]).
+                    if let Some(read) = self.reached_member(t, name, index, key.is_some())? {
+                        return Ok(read);
+                    }
+                    // A relation node's other members are the type's it marks:
+                    // `(mut i32).size_bytes` is `i32`'s (›A type's attributes are one relation
+                    // node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
                     let t = crate::identities::gate::under(t);
                     if let Some(args) = call {
                         if let Some(mint) = self.chosen_mint(t, name, &args)? {
@@ -1730,7 +1749,7 @@ impl<'a> Parser<'a> {
         if !gate::has(leaf, types.mut_) || self.check_write(cell).is_ok() {
             return leaf;
         }
-        let (under, gates) = gate::parts(types, leaf);
+        let (under, gates) = gate::parts(leaf);
         let gates = gate::without(self.rt.store, types, gates, types.mut_);
         gate::gated(self.rt.store, types, gates, under)
     }

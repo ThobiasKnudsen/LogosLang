@@ -107,7 +107,7 @@ pub(super) fn register(
     scope_ty: DyadPtr,
     array_ty: DyadPtr,
     void_ty: DyadPtr,
-    pub_mint: DyadPtr,
+    pub_gates: super::gate::Gates,
 ) -> TapeIds {
     let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut());
     // SAFETY: `void_ty` is the type node `Core::build` minted.
@@ -185,8 +185,8 @@ pub(super) fn register(
         ("recenter", recenter),
         ("construct", construct),
     ] {
-        // SAFETY: `pub_mint` is a gate mint and `id` an identity just built.
-        let gated = unsafe { super::gate::over_node(cx.store, pub_mint, id) };
+        // SAFETY: `pub_gates` is `pub` alone and `id` an identity just built.
+        let gated = unsafe { super::gate::over_node(cx.store, pub_gates, id) };
         cx.declare_in(scope, name, gated);
     }
     TapeIds {
