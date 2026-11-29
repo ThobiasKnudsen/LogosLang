@@ -666,9 +666,8 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::OffsetForm => {
-            "`offset` takes the byte, then the value it marks, and stands under no pointer: \
-             `a := offset 4 mut i32`; a byte worked out by a sum stands in brackets: \
-             `a := offset (1 + 1) mut i32`"
+            "`offset` takes the byte, then the value it marks: `a := offset 4 mut i32`; a byte \
+             worked out by a sum stands in brackets: `a := offset (1 + 1) mut i32`"
                 .into()
         }
         ParseError::OffsetByte => {

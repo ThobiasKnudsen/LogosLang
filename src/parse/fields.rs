@@ -1835,14 +1835,26 @@ impl<'a> Parser<'a> {
     /// line that ends there, each by its own constructor (›A `tape[k]` read past the lexed
     /// frontier lexes on demand for every constructor‹ [[R231]]), so a gate word before it is
     /// built by the gate's constructor alone: what `@` and `alloc`'s `of` read. A word of which
-    /// no value exists, a gate word or a further `@`, reads what comes after it.
+    /// no value exists, a gate word or a further `@`, reads what comes after it, and a word whose
+    /// record names sides on its right before the last, `offset`'s byte, takes a value for each.
     pub(crate) fn build_right_side(&mut self, tape: &mut ParsingTape) -> Result<(), ParseError> {
-        let mut to = 1;
+        let (mut to, mut owed) = (1, 0);
         while let Some(cell) = self.cell_at(tape, to)? {
             to += 1;
-            if cell.constructed || !self.is_delimiter(self.cell_identity(&cell)) {
+            let id = self.cell_identity(&cell);
+            if !cell.constructed && self.is_delimiter(id) {
+                // SAFETY: a delimiter is an identity carrying a token's record.
+                owed += unsafe {
+                    let right = crate::identities::meta::arity_of(id)
+                        - usize::from(crate::identities::meta::takes_lhs(id));
+                    right.saturating_sub(1)
+                };
+                continue;
+            }
+            if owed == 0 {
                 break;
             }
+            owed -= 1;
         }
         if to == 1 {
             return Ok(());

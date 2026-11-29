@@ -53,7 +53,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
         cx.metas.insert(id, construct);
         id
     });
-    let record = meta::token_record(cx, meta::prec::ONE_RANK, crate::parse::Assoc::Right, &[]);
+    let sides = &["byte", "rhs"];
+    let record = meta::token_record(cx, meta::prec::ONE_RANK, crate::parse::Assoc::Right, sides);
     let offset = cx.store.alloc_head(cx.type_, record);
     cx.declare("offset", offset);
     cx.metas.insert(offset, |p, _id, tape| p.construct_offset(tape));

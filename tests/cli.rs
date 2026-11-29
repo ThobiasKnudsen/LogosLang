@@ -15277,6 +15277,22 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
                 .to_string(),
             "12 5 6 offset 4 pub i32\n",
         ),
+        // Under a pointer, `offset` marks the type pointed at, and nothing reads it.
+        ("t := type ( p := pub @ offset 4 i32 ), t.size_bytes".to_string(), "8\n"),
+        (
+            "x := type @ offset (1 + 3) i32, y := type @ (offset 4 i32), z := type @ i32, \
+             print «{x == y} {x == z}»"
+                .to_string(),
+            "true false\n",
+        ),
+        (format!("{t4}, q := @ offset 4 pub mut i32 &v.a, q@ = 9, print «{{v.a}}»"), "9\n"),
+        (
+            "t := type ( p := pub @ mut @ offset 2 i32 ), n := u64 4, \
+             s := type ( p := pub @ offset n i32 ), print «{t.size_bytes} {s.size_bytes}»"
+                .to_string(),
+            "8 8\n",
+        ),
+        ("p := try alloc 1 of offset 4 mut i32 5, print «{p@}»".to_string(), "5\n"),
         (
             format!(
                 "{t4}, x := type v.a.type, s1 := type ( c := x ), s2 := type ( c := x ), \
@@ -15400,6 +15416,14 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ));
         cases.push((
             format!(
+                "{t4}, s := type ( p := pub @ offset 4 pub mut i32, c := pub u8 ), \
+                 h := fn (w := s ?) -> i32 ( w.p@ = w.p@ + 1, w.p@ ), \
+                 {compile}print «{{h(s (&v.a, 7))}} {{v.a}} {{s.size_bytes}}»"
+            ),
+            "70001 70001 16\n",
+        ));
+        cases.push((
+            format!(
                 "{t4}, x := type v.a.type, s := type ( c := x, d := pub mut u8 ), \
                  h := fn (w := s ?) -> i32 ( w.c * 10 + w.d ), \
                  {compile}print «{{h(s (5, 6))}} {{s.size_bytes}}»"
@@ -15422,7 +15446,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ));
     }
     assert_runs(&cases);
-    let form = "`offset` takes the byte, then the value it marks, and stands under no pointer";
+    let form = "`offset` takes the byte, then the value it marks: `a := offset 4 mut i32`";
     let byte = "the byte `offset` gives is a `u64`, such as `4`, or a name holding one";
     let at_run = "known only when the program runs, and this needs it now";
     for (src, message) in [
@@ -15433,7 +15457,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "t := type ( a := offset 1 + 1 pub i32 ), 0".to_string(),
             "a byte worked out by a sum stands in brackets",
         ),
-        ("t := type ( p := pub @ offset 4 i32 ), 0".to_string(), form),
+        ("t := type ( p := pub @ offset 2 ), 0".to_string(), form),
         ("t := type ( a := offset i32 ), 0".to_string(), byte),
         ("t := type ( a := offset (-1) i32 ), 0".to_string(), byte),
         ("t := type ( a := offset 2.5 i32 ), 0".to_string(), byte),
