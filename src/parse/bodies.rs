@@ -619,7 +619,7 @@ unsafe fn type_check_of(types: &Core, cond: DyadPtr) -> Option<(CellKey, DyadPtr
     };
     let number = crate::identities::is_numtype_node(types, ty)
         || crate::identities::meta::is_node_valued(ty, types.fn_type);
-    if !number && (subset || !crate::identities::gate::nodes_are_types(types, ty)) {
+    if !number && (subset || ty != types.type_) {
         return None;
     }
     crate::identities::tape::type_read_key(types, read).map(|key| (key, ty, eq))

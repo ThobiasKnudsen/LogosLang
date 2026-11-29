@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The attribute words `pub`, `mut`, `static`, `lossy` and `offset`, and the relation node that
-//! holds the attributes over a type `X`: `[relation | → X | → its attributes, size, capacity]`,
-//! each attribute a pointer to an instance of it. `type_mint` keeps the relation nodes over a type
+//! holds the attributes over a type `X`: `[relation | → X | → its attributes, size]`, each
+//! attribute a pointer to an instance of it. `type_mint` keeps the relation nodes over a type
 //! and the one instance of each word; no relation node is no attribute.
 //! ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]
 
@@ -29,16 +29,15 @@ pub(super) struct GateIds {
 /// in two steps‹ [[R259]]): in `i32 lossy f64 2.5`, `f64` is built first, then `lossy`, then `i32`.
 const WORDS: [&str; 4] = ["pub", "mut", "static", "lossy"];
 
-/// The words of a relation node's value: the type it marks, then its attributes as the three
-/// words of an `array` value, the pointer to its elements, its size and its capacity.
+/// The words of a relation node's value: the type it marks, then its attributes as the words of
+/// an array that never grows, the pointer to its elements and its size.
 const MARKED: usize = 0;
 const ATTRIBUTES: usize = 1;
-const WORDS_OF_NODE: usize = ATTRIBUTES + 3;
+const WORDS_OF_NODE: usize = ATTRIBUTES + 2;
 
-/// The words of an `array` value, from its first.
+/// The words of an array that never grows, from its first.
 const POINTER: usize = 0;
 const SIZE: usize = 1;
-const CAPACITY: usize = 2;
 
 pub(super) fn register(cx: &mut Cx) -> GateIds {
     let words = WORDS.map(|spelling| {
@@ -46,8 +45,8 @@ pub(super) fn register(cx: &mut Cx) -> GateIds {
         cx.metas.insert(id, construct);
         id
     });
-    // Only a type body knows `offset`, which declares it beside `self` (›Inside a type body, a
-    // field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+    // Only a type body knows `offset`, which declares it in a scope of its own (›Inside a type
+    // body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
     let record = meta::token_record(cx, meta::prec::ONE_RANK, crate::parse::Assoc::Right, &[]);
     let offset = cx.store.alloc_head(cx.type_, record);
     cx.metas.insert(offset, |p, _id, tape| p.construct_offset(tape));
@@ -134,10 +133,6 @@ pub(crate) unsafe fn attributes<'a>(p: DyadPtr) -> &'a [DyadPtr] {
     let array = (dyad::value(p) as *const u64).add(ATTRIBUTES);
     let block = array.add(POINTER).read() as usize as *const DyadPtr;
     let size = array.add(SIZE).read() as usize;
-    debug_assert!(
-        size <= array.add(CAPACITY).read() as usize,
-        "an array holds what it has room for"
-    );
     // SAFETY: the node's array holds `size` instance pointers from `block` on.
     std::slice::from_raw_parts(block, size)
 }
@@ -293,12 +288,6 @@ pub(crate) unsafe fn give(
     Ok(store.alloc_head(marked, under as *mut u8))
 }
 
-/// Whether every node of the type `ty` is a type: `type`'s, and `relation`'s, a relation node
-/// being a type that is also a relation.
-pub(crate) fn nodes_are_types(types: &Core, ty: DyadPtr) -> bool {
-    ty == types.type_ || ty == types.relation
-}
-
 /// Whether `p` is a relation node, a node typed `relation`.
 ///
 /// # Safety
@@ -409,8 +398,8 @@ unsafe fn node_over(store: &mut Store, types: &Core, x: DyadPtr, instances: &[Dy
     node
 }
 
-/// A new relation node of type `relation` over `x`, its array holding `instances` with no room to
-/// spare: a set of attributes is made whole, never grown in place.
+/// A new relation node of type `relation` over `x`, its array holding `instances`: a set of
+/// attributes is made whole and never grown, a new attribute making a new node.
 ///
 /// # Safety
 /// As [`node_over`]; `relation` must be the type of relation nodes.
@@ -421,7 +410,6 @@ unsafe fn made(store: &mut Store, relation: DyadPtr, x: DyadPtr, instances: &[Dy
     words[MARKED] = x as usize as u64;
     words[ATTRIBUTES + POINTER] = block as usize as u64;
     words[ATTRIBUTES + SIZE] = instances.len() as u64;
-    words[ATTRIBUTES + CAPACITY] = instances.len() as u64;
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
     store.alloc_blob(relation, &bytes)
 }

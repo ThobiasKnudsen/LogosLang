@@ -77,7 +77,7 @@ pub(crate) const RECORD_TAG: u8 = 23;
 /// Values are dyad views: the value IS the viewed node's address.
 pub(crate) const DYAD_TAG: u8 = 24;
 /// `relation`'s record, no payload: a node typed `relation` is a relation node, the type it marks
-/// and then its attributes as an `array` value, pointer, size and capacity (›A type's attributes
+/// and then its attributes as an array that never grows, pointer and size (›A type's attributes
 /// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
 pub(crate) const RELATION_TAG: u8 = 25;
 

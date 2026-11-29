@@ -513,10 +513,15 @@ impl<'a> Parser<'a> {
         let ty = dyad::ty(node);
         // An element of `dyads` is a line, read as itself; one of `attributes` is the pointer to
         // an attribute's instance (›A type's attributes are one relation node, its type: `x :=
-        // mut i32 5`; the binding holds none‹ [[R381]]).
+        // mut i32 5`; the binding holds none‹ [[R381]]), read where the type the node marks has
+        // no member of that spelling.
         let (arr, pointers) = if ty == types.scope && name == "dyads" {
             (scope::dyads(self.rt.store, types.array_, node), false)
-        } else if name == "attributes" && gate::is_node(node) {
+        } else if name == "attributes"
+            && gate::is_node(node)
+            && self.static_member_of(gate::under(node), name).is_none()
+            && !self.per_node_field_of(gate::under(node), name)
+        {
             (array::build(self.rt.store, types.array_, gate::attributes(node)), true)
         } else if ty == types.array_ && name == "size" {
             let size = array::items(node).len() as i64;
@@ -2095,8 +2100,8 @@ impl<'a> Parser<'a> {
             return Err(ParseError::TypeKnownOnlyAtRun);
         }
         let t = match which {
-            TypeRead::Own => match read::own_word(types, lhs) {
-                Some(word) => return Ok(word),
+            TypeRead::Own => match read::operator_node(types, lhs) {
+                Some(node) => return Ok(dyad::ty(node)),
                 None => {
                     read::value_type(types, lhs)?;
                     read::given_type(types, lhs)

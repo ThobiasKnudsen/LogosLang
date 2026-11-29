@@ -730,7 +730,7 @@ impl<'a> Parser<'a> {
         let Some(ty) = tape::cell_key(types, read).and_then(|k| self.narrowed_to(k)) else {
             return read;
         };
-        if crate::identities::gate::nodes_are_types(types, ty) {
+        if ty == types.type_ {
             tape::build_cell_value(self.rt.store, types, read)
         } else if crate::identities::meta::is_node_valued(ty, types.fn_type) {
             tape::build_cell_node(self.rt.store, types, read, ty)
