@@ -34,8 +34,34 @@ pub(super) struct OpenFn {
     pub(super) slot_body: bool,
     /// Where the first of the body's lines that gives the body its value starts.
     pub(super) gives_at: Option<usize>,
+    /// The function's `FN_EFFECT` bits.
+    pub(super) effect: u64,
+    /// The writable `static`s declared in the body so far, a function's written in it among them:
+    /// the function's `FN_STATICS` list.
+    pub(super) statics: Vec<DyadPtr>,
     /// The first `?` in place of code a call may reach: the function's `FN_UNKNOWN`.
     pub(super) unknown: DyadPtr,
+}
+
+impl OpenFn {
+    /// The frame of `f`, open where a held body was written, as that body is parsed at its run:
+    /// a read of `f`'s names is no capture, and nothing is claimed in it.
+    pub(super) fn reopened(f: DyadPtr) -> Self {
+        OpenFn {
+            frame: f,
+            size: 0,
+            below: 0,
+            outer: Vec::new(),
+            open_below: 0,
+            returns: Vec::new(),
+            result: std::ptr::null_mut(),
+            slot_body: false,
+            gives_at: None,
+            effect: 0,
+            statics: Vec::new(),
+            unknown: std::ptr::null_mut(),
+        }
+    }
 }
 
 /// A `return` in a function body being parsed. Its line may still end names after it, in a
@@ -388,15 +414,32 @@ pub const FN_OUTER: usize = 5;
 /// `static` function's body reads or writes a field of its value; null for neither.
 pub const FN_RECEIVER: usize = 6;
 
+/// A `u64` leaf of [`EFFECT_RUNS`] and [`EFFECT_UNSEEN`] bits; null for neither. The seed's own
+/// slot, past [`FN_FIELDS`], so no program reads it.
+pub const FN_EFFECT: usize = 7;
+
+/// An `array` of the bindings of the writable `static`s the body declares, or null: what a call
+/// reads besides its arguments and its outer names. The seed's own slot, as [`FN_EFFECT`] is.
+pub const FN_STATICS: usize = 8;
+
 /// The first `?` written in place of code that a call of the function may reach, in its body
-/// or through a call it makes, an `unwritten` node; null for none. Read at every call.
-pub const FN_UNKNOWN: usize = 7;
+/// or through a call it makes, an `unwritten` node; null for none. Read at every call. The
+/// seed's own slot, as [`FN_EFFECT`] is.
+pub const FN_UNKNOWN: usize = 9;
 
 pub const FN_SLOTS: usize = FN_UNKNOWN + 1;
 
-/// The fields' names in slot order, as reflection reads them.
-pub const FN_FIELDS: [&str; FN_SLOTS] =
-    ["input", "output_type", "body", "bcode", "frame", "outer", "receiver", "unknown"];
+/// The fields a program reads, in slot order.
+pub const FN_FIELDS: [&str; FN_EFFECT] =
+    ["input", "output_type", "body", "bcode", "frame", "outer", "receiver"];
+
+/// The body does what a caller sees besides its value: it prints, allocates, writes a place
+/// outside its own frame, or calls a function that does.
+pub const EFFECT_RUNS: u64 = 1;
+
+/// The body does or reads what is known only when it runs: a line parsed only then, a
+/// `type ( … )` built only then, or a call of a function that holds one.
+pub const EFFECT_UNSEEN: u64 = 2;
 
 /// Refuses a value a function hands on through a pointer result, `made` as `handed_ends` reads
 /// it, that the result does not say: a borrow under an owning `@T`, or, where the result is
@@ -566,6 +609,19 @@ pub unsafe fn fn_outer<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
     }
 }
 
+/// Empty for a function that declares none, and for one whose body is still being parsed.
+///
+/// # Safety
+/// As [`fn_outer`].
+pub unsafe fn fn_statics<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
+    let statics = *(dyad::value(fn_node) as *const DyadPtr).add(FN_STATICS);
+    if statics.is_null() {
+        &[]
+    } else {
+        crate::identities::array::items(statics)
+    }
+}
+
 /// The [`FN_UNKNOWN`] node; null for anything but a built function node.
 ///
 /// # Safety
@@ -609,6 +665,22 @@ pub(crate) unsafe fn fn_receiver(types: &Core, f: DyadPtr) -> u64 {
     } else {
         std::ptr::read_unaligned(dyad::value(leaf) as *const u64)
     }
+}
+
+/// The [`FN_EFFECT`] bits, with [`EFFECT_RUNS`] where a `static` function writes its value;
+/// `0` for anything but a built function node.
+///
+/// # Safety
+/// `f` must be a resolved dyad from the store.
+pub(crate) unsafe fn fn_effect(types: &Core, f: DyadPtr) -> u64 {
+    if f.is_null() || dyad::ty(f) != types.fn_type {
+        return 0;
+    }
+    let leaf = *(dyad::value(f) as *const DyadPtr).add(FN_EFFECT);
+    let bits =
+        if leaf.is_null() { 0 } else { std::ptr::read_unaligned(dyad::value(leaf) as *const u64) };
+    let writes = fn_receiver(types, f) & RECEIVER_WRITES != 0;
+    bits | if writes { EFFECT_RUNS } else { 0 }
 }
 
 /// Deliberately no scope unwrapping: a sequence-valued condition may carry
@@ -1118,6 +1190,8 @@ impl<'a> Parser<'a> {
             result: std::ptr::null_mut(),
             slot_body: result.is_none() && !run_body,
             gives_at: None,
+            effect: 0,
+            statics: Vec::new(),
             unknown: std::ptr::null_mut(),
         });
         // SAFETY: `input` is the record just built, `params` its bindings.
@@ -1159,8 +1233,17 @@ impl<'a> Parser<'a> {
         self.cx.runtime_depth -= 1;
         self.cx.scopes.pop();
         self.cx.scopes.pop_barrier();
-        let OpenFn { size: frame_size, outer, returns, result: place, gives_at, unknown, .. } =
-            self.cx.frames.pop().expect("parse_fn pushed a frame");
+        let OpenFn {
+            size: frame_size,
+            outer,
+            returns,
+            result: place,
+            gives_at,
+            effect,
+            statics,
+            unknown,
+            ..
+        } = self.cx.frames.pop().expect("parse_fn pushed a frame");
         let body = body?;
         if let Some(at) = gives_at.filter(|_| !place.is_null()) {
             return Err(self.fail_at(at, ParseError::ResultWrittenGives));
@@ -1239,12 +1322,25 @@ impl<'a> Parser<'a> {
         } else {
             crate::identities::array::build(self.rt.store, self.types.array_, &outer)
         };
+        let effect = if effect != 0 {
+            let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
+            self.rt.store.alloc_blob(u64_ty, &effect.to_ne_bytes())
+        } else {
+            std::ptr::null_mut()
+        };
+        let statics = if statics.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            crate::identities::array::build(self.rt.store, self.types.array_, &statics)
+        };
         // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above, nothing else's.
         unsafe {
             let slots = dyad::value(node) as *mut DyadPtr;
             *slots.add(FN_BODY) = body;
             *slots.add(FN_FRAME) = frame;
             *slots.add(FN_OUTER) = outer;
+            *slots.add(FN_EFFECT) = effect;
+            *slots.add(FN_STATICS) = statics;
             *slots.add(FN_UNKNOWN) = unknown;
         }
         Ok(node)
@@ -2060,6 +2156,8 @@ impl<'a> Parser<'a> {
             }
         };
         if let Some((out, _)) = record_out {
+            // SAFETY: `callee` is a reduced dyad from the store.
+            unsafe { self.note_call_effect(callee) };
             // The record result is copied out where the call runs: into the name that
             // takes it, else scratch.
             return Ok(crate::identities::by_copy::build_result(
@@ -2076,6 +2174,8 @@ impl<'a> Parser<'a> {
         // SAFETY: `callee` is a reduced dyad.
         if unsafe { self.returns_type(callee) } {
             self.check_call_reads(callee)?;
+            // SAFETY: as above.
+            unsafe { self.note_call_effect(callee) };
             // A call that waits for the run gives a type value then.
             if !self.runs_in_pass(&args) {
                 return Ok(call);
