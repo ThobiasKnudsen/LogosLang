@@ -17313,9 +17313,8 @@ fn what_holds_a_question_mark_in_place_of_code_is_defined() {
 }
 
 /// A line the pass runs that may reach a `?` written in place of code, by any path and through
-/// any call, is refused once the lines before it have run, and never runs itself (Question 427:
-/// «if runtime possibly can hit a ? that can be decided in parsetime then it should not be able
-/// to run»).
+/// any call, is refused once the lines before it have run, and never runs itself (›`undefined`,
+/// `?`, `@void` and `native`‹ [[R135]]).
 #[test]
 fn a_line_that_may_reach_a_question_mark_in_place_of_code_is_refused() {
     let area = "area := fn (r := f64 ?) -> f64 ( ? )";
@@ -17367,8 +17366,7 @@ fn a_line_that_may_reach_a_question_mark_in_place_of_code_is_refused() {
 }
 
 /// A `?` a run finds only as it runs, through a call the parse cannot see, stops the run where it
-/// is reached, after the lines before it ran (Question 427: «sometimes ? can only be discovered in
-/// runtime and in such case it should still run until it hits that»).
+/// is reached, after the lines before it ran.
 #[test]
 fn a_question_mark_in_place_of_code_found_only_at_run_stops_the_run_there() {
     let (code, stdout, stderr) = run_line(
