@@ -433,7 +433,7 @@ unsafe fn first_hop(
         let k = bindings.iter().position(|&b| Binding::spelling(b) == name);
         let k = k.expect("error.logos declares the field");
         let field = super::array::items(meta::record_fields_of(ty))[k];
-        (k, super::hole::type_in(field), super::instance::field_byte(types, bindings[k]))
+        (k, super::hole::type_in(field), super::instance::field_byte(bindings[k]))
     };
     let ((ptr, ptr_type, _), (size, size_type, _)) = (field(hops, "ptr"), field(hops, "size"));
     let first = super::this::slot_value(rt, value, ptr, ptr_type)? as *const u8;
@@ -575,7 +575,7 @@ mod tests {
             let words = [("ptr", array::PTR), ("size", array::SIZE)];
             let laid: Vec<(String, usize)> = array::items(meta::record_field_bindings_of(hops))
                 .iter()
-                .map(|&b| (Binding::spelling(b), super::super::instance::field_byte(&core, b)))
+                .map(|&b| (Binding::spelling(b), super::super::instance::field_byte(b)))
                 .filter(|(name, _)| words.iter().any(|&(word, _)| word == name))
                 .collect();
             assert_eq!(laid, words.map(|(name, at)| (name.to_string(), at)));

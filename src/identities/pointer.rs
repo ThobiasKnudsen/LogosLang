@@ -419,11 +419,11 @@ pub(crate) unsafe fn gated_place_type(types: &Core, name: DyadPtr, place: DyadPt
 }
 
 /// Whether a value of the pointer type `from` lands in a place of the pointer type `to`: both
-/// point at one type, and what `to` points at has no gate that what `from` points at lacks, so
-/// a pointer drops a gate under it, written or not, and never gains one (›A pointer points at a
-/// gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a pointer gates the pointer
-/// itself‹ [[R382]], ›A type's `parse` decides what converts into it; unwritten, a value converts
-/// only into a type that holds it exactly‹ [[R155]]).
+/// point at one type, and what `to` points at has no attribute that what `from` points at lacks,
+/// an `offset` with its byte, so a pointer drops an attribute under it, written or not, and never
+/// gains one (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut`
+/// before a pointer gates the pointer itself‹ [[R382]], ›A type's `parse` decides what converts
+/// into it; unwritten, a value converts only into a type that holds it exactly‹ [[R155]]).
 ///
 /// # Safety
 /// `from` and `to` must be pointer type nodes from the store.
@@ -431,9 +431,10 @@ pub(crate) unsafe fn lands_in(from: DyadPtr, to: DyadPtr) -> bool {
     use super::{gate, numtype::gated_pointee_of};
     let (from, to) = (gated_pointee_of(from), gated_pointee_of(to));
     // A gate further down stays: through a `@ mut @ i32` made of a `@ mut @ mut i32`, a `@i32`
-    // could be stored where a `@ mut i32` is read.
+    // could be stored where a `@ mut i32` is read. Each attribute is one instance per word, and an
+    // `offset` one per byte, so `offset 0` is not `offset 4`.
     super::same_type(gate::under(from), gate::under(to))
-        && gate::set_of(to).into_iter().all(|g| gate::has(from, g))
+        && gate::attributes(to).iter().all(|a| gate::attributes(from).contains(a))
 }
 
 /// Whether a write through the dereference `node` is granted: what its pointer points at is

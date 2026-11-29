@@ -147,14 +147,38 @@ pub(crate) unsafe fn of_words(store: &mut Store, types: &Core, words: &[DyadPtr]
     carried(store, types, instances)
 }
 
-/// The attribute `offset` alone, an instance of its own holding the byte `byte`.
+/// The attribute `offset` alone, holding the byte `byte`.
 ///
 /// # Panics
 /// As [`node_over`].
 pub(crate) fn offset(store: &mut Store, types: &Core, byte: u64) -> Gates {
-    let at = store.alloc_blob(types.offset, &byte.to_ne_bytes());
-    // SAFETY: `at` is an `offset` instance just made.
+    let at = offset_instance(store, types, byte);
+    // SAFETY: `at` is an `offset` instance of `byte`.
     unsafe { carried(store, types, vec![at]) }
+}
+
+/// The one instance of `offset` holding the byte `byte`, made once per byte and kept by
+/// `type_mint`, as each other word's one instance is.
+///
+/// # Panics
+/// As [`node_over`].
+fn offset_instance(store: &mut Store, types: &Core, byte: u64) -> DyadPtr {
+    let make = |store: &mut Store| store.alloc_blob(types.offset, &byte.to_ne_bytes());
+    if !types.type_mint.is_read() {
+        return make(store);
+    }
+    let key = [KeyPart::Word(byte)];
+    // SAFETY: `types.offset` is the attribute word's identity, the former of its instances.
+    unsafe {
+        let (place, kept) =
+            type_mint::find(store, types, types.offset, &key).expect("`type_mint` walks a key");
+        if let Some(at) = kept {
+            return at;
+        }
+        let at = make(store);
+        type_mint::keep(store, types, place, at).expect("`type_mint` keeps a mint");
+        at
+    }
 }
 
 /// Every attribute word with its spelling.
@@ -543,6 +567,28 @@ pub(crate) unsafe fn without(
 ) -> Gates {
     let instances = attributes(gates.node).iter().copied().filter(|&a| dyad::ty(a) != word);
     carried(store, types, instances.collect())
+}
+
+/// The type `t` without its attributes of the words `words`, the type it marks where none is
+/// left; `t` itself where it has none of them.
+///
+/// # Safety
+/// `t` must be a dyad from the store; each of `words` an attribute word's identity.
+///
+/// # Panics
+/// As [`node_over`].
+pub(crate) unsafe fn stripped(
+    store: &mut Store,
+    types: &Core,
+    t: DyadPtr,
+    words: &[DyadPtr],
+) -> DyadPtr {
+    if !words.iter().any(|&word| has(t, word)) {
+        return t;
+    }
+    let (under, gates) = parts(t);
+    let gates = words.iter().fold(gates, |gates, &word| without(store, types, gates, word));
+    gated(store, types, gates, under)
 }
 
 /// [`of_words`] while the seed registers its identities, before a core stands.

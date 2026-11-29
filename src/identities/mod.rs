@@ -722,7 +722,7 @@ impl Core {
         if dyad::ty(p) == self.field_ {
             let (record, field) = instance::field_parts(p);
             let (frame, base) = self.frame_of(self.through(record))?;
-            return Some((frame, base + instance::field_byte(self, field)));
+            return Some((frame, base + instance::field_byte(field)));
         }
         if dyad::ty(p) != self.binding_ {
             return None;

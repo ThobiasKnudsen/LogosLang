@@ -680,6 +680,12 @@ pub fn parse_message(e: &ParseError) -> String {
              after `n := u64 4`"
                 .into()
         }
+        ParseError::OffsetByteAtRun => {
+            "this byte is known only when the program runs, and `offset` over a value needs it \
+             now: such a byte marks a type, `a := offset n pub i32`, and a value takes a byte \
+             known where the line is read, such as `4`"
+                .into()
+        }
         ParseError::LayoutTooFar => format!(
             "a field ends past byte {}, the store's whole room, which no value outgrows",
             crate::store::ARENA_CAP
