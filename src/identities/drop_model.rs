@@ -2868,12 +2868,10 @@ mod tests {
         bagged := type ( \
             items := pub mut t ?, \
             free := static pub fn () -> void ( free items ), \
-            parse_rank := static pub dyad.parse_rank, \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
         bag := type ( \
             output_type := type ?, \
             run := static pub fn () -> output_type ( v := mut output_type ?, v.items = array i32 [4, 5, 6], move v ), \
-            parse_rank := static pub dyad.parse_rank, \
             associativity := static pub left, \
             parse := static pub fn (tape := parsing_tape) -> void! ( \
                 if (tape[1].type == scope) ( \
@@ -2955,7 +2953,6 @@ mod tests {
                 (ptr + size)@ = x, \
                 size = size + 1 \
             ), \
-            parse_rank := static pub dyad.parse_rank, \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
         rows := type ( \
             elements := scope ?, \
@@ -2969,7 +2966,6 @@ mod tests {
                 for i in 0..elements.dyads.size ( (w + i)@ = elements.dyads[i], v.size = i + 1 ), \
                 move v \
             ), \
-            parse_rank := static pub dyad.parse_rank, \
             associativity := static pub left, \
             parse := static pub fn (tape := parsing_tape) -> void! ( \
                 if (tape[1].type == scope) ( \
