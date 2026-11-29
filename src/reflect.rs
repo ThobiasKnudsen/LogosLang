@@ -63,7 +63,7 @@ pub enum Shape {
         fields: Vec<DyadPtr>,
         size_bytes: u64,
     },
-    /// An array of `dyad@` behind the node's `[len, data]` value.
+    /// An array of `dyad@`, read through identities/array.rs.
     Array {
         /// The elements, in order.
         items: Vec<DyadPtr>,

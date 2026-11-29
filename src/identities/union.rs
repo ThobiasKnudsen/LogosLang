@@ -143,6 +143,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
 /// # Safety
 /// `ty` must be null or a type node from the store.
 pub(crate) unsafe fn fallible_members(types: &Core, ty: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
+    let ty = super::read::type_under(types, ty)?;
     if !is_union(types, ty) {
         return None;
     }
