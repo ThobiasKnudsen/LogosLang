@@ -150,7 +150,7 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
                     | meta::CALLABLE_TAG
                     | meta::CONVENTION_TAG
                     | meta::TOKEN_TAG
-                    | meta::GATE_TAG
+                    | meta::RELATION_TAG
             ));
             Read::Opaque
         }
@@ -182,7 +182,7 @@ pub unsafe fn output_type(types: &Core, node: DyadPtr) -> DyadPtr {
 pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
     use crate::parse::FN_OUTPUT;
     let node = crate::binding::through(types, node);
-    if super::gate::is_value(types, node) {
+    if super::gate::is_value(node) {
         return dyad::ty(node);
     }
     let node = types.through(node);
@@ -262,7 +262,7 @@ pub(crate) unsafe fn gives(
 
 /// The type word of the node `node` is, as `.type` reads it (›`x.type` reads the type word of the
 /// node a name or an expression stands for‹ [[R279]]): an operation's mint, an `if`'s `if`, a
-/// bracket's kind; a value's own type with its gate node, and a call's the type it returns.
+/// bracket's kind; a value's own type with its relation node, and a call's the type it returns.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.

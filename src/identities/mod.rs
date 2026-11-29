@@ -175,14 +175,14 @@ pub struct Core {
     pub hold_: DyadPtr,
     /// The copy a place that holds its value takes of a value it would only borrow.
     pub copy_: DyadPtr,
-    /// The gate words; each stands in the record of the gate mints that hold it.
+    /// The attribute words; each is the type of the one instance a relation node points to.
     pub pub_: DyadPtr,
     pub mut_: DyadPtr,
     pub static_: DyadPtr,
-    /// The type of the gate mints, and the former `type_mint` keeps them under.
-    pub gate_: DyadPtr,
-    /// `offset`, the gate a type body's field takes its byte from, a word only a type body knows,
-    /// and the type of the instance a gate node with it points to.
+    /// The type of every relation node, and the former `type_mint` keeps them under.
+    pub relation: DyadPtr,
+    /// `offset`, the attribute a type body's field takes its byte from, a word only a type body
+    /// knows, and the type of its instances, each holding its byte.
     pub offset: DyadPtr,
     /// Its node is the trace of the load; running it does nothing.
     pub import_: DyadPtr,
@@ -400,10 +400,10 @@ impl Core {
         op_leaves.return_ = return_leaf;
         let (declare_, declare_leaf, declare_tok) = declare::register(&mut cx, &callables);
         op_leaves.declare_ = declare_leaf;
-        let gate::GateIds { words: [pub_, mut_, static_, lossy], offset, gate_ } =
+        let gate::GateIds { words: [pub_, mut_, static_, lossy], offset, relation } =
             gate::register(&mut cx);
-        // SAFETY: `gate_` is the former `gate::register` gave, and `pub_` a gate word.
-        let pub_mint = unsafe { gate::early_mint(cx.store, gate_, &[pub_]) };
+        // SAFETY: `relation` is the type `gate::register` gave, and `pub_` an attribute word.
+        let pub_gates = unsafe { gate::early_gates(cx.store, relation, &[pub_]) };
         let (import_, import_leaf) = import::register(&mut cx, &callables);
         op_leaves.import_ = import_leaf;
         let file = file::register(&mut cx);
@@ -462,7 +462,7 @@ impl Core {
             dm.hold_,
             dm.of_,
         );
-        let tape = tape::register(&mut cx, &callables, scope_, array_, void, pub_mint);
+        let tape = tape::register(&mut cx, &callables, scope_, array_, void, pub_gates);
         let hashmap = hashmap::register(&mut cx, &callables);
         let held_type = held_type::register(&mut cx, &callables);
         let this = this::register(&mut cx, &callables);
@@ -490,7 +490,7 @@ impl Core {
             dyad_,
             numtypes[NumType::F64 as usize],
             numtypes[NumType::U64 as usize],
-            pub_mint,
+            pub_gates,
         );
         op_leaves.scope_ = scope::register_exec(&mut cx, scope_, &callables);
 
@@ -603,7 +603,7 @@ impl Core {
             pub_,
             mut_,
             static_,
-            gate_,
+            relation,
             offset,
             import_,
             file,
@@ -688,14 +688,14 @@ impl Core {
         ]
     }
 
-    /// A binding yields the dyad it names, and a value a gate word gave the value it gates, whose
-    /// gates its type alone carries (›Gates are type nodes: `x := mut i32 5`; the record holds no
-    /// gates‹ [[R381]]); anything else passes through.
+    /// A binding yields the dyad it names, and a value an attribute word gave the value it marks,
+    /// whose attributes its type alone carries (›A type's attributes are one relation node, its
+    /// type: `x := mut i32 5`; the binding holds none‹ [[R381]]); anything else passes through.
     ///
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub unsafe fn through(&self, p: DyadPtr) -> DyadPtr {
-        let p = gate::value_parts(self, p).map_or(p, |(value, _)| value);
+        let p = gate::value_parts(p).map_or(p, |(value, _)| value);
         binding::through(self, p)
     }
 
@@ -787,9 +787,10 @@ impl Core {
         self.logos_of(p)
     }
 
-    /// The type a node presents: a hole's or a field node's held type, a gated identity's the one
-    /// its gates stand over presents, `type` for `mut i32` (›Gates are type nodes: `x := mut i32
-    /// 5`; the record holds no gates‹ [[R381]]), else its type word.
+    /// The type a node presents: a hole's or a field node's held type, a relation node over an
+    /// identity the one that identity presents, `type` for `mut i32` (›A type's attributes are one
+    /// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]), else its type
+    /// word.
     ///
     /// # Safety
     /// `p` must be a valid dyad from the store.
@@ -1203,7 +1204,7 @@ unsafe fn land_leaf(
     }
     // Landed, the value is the place's type's, so a gate a gate word gave it has had its say:
     // `f64 lossy (x)` of an `f64` is a plain `f64`.
-    Ok(gate::value_parts(types, value).map_or(value, |(value, _)| value))
+    Ok(gate::value_parts(value).map_or(value, |(value, _)| value))
 }
 
 /// # Safety
@@ -1303,6 +1304,9 @@ unsafe fn type_name(types: &Core, node: DyadPtr) -> String {
     }
     if node == types.binding_ {
         return "binding".to_string();
+    }
+    if node == types.relation {
+        return "relation".to_string();
     }
     match meta::kind_of(node) {
         Some(t) if t <= NumType::F64 as u8 => NumType::from_tag(t).spelling().to_string(),

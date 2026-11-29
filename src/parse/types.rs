@@ -930,8 +930,8 @@ impl<'a> Parser<'a> {
             }
             use crate::identities::gate;
             // SAFETY: a parsed cell holds a reduced dyad from the store.
-            let (value, gates) = unsafe { gate::value_parts(self.types, cell.dyad) }
-                .unwrap_or((cell.dyad, gate::Gates::NONE));
+            let (value, gates) =
+                unsafe { gate::value_parts(cell.dyad) }.unwrap_or((cell.dyad, gate::Gates::NONE));
             if self.is_bare_unknown(&cell) {
                 return Err(self.untyped(start, relaxed));
             }
@@ -1065,8 +1065,8 @@ impl<'a> Parser<'a> {
                 // `static direction`, which the value's own check refuses.
                 // SAFETY: a parsed cell holds a reduced dyad from the store.
                 let (value, gates) = unsafe {
-                    crate::identities::gate::value_parts(types, cell.dyad)
-                        .unwrap_or_else(|| crate::identities::gate::parts(types, cell.dyad))
+                    crate::identities::gate::value_parts(cell.dyad)
+                        .unwrap_or_else(|| crate::identities::gate::parts(cell.dyad))
                 };
                 // SAFETY: `gates` came from this store.
                 let words = unsafe { crate::identities::gate::words_of(gates) };

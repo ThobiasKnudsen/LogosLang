@@ -91,6 +91,9 @@ struct Context<'a> {
     /// The bindings the member read under construction reaches, root first: what `.` writes
     /// onto the cell it places, for the write it may be the target of.
     member_path: Vec<DyadPtr>,
+    /// Whether the node the member read under construction gives is a type held as a value
+    /// ([`Cell::type_value`]), which `.` writes onto the cell it places.
+    member_type_value: bool,
     /// The type and field parameters of the run body being constructed, and the `fn` node whose
     /// frame they lie in.
     run_fields: Option<(DyadPtr, Vec<DyadPtr>, DyadPtr)>,
@@ -226,6 +229,7 @@ impl<'a> Context<'a> {
             filling_at: Vec::new(),
             member_root: std::ptr::null_mut(),
             member_path: Vec::new(),
+            member_type_value: false,
             run_fields: None,
             frames: Vec::new(),
             deferring: Vec::new(),
