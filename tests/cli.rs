@@ -1185,10 +1185,11 @@ fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
 
 /// A Logos parse keeps the type it builds in `type_mint` under the key the seed's own `type`
 /// reaches for the same body, `type_mint.contents_key(tape[1])`: equal contents are one type, the
-/// seed's own `type ( … )` among them, and a writable `static`, a float, a function written in the
-/// body or a read that now holds another value give a new one (›Every type is minted by its
-/// contents through `type_mint`; the name that holds a `type ( … )` gives it its identity‹
-/// [[R383]]); stand-in for #668.
+/// seed's own `type ( … )` among them, whatever comments stand between the lines, and a writable
+/// `static`, a float, a function written in the body, a field the seed's body refuses, as
+/// `x := mut type i32`, or a read that now holds another value give a new one (›Every type is
+/// minted by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
+/// identity‹ [[R383]]); stand-in for #668.
 #[test]
 fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
     let ch = word(
@@ -1202,8 +1203,10 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
     let pair = "x := pub i32 ?, y := pub i32 ?";
     let counted = "n := static pub i32 m, x := pub i32 ?";
     let counter = "n := static mut i32 0, x := pub i32 ?";
-    let read = "a := ch ( x := pub i32 ? ), a.type == type";
     let one = "f := static fn () -> i32 ( 1 )";
+    let commented = |lines: &str| format!("(\n# a comment line\n{lines}\n)");
+    let (x, xy) = (commented("x := pub i32 ?"), commented("x := pub i32 ?,\ny := pub i8 ?"));
+    let starts = "a := ch ( x := mut type i32 ), b := ch ( x := mut type i64 )";
     for (src, want) in [
         (
             format!("{ch}, a := ch ( {pair} ), b := ch ( {pair} ), c := ch ( x := pub i64 ? ), 0"),
@@ -1212,6 +1215,24 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
         (format!("{ch}, a := ch ( x := pub i32 ? ), b := ch ( x := pub i32 ? ), 0"), "new found 0"),
         (format!("{ch}, a := ch ( x := pub i32 ? ), b := ch ( y := pub i32 ? ), 0"), "new new 0"),
         (format!("{ch}, a := ch ( {counter} ), b := ch ( {counter} ), 0"), "new new 0"),
+        (
+            format!("{ch}, {starts}, c := ch ( x := mut type ? ), d := ch ( x := mut type ? ), 0"),
+            "new new new found 0",
+        ),
+        (
+            format!(
+                "{ch}, pt := type ( x := pub i32 ), a := ch ( x := pub i32 ), \
+                 b := ch ( x := pub i32 ? ), c := ch ( x := pub i64 ), 0"
+            ),
+            "found found new 0",
+        ),
+        (
+            format!(
+                "{ch}, pt := type {x}, a := ch {x}, b := ch ( x := pub i32 ? ), c := ch {xy}, \
+                 d := ch ( x := pub i32 ?, y := pub i8 ? ), 0"
+            ),
+            "found found new found 0",
+        ),
         (
             format!(
                 "m := mut i32 1, {ch}, a := ch ( {counted} ), m = 2, b := ch ( {counted} ), \
@@ -1247,24 +1268,27 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
             ),
             "new new new new 0",
         ),
-        (
-            format!(
-                "{ch}, g := fn () -> bool ( {read} ), h := fn () -> bool ( {read} ), \
-                 print «{{g()}} {{h()}}»"
-            ),
-            "new found true true",
-        ),
-        (
-            format!(
-                "{ch}, g := fn () -> bool ( {read} ), h := fn () -> bool ( {read} ), \
-                 g.compile(), h.compile(), print «{{g()}} {{h()}}»"
-            ),
-            "new found true true",
-        ),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         let printed = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!((code, printed.as_str()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+    // The parse runs where the function's body is parsed, before either tier runs it.
+    for (first, second, seen) in [
+        ("x := pub i32 ?", "x := pub i32 ?", "new found"),
+        ("x := mut type i32", "x := mut type i64", "new new"),
+    ] {
+        for compiled in ["", "g.compile(), h.compile(), "] {
+            let src = format!(
+                "{ch}, g := fn () -> bool ( a := ch ( {first} ), a.type == type ), \
+                 h := fn () -> bool ( b := ch ( {second} ), b.type == type ), \
+                 {compiled}print «{{g()}} {{h()}}»"
+            );
+            let (code, stdout, stderr) = run_line(&src);
+            let printed = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+            let want = format!("{seen} true true");
+            assert_eq!((code, printed.as_str()), (Some(0), want.as_str()), "{src}: {stderr}");
+        }
     }
     for (src, want) in [
         (

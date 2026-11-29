@@ -310,6 +310,16 @@ unsafe fn field_bytes(
     Some((offsets, crate::identities::meta::Extent { size_bytes, align }))
 }
 
+/// The value a field line writes for the field to start as, `size := u64 0`: a whole value, which
+/// each new node starts with in the field's slot; `None` for anything else.
+///
+/// # Safety
+/// `held` must be a reduced dyad from the store, read through its gates and its name.
+unsafe fn field_default(types: &Core, held: DyadPtr) -> Option<DyadPtr> {
+    use crate::identities::read::{read_kind, Read};
+    (matches!(read_kind(types, held), Read::Scalar(_)) && !types.is_storage(held)).then_some(held)
+}
+
 /// [`field_bytes`] of the fields of `ty`, each offset written onto the field's binding, which a
 /// field its `offset` gate places reads from the gate.
 ///
@@ -981,22 +991,17 @@ impl<'a> Parser<'a> {
             } else {
                 // SAFETY: `value` is a reduced dyad just parsed.
                 let held = unsafe { self.types.through(value) };
-                if relaxed
-                    // SAFETY: as above.
-                    && unsafe {
-                        matches!(
-                            crate::identities::read::read_kind(self.types, held),
-                            crate::identities::read::Read::Scalar(_)
-                        ) && !self.types.is_storage(held)
+                // SAFETY: as above.
+                match unsafe { field_default(self.types, held) }.filter(|_| relaxed) {
+                    Some(held) => {
+                        default = held;
+                        // SAFETY: as above.
+                        unsafe { dyad::ty(held) }
                     }
-                {
-                    // SAFETY: as above.
-                    let ty = unsafe { dyad::ty(held) };
-                    default = held;
-                    ty
-                } else {
-                    self.cx.pos = start;
-                    return Err(ParseError::BadDeclaredType);
+                    None => {
+                        self.cx.pos = start;
+                        return Err(ParseError::BadDeclaredType);
+                    }
                 }
             };
             // An `own` parameter consumes its argument, which no call does yet.
@@ -1703,12 +1708,14 @@ impl<'a> Parser<'a> {
 
     /// The place `type_mint.contents_key(b)` gives for `body`, the scope a Logos parse is handed
     /// or, for a bracket of one line, that line: its contents under `type`, as [`Self::contents`]
-    /// reads a body the seed builds, each `static` line a member and every other line a field at
-    /// the byte C lays it out at, so equal contents reach the place where the seed's own
-    /// `type ( … )` keeps its mint. Contents that find no mint, among them a writable `static`, a
-    /// float and a body written in them, reach a place no other reach finds (›Every type is
-    /// minted by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
-    /// identity‹ [[R383]]); stand-in for #668.
+    /// reads a body the seed builds, past its comments, each `static` line a member and every
+    /// other line a field at the byte C lays it out at, so equal contents reach the place where
+    /// the seed's own `type ( … )` keeps its mint. A `parse_rank` or `associativity` line is a
+    /// `static` member here, where the seed's body keeps the rank and the side apart, so a body
+    /// with one never reaches the seed's place. Contents that find no mint, among them a writable
+    /// `static`, a float and a body written in them, reach a place no other reach finds (›Every
+    /// type is minted by its contents through `type_mint`; the name that holds a `type ( … )`
+    /// gives it its identity‹ [[R383]]); stand-in for #668.
     ///
     /// # Errors
     /// `NotAScope` where `body` is neither a scope nor a declaration.
@@ -1728,6 +1735,9 @@ impl<'a> Parser<'a> {
         let (mut fields, mut bindings) = (Vec::new(), Vec::new());
         let mut declares = true;
         for line in lines {
+            if crate::identities::numtype::is_comment_type(dyad::ty(line)) {
+                continue;
+            }
             if dyad::ty(line) != types.declare_ {
                 declares = false;
                 continue;
@@ -1758,13 +1768,14 @@ impl<'a> Parser<'a> {
 
     /// The field `line`, the declaration of `binding` in a body a Logos parse is handed, declares
     /// as the seed's own type body builds it: the hole `name := T ?` left, or one over the type
-    /// the name was declared with, a whole value written there, `size := u64 0`, its default;
-    /// `None` where it declares no field the seed's type body takes.
+    /// the name was declared with, `name := T` or `size := u64 0`, the [`field_default`] written
+    /// there its default; `None` where it declares no field the seed's type body takes, such as
+    /// `x := mut type i32`.
     ///
     /// # Safety
     /// `line` must be a declare node from the store and `binding` its binding.
     unsafe fn line_field(&mut self, line: DyadPtr, binding: DyadPtr) -> Option<DyadPtr> {
-        use crate::identities::{gate, hole, read};
+        use crate::identities::{gate, hole};
         let types = self.types;
         let word = Binding::gated(binding);
         if hole::is_hole(types.unknown, word) {
@@ -1774,16 +1785,8 @@ impl<'a> Parser<'a> {
             return None;
         }
         let rhs = types.through(crate::identities::declare::rhs_of(line));
-        let default =
-            if hole::is_hole(types.unknown, rhs) || crate::identities::is_type_value(types, rhs) {
-                std::ptr::null_mut()
-            } else if matches!(read::read_kind(types, rhs), read::Read::Scalar(_))
-                && !types.is_storage(rhs)
-            {
-                rhs
-            } else {
-                return None;
-            };
+        let declared = hole::is_hole(types.unknown, rhs) || rhs == word || rhs == gate::under(word);
+        let default = if declared { std::ptr::null_mut() } else { field_default(types, rhs)? };
         Some(hole::build(self.rt.store, types.unknown, word, default))
     }
 
