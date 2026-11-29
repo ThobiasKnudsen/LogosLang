@@ -184,6 +184,9 @@ pub struct Core {
     /// `offset`, the attribute a type body's field takes its byte from, a word only a type body
     /// knows, and the type of its instances, each holding its byte.
     pub offset: DyadPtr,
+    /// `x is w` for an attribute word `w` over a value a tape holds, asked when the parse runs.
+    pub asks_attribute: DyadPtr,
+    pub asks_attribute_leaf: DyadPtr,
     /// Its node is the trace of the load; running it does nothing.
     pub import_: DyadPtr,
     pub file: DyadPtr,
@@ -247,6 +250,8 @@ pub struct Core {
     pub arrow_: DyadPtr,
     pub else_: DyadPtr,
     pub in_: DyadPtr,
+    /// `is`, which the word to its right takes (›`x is c` is membership‹ [[R281]]).
+    pub is_: DyadPtr,
     pub of_: DyadPtr,
     pub dotdot_: DyadPtr,
     pub dot_: DyadPtr,
@@ -384,7 +389,7 @@ impl Core {
         op_leaves.not_ = not_leaf;
         let (subset, subset_leaf) = subset::register(&mut cx, &callables);
         op_leaves.subset_ = subset_leaf;
-        membership::register(&mut cx);
+        let is_ = membership::register(&mut cx);
         let (if_, if_leaf, else_) = if_mod::register(&mut cx, &callables);
         op_leaves.if_ = if_leaf;
         let (while_, while_leaf) = while_mod::register(&mut cx, &callables);
@@ -400,8 +405,13 @@ impl Core {
         op_leaves.return_ = return_leaf;
         let (declare_, declare_leaf, declare_tok) = declare::register(&mut cx, &callables);
         op_leaves.declare_ = declare_leaf;
-        let gate::GateIds { words: [pub_, mut_, static_, lossy], offset, relation } =
-            gate::register(&mut cx);
+        let gate::GateIds {
+            words: [pub_, mut_, static_, lossy],
+            offset,
+            relation,
+            asks: asks_attribute,
+            asks_leaf: asks_attribute_leaf,
+        } = gate::register(&mut cx, &callables);
         // SAFETY: `relation` is the type `gate::register` gave, and `pub_` an attribute word.
         let pub_gates = unsafe { gate::early_gates(cx.store, relation, &[pub_]) };
         let (import_, import_leaf) = import::register(&mut cx, &callables);
@@ -605,6 +615,8 @@ impl Core {
             static_,
             relation,
             offset,
+            asks_attribute,
+            asks_attribute_leaf,
             import_,
             file,
             dyad_,
@@ -653,6 +665,7 @@ impl Core {
             arrow_,
             else_,
             in_,
+            is_,
             of_,
             dotdot_,
             dot_,

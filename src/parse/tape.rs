@@ -647,6 +647,20 @@ impl ParsingTape {
         cell.bracket = bracket;
     }
 
+    /// A constructor's splice of the `n` cells left of the center: they and the center become one
+    /// constructed cell spanning them all.
+    pub fn reduce_left(&mut self, n: isize, dyad: DyadPtr) {
+        let first = self.at(-n).copied().expect("the cells a constructor takes stand on the tape");
+        for _ in 0..n {
+            self.remove(-1);
+        }
+        let cell = self.at_mut(0).expect("the center survives its neighbours");
+        let end = cell.end();
+        cell.over(dyad);
+        cell.start = first.start;
+        cell.len = end.saturating_sub(first.start);
+    }
+
     /// An infix constructor's splice: `tape[-1]`, the center and `tape[+1]`
     /// become one constructed cell spanning all three.
     pub fn reduce_here(&mut self, dyad: DyadPtr) {

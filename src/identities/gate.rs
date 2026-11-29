@@ -1,27 +1,33 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The attribute words `pub`, `mut`, `static`, `lossy` and `offset`, and the relation node that
+//! The attribute words `pub`, `mut`, `static`, `lossy` and `offset`, which mark the type of the
+//! value to their right or, right of `is`, ask the value to their left; and the relation node that
 //! holds the attributes over a type `X`: `[relation | → X | → its attributes, size]`, each
 //! attribute a pointer to an instance of it. `type_mint` keeps the relation nodes over a type
 //! and the one instance of each word; no relation node is no attribute.
 //! ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]
 
+use super::callable::{self, Callables};
 use super::type_mint::KeyPart;
 use super::{hole, meta, type_mint, Cx};
 use crate::binding::Binding;
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{Constructed, ParseError};
+use crate::run::{RunError, Runtime};
 use crate::store::Store;
 use crate::Core;
 
-/// The attribute words: `pub`, `mut`, `static`, `lossy`; `offset`; and `relation`, the type of
-/// every relation node.
+/// The attribute words: `pub`, `mut`, `static`, `lossy`; `offset`; `relation`, the type of
+/// every relation node; and the node that asks a value a tape holds for an attribute, with its
+/// leaf.
 pub(super) struct GateIds {
     pub(super) words: [DyadPtr; 4],
     pub(super) offset: DyadPtr,
     pub(super) relation: DyadPtr,
+    pub(super) asks: DyadPtr,
+    pub(super) asks_leaf: DyadPtr,
 }
 
 /// The attribute words as written, in the order [`GateIds::words`] and [`words`] keep them. They
@@ -39,7 +45,7 @@ const WORDS_OF_NODE: usize = ATTRIBUTES + 2;
 const POINTER: usize = 0;
 const SIZE: usize = 1;
 
-pub(super) fn register(cx: &mut Cx) -> GateIds {
+pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
     let words = WORDS.map(|spelling| {
         let id = word(cx, spelling);
         cx.metas.insert(id, construct);
@@ -53,7 +59,17 @@ pub(super) fn register(cx: &mut Cx) -> GateIds {
     let record = meta::record(cx.store, meta::RELATION_TAG, meta::prec::INERT);
     let relation = cx.store.alloc_head(cx.type_, record);
     cx.declare("relation", relation);
-    GateIds { words, offset, relation }
+    let roles = &["value", "asked", "op", "output_type"];
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        crate::parse::Assoc::Left,
+        roles,
+    );
+    let asks = cx.store.alloc_head(cx.type_, record);
+    let asks_leaf = callable::mint_native(cx.store, cs.callable, run_asks, cs.seed_native);
+    GateIds { words, offset, relation, asks, asks_leaf }
 }
 
 /// The attributes a relation node holds apart from the type it marks, carried as that node, so
@@ -90,9 +106,14 @@ pub(crate) unsafe fn of_words(store: &mut Store, types: &Core, words: &[DyadPtr]
 /// # Panics
 /// As [`node_over`].
 pub(crate) fn offset(store: &mut Store, types: &Core, byte: u64) -> Gates {
-    let at = store.alloc_blob(types.offset, &byte.to_ne_bytes());
+    let at = offset_instance(store, types, byte);
     // SAFETY: `at` is an `offset` instance just made.
     unsafe { carried(store, types, vec![at]) }
+}
+
+/// A new instance of `offset` holding the byte `byte`.
+pub(crate) fn offset_instance(store: &mut Store, types: &Core, byte: u64) -> DyadPtr {
+    store.alloc_blob(types.offset, &byte.to_ne_bytes())
 }
 
 /// Every attribute word with its spelling.
@@ -184,6 +205,17 @@ pub(crate) unsafe fn byte_in(at: DyadPtr) -> u64 {
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn is_lossy(types: &Core, node: DyadPtr) -> bool {
+    of_value(types, node).is_some_and(|gates| has(gates.node, types.lossy))
+}
+
+/// The attributes of the value `node` gives, those of the relation node its type is, the one read
+/// of a value's marks: a name's, a parameter's or a field's as declared, a value an attribute word
+/// gave, a call's result. A name holding a type gives a value of `type`, so `t := type mut i32`
+/// has none. `None` where that type is known only when the program runs.
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn of_value(types: &Core, node: DyadPtr) -> Option<Gates> {
     let node = crate::binding::through(types, node);
     let t = if node.is_null() {
         node
@@ -194,7 +226,75 @@ pub(crate) unsafe fn is_lossy(types: &Core, node: DyadPtr) -> bool {
     } else {
         super::read::given_type(types, node)
     };
-    has(t, types.lossy)
+    (!t.is_null()).then(|| parts(t).1)
+}
+
+/// Whether `gates` hold `asked`: an attribute word, `offset` among them for any byte, or an
+/// `offset` instance, for its byte.
+///
+/// # Safety
+/// `gates` must come from this store; `asked` an attribute word's identity or an `offset`
+/// instance.
+pub(crate) unsafe fn holds(types: &Core, gates: Gates, asked: DyadPtr) -> bool {
+    if dyad::ty(asked) == types.offset {
+        return byte_of(types, gates.node) == Some(byte_in(asked));
+    }
+    has(gates.node, asked)
+}
+
+/// Whether the word at the center stands right of `is`, which asks it of the value to the left
+/// of `is` (›`x is c` is membership‹ [[R281]]); `is` is still unbuilt there, its rank below the
+/// word's.
+pub(crate) fn asked_by_is(p: &crate::parse::Parser, tape: &crate::parse::ParsingTape) -> bool {
+    tape.at(-1).is_some_and(|c| !c.constructed && p.cell_identity(c) == p.types().is_)
+}
+
+/// `x is w`: whether the value `x` gives has `asked` among the attributes of its type, the
+/// attribute word `w` taking nothing on its right (›`x is c` is membership‹ [[R281]]). It is a
+/// `bool` known here, or, where `x` is a node a tape holds, asked when the parse runs; `x`, `is`
+/// and `w` become one cell holding it.
+///
+/// # Safety
+/// `asked` must be an attribute word's identity or an `offset` instance.
+///
+/// # Panics
+/// Where `is` does not stand left of the center, as [`asked_by_is`] finds it.
+pub(crate) unsafe fn ask(
+    p: &mut crate::parse::Parser,
+    tape: &mut crate::parse::ParsingTape,
+    asked: DyadPtr,
+) -> Result<Constructed, ParseError> {
+    let is_at = tape.at(-1).expect("`is` stands left of the word it asks").start;
+    let Some(value) = p.operand_at(tape, -2)? else {
+        return Err(p.fail_at(is_at, ParseError::MissingOperand));
+    };
+    let types = p.types();
+    let node = if super::tape::node_read(types, value, || false).is_some() {
+        let ops = [value, asked, types.asks_attribute_leaf, types.bool_];
+        p.store().alloc_words(types.asks_attribute, &ops)
+    } else {
+        let gates = of_value(types, value);
+        let Some(gates) = gates.filter(|_| !super::dyad_place::known_only_at_run(types, value))
+        else {
+            let at = tape.at(-2).map_or(is_at, |c| c.start);
+            return Err(p.fail_at(at, ParseError::TypeKnownOnlyAtRun));
+        };
+        super::bool_mod::literal_node(p.store(), types.bool_, holds(types, gates, asked))
+    };
+    tape.reduce_left(2, node);
+    Ok(Constructed::Placed)
+}
+
+/// The node [`ask`] builds over a read of a tape: the node read now, asked for the attribute.
+fn run_asks(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is `[value, asked, op, output_type]`, built by `ask` with `value` a read of
+    // a tape node and `asked` what `holds` takes.
+    unsafe {
+        let ops = dyad::value(node) as *const DyadPtr;
+        let held = rt.run(*ops)? as DyadPtr;
+        let types = rt.types();
+        Ok(i64::from(of_value(types, held).is_some_and(|gates| holds(types, gates, *ops.add(1)))))
+    }
 }
 
 /// Whether `p` is a value an attribute word gave, `[G | v]`: a node whose type word `G` is a
@@ -638,6 +738,10 @@ fn construct(
     id: DyadPtr,
     tape: &mut crate::parse::ParsingTape,
 ) -> Result<Constructed, ParseError> {
+    if asked_by_is(p, tape) {
+        // SAFETY: `id` is an attribute word.
+        return unsafe { ask(p, tape, id) };
+    }
     let word_at = tape.at(0).map(|word| word.start);
     let types = p.types();
     // SAFETY: `id` is an attribute word.

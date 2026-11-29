@@ -17196,17 +17196,23 @@ fn array_and_power_keep_their_mints_in_type_mint() {
     assert!(stderr.contains("get_mint"), "stderr: {stderr}");
 }
 
-/// `prime`, a collection written in Logos: a type whose `static` member `contains` takes a `u64`.
-const PRIME: &str = "prime := type ( contains := pub static fn (n := u64 ?) -> bool ( \
-     if n < 2 return false, d := mut u64 2, while d * d <= n ( if n % d == 0 return false, \
-     d = d + 1 ), true ) )";
+/// `prime`, a collection written in Logos: its parse, seeing `is` on its left, makes its cell a
+/// node of `check`, whose field `n` takes the left side as a `u64` and whose `run` asks it. Its
+/// rank is below `+`'s, so `3 + 4 is prime` asks `7`.
+const PRIME: &str = "prime := type ( check := static type ( n := pub u64 ?, \
+     output_type := static type bool, run := static fn () -> output_type ( if n < 2 return false, \
+     d := mut u64 2, while d * d <= n ( if n % d == 0 return false, d = d + 1 ), true ) ), \
+     parse_rank := static pub f64 55, associativity := static pub left, \
+     parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[-1] == is) ( \
+     tape[0].type = check, tape[0].n = tape[-2], tape.is_constructed[0] = true, tape.remove(-1), \
+     tape.remove(-1) ) ) )";
 
-/// ›`x is c` is membership‹ [[R281]]: «`x is c` calls `c.contains(x)` and gives what it gives, a
-/// `bool`», so `7 is prime` is `prime.contains(7)`; `number` is the collection of the number
-/// types and `pointer` of the pointer types, each read under its gates; inside a function,
+/// ›`x is c` is membership‹ [[R281]]: the right side's own parse sees `is` on its left and checks
+/// the value left of `is`, so `7 is prime` is `prime`'s parse; `number` is the collection of the
+/// number types and `pointer` of the pointer types, each read under its gates; inside a function,
 /// compiled or not, and inside a parse.
 #[test]
-fn is_calls_the_collection_s_contains() {
+fn is_asks_the_collection_s_own_parse() {
     let mut cases = vec![
         ("print «{i32 is number} {bool is number} {string is number}»".to_owned(), "true false false\n"),
         ("x := i32 3, print «{x.type is number}»".to_owned(), "true\n"),
@@ -17225,9 +17231,10 @@ fn is_calls_the_collection_s_contains() {
             "true true false false\n",
         ),
         (
-            "pointer.contains.compile(), print «{@i32 is pointer} {pointer.contains(i32)}»"
+            "x := i32 3, if x.type is number ( print «y» ) else ( print «n» ), \
+             if x.type is pointer ( print «p» ) else ( print «q» )"
                 .to_owned(),
-            "true false\n",
+            "y\nq\n",
         ),
         (format!("{PRIME}, print «{{7 is prime}} {{8 is prime}} {{3 + 4 is prime}}»"), "true false true\n"),
         (format!("{PRIME}, n := u64 9, print «{{n is prime}}»"), "false\n"),
@@ -17268,14 +17275,77 @@ fn is_calls_the_collection_s_contains() {
     assert_runs(&cases);
 }
 
-/// `is` asks a collection, a type with a member `contains` that gives a `bool` (›`x is c` is
-/// membership‹ [[R281]]); anything else on its right is refused where it is written.
+/// A value right of `is` whose own parse does not take `is` checks nothing, and is refused where
+/// it is written (›`x is c` is membership‹ [[R281]]): a type with no parse, a number, a type with
+/// a member `contains`; a right side known only at run is that error.
 #[test]
 fn is_refuses_what_is_no_collection() {
-    let counts = "counts := type ( contains := pub static fn (n := u64 ?) -> i32 ( i32 1 ) )";
+    let counts = "counts := type ( contains := pub static fn (n := u64 ?) -> bool ( true ) )";
     for src in ["i32 is bool", "i32 is 5", &format!("{counts}, 7 is counts")] {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}");
-        assert!(stderr.contains("`is` asks a collection"), "{src}: stderr: {stderr}");
+        assert!(
+            stderr.contains("nothing to the right of `is` checks the left side"),
+            "{src}: stderr: {stderr}"
+        );
     }
+    let (code, _, stderr) = run_line("f := fn (c := type ?) -> bool ( i32 is c ), 0");
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("known only when the program runs"), "stderr: {stderr}");
+}
+
+/// An attribute word right of `is` asks the value left of it for that attribute, in the relation
+/// node its type is, and takes nothing on its right, so an `if` keeps `( … )` as its arm (›`x is
+/// c` is membership‹ [[R281]]): a name, a parameter, a value the words gave, in a function on
+/// both tiers; a name holding a type gives a value of `type`, which has none; a tape cell is asked
+/// when the parse runs.
+#[test]
+fn is_asks_an_attribute_word() {
+    let mut cases = vec![
+        ("x := mut i32 5, print «{x is mut} {x is static} {x is pub}»".to_owned(), "true false false\n"),
+        (
+            "t := type mut i32, u := mut type i32, print «{t is mut} {u is mut} {i32 is mut} \
+             {(mut i32 5) is mut}»"
+                .to_owned(),
+            "false true false true\n",
+        ),
+        (
+            "x := lossy f64 2.5, y := pub mut static i32 1, print «{x is lossy} {x is mut} \
+             {y is pub} {y is static} {y is mut} {y is lossy}»"
+                .to_owned(),
+            "true false true true true false\n",
+        ),
+        (
+            "x := mut i32 5, if x is mut ( print «m» ) else ( print «n» ), \
+             if not x is static ( print «s» ), print «{x is mut and x is pub} {not x is pub}»"
+                .to_owned(),
+            "m\ns\nfalse true\n",
+        ),
+        (
+            "q := type ( c := static pub (i32 is offset), d := static pub (i32 is offset 8) ), \
+             print «{q.c} {q.d}»"
+                .to_owned(),
+            "false false\n",
+        ),
+        (
+            "p := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) \
+             -> void! ( print «{tape[-1] is mut} {tape[-1] is pub}», tape.remove(-1), \
+             tape[0] = i32 1, tape.is_constructed[0] = true ) ), x := mut i32 3, y := x p, \
+             z := true p, w := (pub i32 4) p, 0"
+                .to_owned(),
+            "true false\nfalse false\nfalse true\n0\n",
+        ),
+    ];
+    for compile in ["", "f.compile(), g.compile(), h.compile(), "] {
+        cases.push((
+            format!(
+                "f := fn () -> bool ( x := mut i32 5, x is mut ), \
+                 g := fn (n := mut i32 ?) -> bool ( n is mut ), \
+                 h := fn (n := i32 ?) -> bool ( if n is mut ( return true ), false ), \
+                 {compile}print «{{f()}} {{g(3)}} {{h(3)}}»"
+            ),
+            "true true false\n",
+        ));
+    }
+    assert_runs(&cases);
 }

@@ -652,8 +652,8 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("`{name}` is no member of this union, whose members are {members}")
         }
         ParseError::NotACollection => {
-            "`is` asks a collection, a type whose member `contains` gives a `bool`: `x is number` \
-             calls `number.contains(x)`, and what stands to the right of `is` is no such type"
+            "nothing to the right of `is` checks the left side: in `x is c`, `c`'s own parse sees \
+             `is` on its left and checks, as `mut` does in `x is mut` and `number` in `t is number`"
                 .into()
         }
         ParseError::UnionApplied => {

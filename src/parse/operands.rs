@@ -136,6 +136,10 @@ impl<'a> Parser<'a> {
             use crate::identities::meta::prec;
             rank == prec::ONE_RANK || rank > prec::POINTER_TYPE
         };
+        let attribute = |c: &Cell| {
+            let id = self.cell_identity(c);
+            self.is_gate_word(id) || id == self.types.offset
+        };
         let readers = cells
             .iter()
             .rev()
@@ -144,12 +148,17 @@ impl<'a> Parser<'a> {
                 !c.constructed
                     && !self.ends_value(c)
                     && by_rank(self.precedence_of_cell(id))
-                    && !self.is_delimiter(id)
+                    && (!self.is_delimiter(id) || attribute(c))
             })
             .count();
         let Some(before) = cells.len().checked_sub(readers + 1).map(|k| cells[k]) else {
             return false;
         };
+        // Right of `is` an attribute word takes nothing (›`x is c` is membership‹ [[R281]]).
+        let asks = self.cell_identity(&before) == self.types.is_;
+        if !asks && cells[cells.len() - readers..].iter().any(attribute) {
+            return false;
+        }
         readers > 0
             && !before.constructed
             && self.compares(self.cell_identity(&before))
@@ -398,6 +407,16 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
         Ok(self.operands(tape, [-1, 1], Taker::Operation)?.map(|[lhs, rhs]| (lhs, rhs)))
+    }
+
+    /// The operand at `k` of `tape`, read as an operation reads each of its sides; `Ok(None)`
+    /// where none stands within reach.
+    pub(crate) fn operand_at(
+        &mut self,
+        tape: &mut ParsingTape,
+        k: isize,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        Ok(self.operands(tape, [k], Taker::Operation)?.map(|[operand]| operand))
     }
 
     /// The operands at `ks` of `tape`, read as every operation reads what it takes, built in or
