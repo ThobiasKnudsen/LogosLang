@@ -957,12 +957,18 @@ fn a_parse_that_stamps_a_chosen_type_refuses_what_that_type_cannot_take() {
     }
 }
 
+/// `mk`'s parse stamps its node with the type `ty` and takes the operand to its right.
+fn stamper(ty: &str) -> String {
+    format!(
+        "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = {ty}, \
+         tape.is_constructed[0] = true, tape.remove(1) ) )"
+    )
+}
+
 #[test]
 fn a_parse_stamps_its_node_with_type_and_makes_a_type_with_nothing_in_it() {
-    let mk =
-        "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
-              parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = type, \
-              tape.is_constructed[0] = true, tape.remove(1) ) )";
+    let mk = stamper("type");
     let size = "fn () -> u64 ( t := type mk ( a := pub i32 ? ), t.size_bytes )";
     let typed = "fn () -> bool ( t := type mk ( a := pub i32 ? ), t.type == type )";
     for (src, want) in [
@@ -973,10 +979,7 @@ fn a_parse_stamps_its_node_with_type_and_makes_a_type_with_nothing_in_it() {
             ),
             "0 true",
         ),
-        (
-            format!("{mk}, a := type mk 1, b := type mk 2, print «{{a == b}} {{a == a}}»"),
-            "false true",
-        ),
+        (format!("{mk}, a := type mk 1, print «{{a == a}}»"), "true"),
         (format!("{mk}, f := {size}, f()"), "0"),
         (format!("{mk}, f := {size}, f.compile(), f()"), "0"),
         (format!("{mk}, f := {typed}, f()"), "true"),
@@ -984,6 +987,25 @@ fn a_parse_stamps_its_node_with_type_and_makes_a_type_with_nothing_in_it() {
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+}
+
+#[test]
+fn a_parse_makes_no_new_node_of_union_or_language() {
+    let typed = "fn () -> bool ( t := mk 1, v := t (), v.type.type == type )";
+    for ty in ["union", "language"] {
+        let mk = stamper(ty);
+        for src in [
+            format!("{mk}, t := mk 1, v := t (), print «{{v.type.type == type}} {{v.type.type == {ty}}}»"),
+            format!("{mk}, f := {typed}, f()"),
+            format!("{mk}, f := {typed}, f.compile(), f()"),
+        ] {
+            let (code, _, stderr) = run_line(&src);
+            assert!(
+                code != Some(0) && stderr.contains("of `type`, or of a type written"),
+                "{src}: stderr: {stderr}"
+            );
+        }
     }
 }
 

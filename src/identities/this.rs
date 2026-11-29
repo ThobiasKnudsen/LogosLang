@@ -211,8 +211,7 @@ pub(crate) unsafe fn empty_node(store: &mut Store, ty: DyadPtr) -> DyadPtr {
 
 /// The new node `tape[0].type = T` makes of `ty`, for the parse to fill (›A type body describes
 /// one level‹ [[R222]]): [`empty_node`] for a type whose values are nodes, a type with nothing in
-/// it for a type whose values are types; `None` for any other type, whose new node no rule says
-/// yet.
+/// it for `type`; `None` for any other type: stand-in for #626.
 ///
 /// # Safety
 /// `ty` must be null or a valid dyad from the store.
@@ -220,8 +219,7 @@ pub(crate) unsafe fn fresh_node(store: &mut Store, types: &Core, ty: DyadPtr) ->
     if meta::is_record_type(ty) && !is_plain(types, ty) {
         return Some(empty_node(store, ty));
     }
-    (!ty.is_null() && meta::kind_of(ty) == Some(meta::TYPEREC_TAG))
-        .then(|| super::type_mod::empty(store, types, ty))
+    (ty == types.type_).then(|| super::type_mod::empty(store, types))
 }
 
 /// Whether a field of `ty` holds a node itself, a `type`, a `dyad` or text, as its value.

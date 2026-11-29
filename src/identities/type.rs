@@ -22,17 +22,16 @@ pub(super) fn register_root(store: &mut Store) -> DyadPtr {
     type_
 }
 
-/// A type with nothing in it, a new value of `ty`, whose values are types: the record `type ( )`
-/// lays out, not yet kept by `type_mint`, which the parse that made it calls (›Every type is
-/// minted by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
-/// identity‹ [[R383]]).
-pub(super) fn empty(store: &mut Store, types: &Core, ty: DyadPtr) -> DyadPtr {
+/// A type with nothing in it, a new value of `type`: the record `type ( )` lays out, not yet kept
+/// by `type_mint`, which the parse that made it calls (›Every type is minted by its contents
+/// through `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+pub(super) fn empty(store: &mut Store, types: &Core) -> DyadPtr {
     let scope = super::scope::mint(store, types.scope, std::ptr::null_mut());
     let none = super::array::build(store, types.array_, &[]);
     let extent = meta::Extent { size_bytes: 0, align: 1 };
     let (rank, assoc, parse) = (meta::prec::APPLY, crate::parse::Assoc::Left, types.derived_parse);
     let record = meta::record_layout(store, scope, none, none, extent, scope, rank, assoc, parse);
-    store.alloc_head(ty, record)
+    store.alloc_head(types.type_, record)
 }
 
 /// Returns `,`.

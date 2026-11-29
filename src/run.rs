@@ -66,8 +66,8 @@ pub enum RunError {
     NoThis,
     /// A parse read or wrote a field of `tape[0]` while the cell still held the type.
     FieldBeforeStamp,
-    /// `tape[0].type = T` with a `T` whose new node is not said: no type, or one whose values are
-    /// neither nodes nor types.
+    /// `tape[0].type = T` with a `T` whose new node is not said: no type, or a type other than
+    /// `type` whose values are not nodes.
     StampNotANodeType,
     /// A parse read or wrote a field the type it stamped as it ran does not have.
     NoFieldNamed(Box<String>),
