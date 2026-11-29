@@ -395,9 +395,8 @@ pub const FN_FIELDS: [&str; FN_EFFECT] =
 /// outside its own frame, or calls a function that does.
 pub const EFFECT_RUNS: u64 = 1;
 
-/// The body does or reads what no walk follows: a line parsed only when it runs, a call of a
-/// function that does, or a `type ( … )` whose construction the walk where it is written could
-/// not follow.
+/// The body does or reads what is known only when it runs: a line parsed only then, a
+/// `type ( … )` built only then, or a call of a function that holds one.
 pub const EFFECT_UNSEEN: u64 = 2;
 
 /// Refuses a value a function hands on through a pointer result, `made` as `handed_ends` reads

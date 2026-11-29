@@ -269,6 +269,7 @@ impl<'a> Parser<'a> {
             // from the store.
             let kind = unsafe { read_kind(self.types, id) };
             let dyad_box = kind == Read::Container(self.types.dyad_);
+            let named = cell.binding(self.types);
             if dyad_box {
                 self.run_first(tape, cell.start)?;
             } else if self.is_box(id) {
@@ -288,6 +289,10 @@ impl<'a> Parser<'a> {
                 if held != id {
                     cell.dyad = held;
                 }
+            }
+            // The cell holds what the name holds now, so its dispatch reads no name.
+            if cell.dyad != named {
+                self.note_outer_read(named);
             }
         }
         Ok(Some((cell, cell.start)))

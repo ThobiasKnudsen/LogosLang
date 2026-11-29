@@ -5405,7 +5405,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         ),
         (format!("{bump}, for 0..3 ( t := type ( g := static i32 bump() ) ), c"), 3),
         // A write into the function's own frame is no effect; a line parsed only where it runs is
-        // not followed, so the type is built at every reach.
+        // known only then, so the type is built at every reach.
         (
             format!(
                 "sq := fn (x := i32 ?) -> i32 ( y := mut i32 0, y = x * x, y ), \
@@ -5428,8 +5428,8 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
                 .to_string(),
             15,
         ),
-        // A bare call of a member is followed into that member's `fn` line, the innermost of its
-        // spelling; a call through a member, or into a type a `static` names, is not.
+        // A call of a member reads what that member's body reads, a bare call the innermost of its
+        // spelling, and so does a call through a member or into a type a `static` names.
         (
             "m := mut i32 1, mk := fn () -> type ( type ( inner := static pub type ( \
              h := static pub fn () -> i32 ( m ) ), g := static pub i32 inner.h() ) ), \
@@ -5454,7 +5454,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
             12,
         ),
         // A member hides an outer name of its spelling in its type's code; a leading dot skips
-        // it, which the walk leaves to the parser.
+        // it.
         (
             format!(
                 "e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 4, \
@@ -5495,7 +5495,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
                 .to_string(),
             12,
         ),
-        // A called function with a line parsed only where it runs is not followed.
+        // A called function with a line parsed only where it runs is known only then.
         (
             "n := mut i32 1, get := fn () -> i32 ( n ), \
              f := fn (a := dyad ?) -> i32 ( y := i32 a + get(), y ), \
@@ -5558,8 +5558,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
                 .to_string(),
             1020,
         ),
-        // A member read through anything but a name the walk knows: a call, a bracket, a name
-        // declared in the walked code.
+        // A member read through a call, a bracket, or a name declared in the type's construction.
         (
             "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
              mk := fn () -> type ( type ( g := static pub i32 T(10).h() ) ), \
@@ -5641,7 +5640,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
                 .to_string(),
             1112,
         ),
-        // A function or a type declared in the walked code and called there.
+        // A function or a type declared in the type's construction and called there.
         (
             "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
              k := fn () -> i32 ( m ), k() ), g := static pub i32 h() ) ), \

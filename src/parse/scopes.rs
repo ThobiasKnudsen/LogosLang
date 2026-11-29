@@ -97,7 +97,7 @@ fn unknown_spelling(text: &str) -> String {
 /// spelling, each leading dot skips one more outward, and a spelling is declared again only in
 /// another scope‹ [[R335]]). A run of dots stays what it lexes as, the range `..` first: stand-in
 /// for Question 386.
-pub(super) fn skipping_dots(text: &str, left: Left) -> usize {
+fn skipping_dots(text: &str, left: Left) -> usize {
     let mut chars = text.chars();
     let dotted =
         chars.next() == Some('.') && chars.next().is_some_and(|c| c.is_alphabetic() || c == '_');

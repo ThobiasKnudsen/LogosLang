@@ -1648,18 +1648,8 @@ impl<'a> Parser<'a> {
         let held = std::str::from_utf8(held).expect("copied from the source text");
         let fragment = lex_fragment(&self.cx.scopes, self.trie, self.rt.store, types, held)
             .map_err(ParseError::Resolve)?;
-        let held_cells = fragment.held_cells();
-        // Its construction runs each time the body holding it runs, so what it reads and does is
-        // that body's.
-        let walk = self.walk_construction(&held_cells, own_name);
-        for &binding in &walk.outer {
-            self.note_outer_read(binding);
-        }
-        if walk.unseen {
-            self.note_unseen();
-        } else if walk.effect_end.is_some() {
-            self.note_effect();
-        }
+        // What its construction reads and does is known only once it is built where it runs.
+        self.note_unseen();
         let cells = self.rt.store.keep_tape(fragment);
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
         let frames: Vec<DyadPtr> = self.cx.frames.iter().map(|f| f.frame).collect();
@@ -1671,7 +1661,6 @@ impl<'a> Parser<'a> {
             scope,
             &frames,
             own_name,
-            &walk.construction(),
         ))
     }
 
@@ -1713,12 +1702,20 @@ impl<'a> Parser<'a> {
         // that function's names is no capture; nothing is claimed in them.
         let depth = open_fns.len();
         let frames = open_fns.iter().map(|&f| OpenFn::reopened(f)).collect();
+        let (place_key, recording) = match place_key {
+            mint_key::PlaceKey::First(place) => {
+                let recording = Self::recording(place, base_depth, depth, held.name);
+                (mint_key::PlaceKey::None, Some(recording))
+            }
+            key => (key, None),
+        };
 
         let cx = Context {
             frames,
             held_depth: depth,
             held: node,
             place_key,
+            recording,
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
             ..Context::nested(&self.cx, text, nested)
         };
