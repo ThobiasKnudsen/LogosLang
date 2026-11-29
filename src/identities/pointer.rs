@@ -317,7 +317,7 @@ pub(super) unsafe fn early_pointer_type(cx: &mut Cx, pointee: DyadPtr) -> DyadPt
         return new_pointer_type(cx.store, type_, pointee, ctor);
     }
     let made = |store: &mut Store| Some(new_pointer_type(store, type_, pointee, ctor));
-    type_mint::early(cx.store, std::ptr::null_mut(), &[pointee], made)
+    type_mint::early(cx.store, std::ptr::null_mut(), &[type_mint::KeyPart::Node(pointee)], made)
         .expect("a pointer type is made")
 }
 

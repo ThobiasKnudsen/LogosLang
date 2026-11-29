@@ -1750,8 +1750,7 @@ impl<'a> Parser<'a> {
     /// holds it, or of the pointer it is read through, keeping `mut` only where `=` into the place
     /// is granted (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut`
     /// before a pointer gates the pointer itself‹ [[R382]], ›An access along a path needs every
-    /// gate on the path to grant it‹ [[R122]]), and no attribute the layout reads
-    /// ([`pointer::amp_pointee`]).
+    /// gate on the path to grant it‹ [[R122]]), and no `offset` ([`pointer::amp_pointee`]).
     ///
     /// # Safety
     /// `operand` must be `cell`'s reduced dyad and `place` the frame's place or deref node it

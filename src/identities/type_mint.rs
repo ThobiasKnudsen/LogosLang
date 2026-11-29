@@ -133,12 +133,29 @@ pub(crate) unsafe fn mint_of(
     key: &[DyadPtr],
     make: impl FnOnce(&mut Store) -> Option<DyadPtr>,
 ) -> Option<DyadPtr> {
+    let parts: Vec<KeyPart> = key.iter().map(|&node| KeyPart::Node(node)).collect();
+    mint_of_parts(store, types, former, &parts, make)
+}
+
+/// As [`mint_of`], under a key of any parts, a byte among them.
+///
+/// # Safety
+/// As [`mint_of`], for each node of `key`.
+///
+/// # Panics
+/// As [`mint_of`].
+pub(crate) unsafe fn mint_of_parts(
+    store: &mut Store,
+    types: &Core,
+    former: DyadPtr,
+    key: &[KeyPart],
+    make: impl FnOnce(&mut Store) -> Option<DyadPtr>,
+) -> Option<DyadPtr> {
     if !types.type_mint.is_read() {
         let former = if former == types.at_ { std::ptr::null_mut() } else { former };
         return early(store, former, key, make);
     }
-    let parts: Vec<KeyPart> = key.iter().map(|&node| KeyPart::Node(node)).collect();
-    let (place, kept) = find(store, types, former, &parts).expect("`type_mint` walks a key");
+    let (place, kept) = find(store, types, former, key).expect("`type_mint` walks a key");
     if kept.is_some() {
         return kept;
     }
@@ -147,16 +164,16 @@ pub(crate) unsafe fn mint_of(
     Some(mint)
 }
 
-/// As [`mint_of`] before `type_mint` stands, which is built from mints itself: the store lists
-/// each one, and [`keep_early`] hands the list over. `former` is null for `@`, whose identity is
-/// registered after the first pointer types are made: stand-in for #466.
+/// As [`mint_of_parts`] before `type_mint` stands, which is built from mints itself: the store
+/// lists each one, and [`keep_early`] hands the list over. `former` is null for `@`, whose
+/// identity is registered after the first pointer types are made: stand-in for #466.
 ///
 /// # Safety
-/// As [`mint_of`].
+/// As [`mint_of_parts`].
 pub(crate) unsafe fn early(
     store: &mut Store,
     former: DyadPtr,
-    key: &[DyadPtr],
+    key: &[KeyPart],
     make: impl FnOnce(&mut Store) -> Option<DyadPtr>,
 ) -> Option<DyadPtr> {
     if let Some(mint) = store.early_mint(former, key) {
@@ -176,10 +193,9 @@ pub(super) fn keep_early(store: &mut Store, types: &Core) {
     let mut keeper = Keeper::over(store, types);
     for (former, key, mint) in early {
         let former = if former.is_null() { types.at_ } else { former };
-        let parts: Vec<KeyPart> = key.iter().map(|&node| KeyPart::Node(node)).collect();
         // SAFETY: `former`, the key's nodes and `mint` are what `early` noted.
         unsafe {
-            let place = keeper.place(former, &parts).expect("`type_mint` walks a key");
+            let place = keeper.place(former, &key).expect("`type_mint` walks a key");
             keeper.keep(place, mint).expect("`type_mint` keeps a mint");
         }
     }

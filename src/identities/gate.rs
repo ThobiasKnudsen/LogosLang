@@ -161,21 +161,12 @@ pub(crate) fn offset(store: &mut Store, types: &Core, byte: u64) -> Gates {
 /// `type_mint`, as each other word's one instance is.
 ///
 /// # Panics
-/// Before `type_mint` stands, whose own file lays out no field, and where `type_mint`'s own
-/// functions fail: a defect of the seed.
+/// Where `type_mint`'s own functions fail: a defect of the seed.
 fn offset_instance(store: &mut Store, types: &Core, byte: u64) -> DyadPtr {
-    let key = [KeyPart::Word(byte)];
+    let make = |store: &mut Store| Some(store.alloc_blob(types.offset, &byte.to_ne_bytes()));
     // SAFETY: `types.offset` is the attribute word's identity, the former of its instances.
-    unsafe {
-        let (place, kept) =
-            type_mint::find(store, types, types.offset, &key).expect("`type_mint` walks a key");
-        if let Some(at) = kept {
-            return at;
-        }
-        let at = store.alloc_blob(types.offset, &byte.to_ne_bytes());
-        type_mint::keep(store, types, place, at).expect("`type_mint` keeps a mint");
-        at
-    }
+    unsafe { type_mint::mint_of_parts(store, types, types.offset, &[KeyPart::Word(byte)], make) }
+        .expect("an `offset` instance is made")
 }
 
 /// Every attribute word with its spelling.
@@ -452,27 +443,14 @@ unsafe fn carried(store: &mut Store, types: &Core, instances: Vec<DyadPtr>) -> G
 unsafe fn node_over(store: &mut Store, types: &Core, x: DyadPtr, instances: &[DyadPtr]) -> DyadPtr {
     debug_assert!(!is_node(x), "relation nodes never nest");
     let relation = types.relation;
-    let key: Vec<DyadPtr> =
-        std::iter::once(x).chain(instances.iter().map(|&a| dyad::ty(a))).collect();
     let byte = instances.iter().find(|&&a| dyad::ty(a) == types.offset).map(|&a| byte_in(a));
-    let Some(n) = byte else {
-        let make = |store: &mut Store| Some(made(store, relation, x, instances));
-        return type_mint::mint_of(store, types, relation, &key, make)
-            .expect("a relation node is made");
-    };
-    if !types.type_mint.is_read() {
-        return made(store, relation, x, instances);
-    }
-    let mut key: Vec<KeyPart> = key.into_iter().map(KeyPart::Node).collect();
-    key.push(KeyPart::Word(n));
-    let (place, kept) =
-        type_mint::find(store, types, relation, &key).expect("`type_mint` walks a key");
-    if let Some(node) = kept {
-        return node;
-    }
-    let node = made(store, relation, x, instances);
-    type_mint::keep(store, types, place, node).expect("`type_mint` keeps a mint");
-    node
+    let key: Vec<KeyPart> = std::iter::once(x)
+        .chain(instances.iter().map(|&a| dyad::ty(a)))
+        .map(KeyPart::Node)
+        .chain(byte.map(KeyPart::Word))
+        .collect();
+    let make = |store: &mut Store| Some(made(store, relation, x, instances));
+    type_mint::mint_of_parts(store, types, relation, &key, make).expect("a relation node is made")
 }
 
 /// A new relation node of type `relation` over `x`, its array holding `instances`: a set of
@@ -619,8 +597,10 @@ unsafe fn early_node(
     x: DyadPtr,
     instances: &[DyadPtr],
 ) -> DyadPtr {
-    let key: Vec<DyadPtr> =
-        std::iter::once(x).chain(instances.iter().map(|&a| dyad::ty(a))).collect();
+    let key: Vec<KeyPart> = std::iter::once(x)
+        .chain(instances.iter().map(|&a| dyad::ty(a)))
+        .map(KeyPart::Node)
+        .collect();
     let make = |store: &mut Store| Some(made(store, relation, x, instances));
     type_mint::early(store, relation, &key, make).expect("a relation node is made")
 }

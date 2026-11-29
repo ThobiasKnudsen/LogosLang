@@ -940,6 +940,22 @@ fn a_result_type_a_relation_marks_is_laid_out_as_the_type_it_marks() {
     }
 }
 
+/// An `offset` made before `type_mint` stands, as a field in its own file would make one, is
+/// one instance per byte, and `type_mint` keeps it from then on, as it keeps every early mint.
+/// The bytes are ones no carried file lays a field at, so none is kept before.
+#[test]
+fn an_offset_made_before_type_mint_stands_is_kept_once_it_stands() {
+    let (mut store, _trie, mut core) = new_core();
+    let members = core.type_mint;
+    core.type_mint = type_mint::Members::unread();
+    let early = gate::offset(&mut store, &core, 1_000_003);
+    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
+    assert_ne!(gate::offset(&mut store, &core, 1_000_007), early);
+    core.type_mint = members;
+    type_mint::keep_early(&mut store, &core);
+    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
+}
+
 #[test]
 fn subtraction_and_multiplication_match_between_tiers() {
     diff_nullary_fn("fn () -> i32 ( 10 - 3 )", 7);
