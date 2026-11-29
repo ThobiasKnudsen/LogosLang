@@ -1,9 +1,11 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! `array`: array-of-`dyad@`, the value `[len: u64][data: @dyad]` (16 bytes).
-//! The list rides behind one indirection, so a scope node holds the growable
-//! thing as a single field.
+//! `array`: every array value is three words, `[ptr | size | capacity]`, the elements' run, how
+//! many it holds and how many it has room for (›An array expression is a node of `array`, and its
+//! run makes the value‹ [[R224]]). identities/array.logos lays its values out so, and this file is
+//! where Rust does: the seed's array of `dyad@`, whose node holds the three words as its value, and
+//! any node that keeps an array among its own words, which grows it with [`push_at`].
 
 use crate::dyad::DyadPtr;
 use crate::store::Store;
@@ -11,75 +13,187 @@ use crate::store::Store;
 use super::{meta, Cx};
 use crate::dyad;
 
-/// Byte offset of the element count in an array value.
-const LEN_OFF: usize = 0;
-/// Byte offset of the data pointer (a run of `dyad@`).
-const DATA_OFF: usize = 8;
+/// Byte offset of the pointer to the elements.
+pub(crate) const PTR: usize = 0;
+/// Byte offset of how many elements the array holds.
+pub(crate) const SIZE: usize = 8;
+/// Byte offset of how many elements its run has room for.
+pub(crate) const CAPACITY: usize = 16;
+/// What an array value takes: its three words.
+pub(crate) const EXTENT: meta::Extent = meta::Extent { size_bytes: 24, align: 8 };
+/// The room a run that is full is grown to at least.
+const FIRST_ROOM: u64 = 4;
 
 pub(super) fn register(cx: &mut Cx) -> DyadPtr {
     let record = meta::record(cx.store, meta::ARRAY_TAG, meta::prec::APPLY);
     cx.store.alloc_head(cx.type_, record)
 }
 
+/// A new array of `items`, its room exactly theirs.
 pub(crate) fn build(store: &mut Store, array_: DyadPtr, items: &[DyadPtr]) -> DyadPtr {
     let data = store.alloc_operands(items);
-    let mut bytes = [0u8; 16];
-    bytes[LEN_OFF..DATA_OFF].copy_from_slice(&(items.len() as u64).to_ne_bytes());
-    bytes[DATA_OFF..].copy_from_slice(&(data as usize).to_ne_bytes());
-    store.alloc_blob(array_, &bytes)
+    let mut value = [0u8; EXTENT.size_bytes as usize];
+    let count = items.len() as u64;
+    for (at, word) in [(PTR, data as u64), (SIZE, count), (CAPACITY, count)] {
+        value[at..at + 8].copy_from_slice(&word.to_ne_bytes());
+    }
+    store.alloc_blob(array_, &value)
 }
 
-/// Append `item` in place, so whoever holds the node sees the new length. The
-/// data run doubles when full; its capacity is implied by the length: none
-/// at zero, else the next power of two, at least four.
+/// Appends `item` to the array node `node`, in place, so whoever holds it sees the new size.
 ///
 /// # Safety
-/// `node` must be an array node that [`build`] made empty and only `push` and [`truncate`]
-/// changed.
+/// As [`push_at`], over the node's value.
 pub(crate) unsafe fn push(store: &mut Store, node: DyadPtr, item: DyadPtr) {
-    let (len, data) = parts(node);
-    let full = len == 0 || (len >= 4 && len.is_power_of_two());
-    let data = if full {
-        let mut grown = vec![std::ptr::null_mut(); (len + 1).next_power_of_two().max(4)];
-        grown[..len].copy_from_slice(items(node));
+    push_at(store, dyad::value(node), item);
+}
+
+/// Appends `item` to the array whose three words start at `at`, in place. When `size` has
+/// reached `capacity`, the elements move to a run of twice the room, at least [`FIRST_ROOM`]; the
+/// store keeps the old run, as it keeps every node.
+///
+/// # Safety
+/// `at` must hold an array's three words as this file lays them out, its run of `dyad@`s from
+/// the store.
+pub(crate) unsafe fn push_at(store: &mut Store, at: *mut u8, item: DyadPtr) {
+    let (size, capacity) = (word(at, SIZE), word(at, CAPACITY));
+    let data = if size == capacity {
+        let room = (capacity * 2).max(FIRST_ROOM);
+        let mut grown = vec![std::ptr::null_mut(); room as usize];
+        grown[..size as usize].copy_from_slice(items_at(at));
         let grown = store.alloc_operands(&grown) as *mut DyadPtr;
-        std::ptr::write_unaligned(dyad::value(node).add(DATA_OFF) as *mut *mut DyadPtr, grown);
+        set(at, PTR, grown as u64);
+        set(at, CAPACITY, room);
         grown
     } else {
-        data as *mut DyadPtr
+        word(at, PTR) as *mut DyadPtr
     };
-    *data.add(len) = item;
-    std::ptr::write_unaligned(dyad::value(node).add(LEN_OFF) as *mut u64, (len + 1) as u64);
+    *data.add(size as usize) = item;
+    set(at, SIZE, size + 1);
 }
 
-/// Keep the first `len` items, in place. The data run keeps its capacity, at least the one
-/// `push` implies for the shorter length.
+/// Keep the first `len` items, in place; the run keeps its room.
 ///
 /// # Safety
-/// As [`push`].
+/// `node` must be an array node as [`build`] lays it out.
 pub(crate) unsafe fn truncate(node: DyadPtr, len: usize) {
-    if len < parts(node).0 {
-        std::ptr::write_unaligned(dyad::value(node).add(LEN_OFF) as *mut u64, len as u64);
+    let at = dyad::value(node);
+    if (len as u64) < word(at, SIZE) {
+        set(at, SIZE, len as u64);
     }
 }
 
-/// The `(len, data)` of an array node.
+/// The `(size, ptr)` of an array node.
 ///
 /// # Safety
 /// `node` must be an array node as [`build`] lays it out.
 pub(crate) unsafe fn parts(node: DyadPtr) -> (usize, *const DyadPtr) {
-    let v = dyad::value(node);
-    let len = std::ptr::read_unaligned(v.add(LEN_OFF) as *const u64) as usize;
-    let data = std::ptr::read_unaligned(v.add(DATA_OFF) as *const *const DyadPtr);
-    (len, data)
+    let at = dyad::value(node);
+    (word(at, SIZE) as usize, word(at, PTR) as *const DyadPtr)
 }
 
 /// # Safety
 /// As [`parts`]; the store must outlive the returned slice.
 pub(crate) unsafe fn items<'a>(node: DyadPtr) -> &'a [DyadPtr] {
-    let (len, data) = parts(node);
-    if len == 0 {
+    items_at(dyad::value(node))
+}
+
+/// The elements of the array whose three words start at `at`.
+///
+/// # Safety
+/// As [`push_at`]; the store must outlive the returned slice.
+pub(crate) unsafe fn items_at<'a>(at: *const u8) -> &'a [DyadPtr] {
+    let size = word(at, SIZE) as usize;
+    if size == 0 {
         return &[];
     }
-    std::slice::from_raw_parts(data, len)
+    std::slice::from_raw_parts(word(at, PTR) as *const DyadPtr, size)
+}
+
+/// # Safety
+/// `at` must hold an array's three words.
+unsafe fn word(at: *const u8, offset: usize) -> u64 {
+    std::ptr::read_unaligned(at.add(offset) as *const u64)
+}
+
+/// # Safety
+/// As [`word`].
+unsafe fn set(at: *mut u8, offset: usize, value: u64) {
+    std::ptr::write_unaligned(at.add(offset) as *mut u64, value);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::regex_trie::RegexTrie;
+    use crate::Core;
+
+    /// Nodes to stand as elements: the core's own types, each a distinct `dyad@`.
+    fn elements(core: &Core) -> [DyadPtr; 6] {
+        [core.type_, core.scope, core.void_, core.array_, core.string_, core.fn_type]
+    }
+
+    #[test]
+    fn a_built_array_grows_when_it_is_full_and_keeps_its_elements_in_order() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        let e = elements(&core);
+        let node = build(&mut store, core.array_, &e[..3]);
+        // SAFETY: `node` is an array node `build` made, its elements nodes of the store.
+        unsafe {
+            let at = dyad::value(node);
+            assert_eq!((word(at, SIZE), word(at, CAPACITY)), (3, 3));
+            push(&mut store, node, e[3]);
+            assert_eq!((word(at, SIZE), word(at, CAPACITY)), (4, 6));
+            let run = word(at, PTR);
+            push(&mut store, node, e[4]);
+            push(&mut store, node, e[5]);
+            assert_eq!((word(at, SIZE), word(at, CAPACITY)), (6, 6));
+            assert_eq!(word(at, PTR), run, "with room left the run stays where it is");
+            assert_eq!(items(node), e);
+        }
+    }
+
+    #[test]
+    fn an_empty_array_grows_to_the_first_room_then_doubles() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        let e = elements(&core);
+        let node = build(&mut store, core.array_, &[]);
+        // SAFETY: as above.
+        unsafe {
+            let at = dyad::value(node);
+            assert_eq!((word(at, SIZE), word(at, CAPACITY)), (0, 0));
+            assert!(items(node).is_empty());
+            let mut rooms = Vec::new();
+            for &item in &e {
+                push(&mut store, node, item);
+                rooms.push(word(at, CAPACITY));
+            }
+            assert_eq!(rooms, [4, 4, 4, 4, 8, 8]);
+            assert_eq!(items(node), e);
+        }
+    }
+
+    #[test]
+    fn a_truncated_array_keeps_its_room() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        let e = elements(&core);
+        let node = build(&mut store, core.array_, &e[..4]);
+        // SAFETY: as above.
+        unsafe {
+            let at = dyad::value(node);
+            let run = word(at, PTR);
+            truncate(node, 1);
+            truncate(node, 3);
+            assert_eq!((word(at, SIZE), word(at, CAPACITY)), (1, 4));
+            push(&mut store, node, e[5]);
+            assert_eq!(word(at, PTR), run);
+            assert_eq!(items(node), [e[0], e[5]]);
+        }
+    }
 }

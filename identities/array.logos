@@ -25,6 +25,7 @@ array := pub type (
         p := (alloc elements.dyads.size of mut v.element_type ?).value,
         w := p + 0,
         v.ptr = move p,
+        v.capacity = elements.dyads.size,
         # size counts only written elements, so a failed `=` leaves free nothing unwritten to walk.
         for i in 0..elements.dyads.size (
             (w + i)@ = elements.dyads[i],
@@ -54,6 +55,7 @@ array := pub type (
                         element_type := pub static type t,
                         ptr := pub mut own @element_type ?,
                         size := pub mut u64 0,
+                        capacity := pub mut u64 0,
                         size_bytes := pub static fn () -> u64 (size * element_type.size_bytes),
 
                         free := static pub fn () -> void (
