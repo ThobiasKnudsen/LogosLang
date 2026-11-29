@@ -72,10 +72,14 @@ const cases = [
   ]],
   ['# comment', [['# comment', C]]],
   ['v.x', [['v', R], ['.', O], ['x', R]]],
-  ['g := fn (a, b := u8 ?) -> bool ( not a and b )', [
-    ['g', N], [':=', O], ['fn', T], ['(', K], ['a', N], [',', K], ['b', N], [':=', O],
-    ['u8', T], ['?', L], [')', K], ['->', O], ['bool', T], ['(', K], ['not', O], ['a', R],
-    ['and', O], ['b', R], [')', K],
+  ['for i in 0..n ( if not i and b ( i ) ), for 0..n ( b )', [
+    ['for', K], ['i', N], ['in', O], ['0', L], ['..', O], ['n', R], ['(', K], ['if', K],
+    ['not', O], ['i', R], ['and', O], ['b', R], ['(', K], ['i', R], [')', K], [')', K],
+    [',', K], ['for', K], ['0', L], ['..', O], ['n', R], ['(', K], ['b', R], [')', K],
+  ]],
+  ['print «{1 # note}», print «after»\ny := 2', [
+    ['print', R], ['«', K], ['{', K], ['1', L], ['# note', C], ['}', K], ['»', K], [',', K],
+    ['print', R], ['«', K], ['after', L], ['»', K], ['y', N], [':=', O], ['2', L],
   ]],
   ['^ := type ( parse_rank = *.parse_rank + 1 ),', [
     ['^', N], [':=', O], ['type', T], ['(', K], ['parse_rank', R], ['=', O], ['*.', O],

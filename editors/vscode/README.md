@@ -5,10 +5,10 @@ Colors `.logos` files by the groups below. The extension sets the colors itself,
 ## Install
 
 1. In VS Code or VSCodium, open the Command Palette (Ctrl+Shift+P) and run **Developer: Install Extension from Location...**.
-2. Choose this folder, `editors/vscode` in your checkout.
+2. Choose this folder, `editors/vscode`, in the main checkout, not in a worktree.
 3. Run **Developer: Reload Window**.
 
-The extension is used where it stands, not copied, so an edit here shows after a reload.
+The command stores the folder's path and uses the extension where it stands, not copied. So an edit here shows after a reload, and the extension is gone when the folder is.
 
 Linking this folder into `~/.vscode/extensions/` (VSCodium: `~/.vscode-oss/extensions/`) is not enough once that folder holds an `extensions.json`: VSCodium 1.143 then knows only the extensions that file lists (`codium --list-extensions` leaves a linked folder out), and the command above is what adds one to it.
 
@@ -22,10 +22,12 @@ Linking this folder into `~/.vscode/extensions/` (VSCodium: `~/.vscode-oss/exten
 | type | teal `#4EC9B0` | the seed's types, `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 void bool string type dyad scope fn union direction language rational_number unknown_name binding square_brackets parsing_tape hashmap regex file`, and those `identities/*.logos` declares, `array number pointer proof hop hops type_mint arithmetic` |
 | edge attribute | coral `#FF7B72` | `pub mut static lossy own offset` |
 | literal | green `#98C379` | numbers, the text inside `«…»`, `true false left right ?` |
-| new word | white `#FFFFFF` | the name left of `:=`, and a parameter in `fn (…)` |
+| new word | white `#FFFFFF` | the name left of `:=` (a parameter in `fn (…)` too), and the name a `for` declares, the `i` of `for i in 0..n` |
 | read again | blue `#61AFEF` | every other name, a member after `.` or `:`, and `alloc of print lex immediate` |
 
-Inside `«…»`, a `{…}` is code again and gets the same groups.
+Inside `«…»`, a `{…}` is code again and gets the same groups; a `#` comment in it ends at its `}`.
+
+Bracket pair colorization is off for Logos (`colorizedBracketPairs` in `language-configuration.json`), since it would paint the brackets by depth over the purple.
 
 ```logos
 f := fn (a := mut i32 ?) -> i32 ( a + 1 ),   # f and a white, fn and i32 teal, mut coral

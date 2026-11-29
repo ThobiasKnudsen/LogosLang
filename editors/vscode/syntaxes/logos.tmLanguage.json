@@ -8,7 +8,6 @@
       "patterns": [
         { "include": "#comment" },
         { "include": "#quote" },
-        { "include": "#fn-parameters" },
         { "include": "#braces" },
         { "include": "#new-word" },
         { "include": "#member" },
@@ -73,32 +72,10 @@
       "end": "\\}",
       "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.logos" } },
       "name": "meta.interpolation.logos",
-      "patterns": [{ "include": "#code" }]
-    },
-    "fn-parameters": {
-      "begin": "(?<![A-Za-z0-9_])(fn)\\s*(\\()",
-      "beginCaptures": {
-        "1": { "name": "support.type.logos" },
-        "2": { "name": "punctuation.bracket.logos" }
-      },
-      "end": "\\)",
-      "endCaptures": { "0": { "name": "punctuation.bracket.logos" } },
       "patterns": [
-        { "include": "#bare-parameter" },
-        { "include": "#parens" },
+        { "match": "#(?![ \\t]*«)[^}]*", "name": "comment.line.number-sign.logos" },
         { "include": "#code" }
       ]
-    },
-    "bare-parameter": {
-      "match": "(?<=[(,])\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*[,)])",
-      "captures": { "1": { "name": "variable.other.declaration.logos" } }
-    },
-    "parens": {
-      "begin": "\\(",
-      "beginCaptures": { "0": { "name": "punctuation.bracket.logos" } },
-      "end": "\\)",
-      "endCaptures": { "0": { "name": "punctuation.bracket.logos" } },
-      "patterns": [{ "include": "#parens" }, { "include": "#code" }]
     },
     "braces": {
       "begin": "\\{",
@@ -109,6 +86,13 @@
     },
     "new-word": {
       "patterns": [
+        {
+          "match": "(?<![A-Za-z0-9_])(for)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s+in(?![A-Za-z0-9_]))",
+          "captures": {
+            "1": { "name": "keyword.control.logos" },
+            "2": { "name": "variable.other.declaration.logos" }
+          }
+        },
         {
           "match": "(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*(?=\\s*:=)",
           "name": "variable.other.declaration.logos"
