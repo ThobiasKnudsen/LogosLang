@@ -943,6 +943,7 @@ impl<'a> Parser<'a> {
                 result: std::ptr::null_mut(),
                 slot_body: false,
                 gives_at: None,
+                unknown: std::ptr::null_mut(),
             })
             .collect();
         let cx = Context {
@@ -954,6 +955,7 @@ impl<'a> Parser<'a> {
             definitions: line.definitions.clone(),
             run_fields: line.run_fields.clone(),
             next_block: if into.is_null() { BlockValue::Thrown } else { BlockValue::Returned },
+            file: Some("held line".into()),
             ..Context::nested(&self.cx, text, nested)
         };
         let lays_out = line.lays_out;

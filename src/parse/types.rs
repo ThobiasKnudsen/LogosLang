@@ -1682,6 +1682,7 @@ impl<'a> Parser<'a> {
                 result: std::ptr::null_mut(),
                 slot_body: false,
                 gives_at: None,
+                unknown: std::ptr::null_mut(),
             })
             .collect();
 
@@ -1690,6 +1691,7 @@ impl<'a> Parser<'a> {
             held_depth: depth,
             held: node,
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
+            file: Some("type body".into()),
             ..Context::nested(&self.cx, text, nested)
         };
         let self_type = self.rt.store.alloc_leaf(self.types.type_);
@@ -1983,7 +1985,8 @@ impl<'a> Parser<'a> {
         }
         let out = *(dyad::value(spec) as *const DyadPtr).add(FN_OUTPUT);
         let numeric = crate::identities::is_numtype_node(types, out);
-        if !numeric && out != types.rational {
+        // A run that may reach a `?` written in place of code runs where its line runs.
+        if !numeric && out != types.rational || !fn_unknown(types, spec).is_null() {
             return Ok(None);
         }
         let failed = |e: crate::run::RunError| {

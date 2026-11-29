@@ -87,6 +87,7 @@ pub(crate) mod type_mint;
 #[path = "type.rs"]
 mod type_mod;
 pub(crate) mod union;
+pub(crate) mod unwritten;
 pub(crate) mod waiting;
 #[path = "while.rs"]
 mod while_mod;
@@ -218,6 +219,7 @@ pub struct Core {
     pub here: here::HereIds,
     pub dyad_place: dyad_place::DyadPlaceIds,
     pub waiting: waiting::WaitingIds,
+    pub unwritten: unwritten::UnwrittenIds,
     pub ran: ran::RanIds,
     /// The identity of the cell a `[` lands, as `scope` is a `(`'s.
     pub square_brackets: DyadPtr,
@@ -481,6 +483,7 @@ impl Core {
         let here = here::register(&mut cx, &callables);
         let dyad_place = dyad_place::register(&mut cx, &callables);
         let waiting = waiting::register(&mut cx, &callables);
+        let unwritten = unwritten::register(&mut cx, &callables);
         let ran = ran::register(&mut cx, &callables);
         // Last: the `binding` type's fields are `@dyad` places, so it waits for `dyad` and `@`.
         binding::register_type(
@@ -632,6 +635,7 @@ impl Core {
             here,
             dyad_place,
             waiting,
+            unwritten,
             ran,
             square_brackets,
             callable_: callables.callable,

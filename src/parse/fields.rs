@@ -1588,7 +1588,8 @@ impl<'a> Parser<'a> {
         let bits = self.run_on_pass(call).map_err(|e| match e {
             crate::run::RunError::MintFailed(_)
             | crate::run::RunError::Raised(_)
-            | crate::run::RunError::Aborted(_) => ParseError::Run(e),
+            | crate::run::RunError::Aborted(_)
+            | crate::run::RunError::Unwritten(_) => ParseError::Run(e),
             _ => ParseError::NonComptimeTypeCall,
         })?;
         // A call declared `-> type` yields a node's address (DESIGN ›The store is keyed by address‹).

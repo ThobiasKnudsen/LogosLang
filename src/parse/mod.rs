@@ -206,6 +206,12 @@ struct Context<'a> {
     /// Each `( … )` cell closed with a line refused as a line of a scope, where that line starts
     /// and why: the line the cell stands in decides once it closes.
     held_back: Vec<(DyadPtr, usize, ParseError)>,
+    /// Each `( … )` cell closed with lines that are `?` alone, decided as `held_back` is.
+    held_unknown: Vec<bodies::HeldUnknown>,
+    /// What a place in `source` is named after in a report, ahead of its line and column: the
+    /// path of a file read as Logos, the text a sub-parse reads a copy of; `None` for the
+    /// command line's own text.
+    file: Option<std::rc::Rc<str>>,
 }
 
 impl<'a> Context<'a> {
@@ -259,6 +265,8 @@ impl<'a> Context<'a> {
             tail_values: None,
             program_value: None,
             held_back: Vec::new(),
+            held_unknown: Vec::new(),
+            file: None,
         }
     }
 

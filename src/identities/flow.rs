@@ -22,17 +22,28 @@ pub(crate) struct Flow {
     pub gives: bool,
     /// Some path through it ends with no value and goes on to the next line.
     pub falls: bool,
+    /// Some path through it reaches a `?` written in place of code, which ends the run there and
+    /// may go on to the next line once that code is written.
+    pub unwritten: bool,
 }
 
 impl Flow {
-    pub(crate) const STATEMENT: Flow = Flow { gives: false, falls: true };
-    pub(crate) const VALUE: Flow = Flow { gives: true, falls: false };
+    pub(crate) const STATEMENT: Flow = Flow { gives: false, falls: true, unwritten: false };
+    pub(crate) const VALUE: Flow = Flow { gives: true, falls: false, unwritten: false };
     /// A `return`, a raise or an `abort`: every path leaves.
-    pub(crate) const LEAVES: Flow = Flow { gives: false, falls: false };
+    pub(crate) const LEAVES: Flow = Flow { gives: false, falls: false, unwritten: false };
+    /// A `?` written in place of code: the run ends there.
+    const UNWRITTEN: Flow = Flow { gives: false, falls: false, unwritten: true };
 
-    /// Every path ends the scope, so a line written after it never runs.
+    /// Every path ends the scope, so the run never goes on to the next line.
     pub(crate) fn ends_scope(self) -> bool {
         !self.falls
+    }
+
+    /// Every path ends the scope, none through code not written yet, so a line written after it
+    /// never runs.
+    pub(crate) fn ends_lines_after(self) -> bool {
+        !self.falls && !self.unwritten
     }
 
     /// The scope's value where the scope is used as one: refused where a path gives none.
@@ -100,6 +111,9 @@ unsafe fn flow_of(
         return Ok(Flow::STATEMENT);
     }
     let ty = dyad::ty(node);
+    if ty == types.unwritten.unwritten {
+        return Ok(Flow::UNWRITTEN);
+    }
     if leaves(types, ty) {
         return Ok(Flow::LEAVES);
     }
@@ -108,11 +122,12 @@ unsafe fn flow_of(
             if let Some(kept) = scope::kept_flow(node).filter(|_| given.is_none()) {
                 return Ok(kept);
             }
-            let mut flow = Flow { gives: false, falls: true };
+            let mut flow = Flow::STATEMENT;
             for line in line_slots(lines) {
                 let line =
                     flow_of(types, line, given.as_mut().map(|g| &mut **g as &mut dyn Given))?;
                 flow.gives |= line.gives;
+                flow.unwritten |= line.unwritten;
                 if line.ends_scope() {
                     flow.falls = false;
                     break;
@@ -127,11 +142,15 @@ unsafe fn flow_of(
                 Some(els) => flow_of(types, els, given)?,
                 None => Flow::STATEMENT,
             };
-            Ok(Flow { gives: then.gives || els.gives, falls: then.falls || els.falls })
+            Ok(Flow {
+                gives: then.gives || els.gives,
+                falls: then.falls || els.falls,
+                unwritten: then.unwritten || els.unwritten,
+            })
         }
         Some(Passing::Body(body)) => {
             let body = flow_of(types, body, given)?;
-            Ok(Flow { gives: body.gives, falls: true })
+            Ok(Flow { falls: true, ..body })
         }
         None if read::output_type(types, node) == types.void_ => Ok(Flow::STATEMENT),
         None => {

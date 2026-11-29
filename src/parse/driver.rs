@@ -1308,8 +1308,10 @@ impl<'a> Parser<'a> {
         // operand, which it reads as written (›How a Logos constructor builds its node‹ [[R362]]).
         let from = tape.at(-1).or(tape.at(0)).map_or(self.cx.pos, |c| c.start);
         self.run_first(tape, from)?;
-        // Its run is a call: a use of every outer name its body reads.
-        if let Err(e) = self.check_call_reads(f) {
+        // Its run is a call, which runs now: a use of every outer name its body reads.
+        let checked = self.check_call_reads(f);
+        // SAFETY: `f` is a `fn` node (the caller's contract).
+        if let Err(e) = checked.and_then(|()| unsafe { self.refuse_unwritten(f) }) {
             if let Some(c) = tape.at(0) {
                 self.cx.pos = c.start;
             }

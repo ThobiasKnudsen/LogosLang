@@ -108,6 +108,10 @@ pub fn parse_message(e: &ParseError) -> String {
              `defer free (f())`"
                 .into()
         }
+        ParseError::ReachesUnwritten(place) => format!(
+            "this may reach the `?` at {place}, which stands in place of code not written yet, \
+             so it cannot run until that code is written"
+        ),
         ParseError::HeldGivenUnmoved => {
             "this block gives a name it holds, and its end frees that name: give it with `move`, \
              as in `if c (move a)`"
@@ -760,6 +764,9 @@ pub fn run_message(e: &RunError) -> String {
         RunError::NotText => "`lex` takes a string".into(),
         RunError::Output(why) => format!("print could not write to stdout: {why}"),
         RunError::Aborted(message) => message.to_string(),
+        RunError::Unwritten(place) => {
+            format!("the `?` at {place} is reached, and the code there is not written yet")
+        }
         RunError::Raised(raised) => format!("{}: {}", raised.0, raised.1),
         RunError::NoTape => "there is no tape behind this receiver".into(),
         RunError::OffTape => "this index is off the tape".into(),

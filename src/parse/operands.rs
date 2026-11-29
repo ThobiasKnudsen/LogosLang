@@ -1363,6 +1363,63 @@ impl<'a> Parser<'a> {
             }
             self.note_outer_read(binding);
         }
+        // SAFETY: `callee` is a function node.
+        let unknown = unsafe { fn_unknown(self.types, callee) };
+        if !unknown.is_null() {
+            // SAFETY: a function's `FN_UNKNOWN` is an `unwritten` node.
+            unsafe { self.note_unwritten(unknown) }?;
+        }
         Ok(())
+    }
+
+    /// The line being read may reach `node`, a `?` written in place of code. Inside a function
+    /// body every call of that function may reach it; where the line runs in the pass, at a
+    /// program's or a file's top level or in a value made once at its definition, it is refused
+    /// once the lines before it have run (›`undefined`, `?`, `@void` and `native`‹ [[R135]]).
+    ///
+    /// # Safety
+    /// `node` must be an `unwritten` node from the store.
+    pub(super) unsafe fn note_unwritten(&mut self, node: DyadPtr) -> Result<(), ParseError> {
+        let runs_now = self.cx.once_at == Some(self.cx.frames.len());
+        if let Some(frame) = self.cx.frames.last_mut().filter(|_| !runs_now) {
+            if frame.unknown.is_null() {
+                frame.unknown = node;
+            }
+            return Ok(());
+        }
+        // SAFETY: the caller's contract.
+        Err(unsafe { self.reaches(node) })
+    }
+
+    /// A call of `callee` the pass runs now is refused where it may reach a `?` written in place
+    /// of code, once the lines before it have run.
+    ///
+    /// # Safety
+    /// `callee` must be a resolved dyad from the store.
+    pub(super) unsafe fn refuse_unwritten(&mut self, callee: DyadPtr) -> Result<(), ParseError> {
+        // SAFETY: the caller's contract.
+        let node = unsafe { fn_unknown(self.types, callee) };
+        if node.is_null() {
+            return Ok(());
+        }
+        // SAFETY: a function's `FN_UNKNOWN` is an `unwritten` node.
+        Err(unsafe { self.reaches(node) })
+    }
+
+    /// The refusal of the line being read, which may reach `node`, after the lines before it
+    /// run; the line itself never runs.
+    ///
+    /// # Safety
+    /// `node` must be an `unwritten` node from the store.
+    unsafe fn reaches(&mut self, node: DyadPtr) -> ParseError {
+        self.unpend_current_line();
+        let at = self.cx.pos;
+        if let Err(e) = self.drain() {
+            return e;
+        }
+        self.cx.pos = at;
+        // SAFETY: the caller's contract.
+        let place = unsafe { crate::identities::unwritten::place_of(node) };
+        ParseError::ReachesUnwritten(Box::new(place))
     }
 }
