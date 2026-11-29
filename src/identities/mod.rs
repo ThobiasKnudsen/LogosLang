@@ -1367,7 +1367,7 @@ pub(crate) fn build_init(
     place: DyadPtr,
     value: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
-    assign::build_store(store, types, types.assign, place, value)
+    assign::build_store(store, types, types.assign, place, value, false)
 }
 
 /// Same type, not same node: an owning `@T` and the plain `@T` name one pointee, gates and all.
