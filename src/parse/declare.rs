@@ -1009,8 +1009,14 @@ impl<'a> Parser<'a> {
         // is a binding dyad from the store.
         unsafe {
             self.run_held(depth, node, &plan, |p| p.run_on_pass(node).map_err(ParseError::Run))?;
-            let named = self.types.through(crate::identities::declare::binding_of(node));
+            let binding = crate::identities::declare::binding_of(node);
+            let named = self.types.through(binding);
             crate::identities::declare::set_declared(node, named);
+            if crate::identities::gate::name_has(self.types, binding, self.types.mut_) {
+                for frame in &mut self.cx.frames {
+                    frame.statics.push(binding);
+                }
+            }
         }
         self.rt.stack_release(mark);
         Ok(Constructed::Placed)
@@ -1641,12 +1647,14 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `dyad (T, v)`: `v` lands in `T` where the line is written, and each run of the line makes
-    /// a new node of `T` holding it (›`dyad (T, v)` makes a new node of `T` holding `v` each time
-    /// its line runs‹ [[R371]]). `dyad (v)` makes it of the type `v` gives, gated as a gate word
-    /// gave `v`; a named `v` lands as a copy, which takes no gate but `own` (›Gates are type nodes:
-    /// `x := mut i32 5`; the record holds no gates‹ [[R381]]). Without a bracket, `dyad` stands as
-    /// its value.
+    /// `dyad (v)`: a new node of the type `v` gives, holding `v`, each time the line runs
+    /// (›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]),
+    /// gated as a gate word gave `v`; a named `v` lands as a copy, which takes no gate but `own`
+    /// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]). The bracket
+    /// is a scope, so a `,` in it ends a line (›A scope's value is what it evaluates to, and
+    /// `return` is an optional early exit from the enclosing function‹ [[R207]]), and a bracket of
+    /// any other number of lines is refused; a `defer` or comment line is not counted. Without a
+    /// bracket, `dyad` stands as its value.
     pub(crate) fn construct_dyad(
         &mut self,
         tape: &mut ParsingTape,
@@ -1656,29 +1664,18 @@ impl<'a> Parser<'a> {
         let Some(bracket) = self.cell_at(tape, 1)?.filter(|c| c.is_bracket()) else {
             return Ok(Constructed::Decline);
         };
-        // SAFETY: the bracket cell holds a node from the store; its arguments are reduced dyads.
+        // SAFETY: the bracket cell holds a node from the store; its lines are reduced dyads.
         let (node, gates) = unsafe {
-            let args = self.args_of(bracket.dyad);
-            let (ty, gates, value) = match args[..] {
-                [ty, value] => {
-                    // A box the pass has not filled holds its type only when the program runs,
-                    // and the line does not wait for it: stand-in for #292.
-                    let ty = self.type_known_now(ty)?;
-                    // A gated type gives a node of the type it gates, gated as `mut i32 5` is.
-                    let (ty, gates) = gate::parts(ty);
-                    (ty, gates, value)
-                }
-                [value] => {
-                    let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);
-                    let ty = match crate::identities::read::value_type(types, value) {
-                        // Arms of two types give one only when the line runs, and the line does
-                        // not wait for it: stand-in for #292.
-                        Err(ParseError::ArmsDiffer) => return Err(ParseError::TypeKnownOnlyAtRun),
-                        ty => ty?,
-                    };
-                    (ty, gates, value)
-                }
-                _ => return Err(ParseError::CtorArity),
+            let lines = self.args_of(bracket.dyad);
+            let [value] = lines[..] else {
+                return Err(ParseError::DyadTakesOneLine(lines.len()));
+            };
+            let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);
+            let ty = match crate::identities::read::value_type(types, value) {
+                // Arms of two types give one only when the line runs, and the line does not wait
+                // for it: stand-in for #292.
+                Err(ParseError::ArmsDiffer) => return Err(ParseError::TypeKnownOnlyAtRun),
+                ty => ty?,
             };
             let node =
                 crate::identities::dyad_place::build_of_type(self.rt.store, types, ty, value)?;
