@@ -156,7 +156,7 @@ pub(crate) unsafe fn build_of_type(
     ty: DyadPtr,
     value: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
-    // A value that is a node itself: stand-in for #295.
+    // A value that is a node itself: stand-in for #673.
     if ty == types.dyad_ || !is_data(types, ty) {
         return Err(ParseError::BadDyadType);
     }
