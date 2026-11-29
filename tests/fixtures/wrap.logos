@@ -17,7 +17,6 @@ wrap := pub type (
                     v := pub mut inner,
                     get := pub static fn () -> inner ( v ),
 
-                    parse_rank := static pub dyad.parse_rank,
                     associativity := static pub left,
                     parse := static pub fn (tape := parsing_tape) -> void! (
                         if (tape[0].type != type and tape[1].type == square_brackets) (
