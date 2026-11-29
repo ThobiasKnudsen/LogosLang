@@ -1640,8 +1640,9 @@ impl<'a> Parser<'a> {
     /// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]). The bracket
     /// is a scope, so a `,` in it ends a line (›A scope's value is what it evaluates to, and
     /// `return` is an optional early exit from the enclosing function‹ [[R207]]), and a bracket of
-    /// any other number of lines is refused; a `defer` or comment line is not counted. Without a
-    /// bracket, `dyad` stands as its value.
+    /// any other number of lines is refused; a `defer` or comment line is not counted. A type
+    /// held as a value, `dyad (type X)`, is X as a value, no new node, so no second type
+    /// ([`Cell::as_value`]). Without a bracket, `dyad` stands as its value.
     pub(crate) fn construct_dyad(
         &mut self,
         tape: &mut ParsingTape,
@@ -1657,6 +1658,11 @@ impl<'a> Parser<'a> {
             let [value] = lines[..] else {
                 return Err(ParseError::DyadTakesOneLine(lines.len()));
             };
+            if bracket.type_value {
+                tape.remove(1);
+                tape.place_as_value(value);
+                return Ok(Constructed::Placed);
+            }
             let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);
             let ty = match crate::identities::read::value_type(types, value) {
                 // Arms of two types give one only when the line runs, and the line does not wait

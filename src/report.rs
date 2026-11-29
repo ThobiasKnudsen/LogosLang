@@ -378,7 +378,7 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::BadDyadType => {
             "`dyad (v)` cannot make a node of this value's type yet: it takes a value whose \
              type's value moves whole (a number, a bool, a pointer, a rational, a record kept in \
-             its bytes)"
+             its bytes), or a type held as a value, `dyad (type i32)`"
                 .into()
         }
         ParseError::DyadTakesOneLine(lines) => format!(
