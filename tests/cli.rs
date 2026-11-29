@@ -14431,8 +14431,9 @@ fn number_types_and_lossy_take_the_value_to_their_right_rightmost_first() {
 /// ›A type's `parse` decides what converts into it; unwritten, a value converts only into a type
 /// that holds it exactly‹ [[R155]], ›Every identity has a `parse_rank`, and `(` works in two
 /// steps‹ [[R259]]: `bool` and `string` take the value to their right in the number types' rank,
-/// also through a name that holds the type, and a gate word before them gates it; a value they do
-/// not hold exactly is refused where it is written. On both tiers.
+/// also through a name that holds the type, an outer name written `.x` and a member written bare
+/// in its own type's code, two in a row associating right, and a gate word before them gates it; a
+/// value they do not hold exactly is refused where it is written. On both tiers.
 #[test]
 fn bool_and_string_take_the_value_to_their_right() {
     let mut cases = vec![(
@@ -14448,6 +14449,15 @@ fn bool_and_string_take_the_value_to_their_right() {
     ] {
         cases.push((format!("f := {f}, {call}"), want));
         cases.push((format!("f := {f}, f.compile(), {call}"), want));
+    }
+    let member = "t := type ( flag := pub bool ?, h := pub static fn () -> bool ( bool flag ) )";
+    for defs in [
+        "x := true, f := fn () -> bool ( x := bool .x, x )".to_string(),
+        format!("{member}, f := fn () -> bool ( v := t (true), v.h() )"),
+        "f := fn () -> bool ( x := bool bool true, x )".to_string(),
+    ] {
+        cases.push((format!("{defs}, f()"), "true\n"));
+        cases.push((format!("{defs}, f.compile(), f()"), "true\n"));
     }
     assert_runs(&cases);
     for (src, want) in [
