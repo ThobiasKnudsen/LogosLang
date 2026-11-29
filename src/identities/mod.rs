@@ -184,6 +184,9 @@ pub struct Core {
     /// `offset`, the attribute a type body's field takes its byte from, a word only a type body
     /// knows, and the type of its instances, each holding its byte.
     pub offset: DyadPtr,
+    /// `[byte, type, op, output_type]`: an `offset` whose byte its line gives when it runs, over a
+    /// type, giving that type with `offset` holding the byte among its attributes.
+    pub offset_late: DyadPtr,
     /// Its node is the trace of the load; running it does nothing.
     pub import_: DyadPtr,
     pub file: DyadPtr,
@@ -400,8 +403,14 @@ impl Core {
         op_leaves.return_ = return_leaf;
         let (declare_, declare_leaf, declare_tok) = declare::register(&mut cx, &callables);
         op_leaves.declare_ = declare_leaf;
-        let gate::GateIds { words: [pub_, mut_, static_, lossy], offset, relation } =
-            gate::register(&mut cx);
+        let gate::GateIds {
+            words: [pub_, mut_, static_, lossy],
+            offset,
+            relation,
+            offset_late,
+            offset_late_leaf,
+        } = gate::register(&mut cx, &callables);
+        op_leaves.offset_late_ = offset_late_leaf;
         // SAFETY: `relation` is the type `gate::register` gave, and `pub_` an attribute word.
         let pub_gates = unsafe { gate::early_gates(cx.store, relation, &[pub_]) };
         let (import_, import_leaf) = import::register(&mut cx, &callables);
@@ -605,6 +614,7 @@ impl Core {
             static_,
             relation,
             offset,
+            offset_late,
             import_,
             file,
             dyad_,

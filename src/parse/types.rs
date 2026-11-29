@@ -253,51 +253,49 @@ impl OwnName {
     }
 }
 
-/// Each field's offset inside a value of `ty`, and the value's extent: a field whose type holds an
-/// `offset` gate starts at its byte, and every other at the next byte its type's alignment allows
-/// after the field written before it, as C lays out a struct, written onto the field's binding;
-/// the size reaches the end of the field that ends last, rounded up to the widest field's
-/// alignment, which is the record's (›Every name of a scope is seen from anywhere in it; written
-/// order counts in four cases only‹ [[R372]], ›Inside a type body, a field's byte is its `offset
-/// N` relation: `a := offset 1 mut i32`‹ [[R385]], ›`.size_bytes` is a `u64`‹ [[R282]]). `None`
-/// where a field would end past the store's whole room, which no value outgrows.
+/// Where a field lies in each value of its record: its byte, and whether its type gave it with
+/// `offset N`.
+#[derive(Clone, Copy)]
+struct Laid {
+    byte: usize,
+    given: bool,
+}
+
+/// Each field's byte inside a value of a record, and the value's extent: a field whose type holds
+/// an `offset` starts at its byte, and every other at the next byte its type's alignment allows
+/// after the field written before it, as C lays out a struct; the size reaches the end of the
+/// field that ends last, rounded up to the widest field's alignment, which is the record's
+/// (›Every name of a scope is seen from anywhere in it; written order counts in four cases only‹
+/// [[R372]], ›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut
+/// i32`‹ [[R385]], ›`.size_bytes` is a `u64`‹ [[R282]]). `None` where a field would end past the
+/// store's whole room, which no value outgrows.
 ///
 /// # Safety
-/// `ty` must be a type node from the store, `fields` its field holes and `bindings` their
-/// bindings in the same order.
+/// `fields` must be field holes from the store.
 unsafe fn lay_out_fields(
     types: &Core,
-    ty: DyadPtr,
     fields: &[DyadPtr],
-    bindings: &[DyadPtr],
-) -> Option<(Vec<usize>, crate::identities::meta::Extent)> {
+) -> Option<(Vec<Laid>, crate::identities::meta::Extent)> {
     use crate::identities::{gate, hole};
     let (mut end, mut size, mut align) = (0usize, 0usize, 1);
-    let mut offsets = Vec::with_capacity(fields.len());
-    for (&field, &binding) in fields.iter().zip(bindings) {
+    let mut laid = Vec::with_capacity(fields.len());
+    for &field in fields {
         let t = hole::type_in(field);
         let field_align = crate::identities::read::place_align(types, t);
-        let offset = match gate::byte_of(types, hole::gated_type_in(field)) {
-            Some(byte) => {
-                Binding::set_field_frame(binding, ty);
-                usize::try_from(byte).ok()?
-            }
-            None => {
-                let offset = end.checked_next_multiple_of(field_align)?;
-                Binding::set_field_offset(binding, ty, offset);
-                offset
-            }
+        let (byte, given) = match gate::byte_of(types, hole::gated_type_in(field)) {
+            Some(byte) => (usize::try_from(byte).ok()?, true),
+            None => (end.checked_next_multiple_of(field_align)?, false),
         };
-        end = offset.checked_add(crate::identities::by_copy::place_width(types, t))?;
+        end = byte.checked_add(crate::identities::by_copy::place_width(types, t))?;
         if end > crate::store::ARENA_CAP {
             return None;
         }
         size = size.max(end);
         align = align.max(field_align);
-        offsets.push(offset);
+        laid.push(Laid { byte, given });
     }
     let size_bytes = size.checked_next_multiple_of(align)? as u64;
-    Some((offsets, crate::identities::meta::Extent { size_bytes, align }))
+    Some((laid, crate::identities::meta::Extent { size_bytes, align }))
 }
 
 impl<'a> Parser<'a> {
@@ -338,12 +336,19 @@ impl<'a> Parser<'a> {
         body: DyadPtr,
         parse: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
-        // SAFETY: the bindings were just minted for these fields; `input` is the record node.
-        let laid = unsafe {
-            let holes = crate::identities::array::items(fields);
-            lay_out_fields(self.types, input, holes, bindings)
-        };
-        let (_, extent) = laid.ok_or(ParseError::LayoutTooFar)?;
+        // SAFETY: `fields` holds the field holes just built.
+        let laid = unsafe { lay_out_fields(self.types, crate::identities::array::items(fields)) };
+        let (laid, extent) = laid.ok_or(ParseError::LayoutTooFar)?;
+        for (&binding, at) in bindings.iter().zip(laid) {
+            // SAFETY: the bindings were just minted for these fields; `input` is the record node.
+            unsafe {
+                if at.given {
+                    Binding::set_field_frame(binding, input);
+                } else {
+                    Binding::set_field_offset(binding, input, at.byte);
+                }
+            }
+        }
         let bindings = crate::identities::array::build(self.rt.store, self.types.array_, bindings);
         let record = crate::identities::meta::record_layout(
             self.rt.store,
@@ -359,6 +364,35 @@ impl<'a> Parser<'a> {
         // SAFETY: `input` was minted above with no record; nothing reads one until now.
         unsafe { dyad::set_head(input, record.cast()) };
         Ok(input)
+    }
+
+    /// A type body's fields laid out in each value of `ty`, the holder's parse giving every field
+    /// whose type gives no byte its `offset N` relation at the byte it lays it at, so each field's
+    /// relation node holds its byte (›Inside a type body, a field's byte is its `offset N`
+    /// relation: `a := offset 1 mut i32`‹ [[R385]]); the value's extent, `None` as
+    /// [`lay_out_fields`] gives none.
+    ///
+    /// # Safety
+    /// `ty` must be a type node, `fields` its field holes and `bindings` their bindings in the
+    /// same order.
+    unsafe fn give_offsets(
+        &mut self,
+        ty: DyadPtr,
+        fields: &[DyadPtr],
+        bindings: &[DyadPtr],
+    ) -> Option<crate::identities::meta::Extent> {
+        use crate::identities::{gate, hole};
+        let (laid, extent) = lay_out_fields(self.types, fields)?;
+        for ((&field, &binding), at) in fields.iter().zip(bindings).zip(laid) {
+            if !at.given {
+                let offset = gate::offset(self.rt.store, self.types, at.byte as u64);
+                let marked =
+                    gate::gated(self.rt.store, self.types, offset, hole::gated_type_in(field));
+                hole::set_type(field, marked);
+            }
+            Binding::set_field_frame(binding, ty);
+        }
+        Some(extent)
     }
 
     /// The record a `{ … }` is a value of: each live name of `scope` that holds bytes a field of
@@ -518,16 +552,11 @@ impl<'a> Parser<'a> {
         Ok(Constructed::Placed)
     }
 
-    /// Whether the value being built is a type body field's own, read at the depth of its field
-    /// line and not in a bracket within it.
-    pub(crate) fn in_field_line(&self) -> bool {
-        self.cx.field_hole == Some(self.cx.open.len())
-    }
-
-    /// `offset`'s constructor: the byte to its right, a `u64` known here, then the value after it,
-    /// given with `offset` holding that byte among the gates of its type, as a gate word gives one
-    /// (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹
-    /// [[R385]]).
+    /// `offset`'s constructor: the byte to its right, a `u64`, then the value after it, given with
+    /// `offset` holding that byte among the attributes of its type, as an attribute word gives
+    /// one; a byte known only when the line runs gives a node that marks the type then
+    /// ([`Self::offset_when_run`]) (›Inside a type body, a field's byte is its `offset N`
+    /// relation: `a := offset 1 mut i32`‹ [[R385]]).
     pub(crate) fn construct_offset(
         &mut self,
         tape: &mut ParsingTape,
@@ -540,18 +569,65 @@ impl<'a> Parser<'a> {
         let types = self.types;
         let u64_ = types.numtypes[crate::identities::NumType::U64 as usize];
         // SAFETY: `node` is a reduced dyad just parsed, and `u64_` a number type node.
-        let n = unsafe { crate::identities::tape::constant_value(types, node, u64_) };
-        let n = n.map_err(|_| self.fail_at(byte.start, ParseError::OffsetByte))?;
+        let (n, gives_u64) = unsafe {
+            (
+                crate::identities::tape::constant_value(types, node, u64_),
+                crate::identities::read::output_type(types, node) == u64_,
+            )
+        };
+        if n.is_err() && !gives_u64 {
+            return Err(self.fail_at(byte.start, ParseError::OffsetByte));
+        }
         tape.remove(1);
         if tape.at(1).is_none() {
             return Err(self.fail_at(word_at, ParseError::OffsetForm));
         }
+        let Ok(n) = n else {
+            return self.offset_when_run(tape, node, byte.start, word_at);
+        };
         let gates = crate::identities::gate::offset(self.rt.store, types, n as u64);
         // A word built after the byte, `offset 1 + 1`, leaves the field's type unread.
         crate::identities::gate::mark(self, tape, gates, Some(word_at)).map_err(|e| match e {
             ParseError::GateBeforeLaterWord => ParseError::OffsetForm,
             e => e,
         })
+    }
+
+    /// `offset n T` whose byte `byte`, written at `byte_at`, is known only when its line runs:
+    /// a node in `offset`'s place that gives the type `T` gives, with `offset` holding the byte
+    /// among its attributes, as `at` is in `tape[1].dyads[k].rhs = offset at f.rhs` (›Inside a
+    /// type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+    /// A value that is no type is refused, its type's byte being unknown here.
+    fn offset_when_run(
+        &mut self,
+        tape: &mut ParsingTape,
+        byte: DyadPtr,
+        byte_at: usize,
+        word_at: usize,
+    ) -> Result<Constructed, ParseError> {
+        use crate::identities::{gate, read, type_identity_of};
+        let Some(right) = self.type_operand(tape, 1)? else {
+            return Err(self.fail_at(word_at, ParseError::OffsetForm));
+        };
+        let value = self.as_operand(right)?;
+        let types = self.types;
+        // SAFETY: `value` is a reduced dyad just parsed.
+        let (gives_type, known) = unsafe {
+            let known = type_identity_of(types, value).filter(|_| !right.type_value);
+            (!right.hole && read::output_type(types, value) == types.type_, known)
+        };
+        if !gives_type {
+            return Err(self.fail_at(byte_at, ParseError::TypeKnownOnlyAtRun));
+        }
+        // SAFETY: `known` is a type node.
+        if known.is_some_and(|t| unsafe { gate::has(t, types.offset) }) {
+            return Err(self.fail_at(word_at, ParseError::DoubleGate));
+        }
+        tape.remove(1);
+        let ops = [byte, value, types.ops.offset_late_, types.type_];
+        let node = self.rt.store.alloc_words(types.offset_late, &ops);
+        tape.place(node);
+        Ok(Constructed::Placed)
     }
 
     /// `T!`, a value of `T` or an error: `union ( value := T, err := error )`, that very mint,
@@ -915,8 +991,7 @@ impl<'a> Parser<'a> {
             // `name := T`. A default, `size := u64 0`, is a constant: the field's dyad is that
             // value, and each new node starts with it in the field's slot.
             let mut default = std::ptr::null_mut();
-            let line = relaxed.then_some(self.cx.open.len());
-            let outer = std::mem::replace(&mut self.cx.field_hole, line);
+            let outer = std::mem::replace(&mut self.cx.field_hole, relaxed);
             let value = self.parse_expression_cell().and_then(|c| self.declared_value(c));
             self.cx.field_hole = outer;
             let cell = value?;
@@ -1331,12 +1406,11 @@ impl<'a> Parser<'a> {
             return Err(ParseError::DeferInTypeBody);
         }
         self.expect_close()?;
-        // SAFETY: the bindings were just minted for these fields; `def.self_type` is the type node.
-        let laid = unsafe { lay_out_fields(self.types, def.self_type, &fields, &bindings) };
-        let (offsets, extent) =
-            laid.ok_or_else(|| self.fail_at(opened_at, ParseError::LayoutTooFar))?;
+        // SAFETY: the fields were just built, their bindings minted for them.
+        let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
+            .ok_or_else(|| self.fail_at(opened_at, ParseError::LayoutTooFar))?;
         // SAFETY: `def` was just closed over these fields and their names.
-        let contents = unsafe { self.type_contents(&def, &fields, &bindings, &offsets, opened_at) };
+        let contents = unsafe { self.type_contents(&def, &fields, &bindings, opened_at) };
         let fields = crate::identities::array::build(self.rt.store, self.types.array_, &fields);
         let bindings = crate::identities::array::build(self.rt.store, self.types.array_, &bindings);
         let layout = crate::identities::meta::record_layout(
@@ -1496,25 +1570,24 @@ impl<'a> Parser<'a> {
     }
 
     /// The contents of the `type ( … )` body just built, as its key in `type_mint` after the
-    /// former: each field's spelling, gates, type, byte and whole default; each `static` member's
-    /// spelling and gates with the type it holds, the whole value it holds, or the function it
-    /// holds; the rank and the side; and, where a body is written in it, a slot's or a
-    /// function's, the place the `type ( … )` itself is written, since a body is the same only
-    /// where it is written. `None` for a type that is never found again: one that holds a
-    /// writable `static`, a value with no key (a float, a record, a pointer, a text), or a body
-    /// while it is built where it is read, which happens once (›Every type is minted by its
-    /// contents through `type_mint`; the name that holds a `type ( … )` gives it its identity‹
-    /// [[R383]]).
+    /// former: each field's spelling, its type with its attributes, its byte among them, and its
+    /// whole default; each `static` member's spelling and attributes with the type it holds, the
+    /// whole value it holds, or the function it holds; the rank and the side; and, where a body
+    /// is written in it, a slot's or a function's, the place the `type ( … )` itself is written,
+    /// since a body is the same only where it is written. `None` for a type that is never found
+    /// again: one that holds a writable `static`, a value with no key (a float, a record, a
+    /// pointer, a text), or a body while it is built where it is read, which happens once
+    /// (›Every type is minted by its contents through `type_mint`; the name that holds a
+    /// `type ( … )` gives it its identity‹ [[R383]]).
     ///
     /// # Safety
     /// `def` must be the definition `parse_type_body` just closed, `fields` and `bindings` its
-    /// fields and their names, and `offsets` where each field lies.
+    /// fields, laid out, and their names.
     unsafe fn type_contents(
         &self,
         def: &OpenType,
         fields: &[DyadPtr],
         bindings: &[DyadPtr],
-        offsets: &[usize],
         opened_at: usize,
     ) -> Option<Vec<KeyPart>> {
         use crate::identities::read::{place_layout, Read};
@@ -1542,12 +1615,10 @@ impl<'a> Parser<'a> {
             }
         };
         let mut key = Vec::new();
-        for ((&field, &binding), &offset) in fields.iter().zip(bindings).zip(offsets) {
-            // A field's type as it was declared, its gate node with it.
+        for (&field, &binding) in fields.iter().zip(bindings) {
             let ty = hole::type_in(field);
             key.push(KeyPart::Name(Binding::spelling(binding)));
             key.push(KeyPart::Node(hole::gated_type_in(field)));
-            key.push(KeyPart::Word(offset as u64));
             let default = hole::default_in(field);
             if !default.is_null() {
                 key.push(whole(ty, dyad::value(default))?);

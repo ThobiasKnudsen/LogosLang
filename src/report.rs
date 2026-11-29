@@ -668,11 +668,9 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::OffsetByte => {
-            "the byte `offset` gives a field is a `u64` known where the type is built, such as `4`"
+            "the byte `offset` gives is a `u64`, such as `4`, or a name holding one, such as `n` \
+             after `n := u64 4`"
                 .into()
-        }
-        ParseError::OffsetOutsideField => {
-            "`offset` gives a field its byte, and this is no field".into()
         }
         ParseError::LayoutTooFar => format!(
             "a field ends past byte {}, the store's whole room, which no value outgrows",

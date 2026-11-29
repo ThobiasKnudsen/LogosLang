@@ -393,11 +393,8 @@ pub enum ParseError {
     UnionApplied,
     /// `offset` with no byte and value after it.
     OffsetForm,
-    /// `offset`'s byte is no `u64` known where the type is built.
+    /// `offset`'s byte is no `u64`.
     OffsetByte,
-    /// `offset` on a value that is no type body field's own: a local, a parameter, an argument,
-    /// a value in a bracket within a field line, a `static` line.
-    OffsetOutsideField,
     /// A field that would end past the store's whole room, which no value outgrows.
     LayoutTooFar,
     /// `holds` after a value that is no union.

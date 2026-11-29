@@ -1354,11 +1354,10 @@ impl<'a> Parser<'a> {
             unsafe { gate::value_parts(cell.dyad) }.unwrap_or((cell.dyad, Gates::NONE));
         let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
         let Some((place, own)) = place else { return Ok(cell) };
-        let field = self.in_field_line();
         // SAFETY: `place` is a node just built.
         let place = unsafe {
             let gates = gate::union(self.rt.store, self.types, written, own);
-            gate::give(self.rt.store, self.types, gates, place, false, field)
+            gate::give(self.rt.store, self.types, gates, place, false)
         }
         .map_err(|e| self.fail_at(cell.start, e))?;
         let mut cell = cell;
@@ -1656,11 +1655,9 @@ impl<'a> Parser<'a> {
             self.take(value);
             (node, gates)
         };
-        let field = self.in_field_line();
         // SAFETY: `node` is a node just built.
-        let node = unsafe {
-            crate::identities::gate::give(self.rt.store, types, gates, node, false, field)
-        }?;
+        let node =
+            unsafe { crate::identities::gate::give(self.rt.store, types, gates, node, false) }?;
         tape.remove(1);
         tape.place(node);
         Ok(Constructed::Placed)
@@ -1701,9 +1698,8 @@ impl<'a> Parser<'a> {
     fn gated_place(&mut self, t: DyadPtr) -> Result<DyadPtr, ParseError> {
         use crate::identities::gate;
         let (node, gates) = self.valueless_place(t)?;
-        let field = self.in_field_line();
         // SAFETY: `node` is a node just built.
-        unsafe { gate::give(self.rt.store, self.types, gates, node, false, field) }
+        unsafe { gate::give(self.rt.store, self.types, gates, node, false) }
     }
 
     /// The type `t` at the center, whose parse takes the value to its right, finding `?` alone
@@ -1742,8 +1738,7 @@ impl<'a> Parser<'a> {
             }
             // The valueless marker `[T][null]`: the name `:=` gives it is laid out at the type's
             // width by the reading rule, so allocation and read cannot disagree.
-            if crate::identities::read::place_layout(types, under).is_none()
-                && self.cx.field_hole.is_none()
+            if crate::identities::read::place_layout(types, under).is_none() && !self.cx.field_hole
             {
                 return Err(ParseError::NonNumericDeclaredType);
             }

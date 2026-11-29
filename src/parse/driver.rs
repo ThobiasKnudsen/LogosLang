@@ -822,11 +822,9 @@ impl<'a> Parser<'a> {
         if gates.is_none() || built.is_null() {
             return Ok(built);
         }
-        let field = self.in_field_line();
         // SAFETY: `built` is a reduced dyad a constructor placed.
-        let gated = unsafe {
-            crate::identities::gate::give(self.rt.store, self.types, gates, built, held, field)
-        };
+        let gated =
+            unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, built, held) };
         gated.map_err(|e| self.fail_at(at, e))
     }
 
