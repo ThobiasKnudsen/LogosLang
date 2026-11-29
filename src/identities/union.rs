@@ -504,7 +504,7 @@ pub(crate) unsafe fn build_holds(
 }
 
 /// `value.tag`: the tag of the union value `value`, of the union type `union`, a `u8` read with
-/// no check.
+/// no check, of the line `tag`, its binding.
 ///
 /// # Safety
 /// As [`build_member`].
@@ -513,9 +513,11 @@ pub(crate) unsafe fn build_tag_read(
     types: &Core,
     value: DyadPtr,
     union: DyadPtr,
+    tag: DyadPtr,
 ) -> DyadPtr {
     let base = base_of(store, types, value, union);
-    pointer::build_deref(store, types, base, types.numtypes[NumType::U8 as usize], 0)
+    let u8_ty = types.numtypes[NumType::U8 as usize];
+    pointer::build_field_deref(store, types, base, u8_ty, 0, tag)
 }
 
 /// What runs to the address of the union value `value`: the address of a place, or a value

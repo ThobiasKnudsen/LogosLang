@@ -219,11 +219,12 @@ pub(crate) unsafe fn of_value(types: &Core, node: DyadPtr) -> Option<Gates> {
 }
 
 /// The type the value `node` gives with its marks, as `is`, a name's gates and `&` read them
-/// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]): a name's as it
-/// was declared, its own relation node where it denotes a function, a type or a number
-/// (`n := pub 5`), a parameter's; a field's, read through a value, through a pointer or bare in
-/// its type's function; a place through a pointer, as the pointer's type marks what it points at;
-/// a value an attribute word gave, a call's result. A name's marks are not those of the type it
+/// (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+/// none‹ [[R381]]): a name's as it was declared, its own relation node where it denotes a
+/// function, a type or a number (`n := pub 5`), a parameter's; a field's, read through a value,
+/// through a pointer, which keeps the field it reads, or bare in its type's function; a place
+/// through a pointer, as the pointer's type marks what it points at; a value an attribute word
+/// gave, a call's result, a value the pass ran early. A name's marks are not those of the type it
 /// holds: `t := type mut i32` has none. Null where that type is known only when the program runs;
 /// stand-in for #669.
 ///
@@ -252,16 +253,14 @@ pub(crate) unsafe fn marked_type(types: &Core, node: DyadPtr) -> DyadPtr {
         return word_of_name(types, this::field_binding_of(types, node));
     }
     if ty == types.deref_ {
-        if pointer::reads_folded_field(types, node) {
-            let field = pointer::folded_field(types, node);
-            if !field.is_null() {
-                return word_of_name(types, field);
-            }
-        } else {
-            let target = super::read::output_type(types, pointer::deref_parts(node).0);
-            if numtype::is_pointer_type(target) {
-                return numtype::gated_pointee_of(target);
-            }
+        let field = pointer::field_of(node);
+        if !field.is_null() {
+            return word_of_name(types, field);
+        }
+        let (ptr, pointee, _) = pointer::deref_parts(node);
+        let target = super::read::output_type(types, ptr);
+        if numtype::is_pointer_type(target) && under(numtype::gated_pointee_of(target)) == pointee {
+            return numtype::gated_pointee_of(target);
         }
     }
     super::read::given_type(types, node)

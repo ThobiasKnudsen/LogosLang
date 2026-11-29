@@ -926,18 +926,20 @@ impl<'a> Parser<'a> {
     /// or the type a `-> dyad` or `-> type` call gave, as itself, a node the run made copied into
     /// the store and freed; a `[…]` as itself, each of its items that runs standing for the
     /// value it gave; a value whose type keeps it in its bytes, in a new node of its type the
-    /// store holds. Any other value, text among them, and one with an end of its own, stands as
-    /// a `ran` node of its type, which gives what the run gave, so what reads it reads what read
-    /// the node it ran; what takes it, or the line's end, ends it (›Holding is decided at the
-    /// binding site, parameters included‹ [[R61]]). A statement is refused at `at`, with nothing
-    /// run.
+    /// store holds. Any other value, text among them, one with an end of its own, and one whose
+    /// type `node` gives with marks, a name's, a field's or a call's, stands as a `ran` node of
+    /// that type, marks and all, which gives what the run gave, so what reads it reads what read
+    /// the node it ran (›A type's attributes are one relation node, its type: `x := mut i32 5`;
+    /// the binding holds none‹ [[R381]]); what takes it, or the line's end, ends it (›Holding is
+    /// decided at the binding site, parameters included‹ [[R61]]). A statement is refused at
+    /// `at`, with nothing run.
     ///
     /// # Safety
     /// `node` must be a reduced dyad this parser built into its store.
     unsafe fn ran_value(&mut self, at: usize, node: DyadPtr) -> Result<DyadPtr, ParseError> {
         use crate::identities::drop_model::{teardown_of, teardown_of_type, Teardown};
         use crate::identities::read::{self, place_layout, Read};
-        use crate::identities::{dyad_place, ran};
+        use crate::identities::{dyad_place, gate, ran};
         let types = self.types;
         if dyad::ty(node) == types.square_brackets {
             self.ran_items(at, node)?;
@@ -969,6 +971,8 @@ impl<'a> Parser<'a> {
             };
         }
         let ends = teardown_of(types, node) != Teardown::Nothing;
+        let marked = gate::marked_type(types, node);
+        let given = if gate::is_node(marked) && gate::under(marked) == out { marked } else { out };
         let layout = place_layout(types, out).map(|(r, _)| r);
         let carry = read::carry_of(types, out);
         let (stood, word) = match (layout, carry) {
@@ -987,9 +991,9 @@ impl<'a> Parser<'a> {
         };
         self.take(node);
         match stood {
-            Some(stood) if !ends => Ok(stood),
-            _ if ends => Ok(self.stand_ran(word, out)),
-            _ => Ok(ran::build(self.rt.store, types, word, false, out)),
+            Some(stood) if !ends && given == out => Ok(stood),
+            _ if ends => Ok(self.stand_ran(word, given)),
+            _ => Ok(ran::build(self.rt.store, types, word, false, given)),
         }
     }
 

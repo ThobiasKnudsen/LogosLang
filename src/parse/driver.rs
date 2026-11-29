@@ -1309,11 +1309,15 @@ impl<'a> Parser<'a> {
         &mut self,
         construct: ConstructFn,
         id: DyadPtr,
-        tape: &ParsingTape,
+        tape: &mut ParsingTape,
         window: std::ops::RangeInclusive<isize>,
         k: isize,
         member: DyadPtr,
     ) -> Result<(DyadPtr, usize), ParseError> {
+        // The window is cut off from its line, so what stands before it runs first here, where
+        // a parse over the window would need it to: stand-in for #670.
+        let from = tape.at(*window.start()).map_or(self.cx.pos, |c| c.start);
+        self.ran_first(tape, from)?;
         let mut over = ParsingTape::new();
         let center = -*window.start();
         for i in window {

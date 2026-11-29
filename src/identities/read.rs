@@ -618,7 +618,8 @@ pub unsafe fn call_place(store: &mut Store, types: &Core, call: CallTail) -> Dya
     let finder = store.alloc_words(dyad::ty(call.callee), &record);
     let args = crate::parse::null_terminated(dyad::value(call.call) as *const DyadPtr);
     let found = crate::parse::build_call(store, finder, args);
-    super::pointer::build_deref(store, types, found, pointee, offset as usize)
+    let field = super::pointer::field_of(call.tail);
+    super::pointer::build_field_deref(store, types, found, pointee, offset as usize, field)
 }
 
 #[cfg(test)]

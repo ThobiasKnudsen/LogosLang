@@ -553,7 +553,7 @@ mod tests {
                 assert_eq!((meta::op_slot_of(id), meta::output_slot_of(id)), (None, None));
             }
             for (id, kind, arity) in [
-                (core.deref_, meta::TUPLE_TAG, 5),
+                (core.deref_, meta::TUPLE_TAG, 6),
                 (core.not_, meta::TUPLE_TAG, 3),
                 (core.construct_, meta::LIST_TAG, 4),
             ] {

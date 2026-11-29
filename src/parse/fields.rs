@@ -1033,7 +1033,7 @@ impl<'a> Parser<'a> {
             self.cx.member_path = self.field_path(&left, binding);
             let types = self.types;
             if union::is_tag_line(value_type, member) {
-                let tag = union::build_tag_read(self.rt.store, types, lhs, value_type);
+                let tag = union::build_tag_read(self.rt.store, types, lhs, value_type, binding);
                 return Ok((tag, 0));
             }
             // SAFETY: `lhs` is a reduced dyad from the store.
@@ -1072,12 +1072,13 @@ impl<'a> Parser<'a> {
             self.cx.member_path = self.field_path(&left, binding);
             let types = self.types;
             return Ok((
-                crate::identities::pointer::build_deref(
+                crate::identities::pointer::build_field_deref(
                     self.rt.store,
                     types,
                     ptr_expr,
                     crate::identities::hole::type_in(field),
                     base_off as usize + offset,
+                    binding,
                 ),
                 0,
             ));
