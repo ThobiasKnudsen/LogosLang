@@ -2645,17 +2645,18 @@ fn spellings_ending_at_one_node_are_each_found_by_their_own_key() {
 
 #[test]
 fn an_address_lets_a_read_written_in_logos_that_outranks_it_build_first() {
-    // `squared` reads the node to its left: at application's rank it takes `x` before `&`, on
-    // both tiers; at `*`'s rank and one it finds `&x` built and refuses the pointer.
+    // `squared` reads the node to its left: at application's rank, which it has with no
+    // `parse_rank` written, it takes `x` before `&`, on both tiers; at `*`'s rank and one it finds
+    // `&x` built and refuses the pointer.
     let squared = |rank: &str| {
         format!(
             "sq := fn (a := i32 ?) -> i32 ( a * a ), squared := type ( a := i32 ?, \
-             output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), parse_rank := static pub ({rank}), associativity := static pub left, \
+             output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), {rank}associativity := static pub left, \
              parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
              tape.is_constructed[0] = true, tape.remove(-1) ) ), "
         )
     };
-    let applied = squared("dyad.parse_rank");
+    let applied = squared("");
     for tail in [
         "x := i32 5, p := &x squared, p@",
         "f := fn () -> i32 ( x := i32 5, p := &x squared, p@ ), f.compile(), f()",
@@ -2663,7 +2664,7 @@ fn an_address_lets_a_read_written_in_logos_that_outranks_it_build_first() {
         let (code, stdout, stderr) = run_line(&format!("{applied}{tail}"));
         assert_eq!((code, stdout.as_str()), (Some(0), "25\n"), "{tail}: stderr: {stderr}");
     }
-    let below = squared("*.parse_rank + 1");
+    let below = squared("parse_rank := static pub (*.parse_rank + 1), ");
     let (code, _, stderr) = run_line(&format!("{below}x := i32 5, p := &x squared, p@"));
     assert_eq!(code, Some(1), "stderr: {stderr}");
     assert!(stderr.contains("these types do not match"), "stderr: {stderr}");
@@ -3693,7 +3694,7 @@ fn a_parameter_moves_nothing_whose_type_ends_its_value_a_dyad_as_a_record() {
     // A type whose values a Logos `parse` builds, with or without a `free` of its own.
     let node = |free: &str| {
         format!(
-            "nd := type ( s := pub mut u64 0, parse_rank := static pub dyad.parse_rank, \
+            "nd := type ( s := pub mut u64 0, \
              parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ){free} ), \
              f := fn (q := nd ?) -> u64 ( c := move q, c.s ), "
         )
@@ -5892,8 +5893,6 @@ fn a_field_the_binding_has_not_is_the_same_error_as_an_undeclared_dot_field() {
 
 #[test]
 fn a_type_is_read_with_the_binding_read() {
-    let (_echoes, stderr) = repl(b"x := i32 5\n(dyad x).type\n");
-    assert!(!stderr.is_empty(), "the old spelling no longer parses");
     let (echoes, stderr) = repl(b"x := i32 5\nx.type == i32\n");
     assert_eq!(echoes, ["true"], "stderr: {stderr}");
 }
@@ -6407,7 +6406,7 @@ fn declaring_from_a_box_copies_it() {
 fn a_dyad_is_built_from_a_value_of_its_type() {
     let (echoes, stderr) = repl(
         "c := dyad (i32 7)\nprint «{c}»\nprint «{c.type == i32}»\n\
-              print «{dyad (i32 7).type == i32}»\nc + 1\n",
+              print «{(dyad (i32 7)).type == i32}»\nc + 1\n",
     );
     assert_eq!(echoes, ["7", "true", "true", "8"], "stderr: {stderr}");
     assert!(stderr.is_empty(), "stderr: {stderr}");
@@ -6421,8 +6420,11 @@ fn a_dyad_is_built_from_a_value_of_its_type() {
     for (src, at) in [
         ("dyad (i32)", "1:11"),
         ("dyad (type i32)", "1:16"),
+        ("dyad type i32", "1:14"),
         ("d := dyad («hi»), d", "1:17"),
         ("d := dyad (dyad (i32 7))", "1:25"),
+        // `.` is built before `dyad`, as before a number type: `dyad ((i32 7).type)`.
+        ("dyad (i32 7).type", "1:18"),
     ] {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
@@ -6464,35 +6466,58 @@ fn a_dyad_is_a_new_node_each_time_its_line_runs() {
 /// ›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]: `dyad (x)`
 /// is that node of the type `x` gives, gated as a gate word gave `x`, and a named `x` lands as a
 /// copy, which takes no gate but `own` (›Gates are type nodes: `x := mut i32 5`; the record holds
-/// no gates‹ [[R381]]). A line that gives nothing, an `if` whose arms give two types, `dyad x`
-/// without a bracket and a bracket of other than one line are refused. On both tiers.
+/// no gates‹ [[R381]]). `dyad x` is `dyad (x)`, the value to its right built first, as a number
+/// type's is. A line that gives nothing, an `if` whose arms give two types and a bracket of other
+/// than one line are refused. On both tiers.
 #[test]
 fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
     let bag =
         "bag := type ( n := pub mut i32 ?, free := static fn () -> void ( print «freed {n}» ) )";
     let mut cases = vec![
         ("x := i32 5, d := dyad (x), print «{d.type} {d == i32 5}»".to_string(), "i32 true\n"),
+        ("x := i32 5, d := dyad x, print «{d.type} {d == i32 5}»".to_string(), "i32 true\n"),
         ("x := mut i32 5, d := dyad (x), x = 6, print «{x} {d}»".to_string(), "6 5\n"),
+        ("x := mut i32 5, d := dyad x, x = 6, print «{x} {d}»".to_string(), "6 5\n"),
         ("d := dyad (mut i32 5), d = 7, print «{d}»".to_string(), "7\n"),
+        ("d := dyad mut i32 5, d = 7, print «{d}»".to_string(), "7\n"),
         ("x := i32 5, d := dyad (mut x), d = 7, print «{d} {x}»".to_string(), "7 5\n"),
+        ("x := i32 5, d := dyad mut x, d = 7, print «{d} {x}»".to_string(), "7 5\n"),
         ("d := dyad (true), print «{d.type} {d}»".to_string(), "bool true\n"),
+        ("d := dyad true, print «{d.type} {d}»".to_string(), "bool true\n"),
         ("c := true, d := dyad (if c (i32 1) else (i32 2)), print «{d}»".to_string(), "1\n"),
+        ("c := true, d := dyad if c (i32 1) else (i32 2), print «{d}»".to_string(), "1\n"),
         ("c := type ( r := pub f64 ? ), d := dyad (c (1.5)), print «{d.r}»".to_string(), "1.5\n"),
+        ("c := type ( r := pub f64 ? ), d := dyad c (1.5), print «{d.r}»".to_string(), "1.5\n"),
+        ("x := i32 5, print «{(dyad x).type}»".to_string(), "i32\n"),
         (format!("{bag}, b := bag (8), d := dyad (b), print «end»"), "end\nfreed 8\nfreed 8\n"),
+        (format!("{bag}, b := bag (8), d := dyad b, print «end»"), "end\nfreed 8\nfreed 8\n"),
     ];
-    let mk = "mk := fn (m := i32 ?) -> dyad ( dyad (m) )";
-    let is_five = "f := fn (x := i32 ?) -> bool ( dyad (x) == i32 5 )";
-    for c in ["", "mk.compile(), f.compile(), "] {
-        let defs = format!("{mk}, {is_five}, {c}");
-        cases.push((format!("{defs}a := mk(i32 3), b := mk(i32 4), print «{{a}} {{b}}»"), "3 4\n"));
-        cases.push((format!("{defs}print «{{f(5)}} {{f(6)}}»"), "true false\n"));
+    for (mk, is_five) in [
+        (
+            "mk := fn (m := i32 ?) -> dyad ( dyad (m) )",
+            "f := fn (x := i32 ?) -> bool ( dyad (x) == i32 5 )",
+        ),
+        (
+            "mk := fn (m := i32 ?) -> dyad ( dyad m )",
+            "f := fn (x := i32 ?) -> bool ( dyad x == i32 5 )",
+        ),
+    ] {
+        for c in ["", "mk.compile(), f.compile(), "] {
+            let defs = format!("{mk}, {is_five}, {c}");
+            cases.push((
+                format!("{defs}a := mk(i32 3), b := mk(i32 4), print «{{a}} {{b}}»"),
+                "3 4\n",
+            ));
+            cases.push((format!("{defs}print «{{f(5)}} {{f(6)}}»"), "true false\n"));
+        }
     }
     assert_runs(&cases);
     for (src, want) in [
-        ("x := i32 5, d := dyad x", "1:23: error: expected one expression, found more"),
         ("x := mut i32 5, d := dyad (x), d = 7", "1:36: error: `d` is not `mut`"),
+        ("x := mut i32 5, d := dyad x, d = 7", "1:34: error: `d` is not `mut`"),
         ("x := mut i32 5, d := dyad (x = 6), 0", "1:34: error: this gives nothing, and a value"),
         ("c := true, d := dyad (if c (i32 1) else (i64 2))", "known only when the program runs"),
+        ("c := true, d := dyad if c (i32 1) else (i64 2)", "known only when the program runs"),
         ("d := dyad ()", "this bracket is a scope of 0 lines"),
         ("d := dyad (# «only»), d", "this bracket is a scope of 0 lines"),
         ("d := dyad (i32, 7, 8)", "this bracket is a scope of 3 lines"),
@@ -6514,7 +6539,7 @@ fn a_comma_makes_a_dyad_bracket_a_scope_of_two_lines_which_is_refused() {
                 `dyad (mut i32 5)`";
     for (src, at) in [
         ("d := dyad (mut i32, 5), 0", "1:23"),
-        ("f := fn () -> dyad ( dyad (mut i32, 5) ), f.compile(), f()", "1:39"),
+        ("f := fn () -> dyad ( dyad (mut i32, 5) ), f.compile(), f()", "1:40"),
     ] {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
@@ -10794,7 +10819,6 @@ const BOX: &str = "boxed := type ( \
     p := pub mut own @ mut i32 ?, \
     size := pub mut u64 0, \
     free := static pub fn () -> void ( print «free», free p ), \
-    parse_rank := static pub dyad.parse_rank, \
     parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) \
 ), \
 box := type ( \
@@ -10809,7 +10833,6 @@ box := type ( \
         ), \
         move v \
     ), \
-    parse_rank := static pub dyad.parse_rank, \
     associativity := static pub left, \
     parse := static pub fn (tape := parsing_tape) -> void! ( \
         if (tape[1].type == scope) ( \
@@ -12183,7 +12206,7 @@ fn a_return_hands_on_its_value_as_the_last_line_does() {
     let run = "g := box (1, 2), pk := type ( elements := scope ?, output_type := type ?, \
                run := static pub fn () -> output_type ( if (elements.dyads.size == 3) (return g), v := mut output_type ?, \
                v.p = (alloc 1 of mut i32 ?).value, v.size = 1, move v ), \
-               parse_rank := static pub dyad.parse_rank, associativity := static pub left, \
+               associativity := static pub left, \
                parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = pk, tape[0].elements = tape[1], \
                tape[0].output_type = boxed, tape.remove(1), tape.is_constructed[0] = true ) ), \
                x := pk (7, 8, 9), print «{x.size}»";
@@ -12195,7 +12218,7 @@ fn a_return_hands_on_its_value_as_the_last_line_does() {
         format!(
             "q := try alloc 1 of i32 4, pk := type ( elements := scope ?, output_type := type ?, \
              run := static pub fn () -> output_type ( {run} ), \
-             parse_rank := static pub dyad.parse_rank, associativity := static pub left, \
+             associativity := static pub left, \
              parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = pk, tape[0].elements = tape[1], \
              tape[0].output_type = @i32, tape.remove(1), tape.is_constructed[0] = true ) ), \
              x := pk (7, 8, 9), x@"
@@ -12647,12 +12670,10 @@ const HOLDER: &str = "import file «./identities/array.logos», t := type array 
         count := pub static fn () -> u64 ( items.size ), \
         second := pub static fn () -> i32 ( items[1] ), \
         free := static pub fn () -> void ( free items ), \
-        parse_rank := static pub dyad.parse_rank, \
         parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
     holder := type ( \
         output_type := type ?, \
         run := static pub fn () -> output_type ( v := mut output_type ?, v.items = array i32 [4, 5, 6], move v ), \
-        parse_rank := static pub dyad.parse_rank, \
         associativity := static pub left, \
         parse := static pub fn (tape := parsing_tape) -> void! ( \
             if (tape[1].type == scope) ( \
@@ -12699,14 +12720,12 @@ fn bag_line(tail: &str) -> String {
              items := pub mut t ?, \
              b := pub mut boxed ?, \
              free := static pub fn () -> void ( print «bag», free items, free b ), \
-             parse_rank := static pub dyad.parse_rank, \
              parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
          bag := type ( \
              output_type := type ?, \
              run := static pub fn () -> output_type ( \
                  v := mut output_type ?, \
                  v.items = array i32 [4, 5, 6], v.b = box (7, 1), move v ), \
-             parse_rank := static pub dyad.parse_rank, \
              associativity := static pub left, \
              parse := static pub fn (tape := parsing_tape) -> void! ( \
                  if (tape[1].type == scope) ( \
@@ -12775,10 +12794,9 @@ fn a_field_under_a_type_that_fills_free_is_refused_where_it_is_written() {
 /// type's body, so either can fill `free`.
 fn nested_line(inner: &str, outer: &str, tail: &str) -> String {
     format!(
-        "inner := type ( n := pub mut i32 0, {inner}parse_rank := static pub dyad.parse_rank, \
+        "inner := type ( n := pub mut i32 0, {inner}\
              parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
          outer := type ( b := pub mut inner ?, m := pub mut i32 0, {outer}\
-             parse_rank := static pub dyad.parse_rank, \
              parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
          g := mut outer ?, i := mut inner ?, g.b = i, {tail}"
     )
@@ -13160,7 +13178,7 @@ fn a_value_left_unwritten_is_filled_one_field_at_a_time() {
     let pt = "pt := type ( x := pub mut i32 ?, y := pub mut i32 ? )";
     let bx =
         "bx := type ( p := pub mut own @i32 ?, size := pub mut u64 0, free := static pub fn () -> void ( free p ), \
-              parse_rank := static pub dyad.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) )";
+              parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) )";
     for (src, want) in [
         (
             format!("{pt}, f := fn () -> i32 ( v := mut pt ?, v.x = 3, v.y = 4, v.x + v.y ), f()"),

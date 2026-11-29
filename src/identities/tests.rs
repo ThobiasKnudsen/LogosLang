@@ -3210,7 +3210,7 @@ fn a_node_of_a_run_type_runs_the_function_built_for_its_fields() {
 fn a_parse_is_ranked_by_what_it_takes_from_its_right() {
     let (mut store, mut trie, core) = new_core();
     for def in [
-        "q := type ( parse_rank := static pub dyad.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) )",
+        "q := type ( parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) )",
         "chooser := type ( parse_rank := static pub fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) )",
     ] {
         let mut s = ScopeStack::new();
@@ -3221,7 +3221,7 @@ fn a_parse_is_ranked_by_what_it_takes_from_its_right() {
     // SAFETY: each is the binding of a type with a record head.
     unsafe {
         let [q, chooser] = [q, chooser].map(|b| Binding::read(b).dyad);
-        let apply = meta::parse_rank_of(core.dyad_);
+        let apply = meta::prec::APPLY;
         assert_eq!(meta::parse_rank_of(q), apply);
         assert_eq!(meta::parse_rank_of(chooser), meta::parse_rank_of(core.fn_type));
         assert!(meta::parse_rank_of(chooser) > apply);
