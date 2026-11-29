@@ -302,7 +302,10 @@ impl<'a> Parser<'a> {
     /// `error`'s own parse (›Error values are in v0.1.0; an error names a category, which is a
     /// scoped name‹ [[R143]]). A category is a name, the path `error.X` written as one word, so
     /// the lex reads it as it reads every name, wherever it is in reach, and wakes this parse on
-    /// it: a `«message»` to its right raises it. Where the lex read `error` alone, `.X :=
+    /// it: a `«message»` to its right raises it, and a `:=` declares it again, which only another
+    /// scope may (›Name resolution: a bare name is the innermost declaration of its spelling,
+    /// each leading dot skips one more outward, and a spelling is declared again only in another
+    /// scope‹ [[R335]]). Where the lex read `error` alone, `.X :=
     /// «description»` declares the category, and `.X «message»` raises one declared since the
     /// text was lexed, which only a held body's own can be. Any other `.` is a read of `error`
     /// itself, left to `.`; anything else to its right names no category (›There is no bare
@@ -324,14 +327,12 @@ impl<'a> Parser<'a> {
                 return self.raise(tape, lexed, word);
             }
             // SAFETY: as above, and not null.
-            let name = Box::new(unsafe { Binding::spelling(lexed) });
-            let declares = self.consume_token(self.types.declare_tok);
+            let name = unsafe { Binding::spelling(lexed) };
+            if self.consume_token(self.types.declare_tok) {
+                return self.declare_category(tape, &name, word);
+            }
             self.cx.pos = word;
-            return Err(if declares {
-                ParseError::CategoryDeclared(name)
-            } else {
-                ParseError::CategoryAlone(name)
-            });
+            return Err(ParseError::CategoryAlone(Box::new(name)));
         }
         if !self.consume_token(self.types.dot_) {
             if !self.finds_right_side(tape) || self.reads_result_type() {
@@ -399,7 +400,7 @@ impl<'a> Parser<'a> {
         let scope = self.cx.scopes.current().expect("a line stands in an open scope");
         let binding = self.mint_binding(self.types.error.error, scope, name.as_bytes());
         self.enter_binding(name, binding, at).map_err(|e| match e {
-            ParseError::Resolve(ResolveError::Shadowed(name)) => {
+            ParseError::Resolve(ResolveError::Redeclared(name)) => {
                 ParseError::CategoryDeclared(Box::new(name))
             }
             e => e,
@@ -819,8 +820,8 @@ impl<'a> Parser<'a> {
         Ok(names)
     }
 
-    /// Pub-only exposure, the ordinary visibility rule: a collision with a
-    /// live name is the ordinary shadowing error. Idempotent where an open scope already
+    /// Pub-only exposure, the ordinary visibility rule: a collision with a name live in the
+    /// importer's scope is the ordinary redeclaration error. Idempotent where an open scope already
     /// holds the name, or a live name for the same identity. The importer's name is a copy of
     /// the file's binding record in the importer's scope that holds only its scope and line, so
     /// an end or a `lex_rank` written anywhere is the name's everywhere
@@ -845,7 +846,7 @@ impl<'a> Parser<'a> {
                 held || self
                     .cx
                     .scopes
-                    .live(self.trie, name, *exported)
+                    .live_in(self.trie, name, *exported, &self.cx.scopes.open)
                     .ok()
                     .flatten()
                     .is_some_and(|r| names(r) == identity)

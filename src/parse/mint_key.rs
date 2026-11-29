@@ -70,11 +70,11 @@ struct Walker<'w, 'a> {
     around: Vec<Option<usize>>,
     /// For each cell, how many bodies that run later, a `fn`'s, it stands in.
     later: Vec<u32>,
-    /// The spellings each bracket declares, seen from anywhere inside it. A type body's own lines
-    /// declare members, which no bare name reaches, so they are not among them.
-    declared: HashMap<usize, HashSet<&'w str>>,
-    /// The body of each `static fn` line of a type body, by the body's opener and the line's
-    /// name: what a call through `self` in that type body runs.
+    /// Where each bracket declares each spelling, by the bracket's opener and the spelling: a
+    /// type body's members among them, which are bare names in its own code.
+    declared: HashMap<(usize, &'w str), usize>,
+    /// The body of each `fn` line of a type body that no `mut` makes writable, by the body's
+    /// opener and the line's name: what a bare call of that member in the type's code runs.
     siblings: HashMap<(usize, &'w str), (usize, usize)>,
     /// The `.` and member cells a read through a name the walk knows has read.
     consumed: HashSet<usize>,
@@ -293,7 +293,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// The type bodies a call through `self` has walked into on one line, by opener and name.
+/// The members' `fn` lines a bare call has walked into on one line, by type body opener and name.
 type Called<'w> = HashSet<(usize, &'w str)>;
 
 impl<'w, 'a> Walker<'w, 'a> {
@@ -358,20 +358,8 @@ impl<'w, 'a> Walker<'w, 'a> {
                 && [types.type_, types.union.union].contains(&self.id(opener - 1))
     }
 
-    /// The opener of the innermost type body `k` stands in, the type `self` names there.
-    fn type_around(&self, k: usize) -> usize {
-        let mut at = self.around[k];
-        while let Some(opener) = at {
-            if self.type_body(opener) {
-                return opener;
-            }
-            at = self.around[opener];
-        }
-        0
-    }
-
-    /// Marks each `fn`'s body as one that runs later, and notes the `static fn` lines of each type
-    /// body.
+    /// Marks each `fn`'s body as one that runs later, and notes the `fn` lines of each type body
+    /// that no `mut` makes writable.
     fn find_bodies(&mut self) {
         let types = self.p.types;
         for k in 0..self.cells.len() {
@@ -395,7 +383,8 @@ impl<'w, 'a> Walker<'w, 'a> {
             }
             if let Some(at) = self.around[k].filter(|&at| self.type_body(at)) {
                 let line = self.line_start(k);
-                if self.id(line + 1) == types.declare_tok {
+                let fixed = (line..k).all(|j| self.id(j) != types.mut_);
+                if self.id(line + 1) == types.declare_tok && fixed {
                     self.siblings.insert((at, self.cells[line].spelling()), (open, close));
                 }
             }
@@ -415,8 +404,9 @@ impl<'w, 'a> Walker<'w, 'a> {
         j
     }
 
-    /// The spellings each bracket declares: a name before `:=`, a bare parameter, a `for`'s
-    /// variable. A function's parameters are seen from its body.
+    /// Where each bracket declares each spelling: a name before `:=`, a member of a type body
+    /// among them, a bare parameter, a `for`'s variable. A function's parameters are seen from
+    /// its body.
     fn find_declarations(&mut self) {
         let types = self.p.types;
         let cells = self.cells;
@@ -424,30 +414,32 @@ impl<'w, 'a> Walker<'w, 'a> {
             let Some(at) = self.around[k] else {
                 continue;
             };
+            if cells[k].constructed {
+                continue;
+            }
             let spelling = cells[k].spelling();
             let declares = self.id(k + 1) == types.declare_tok;
             let fn_params = at > 0 && self.id(at - 1) == types.fn_type;
             let bare_param = fn_params
-                && cells[k].is_fresh(types)
                 && [types.sep_, types.open_].contains(&self.id(k - 1))
                 && (self.id(k + 1) == types.sep_ || self.p.is_closer(self.id(k + 1)));
-            if (declares || bare_param) && !self.type_body(at) {
-                self.declared.entry(at).or_default().insert(spelling);
+            if declares || bare_param {
+                self.declared.entry((at, spelling)).or_insert(k);
                 if fn_params {
                     if let Some(body) = self.body_after(at) {
-                        self.declared.entry(body).or_default().insert(spelling);
+                        self.declared.entry((body, spelling)).or_insert(k);
                     }
                 }
             }
             let loop_variable = self.id(k) == types.for_
-                && cells.get(k + 1).is_some_and(|c| c.is_fresh(types))
+                && cells.get(k + 1).is_some_and(|c| !c.constructed)
                 && self.id(k + 2) == types.in_;
             if loop_variable {
                 let body = (k + 3..cells.len())
                     .take_while(|&j| self.around[j] == Some(at) && self.id(j) != types.sep_)
                     .find(|&j| self.id(j) == types.open_);
                 if let Some(body) = body {
-                    self.declared.entry(body).or_default().insert(cells[k + 1].spelling());
+                    self.declared.entry((body, cells[k + 1].spelling())).or_insert(k + 1);
                 }
             }
         }
@@ -463,20 +455,20 @@ impl<'w, 'a> Walker<'w, 'a> {
             .find(|&j| self.id(j) == self.p.types.open_)
     }
 
-    /// Whether the fresh spelling at `k` names what a bracket around it declares, or `self`.
-    fn declared_inside(&self, k: usize) -> bool {
+    /// The innermost bracket around `k` that declares its spelling, by its opener, and the cell
+    /// that declares it there. A bare name at `k` is that declaration where it stands before `k`;
+    /// where it stands after, which declaration the name reads depends on written order, which
+    /// the walk leaves to the parser.
+    fn declaration(&self, k: usize) -> Option<(usize, usize)> {
         let spelling = self.cells[k].spelling();
-        if spelling == SELF_WORD {
-            return true;
-        }
         let mut at = self.around[k];
         while let Some(opener) = at {
-            if self.declared.get(&opener).is_some_and(|names| names.contains(spelling)) {
-                return true;
+            if let Some(&d) = self.declared.get(&(opener, spelling)) {
+                return Some((opener, d));
             }
             at = self.around[opener];
         }
-        false
+        None
     }
 
     /// Walks each line of the top body, noting where the last line with an effect ends.
@@ -544,32 +536,34 @@ impl<'w, 'a> Walker<'w, 'a> {
             return false;
         }
         let cell = self.cells[k];
-        let binding = cell.binding(types);
-        if cell.spelling() == SELF_WORD {
-            return self.self_read(k, self.type_around(k), called);
+        if skipping_dots(cell.spelling(), Left::Nothing) > 0 {
+            // Which declaration a leading dot skips to is the parser's to find.
+            self.walk.unseen = true;
+            return false;
         }
+        if let Some((at, d)) = self.declaration(k) {
+            if d > k {
+                self.walk.unseen = true;
+                return false;
+            }
+            return self.declared_read(k, at, called);
+        }
+        let binding = cell.binding(types);
         if binding.is_null() {
-            // A name declared in the walked code holds what that code made; what calling it or
-            // reading through it runs is not walked.
-            let local = cell.is_fresh(types) && self.declared_inside(k);
-            self.walk.unseen |= !local || self.id(k + 1) == types.open_ || self.tight(k + 1);
+            self.walk.unseen = true;
             return false;
         }
         if binding == self.own_name {
-            return self.self_read(k, 0, called);
+            return self.own_read(k, called);
         }
-        // SAFETY: a lexed cell's binding is a binding dyad from the store.
-        if unsafe { Binding::read(binding).body_word } {
-            // SAFETY: as above.
-            let word = unsafe { types.through(binding) };
-            self.walk.unseen |= !self.plain_word(word) || self.tight(k + 1);
+        if self.plain_word(id) {
             return false;
         }
         self.note(binding);
         if self.tight(k + 1) {
             return self.member_chain(k, binding);
         }
-        // SAFETY: as above.
+        // SAFETY: a lexed cell's binding is a binding dyad from the store.
         unsafe {
             if self.p.can_change(binding) {
                 self.walk.unseen |= self.used_as_code(k, binding);
@@ -598,15 +592,14 @@ impl<'w, 'a> Walker<'w, 'a> {
         };
         let types = self.p.types;
         let binding = cell.binding(types);
+        let outside = self.declaration(k).is_none()
+            && skipping_dots(cell.spelling(), Left::Nothing) == 0
+            && !cell.constructed;
         // SAFETY: a lexed cell's binding is a binding dyad from the store.
-        !binding.is_null()
+        outside
+            && !binding.is_null()
             && binding != self.own_name
-            && cell.spelling() != SELF_WORD
-            && unsafe {
-                types.is_storage(binding)
-                    && !Binding::read(binding).body_word
-                    && !self.p.can_change(binding)
-            }
+            && unsafe { types.is_storage(binding) && !self.p.can_change(binding) }
     }
 
     /// The `.` at `k + 1` and the member after it, read by the walk.
@@ -614,28 +607,38 @@ impl<'w, 'a> Walker<'w, 'a> {
         self.consumed.extend([k + 1, k + 2]);
     }
 
-    /// `self`, or the name the type's declaration gives it, read in the type body opened at
-    /// `body`: the type itself, a member it makes, or a call of one of its `static fn` lines,
-    /// which runs that line's body now. Any other read through it the walk does not know.
-    fn self_read(&mut self, k: usize, body: usize, called: &mut Called<'w>) -> bool {
-        let types = self.p.types;
+    /// The name the type's declaration gives it, read in its body: the type itself, or a member
+    /// of the top body read as [`Self::declared_read`] reads one.
+    fn own_read(&mut self, k: usize, called: &mut Called<'w>) -> bool {
         if !self.tight(k + 1) {
             return false;
         }
-        if self.id(k + 1) == types.colon_ || k + 2 >= self.cells.len() || self.tight(k + 3) {
+        if self.id(k + 1) == self.p.types.colon_ || k + 2 >= self.cells.len() {
             self.walk.unseen = true;
             return false;
         }
         self.consume(k);
-        if self.id(k + 3) != types.open_ {
+        self.declared_read(k + 2, 0, called)
+    }
+
+    /// The name at `k` that the bracket opened at `at` declares, a member where that bracket is a
+    /// type body: read bare, it holds what the walked code made; called, a member's `fn` line
+    /// runs its body now, walked here. Any other call of it, and a read through it, runs what the
+    /// walk does not follow.
+    fn declared_read(&mut self, k: usize, at: usize, called: &mut Called<'w>) -> bool {
+        if self.tight(k + 1) {
+            self.walk.unseen = true;
             return false;
         }
-        let name = self.cells[k + 2].spelling();
-        let Some(&(open, close)) = self.siblings.get(&(body, name)) else {
+        if self.id(k + 1) != self.p.types.open_ {
+            return false;
+        }
+        let name = self.cells[k].spelling();
+        let Some(&(open, close)) = self.siblings.get(&(at, name)) else {
             self.walk.unseen = true;
             return false;
         };
-        if !called.insert((body, name)) {
+        if !called.insert((at, name)) {
             return false;
         }
         self.walk_cells(open + 1, close, self.later[open], called)
@@ -834,6 +837,9 @@ impl<'w, 'a> Walker<'w, 'a> {
         let Some(next) = self.cells.get(k + 1) else {
             return false;
         };
+        if self.declaration(k + 1).is_some() {
+            return false;
+        }
         let id = self.id(k + 1);
         let binding = next.binding(types);
         // SAFETY: a cell's identity and binding are null or dyads from the store.
@@ -843,7 +849,6 @@ impl<'w, 'a> Walker<'w, 'a> {
                 || !binding.is_null()
                     && (binding == self.own_name
                         || types.is_storage(binding) && types.type_of(binding) == types.type_)
-                || next.is_fresh(types) && next.spelling() == SELF_WORD
         }
     }
 
@@ -865,14 +870,11 @@ impl<'w, 'a> Walker<'w, 'a> {
                 j -= 1;
                 continue;
             }
-            let cell = &self.cells[j];
-            let binding = cell.binding(types);
-            if binding.is_null() {
-                return !cell.is_fresh(types) || !self.declared_inside(j);
+            if let Some((_, d)) = self.declaration(j) {
+                return d > j;
             }
-            // SAFETY: a lexed cell's binding is a binding dyad from the store.
-            let word = unsafe { Binding::read(binding).body_word };
-            return !(word || binding == self.own_name || cell.spelling() == SELF_WORD);
+            let binding = self.cells[j].binding(types);
+            return binding.is_null() || binding != self.own_name;
         }
     }
 

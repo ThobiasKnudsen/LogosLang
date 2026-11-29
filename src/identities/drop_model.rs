@@ -2665,14 +2665,14 @@ mod tests {
                 assert_eq!(free_log(), vec![7], "c = {c}: {body}: freed once");
             }
         }
-        // The name is still live in the later arm, so a declaration there shadows it, and it is
-        // dead after the `if`, in its own line too.
+        // The name is still live in the later arm, where a declaration of its spelling is one of
+        // the arm's own scope and hides it, and it is dead after the `if`, in its own line too.
+        let src = "a := try alloc 1 of i32 7,\nc := i32 1,\n\
+                   if (c == 1) ( b := move a, x := b@ ) else ( a := i32 3 ),\n0";
+        assert_eq!(run(src), (0, 0));
+        assert_eq!(free_log(), vec![7], "freed once, by `b`");
         let dead = || ParseError::Resolve(ResolveError::Dead("a".into()));
         for (tail, refused) in [
-            (
-                "if (c == 1) ( b := move a, x := b@ ) else ( a := i32 3 )",
-                ParseError::Resolve(ResolveError::Shadowed("a".into())),
-            ),
             ("if (c == 1) ( free a ) else ( free a ),\na@", dead()),
             ("x := (if (c == 1) ( free a, i32 0 ) else ( i32 1 )) + a@", dead()),
             ("if (c == 1) ( free a ) else if (c == 2) ( x := 2 ) else ( free a ),\na@", dead()),
@@ -2763,7 +2763,7 @@ mod tests {
     }
 
     /// A record type that fills `free`, so its values live behind a pointer of their own.
-    const KEPT: &str = "r := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {self.n}» ) ),\n";
+    const KEPT: &str = "r := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) ),\n";
 
     #[test]
     fn a_record_behind_its_pointer_is_freed_once_and_never_leaks() {
@@ -2781,7 +2781,7 @@ mod tests {
             ("f := fn () -> r ( r(2) ),\nx := f(),\nx.n".into(), 2),
             ("d := dyad (r, r(1)),\ne := d,\n1".into(), 1),
             (
-                "h := type ( b := mut r ?, free := static pub fn () -> void ( free self.b ) ),\na := r(1),\nv := h(a),\n1"
+                "h := type ( b := mut r ?, free := static pub fn () -> void ( free b ) ),\na := r(1),\nv := h(a),\n1"
                     .into(),
                 1,
             ),
@@ -2807,7 +2807,7 @@ mod tests {
 
     /// `x`, a record with two owning fields, `p` holding 5 and `q` 6.
     const PAIR: &str = "r := type ( p := pub mut own @i32 ?, q := pub mut own @i32 ?, \
-        free := static pub fn () -> void ( free self.p, free self.q ), s := static fn () -> i32 ( 2 ) ),\n\
+        free := static pub fn () -> void ( free p, free q ), s := static fn () -> i32 ( 2 ) ),\n\
         x := mut r ?,\na := try alloc 1 of i32 5,\nx.p = move a,\nb := try alloc 1 of i32 6,\nx.q = move b,\n";
 
     #[test]
@@ -2867,12 +2867,12 @@ mod tests {
     const BAG: &str = "import file «./identities/array.logos», t := type array i32, \
         bagged := type ( \
             items := pub mut t ?, \
-            free := static pub fn () -> void ( free self.items ), \
+            free := static pub fn () -> void ( free items ), \
             parse_rank := static pub dyad.parse_rank, \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
         bag := type ( \
             output_type := type ?, \
-            run := static pub fn () -> self.output_type ( v := mut self.output_type ?, v.items = array i32 [4, 5, 6], move v ), \
+            run := static pub fn () -> output_type ( v := mut output_type ?, v.items = array i32 [4, 5, 6], move v ), \
             parse_rank := static pub dyad.parse_rank, \
             associativity := static pub left, \
             parse := static pub fn (tape := parsing_tape) -> void! ( \
@@ -2928,7 +2928,7 @@ mod tests {
         }
         // The count sees the array: a free that leaves the field alone leaks its one block.
         let forgetful = BAG.replace(
-            "free := static pub fn () -> void ( free self.items )",
+            "free := static pub fn () -> void ( free items )",
             "free := static pub fn () -> void ( free (0) )",
         );
         assert_eq!(run(&format!("{forgetful}b := bag (), 1")), (1, 1));
@@ -2937,7 +2937,7 @@ mod tests {
     /// A plain record whose type fills `free`, kept behind its pointer, with a field of a node
     /// type and no word before it.
     const HELD: &str = "import file «./identities/array.logos», t := type array i32, \
-        held := type ( z := pub mut i32 ?, items := pub mut t ?, free := static pub fn () -> void ( free self.items ) ),\n";
+        held := type ( z := pub mut i32 ?, items := pub mut t ?, free := static pub fn () -> void ( free items ) ),\n";
 
     #[test]
     fn a_field_whose_type_fills_free_owns_the_node_written_into_it() {
@@ -2964,7 +2964,7 @@ mod tests {
         }
         // The count sees the array: a free that leaves the field alone leaks its one block.
         let forgetful = HELD.replace(
-            "free := static pub fn () -> void ( free self.items )",
+            "free := static pub fn () -> void ( free items )",
             "free := static pub fn () -> void ( free (0) )",
         );
         assert_eq!(run(&format!("{forgetful}h := mut held ?, h.items = array i32 [1], 1")), (1, 1));
@@ -3514,7 +3514,7 @@ mod tests {
     fn a_node_of_a_run_type_is_a_use_of_every_name_its_body_reads() {
         const POW: &str = "n := i32 2,\n\
             ^ := type (\n\
-                a := i32 ?, b := i32 ?, output_type := type ?, run := static pub fn () -> self.output_type ( self.a * self.b * n ),\n\
+                a := i32 ?, b := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( a * b * n ),\n\
                 parse_rank := static pub (*.parse_rank + 1),\n\
                 associativity := static pub right,\n\
                 parse := static pub fn (tape := parsing_tape) -> void! (\n\

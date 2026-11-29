@@ -496,8 +496,8 @@ fn parses_a_record_with_typed_fields() {
 
     let mut inner = ScopeStack::new();
     inner.push(scope);
-    assert_eq!(inner.resolve_member(&trie, "x").unwrap().identity, fx);
-    assert_eq!(inner.resolve_member(&trie, "y").unwrap().identity, fy);
+    assert_eq!(inner.resolve(&trie, "x").unwrap().identity, fx);
+    assert_eq!(inner.resolve(&trie, "y").unwrap().identity, fy);
 }
 
 #[test]
@@ -1100,7 +1100,7 @@ fn logos_comparison(field: &str, rank: &str) -> String {
             lhs := {field} ?,\n\
             rhs := {field} ?,\n\
             output_type := type ?,\n\
-            run := static pub fn () -> self.output_type ( self.lhs == self.rhs ),\n\
+            run := static pub fn () -> output_type ( lhs == rhs ),\n\
             parse_rank := static pub ({rank}),\n\
             parse := static pub fn (tape := parsing_tape) -> void! (\n\
                 tape[0].type = ≈, tape[0].lhs = tape[-1],\n\
@@ -2609,7 +2609,9 @@ fn runaway_depth_is_a_checked_error_not_an_abort() {
         let shut = ")".repeat(1_000_000);
         let skipped = format!("if false ( {deep}1{shut} ) else ( 1 )");
         assert_eq!(parse_err(&skipped), ParseError::TooDeep);
-        let held = format!("t := type ( a := i32 ?, run := static pub fn () -> self.output_type ( {deep}1{shut} ) ), 5");
+        let held = format!(
+            "t := type ( a := i32 ?, run := static pub fn () -> output_type ( {deep}1{shut} ) ), 5"
+        );
         assert_eq!(parse_err(&held), ParseError::TooDeep);
         assert_eq!(run_script("(((((1)))))"), 1);
 
@@ -3069,7 +3071,7 @@ const POW_TYPE: &str = "pw := type (\n\
          place := type_mint.step(type_mint.step(0, pw), l),\n\
          mint := mut type type_mint.kept(place),\n\
          if mint != ? return mint,\n\
-         mint = type ( a := pub l ?, b := pub i32 ?, output_type := static type l, run := static pub fn () -> self.output_type ( r := mut self.output_type 1, for 0..self.b ( r = r * self.a ), r ) ),\n\
+         mint = type ( a := pub l ?, b := pub i32 ?, output_type := static type l, run := static pub fn () -> output_type ( r := mut output_type 1, for 0..b ( r = r * a ), r ) ),\n\
          type_mint.keep(place, mint),\n\
          mint\n\
      ),\n\
@@ -3077,7 +3079,7 @@ const POW_TYPE: &str = "pw := type (\n\
      associativity := static pub right,\n\
      parse := static pub fn (tape := parsing_tape) -> void! (\n\
          if tape[-1].type == void abort «pw takes a left operand»,\n\
-         tape[0].type = self.get_mint(tape[-1].type), tape[0].a = tape[-1],\n\
+         tape[0].type = get_mint(tape[-1].type), tape[0].a = tape[-1],\n\
          tape[0].b = tape[1],\n\
          tape.is_constructed[0] = true,\n\
          tape.remove(1),\n\
@@ -3126,7 +3128,7 @@ fn a_node_of_a_run_type_runs_the_function_built_for_its_fields() {
     // A type with a run and no parse of its own has no call form.
     assert_eq!(
         parse_err_after(
-            &["sq2 := type ( a := i32 ?, run := static pub fn () -> void ( self.a * self.a ) )"],
+            &["sq2 := type ( a := i32 ?, run := static pub fn () -> void ( a * a ) )"],
             "sq2(5)"
         ),
         ParseError::RunTypeApplied
@@ -3159,7 +3161,7 @@ fn a_parse_is_ranked_by_what_it_takes_from_its_right() {
 fn a_run_hands_a_static_call_through_self_its_own_value_in_both_tiers() {
     let (mut store, mut trie, core) = new_core();
     let src = "inc := type ( a := i32 ?, output_type := type ?, \
-        twice := static fn () -> i32 ( self.a * 2 ), run := static pub fn () -> self.output_type ( self.twice() + 1 ), \
+        twice := static fn () -> i32 ( a * 2 ), run := static pub fn () -> output_type ( twice() + 1 ), \
         parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = inc, \
         tape[0].a = tape[-1], tape[0].output_type = i32, tape.is_constructed[0] = true, \
         tape.remove(-1) ) ),\nf := fn (y := i32 ?) -> i32 ( y inc ),\nf(5)";
@@ -3244,16 +3246,16 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
     );
     assert_eq!(
         parse_err("t := type (parse_rank := static pub 60, parse_rank := static pub 61)"),
-        ParseError::Resolve(crate::parse::ResolveError::Shadowed("parse_rank".into()))
+        ParseError::Resolve(crate::parse::ResolveError::Redeclared("parse_rank".into()))
     );
     assert_eq!(
-        parse_err("t := type (a := i32 ?, run := static pub fn () -> self.output_type ( self.a ))"),
+        parse_err("t := type (a := i32 ?, run := static pub fn () -> output_type ( a ))"),
         ParseError::RunArrow(false)
     );
     assert_eq!(
         parse_err(
             "t := type (a := i32 ?, output_type := static type i32, \
-             run := static pub fn () -> void ( self.a ))"
+             run := static pub fn () -> void ( a ))"
         ),
         ParseError::RunArrow(true)
     );
@@ -3277,11 +3279,11 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
 
 #[test]
 fn a_slot_without_pub_ranks_its_parse_and_is_read_only_inside_its_type() {
-    // ›Fields are read with a dot, outside their type and inside it through `self`‹ [[R234]]
+    // ›Fields are read with a dot outside their type, and bare inside it‹ [[R234]]
     let sq = |rank: &str| {
         format!(
             "sq := type ( a := pub i32 ?, output_type := static type i32, \
-             run := static fn () -> self.output_type ( self.a * self.a ), \
+             run := static fn () -> output_type ( a * a ), \
              parse_rank := static ({rank}), parse := static fn (tape := parsing_tape) -> void! \
              ( tape[0].type = sq, tape[0].a = tape[1], tape.remove(1), \
              tape.is_constructed[0] = true ) ),\nf := fn () -> i32 ( sq 2 + 1 ),\n"
@@ -3816,8 +3818,8 @@ fn a_members_gates_are_one_gate_node_in_its_type_however_they_are_written() {
         let t = declare::declared_of(decl);
         let mut body = ScopeStack::new();
         body.push(crate::identities::meta::record_body_of(t));
-        let y = body.resolve_member(&trie, "y").unwrap().binding;
-        let z = body.resolve_member(&trie, "z").unwrap().binding;
+        let y = body.resolve(&trie, "y").unwrap().binding;
+        let z = body.resolve(&trie, "z").unwrap().binding;
         assert!(
             crate::identities::gate::name_has(&core, y, core.static_)
                 && !crate::identities::gate::name_has(&core, y, core.mut_)
@@ -3830,11 +3832,10 @@ fn a_members_gates_are_one_gate_node_in_its_type_however_they_are_written() {
         assert_eq!(Binding::read(z).dyad, core.i32_);
         assert_eq!(under(Binding::gated(z)), core.i32_);
         // One set of gate words is one gate mint, and one gate node over one type.
-        let [a, b] = ["a", "b"].map(|name| body.resolve_member(&trie, name).unwrap().binding);
+        let [a, b] = ["a", "b"].map(|name| body.resolve(&trie, name).unwrap().binding);
         let mut fields = ScopeStack::new();
         fields.push(crate::identities::meta::record_scope_of(t));
-        let [v, w, u] =
-            ["v", "w", "u"].map(|name| fields.resolve_member(&trie, name).unwrap().binding);
+        let [v, w, u] = ["v", "w", "u"].map(|name| fields.resolve(&trie, name).unwrap().binding);
         assert_eq!(Binding::gated(a), Binding::gated(b));
         assert_ne!(Binding::gated(a), Binding::gated(z));
         assert_eq!(word_of_name(&core, v), word_of_name(&core, w));
@@ -4030,7 +4031,7 @@ fn redeclaration_in_the_same_scope_is_rejected() {
     let mut p = Parser::new("y := 2", &mut store, &mut trie, &core, s);
     assert_eq!(
         p.parse_expression(),
-        Err(crate::parse::ParseError::Resolve(crate::parse::ResolveError::Shadowed("y".into())))
+        Err(crate::parse::ParseError::Resolve(crate::parse::ResolveError::Redeclared("y".into())))
     );
 }
 
@@ -5145,20 +5146,20 @@ fn a_field_is_read_from_outside_its_type_only_when_it_is_pub_both_tiers() {
 fn a_types_own_bodies_read_every_field_and_member() {
     assert_eq!(
         run_script(
-            "pt := type ( x := i32 ?, y := i32 ?, sum := pub static fn () -> i32 ( self.x + self.y ) ), \
+            "pt := type ( x := i32 ?, y := i32 ?, sum := pub static fn () -> i32 ( x + y ) ), \
              p := pt(1, 2), p.sum()"
         ),
         3
     );
     assert_eq!(
         run_script(
-            "mk := type ( tag := static i32 7, get := pub static fn () -> i32 ( self.tag ) ), mk.get()"
+            "mk := type ( tag := static i32 7, get := pub static fn () -> i32 ( tag ) ), mk.get()"
         ),
         7
     );
     // `run`, and a `parse` that writes its own type's fields through the tape.
     let inc = "inc := type ( a := i32 ?, output_type := type ?, \
-               twice := static fn () -> i32 ( self.a * 2 ), run := static pub fn () -> self.output_type ( self.twice() + 1 ), \
+               twice := static fn () -> i32 ( a * 2 ), run := static pub fn () -> output_type ( twice() + 1 ), \
                parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = inc, \
                tape[0].a = tape[-1], tape[0].output_type = i32, tape.is_constructed[0] = true, \
                tape.remove(-1) ) ), f := fn (y := i32 ?) -> i32 ( y inc )";
@@ -5179,7 +5180,7 @@ fn a_static_member_is_read_through_its_type_or_a_value_only_when_it_is_pub() {
     }
     let pt = |gate: &str| {
         format!(
-            "pt := type ( x := i32 ?, s := {gate}static fn () -> i32 ( self.x ) ), p := pt(3), p.s()"
+            "pt := type ( x := i32 ?, s := {gate}static fn () -> i32 ( x ) ), p := pt(3), p.s()"
         )
     };
     assert_eq!(script_parse_err(&pt("")), not_pub("s"));
@@ -5206,8 +5207,8 @@ fn a_kept_scopes_entries_are_read_from_outside_only_when_pub_both_tiers() {
         let src = format!("m := {{ a := pub i32 1 }}, f := fn () -> i32 ( m.a ), {compile}f()");
         assert_eq!(run_script(&src), 1, "{compile}");
     }
-    // A `fn` entry reads its siblings through `self`, `pub` or not.
-    let m = "m := { a := i32 1, f := pub fn () -> i32 ( self.a + 1 ) }";
+    // A `fn` entry reads its siblings bare, `pub` or not.
+    let m = "m := { a := i32 1, f := pub fn () -> i32 ( a + 1 ) }";
     assert_eq!(run_script(&format!("{m}, m.f()")), 2);
     assert_eq!(script_parse_err(&format!("{m}, m.a")), not_pub("a"));
 }
@@ -5228,7 +5229,7 @@ fn a_hashmap_takes_only_the_pub_entries_of_a_scope() {
 fn a_parse_that_stamps_another_type_writes_only_its_pub_fields() {
     let src = |gate: &str, stamp: &str| {
         format!(
-            "box := type ( v := {gate}i32 ?, output_type := static type i32, run := static pub fn () -> self.output_type ( self.v + 1 ) ), \
+            "box := type ( v := {gate}i32 ?, output_type := static type i32, run := static pub fn () -> output_type ( v + 1 ) ), \
              get := fn () -> type ( box ), \
              wrap := type ( parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( \
              tape[0].type = {stamp}, tape[0].v = tape[-1], tape.is_constructed[0] = true, \
@@ -5326,7 +5327,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         (
             format!(
                 "{bump}, mk := fn () -> type ( type ( h := static fn () -> i32 ( bump() ), \
-                 g := static pub i32 self.h(), {k} ) ), \
+                 g := static pub i32 h(), {k} ) ), \
                  a := type mk(), a.k = 7, c = 0, b := type mk(), b.k * 10 + c"
             ),
             71,
@@ -5356,11 +5357,11 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
                 .to_string(),
             15,
         ),
-        // A call through `self` is followed only into a `static fn` line of the type body it is
-        // written in; through a member, or into a type a `static` names, it is not.
+        // A bare call of a member is followed into that member's `fn` line, the innermost of its
+        // spelling; a call through a member, or into a type a `static` names, is not.
         (
             "m := mut i32 1, mk := fn () -> type ( type ( inner := static pub type ( \
-             h := static pub fn () -> i32 ( m ) ), g := static pub i32 self.inner.h() ) ), \
+             h := static pub fn () -> i32 ( m ) ), g := static pub i32 inner.h() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
                 .to_string(),
             12,
@@ -5368,7 +5369,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         (
             format!(
                 "{bump}, mk := fn () -> type ( type ( inner := static pub type ( \
-                 h := static pub fn () -> i32 ( bump() ) ), g := static pub i32 self.inner.h() ) ), \
+                 h := static pub fn () -> i32 ( bump() ) ), g := static pub i32 inner.h() ) ), \
                  a := type mk(), b := type mk(), c"
             ),
             2,
@@ -5376,14 +5377,49 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         (
             "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( 7 ), \
              inner := static pub type ( h := static pub fn () -> i32 ( m ), \
-             g := static pub i32 self.h() ) ) ), \
+             g := static pub i32 h() ) ) ), \
              a := type mk(), m = 2, b := type mk(), a.inner.g * 10 + b.inner.g"
                 .to_string(),
             12,
         ),
+        // A member hides an outer name of its spelling in its type's code; a leading dot skips
+        // it, which the walk leaves to the parser.
+        (
+            format!(
+                "e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 4, \
+                 g := static pub i32 e, {k} ) ), \
+                 a := type mk(), a.k = 3, e = 1, b := type mk(), b.k * 10 + b.g"
+            ),
+            34,
+        ),
+        (
+            format!(
+                "h := mut i32 9, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( 5 ), \
+                 g := static pub i32 h(), {k} ) ), \
+                 a := type mk(), a.k = 3, h = 1, b := type mk(), b.k * 10 + b.g"
+            ),
+            35,
+        ),
+        (
+            format!(
+                "e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 4, \
+                 g := static pub i32 .e, {k} ) ), \
+                 a := type mk(), a.k = 3, e = 1, b := type mk(), b.k * 10 + b.g"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "m := mut i32 1, mk := fn () -> type ( type ( n := static pub mut i32 0, \
+                 h := static pub fn () -> i32 ( n = m, n ), g := static pub i32 h(), {k} ) ), \
+                 a := type mk(), a.k = 3, m = 2, b := type mk(), m = 1, c := type mk(), \
+                 c.k * 100 + b.k * 10 + b.g"
+            ),
+            302,
+        ),
         (
             "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), \
-             mk := fn () -> type ( type ( al := static pub type T, g := static pub i32 self.al.h() ) ), \
+             mk := fn () -> type ( type ( al := static pub type T, g := static pub i32 al.h() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
                 .to_string(),
             12,
@@ -5454,7 +5490,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         // A member read through anything but a name the walk knows: a call, a bracket, a name
         // declared in the walked code.
         (
-            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + self.x ) ), \
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
              mk := fn () -> type ( type ( g := static pub i32 T(10).h() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 100 + b.g"
                 .to_string(),
@@ -5483,7 +5519,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
             12,
         ),
         (
-            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + self.x ) ), \
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
              mko := fn () -> T ( T(10) ), \
              mk := fn () -> type ( type ( g := static pub i32 mko().h() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 100 + b.g"
@@ -5492,7 +5528,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         ),
         (
             "m := mut i32 1, mk := fn () -> type ( type ( inner := static pub type ( \
-             k := static pub fn () -> i32 ( m ) ), g := static pub i32 (self.inner).k() ) ), \
+             k := static pub fn () -> i32 ( m ) ), g := static pub i32 (inner).k() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
                 .to_string(),
             12,
@@ -5519,15 +5555,15 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
             12,
         ),
         (
-            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + self.x ) ), \
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
              mk := fn () -> type ( type ( k := static pub fn () -> i32 ( o := T(1), o.h() ), \
-             g := static pub i32 self.k() ) ), \
+             g := static pub i32 k() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
                 .to_string(),
             23,
         ),
         (
-            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + self.x ) ), \
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
              f := fn () -> i32 ( t := type ( g := static pub i32 T(10).h() ), t.g ), \
              mk := fn () -> type ( type ( o := static pub i32 f() ) ), \
              a := type mk(), m = 2, b := type mk(), a.o * 100 + b.o"
@@ -5537,7 +5573,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         // A function or a type declared in the walked code and called there.
         (
             "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
-             k := fn () -> i32 ( m ), k() ), g := static pub i32 self.h() ) ), \
+             k := fn () -> i32 ( m ), k() ), g := static pub i32 h() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
                 .to_string(),
             12,
@@ -5545,7 +5581,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         (
             format!(
                 "{bump}, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
-                 k := fn () -> i32 ( bump() ), k() ), g := static pub i32 self.h() ) ), \
+                 k := fn () -> i32 ( bump() ), k() ), g := static pub i32 h() ) ), \
                  a := type mk(), b := type mk(), c"
             ),
             2,
@@ -5553,7 +5589,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         (
             "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
              inner := type ( k := static pub fn () -> i32 ( m ) ), inner.k() ), \
-             g := static pub i32 self.h() ) ), \
+             g := static pub i32 h() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
                 .to_string(),
             12,
@@ -5574,7 +5610,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         // A range after `for` with no loop variable is read.
         (
             "lo := mut i32 0, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
-             s := mut i32 0, for lo..3 ( s = 7 ), s ), g := static pub i32 self.h() ) ), \
+             s := mut i32 0, for lo..3 ( s = 7 ), s ), g := static pub i32 h() ) ), \
              a := type mk(), lo = 5, b := type mk(), a.g * 10 + b.g"
                 .to_string(),
             70,
@@ -5603,7 +5639,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         ),
         (
             "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), T.h.compile(), \
-             mk := fn () -> type ( type ( al := static pub type T, g := static pub i32 self.al.h() ) ), \
+             mk := fn () -> type ( type ( al := static pub type T, g := static pub i32 al.h() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g",
             12,
         ),
@@ -5614,7 +5650,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
             12,
         ),
         (
-            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + self.x ) ), \
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
              T.h.compile(), mk := fn () -> type ( type ( g := static pub i32 T(10).h() ) ), \
              a := type mk(), m = 2, b := type mk(), a.g * 100 + b.g",
             1112,

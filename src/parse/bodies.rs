@@ -710,7 +710,7 @@ impl<'a> Parser<'a> {
         }
         let static_output = self.declared_output_type(ty);
         let output = output_field.map(|i| key[i]).or(static_output).unwrap_or(types.void_);
-        let (input, places) = self.hidden_param_record(&params, true, 0)?;
+        let (input, places) = self.hidden_param_record(&params, 0)?;
         self.cx.run_fields = Some((ty, places.clone(), spec));
         let param_scope = crate::identities::meta::record_scope_of(input);
         self.cx.scopes.push(param_scope);
@@ -753,7 +753,7 @@ impl<'a> Parser<'a> {
         let mut scope = ScopeStack::new();
         scope.push(crate::identities::meta::record_scope_of(ty));
         scope
-            .resolve_member(self.trie, crate::identities::mint::STATIC_FIELD)
+            .resolve(self.trie, crate::identities::mint::STATIC_FIELD)
             .ok()
             .and_then(|r| fields.iter().position(|&f| f == r.identity))
             .filter(|&i| crate::identities::hole::type_in(fields[i]) == self.types.type_)
@@ -774,7 +774,7 @@ impl<'a> Parser<'a> {
         }
         let mut members = ScopeStack::new();
         members.push(body);
-        let found = members.resolve_member(self.trie, STATIC_FIELD).ok()?;
+        let found = members.resolve(self.trie, STATIC_FIELD).ok()?;
         let member = found.binding;
         let own = !member.is_null()
             && found.matched == STATIC_FIELD.len()
@@ -806,7 +806,7 @@ impl<'a> Parser<'a> {
         let mut members = ScopeStack::new();
         members.push(crate::identities::meta::record_body_of(mint));
         if let (Ok(origin), Some(feed)) =
-            (members.resolve_member(self.trie, STATIC_FIELD), self.cx.feed.as_mut())
+            (members.resolve(self.trie, STATIC_FIELD), self.cx.feed.as_mut())
         {
             for cell in feed.cells.iter_mut().filter(|c| c.dyad == origin.binding) {
                 cell.dyad = binding;
@@ -879,7 +879,7 @@ impl<'a> Parser<'a> {
                 )
             };
         }
-        // The value is the first parameter, `self`.
+        // The value is the first parameter, the unnamed receiver.
         let this = params[0];
         let in_kept = kept.is_some();
         self.cx.definitions.extend(kept);
