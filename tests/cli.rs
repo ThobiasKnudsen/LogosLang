@@ -1559,7 +1559,7 @@ fn a_value_that_holds_the_declaration_identity_stands_as_that_value() {
     let import = "import file «tests/fixtures/holds_declare.logos»";
     let mut runs = vec![
         (
-            format!("a := i32 1, b := a + 1, c := a + 2, t := type b:start.type, print «{{c:start.type == t}}»"),
+            format!("{a}, b := a + 1, c := a + 2, t := type b:start.type, print «{{c:start.type == t}}»"),
             "true\n",
         ),
         (format!("{u}, print «{{void == u}} {{a:start.type != u}} {{u == a:start.type}}»"), "false false true\n"),
