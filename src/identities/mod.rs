@@ -1119,10 +1119,8 @@ unsafe fn land_with(
     ty: DyadPtr,
     how: Landing,
 ) -> Result<DyadPtr, ParseError> {
-    // A gated type is landed in as the type it gates.
-    let Some((ty, (place, _))) = type_identity_of(types, ty)
-        .map(|t| gate::under(t))
-        .and_then(|t| Some((t, read::place_layout(types, t)?)))
+    let Some((ty, (place, _))) =
+        read::type_under(types, ty).and_then(|t| Some((t, read::place_layout(types, t)?)))
     else {
         return Ok(value);
     };
