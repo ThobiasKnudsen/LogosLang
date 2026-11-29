@@ -83,7 +83,7 @@ fn a_name_read_inside_its_own_declaration_is_refused_where_it_becomes_an_operand
 
 /// A body held and built later reads its names from cells lexed once, and a name among them whose
 /// value is not built yet is refused as one lexed from the source is: in a type body a function
-/// declares and in a type's `run` body, whichever reader takes it.
+/// declares or gives back and in a type's `run` body, whichever reader takes it.
 #[test]
 fn a_held_body_refuses_a_name_read_inside_its_own_declaration() {
     let unbuilt = |at: &str, name: &str| {
@@ -152,6 +152,19 @@ fn a_held_body_refuses_a_name_read_inside_its_own_declaration() {
             unbuilt("type body:1:25", "k"),
         ),
     ]);
+    for (sig, arg) in [("()", ""), ("(n := i32 ?)", "1")] {
+        let made = |compile: &str| {
+            format!(
+                "mk := fn {sig} -> type ( type ( n := static pub i32 n ) ), {compile}a := type \
+                 mk({arg}), print «{{a.n}}»"
+            )
+        };
+        cases.push((made(""), unbuilt("type body:1:23", "n")));
+        cases.push((
+            made("mk.compile(), "),
+            "run error: compile() failed: this cannot be compiled yet".into(),
+        ));
+    }
     for (src, want) in &cases {
         assert_refused(&[(src.as_str(), want.as_str())]);
     }
@@ -167,6 +180,11 @@ fn a_held_body_refuses_a_name_read_inside_its_own_declaration() {
             "k := i32 7, f := fn () -> i32 ( m := type ( k := static pub i32 ( .k + 1 ) ), m.k ), \
              print «{f()}»",
             "8",
+        ),
+        (
+            "mk := fn (n := i32 ?) -> type ( type ( n := static pub i32 .n ) ), a := type mk(1), \
+             print «{a.n}»",
+            "1",
         ),
     ]);
 }
