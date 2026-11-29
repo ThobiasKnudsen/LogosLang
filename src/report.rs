@@ -798,8 +798,9 @@ pub fn run_message(e: &RunError) -> String {
         RunError::FieldBeforeStamp => {
             "`tape[0]` still holds the type: `tape[0].type = T` makes it a new node first".into()
         }
-        RunError::StampNotANodeType => "`tape[0].type = T` makes a node of a type written \
-                                        `type (…)` with a `run` or a `parse` of its own"
+        RunError::StampNotANodeType => "`tape[0].type = T` makes a new node of `type`, or of a \
+                                        type written `type (…)` with a `run` or a `parse` of its \
+                                        own, and of no other type yet"
             .into(),
         RunError::NoFieldNamed(name) => {
             format!("the type `tape[0]` was made a node of has no field `{name}`")

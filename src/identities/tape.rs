@@ -764,7 +764,8 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let dyad = rt.run(*ops.add(2))? as DyadPtr;
-        if !(*tape).set_dyad(k, dyad) {
+        let held = (*tape).in_reach(k).is_some_and(|c| c.type_value);
+        if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);
         }
         rt.stamp(dyad);
@@ -772,20 +773,21 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// Only a type whose values are nodes has slots for the parse to fill; a plain record's value
-/// is its bytes.
+/// The cell takes the new node `this::fresh_node` makes of the type, a value of it, so a new node
+/// of `type` is a type held as a value (›`?` is one value, the unknown; `key := T` declares
+/// without a value, and `key := T ?` is refused‹ [[R103]]).
 fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a stamp node from `build_stamp`; its type operand gives a type node or
-    // null, and `is_record_type` admits only a record type to `empty_node`.
+    // null.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let ty = rt.run(*ops.add(2))? as DyadPtr;
-        if ty.is_null() || !meta::is_record_type(ty) || super::this::is_plain(rt.types(), ty) {
+        let types: *const Core = rt.types();
+        let Some(fresh) = super::this::fresh_node(rt.store(), &*types, ty) else {
             return Err(RunError::StampNotANodeType);
-        }
-        let fresh = super::this::empty_node(rt.store(), ty);
-        if !(*tape).set_dyad(k, fresh) {
+        };
+        if !(*tape).set_dyad(k, fresh, dyad::ty(fresh) == (*types).type_) {
             return Err(RunError::OffTape);
         }
         rt.restamp(fresh);

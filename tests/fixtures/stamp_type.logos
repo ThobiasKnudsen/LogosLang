@@ -1,0 +1,12 @@
+# A word whose parse stamps its node with `type` and takes the operand to its right: `mk 1` is a
+# new type with nothing in it, a value, which a name holds whether it reaches `mk` by import or as a
+# member of the file.
+mk := pub type (
+    parse_rank := static pub fn.parse_rank,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        tape[0].type = type,
+        tape.is_constructed[0] = true,
+        tape.remove(1)
+    )
+)
