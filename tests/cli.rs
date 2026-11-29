@@ -14430,22 +14430,27 @@ fn number_types_and_lossy_take_the_value_to_their_right_rightmost_first() {
 
 /// ›A type's `parse` decides what converts into it; unwritten, a value converts only into a type
 /// that holds it exactly‹ [[R155]], ›Every identity has a `parse_rank`, and `(` works in two
-/// steps‹ [[R259]]: `bool` and `string` take the value to their right in the number types' rank,
-/// also through a name that holds the type, an outer name written `.x` and a member written bare
-/// in its own type's code, two in a row associating right, and a gate word before them gates it; a
-/// value they do not hold exactly is refused where it is written. On both tiers.
+/// steps‹ [[R259]]: `bool`, `string` and `direction` take the value to their right in the number
+/// types' rank, also through a name that holds the type, an outer name written `.x` and a member
+/// written bare in its own type's code, two in a row associating right, and a gate word before them
+/// gates it; a value they do not hold exactly is refused where it is written. On both tiers.
 #[test]
-fn bool_and_string_take_the_value_to_their_right() {
-    let mut cases = vec![(
-        "bool.parse_rank == i32.parse_rank and string.parse_rank == i32.parse_rank".to_string(),
-        "true\n",
-    )];
+fn bool_string_and_direction_take_the_value_to_their_right() {
+    let mut cases = vec![
+        (
+            "bool.parse_rank == i32.parse_rank and string.parse_rank == i32.parse_rank".to_string(),
+            "true\n",
+        ),
+        ("direction.parse_rank == i32.parse_rank".to_string(), "true\n"),
+    ];
     for (f, call, want) in [
         ("fn () -> bool ( s := mut bool true, s = not s, s )", "f()", "false\n"),
         ("fn () -> string ( s := string «a», s )", "f()", "a\n"),
         ("fn () -> bool ( t := type bool, s := t true, s )", "f()", "true\n"),
         ("fn () -> string ( t := type string, s := t «z», s )", "f()", "z\n"),
         ("fn (c := i32 ?) -> bool ( bool (c == 1) )", "f(1)", "true\n"),
+        ("fn () -> bool ( x := mut direction right, x = left, x == left )", "f()", "true\n"),
+        ("fn (d := direction ?) -> bool ( direction d == right )", "f(right)", "true\n"),
     ] {
         cases.push((format!("f := {f}, {call}"), want));
         cases.push((format!("f := {f}, f.compile(), {call}"), want));
@@ -14465,6 +14470,9 @@ fn bool_and_string_take_the_value_to_their_right() {
         ("x := i32 5, b := bool x", "1:23: error: these types do not match"),
         ("x := string true", "1:13: error: these types do not match"),
         ("f := fn () -> bool ( bool 1 ), f.compile(), f()", "1:27: error: this literal has no"),
+        ("x := direction 1", "1:16: error: this literal has no exact value"),
+        ("x := direction true", "1:16: error: these types do not match"),
+        ("x := bool left", "1:11: error: these types do not match"),
     ] {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
