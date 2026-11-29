@@ -161,12 +161,9 @@ pub(crate) fn offset(store: &mut Store, types: &Core, byte: u64) -> Gates {
 /// `type_mint`, as each other word's one instance is.
 ///
 /// # Panics
-/// As [`node_over`].
+/// Before `type_mint` stands, whose own file lays out no field, and where `type_mint`'s own
+/// functions fail: a defect of the seed.
 fn offset_instance(store: &mut Store, types: &Core, byte: u64) -> DyadPtr {
-    let make = |store: &mut Store| store.alloc_blob(types.offset, &byte.to_ne_bytes());
-    if !types.type_mint.is_read() {
-        return make(store);
-    }
     let key = [KeyPart::Word(byte)];
     // SAFETY: `types.offset` is the attribute word's identity, the former of its instances.
     unsafe {
@@ -175,7 +172,7 @@ fn offset_instance(store: &mut Store, types: &Core, byte: u64) -> DyadPtr {
         if let Some(at) = kept {
             return at;
         }
-        let at = make(store);
+        let at = store.alloc_blob(types.offset, &byte.to_ne_bytes());
         type_mint::keep(store, types, place, at).expect("`type_mint` keeps a mint");
         at
     }

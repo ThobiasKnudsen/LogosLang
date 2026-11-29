@@ -389,15 +389,14 @@ pub(crate) unsafe fn reads_folded_field(types: &Core, node: DyadPtr) -> bool {
     !record.is_null() && record != pointee && meta::is_record_type(record)
 }
 
-/// What `&` of a value of type `t` points at: `t` with its permissions, `mut` and `pub`, and
-/// without the attributes the layout reads, `offset N` and `static`, which say where the value
-/// lies in its holder, so a pointer to an `i32` field is an `@ pub mut i32` wherever the field
-/// lies: stand-in for Question 385.
+/// What `&` of a value of type `t` points at: `t` without its `offset N`, which says where the
+/// value lies in its holder, so a pointer to an `i32` field is an `@ pub mut i32` wherever the
+/// field lies: stand-in for Question 385.
 ///
 /// # Safety
 /// `t` must be a type node from the store.
 pub(crate) unsafe fn amp_pointee(store: &mut Store, types: &Core, t: DyadPtr) -> DyadPtr {
-    super::gate::stripped(store, types, t, &[types.offset, types.static_])
+    super::gate::stripped(store, types, t, &[types.offset])
 }
 
 /// The type of `place` with its gates, what `&place` points at: the gated type of `name`, the

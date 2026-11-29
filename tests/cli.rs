@@ -15528,7 +15528,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
                 .to_string(),
             "true false\n",
         ),
-        // `&` keeps a field's permissions and leaves its `offset` out.
+        // `&` leaves an `offset` out and keeps every other attribute, `static` among them.
         (
             format!(
                 "{t4}, q := &v.a, q@ = 9, print «{{v.a}} {{q.type == (@ pub mut i32)}} \
@@ -15538,10 +15538,28 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ),
         (
             "x := static mut i32 5, p := &x, p@ = 6, y := offset 1 mut i32 2, q := &y, \
-             r := &(offset 1 i32 3), print «{p.type == (@ mut i32)} {x} \
-             {q.type == (@ mut i32)} {r.type == (@ i32)} {r@}»"
+             r := &(offset 1 i32 3), print «{p.type == (@ mut i32)} {p.type == (@ static mut i32)} \
+             {x} {q.type == (@ mut i32)} {r.type == (@ i32)} {r@}»"
                 .to_string(),
-            "true 6 true true 3\n",
+            "false true 6 true true 3\n",
+        ),
+        (
+            "x := static mut i32 5, p := @ static mut i32 &x, p@ = 6, print «{x}»".to_string(),
+            "6\n",
+        ),
+        (
+            "p := type ( x := pub mut i32 ?, n := static pub mut i32 7, \
+             s := pub static fn () -> @ pub static mut i32 ( &n ) ), v := p (1), q := v.s(), \
+             q@ = 9, print «{p.n}»"
+                .to_string(),
+            "9\n",
+        ),
+        (
+            "import file «./identities/array.logos», x := static mut i32 5, \
+             y := static mut i32 6, l := array (@ static mut i32) [&x, &y], \
+             print «{l[0]@} {l[1]@}»"
+                .to_string(),
+            "5 6\n",
         ),
         (
             "t := type ( p := pub @ mut @ offset 2 i32 ), n := u64 4, \
@@ -15763,6 +15781,52 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             ),
             "true 7\n",
         ));
+        // `&` of a `static` name keeps `static`, so a pointer written with it takes the address.
+        cases.push((
+            format!(
+                "x := static mut i32 5, h := fn () -> i32 ( p := @ static mut i32 &x, p@ = 6, x ), \
+                 {compile}print «{{h()}}»"
+            ),
+            "6\n",
+        ));
+        cases.push((
+            format!(
+                "x := static i32 5, h := fn (p := @ static i32 ?) -> i32 ( p@ ), \
+                 {compile}print «{{h(&x)}}»"
+            ),
+            "5\n",
+        ));
+        cases.push((
+            format!(
+                "x := static mut i32 5, h := fn () -> @ static mut i32 ( &x ), {compile}p := h(), \
+                 print «{{p@}}»"
+            ),
+            "5\n",
+        ));
+        let member = if compile.is_empty() { "" } else { "p.h.compile(), " };
+        cases.push((
+            format!(
+                "p := type ( x := pub mut i32 ?, n := static pub mut i32 7, \
+                 h := pub static fn () -> @ pub static mut i32 ( &n ) ), {member}v := p (1), \
+                 q := v.h(), q@ = 9, print «{{p.n}}»"
+            ),
+            "9\n",
+        ));
+        cases.push((
+            format!(
+                "import file «./identities/array.logos», x := static mut i32 5, \
+                 y := static mut i32 6, h := fn () -> i32 ( l := array (@ static mut i32) \
+                 [&x, &y], l[0]@ * 10 + l[1]@ ), {compile}print «{{h()}}»"
+            ),
+            "56\n",
+        ));
+        cases.push((
+            format!(
+                "x := static mut i32 5, h := fn () -> bool ( p := &x, \
+                 p.type == (@ static mut i32) ), {compile}print «{{h()}}»"
+            ),
+            "true\n",
+        ));
         cases.push((
             format!(
                 "{t4}, x := type v.a.type, s := type ( c := x, d := pub mut u8 ), \
@@ -15882,6 +15946,13 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ),
         ("x := mut i32 7, q := @ offset 4 mut i32 &x, 0".to_string(), unmatched),
         (format!("{t4}, q := @ offset 4 pub mut i32 &v.a, 0"), unmatched),
+        ("x := static mut i32 5, y := mut i32 6, p := mut &x, p = &y, 0".to_string(), unmatched),
+        (
+            "x := static mut i32 5, y := mut i32 6, h := fn () -> i32 ( p := mut &x, p = &y, p@ ), \
+             h.compile(), print «{h()}»"
+                .to_string(),
+            unmatched,
+        ),
         (
             "p := try alloc 1 of offset 4 mut i32 5, q := @ offset 0 mut i32 p, 0".to_string(),
             unmatched,
