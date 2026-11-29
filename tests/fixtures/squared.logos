@@ -8,7 +8,7 @@
 # that is a call, its output the function's.
 sq := fn (a := i32 ?) -> i32 ( a * a ),
 squared := type (
-    a := i32 ?, output_type := type ?, run := static pub fn () -> self.output_type ( sq(self.a) ),
+    a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ),
     parse_rank := static pub (*.parse_rank + 1),
     associativity := static pub left,
     parse := static pub fn (tape := parsing_tape) -> void! (
@@ -22,7 +22,7 @@ squared := type (
 # A binary one: both cells, by name.
 add := fn (a := i32 ?, b := i32 ?) -> i32 ( a + b ),
 plus2 := type (
-    a := i32 ?, b := i32 ?, output_type := type ?, run := static pub fn () -> self.output_type ( add(self.a, self.b) ),
+    a := i32 ?, b := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( add(a, b) ),
     parse_rank := static pub (+.parse_rank),
     associativity := static pub left,
     parse := static pub fn (tape := parsing_tape) -> void! (

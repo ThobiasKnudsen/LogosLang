@@ -533,7 +533,7 @@ pub(crate) unsafe fn record_body_of(id: DyadPtr) -> DyadPtr {
 
 const INSTANCES_FREE_OFF: usize = PAYLOAD_OFF + 32;
 
-/// The `fn` the `free` line declared, over the one value parameter `self`; null where the type
+/// The `fn` the `free` line declared, over the one unnamed value parameter; null where the type
 /// body declares none.
 ///
 /// # Safety

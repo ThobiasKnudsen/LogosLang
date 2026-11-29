@@ -248,7 +248,7 @@ impl<'a> Parser<'a> {
                     let mut scope = ScopeStack::new();
                     scope.push(meta::record_scope_of(h));
                     first.is_some_and(|f| {
-                        scope.resolve_member(self.trie, "lhs").is_ok_and(|r| r.identity == f)
+                        scope.resolve(self.trie, "lhs").is_ok_and(|r| r.identity == f)
                     })
                 }
                 _ => meta::takes_lhs(h),
@@ -279,7 +279,10 @@ impl<'a> Parser<'a> {
 
     /// The one seam every constructor goes through: a reduced dyad passes; a
     /// resolved token yields the name's binding (DESIGN ›The dyad's read
-    /// surface‹); a fresh-name token re-resolves its span for the precise error.
+    /// surface‹); a fresh-name token re-resolves its span for the precise error. A name read
+    /// before its line has built its value is refused here, wherever its cell was lexed
+    /// (›Every name of a scope is seen from anywhere in it; written order counts in four cases
+    /// only‹ [[R372]]).
     pub(crate) fn as_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         match cell {
             c if c.constructed => Ok(c.dyad),
@@ -295,6 +298,12 @@ impl<'a> Parser<'a> {
                 } else {
                     (self.cell_identity(&c), c.binding(self.types))
                 };
+                // SAFETY: `binding` is null or the binding dyad the cell or the resolver gave.
+                if unsafe { crate::binding::unbuilt(self.types, binding) } {
+                    self.cx.pos = c.start;
+                    let spelling = c.spelling().to_string();
+                    return Err(ParseError::Resolve(ResolveError::Unbuilt(spelling)));
+                }
                 // SAFETY: `id` is a resolved dyad from the store.
                 unsafe { self.check_capture(id)? };
                 self.check_made(binding)?;
@@ -1035,7 +1044,7 @@ impl<'a> Parser<'a> {
         let woke = cell.constructed
             && !cell.dyad.is_null()
             && unsafe { dyad::ty(cell.dyad) } == self.types.binding_;
-        // A field read through `self` reaches its place as a path does.
+        // A bare field of the body's value reaches its place as a path does.
         // SAFETY: as above.
         let field = !cell.constructed
             && !cell.dyad.is_null()
@@ -1060,7 +1069,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 (unsafe { b.names(cell.dyad) }, cell.dyad, b.scope)
             } else {
-                let r = match self.cx.scopes.resolve(self.trie, cell.spelling()) {
+                let r = match self.cx.scopes.resolve_written(self.trie, cell.spelling()) {
                     Ok(r) => r,
                     Err(e) => {
                         self.cx.pos = cell.start;
@@ -1282,7 +1291,7 @@ impl<'a> Parser<'a> {
     /// A value made once (`static`, `immediate`) runs at parse, where a name of the
     /// loop or branch around it has no value yet.
     pub(super) fn check_made(&self, binding: DyadPtr) -> Result<(), ParseError> {
-        // A field read through `self` has no binding.
+        // A bare field of the body's value has no binding.
         if self.cx.once_at.is_none() || binding.is_null() {
             return Ok(());
         }
