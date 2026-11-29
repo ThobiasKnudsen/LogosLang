@@ -137,7 +137,7 @@ impl<'a> Parser<'a> {
     pub(super) fn own_field(&self, cell: &Cell, next: Option<DyadPtr>) -> Result<bool, ParseError> {
         let types = self.types;
         let binding = cell.binding(types);
-        if cell.constructed || binding.is_null() || next == Some(types.declare_tok) {
+        if cell.constructed || binding.is_null() || next == Some(types.declare_) {
             return Ok(false);
         }
         let identity = cell.identity(types);
@@ -892,7 +892,7 @@ impl<'a> Parser<'a> {
                 // name of a function or a type is.
                 if let Some(member) = self.file_member(node, name) {
                     let member = member.inspect_err(|_| self.cx.pos = nstart)?;
-                    let callee = self.types.through(member);
+                    let callee = self.stands_for(member, self.types.through(member));
                     let bracket = tape.at(2).filter(|c| c.is_bracket()).copied();
                     let Some(bracket) = bracket.filter(|_| self.is_identity_node(callee)) else {
                         return Ok((member, 0));

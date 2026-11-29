@@ -324,8 +324,8 @@ impl<'a> Parser<'a> {
             return false;
         }
         match side {
-            Some(c) => !c.constructed && self.cell_identity(c) == self.types.declare_tok,
-            None => self.peek_token().is_some_and(|(next, _)| next == self.types.declare_tok),
+            Some(c) => self.is_written_declare(c),
+            None => self.peek_token().is_some_and(|(next, _)| next == self.types.declare_),
         }
     }
 
