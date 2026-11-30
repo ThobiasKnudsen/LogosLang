@@ -71,23 +71,3 @@ type := pub .type (
 
     free := static pub fn () -> void ( )
 )
-
-a := i32 a,
-e := array i32 [0],
-b := type (
-    a := static f64 .a,
-    b := .b ?,
-    c := type (
-        a := static f32 ..a,
-        b := static pub i32 a + i32 .a + i32 ..a + i32 e[0],
-        c := @.c (..a + .a)
-    )
-    d := type (
-        d := c.b
-        import c
-        e := b
-        a := … # would nolonger be an error
-        is_true := fn () -> bool (d == e)
-        probably_false := fn () -> bool (d == .e)
-    )
-)
