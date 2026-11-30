@@ -72,6 +72,21 @@ impl Imports {
             _ => None,
         })
     }
+
+    /// Whether `scope` is a file's section, whose names live for the run: one a `logos` or an
+    /// `import` loaded, or one the start read a carried file into.
+    pub(super) fn is_file_section(&self, types: &crate::Core, scope: DyadPtr) -> bool {
+        self.sections.contains(&scope) || crate::identities::carried::is_section(types, scope)
+    }
+
+    /// Whether `binding` is a name a file declares, whose place the file keeps for the run,
+    /// whatever scope an `import` set its copy in.
+    pub(super) fn is_file_name(&self, types: &crate::Core, binding: DyadPtr) -> bool {
+        // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin.
+        !binding.is_null()
+            && self
+                .is_file_section(types, unsafe { Binding::read(Binding::origin_of(binding)) }.scope)
+    }
 }
 
 /// Each name the lines of a file read into `section` declared, its spelling and its binding there,
@@ -836,13 +851,6 @@ impl<'a> Parser<'a> {
         Ok(unsafe { declared_names(self.types, section) })
     }
 
-    /// Whether `scope` is a file's section, whose names live for the run: one a `logos` or an
-    /// `import` loaded, or one the start read a carried file into.
-    pub(super) fn is_file_section(&self, scope: DyadPtr) -> bool {
-        self.imports.sections.contains(&scope)
-            || crate::identities::carried::is_section(self.types, scope)
-    }
-
     /// Sets where the parse stands each of `names`, a file's, that the gate read lets through: its
     /// `pub` names (›`file «path»` and `url «address»` reach a file; `import` sets its `pub` names
     /// where it stands‹ [[R375]]).
@@ -853,15 +861,14 @@ impl<'a> Parser<'a> {
         self.publish(&pubs)
     }
 
-    /// Pub-only exposure, the ordinary visibility rule: a collision with a name live in the
-    /// importer's scope is the ordinary redeclaration error. Idempotent where an open scope already
-    /// holds the name, or a live name for the same identity. The importer's name is a copy of
-    /// the file's binding record in the importer's scope that holds only its scope and line, so
-    /// an end or a `lex_rank` written anywhere is the name's everywhere
-    /// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+    /// Sets each of `pubs` where the parse stands, as a copy of the file's binding record that holds
+    /// only its scope and line, so an end or a `lex_rank` written anywhere is the name's everywhere;
+    /// one that [`Self::declaring_scopes`] hold already, or a live name for the same identity, is
+    /// not set again (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
     pub(crate) fn publish(&mut self, pubs: &[(String, DyadPtr)]) -> Result<(), ParseError> {
         // A collision is the import's: reported where the import stands.
         let at = self.cx.pos;
+        let here = self.declaring_scopes();
         for (name, exported) in pubs {
             // SAFETY: `exported` is a binding dyad the file's pass built, and every binding the
             // trie or the scopes hand back is one from the store.
@@ -870,8 +877,7 @@ impl<'a> Parser<'a> {
                 let key = Binding::read(*exported).key(name);
                 let held = self.trie.bindings_for_key(&key).is_some_and(|bindings| {
                     bindings.iter().any(|&r| {
-                        self.cx.scopes.is_open(Binding::read(r).scope)
-                            && Binding::origin_of(r) == origin
+                        here.contains(&Binding::read(r).scope) && Binding::origin_of(r) == origin
                     })
                 });
                 let names = |r: DyadPtr| Binding::read(r).names(r);
@@ -879,7 +885,7 @@ impl<'a> Parser<'a> {
                 held || self
                     .cx
                     .scopes
-                    .live_in(self.trie, name, *exported, &self.cx.scopes.open)
+                    .live_in(self.trie, name, *exported, &here)
                     .ok()
                     .flatten()
                     .is_some_and(|r| names(r) == identity)
