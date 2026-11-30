@@ -1203,34 +1203,99 @@ fn a_type_s_size_bytes_is_the_one_its_build_kept() {
     }
 }
 
-/// `size_bytes` is a field `type` declares without `mut`, so only `type`'s own code writes it
-/// (›Fields start writable by the type's own code‹ [[R126]]): a program's write is refused. In
-/// another type's parse, `tape[0].size_bytes` is that type's own field, which the parse fills once
-/// `tape[0]` is a node of it, as `type`'s parse fills a type's.
+/// `size_bytes` and `align_bytes` are fields `type` declares without `mut`, so only `type`'s own
+/// code writes them (›Fields start writable by the type's own code‹ [[R126]]): a program's write is
+/// refused. In another type's parse, `tape[0].size_bytes` is that type's own field, which the parse
+/// fills once `tape[0]` is a node of it, as `type`'s parse fills a type's.
 #[test]
-fn only_type_s_own_code_writes_a_type_s_size_bytes() {
-    for src in ["pt := mut type ( a := pub i32 ? ), pt.size_bytes = 16", "i32.size_bytes = 8"] {
-        let (code, _, stderr) = run_line(src);
-        assert!(code != Some(0) && stderr.contains("error:"), "{src}: stderr: {stderr}");
+fn only_type_s_own_code_writes_a_type_s_size_bytes_and_align_bytes() {
+    for field in ["size_bytes", "align_bytes"] {
+        for src in [
+            format!("pt := mut type ( a := pub i32 ? ), pt.{field} = 16"),
+            format!("i32.{field} = 8"),
+        ] {
+            let (code, _, stderr) = run_line(&src);
+            assert!(code != Some(0) && stderr.contains("error:"), "{src}: stderr: {stderr}");
+        }
+        let maker = |declared: &str| {
+            format!(
+                "mk := type ( {declared}parse_rank := static pub fn.parse_rank, \
+                 associativity := static pub right, parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape[0].type = mk, tape[0].{field} = u64 16, tape.is_constructed[0] = true ) ), x := mk"
+            )
+        };
+        let src = format!("{}, 1", maker(""));
+        let (code, _, stderr) = run_line(&src);
+        let message = format!("no field `{field}` is declared above in the type body");
+        assert!(code != Some(0) && stderr.contains(&message), "{src}: stderr: {stderr}");
+        for (tail, printed) in [
+            (format!("print «{{x.{field}}} {{mk.{field}}}»"), "16 8\n"),
+            (format!("f := fn () -> u64 ( x.{field} + mk.{field} ), f.compile(), f()"), "24\n"),
+        ] {
+            let src = format!("{}, {tail}", maker(&format!("{field} := pub u64 ?, ")));
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+        }
     }
-    let maker = |declared: &str| {
-        format!(
-            "mk := type ( {declared}parse_rank := static pub fn.parse_rank, \
-             associativity := static pub right, parse := static pub fn (tape := parsing_tape) -> void! ( \
-             tape[0].type = mk, tape[0].size_bytes = u64 16, tape.is_constructed[0] = true ) ), x := mk"
-        )
-    };
-    let src = format!("{}, 1", maker(""));
-    let (code, _, stderr) = run_line(&src);
-    let message = "no field `size_bytes` is declared above in the type body";
-    assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+}
+
+/// Every type keeps its alignment as `align_bytes`, a `u64` beside `size_bytes`, as C aligns it: a
+/// number at its width, a pointer, a type and a pair of `i64`s at 8, a record or a union at its
+/// widest field, and a type with no bytes at 1. It is read by the type's name, through a
+/// parameter and on a parse's tape, and a compiled `fn` reads it too (›`.size_bytes` is a `u64`,
+/// and `.align_bytes` is a field beside it‹ [[R282]], ›Foreign code is a declaration, and the C
+/// ABI is the common language‹ [[R186]]).
+#[test]
+fn every_type_answers_its_align_bytes_as_c_aligns_it() {
+    let types = "h := type ( a := pub u8 ?, b := pub u16 ? ), o := type ( c := pub u8 ?, d := pub h ? ), \
+                 pt := type ( a := pub u8 ?, b := pub f64 ? ), e := type ( ), \
+                 num := type union ( i := mut i32, f := mut f64 ), u := type union ( a := mut u8, b := mut i8 )";
     for (tail, printed) in [
-        ("print «{x.size_bytes} {mk.size_bytes}»", "16 8\n"),
-        ("f := fn () -> u64 ( x.size_bytes + mk.size_bytes ), f.compile(), f()", "24\n"),
+        (
+            "print «{u8.align_bytes} {i16.align_bytes} {i32.align_bytes} {f32.align_bytes} \
+             {i64.align_bytes} {f64.align_bytes}»"
+                .to_string(),
+            "1 2 4 4 8 8\n",
+        ),
+        (
+            "print «{bool.align_bytes} {direction.align_bytes} {(@u8).align_bytes} \
+             {(mut i32).align_bytes}»"
+                .into(),
+            "4 4 8 4\n",
+        ),
+        (
+            "print «{type.align_bytes} {dyad.align_bytes} {string.align_bytes} \
+             {rational_number.align_bytes}»"
+                .into(),
+            "8 8 8 8\n",
+        ),
+        ("print «{h.align_bytes} {o.align_bytes} {pt.align_bytes} {e.align_bytes}»".into(), "2 2 8 1\n"),
+        ("print «{num.align_bytes} {u.align_bytes} {i32!.align_bytes}»".into(), "8 1 8\n"),
+        ("print «{void.align_bytes} {(==).align_bytes}»".into(), "1 1\n"),
+        ("g := fn (t := type ?) -> u64 ( t.align_bytes ), print «{g(o)} {g(f64)}»".into(), "2 8\n"),
+        (
+            "f := fn () -> u64 ( pt.align_bytes + o.align_bytes + num.align_bytes + (@u8).align_bytes ), \
+             f.compile(), f()"
+                .into(),
+            "26\n",
+        ),
+        (format!("{}, c := type ch o", tape_reader("print «{tape[1].align_bytes}»")), "2\n"),
     ] {
-        let src = format!("{}, {tail}", maker("size_bytes := pub u64 ?, "));
+        let src = format!("{types}, {tail}");
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    let mints = "import file «./identities/array.logos», \
+                 m := type ( a := pub u8 ?, k := pub hashmap i32 -> i32 ? ), \
+                 print «{(array i32).align_bytes} {m.align_bytes}»";
+    let (code, stdout, stderr) = run_line(mints);
+    assert_eq!((code, stdout.as_str()), (Some(0), "8 8\n"), "{mints}: stderr: {stderr}");
+    for (src, message) in [
+        ("print «{fn.align_bytes}»", "this read does not fit the node's type"),
+        ("x := i32 5, x.align_bytes", "this value's type has no field `align_bytes`"),
+    ] {
+        let (code, _, stderr) = run_line(src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
     }
 }
 
@@ -1810,6 +1875,7 @@ fn a_parse_that_stamps_a_chosen_type_refuses_what_that_type_cannot_take() {
         (format!("{}, x := i32 4, q x", stamp("3")), "`tape[0].type = T` takes a type"),
         (format!("{}, x := i32 4, q x", stamp("i32")), "and of no other type yet"),
         (format!("{}, q 1", stamp("type, tape[0].size_bytes = 4")), "has no field `size_bytes`"),
+        (format!("{}, q 1", stamp("type, tape[0].align_bytes = 4")), "has no field `align_bytes`"),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");

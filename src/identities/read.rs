@@ -378,17 +378,17 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
 }
 
 /// The byte a place of `t` starts at a multiple of, as C aligns it (›Foreign code is a
-/// declaration, and the C ABI is the common language‹ [[R186]]): a number its own width, a
-/// record the alignment its layout kept, and every other place, a pair of `i64`s or an
-/// eight-byte box, eight.
+/// declaration, and the C ABI is the common language‹ [[R186]]): the `align_bytes` the type
+/// keeps where the place holds the type's own bytes, and eight where it holds an address.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_align(types: &Core, t: DyadPtr) -> usize {
     match place_layout(types, t) {
-        Some((Read::Scalar(nt), _)) => nt.bytes(),
-        Some((Read::Aggregate, _)) => type_under(types, t).map_or(8, |t| meta::record_align_of(t)),
-        _ => 8,
+        None | Some((Read::Container(_) | Read::Behind(_), _)) => 8,
+        Some(_) => {
+            type_under(types, t).and_then(|t| meta::align_bytes_of(t)).map_or(8, |a| a as usize)
+        }
     }
 }
 
