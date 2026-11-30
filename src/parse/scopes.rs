@@ -653,22 +653,28 @@ impl ScopeStack {
         self.journal.len()
     }
 
-    /// The names of scopes still open that a `move` or `free` ended since `mark` are live again,
-    /// as rollback leaves them, and stay in the journal and the pending endpoints: the next arm
-    /// of an `if` starts from the names as they stood when the `if` began (›A binding is live
-    /// while its scope is open and it is not dead; it carries a range‹ [[R337]]). Returns each
-    /// such name once, with the node that ended it.
+    /// The names of scopes still open, and the names `file_name` says a file declares, that a
+    /// `move` or `free` ended since `mark` are live again, as rollback leaves them, and stay in
+    /// the journal and the pending endpoints: the next arm of an `if` starts from the names as
+    /// they stood when the `if` began (›A binding is live while its scope is open and it is not
+    /// dead; it carries a range‹ [[R337]]). Returns each such name once, with the node that ended
+    /// it.
     ///
     /// # Safety
     /// Every journalled binding must be a binding dyad from the store.
-    pub unsafe fn undo_ends(&mut self, mark: usize) -> Vec<(DyadPtr, DyadPtr)> {
+    pub unsafe fn undo_ends(
+        &mut self,
+        mark: usize,
+        file_name: impl Fn(DyadPtr) -> bool,
+    ) -> Vec<(DyadPtr, DyadPtr)> {
         let mut undone: Vec<(DyadPtr, DyadPtr)> = Vec::new();
         for act in self.journal[mark..].iter().rev() {
             let &Journal::Ended { binding, prev_end } = act else {
                 continue;
             };
+            // A file's name outlives the scope its copy stands in: stand-in for #692.
             // SAFETY: the caller's contract.
-            if !self.is_open(unsafe { Binding::read(binding).scope }) {
+            if !self.is_open(unsafe { Binding::read(binding).scope }) && !file_name(binding) {
                 continue;
             }
             // SAFETY: as above.

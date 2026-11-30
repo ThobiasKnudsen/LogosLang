@@ -343,6 +343,128 @@ fn a_call_uses_a_name_an_import_in_the_callees_body_set() {
     assert_eq!(line(&format!("{body}, print «{{g()}}», g.compile(), g()")), "7\n7");
 }
 
+/// ›Reading a place before its first write is refused at parse‹ [[R104]]
+#[test]
+fn a_write_after_an_inner_import_fills_a_files_name_for_no_scope_further_out() {
+    let unfilled = "import file «tests/fixtures/unfilled.logos»";
+    for (program, at) in [
+        (format!("{unfilled}, g := fn () -> void ( {unfilled}, x = 5 ), print «{{x}}»"), "1:129"),
+        (
+            format!(
+                "{unfilled}, g := fn () -> void ( {unfilled}, x = 5 ), g.compile(), print «{{x}}»"
+            ),
+            "1:142",
+        ),
+        (format!("{unfilled}, g := fn () -> i32 ( {unfilled}, x = 5, x ), print «{{x}}»"), "1:118"),
+        (
+            format!(
+                "{unfilled}, c := mut i32 2, if c == 1 ( {unfilled}, x = 5 ) else ( print «no» ), \
+                 print «{{x}}»"
+            ),
+            "1:156",
+        ),
+        (format!("{unfilled}, for i in 0..0 ( {unfilled}, x = 5 ), print «{{x}}»"), "1:124"),
+        (format!("{unfilled}, while false ( {unfilled}, x = 5 ), print «{{x}}»"), "1:122"),
+        (
+            format!(
+                "{unfilled}, t := type ( k := pub static fn () -> void ( {unfilled}, x = 5 ) ), \
+                 print «{{x}}»"
+            ),
+            "1:154",
+        ),
+        (format!("{unfilled}, ( {unfilled}, x = 5 ), print «{{x}}»"), "1:110"),
+    ] {
+        let (code, _, stderr) = run_line(&program);
+        assert_eq!(code, Some(1), "{program}: stderr: {stderr}");
+        let unread = format!("{at}: error: `x` is read before it is written");
+        assert!(stderr.contains(&unread), "{program}: {stderr}");
+    }
+    let (echoes, stderr) =
+        repl(format!("{unfilled}\n( {unfilled}, x = 5, nope )\nprint «{{x}}»\n"));
+    assert!(stderr.contains("error: unknown name `nope`"), "{stderr}");
+    assert!(stderr.contains("1:9: error: `x` is read before it is written"), "{stderr}");
+    assert!(echoes.is_empty(), "{echoes:?}");
+    for (program, shown) in [
+        (format!("{unfilled}, x = 5, print «{{x}}»"), "5"),
+        (format!("( {unfilled}, x = 5, print «{{x}}» )"), "5"),
+        (
+            format!(
+                "g := fn () -> i32 ( {unfilled}, x = 5, x ), print «{{g()}}», g.compile(), g()"
+            ),
+            "5\n5",
+        ),
+    ] {
+        assert_eq!(line(&program), shown, "{program}");
+    }
+}
+
+/// ›A binding is live while its scope is open and it is not dead; it carries a range‹ [[R337]]
+#[test]
+fn a_name_an_arm_ends_through_its_own_import_is_live_in_the_other_arms() {
+    let owning = "import file «tests/fixtures/owning_pub.logos»";
+    let held = "import file «tests/fixtures/held.logos»";
+    let ends = format!("if c == 1 ( {owning}, free p )");
+    for (program, shown) in [
+        (format!("{owning}, c := mut i32 2, {ends} else ( print «{{p@}}» ), print «done»"), "7\ndone"),
+        (
+            format!(
+                "{owning}, c := mut i32 2, if c == 1 ( print «{{p@}}» ) else ( {owning}, free p ), \
+                 print «done»"
+            ),
+            "done",
+        ),
+        (
+            format!(
+                "{owning}, c := mut i32 2, y := mut i32 0, if c == 1 ( {owning}, x := move p, \
+                 y = x@ ) else ( y = p@ ), print «{{y}}»"
+            ),
+            "7",
+        ),
+        (
+            format!(
+                "{owning}, c := mut i32 2, {ends} else if c == 2 ( print «{{p@}}» ) else ( print \
+                 «no» ), print «done»"
+            ),
+            "7\ndone",
+        ),
+        (
+            format!(
+                "{owning}, g := fn () -> i32 ( p@ ), g.compile(), c := mut i32 2, {ends} else ( \
+                 print «{{g()}}» ), print «done»"
+            ),
+            "7\ndone",
+        ),
+        (
+            format!("c := mut i32 2, {ends} else ( {owning}, print «{{p@}}» ), print «done»"),
+            "7\ndone",
+        ),
+        (
+            format!(
+                "{held}, c := mut i32 2, if c == 1 ( {held}, free h ) else ( free h ), print «done»"
+            ),
+            "freed 9\ndone",
+        ),
+        (
+            format!(
+                "{held}, c := mut i32 2, if c == 1 ( ( {held}, free h ) ) else ( print «{{h.n}}» ), \
+                 print «done»"
+            ),
+            "9\nfreed 9\ndone",
+        ),
+    ] {
+        assert_eq!(line(&program), shown, "{program}");
+    }
+    let after =
+        format!("{owning}, c := mut i32 2, {ends} else ( print «{{p@}}» ), print «done», p@");
+    let (code, _, stderr) = run_line(&after);
+    assert_eq!(code, Some(1), "{after}: stderr: {stderr}");
+    assert!(stderr.contains("1:169: error: `p` is dead here"), "{after}: {stderr}");
+    let (echoes, stderr) =
+        repl(format!("{owning}\nc := mut i32 2\n{ends} else ( print «{{p@}}» )\n"));
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(echoes, ["7"], "{echoes:?}");
+}
+
 #[test]
 fn a_bare_path_after_import_is_refused_and_named() {
     let (code, _, stderr) = run_line("import tests/fixtures/lib_pub.logos, double(21)");

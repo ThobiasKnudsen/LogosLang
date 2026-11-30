@@ -72,6 +72,14 @@ impl Imports {
             _ => None,
         })
     }
+
+    /// Whether `binding` is a name a file declares, whose place the file keeps for the run,
+    /// whatever scope an `import` set its copy in.
+    pub(super) fn is_file_name(&self, binding: DyadPtr) -> bool {
+        // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin.
+        !binding.is_null()
+            && self.sections.contains(&unsafe { Binding::read(Binding::origin_of(binding)) }.scope)
+    }
 }
 
 /// A file a `file «…»` reached: its node, the path as written and where it is on this computer.
