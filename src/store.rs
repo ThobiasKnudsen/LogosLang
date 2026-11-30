@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use crate::binding::Binding;
 use crate::compile::Artifact;
 use crate::dyad::{Dyad, DyadPtr};
+use crate::identities::type_mint::KeyPart;
 use crate::parse::{HeldLine, ParsingTape};
 
 /// One span reserved up front and never grown, so a bump never moves what came
@@ -84,7 +85,7 @@ pub struct Store {
     live_jumps: u32,
     /// The mints made before `type_mint` stands to keep them, each after its former and its
     /// key: stand-in for #466.
-    early_mints: Vec<(DyadPtr, Box<[DyadPtr]>, DyadPtr)>,
+    early_mints: Vec<(DyadPtr, Box<[KeyPart]>, DyadPtr)>,
     /// The frame chunk a runtime made for one call into Logos left for the next such runtime.
     frame_chunk: Option<Box<[u8]>>,
     /// The tapes a body lexed once and keeps for the run, each behind the node that holds it.
@@ -288,16 +289,16 @@ impl Store {
     }
 
     /// The mint made under `former` and `key` before `type_mint` stood.
-    pub(crate) fn early_mint(&self, former: DyadPtr, key: &[DyadPtr]) -> Option<DyadPtr> {
+    pub(crate) fn early_mint(&self, former: DyadPtr, key: &[KeyPart]) -> Option<DyadPtr> {
         self.early_mints.iter().find(|(f, k, _)| *f == former && **k == *key).map(|&(_, _, m)| m)
     }
 
-    pub(crate) fn note_early_mint(&mut self, former: DyadPtr, key: &[DyadPtr], mint: DyadPtr) {
+    pub(crate) fn note_early_mint(&mut self, former: DyadPtr, key: &[KeyPart], mint: DyadPtr) {
         self.early_mints.push((former, key.into(), mint));
     }
 
     /// Every early mint with its former and key, for `type_mint` to keep from here on.
-    pub(crate) fn take_early_mints(&mut self) -> Vec<(DyadPtr, Box<[DyadPtr]>, DyadPtr)> {
+    pub(crate) fn take_early_mints(&mut self) -> Vec<(DyadPtr, Box<[KeyPart]>, DyadPtr)> {
         std::mem::take(&mut self.early_mints)
     }
 

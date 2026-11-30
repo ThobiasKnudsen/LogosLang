@@ -463,7 +463,7 @@ fn parses_an_empty_record() {
         assert!(!meta::record_scope_of(node).is_null());
         assert!(array::items(meta::record_fields_of(node)).is_empty());
         assert_eq!(meta::record_size_of(node), 0);
-        assert_eq!(meta::record_align_of(node), 1);
+        assert_eq!(meta::align_bytes_of(node), Some(1));
     }
 }
 
@@ -484,7 +484,7 @@ fn parses_a_record_with_typed_fields() {
         let fields = array::items(meta::record_fields_of(node));
         assert_eq!(fields.len(), 2);
         assert_eq!(meta::record_size_of(node), 8); // two i32s, each at its alignment
-        assert_eq!(meta::record_align_of(node), 4);
+        assert_eq!(meta::align_bytes_of(node), Some(4));
         (meta::record_scope_of(node), fields[0], fields[1])
     };
     unsafe {
@@ -533,6 +533,43 @@ fn every_type_keeps_its_size_bytes_where_it_is_built() {
         meta::keep_size_bytes(pt, 24);
         assert_eq!(meta::record_size_of(pt), 24);
         assert_eq!(read::place_layout(&core, pt).map(|(_, width)| width), Some(24));
+    }
+}
+
+/// Every type keeps its `align_bytes` beside its `size_bytes`, written where the type is built,
+/// and a place of the type is aligned at what the record keeps (›`.size_bytes` is a `u64`, and
+/// `.align_bytes` is a field beside it‹ [[R282]]).
+#[test]
+fn every_type_keeps_its_align_bytes_where_it_is_built() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+
+    let pt = {
+        let mut p =
+            Parser::new("type (a := u8 ?, b := f64 ?)", &mut store, &mut trie, &core, scopes);
+        p.parse_expression().unwrap()
+    };
+    // SAFETY: each node is a type node of `core` or the record type just parsed, no value of
+    // which is laid out.
+    unsafe {
+        for (t, align) in [
+            (core.numtypes[NumType::U8 as usize], Some(1)),
+            (core.i32_, Some(4)),
+            (core.bool_, Some(4)),
+            (core.void_, Some(1)),
+            (core.rational, Some(8)),
+            (core.type_, Some(8)),
+            (core.dyad_, Some(8)),
+            (core.string_, Some(8)),
+            (core.eq, Some(1)),
+            (core.if_, None),
+            (pt, Some(8)),
+        ] {
+            assert_eq!(meta::align_bytes_of(t), align);
+        }
+        meta::keep_align_bytes(pt, 16);
+        assert_eq!(read::place_align(&core, pt), 16);
     }
 }
 
@@ -938,6 +975,22 @@ fn a_result_type_a_relation_marks_is_laid_out_as_the_type_it_marks() {
         assert_eq!(read::place_layout(&core, marked), read::place_layout(&core, core.i32_));
         assert_eq!(read::carry_of(&core, marked), read::carry_of(&core, core.i32_));
     }
+}
+
+/// An `offset` made before `type_mint` stands, as a field in its own file would make one, is
+/// one instance per byte, and `type_mint` keeps it from then on, as it keeps every early mint.
+/// The bytes are ones no carried file lays a field at, so none is kept before.
+#[test]
+fn an_offset_made_before_type_mint_stands_is_kept_once_it_stands() {
+    let (mut store, _trie, mut core) = new_core();
+    let members = core.type_mint;
+    core.type_mint = type_mint::Members::unread();
+    let early = gate::offset(&mut store, &core, 1_000_003);
+    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
+    assert_ne!(gate::offset(&mut store, &core, 1_000_007), early);
+    core.type_mint = members;
+    type_mint::keep_early(&mut store, &core);
+    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
 }
 
 #[test]
@@ -3909,10 +3962,11 @@ fn a_members_gates_are_one_gate_node_in_its_type_however_they_are_written() {
         let [v, w, u] = ["v", "w", "u"].map(|name| fields.resolve(&trie, name).unwrap().binding);
         assert_eq!(Binding::gated(a), Binding::gated(b));
         assert_ne!(Binding::gated(a), Binding::gated(z));
-        assert_eq!(word_of_name(&core, v), word_of_name(&core, w));
+        // Fields lie at their own bytes, so only their words are one set.
+        assert_eq!(set_of(word_of_name(&core, v)), set_of(word_of_name(&core, w)));
         assert_eq!(dyad::ty(Binding::gated(a)), dyad::ty(Binding::gated(b)));
-        // No gate word is no gate node.
-        assert!(!is_node(word_of_name(&core, u)));
+        // A field with no attribute word written holds the `offset` its holder gave it alone.
+        assert_eq!(set_of(word_of_name(&core, u)), [core.offset]);
         // Gating a gated type gives the node of the joined set over the type under it.
         use crate::identities::gate::{gated, of_words, over};
         let mut_ = of_words(&mut store, &core, &[core.mut_]);
