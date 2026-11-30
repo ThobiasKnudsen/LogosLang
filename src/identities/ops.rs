@@ -51,6 +51,7 @@ pub struct OpLeaves {
     pub(crate) scope_: DyadPtr,
     pub(crate) declare_: DyadPtr,
     pub(crate) compile_: DyadPtr,
+    pub(crate) contents_key_: DyadPtr,
     pub(crate) alloc_: DyadPtr,
     /// Every owning pointer's stored destructor.
     pub(crate) teardown_: DyadPtr,
@@ -377,6 +378,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> OpLeaves {
         scope_: std::ptr::null_mut(),
         declare_: std::ptr::null_mut(),
         compile_: std::ptr::null_mut(),
+        contents_key_: std::ptr::null_mut(),
         alloc_: std::ptr::null_mut(),
         held_free_: std::ptr::null_mut(),
         instance_free_: std::ptr::null_mut(),

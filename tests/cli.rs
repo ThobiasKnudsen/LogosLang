@@ -1183,6 +1183,167 @@ fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
     }
 }
 
+/// A Logos parse keeps the type it builds in `type_mint` under the key the seed reads from its
+/// body, walked from the place the parse starts at, `type_mint.contents_key(at, tape[1])`: from
+/// the parse's own first step, `type_mint.step(0, ch)`, equal contents are one type and the seed's
+/// own `type ( … )` keeps a place of its own; from `type_mint.step(0, type)` they reach the seed's
+/// place, whatever comments stand between the lines. A writable `static`, a float, a function
+/// written in the body, a field the seed's body refuses, as `x := mut type i32`, or a read that
+/// now holds another value give a new one (›Every type is minted by its contents through
+/// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]);
+/// stand-in for #668.
+#[test]
+fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
+    let parse_from = |start: &str| {
+        word(
+            "ch",
+            &format!(
+                "tape[0].type = type, k := type_mint.contents_key(type_mint.step(0, {start}), \
+                 tape[1]), found := type type_mint.kept(k), \
+                 if found != ? ( print «found», tape[0] = found ) \
+                 else ( print «new», type_mint.keep(k, tape[0]) ), \
+                 tape.is_constructed[0] = true, tape.remove(1)"
+            ),
+        )
+    };
+    let (ch, cs) = (parse_from("ch"), parse_from("type"));
+    let pair = "x := pub i32 ?, y := pub i32 ?";
+    let counted = "n := static pub i32 m, x := pub i32 ?";
+    let counter = "n := static mut i32 0, x := pub i32 ?";
+    let one = "f := static fn () -> i32 ( 1 )";
+    let commented = |lines: &str| format!("(\n# a comment line\n{lines}\n)");
+    let (x, xy) = (commented("x := pub i32 ?"), commented("x := pub i32 ?,\ny := pub i8 ?"));
+    let starts = "a := ch ( x := mut type i32 ), b := ch ( x := mut type i64 )";
+    for (src, want) in [
+        (
+            format!("{ch}, a := ch ( {pair} ), b := ch ( {pair} ), c := ch ( x := pub i64 ? ), 0"),
+            "new found new 0",
+        ),
+        (format!("{ch}, a := ch ( x := pub i32 ? ), b := ch ( x := pub i32 ? ), 0"), "new found 0"),
+        (format!("{ch}, a := ch ( x := pub i32 ? ), b := ch ( y := pub i32 ? ), 0"), "new new 0"),
+        (format!("{ch}, a := ch ( {counter} ), b := ch ( {counter} ), 0"), "new new 0"),
+        (
+            format!("{ch}, {starts}, c := ch ( x := mut type ? ), d := ch ( x := mut type ? ), 0"),
+            "new new new found 0",
+        ),
+        (
+            format!(
+                "{ch}, pt := type ( {pair} ), a := ch ( {pair} ), b := ch ( {pair} ), \
+                 c := type ( {pair} ), print «{{a == pt}} {{a == b}} {{c == pt}} {{c.size_bytes}}»"
+            ),
+            "new found false true true 8",
+        ),
+        (
+            format!(
+                "{ch}, a := ch ( x := pub i32 ? ), pt := type ( x := pub i32 ? ), \
+                 print «{{pt.size_bytes}} {{a == pt}}»"
+            ),
+            "new 4 false",
+        ),
+        (
+            format!(
+                "{cs}, pt := type ( x := pub i32 ), a := ch ( x := pub i32 ), \
+                 b := ch ( x := pub i32 ? ), c := ch ( x := pub i64 ), 0"
+            ),
+            "found found new 0",
+        ),
+        (
+            format!(
+                "{cs}, pt := type {x}, a := ch {x}, b := ch ( x := pub i32 ? ), c := ch {xy}, \
+                 d := ch ( x := pub i32 ?, y := pub i8 ? ), 0"
+            ),
+            "found found new found 0",
+        ),
+        (
+            format!(
+                "m := mut i32 1, {ch}, a := ch ( {counted} ), m = 2, b := ch ( {counted} ), \
+                 m = 1, c := ch ( {counted} ), 0"
+            ),
+            "new new found 0",
+        ),
+        (
+            format!(
+                "{cs}, pt := type ( {pair} ), a := ch ( {pair} ), v := a (3, 4), \
+                 print «{{v.y}} {{a.size_bytes}}»"
+            ),
+            "found 4 8",
+        ),
+        (
+            format!(
+                "{cs}, pt := type ( size := pub u64 3, {pair} ), a := ch ( size := pub u64 3, \
+                 {pair} ), b := ch ( size := pub u64 4, {pair} ), 0"
+            ),
+            "found new 0",
+        ),
+        (
+            format!(
+                "{cs}, pt := type ( k := static pub i32 5 ), a := ch ( k := static pub i32 5 ), \
+                 b := ch ( k := static pub i32 6 ), print «{{a.k}}»"
+            ),
+            "found new 5",
+        ),
+        (
+            format!(
+                "{ch}, a := ch ( k := static f64 1.5 ), b := ch ( k := static f64 1.5 ), \
+                 c := ch ( {one} ), d := ch ( {one} ), 0"
+            ),
+            "new new new new 0",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        let printed = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!((code, printed.as_str()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+    // The parse runs where the function's body is parsed, before either tier runs it.
+    for (first, second, seen) in [
+        ("x := pub i32 ?", "x := pub i32 ?", "new found"),
+        ("x := mut type i32", "x := mut type i64", "new new"),
+    ] {
+        for compiled in ["", "g.compile(), h.compile(), "] {
+            let src = format!(
+                "{ch}, g := fn () -> bool ( a := ch ( {first} ), a.type == type ), \
+                 h := fn () -> bool ( b := ch ( {second} ), b.type == type ), \
+                 {compiled}print «{{g()}} {{h()}}»"
+            );
+            let (code, stdout, stderr) = run_line(&src);
+            let printed = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+            let want = format!("{seen} true true");
+            assert_eq!((code, printed.as_str()), (Some(0), want.as_str()), "{src}: {stderr}");
+        }
+    }
+    for (src, want) in [
+        (
+            word(
+                "ch",
+                "k := type_mint.contents_key(0, 5), tape.is_constructed[0] = true, tape.remove(1)",
+            ),
+            "takes the place its key starts from and one read of a node the tape holds",
+        ),
+        (
+            word(
+                "ch",
+                "k := type_mint.contents_key(tape[1]), tape.is_constructed[0] = true, \
+                 tape.remove(1)",
+            ),
+            "takes the place its key starts from and one read of a node the tape holds",
+        ),
+        (
+            format!(
+                "{}, a := ch 5, 0",
+                word(
+                    "ch",
+                    "k := type_mint.contents_key(0, tape[1]), tape.is_constructed[0] = true, \
+                     tape.remove(1)"
+                )
+            ),
+            "this node is not a scope",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
 /// `dyad type X` and `dyad (type X)` are X as a value, no new node, so a name holds X itself and
 /// no second type is made (›`dyad (T, v)` makes a new node of `T` holding `v` each time its line
 /// runs‹ [[R371]]).
