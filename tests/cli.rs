@@ -476,6 +476,43 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
     );
 }
 
+/// Every type keeps the four fields identities/type.logos declares first, read through the type
+/// where `type`'s line for each lays it in the type's record: a type the seed builds holds no list
+/// and no `origin` yet, and a parse that makes a type with `tape[0].type = type` writes its own
+/// (›A dependency cycle among core identities is broken with native versions first‹ [[R16]], ›A
+/// scope lays out its declarations; a use reaches the offset through its binding‹ [[R294]]).
+#[test]
+fn a_type_s_first_four_fields_are_read_and_written_in_its_record() {
+    let mk = "mk := type ( associativity := static pub right, \
+              parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = type, \
+              tape[0].size_bytes = 12, tape[0].origin = i32, tape.is_constructed[0] = true ) ), \
+              t := type mk";
+    for (src, printed) in [
+        (
+            "print «{i32.origin == ?} {i32.static_fields == ?} {type.dynamic_fields == ?}»".into(),
+            "true true true",
+        ),
+        ("f := fn () -> bool ( i32.origin == ? ), f.compile(), f()".into(), "true"),
+        (
+            format!("{mk}, print «{{t.size_bytes}} {{t.origin == i32}} {{t.dynamic_fields == ?}}»"),
+            "12 true true",
+        ),
+        (format!("{mk}, f := fn () -> u64 ( t.size_bytes ), f.compile(), f()"), "12"),
+    ] {
+        let out = logos().arg(&src).output().unwrap();
+        assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), printed, "{src}");
+    }
+    // A field `type` does not declare is refused when the parse writes it.
+    let src = mk.replace("tape[0].origin = i32", "tape[0].nope = 1") + ", 0";
+    let out = logos().arg(&src).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("has no field `nope`"),
+        "{src}: stderr: {stderr}"
+    );
+}
+
 /// `ch`, a type whose parse runs `body` and then takes what stands right of it off the tape.
 fn tape_reader(body: &str) -> String {
     format!(
@@ -1109,7 +1146,7 @@ fn a_parse_that_stamps_a_chosen_type_refuses_what_that_type_cannot_take() {
         (format!("{narrow}, x := i64 4, q x"), "these types do not match"),
         (format!("{}, x := i32 4, q x", stamp("3")), "`tape[0].type = T` takes a type"),
         (format!("{}, x := i32 4, q x", stamp("i32")), "and of no other type yet"),
-        (format!("{}, q 1", stamp("type, tape[0].size_bytes = 4")), "has no field `size_bytes`"),
+        (format!("{}, q 1", stamp("type, tape[0].size = 4")), "has no field `size`"),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");

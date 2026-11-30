@@ -149,6 +149,28 @@ const fn type_field_at(name: &str) -> usize {
     panic!("no field of `TYPE_FIELDS` is spelled so")
 }
 
+/// The field of `type` spelled `name`, read by [`TYPE_FIELDS`], the native version of
+/// identities/type.logos's lines for them: what it holds, and where it lies in every type's record
+/// (›A scope lays out its declarations; a use reaches the offset through its binding‹ [[R294]]).
+pub(crate) fn type_field(name: &str) -> Option<(TypeField, usize)> {
+    let k = TYPE_FIELDS.iter().position(|&(spelled, _)| spelled == name)?;
+    Some((TYPE_FIELDS[k].1, type_field_offset(k)))
+}
+
+/// The word the field of `type` at `at` holds in the record of `id`.
+///
+/// # Safety
+/// `id` must carry a record; `at` must be an offset [`type_field`] gave.
+pub(crate) unsafe fn type_field_word(id: DyadPtr, at: usize) -> u64 {
+    std::ptr::read_unaligned(dyad::head(id).add(at) as *const u64)
+}
+
+/// # Safety
+/// As [`type_field_word`], the record one no value of which is laid out yet.
+pub(crate) unsafe fn put_type_field_word(id: DyadPtr, at: usize, word: u64) {
+    std::ptr::write_unaligned(dyad::head(id).add(at) as *mut u64, word);
+}
+
 /// Where [`TYPE_FIELDS`] end, and the seed's own words begin.
 const TYPE_FIELDS_END: usize = {
     let last = TYPE_FIELDS.len() - 1;
@@ -177,7 +199,7 @@ const PLACE_OFF: usize = HANDS_ON_LINES_OFF + 1;
 pub(crate) const PAYLOAD_OFF: usize = PLACE_OFF + WORD;
 
 /// The `size_bytes` of a type the seed holds no value of, a parse-only lexeme.
-const NO_SIZE: u64 = u64::MAX;
+pub(crate) const NO_SIZE: u64 = u64::MAX;
 
 /// The one parse_rank axis. Higher binds tighter. A constructor at or above `OPEN`
 /// runs at discovery, one below at the segment boundary, highest first, associativity
