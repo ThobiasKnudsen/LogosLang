@@ -2042,7 +2042,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `value` must be a dyad from the store; `root` null or a binding dyad.
-    unsafe fn known_node(&self, value: DyadPtr, root: DyadPtr) -> Option<DyadPtr> {
+    pub(super) unsafe fn known_node(&self, value: DyadPtr, root: DyadPtr) -> Option<DyadPtr> {
         use crate::identities::{declare, read};
         let types = self.types;
         if !root.is_null() {

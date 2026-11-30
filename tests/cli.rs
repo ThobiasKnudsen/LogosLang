@@ -8550,6 +8550,39 @@ fn a_type_compares_with_a_one_node_piece_of_tape_by_the_identity_it_names() {
     assert!(stderr.contains("this piece holds 3"), "stderr: {stderr}");
 }
 
+/// ›Reading a path runs nothing‹ [[R273]]: a node reached by path is the node itself, so `dyad`
+/// over a body line in a parse, or over a node a name's `:start` reaches, holds a new copy of it,
+/// whose fields and `.type` are the node's. A line reading a `dyad` name is parsed when it runs, so
+/// a `fn` doing so stays interpreted; one that only makes the copy compiles.
+#[test]
+fn dyad_over_a_node_reached_by_path_holds_a_copy_of_the_node() {
+    let each = "for k in 0..tape[1].dyads.size ( f := dyad tape[1].dyads[k], \
+                print «{f.rhs.type} {f.lhs:name} {f.type == tape[1].dyads[k].type} \
+                {f.type != lex «:=»}» )";
+    let place = "d := mut dyad ?, d = dyad tape[1].dyads[0], print «{d.rhs.type}», \
+                 f := dyad (tape[1].dyads[1]), print «{f.rhs.type}»";
+    let error = "error.field_not_declaration := «a line of a type body declares nothing»";
+    let checked = "for k in 0..tape[1].dyads.size ( f := dyad tape[1].dyads[k], \
+                   if f.type != lex «:=» \
+                   error.field_not_declaration «this line of a type body declares nothing: {f}», \
+                   print «{f.rhs.type}» )";
+    let x = "x := i32 2, b := x + 3";
+    assert_runs(&[
+        (body_line_parse(each), "i32 a true false\nu8 b true false\n1\n"),
+        (body_line_parse(place), "i32\nu8\n1\n"),
+        (format!("{error}, {}", body_line_parse(checked)), "i32\nu8\n1\n"),
+        (
+            format!(
+                "{x}, n := b:start.rhs, d := dyad n, e := dyad b:start.rhs, \
+                 print «{{d.lhs}} {{e.rhs}} {{d.type == (x + 3).type}} {{d.type == dyad}}»"
+            ),
+            "2 3 true false\n",
+        ),
+        (format!("{x}, f := fn () -> i32 ( d := dyad b:start.rhs, d.lhs ), f()"), "2\n"),
+        (format!("{x}, f := fn () -> i32 ( d := dyad b:start.rhs, 7 ), f.compile(), f()"), "7\n"),
+    ]);
+}
+
 #[test]
 fn print_writes_its_quote_each_time_it_runs_and_is_a_statement() {
     let out = logos()
