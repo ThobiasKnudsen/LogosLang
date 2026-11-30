@@ -1265,7 +1265,7 @@ impl<'a> Parser<'a> {
     /// Whether a `move` or `free` here of `binding`, which `scope` holds, ends a name declared
     /// outside the loop or function body around it, so the next pass or call would find it dead:
     /// a name of a scope opened before that body, or a file's name, whose place the file keeps
-    /// for the run however an `import` in the body set it there.
+    /// for the run however an `import` in the body set it there: stand-in for #692.
     pub(super) fn ends_outer_name(&self, scope: DyadPtr, binding: DyadPtr) -> bool {
         if self.cx.scopes.crosses_barrier(scope) {
             return true;
@@ -1307,6 +1307,7 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
         let scope = unsafe { Binding::read(binding).scope };
+        // A file's name lies below every function, wherever its copy stands: stand-in for #692.
         let depth = if self.imports.is_file_name(binding) {
             0
         } else {
@@ -1464,6 +1465,7 @@ impl<'a> Parser<'a> {
                         && crate::identities::instance::kept_line(self.types, fields.scope)
                             .is_some()
             };
+            // A file's name is live wherever its copy was set: stand-in for #692.
             if !is_static
                 && !self.cx.scopes.is_open(fields.scope)
                 && !self.outer.iter().any(|c| c.scopes.is_open(fields.scope))

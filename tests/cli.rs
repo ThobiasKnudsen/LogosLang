@@ -440,6 +440,20 @@ fn a_name_an_arm_ends_through_its_own_import_is_live_in_the_other_arms() {
         ),
         (
             format!(
+                "c := mut i32 2, if c == 1 ( {held}, free h ) else ( {held}, print «{{h.n}}» ), \
+                 print «done»"
+            ),
+            "9\nfreed 9\ndone",
+        ),
+        (
+            format!(
+                "c := mut i32 1, if c == 1 ( {held}, free h ) else ( {held}, print «{{h.n}}» ), \
+                 print «done»"
+            ),
+            "freed 9\ndone",
+        ),
+        (
+            format!(
                 "{held}, c := mut i32 2, if c == 1 ( {held}, free h ) else ( free h ), print «done»"
             ),
             "freed 9\ndone",
