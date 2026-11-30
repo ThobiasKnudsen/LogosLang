@@ -1546,8 +1546,9 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
     let mut cases = vec![
         (after(&both("i32", "i32"), "(x + 2)"), "false true\n0\n"),
         (after("{tape[-1].output_type == i32}", "(x + 2)"), "true\n0\n"),
-        // A bracket reaches the parse as its scope, and its line through `dyads` (›Every `( )` is
-        // a scope that produces a value‹ [[R207]]).
+        // A bracket reaches the parse as its scope, and its line through `dyads` (›A scope's value
+        // is what it evaluates to, and `return` is an optional early exit from the enclosing
+        // function‹ [[R207]]).
         (after("{tape[-1].dyads[0].type.output_type == i32}", "(x + 2)"), "true\n0\n"),
         (after(&both("scope", "i32"), "(if c (x) else (i32 2))"), "true true\n0\n"),
         (after("{tape[-1].dyads[0].type == if}", "(if c (x) else (i32 2))"), "true\n0\n"),
