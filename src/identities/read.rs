@@ -232,11 +232,11 @@ pub(crate) unsafe fn value_type(
     node: DyadPtr,
 ) -> Result<DyadPtr, crate::parse::ParseError> {
     let d = types.through(node);
-    if !d.is_null()
-        && types.storage_type(d).is_none()
-        && (dyad::ty(d) == types.if_ || dyad::ty(d) == types.scope)
-    {
-        return super::flow::value_type(types, d);
+    if !d.is_null() && types.storage_type(d).is_none() {
+        let ty = dyad::ty(d);
+        if ty == types.if_ || ty == types.scope || ty == types.unwritten.unwritten {
+            return super::flow::value_type(types, d);
+        }
     }
     match output_type(types, node) {
         t if t == types.void_ => Err(crate::parse::ParseError::StatementAsValue),

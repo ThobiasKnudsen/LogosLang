@@ -1,11 +1,10 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Code not written yet: a line that is `?` alone where its scope runs its lines. The node
-//! `[unknown, place, op, output_type]` keeps the `?` written there, the text of its place and
-//! the type of the place its value lands in, `void` until one takes it; running it ends the run
-//! there, it has no spelling of its own, and a function that may reach one is never built.
-//! ›`undefined`, `?`, `@void` and `native`‹ [[R135]]
+//! Code not written yet, a line that is `?` alone (›`undefined`, `?`, `@void` and `native`‹
+//! [[R135]]). The node `[unknown, place, op, output_type]` keeps the `?`, where it is written and
+//! the type of the place its value lands in, `void` until one takes it. Running it ends the run
+//! there; it has no spelling of its own, and a function that may reach one is never built.
 
 use super::callable::{self, Callables};
 use super::{meta, string, Cx};

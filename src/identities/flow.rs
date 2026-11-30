@@ -271,13 +271,13 @@ pub(crate) unsafe fn giving_lines(types: &Core, lines: DyadPtr) -> Vec<DyadPtr> 
     giving
 }
 
-/// The type of the value a block or an `if` gives where it is used as one, or why it gives
-/// none: an `if` needs its `else` and each arm a value, and a block a value on every path that
-/// does not leave. Every node that gives it gives one type, and every one makes its value or
-/// every one borrows one, as `if` arms do (›`if` reads its own right side‹).
+/// The type of the value a block, an `if` or a `?` written in place of code gives where it is
+/// used as one, or why it gives none: an `if` needs its `else` and each arm a value, and a block a
+/// value on every path that does not leave. Every node that gives it gives one type, and every one
+/// makes its value or every one borrows one, as `if` arms do (›`if` reads its own right side‹).
 ///
 /// # Safety
-/// `node` must be a scope or `if` node from the store.
+/// `node` must be a scope, `if` or `unwritten` node from the store.
 pub(crate) unsafe fn value_type(types: &Core, node: DyadPtr) -> Result<DyadPtr, ParseError> {
     value_read(types, node).map(|v| v.ty)
 }
@@ -294,7 +294,7 @@ struct ValueRead {
 }
 
 /// # Safety
-/// `node` must be a scope or `if` node from the store.
+/// As [`value_type`].
 unsafe fn value_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseError> {
     if dyad::ty(node) == types.if_ {
         let (then, els) = super::if_mod::arm_slots(node);

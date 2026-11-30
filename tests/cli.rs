@@ -19518,6 +19518,28 @@ fn a_bracket_holding_only_a_question_mark_takes_the_type_its_place_says() {
         ("f := fn () -> void ( x := string ( ? ) )".into(), "f()", "1:36"),
         ("f := fn () -> void ( x := @i32 ( ? ) )".into(), "f()", "1:34"),
         ("f := fn () -> void ( x := i32 lossy ( ? ) )".into(), "f()", "1:39"),
+        // An operand of an operation written in Logos, whose parse takes it off the tape.
+        ("f := fn () -> i32 ( x := i32 ( ? ) + 1, x )".into(), "print «{f()}»", "1:32"),
+        ("f := fn () -> i32 ( x := i32 ( ? ) * 2, x )".into(), "print «{f()}»", "1:32"),
+        ("f := fn () -> f64 ( x := f64 ( ? ) / 2.0, x )".into(), "print «{f()}»", "1:32"),
+        ("f := fn () -> i32 ( x := i32 ( ? ) % 2, x )".into(), "print «{f()}»", "1:32"),
+        ("f := fn (y := i32) -> i32 ( x := y + i32 ( ? ), x )".into(), "print «{f(1)}»", "1:44"),
+        ("f := fn () -> i32 ( x := ( ?, i32 5 ) * 2, x )".into(), "print «{f()}»", "1:28"),
+        ("f := fn () -> f64 ( x := f64 i32 ( ? ) + 1, x )".into(), "print «{f()}»", "1:36"),
+        // The taken arm of an `if` the pass decides, and a `scope`, are the bracket they give.
+        (
+            "f := fn () -> i32 ( x := i32 if true ( ? ) else ( 1 ), x )".into(),
+            "print «{f()}»",
+            "1:40",
+        ),
+        (
+            "f := fn () -> i32 ( x := mut i32 0, x = if true ( ? ) else ( 1 ), x )".into(),
+            "print «{f()}»",
+            "1:51",
+        ),
+        (format!("{g1}f := fn () -> i32 ( g(if true ( ? ) else ( 1 )) )"), "print «{f()}»", "1:66"),
+        ("f := fn () -> i32 ( x := i32 scope ( ? ), x )".into(), "print «{f()}»", "1:38"),
+        (format!("{g1}f := fn () -> i32 ( g(scope ( ? )) )"), "print «{f()}»", "1:64"),
     ];
     let refused = |src: &str, place: &str, compiled: bool| {
         let (code, stdout, stderr) = run_line(src);
@@ -19540,6 +19562,8 @@ fn a_bracket_holding_only_a_question_mark_takes_the_type_its_place_says() {
         ("print «a», x := i32 lossy ( ? ), print «c»", "1:29"),
         ("print «a», x := string ( ? ), print «c»", "1:26"),
         ("g := fn (n := type) -> type ( n ), print «a», print «{g(( ? )) == ?}»", "1:59"),
+        ("print «a», x := i32 ( ? ) + 1, print «c»", "1:23"),
+        ("print «a», x := i32 if true ( ? ) else ( 1 ), print «c»", "1:31"),
     ] {
         refused(src, place, false);
     }
@@ -19553,5 +19577,26 @@ fn a_bracket_holding_only_a_question_mark_takes_the_type_its_place_says() {
         ("f := fn () -> void ( x := dyad ( ? ) )", unknown_type),
         ("f := fn () -> void ( print «{( ? )}» )", unknown_type),
         ("print «a», x := static ( ? ), print «c»", unknown_type),
+        ("f := fn () -> i32 ( x := if true ( ? ) else ( 1 ), x )", unknown_type),
+    ]);
+}
+
+/// A parse that takes a bracket off the tape decides by what it keeps whether the bracket's lines
+/// run: one its node runs, as itself or an operand, is checked as a scope's lines and its `?` is
+/// code, while one it throws away never runs (›`undefined`, `?`, `@void` and `native`‹ [[R135]]).
+#[test]
+fn a_bracket_a_parse_takes_off_the_tape_runs_only_where_its_node_keeps_it() {
+    let drop = "drop := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) \
+                -> void! ( tape[0] = i32 7, tape.remove(1), tape.is_constructed[0] = true ) ), ";
+    assert_runs(&[
+        (format!("{drop}x := drop (1, 2), print «{{x}}»"), "7\n"),
+        (format!("{drop}x := drop ( ? ), print «{{x}}»"), "7\n"),
+        ("x := ( print «p», i32 5 ) + 1, print «{x}»".into(), "p\n6\n"),
+    ]);
+    let never_runs = "this line never runs";
+    assert_refused(&[
+        ("x := ( 1, 2 ) + 3, print «{x}»", never_runs),
+        ("x := 3 * ( 1, 2 ), print «{x}»", never_runs),
+        ("x := ( 1, 2 ) - 3, print «{x}»", never_runs),
     ]);
 }
