@@ -1026,9 +1026,10 @@ pub(crate) unsafe fn resolve_binary(
 /// converted exactly, a value whose type lies inside `ty` under the conversion node a written
 /// `ty (value)` builds, and a number of a type gated `lossy` into a number type `ty` with loss;
 /// anything else is refused where it is written. An `if` lands each arm,
-/// so arms of two types meet in `ty`, and a block its last line. A type no place can have takes
-/// the value as it stands. DESIGN ›A type's `parse` decides what converts into it; unwritten, a
-/// value converts only into a type that holds it exactly‹, ›`if` reads its own right side‹.
+/// so arms of two types meet in `ty`, and a block its last line; a `?` written in place of code
+/// gives a value of `ty`. A type no place can have takes the value as it stands. DESIGN ›A type's
+/// `parse` decides what converts into it; unwritten, a value converts only into a type that holds
+/// it exactly‹, ›`if` reads its own right side‹.
 ///
 /// # Safety
 /// `value` must be a reduced dyad and `ty` null or a type node, both from the store.
@@ -1132,10 +1133,15 @@ unsafe fn land_with(
         return Ok(value);
     };
     match read::value_type(types, value) {
-        Ok(_) | Err(ParseError::ArmsDiffer) => {}
+        Ok(_) | Err(ParseError::ArmsDiffer | ParseError::UnwrittenValue) => {}
         Err(e) => return Err(e),
     }
     let mut landed = value;
+    // The place says the type a `?` written in place of code gives; a `dyad` place takes the
+    // value's own type, which nothing says yet.
+    if place != read::Read::Container(types.dyad_) {
+        flow::land_unwritten(types, &mut landed, ty);
+    }
     flow::rewrite_given(types, &mut landed, &mut |leaf| {
         land_leaf(store, types, leaf, ty, place, how)
     })?;

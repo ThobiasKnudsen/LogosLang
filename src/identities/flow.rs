@@ -52,6 +52,12 @@ impl Flow {
 /// Told each slot of a node that gives the value as itself, in line order, once each.
 pub(crate) trait Given {
     fn value(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError>;
+
+    /// Told each slot that holds a `?` written in place of code whose value no place has taken
+    /// yet, so it has no type.
+    fn unwritten(&mut self, _slot: *mut DyadPtr) -> Result<(), ParseError> {
+        Ok(())
+    }
 }
 
 impl<F: FnMut(*mut DyadPtr) -> Result<(), ParseError>> Given for F {
@@ -105,6 +111,13 @@ unsafe fn flow_of(
     }
     let ty = dyad::ty(node);
     if ty == types.unwritten.unwritten {
+        // Landed, it gives a value of its place's type, which a further place lands as any.
+        if let Some(given) = given {
+            match super::unwritten::landed_type(types, node) {
+                Some(_) => given.value(slot)?,
+                None => given.unwritten(slot)?,
+            }
+        }
         return Ok(Flow::UNWRITTEN);
     }
     if leaves(types, ty) {
@@ -369,11 +382,60 @@ unsafe fn arm_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseError>
             return Err(ParseError::StatementAsValue);
         }
         if ty == types.unwritten.unwritten {
-            return Err(ParseError::UnwrittenValue);
+            let ty =
+                super::unwritten::landed_type(types, node).ok_or(ParseError::UnwrittenValue)?;
+            return Ok(ValueRead { ty, made: None });
         }
     }
     let ty = read::value_type(types, node)?;
     Ok(ValueRead { ty, made: super::drop_model::handed_ends(types, node)? })
+}
+
+/// The value of the node in `slot` lands in a place of type `ty`: each `?` written in place of
+/// code it may end at, and that no place has taken yet, gives a value of `ty` (›`undefined`, `?`,
+/// `@void` and `native`‹ [[R135]]).
+///
+/// # Safety
+/// As [`walk`]; `ty` must be a type node.
+pub(crate) unsafe fn land_unwritten(types: &Core, slot: *mut DyadPtr, ty: DyadPtr) {
+    struct Lands(DyadPtr);
+    impl Given for Lands {
+        fn value(&mut self, _: *mut DyadPtr) -> Result<(), ParseError> {
+            Ok(())
+        }
+        fn unwritten(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
+            // SAFETY: the walk hands on only a slot that holds a node `unwritten::build` made.
+            unsafe { super::unwritten::land(*slot, self.0) };
+            Ok(())
+        }
+    }
+    let _ = walk(types, slot, &mut Lands(ty));
+}
+
+/// The first `?` written in place of code that `node`'s value may end at, landed or not.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn first_unwritten(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    struct First<'a>(&'a Core, Option<DyadPtr>);
+    impl Given for First<'_> {
+        fn value(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
+            // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
+            if unsafe { dyad::ty(*slot) } == self.0.unwritten.unwritten {
+                self.unwritten(slot)?;
+            }
+            Ok(())
+        }
+        fn unwritten(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
+            // SAFETY: as above.
+            self.1.get_or_insert(unsafe { *slot });
+            Ok(())
+        }
+    }
+    let mut first = First(types, None);
+    let mut at = node;
+    let _ = walk(types, &mut at, &mut first);
+    first.1
 }
 
 /// Writes over each node that gives the value of the node in `slot` what `leaf` makes of it.

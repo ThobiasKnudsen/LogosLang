@@ -109,7 +109,7 @@ fn construct_conversion(
     }
     let value = if operand.is_bracket() {
         // SAFETY: a bracket cell holds its node from the store.
-        match unsafe { p.args_of(operand.dyad) }[..] {
+        match unsafe { p.converted_of(operand.dyad) }[..] {
             [value] => value,
             _ => return Err(p.fail_at(operand.start, ParseError::UnsupportedOperands)),
         }

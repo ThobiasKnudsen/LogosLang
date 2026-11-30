@@ -1672,7 +1672,7 @@ impl<'a> Parser<'a> {
         }
         let value = if operand.is_bracket() {
             // SAFETY: the bracket cell holds a node from the store.
-            let lines = unsafe { self.args_of(operand.dyad) };
+            let lines = unsafe { self.converted_of(operand.dyad) };
             let [value] = lines[..] else {
                 return Err(ParseError::DyadTakesOneLine(lines.len()));
             };

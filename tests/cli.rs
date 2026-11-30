@@ -18572,3 +18572,77 @@ fn the_lines_around_a_question_mark_are_checked_as_usual() {
     ]);
     assert_runs(&[(format!("{}, x := type c i32, x", checked("abort «no»")), "i32\n")]);
 }
+
+/// A bracket that holds only a `?` written in place of code, where a value is wanted, is that
+/// code. Where a typed name, an argument, a field or a conversion says the type it gives, what
+/// holds it is defined, refused where it is called and never compiled, and at the top level its
+/// line is refused once the lines before it have run, one refusal whatever the type; where
+/// nothing says the type, the line is refused where it is written (›`undefined`, `?`, `@void`
+/// and `native`‹ [[R135]]).
+#[test]
+fn a_bracket_holding_only_a_question_mark_takes_the_type_its_place_says() {
+    let g = "g := fn (n := i32, m := i32) -> i32 ( n ), ";
+    let g1 = "g := fn (n := i32) -> i32 ( n ), ";
+    let pt = "pt := type ( a := pub i32, b := pub i32 ), ";
+    let map = "m := mut hashmap i32 -> i32, ";
+    let typed: Vec<(String, &str, &str)> = vec![
+        ("f := fn () -> i32 ( x := mut i32 0, x = ( ? ), x )".into(), "print «{f()}»", "1:43"),
+        (
+            "f := fn () -> i32 ( x := mut i32 0, x = ( print «p», ? ), x )".into(),
+            "print «{f()}»",
+            "1:54",
+        ),
+        (format!("{g}f := fn () -> i32 ( g(( ? ), 1) )"), "print «{f()}»", "1:68"),
+        (format!("{g1}f := fn () -> i32 ( g(( ? )) )"), "print «{f()}»", "1:58"),
+        (format!("{pt}f := fn () -> i32 ( p := pt (( ? ), 2), p.b )"), "print «{f()}»", "1:75"),
+        (format!("{pt}f := fn () -> pt ( pt (( ? ), 2) )"), "print «{f().b}»", "1:69"),
+        (
+            "f := fn (c := bool) -> i32 ( x := i32 if c ( ? ) else ( ? ), x )".into(),
+            "print «{f(true)}»",
+            "1:46",
+        ),
+        (format!("{map}f := fn () -> void ( m[1] = ( ? ) )"), "f()", "1:60"),
+        ("f := fn () -> void ( x := mut i32 ( ? ) )".into(), "f()", "1:37"),
+        ("f := fn () -> void ( x := mut i32 (( ? )) )".into(), "f()", "1:38"),
+        ("f := fn () -> void ( x := f64 ( ? ) )".into(), "f()", "1:33"),
+        ("f := fn () -> void ( x := bool ( ? ) )".into(), "f()", "1:34"),
+        ("f := fn () -> void ( x := string ( ? ) )".into(), "f()", "1:36"),
+        ("f := fn () -> void ( x := @i32 ( ? ) )".into(), "f()", "1:34"),
+        ("f := fn () -> void ( x := i32 lossy ( ? ) )".into(), "f()", "1:39"),
+    ];
+    let refused = |src: &str, place: &str, compiled: bool| {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), "a\n"), "{src}: stderr: {stderr}");
+        let refusal = if compiled {
+            format!("run error: compile() failed: this function may reach the `?` at {place}")
+        } else {
+            format!("may reach the `?` at {place}, which stands in place of code not written yet")
+        };
+        assert!(stderr.contains(&refusal), "{src}: stderr: {stderr}");
+    };
+    for (f, call, place) in &typed {
+        assert_runs(&[(format!("{f}, print «defined»"), "defined\n")]);
+        refused(&format!("{f}, print «a», {call}"), place, false);
+        refused(&format!("{f}, print «a», f.compile()"), place, true);
+    }
+    for (src, place) in [
+        ("print «a», x := mut i32 ( ? ), x = 5, print «{x}»", "1:27"),
+        ("print «a», x := bool ( ? ), print «c»", "1:24"),
+        ("print «a», x := i32 lossy ( ? ), print «c»", "1:29"),
+        ("print «a», x := string ( ? ), print «c»", "1:26"),
+        ("g := fn (n := type) -> type ( n ), print «a», print «{g(( ? )) == ?}»", "1:59"),
+    ] {
+        refused(src, place, false);
+    }
+    let unknown_type = "only a `?` written in place of code gives this value";
+    assert_refused(&[
+        ("f := fn () -> i32 ( x := ( ? ), 1 )", unknown_type),
+        ("f := fn () -> i32 ( 1 + ( ? ) )", unknown_type),
+        ("f := fn () -> bool ( ( ? ) == 1 )", unknown_type),
+        ("f := fn () -> void ( free ( ? ) )", unknown_type),
+        ("f := fn () -> void ( x := static ( ? ) )", unknown_type),
+        ("f := fn () -> void ( x := dyad ( ? ) )", unknown_type),
+        ("f := fn () -> void ( print «{( ? )}» )", unknown_type),
+        ("print «a», x := static ( ? ), print «c»", unknown_type),
+    ]);
+}

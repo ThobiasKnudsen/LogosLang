@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Code not written yet: a line that is `?` alone where its scope runs its lines. The node
-//! `[unknown, place, op, output_type]` keeps the `?` written there and the text of its place;
-//! running it ends the run there, it has no spelling of its own, and a function that may reach
-//! one is never built. ›`undefined`, `?`, `@void` and `native`‹ [[R135]]
+//! `[unknown, place, op, output_type]` keeps the `?` written there, the text of its place and
+//! the type of the place its value lands in, `void` until one takes it; running it ends the run
+//! there, it has no spelling of its own, and a function that may reach one is never built.
+//! ›`undefined`, `?`, `@void` and `native`‹ [[R135]]
 
 use super::callable::{self, Callables};
 use super::{meta, string, Cx};
@@ -15,6 +16,7 @@ use crate::store::Store;
 use crate::Core;
 
 const PLACE: usize = 1;
+const OUTPUT: usize = 3;
 
 #[derive(Debug, Clone, Copy)]
 pub struct UnwrittenIds {
@@ -40,6 +42,24 @@ pub(crate) fn build(store: &mut Store, types: &Core, place: &str) -> DyadPtr {
     let place = string::build_text(store, types.string_, place.as_bytes());
     let ids = types.unwritten;
     store.alloc_words(ids.unwritten, &[types.unknown, place, ids.leaf, types.void_])
+}
+
+/// The type of the place `node`'s value lands in, `None` while no place has taken it.
+///
+/// # Safety
+/// `node` must be a node [`build`] made.
+pub(crate) unsafe fn landed_type(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    let ty = *(dyad::value(node) as *const DyadPtr).add(OUTPUT);
+    (ty != types.void_).then_some(ty)
+}
+
+/// `node`'s value lands in a place of type `ty`, which says the type the code not written yet
+/// gives.
+///
+/// # Safety
+/// `node` must be a node [`build`] made, and `ty` a type node.
+pub(crate) unsafe fn land(node: DyadPtr, ty: DyadPtr) {
+    *(dyad::value(node) as *mut DyadPtr).add(OUTPUT) = ty;
 }
 
 /// Where the `?` of `node` is written.

@@ -1436,7 +1436,7 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's.
         unsafe { self.checked_reads(f) }?;
         // SAFETY: as this function's.
-        unsafe { self.refuse_unwritten(f) }
+        unsafe { self.refuse_unwritten(f, &[]) }
     }
 
     /// The outer names `callee`'s body reads, each checked as a bare use here would be.
@@ -1511,18 +1511,28 @@ impl<'a> Parser<'a> {
         Err(unsafe { self.reaches(node) })
     }
 
-    /// A call of `callee` the pass runs now is refused where it may reach a `?` written in place
-    /// of code, once the lines before it have run.
+    /// A call of `callee` over `args` the pass runs now is refused where it may reach a `?`
+    /// written in place of code, an argument's first, then its body's, once the lines before it
+    /// have run.
     ///
     /// # Safety
-    /// `callee` must be a resolved dyad from the store.
-    pub(super) unsafe fn refuse_unwritten(&mut self, callee: DyadPtr) -> Result<(), ParseError> {
+    /// `callee` must be a resolved dyad from the store, and every `arg` a reduced dyad.
+    pub(super) unsafe fn refuse_unwritten(
+        &mut self,
+        callee: DyadPtr,
+        args: &[DyadPtr],
+    ) -> Result<(), ParseError> {
+        let types = self.types;
         // SAFETY: the caller's contract.
-        let node = unsafe { fn_unknown(self.types, callee) };
+        let given = args
+            .iter()
+            .find_map(|&arg| unsafe { crate::identities::flow::first_unwritten(types, arg) });
+        // SAFETY: as above.
+        let node = given.unwrap_or_else(|| unsafe { fn_unknown(types, callee) });
         if node.is_null() {
             return Ok(());
         }
-        // SAFETY: a function's `FN_UNKNOWN` is an `unwritten` node.
+        // SAFETY: an argument's `?` and a function's `FN_UNKNOWN` are `unwritten` nodes.
         Err(unsafe { self.reaches(node) })
     }
 

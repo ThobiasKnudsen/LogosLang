@@ -1112,6 +1112,28 @@ impl<'a> Parser<'a> {
             .collect()
     }
 
+    /// What the conversion `T (…)` converts: the bracket's lines, as [`Self::args_of`] gives
+    /// them, but a bracket that holds only a `?` written in place of code is the one value, that
+    /// code, which lands in `T` as it lands wherever a place says its type (›`undefined`, `?`,
+    /// `@void` and `native`‹ [[R135]]).
+    ///
+    /// # Safety
+    /// `bracket` must be a node from the store.
+    pub(crate) unsafe fn converted_of(&mut self, bracket: DyadPtr) -> Vec<DyadPtr> {
+        let types = self.types;
+        if dyad::ty(bracket) == types.scope {
+            let lines = crate::identities::scope::exprs_of(bracket).unwrap_or_default();
+            let mut code =
+                lines.iter().filter(|&&line| !crate::identities::flow::is_prose(types, line));
+            if let (Some(&line), None) = (code.next(), code.next()) {
+                if dyad::ty(line) == types.unwritten.unwritten {
+                    return vec![bracket];
+                }
+            }
+        }
+        self.args_of(bracket)
+    }
+
     /// `id`'s constructor over a fresh single-token tape, for a construct
     /// invoked from inside another constructor. `Ok(None)` when `id` has no
     /// constructor or it declined.

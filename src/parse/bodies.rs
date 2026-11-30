@@ -1967,10 +1967,10 @@ impl<'a> Parser<'a> {
         }
         for (i, &arg) in args.iter().enumerate() {
             // An `if` whose arms give two types gives one where its parameter's type lands each
-            // arm.
+            // arm, and a `?` written in place of code one where the parameter's type lands it.
             // SAFETY: `args` are reduced dyads just parsed.
             match unsafe { crate::identities::read::value_type(self.types, arg) } {
-                Ok(_) | Err(ParseError::ArmsDiffer) => {}
+                Ok(_) | Err(ParseError::ArmsDiffer | ParseError::UnwrittenValue) => {}
                 Err(e) => return Err(e),
             }
             // A `dyad` is held only where it lands as itself, being read through elsewhere.
@@ -2124,8 +2124,13 @@ impl<'a> Parser<'a> {
             }
         };
         if let Some((out, _)) = record_out {
+            // The node that copies the record out stands where the call does, so the call is
+            // checked as a use here.
             // SAFETY: `callee` is a reduced dyad from the store.
-            unsafe { self.note_call_effect(callee) };
+            unsafe {
+                self.check_call_reads(callee)?;
+                self.note_call_effect(callee);
+            }
             // The record result is copied out where the call runs: into the name that
             // takes it, else scratch.
             return Ok(crate::identities::by_copy::build_result(
@@ -2149,7 +2154,7 @@ impl<'a> Parser<'a> {
                 return Ok(call);
             }
             // SAFETY: `callee` is a reduced dyad.
-            unsafe { self.refuse_unwritten(callee) }?;
+            unsafe { self.refuse_unwritten(callee, &args) }?;
             // SAFETY: `call` was just built over reduced dyads.
             unsafe { self.eval_type_call(call) }
         } else {
@@ -2593,9 +2598,11 @@ impl<'a> Parser<'a> {
             self.cx.held_back.push((scope, start, e));
         }
         // A line that is `?` alone stays a line of its cell, which a reader taking the cell's lines
-        // as data turns back into the value `?`.
+        // as data turns back into the value `?`; a cell holding one stays a line of the bracket
+        // around it, so a reader of that bracket's lines takes the cell, code.
         let unknown = std::mem::take(&mut closed.unknown);
-        let own_unknown = unknown.iter().any(|u| u.scope == scope);
+        let own_unknown = (unknown.iter().chain(&self.cx.held_unknown))
+            .any(|u| u.scope == scope || exprs.contains(&u.scope));
         self.cx.held_unknown.extend(unknown);
         self.hand_on_notes(&mut closed);
         if closed.arguments {
