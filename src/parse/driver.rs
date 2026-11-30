@@ -831,11 +831,9 @@ impl<'a> Parser<'a> {
         if gates.is_none() || built.is_null() {
             return Ok(built);
         }
-        let field = self.in_field_line();
         // SAFETY: `built` is a reduced dyad a constructor placed.
-        let gated = unsafe {
-            crate::identities::gate::give(self.rt.store, self.types, gates, built, held, field)
-        };
+        let gated =
+            unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, built, held) };
         gated.map_err(|e| self.fail_at(at, e))
     }
 
@@ -1387,7 +1385,7 @@ impl<'a> Parser<'a> {
         use crate::identities::{error, union};
         let types = self.types;
         let (_, err) = union::fallible_members(types, fallible).expect("a `void!` is a `T!`");
-        let held = union::held_member(types, fallible, at);
+        let held = union::held_member(fallible, at);
         let Some((_, room)) = held.filter(|&(m, _)| m == err) else {
             return Ok(Constructed::Placed);
         };

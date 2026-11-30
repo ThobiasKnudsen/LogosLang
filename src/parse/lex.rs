@@ -595,8 +595,7 @@ impl<'a> Parser<'a> {
             return;
         }
         // SAFETY: a cell's binding is a binding dyad from the store.
-        let scope = unsafe { Binding::read(binding).scope };
-        self.cx.scopes.note_read(cell.spelling().trim_start_matches('.'), scope, cell.start);
+        unsafe { self.cx.scopes.note_read(cell.spelling(), binding, cell.start) };
     }
 
     fn feed_take(&mut self) -> Option<Cell> {
