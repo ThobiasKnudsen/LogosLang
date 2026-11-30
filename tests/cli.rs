@@ -1043,6 +1043,14 @@ fn an_import_below_a_read_of_the_record_it_sets_leaves_that_read_as_it_was() {
         let refused = format!("{at}: error: `v` is read above this line");
         assert!(stderr.contains(&refused), "{program}: {stderr}");
     }
+    // So is a carried file's name, which the start set in the root, read with a dot above an
+    // import of its file.
+    let program =
+        "array := i32 5, ( x := .array i32 [1, 2], import file «./identities/array.logos», \
+                   print «{x[1]} {.array}» )";
+    let (code, _, stderr) = run_line(program);
+    assert_eq!(code, Some(1), "{program}: stderr: {stderr}");
+    assert!(stderr.contains("1:81: error: `array` is read above this line"), "{program}: {stderr}");
 }
 
 /// ›A call is a use of every outer name the callee's body reads‹ [[R71]]
@@ -14547,6 +14555,35 @@ fn free_and_move_refuse_what_they_cannot_take_where_it_stands() {
         assert!(stdout.is_empty(), "{src}: stdout: {stdout}");
         let col = src.find(operand).expect("the operand is in the program") + 1;
         let head = format!("<command line>:1:{col}: error: {message}");
+        assert!(stderr.starts_with(&head), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A name a carried file declares is one the run starts with, whichever copy of it a line reads,
+/// the root's or one an `import` of the file set in a bracket or a body, so no program ends it
+/// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+#[test]
+fn a_carried_file_s_name_is_not_ended_through_any_copy_of_it() {
+    let array = "import file «./identities/array.logos»";
+    for (src, ends) in [
+        ("move array, 1".to_string(), "move array"),
+        ("g := fn () -> i32 ( free arithmetic, 1 ), g()".into(), "free arithmetic"),
+        (format!("( {array}, move array ), x := array i32 [1, 2], x[1]"), "move array"),
+        (format!("( {array}, free array ), 1"), "free array"),
+        (format!("g := fn () -> i32 ( {array}, move array, 1 ), g()"), "move array"),
+        (
+            "( import file «./identities/collections.logos», move pointer ), @i32 is pointer"
+                .into(),
+            "move pointer",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stdout.is_empty(), "{src}: stdout: {stdout}");
+        let at = src.find(ends).expect("the ending word is in the program") + "move ".len();
+        let col = src[..at].chars().count() + 1;
+        let name = &ends["move ".len()..];
+        let head = format!("<command line>:1:{col}: error: `{name}` is a name the run starts with");
         assert!(stderr.starts_with(&head), "{src}: stderr: {stderr}");
     }
 }

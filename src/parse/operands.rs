@@ -1086,8 +1086,18 @@ impl<'a> Parser<'a> {
                 return Ok(Taken::Hole(cell.start));
             }
             // Every section reads the arche's names, an import included, so ending one
-            // here would end it there: stand-in for #35.
-            if scope == self.types.root_scope {
+            // here would end it there, through whichever copy of its record it is read by:
+            // stand-in for #35.
+            let home = if binding.is_null() {
+                scope
+            } else {
+                // SAFETY: a resolved binding is a binding dyad from the store, and so is its
+                // origin.
+                unsafe { Binding::read(Binding::origin_of(binding)) }.scope
+            };
+            if home == self.types.root_scope
+                || crate::identities::carried::is_section(self.types, home)
+            {
                 self.cx.pos = cell.start;
                 return Err(ParseError::EndsPrimordialName(Box::new(cell.spelling().into())));
             }
