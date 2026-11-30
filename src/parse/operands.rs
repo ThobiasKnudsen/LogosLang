@@ -1048,7 +1048,8 @@ impl<'a> Parser<'a> {
         let Some(&cell) = tape.at(1) else {
             return Err(ParseError::MissingOperand);
         };
-        // A name whose instances' `parse` woke it stands constructed and still holds its binding.
+        // A name whose instances' `parse` woke it, or a built bracket of one line whose line is a
+        // name, stands constructed and gives that name's binding as its value.
         let value = cell.value(self.types);
         // SAFETY: a cell's dyad is null or a dyad from the store.
         let woke = cell.constructed
@@ -1092,7 +1093,7 @@ impl<'a> Parser<'a> {
                 };
                 (r.identity, r.binding, r.scope)
             } else {
-                // SAFETY: a woke cell's dyad and a lexed cell's binding are binding dyads.
+                // SAFETY: a woke cell's value and a lexed cell's binding are binding dyads.
                 let b = unsafe { Binding::read(lexed) };
                 // SAFETY: as above.
                 (unsafe { b.names(lexed) }, lexed, b.scope)
