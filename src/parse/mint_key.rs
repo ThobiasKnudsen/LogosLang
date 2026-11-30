@@ -423,7 +423,7 @@ impl<'a> Parser<'a> {
     /// `fields` must be the fields the open definition has built so far and `bindings` their
     /// names; its statics must be binding dyads of the body being built.
     unsafe fn built_key(&self, fields: &[DyadPtr], bindings: &[DyadPtr]) -> Option<Vec<KeyPart>> {
-        let contents = self.contents(self.cx.definitions.last()?, fields, bindings, None);
+        let contents = self.contents(self.cx.definitions.last()?, fields, bindings);
         contents.exact.then_some(contents.key)
     }
 
