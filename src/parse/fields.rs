@@ -442,7 +442,9 @@ impl<'a> Parser<'a> {
         let Some(index) = index else {
             // A `static` member is one place read through every node, so
             // `tape[0].element_type` is the member itself, known here.
-            if let Some((identity, _)) = self.static_in(body, name) {
+            if let Some((identity, _)) =
+                self.member_in(&[body], name).map_err(|e| self.fail_at(at, e))?
+            {
                 return Ok(identity);
             }
             self.cx.pos = at;
@@ -519,7 +521,7 @@ impl<'a> Parser<'a> {
             (scope::dyads(self.rt.store, types.array_, node), false)
         } else if name == "attributes"
             && gate::is_node(node)
-            && self.static_member_of(gate::under(node), name).is_none()
+            && matches!(self.static_member_of(gate::under(node), name), Ok(None))
             && !self.per_node_field_of(gate::under(node), name)
         {
             (array::build(self.rt.store, types.array_, gate::attributes(node)), true)
@@ -1261,9 +1263,12 @@ impl<'a> Parser<'a> {
         let member = Member { start: nstart, len: nlen, index, key, call, writes };
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };
-        // A member the gate read refuses is refused where its name is written.
+        // A member the gate read refuses, or one still building its value, is refused where its
+        // name is written.
         let access = access.map_err(|e| match e {
-            ParseError::NotPub(_) => self.fail_at(nstart, e),
+            ParseError::NotPub(_) | ParseError::Resolve(ResolveError::Unbuilt(_)) => {
+                self.fail_at(nstart, e)
+            }
             e => e,
         });
         self.cx.member_root = std::ptr::null_mut();
@@ -2245,6 +2250,11 @@ impl<'a> Parser<'a> {
         use crate::identities::numtype::NumType;
         use crate::identities::{instruction, meta};
         if meta::kind_of(logos).is_none() {
+            // A type whose body is open here has no record to read through yet, and a member it
+            // is still building is refused, as any read of it is.
+            if let Some(open) = self.cx.definitions.iter().rev().find(|d| d.self_type == logos) {
+                self.member_in(&[open.block.0, open.scope], name)?;
+            }
             return Err(ParseError::BadReflectRead);
         }
         let operand_kind = matches!(meta::kind_of(logos), Some(meta::TUPLE_TAG | meta::LIST_TAG));
@@ -2387,7 +2397,7 @@ impl<'a> Parser<'a> {
                 return Ok(Some(self.path_operand(output)));
             }
         }
-        let Some((identity, binding)) = self.static_member_of(logos, name) else {
+        let Some((identity, binding)) = self.static_member_of(logos, name)? else {
             return Ok(None);
         };
         self.read_gate(binding)?;
@@ -2428,13 +2438,13 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `ty` must be a type identity node from the store.
     pub(super) unsafe fn bracket_element_type(&self, ty: DyadPtr) -> Option<DyadPtr> {
-        let (identity, _) = self.static_member_of(ty, "element_type")?;
+        let (identity, _) = self.static_member_of(ty, "element_type").ok().flatten()?;
         let element = self.types.through(identity);
         crate::identities::is_type_value(self.types, element).then_some(element)
     }
 
     /// The identity and binding of `logos`'s `static` member `name`, declared
-    /// in the definition body's scope.
+    /// in the definition body's scope, as [`Self::member_in`] gives it.
     ///
     /// # Safety
     /// `logos` must be a valid dyad from the store.
@@ -2442,25 +2452,34 @@ impl<'a> Parser<'a> {
         &self,
         logos: DyadPtr,
         name: &str,
-    ) -> Option<(DyadPtr, DyadPtr)> {
+    ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
         use crate::identities::meta;
         if !meta::is_record_type(logos) {
-            return None;
+            return Ok(None);
         }
         let body = meta::record_body_of(logos);
         if body.is_null() {
-            return None;
+            return Ok(None);
         }
-        self.static_in(body, name)
+        self.member_in(&[body], name)
     }
 
-    /// The identity and binding of the member `name` a type body `body` declares, resolved in that
-    /// scope alone.
-    fn static_in(&self, body: DyadPtr, name: &str) -> Option<(DyadPtr, DyadPtr)> {
+    /// The identity and binding of the member `name` declared in `scopes`, innermost last,
+    /// resolved there alone; one still building its value is refused, as any read of it is.
+    fn member_in(
+        &self,
+        scopes: &[DyadPtr],
+        name: &str,
+    ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
         let mut members = ScopeStack::new();
-        members.push(body);
-        let r = members.resolve(self.trie, name).ok()?;
-        Some((r.identity, r.binding))
+        for &scope in scopes {
+            members.push(scope);
+        }
+        match members.resolve(self.trie, name) {
+            Ok(r) => Ok(Some((r.identity, r.binding))),
+            Err(e @ ResolveError::Unbuilt(_)) => Err(ParseError::Resolve(e)),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Whether `name` read after `owner`, a name as a line's scan resolves it, is a `static`
@@ -2477,7 +2496,7 @@ impl<'a> Parser<'a> {
         let held = self.settled_type(types.through(owner));
         let t = crate::identities::type_identity_of(types, held)
             .unwrap_or_else(|| types.type_of(owner));
-        self.static_member_of(t, name).is_some_and(|(member, _)| self.returns_type(member))
+        matches!(self.static_member_of(t, name), Ok(Some((member, _))) if self.returns_type(member))
     }
 
     /// # Safety
