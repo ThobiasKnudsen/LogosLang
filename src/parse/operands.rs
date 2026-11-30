@@ -277,9 +277,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The one seam every constructor goes through: a reduced dyad passes; a
-    /// resolved token yields the name's binding (DESIGN ›The dyad's read
-    /// surface‹); a fresh-name token re-resolves its span for the precise error.
+    /// A cell as a constructor's operand: a reduced dyad passes; a resolved token yields the
+    /// name's binding (›The dyad's read surface: two fields, and the type answers the rest‹
+    /// [[R278]]); a fresh-name token re-resolves its span for the precise error.
     pub(crate) fn as_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         match cell {
             c if c.constructed => Ok(c.value(self.types)),
@@ -1073,24 +1073,33 @@ impl<'a> Parser<'a> {
                 }
             }
         } else {
-            let (identity, binding, scope) = if woke {
-                // SAFETY: checked above to be a binding dyad.
-                let b = unsafe { Binding::read(value) };
-                // SAFETY: as above.
-                (unsafe { b.names(value) }, value, b.scope)
-            } else {
-                let r = match self.cx.scopes.resolve_written(self.trie, cell.spelling()) {
+            // The name the lexer resolved, as every operand's is ([`Self::as_operand`]); a fresh
+            // spelling is resolved again for the precise error, and a name read through to the
+            // node it holds by its spelling.
+            let lexed = if woke { value } else { cell.binding(self.types) };
+            let (identity, binding, scope) = if lexed.is_null() {
+                let resolved = if cell.is_fresh(self.types) {
+                    self.resolve_fresh(cell.spelling())
+                } else {
+                    self.cx.scopes.resolve_written(self.trie, cell.spelling())
+                };
+                let r = match resolved {
                     Ok(r) => r,
                     Err(e) => {
                         self.cx.pos = cell.start;
                         return Err(ParseError::Resolve(e));
                     }
                 };
-                if self.ctor_of(self.stands_for(r.binding, r.identity)).is_some() {
-                    return Err(ParseError::MissingOperand);
-                }
                 (r.identity, r.binding, r.scope)
+            } else {
+                // SAFETY: a woke cell's dyad and a lexed cell's binding are binding dyads.
+                let b = unsafe { Binding::read(lexed) };
+                // SAFETY: as above.
+                (unsafe { b.names(lexed) }, lexed, b.scope)
             };
+            if !woke && self.ctor_of(self.stands_for(binding, identity)).is_some() {
+                return Err(ParseError::MissingOperand);
+            }
             if identity == self.types.unknown {
                 tape.remove(1);
                 return Ok(Taken::Hole(cell.start));

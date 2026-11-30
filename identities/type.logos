@@ -16,7 +16,6 @@ type := pub .type (
     has := static fn (t := type, relation := type) -> bool ( ? ),
     byte_of := static fn (t := type) -> u64 ( ? ),
     align_of := static fn (t := type) -> u64 ( ? ),
-    step_contents := static fn (at := u64, line := dyad) -> u64 ( ? ),
     check_slots := static fn (made := type) -> void! ( ? ),
 
     parse_rank := static pub f64 fn.parse_rank,
@@ -52,10 +51,10 @@ type := pub .type (
                     at = stop,
                     tape[0].dynamic_fields.append(entry)
                 ),
-                key = step_contents(key, f)
             ),
             tape[0].size_bytes = (end + widest - 1) / widest * widest,
             check_slots(tape[0]),
+            key = type_mint.contents_key(key, tape[1]),
             if shared (
                 found := type type_mint.kept(key),
                 if found != ? ( tape[0] = found ) else ( type_mint.keep(key, tape[0]) )
