@@ -532,7 +532,7 @@ impl ScopeStack {
     /// A use at `at`, written `written`, read `binding`: every open scope inside the one that
     /// declares it notes the spelling, since a declaration of it there, below the use, would be
     /// what the use reads: stand-in for #356. A use written with dots keeps no record, since a
-    /// declaration of the same record there is one more for its dots to skip.
+    /// declaration of the same record there may be one more for its dots to skip.
     ///
     /// # Safety
     /// `binding` must be a binding dyad from the store.
