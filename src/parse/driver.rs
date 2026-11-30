@@ -824,11 +824,9 @@ impl<'a> Parser<'a> {
         if gates.is_none() || built.is_null() {
             return Ok(built);
         }
-        let field = self.in_field_line();
         // SAFETY: `built` is a reduced dyad a constructor placed.
-        let gated = unsafe {
-            crate::identities::gate::give(self.rt.store, self.types, gates, built, held, field)
-        };
+        let gated =
+            unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, built, held) };
         gated.map_err(|e| self.fail_at(at, e))
     }
 
@@ -1378,7 +1376,7 @@ impl<'a> Parser<'a> {
         use crate::identities::{error, union};
         let types = self.types;
         let (_, err) = union::fallible_members(types, fallible).expect("a `void!` is a `T!`");
-        let held = union::held_member(types, fallible, at);
+        let held = union::held_member(fallible, at);
         let Some((_, room)) = held.filter(|&(m, _)| m == err) else {
             return Ok(Constructed::Placed);
         };
@@ -1445,6 +1443,7 @@ impl<'a> Parser<'a> {
             parse_waiting: Self::parse_waiting_host,
             read_tape: Self::read_tape_host,
             construct_tape: Self::construct_tape_host,
+            contents_key: Self::contents_key_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
     }
@@ -1498,6 +1497,20 @@ impl<'a> Parser<'a> {
     unsafe fn mint_host(parser: *mut (), node: DyadPtr) -> Result<i64, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
         p.construct_held_type(node).map(|ty| ty as i64)
+    }
+
+    /// The runtime's way back into the parser running it: the place a type body reaches in
+    /// `type_mint` by its contents from the place `at`.
+    ///
+    /// # Safety
+    /// As `mint_host`; `at` a place `type_mint` gave, `body` a dyad from the store.
+    unsafe fn contents_key_host(
+        parser: *mut (),
+        at: u64,
+        body: DyadPtr,
+    ) -> Result<u64, crate::run::RunError> {
+        let p = &mut *parser.cast::<Self>();
+        p.body_key(at, body)
     }
 
     /// The runtime's way back into the parser running it: parse what waits for the run.

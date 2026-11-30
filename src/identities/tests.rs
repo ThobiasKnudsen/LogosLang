@@ -974,6 +974,22 @@ fn a_result_type_a_relation_marks_is_laid_out_as_the_type_it_marks() {
     }
 }
 
+/// An `offset` made before `type_mint` stands, as a field in its own file would make one, is
+/// one instance per byte, and `type_mint` keeps it from then on, as it keeps every early mint.
+/// The bytes are ones no carried file lays a field at, so none is kept before.
+#[test]
+fn an_offset_made_before_type_mint_stands_is_kept_once_it_stands() {
+    let (mut store, _trie, mut core) = new_core();
+    let members = core.type_mint;
+    core.type_mint = type_mint::Members::unread();
+    let early = gate::offset(&mut store, &core, 1_000_003);
+    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
+    assert_ne!(gate::offset(&mut store, &core, 1_000_007), early);
+    core.type_mint = members;
+    type_mint::keep_early(&mut store, &core);
+    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
+}
+
 #[test]
 fn subtraction_and_multiplication_match_between_tiers() {
     diff_nullary_fn("fn () -> i32 ( 10 - 3 )", 7);
@@ -3943,10 +3959,11 @@ fn a_members_gates_are_one_gate_node_in_its_type_however_they_are_written() {
         let [v, w, u] = ["v", "w", "u"].map(|name| fields.resolve(&trie, name).unwrap().binding);
         assert_eq!(Binding::gated(a), Binding::gated(b));
         assert_ne!(Binding::gated(a), Binding::gated(z));
-        assert_eq!(word_of_name(&core, v), word_of_name(&core, w));
+        // Fields lie at their own bytes, so only their words are one set.
+        assert_eq!(set_of(word_of_name(&core, v)), set_of(word_of_name(&core, w)));
         assert_eq!(dyad::ty(Binding::gated(a)), dyad::ty(Binding::gated(b)));
-        // No gate word is no gate node.
-        assert!(!is_node(word_of_name(&core, u)));
+        // A field with no attribute word written holds the `offset` its holder gave it alone.
+        assert_eq!(set_of(word_of_name(&core, u)), [core.offset]);
         // Gating a gated type gives the node of the joined set over the type under it.
         use crate::identities::gate::{gated, of_words, over};
         let mut_ = of_words(&mut store, &core, &[core.mut_]);

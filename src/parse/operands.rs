@@ -277,9 +277,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The one seam every constructor goes through: a reduced dyad passes; a
-    /// resolved token yields the name's binding (DESIGN ›The dyad's read
-    /// surface‹); a fresh-name token re-resolves its span for the precise error.
+    /// A cell as a constructor's operand: a reduced dyad passes; a resolved token yields the
+    /// name's binding (›The dyad's read surface: two fields, and the type answers the rest‹
+    /// [[R278]]); a fresh-name token re-resolves its span for the precise error.
     pub(crate) fn as_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         match cell {
             c if c.constructed => Ok(c.dyad),
@@ -1054,31 +1054,50 @@ impl<'a> Parser<'a> {
                 }
             }
         } else {
-            let (identity, binding, scope) = if woke {
-                // SAFETY: checked above to be a binding dyad.
-                let b = unsafe { Binding::read(cell.dyad) };
-                // SAFETY: as above.
-                (unsafe { b.names(cell.dyad) }, cell.dyad, b.scope)
-            } else {
-                let r = match self.cx.scopes.resolve_written(self.trie, cell.spelling()) {
+            // The name the lexer resolved, as every operand's is ([`Self::as_operand`]); a fresh
+            // spelling is resolved again for the precise error, and a name read through to the
+            // node it holds by its spelling.
+            let lexed = if woke { cell.dyad } else { cell.binding(self.types) };
+            let (identity, binding, scope) = if lexed.is_null() {
+                let resolved = if cell.is_fresh(self.types) {
+                    self.resolve_fresh(cell.spelling())
+                } else {
+                    self.cx.scopes.resolve_written(self.trie, cell.spelling())
+                };
+                let r = match resolved {
                     Ok(r) => r,
                     Err(e) => {
                         self.cx.pos = cell.start;
                         return Err(ParseError::Resolve(e));
                     }
                 };
-                if self.ctor_of(self.stands_for(r.binding, r.identity)).is_some() {
-                    return Err(ParseError::MissingOperand);
-                }
                 (r.identity, r.binding, r.scope)
+            } else {
+                // SAFETY: a woke cell's dyad and a lexed cell's binding are binding dyads.
+                let b = unsafe { Binding::read(lexed) };
+                // SAFETY: as above.
+                (unsafe { b.names(lexed) }, lexed, b.scope)
             };
+            if !woke && self.ctor_of(self.stands_for(binding, identity)).is_some() {
+                return Err(ParseError::MissingOperand);
+            }
             if identity == self.types.unknown {
                 tape.remove(1);
                 return Ok(Taken::Hole(cell.start));
             }
             // Every section reads the arche's names, an import included, so ending one
-            // here would end it there: stand-in for #35.
-            if scope == self.types.root_scope {
+            // here would end it there, through whichever copy of its record it is read by:
+            // stand-in for #35.
+            let home = if binding.is_null() {
+                scope
+            } else {
+                // SAFETY: a resolved binding is a binding dyad from the store, and so is its
+                // origin.
+                unsafe { Binding::read(Binding::origin_of(binding)) }.scope
+            };
+            if home == self.types.root_scope
+                || crate::identities::carried::is_section(self.types, home)
+            {
                 self.cx.pos = cell.start;
                 return Err(ParseError::EndsPrimordialName(Box::new(cell.spelling().into())));
             }
@@ -1265,15 +1284,12 @@ impl<'a> Parser<'a> {
     /// Whether a `move` or `free` here of `binding`, which `scope` holds, ends a name declared
     /// outside the loop or function body around it, so the next pass or call would find it dead:
     /// a name of a scope opened before that body, or a file's name, whose place the file keeps
-    /// for the run however an `import` in the body set it there.
+    /// for the run however an `import` in the body set it there: stand-in for #692.
     pub(super) fn ends_outer_name(&self, scope: DyadPtr, binding: DyadPtr) -> bool {
         if self.cx.scopes.crosses_barrier(scope) {
             return true;
         }
-        // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin.
-        let file = !binding.is_null()
-            && self.is_file_section(unsafe { Binding::read(Binding::origin_of(binding)) }.scope);
-        file && self.cx.scopes.in_barrier()
+        self.imports.is_file_name(self.types, binding) && self.cx.scopes.in_barrier()
     }
 
     /// A value made once (`static`, `immediate`) runs at parse, where a name of the
@@ -1303,14 +1319,19 @@ impl<'a> Parser<'a> {
 
     /// For every open function whose barrier the binding's scope lies below,
     /// the read is of an outer name and the binding joins its `FN_OUTER` list
-    /// once; a scope on no stack (a section's) lies below every function.
+    /// once; a scope on no stack (a section's), and a file's name, lie below every function.
     fn note_frames_read(&mut self, binding: DyadPtr) {
         if binding.is_null() || self.cx.frames.is_empty() {
             return;
         }
         // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
         let scope = unsafe { Binding::read(binding).scope };
-        let depth = self.cx.scopes.position(scope).unwrap_or(0);
+        // A file's name lies below every function, wherever its copy stands: stand-in for #692.
+        let depth = if self.imports.is_file_name(self.types, binding) {
+            0
+        } else {
+            self.cx.scopes.position(scope).unwrap_or(0)
+        };
         for frame in &mut self.cx.frames {
             if depth < frame.below && !frame.outer.contains(&binding) {
                 frame.outer.push(binding);
@@ -1463,10 +1484,11 @@ impl<'a> Parser<'a> {
                         && crate::identities::instance::kept_line(self.types, fields.scope)
                             .is_some()
             };
+            // A file's name is live wherever its copy was set: stand-in for #692.
             if !is_static
                 && !self.cx.scopes.is_open(fields.scope)
                 && !self.outer.iter().any(|c| c.scopes.is_open(fields.scope))
-                && !self.is_file_section(fields.scope)
+                && !self.imports.is_file_name(self.types, binding)
             {
                 return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));
             }

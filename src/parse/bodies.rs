@@ -1106,7 +1106,7 @@ impl<'a> Parser<'a> {
         };
         if !binding.is_null() {
             // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
-            unsafe { Binding::set_dyad(binding, node) };
+            unsafe { self.cx.scopes.publish(binding, node) };
         }
         // A type's `run` body is a function for `return`, its result place the node's value
         // (›A scope's value is what it evaluates to, and `return` is an optional early exit from
@@ -1444,7 +1444,11 @@ impl<'a> Parser<'a> {
         let branches = then.and_then(|then| {
             let els = if self.consume_else() {
                 // SAFETY: the journal holds the bindings this parse ended.
-                ended_by_then = unsafe { self.cx.scopes.undo_ends(ends_mark) };
+                ended_by_then = unsafe {
+                    self.cx
+                        .scopes
+                        .undo_ends(ends_mark, |b| self.imports.is_file_name(self.types, b))
+                };
                 if self.consume_token(self.types.if_) {
                     self.parse_if(if_type, alone)
                 } else {

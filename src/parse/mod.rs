@@ -80,12 +80,6 @@ struct Context<'a> {
     /// The binding of the declaration awaiting its value, or null: `parse_fn` points it at
     /// the `fn` node before the body parses, so a recursive self-call resolves its types.
     pending_binding: DyadPtr,
-    /// The bindings of the declarations whose right side is being driven,
-    /// innermost last: what a `lex_rank = …` line writes. A stand-in for a
-    /// definition writing a binding field from inside `:=`.
-    filling: Vec<DyadPtr>,
-    /// Where each of those right sides starts in the source.
-    filling_at: Vec<usize>,
     /// The binding of the name left of the `.` being constructed, or null.
     member_root: DyadPtr,
     /// The bindings the member read under construction reaches, root first: what `.` writes
@@ -184,10 +178,9 @@ struct Context<'a> {
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
-    /// While a type body's field declaration reads its type, the bracket depth of its line: a hole
-    /// there names the field's type and needs no place, so a type without one, `square_brackets
-    /// ?`, may stand, and a value read at that depth is the field's own.
-    field_hole: Option<usize>,
+    /// While a type body's field declaration reads its type: a hole there names the field's type
+    /// and needs no place, so a type without one, `square_brackets ?`, may stand.
+    field_hole: bool,
     /// While a function's signature reads the `T` of `-> T`, built included: `own` there marks
     /// the result.
     result_type: bool,
@@ -225,8 +218,6 @@ impl<'a> Context<'a> {
             pos: 0,
             scopes,
             pending_binding: std::ptr::null_mut(),
-            filling: Vec::new(),
-            filling_at: Vec::new(),
             member_root: std::ptr::null_mut(),
             member_path: Vec::new(),
             member_type_value: false,
@@ -262,7 +253,7 @@ impl<'a> Context<'a> {
             narrow_next: None,
             member_fn_depth: None,
             once_at: None,
-            field_hole: None,
+            field_hole: false,
             result_type: false,
             ended_log: Vec::new(),
             dropping: 0,

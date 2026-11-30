@@ -307,6 +307,9 @@ pub enum ParseError {
     /// new node: one that is no node where nothing holds the place, or one with an end of its own
     /// that a parameter would only borrow.
     DyadTakesNode,
+    /// `type_mint.contents_key` given something other than a place and one read of a node the
+    /// tape holds; stand-in for #668.
+    ContentsKeyTakesBody,
     /// A line that waits for the run to parse it holds `:=`, `return`, `free` or `move`, whose
     /// checks the parse makes where they are written; carries the word.
     WaitingLineHolds(Box<String>),
@@ -387,6 +390,8 @@ pub enum ParseError {
     UnionLine,
     /// `pub` before a union's member, which every scope reads.
     UnionMemberPub,
+    /// `offset` in a union member's type, which the union lays out itself.
+    UnionMemberOffset,
     /// A member named as the union's own line, `tag`.
     UnionMemberTag,
     /// A member of a union, named here, whose value does not move whole into a place.
@@ -395,11 +400,10 @@ pub enum ParseError {
     UnionApplied,
     /// `offset` with no byte and value after it.
     OffsetForm,
-    /// `offset`'s byte is no `u64` known where the type is built.
+    /// `offset`'s byte is no `u64`.
     OffsetByte,
-    /// `offset` on a value that is no type body field's own: a local, a parameter, an argument,
-    /// a value in a bracket within a field line, a `static` line.
-    OffsetOutsideField,
+    /// `offset` over a value, its byte known only when the line runs.
+    OffsetByteAtRun,
     /// A field that would end past the store's whole room, which no value outgrows.
     LayoutTooFar,
     /// `holds` after a value that is no union.

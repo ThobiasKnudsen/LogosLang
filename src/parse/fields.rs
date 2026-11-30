@@ -442,7 +442,9 @@ impl<'a> Parser<'a> {
         let Some(index) = index else {
             // A `static` member is one place read through every node, so
             // `tape[0].element_type` is the member itself, known here.
-            if let Some((identity, _)) = self.static_in(body, name) {
+            if let Some((identity, _)) =
+                self.member_in(&[body], name).map_err(|e| self.fail_at(at, e))?
+            {
                 return Ok(identity);
             }
             self.cx.pos = at;
@@ -519,7 +521,7 @@ impl<'a> Parser<'a> {
             (scope::dyads(self.rt.store, types.array_, node), false)
         } else if name == "attributes"
             && gate::is_node(node)
-            && self.static_member_of(gate::under(node), name).is_none()
+            && matches!(self.static_member_of(gate::under(node), name), Ok(None))
             && !self.per_node_field_of(gate::under(node), name)
         {
             (array::build(self.rt.store, types.array_, gate::attributes(node)), true)
@@ -776,34 +778,44 @@ impl<'a> Parser<'a> {
             let source = self.cx.source;
             let name = &source[nstart..nstart + nlen];
             if let Some(which) = TypeRead::of_member(name) {
-                // A value a gate word gave stands with its gate node for its type word, which
-                // reducing it to its operand hops: `(mut i32 5).type` is `mut i32`.
-                // SAFETY: a cell holds null or a dyad from the store.
-                let gated = unsafe { crate::identities::gate::is_value(left.dyad) };
-                if which == TypeRead::Own && left.constructed && gated {
-                    return Ok((dyad::ty(left.dyad), 0));
-                }
-                // A name's type is read with its relation node, a field's too: with `x := mut i32
-                // 5`, `x.type` is `mut i32` (›`x.type` reads the type word of the node a name or an
-                // expression stands for‹ [[R279]], ›A type's attributes are one relation node, its
-                // type: `x := mut i32 5`; the binding holds none‹ [[R381]]). What a name gives is its
-                // value, not its place.
-                let named = match left.target.1 {
-                    field if field.is_null() => self.cx.member_root,
-                    field => field,
+                use crate::identities::gate;
+                let t = 'read: {
+                    // A value a gate word gave stands with its gate node for its type word, which
+                    // reducing it to its operand hops: `(mut i32 5).type` is `mut i32`.
+                    // SAFETY: a cell holds null or a dyad from the store.
+                    let gated = unsafe { gate::is_value(left.dyad) };
+                    if which == TypeRead::Own && left.constructed && gated {
+                        break 'read dyad::ty(left.dyad);
+                    }
+                    // A name's type is read with its relation node, a field's too: with `x := mut
+                    // i32 5`, `x.type` is `mut i32` (›`x.type` reads the type word of the node a
+                    // name or an expression stands for‹ [[R279]], ›A type's attributes are one
+                    // relation node, its type: `x := mut i32 5`; the binding holds none‹
+                    // [[R381]]). What a name gives is its value, not its place.
+                    let named = match left.target.1 {
+                        field if field.is_null() => self.cx.member_root,
+                        field => field,
+                    };
+                    let t = self.type_read(lhs, which)?;
+                    if which == TypeRead::Gives || named.is_null() {
+                        break 'read t;
+                    }
+                    // Only the name's own type is gated by it: a `dyad` place's `.type` is the
+                    // type of the node it holds, which the place's gates do not reach.
+                    let word = gate::word_of_name(self.types, named);
+                    let (own, gates) = gate::parts(word);
+                    if own == t {
+                        gate::gated(self.rt.store, self.types, gates, t)
+                    } else {
+                        t
+                    }
                 };
-                let t = self.type_read(lhs, which)?;
-                if which == TypeRead::Gives || named.is_null() {
+                if which == TypeRead::Gives {
                     return Ok((t, 0));
                 }
-                // Only the name's own type is gated by it: a `dyad` place's `.type` is the type of
-                // the node it holds, which the place's gates do not reach.
-                use crate::identities::gate;
-                let word = gate::word_of_name(self.types, named);
-                let (own, gates) = gate::parts(word);
-                let gated =
-                    if own == t { gate::gated(self.rt.store, self.types, gates, t) } else { t };
-                return Ok((gated, 0));
+                // Where a value lies is its holder's layout, not its type: stand-in for #642.
+                let types = self.types;
+                return Ok((gate::stripped(self.rt.store, types, t, &[types.offset]), 0));
             }
             // A member the read of a tape node answers where it is written; any other one the
             // caller read through to the node the tape holds ([`Self::held_tape_node`]).
@@ -942,6 +954,9 @@ impl<'a> Parser<'a> {
                     // node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
                     let t = crate::identities::gate::under(t);
                     if let Some(args) = call {
+                        if let Some(key) = self.contents_key_call(t, name, &args)? {
+                            return Ok((key, 1));
+                        }
                         if let Some(mint) = self.chosen_mint(t, name, &args)? {
                             return Ok((mint, 1));
                         }
@@ -1248,9 +1263,12 @@ impl<'a> Parser<'a> {
         let member = Member { start: nstart, len: nlen, index, key, call, writes };
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };
-        // A member the gate read refuses is refused where its name is written.
+        // A member the gate read refuses, or one still building its value, is refused where its
+        // name is written.
         let access = access.map_err(|e| match e {
-            ParseError::NotPub(_) => self.fail_at(nstart, e),
+            ParseError::NotPub(_) | ParseError::Resolve(ResolveError::Unbuilt(_)) => {
+                self.fail_at(nstart, e)
+            }
             e => e,
         });
         self.cx.member_root = std::ptr::null_mut();
@@ -1534,7 +1552,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(DyadPtr, usize, DyadPtr), ParseError> {
         let (field, binding) = self.find_field(record_logos, nstart, nlen)?;
         self.read_gate(binding)?;
-        Ok((field, crate::identities::instance::field_byte(self.types, binding), binding))
+        Ok((field, crate::identities::instance::field_byte(binding), binding))
     }
 
     /// Against `record_logos`'s own scope alone: an enclosing binding of the
@@ -1577,8 +1595,8 @@ impl<'a> Parser<'a> {
 
     /// The call runs on the pass and the result bits are the produced type
     /// node's address (DESIGN ›Build and run are one self-directing pass‹); an error the call
-    /// raised, an `abort` it ran, or a mint it failed to build, is its own; any other run failure
-    /// or a non-type result is `NonComptimeTypeCall`.
+    /// raised, an `abort` it ran, a mint it failed to build, or a parse it ran refused, is its
+    /// own; any other run failure or a non-type result is `NonComptimeTypeCall`.
     ///
     /// # Safety
     /// `call` must be a reduced call node from the store.
@@ -1586,6 +1604,7 @@ impl<'a> Parser<'a> {
         // What stands before the call runs first, so the call reads committed state.
         self.drain()?;
         let bits = self.run_on_pass(call).map_err(|e| match e {
+            crate::run::RunError::Parse(refused) => *refused,
             crate::run::RunError::MintFailed(_)
             | crate::run::RunError::Raised(_)
             | crate::run::RunError::Aborted(_) => ParseError::Run(e),
@@ -1837,19 +1856,78 @@ impl<'a> Parser<'a> {
     /// line that ends there, each by its own constructor (›A `tape[k]` read past the lexed
     /// frontier lexes on demand for every constructor‹ [[R231]]), so a gate word before it is
     /// built by the gate's constructor alone: what `@` and `alloc`'s `of` read. A word of which
-    /// no value exists, a gate word or a further `@`, reads what comes after it.
+    /// no value exists, a gate word or a further `@`, reads what comes after it, and a word whose
+    /// record names sides on its right before the last, `offset`'s byte, takes a value for each,
+    /// with the reads after it, as on a line ([`Self::build_reads_after`]).
     pub(crate) fn build_right_side(&mut self, tape: &mut ParsingTape) -> Result<(), ParseError> {
-        let mut to = 1;
+        let (mut to, mut owed) = (1, 0);
         while let Some(cell) = self.cell_at(tape, to)? {
             to += 1;
-            if cell.constructed || !self.is_delimiter(self.cell_identity(&cell)) {
+            let id = self.cell_identity(&cell);
+            if !cell.constructed && self.is_delimiter(id) {
+                // SAFETY: a delimiter is an identity carrying a token's record.
+                owed += unsafe {
+                    let right = crate::identities::meta::arity_of(id)
+                        - usize::from(crate::identities::meta::takes_lhs(id));
+                    right.saturating_sub(1)
+                };
+                continue;
+            }
+            if owed == 0 {
                 break;
             }
+            self.build_reads_after(tape, to - 1)?;
+            owed -= 1;
         }
         if to == 1 {
             return Ok(());
         }
         self.construct_range(tape, 1, to)
+    }
+
+    /// The node at `k` right of the center with the reads after it built onto it, each by its own
+    /// constructor with the center on it, as the driver builds them at discovery on a line before
+    /// a word of the one rank takes the node: a `.`, `:` or postfix `@` after it (`k.n`, `q@`),
+    /// and the bracket a name it holds reads (`f()`, `l[1]`) (›Every identity has a `parse_rank`,
+    /// and `(` works in two steps‹ [[R259]]).
+    fn build_reads_after(&mut self, tape: &mut ParsingTape, k: isize) -> Result<(), ParseError> {
+        use crate::identities::meta::{prec, takes_lhs};
+        loop {
+            let (Some(node), Some(next)) = (self.cell_at(tape, k)?, self.cell_at(tape, k + 1)?)
+            else {
+                return Ok(());
+            };
+            let read = self.cell_identity(&next);
+            // SAFETY: an identity with a constructor carries a record.
+            let reads_after = !next.constructed
+                && self.ctor_of(read).is_some()
+                && prec::reads_after_node(self.precedence_of_cell(read))
+                && unsafe { takes_lhs(read) };
+            let held = self.cell_identity(&node);
+            // SAFETY: a built cell holds a dyad from the store.
+            let bracket = next.is_bracket()
+                || (next.constructed
+                    && unsafe { crate::identities::tape::bracket_kind(self.types, next.dyad) }
+                        .is_some());
+            let at = if reads_after {
+                k + 1
+            } else if !node.constructed && bracket && self.ctor_of(held).is_some() {
+                k
+            } else {
+                return Ok(());
+            };
+            let id = if at == k { held } else { read };
+            let construct = self.ctor_of(id).expect("a constructor was found above");
+            let handle = tape.handle_at(at).expect("the cell was read above");
+            let (mark, edits) = (tape.mark(), tape.edits());
+            tape.center_on(handle);
+            let built = self.run_ctor(construct, id, tape, true);
+            tape.restore(mark);
+            built?;
+            if tape.edits() == edits {
+                return Ok(());
+            }
+        }
     }
 
     /// `:`'s constructor (DESIGN ›The dyad's read surface‹): a field of the
@@ -1949,7 +2027,7 @@ impl<'a> Parser<'a> {
             // The binding is a value of type `binding` laid out in the store's arena, the
             // program frame: its field is a place read through two bindings, as `p.x` is.
             let (_, _, field_binding) = self.resolve_field(types.binding_, nstart, nlen)?;
-            let at = crate::identities::instance::field_byte(types, field_binding);
+            let at = crate::identities::instance::field_byte(field_binding);
             let record = self.binding_record_place(lhs, at);
             return Ok(crate::identities::instance::build_field(
                 self.rt.store,
@@ -2172,6 +2250,11 @@ impl<'a> Parser<'a> {
         use crate::identities::numtype::NumType;
         use crate::identities::{instruction, meta};
         if meta::kind_of(logos).is_none() {
+            // A type whose body is open here has no record to read through yet, and a member it
+            // is still building is refused, as any read of it is.
+            if let Some(open) = self.cx.definitions.iter().rev().find(|d| d.self_type == logos) {
+                self.member_in(&[open.block.0, open.scope], name)?;
+            }
             return Err(ParseError::BadReflectRead);
         }
         let operand_kind = matches!(meta::kind_of(logos), Some(meta::TUPLE_TAG | meta::LIST_TAG));
@@ -2289,6 +2372,34 @@ impl<'a> Parser<'a> {
         mint::of(self.rt.store, self.types, t, &key).map(Some).ok_or(ParseError::NoMint)
     }
 
+    /// `type_mint.contents_key(at, b)`, which the seed answers itself, `at` a place in `type_mint`
+    /// and `b` a read of the node the tape holds, the body a parse is handed: the place that
+    /// body's contents reach from `at`, a `u64`. `None` where `t` is no `type_mint` or `name`
+    /// another member; stand-in for #668.
+    ///
+    /// # Safety
+    /// As [`Self::chosen_mint`].
+    unsafe fn contents_key_call(
+        &mut self,
+        t: DyadPtr,
+        name: &str,
+        args: &[DyadPtr],
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::{numtype::NumType, tape, type_mint};
+        let types = self.types;
+        if t != types.type_mint.identity || name != type_mint::CONTENTS_KEY {
+            return Ok(None);
+        }
+        let &[at, body] = args else { return Err(ParseError::ContentsKeyTakesBody) };
+        if !matches!(tape::node_read(types, body, || false), Some(tape::NodeRead::Node { .. })) {
+            return Err(ParseError::ContentsKeyTakesBody);
+        }
+        let u64_ = types.numtypes[NumType::U64 as usize];
+        let at = crate::identities::land(self.rt.store, types, at, u64_)?;
+        let parts = [at, body, types.ops.contents_key_, u64_];
+        Ok(Some(self.rt.store.alloc_words(types.contents_key, &parts)))
+    }
+
     /// A `static` member of `logos`, one place stored with the type, read through the type or a
     /// node alike (›A type body describes one level‹ [[R222]]): the member's own gate decides a
     /// read and a write, since the place is no node's. `None` when `logos` has no such member.
@@ -2308,7 +2419,7 @@ impl<'a> Parser<'a> {
                 return Ok(Some(self.path_operand(output)));
             }
         }
-        let Some((identity, binding)) = self.static_member_of(logos, name) else {
+        let Some((identity, binding)) = self.static_member_of(logos, name)? else {
             return Ok(None);
         };
         self.read_gate(binding)?;
@@ -2349,13 +2460,13 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `ty` must be a type identity node from the store.
     pub(super) unsafe fn bracket_element_type(&self, ty: DyadPtr) -> Option<DyadPtr> {
-        let (identity, _) = self.static_member_of(ty, "element_type")?;
+        let (identity, _) = self.static_member_of(ty, "element_type").ok().flatten()?;
         let element = self.types.through(identity);
         crate::identities::is_type_value(self.types, element).then_some(element)
     }
 
     /// The identity and binding of `logos`'s `static` member `name`, declared
-    /// in the definition body's scope.
+    /// in the definition body's scope, as [`Self::member_in`] gives it.
     ///
     /// # Safety
     /// `logos` must be a valid dyad from the store.
@@ -2363,25 +2474,34 @@ impl<'a> Parser<'a> {
         &self,
         logos: DyadPtr,
         name: &str,
-    ) -> Option<(DyadPtr, DyadPtr)> {
+    ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
         use crate::identities::meta;
         if !meta::is_record_type(logos) {
-            return None;
+            return Ok(None);
         }
         let body = meta::record_body_of(logos);
         if body.is_null() {
-            return None;
+            return Ok(None);
         }
-        self.static_in(body, name)
+        self.member_in(&[body], name)
     }
 
-    /// The identity and binding of the member `name` a type body `body` declares, resolved in that
-    /// scope alone.
-    fn static_in(&self, body: DyadPtr, name: &str) -> Option<(DyadPtr, DyadPtr)> {
+    /// The identity and binding of the member `name` declared in `scopes`, innermost last,
+    /// resolved there alone; one still building its value is refused, as any read of it is.
+    fn member_in(
+        &self,
+        scopes: &[DyadPtr],
+        name: &str,
+    ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
         let mut members = ScopeStack::new();
-        members.push(body);
-        let r = members.resolve(self.trie, name).ok()?;
-        Some((r.identity, r.binding))
+        for &scope in scopes {
+            members.push(scope);
+        }
+        match members.resolve(self.trie, name) {
+            Ok(r) => Ok(Some((r.identity, r.binding))),
+            Err(e @ ResolveError::Unbuilt(_)) => Err(ParseError::Resolve(e)),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Whether `name` read after `owner`, a name as a line's scan resolves it, is a `static`
@@ -2398,7 +2518,7 @@ impl<'a> Parser<'a> {
         let held = self.settled_type(types.through(owner));
         let t = crate::identities::type_identity_of(types, held)
             .unwrap_or_else(|| types.type_of(owner));
-        self.static_member_of(t, name).is_some_and(|(member, _)| self.returns_type(member))
+        matches!(self.static_member_of(t, name), Ok(Some((member, _))) if self.returns_type(member))
     }
 
     /// # Safety
