@@ -16443,6 +16443,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
     let t = "t := type ( a := offset 1 pub mut i32, b := pub mut u8 )";
     let u = "u := type ( i := offset 8 pub mut i32, f := offset 8 pub mut f64 )";
     let t4 = "t := type ( a := offset 4 pub mut i32, b := pub mut u8 ), v := mut t (70000, 9)";
+    let ab = "t := type ( a := offset 4 pub mut i32, b := pub mut i32 ), v := mut t (1, 2)";
     let kk = "t := type ( k := static pub type offset 4 pub mut i32, a := k, b := pub mut u8 ), \
               v := mut t (1, 2), kk := type t.k";
     let pt = "pt := type ( a := pub u8, b := pub i32 )";
@@ -16829,6 +16830,21 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
                  (&v.a).type == (&v.b).type ), {compile}print «{{h()}} {{v.b}}»"
             ),
             "true 7\n",
+        ));
+        // A field written `offset 4` and the field after it give `&` one type.
+        cases.push((
+            format!(
+                "{ab}, h := fn (c := bool ?) -> i32 ( p := if c ( &v.a ) else ( &v.b ), p@ ), \
+                 {compile}print «{{h(true)}} {{h(false)}}»"
+            ),
+            "1 2\n",
+        ));
+        cases.push((
+            format!(
+                "{ab}, h := fn () -> bool ( p := mut &v.a, p = &v.b, p@ = 9, \
+                 (&v.a).type == (&v.b).type ), {compile}print «{{h()}} {{v.b}}»"
+            ),
+            "true 9\n",
         ));
         // `&` of a `static` name keeps `static`, so a pointer written with it takes the address.
         cases.push((
