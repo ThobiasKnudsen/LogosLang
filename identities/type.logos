@@ -20,7 +20,7 @@ type := pub .type (
 
     parse_rank := static pub f64 fn.parse_rank,
     associativity := static pub right,
-    parse := static pub fn (tape := parse_tape) -> void! (
+    parse := static pub fn (tape := parsing_tape) -> void! (
         if not tape.is_constructed[1]
             error.expected_parsed «the right side of `type` must be built before `type` is»,
         if tape[1].type == scope (
@@ -68,9 +68,7 @@ type := pub .type (
         tape.remove(1)
     ),
 
-    run := static pub fn () -> type ( ? ),
-    free := static pub fn () -> void! ( ),
-    print := static pub fn () -> string ( ? )
+    free := static pub fn () -> void ( )
 )
 
 a := i32 a,
