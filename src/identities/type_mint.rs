@@ -50,20 +50,20 @@ impl Members {
     }
 }
 
-/// The member `type_mint.contents_key(b)`, which the seed answers itself: the place in `type_mint`
-/// a type body `b` a Logos parse is handed reaches by its contents, read as the seed reads a body
-/// it builds; stand-in for #668.
+/// The member `type_mint.contents_key(at, b)`, which the seed answers itself: the place in
+/// `type_mint` a type body `b` a Logos parse is handed reaches from the place `at` by its contents,
+/// read as the seed reads a body it builds; stand-in for #668.
 pub(crate) const CONTENTS_KEY: &str = "contents_key";
 
-/// `contents_key`'s node, `[body, op, output_type]`: `body` a read of the tape node the body is.
-/// Returns `(identity, leaf)`.
+/// `contents_key`'s node, `[at, body, op, output_type]`: `at` a `u64`, `body` a read of the tape
+/// node the body is. Returns `(identity, leaf)`.
 pub(super) fn register(cx: &mut super::Cx, cs: &super::callable::Callables) -> (DyadPtr, DyadPtr) {
     let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
-        &["body", "op", "output_type"],
+        &["at", "body", "op", "output_type"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
     let leaf =
@@ -72,11 +72,14 @@ pub(super) fn register(cx: &mut super::Cx, cs: &super::callable::Callables) -> (
 }
 
 fn run_contents_key(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: the parser builds the node over a read the tape module names a node of.
+    // SAFETY: the parser builds the node over a `u64` value and a read the tape module names a
+    // node of.
     unsafe {
-        let read = *(dyad::value(node) as *const DyadPtr);
+        let operands = dyad::value(node) as *const DyadPtr;
+        let at = rt.run(*operands)? as u64;
+        let read = *operands.add(1);
         let body = super::tape::named_line(rt, read).expect("a read of a tape node names one")?;
-        rt.contents_key(body).map(|place| place as i64)
+        rt.contents_key(at, body).map(|place| place as i64)
     }
 }
 
@@ -141,6 +144,22 @@ pub(crate) unsafe fn find(
     let mut keeper = Keeper::over(store, types);
     let place = keeper.place(former, key)?;
     Ok((place, keeper.kept(place)?))
+}
+
+/// The place `key` reaches from the place `at`.
+///
+/// # Safety
+/// `at` must be a place `type_mint` gave, and each node of `key` a dyad from the store.
+///
+/// # Panics
+/// As [`find`].
+pub(crate) unsafe fn walk(
+    store: &mut Store,
+    types: &Core,
+    at: u64,
+    key: &[KeyPart],
+) -> Result<u64, RunError> {
+    Keeper::over(store, types).walk(at, key)
 }
 
 /// Has `type_mint` keep `made` at `place`.
@@ -259,8 +278,17 @@ impl<'a> Keeper<'a> {
     /// # Safety
     /// `former` and each node of `key` must be dyads from the store.
     unsafe fn place(&mut self, former: DyadPtr, key: &[KeyPart]) -> Result<u64, RunError> {
+        let first = self.call(self.rt.types().type_mint.step, &[0, former as i64])?;
+        self.walk(first as u64, key)
+    }
+
+    /// The place `key` reaches from the place `at`.
+    ///
+    /// # Safety
+    /// As [`walk`].
+    unsafe fn walk(&mut self, at: u64, key: &[KeyPart]) -> Result<u64, RunError> {
         let members = self.rt.types().type_mint;
-        let mut place = self.call(members.step, &[0, former as i64])?;
+        let mut place = at as i64;
         for part in key {
             place = match part {
                 KeyPart::Node(node) => self.call(members.step, &[place, *node as i64])?,

@@ -331,8 +331,9 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::ContentsKeyTakesBody => {
-            "`type_mint.contents_key` takes one read of a node the tape holds, the type body a \
-             parse is handed, as in `type_mint.contents_key(tape[1])`"
+            "`type_mint.contents_key` takes the place its key starts from and one read of a node \
+             the tape holds, the type body a parse is handed, as in \
+             `type_mint.contents_key(type_mint.step(0, t), tape[1])`"
                 .into()
         }
         ParseError::WaitingLineHolds(word) => format!(

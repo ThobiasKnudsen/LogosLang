@@ -28,7 +28,7 @@ type := pub .type (
             at := mut u64 0,
             end := mut u64 0,
             widest := mut u64 1,
-            key := mut u64 0,
+            key := mut u64 type_mint.step(0, type),
             # A type with a writable static is never merged with another.
             shared := mut bool true,
             for k in 0..tape[1].dyads.size (
@@ -54,7 +54,7 @@ type := pub .type (
             ),
             tape[0].size_bytes = (end + widest - 1) / widest * widest,
             check_slots(tape[0]),
-            key = type_mint.contents_key(tape[1]),
+            key = type_mint.contents_key(key, tape[1]),
             if shared (
                 found := type type_mint.kept(key),
                 if found != ? ( tape[0] = found ) else ( type_mint.keep(key, tape[0]) )

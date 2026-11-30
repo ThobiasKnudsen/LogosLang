@@ -307,8 +307,8 @@ pub enum ParseError {
     /// new node: one that is no node where nothing holds the place, or one with an end of its own
     /// that a parameter would only borrow.
     DyadTakesNode,
-    /// `type_mint.contents_key` given something other than one read of a node the tape holds;
-    /// stand-in for #668.
+    /// `type_mint.contents_key` given something other than a place and one read of a node the
+    /// tape holds; stand-in for #668.
     ContentsKeyTakesBody,
     /// A line that waits for the run to parse it holds `:=`, `return`, `free` or `move`, whose
     /// checks the parse makes where they are written; carries the word.

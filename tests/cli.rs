@@ -1183,23 +1183,30 @@ fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
     }
 }
 
-/// A Logos parse keeps the type it builds in `type_mint` under the key the seed's own `type`
-/// reaches for the same body, `type_mint.contents_key(tape[1])`: equal contents are one type, the
-/// seed's own `type ( … )` among them, whatever comments stand between the lines, and a writable
-/// `static`, a float, a function written in the body, a field the seed's body refuses, as
-/// `x := mut type i32`, or a read that now holds another value give a new one (›Every type is
-/// minted by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
-/// identity‹ [[R383]]); stand-in for #668.
+/// A Logos parse keeps the type it builds in `type_mint` under the key the seed reads from its
+/// body, walked from the place the parse starts at, `type_mint.contents_key(at, tape[1])`: from
+/// the parse's own first step, `type_mint.step(0, ch)`, equal contents are one type and the seed's
+/// own `type ( … )` keeps a place of its own; from `type_mint.step(0, type)` they reach the seed's
+/// place, whatever comments stand between the lines. A writable `static`, a float, a function
+/// written in the body, a field the seed's body refuses, as `x := mut type i32`, or a read that
+/// now holds another value give a new one (›Every type is minted by its contents through
+/// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]);
+/// stand-in for #668.
 #[test]
 fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
-    let ch = word(
-        "ch",
-        "tape[0].type = type, k := type_mint.contents_key(tape[1]), \
-         found := type type_mint.kept(k), \
-         if found != ? ( print «found», tape[0] = found ) \
-         else ( print «new», type_mint.keep(k, tape[0]) ), \
-         tape.is_constructed[0] = true, tape.remove(1)",
-    );
+    let parse_from = |start: &str| {
+        word(
+            "ch",
+            &format!(
+                "tape[0].type = type, k := type_mint.contents_key(type_mint.step(0, {start}), \
+                 tape[1]), found := type type_mint.kept(k), \
+                 if found != ? ( print «found», tape[0] = found ) \
+                 else ( print «new», type_mint.keep(k, tape[0]) ), \
+                 tape.is_constructed[0] = true, tape.remove(1)"
+            ),
+        )
+    };
+    let (ch, cs) = (parse_from("ch"), parse_from("type"));
     let pair = "x := pub i32 ?, y := pub i32 ?";
     let counted = "n := static pub i32 m, x := pub i32 ?";
     let counter = "n := static mut i32 0, x := pub i32 ?";
@@ -1221,14 +1228,28 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
         ),
         (
             format!(
-                "{ch}, pt := type ( x := pub i32 ), a := ch ( x := pub i32 ), \
+                "{ch}, pt := type ( {pair} ), a := ch ( {pair} ), b := ch ( {pair} ), \
+                 c := type ( {pair} ), print «{{a == pt}} {{a == b}} {{c == pt}} {{c.size_bytes}}»"
+            ),
+            "new found false true true 8",
+        ),
+        (
+            format!(
+                "{ch}, a := ch ( x := pub i32 ? ), pt := type ( x := pub i32 ? ), \
+                 print «{{pt.size_bytes}} {{a == pt}}»"
+            ),
+            "new 4 false",
+        ),
+        (
+            format!(
+                "{cs}, pt := type ( x := pub i32 ), a := ch ( x := pub i32 ), \
                  b := ch ( x := pub i32 ? ), c := ch ( x := pub i64 ), 0"
             ),
             "found found new 0",
         ),
         (
             format!(
-                "{ch}, pt := type {x}, a := ch {x}, b := ch ( x := pub i32 ? ), c := ch {xy}, \
+                "{cs}, pt := type {x}, a := ch {x}, b := ch ( x := pub i32 ? ), c := ch {xy}, \
                  d := ch ( x := pub i32 ?, y := pub i8 ? ), 0"
             ),
             "found found new found 0",
@@ -1242,21 +1263,21 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
         ),
         (
             format!(
-                "{ch}, pt := type ( {pair} ), a := ch ( {pair} ), v := a (3, 4), \
+                "{cs}, pt := type ( {pair} ), a := ch ( {pair} ), v := a (3, 4), \
                  print «{{v.y}} {{a.size_bytes}}»"
             ),
             "found 4 8",
         ),
         (
             format!(
-                "{ch}, pt := type ( size := pub u64 3, {pair} ), a := ch ( size := pub u64 3, \
+                "{cs}, pt := type ( size := pub u64 3, {pair} ), a := ch ( size := pub u64 3, \
                  {pair} ), b := ch ( size := pub u64 4, {pair} ), 0"
             ),
             "found new 0",
         ),
         (
             format!(
-                "{ch}, pt := type ( k := static pub i32 5 ), a := ch ( k := static pub i32 5 ), \
+                "{cs}, pt := type ( k := static pub i32 5 ), a := ch ( k := static pub i32 5 ), \
                  b := ch ( k := static pub i32 6 ), print «{{a.k}}»"
             ),
             "found new 5",
@@ -1294,16 +1315,24 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
         (
             word(
                 "ch",
-                "k := type_mint.contents_key(5), tape.is_constructed[0] = true, tape.remove(1)",
+                "k := type_mint.contents_key(0, 5), tape.is_constructed[0] = true, tape.remove(1)",
             ),
-            "takes one read of a node the tape holds",
+            "takes the place its key starts from and one read of a node the tape holds",
+        ),
+        (
+            word(
+                "ch",
+                "k := type_mint.contents_key(tape[1]), tape.is_constructed[0] = true, \
+                 tape.remove(1)",
+            ),
+            "takes the place its key starts from and one read of a node the tape holds",
         ),
         (
             format!(
                 "{}, a := ch 5, 0",
                 word(
                     "ch",
-                    "k := type_mint.contents_key(tape[1]), tape.is_constructed[0] = true, \
+                    "k := type_mint.contents_key(0, tape[1]), tape.is_constructed[0] = true, \
                      tape.remove(1)"
                 )
             ),

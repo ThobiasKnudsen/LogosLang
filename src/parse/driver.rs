@@ -1502,16 +1502,17 @@ impl<'a> Parser<'a> {
     }
 
     /// The runtime's way back into the parser running it: the place a type body reaches in
-    /// `type_mint` by its contents.
+    /// `type_mint` by its contents from the place `at`.
     ///
     /// # Safety
-    /// As `mint_host`; `body` a dyad from the store.
+    /// As `mint_host`; `at` a place `type_mint` gave, `body` a dyad from the store.
     unsafe fn contents_key_host(
         parser: *mut (),
+        at: u64,
         body: DyadPtr,
     ) -> Result<u64, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.body_key(body)
+        p.body_key(at, body)
     }
 
     /// The runtime's way back into the parser running it: parse what waits for the run.

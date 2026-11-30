@@ -1706,23 +1706,27 @@ impl<'a> Parser<'a> {
         c
     }
 
-    /// The place `type_mint.contents_key(b)` gives for `body`, the scope a Logos parse is handed
-    /// or, for a bracket of one line, that line: its contents under `type`, as [`Self::contents`]
-    /// reads a body the seed builds, past its comments, each `static` line a member and every
-    /// other line a field at the byte C lays it out at, so equal contents reach the place where
-    /// the seed's own `type ( … )` keeps its mint. A `parse_rank` or `associativity` line is a
-    /// `static` member here, where the seed's body keeps the rank and the side apart, so a body
-    /// with one never reaches the seed's place. Contents that find no mint, among them a writable
-    /// `static`, a float and a body written in them, reach a place no other reach finds (›Every
-    /// type is minted by its contents through `type_mint`; the name that holds a `type ( … )`
-    /// gives it its identity‹ [[R383]]); stand-in for #668.
+    /// The place `type_mint.contents_key(at, b)` gives for `body`, the scope a Logos parse is
+    /// handed or, for a bracket of one line, that line: its contents from the place `at`, as
+    /// [`Self::contents`] reads a body the seed builds, past its comments, each `static` line a
+    /// member and every other line a field at the byte C lays it out at, so equal contents from
+    /// one `at` reach one place. The seed's own `type ( … )` walks the same contents from its first
+    /// step, `type_mint.step(0, type)`. A `parse_rank` or `associativity` line is a `static`
+    /// member here, where the seed's body keeps the rank and the side apart. Contents that find no
+    /// mint, among them a writable `static`, a float and a body written in them, reach a place no
+    /// other reach finds (›Every type is minted by its contents through `type_mint`; the name that
+    /// holds a `type ( … )` gives it its identity‹ [[R383]]); stand-in for #668.
     ///
     /// # Errors
     /// `NotAScope` where `body` is neither a scope nor a declaration.
     ///
     /// # Safety
-    /// `body` must be a dyad from the store.
-    pub(super) unsafe fn body_key(&mut self, body: DyadPtr) -> Result<u64, crate::run::RunError> {
+    /// `at` must be a place `type_mint` gave, and `body` a dyad from the store.
+    pub(super) unsafe fn body_key(
+        &mut self,
+        at: u64,
+        body: DyadPtr,
+    ) -> Result<u64, crate::run::RunError> {
         let types = self.types;
         let lines = if dyad::ty(body) == types.scope {
             crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec()
@@ -1763,7 +1767,7 @@ impl<'a> Parser<'a> {
             Some(c) if declares && c.shared && !c.written_here => c.key,
             _ => vec![KeyPart::Node(self.rt.store.alloc_leaf(types.type_))],
         };
-        type_mint::find(self.rt.store, types, types.type_, &key).map(|(place, _)| place)
+        type_mint::walk(self.rt.store, types, at, &key)
     }
 
     /// The field `line`, the declaration of `binding` in a body a Logos parse is handed, declares

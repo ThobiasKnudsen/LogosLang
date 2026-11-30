@@ -2270,9 +2270,10 @@ impl<'a> Parser<'a> {
         mint::of(self.rt.store, self.types, t, &key).map(Some).ok_or(ParseError::NoMint)
     }
 
-    /// `type_mint.contents_key(b)`, which the seed answers itself, `b` a read of the node the tape
-    /// holds, the body a parse is handed: the place that body's contents reach, a `u64`. `None`
-    /// where `t` is no `type_mint` or `name` another member; stand-in for #668.
+    /// `type_mint.contents_key(at, b)`, which the seed answers itself, `at` a place in `type_mint`
+    /// and `b` a read of the node the tape holds, the body a parse is handed: the place that
+    /// body's contents reach from `at`, a `u64`. `None` where `t` is no `type_mint` or `name`
+    /// another member; stand-in for #668.
     ///
     /// # Safety
     /// As [`Self::chosen_mint`].
@@ -2287,11 +2288,13 @@ impl<'a> Parser<'a> {
         if t != types.type_mint.identity || name != type_mint::CONTENTS_KEY {
             return Ok(None);
         }
-        let &[body] = args else { return Err(ParseError::ContentsKeyTakesBody) };
+        let &[at, body] = args else { return Err(ParseError::ContentsKeyTakesBody) };
         if !matches!(tape::node_read(types, body, || false), Some(tape::NodeRead::Node { .. })) {
             return Err(ParseError::ContentsKeyTakesBody);
         }
-        let parts = [body, types.ops.contents_key_, types.numtypes[NumType::U64 as usize]];
+        let u64_ = types.numtypes[NumType::U64 as usize];
+        let at = crate::identities::land(self.rt.store, types, at, u64_)?;
+        let parts = [at, body, types.ops.contents_key_, u64_];
         Ok(Some(self.rt.store.alloc_words(types.contents_key, &parts)))
     }
 

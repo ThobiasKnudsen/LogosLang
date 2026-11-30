@@ -517,9 +517,9 @@ pub(crate) struct Host {
     /// the one node they give standing at `from`.
     pub(crate) construct_tape:
         unsafe fn(*mut (), *mut crate::parse::ParsingTape, isize, isize) -> Result<(), RunError>,
-    /// The place in `type_mint` a type body a Logos parse is handed reaches by its contents;
-    /// stand-in for #668.
-    pub(crate) contents_key: unsafe fn(*mut (), DyadPtr) -> Result<u64, RunError>,
+    /// The place in `type_mint` a type body a Logos parse is handed reaches by its contents from a
+    /// place the parse gives; stand-in for #668.
+    pub(crate) contents_key: unsafe fn(*mut (), u64, DyadPtr) -> Result<u64, RunError>,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -787,16 +787,17 @@ impl<'a> Runtime<'a> {
         (host.mint)(host.parser, node)
     }
 
-    /// The place in `type_mint` the type body `body` reaches, read by the parser running the pass.
+    /// The place in `type_mint` the type body `body` reaches from the place `at`, read by the
+    /// parser running the pass.
     ///
     /// # Safety
-    /// `body` must be a dyad from the store.
-    pub(crate) unsafe fn contents_key(&mut self, body: DyadPtr) -> Result<u64, RunError> {
+    /// `at` must be a place `type_mint` gave, and `body` a dyad from the store.
+    pub(crate) unsafe fn contents_key(&mut self, at: u64, body: DyadPtr) -> Result<u64, RunError> {
         let Some(host) = self.lexer.and_then(|l| l.host) else {
             return Err(RunError::NoParser);
         };
         // SAFETY: as `mint_held`.
-        (host.contents_key)(host.parser, body)
+        (host.contents_key)(host.parser, at, body)
     }
 
     /// Parse `node`, a line that waits for the run, through the parser running the pass.

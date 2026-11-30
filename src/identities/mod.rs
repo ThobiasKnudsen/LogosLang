@@ -144,7 +144,7 @@ pub struct Core {
     /// tape node is a pointer to the binding the trie resolved‹ [[R246]]).
     pub declare_binding: DyadPtr,
     pub compile_: DyadPtr,
-    /// `type_mint.contents_key(b)`'s node; stand-in for #668.
+    /// `type_mint.contents_key(at, b)`'s node; stand-in for #668.
     pub(crate) contents_key: DyadPtr,
     /// `rational_number`, the numeric literal's type.
     pub rational: DyadPtr,
