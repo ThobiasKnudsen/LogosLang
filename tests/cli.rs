@@ -231,6 +231,25 @@ fn logos_file_and_import_read_one_loaded_scope() {
     assert_eq!(line(&format!("x := (logos {prints}).v, import {prints}, x + v")), "imp\n4");
 }
 
+/// The files the seed carries are read at its start as an `import` reads a file, so their `pub`
+/// names stand in every program and every file it imports, and reading one again gives the scope
+/// the start read it into (›Importing is dropping the text there, wrapped in its own scope‹
+/// [[R306]]).
+#[test]
+fn a_carried_files_pub_names_are_ambient_and_reading_it_again_gives_the_starts_scope() {
+    assert_eq!(line("x := array i32 [1, 2], x[1]"), "2");
+    assert_eq!(line("f := fn () -> i32 ( x := array i32 [1, 2], x[1] ), f.compile(), f()"), "2");
+    assert_eq!(line("import file «./identities/error.logos», 1"), "1");
+    let array = "(logos file «./identities/array.logos»).array";
+    assert_eq!(line(&format!("{array} == array")), "true");
+    assert_eq!(line(&format!("import file «./identities/array.logos», {array} == array")), "true");
+    assert_eq!(line(&format!("g := fn () -> bool ( {array} == array ), g.compile(), g()")), "true");
+    // A name its file does not write `pub` stays the file's.
+    let (code, _, stderr) = run_line("hops");
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("`hops` is not in scope here"), "{stderr}");
+}
+
 #[test]
 fn logos_with_a_bracket_is_the_plain_group_and_type_reads_no_file() {
     assert_eq!(line("x := logos (1 + 2), x"), "3");

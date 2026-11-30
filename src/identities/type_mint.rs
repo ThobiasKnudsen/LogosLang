@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `type_mint`, the one keeper of every mint, written in Logos: the seed carries
-//! identities/type_mint.logos and reads it before any program, giving the root its name, so the
-//! name stands wherever a type mints. The formers written in the seed ask it through [`Keeper`], which
-//! calls its functions as a program does. ›Every type is minted by its contents through
+//! identities/type_mint.logos and reads it before any program, its `pub` name set in the root, so
+//! the name stands wherever a type mints. The formers written in the seed ask it through [`Keeper`],
+//! which calls its functions as a program does. ›Every type is minted by its contents through
 //! `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]
 
 use super::{carried, meta};
@@ -14,10 +14,7 @@ use crate::run::{RunError, Runtime};
 use crate::store::Store;
 use crate::Core;
 
-const FILE: carried::File = carried::File {
-    path: "identities/type_mint.logos",
-    source: include_str!("../../identities/type_mint.logos"),
-};
+const FILE: &carried::File = &carried::TYPE_MINT;
 const NAME: &str = "type_mint";
 
 /// `type_mint`'s functions, which the formers written in the seed call.
@@ -42,37 +39,29 @@ impl Members {
     }
 }
 
-/// Reads the file into `section`, the carried files' own, and gives the root its one `pub` name,
-/// so `type_mint` is ambient and nothing else of the file is.
+/// Reads the file, and finds in `type_mint` the functions the formers written in the seed call.
 ///
 /// # Panics
 /// Where the file the seed was built with does not parse or run, or lacks a function the seed
 /// calls: a defect of the seed.
-pub(super) fn load(
-    store: &mut Store,
-    trie: &mut RegexTrie,
-    core: &Core,
-    section: DyadPtr,
-) -> Members {
-    carried::read(store, trie, core, section, &FILE);
-    let keeper = carried::name_in(trie, section, &FILE, NAME);
+pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> Members {
+    let section = carried::read(store, trie, core, FILE);
+    let keeper = carried::name_in(trie, section, FILE, NAME);
     // SAFETY: the file declared `type_mint` as a type with a body.
     let body = unsafe { meta::record_body_of(keeper.identity) };
     let member = |name: &str| {
-        let f = carried::name_in(trie, body, &FILE, name).identity;
+        let f = carried::name_in(trie, body, FILE, name).identity;
         // SAFETY: `f` is the dyad a name of the body holds.
         assert!(unsafe { dyad::ty(f) } == core.fn_type, "{}: `{name}` is no function", FILE.path);
         f
     };
-    let members = Members {
+    Members {
         step: member("step"),
         step_name: member("step_name"),
         step_word: member("step_word"),
         kept: member("kept"),
         keep: member("keep"),
-    };
-    carried::publish(store, trie, core, &FILE, &[(NAME.to_string(), keeper.binding)]);
-    members
+    }
 }
 
 /// One argument of a mint's key.

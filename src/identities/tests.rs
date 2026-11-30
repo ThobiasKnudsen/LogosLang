@@ -69,8 +69,8 @@ unsafe fn arithmetic_mint(
     t: DyadPtr,
 ) -> DyadPtr {
     let mut scopes = ScopeStack::new();
-    scopes.push(core.carried);
-    let arithmetic = scopes.resolve(trie, "arithmetic").expect("the file names its maker").identity;
+    scopes.push(core.root_scope);
+    let arithmetic = scopes.resolve(trie, "arithmetic").expect("the root names the maker").identity;
     let which = instruction::member(core, core.rational, step).expect("`rational_number`'s member");
     type_mint::mint_of(store, core, arithmetic, &[which, t, t], |_| None)
         .expect("the operation made its mint for `t`")

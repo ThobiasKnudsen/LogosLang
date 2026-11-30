@@ -1272,10 +1272,7 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin.
         let file = !binding.is_null()
-            && self
-                .imports
-                .sections
-                .contains(&unsafe { Binding::read(Binding::origin_of(binding)) }.scope);
+            && self.is_file_section(unsafe { Binding::read(Binding::origin_of(binding)) }.scope);
         file && self.cx.scopes.in_barrier()
     }
 
@@ -1469,8 +1466,7 @@ impl<'a> Parser<'a> {
             if !is_static
                 && !self.cx.scopes.is_open(fields.scope)
                 && !self.outer.iter().any(|c| c.scopes.is_open(fields.scope))
-                && !self.imports.sections.contains(&fields.scope)
-                && fields.scope != self.types.carried
+                && !self.is_file_section(fields.scope)
             {
                 return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));
             }
