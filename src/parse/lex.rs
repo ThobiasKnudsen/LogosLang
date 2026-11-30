@@ -148,10 +148,10 @@ fn reads_member_of(types: &Core, cell: &Cell) -> bool {
     id != types.sep_ && !types.brackets().into_iter().any(|(open, _)| open == id)
 }
 
-/// Every token of `text` as an unconstructed cell on a fresh tape centered on
-/// its first cell: the fragment `insert` splices (DESIGN ›Text is the quote‹). The cells of
-/// the `{…}` scopes its quotes opened are lexed with them, beside the frontier. `text` must
-/// outlive the fragment's reads.
+/// Every token of `text` as an unconstructed cell on a fresh tape centered on its first cell:
+/// the fragment `insert` splices (›Text is the quote: `lex «…»` hands back the tape,
+/// unconstructed‹ [[R241]]). The cells of the `{…}` scopes its quotes opened are lexed with
+/// them, beside the frontier. `text` must outlive the fragment's reads.
 pub fn lex_fragment(
     scopes: &ScopeStack,
     trie: &RegexTrie,

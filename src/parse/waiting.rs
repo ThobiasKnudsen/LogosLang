@@ -807,13 +807,14 @@ impl<'a> Parser<'a> {
         Err(ParseError::Resolve(refused))
     }
 
-    /// How many declarations of the spelling of `cells[k]` the held line makes in the scopes
-    /// around it, which its build finds before any open here (›Name resolution: a bare name is
-    /// the innermost declaration of its spelling, each leading dot skips one more outward, and a
-    /// spelling is declared again only in another scope‹ [[R335]]). A declaration's scope is the
-    /// bracket around it, the whole line at its top; a parameter's is its function's, which
-    /// holds the body, the last bracket of the function's line; a `for` name's is its loop's
-    /// body, the last bracket of its line.
+    /// How many declarations of the spelling of `cells[k]` the held line makes above it in the
+    /// scopes around it, which its build finds before any open here (›Name resolution: a bare
+    /// name is the innermost declaration of its spelling, each leading dot skips one more
+    /// outward, and a spelling is declared again only in another scope‹ [[R335]]); one written
+    /// below the read is not, since the build finds a name only below its declaration. A
+    /// declaration's scope is the bracket around it, the whole line at its top; a parameter's is
+    /// its function's, which holds the body, the last bracket of the function's line; a `for`
+    /// name's is its loop's body, the last bracket of its line: stand-in for #683.
     fn declared_around(&self, cells: &[Cell], k: usize) -> usize {
         let mut open = Vec::new();
         let mut inside = vec![None; cells.len()];
@@ -844,7 +845,7 @@ impl<'a> Parser<'a> {
                 .last()
         };
         (0..cells.len())
-            .filter(|&j| j != k && cells[j].spelling() == name)
+            .filter(|&j| j < k && cells[j].spelling() == name)
             .filter(|&j| {
                 let prev = j.checked_sub(1).and_then(id);
                 if !self.takes_spelling(prev, id(j + 1)) {

@@ -396,6 +396,13 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
             ),
             "2",
         ),
+        (
+            format!(
+                "f := fn () -> i32 ( {waits}, c := ( c := i32 1, print «{{c}}», w ), c ), print \
+                 «{{f()}}»"
+            ),
+            "1\n1",
+        ),
     ];
     for (src, out) in &runs {
         assert_prints(&[(src.as_str(), *out)]);
@@ -416,10 +423,17 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
         "<command line>:1:87: error: `c` is used inside its own declaration, before its value is \
          built",
     )]);
-    // Each `c` is the one being built: outside the loop's body, beside a bracket that declares
-    // `c` again, a `.` past the one declared around it, and in a nested function or a type.
+    // Each `c` is the one being built: above the line's own `c`, outside the loop's body, beside a
+    // bracket that declares `c` again, a `.` past the one declared around it, and in a nested
+    // function or a type.
     let unbuilt = "error: `c` is used inside its own declaration, before its value is built";
     for (value, column) in [
+        ("( print «{c}», c := i32 1, w )", 74),
+        ("( defer print «d {c}», c := i32 1, w )", 82),
+        ("( if w == 1 ( print «{c}» ), c := i32 1, w )", 86),
+        ("( y := i32 c, c := i32 1, y + w )", 75),
+        ("( c + w, c := i32 1, c )", 66),
+        ("( p := &c, c := i32 1, c + w )", 72),
         ("( for c in 0..2 ( 1 ), c + w )", 87),
         ("( ( c := i32 1, c ) + c + w )", 86),
         ("( c := i32 1, ( .c + w ) )", 80),
@@ -461,6 +475,12 @@ fn a_type_names_itself_whatever_spelling_names_its_former() {
             "true false",
         ),
     ]);
+    // Two names of one former are two types, so a value of one is no value of the other.
+    assert_refused(&[(
+        "x := type type, a := x ( v := pub mut i32 ? ), b := x ( v := pub mut i32 ? ), p := mut a \
+         (1), q := b (2), p = q, print «{p.v}»",
+        "<command line>:1:112: error: these types do not match",
+    )]);
 }
 
 /// Whether a name is still building its value stands on its binding, so every reader asks it

@@ -463,7 +463,8 @@ pub unsafe fn typed_at_run(types: &Core, p: DyadPtr) -> bool {
     !p.is_null() && dyad::ty(p) == types.binding_ && Binding::read(p).typed_at_run
 }
 
-/// Whether `p` is a name still building its value, which no read may take yet ([`Binding::building`]).
+/// Whether `p` is a name still building its value, which no read may take yet
+/// ([`Binding::building`]).
 ///
 /// # Safety
 /// `p` must be null or a valid dyad from the store.
