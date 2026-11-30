@@ -826,14 +826,16 @@ impl<'a> Parser<'a> {
     }
 
     /// Pub-only exposure, the ordinary visibility rule: a collision with a name live in the
-    /// importer's scope is the ordinary redeclaration error. Idempotent where an open scope already
-    /// holds the name, or a live name for the same identity. The importer's name is a copy of
-    /// the file's binding record in the importer's scope that holds only its scope and line, so
-    /// an end or a `lex_rank` written anywhere is the name's everywhere
-    /// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+    /// importer's scope is the ordinary redeclaration error. Idempotent where the scope the import
+    /// stands in already holds the name, or a live name for the same identity; a name an outer
+    /// scope holds is set again here, hiding it. The importer's name is a copy of the file's
+    /// binding record in the importer's scope that holds only its scope and line, so an end or a
+    /// `lex_rank` written anywhere is the name's everywhere (›Importing is dropping the text there,
+    /// wrapped in its own scope‹ [[R306]]).
     pub(crate) fn publish(&mut self, pubs: &[(String, DyadPtr)]) -> Result<(), ParseError> {
         // A collision is the import's: reported where the import stands.
         let at = self.cx.pos;
+        let here = self.declaring_scopes();
         for (name, exported) in pubs {
             // SAFETY: `exported` is a binding dyad the file's pass built, and every binding the
             // trie or the scopes hand back is one from the store.
@@ -842,8 +844,7 @@ impl<'a> Parser<'a> {
                 let key = Binding::read(*exported).key(name);
                 let held = self.trie.bindings_for_key(&key).is_some_and(|bindings| {
                     bindings.iter().any(|&r| {
-                        self.cx.scopes.is_open(Binding::read(r).scope)
-                            && Binding::origin_of(r) == origin
+                        here.contains(&Binding::read(r).scope) && Binding::origin_of(r) == origin
                     })
                 });
                 let names = |r: DyadPtr| Binding::read(r).names(r);
@@ -851,7 +852,7 @@ impl<'a> Parser<'a> {
                 held || self
                     .cx
                     .scopes
-                    .live_in(self.trie, name, *exported, &self.cx.scopes.open)
+                    .live_in(self.trie, name, *exported, &here)
                     .ok()
                     .flatten()
                     .is_some_and(|r| names(r) == identity)

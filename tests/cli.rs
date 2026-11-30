@@ -189,6 +189,50 @@ fn a_repeat_import_is_idempotent() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "7\n");
 }
 
+/// An `import` sets its file's `pub` names in the scope where it stands: a name an outer scope
+/// holds is hidden there, and one of another origin that scope holds is the ordinary
+/// redeclaration error at the import (›`file «path»` and `url «address»` reach a file; `import`
+/// sets its `pub` names where it stands‹ [[R375]], ›Importing is dropping the text there, wrapped
+/// in its own scope‹ [[R306]]).
+#[test]
+fn an_import_sets_its_pub_names_in_the_scope_where_it_stands() {
+    let prints = "import file «tests/fixtures/prints_pub.logos»";
+    let array = "import file «./identities/array.logos»";
+    let own = "import file «tests/fixtures/own_array.logos»";
+    assert_eq!(line(&format!("{prints}, ( {prints}, print «{{v}}» ), v")), "imp\n2\n2");
+    assert_eq!(
+        line(&format!("{prints}, g := fn () -> i32 ( {prints}, v + 1 ), g.compile(), g()")),
+        "imp\n3"
+    );
+    let hidden =
+        format!("array := i32 5, ( {array}, x := array i32 [1, 2], print «{{x[1]}}» ), array");
+    assert_eq!(line(&hidden), "2\n5");
+    let collections = "import file «./identities/collections.logos»";
+    for (program, at, name) in [
+        (format!("{prints}, ( {prints}, v := i32 7, print «{{v}}» ), v"), "1:97", "v"),
+        (format!("array := i32 5, {array}, array"), "1:55", "array"),
+        (format!("{own}, {array}, array"), "1:85", "array"),
+        (format!("{array}, {own}, array"), "1:85", "array"),
+        (
+            format!(
+                "f := fn (array := i32 ?) -> i32 ( {array}, x := array i32 [1, 2], x[1] ), f(3)"
+            ),
+            "1:73",
+            "array",
+        ),
+        (format!("number := i32 5, {collections}, number"), "1:62", "number"),
+    ] {
+        let (code, _, stderr) = run_line(&program);
+        assert_eq!(code, Some(1), "{program}: stderr: {stderr}");
+        let refused =
+            format!("{at}: error: `{name}` is already declared in this scope and still live");
+        assert!(stderr.contains(&refused), "{program}: {stderr}");
+    }
+    let (echoes, stderr) = repl(format!("array := i32 5\n{array}\nprint «{{array}}»\n"));
+    assert!(stderr.contains("1:39: error: `array` is already declared in this scope"), "{stderr}");
+    assert_eq!(echoes.last().map(String::as_str), Some("5"), "{echoes:?}");
+}
+
 #[test]
 fn a_bare_path_after_import_is_refused_and_named() {
     let (code, _, stderr) = run_line("import tests/fixtures/lib_pub.logos, double(21)");

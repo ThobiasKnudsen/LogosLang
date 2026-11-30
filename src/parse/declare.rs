@@ -319,14 +319,21 @@ impl<'a> Parser<'a> {
     }
 
     /// Enter a minted binding under its spelling in the open scope, refused where the spelling is
-    /// live there; a line of a function's body is checked against its parameters too, as one
-    /// scope with them: stand-in for Question 387. A failure is reported at `at`.
+    /// live in one of [`Self::declaring_scopes`]. A failure is reported at `at`.
     pub(crate) fn enter_binding(
         &mut self,
         spelling: &str,
         binding: DyadPtr,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
+        let scope = self.cx.scopes.current().expect("declare needs an open scope");
+        let siblings = self.declaring_scopes();
+        self.declare_into(spelling, binding, scope, &siblings, at)
+    }
+
+    /// The scopes a name declared here meets: the open scope, and where that is a function's body,
+    /// its parameters, as one scope with them: stand-in for Question 387.
+    pub(crate) fn declaring_scopes(&self) -> Vec<DyadPtr> {
         let scopes = &self.cx.scopes;
         let scope = scopes.current().expect("declare needs an open scope");
         let params = self
@@ -335,8 +342,7 @@ impl<'a> Parser<'a> {
             .last()
             .filter(|f| scopes.depth() == f.below + 2)
             .and_then(|f| scopes.open.get(f.below).copied());
-        let siblings: Vec<DyadPtr> = std::iter::once(scope).chain(params).collect();
-        self.declare_into(spelling, binding, scope, &siblings, at)
+        std::iter::once(scope).chain(params).collect()
     }
 
     /// Checked against its siblings alone; a failure is reported at `at`.
