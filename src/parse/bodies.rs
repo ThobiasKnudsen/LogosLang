@@ -1141,7 +1141,7 @@ impl<'a> Parser<'a> {
         };
         if !binding.is_null() {
             // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
-            unsafe { Binding::set_dyad(binding, node) };
+            unsafe { self.cx.scopes.publish(binding, node) };
         }
         // A type's `run` body is a function for `return`, its result place the node's value
         // (›A scope's value is what it evaluates to, and `return` is an optional early exit from
