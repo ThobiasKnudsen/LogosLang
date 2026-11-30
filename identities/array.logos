@@ -43,7 +43,7 @@ array := pub type (
         if tape[1] == ? (
             tape.is_constructed[0] = true
         ) else if (tape[1].type != void) (
-            if (tape[1].type == scope) ( tape[1] = tape[1].dyads[0] ),
+            if (tape[1].type == scope) ( if (tape[1].dyads.size == 1) ( tape[1] = tape[1].dyads[0] ) ),
             if (tape[1].type != type)
                 error.not_a_type «id after array is not a type»,
             t := type tape[1],

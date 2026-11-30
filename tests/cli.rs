@@ -1661,11 +1661,12 @@ fn a_bracket_of_one_line_reaches_a_parse_as_its_scope() {
     assert_runs(&cases);
 }
 
-/// A bracket of one line reached by path is its scope, and as a value it gives its line's value,
-/// never an address (›A bracket goes to the call whole‹ [[R228]], ›Reading a path runs nothing‹
-/// [[R273]]): through `+`, a parse written here and `^` of identities/power.logos, on both tiers.
+/// A read sees the node the parses left: `+` and `*` take a side in a bracket of one line without
+/// the bracket, so a path reads its line, while `^` of identities/power.logos and a parse written
+/// here keep the bracket, so a path reads its scope (›A bracket goes to the call whole‹ [[R228]],
+/// ›Reading a path runs nothing‹ [[R273]]), on both tiers.
 #[test]
-fn a_bracket_of_one_line_reached_by_path_gives_its_lines_value() {
+fn a_path_reads_the_node_a_parse_left_of_a_bracket() {
     let q = "m := type ( lhs := pub i32 ?, output_type := pub static type i32, \
              run := static pub fn () -> output_type ( lhs ) ), q := type ( parse_rank := static pub 60, \
              parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = m, \
@@ -1674,25 +1675,40 @@ fn a_bracket_of_one_line_reached_by_path_gives_its_lines_value() {
     let power =
         power.trim_end().rsplit_once('\n').unwrap().0.replace("file «", "file «identities/");
     let mut cases = vec![
-        ("x := i32 5, b := (x) + 1, b:start.rhs.lhs".to_owned(), "5\n"),
+        (
+            "x := i32 5, b := (x) + 1, print «{b:start.rhs.lhs.type} {b:start.rhs.lhs}»".to_owned(),
+            "i32 5\n",
+        ),
         ("x := i32 5, b := (x) + 1, c := b:start.rhs.lhs + 1, c".to_owned(), "6\n"),
         ("x := i32 5, b := x + (1), b:start.rhs.rhs".to_owned(), "1\n"),
+        ("x := i32 5, b := (x + 1) * 2, print «{b:start.rhs.lhs.lhs} {b}»".to_owned(), "5 12\n"),
         (
-            "x := i32 5, b := (x) + 1, \
-             print «{b:start.rhs.lhs.type == scope} {b:start.rhs.lhs.dyads[0]}»"
+            "x := i32 5, b := ( print «s», x ) + 1, \
+             print «{b:start.rhs.lhs.type == scope} {b:start.rhs.lhs.dyads[1]}»"
                 .to_owned(),
-            "true 5\n",
+            "s\ntrue 5\n",
         ),
-        ("x := i32 5, b := (x + 1) * 2, b:start.rhs.lhs.dyads[0].lhs".to_owned(), "5\n"),
-        (format!("{q}, x := i32 3, y := q (x), y:start.rhs.lhs"), "3\n"),
-        (format!("{power} x := i32 3, b := (x) ^ 3, print «{{b:start.rhs.lhs}} {{b}}»"), "3 27\n"),
+        (
+            format!(
+                "{q}, x := i32 3, y := q (x), \
+                 print «{{y}} {{y:start.rhs.lhs.type == scope}} {{y:start.rhs.lhs.dyads[0]}}»"
+            ),
+            "3 true 3\n",
+        ),
+        (
+            format!(
+                "{power} x := i32 3, b := (x) ^ 3, \
+                 print «{{b}} {{b:start.rhs.lhs.type == scope}} {{b:start.rhs.lhs.dyads[0]}}»"
+            ),
+            "27 true 3\n",
+        ),
     ];
     for (compile_f, compile_g) in [("", ""), ("f.compile(), ", "g.compile(), ")] {
         for (body, want) in [
             ("b := (x) + 1, b:start.rhs.lhs", "5\n"),
             ("b := (x) + 1, c := b:start.rhs.lhs + 1, c", "6\n"),
-            ("b := (x) + 1, b:start.rhs.lhs.dyads[0]", "5\n"),
-            ("b := q (x), b:start.rhs.lhs", "5\n"),
+            ("b := (x + 1) * 2, b:start.rhs.lhs.lhs", "5\n"),
+            ("b := q (x), b:start.rhs.lhs.dyads[0]", "5\n"),
         ] {
             cases.push((
                 format!("{q}, f := fn (x := i32 ?) -> i32 ( {body} ), {compile_f}f(5)"),
@@ -1701,14 +1717,14 @@ fn a_bracket_of_one_line_reached_by_path_gives_its_lines_value() {
         }
         cases.push((
             format!(
-                "f := fn (x := i32 ?) -> bool ( b := (x) + 1, b:start.rhs.lhs.type == scope ), \
+                "f := fn (x := i32 ?) -> bool ( b := (x) + 1, b:start.rhs.lhs.type == i32 ), \
                  {compile_f}f(5)"
             ),
             "true\n",
         ));
         cases.push((
             format!(
-                "{power} g := fn (x := i32 ?) -> i32 ( b := (x) ^ 3, b:start.rhs.lhs ), \
+                "{power} g := fn (x := i32 ?) -> i32 ( b := (x) ^ 3, b:start.rhs.lhs.dyads[0] ), \
                  {compile_g}g(5)"
             ),
             "5\n",
@@ -1716,8 +1732,8 @@ fn a_bracket_of_one_line_reached_by_path_gives_its_lines_value() {
     }
     assert_runs(&cases);
     assert_refused(&[(
-        "x := i32 5, b := (x + 1) * 2, b:start.rhs.lhs.lhs",
-        "this value's type has no field `lhs`",
+        "x := i32 5, b := (x) + 1, b:start.rhs.lhs.dyads[0]",
+        "this value's type has no field `dyads`",
     )]);
 }
 

@@ -341,20 +341,12 @@ impl<'a> Parser<'a> {
     }
 
     /// [`Self::as_operand`] as `.` and `:` read their left: the node its expression stands for
-    /// ([`Cell::read_node`]), not the value it gives. A node whose value is read from another, a
-    /// block standing for its line, is read through its address, as a node reached by path is
-    /// (›Reading a path runs nothing‹ [[R273]]).
+    /// ([`Cell::read_node`]), not the value it gives, so a block a parse left stays that block.
     pub(crate) fn read_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         if !cell.constructed {
             return self.as_operand(cell);
         }
-        let node = cell.read_node(self.types);
-        // SAFETY: a constructed cell holds null or a node from the store.
-        if unsafe { crate::identities::scope::value_of(self.types, node) } == node {
-            Ok(node)
-        } else {
-            Ok(self.reach(node))
-        }
+        Ok(cell.read_node(self.types))
     }
 
     /// `value` where `=` or a call lands it: a box the pass has filled with a type stands for that

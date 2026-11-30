@@ -707,18 +707,17 @@ impl<'a> Parser<'a> {
     }
 
     /// A node reached by path, as a value: itself when reading it runs
-    /// nothing (a name, a literal, a place, a block standing for one of them), else its address,
-    /// so reading a path never runs code.
+    /// nothing (a name, a literal, a place), else its address, so reading a
+    /// path never runs code.
     ///
     /// # Safety
     /// `node` must be a node from the store.
     unsafe fn path_operand(&mut self, node: DyadPtr) -> DyadPtr {
         use crate::identities::read::{read_kind, Read};
         let types = self.types;
-        let value = crate::identities::scope::value_of(types, node);
-        let runs = dyad::ty(value) != types.binding_
-            && (dyad::ty(value) == types.scope
-                || matches!(read_kind(types, value), Read::Executable(_)));
+        let runs = dyad::ty(node) != types.binding_
+            && (dyad::ty(node) == types.scope
+                || matches!(read_kind(types, node), Read::Executable(_)));
         if runs {
             self.reach(node)
         } else {
@@ -788,9 +787,10 @@ impl<'a> Parser<'a> {
                 // A value a gate word gave stands with its gate node for its type word, which
                 // reducing it to its operand hops: `(mut i32 5).type` is `mut i32`.
                 // SAFETY: a cell holds null or a dyad from the store.
-                let gated = unsafe { crate::identities::gate::is_value(left.value(self.types)) };
+                let gated =
+                    unsafe { crate::identities::gate::is_value(left.read_node(self.types)) };
                 if which == TypeRead::Own && left.constructed && gated {
-                    return Ok((dyad::ty(left.value(self.types)), 0));
+                    return Ok((dyad::ty(left.read_node(self.types)), 0));
                 }
                 // A name's type is read with its relation node, a field's too: with `x := mut i32
                 // 5`, `x.type` is `mut i32` (›`x.type` reads the type word of the node a name or an
