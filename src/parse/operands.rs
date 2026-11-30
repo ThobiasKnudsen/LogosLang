@@ -49,8 +49,10 @@ pub(crate) enum TapeRead {
 pub(super) enum Standing {
     /// A read of a place that the word beside it takes as its place
     /// ([`Parser::takes_the_place`]) or reads where it lives: what an element read reads in, and
-    /// what `holds` asks; and a read of a node that lands whole in a place that takes the node
-    /// itself ([`crate::identities::dyad_place::takes_the_node`]). It runs with its line.
+    /// what `holds` asks; a read of a node that lands whole in a place that takes the node
+    /// itself ([`crate::identities::dyad_place::takes_the_node`]); and a read of a value that
+    /// ends where it lives ([`ends_where_it_lives`]), whose read hands on its place. It runs with
+    /// its line.
     Place,
     /// Any other read of a place: it runs first, and stands for what the place holds, which the
     /// place keeps.
@@ -58,6 +60,17 @@ pub(super) enum Standing {
     /// A node that runs, or a bracket's scope, which runs its lines: it runs first, and what it
     /// makes is its line's.
     Runs,
+}
+
+/// Whether a value of type `ty` has an end of its own kept where it lives, which a read hands on
+/// rather than copies: a record whose body fills `free`, an owning pointer, a record holding
+/// either. A `dyad`'s is the node it holds, known once the place is read.
+///
+/// # Safety
+/// `ty` must be null or a valid dyad from the store.
+unsafe fn ends_where_it_lives(types: &Core, ty: DyadPtr) -> bool {
+    use crate::identities::drop_model::{teardown_of_type, Teardown};
+    !matches!(teardown_of_type(types, ty), Teardown::Nothing | Teardown::Dyad)
 }
 
 /// The node `cell` stands for on its tape: the one built there, or the binding a name resolved to.
@@ -832,10 +845,12 @@ impl<'a> Parser<'a> {
         }
         if self.reads_a_place(node) {
             // SAFETY: `node` reads a place, a binding dyad or a node from the store.
-            let gives_a_node = unsafe { output_type(types, node) } == types.dyad_;
+            let out = unsafe { output_type(types, node) };
             let in_place = self.takes_the_place(prev, next)
                 || next.is_some_and(|n| n == types.open_sq_ || n == types.union.holds)
-                || (taken && gives_a_node);
+                || (taken && out == types.dyad_)
+                // SAFETY: `out` is a type from the store, or null.
+                || unsafe { ends_where_it_lives(types, out) };
             return Some(if in_place { Standing::Place } else { Standing::Read });
         }
         // SAFETY: a constructed cell holds a node from the store, and a binding the resolver
@@ -870,14 +885,13 @@ impl<'a> Parser<'a> {
     /// takes the node it gives itself ([`crate::identities::dyad_place::takes_the_node`]): a line
     /// of an argument list whose parameter or field is such a place, and any line of one whose
     /// call reads its callee only after the list, as a member call does, where that place is not
-    /// known yet: stand-in for #696.
+    /// known yet: stand-in for #712.
     fn lands_on_its_node(&self, depth: usize, part: &UnrunLine) -> bool {
         let open = &self.cx.open[depth];
-        if !open.arguments {
-            return false;
-        }
-        let Some(callee) = open.callee else {
-            return true;
+        let callee = match open.arguments {
+            None => return false,
+            Some(None) => return true,
+            Some(Some(callee)) => callee,
         };
         // SAFETY: an argument list's scope is the block `open_scope` minted, whose lines are
         // reduced dyads from the store, and its callee a resolved dyad.
@@ -1031,10 +1045,10 @@ impl<'a> Parser<'a> {
     /// What stands for `node` once the pass has run it here, holding what its run gave: a node
     /// it gave, a `dyad`'s, a type or text, on the store's copy of it ([`dyad_place::stable`]),
     /// which a node a place keeps, read or handed on, stays the place's, and one the run made,
-    /// a `-> dyad` call's, is freed once copied; a read of a place that holds nothing yet, as
-    /// itself, which its line reads when it runs; a `[…]` as itself, each of its items that runs
-    /// standing for the value it gave; a value whose type keeps it in its bytes, in a new node of
-    /// its type the store holds. Any other value, text a call gave among them, and one with an
+    /// a `-> dyad` call's, is freed once copied; a read of a place that holds nothing yet, or a
+    /// node that ends where it lives ([`ends_where_it_lives`]), as itself, which its line reads
+    /// when it runs; a `[…]` as itself, each of its items that runs standing for the value it
+    /// gave; a value whose type keeps it in its bytes, in a new node of its type the store holds. Any other value, text a call gave among them, and one with an
     /// end of its own, stands as a `ran` node of its type, which gives what the run gave, so what
     /// reads it reads what read the node it ran; what takes it, or the line's end, ends it
     /// (›Holding is decided at the binding site, parameters included‹ [[R61]]). A statement is
@@ -1060,10 +1074,10 @@ impl<'a> Parser<'a> {
         {
             let made = handed_ends(types, node).map_err(|e| self.fail_at(at, e))? == Some(true);
             let held = self.run_on_pass(node).map_err(ParseError::Run)? as usize as DyadPtr;
+            if place && (held.is_null() || ends_where_it_lives(types, dyad::ty(held))) {
+                return Ok(node);
+            }
             if held.is_null() {
-                if place {
-                    return Ok(node);
-                }
                 return Err(self.fail_at(at, ParseError::Run(crate::run::RunError::NullPointer)));
             }
             self.take(node);

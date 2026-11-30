@@ -220,11 +220,9 @@ pub(super) struct OpenScope {
     /// (DESIGN ›A bracket goes to the call whole‹).
     pub(super) list: bool,
     /// A call's argument list, which is never the scope its lines stand in: at its close, what
-    /// it holds for `&` goes to the scope the call stands in.
-    pub(super) arguments: bool,
-    /// The callee of such a list, where the call knows it before it reads the list, whose
-    /// parameters say where each line lands.
-    pub(super) callee: Option<DyadPtr>,
+    /// it holds for `&` goes to the scope the call stands in. It holds the callee where the call
+    /// knows it before it reads the list, whose parameters say where each line lands.
+    pub(super) arguments: Option<Option<DyadPtr>>,
     /// A quote's parts read so far, its text and its `{…}` alike, which are its lines: they go to
     /// the word that reads the quote, and one the pass ran first stands here for the value it
     /// gave.
@@ -325,7 +323,7 @@ impl OpenScope {
     /// argument list's and a `[…]`'s are parts of the line the call that takes them stands in
     /// (›A bracket goes to the call whole‹ [[R228]]), and a quote's of the line its word stands in.
     pub(super) fn own_lines(&self) -> bool {
-        !self.list && !self.arguments && self.quote.is_none()
+        !self.list && self.arguments.is_none() && self.quote.is_none()
     }
 
     /// Line `line`, a part of the line being parsed that the pass ran first, stands for `value` in
@@ -1320,7 +1318,7 @@ impl<'a> Parser<'a> {
         let landed = self.cx.open[open_below..]
             .iter()
             .flat_map(|s| {
-                let in_line = |h: &ExitItem| s.arguments || h.from == s.lines + 1;
+                let in_line = |h: &ExitItem| s.arguments.is_some() || h.from == s.lines + 1;
                 s.exit.iter().filter(move |h| {
                     h.end.is_none() && in_line(h) && s.address_holds.contains(&h.what)
                 })
@@ -2426,11 +2424,11 @@ impl<'a> Parser<'a> {
             (BlockValue::Void, _) => Some(ParseError::VoidBodyGives),
             _ => None,
         };
-        let callee = match lines {
-            Lines::Arguments(callee) => callee,
+        let arguments = match lines {
+            Lines::Arguments(callee) => Some(callee),
             _ => None,
         };
-        let (list, arguments) = (lines == Lines::List, matches!(lines, Lines::Arguments(_)));
+        let list = lines == Lines::List;
         let passes_out = std::mem::take(&mut self.cx.next_passes_out)
             && matches!(value, BlockValue::Used | BlockValue::Body)
             && lines == Lines::Own;
@@ -2445,7 +2443,6 @@ impl<'a> Parser<'a> {
             scope: Some(scope),
             list,
             arguments,
-            callee,
             gives_none,
             passes_out,
             cell,
@@ -2483,7 +2480,7 @@ impl<'a> Parser<'a> {
             self.cx.held_back.push((scope, start, e));
         }
         self.hand_on_notes(&mut closed);
-        if closed.arguments {
+        if closed.arguments.is_some() {
             self.hand_on_address_holds(&mut closed);
         }
         let own = closed.own_lines();

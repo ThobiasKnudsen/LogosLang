@@ -13281,6 +13281,65 @@ fn a_dyad_place_given_to_a_place_that_takes_its_node_runs_with_its_line() {
     }
 }
 
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a read of a value
+/// that ends where it lives (a record whose body fills `free`, an array, or a `dyad` place
+/// holding one) hands on its place, so before a point it runs with its line, and a later
+/// argument's call that replaces it is never read through, at the top level, through a member
+/// call, in a body under a compiled caller and into a compiled function. The `free` here writes
+/// `99`, which a read of the freed record would print.
+#[test]
+fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
+    let tt = "tt := mut type ?, tt = i32";
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}», n = 99 ) )";
+    let entry = format!(
+        "{bag}, m := mut {{ d := pub mut dyad (bag(4)) }}, \
+         g := fn () -> i32 ( m = {{ d := pub mut dyad (bag(7)) }}, 0 )"
+    );
+    let name = format!("{bag}, v := mut bag(4), g := fn () -> i32 ( v = bag(7), 0 )");
+    let k = "k := fn (r := bag ?, n := i32 ?, t := i32 ?) -> i32 ( r.n )";
+    let (seven, seven_seven) = ("freed 4\n7\nafter\nfreed 7\n", "freed 4\n7 7\nafter\nfreed 7\n");
+    for (tail, printed) in [
+        (format!("{entry}, {k}, y := k(m.d, g(), tt 1), print «{{y}}», print «after»"), seven),
+        (
+            format!("{entry}, {k}, k.compile(), y := k(m.d, g(), 2 ^ 2), print «{{y}}», print «after»"),
+            seven,
+        ),
+        (
+            format!(
+                "{entry}, {k}, f := fn () -> i32 ( k(m.d, g(), tt 1) ), c := fn () -> i32 ( f() ), \
+                 c.compile(), print «{{c()}}», print «after»"
+            ),
+            seven,
+        ),
+        (
+            format!(
+                "{entry}, k := fn (r := dyad ?, n := i32 ?, t := i32 ?) -> i32 ( r.n ), \
+                 y := k(m.d, g(), tt 1), print «{{y}}», print «after»"
+            ),
+            seven,
+        ),
+        (format!("{name}, {k}, y := k(v, g(), tt 1), print «{{y}} {{v.n}}», print «after»"), seven_seven),
+        (
+            format!(
+                "{name}, o := type ( k := pub static fn (r := bag ?, n := i32 ?, t := i32 ?) -> i32 ( r.n ) ), \
+                 y := o.k(v, g(), 2 ^ 2), print «{{y}} {{v.n}}», print «after»"
+            ),
+            seven_seven,
+        ),
+        (
+            "import file «./identities/array.logos», a := mut array i32 [1, 2], \
+             g := fn () -> i32 ( a = array i32 [7, 8], 0 ), \
+             k := fn (r := array i32 ?, n := i32 ?, t := i32 ?) -> i32 ( r[0] ), y := k(a, g(), tt 1), \
+             print «{y} {a[0]}»"
+                .to_string(),
+            "7 7\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{POWER}, {tt}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
 /// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a place read
 /// before a point that a word right of it reads where it lives, a union `holds` asks or a map an
 /// element read reads in, runs with its line, as a place `=` writes does.
