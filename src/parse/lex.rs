@@ -538,9 +538,12 @@ impl<'a> Parser<'a> {
         if declares {
             return;
         }
+        let spelling = cell.spelling().trim_start_matches('.');
         // SAFETY: a cell's binding is a binding dyad from the store.
-        let scope = unsafe { Binding::read(binding).scope };
-        self.cx.scopes.note_read(cell.spelling().trim_start_matches('.'), scope, cell.start);
+        unsafe {
+            let scope = Binding::read(binding).scope;
+            self.cx.scopes.note_read(spelling, binding, scope, cell.start);
+        }
     }
 
     /// A name whose `:=` is still driving its value: its binding has no node yet and is

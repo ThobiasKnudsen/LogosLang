@@ -825,13 +825,10 @@ impl<'a> Parser<'a> {
         Ok(names)
     }
 
-    /// Pub-only exposure, the ordinary visibility rule: a collision with a name live in the
-    /// importer's scope is the ordinary redeclaration error. Idempotent where the scope the import
-    /// stands in already holds the name, or a live name for the same identity; a name an outer
-    /// scope holds is set again here, hiding it. The importer's name is a copy of the file's
-    /// binding record in the importer's scope that holds only its scope and line, so an end or a
-    /// `lex_rank` written anywhere is the name's everywhere (›Importing is dropping the text there,
-    /// wrapped in its own scope‹ [[R306]]).
+    /// Sets each of `pubs` where the parse stands, as a copy of the file's binding record that holds
+    /// only its scope and line, so an end or a `lex_rank` written anywhere is the name's everywhere;
+    /// one that [`Self::declaring_scopes`] hold already, or a live name for the same identity, is
+    /// not set again (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
     pub(crate) fn publish(&mut self, pubs: &[(String, DyadPtr)]) -> Result<(), ParseError> {
         // A collision is the import's: reported where the import stands.
         let at = self.cx.pos;
