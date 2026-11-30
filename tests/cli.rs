@@ -12034,6 +12034,96 @@ fn what_a_part_the_pass_ran_early_made_ends_where_its_line_ends() {
     }
 }
 
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: where a parse
+/// written in Logos needs a value, a read of a place written before it is read first, whatever
+/// the place holds, so a call after the read that writes the place does not reach it. A body
+/// runs in written order on both tiers.
+#[test]
+fn a_place_read_before_a_point_is_read_first_whatever_its_type() {
+    let g = |write: &str| format!("g := fn () -> i32 ( {write}, 0 )");
+    let twice = |want: &str| format!("{want}\n{want}\n");
+    for (defs, body, kind, show, reset, want) in [
+        (
+            format!("t := mut type i32, {}", g("t = i64")),
+            "t == i32 and g() == 0 and 2 ^ 2 == 4",
+            "bool",
+            "{t}",
+            "t = i32",
+            "true i64",
+        ),
+        (
+            format!(
+                "pt := type ( a := pub mut i32 ? ), v := mut pt(1), {}, \
+                 k := fn (r := pt ?, n := i32 ?, b := bool ?) -> i32 ( r.a )",
+                g("v.a = 9")
+            ),
+            "k(v, g(), 2 ^ 2 == 4)",
+            "i32",
+            "{v.a}",
+            "v.a = 1",
+            "1 9",
+        ),
+        (
+            format!(
+                "s := mut «ab», {}, k := fn (r := string ?, n := i32 ?, b := bool ?) -> string ( r )",
+                g("s = «cd»")
+            ),
+            "k(s, g(), 2 ^ 2 == 4)",
+            "string",
+            "{s}",
+            "s = «ab»",
+            "ab cd",
+        ),
+        (
+            format!("x := mut i32 1, {}", g("x = 5")),
+            "x == 1 and g() == 0 and 2 ^ 2 == 4",
+            "bool",
+            "{x}",
+            "x = 1",
+            "true 5",
+        ),
+        (
+            format!("x := i32 1, w := i32 2, p := mut &x, q := &x, {}", g("p = &w")),
+            "p == q and g() == 0 and 2 ^ 2 == 4",
+            "bool",
+            "{p@}",
+            "p = &x",
+            "true 2",
+        ),
+    ] {
+        let line = format!("{POWER}, {defs}, y := {body}, print «{{y}} {show}»");
+        let (code, stdout, stderr) = run_line(&line);
+        assert_eq!((code, stdout.as_str()), (Some(0), format!("{want}\n").as_str()), "{body}: stderr: {stderr}");
+        let tiers = format!(
+            "{POWER}, {defs}, f := fn () -> {kind} ( {body} ), print «{{f()}} {show}», {reset}, \
+             f.compile(), print «{{f()}} {show}»"
+        );
+        let (code, stdout, stderr) = run_line(&tiers);
+        assert_eq!((code, stdout.as_str()), (Some(0), twice(want).as_str()), "{body}: stderr: {stderr}");
+    }
+    // Inside a quote too, and text read so compares as it would have: by its node.
+    for (tail, printed) in [
+        (
+            format!("s := mut «ab», {}, print «{{s}} {{g()}} {{2 ^ 2}}», print «{{s}}»", g("s = «cd»")),
+            "ab 0 4\ncd\n",
+        ),
+        (
+            "s := «ab», t := «ab», print «{s == s and 2 ^ 2 == 4} {s == t and 2 ^ 2 == 4}»".to_string(),
+            "true false\n",
+        ),
+        // A box read first still stands as the type it held, which takes what follows it.
+        (
+            "tt := mut type ?, tt = u64, h := fn () -> type ( i32 ), x := tt 5 == 5 and h() 5 == 5, \
+             print «{x}»"
+                .to_string(),
+            "true\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{POWER}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
 /// DESIGN ›Pointer types are prefix `@T`; dereference is postfix `x@`; `&x` is address-of‹
 /// [[R162]].
 #[test]

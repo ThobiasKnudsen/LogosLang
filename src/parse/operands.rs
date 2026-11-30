@@ -42,6 +42,15 @@ pub(crate) enum TapeRead {
     Gives,
 }
 
+/// The node `cell` stands for on its tape: the one built there, or the binding a name resolved to.
+fn standing_node(types: &Core, cell: &Cell) -> DyadPtr {
+    if cell.constructed {
+        cell.dyad
+    } else {
+        cell.binding(types)
+    }
+}
+
 impl<'a> Parser<'a> {
     /// `fn`'s constructor claims it so a recursive self-call inside the body
     /// resolves the published signature.
@@ -571,6 +580,10 @@ impl<'a> Parser<'a> {
                 self.run_first(tape, at)?;
                 let Some(node) = self.held_now(operand)? else { return Ok(operand) };
                 self.cx.each_pass_read |= self.cx.each_pass;
+                // The read has run here, so a later point finds the node it read, not a read.
+                if let Some(handle) = tape.handle_at(k) {
+                    tape.stand_as_ran(handle, node);
+                }
                 return Ok(node);
             }
             let call = matches!(
@@ -737,13 +750,20 @@ impl<'a> Parser<'a> {
         self.drain()?;
         let depth = self.cx.open.len() - 1;
         for (handle, from, _) in standing {
-            let node = self.as_operand(*tape.cell_of(handle))?;
+            let cell = *tape.cell_of(handle);
+            let node = self.as_operand(cell)?;
             let plan = self.line_made();
             // SAFETY: a standing cell holds a node this parser built into its store, or names a
             // binding the resolver found.
             let value = unsafe { self.run_early(depth, from, node, &plan)? };
             self.note_made(value);
             tape.stand_as_ran(handle, value);
+            // A cell that has not had its turn keeps it where what it now stands for wakes, as a
+            // name holding that does (›A name of a type with an instances' `parse` wakes it, as
+            // the instance does, and so does any expression of the type‹ [[R230]]).
+            if !cell.constructed && self.wakes(value, true) {
+                tape.wake(handle);
+            }
             self.ran_through(tape, handle);
         }
         Ok(Before::Ran)
@@ -763,28 +783,35 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the line runs `cell` when it runs: a node that runs, a bracket's scope, which runs
-    /// its lines, and a read of a place holding a number or a pointer, which a call after it may
-    /// write. A node whose operation is not built yet is none of them. An `=`'s target is not on
-    /// the tape its right side is read on (`assign::read_target`).
+    /// its lines, and a read of a place ([`Self::reads_place`]). A node whose operation is not
+    /// built yet is none of them. An `=`'s target is not on the tape its right side is read on
+    /// (`assign::read_target`).
     fn runs_standing(&self, cell: &Cell) -> bool {
         use crate::identities::read::{read_kind, Dispatch, Read};
         let types = self.types;
-        let node = if cell.constructed { cell.dyad } else { cell.binding(types) };
-        if node.is_null() {
-            return false;
+        if self.reads_place(cell) {
+            return true;
         }
+        let node = standing_node(types, cell);
         // SAFETY: a constructed cell holds a node from the store, and a binding the resolver
         // found is a binding dyad.
-        unsafe {
-            if dyad::ty(node) == types.scope {
-                return true;
+        !node.is_null()
+            && unsafe {
+                dyad::ty(node) == types.scope
+                    || matches!(
+                        read_kind(types, node),
+                        Read::Executable(Dispatch::Call(_) | Dispatch::Leaf(_))
+                    )
             }
-            match read_kind(types, node) {
-                Read::Executable(Dispatch::Call(_) | Dispatch::Leaf(_)) => true,
-                Read::Scalar(_) | Read::Pointer(_) => types.storage_type(node).is_some(),
-                _ => false,
-            }
-        }
+    }
+
+    /// Whether `cell` reads a place, a name or a path through one, whatever the type it holds:
+    /// what a call after it may write.
+    pub(super) fn reads_place(&self, cell: &Cell) -> bool {
+        let node = standing_node(self.types, cell);
+        // SAFETY: a constructed cell holds a node from the store, and a binding the resolver
+        // found is a binding dyad.
+        !node.is_null() && unsafe { self.types.storage_type(node).is_some() }
     }
 
     /// Whether a part of the line being parsed, a closed line of an argument list or `[…]`, runs
