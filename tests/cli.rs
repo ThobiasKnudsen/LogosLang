@@ -8513,6 +8513,43 @@ fn lex_splices_text_built_fragments() {
     assert!(stderr.contains("`insert` splices a tape"), "stderr: {stderr}");
 }
 
+/// A Logos `parse` over a body of two lines, `a := pub i32` and `b := pub u8`, running `body`.
+fn body_line_parse(body: &str) -> String {
+    format!(
+        "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( {body}, \
+         tape.is_constructed[0] = true, tape.remove(1) ) ), x := mk ( a := pub i32, b := pub u8 ), 1"
+    )
+}
+
+/// ›What `lex` returns: a `parsing_tape` fragment‹ [[R242]]: `==` and `!=` between a type and a
+/// one-node piece of tape compare the identity that node names, either way round, as a body line's
+/// `.type` in a parse is compared; a piece of more nodes is refused when the line runs.
+/// Interpreted only, since a `fn` holding a `lex` is not compiled yet.
+#[test]
+fn a_type_compares_with_a_one_node_piece_of_tape_by_the_identity_it_names() {
+    let line = "tape[1].dyads[0].type == lex «:=»} {tape[1].dyads[1].type != lex «:=»} \
+                {tape[1].dyads[0].type == lex «+»";
+    assert_runs(&[
+        (
+            "print «{i32 == lex «i32»} {i32 != lex «i32»} {lex «i32» == i32} {lex «f64» == i32}»"
+                .into(),
+            "true false true false\n",
+        ),
+        ("q := lex «i32», print «{q == i32} {f64 != q}»".into(), "true true\n"),
+        (
+            "print «{(i32 == lex «i32»).type == (i32 == i32).type} \
+             {(i32 == lex «i32»).type == (f64 == lex «u8»).type}»"
+                .into(),
+            "false true\n",
+        ),
+        (body_line_parse(&format!("print «{{{line}}}»")), "true false false\n1\n"),
+    ]);
+    let (code, stdout, stderr) = run_line("print «{lex «a + b» == i32}»");
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(stderr.contains("this piece holds 3"), "stderr: {stderr}");
+}
+
 #[test]
 fn print_writes_its_quote_each_time_it_runs_and_is_a_statement() {
     let out = logos()

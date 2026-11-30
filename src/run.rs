@@ -58,6 +58,8 @@ pub enum RunError {
     CellNotANode,
     /// `insert` of a null fragment.
     NoFragment,
+    /// `==` or `!=` between a type and a piece of tape of other than one node; how many it holds.
+    NotOneNode(usize),
     /// `tape.construct` over a tape no running constructor was handed.
     ConstructOffPass,
     /// `tape.construct` from a node at or left of the parse's own; the `from` given.

@@ -321,7 +321,9 @@ unsafe fn choose_arith(
 
 /// What `c`'s mint over the field types `key` runs, giving a `bool`: a comparison of two values
 /// of one number type or of two run-time rationals; and for `==` and `!=`, of a map and `?`, of
-/// two types by reading, of two values of one other machine type (a `bool`), of two values read
+/// two types by reading, of a type and a one-node piece of tape by the identity that node names
+/// (›What `lex` returns: a `parsing_tape` fragment‹ [[R242]]), of two values of one other machine
+/// type (a `bool`), of two values read
 /// as the address of a node (a dyad, text) and of two pointers; stand-in for #462.
 ///
 /// # Safety
@@ -347,6 +349,8 @@ unsafe fn choose_compare(types: &Core, c: CmpOp, key: &[DyadPtr]) -> Option<mint
         return None;
     } else if l == types.type_ && r == types.type_ {
         types.ops.type_cmp_leaf(matches!(c, CmpOp::Eq))
+    } else if let Some(piece_left) = type_and_piece(types, l, r) {
+        types.tape.identity_cmp[usize::from(matches!(c, CmpOp::Eq))][usize::from(piece_left)]
     } else if let (true, Some((Read::Scalar(nt), _))) =
         (l == r, super::read::place_layout(types, l))
     {
@@ -359,6 +363,16 @@ unsafe fn choose_compare(types: &Core, c: CmpOp, key: &[DyadPtr]) -> Option<mint
         return None;
     };
     Some(mint::Made { output_type: types.bool_, op })
+}
+
+/// Whether the types `l` and `r` are a type and a piece of tape, with the piece on the left.
+fn type_and_piece(types: &Core, l: DyadPtr, r: DyadPtr) -> Option<bool> {
+    let piece = types.tape.parsing_tape;
+    match [l, r] {
+        [t, p] if t == types.type_ && p == piece => Some(false),
+        [p, t] if t == types.type_ && p == piece => Some(true),
+        _ => None,
+    }
 }
 
 /// The number type `l` and `r` both are; `None` where they differ or are no number type.
@@ -479,6 +493,12 @@ fn build_identity_compare(
         };
         let truth = if matches!(c, CmpOp::Eq) { same } else { !same };
         return Ok(Some(bool_mod::literal_node(store, types.bool_, truth)));
+    }
+    // SAFETY: as above.
+    let gives = |n: DyadPtr| unsafe { super::read::output_type(types, n) };
+    if type_and_piece(types, gives(lhs), gives(rhs)).is_some() {
+        // SAFETY: as above.
+        return unsafe { node(store, types, op, lhs, rhs) }.map(Some);
     }
     // A tape cell compares as the identity it names, read at run as its `.type` is.
     // SAFETY: as above.
