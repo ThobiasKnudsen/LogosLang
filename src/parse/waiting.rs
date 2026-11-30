@@ -713,13 +713,16 @@ impl<'a> Parser<'a> {
         let fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
             .map_err(|e| self.lex_error(start, e))?;
         let held_cells = fragment.held_cells();
+        let read = self.read_where_built(&held_cells);
         for (k, cell) in held_cells.iter().enumerate() {
             self.cx.pos = start + cell.start;
             let binding = cell.binding(types);
             if self.note_held_use(&held_cells, k)? {
                 continue;
             }
-            self.refuse_unbuilt(&held_cells, k)?;
+            if read[k] {
+                self.refuse_unbuilt(&held_cells, k)?;
+            }
             if binding.is_null() {
                 continue;
             }
@@ -761,6 +764,35 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: `node` was just built in the store.
         Ok(unsafe { Cell::built(node) })
+    }
+
+    /// Whether each of a held line's cells, in source order, is read where the line is built: all
+    /// but those in the `{…}` of a quote no `print`, `abort` or `error` raise stands before, which
+    /// stay text (›`print «…»` is the output word‹ [[R304]]). A quote's own cells follow it
+    /// inside its extent.
+    fn read_where_built(&self, cells: &[Cell]) -> Vec<bool> {
+        let types = self.types;
+        let id = |j: usize| self.cell_identity(&cells[j]);
+        let holder: Vec<Option<usize>> = (0..cells.len())
+            .map(|i| (0..i).rev().find(|&q| cells[q].end() > cells[i].start))
+            .collect();
+        // The `n`th cell before `cells[q]` in the same quote, or outside every quote.
+        let before = |q: usize, n: usize| {
+            (0..q).rev().filter(|&j| holder[j] == holder[q]).nth(n - 1).map(id)
+        };
+        let mut read = vec![true; cells.len()];
+        for i in 0..cells.len() {
+            let Some(q) = holder[i] else { continue };
+            let word = before(q, 1);
+            let reads = [types.print.print, types.abort.abort, types.error.error]
+                .iter()
+                .any(|&w| word == Some(w));
+            // `error .X «…»`, a category this held text declares.
+            let raises =
+                before(q, 2) == Some(types.dot_) && before(q, 3) == Some(types.error.error);
+            read[i] = read[q] && (reads || raises);
+        }
+        read
     }
 
     /// `cells[k]`, a cell of a held line, refused as its line's build would refuse it, where past
@@ -807,14 +839,18 @@ impl<'a> Parser<'a> {
         Err(ParseError::Resolve(refused))
     }
 
-    /// How many declarations of the spelling of `cells[k]` the held line makes above it in the
-    /// scopes around it, which its build finds before any open here (›Name resolution: a bare
-    /// name is the innermost declaration of its spelling, each leading dot skips one more
-    /// outward, and a spelling is declared again only in another scope‹ [[R335]]); one written
-    /// below the read is not, since the build finds a name only below its declaration. A
-    /// declaration's scope is the bracket around it, the whole line at its top; a parameter's is
-    /// its function's, which holds the body, the last bracket of the function's line; a `for`
-    /// name's is its loop's body, the last bracket of its line: stand-in for #683.
+    /// How many declarations of the spelling of `cells[k]` the held line makes in the scopes
+    /// around it, which its build finds before any open here (›Name resolution: a bare name is
+    /// the innermost declaration of its spelling, each leading dot skips one more outward, and a
+    /// spelling is declared again only in another scope‹ [[R335]]): each written above the read,
+    /// and a member of a type body (the bracket after `type`, or after a former the line declares)
+    /// written below it where the read stands in a function written in that body, which runs
+    /// once the type is built; any other line below the read has not
+    /// run when the read does (›Every name of a scope is seen from anywhere in it; written order
+    /// counts in four cases only‹ [[R372]]). A declaration's scope is the bracket around it, the
+    /// whole line at its top; a parameter's is its function's, which holds the body, the last
+    /// bracket of the function's line; a `for` name's is its loop's body, the last bracket of its
+    /// line: stand-in for #683.
     fn declared_around(&self, cells: &[Cell], k: usize) -> usize {
         let mut open = Vec::new();
         let mut inside = vec![None; cells.len()];
@@ -844,19 +880,52 @@ impl<'a> Parser<'a> {
                 .filter(|&i| inside[i] == level && id(i).is_some_and(|o| self.is_opener(o)))
                 .last()
         };
+        // Whether `cells[k]` stands in a function written inside the bracket opened at `open`.
+        let in_function = |open: usize| {
+            let mut at = inside[k];
+            while let Some(b) = at {
+                if b == open {
+                    return false;
+                }
+                let level = inside[b];
+                let from = level.map_or(0, |o| o + 1);
+                let after_fn = (from..b)
+                    .rev()
+                    .take_while(|&i| inside[i] != level || id(i) != Some(types.sep_))
+                    .any(|i| inside[i] == level && id(i) == Some(types.fn_type));
+                if after_fn {
+                    return true;
+                }
+                at = level;
+            }
+            false
+        };
+        // A spelling the line declares above `cells[f]`, which the lex could not resolve, as the
+        // former `x` in `x := type type, m := x ( … )`.
+        let declared_above = |f: usize| {
+            let spelling = cells[f].spelling().trim_start_matches('.');
+            (0..f).any(|j| {
+                cells[j].spelling() == spelling
+                    && self.takes_spelling(j.checked_sub(1).and_then(id), id(j + 1))
+            })
+        };
         (0..cells.len())
-            .filter(|&j| j < k && cells[j].spelling() == name)
+            .filter(|&j| j != k && cells[j].spelling() == name)
             .filter(|&j| {
                 let prev = j.checked_sub(1).and_then(id);
                 if !self.takes_spelling(prev, id(j + 1)) {
                     return false;
                 }
                 if prev == Some(types.for_) {
-                    return last_bracket(j).is_some_and(holds);
+                    return j < k && last_bracket(j).is_some_and(holds);
                 }
-                let Some(open) = inside[j] else { return true };
-                let parameter = open.checked_sub(1).and_then(id) == Some(types.fn_type);
-                holds(open) || (parameter && last_bracket(open).is_some_and(holds))
+                let Some(open) = inside[j] else { return j < k };
+                let before = open.checked_sub(1).and_then(id);
+                let parameter = before == Some(types.fn_type);
+                let member =
+                    before == Some(types.type_) || open.checked_sub(1).is_some_and(declared_above);
+                (j < k || (member && in_function(open)))
+                    && (holds(open) || (parameter && last_bracket(open).is_some_and(holds)))
             })
             .count()
     }

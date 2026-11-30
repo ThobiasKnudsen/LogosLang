@@ -339,11 +339,12 @@ fn a_name_is_read_once_its_line_has_run() {
 }
 
 /// A line held for the run reads a spelling it declares itself from that declaration, as its
-/// build does: a nested function's parameter and a `for` name hide the name being declared
-/// outside, and a `.` skips the line's own first (›Name resolution: a bare name is the innermost
-/// declaration of its spelling, each leading dot skips one more outward, and a spelling is
-/// declared again only in another scope‹ [[R335]]); every other read of the name being declared
-/// is refused where the line is written, before its function runs.
+/// build does: a nested function's parameter, a `for` name and a type's field read in the type's
+/// function hide the name being declared outside, and a `.` skips the line's own first (›Name
+/// resolution: a bare name is the innermost declaration of its spelling, each leading dot skips
+/// one more outward, and a spelling is declared again only in another scope‹ [[R335]]); every
+/// other read of the name being declared is refused where the line is written, before its
+/// function runs, and a quote nothing reads holds no read.
 #[test]
 fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
     let waits = "t := mut type i32, t = i32, w := t 1";
@@ -403,9 +404,33 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
             ),
             "1\n1",
         ),
+        // A quote no `print`, `abort` or `error` reads keeps its `{…}` as text.
+        (
+            format!("f := fn () -> i32 ( {waits}, c := ( q := «{{c}}», w ), c ), print «{{f()}}»"),
+            "1",
+        ),
+        (
+            format!(
+                "f := fn () -> i32 ( {waits}, c := ( q := «{{c}}», print «{{q}}», w ), c ), print \
+                 «{{f()}}»"
+            ),
+            "{c}\n1",
+        ),
     ];
     for (src, out) in &runs {
         assert_prints(&[(src.as_str(), *out)]);
+    }
+    // A type's `run` body reads the type's own field, wherever the field is written and whatever
+    // spelling names the former.
+    for (former, own) in
+        [("m := type", "type"), ("x := type type, m := x", "type"), ("type := .type", ".type")]
+    {
+        let src = format!(
+            "f := fn () -> i32 ( {waits}, lhs := ( {former} ( output_type := static pub {own} i32, \
+             run := static pub fn () -> output_type ( lhs + 1 ), lhs := pub i32 ? ), w ), lhs ), \
+             print «{{f()}}»"
+        );
+        assert_prints(&[(src.as_str(), "1")]);
     }
     let further = "error: `.c` reads the declaration of `c` one scope further out than the \
                    innermost, and none stands there";
@@ -443,9 +468,22 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
         ("( g := fn () -> c ( 1 ), g(), w )", 80),
         ("( g := fn () -> @c ( null ), 1, w )", 81),
         ("( y := type c.type, w )", 76),
+        ("( if w == 2 ( abort «{c}» ), w )", 86),
     ] {
         let src = format!("f := fn () -> i32 ( {waits}, c := {value}, c ), print «x»");
         assert_refused(&[(src.as_str(), &format!("<command line>:1:{column}: {unbuilt}"))]);
+    }
+    // A raise reads its message, its category declared outside or in the held line.
+    let raise = "if w == 2 ( error.oops «{c}» )";
+    for src in [
+        format!(
+            "error.oops := «d», f := fn () -> i32! ( {waits}, c := ( {raise}, w ), c ), print «x»"
+        ),
+        format!(
+            "f := fn () -> i32! ( {waits}, c := ( error.oops := «d», {raise}, w ), c ), print «x»"
+        ),
+    ] {
+        assert_refused(&[(src.as_str(), &format!("<command line>:1:111: {unbuilt}"))]);
     }
 }
 
