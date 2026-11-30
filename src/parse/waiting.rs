@@ -768,8 +768,9 @@ impl<'a> Parser<'a> {
 
     /// Whether each of a held line's cells, in source order, is read where the line is built: all
     /// but those in the `{…}` of a quote no `print`, `abort` or `error` raise stands before, which
-    /// stay text (›`print «…»` is the output word‹ [[R304]]). A quote's own cells follow it
-    /// inside its extent.
+    /// stay text (›`print «…»` is the output word‹ [[R304]], ›`error.X «…»` reads `{…}` exactly
+    /// as `print «…»` does‹ [[R147]]). A quote's own cells follow it inside its extent:
+    /// stand-in for #683.
     fn read_where_built(&self, cells: &[Cell]) -> Vec<bool> {
         let types = self.types;
         let id = |j: usize| self.cell_identity(&cells[j]);
@@ -843,14 +844,14 @@ impl<'a> Parser<'a> {
     /// around it, which its build finds before any open here (›Name resolution: a bare name is
     /// the innermost declaration of its spelling, each leading dot skips one more outward, and a
     /// spelling is declared again only in another scope‹ [[R335]]): each written above the read,
-    /// and a member of a type body (the bracket after `type`, or after a former the line declares)
-    /// written below it where the read stands in a function written in that body, which runs
-    /// once the type is built; any other line below the read has not
-    /// run when the read does (›Every name of a scope is seen from anywhere in it; written order
-    /// counts in four cases only‹ [[R372]]). A declaration's scope is the bracket around it, the
-    /// whole line at its top; a parameter's is its function's, which holds the body, the last
-    /// bracket of the function's line; a `for` name's is its loop's body, the last bracket of its
-    /// line: stand-in for #683.
+    /// and a member of a type body written below it where the read stands in a function written
+    /// in that body, which runs once the type is built; any other line below the read has not run
+    /// when the read does (›Every name of a scope is seen from anywhere in it; written order
+    /// counts in four cases only‹ [[R372]]). A type body is the bracket after `type`, after a
+    /// closed bracket (a call that gives the former), or after a type the line declares. A
+    /// declaration's scope is the bracket around it, the whole line at its top; a parameter's is
+    /// its function's, which holds the body, the last bracket of the function's line; a `for`
+    /// name's is its loop's body, the last bracket of its line: stand-in for #683.
     fn declared_around(&self, cells: &[Cell], k: usize) -> usize {
         let mut open = Vec::new();
         let mut inside = vec![None; cells.len()];
@@ -900,13 +901,18 @@ impl<'a> Parser<'a> {
             }
             false
         };
-        // A spelling the line declares above `cells[f]`, which the lex could not resolve, as the
-        // former `x` in `x := type type, m := x ( … )`.
+        // A spelling the line declares above `cells[f]` with a type as its value, as the former
+        // `x` in `x := type type, m := x ( … )`, or whose value the former itself builds, as in
+        // `type := .type ( … )`.
         let declared_above = |f: usize| {
             let spelling = cells[f].spelling().trim_start_matches('.');
+            let value = |j: usize| {
+                (j + 2..f).map(id).find(|&w| !w.is_some_and(|w| self.is_gate_word(w))).flatten()
+            };
             (0..f).any(|j| {
                 cells[j].spelling() == spelling
                     && self.takes_spelling(j.checked_sub(1).and_then(id), id(j + 1))
+                    && value(j).is_none_or(|v| v == types.type_)
             })
         };
         (0..cells.len())
@@ -922,8 +928,9 @@ impl<'a> Parser<'a> {
                 let Some(open) = inside[j] else { return j < k };
                 let before = open.checked_sub(1).and_then(id);
                 let parameter = before == Some(types.fn_type);
-                let member =
-                    before == Some(types.type_) || open.checked_sub(1).is_some_and(declared_above);
+                let member = before == Some(types.type_)
+                    || before.is_some_and(|b| self.is_closer(b))
+                    || open.checked_sub(1).is_some_and(declared_above);
                 (j < k || (member && in_function(open)))
                     && (holds(open) || (parameter && last_bracket(open).is_some_and(holds)))
             })

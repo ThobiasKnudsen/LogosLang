@@ -421,14 +421,22 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
         assert_prints(&[(src.as_str(), *out)]);
     }
     // A type's `run` body reads the type's own field, wherever the field is written and whatever
-    // spelling names the former.
-    for (former, own) in
-        [("m := type", "type"), ("x := type type, m := x", "type"), ("type := .type", ".type")]
-    {
+    // gives the former: a spelling, or a call.
+    let mk = "mk := fn () -> type ( type ), ";
+    for (before, former, own) in [
+        ("", "m := type", "type"),
+        ("", "x := type type, m := x", "type"),
+        ("", "type := .type", ".type"),
+        (mk, "m := mk()", "type"),
+        ("mk := fn (a := type) -> type ( type ), ", "m := mk(i32)", "type"),
+        ("ns := type ( mk := static pub fn () -> type ( type ) ), ", "m := ns.mk()", "type"),
+        (mk, "m := type mk()", "type"),
+        (mk, "m := pub mk()", "type"),
+    ] {
         let src = format!(
-            "f := fn () -> i32 ( {waits}, lhs := ( {former} ( output_type := static pub {own} i32, \
-             run := static pub fn () -> output_type ( lhs + 1 ), lhs := pub i32 ? ), w ), lhs ), \
-             print «{{f()}}»"
+            "{before}f := fn () -> i32 ( {waits}, lhs := ( {former} ( output_type := static pub \
+             {own} i32, run := static pub fn () -> output_type ( lhs + 1 ), lhs := pub i32 ? ), w \
+             ), lhs ), print «{{f()}}»"
         );
         assert_prints(&[(src.as_str(), "1")]);
     }
@@ -450,7 +458,7 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
     )]);
     // Each `c` is the one being built: above the line's own `c`, a bracket's or a type's member,
     // outside the loop's body, beside a bracket that declares `c` again, a `.` past the one declared
-    // around it, and in a nested function or a type.
+    // around it, and in a nested function or a type, also in the bracket a function is called on.
     let unbuilt = "error: `c` is used inside its own declaration, before its value is built";
     for (value, column) in [
         ("( print «{c}», c := i32 1, w )", 74),
@@ -469,6 +477,11 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
         ("( g := fn () -> @c ( null ), 1, w )", 81),
         ("( y := type c.type, w )", 76),
         ("( if w == 2 ( abort «{c}» ), w )", 86),
+        (
+            "( h := fn (a := dyad ?) -> i32 ( 1 ), h ( g := fn () -> i32 ( c ), c := i32 1, g() ) \
+             + w )",
+            126,
+        ),
     ] {
         let src = format!("f := fn () -> i32 ( {waits}, c := {value}, c ), print «x»");
         assert_refused(&[(src.as_str(), &format!("<command line>:1:{column}: {unbuilt}"))]);
