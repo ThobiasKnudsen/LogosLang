@@ -1,11 +1,10 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The files written in Logos that the seed carries and reads at every start, before any program.
-//! Each is read as an imported file is read, in its own section under the root, its `pub` names set
-//! in the root, so a program and every file it imports see those and nothing else of it; an
-//! `import` of the same text gives the section the start read it into, since a file loads once per
-//! run (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+//! The files written in Logos that the seed carries and reads at every start, before any program,
+//! each as an imported file is read: in its own section under the root, its `pub` names set there.
+//! An `import` of the same text gives the section the start read it into, since a file loads once
+//! per run (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
 
 use crate::dyad::DyadPtr;
 use crate::parse::{declared_names, LinesEnd, Parser, Resolved, ScopeStack};
@@ -36,11 +35,10 @@ pub(super) static ARITHMETIC: File = File {
     source: include_str!("../../identities/arithmetic.logos"),
 };
 
-/// Every file the seed carries, in the order the start reads them.
 static FILES: [&File; 5] = [&TYPE_MINT, &ARRAY, &ERROR, &COLLECTIONS, &ARITHMETIC];
 
-/// The section each file of [`FILES`] was read into, at its place there: words only, so the core
-/// that holds them is carried in the start graph as its other fields are.
+/// The section each file of [`FILES`] was read into, at its place there; null until it is read.
+/// Words only, so the core that holds them is carried in the start graph as its other fields are.
 pub type Sections = [DyadPtr; FILES.len()];
 
 /// What a core holds until the files are read.
