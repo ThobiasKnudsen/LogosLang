@@ -536,6 +536,40 @@ fn every_type_keeps_its_size_bytes_where_it_is_built() {
     }
 }
 
+/// Every record starts with the four fields identities/type.logos declares first in `type`'s
+/// body, each at the byte `meta::TYPE_FIELDS` lays it at: `size_bytes` holds the size the type
+/// keeps, `origin` the type a mint is of, and a type the seed builds in Rust holds no list
+/// (›A dependency cycle among core identities is broken with native versions first‹ [[R16]]).
+#[test]
+fn every_record_starts_with_the_fields_type_logos_declares_first() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let (a, _) = place(&mut store, &core, core.i32_, &0i32.to_ne_bytes());
+    // SAFETY: `a` is a binding just built into the store.
+    unsafe { scopes.declare(&mut trie, "a", a) }.unwrap();
+    let assign =
+        Parser::new("a = a + 1", &mut store, &mut trie, &core, scopes).parse_expression().unwrap();
+    let at = |name: &str| {
+        let k = meta::TYPE_FIELDS.iter().position(|&(n, _)| n == name).expect("a field of type");
+        meta::type_field_offset(k)
+    };
+    // SAFETY: each node is a type node of `core` or a mint `core` made, each carrying a record
+    // that starts with the four fields.
+    unsafe {
+        let word = |t: DyadPtr, name: &str| {
+            std::ptr::read_unaligned(dyad::head(t).add(at(name)) as *const usize)
+        };
+        let mint = dyad::ty(assign);
+        for t in [core.i32_, core.void_, core.rational, core.type_, core.dyad_, mint] {
+            assert_eq!(word(t, "size_bytes") as u64, meta::size_bytes_of(t).unwrap_or(u64::MAX));
+            assert_eq!(word(t, "origin"), meta::mint_of(t) as usize);
+            assert_eq!((word(t, "static_fields"), word(t, "dynamic_fields")), (0, 0));
+        }
+        assert_eq!(word(mint, "origin"), core.assign as usize, "a mint keeps what made it");
+    }
+}
+
 #[test]
 fn every_new_name_says_its_type() {
     for src in [
