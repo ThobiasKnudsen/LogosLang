@@ -340,10 +340,10 @@ fn a_name_is_read_once_its_line_has_run() {
 
 /// A line held for the run reads a spelling it declares itself from that declaration, as its
 /// build does: a nested function's parameter and a `for` name hide the name being declared
-/// outside (›Name resolution: a bare name is the innermost declaration of its spelling, each
-/// leading dot skips one more outward, and a spelling is declared again only in another scope‹
-/// [[R335]]), while a `.` past the name being declared, with nothing further out, is refused
-/// where the line is written, before its function runs.
+/// outside, and a `.` skips the line's own first (›Name resolution: a bare name is the innermost
+/// declaration of its spelling, each leading dot skips one more outward, and a spelling is
+/// declared again only in another scope‹ [[R335]]); every other read of the name being declared
+/// is refused where the line is written, before its function runs.
 #[test]
 fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
     let waits = "t := mut type i32, t = i32, w := t 1";
@@ -382,6 +382,20 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
             ),
             "0\n1\n7",
         ),
+        (
+            format!(
+                "f := fn () -> i32 ( {waits}, c := ( g := fn (a := i32 ?, c := i32 ?) -> i32 ( a + \
+                 c ), g(w, 2) ), c ), print «{{f()}}»"
+            ),
+            "3",
+        ),
+        (
+            format!(
+                "f := fn () -> i32 ( {waits}, c := ( c := i32 1, ( c := i32 2, ( .c + w ) ) ), c \
+                 ), print «{{f()}}»"
+            ),
+            "2",
+        ),
     ];
     for (src, out) in &runs {
         assert_prints(&[(src.as_str(), *out)]);
@@ -394,12 +408,27 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
     }
     let src = format!("c := ( f := fn () -> i32 ( {waits}, z := ( .c, w ), z ), f() )");
     assert_refused(&[(src.as_str(), &format!("<command line>:1:73: {further}"))]);
-    // The `c` outside the loop's body, or beside the bracket that declares `c` again, is the one
-    // being built.
+    // Past a local of the function, `.c` reads the `c` being built.
+    let src =
+        format!("c := ( f := fn () -> i32 ( c := i32 1, {waits}, z := t ( .c + w ), z ), f() )");
+    assert_refused(&[(
+        src.as_str(),
+        "<command line>:1:87: error: `c` is used inside its own declaration, before its value is \
+         built",
+    )]);
+    // Each `c` is the one being built: outside the loop's body, beside a bracket that declares
+    // `c` again, a `.` past the one declared around it, and in a nested function or a type.
     let unbuilt = "error: `c` is used inside its own declaration, before its value is built";
-    for (value, column) in
-        [("( for c in 0..2 ( 1 ), c + w )", 87), ("( ( c := i32 1, c ) + c + w )", 86)]
-    {
+    for (value, column) in [
+        ("( for c in 0..2 ( 1 ), c + w )", 87),
+        ("( ( c := i32 1, c ) + c + w )", 86),
+        ("( c := i32 1, ( .c + w ) )", 80),
+        ("( g := fn (c := i32 ?) -> i32 ( .c ), g(w) )", 96),
+        ("( g := fn () -> i32 ( c ), w )", 86),
+        ("( g := fn () -> c ( 1 ), g(), w )", 80),
+        ("( g := fn () -> @c ( null ), 1, w )", 81),
+        ("( y := type c.type, w )", 76),
+    ] {
         let src = format!("f := fn () -> i32 ( {waits}, c := {value}, c ), print «x»");
         assert_refused(&[(src.as_str(), &format!("<command line>:1:{column}: {unbuilt}"))]);
     }
