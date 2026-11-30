@@ -12317,6 +12317,75 @@ fn what_a_dyad_entry_holds_read_before_a_point_is_read_there_and_stays_its_own()
     }
 }
 
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a `dyad` place
+/// given whole, before a point, to a `mut dyad ?` parameter or a `dyad ?` field, which works on
+/// the node the place holds (›A `dyad ?` place is transparent‹ [[R293]]), runs with its line, so
+/// the call writes that node, through a function, a member call and a constructor, on both tiers.
+#[test]
+fn a_dyad_place_given_to_a_place_that_takes_its_node_runs_with_its_line() {
+    let tt = "tt := mut type ?, tt = i32";
+    let pt = "pt := type ( a := pub mut i32 ?, b := pub mut i32 ? ), m := mut { d := pub mut dyad (pt (1, 2)) }";
+    let set = "k := fn (r := mut dyad ?, n := i32 ?) -> void ( r.a = n )";
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) )";
+    for (tail, printed) in [
+        (
+            format!(
+                "{pt}, {set}, k(m.d, tt 4), print «{{m.d.a}}», f := fn (n := i32 ?) -> void ( k(m.d, tt n) ), \
+                 f(5), print «{{m.d.a}}», c := fn () -> void ( f(6) ), c.compile(), c(), print «{{m.d.a}}»"
+            ),
+            "4\n5\n6\n",
+        ),
+        (
+            format!(
+                "{pt}, {set}, k(m.d, 2 ^ 2), print «{{m.d.a}}», f := fn () -> void ( k(m.d, 2 ^ 3) ), f(), \
+                 print «{{m.d.a}}», m.d.a = 1, c := fn () -> void ( f() ), c.compile(), c(), print «{{m.d.a}}»"
+            ),
+            "4\n8\n8\n",
+        ),
+        (
+            "m := mut { d := pub mut dyad (i32 3) }, k := fn (r := mut dyad ?, n := i32 ?) -> i32 ( r + n ), \
+             f := fn () -> i32 ( k(m.d, 2 ^ 2) ), print «{k(m.d, tt 4)} {f()}», c := fn () -> i32 ( f() ), \
+             c.compile(), print «{c()}»"
+                .to_string(),
+            "7 7\n7\n",
+        ),
+        (
+            format!(
+                "{bag}, m := mut {{ d := pub mut dyad (bag(4)) }}, \
+                 k := fn (r := mut dyad ?, n := i32 ?) -> void ( r.n = n ), k(m.d, tt 9), print «{{m.d.n}}», \
+                 f := fn () -> void ( k(m.d, 2 ^ 2) ), c := fn () -> void ( f() ), c.compile(), c(), \
+                 print «{{m.d.n}}», print «after»"
+            ),
+            "9\n4\nafter\nfreed 4\n",
+        ),
+        (
+            format!(
+                "{pt}, o := type ( set := pub static fn (r := mut dyad ?, n := i32 ?) -> void ( r.a = n ) ), \
+                 o.set(m.d, tt 4), print «{{m.d.a}}», f := fn () -> void ( o.set(m.d, 2 ^ 3) ), \
+                 c := fn () -> void ( f() ), c.compile(), c(), print «{{m.d.a}}»"
+            ),
+            "4\n8\n",
+        ),
+        (
+            "m := mut { d := pub mut dyad (i32 3) }, h := type ( d := pub mut dyad ?, x := pub i32 ? ), \
+             v := mut h (m.d, tt 1), print «{v.d} {v.x}», f := fn () -> i32 ( w := h (m.d, 2 ^ 2), w.x ), \
+             c := fn () -> i32 ( f() ), c.compile(), print «{f()} {c()}»"
+                .to_string(),
+            "3 1\n4 4\n",
+        ),
+        (
+            format!(
+                "{pt}, {set}, import file «./identities/array.logos», a := array i32 [4, 5], k(m.d, a[0]), \
+                 print «{{m.d.a}}»"
+            ),
+            "4\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{POWER}, {tt}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
 /// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a place read
 /// before a point that a word right of it reads where it lives, a union `holds` asks or a map an
 /// element read reads in, runs with its line, as a place `=` writes does.

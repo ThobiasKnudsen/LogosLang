@@ -1169,8 +1169,8 @@ impl<'a> Parser<'a> {
             return Err(ParseError::ExpectedField);
         };
         // The optional `[i]` or `(…)` after the member, lexed on demand; a
-        // bracket is the member's argument list.
-        self.read_arguments(tape, 2)?;
+        // bracket is the member's argument list, read before the member it calls.
+        self.read_arguments(tape, 2, None)?;
         let index = self.index_at(tape, 2);
         let bracket = tape.at(2).filter(|c| c.is_bracket()).map(|c| c.dyad);
         // SAFETY: a bracket cell is a node from the store.

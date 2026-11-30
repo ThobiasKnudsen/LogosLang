@@ -144,8 +144,8 @@ fn construct(
     id: DyadPtr,
     tape: &mut ParsingTape,
 ) -> Result<Constructed, ParseError> {
-    let Some(bracket) = p.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.dyad)
-    else {
+    let bracket = p.read_arguments(tape, 1, Some(id))?;
+    let Some(bracket) = bracket.filter(|c| c.is_bracket()).map(|c| c.dyad) else {
         return Ok(Constructed::Decline);
     };
     // SAFETY: `bracket` is the bracket's node from the store.

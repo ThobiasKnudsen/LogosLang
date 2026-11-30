@@ -99,6 +99,16 @@ pub(crate) enum Holder {
     Owner,
 }
 
+/// Whether a place of `ty` that `holder` holds is a `dyad ?` place that holds nothing of its own,
+/// which takes the node a value gives as it is, so it works on the node another place holds, not
+/// on a value read from it.
+///
+/// # Safety
+/// `ty` must be null or a valid dyad from the store.
+pub(crate) unsafe fn takes_the_node(types: &Core, ty: DyadPtr, holder: Holder) -> bool {
+    holder == Holder::Nobody && super::read::type_under(types, ty) == Some(types.dyad_)
+}
+
 /// `value` landed in a `dyad ?` place: any node the store holds as it is; where `holder` ends
 /// what the place takes, a value whose type moves whole in a new node of that type, one a name
 /// holds borrowed there by a call or copied by an owner, and what another `dyad ?` place holds
