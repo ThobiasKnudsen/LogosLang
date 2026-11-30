@@ -2237,7 +2237,8 @@ impl<'a> Parser<'a> {
 
     /// The shared metadata stored once per type: `.arity`, `.roles[i]`,
     /// `.parse_rank`, `.associativity`, `.parse`, `.run`, a `static` member,
-    /// `.size_bytes`, `.scope`; a null slot is the honest undefined and errors until `?` exists.
+    /// `.size_bytes`, `.align_bytes`, `.scope`; a null slot is the honest undefined and errors until
+    /// `?` exists.
     ///
     /// # Safety
     /// `logos` must be a type identity node from the store.
@@ -2305,9 +2306,13 @@ impl<'a> Parser<'a> {
                 }
                 Ok(self.rt.store.alloc_head(self.types.dyad_, held as *mut u8))
             }
-            // The field every type keeps, read from its record: stand-in for #625.
+            // The fields every type keeps, read from its record: stand-in for #625.
             "size_bytes" => {
                 let bytes = meta::size_bytes_of(logos).ok_or(ParseError::BadReflectRead)?;
+                Ok(self.scalar_value(NumType::U64, bytes as i64))
+            }
+            "align_bytes" => {
+                let bytes = meta::align_bytes_of(logos).ok_or(ParseError::BadReflectRead)?;
                 Ok(self.scalar_value(NumType::U64, bytes as i64))
             }
             "scope" if meta::is_record_type(logos) => Ok(self

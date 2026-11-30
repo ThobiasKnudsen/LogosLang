@@ -463,7 +463,7 @@ fn parses_an_empty_record() {
         assert!(!meta::record_scope_of(node).is_null());
         assert!(array::items(meta::record_fields_of(node)).is_empty());
         assert_eq!(meta::record_size_of(node), 0);
-        assert_eq!(meta::record_align_of(node), 1);
+        assert_eq!(meta::align_bytes_of(node), Some(1));
     }
 }
 
@@ -484,7 +484,7 @@ fn parses_a_record_with_typed_fields() {
         let fields = array::items(meta::record_fields_of(node));
         assert_eq!(fields.len(), 2);
         assert_eq!(meta::record_size_of(node), 8); // two i32s, each at its alignment
-        assert_eq!(meta::record_align_of(node), 4);
+        assert_eq!(meta::align_bytes_of(node), Some(4));
         (meta::record_scope_of(node), fields[0], fields[1])
     };
     unsafe {
@@ -533,6 +533,43 @@ fn every_type_keeps_its_size_bytes_where_it_is_built() {
         meta::keep_size_bytes(pt, 24);
         assert_eq!(meta::record_size_of(pt), 24);
         assert_eq!(read::place_layout(&core, pt).map(|(_, width)| width), Some(24));
+    }
+}
+
+/// Every type keeps its `align_bytes` beside its `size_bytes`, written where the type is built,
+/// and a place of the type is aligned at what the record keeps (›`.size_bytes` is a `u64`, and
+/// `.align_bytes` is a field beside it‹ [[R282]]).
+#[test]
+fn every_type_keeps_its_align_bytes_where_it_is_built() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+
+    let pt = {
+        let mut p =
+            Parser::new("type (a := u8 ?, b := f64 ?)", &mut store, &mut trie, &core, scopes);
+        p.parse_expression().unwrap()
+    };
+    // SAFETY: each node is a type node of `core` or the record type just parsed, no value of
+    // which is laid out.
+    unsafe {
+        for (t, align) in [
+            (core.numtypes[NumType::U8 as usize], Some(1)),
+            (core.i32_, Some(4)),
+            (core.bool_, Some(4)),
+            (core.void_, Some(1)),
+            (core.rational, Some(8)),
+            (core.type_, Some(8)),
+            (core.dyad_, Some(8)),
+            (core.string_, Some(8)),
+            (core.eq, Some(1)),
+            (core.if_, None),
+            (pt, Some(8)),
+        ] {
+            assert_eq!(meta::align_bytes_of(t), align);
+        }
+        meta::keep_align_bytes(pt, 16);
+        assert_eq!(read::place_align(&core, pt), 16);
     }
 }
 
