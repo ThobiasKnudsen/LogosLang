@@ -16580,6 +16580,47 @@ fn an_array_element_lands_by_the_element_type() {
     }
 }
 
+/// `array`'s parse takes its element type out of a bracket of exactly one line and leaves any
+/// other bracket a scope, which is no type (›Thobias writes every identity file; agents and the
+/// orchestrator tell him which to write‹ [[R391]]), on both tiers.
+#[test]
+fn array_takes_its_element_type_out_of_a_bracket_of_one_line() {
+    let array = "import file «./identities/array.logos»";
+    let mut cases = vec![
+        (format!("{array}, a := array (i32) [4, 5], a[1]"), "5\n"),
+        (format!("{array}, a := array (array i32) [[1, 2], [3]], a[0][1]"), "2\n"),
+        (format!("{array}, a := array ((i32)) [4, 5], a[0]"), "4\n"),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!("{array}, f := fn () -> i32 ( a := array (i32) [4, 5], a[1] ), {compile}f()"),
+            "5\n",
+        ));
+    }
+    assert_runs(&cases);
+    for src in [
+        format!("{array}, a := array (i32, i64) [1], a[0]"),
+        format!("{array}, a := array () [1], a[0]"),
+        format!("{array}, array 5"),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}");
+        assert!(
+            stderr.contains("error.not_a_type: id after array is not a type"),
+            "{src}: {stderr}"
+        );
+    }
+    let src = format!("{array}, array (void)");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}");
+    assert!(
+        stderr.contains(
+            "the constructor of `array` edited the tape but left its own cell unconstructed"
+        ),
+        "{src}: {stderr}"
+    );
+}
+
 #[test]
 fn a_curly_bracket_keeps_its_scope_as_a_value_whose_names_are_read_with_a_dot() {
     for compile in ["", "f.compile(), "] {
