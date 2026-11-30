@@ -269,6 +269,10 @@ fn an_import_below_a_read_of_the_record_it_sets_leaves_that_read_as_it_was() {
             format!("{array}, for i in 0..2 ( x := array i32 [i, 2], {array}, print «{{x[0]}}» )"),
             "0\n1",
         ),
+        (
+            format!("{prints}, k := i32 1, ( print «{{v:scope == k:scope}}», {prints}, print «{{v:scope == k:scope}}» )"),
+            "imp\ntrue\nfalse",
+        ),
     ] {
         assert_eq!(line(&program), shown, "{program}");
     }
@@ -276,11 +280,67 @@ fn an_import_below_a_read_of_the_record_it_sets_leaves_that_read_as_it_was() {
         repl(format!("{prints}\nprint «{{v}}»\n( print «{{v}}», {prints}, print «{{v}}» )\n"));
     assert!(stderr.is_empty(), "{stderr}");
     assert_eq!(echoes, ["imp", "2", "2", "2"], "{echoes:?}");
-    // A read of another record above the import still stands: stand-in for #356.
-    let other = format!("v := i32 9, ( print «{{v}}», {prints}, print «{{v}}» ), v");
-    let (code, _, stderr) = run_line(&other);
-    assert_eq!(code, Some(1), "{other}: stderr: {stderr}");
-    assert!(stderr.contains("1:73: error: `v` is read above this line"), "{other}: {stderr}");
+    // A read above the import of another record, or one written with a dot, is refused:
+    // stand-in for #356.
+    for (program, at) in [
+        (format!("v := i32 9, ( print «{{v}}», {prints}, print «{{v}}» ), v"), "1:73"),
+        (format!("{prints}, ( v := i32 7, ( print «{{v}}», {prints}, print «{{v}}» ) )"), "1:122"),
+        (
+            format!("{prints}, ( v := i32 7, ( print «{{.v}}», {prints}, print «{{.v}}» ) )"),
+            "1:123",
+        ),
+        (
+            format!(
+                "{prints}, ( v := i32 7, g := fn () -> i32 ( a := .v, {prints}, a * 100 + .v ), \
+                 g.compile(), g() )"
+            ),
+            "1:136",
+        ),
+        (
+            format!(
+                "{prints}, for v in 5..7 ( if true ( print «{{.v}}», {prints}, print «{{.v}}» ) \
+                 else ( print «no» ) )"
+            ),
+            "1:133",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&program);
+        assert_eq!(code, Some(1), "{program}: stderr: {stderr}");
+        let refused = format!("{at}: error: `v` is read above this line");
+        assert!(stderr.contains(&refused), "{program}: {stderr}");
+    }
+}
+
+/// ›A call is a use of every outer name the callee's body reads‹ [[R71]]
+#[test]
+fn a_call_uses_a_name_an_import_in_the_callees_body_set() {
+    let owning = "import file «tests/fixtures/owning_pub.logos»";
+    let held = "import file «tests/fixtures/held.logos»";
+    let body = format!("g := fn () -> i32 ( {owning}, p@ )");
+    for (program, at) in [
+        (format!("{owning}, {body}, free p, g()"), "1:129"),
+        (format!("{owning}, {body}, g.compile(), free p, g()"), "1:142"),
+        (format!("{owning}, {body}, x := move p, print «{{g()}}», x@"), "1:142"),
+        (format!("{owning}, {body}, h := fn () -> i32 ( g() ), free p, h()"), "1:156"),
+        (format!("{body}, {owning}, free p, g()"), "1:129"),
+        (
+            format!("{owning}, t := type ( k := pub static fn () -> i32 ( {owning}, p@ ) ), free p, t.k()"),
+            "1:155",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&program);
+        assert_eq!(code, Some(1), "{program}: stderr: {stderr}");
+        let dead = format!("{at}: error: `p` is dead here");
+        assert!(stderr.contains(&dead), "{program}: {stderr}");
+    }
+    let program = format!("{held}, g := fn () -> i32 ( {held}, h.n ), free h, print «{{g()}}»");
+    let (code, stdout, stderr) = run_line(&program);
+    assert_eq!((code, stdout.as_str()), (Some(1), "freed 9\n"), "{program}: stderr: {stderr}");
+    assert!(stderr.contains("1:126: error: `h` is dead here"), "{program}: {stderr}");
+    let (echoes, stderr) = repl(format!("{owning}\n{body}\nfree p\nprint «{{g()}}»\n"));
+    assert!(stderr.contains("1:9: error: `p` is dead here"), "{stderr}");
+    assert!(echoes.is_empty(), "{echoes:?}");
+    assert_eq!(line(&format!("{body}, print «{{g()}}», g.compile(), g()")), "7\n7");
 }
 
 #[test]

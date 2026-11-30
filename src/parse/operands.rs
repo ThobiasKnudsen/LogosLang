@@ -1270,13 +1270,18 @@ impl<'a> Parser<'a> {
         if self.cx.scopes.crosses_barrier(scope) {
             return true;
         }
+        self.is_file_name(binding) && self.cx.scopes.in_barrier()
+    }
+
+    /// Whether `binding` is a name a file declares, whose place the file keeps for the run,
+    /// whatever scope an `import` set its copy in.
+    fn is_file_name(&self, binding: DyadPtr) -> bool {
         // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin.
-        let file = !binding.is_null()
+        !binding.is_null()
             && self
                 .imports
                 .sections
-                .contains(&unsafe { Binding::read(Binding::origin_of(binding)) }.scope);
-        file && self.cx.scopes.in_barrier()
+                .contains(&unsafe { Binding::read(Binding::origin_of(binding)) }.scope)
     }
 
     /// A value made once (`static`, `immediate`) runs at parse, where a name of the
@@ -1306,14 +1311,18 @@ impl<'a> Parser<'a> {
 
     /// For every open function whose barrier the binding's scope lies below,
     /// the read is of an outer name and the binding joins its `FN_OUTER` list
-    /// once; a scope on no stack (a section's) lies below every function.
+    /// once; a scope on no stack (a section's), and a file's name, lie below every function.
     fn note_frames_read(&mut self, binding: DyadPtr) {
         if binding.is_null() || self.cx.frames.is_empty() {
             return;
         }
         // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
         let scope = unsafe { Binding::read(binding).scope };
-        let depth = self.cx.scopes.position(scope).unwrap_or(0);
+        let depth = if self.is_file_name(binding) {
+            0
+        } else {
+            self.cx.scopes.position(scope).unwrap_or(0)
+        };
         for frame in &mut self.cx.frames {
             if depth < frame.below && !frame.outer.contains(&binding) {
                 frame.outer.push(binding);
@@ -1469,7 +1478,7 @@ impl<'a> Parser<'a> {
             if !is_static
                 && !self.cx.scopes.is_open(fields.scope)
                 && !self.outer.iter().any(|c| c.scopes.is_open(fields.scope))
-                && !self.imports.sections.contains(&fields.scope)
+                && !self.is_file_name(binding)
                 && fields.scope != self.types.carried
             {
                 return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));

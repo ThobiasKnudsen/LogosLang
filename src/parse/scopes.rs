@@ -529,22 +529,23 @@ impl ScopeStack {
         self.pending.push(Pending { binding, endpoint: Endpoint::Start });
     }
 
-    /// A use at `at` read `spelling`, `binding`, from a declaration of `scope`: every open scope
-    /// inside that one notes it, since a declaration of the spelling there, below the use, would
-    /// be what the use reads: stand-in for #356.
+    /// A use at `at`, written `written`, read `binding`: every open scope inside the one that
+    /// declares it notes the spelling, since a declaration of it there, below the use, would be
+    /// what the use reads: stand-in for #356. A use written with dots keeps no record, since a
+    /// declaration of the same record there is one more for its dots to skip.
     ///
     /// # Safety
     /// `binding` must be a binding dyad from the store.
-    pub unsafe fn note_read(
-        &mut self,
-        spelling: &str,
-        binding: DyadPtr,
-        scope: DyadPtr,
-        at: usize,
-    ) {
-        let Some(from) = self.position(scope) else { return };
+    pub unsafe fn note_read(&mut self, written: &str, binding: DyadPtr, at: usize) {
         // SAFETY: the caller hands a binding dyad from the store.
-        let record = unsafe { Binding::origin_of(binding) };
+        let Some(from) = self.position(unsafe { Binding::read(binding) }.scope) else { return };
+        let spelling = written.trim_start_matches('.');
+        let record = if spelling.len() == written.len() {
+            // SAFETY: as above.
+            unsafe { Binding::origin_of(binding) }
+        } else {
+            std::ptr::null_mut()
+        };
         for &inside in &self.open[from + 1..] {
             let reads = self.read_outward.entry(inside).or_default();
             match reads.get_mut(spelling) {
@@ -566,7 +567,8 @@ impl ScopeStack {
     /// scope that read the spelling further out, none of `siblings`, the scopes it is checked
     /// against as one, declaring it already: the seed sees a name only below its declaration, so
     /// the use would change what it reads: stand-in for #356. A declaration of the record every
-    /// such use read changes nothing they read.
+    /// such use read, each written without a dot, gives them the same value; only the scope and
+    /// the line its copy holds are its own.
     ///
     /// # Safety
     /// `binding` must be a binding dyad from the store.
