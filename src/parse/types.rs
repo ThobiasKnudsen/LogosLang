@@ -281,6 +281,16 @@ struct Laid {
     given: bool,
 }
 
+/// The value a field line writes for the field to start as, `size := u64 0`: a whole value, which
+/// each new node starts with in the field's slot; `None` for anything else.
+///
+/// # Safety
+/// `held` must be a reduced dyad from the store, read through its gates and its name.
+unsafe fn field_default(types: &Core, held: DyadPtr) -> Option<DyadPtr> {
+    use crate::identities::read::{read_kind, Read};
+    (matches!(read_kind(types, held), Read::Scalar(_)) && !types.is_storage(held)).then_some(held)
+}
+
 /// Each field's byte inside a value of a record, and the value's extent: in a type body, where
 /// `reads_offset` holds, a field whose type holds an `offset` starts at its byte; every other
 /// field starts at the next byte its type's alignment allows after the field written before it,
@@ -386,11 +396,9 @@ impl<'a> Parser<'a> {
         Ok(input)
     }
 
-    /// A type body's fields laid out in each value of `ty`, the holder's parse giving every field
-    /// whose type gives no byte its `offset N` relation at the byte it lays it at, so each field's
-    /// relation node holds its byte (›Inside a type body, a field's byte is its `offset N`
-    /// relation: `a := offset 1 mut i32`‹ [[R385]]), and its binding the byte the layout gave;
-    /// the value's extent, `None` as [`lay_out_fields`] gives none.
+    /// A type body's fields laid out in each value of `ty`: each field's hole given its type with
+    /// its byte ([`Self::laid_out_types`]), and its binding the byte the layout gave; the value's
+    /// extent, `None` as [`lay_out_fields`] gives none.
     ///
     /// # Safety
     /// `ty` must be a type node, `fields` its field holes and `bindings` their bindings in the
@@ -401,18 +409,40 @@ impl<'a> Parser<'a> {
         fields: &[DyadPtr],
         bindings: &[DyadPtr],
     ) -> Option<crate::identities::meta::Extent> {
-        use crate::identities::{gate, hole};
-        let (laid, extent) = lay_out_fields(self.types, fields, true)?;
-        for ((&field, &binding), at) in fields.iter().zip(bindings).zip(laid) {
+        let (typed, extent) = self.laid_out_types(fields)?;
+        for ((&field, &binding), (t, at)) in fields.iter().zip(bindings).zip(typed) {
             if !at.given {
-                let offset = gate::offset(self.rt.store, self.types, at.byte as u64);
-                let marked =
-                    gate::gated(self.rt.store, self.types, offset, hole::gated_type_in(field));
-                hole::set_type(field, marked);
+                crate::identities::hole::set_type(field, t);
             }
             Binding::set_field_offset(binding, ty, at.byte);
         }
         Some(extent)
+    }
+
+    /// Each of a type body's fields laid out, with its type as the holder's parse gives it: a
+    /// field whose type gives no byte gets its `offset N` relation at the byte it is laid at, so
+    /// each field's relation node holds its byte (›Inside a type body, a field's byte is its
+    /// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]); the value's extent, `None` as
+    /// [`lay_out_fields`] gives none. Nothing is written into the fields.
+    ///
+    /// # Safety
+    /// `fields` must be field holes from the store.
+    unsafe fn laid_out_types(
+        &mut self,
+        fields: &[DyadPtr],
+    ) -> Option<(Vec<(DyadPtr, Laid)>, crate::identities::meta::Extent)> {
+        use crate::identities::{gate, hole};
+        let (laid, extent) = lay_out_fields(self.types, fields, true)?;
+        let mut typed = Vec::with_capacity(fields.len());
+        for (&field, at) in fields.iter().zip(laid) {
+            let mut t = hole::gated_type_in(field);
+            if !at.given {
+                let offset = gate::offset(self.rt.store, self.types, at.byte as u64);
+                t = gate::gated(self.rt.store, self.types, offset, t);
+            }
+            typed.push((t, at));
+        }
+        Some((typed, extent))
     }
 
     /// The record a `{ … }` is a value of: each live name of `scope` that holds bytes a field of
@@ -1047,22 +1077,17 @@ impl<'a> Parser<'a> {
             } else {
                 // SAFETY: `value` is a reduced dyad just parsed.
                 let held = unsafe { self.types.through(value) };
-                if relaxed
-                    // SAFETY: as above.
-                    && unsafe {
-                        matches!(
-                            crate::identities::read::read_kind(self.types, held),
-                            crate::identities::read::Read::Scalar(_)
-                        ) && !self.types.is_storage(held)
+                // SAFETY: as above.
+                match unsafe { field_default(self.types, held) }.filter(|_| relaxed) {
+                    Some(held) => {
+                        default = held;
+                        // SAFETY: as above.
+                        unsafe { dyad::ty(held) }
                     }
-                {
-                    // SAFETY: as above.
-                    let ty = unsafe { dyad::ty(held) };
-                    default = held;
-                    ty
-                } else {
-                    self.cx.pos = start;
-                    return Err(ParseError::BadDeclaredType);
+                    None => {
+                        self.cx.pos = start;
+                        return Err(ParseError::BadDeclaredType);
+                    }
                 }
             };
             // An `own` parameter consumes its argument, which no call does yet.
@@ -1636,10 +1661,9 @@ impl<'a> Parser<'a> {
 
     /// What `def`'s body has built, as a key: each field's spelling, its type with its attributes,
     /// its byte among them once the fields are laid out, and its whole default; each `static`
-    /// member's spelling and gates with the
-    /// type it holds, the whole value it holds, or the function it holds, one written in the body
-    /// by its parameters' and result's types; and the rank and the side. A value with no key is
-    /// described by its type.
+    /// member's spelling and gates with the type it holds, the whole value it holds, or the
+    /// function it holds, one written in the body by its parameters' and result's types; and the
+    /// rank and the side. A value with no key is described by its type.
     ///
     /// # Safety
     /// `fields` must be fields `def`'s body has built and `bindings` their names; its statics
@@ -1746,6 +1770,107 @@ impl<'a> Parser<'a> {
             c.no_key();
         }
         c
+    }
+
+    /// The place `type_mint.contents_key(at, b)` gives for `body`, the scope a Logos parse is
+    /// handed or, for a bracket of one line, that line: its contents from the place `at`, as
+    /// [`Self::contents`] reads a body the seed builds, past its comments, each `static` line a
+    /// member and every other line a field at the byte C lays it out at, so equal contents from
+    /// one `at` reach one place. The seed's own `type ( … )` walks the same contents from its first
+    /// step, `type_mint.step(0, type)`. A `parse_rank` or `associativity` line is a `static`
+    /// member here, where the seed's body keeps the rank and the side apart. Contents that find no
+    /// mint, among them a writable `static`, a float and a body written in them, reach a place no
+    /// other reach finds (›Every type is minted by its contents through `type_mint`; the name that
+    /// holds a `type ( … )` gives it its identity‹ [[R383]]); stand-in for #668.
+    ///
+    /// # Errors
+    /// `NotAScope` where `body` is neither a scope nor a declaration.
+    ///
+    /// # Safety
+    /// `at` must be a place `type_mint` gave, and `body` a dyad from the store.
+    pub(super) unsafe fn body_key(
+        &mut self,
+        at: u64,
+        body: DyadPtr,
+    ) -> Result<u64, crate::run::RunError> {
+        let types = self.types;
+        let lines = if dyad::ty(body) == types.scope {
+            crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec()
+        } else if dyad::ty(body) == types.declare_ {
+            vec![body]
+        } else {
+            return Err(crate::run::RunError::NotAScope(body));
+        };
+        let mut def = OpenType::kept(body, Vec::new(), std::ptr::null_mut());
+        let (mut fields, mut bindings) = (Vec::new(), Vec::new());
+        let mut declares = true;
+        for line in lines {
+            if crate::identities::numtype::is_comment_type(dyad::ty(line)) {
+                continue;
+            }
+            if dyad::ty(line) != types.declare_ {
+                declares = false;
+                continue;
+            }
+            let binding = crate::identities::declare::binding_of(line);
+            if crate::identities::gate::name_has(types, binding, types.static_) {
+                def.statics.push(binding);
+                continue;
+            }
+            match self.line_field(line, binding) {
+                Some(field) => {
+                    fields.push(field);
+                    bindings.push(binding);
+                }
+                None => declares = false,
+            }
+        }
+        let contents = match self.laid_out_types(&fields) {
+            Some((typed, _)) => {
+                // `line_field` hands back the body's own hole for `name := T ?`, which a key leaves
+                // as it is: a field given its byte here is keyed through a hole of its own.
+                let mut laid = Vec::with_capacity(fields.len());
+                for (&field, (t, at)) in fields.iter().zip(typed) {
+                    laid.push(if at.given {
+                        field
+                    } else {
+                        let default = crate::identities::hole::default_in(field);
+                        crate::identities::hole::build(self.rt.store, types.unknown, t, default)
+                    });
+                }
+                Some(self.contents(&def, &laid, &bindings))
+            }
+            None => None,
+        };
+        let key = match contents {
+            Some(c) if declares && c.shared && !c.written_here => c.key,
+            _ => vec![KeyPart::Node(self.rt.store.alloc_leaf(types.type_))],
+        };
+        type_mint::walk(self.rt.store, types, at, &key)
+    }
+
+    /// The field `line`, the declaration of `binding` in a body a Logos parse is handed, declares
+    /// as the seed's own type body builds it: the hole `name := T ?` left, or one over the type
+    /// the name was declared with, `name := T` or `size := u64 0`, the [`field_default`] written
+    /// there its default; `None` where it declares no field the seed's type body takes, such as
+    /// `x := mut type i32`.
+    ///
+    /// # Safety
+    /// `line` must be a declare node from the store and `binding` its binding.
+    unsafe fn line_field(&mut self, line: DyadPtr, binding: DyadPtr) -> Option<DyadPtr> {
+        use crate::identities::{gate, hole};
+        let types = self.types;
+        let word = Binding::gated(binding);
+        if hole::is_hole(types.unknown, word) {
+            return Some(word);
+        }
+        if !crate::identities::is_type_value(types, gate::under(word)) {
+            return None;
+        }
+        let rhs = types.through(crate::identities::declare::rhs_of(line));
+        let declared = hole::is_hole(types.unknown, rhs) || rhs == word || rhs == gate::under(word);
+        let default = if declared { std::ptr::null_mut() } else { field_default(types, rhs)? };
+        Some(hole::build(self.rt.store, types.unknown, word, default))
     }
 
     /// A `type (…)` in a body that runs later reads that run's values, so it is
