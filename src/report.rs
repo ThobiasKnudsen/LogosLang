@@ -662,6 +662,10 @@ pub fn parse_message(e: &ParseError) -> String {
              still lets it be written from outside"
                 .into()
         }
+        ParseError::UnionMemberOffset => {
+            "a union lays its members out at one byte, after its tag, so a member takes no `offset`"
+                .into()
+        }
         ParseError::UnionMemberTag => {
             "a union's own first line is `tag`, the byte that says which member it holds, so no \
              member is named `tag`"
@@ -715,17 +719,20 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::OffsetForm => {
-            "`offset` stands right of a field's `:=`, under no pointer, and takes the byte the \
-             field starts at, then the field's type: `a := offset 4 mut i32`; a byte worked out \
-             by a sum stands in brackets: `a := offset (1 + 1) mut i32`"
+            "`offset` takes the byte, then the value it marks: `a := offset 4 mut i32`; a byte \
+             worked out by a sum stands in brackets: `a := offset (1 + 1) mut i32`"
                 .into()
         }
         ParseError::OffsetByte => {
-            "the byte `offset` gives a field is a `u64` known where the type is built, such as `4`"
+            "the byte `offset` gives is a `u64`, such as `4`, or a name holding one, such as `n` \
+             after `n := u64 4`"
                 .into()
         }
-        ParseError::OffsetOutsideField => {
-            "`offset` gives a field its byte, and this is no field".into()
+        ParseError::OffsetByteAtRun => {
+            "this byte is known only when the program runs, and `offset` over a value needs it \
+             now: such a byte marks a type, `a := offset n pub i32`, and a value takes a byte \
+             known where the line is read, such as `4`"
+                .into()
         }
         ParseError::LayoutTooFar => format!(
             "a field ends past byte {}, the store's whole room, which no value outgrows",
