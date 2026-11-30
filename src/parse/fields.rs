@@ -1750,7 +1750,7 @@ impl<'a> Parser<'a> {
     /// holds it, or of the pointer it is read through, keeping `mut` only where `=` into the place
     /// is granted (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut`
     /// before a pointer gates the pointer itself‹ [[R382]], ›An access along a path needs every
-    /// gate on the path to grant it‹ [[R122]]), and no `offset` ([`pointer::amp_pointee`]).
+    /// gate on the path to grant it‹ [[R122]]).
     ///
     /// # Safety
     /// `operand` must be `cell`'s reduced dyad and `place` the frame's place or deref node it
@@ -1764,7 +1764,6 @@ impl<'a> Parser<'a> {
             self.path_of(cell).last().copied().unwrap_or(std::ptr::null_mut())
         };
         let leaf = pointer::gated_place_type(types, name, place);
-        let leaf = pointer::amp_pointee(self.rt.store, types, leaf);
         if !gate::has(leaf, types.mut_) || self.check_write(cell).is_ok() {
             return leaf;
         }
@@ -1805,7 +1804,6 @@ impl<'a> Parser<'a> {
         let held =
             crate::identities::declare::build(self.rt.store, types, binding, value, declared);
         let pointee = crate::identities::read::output_type(types, binding);
-        let pointee = crate::identities::pointer::amp_pointee(self.rt.store, types, pointee);
         Ok(crate::identities::pointer::build_address(
             self.rt.store,
             types,

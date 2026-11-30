@@ -15526,13 +15526,16 @@ fn plain_fields_lie_as_c_lays_out_a_struct() {
 /// two fields of `v.a.type` lie apart. The byte is any `u64`, one the line holds when it runs
 /// marking a type then, written as on a field line under `@` too. A value that is no field's own,
 /// a local, a parameter, an argument, an entry of a `{ … }` or a value in a bracket within a
-/// field's line, carries its `offset` and nothing reads it. A pointer gains no `offset` and keeps
-/// its byte.
+/// field's line, carries its `offset` and nothing reads it. A pointer's type holds no `offset`:
+/// one written or reached under `@` is dropped, so `@ offset 4 i32` is `@ i32`, and `&` keeps
+/// every other attribute.
 #[test]
 fn a_field_s_offset_gate_gives_it_its_byte() {
     let t = "t := type ( a := offset 1 pub mut i32, b := pub mut u8 )";
     let u = "u := type ( i := offset 8 pub mut i32, f := offset 8 pub mut f64 )";
     let t4 = "t := type ( a := offset 4 pub mut i32, b := pub mut u8 ), v := mut t (70000, 9)";
+    let kk = "t := type ( k := static pub type offset 4 pub mut i32, a := k, b := pub mut u8 ), \
+              v := mut t (1, 2), kk := type t.k";
     let pt = "pt := type ( a := pub u8, b := pub i32 )";
     let mut cases = vec![
         (format!("{t}, print «{{t.size_bytes}}»"), "8\n"),
@@ -15618,21 +15621,28 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
                 .to_string(),
             "12 5 6 pub i32\n",
         ),
-        // Under a pointer, `offset` marks the type pointed at, and nothing reads it.
+        // Under a pointer, `offset` is dropped.
         ("t := type ( p := pub @ offset 4 i32 ), t.size_bytes".to_string(), "8\n"),
         (
             "x := type @ offset (1 + 3) i32, y := type @ (offset 4 i32), z := type @ i32, \
              print «{x == y} {x == z}»"
                 .to_string(),
-            "true false\n",
+            "true true\n",
         ),
+        (
+            "t2 := type ( q := pub @ offset 4 i32 ? ), \
+             print «{t2 == type ( q := pub @ i32 ? )} {t2.size_bytes}»"
+                .to_string(),
+            "true 8\n",
+        ),
+        ("x := type @ @ offset 4 i32, print «{x == (@ @ i32)}»".to_string(), "true\n"),
         // `&` leaves an `offset` out and keeps every other attribute, `static` among them.
         (
             format!(
                 "{t4}, q := &v.a, q@ = 9, print «{{v.a}} {{q.type == (@ pub mut i32)}} \
                  {{q.type == (@ offset 4 pub mut i32)}}»"
             ),
-            "9 true false\n",
+            "9 true true\n",
         ),
         (
             "x := static mut i32 5, p := &x, p@ = 6, y := offset 1 mut i32 2, q := &y, \
@@ -15686,10 +15696,42 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
                 .to_string(),
             "true\n",
         ),
-        // A pointer drops an `offset` under it and never gains one, nor another byte.
+        // A pointer written with an `offset`, or over a name holding a type with one, takes any
+        // address of the type under it.
         (
             "p := try alloc 1 of offset 4 mut i32 5, r := @ mut i32 p, print «{r@}»".to_string(),
             "5\n",
+        ),
+        (
+            "p := try alloc 1 of offset 4 mut i32 5, q := @ offset 0 mut i32 p, print «{q@}»"
+                .to_string(),
+            "5\n",
+        ),
+        (
+            "p := try alloc 1 of offset 4 mut i32 5, r := @ offset 4 mut i32 p, q := &r@, \
+             print «{q.type == r.type} {q.type == (@ mut i32)}», free p"
+                .to_string(),
+            "true true\n",
+        ),
+        ("x := mut i32 7, q := @ offset 4 mut i32 &x, q@ = 8, print «{x}»".to_string(), "8\n"),
+        (
+            "t := type ( a := pub mut i32, b := pub mut i32 ), v := mut t (1, 2), \
+             q := @ offset 0 pub mut i32 &v.b, q@ = 5, print «{v.b}»"
+                .to_string(),
+            "5\n",
+        ),
+        (format!("{t4}, q := @ offset 4 pub mut i32 &v.a, q@ = 3, print «{{v.a}}»"), "3\n"),
+        (format!("{kk}, p := @ kk &v.a, p@ = 7, print «{{v.a}}»"), "7\n"),
+        (
+            format!("{kk}, p := &v.a, print «{{p.type == (@ kk)}} {{p.type == (@ pub mut i32)}}»"),
+            "true true\n",
+        ),
+        (
+            format!(
+                "import file «./identities/array.logos», {kk}, w := mut t (3, 4), \
+                 l := array (@ kk) [&v.a, &w.a], print «{{l[0]@}} {{l[1]@}}»"
+            ),
+            "1 3\n",
         ),
         (
             format!(
@@ -15991,6 +16033,59 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ));
         cases.push((
             format!(
+                "x := mut i32 7, h := fn (p := @ offset 4 mut i32 ?) -> i32 ( p@ = p@ + 1, p@ ), \
+                 {compile}print «{{h(&x)}}»"
+            ),
+            "8\n",
+        ));
+        cases.push((
+            format!(
+                "{t4}, h := fn () -> bool ( p := &v.a, q := @ offset 4 pub mut i32 &v.a, \
+                 p.type == q.type ), {compile}print «{{h()}}»"
+            ),
+            "true\n",
+        ));
+        cases.push((
+            format!(
+                "t2 := type ( q := pub @ offset 4 i32 ?, c := pub u8 ), \
+                 h := fn (w := t2 ?) -> i32 ( w.q@ ), x := i32 5, \
+                 {compile}print «{{h(t2 (&x, 1))}} {{t2.size_bytes}}»"
+            ),
+            "5 16\n",
+        ));
+        cases.push((
+            format!("{kk}, h := fn (p := @ kk ?) -> i32 ( p@ = p@ + 1, p@ ), {compile}print «{{h(&v.a)}}»"),
+            "2\n",
+        ));
+        cases.push((
+            format!("{kk}, h := fn () -> @ kk ( &v.a ), {compile}p := h(), print «{{p@}}»"),
+            "1\n",
+        ));
+        cases.push((
+            format!(
+                "{kk}, s := type ( p := pub mut @ kk ? ), h := fn (w := s ?) -> i32 ( w.p@ = 9, v.a ), \
+                 {compile}print «{{h(s (&v.a))}}»"
+            ),
+            "9\n",
+        ));
+        let at = if compile.is_empty() { "" } else { "t.at.compile(), " };
+        cases.push((
+            format!(
+                "t := type ( k := static pub type offset 4 pub mut i32, a := k, b := pub mut u8, \
+                 at := static pub fn (p := @ k ?) -> i32 ( p@ ) ), {at}v := mut t (1, 2), \
+                 print «{{t.at(&v.a)}}»"
+            ),
+            "1\n",
+        ));
+        cases.push((
+            format!(
+                "f := fn () -> (own @ offset 4 i32)! ( try alloc 1 of i32 5 ), \
+                 h := fn () -> (own @i32)! ( f() ), {compile}q := try h(), q@"
+            ),
+            "5\n",
+        ));
+        cases.push((
+            format!(
                 "{t}, h := fn (x := t ?) -> t ( y := mut t ?, y.a = x.a + 1, y.b = x.b, y ), \
                  {compile}r := h(t (70000, 9)), print «{{r.a}} {{r.b}}»"
             ),
@@ -16036,28 +16131,11 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
                 .to_string(),
             "already gates the value",
         ),
-        (
-            "t := type ( a := pub mut i32, b := pub mut i32 ), v := mut t (1, 2), \
-             q := @ offset 0 pub mut i32 &v.b, 0"
-                .to_string(),
-            unmatched,
-        ),
-        ("x := mut i32 7, q := @ offset 4 mut i32 &x, 0".to_string(), unmatched),
-        (format!("{t4}, q := @ offset 4 pub mut i32 &v.a, 0"), unmatched),
         ("x := static mut i32 5, y := mut i32 6, p := mut &x, p = &y, 0".to_string(), unmatched),
+        ("b := i32 5, p := @ offset 4 mut i32 &b, 0".to_string(), unmatched),
         (
             "x := static mut i32 5, y := mut i32 6, h := fn () -> i32 ( p := mut &x, p = &y, p@ ), \
              h.compile(), print «{h()}»"
-                .to_string(),
-            unmatched,
-        ),
-        (
-            "p := try alloc 1 of offset 4 mut i32 5, q := @ offset 0 mut i32 p, 0".to_string(),
-            unmatched,
-        ),
-        (
-            "x := mut i32 7, h := fn (p := @ offset 4 mut i32 ?) -> i32 ( p@ ), h.compile(), \
-             print «{h(&x)}»"
                 .to_string(),
             unmatched,
         ),

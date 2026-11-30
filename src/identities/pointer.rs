@@ -164,8 +164,9 @@ pub(crate) unsafe fn build_addr(
     build_address(store, types, types.addr_, place, held, pointee)
 }
 
-/// An address node of `ty`, `&` or `addr`, under its mint for `pointee`, handing the address out
-/// as `@pointee`, which need not be the type the place's bytes are read by: `void` erases it.
+/// An address node of `ty`, `&` or `addr`, under its mint for what a pointer to `pointee` points
+/// at ([`pointed_at`]), handing the address out as that pointer, whose type need not be the one
+/// the place's bytes are read by: `void` erases it.
 ///
 /// # Safety
 /// As [`build_addr`]; `ty` `&` or `addr`, `pointee` a type node from the store.
@@ -177,7 +178,19 @@ pub(crate) unsafe fn build_address(
     held: DyadPtr,
     pointee: DyadPtr,
 ) -> DyadPtr {
+    let pointee = pointed_at(store, types, pointee);
     mint::node_of_any(store, types, ty, &[pointee], &[place, held])
+}
+
+/// What a pointer to a value of type `t` points at: `t` without its `offset N`, which says where
+/// the value lies in its holder, so `@ offset 4 i32` is `@ i32` and `&` of a field at any byte
+/// gives one type (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and
+/// `mut` before a pointer gates the pointer itself‹ [[R382]]).
+///
+/// # Safety
+/// `t` must be a type node from the store.
+unsafe fn pointed_at(store: &mut Store, types: &Core, t: DyadPtr) -> DyadPtr {
+    super::gate::stripped(store, types, t, &[types.offset])
 }
 
 /// What an address mint over the field type `key`, the pointee, gives back, `@pointee`, and runs;
@@ -264,17 +277,18 @@ pub(crate) unsafe fn make_pointer_type(
     pointee: DyadPtr,
 ) -> DyadPtr {
     let (type_, ctor) = (types.type_, types.pointer_ctor);
-    mint_pointer(store, types, types.at_, pointee, |store| {
+    mint_pointer(store, types, types.at_, pointee, |store, pointee| {
         new_pointer_type(store, type_, pointee, ctor)
     })
 }
 
-/// The pointer type `former` makes of `pointee`: the one `type_mint` keeps under `former` and the
-/// pointee, or the one `make` builds the first time. A pointee carrying no record gets a fresh
-/// node.
+/// The pointer type `former` makes over what a pointer to `pointee` points at ([`pointed_at`]):
+/// the one `type_mint` keeps under `former` and that type, or the one `make` builds of it the
+/// first time. A pointee carrying no record gets a fresh node.
 ///
 /// # Safety
-/// `pointee` must be a type node from the store, and `make` must give a pointer type node of it.
+/// `pointee` must be a type node from the store, and `make` must give a pointer type node of the
+/// pointee it is handed.
 ///
 /// # Panics
 /// As [`make_pointer_type`].
@@ -283,13 +297,14 @@ unsafe fn mint_pointer(
     types: &Core,
     former: DyadPtr,
     pointee: DyadPtr,
-    make: impl FnOnce(&mut Store) -> DyadPtr,
+    make: impl FnOnce(&mut Store, DyadPtr) -> DyadPtr,
 ) -> DyadPtr {
+    let pointee = pointed_at(store, types, pointee);
     // A gated pointee is one node per gated type already, kept by `type_mint`.
     if super::meta::kind_of(pointee).is_none() && !super::gate::is_node(pointee) {
-        return make(store);
+        return make(store, pointee);
     }
-    type_mint::mint_of(store, types, former, &[pointee], |store| Some(make(store)))
+    type_mint::mint_of(store, types, former, &[pointee], |store| Some(make(store, pointee)))
         .expect("a pointer type is made")
 }
 
@@ -342,7 +357,7 @@ pub(crate) unsafe fn make_owning_pointer_type(
     pointee: DyadPtr,
 ) -> DyadPtr {
     let (type_, teardown) = (types.type_, types.ops.teardown_);
-    mint_pointer(store, types, types.own_, pointee, |store| {
+    mint_pointer(store, types, types.own_, pointee, |store, pointee| {
         let value = meta::pointer_record(store, pointee, Assoc::Left, meta::prec::INERT);
         let node = store.alloc_head(type_, value);
         meta::install_destructor(node, teardown);
@@ -389,16 +404,6 @@ pub(crate) unsafe fn reads_folded_field(types: &Core, node: DyadPtr) -> bool {
     !record.is_null() && record != pointee && meta::is_record_type(record)
 }
 
-/// What `&` of a value of type `t` points at: `t` without its `offset N`, which says where the
-/// value lies in its holder, so a pointer to an `i32` field is an `@ pub mut i32` wherever the
-/// field lies: stand-in for Question 385.
-///
-/// # Safety
-/// `t` must be a type node from the store.
-pub(crate) unsafe fn amp_pointee(store: &mut Store, types: &Core, t: DyadPtr) -> DyadPtr {
-    super::gate::stripped(store, types, t, &[types.offset])
-}
-
 /// The type of `place` with its gates, what `&place` points at: the gated type of `name`, the
 /// name `place` was read from, or what the pointer a dereference reads through points at. A
 /// place reached any other way, a field read through a dereference among them, gives its type
@@ -430,10 +435,10 @@ pub(crate) unsafe fn gated_place_type(types: &Core, name: DyadPtr, place: DyadPt
 
 /// Whether a value of the pointer type `from` lands in a place of the pointer type `to`: both
 /// point at one type, and what `to` points at has no attribute that what `from` points at lacks,
-/// an `offset` with its byte, so a pointer drops an attribute under it, written or not, and never
-/// gains one (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut`
-/// before a pointer gates the pointer itself‹ [[R382]], ›A type's `parse` decides what converts
-/// into it; unwritten, a value converts only into a type that holds it exactly‹ [[R155]]).
+/// so a pointer drops an attribute under it, written or not, and never gains one (›A pointer
+/// points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a pointer gates
+/// the pointer itself‹ [[R382]], ›A type's `parse` decides what converts into it; unwritten, a
+/// value converts only into a type that holds it exactly‹ [[R155]]).
 ///
 /// # Safety
 /// `from` and `to` must be pointer type nodes from the store.
@@ -441,8 +446,7 @@ pub(crate) unsafe fn lands_in(from: DyadPtr, to: DyadPtr) -> bool {
     use super::{gate, numtype::gated_pointee_of};
     let (from, to) = (gated_pointee_of(from), gated_pointee_of(to));
     // A gate further down stays: through a `@ mut @ i32` made of a `@ mut @ mut i32`, a `@i32`
-    // could be stored where a `@ mut i32` is read. Each attribute is one instance per word, and an
-    // `offset` one per byte, so `offset 0` is not `offset 4`.
+    // could be stored where a `@ mut i32` is read.
     super::same_type(gate::under(from), gate::under(to))
         && gate::attributes(to).iter().all(|a| gate::attributes(from).contains(a))
 }
