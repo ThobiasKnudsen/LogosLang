@@ -515,7 +515,7 @@ impl<'a> Parser<'a> {
         if !self.at_open() {
             return Err(ParseError::UnionNeedsMembers);
         }
-        let own_name = self.name_given(&["type", "union"]);
+        let own_name = self.name_given(&[self.types.type_, self.types.union.union]);
         let opened_at = self.cx.pos;
         self.expect_open()?;
         let depth = self.cx.scopes.depth();
@@ -963,7 +963,10 @@ impl<'a> Parser<'a> {
             let mut default = std::ptr::null_mut();
             let line = relaxed.then_some(self.cx.open.len());
             let outer = std::mem::replace(&mut self.cx.field_hole, line);
+            // SAFETY: `binding` was minted above.
+            unsafe { self.cx.scopes.begin_building(binding, None) };
             let value = self.parse_expression_cell().and_then(|c| self.declared_value(c));
+            self.cx.scopes.end_building();
             self.cx.field_hole = outer;
             let cell = value?;
             // A field line's comments are the body's, as a `static` line's are; a parameter's
@@ -1284,7 +1287,7 @@ impl<'a> Parser<'a> {
     /// its `static` members; every other line must be prose, since nothing runs a type body later.
     /// In a body that runs later it is held, and built by the same code each time its node runs.
     pub fn parse_type_body(&mut self, id: DyadPtr) -> Result<DyadPtr, ParseError> {
-        let own_name = self.name_given(&["type"]);
+        let own_name = self.name_given(&[self.types.type_]);
         if self.cx.runtime_depth > 0 {
             return self.hold_type_body(own_name.binding);
         }
@@ -1294,7 +1297,7 @@ impl<'a> Parser<'a> {
             // a node of type `unknown_name`; `:=` makes the binding, and the node comes with
             // the value‹ [[R251]]).
             // SAFETY: the binding is the one `:=` is filling, live for the whole drive.
-            unsafe { Binding::set_dyad(own_name.binding, node) };
+            unsafe { self.cx.scopes.publish(own_name.binding, node) };
         }
         self.build_type_body(node, own_name)
     }
@@ -1421,7 +1424,7 @@ impl<'a> Parser<'a> {
         if let Some(rank) = def.lex_rank {
             // The rank is the name's, not the type's: it goes on the binding of
             // the declaration this body is the value of.
-            let Some(&binding) = self.cx.filling.last() else {
+            let Some((binding, _)) = self.cx.scopes.filling() else {
                 return Err(ParseError::LexRankNeedsName);
             };
             // SAFETY: `binding` is a binding dyad `:=` minted before driving its value, live for the whole drive.
@@ -1479,26 +1482,37 @@ impl<'a> Parser<'a> {
     }
 
     /// The name that gives the type being read here its identity: the name of the declaration
-    /// whose whole right side up to the cursor is `words`, the former's own spelling with `type`
-    /// before it where the former gives a type, after the gate words that gate the value; none
-    /// where no declaration holds it so (›Every type is minted by its contents through
-    /// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
-    fn name_given(&self, words: &[&str]) -> OwnName {
-        let gate = |word: &&str| {
-            let found = self.cx.scopes.resolve(self.trie, word).ok();
-            found.is_some_and(|r| r.matched == word.len() && self.is_gate_word(r.identity))
-        };
-        match (self.cx.filling.last(), self.cx.filling_at.last()) {
-            (Some(&binding), Some(&at))
-                if self.cx.source.get(at..self.cx.pos).is_some_and(|t| {
-                    t.split_whitespace().skip_while(gate).eq(words.iter().copied())
-                }) =>
-            {
-                let written = (!self.cx.held.is_null()).then_some((self.cx.held, at));
-                OwnName { binding, written }
+    /// whose whole right side up to the cursor, after the gate words that gate the value, names
+    /// `formers` in order, whatever spelling names each (`type`, `.type`, an alias), the
+    /// identity being what decides; none where no declaration holds it so (›Every type is minted
+    /// by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
+    /// identity‹ [[R383]]). The cursor stays.
+    fn name_given(&mut self, formers: &[DyadPtr]) -> OwnName {
+        let Some((binding, at)) = self.cx.scopes.filling() else { return OwnName::NONE };
+        let cursor = self.cx.pos;
+        let mut named = Vec::new();
+        let mut pos = at;
+        while let Some(gap) =
+            self.cx.source.get(pos..cursor).and_then(|t| t.find(|c: char| !c.is_whitespace()))
+        {
+            pos += gap;
+            match self.token_at(pos, false) {
+                Ok(r) if r.matched > 0 && pos + r.matched <= cursor => {
+                    named.push(self.stands_for(r.binding, r.identity));
+                    pos += r.matched;
+                }
+                _ => {
+                    self.cx.pos = cursor;
+                    return OwnName::NONE;
+                }
             }
-            _ => OwnName::NONE,
         }
+        self.cx.pos = cursor;
+        if !named.into_iter().skip_while(|&id| self.is_gate_word(id)).eq(formers.iter().copied()) {
+            return OwnName::NONE;
+        }
+        let written = (!self.cx.held.is_null()).then_some((self.cx.held, at));
+        OwnName { binding, written }
     }
 
     /// The mint `type_mint` keeps for the type just built at `node`: `node` itself where no
@@ -1809,7 +1823,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let fragment = lex_fragment(&self.cx.scopes, self.trie, self.rt.store, types, held)
+        let fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
             .map_err(ParseError::Resolve)?;
         // What its construction reads and does is known only once it is built where it runs.
         self.note_unseen();
@@ -1990,8 +2004,9 @@ impl<'a> Parser<'a> {
                 // SAFETY: `text` is the string node just built; its bytes live for the store.
                 let held = unsafe { crate::identities::string::text(text) };
                 let held = std::str::from_utf8(held).expect("copied from the source text");
-                let fragment = lex_fragment(&self.cx.scopes, self.trie, self.rt.store, types, held)
-                    .map_err(ParseError::Resolve)?;
+                let fragment =
+                    lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
+                        .map_err(ParseError::Resolve)?;
                 let cells = self.rt.store.keep_tape(fragment);
                 let body = crate::identities::run_body::build(self.rt.store, types, text, cells);
                 self.cx.definitions.last_mut().expect("checked above").run_body = body;

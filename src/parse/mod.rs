@@ -80,12 +80,6 @@ struct Context<'a> {
     /// The binding of the declaration awaiting its value, or null: `parse_fn` points it at
     /// the `fn` node before the body parses, so a recursive self-call resolves its types.
     pending_binding: DyadPtr,
-    /// The bindings of the declarations whose right side is being driven,
-    /// innermost last: what a `lex_rank = …` line writes. A stand-in for a
-    /// definition writing a binding field from inside `:=`.
-    filling: Vec<DyadPtr>,
-    /// Where each of those right sides starts in the source.
-    filling_at: Vec<usize>,
     /// The binding of the name left of the `.` being constructed, or null.
     member_root: DyadPtr,
     /// The bindings the member read under construction reaches, root first: what `.` writes
@@ -225,8 +219,6 @@ impl<'a> Context<'a> {
             pos: 0,
             scopes,
             pending_binding: std::ptr::null_mut(),
-            filling: Vec::new(),
-            filling_at: Vec::new(),
             member_root: std::ptr::null_mut(),
             member_path: Vec::new(),
             member_type_value: false,
