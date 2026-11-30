@@ -185,21 +185,17 @@ impl<'a> Parser<'a> {
         self.cx.cuts = if scanned.is_ok() { found.cuts } else { Vec::new() };
     }
 
-    /// Before the bracket at `at`, `tape`'s center, is parsed into `tape`, where the line's scan
-    /// found it holds a point where the parse needs a value: what stands before it runs, in order
-    /// (›The pass runs only as far as it must, in order, and never twice‹ [[R288]]), but a place
-    /// read just left of it, which the word the bracket builds reads as written: the map or array
-    /// its element read writes into. Where something before it cannot run first, nothing does,
-    /// and the read refuses.
+    /// Before the bracket at `at` is parsed into `tape`, where the line's scan found it holds a
+    /// point where the parse needs a value: what stands before it runs, in order (›The
+    /// pass runs only as far as it must, in order, and never twice‹ [[R288]]). Where something
+    /// before it cannot run first, nothing does, and the read refuses.
     pub(super) fn cut_at(&mut self, tape: &mut ParsingTape, at: usize) -> Result<(), ParseError> {
         if self.cx.each_pass || !self.in_pass_order() {
             return Ok(());
         }
         let Some(k) = self.cx.cuts.iter().position(|&c| c == at) else { return Ok(()) };
         self.cx.cuts.swap_remove(k);
-        let before =
-            tape.at(-1).filter(|left| self.reads_place(left)).map_or(at, |left| left.start);
-        self.run_before(tape, before).map(|_| ())
+        self.run_before(tape, at).map(|_| ())
     }
 
     /// The `while` condition at the cursor, where it reads what a call that gives a `dyad` gives:

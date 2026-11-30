@@ -493,11 +493,7 @@ fn build_identity_compare(
     let addressed = |n: DyadPtr, k: Read| {
         matches!(k, Read::Identity | Read::Container(_) | Read::Address | Read::Node)
             // SAFETY: as above.
-            || unsafe {
-                let t = super::read::output_type(types, n);
-                t == types.type_
-                    || matches!(super::read::place_layout(types, t), Some((Read::Container(_), _)))
-            }
+            || unsafe { super::read::output_type(types, n) == types.type_ }
     };
     // SAFETY: as above.
     let pointer =
