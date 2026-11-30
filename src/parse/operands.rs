@@ -966,21 +966,22 @@ impl<'a> Parser<'a> {
         open.runs.retain(|&s| !(from <= s && s < to));
     }
 
-    /// What stands for `node` once the pass has run it here, holding what its run gave: the node
-    /// a read of a place whose value is a node gave, a `dyad`'s, a type or text, as itself, which
-    /// the place keeps; the node or the type a `-> dyad` or `-> type` call gave, as itself, a
-    /// node the run made copied into the store and freed; a `[…]` as itself, each of its items that runs standing for the
-    /// value it gave; a value whose type keeps it in its bytes, in a new node of its type the
-    /// store holds. Any other value, text among them, and one with an end of its own, stands as
-    /// a `ran` node of its type, which gives what the run gave, so what reads it reads what read
-    /// the node it ran; what takes it, or the line's end, ends it (›Holding is decided at the
-    /// binding site, parameters included‹ [[R61]]). A statement is refused at `at`, with nothing
-    /// run.
+    /// What stands for `node` once the pass has run it here, holding what its run gave: a node
+    /// it gave, a `dyad`'s, a type or text, on the store's copy of it ([`dyad_place::stable`]),
+    /// which a node a place keeps, read or handed on, stays the place's, and one the run made,
+    /// a `-> dyad` call's, is freed once copied; a read of a place that holds nothing yet, as
+    /// itself, which its line reads when it runs; a `[…]` as itself, each of its items that runs
+    /// standing for the value it gave; a value whose type keeps it in its bytes, in a new node of
+    /// its type the store holds. Any other value, text a call gave among them, and one with an
+    /// end of its own, stands as a `ran` node of its type, which gives what the run gave, so what
+    /// reads it reads what read the node it ran; what takes it, or the line's end, ends it
+    /// (›Holding is decided at the binding site, parameters included‹ [[R61]]). A statement is
+    /// refused at `at`, with nothing run.
     ///
     /// # Safety
     /// `node` must be a reduced dyad this parser built into its store.
     unsafe fn ran_value(&mut self, at: usize, node: DyadPtr) -> Result<DyadPtr, ParseError> {
-        use crate::identities::drop_model::{teardown_of, teardown_of_type, Teardown};
+        use crate::identities::drop_model::{handed_ends, teardown_of, teardown_of_type, Teardown};
         use crate::identities::read::{self, place_layout, Read};
         use crate::identities::{dyad_place, ran};
         let types = self.types;
@@ -990,18 +991,25 @@ impl<'a> Parser<'a> {
         }
         let out = read::value_type(types, node).map_err(|e| self.fail_at(at, e))?;
         let layout = place_layout(types, out).map(|(r, _)| r);
-        let read_of_node = self.reads_a_place(node) && matches!(layout, Some(Read::Container(_)));
-        if out == types.dyad_ || out == types.type_ || read_of_node {
+        let place = self.reads_a_place(node);
+        if out == types.dyad_
+            || out == types.type_
+            || (place && matches!(layout, Some(Read::Container(_))))
+        {
             let held = self.run_on_pass(node).map_err(ParseError::Run)? as usize as DyadPtr;
             if held.is_null() {
+                if place {
+                    return Ok(node);
+                }
                 return Err(self.fail_at(at, ParseError::Run(crate::run::RunError::NullPointer)));
             }
             self.take(node);
-            if read_of_node || crate::identities::type_identity_of(types, held).is_some() {
+            if crate::identities::type_identity_of(types, held).is_some() {
                 return Ok(held);
             }
             let stood = dyad_place::stable(self.rt.store, types, held);
-            if stood == held {
+            let made = matches!(handed_ends(types, node), Ok(Some(true)));
+            if stood == held || !made {
                 return Ok(stood);
             }
             dyad_place::release(&mut self.rt, held as i64);
