@@ -423,9 +423,9 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
         "<command line>:1:87: error: `c` is used inside its own declaration, before its value is \
          built",
     )]);
-    // Each `c` is the one being built: above the line's own `c`, outside the loop's body, beside a
-    // bracket that declares `c` again, a `.` past the one declared around it, and in a nested
-    // function or a type.
+    // Each `c` is the one being built: above the line's own `c`, a bracket's or a type's member,
+    // outside the loop's body, beside a bracket that declares `c` again, a `.` past the one declared
+    // around it, and in a nested function or a type.
     let unbuilt = "error: `c` is used inside its own declaration, before its value is built";
     for (value, column) in [
         ("( print «{c}», c := i32 1, w )", 74),
@@ -434,6 +434,7 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
         ("( y := i32 c, c := i32 1, y + w )", 75),
         ("( c + w, c := i32 1, c )", 66),
         ("( p := &c, c := i32 1, c + w )", 72),
+        ("( w + ( m := type ( k := static pub i32 c, c := static pub i32 1 ), m.k ) )", 104),
         ("( for c in 0..2 ( 1 ), c + w )", 87),
         ("( ( c := i32 1, c ) + c + w )", 86),
         ("( c := i32 1, ( .c + w ) )", 80),
