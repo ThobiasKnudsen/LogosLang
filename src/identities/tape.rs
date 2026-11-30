@@ -672,8 +672,20 @@ pub(crate) unsafe fn build_flag_write(
     act(store, types.tape.flag_write, types.tape.flag_write_leaf, &[recv, k, flag])
 }
 
-/// `insert` takes a tape: a `lex «…»` node as it stands, or a `parsing_tape` place by
-/// its address; anything else is the checked error.
+/// A piece of tape as an operation over one takes it, read at run by [`fragment_of`]: a
+/// `lex «…»` node as it stands, else a `parsing_tape` value by its address; `None` for anything
+/// else.
+///
+/// # Safety
+/// `operand` must be a reduced dyad from the store.
+pub(crate) unsafe fn piece(store: &mut Store, types: &Core, operand: DyadPtr) -> Option<DyadPtr> {
+    if super::lex::is_fragment(types, operand) {
+        return Some(operand);
+    }
+    receiver_addr(store, types, types.through(operand))
+}
+
+/// `insert` takes a tape, as [`piece`] builds it; anything else is the checked error.
 ///
 /// # Safety
 /// `args` must be reduced dyads from the store.
@@ -691,12 +703,7 @@ pub(crate) unsafe fn build_member(
             return Err(ParseError::CtorArity);
         };
         let k = index(store, types, k)?;
-        let cells = if super::lex::is_fragment(types, cells) {
-            cells
-        } else {
-            let d = types.through(cells);
-            receiver_addr(store, types, d).ok_or(ParseError::InsertTakesTape)?
-        };
+        let cells = piece(store, types, cells).ok_or(ParseError::InsertTakesTape)?;
         return Ok(act(store, op, leaf, &[recv, k, cells]));
     }
     if op == ids.construct {
@@ -867,11 +874,11 @@ fn run_insert(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The piece of tape `arg` runs to: the handle a `lex «…»` node gives, else the one a place of
-/// `parsing_tape` holds.
+/// The piece of tape `arg` runs to: the handle a `lex «…»` node gives, else the one at the address
+/// it gives.
 ///
 /// # Safety
-/// `arg` must be a reduced dyad from the store that gives a `parsing_tape`.
+/// `arg` must be what [`piece`] built.
 unsafe fn fragment_of(rt: &mut Runtime, arg: DyadPtr) -> Result<*mut ParsingTape, RunError> {
     let frag = if super::lex::is_fragment(rt.types(), arg) {
         rt.run(arg)? as *mut ParsingTape

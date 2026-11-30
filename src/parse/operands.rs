@@ -569,7 +569,7 @@ impl<'a> Parser<'a> {
             }
             if self.in_pass_order() && self.is_dyad_place(operand) {
                 self.run_first(tape, at)?;
-                let Some(node) = self.held_now(operand)? else { return Ok(operand) };
+                let Some(node) = self.held_value(operand)? else { return Ok(operand) };
                 self.cx.each_pass_read |= self.cx.each_pass;
                 return Ok(node);
             }

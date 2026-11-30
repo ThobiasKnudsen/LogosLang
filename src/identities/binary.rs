@@ -323,8 +323,8 @@ unsafe fn choose_arith(
 /// of one number type or of two run-time rationals; and for `==` and `!=`, of a map and `?`, of
 /// two types by reading, of a type and a one-node piece of tape by the identity that node names
 /// (›What `lex` returns: a `parsing_tape` fragment‹ [[R242]]), of two values of one other machine
-/// type (a `bool`), of two values read
-/// as the address of a node (a dyad, text) and of two pointers; stand-in for #462.
+/// type (a `bool`), of two values read as the address of a node (a dyad, text) and of two
+/// pointers; stand-in for #462.
 ///
 /// # Safety
 /// `key` must hold type nodes from the store, or null.
@@ -494,11 +494,18 @@ fn build_identity_compare(
         let truth = if matches!(c, CmpOp::Eq) { same } else { !same };
         return Ok(Some(bool_mod::literal_node(store, types.bool_, truth)));
     }
+    // The piece is taken as `insert` takes it, and anything else is left to the numeric rule.
     // SAFETY: as above.
-    let gives = |n: DyadPtr| unsafe { super::read::output_type(types, n) };
-    if type_and_piece(types, gives(lhs), gives(rhs)).is_some() {
-        // SAFETY: as above.
-        return unsafe { node(store, types, op, lhs, rhs) }.map(Some);
+    unsafe {
+        let key = [super::read::output_type(types, lhs), super::read::output_type(types, rhs)];
+        if let Some(piece_left) = type_and_piece(types, key[0], key[1]) {
+            let (piece, ty) = if piece_left { (lhs, rhs) } else { (rhs, lhs) };
+            let Some(piece) = super::tape::piece(store, types, piece) else {
+                return Ok(None);
+            };
+            let words = if piece_left { [piece, ty] } else { [ty, piece] };
+            return mint::node(store, types, op, &key, &words).map(Some);
+        }
     }
     // A tape cell compares as the identity it names, read at run as its `.type` is.
     // SAFETY: as above.

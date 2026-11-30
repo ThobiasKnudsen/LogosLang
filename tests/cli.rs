@@ -8548,6 +8548,20 @@ fn a_type_compares_with_a_one_node_piece_of_tape_by_the_identity_it_names() {
     let (code, stdout, stderr) = run_line("print «{lex «a + b» == i32}»");
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
     assert!(stderr.contains("this piece holds 3"), "stderr: {stderr}");
+    // The piece is taken as `insert` takes it, so a call or a choice that gives one is refused
+    // where it is written, as on dev, never read as an address.
+    let g = "g := fn () -> parsing_tape ( lex «i32» )";
+    for src in [
+        format!("{g}, print «{{g() == i32}}»"),
+        format!("{g}, print «{{i32 == g()}}»"),
+        format!("{g}, q := g(), print «{{q == i32}}»"),
+        format!("{g}, f := fn () -> bool ( g() == i32 ), print «{{f()}}»"),
+        "c := mut bool true, print «{(if c ( lex «i32» ) else ( lex «f64» )) == i32}»".into(),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("cannot compute over these operands"), "{src}: stderr: {stderr}");
+    }
 }
 
 /// ›Reading a path runs nothing‹ [[R273]]: a node reached by path is the node itself, so `dyad`
@@ -8581,6 +8595,37 @@ fn dyad_over_a_node_reached_by_path_holds_a_copy_of_the_node() {
         (format!("{x}, f := fn () -> i32 ( d := dyad b:start.rhs, d.lhs ), f()"), "2\n"),
         (format!("{x}, f := fn () -> i32 ( d := dyad b:start.rhs, 7 ), f.compile(), f()"), "7\n"),
     ]);
+}
+
+/// ›Reading a path runs nothing‹ [[R273]]: a read of a `dyad` that holds a copied operator node
+/// runs nothing, the call inside it included, while its fields and `.type` read the node; read as
+/// one value it lands nowhere a number goes, as the node reached by path does.
+#[test]
+fn reading_a_dyad_that_holds_a_reached_node_runs_nothing() {
+    let n = "n := mut i32 0, inc := fn () -> i32 ( n = n + 1, n ), b := inc() + 0, \
+             d := dyad b:start.rhs";
+    let g = "g := fn () -> i32 ( print «ran», 7 ), b := g() + 1, d := dyad b:start.rhs";
+    assert_runs(&[
+        (format!("{n}, print «{{d == d}} {{n}}»"), "true 1\n"),
+        (
+            format!("{g}, print «{{d == d}} {{d.rhs}} {{d.type == b:start.rhs.type}}»"),
+            "ran\ntrue 1 true\n",
+        ),
+    ]);
+    let parse = "g := fn () -> i32 ( print «ran», 7 ), mk := type ( parse_rank := static pub \
+                 fn.parse_rank, associativity := static pub right, parse := static pub fn (tape \
+                 := parsing_tape) -> void! ( f := dyad tape[1].dyads[1], e := i32 f, \
+                 tape.is_constructed[0] = true, tape.remove(1) ) ), x := mk ( a := pub i32, \
+                 g() + 1 ), 1";
+    for src in [
+        format!("{n}, e := i32 d, print «{{n}}»"),
+        format!("{n}, f := fn () -> i32 ( i32 d ), print «{{f()}}»"),
+        parse.into(),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("these types do not match"), "{src}: stderr: {stderr}");
+    }
 }
 
 #[test]
