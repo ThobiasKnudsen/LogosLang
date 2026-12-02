@@ -63,16 +63,19 @@ mut := type (
     )
 )
 
-double := conjecture ( a + a == 2 * a ) where ( a.type is number )            # no proof = an assumption where cited, an axiom where a scope registers it
-div_self := conjecture ( a / a == 1 ) where ( a.type is number and a != 0 )   # with a premise: where is one boolean, a hole's type a premise like any other
-p4 := conjecture ( (a + a) / a == 2 ) where ( a.type is number and a != 0 ) proof (
+double := conjecture ( a := dyad, (a.type is number) implies a + a == 2 * a )   # no proof = an assumption where cited, an axiom where a scope registers it
+div_self := conjecture (                                # on as many lines as it needs: the holes first, each declared, then the statement
+    a := dyad
+    (a.type is number) and a != 0 implies a / a == 1   # the premise is the left side of the top implies; a conjecture has no where
+)
+p4 := conjecture ( a := dyad, (a.type is number) and a != 0 implies (a + a) / a == 2 ) proof (
     (a + a) / a
     by double        == (2 * a) / a   # by names the conjecture; the checker finds where it applies, and which way
     by mul_div_assoc == 2 * (a / a)
     by div_self      == 2 * 1         # div_self's premise a != 0 is p4's own
     by mul_one       == 2
 )
-p5 := conjecture ( x <= x ^ 2 + 1 ) where ( x.type is number ) proof (   # a chain ending at true: each step holds both ways
+p5 := conjecture ( x := dyad, (x.type is number) implies x <= x ^ 2 + 1 ) proof (   # a chain ending at true: each step holds both ways
     (x <= x ^ 2 + 1)
     by sub_lhs         == (0 <= x ^ 2 - x + 1)
     by complete_square == (0 <= (x - 1/2) ^ 2 + 3/4)
