@@ -63,22 +63,20 @@ mut := type (
     )
 )
 
-p1 := conjecture ( a + a -> 2 * a ) where ( a.type is number )         # value rule: licenses rewriting a+a into 2*a; no proof = an assumption where cited, an axiom where a scope registers it
-p2 := conjecture ( a + a == 2 * a -> true ) where ( a.type is number ) # truth rule: the primitive form, states any proposition
-p3 := conjecture ( a / a -> 1 ) where ( a.type is number and a != 0 )   # with a premise: where is one boolean, a hole's type a premise like any other
-p4 := conjecture ( (a + a) / a -> 2 ) where ( a.type is number and a != 0 ) proof (
+double := conjecture ( a + a == 2 * a ) where ( a.type is number )            # no proof = an assumption where cited, an axiom where a scope registers it
+div_self := conjecture ( a / a == 1 ) where ( a.type is number and a != 0 )   # with a premise: where is one boolean, a hole's type a premise like any other
+p4 := conjecture ( (a + a) / a == 2 ) where ( a.type is number and a != 0 ) proof (
     (a + a) / a
-    -> p1(a + a) / a                # the derivation is a chain of -> steps, each call written where it applies
-    -> mul_div_assoc((2 * a) / a)
-    -> 2 * p3(a / a)                # p3's premise a != 0 is p4's own
-    -> mul_one(2 * 1)
-    -> 2
+    by double        == (2 * a) / a   # by names the conjecture; the checker finds where it applies, and which way
+    by mul_div_assoc == 2 * (a / a)
+    by div_self      == 2 * 1         # div_self's premise a != 0 is p4's own
+    by mul_one       == 2
 )
-p5 := conjecture ( x <= x ^ 2 + 1 -> true ) where ( x.type is number ) proof (   # a boolean mapping is goal reduction: each line is implied by the next, down to true (ruled 8 September 2026)
-    x <= x ^ 2 + 1
-    -> sub_lhs(0 <= x ^ 2 - x + 1)          # an iff rule over the inequality
-    -> 0 <= complete_square((x - 1/2) ^ 2 + 3/4)   # a value rewrite inside the line, == on the subterm
-    -> nonneg_plus_pos(true)                # a rule whose right side is true
+p5 := conjecture ( x <= x ^ 2 + 1 ) where ( x.type is number ) proof (   # a chain ending at true: each step holds both ways
+    (x <= x ^ 2 + 1)
+    by sub_lhs         == (0 <= x ^ 2 - x + 1)
+    by complete_square == (0 <= (x - 1/2) ^ 2 + 3/4)
+    by nonneg_plus_pos == true
 )
 
 @ := type ?
