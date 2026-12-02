@@ -3,5 +3,22 @@
   "enabledPlugins": {
     "vercel@claude-plugins-official": false
   },
-  "disableClaudeAiConnectors": true
+  "disableClaudeAiConnectors": true,
+  "skillOverrides": {
+    "cloudflare": "off",
+    "cloudflare-email-service": "off",
+    "cloudflare-one": "off",
+    "cloudflare-one-migrations": "off",
+    "agents-sdk": "off",
+    "durable-objects": "off",
+    "sandbox-sdk": "off",
+    "turnstile-spin": "off",
+    "workers-best-practices": "off",
+    "wrangler": "off",
+    "web-perf": "off",
+    "aksena:meeting-to-issues": "off",
+    "aksena:domains-dns": "off",
+    "aksena:linear": "off",
+    "aksena:writing-skills": "off"
+  }
 }
