@@ -15,10 +15,6 @@
     "turnstile-spin": "off",
     "workers-best-practices": "off",
     "wrangler": "off",
-    "web-perf": "off",
-    "aksena:meeting-to-issues": "off",
-    "aksena:domains-dns": "off",
-    "aksena:linear": "off",
-    "aksena:writing-skills": "off"
+    "web-perf": "off"
   }
 }
