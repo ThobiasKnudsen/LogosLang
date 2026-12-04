@@ -1088,6 +1088,16 @@ pub(crate) unsafe fn assoc_of(id: DyadPtr) -> Assoc {
     }
 }
 
+/// Writes the type `id`'s `parse_rank` and associativity.
+///
+/// # Safety
+/// As `parse_rank_of`.
+pub(crate) unsafe fn keep_rank(id: DyadPtr, parse_rank: f64, assoc: Assoc) {
+    let v = dyad::head(id);
+    std::ptr::write_unaligned(v.add(PREC_OFF) as *mut [u8; 8], parse_rank.to_ne_bytes());
+    *v.add(ASSOC_OFF) = matches!(assoc, Assoc::Right).into();
+}
+
 /// # Safety
 /// `id` must carry an operand record (a `TUPLE_TAG` or `LIST_TAG` kind) or a token's.
 pub(crate) unsafe fn arity_of(id: DyadPtr) -> usize {

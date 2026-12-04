@@ -607,6 +607,108 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
     }
 }
 
+/// A start file's `type = type ( … )` written as identities/type.logos lines 10 to 14 write it,
+/// with `more` after the four fields.
+fn type_written_by(more: &'static str) -> carried::File {
+    let source = format!(
+        "type = type (\n    static_fields := pub array dyad,\n    dynamic_fields := pub array dyad,\n    \
+         size_bytes := pub u64,\n    origin := pub type,\n{more}\n    free := static fn () -> void ( \
+         free static_fields, free dynamic_fields )\n)"
+    );
+    carried::File { path: "start.logos", source: source.leak() }
+}
+
+/// A file the start reads writes the node Rust made for `type` in place: the Rust `type` builds
+/// the right side, and `type` then holds the lists its body gives, its fields and its `static`
+/// members, seen through every type built before, and the slots the body declares (›A dependency
+/// cycle among core identities is broken with native versions first‹ [[R16]], ›`=` sits beside
+/// `:=`, and returns nothing‹ [[R277]]). A program may not write it (›Sections, the arche, and
+/// effect identities: kernel access is a position, not a mode‹ [[R88]]).
+#[test]
+fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
+    let (mut store, mut trie, core) = new_core();
+    // SAFETY: `core.type_` carries its record.
+    let (parse, assoc) = unsafe { (meta::constructor_of(core.type_), meta::assoc_of(core.type_)) };
+    let file = type_written_by(
+        "    width := static fn () -> u64 ( 8 ),\n    parse_rank := static pub 82.5,",
+    );
+    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(meta::parse_rank_of(core.type_), 82.5, "a slot the body declares is written");
+        assert_eq!(meta::constructor_of(core.type_), parse, "one it does not keeps Rust's");
+        assert_eq!(meta::assoc_of(core.type_), assoc);
+    }
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let src = "type.dynamic_fields.size * 100 + type.static_fields.size * 10 \
+               + i32.type.dynamic_fields.size";
+    let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+    let root = p.parse_sequence().unwrap();
+    let mut rt = p.into_runtime();
+    // SAFETY: `root` is the sequence just parsed.
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 414);
+    assert_eq!(
+        script_parse_err("type = type ( x := pub i32 ? ), 1"),
+        ParseError::NotMutable(Box::new("type".into()))
+    );
+}
+
+/// The `parse` a start file's `type` body declares is what `type …` runs from then on (›A
+/// dependency cycle among core identities is broken with native versions first‹ [[R16]]).
+#[test]
+fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
+    let (mut store, mut trie, core) = new_core();
+    let file = type_written_by(
+        "    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1], \
+         tape.is_constructed[0] = true, tape.remove(1) ),",
+    );
+    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    // SAFETY: `core.type_` carries its record.
+    let parse = unsafe { meta::constructor_of(core.type_) };
+    // SAFETY: the slot holds a node from the store.
+    assert_eq!(unsafe { dyad::ty(parse) }, core.fn_type, "the body's `parse` is `type`'s");
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let mut p = Parser::new("(type f64) == f64", &mut store, &mut trie, &core, scopes);
+    let root = p.parse_sequence().unwrap();
+    let mut rt = p.into_runtime();
+    // SAFETY: `root` is the sequence just parsed.
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 1);
+}
+
+/// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
+/// are not those every record starts with, at their bytes (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]]), and a start file writes no other
+/// name Rust made in place.
+#[test]
+fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
+    let swapped = "type = type (\n    dynamic_fields := pub array dyad,\n    static_fields := pub \
+                   array dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
+                   static fn () -> void ( free static_fields, free dynamic_fields )\n)";
+    let short = "type = type ( static_fields := pub array dyad, free := static fn () -> void ( \
+                 free static_fields ) )";
+    for (source, want) in [
+        (
+            swapped,
+            "start.logos:1:1: error: field 1 of this `type` is `dynamic_fields`, at byte 0, 8 \
+             bytes, where every type's record keeps `static_fields`, at byte 0, 8 bytes",
+        ),
+        (
+            short,
+            "start.logos:1:1: error: field 2 of this `type` is nothing, where every type's record \
+             keeps `dynamic_fields`, at byte 8, 8 bytes",
+        ),
+        ("i32 = type ( x := pub i32 ? )", "of those only `type` yet, not `i32`"),
+        ("type = i32", "takes a type body, `type = type ( … )`"),
+    ] {
+        let (mut store, mut trie, core) = new_core();
+        let file = carried::File { path: "start.logos", source };
+        let report = carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap_err();
+        assert!(report.contains(want), "{source}: {report}");
+    }
+}
+
 #[test]
 fn every_new_name_says_its_type() {
     for src in [

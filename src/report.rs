@@ -720,6 +720,31 @@ pub fn parse_message(e: &ParseError) -> String {
             "`{name}` is a name the run starts with, which every imported file reads too, so \
              this program cannot end it: give it a name of your own, `t := {name}`, and end that"
         ),
+        ParseError::WrittenInPlaceOnlyType(name) => format!(
+            "a file the start reads writes a name the run starts with in place, and of those only \
+             `type` yet, not `{name}`"
+        ),
+        ParseError::TypeWrittenByBody => {
+            "`type = …` in a file the start reads takes a type body, `type = type ( … )`".into()
+        }
+        ParseError::TypeFieldsDiffer(d) => {
+            let (name, at, width) = d.seed;
+            let file = match &d.file {
+                Some((spelled, file_at, file_width)) => {
+                    format!("`{spelled}`, at byte {file_at}, {file_width} bytes")
+                }
+                None => "nothing".into(),
+            };
+            format!(
+                "field {} of this `type` is {file}, where every type's record keeps `{name}`, at \
+                 byte {at}, {width} bytes: this file's first fields of `type` and the seed's record \
+                 must agree",
+                d.k + 1
+            )
+        }
+        ParseError::TypeListNotDyads(name) => {
+            format!("the field `{name}` of this `type` holds a list of nodes, so it is an `array dyad`")
+        }
     }
 }
 
