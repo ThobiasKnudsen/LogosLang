@@ -1043,6 +1043,14 @@ fn an_import_below_a_read_of_the_record_it_sets_leaves_that_read_as_it_was() {
         let refused = format!("{at}: error: `v` is read above this line");
         assert!(stderr.contains(&refused), "{program}: {stderr}");
     }
+    // So is a carried file's name, which the start set in the root, read with a dot above an
+    // import of its file.
+    let program =
+        "array := i32 5, ( x := .array i32 [1, 2], import file «./identities/array.logos», \
+                   print «{x[1]} {.array}» )";
+    let (code, _, stderr) = run_line(program);
+    assert_eq!(code, Some(1), "{program}: stderr: {stderr}");
+    assert!(stderr.contains("1:81: error: `array` is read above this line"), "{program}: {stderr}");
 }
 
 /// ›A call is a use of every outer name the callee's body reads‹ [[R71]]
@@ -1253,6 +1261,40 @@ fn logos_file_and_import_read_one_loaded_scope() {
     // Loaded once per run, whichever reads it first.
     let prints = "file «tests/fixtures/prints_pub.logos»";
     assert_eq!(line(&format!("x := (logos {prints}).v, import {prints}, x + v")), "imp\n4");
+}
+
+/// The files the seed carries are read at its start as an `import` reads a file, so their `pub`
+/// names stand in every program and every file it imports, and reading one again gives the scope
+/// the start read it into (›Importing is dropping the text there, wrapped in its own scope‹
+/// [[R306]]).
+#[test]
+fn a_carried_files_pub_names_are_ambient_and_reading_it_again_gives_the_starts_scope() {
+    assert_eq!(line("x := array i32 [1, 2], x[1]"), "2");
+    assert_eq!(line("f := fn () -> i32 ( x := array i32 [1, 2], x[1] ), f.compile(), f()"), "2");
+    assert_eq!(line("import file «./identities/error.logos», 1"), "1");
+    let array = "(logos file «./identities/array.logos»).array";
+    assert_eq!(line(&format!("{array} == array")), "true");
+    assert_eq!(line(&format!("import file «./identities/array.logos», {array} == array")), "true");
+    assert_eq!(line(&format!("g := fn () -> bool ( {array} == array ), g.compile(), g()")), "true");
+    for (file, name) in [
+        ("type_mint", "type_mint"),
+        ("collections", "number"),
+        ("collections", "pointer"),
+        ("arithmetic", "arithmetic"),
+    ] {
+        let read = format!("(logos file «./identities/{file}.logos»).{name} == {name}");
+        assert_eq!(line(&read), "true", "{read}");
+    }
+    let collections = "import file «./identities/collections.logos»";
+    assert_eq!(line(&format!("{collections}, @i32 is pointer")), "true");
+    let arithmetic = "import file «./identities/arithmetic.logos»";
+    assert_eq!(line(&format!("{arithmetic}, x := i32 3, y := i32 4, x + y * 2")), "11");
+    let maker = "^^ := type arithmetic.operation(«^^», rational_number.mul, u64 70)";
+    assert_eq!(line(&format!("{maker}, x := i32 3, x ^^ 4")), "12");
+    // A name its file does not write `pub` stays the file's.
+    let (code, _, stderr) = run_line("hops");
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("`hops` is not in scope here"), "{stderr}");
 }
 
 #[test]
@@ -14581,6 +14623,35 @@ fn free_and_move_refuse_what_they_cannot_take_where_it_stands() {
         assert!(stdout.is_empty(), "{src}: stdout: {stdout}");
         let col = src.find(operand).expect("the operand is in the program") + 1;
         let head = format!("<command line>:1:{col}: error: {message}");
+        assert!(stderr.starts_with(&head), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A name a carried file declares is one the run starts with, whichever copy of it a line reads,
+/// the root's or one an `import` of the file set in a bracket or a body, so no program ends it
+/// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+#[test]
+fn a_carried_file_s_name_is_not_ended_through_any_copy_of_it() {
+    let array = "import file «./identities/array.logos»";
+    for (src, ends) in [
+        ("move array, 1".to_string(), "move array"),
+        ("g := fn () -> i32 ( free arithmetic, 1 ), g()".into(), "free arithmetic"),
+        (format!("( {array}, move array ), x := array i32 [1, 2], x[1]"), "move array"),
+        (format!("( {array}, free array ), 1"), "free array"),
+        (format!("g := fn () -> i32 ( {array}, move array, 1 ), g()"), "move array"),
+        (
+            "( import file «./identities/collections.logos», move pointer ), @i32 is pointer"
+                .into(),
+            "move pointer",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stdout.is_empty(), "{src}: stdout: {stdout}");
+        let at = src.find(ends).expect("the ending word is in the program") + "move ".len();
+        let col = src[..at].chars().count() + 1;
+        let name = &ends["move ".len()..];
+        let head = format!("<command line>:1:{col}: error: `{name}` is a name the run starts with");
         assert!(stderr.starts_with(&head), "{src}: stderr: {stderr}");
     }
 }
