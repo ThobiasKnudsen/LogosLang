@@ -523,7 +523,9 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 }
 
 /// The value of `into` `held` gives: its own where it is of `into`, else what it lands as there,
-/// refused as the parse error it is where it cannot; one handed on by its bytes' address is
+/// read as a node reached by path is ([`super::pointer::reached`]), so a node whose reading would
+/// run code runs nothing, refused as the parse error it is where it cannot; one handed on by its
+/// bytes' address is
 /// copied into the line's scratch, so it outlives `held`, which may end first.
 ///
 /// # Safety
@@ -542,6 +544,7 @@ unsafe fn read_held(
         }
         _ => {
             let node = stable(rt.store(), &*types, held);
+            let node = super::pointer::reached(rt.store(), &*types, node);
             let landed = super::land_read(rt.store(), &*types, node, into, lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;
             match carry {
@@ -565,6 +568,8 @@ fn lower_read(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     unsafe {
         let (value, into) = parts(node);
         if made_type(lw.types(), value) != Some(into) {
+            // A value that cannot be compiled says why itself, one parsed only when it runs too.
+            lw.lower(value)?;
             return Err(CompileError::NotLowerable(node));
         }
         let carry = carry_of(lw.types(), into).ok_or(CompileError::NotLowerable(node))?;

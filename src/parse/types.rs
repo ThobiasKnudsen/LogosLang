@@ -709,10 +709,7 @@ impl<'a> Parser<'a> {
             return Err(ParseError::MissingOperand);
         };
         let lhs = self.operand_dyad(left)?;
-        // SAFETY: `lhs` is a reduced dyad off the tape.
-        let Some(value) = (unsafe { crate::identities::type_identity_of(self.types, lhs) }) else {
-            return Err(self.fail_at(left.start, ParseError::FallibleNeedsType));
-        };
+        let value = self.type_operand_now(lhs, left.start, ParseError::FallibleNeedsType)?;
         let mint = self.fallible_of(value, left.start)?;
         tape.remove(-1);
         tape.place(mint);
@@ -1997,8 +1994,9 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let mut fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
-            .map_err(ParseError::Resolve)?;
+        let mut fragment =
+            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
+                .map_err(ParseError::Resolve)?;
         fragment.origin = Some(self.origin_at(start - 1));
         // What its construction reads and does is known only once it is built where it runs.
         self.note_unseen();
@@ -2181,7 +2179,7 @@ impl<'a> Parser<'a> {
                 let held = unsafe { crate::identities::string::text(text) };
                 let held = std::str::from_utf8(held).expect("copied from the source text");
                 let mut fragment =
-                    lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
+                    lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
                         .map_err(ParseError::Resolve)?;
                 fragment.origin = Some(self.origin_at(start - 1));
                 let cells = self.rt.store.keep_tape(fragment);

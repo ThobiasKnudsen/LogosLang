@@ -481,12 +481,13 @@ mod tests {
             "fn () -> i32 ( p() )",
             "fn (a := dyad ?) -> i32 ( n = a, 1 )",
             "fn (a := dyad ?) -> i32 ( y := mut i32 0, y = a, y )",
+            "fn (t := type ?) -> i32 ( x := t 5, 1 )",
         ]);
         // SAFETY: each root from the third is the fn value just parsed.
         let effects: Vec<u64> =
             roots[2..].iter().map(|&f| unsafe { crate::parse::fn_effect(&core, f) }).collect();
         let (runs, unseen) = (crate::parse::EFFECT_RUNS, crate::parse::EFFECT_UNSEEN);
-        assert_eq!(effects, [0, 0, runs, runs, runs, unseen, unseen]);
+        assert_eq!(effects, [0, 0, runs, runs, runs, runs, 0, unseen]);
     }
 
     #[test]

@@ -233,6 +233,11 @@ impl ScopeStack {
         self.building.push(Building { binding, at });
     }
 
+    /// How many declarations [`Self::begin_building`] opened are still building.
+    pub fn building_depth(&self) -> usize {
+        self.building.len()
+    }
+
     /// The innermost declaration [`Self::begin_building`] opened has its value: a read may take it.
     pub fn end_building(&mut self) {
         if let Some(b) = self.building.pop() {

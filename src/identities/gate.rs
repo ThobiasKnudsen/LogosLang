@@ -748,9 +748,11 @@ pub(crate) fn mark(
     };
     let word_at = word_at.unwrap_or(right.start);
     let inner = p.as_operand(right)?;
-    tape.remove(1);
     let types = p.types();
+    // A value that ends in a line held for the run gives a `dyad`, as a landing does (`land`).
     // SAFETY: `inner` is a reduced dyad just parsed.
+    unsafe { super::waiting::lands_in(types, inner, types.dyad_) };
+    // SAFETY: as above.
     let (declares, gives_nothing) = unsafe {
         (
             dyad::ty(inner) == types.declare_,
@@ -769,12 +771,16 @@ pub(crate) fn mark(
     if unsafe { super::read::value_type(types, inner) } == Err(ParseError::UnwrittenValue) {
         // SAFETY: as above.
         value.set_node(unsafe { super::unwritten::line_of(types, inner) }.unwrap_or(inner));
+        tape.remove(1);
         tape.place_gated(value);
         return Ok(Constructed::Placed);
     }
     if gives_nothing {
         return Err(p.fail_at(right.start, ParseError::StatementAsValue));
     }
+    // The type gated is that of the node a `dyad` gives.
+    let inner = p.read_for_its_type(tape, 1, inner)?;
+    tape.remove(1);
     // SAFETY: `inner` is a reduced dyad.
     let gated = unsafe { give(p.store(), types, gates, inner, right.type_value) };
     let gated = gated.map_err(|e| match e {

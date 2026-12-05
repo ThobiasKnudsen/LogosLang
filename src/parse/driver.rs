@@ -139,11 +139,24 @@ impl<'a> Parser<'a> {
         stop_at_open: Option<RightSide>,
     ) -> Result<Boundary, ParseError> {
         let was = std::mem::replace(&mut self.cx.lex_mode, stop_at_open);
+        if tape.segment.from.is_none() {
+            let open = self.cx.open.last().expect("a segment is read in an open scope");
+            tape.segment.from = Some((self.cx.pos, open.line_notes_mark()));
+            tape.segment.plain = stop_at_open.is_none();
+        }
         let result = loop {
-            match self.lex_next(tape, false) {
+            let lexed = self.lex_next(tape, false);
+            if let (Ok(None), Some(end)) = (&lexed, tape.segment.held_to) {
+                self.cx.pos = end;
+                tape.sealed = true;
+                tape.segment.ends_at = Some(end);
+                break self.boundary_at(end);
+            }
+            match lexed {
                 Ok(None) => {}
                 Ok(Some(boundary)) => {
                     tape.sealed = true;
+                    tape.segment.ends_at = Some(self.cx.pos);
                     break Ok(boundary);
                 }
                 Err(e) => break Err(e),
@@ -202,7 +215,11 @@ impl<'a> Parser<'a> {
             self.cx.pos = start;
             return Ok(Some(Boundary::Open));
         }
+        if !cell.constructed && self.waits_for_named_type(tape, &cell)? {
+            return Ok(None);
+        }
         tape.push(cell);
+        tape.segment.last_lexed = Some(cell.start);
         if !cell.constructed && id == self.types.try_.try_ {
             self.open_try(cell.start);
         }
@@ -256,6 +273,16 @@ impl<'a> Parser<'a> {
         } else {
             None
         }
+    }
+
+    /// The boundary that stands at `at`, where a segment's scan stopped: the end of the text, or
+    /// the token there ([`Self::boundary_of`]).
+    pub(super) fn boundary_at(&mut self, at: usize) -> Result<Boundary, ParseError> {
+        if at >= self.cx.source.len() {
+            return Ok(Boundary::Eof);
+        }
+        let id = self.token_at(at, true)?.identity;
+        Ok(self.boundary_of(id).unwrap_or(Boundary::Eof))
     }
 
     /// A cell a reader's lazy read lexes that would construct before the reader at the
@@ -465,6 +492,9 @@ impl<'a> Parser<'a> {
                 }
                 tape.center_on(n);
                 tape.remove(0);
+            }
+            if self.waits_at_end(tape)? {
+                continue;
             }
             let Some((n, construct, id)) = self.next_to_build(tape, usize::MAX, f64::NEG_INFINITY)
             else {
@@ -720,20 +750,51 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
         discovery: bool,
     ) -> Result<(), ParseError> {
+        let outermost = tape.segment.running == 0;
+        tape.segment.running += 1;
+        let parts = self.gated_type_parts(id);
+        let logos = self.is_logos_ctor(parts.0);
         // A word built as it is lexed that takes the node before it reads what is written there, so
         // the brackets held there are built first, in order; at the boundary a word takes the
         // nearest node on each side, the bracket to its left built, the one to its right held until
         // it reads it.
-        if discovery && self.reads_left(id) {
+        let held = if discovery && self.reads_left(id) {
             let at = tape.at(0).map_or(usize::MAX, |c| c.start);
-            self.take_held_before(tape, at)?;
+            self.take_held_before(tape, at)
         } else {
-            self.take_held(tape, -1)?;
+            self.take_held(tape, -1)
+        };
+        let start = if held.is_ok() && outermost { self.ctor_start(tape) } else { None };
+        let built =
+            held.and_then(|()| self.construct_cell(construct, id, parts, logos, tape, discovery));
+        tape.segment.running -= 1;
+        match (built, start) {
+            (Err(e @ ParseError::WaitsForRun(_)), Some(start)) => {
+                self.wait_from(tape, start, discovery, e)
+            }
+            (built, start) => {
+                if start.is_some() {
+                    tape.forget_checkpoint();
+                }
+                built
+            }
         }
+    }
+
+    /// The constructor of the cell at the center of `tape`, run, and the driver's rule read off
+    /// its outcome ([`Self::run_ctor`]): `id` built as the type its gates stand over, `logos`
+    /// where that type's parse is written in Logos.
+    fn construct_cell(
+        &mut self,
+        construct: ConstructFn,
+        id: DyadPtr,
+        (built_as, gates): (DyadPtr, Gates),
+        logos: bool,
+        tape: &mut ParsingTape,
+        discovery: bool,
+    ) -> Result<(), ParseError> {
         let own = tape.mark();
         let edits = tape.edits();
-        let (built_as, gates) = self.gated_type_parts(id);
-        let logos = self.is_logos_ctor(built_as);
         let taken = tape.taken_mark();
         // Dispatching the cell's identity is the body's read of its name: a
         // callee, an operator, a keyword alike.
@@ -804,7 +865,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 unsafe { self.note_call_effect(callee) };
             }
-            let ran = self.run_type_where_built(tape)?.is_some();
+            let ran = self.run_type_where_built(tape, false)?.is_some();
             if ran {
                 cell = *tape.at(0).expect("the cell stands at its mark");
             }
@@ -1018,39 +1079,30 @@ impl<'a> Parser<'a> {
             }
             self.skip_whitespace();
             let bare_branch = self.cx.else_ends == Some(self.cx.open.len());
-            if self.cx.pos >= self.cx.source.len()
+            // A held line kept whole where it is written is built from what it kept.
+            let ended = self.cx.pos >= self.cx.source.len()
                 || self.at_close()
-                || (bare_branch && self.at_branch_end())
-            {
+                || (bare_branch && self.at_branch_end());
+            if ended && self.cx.kept.is_none() {
                 return None;
-            }
-            let waits = self
-                .waiting_line_end(false)
-                .and_then(|end| end.map(|e| self.hold_line(e, false)).transpose());
-            match waits {
-                Ok(Some(held)) => {
-                    // SAFETY: `held` holds the line `hold_line` just built.
-                    unsafe { self.fill_if_sibling_write(held.value(self.types)) };
-                    if !bare_branch {
-                        self.consume_separator();
-                    }
-                    self.cx.queued.push_back(held);
-                    continue;
-                }
-                Ok(None) => {}
-                Err(e) => return Some(Err(e)),
             }
             self.note_cuts();
             let mut tape = ParsingTape::new();
-            self.start_from_kept(&mut tape);
-            let boundary = match self.lex_segment(&mut tape) {
+            let own = self.cx.open.last().is_some_and(|o| o.own_lines());
+            (tape.segment.line, tape.segment.part) = (own, !own);
+            // A line is where a part of it that waits for the run is taken up: what reaches
+            // here waits for nothing that runs it later. A line of an argument list, a `[…]` or a
+            // quote is a part of the line that takes it, which waits in its place.
+            let refused = |e: ParseError| if own { e.refused_now() } else { e };
+            let lexed = self.start_from_kept(&mut tape).and_then(|()| self.lex_segment(&mut tape));
+            let boundary = match lexed {
                 Ok(b) => b,
-                Err(e) => return Some(Err(e)),
+                Err(e) => return Some(Err(refused(e))),
             };
             self.cx.line_tape = &tape;
             let Built { items, before, after } = match self.construct_segment(&mut tape) {
                 Ok(built) => built,
-                Err(e) => return Some(Err(e)),
+                Err(e) => return Some(Err(refused(e))),
             };
             // The `,` is consumed once the segment before it is constructed; a
             // `,` where nothing stands is purely for the reader.
@@ -1063,7 +1115,7 @@ impl<'a> Parser<'a> {
             }
             if items.len() > 1 {
                 self.cx.pos = items[1].1;
-                return Some(Err(self.leftover_error(items[0].0.value(self.types))));
+                return Some(Err(self.leftover_error(items[0].0.value(self.types)).refused_now()));
             }
             if let Some(&(item, _)) = items.first() {
                 // SAFETY: `item` is a reduced dyad just constructed.
@@ -1295,6 +1347,11 @@ impl<'a> Parser<'a> {
     ) -> Result<Option<Constructed>, ParseError> {
         use crate::identities::{group, operand_of, Operand};
         let types = self.types;
+        // Its parse reads the left side's type first, which in a body waits for the run where
+        // that side's type is known only then, before the right side is built.
+        if !self.in_pass_order() {
+            self.read_tape(tape, -1, TapeRead::Type)?;
+        }
         // Its parse reads the right side this way too.
         self.cell_at(tape, 1)?;
         let (Some(l), Some(r)) = (self.operand_now(tape, -1), self.operand_now(tape, 1)) else {

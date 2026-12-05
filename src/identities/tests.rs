@@ -2966,6 +2966,55 @@ fn a_compile_that_meets_the_stack_limit_is_a_checked_error() {
     });
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// each bracket nested around a `dyad` waits for the run, and lexes what it holds past the
+/// bracket inside it, not that bracket again.
+#[test]
+fn brackets_nested_around_a_dyad_lex_each_cell_once() {
+    let nested = |depth: usize| {
+        let inner = format!("{}a + 1){}", "(".repeat(depth), " + 1)".repeat(depth - 1));
+        format!("f := fn (a := dyad ?) -> i64 ( {inner} )")
+    };
+    on_work_stack(move || {
+        for depth in [10, 200] {
+            let src = format!("{}, 0", nested(depth));
+            let (mut store, mut trie, core) = new_core();
+            let before = store.held_cells_lexed();
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            let mut p = Parser::new(&src, &mut store, &mut trie, &core, scopes);
+            p.parse_sequence().unwrap();
+            let lexed = p.into_runtime().store.held_cells_lexed() - before;
+            assert!(lexed <= 4 * depth, "depth {depth}: {lexed} cells lexed");
+        }
+        assert_eq!(run_in_pass(&format!("{}, f(i64 1)", nested(300))), 301);
+        let compiled = format!("{}, c := fn () -> i64 ( f(i64 1) ), c.compile(), c()", nested(300));
+        assert_eq!(run_in_pass(&compiled), 301);
+    });
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// whether a cell may give a type known only at run is worked out once for it, and again only
+/// once a constructor writes it, not at every constructor of its line.
+#[test]
+fn a_long_line_in_a_body_asks_each_cell_its_type_a_bounded_number_of_times() {
+    let line = |terms: usize| format!("f := fn (a := i64 ?) -> i64 ( a{} )", " + 1".repeat(terms));
+    on_work_stack(move || {
+        for terms in [50, 400] {
+            let src = format!("{}, 0", line(terms));
+            let (mut store, mut trie, core) = new_core();
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            let answers = || crate::parse::TYPE_ANSWERS.with(|n| n.get());
+            let before = answers();
+            Parser::new(&src, &mut store, &mut trie, &core, scopes).parse_sequence().unwrap();
+            let asked = answers() - before;
+            assert!(asked <= 8 * terms, "{terms} terms: {asked} answers");
+        }
+        assert_eq!(run_in_pass(&format!("{}, f(i64 1)", line(400))), 401);
+    });
+}
+
 #[test]
 fn the_unknown_is_one_value_a_type_or_dyad_place_holds() {
     assert_eq!(run_script("a := mut type ?, a = ?, a == ?"), 1);
