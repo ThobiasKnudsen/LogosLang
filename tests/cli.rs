@@ -6008,6 +6008,16 @@ fn a_held_line_in_a_type_s_parse_reads_that_type_as_the_pass_did_there() {
         let src = format!("{}, {g}, {call}", parse(&body));
         assert_eq!(line(&src), "woke\nheld false\n5", "{src}");
     }
+    // A body built when its line runs, each pass of a loop, as one built where it is written.
+    let (mk, uses) = (parse(&body), "x := mk ( a := pub i32 ?, b := pub u8 ? )");
+    for (around, printed) in [
+        ("for i in 0..1", "woke\nheld false\n0"),
+        ("for i in 0..2", "woke\nheld false\nwoke\nheld false\n0"),
+        ("if true", "woke\nheld false\n0"),
+    ] {
+        let src = format!("{around} ( {mk}, {uses} ), 0");
+        assert_eq!(line(&src), printed, "{src}");
+    }
 }
 
 #[test]

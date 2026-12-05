@@ -67,8 +67,12 @@ fn logos_constructor(
             return Ok(outcome);
         }
     }
-    // SAFETY: `id` is the identity whose slot `construct_of` just read.
-    let f = unsafe { crate::identities::meta::constructor_of(p.as_held(id)) };
+    // SAFETY: `id` is a resolved dyad from the store; its record is the one `ctor_of` chose this
+    // constructor from.
+    let f = unsafe {
+        let record = p.dispatch_record(id).expect("`ctor_of` chose this from the cell's record");
+        crate::identities::meta::constructor_of(record)
+    };
     // SAFETY: `f` is the fn the type's constructor slot holds, `id` the type.
     unsafe { p.run_logos_ctor(f, id, tape) }
 }
