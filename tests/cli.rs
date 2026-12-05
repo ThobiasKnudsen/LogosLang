@@ -8966,7 +8966,8 @@ fn body_line_parse(body: &str) -> String {
 /// ›What `lex` returns: a `parsing_tape` fragment‹ [[R242]]: `==` and `!=` between a type and a
 /// one-node piece of tape compare the identity that node names, either way round, as a body line's
 /// `.type` in a parse is compared; a piece of more nodes is refused when the line runs.
-/// Interpreted only, since a `fn` holding a `lex` is not compiled yet.
+/// Interpreted only: no operation over a piece of tape is lowered yet, so a `fn` comparing one,
+/// held by a parameter or a name outside it, is refused by `compile()`.
 #[test]
 fn a_type_compares_with_a_one_node_piece_of_tape_by_the_identity_it_names() {
     let line = "tape[1].dyads[0].type == lex «:=»} {tape[1].dyads[1].type != lex «:=»} \
@@ -8985,7 +8986,16 @@ fn a_type_compares_with_a_one_node_piece_of_tape_by_the_identity_it_names() {
             "false true\n",
         ),
         (body_line_parse(&format!("print «{{{line}}}»")), "true false false\n1\n"),
+        ("q := lex «i32», f := fn () -> bool ( q == i32 ), f()".into(), "true\n"),
     ]);
+    for src in [
+        "q := lex «i32», f := fn () -> bool ( q == i32 ), f.compile(), f()",
+        "f := fn (t := parsing_tape) -> bool ( i32 != t ), f.compile(), f(lex «i32»)",
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("cannot be compiled yet"), "{src}: stderr: {stderr}");
+    }
     let (code, stdout, stderr) = run_line("print «{lex «a + b» == i32}»");
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
     assert!(stderr.contains("this piece holds 3"), "stderr: {stderr}");
