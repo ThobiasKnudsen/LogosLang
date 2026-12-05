@@ -1445,7 +1445,11 @@ impl<'a> Parser<'a> {
         let branches = then.and_then(|then| {
             let els = if self.consume_else() {
                 // SAFETY: the journal holds the bindings this parse ended.
-                ended_by_then = unsafe { self.cx.scopes.undo_ends(ends_mark) };
+                ended_by_then = unsafe {
+                    self.cx
+                        .scopes
+                        .undo_ends(ends_mark, |b| self.imports.is_file_name(self.types, b))
+                };
                 if self.consume_token(self.types.if_) {
                     self.parse_if(if_type, alone)
                 } else {

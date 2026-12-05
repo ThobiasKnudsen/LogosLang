@@ -169,6 +169,35 @@ fn go(
     (v.unwrap_or_else(|e| panic!("{src}: {e:?}")), scopes)
 }
 
+/// An `import` of a file whose text is one the seed carries gives the section the start read it
+/// into, and reads nothing again (›Importing is dropping the text there, wrapped in its own
+/// scope‹ [[R306]]).
+#[test]
+fn an_import_of_each_carried_file_gives_the_section_the_start_read_it_into() {
+    let mut store = crate::store::Store::new();
+    let mut trie = crate::regex_trie::RegexTrie::new();
+    let core = crate::identities::Core::build(&mut store, &mut trie);
+    for path in [
+        "identities/type_mint.logos",
+        "identities/array.logos",
+        "identities/error.logos",
+        "identities/collections.logos",
+        "identities/arithmetic.logos",
+    ] {
+        let text = std::fs::read_to_string(path).expect("the repository holds the file");
+        let (section, _) =
+            crate::identities::carried::section_of(&core, &text).expect("a carried file's text");
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        scopes.push_section(&mut store, core.scope);
+        let source = format!("import file «./{path}»");
+        let mut p = Parser::new(&source, &mut store, &mut trie, &core, scopes);
+        p.read_lines(LinesEnd::TextEnd).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        p.finish().unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        assert!(p.take_imports().names_of(section).is_some(), "{path}: another section");
+    }
+}
+
 #[test]
 fn a_scope_carries_its_enclosing_scope() {
     let mut store = crate::store::Store::new();

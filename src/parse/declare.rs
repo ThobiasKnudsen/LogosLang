@@ -316,14 +316,21 @@ impl<'a> Parser<'a> {
     }
 
     /// Enter a minted binding under its spelling in the open scope, refused where the spelling is
-    /// live there; a line of a function's body is checked against its parameters too, as one
-    /// scope with them: stand-in for Question 387. A failure is reported at `at`.
+    /// live in one of [`Self::declaring_scopes`]. A failure is reported at `at`.
     pub(crate) fn enter_binding(
         &mut self,
         spelling: &str,
         binding: DyadPtr,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
+        let scope = self.cx.scopes.current().expect("declare needs an open scope");
+        let siblings = self.declaring_scopes();
+        self.declare_into(spelling, binding, scope, &siblings, at)
+    }
+
+    /// The scopes a name declared here meets: the open scope, and where that is a function's body,
+    /// its parameters, as one scope with them: stand-in for Question 387.
+    pub(crate) fn declaring_scopes(&self) -> Vec<DyadPtr> {
         let scopes = &self.cx.scopes;
         let scope = scopes.current().expect("declare needs an open scope");
         let params = self
@@ -332,8 +339,7 @@ impl<'a> Parser<'a> {
             .last()
             .filter(|f| scopes.depth() == f.below + 2)
             .and_then(|f| scopes.open.get(f.below).copied());
-        let siblings: Vec<DyadPtr> = std::iter::once(scope).chain(params).collect();
-        self.declare_into(spelling, binding, scope, &siblings, at)
+        std::iter::once(scope).chain(params).collect()
     }
 
     /// Checked against its siblings alone; a failure is reported at `at`.
@@ -762,7 +768,7 @@ impl<'a> Parser<'a> {
             (path[0], path[1..].to_vec())
         };
         if !name.is_null() {
-            if Binding::read(name).scope == scope {
+            if self.fills_from(name, scope) {
                 self.fill_path(name, &fields);
             }
             return;
@@ -770,12 +776,35 @@ impl<'a> Parser<'a> {
         if place.is_null()
             || dyad::ty(place) != self.types.binding_
             || !Binding::read(place).unread
-            || Binding::read(place).scope != scope
+            || !self.fills_from(place, scope)
         {
             return;
         }
         Binding::set_unread(place, false);
         Binding::set_unwritten(place, std::ptr::null_mut());
+    }
+
+    /// Whether a statement written in `scope` fills `binding`: one of the block that declared it
+    /// does. Every copy of a file's name shares its record's mark, so only the outermost open
+    /// scope that holds a copy of it fills it: stand-in for #692.
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store.
+    unsafe fn fills_from(&self, binding: DyadPtr, scope: DyadPtr) -> bool {
+        if Binding::read(binding).scope != scope {
+            return false;
+        }
+        let Some(depth) = self.cx.scopes.position(scope) else { return true };
+        if !self.imports.is_file_name(self.types, binding) {
+            return true;
+        }
+        let origin = Binding::origin_of(binding);
+        let key = Binding::read(binding).key(&Binding::spelling(binding));
+        let outer = |r: DyadPtr| {
+            Binding::origin_of(r) == origin
+                && self.cx.scopes.position(Binding::read(r).scope).is_some_and(|at| at < depth)
+        };
+        !self.trie.bindings_for_key(&key).is_some_and(|copies| copies.iter().any(|&r| outer(r)))
     }
 
     /// A sibling write of the place the field bindings `fields` reach from the name `name`: each
@@ -1369,11 +1398,10 @@ impl<'a> Parser<'a> {
             unsafe { gate::value_parts(cell.dyad) }.unwrap_or((cell.dyad, Gates::NONE));
         let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
         let Some((place, own)) = place else { return Ok(cell) };
-        let field = self.in_field_line();
         // SAFETY: `place` is a node just built.
         let place = unsafe {
             let gates = gate::union(self.rt.store, self.types, written, own);
-            gate::give(self.rt.store, self.types, gates, place, false, field)
+            gate::give(self.rt.store, self.types, gates, place, false)
         }
         .map_err(|e| self.fail_at(cell.start, e))?;
         let mut cell = cell;
@@ -1696,9 +1724,8 @@ impl<'a> Parser<'a> {
             self.take(value);
             (node, gates)
         };
-        let field = self.in_field_line();
         // SAFETY: `node` is a node just built.
-        let node = unsafe { gate::give(self.rt.store, types, gates, node, false, field) }?;
+        let node = unsafe { gate::give(self.rt.store, types, gates, node, false) }?;
         tape.remove(1);
         tape.place(node);
         Ok(Constructed::Placed)
@@ -1739,9 +1766,8 @@ impl<'a> Parser<'a> {
     fn gated_place(&mut self, t: DyadPtr) -> Result<DyadPtr, ParseError> {
         use crate::identities::gate;
         let (node, gates) = self.valueless_place(t)?;
-        let field = self.in_field_line();
         // SAFETY: `node` is a node just built.
-        unsafe { gate::give(self.rt.store, self.types, gates, node, false, field) }
+        unsafe { gate::give(self.rt.store, self.types, gates, node, false) }
     }
 
     /// The type `t` at the center, whose parse takes the value to its right, finding `?` alone
@@ -1780,8 +1806,7 @@ impl<'a> Parser<'a> {
             }
             // The valueless marker `[T][null]`: the name `:=` gives it is laid out at the type's
             // width by the reading rule, so allocation and read cannot disagree.
-            if crate::identities::read::place_layout(types, under).is_none()
-                && self.cx.field_hole.is_none()
+            if crate::identities::read::place_layout(types, under).is_none() && !self.cx.field_hole
             {
                 return Err(ParseError::NonNumericDeclaredType);
             }

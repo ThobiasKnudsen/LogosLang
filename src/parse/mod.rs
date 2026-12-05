@@ -69,6 +69,10 @@ pub struct Parser<'a> {
     /// import's runtime so `f.compile()` at an imported top level works as at
     /// the driver's own.
     lower: Option<&'a crate::compile::LowerTable>,
+    /// Whether the text is a file the start reads, the one place a name Rust made is written
+    /// (›Sections, the arche, and effect identities: kernel access is a position, not a mode‹
+    /// [[R88]]).
+    reads_start: bool,
 }
 
 /// Everything a sub-parse (a held `type (…)`, a run body, an `import`) sets aside and puts
@@ -169,6 +173,10 @@ struct Context<'a> {
     /// key found.
     #[cfg(test)]
     built_contents: Vec<crate::identities::type_mint::KeyPart>,
+    /// The slots the type body built last declares, one bit each, and its `static` members'
+    /// bindings in written order.
+    built_slots: u8,
+    built_statics: Vec<DyadPtr>,
     /// A cell the branch about to open is checked against a type, with that type.
     narrow_next: Option<(CellKey, DyadPtr)>,
     /// While a `static` line of a type body is read, the frame depth a
@@ -178,10 +186,9 @@ struct Context<'a> {
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
-    /// While a type body's field declaration reads its type, the bracket depth of its line: a hole
-    /// there names the field's type and needs no place, so a type without one, `square_brackets
-    /// ?`, may stand, and a value read at that depth is the field's own.
-    field_hole: Option<usize>,
+    /// While a type body's field declaration reads its type: a hole there names the field's type
+    /// and needs no place, so a type without one, `square_brackets ?`, may stand.
+    field_hole: bool,
     /// While a function's signature reads the `T` of `-> T`, built included: `own` there marks
     /// the result.
     result_type: bool,
@@ -251,10 +258,12 @@ impl<'a> Context<'a> {
             recording: None,
             #[cfg(test)]
             built_contents: Vec::new(),
+            built_slots: 0,
+            built_statics: Vec::new(),
             narrow_next: None,
             member_fn_depth: None,
             once_at: None,
-            field_hole: None,
+            field_hole: false,
             result_type: false,
             ended_log: Vec::new(),
             dropping: 0,
@@ -378,7 +387,18 @@ impl<'a> Parser<'a> {
             types,
             imports: Imports::default(),
             lower: None,
+            reads_start: false,
         }
+    }
+
+    /// A parse of a file the start reads.
+    pub(crate) fn reading_start(mut self) -> Self {
+        self.reads_start = true;
+        self
+    }
+
+    pub(crate) fn reads_start(&self) -> bool {
+        self.reads_start
     }
 
     /// Drive a sub-parse under `cx`; the guard puts the interrupted context back when it drops.

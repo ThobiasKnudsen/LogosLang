@@ -390,6 +390,8 @@ pub enum ParseError {
     UnionLine,
     /// `pub` before a union's member, which every scope reads.
     UnionMemberPub,
+    /// `offset` in a union member's type, which the union lays out itself.
+    UnionMemberOffset,
     /// A member named as the union's own line, `tag`.
     UnionMemberTag,
     /// A member of a union, named here, whose value does not move whole into a place.
@@ -398,11 +400,10 @@ pub enum ParseError {
     UnionApplied,
     /// `offset` with no byte and value after it.
     OffsetForm,
-    /// `offset`'s byte is no `u64` known where the type is built.
+    /// `offset`'s byte is no `u64`.
     OffsetByte,
-    /// `offset` on a value that is no type body field's own: a local, a parameter, an argument,
-    /// a value in a bracket within a field line, a `static` line.
-    OffsetOutsideField,
+    /// `offset` over a value, its byte known only when the line runs.
+    OffsetByteAtRun,
     /// A field that would end past the store's whole room, which no value outgrows.
     LayoutTooFar,
     /// `holds` after a value that is no union.
@@ -436,6 +437,27 @@ pub enum ParseError {
     /// `move` or `free` of a name the run starts with (`i32`), which every section reads;
     /// carries the name.
     EndsPrimordialName(Box<String>),
+    /// A file the start reads writes a name Rust made other than `type` with `=`; carries the
+    /// name.
+    WrittenInPlaceOnlyType(Box<String>),
+    /// `type = …` in a file the start reads with a right side that is no type body.
+    TypeWrittenByBody,
+    /// The fields `type = type ( … )` declares first differ from those every record starts
+    /// with.
+    TypeFieldsDiffer(Box<FieldsDiffer>),
+    /// A list field of `type = type ( … )` that is no `array dyad`; carries the field's name.
+    TypeListNotDyads(Box<String>),
+    /// A parse writes one of the fields every record starts with; carries the field's name.
+    TypeFieldWritten(Box<String>),
+}
+
+/// Where the file's fields of `type` and the seed's record part: the `k`th field each lays out,
+/// as its spelling, its byte and its width, `None` where the file declares fewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldsDiffer {
+    pub k: usize,
+    pub file: Option<(String, usize, usize)>,
+    pub seed: (&'static str, usize, usize),
 }
 
 impl ParseError {

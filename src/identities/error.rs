@@ -71,40 +71,28 @@ pub struct ErrorIds {
     pub refused_leaf: DyadPtr,
 }
 
-const ARRAY: carried::File = carried::File {
-    path: "identities/array.logos",
-    source: include_str!("../../identities/array.logos"),
-};
-const FILE: carried::File = carried::File {
-    path: "identities/error.logos",
-    source: include_str!("../../identities/error.logos"),
-};
+const FILE: &carried::File = &carried::ERROR;
 const OUT_OF_MEMORY: &str = "error.out_of_memory";
 const NO_WHOLE_NUMBER: &str = "error.no_whole_number";
 
-/// Reads identities/error.logos into `section`, after the array it is built from: the error
-/// value's type, its element's, the function that makes the value of one raise, and the
-/// categories the seed raises, of an `alloc` that gets no memory and of a float with no whole
-/// number, the names of either file the root is given.
+/// Reads identities/error.logos, after the array it is built from: the error value's type, its
+/// element's, the function that makes the value of one raise, and the categories the seed raises,
+/// of an `alloc` that gets no memory and of a float with no whole number, which the root is given.
 ///
 /// # Panics
 /// Where a file the seed was built with does not parse or run: a defect of the seed.
-pub(super) fn load(
-    store: &mut Store,
-    trie: &mut RegexTrie,
-    core: &Core,
-    section: DyadPtr,
-) -> ErrorIds {
-    carried::read(store, trie, core, section, &ARRAY);
-    carried::read(store, trie, core, section, &FILE);
+pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> ErrorIds {
+    carried::read(store, trie, core, &carried::ARRAY);
+    let section = carried::read(store, trie, core, FILE);
+    let core = &*core;
     let ty = |name| {
-        let named = carried::name_in(trie, section, &FILE, name);
+        let named = carried::name_in(trie, section, FILE, name);
         // SAFETY: a binding of the section is a binding dyad from the store.
         unsafe { super::type_identity_of(core, Binding::read(named.binding).dyad) }
             .unwrap_or_else(|| panic!("{}: `{name}` is no type", FILE.path))
     };
     let function = |name| {
-        let f = carried::name_in(trie, section, &FILE, name).identity;
+        let f = carried::name_in(trie, section, FILE, name).identity;
         // SAFETY: `f` is the dyad a name of the section holds.
         let made_by = unsafe { dyad::ty(f) };
         assert!(made_by == core.fn_type, "{}: `{name}` is no function", FILE.path);
@@ -114,16 +102,18 @@ pub(super) fn load(
         value: ty("hops"),
         hop: ty("hop"),
         one_hop: function("one_hop"),
-        out_of_memory: carried::name_in(trie, section, &FILE, OUT_OF_MEMORY).binding,
-        no_whole_number: carried::name_in(trie, section, &FILE, NO_WHOLE_NUMBER).binding,
+        out_of_memory: carried::name_in(trie, section, FILE, OUT_OF_MEMORY).binding,
+        no_whole_number: carried::name_in(trie, section, FILE, NO_WHOLE_NUMBER).binding,
         passed: function("passed"),
         ..core.error
     };
+    // The seed hands every program the categories it raises, which their file cannot write `pub`:
+    // stand-in for #463.
     let published = [
         (OUT_OF_MEMORY.to_string(), ids.out_of_memory),
         (NO_WHOLE_NUMBER.to_string(), ids.no_whole_number),
     ];
-    carried::publish(store, trie, core, &FILE, &published);
+    carried::publish(store, trie, core, FILE, &published);
     ids
 }
 
@@ -433,7 +423,7 @@ unsafe fn first_hop(
         let k = bindings.iter().position(|&b| Binding::spelling(b) == name);
         let k = k.expect("error.logos declares the field");
         let field = super::array::items(meta::record_fields_of(ty))[k];
-        (k, super::hole::type_in(field), super::instance::field_byte(types, bindings[k]))
+        (k, super::hole::type_in(field), super::instance::field_byte(bindings[k]))
     };
     let ((ptr, ptr_type, _), (size, size_type, _)) = (field(hops, "ptr"), field(hops, "size"));
     let first = super::this::slot_value(rt, value, ptr, ptr_type)? as *const u8;
@@ -571,11 +561,11 @@ mod tests {
             assert_eq!(by_copy::place_width(&core, native), by_copy::place_width(&core, hops));
             let block = numtype::pointee_of(native);
             assert_eq!(meta::record_size_of(block), meta::record_size_of(hops));
-            assert_eq!(meta::record_align_of(block), meta::record_align_of(hops));
+            assert_eq!(meta::align_bytes_of(block), meta::align_bytes_of(hops));
             let words = [("ptr", array::PTR), ("size", array::SIZE)];
             let laid: Vec<(String, usize)> = array::items(meta::record_field_bindings_of(hops))
                 .iter()
-                .map(|&b| (Binding::spelling(b), super::super::instance::field_byte(&core, b)))
+                .map(|&b| (Binding::spelling(b), super::super::instance::field_byte(b)))
                 .filter(|(name, _)| words.iter().any(|&(word, _)| word == name))
                 .collect();
             assert_eq!(laid, words.map(|(name, at)| (name.to_string(), at)));

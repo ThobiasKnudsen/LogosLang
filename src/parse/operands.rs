@@ -1236,8 +1236,18 @@ impl<'a> Parser<'a> {
                 return Ok(Taken::Hole(cell.start));
             }
             // Every section reads the arche's names, an import included, so ending one
-            // here would end it there: stand-in for #35.
-            if scope == self.types.root_scope {
+            // here would end it there, through whichever copy of its record it is read by:
+            // stand-in for #35.
+            let home = if binding.is_null() {
+                scope
+            } else {
+                // SAFETY: a resolved binding is a binding dyad from the store, and so is its
+                // origin.
+                unsafe { Binding::read(Binding::origin_of(binding)) }.scope
+            };
+            if home == self.types.root_scope
+                || crate::identities::carried::is_section(self.types, home)
+            {
                 self.cx.pos = cell.start;
                 return Err(ParseError::EndsPrimordialName(Box::new(cell.spelling().into())));
             }
@@ -1424,18 +1434,12 @@ impl<'a> Parser<'a> {
     /// Whether a `move` or `free` here of `binding`, which `scope` holds, ends a name declared
     /// outside the loop or function body around it, so the next pass or call would find it dead:
     /// a name of a scope opened before that body, or a file's name, whose place the file keeps
-    /// for the run however an `import` in the body set it there.
+    /// for the run however an `import` in the body set it there: stand-in for #692.
     pub(super) fn ends_outer_name(&self, scope: DyadPtr, binding: DyadPtr) -> bool {
         if self.cx.scopes.crosses_barrier(scope) {
             return true;
         }
-        // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin.
-        let file = !binding.is_null()
-            && self
-                .imports
-                .sections
-                .contains(&unsafe { Binding::read(Binding::origin_of(binding)) }.scope);
-        file && self.cx.scopes.in_barrier()
+        self.imports.is_file_name(self.types, binding) && self.cx.scopes.in_barrier()
     }
 
     /// A value made once (`static`, `immediate`) runs at parse, where a name of the
@@ -1465,14 +1469,19 @@ impl<'a> Parser<'a> {
 
     /// For every open function whose barrier the binding's scope lies below,
     /// the read is of an outer name and the binding joins its `FN_OUTER` list
-    /// once; a scope on no stack (a section's) lies below every function.
+    /// once; a scope on no stack (a section's), and a file's name, lie below every function.
     fn note_frames_read(&mut self, binding: DyadPtr) {
         if binding.is_null() || self.cx.frames.is_empty() {
             return;
         }
         // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
         let scope = unsafe { Binding::read(binding).scope };
-        let depth = self.cx.scopes.position(scope).unwrap_or(0);
+        // A file's name lies below every function, wherever its copy stands: stand-in for #692.
+        let depth = if self.imports.is_file_name(self.types, binding) {
+            0
+        } else {
+            self.cx.scopes.position(scope).unwrap_or(0)
+        };
         for frame in &mut self.cx.frames {
             if depth < frame.below && !frame.outer.contains(&binding) {
                 frame.outer.push(binding);
@@ -1625,11 +1634,11 @@ impl<'a> Parser<'a> {
                         && crate::identities::instance::kept_line(self.types, fields.scope)
                             .is_some()
             };
+            // A file's name is live wherever its copy was set: stand-in for #692.
             if !is_static
                 && !self.cx.scopes.is_open(fields.scope)
                 && !self.outer.iter().any(|c| c.scopes.is_open(fields.scope))
-                && !self.imports.sections.contains(&fields.scope)
-                && fields.scope != self.types.carried
+                && !self.imports.is_file_name(self.types, binding)
             {
                 return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));
             }
