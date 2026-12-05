@@ -430,6 +430,12 @@ pub enum ParseError {
     FreeOfFallible,
     /// A name that holds a `T!` its scope closes without reading.
     FallibleNameUnread(Box<String>),
+    /// `catch` over a value that is no `T!`.
+    CatchNeedsFallible,
+    /// `catch` after an expression whose `T!` a word built before `catch` takes.
+    CatchInsideExpression,
+    /// A `catch` arm with a path that neither gives a value nor leaves.
+    CatchArmGivesNothing,
     /// `holds` with no member's name after it.
     HoldsNeedsMember,
     /// A name after `holds` that is no member of the union, and the union's members.
