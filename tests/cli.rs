@@ -8789,8 +8789,8 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
 
 /// `dyad` over a value whose node is known only when the program runs, as an `if` over `dyad`
 /// values, reads it alike bare or in a bracket: in a body its line waits for the run, and where the
-/// pass runs the line, the value runs first (›`dyad v` makes a new node holding `v` each time its
-/// line runs (`dyad (T, v)` until 29 November 2026)‹ [[R371]]).
+/// pass runs the line, the value runs first (›`dyad (T, v)` makes a new node of `T` holding `v`
+/// each time its line runs‹ [[R371]]).
 #[test]
 fn a_dyad_over_a_value_known_only_at_run_reads_it_alike_bare_or_bracketed() {
     let bag =

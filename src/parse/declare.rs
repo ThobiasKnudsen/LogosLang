@@ -1746,8 +1746,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `dyad v`: a new node of the type `v` gives, holding `v`, each time the line runs
-    /// (›`dyad v` makes a new node holding `v` each time its line runs (`dyad (T, v)` until 29
-    /// November 2026)‹ [[R371]]),
+    /// (›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]),
     /// gated as a gate word gave `v`; a named `v` lands as a copy, which takes no gate but `own`
     /// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]). It takes
     /// what a type a program writes before a value takes ([`Self::type_operand`]), so `dyad ?` is
