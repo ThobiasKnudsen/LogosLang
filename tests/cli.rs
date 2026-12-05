@@ -5802,6 +5802,82 @@ fn a_line_that_reads_a_dyad_name_is_parsed_where_it_is_written_up_to_the_name() 
     }
 }
 
+/// ›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]: an `if`
+/// or `while` condition lands in `bool` as a value lands in a place of `bool`, so a `dyad` that
+/// holds a `bool` is read through, in a body too.
+#[test]
+fn a_condition_reads_the_bool_a_dyad_holds() {
+    let g = "g := fn (d := dyad ?) -> i64 ( if d ( i64 1 ) else ( i64 2 ) )";
+    for (src, want) in [
+        (format!("{g}, print «{{g(true)}} {{g(false)}}»"), "1 2"),
+        (
+            format!(
+                "{g}, c := fn () -> i64 ( g(true) * 10 + g(false) ), c.compile(), print «{{c()}}»"
+            ),
+            "12",
+        ),
+        (
+            "g := fn (d := dyad ?) -> i64 ( n := mut i64 0, while d ( n = n + 1 ), n ), \
+             print «{g(false)}»"
+                .into(),
+            "0",
+        ),
+        (
+            "g := fn (a := dyad ?) -> i64 ( c := a > 0, if c ( i64 1 ) else ( i64 2 ) ), \
+             print «{g(i64 3)} {g(i64 -3)}»"
+                .into(),
+            "1 2",
+        ),
+        (
+            "d := mut dyad ?, d = true, g := fn () -> i64 ( if d ( i64 1 ) else ( i64 2 ) ), \
+             print «{g()}»"
+                .into(),
+            "1",
+        ),
+        (
+            "g := fn (d := dyad ?) -> i64 ( if (d) ( i64 1 ) else ( i64 2 ) ), \
+             print «{g(true)} {g(false)}»"
+                .into(),
+            "1 2",
+        ),
+        (
+            "g := fn (d := dyad ?) -> i64 ( x := if d ( i64 1 ) else ( i64 2 ), x ), \
+             print «{g(true)} {g(false)}»"
+                .into(),
+            "1 2",
+        ),
+        (
+            "g := fn (d := dyad ?) -> i64 ( x := mut i64 0, if d ( x = 1 ), x ), \
+             print «{g(true)} {g(false)}»"
+                .into(),
+            "1 0",
+        ),
+        (
+            "n := mut i64 0, d := mut dyad ?, d = true, \
+             while d ( n = n + 1, if n == 3 ( d = false ) ), print «{n}»"
+                .into(),
+            "3",
+        ),
+    ] {
+        let out = logos().arg(&src).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{src}: stderr: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{want}\n"), "{src}");
+    }
+    // A `dyad` that holds no `bool` is refused, when its line runs in a body.
+    for (src, refusal) in [
+        (format!("{g}, print «{{g(i64 5)}}»"), "these types do not match"),
+        (
+            "d := mut dyad ?, d = i64 4, x := if d ( i64 1 ) else ( i64 2 ), print «{x}»".into(),
+            "this condition must be a bool",
+        ),
+    ] {
+        let out = logos().arg(&src).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(refusal), "{src}: stderr: {stderr}");
+    }
+}
+
 #[test]
 fn a_line_of_a_body_written_in_a_type_waits_for_the_run() {
     let t = "t := type ( n := pub mut i64 ?, \

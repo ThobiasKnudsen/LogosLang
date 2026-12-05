@@ -1598,14 +1598,11 @@ impl<'a> Parser<'a> {
         let cond = self.parse_block(false, LinesEnd::Condition);
         self.cx.next_block = BlockValue::Used;
         let cond = cond?.1.value(self.types);
-        // A condition that ends in a line held for the run lands in `bool` when it runs.
+        // A condition lands in `bool` as a value lands in a place of `bool`, so a `dyad` it ends
+        // in is read through and a line held for the run lands there when it runs.
         // SAFETY: `cond` is the reduced dyad just parsed.
-        unsafe { crate::identities::waiting::lands_in(self.types, cond, self.types.bool_) };
-        // SAFETY: as above.
-        if unsafe { crate::identities::read::output_type(self.types, cond) } != self.types.bool_ {
-            return Err(ParseError::NonBoolCondition);
-        }
-        Ok(cond)
+        unsafe { crate::identities::land(self.rt.store, self.types, cond, self.types.bool_) }
+            .map_err(|_| ParseError::NonBoolCondition)
     }
 
     /// [`Self::bracketed_body`] for a body whose value the construct around it does `value` with.
