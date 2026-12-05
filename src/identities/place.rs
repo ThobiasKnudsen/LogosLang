@@ -77,7 +77,7 @@ fn run_place(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// # Safety
 /// `node` must be null or a reduced dyad from the store, and a read of a call frame in it a read
 /// of the running call's.
-unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+pub(crate) unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
     if node.is_null() {
         return Ok(Placed::Kept);
     }

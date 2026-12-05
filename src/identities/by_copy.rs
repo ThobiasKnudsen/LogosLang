@@ -212,7 +212,7 @@ pub(crate) unsafe fn words(types: &Core, f: DyadPtr) -> usize {
 /// # Safety
 /// `node` must be a valid dyad from the store whose type is a plain record or moves as its bytes.
 pub(crate) unsafe fn record_addr(rt: &mut Runtime, node: DyadPtr) -> Result<*mut u8, RunError> {
-    let node = rt.through(node);
+    let node = super::scope::value_node(rt.types(), node);
     match read_kind(rt.types(), node) {
         // No whole read of a record place: its bytes are where it lies.
         Read::Aggregate => {
@@ -239,7 +239,7 @@ pub(crate) unsafe fn lower_record_addr(
     lw: &mut Lowerer,
     node: DyadPtr,
 ) -> Result<Value, CompileError> {
-    let node = lw.through(node);
+    let node = super::scope::value_node(lw.types(), node);
     match read_kind(lw.types(), node) {
         Read::Aggregate => lw.place_addr(node),
         Read::Behind(_) => {

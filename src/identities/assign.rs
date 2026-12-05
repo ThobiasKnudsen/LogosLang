@@ -80,7 +80,7 @@ fn read_place(
     let Some(mut target) = p.side_at(tape, -1)? else {
         return Err(ParseError::MissingOperand);
     };
-    target.dyad = p.as_operand(target)?;
+    target.set_node(p.as_operand(target)?);
     target.constructed = true;
     tape.remove(-1);
     // The place is reached when the `=` runs, after its right side.
@@ -97,12 +97,13 @@ fn read_place(
 fn writes_in_place(p: &crate::parse::Parser, target: &crate::parse::Cell) -> bool {
     use crate::binding::Binding;
     let types = p.types();
+    let named = target.value(types);
     // SAFETY: a cell holds a reduced dyad from the store; a binding's origin is a binding.
     p.reads_start()
         && target.path.is_null()
         && unsafe {
-            dyad::ty(target.dyad) == types.binding_
-                && Binding::read(Binding::origin_of(target.dyad)).scope == types.root_scope
+            dyad::ty(named) == types.binding_
+                && Binding::read(Binding::origin_of(named)).scope == types.root_scope
         }
 }
 
@@ -116,16 +117,17 @@ fn construct_in_place(
     use crate::binding::Binding;
     use crate::parse::SlotKind;
     let types = p.types();
-    // SAFETY: `writes_in_place` found `place` a binding dyad.
-    let named = unsafe { Binding::read(place.dyad).dyad };
+    let binding = place.value(types);
+    // SAFETY: `writes_in_place` found `place`'s value a binding dyad.
+    let named = unsafe { Binding::read(binding).dyad };
     if named != types.type_ {
         // SAFETY: as above.
-        let spelled = unsafe { Binding::spelling(place.dyad) };
+        let spelled = unsafe { Binding::spelling(binding) };
         return Err(ParseError::WrittenInPlaceOnlyType(Box::new(spelled)));
     }
     let value = p.parse_expression_cell()?;
     // SAFETY: a parsed cell holds a reduced dyad from the store.
-    let made = unsafe { types.through(p.held_type_or(value.dyad)) };
+    let made = unsafe { types.through(p.held_type_or(value.value(types))) };
     // SAFETY: `made` is a reduced dyad from the store.
     if made == types.type_ || !unsafe { meta::is_record_type(made) } {
         return Err(ParseError::TypeWrittenByBody);
@@ -155,10 +157,10 @@ fn construct(
         return construct_in_place(p, place, tape);
     }
     p.check_write(&place)?;
-    let target = place.dyad;
+    let target = place.value(types);
     let value = p.parse_expression_cell()?;
     let as_value = value.as_value;
-    let value = p.held_type_or(value.dyad);
+    let value = p.held_type_or(value.value(types));
     // SAFETY: `target` and `value` are reduced dyads from the store.
     let value = unsafe { p.land_in_run_type(target, value) }?;
     // SAFETY: `target` is the reduced dyad of the cell to the left.
