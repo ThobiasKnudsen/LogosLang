@@ -296,9 +296,9 @@ unsafe fn out_of(types: &Core, node: DyadPtr) -> DyadPtr {
 }
 
 /// The width of the place a `move` under the out node `node` empties, its bytes handed on as a
-/// copy: one whose type has an end, so a scope's end that still holds the place, as the one a
-/// bare `return` in an arm leaves through holds the result place, ends nothing there (›`free` and
-/// `move` end a name; no drop flag‹ [[R60]]). `None` for any other out node.
+/// copy and the place zeroed, its NULL form: one whose type has an end, so a `return` that leaves
+/// its line before another arm ends the same place, and frees what its line ended, finds it empty
+/// (›`free` and `move` end a name; no drop flag‹ [[R60]]). `None` for any other out node.
 ///
 /// # Safety
 /// `node` must be an out node from `build_out`.
