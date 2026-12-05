@@ -408,8 +408,8 @@ pub fn parse_message(e: &ParseError) -> String {
             let why = if *declares {
                 "it would declare a name whose type is known only then"
             } else {
-                "a `return`, `free` or `move` is checked where it is written, so write it on a \
-                 line before, as `m := move c, z := t ( m )` for `z := t ( move c )`"
+                "a `return`, `free` or `move` is checked where it is written; a `move` can be \
+                 written on a line before, as `m := move c, z := t ( m )` for `z := t ( move c )`"
             };
             format!(
                 "this part of the line needs a type known only when it runs, a `dyad` value's or \

@@ -17639,8 +17639,8 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
     assert!(
         stderr.contains(
-            "cannot hold `move`: a `return`, `free` or `move` is checked where it is written, so \
-             write it on a line before, as `m := move c, z := t ( m )`"
+            "cannot hold `move`: a `return`, `free` or `move` is checked where it is written; a \
+             `move` can be written on a line before, as `m := move c, z := t ( m )`"
         ),
         "{src}: stderr: {stderr}"
     );
