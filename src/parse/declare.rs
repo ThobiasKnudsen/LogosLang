@@ -1746,7 +1746,8 @@ impl<'a> Parser<'a> {
     }
 
     /// `dyad v`: a new node of the type `v` gives, holding `v`, each time the line runs
-    /// (›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]),
+    /// (›`dyad v` makes a new node holding `v` each time its line runs (`dyad (T, v)` until 29
+    /// November 2026)‹ [[R371]]),
     /// gated as a gate word gave `v`; a named `v` lands as a copy, which takes no gate but `own`
     /// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]). It takes
     /// what a type a program writes before a value takes ([`Self::type_operand`]), so `dyad ?` is
@@ -1778,6 +1779,9 @@ impl<'a> Parser<'a> {
         } else {
             self.as_operand(operand)?
         };
+        // A line held for the run gives a `dyad` here, whether or not a bracket holds `v`.
+        // SAFETY: `value` is a reduced dyad just parsed.
+        unsafe { crate::identities::waiting::lands_in(types, value, types.dyad_) };
         if operand.type_value {
             tape.remove(1);
             tape.place_as_value(value);
@@ -1800,8 +1804,15 @@ impl<'a> Parser<'a> {
             tape.place(crate::identities::dyad_place::build_copy(self.rt.store, types, value));
             return Ok(Constructed::Placed);
         }
-        // The node is made of the type of the node a `dyad` gives.
-        let value = self.read_for_its_type(tape, 1, value)?;
+        // The node is made of the type of the node a `dyad` gives, so where that is known only at
+        // run, it is read through wherever the line is parsed: in a body the line waits, and where
+        // the pass runs it, it runs first.
+        // SAFETY: `value` is a reduced dyad from the store.
+        let value = if unsafe { crate::identities::dyad_place::known_only_at_run(types, value) } {
+            self.read_through_value(tape, 1, value)?
+        } else {
+            value
+        };
         // SAFETY: `value` is a reduced dyad from the store.
         let (node, gates) = unsafe {
             let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);

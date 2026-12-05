@@ -716,10 +716,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `value`, the operand at `k` of `tape` whose type a word builds over, as a gate word and
-    /// `dyad (v)` do: in a body, one whose node is known only when the program runs is read
-    /// through as an operation reads its operand ([`Self::read_through_value`]), so its line
-    /// waits for the run.
+    /// `value`, the operand at `k` of `tape` whose type a gate word builds over: in a body, one
+    /// whose node is known only when the program runs is read through as an operation reads its
+    /// operand ([`Self::read_through_value`]), so its line waits for the run. Where the pass runs
+    /// the line, it stands as it is, and the landing reads it when the line runs: stand-in for
+    /// #452.
     pub(crate) fn read_for_its_type(
         &mut self,
         tape: &mut ParsingTape,
