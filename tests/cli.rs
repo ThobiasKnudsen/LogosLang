@@ -20765,14 +20765,22 @@ fn a_group_is_asked_after_what_its_line_runs_before_it() {
 /// far as it must, in order, and never twice‹ [[R288]], ›`and`/`or` on non-booleans build a group;
 /// every operator on a group applies to each member‹ [[R37]]): before a collection's parse, a
 /// group asked of it and arithmetic over a group, on a line, in an `if` head, a `static`, a call's
-/// argument and a loop, and in a function on both tiers. A native word over a group needs nothing
-/// run early, and nothing runs.
+/// argument and a loop, and in a function on both tiers; a group of values with an end, as a
+/// call's argument, each ended once. A native word over a group needs nothing run early, and
+/// nothing runs. Something that runs beside a group, which an operator not built yet applies to
+/// each member, cannot run first once: the line is refused with nothing run, as where it stands
+/// on the tape, in an argument list or on the line around one, and runs once per member in a
+/// function.
 #[test]
 fn a_group_before_what_runs_early_runs_first_in_written_order() {
     let fgh = "f := fn () -> i32 ( print «f», 1 ), g := fn () -> i32 ( print «g», 2 ), \
                h := fn () -> i32 ( print «h», 3 )";
     let a5 = "a := mut i32 1, g := fn () -> i32 ( a = 5, 0 )";
     let fgh_then = |end: &str| format!("{fgh}, y := (f() or g()) == 1 and h() == 3 and {end}");
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) ), \
+               mk := fn (k := i32 ?) -> bag ( print «mk {k}», bag(k) ), \
+               kk := fn (b := bag ?, c := bool ?) -> i32 ( b.n )";
+    let count = "x := mut i32 0, h := fn () -> i32 ( x = x + 1, x ), a := i32 1, b := i32 2";
     let cases = [
         (format!("{}, print «{{y}}»", fgh_then("i32 is number")), "f\ng\nh\ntrue\n"),
         (format!("{}, print «{{y}}»", fgh_then("@i32 is pointer")), "f\ng\nh\ntrue\n"),
@@ -20853,6 +20861,39 @@ fn a_group_before_what_runs_early_runs_first_in_written_order() {
             ),
             "f\ng\nh\ntrue\nf\ng\nh\ntrue\n",
         ),
+        (
+            format!("{bag}, x := kk((mk(4) or mk(5)), i32 is number) == 4, print «{{x}}», print «end»"),
+            "mk 4\nmk 5\nfreed 4\nfreed 5\ntrue\nend\n",
+        ),
+        (
+            format!("{bag}, x := kk((mk(4) or mk(5)), @i32 is pointer) == 4, print «{{x}}», print «end»"),
+            "mk 4\nmk 5\nfreed 4\nfreed 5\ntrue\nend\n",
+        ),
+        (
+            format!(
+                "{bag}, b1 := mk(4), y := kk((b1 or mk(5)), i32 is number) == 4, print «{{y}}», \
+                 print «end»"
+            ),
+            "mk 4\nmk 5\nfreed 5\ntrue\nend\nfreed 4\n",
+        ),
+        (
+            format!(
+                "{bag}, w := fn () -> bool ( kk((mk(4) or mk(5)), i32 is number) == 4 ), \
+                 print «{{w()}}», w.compile(), print «{{w()}}», print «end»"
+            ),
+            "mk 4\nfreed 4\nmk 5\nfreed 5\ntrue\nmk 4\nfreed 4\nmk 5\nfreed 5\ntrue\nend\n",
+        ),
+        (
+            format!("{count}, y := ((a or b) + h()) == 3 and i32 is number, print «{{y}} {{x}}»"),
+            "false 2\n",
+        ),
+        (
+            format!(
+                "{count}, k := fn () -> bool ( (a or b) + h() == 3 and i32 is number ), \
+                 print «{{k()}} {{x}}», x = 0, k.compile(), print «{{k()}} {{x}}»"
+            ),
+            "false 2\nfalse 2\n",
+        ),
     ];
     assert_runs(&cases);
     let (code, stdout, stderr) = run_line(
@@ -20861,6 +20902,30 @@ fn a_group_before_what_runs_early_runs_first_in_written_order() {
     );
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
     assert!(stderr.contains("these operands must be bools"), "stderr: {stderr}");
+    let counted = "x := mut i32 0, h := fn () -> i32 ( print «h», x = x + 1, x ), a := i32 1, \
+                   b := i32 2, c := i32 3, \
+                   k2 := fn (p := i32 ?, t := bool ?) -> i32 ( p ), \
+                   k3 := fn (p := i32 ?, q := i32 ?, t := bool ?) -> i32 ( p + q )";
+    for refused in [
+        "y := (a or b) + h() == 3 and i32 is number",
+        "y := (a or b) + h() == 3 and @i32 is pointer",
+        "if (a or b) + h() == 3 and i32 is number ( print «y» ) else ( print «n» )",
+        "y := (a or b or c) + h() == 6 and i32 is number",
+        "y := h() + (a or b) == 5 and i32 is number",
+        "y := (a or b) == h() and i32 is number",
+        "y := k3((a or b), h(), i32 is number) == 4",
+        "y := k3(h(), (a or b), i32 is number) == 3",
+        "y := k3((a or b), k2(h(), i32 is number), true) == 4",
+        "y := (a or b) + k2(h(), i32 is number) == 3",
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{counted}, {refused}, print «{{x}}»"));
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{refused}: stderr: {stderr}");
+        assert!(stderr.contains("the parse needs a value here"), "{refused}: stderr: {stderr}");
+    }
+    let (code, stdout, stderr) =
+        run_line(&format!("{fgh}, y := (f() or g()) + (3 or 4) == 9 and i32 is number"));
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(stderr.contains("the parse needs a value here"), "stderr: {stderr}");
 }
 
 /// A name, a field or a call the pass runs early on its line keeps the marks of the type it

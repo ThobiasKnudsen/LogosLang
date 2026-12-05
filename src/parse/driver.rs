@@ -1329,9 +1329,12 @@ impl<'a> Parser<'a> {
     ) -> Result<(DyadPtr, usize), ParseError> {
         // The window is cut off from its line, so what stands before it runs first here, where
         // a parse written in Logos over the window would need it to: stand-in for #670.
+        let mut ran_before = None;
         if self.is_logos_ctor(self.gated_type_parts(id).0) {
             let from = tape.at(*window.start()).map_or(self.cx.pos, |c| c.start);
-            self.ran_first(tape, from)?;
+            if let super::operands::Before::Ran = self.ran_first(tape, from)? {
+                ran_before = Some(from);
+            }
         }
         let mut over = ParsingTape::new();
         let center = -*window.start();
@@ -1347,6 +1350,14 @@ impl<'a> Parser<'a> {
         // What runs in the node built here runs in the one `tape`'s cell becomes, which the line
         // notes once that is built.
         let runs = self.cx.open.last().map(|o| o.runs.clone());
+        // The member stands where the group did, so what the line noted there is not noted here,
+        // nor what stands before the window once that ran first.
+        let from = tape.at(k).map_or(usize::MAX, |c| c.start);
+        let to = tape.at(k + 1).map_or(usize::MAX, |c| c.start);
+        let window_from = ran_before.unwrap_or(0);
+        if let Some(open) = self.cx.open.last_mut() {
+            open.runs.retain(|&s| s >= window_from && !(from <= s && s < to));
+        }
         self.run_ctor(construct, id, &mut over, self.cx.discovering)?;
         if let (Some(runs), Some(open)) = (runs, self.cx.open.last_mut()) {
             open.runs = runs;

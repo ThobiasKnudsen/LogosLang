@@ -342,6 +342,19 @@ impl OpenScope {
         }
     }
 
+    /// The closed lines of an argument list, a `[…]` or a quote, each part the pass ran first as
+    /// the value it gave.
+    pub(super) fn parts(&self) -> Vec<DyadPtr> {
+        match &self.quote {
+            Some(parts) => parts.clone(),
+            // SAFETY: a bracket's block node holds its closed lines in its `dyads`.
+            None => self
+                .scope
+                .and_then(|scope| unsafe { crate::identities::scope::exprs_of(scope) })
+                .map_or_else(Vec::new, <[_]>::to_vec),
+        }
+    }
+
     /// The values the pass ran early that stand in the scope's lines, closed or not, taken out.
     pub(super) fn take_stood(&mut self) -> Vec<DyadPtr> {
         let mut stood: Vec<DyadPtr> =
@@ -2725,25 +2738,15 @@ impl<'a> Parser<'a> {
 
     /// `cell` was just built where the pass runs a line once it has parsed it: a node that runs,
     /// a call or an operator, runs only then. A node that runs nothing holds nothing that runs, so
-    /// what the line noted inside it, the cells it took among it, left the line. So does a group,
-    /// which runs as its members: each operator over it applies to each member (›`and`/`or` on
-    /// non-booleans build a group; every operator on a group applies to each member‹ [[R37]]), and
-    /// before a point where the parse needs a value it runs first, member by member, where it
-    /// stands ([`Self::run_before`]).
+    /// what the line noted inside it, the cells it took among it, left the line.
     pub(super) fn note_runs(&mut self, cell: &Cell) {
         use crate::identities::read::{read_kind, Read};
         if !self.in_pass_order() {
             return;
         }
-        let types = self.types;
         let open = self.cx.open.last_mut().expect("a node is built in an open scope");
         // SAFETY: a constructed cell holds null or a node from the store.
-        let runs = unsafe {
-            let value = cell.value(types);
-            matches!(read_kind(types, value), Read::Executable(_))
-                && crate::identities::group::members(types, value).is_none()
-        };
-        if runs {
+        if matches!(unsafe { read_kind(self.types, cell.value(self.types)) }, Read::Executable(_)) {
             open.runs.push(cell.start);
         } else {
             open.runs.retain(|&s| !holds_offset((cell.start, cell.end()), s));
