@@ -4,7 +4,8 @@
 //! The parser: one pass over the source, the scope's constructor lexing a segment and
 //! constructing its cells highest parse_rank first (DESIGN ›The scope's constructor is the
 //! driver‹). This file holds the parser and the context a sub-parse pushes; each job is the
-//! file beside it: tape, scopes, error, lex, driver, operands, declare, fields, types, bodies, quotes.
+//! file beside it: tape, scopes, error, lex, driver, operands, declare, fields, types, mint_key,
+//! bodies, quotes, waiting.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ mod driver;
 mod error;
 mod fields;
 mod lex;
+mod mint_key;
 mod operands;
 mod quotes;
 mod scopes;
@@ -78,20 +80,14 @@ struct Context<'a> {
     /// The binding of the declaration awaiting its value, or null: `parse_fn` points it at
     /// the `fn` node before the body parses, so a recursive self-call resolves its types.
     pending_binding: DyadPtr,
-    /// The bindings of the declarations whose right side is being driven,
-    /// innermost last: what a `lex_rank = …` line writes. A stand-in for a
-    /// definition writing a binding field from inside `:=`.
-    filling: Vec<DyadPtr>,
-    /// Where each of those right sides starts in the source.
-    filling_at: Vec<usize>,
-    /// The binding of the last declaration that reduced: what a gate word to
-    /// its left marks.
-    last_declared: DyadPtr,
     /// The binding of the name left of the `.` being constructed, or null.
     member_root: DyadPtr,
     /// The bindings the member read under construction reaches, root first: what `.` writes
     /// onto the cell it places, for the write it may be the target of.
     member_path: Vec<DyadPtr>,
+    /// Whether the node the member read under construction gives is a type held as a value
+    /// ([`Cell::type_value`]), which `.` writes onto the cell it places.
+    member_type_value: bool,
     /// The type and field parameters of the run body being constructed, and the `fn` node whose
     /// frame they lie in.
     run_fields: Option<(DyadPtr, Vec<DyadPtr>, DyadPtr)>,
@@ -165,6 +161,14 @@ struct Context<'a> {
     /// While a held `type (…)` is built at its run, its held node: the place the body is written
     /// in, one for every build of it. Null for a body built where it is read.
     held: DyadPtr,
+    /// While a held `type (…)` is built at its run, what its key in `type_mint` asks of the build.
+    place_key: mint_key::PlaceKey,
+    /// While a held `type (…)` is built at its run, what it hears of its construction.
+    recording: Option<mint_key::Recording>,
+    /// The contents of the type body built last, for a test to compare a build with the mint its
+    /// key found.
+    #[cfg(test)]
+    built_contents: Vec<crate::identities::type_mint::KeyPart>,
     /// A cell the branch about to open is checked against a type, with that type.
     narrow_next: Option<(CellKey, DyadPtr)>,
     /// While a `static` line of a type body is read, the frame depth a
@@ -174,8 +178,8 @@ struct Context<'a> {
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
-    /// While a type body's field declaration reads its type: a hole there names the
-    /// field's type and needs no place, so a type without one, `square_brackets ?`, may stand.
+    /// While a type body's field declaration reads its type: a hole there names the field's type
+    /// and needs no place, so a type without one, `square_brackets ?`, may stand.
     field_hole: bool,
     /// While a function's signature reads the `T` of `-> T`, built included: `own` there marks
     /// the result.
@@ -214,11 +218,9 @@ impl<'a> Context<'a> {
             pos: 0,
             scopes,
             pending_binding: std::ptr::null_mut(),
-            filling: Vec::new(),
-            filling_at: Vec::new(),
-            last_declared: std::ptr::null_mut(),
             member_root: std::ptr::null_mut(),
             member_path: Vec::new(),
+            member_type_value: false,
             run_fields: None,
             frames: Vec::new(),
             deferring: Vec::new(),
@@ -244,6 +246,10 @@ impl<'a> Context<'a> {
             kept: None,
             held_depth: 0,
             held: std::ptr::null_mut(),
+            place_key: mint_key::PlaceKey::None,
+            recording: None,
+            #[cfg(test)]
+            built_contents: Vec::new(),
             narrow_next: None,
             member_fn_depth: None,
             once_at: None,
@@ -268,7 +274,6 @@ impl<'a> Context<'a> {
             dir: outer.dir.clone(),
             root: outer.root.clone(),
             held_depth: outer.held_depth,
-            last_declared: outer.last_declared,
             last_write: outer.last_write,
             reader: outer.reader,
             ..Context::top(source, scopes)

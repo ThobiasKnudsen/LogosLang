@@ -1,30 +1,72 @@
-# The ground, written in ordinary Logos: `type` is an instance of itself (`type : type`, the self-loop every
-# classification chain ends in) and the definition keyword, `x := type ( … )`. A type body describes one
-# level (DESIGN ›A type body describes one level‹): its lines declare what every value of the type holds and
-# fill the type's own slots. For `type` the two are one place, since its values are the types and it is one
-# of them: the slots it declares here, once and unfilled, are the slots every type fills with `=`, and it
-# fills its own below. type.logos alone declares them, which is why `parse := parse ?` names the slot after
-# its type here and nowhere else: the ground is hand-built by the seed, and nothing predeclares the slots for
-# it. lex_rank is not here: it lives on the binding (14 September 2026).
-# A body names a field declared above it, so the fields come first.
+# The ground, written in ordinary Logos: `type` is a value of itself, and the word that builds every type,
+# `pt := type ( … )`. Its parse walks the body's lines once: it puts each field in `static_fields` or
+# `dynamic_fields`, gives each plain field its byte as C lays out a struct, and keeps the type in
+# `type_mint`, so two bodies with equal contents give one type.
 
-error.expected_open := «a word that reads a bracket is not followed by one»
+error.expected_parsed := «what follows `type` is not built yet»,
+error.not_type := «what follows `type` is neither a type nor a body in brackets»,
+error.field_not_declaration := «a line of a type body declares nothing»,
 
-type := type (
-    parse_rank := pub f64 ?
-    associativity := pub type ?
-    parse := pub parse ?
-    run := pub run ?
-    free := pub free ?
+type := pub .type (
+    static_fields := pub array dyad,
+    dynamic_fields := pub array dyad,
+    size_bytes := pub u64,
+    origin := pub type,
 
-    parse_rank = f64 2.0
-    associativity = left
-    parse = (
-        if tape[1] != lex «(»[0]
-            error.expected_open «type must be followed by (»
-        tape[0].type = type
-        (.parse(tape.recenter(1))
-        tape.is_constructed[0] = true
+    has := static fn (t := type, relation := type) -> bool ( ? ),
+    byte_of := static fn (t := type) -> u64 ( ? ),
+    align_of := static fn (t := type) -> u64 ( ? ),
+    check_slots := static fn (made := type) -> void! ( ? ),
+
+    parse_rank := static pub f64 fn.parse_rank,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if not tape.is_constructed[1]
+            error.expected_parsed «the right side of `type` must be built before `type` is»,
+        if tape[1].type == scope (
+            tape[0].type = type,
+            at := mut u64 0,
+            end := mut u64 0,
+            widest := mut u64 1,
+            key := mut u64 type_mint.step(0, type),
+            # A type with a writable static is never merged with another.
+            shared := mut bool true,
+            for k in 0..tape[1].dyads.size (
+                f := dyad tape[1].dyads[k],
+                if f.type != lex «:=»
+                    error.field_not_declaration «this line of a type body declares nothing: {f}»,
+                entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),
+                if has(f.rhs.type, static) (
+                    if has(f.rhs.type, mut) ( shared = false ),
+                    tape[0].static_fields.append(entry)
+                ) else (
+                    a := align_of(f.rhs.type),
+                    if not has(f.rhs.type, offset) (
+                        at = (at + a - 1) / a * a,
+                        tape[1].dyads[k].rhs = offset at f.rhs
+                    ),
+                    stop := byte_of(f.rhs.type) + f.rhs.type.size_bytes,
+                    if stop > end ( end = stop ),
+                    if a > widest ( widest = a ),
+                    at = stop,
+                    tape[0].dynamic_fields.append(entry)
+                ),
+            ),
+            tape[0].size_bytes = (end + widest - 1) / widest * widest,
+            check_slots(tape[0]),
+            key = type_mint.contents_key(key, tape[1]),
+            if shared (
+                found := type type_mint.kept(key),
+                if found != ? ( tape[0] = found ) else ( type_mint.keep(key, tape[0]) )
+            )
+        ) else if tape[1].type == type (
+            # An alias passes the type through: `t := type i32` holds `i32`, not an empty `i32`.
+            tape[0] = dyad (type, tape[1])
+        ) else
+            error.not_type «what follows `type` is neither a type nor a body in brackets: {tape[1]}»,
+        tape.is_constructed[0] = true,
         tape.remove(1)
-    )
+    ),
+
+    free := static pub fn () -> void ( )
 )

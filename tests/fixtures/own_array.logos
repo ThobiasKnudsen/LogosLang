@@ -1,0 +1,2 @@
+# Declares a `pub` name of its own spelled `array`, as identities/array.logos's is.
+array := pub i32 5

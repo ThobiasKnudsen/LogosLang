@@ -150,7 +150,7 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
                     | meta::CALLABLE_TAG
                     | meta::CONVENTION_TAG
                     | meta::TOKEN_TAG
-                    | meta::GATE_TAG
+                    | meta::RELATION_TAG
             ));
             Read::Opaque
         }
@@ -182,7 +182,7 @@ pub unsafe fn output_type(types: &Core, node: DyadPtr) -> DyadPtr {
 pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
     use crate::parse::FN_OUTPUT;
     let node = crate::binding::through(types, node);
-    if super::gate::is_value(types, node) {
+    if super::gate::is_value(node) {
         return dyad::ty(node);
     }
     let node = types.through(node);
@@ -262,7 +262,7 @@ pub(crate) unsafe fn gives(
 
 /// The type word of the node `node` is, as `.type` reads it (›`x.type` reads the type word of the
 /// node a name or an expression stands for‹ [[R279]]): an operation's mint, an `if`'s `if`, a
-/// bracket's kind; a value's own type with its gate node, and a call's the type it returns.
+/// bracket's kind; a value's own type with its relation node, and a call's the type it returns.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -333,14 +333,26 @@ pub unsafe fn place_kind(types: &Core, t: DyadPtr) -> Read {
     }
 }
 
+/// The type identity `t` is, read through its top relation node: `mut i32` is laid out, ended and
+/// read as `i32`, and only a relation's own check asks the node (›A type's attributes are one
+/// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]); `offset` and
+/// `static` say where a place lies, which its holder reads. `None` where `t` is no type identity.
+///
+/// # Safety
+/// `t` must be null or a valid dyad from the store.
+pub(crate) unsafe fn type_under(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
+    super::type_identity_of(types, t).map(|t| super::gate::under(t))
+}
+
 /// What a place of `t` reads as and how many bytes it takes, or `None` when no place of
 /// `t` can exist. The allocation side of `read_kind`: a read of a place must agree with
-/// its allocation, or two frame slots overlap and no read-side check can catch it.
+/// its allocation, or two frame slots overlap and no read-side check can catch it. A place
+/// that holds the value's address takes a word; any other, the `size_bytes` the type keeps.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
-    let t = super::type_identity_of(types, t)?;
+    let t = type_under(types, t)?;
     let kind = meta::kind_of(t)?;
     if meta::value_is_node(t, types.fn_type) {
         return Some((Read::Container(t), 8));
@@ -348,56 +360,36 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     if let super::drop_model::Teardown::Behind(t) = super::drop_model::teardown_of_type(types, t) {
         return Some((Read::Behind(t), 8));
     }
-    match kind {
-        meta::FRACTION_TAG => Some((Read::Rational, 16)),
-        k if k < VOID_TAG => {
-            let nt = numtype::of_type_node(t);
-            Some((Read::Scalar(nt), nt.bytes()))
-        }
-        ADDR_TAG => Some((Read::Pointer(numtype::pointee_of(t)), 8)),
-        meta::TYPEREC_TAG | meta::DYAD_TAG => Some((Read::Container(t), 8)),
+    let read = match kind {
+        meta::FRACTION_TAG => Read::Rational,
+        k if k < VOID_TAG => Read::Scalar(numtype::of_type_node(t)),
+        ADDR_TAG => Read::Pointer(numtype::pointee_of(t)),
+        meta::TYPEREC_TAG | meta::DYAD_TAG => Read::Container(t),
         meta::RECORD_TAG => {
             // A node of a type with a run is a call, so the type has no place.
             if !meta::run_body_of(t).is_null() {
                 return None;
             }
-            Some((Read::Aggregate, (meta::record_size_of(t) as usize).max(1)))
+            Read::Aggregate
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some((read, (meta::size_bytes_of(t)? as usize).max(1)))
 }
 
 /// The byte a place of `t` starts at a multiple of, as C aligns it (›Foreign code is a
-/// declaration, and the C ABI is the common language‹ [[R186]]): a number its own width, a
-/// record the alignment its layout kept, and every other place, a pair of `i64`s or an
-/// eight-byte box, eight.
+/// declaration, and the C ABI is the common language‹ [[R186]]): the `align_bytes` the type
+/// keeps where the place holds the type's own bytes, and eight where it holds an address.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_align(types: &Core, t: DyadPtr) -> usize {
     match place_layout(types, t) {
-        Some((Read::Scalar(nt), _)) => nt.bytes(),
-        Some((Read::Aggregate, _)) => meta::record_align_of(types.through(t)),
-        _ => 8,
+        None | Some((Read::Container(_) | Read::Behind(_), _)) => 8,
+        Some(_) => {
+            type_under(types, t).and_then(|t| meta::align_bytes_of(t)).map_or(8, |a| a as usize)
+        }
     }
-}
-
-/// The bytes a value of the type `t` takes, its `size_bytes` (›`.size_bytes` is a `u64`‹
-/// [[R282]]): a type laid out from its fields, the size its layout kept; any other type, the
-/// bytes a place of it takes; `void` and an operation, whose nodes are its mints', none
-/// (›`array` is a chooser‹ [[R223]]). `None` for a type the seed holds no value of, a parse-only
-/// lexeme.
-///
-/// # Safety
-/// `t` must be a type identity node from the store.
-pub unsafe fn instance_bytes(types: &Core, t: DyadPtr) -> Option<u64> {
-    if meta::is_record_type(t) {
-        return Some(meta::record_size_of(t));
-    }
-    if let Some((_, width)) = place_layout(types, t) {
-        return Some(width as u64);
-    }
-    (numtype::is_void_type(t) || meta::chooser(t).is_some()).then_some(0)
 }
 
 /// How a whole value moves into a place and back out of one. Either way the write is the
@@ -446,7 +438,7 @@ pub unsafe fn carry_of(types: &Core, t: DyadPtr) -> Option<Carry> {
         }
         (Read::Rational, width) => Some(Carry::Bytes(width)),
         (Read::Aggregate, width) => {
-            let t = super::type_identity_of(types, t)?;
+            let t = type_under(types, t)?;
             (!meta::record_body_of(t).is_null()).then_some(Carry::Bytes(width))
         }
         _ => None,
@@ -760,10 +752,10 @@ mod tests {
     fn a_node_of_a_run_type_is_a_call_of_its_function_and_a_leafless_record_is_named() {
         let (mut store, _trie, core, exprs) = parse_seq(
             "pw := type (\n\
-                 a := i32 ?, b := i32 ?, output_type := static type i32, run = ( a ),\n\
-                 parse_rank = *.parse_rank + 1,\n\
-                 associativity = right,\n\
-                 parse = (\n\
+                 a := i32 ?, b := i32 ?, output_type := static type i32, run := static pub fn () -> output_type ( a ),\n\
+                 parse_rank := static pub (*.parse_rank + 1),\n\
+                 associativity := static pub right,\n\
+                 parse := static pub fn (tape := parsing_tape) -> void! (\n\
                      tape[0].type = pw, tape[0].a = tape[-1],\n\
                      tape[0].b = tape[1],\n\
                      tape.is_constructed[0] = true,\n\
@@ -884,7 +876,7 @@ mod tests {
              get := fn (p := @i32 ?) -> i32 ( p@ ),\n\
              seven := fn () -> i32 ( 7 ),\n\
              early := fn (p := @i32 ?) -> i32 ( return p@ ),\n\
-             kept := fn (p := @i32 ?) -> i32 ( q := dyad (i32, 2), p@ ),\n\
+             kept := fn (p := @i32 ?) -> i32 ( q := dyad (i32 2), p@ ),\n\
              e8 := v.x,\n\
              e9 := a@,\n\
              e10 := get(a),\n\
@@ -965,7 +957,7 @@ mod tests {
         }
         let (_store, _trie, core, exprs) = parse_seq(
             "w := type ( x := i64 ?, y := i64 ? ),\n\
-             c := type ( a := i32 ?, run = ( a ) )",
+             c := type ( a := i32 ?, run := static pub fn () -> void ( print «{a}» ) )",
         );
         let types = &core;
         // SAFETY: the declared identities were just parsed.

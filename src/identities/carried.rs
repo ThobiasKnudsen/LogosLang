@@ -1,13 +1,13 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The files written in Logos that the seed carries and reads at every start, before any program.
-//! All are read in one section under the root, as an imported file is read, so a program sees only
-//! the names the root is given (›Importing is dropping the text there, wrapped in its own scope‹
-//! [[R306]]).
+//! The files written in Logos that the seed carries and reads at every start, before any program,
+//! each as an imported file is read: in its own section under the root, its `pub` names set there.
+//! An `import` of the same text gives the section the start read it into, since a file loads once
+//! per run (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
 
 use crate::dyad::DyadPtr;
-use crate::parse::{LinesEnd, Parser, Resolved, ScopeStack};
+use crate::parse::{declared_names, LinesEnd, Parser, Resolved, ScopeStack};
 use crate::regex_trie::RegexTrie;
 use crate::store::Store;
 use crate::Core;
@@ -18,32 +18,79 @@ pub(super) struct File {
     pub(super) source: &'static str,
 }
 
-/// The section the carried files' lines stand in, whose names live for the run.
-pub(super) fn section(store: &mut Store, core: &Core) -> DyadPtr {
-    super::scope::mint(store, core.scope, core.root_scope)
+pub(super) static TYPE_MINT: File = File {
+    path: "identities/type_mint.logos",
+    source: include_str!("../../identities/type_mint.logos"),
+};
+pub(super) static ARRAY: File =
+    File { path: "identities/array.logos", source: include_str!("../../identities/array.logos") };
+pub(super) static ERROR: File =
+    File { path: "identities/error.logos", source: include_str!("../../identities/error.logos") };
+pub(super) static COLLECTIONS: File = File {
+    path: "identities/collections.logos",
+    source: include_str!("../../identities/collections.logos"),
+};
+pub(super) static ARITHMETIC: File = File {
+    path: "identities/arithmetic.logos",
+    source: include_str!("../../identities/arithmetic.logos"),
+};
+
+static FILES: [&File; 5] = [&TYPE_MINT, &ARRAY, &ERROR, &COLLECTIONS, &ARITHMETIC];
+
+/// The section each file of [`FILES`] was read into, at its place there; null until it is read.
+/// Words only, so the core that holds them is carried in the start graph as its other fields are.
+pub type Sections = [DyadPtr; FILES.len()];
+
+/// What a core holds until the files are read.
+pub(super) const fn unread() -> Sections {
+    [std::ptr::null_mut(); FILES.len()]
 }
 
-/// Reads `file` into `section`, after the files read there before it.
+/// Reads `file` into a section of its own under the root, and gives the root its `pub` names, as
+/// an `import` there would; returns the section.
 ///
 /// # Panics
-/// Where the file the seed was built with does not parse or run: a defect of the seed.
+/// Where the file the seed was built with does not parse or run, or the root refuses one of its
+/// `pub` names: a defect of the seed.
 pub(super) fn read(
     store: &mut Store,
     trie: &mut RegexTrie,
-    core: &Core,
-    section: DyadPtr,
-    file: &File,
-) {
+    core: &mut Core,
+    file: &'static File,
+) -> DyadPtr {
+    let at = FILES.iter().position(|&f| std::ptr::eq(f, file)).expect("a file the seed carries");
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
-    scopes.push(section);
-    let mut p = Parser::new(file.source, store, trie, core, scopes);
-    let read = p.read_lines(LinesEnd::TextEnd).and_then(|_| p.finish());
-    if let Err(e) = read {
-        let message = crate::report::parse_message(&e);
-        panic!("{}", crate::report::render(file.path, file.source, p.offset(), &message));
+    let section = scopes.push_section(store, core.scope);
+    core.carried[at] = section;
+    let core = &*core;
+    {
+        let mut p = Parser::new(file.source, store, trie, core, scopes);
+        let read = p.read_lines(LinesEnd::TextEnd).and_then(|_| p.finish());
+        if let Err(e) = read {
+            let message = crate::report::parse_message(&e);
+            panic!("{}", crate::report::render(file.path, file.source, p.offset(), &message));
+        }
+        p.hand_exit();
     }
-    p.hand_exit();
+    // SAFETY: `section` is the scope node the file's lines landed in.
+    let names = unsafe { declared_names(core, section) };
+    root_parser(store, trie, core)
+        .publish_pubs(&names)
+        .unwrap_or_else(|e| panic!("{}: {}", file.path, crate::report::parse_message(&e)));
+    section
+}
+
+/// The section the start read the carried file whose text is `text` into, with that text; `None`
+/// for any other text, or before the start read it.
+pub(crate) fn section_of(core: &Core, text: &str) -> Option<(DyadPtr, &'static str)> {
+    let at = FILES.iter().position(|f| f.source == text)?;
+    Some((core.carried[at], FILES[at].source)).filter(|(section, _)| !section.is_null())
+}
+
+/// Whether `scope` is a section the start read a carried file into.
+pub(crate) fn is_section(core: &Core, scope: DyadPtr) -> bool {
+    !scope.is_null() && core.carried.contains(&scope)
 }
 
 /// What `name` names in `scope`.
@@ -56,7 +103,7 @@ pub(super) fn name_in(trie: &RegexTrie, scope: DyadPtr, file: &File, name: &str)
     names.resolve(trie, name).unwrap_or_else(|_| panic!("{}: no `{name}`", file.path))
 }
 
-/// Gives the root `names`, each with the binding a carried file declared it by.
+/// Gives the root `names`, each with the binding a carried file declared it by, whatever its gates.
 ///
 /// # Panics
 /// Where the root refuses a name: a defect of the seed.
@@ -67,9 +114,14 @@ pub(super) fn publish(
     file: &File,
     names: &[(String, DyadPtr)],
 ) {
+    root_parser(store, trie, core)
+        .publish(names)
+        .unwrap_or_else(|e| panic!("{}: {}", file.path, crate::report::parse_message(&e)));
+}
+
+/// A parse that stands in the root and reads nothing, which sets names there.
+fn root_parser<'a>(store: &'a mut Store, trie: &'a mut RegexTrie, core: &'a Core) -> Parser<'a> {
     let mut root = ScopeStack::new();
     root.push(core.root_scope);
     Parser::new("", store, trie, core, root)
-        .publish(names)
-        .unwrap_or_else(|e| panic!("{}: {}", file.path, crate::report::parse_message(&e)));
 }

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The value a type's bodies work on: a parse's node, `tape[0]`, or a `free`'s or `static`
-//! function's value, bound as an unnamed parameter, a `dyad ?` place holding the value's
-//! address: a node's, or a plain record's bytes. A field read, `tape[0].f` or bare `f`,
-//! reaches field `f` of the value by its index: a node's slot holding the node the field
+//! function's value, its unnamed first parameter, a `dyad ?` place holding the value's address:
+//! a node's, or a plain record's bytes. A field read, `tape[0].f` or a bare `f`, reaches field
+//! `f` of the value by its index: a node's slot holding the node the field
 //! holds, or for a field of a number or pointer type the value that node yields; a plain
 //! record's bytes at the field's offset. As `=`'s target, the write of the right side's
 //! node, or of a node holding the value it yields. The owner type each read carries says
@@ -72,8 +72,8 @@ pub struct ThisIds {
     pub block_leaf: DyadPtr,
 }
 
-/// Neither has a spelling: `.` builds the read right of a parse's `tape[0]`, a bare field
-/// name in a `free` or `static` function builds it too, and `=` the write over it.
+/// Neither has a spelling: `.` builds the read right of a parse's `tape[0]`, a bare field in a
+/// `free` or `static` function builds it too, and `=` the write over it.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
     let op = |cx: &mut Cx, roles: &[&str], run: crate::run::RunFn| {
         let record = meta::operand_record(
@@ -207,6 +207,19 @@ pub(crate) unsafe fn empty_node(store: &mut Store, ty: DyadPtr) -> DyadPtr {
         .collect();
     slots.resize(slots.len() + super::run_body::TAIL_LEN, std::ptr::null_mut());
     store.alloc_words(ty, &slots)
+}
+
+/// The new node `tape[0].type = T` makes of `ty`, for the parse to fill (›A type body describes
+/// one level‹ [[R222]]): [`empty_node`] for a type whose values are nodes, a type with nothing in
+/// it for `type`; `None` for any other type: stand-in for #626.
+///
+/// # Safety
+/// `ty` must be null or a valid dyad from the store.
+pub(crate) unsafe fn fresh_node(store: &mut Store, types: &Core, ty: DyadPtr) -> Option<DyadPtr> {
+    if meta::is_record_type(ty) && !is_plain(types, ty) {
+        return Some(empty_node(store, ty));
+    }
+    (ty == types.type_).then(|| super::type_mod::empty(store, types))
 }
 
 /// Whether a field of `ty` holds a node itself, a `type`, a `dyad` or text, as its value.
@@ -519,11 +532,15 @@ pub(crate) unsafe fn build_named_write(
 }
 
 /// The index among `ty`'s fields of the one spelled `name` and its binding, resolved in the
-/// type's own scope as a parse's field is resolved where the type is known.
+/// type's own scope as a parse's field is resolved where the type is known; a type with no
+/// record of fields, such as `type`, has none.
 ///
 /// # Safety
-/// `ty` must be a record type from the store.
+/// `ty` must be a valid dyad from the store.
 unsafe fn field_named(rt: &Runtime, ty: DyadPtr, name: &str) -> Option<(usize, DyadPtr)> {
+    if !meta::is_record_type(ty) {
+        return None;
+    }
     let mut scope = crate::parse::ScopeStack::new();
     scope.push(meta::record_scope_of(ty));
     let found = scope.resolve(rt.index()?, name).ok().filter(|r| r.matched == name.len())?;
@@ -588,8 +605,9 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 }
 
 /// Where field `k` of the value lies: a node's slot, or the bytes of a plain record, the one a
-/// `static` function called through it writes (DESIGN ›There is no `this`‹), with the field's
-/// declared type; each with the field's index.
+/// `static` function called through it writes (›A `static` function writes the value it is called
+/// on, and respects `mut`‹ [[R239]]), with the field's declared type; each with the field's
+/// index.
 enum Field {
     Slot(*mut DyadPtr, usize),
     Bytes(*mut u8, DyadPtr, usize),
@@ -1092,7 +1110,7 @@ fn lower_store(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             }
             _ => lower_receiver(lw, this, owner)?,
         };
-        let offset = crate::binding::Binding::read(binding).offset as i64;
+        let offset = super::instance::field_byte(binding) as i64;
         super::assign::lower_put(lw, carry, base, offset, taken);
         Ok(lw.const_i32(0))
     }
@@ -1168,7 +1186,7 @@ pub(crate) unsafe fn lower_held_slot(
         let ops = dyad::value(place) as *const DyadPtr;
         let (this, binding, owner) = (*ops, *ops.add(3), *ops.add(5));
         if !binding.is_null() && is_plain(lw.types(), owner) {
-            let offset = crate::binding::Binding::read(binding).offset as i64;
+            let offset = super::instance::field_byte(binding) as i64;
             if in_bytes(lw.types(), owner) {
                 let base = lower_receiver(lw, this, owner)?;
                 return Ok(lw.offset_addr(base, offset));
@@ -1267,8 +1285,9 @@ pub(crate) unsafe fn copy_of(store: &mut Store, template: DyadPtr) -> DyadPtr {
     store.alloc_words(ty, &slots)
 }
 
-/// The value a bare `static` call from a `run` hands on: a new value of `ty` whose fields are
-/// the run's own, `places` its parameters in field order (DESIGN ›There is no `this`‹). The
+/// The value a `run` hands on when it calls a `static` function bare: a new value of `ty` whose
+/// fields are the run's own, `places` its parameters in field order (›A bare call of a `static`
+/// function works on the value the calling body is about‹ [[R238]]). The
 /// node itself would not do: its fields hold the operands as written, which the run evaluates.
 pub(crate) fn build_pack(
     store: &mut Store,

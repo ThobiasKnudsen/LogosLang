@@ -34,6 +34,31 @@ pub(super) struct OpenFn {
     pub(super) slot_body: bool,
     /// Where the first of the body's lines that gives the body its value starts.
     pub(super) gives_at: Option<usize>,
+    /// The function's `FN_EFFECT` bits.
+    pub(super) effect: u64,
+    /// The writable `static`s declared in the body so far, a function's written in it among them:
+    /// the function's `FN_STATICS` list.
+    pub(super) statics: Vec<DyadPtr>,
+}
+
+impl OpenFn {
+    /// The frame of `f`, open where a held body was written, as that body is parsed at its run:
+    /// a read of `f`'s names is no capture, and nothing is claimed in it.
+    pub(super) fn reopened(f: DyadPtr) -> Self {
+        OpenFn {
+            frame: f,
+            size: 0,
+            below: 0,
+            outer: Vec::new(),
+            open_below: 0,
+            returns: Vec::new(),
+            result: std::ptr::null_mut(),
+            slot_body: false,
+            gives_at: None,
+            effect: 0,
+            statics: Vec::new(),
+        }
+    }
 }
 
 /// A `return` in a function body being parsed. Its line may still end names after it, in a
@@ -360,17 +385,33 @@ pub const FN_OUTER: usize = 5;
 /// `static` function's body reads or writes a field of its value; null for neither.
 pub const FN_RECEIVER: usize = 6;
 
-pub const FN_SLOTS: usize = FN_RECEIVER + 1;
+/// A `u64` leaf of [`EFFECT_RUNS`] and [`EFFECT_UNSEEN`] bits; null for neither. The seed's own
+/// slot, past [`FN_FIELDS`], so no program reads it.
+pub const FN_EFFECT: usize = 7;
 
-/// The fields' names in slot order, as reflection reads them.
-pub const FN_FIELDS: [&str; FN_SLOTS] =
+/// An `array` of the bindings of the writable `static`s the body declares, or null: what a call
+/// reads besides its arguments and its outer names. The seed's own slot, as [`FN_EFFECT`] is.
+pub const FN_STATICS: usize = 8;
+
+pub const FN_SLOTS: usize = FN_STATICS + 1;
+
+/// The fields a program reads, in slot order.
+pub const FN_FIELDS: [&str; FN_EFFECT] =
     ["input", "output_type", "body", "bcode", "frame", "outer", "receiver"];
+
+/// The body does what a caller sees besides its value: it prints, allocates, writes a place
+/// outside its own frame, or calls a function that does.
+pub const EFFECT_RUNS: u64 = 1;
+
+/// The body does or reads what is known only when it runs: a line parsed only then, a
+/// `type ( … )` built only then, or a call of a function that holds one.
+pub const EFFECT_UNSEEN: u64 = 2;
 
 /// Refuses a value a function hands on through a pointer result, `made` as `handed_ends` reads
 /// it, that the result does not say: a borrow under an owning `@T`, or, where the result is
-/// written (`written`, the source after `->`), a value made under a plain one. A `T!` result is
-/// read as its `T`. A result of any other type owns what it gets either way (›A last value moves
-/// out‹ [[R66]]). No `written` is a `run`.
+/// written (`written`, the source after `->`), a value made under a plain one. The result is read
+/// through its relations, and a `T!` result as its `T`. A result of any other type owns what it
+/// gets either way (›A last value moves out‹ [[R66]]). No `written` is a `run`.
 ///
 /// # Safety
 /// `output` must be the result type node of the function whose body closes.
@@ -380,23 +421,125 @@ unsafe fn check_handed(
     written: Option<&str>,
     made: Option<bool>,
 ) -> Result<(), ParseError> {
-    let fallible = crate::identities::union::fallible_members(types, output);
-    let output = fallible.map_or(output, |(value, _)| crate::identities::hole::type_in(value));
-    if !crate::identities::numtype::is_pointer_type(output) {
+    let Some(result) = PointerResult::of(types, output) else {
         return Ok(());
-    }
-    let owns = !crate::identities::meta::destructor_of(output).is_null();
+    };
+    let owns = !crate::identities::meta::destructor_of(result.pointer).is_null();
     match (made, written) {
         (Some(false), Some(_)) if owns => Err(ParseError::OwnResultBorrows),
         (Some(false), None) if owns => Err(ParseError::RunReturnBorrows),
-        (Some(true), Some(text)) if !owns => {
-            let owning = match text.trim().strip_suffix('!').filter(|_| fallible.is_some()) {
-                Some(value) => format!("(own {})!", value.trim()),
-                None => format!("own {text}"),
-            };
-            Err(ParseError::HandsOnMade(owning))
-        }
+        (Some(true), Some(text)) if !owns => Err(match result.rewritten(types, text) {
+            Some(owning) => ParseError::HandsOnMade(owning),
+            None => ParseError::HandsOnMadeNamed(result.written_out(types)),
+        }),
         _ => Ok(()),
+    }
+}
+
+/// A pointer result as its type is built: the gates of the relation over the whole, those of the
+/// relation over the `T` of a `T!` whose `T` is the pointer, and the pointer under them.
+struct PointerResult {
+    outer: Vec<DyadPtr>,
+    member: Option<Vec<DyadPtr>>,
+    pointer: DyadPtr,
+}
+
+impl PointerResult {
+    /// `output` read apart; `None` where it is no pointer and no `T!` of one.
+    ///
+    /// # Safety
+    /// `output` must be null or a type node from the store.
+    unsafe fn of(types: &Core, output: DyadPtr) -> Option<Self> {
+        use crate::identities::{gate, hole, union};
+        let top = crate::identities::type_identity_of(types, output).unwrap_or(output);
+        let under = gate::under(top);
+        let (member, pointer) = match union::fallible_members(types, under) {
+            Some((value, _)) => {
+                let t = hole::gated_type_in(value);
+                (Some(gate::set_of(t)), gate::under(t))
+            }
+            None => (None, under),
+        };
+        crate::identities::numtype::is_pointer_type(pointer).then(|| Self {
+            outer: gate::set_of(top),
+            member,
+            pointer,
+        })
+    }
+
+    /// `written`, the source after `->`, with `own` right before the pointer, where its leading
+    /// relation words are the type's own and so the rest spells the pointer, which alone `own`
+    /// stands before (›Three fail-closed ownership rules, and `-> own @T`‹ [[R62]]). A relation
+    /// over a `T!` is left off: a result's type ends at its first `(`, so nothing writes one over
+    /// `(own @T)!`.
+    fn rewritten(&self, types: &Core, written: &str) -> Option<String> {
+        let (outer, rest) = after_gates(types, written, &self.outer)?;
+        Some(match &self.member {
+            None => with_words(outer, &format!("own {rest}")),
+            Some(member) => {
+                let (inner, pointer) = after_gates(types, rest.strip_suffix('!')?, member)?;
+                format!("({})!", with_words(inner, &format!("own {pointer}")))
+            }
+        })
+    }
+
+    /// The result with its pointer type written out, `@T`, `own` right before it, as
+    /// [`Self::rewritten`] writes it.
+    fn written_out(&self, types: &Core) -> String {
+        let spelled = |gates: &[DyadPtr]| {
+            let words = crate::identities::gate::words(types);
+            let spelled = gates.iter().filter_map(|&g| words.iter().find(|&&(id, _)| id == g));
+            spelled.map(|&(_, word)| word).collect::<Vec<_>>().join(" ")
+        };
+        match &self.member {
+            None => with_words(&spelled(&self.outer), "own @T"),
+            Some(member) => format!("({})!", with_words(&spelled(member), "own @T")),
+        }
+    }
+}
+
+/// `text`, with brackets that enclose all of it taken off, split after its leading gate words
+/// where those words are the gates `gates`: the words as written, and what follows them.
+fn after_gates<'t>(types: &Core, text: &'t str, gates: &[DyadPtr]) -> Option<(&'t str, &'t str)> {
+    let mut text = text.trim();
+    while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        let mut depth = 0usize;
+        let enclosed = inner.chars().all(|c| {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => return false,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            true
+        });
+        if !enclosed {
+            break;
+        }
+        text = inner.trim();
+    }
+    let words = crate::identities::gate::words(types);
+    let mut rest = text;
+    let mut found = Vec::new();
+    loop {
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let Some(&(gate, _)) = words.iter().find(|&&(_, word)| word == &rest[..end]) else {
+            break;
+        };
+        found.push(gate);
+        rest = rest[end..].trim_start();
+    }
+    let mut gates = gates.to_vec();
+    found.sort_unstable();
+    gates.sort_unstable();
+    (found == gates).then(|| (text[..text.len() - rest.len()].trim_end(), rest))
+}
+
+fn with_words(words: &str, rest: &str) -> String {
+    if words.is_empty() {
+        rest.to_string()
+    } else {
+        format!("{words} {rest}")
     }
 }
 
@@ -432,6 +575,19 @@ pub unsafe fn fn_outer<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
     }
 }
 
+/// Empty for a function that declares none, and for one whose body is still being parsed.
+///
+/// # Safety
+/// As [`fn_outer`].
+pub unsafe fn fn_statics<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
+    let statics = *(dyad::value(fn_node) as *const DyadPtr).add(FN_STATICS);
+    if statics.is_null() {
+        &[]
+    } else {
+        crate::identities::array::items(statics)
+    }
+}
+
 /// The [`FN_RECEIVER`] bits; `0` for anything but a built function node.
 ///
 /// # Safety
@@ -446,6 +602,22 @@ pub(crate) unsafe fn fn_receiver(types: &Core, f: DyadPtr) -> u64 {
     } else {
         std::ptr::read_unaligned(dyad::value(leaf) as *const u64)
     }
+}
+
+/// The [`FN_EFFECT`] bits, with [`EFFECT_RUNS`] where a `static` function writes its value;
+/// `0` for anything but a built function node.
+///
+/// # Safety
+/// `f` must be a resolved dyad from the store.
+pub(crate) unsafe fn fn_effect(types: &Core, f: DyadPtr) -> u64 {
+    if f.is_null() || dyad::ty(f) != types.fn_type {
+        return 0;
+    }
+    let leaf = *(dyad::value(f) as *const DyadPtr).add(FN_EFFECT);
+    let bits =
+        if leaf.is_null() { 0 } else { std::ptr::read_unaligned(dyad::value(leaf) as *const u64) };
+    let writes = fn_receiver(types, f) & RECEIVER_WRITES != 0;
+    bits | if writes { EFFECT_RUNS } else { 0 }
 }
 
 /// Deliberately no scope unwrapping: a sequence-valued condition may carry
@@ -666,7 +838,10 @@ impl<'a> Parser<'a> {
         self.cx.scopes.push(param_scope);
         let mut names_now = places.clone();
         let declared = match (output_name, output_field) {
-            (Some(n), Some(i)) => self.declare_name(n, key[i], 0).map(|b| names_now[i] = b),
+            (Some(n), Some(i)) => {
+                let binding = self.mint_binding(key[i], param_scope, n.as_bytes());
+                self.declare_member(param_scope, n, binding, 0).map(|b| names_now[i] = b)
+            }
             _ => Ok(()),
         };
         let declared = declared.and_then(|()| match static_output {
@@ -713,7 +888,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `ty` must be a record type from the store.
-    unsafe fn declared_output_type(&self, ty: DyadPtr) -> Option<DyadPtr> {
+    pub(super) unsafe fn declared_output_type(&self, ty: DyadPtr) -> Option<DyadPtr> {
         use crate::identities::mint::STATIC_FIELD;
         let body = crate::identities::meta::record_body_of(ty);
         if body.is_null() {
@@ -747,7 +922,9 @@ impl<'a> Parser<'a> {
         output: DyadPtr,
     ) -> Result<(), ParseError> {
         use crate::identities::mint::STATIC_FIELD;
-        let binding = self.declare_field_name(STATIC_FIELD, output, 0)?;
+        let scope = self.cx.scopes.current().expect("the run's parameters are open");
+        let binding = self.mint_binding(output, scope, STATIC_FIELD.as_bytes());
+        let binding = self.declare_member(scope, STATIC_FIELD, binding, 0)?;
         let mut members = ScopeStack::new();
         members.push(crate::identities::meta::record_body_of(mint));
         if let (Ok(origin), Some(feed)) =
@@ -824,7 +1001,7 @@ impl<'a> Parser<'a> {
                 )
             };
         }
-        // The value is the first parameter, the one no name declares.
+        // The value is the first parameter, the unnamed receiver.
         let this = params[0];
         let in_kept = kept.is_some();
         self.cx.definitions.extend(kept);
@@ -929,7 +1106,7 @@ impl<'a> Parser<'a> {
         };
         if !binding.is_null() {
             // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
-            unsafe { Binding::set_dyad(binding, node) };
+            unsafe { self.cx.scopes.publish(binding, node) };
         }
         // A type's `run` body is a function for `return`, its result place the node's value
         // (›A scope's value is what it evaluates to, and `return` is an optional early exit from
@@ -948,6 +1125,8 @@ impl<'a> Parser<'a> {
             result: std::ptr::null_mut(),
             slot_body: result.is_none() && !run_body,
             gives_at: None,
+            effect: 0,
+            statics: Vec::new(),
         });
         // SAFETY: `input` is the record just built, `params` its bindings.
         unsafe {
@@ -973,8 +1152,14 @@ impl<'a> Parser<'a> {
         self.cx.scopes.push_barrier();
         self.cx.scopes.push(scope);
         self.cx.runtime_depth += 1;
-        // A `void!` body gives nothing, as a `void` one, and its end fills `value`.
+        // The body's value lands in the type the result's relations mark; the node keeps them for
+        // a call's `.type`.
+        let declared = output;
         // SAFETY: `output` is a type node from the store.
+        let output =
+            unsafe { crate::identities::read::type_under(self.types, output) }.unwrap_or(output);
+        // A `void!` body gives nothing, as a `void` one, and its end fills `value`.
+        // SAFETY: as above.
         let filled_at_end = unsafe { crate::identities::union::void_value_of(self.types, output) };
         let gives_nothing = output == self.types.void_ || filled_at_end.is_some();
         let value = if gives_nothing { BlockValue::Void } else { BlockValue::Returned };
@@ -982,8 +1167,16 @@ impl<'a> Parser<'a> {
         self.cx.runtime_depth -= 1;
         self.cx.scopes.pop();
         self.cx.scopes.pop_barrier();
-        let OpenFn { size: frame_size, outer, returns, result: place, gives_at, .. } =
-            self.cx.frames.pop().expect("parse_fn pushed a frame");
+        let OpenFn {
+            size: frame_size,
+            outer,
+            returns,
+            result: place,
+            gives_at,
+            effect,
+            statics,
+            ..
+        } = self.cx.frames.pop().expect("parse_fn pushed a frame");
         let body = body?;
         if let Some(at) = gives_at.filter(|_| !place.is_null()) {
             return Err(self.fail_at(at, ParseError::ResultWrittenGives));
@@ -1024,7 +1217,7 @@ impl<'a> Parser<'a> {
             unsafe { *(dyad::value(node) as *mut DyadPtr).add(FN_OUTPUT) = owned };
             owned
         } else {
-            output
+            declared
         };
         // The last value, once its type is, and every `return`'s operand, which a `return` makes
         // the call's value, are checked against the result type a call reads.
@@ -1062,12 +1255,25 @@ impl<'a> Parser<'a> {
         } else {
             crate::identities::array::build(self.rt.store, self.types.array_, &outer)
         };
+        let effect = if effect != 0 {
+            let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
+            self.rt.store.alloc_blob(u64_ty, &effect.to_ne_bytes())
+        } else {
+            std::ptr::null_mut()
+        };
+        let statics = if statics.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            crate::identities::array::build(self.rt.store, self.types.array_, &statics)
+        };
         // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above, nothing else's.
         unsafe {
             let slots = dyad::value(node) as *mut DyadPtr;
             *slots.add(FN_BODY) = body;
             *slots.add(FN_FRAME) = frame;
             *slots.add(FN_OUTER) = outer;
+            *slots.add(FN_EFFECT) = effect;
+            *slots.add(FN_STATICS) = statics;
         }
         Ok(node)
     }
@@ -1238,7 +1444,11 @@ impl<'a> Parser<'a> {
         let branches = then.and_then(|then| {
             let els = if self.consume_else() {
                 // SAFETY: the journal holds the bindings this parse ended.
-                ended_by_then = unsafe { self.cx.scopes.undo_ends(ends_mark) };
+                ended_by_then = unsafe {
+                    self.cx
+                        .scopes
+                        .undo_ends(ends_mark, |b| self.imports.is_file_name(self.types, b))
+                };
                 if self.consume_token(self.types.if_) {
                     self.parse_if(if_type, alone)
                 } else {
@@ -1880,6 +2090,8 @@ impl<'a> Parser<'a> {
             }
         };
         if let Some((out, _)) = record_out {
+            // SAFETY: `callee` is a reduced dyad from the store.
+            unsafe { self.note_call_effect(callee) };
             // The record result is copied out where the call runs: into the name that
             // takes it, else scratch.
             return Ok(crate::identities::by_copy::build_result(
@@ -1896,6 +2108,8 @@ impl<'a> Parser<'a> {
         // SAFETY: `callee` is a reduced dyad.
         if unsafe { self.returns_type(callee) } {
             self.check_call_reads(callee)?;
+            // SAFETY: as above.
+            unsafe { self.note_call_effect(callee) };
             // A call that waits for the run gives a type value then.
             if !self.runs_in_pass(&args) {
                 return Ok(call);

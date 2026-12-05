@@ -11,6 +11,7 @@ use super::{meta, Cx};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::store::Store;
+use crate::Core;
 
 pub(super) fn register_root(store: &mut Store) -> DyadPtr {
     let type_ = store.alloc_leaf(std::ptr::null_mut());
@@ -19,6 +20,18 @@ pub(super) fn register_root(store: &mut Store) -> DyadPtr {
         dyad::set_ty(type_, type_);
     }
     type_
+}
+
+/// A type with nothing in it, a new value of `type`: the record `type ( )` lays out, not yet kept
+/// by `type_mint`, which the parse that made it calls (›Every type is minted by its contents
+/// through `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+pub(super) fn empty(store: &mut Store, types: &Core) -> DyadPtr {
+    let scope = super::scope::mint(store, types.scope, std::ptr::null_mut());
+    let none = super::array::build(store, types.array_, &[]);
+    let extent = meta::Extent { size_bytes: 0, align: 1 };
+    let (rank, assoc, parse) = (meta::prec::APPLY, crate::parse::Assoc::Left, types.derived_parse);
+    let record = meta::record_layout(store, scope, none, none, extent, scope, rank, assoc, parse);
+    store.alloc_head(types.type_, record)
 }
 
 /// Returns `,`.
@@ -32,28 +45,4 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     cx.declare(",", comma);
 
     comma
-}
-
-/// `layout`, a word only a type body knows, which declares it beside the slot words: its node
-/// `[layout | gated type, u64 byte]` gives a field its type and the byte it starts at
-/// (›Inside a type body, `layout` gives a field its type and its byte: `a := layout (mut i32,
-/// 1)`‹ [[R385]]).
-pub(super) fn register_layout(cx: &mut Cx) -> DyadPtr {
-    let record = meta::record(cx.store, meta::TYPEREC_TAG, meta::prec::READER);
-    let id = cx.store.alloc_head(cx.type_, record);
-    cx.metas.insert(id, |p, _id, tape| p.construct_layout(tape));
-    id
-}
-
-/// The gated type and the byte a `layout` node gives its field; `None` for any other node.
-///
-/// # Safety
-/// `node` must be null or a dyad from the store.
-pub(crate) unsafe fn layout_of(types: &super::Core, node: DyadPtr) -> Option<(DyadPtr, u64)> {
-    if node.is_null() || dyad::ty(node) != types.layout_ {
-        return None;
-    }
-    let words = dyad::value(node) as *const DyadPtr;
-    let byte = dyad::value(words.add(1).read_unaligned()) as *const u64;
-    Some((words.read_unaligned(), byte.read_unaligned()))
 }
