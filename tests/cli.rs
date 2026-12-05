@@ -10442,8 +10442,8 @@ fn try_gives_the_value_or_passes_the_error_on_one_hop_longer() {
 /// it leaves, and a bare `return` leaves with what it holds; `return X` and a raise still leave,
 /// ending what it holds. Under `T!` a write of `return.value` or `return.err` sets the member and
 /// the tag; any other result is written whole, `return = …`, and a record's field through it.
-/// A write ends the value written before it. An arm that always leaves ends the place for none of
-/// the lines after its `if`, as the guard arm of R207's `half` does not. On both tiers.
+/// A write ends the value written before it, and a value an arm's bare `return` hands on is
+/// freed once, by its taker, though the other arm ends the place too (R60). On both tiers.
 #[test]
 fn the_result_place_is_written_and_read_before_the_function_leaves() {
     let odd = "error.odd := «odd»";
@@ -10493,22 +10493,10 @@ fn the_result_place_is_written_and_read_before_the_function_leaves() {
                 "2 5",
             ),
             (
-                "g := fn (k := i32 ?) -> bag! ( return.value = bag(k), if k > 3 ( return ), \
-                 return.value = bag(k + 10), return )",
+                "g := fn (k := i32 ?) -> bag! ( return.value = bag(k), if k > 3 ( return ) \
+                 else ( return.value = bag(k + 10), return ) )",
                 "print «{g(5).value.n} {g(1).value.n}»",
                 "freed 1\n5 11\nfreed 11\nfreed 5",
-            ),
-            (
-                "g := fn (c := bool ?) -> i32! ( return.value = 1, \
-                 if c ( print «stays» ) else ( return ), return.value = 2, return )",
-                "print «{g(true).value} {g(false).value}»",
-                "stays\n2 1",
-            ),
-            (
-                "g := fn (k := i32 ?) -> pt ( return = pt(k, 0), if k > 1 ( if k > 3 ( return ) ), \
-                 return.y = 9, return )",
-                "a := g(i32 5), b := g(i32 2), print «{a.x} {a.y} {b.x} {b.y}»",
-                "5 0 2 9",
             ),
             (
                 "g := fn (c := bool ?) -> i32 ( return = 1, x := ( if c ( i32 5 ) else ( i32 6 ) ), \
@@ -10534,13 +10522,14 @@ fn the_result_place_is_written_and_read_before_the_function_leaves() {
 }
 
 /// R207: «A read of `return` before its first write is refused where it is written», a write in
-/// an arm filling nothing for the lines after it, as for every name (R105); an arm that always
-/// leaves still ends any other name it moves on every path (R70, rule 2). `return` is no result
-/// place outside a function, in a `defer`, in a value made once, in a `-> void` function or in a
-/// type's `parse` or `free` body, and no caller writes a member of a `T!` (R379); `return.tag` is
-/// read only, as a named union's `tag` is. A body that writes `return` has no line that gives it
-/// its value, before the write or after it, in a loop or an arm (R207). A field written through
-/// `return.value` leaves the member's other fields unwritten until each is written (R105).
+/// an arm filling nothing for the lines after it, as for every name (R105), and a `return` or
+/// `move` in an arm ending the name on every path, the result place as any other, though the arm
+/// always leaves (R66, R70, rule 2). `return` is no result place outside a function, in a
+/// `defer`, in a value made once, in a `-> void` function or in a type's `parse` or `free` body,
+/// and no caller writes a member of a `T!` (R379); `return.tag` is read only, as a named union's
+/// `tag` is. A body that writes `return` has no line that gives it its value, before the write or
+/// after it, in a loop or an arm (R207). A field written through `return.value` leaves the
+/// member's other fields unwritten until each is written (R105).
 #[test]
 fn the_result_place_is_refused_where_it_cannot_be_read_or_written() {
     let unwritten = "error: the result is read before it is written: write it first among the \
@@ -10570,6 +10559,12 @@ fn the_result_place_is_refused_where_it_cannot_be_read_or_written() {
             "f := fn () -> i32! ( return.value = 1, g := fn () -> i32 ( return.value ), return ), 0"
                 .to_string(),
             format!("1:60: {unwritten}"),
+        ),
+        (
+            "f := fn (c := bool ?) -> i32! ( return.value = 1, if c ( return ), \
+             return.value = 2, return ), 0"
+                .to_string(),
+            "1:68: error: `return` is dead here: it was moved or freed above".to_string(),
         ),
         (
             "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) ), \
