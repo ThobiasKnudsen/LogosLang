@@ -13,6 +13,7 @@ use cranelift_codegen::ir::Value;
 use super::callable::{self, Callables};
 use super::drop_model::ExitItem;
 use super::flow::Flow;
+use super::place::{At, Placed};
 use super::{array, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
@@ -43,8 +44,22 @@ pub(super) fn register_exec(cx: &mut Cx, scope_: DyadPtr, cs: &Callables) -> Dya
         Ok(Constructed::Placed)
     });
     cx.lower.insert(scope_, lower);
-    cx.placings.insert(scope_, super::place::whole);
+    cx.placings.insert(scope_, place);
     callable::mint_native(cx.store, cs.callable, run, cs.seed_native)
+}
+
+/// A block that stands for its line is placed as that line; any other is kept whole, its lines
+/// running where it runs.
+///
+/// # Safety
+/// As [`super::place::whole`].
+unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+    let line = value_of(rt.types(), node);
+    if line == node {
+        super::place::whole(rt, node, at)
+    } else {
+        super::place::place(rt, line, at)
+    }
 }
 
 /// The slots of a scope node's value, `[exprs, op, parent, exit, held, flow, kept_as]`.
@@ -63,7 +78,10 @@ const FLOW: usize = 5;
 /// Null, or for the block of a `{ … }` the record its value is of, which other `{ … }` of the same
 /// shape share (›`{ … }` outside text is a scope kept as a value, read with `.`‹ [[R374]]).
 const KEPT_AS: usize = 6;
-pub(crate) const SLOTS: usize = KEPT_AS + 1;
+/// Null, or a word for a block of one line that stands for that line: what the line holds, the
+/// line around the block holds, so the block runs and lowers as its line there.
+const AS_LINE: usize = 7;
+pub(crate) const SLOTS: usize = AS_LINE + 1;
 
 /// The block's membership key while it parses, and the sequence node once
 /// [`fill`] gives it its expressions; `parent` is null at the arche. A scope that
@@ -120,6 +138,52 @@ pub(crate) unsafe fn keep_flow(node: DyadPtr, flow: Flow) {
 /// `node` must be a scope [`mint`] built; nothing else may hold its slots.
 pub(crate) unsafe fn fill(types: &Core, node: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(OP) = types.ops.scope_;
+}
+
+/// The block of one line closed, standing for that line, whose ends the line around it holds:
+/// a reader of its value takes the line, and the block runs as the line where a taker of the
+/// bracket lands it (›A scope's value is what it evaluates to, and `return` is an optional early
+/// exit from the enclosing function‹ [[R207]]).
+///
+/// # Safety
+/// As [`fill`]; `node` must hold exactly one line.
+pub(crate) unsafe fn fill_as_line(types: &Core, node: DyadPtr) {
+    fill(types, node);
+    *(dyad::value(node) as *mut DyadPtr).add(AS_LINE) = std::ptr::without_provenance_mut(1);
+}
+
+/// What a reader of `node`'s value reads: for a block that stands for its line, that line, read
+/// through every such block; any other node itself (›A scope's value is what it evaluates to, and
+/// `return` is an optional early exit from the enclosing function‹ [[R207]]). A tape cell asks it
+/// of the node it holds, and so does every reader of a node a parse holds.
+///
+/// # Safety
+/// `node` must be null or a valid dyad from the store.
+pub(crate) unsafe fn value_of(types: &Core, node: DyadPtr) -> DyadPtr {
+    let mut node = node;
+    while !node.is_null() && dyad::ty(node) == types.scope {
+        let Some(line) = line_of(node) else { break };
+        node = line;
+    }
+    node
+}
+
+/// [`value_of`] the node `node` names, read through its binding, and of that its binding.
+///
+/// # Safety
+/// As [`value_of`].
+pub(crate) unsafe fn value_node(types: &Core, node: DyadPtr) -> DyadPtr {
+    types.through(value_of(types, types.through(node)))
+}
+
+/// The line the block `node` stands for, where [`fill_as_line`] closed it; `None` for a block of
+/// its own.
+///
+/// # Safety
+/// `node` must be a scope node from the store.
+unsafe fn line_of(node: DyadPtr) -> Option<DyadPtr> {
+    let as_line = !(*(dyad::value(node) as *const DyadPtr).add(AS_LINE)).is_null();
+    as_line.then(|| exprs_of(node).and_then(|lines| lines.first().copied())).flatten()
 }
 
 /// The scope's `dyads`, made empty on first read.
@@ -355,7 +419,13 @@ pub(crate) unsafe fn parent_of(node: DyadPtr) -> DyadPtr {
 
 fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a sequence node; its first slot is its expression array.
-    unsafe { run_given(rt, node).map(|given| given.unwrap_or(0)) }
+    unsafe {
+        let line = value_of(rt.types(), node);
+        if line != node {
+            return rt.run(line);
+        }
+        run_given(rt, node).map(|given| given.unwrap_or(0))
+    }
 }
 
 /// The scope run as a line: the value its first line that gives one gave, its lines after that
@@ -365,6 +435,10 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// # Safety
 /// `node` must be a sequence node from the store.
 pub(super) unsafe fn run_given(rt: &mut Runtime, node: DyadPtr) -> Result<Option<i64>, RunError> {
+    let line = value_of(rt.types(), node);
+    if line != node {
+        return rt.run_line(line);
+    }
     let Some(exprs) = exprs_of(node) else {
         return Err(RunError::EmptyScope);
     };
@@ -422,6 +496,10 @@ unsafe fn run_lines(
 fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run`].
     unsafe {
+        let line = value_of(lw.types(), node);
+        if line != node {
+            return lw.lower(line);
+        }
         let Some(exprs) = exprs_of(node) else {
             return Err(CompileError::EmptyScope);
         };
@@ -434,6 +512,10 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
 /// # Safety
 /// As [`run`].
 pub(super) unsafe fn lower_given(lw: &mut Lowerer, node: DyadPtr) -> Result<(), CompileError> {
+    let line = value_of(lw.types(), node);
+    if line != node {
+        return super::flow::lower_line(lw, line);
+    }
     let Some(exprs) = exprs_of(node) else {
         return Err(CompileError::EmptyScope);
     };
