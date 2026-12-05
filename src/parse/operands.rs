@@ -801,9 +801,10 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the line runs `cell` when it runs: a node that runs, a bracket's scope, which runs
-    /// its lines, and a read of a place holding a number or a pointer, which a call after it may
-    /// write. A node whose operation is not built yet is none of them. An `=`'s target is not on
-    /// the tape its right side is read on (`assign::read_target`).
+    /// its lines, a group one of whose members runs, and a read of a place holding a number or a
+    /// pointer, which a call after it may write. A node whose operation is not built yet is none
+    /// of them. An `=`'s target is not on the tape its right side is read on
+    /// (`assign::read_target`).
     fn runs_standing(&self, cell: &Cell) -> bool {
         use crate::identities::read::{read_kind, Dispatch, Read};
         let types = self.types;
@@ -817,12 +818,27 @@ impl<'a> Parser<'a> {
             if dyad::ty(node) == types.scope {
                 return true;
             }
+            if let Some((_, a, b)) = self.group_built(node) {
+                return [a, b].iter().any(|&m| self.runs_standing(&Cell::built(m)));
+            }
             match read_kind(types, node) {
                 Read::Executable(Dispatch::Call(_) | Dispatch::Leaf(_)) => true,
                 Read::Scalar(_) | Read::Pointer(_) => types.storage_type(node).is_some(),
                 _ => false,
             }
         }
+    }
+
+    /// `(connective, lhs, rhs)` where `node` is a group its line built, not a name that holds
+    /// one.
+    ///
+    /// # Safety
+    /// `node` must be a dyad from the store.
+    unsafe fn group_built(&self, node: DyadPtr) -> Option<(DyadPtr, DyadPtr, DyadPtr)> {
+        if dyad::ty(node) == self.types.binding_ {
+            return None;
+        }
+        crate::identities::group::members(self.types, node)
     }
 
     /// Whether a part of the line being parsed, a closed line of an argument list or `[…]`, runs
@@ -943,7 +959,10 @@ impl<'a> Parser<'a> {
     /// What stands for `node` once the pass has run it here, holding what its run gave: the node
     /// or the type a `-> dyad` or `-> type` call gave, as itself, a node the run made copied into
     /// the store and freed; a `[…]` as itself, each of its items that runs standing for the
-    /// value it gave; a value whose type keeps it in its bytes, in a new node of its type the
+    /// value it gave; a group as the group of what stands for each member, each member that runs
+    /// run once, in written order, so every operator over it applies to the values its members
+    /// gave (›`and`/`or` on non-booleans build a group; every operator on a group applies to each
+    /// member‹ [[R37]]); a value whose type keeps it in its bytes, in a new node of its type the
     /// store holds. Any other value, text among them, one with an end of its own, and one whose
     /// type `node` gives with marks, a name's, a field's or a call's, stands as a `ran` node of
     /// that type, marks and all, which gives what the run gave, so what reads it reads what read
@@ -962,6 +981,17 @@ impl<'a> Parser<'a> {
         if dyad::ty(node) == types.square_brackets {
             self.ran_items(at, node)?;
             return Ok(node);
+        }
+        if let Some((connective, a, b)) = self.group_built(node) {
+            let mut members = [a, b];
+            for member in &mut members {
+                if self.runs_standing(&Cell::built(*member)) {
+                    *member = self.ran_value(at, *member)?;
+                }
+            }
+            let [a, b] = members;
+            return crate::identities::group::join(self.rt.store, types, connective, a, b)
+                .map_err(|e| self.fail_at(at, e));
         }
         let out = read::value_type(types, node).map_err(|e| self.fail_at(at, e))?;
         if out == types.dyad_ || out == types.type_ {

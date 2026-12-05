@@ -20760,6 +20760,109 @@ fn a_group_is_asked_after_what_its_line_runs_before_it() {
     assert_runs(&cases);
 }
 
+/// A group written before what the pass runs early on its line runs first, each member once, in
+/// written order, and what follows it reads what its members gave then (›The pass runs only as
+/// far as it must, in order, and never twice‹ [[R288]], ›`and`/`or` on non-booleans build a group;
+/// every operator on a group applies to each member‹ [[R37]]): before a collection's parse, a
+/// group asked of it and arithmetic over a group, on a line, in an `if` head, a `static`, a call's
+/// argument and a loop, and in a function on both tiers. A native word over a group needs nothing
+/// run early, and nothing runs.
+#[test]
+fn a_group_before_what_runs_early_runs_first_in_written_order() {
+    let fgh = "f := fn () -> i32 ( print «f», 1 ), g := fn () -> i32 ( print «g», 2 ), \
+               h := fn () -> i32 ( print «h», 3 )";
+    let a5 = "a := mut i32 1, g := fn () -> i32 ( a = 5, 0 )";
+    let fgh_then = |end: &str| format!("{fgh}, y := (f() or g()) == 1 and h() == 3 and {end}");
+    let cases = [
+        (format!("{}, print «{{y}}»", fgh_then("i32 is number")), "f\ng\nh\ntrue\n"),
+        (format!("{}, print «{{y}}»", fgh_then("@i32 is pointer")), "f\ng\nh\ntrue\n"),
+        (format!("{}, print «{{y}}»", fgh_then("(i32 or bool) is number")), "f\ng\nh\ntrue\n"),
+        (
+            format!("c := mut i32 1, d := i32 2, {}, print «{{y}}»", fgh_then("(c or d) is mut")),
+            "f\ng\nh\ntrue\n",
+        ),
+        (
+            format!("c := i32 1, d := i32 2, {}, print «{{y}}»", fgh_then("(c or d) + 1 == 3")),
+            "f\ng\nh\ntrue\n",
+        ),
+        (
+            format!("{fgh}, y := ((f() or g()) or h()) == 1 and h() == 3 and i32 is number, y"),
+            "f\ng\nh\nh\ntrue\n",
+        ),
+        (
+            format!("{a5}, y := (a or a) == 5 and g() == 0 and i32 is number, print «{{y}} {{a}}»"),
+            "false 5\n",
+        ),
+        (
+            format!(
+                "{a5}, c := i32 1, d := i32 2, y := (a or a) == 5 and g() == 0 and (c or d) + 1 == 3, \
+                 print «{{y}} {{a}}»"
+            ),
+            "false 5\n",
+        ),
+        (
+            format!(
+                "{a5}, b := i32 2, c := i32 9, \
+                 y := ((a or b) or c) == 5 and g() == 0 and i32 is number, print «{{y}} {{a}}»"
+            ),
+            "false 5\n",
+        ),
+        (
+            "x := mut i32 0, f := fn () -> i32 ( x = x + 1, x ), h := fn () -> i32 ( x = x * 10, x ), \
+             y := (f() or f()) > 0 and h() == 20 and i32 is number, print «{y} {x}»"
+                .to_owned(),
+            "true 20\n",
+        ),
+        (
+            "import file «./identities/array.logos», a := mut array i32 [1, 2], x := mut i32 1, \
+             g := fn () -> i32 ( x = 5, 0 ), y := (x or x) == 5 and g() == a[0] - 1, print «{y} {x}»"
+                .to_owned(),
+            "false 5\n",
+        ),
+        (
+            format!(
+                "{a5}, if (a or a) == 5 and g() == 0 and i32 is number ( print «y» ) else ( print «n» )"
+            ),
+            "n\n",
+        ),
+        (
+            format!(
+                "{a5}, q := type ( c := static pub ((a or a) == 5 and g() == 0 and i32 is number) ), \
+                 print «{{q.c}}»"
+            ),
+            "false\n",
+        ),
+        (
+            format!(
+                "{fgh}, k := fn (a := bool ?, b := i32 ?, c := bool ?) -> bool ( a ), \
+                 print «{{k((f() or g()) == 1, h(), i32 is number)}}»"
+            ),
+            "f\ng\nh\ntrue\n",
+        ),
+        (
+            format!(
+                "{fgh}, i := mut i32 0, while i < 2 ( \
+                 print «{{(f() or g()) == 1 and h() == 3 and i32 is number}}», i = i + 1 )"
+            ),
+            "f\ng\nh\ntrue\nf\ng\nh\ntrue\n",
+        ),
+        (
+            format!(
+                "{fgh}, k := fn () -> bool ( (f() or g()) == 1 and h() == 3 and i32 is number ), \
+                 print «{{k()}}», k.compile(), print «{{k()}}»"
+            ),
+            "f\ng\nh\ntrue\nf\ng\nh\ntrue\n",
+        ),
+    ];
+    assert_runs(&cases);
+    let (code, stdout, stderr) = run_line(
+        "h := fn () -> i32 ( print «h», 3 ), a := mut i32 1, b := i32 2, \
+         y := h() == 3 and (a or b) is mut, z := true and 5",
+    );
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(stderr.contains("these operands must be bools"), "stderr: {stderr}");
+}
+
 /// A name, a field or a call the pass runs early on its line keeps the marks of the type it
 /// gives, so a conversion and `is` read them as where nothing runs early (›A type's attributes
 /// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]], ›The pass

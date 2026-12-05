@@ -1328,9 +1328,11 @@ impl<'a> Parser<'a> {
         member: DyadPtr,
     ) -> Result<(DyadPtr, usize), ParseError> {
         // The window is cut off from its line, so what stands before it runs first here, where
-        // a parse over the window would need it to: stand-in for #670.
-        let from = tape.at(*window.start()).map_or(self.cx.pos, |c| c.start);
-        self.ran_first(tape, from)?;
+        // a parse written in Logos over the window would need it to: stand-in for #670.
+        if self.is_logos_ctor(self.gated_type_parts(id).0) {
+            let from = tape.at(*window.start()).map_or(self.cx.pos, |c| c.start);
+            self.ran_first(tape, from)?;
+        }
         let mut over = ParsingTape::new();
         let center = -*window.start();
         for i in window {

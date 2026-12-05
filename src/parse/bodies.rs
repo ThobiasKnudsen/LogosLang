@@ -2725,9 +2725,11 @@ impl<'a> Parser<'a> {
 
     /// `cell` was just built where the pass runs a line once it has parsed it: a node that runs,
     /// a call or an operator, runs only then. A node that runs nothing holds nothing that runs, so
-    /// what the line noted inside it, the cells it took among it, left the line; so does a group,
-    /// which each operator over it applies to each member (›`and`/`or` on non-booleans build a
-    /// group; every operator on a group applies to each member‹ [[R37]]).
+    /// what the line noted inside it, the cells it took among it, left the line. So does a group,
+    /// which runs as its members: each operator over it applies to each member (›`and`/`or` on
+    /// non-booleans build a group; every operator on a group applies to each member‹ [[R37]]), and
+    /// before a point where the parse needs a value it runs first, member by member, where it
+    /// stands ([`Self::run_before`]).
     pub(super) fn note_runs(&mut self, cell: &Cell) {
         use crate::identities::read::{read_kind, Read};
         if !self.in_pass_order() {
