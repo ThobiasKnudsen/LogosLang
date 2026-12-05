@@ -11,7 +11,7 @@ use crate::identities::string::Piece;
 
 /// Who receives an error a raise or a `try` hands on where it is written (›Target: errors are
 /// values (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]).
-enum Receiver {
+pub(super) enum Receiver {
     /// The caller of the innermost function, which gives the `T!` `output` whose `err` member is
     /// `err`.
     Caller { output: DyadPtr, err: DyadPtr },
@@ -21,6 +21,17 @@ enum Receiver {
     Nobody,
     /// Nobody: a `defer` runs as its scope ends, once the way out is chosen.
     Deferred,
+}
+
+/// A `try` lexed and not yet built, whose right side is the rest of its expression: where its word
+/// starts, and the frame depth, the open scope and that scope's line it stands in.
+pub(super) struct TryCover {
+    start: usize,
+    frames: usize,
+    open: usize,
+    line: usize,
+    /// A `T!` on its right gave its value through it.
+    took: bool,
 }
 
 /// The once-per-run registry of files read as Logos: a file loads once per run, every reader
@@ -60,6 +71,39 @@ impl Imports {
             ImportState::Loaded { section: s, names, .. } if *s == section => Some(&names[..]),
             _ => None,
         })
+    }
+
+    /// Whether `scope` is a file's section, whose names live for the run: one a `logos` or an
+    /// `import` loaded, or one the start read a carried file into.
+    pub(super) fn is_file_section(&self, types: &crate::Core, scope: DyadPtr) -> bool {
+        self.sections.contains(&scope) || crate::identities::carried::is_section(types, scope)
+    }
+
+    /// Whether `binding` is a name a file declares, whose place the file keeps for the run,
+    /// whatever scope an `import` set its copy in.
+    pub(super) fn is_file_name(&self, types: &crate::Core, binding: DyadPtr) -> bool {
+        // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin.
+        !binding.is_null()
+            && self
+                .is_file_section(types, unsafe { Binding::read(Binding::origin_of(binding)) }.scope)
+    }
+}
+
+/// Each name the lines of a file read into `section` declared, its spelling and its binding there,
+/// in declaration order.
+///
+/// # Safety
+/// `section` must be the scope node a file's lines landed in.
+pub(crate) unsafe fn declared_names(types: &Core, section: DyadPtr) -> Vec<(String, DyadPtr)> {
+    // SAFETY: as this function's; a declare line holds the binding it declared.
+    unsafe {
+        crate::identities::scope::exprs_of(section)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|&&line| dyad::ty(line) == types.declare_)
+            .map(|&line| crate::identities::declare::binding_of(line))
+            .map(|binding| (Binding::spelling(binding), binding))
+            .collect()
     }
 }
 
@@ -153,10 +197,7 @@ impl<'a> Parser<'a> {
         }
         let (file, section) = self.read_logos_after(tape)?;
         let names = self.imports.names_of(section).expect("a loaded section").to_vec();
-        // SAFETY: each name is a binding dyad the file's pass built.
-        let pubs: Vec<_> =
-            names.into_iter().filter(|&(_, b)| unsafe { self.read_gate(b) }.is_ok()).collect();
-        self.publish(&pubs)?;
+        self.publish_pubs(&names)?;
         let types = self.types;
         let node = self.rt.store.alloc_words(types.import_, &[file.node, types.ops.import_]);
         tape.place(node);
@@ -270,6 +311,7 @@ impl<'a> Parser<'a> {
         }
         let parts = self.interpolated_quote("print")?;
         let node = crate::identities::print::build(self.rt.store, self.types, &parts);
+        self.note_effect();
         tape.place(node);
         Ok(Constructed::Placed)
     }
@@ -290,7 +332,10 @@ impl<'a> Parser<'a> {
     /// `error`'s own parse (›Error values are in v0.1.0; an error names a category, which is a
     /// scoped name‹ [[R143]]). A category is a name, the path `error.X` written as one word, so
     /// the lex reads it as it reads every name, wherever it is in reach, and wakes this parse on
-    /// it: a `«message»` to its right raises it. Where the lex read `error` alone, `.X :=
+    /// it: a `«message»` to its right raises it, and a `:=` declares it again, which only another
+    /// scope may (›Name resolution: a bare name is the innermost declaration of its spelling,
+    /// each leading dot skips one more outward, and a spelling is declared again only in another
+    /// scope‹ [[R335]]). Where the lex read `error` alone, `.X :=
     /// «description»` declares the category, and `.X «message»` raises one declared since the
     /// text was lexed, which only a held body's own can be. Any other `.` is a read of `error`
     /// itself, left to `.`; anything else to its right names no category (›There is no bare
@@ -312,14 +357,12 @@ impl<'a> Parser<'a> {
                 return self.raise(tape, lexed, word);
             }
             // SAFETY: as above, and not null.
-            let name = Box::new(unsafe { Binding::spelling(lexed) });
-            let declares = self.consume_token(self.types.declare_tok);
+            let name = unsafe { Binding::spelling(lexed) };
+            if self.consume_token(self.types.declare_) {
+                return self.declare_category(tape, &name, word);
+            }
             self.cx.pos = word;
-            return Err(if declares {
-                ParseError::CategoryDeclared(name)
-            } else {
-                ParseError::CategoryAlone(name)
-            });
+            return Err(ParseError::CategoryAlone(Box::new(name)));
         }
         if !self.consume_token(self.types.dot_) {
             if !self.finds_right_side(tape) || self.reads_result_type() {
@@ -328,13 +371,13 @@ impl<'a> Parser<'a> {
             self.cx.pos = word;
             return Err(ParseError::ErrorNeedsCategory);
         }
-        if self.consume_token(self.types.declare_tok) {
+        if self.consume_token(self.types.declare_) {
             self.cx.pos = word;
             return Err(ParseError::ErrorNeedsCategory);
         }
         if let Some((at, len)) = self.lex_spelling() {
             let name = format!("error.{}", &self.cx.source[at..at + len]);
-            let declares = self.consume_token(self.types.declare_tok);
+            let declares = self.consume_token(self.types.declare_);
             if declares || self.quote_follows() {
                 // One word: a path written apart is no name the lex could read.
                 if at != end + 1 {
@@ -387,12 +430,11 @@ impl<'a> Parser<'a> {
         let scope = self.cx.scopes.current().expect("a line stands in an open scope");
         let binding = self.mint_binding(self.types.error.error, scope, name.as_bytes());
         self.enter_binding(name, binding, at).map_err(|e| match e {
-            ParseError::Resolve(ResolveError::Shadowed(name)) => {
+            ParseError::Resolve(ResolveError::Redeclared(name)) => {
                 ParseError::CategoryDeclared(Box::new(name))
             }
             e => e,
         })?;
-        self.cx.last_declared = std::ptr::null_mut();
         let (store, types) = (&mut *self.rt.store, self.types);
         let node =
             crate::identities::declare::build(store, types, binding, description, description);
@@ -435,7 +477,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Who receives an error a raise or a `try` hands on here.
-    fn receiver(&self) -> Receiver {
+    pub(super) fn receiver(&self) -> Receiver {
         let depth = self.cx.frames.len();
         if self.cx.deferring.last() == Some(&depth) {
             return Receiver::Deferred;
@@ -446,17 +488,23 @@ impl<'a> Parser<'a> {
         // SAFETY: an open frame is a `fn` node, its signature written before its body parses,
         // and its result a type node from the store.
         unsafe {
-            let output = *(dyad::value(frame.frame) as *const DyadPtr).add(super::FN_OUTPUT);
-            match crate::identities::union::fallible_members(self.types, output) {
-                Some((_, err)) => Receiver::Caller { output, err },
+            let written = *(dyad::value(frame.frame) as *const DyadPtr).add(super::FN_OUTPUT);
+            let output = crate::identities::read::type_under(self.types, written);
+            let members = output.and_then(|output| {
+                crate::identities::union::fallible_members(self.types, output)
+                    .map(|(_, err)| (output, err))
+            });
+            match members {
+                Some((output, err)) => Receiver::Caller { output, err },
                 None => Receiver::Nobody,
             }
         }
     }
 
-    /// `try` and the value to its right, which gives a `T!`, inside a function that gives one or
-    /// at the top level (›Target: errors are values (`T!`), handled by `if`, passed on by
-    /// `try`…‹ [[R140]]).
+    /// `try` and the value to its right, inside a function that gives a `T!` or at the top level:
+    /// over a `T!`, its value, the error passed on; over a value a `T!` on its right gave its value
+    /// to, that value (›Target: errors are values (`T!`), handled by `if`, passed on by `try`…‹
+    /// [[R140]]).
     pub(crate) fn construct_try(
         &mut self,
         tape: &mut ParsingTape,
@@ -465,24 +513,87 @@ impl<'a> Parser<'a> {
         let Some(&right) = tape.at(1) else {
             return Err(ParseError::MissingOperand);
         };
-        let operand = self.take_right(tape)?;
+        let operand = self.take_right(tape);
+        let took = self.close_try(at);
+        let operand = operand?;
+        let node = match self.fallible_parts(operand) {
+            Some(fallible) => self.try_over(operand, fallible, at)?,
+            None if took => operand,
+            None => return Err(self.fail_at(right.start, ParseError::TryNeedsFallible)),
+        };
+        tape.place(node);
+        Ok(Constructed::Placed)
+    }
+
+    /// Notes a `try` lexed at `start`: until it is built, a `T!` read on its right in its
+    /// expression gives its value through it ([`Self::under_try`]).
+    pub(super) fn open_try(&mut self, start: usize) {
+        let open = self.cx.open.len() - 1;
+        let line = self.cx.open[open].lines;
+        let frames = self.cx.frames.len();
+        self.cx.tries.push(TryCover { start, frames, open, line, took: false });
+    }
+
+    /// Ends the `try` lexed at `at`, its right side built: whether a `T!` there gave its value
+    /// through it. A line read again lexed it again, and its newest note is the one built.
+    fn close_try(&mut self, at: usize) -> bool {
+        let took = self.cx.tries.iter().rev().find(|t| t.start == at).is_some_and(|t| t.took);
+        self.cx.tries.retain(|t| t.start != at);
+        took
+    }
+
+    /// `operand`, read at `at`, as the `try` whose right side holds it reads it: a `T!` gives its
+    /// value, its error passed on; any other operand, or one on the right of no `try` in the same
+    /// function and line, is itself (›Target: errors are values (`T!`), handled by `if`, passed on
+    /// by `try`…‹ [[R140]]).
+    pub(super) fn under_try(&mut self, operand: DyadPtr, at: usize) -> Result<DyadPtr, ParseError> {
+        if self.cx.tries.is_empty() {
+            return Ok(operand);
+        }
+        let frames = self.cx.frames.len();
+        let open = &self.cx.open;
+        let cover = self.cx.tries.iter().rposition(|t| {
+            t.frames == frames
+                && t.start < at
+                && open.get(t.open).is_some_and(|s| s.lines == t.line)
+        });
+        let Some(i) = cover else { return Ok(operand) };
+        let Some(fallible) = self.fallible_parts(operand) else { return Ok(operand) };
+        let node = self.try_over(operand, fallible, self.cx.tries[i].start)?;
+        self.cx.tries[i].took = true;
+        Ok(node)
+    }
+
+    /// The `T!` `operand` gives, with its `value` and `err` members; `None` for any other operand.
+    fn fallible_parts(&self, operand: DyadPtr) -> Option<[DyadPtr; 3]> {
         let types = self.types;
-        // SAFETY: `operand` is a reduced dyad off the tape, its output type null or a type node.
-        let members = unsafe {
+        // SAFETY: `operand` is a reduced dyad, its output type null or a type node.
+        unsafe {
+            if types.is_hole(operand) {
+                return None;
+            }
             let fallible = crate::identities::read::output_type(types, operand);
-            let members = crate::identities::union::fallible_members(types, fallible);
-            members.filter(|_| !types.is_hole(operand)).map(|m| (fallible, m))
-        };
-        let Some((fallible, (value, err))) = members else {
-            return Err(self.fail_at(right.start, ParseError::TryNeedsFallible));
-        };
+            let (value, err) = crate::identities::union::fallible_members(types, fallible)?;
+            Some([fallible, value, err])
+        }
+    }
+
+    /// `try` over `operand`, of the `T!` whose members `fallible` names, its word at `at`: the
+    /// operand's value, its error passed on to whoever receives one here.
+    fn try_over(
+        &mut self,
+        operand: DyadPtr,
+        fallible: [DyadPtr; 3],
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
         let receiver = match self.receiver() {
             Receiver::Caller { output, err } => Some((output, err)),
             Receiver::CommandLine => None,
             Receiver::Nobody => return Err(self.fail_at(at, ParseError::TryOutsideFallible)),
             Receiver::Deferred => return Err(self.fail_at(at, ParseError::ErrorInDefer)),
         };
-        // SAFETY: as above.
+        let types = self.types;
+        // SAFETY: `operand` is a reduced dyad from the store.
         let kept = unsafe {
             let path = crate::identities::drop_model::handed_through(types, operand);
             self.line_made().contains(&path[0])
@@ -490,7 +601,6 @@ impl<'a> Parser<'a> {
         // SAFETY: `operand` gives `fallible`, whose members are `value` and `err`, and the
         // receiver's output is a `T!` with its `err` member.
         let (node, ret) = unsafe {
-            let fallible = [fallible, value, err];
             let store = &mut *self.rt.store;
             crate::identities::try_mod::build(store, types, operand, fallible, receiver, kept)
         };
@@ -498,8 +608,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `ret` is the `return` node just built.
             unsafe { self.note_return(ret, at) }?;
         }
-        tape.place(node);
-        Ok(Constructed::Placed)
+        Ok(node)
     }
 
     /// The `«…»` to the right of `print`, `abort` or a raise, read into its parts: text runs, and
@@ -596,7 +705,7 @@ impl<'a> Parser<'a> {
             // SAFETY: as above.
             let prose =
                 |&e: &DyadPtr| unsafe { crate::identities::numtype::is_comment_type(dyad::ty(e)) };
-            (!lines.iter().all(prose)).then_some(value.dyad)
+            (!lines.iter().all(prose)).then_some(value.value(self.types))
         });
         (self.cx.cuts, self.cx.cuts_end) = (cuts, cuts_end);
         self.cx.source = whole;
@@ -661,6 +770,13 @@ impl<'a> Parser<'a> {
         // SAFETY: `node` is the `file` node `reach_file` built.
         let text = std::str::from_utf8(unsafe { crate::identities::file::bytes(*node) })
             .map_err(|_| ParseError::FileRead(format!("{path}: it is not UTF-8 text")))?;
+        if let Some((section, text)) = crate::identities::carried::section_of(self.types, text) {
+            // SAFETY: the start read the carried file's lines into `section`.
+            let names = unsafe { declared_names(self.types, section) };
+            let loaded = ImportState::Loaded { section, names, text };
+            self.imports.entries.insert(canon.clone(), loaded);
+            return Ok(section);
+        }
         // Sources are process-lived: every span and every later report
         // indexes into its file's text.
         let text: &'static str = Box::leak(text.to_owned().into_boxed_str());
@@ -731,30 +847,28 @@ impl<'a> Parser<'a> {
         let message = |e: ParseError| crate::report::parse_message(&e);
         self.read_lines(LinesEnd::TextEnd).map_err(message)?;
         self.drain().map_err(message)?;
-        let types = self.types;
-        // SAFETY: `section` is the file's scope node, its lines nodes from the store; a declare
-        // line holds the binding it declared.
-        let names = unsafe {
-            crate::identities::scope::exprs_of(section)
-                .unwrap_or(&[])
-                .iter()
-                .filter(|&&line| dyad::ty(line) == types.declare_)
-                .map(|&line| crate::identities::declare::binding_of(line))
-                .map(|binding| (Binding::spelling(binding), binding))
-                .collect()
-        };
-        Ok(names)
+        // SAFETY: `section` is the file's scope node, its lines read above.
+        Ok(unsafe { declared_names(self.types, section) })
     }
 
-    /// Pub-only exposure, the ordinary visibility rule: a collision with a
-    /// live name is the ordinary shadowing error. Idempotent where an open scope already
-    /// holds the name, or a live name for the same identity. The importer's name is a copy of
-    /// the file's binding record in the importer's scope that holds only its scope and line, so
-    /// an end or a `lex_rank` written anywhere is the name's everywhere
-    /// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+    /// Sets where the parse stands each of `names`, a file's, that the gate read lets through: its
+    /// `pub` names (›`file «path»` and `url «address»` reach a file; `import` sets its `pub` names
+    /// where it stands‹ [[R375]]).
+    pub(crate) fn publish_pubs(&mut self, names: &[(String, DyadPtr)]) -> Result<(), ParseError> {
+        // SAFETY: each name is a binding dyad a file's pass built.
+        let pubs: Vec<_> =
+            names.iter().filter(|(_, b)| unsafe { self.read_gate(*b) }.is_ok()).cloned().collect();
+        self.publish(&pubs)
+    }
+
+    /// Sets each of `pubs` where the parse stands, as a copy of the file's binding record that holds
+    /// only its scope and line, so an end or a `lex_rank` written anywhere is the name's everywhere;
+    /// one that [`Self::declaring_scopes`] hold already, or a live name for the same identity, is
+    /// not set again (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
     pub(crate) fn publish(&mut self, pubs: &[(String, DyadPtr)]) -> Result<(), ParseError> {
         // A collision is the import's: reported where the import stands.
         let at = self.cx.pos;
+        let here = self.declaring_scopes();
         for (name, exported) in pubs {
             // SAFETY: `exported` is a binding dyad the file's pass built, and every binding the
             // trie or the scopes hand back is one from the store.
@@ -763,8 +877,7 @@ impl<'a> Parser<'a> {
                 let key = Binding::read(*exported).key(name);
                 let held = self.trie.bindings_for_key(&key).is_some_and(|bindings| {
                     bindings.iter().any(|&r| {
-                        self.cx.scopes.is_open(Binding::read(r).scope)
-                            && Binding::origin_of(r) == origin
+                        here.contains(&Binding::read(r).scope) && Binding::origin_of(r) == origin
                     })
                 });
                 let names = |r: DyadPtr| Binding::read(r).names(r);
@@ -772,7 +885,7 @@ impl<'a> Parser<'a> {
                 held || self
                     .cx
                     .scopes
-                    .live(self.trie, name, *exported)
+                    .live_in(self.trie, name, *exported, &here)
                     .ok()
                     .flatten()
                     .is_some_and(|r| names(r) == identity)

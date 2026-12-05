@@ -796,6 +796,21 @@ impl<'a> Lowerer<'a, '_> {
         emit_copy(self.builder, self.flags, dst, src, width);
     }
 
+    /// Write `width` zero bytes at `dst`.
+    pub(crate) fn zero_bytes(&mut self, dst: Value, width: usize) {
+        let mut at = 0;
+        for (ty, size) in [(types::I64, 8), (types::I32, 4), (types::I16, 2), (types::I8, 1)] {
+            if width - at < size {
+                continue;
+            }
+            let zero = self.builder.ins().iconst(ty, 0);
+            while width - at >= size {
+                self.builder.ins().store(self.flags, zero, dst, at as i32);
+                at += size;
+            }
+        }
+    }
+
     /// The address `offset` bytes past `addr`.
     pub(crate) fn offset_addr(&mut self, addr: Value, offset: i64) -> Value {
         if offset == 0 {
@@ -1600,7 +1615,7 @@ pub unsafe fn compile_fn(
     types: &Core,
     fn_node: DyadPtr,
 ) -> Result<(), CompileError> {
-    let artifact = compile_fn_body(lower, types, fn_node)?;
+    let Some(artifact) = compile_fn_body(lower, types, fn_node)? else { return Ok(()) };
     let bcode_slot = (dyad::value(fn_node) as *mut DyadPtr).add(FN_BCODE);
     if (*bcode_slot).is_null() {
         *bcode_slot =
@@ -1622,7 +1637,8 @@ unsafe fn install(fn_node: DyadPtr, entry: usize) {
 }
 
 /// The shared work of [`compile_fn`] and [`compile_into`]: the body's machine
-/// code, nothing minted or installed.
+/// code, nothing minted or installed; `None` for a `native`, whose machine code is its
+/// body (›`undefined`, `?`, `@void` and `native`‹ [[R135]]).
 ///
 /// # Safety
 /// As [`compile_fn`].
@@ -1630,34 +1646,31 @@ unsafe fn compile_fn_body(
     lower: &LowerTable,
     types: &Core,
     fn_node: DyadPtr,
-) -> Result<Artifact, CompileError> {
+) -> Result<Option<Artifact>, CompileError> {
     let fields = dyad::value(fn_node) as *const DyadPtr;
     let body = *fields.add(FN_BODY);
+    if body.is_null() {
+        return Ok(None);
+    }
     let ret = return_kind(types, *fields.add(FN_OUTPUT))?;
-    compile_body(lower, types, fn_node, body, ret)
+    compile_body(lower, types, fn_node, body, ret).map(Some)
 }
 
-/// How the declared output travels in the container: not at all for `void`,
-/// as an address for a type value, a value that is its node's address, a record behind its
-/// pointer, or a record's result slot, at its width for a scalar.
+/// How the declared output travels in the container, as the interpreter's call carries it: not
+/// at all for `void`, the word [`carry_of`](crate::identities::read::carry_of) gives for a
+/// number, a pointer or a box, and the address of its bytes for a value carried by them.
 ///
 /// # Safety
 /// `out` must be a type node from the store.
 unsafe fn return_kind(types: &Core, out: DyadPtr) -> Result<Option<NumType>, CompileError> {
-    use crate::identities::read::{carry_of, place_kind, Carry, Read};
-    if is_void_type(out) {
-        Ok(None)
-    } else if out == types.type_
-        || out == types.dyad_
-        || crate::identities::meta::value_is_node(out, types.fn_type)
-        || matches!(place_kind(types, out), Read::Behind(_))
-        || carry_of(types, out).and_then(Carry::bytes).is_some()
-    {
-        Ok(Some(NumType::I64))
-    } else if crate::identities::numtype::is_scalar_type(out) {
-        Ok(Some(of_type_node(out)))
-    } else {
-        Err(CompileError::NotLowerable(out))
+    use crate::identities::read::{carry_of, type_under, Carry};
+    if type_under(types, out).is_some_and(|t| is_void_type(t)) {
+        return Ok(None);
+    }
+    match carry_of(types, out) {
+        Some(Carry::Word(nt)) => Ok(Some(nt)),
+        Some(Carry::Bytes(_)) => Ok(Some(NumType::I64)),
+        None => Err(CompileError::NotLowerable(out)),
     }
 }
 
@@ -1675,7 +1688,7 @@ pub(crate) unsafe fn compile_into(
     fn_node: DyadPtr,
     code_leaf: DyadPtr,
 ) -> Result<(), CompileError> {
-    let artifact = compile_fn_body(lower, types, fn_node)?;
+    let Some(artifact) = compile_fn_body(lower, types, fn_node)? else { return Ok(()) };
     let bcode_slot = (dyad::value(fn_node) as *mut DyadPtr).add(FN_BCODE);
     if (*bcode_slot).is_null() {
         *bcode_slot = code_leaf;

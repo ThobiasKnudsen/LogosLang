@@ -6,7 +6,7 @@ assign := fn (node := &mut dyad ?, type := @dyad ?, value := @void ?) -> void ( 
 assign(declare(&mut logos, «=»), ?, ?)
 assign(declare(&mut logos, «:=»), ?, ?)
 assign(declare(&mut logos, «rational_number»), type, ?)
-assign(declare(&mut logos, «[0-9]+(?:\.[0-9]+)?»), rational_number, ?)   # unanchored: the lexer longest-matches a prefix of the remaining input, so no ^…$. unsigned: the literal never carries a sign; a negation before a literal folds into it at parse. - spells two identities, told apart where it stands: negation where no value stands to its left (-5, (-m), [-1], x=-1) or a space stands before it and none after (i32 -m), else subtraction (a-1, a - 1, a- 1), so a-1 never lexes as a then -1 (›`-` negates where a space stands before it and none after, or no value stands to its left; any other `-` subtracts‹)
+assign(declare(&mut logos, «[0-9]+(?:\.[0-9]+)?»), rational_number, ?)   # unanchored: the lexer longest-matches a prefix of the remaining input, so no ^…$. unsigned: the literal never carries a sign; a negation before a literal folds into it at parse. - spells two identities, told apart where it stands: negation where no value stands to its left (-5, (-m), [-1], x=-1) or a space stands before it and none after (1 -m, two values side by side), else subtraction (a-1, a - 1, a- 1), so a-1 never lexes as a then -1 (›`-` negates where a space stands before it and none after, or no value stands to its left; any other `-` subtracts‹)
 
 parsing_tape := type (
     # the working frontier: Logic Graph with a string extension (DESIGN ›Source becomes runnable‹, ›The scope's
@@ -63,22 +63,23 @@ mut := type (
     )
 )
 
-p1 := conjecture ( a + a -> 2 * a ) where ( a.type is number )         # value rule: licenses rewriting a+a into 2*a; no proof = an assumption where cited, an axiom where a scope registers it
-p2 := conjecture ( a + a == 2 * a -> true ) where ( a.type is number ) # truth rule: the primitive form, states any proposition
-p3 := conjecture ( a / a -> 1 ) where ( a.type is number and a != 0 )   # with a premise: where is one boolean, a hole's type a premise like any other
-p4 := conjecture ( (a + a) / a -> 2 ) where ( a.type is number and a != 0 ) proof (
-    (a + a) / a
-    -> p1(a + a) / a                # the derivation is a chain of -> steps, each call written where it applies
-    -> mul_div_assoc((2 * a) / a)
-    -> 2 * p3(a / a)                # p3's premise a != 0 is p4's own
-    -> mul_one(2 * 1)
-    -> 2
+double := conjecture ( a := dyad, (a.type is number) implies a + a == 2 * a )   # no proof = an assumption where cited, an axiom where a scope registers it
+div_self := conjecture (                                # on as many lines as it needs: the holes first, each declared, then the statement
+    a := dyad
+    (a.type is number) and a != 0 implies a / a == 1   # the premise is the left side of the top implies; a conjecture has no where
 )
-p5 := conjecture ( x <= x ^ 2 + 1 -> true ) where ( x.type is number ) proof (   # a boolean mapping is goal reduction: each line is implied by the next, down to true (ruled 8 September 2026)
-    x <= x ^ 2 + 1
-    -> sub_lhs(0 <= x ^ 2 - x + 1)          # an iff rule over the inequality
-    -> 0 <= complete_square((x - 1/2) ^ 2 + 3/4)   # a value rewrite inside the line, == on the subterm
-    -> nonneg_plus_pos(true)                # a rule whose right side is true
+p4 := conjecture ( a := dyad, (a.type is number) and a != 0 implies (a + a) / a == 2 ) proof (
+    (a + a) / a
+    by double        == (2 * a) / a   # by names the conjecture; the checker finds where it applies, and which way
+    by mul_div_assoc == 2 * (a / a)
+    by div_self      == 2 * 1         # div_self's premise a != 0 is p4's own
+    by mul_one       == 2
+)
+p5 := conjecture ( x := dyad, (x.type is number) implies x <= x ^ 2 + 1 ) proof (   # a chain ending at true: each step holds both ways
+    (x <= x ^ 2 + 1)
+    by sub_lhs         == (0 <= x ^ 2 - x + 1)
+    by complete_square == (0 <= (x - 1/2) ^ 2 + 3/4)
+    by nonneg_plus_pos == true
 )
 
 @ := type ?

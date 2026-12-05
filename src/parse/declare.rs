@@ -7,6 +7,18 @@
 use super::*;
 use crate::dyad;
 use crate::identities::drop_model::{teardown_of, teardown_of_type, ExitItem, Teardown};
+use crate::identities::gate::Gates;
+
+/// What follows a member in a path, which decides whether the path reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Next {
+    /// `=`: the path is written.
+    Write,
+    /// `.` and another member; `checked_after` where that step checks the path again.
+    Dot { checked_after: bool },
+    /// Anything else: the place is read.
+    Read,
+}
 
 impl<'a> Parser<'a> {
     /// A write into a name is granted by its own binding, and into a place reached by a path by
@@ -16,7 +28,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn check_write(&self, target: &Cell) -> Result<(), ParseError> {
         use crate::identities::read::{place_of, Place};
         use crate::identities::this;
-        let node = target.dyad;
+        let node = target.value(self.types);
         // SAFETY: `target` holds a reduced dyad from the store and a null or `array` path; a
         // fill's binding and an `x:f` read's are binding dyads.
         unsafe {
@@ -54,7 +66,9 @@ impl<'a> Parser<'a> {
         let mut at = node;
         while !at.is_null() {
             if dyad::ty(at) == types.deref_ {
-                if pointer::writes_through(types, at) {
+                let into_result = crate::identities::union::member_of_place(types, at)
+                    .is_some_and(|place| self.is_result_place(place));
+                if into_result || pointer::writes_through(types, at) {
                     return Ok(());
                 }
                 return Err(ParseError::PointeeNotMutable);
@@ -93,10 +107,7 @@ impl<'a> Parser<'a> {
         value: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         let types = self.types;
-        if place.is_null()
-            || dyad::ty(place) != types.binding_
-            || !Binding::read(place).typed_at_run
-        {
+        if !crate::binding::typed_at_run(types, place) {
             return Ok(value);
         }
         let held = self.settled_type(place);
@@ -117,7 +128,7 @@ impl<'a> Parser<'a> {
             if !cell.path.is_null() {
                 return crate::identities::array::items(cell.path).to_vec();
             }
-            let node = cell.dyad;
+            let node = cell.value(self.types);
             if node.is_null()
                 || !this::is_field_read(self.types, node)
                 || this::is_fill(self.types, node)
@@ -138,6 +149,25 @@ impl<'a> Parser<'a> {
     }
 
     fn check_gates(&self, path: &[DyadPtr]) -> Result<(), ParseError> {
+        // The body writes its own result, and a member of a `T!` one, which no caller may, but
+        // not its tag (›A scope's value is what it evaluates to, and `return` is an optional early
+        // exit from the enclosing function‹ [[R207]]); what lies inside grants as it does anywhere.
+        let path = match path {
+            [place, rest @ ..] if self.is_result_place(*place) => {
+                use crate::identities::union;
+                // SAFETY: a result place is a binding dyad laid out with its type.
+                let ty = unsafe { Binding::read(*place).dyad };
+                // SAFETY: `ty` is a union type where `is_union` holds.
+                let member = |line: &DyadPtr| unsafe {
+                    union::is_union(self.types, ty) && union::member_bindings(ty).contains(line)
+                };
+                match rest {
+                    [line, inside @ ..] if member(line) => inside,
+                    _ => rest,
+                }
+            }
+            _ => path,
+        };
         for &binding in path {
             // SAFETY: the path holds binding dyads from the store.
             unsafe {
@@ -150,7 +180,8 @@ impl<'a> Parser<'a> {
     }
 
     /// A `static` function that writes a field of its value meets the gates `receiver.f = …`
-    /// would (DESIGN ›There is no `this`‹).
+    /// would (›A `static` function writes the value it is called on, and respects `mut`‹
+    /// [[R239]]).
     ///
     /// # Safety
     /// `member` must be a reduced dyad from the store.
@@ -169,7 +200,7 @@ impl<'a> Parser<'a> {
         } else if !self.cx.member_root.is_null() {
             self.check_gates(&[self.cx.member_root])?;
         }
-        self.check_through_pointer(receiver.dyad)
+        self.check_through_pointer(receiver.value(self.types))
     }
 
     /// `=` over a field of the value a `static` function is reading.
@@ -228,11 +259,64 @@ impl<'a> Parser<'a> {
         let binding = self.mint_binding(identity, scope, spelling.as_bytes());
         // SAFETY: `binding` was minted by `Binding::alloc` just above.
         unsafe { Binding::set_pattern(binding, pattern) };
+        if self.in_type_body_lines() {
+            return self.declare_member(scope, spelling, binding, at);
+        }
         self.enter_binding(spelling, binding, at)
     }
 
-    /// Enter a minted binding under its spelling in the open scope; a failure is reported
-    /// at `at`.
+    /// The line being read is one of a type body's own, whose names are its `static` members.
+    pub(super) fn in_type_body_lines(&self) -> bool {
+        self.cx.definitions.last().is_some_and(|def| self.cx.scopes.current() == Some(def.scope))
+    }
+
+    /// `binding`, a member of the type `scope` is a scope of, entered under `spelling` there and
+    /// checked against its siblings alone: in a type body, every member its fields' scope and its
+    /// own scope hold, which are one scope's declarations (›Name resolution: a bare name is the
+    /// innermost declaration of its spelling, each leading dot skips one more outward, and a
+    /// spelling is declared again only in another scope‹ [[R335]]). A failure is reported at `at`.
+    pub(super) fn declare_member(
+        &mut self,
+        scope: DyadPtr,
+        spelling: &str,
+        binding: DyadPtr,
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
+        let siblings = match self.cx.definitions.last() {
+            Some(def) if def.block.0 == scope || def.scope == scope => vec![def.block.0, def.scope],
+            _ => vec![scope],
+        };
+        self.declare_into(spelling, binding, scope, &siblings, at)
+    }
+
+    /// [`ScopeStack::declare_in`], refused also below a use in `scope` that read the spelling
+    /// further out (stand-in for #356); a failure is reported at `at`.
+    fn declare_into(
+        &mut self,
+        spelling: &str,
+        binding: DyadPtr,
+        scope: DyadPtr,
+        siblings: &[DyadPtr],
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
+        let scopes = &mut self.cx.scopes;
+        // SAFETY: the caller hands a binding dyad from the store.
+        let declared = unsafe {
+            if scopes.read_above(self.trie, spelling, binding, scope, siblings, at) {
+                Err(ResolveError::ReadAbove(spelling.to_string()))
+            } else {
+                scopes.declare_in(self.trie, spelling, binding, scope, siblings)
+            }
+        };
+        if let Err(e) = declared {
+            self.cx.pos = at;
+            return Err(ParseError::Resolve(e));
+        }
+        Ok(binding)
+    }
+
+    /// Enter a minted binding under its spelling in the open scope, refused where the spelling is
+    /// live in one of [`Self::declaring_scopes`]. A failure is reported at `at`.
     pub(crate) fn enter_binding(
         &mut self,
         spelling: &str,
@@ -240,23 +324,22 @@ impl<'a> Parser<'a> {
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
         let scope = self.cx.scopes.current().expect("declare needs an open scope");
-        self.enter_binding_in(scope, spelling, binding, at)
+        let siblings = self.declaring_scopes();
+        self.declare_into(spelling, binding, scope, &siblings, at)
     }
 
-    /// `enter_binding` into `scope`, an open scope that need not be the innermost.
-    pub(super) fn enter_binding_in(
-        &mut self,
-        scope: DyadPtr,
-        spelling: &str,
-        binding: DyadPtr,
-        at: usize,
-    ) -> Result<DyadPtr, ParseError> {
-        // SAFETY: the caller hands a binding dyad from the store.
-        if let Err(e) = unsafe { self.cx.scopes.declare_in(self.trie, spelling, binding, scope) } {
-            self.cx.pos = at;
-            return Err(ParseError::Resolve(e));
-        }
-        Ok(binding)
+    /// The scopes a name declared here meets: the open scope, and where that is a function's body,
+    /// its parameters, as one scope with them: stand-in for Question 387.
+    pub(crate) fn declaring_scopes(&self) -> Vec<DyadPtr> {
+        let scopes = &self.cx.scopes;
+        let scope = scopes.current().expect("declare needs an open scope");
+        let params = self
+            .cx
+            .frames
+            .last()
+            .filter(|f| scopes.depth() == f.below + 2)
+            .and_then(|f| scopes.open.get(f.below).copied());
+        std::iter::once(scope).chain(params).collect()
     }
 
     /// Checked against its siblings alone; a failure is reported at `at`.
@@ -269,7 +352,7 @@ impl<'a> Parser<'a> {
         let scope = self.cx.scopes.current().expect("declare needs an open scope");
         let binding = self.mint_binding(identity, scope, name.as_bytes());
         // SAFETY: `binding` was minted by `Binding::alloc` just above.
-        if let Err(e) = unsafe { self.cx.scopes.declare_field(self.trie, name, binding) } {
+        if let Err(e) = unsafe { self.cx.scopes.declare(self.trie, name, binding) } {
             self.cx.pos = at;
             return Err(ParseError::Resolve(e));
         }
@@ -473,20 +556,30 @@ impl<'a> Parser<'a> {
     /// `ended.binding` must be a name's binding dyad and `ended.path` field bindings; `node` a
     /// `move` or `free` node over the path's place.
     unsafe fn end_path(&mut self, ended: Ended, node: DyadPtr) {
-        let name = Binding::read(ended.binding);
         let mut path = ended.binding;
         for &field in &ended.path {
-            let identity = Binding::read(field).dyad;
-            let mut below = Binding::path(path, identity);
-            if below.is_null() {
-                let spelled = format!("{}.{}", Binding::spelling(path), Binding::spelling(field));
-                below = self.mint_binding(identity, name.scope, spelled.as_bytes());
-                Binding::set_start(below, name.start);
-                Binding::add_path(self.rt.store, self.types.array_, path, below);
-            }
-            path = below;
+            path = self.path_below(ended.binding, path, field);
         }
         self.cx.scopes.mark_dead(path, node);
+    }
+
+    /// The path binding under `path`, the name `name` or a path binding under it, that ends at the
+    /// field binding `field`, made the first time a path reaches it.
+    ///
+    /// # Safety
+    /// `name` must be a name's binding dyad, `path` it or a path binding under it.
+    unsafe fn path_below(&mut self, name: DyadPtr, path: DyadPtr, field: DyadPtr) -> DyadPtr {
+        let identity = Binding::read(field).dyad;
+        let below = Binding::path(path, identity);
+        if !below.is_null() {
+            return below;
+        }
+        let name = Binding::read(name);
+        let spelled = format!("{}.{}", Binding::spelling(path), Binding::spelling(field));
+        let below = self.mint_binding(identity, name.scope, spelled.as_bytes());
+        Binding::set_start(below, name.start);
+        Binding::add_path(self.rt.store, self.types.array_, path, below);
+        below
     }
 
     /// The path binding a field path `lhs` from the name `root` reaches under its entry, null
@@ -550,6 +643,9 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         self.cx.pos = at;
+        if self.is_result_place(binding) {
+            return Err(ParseError::ResultUnwritten);
+        }
         // SAFETY: as above.
         Err(ParseError::Unwritten(Box::new(unsafe { Binding::spelling(binding) })))
     }
@@ -570,8 +666,12 @@ impl<'a> Parser<'a> {
         }
         let Some((start, len)) = self.lex_spelling() else { return Ok(()) };
         let source = self.cx.source;
-        let next = self.next_identity();
-        let (writes, dotted) = (next == Some(self.types.assign), next == Some(self.types.dot_));
+        // No later step of a held line is checked where it is written, so this one checks for them.
+        let next = match self.next_identity() {
+            Some(id) if id == self.types.assign => Next::Write,
+            Some(id) if id == self.types.dot_ => Next::Dot { checked_after: false },
+            _ => Next::Read,
+        };
         // SAFETY: `binding` is a binding dyad from the store, which `.` reads as its own place.
         unsafe {
             self.check_name_field(
@@ -579,8 +679,8 @@ impl<'a> Parser<'a> {
                 std::ptr::null_mut(),
                 binding,
                 &source[start..start + len],
-                writes,
-                dotted,
+                next,
+                std::ptr::null_mut(),
             )
         }
         .map(|_| ())
@@ -603,7 +703,14 @@ impl<'a> Parser<'a> {
             }
         }
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
-        self.cx.last_write = LastWrite { node, scope, place: place.dyad, fill: place.target };
+        // A path is the place's when every step of it was a member by name, from a name.
+        // SAFETY: a cell's path is null or an `array` node.
+        let from_name = !place.root.is_null()
+            && !place.path.is_null()
+            && unsafe { crate::identities::array::items(place.path) }.first() == Some(&place.root);
+        let path = if from_name { place.path } else { std::ptr::null_mut() };
+        self.cx.last_write =
+            LastWrite { node, scope, place: place.value(self.types), fill: place.target, path };
     }
 
     /// The type a check has narrowed the cell, line or field to, the innermost check first.
@@ -651,42 +758,120 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `item` must be a reduced dyad from the store.
     pub unsafe fn fill_if_sibling_write(&mut self, item: DyadPtr) {
-        let LastWrite { node, scope, place, fill } = self.cx.last_write;
+        let LastWrite { node, scope, place, fill, path } = self.cx.last_write;
         if item.is_null() || item != node {
             return;
         }
-        if !fill.0.is_null() {
-            let (binding, field) = fill;
-            let rec = Binding::read(binding);
-            if rec.scope != scope || rec.unwritten.is_null() {
-                return;
-            }
-            // A union is one place: a write of any member fills it.
-            let whole = crate::identities::union::is_union(self.types, Binding::read(field).frame);
-            let field = Binding::read(field).dyad;
-            let left: Vec<DyadPtr> = crate::identities::array::items(rec.unwritten)
-                .iter()
-                .copied()
-                .filter(|&f| !whole && f != field)
-                .collect();
-            if left.is_empty() {
-                Binding::set_unwritten(binding, std::ptr::null_mut());
-                Binding::set_unread(binding, false);
-            } else {
-                let arr = crate::identities::array::build(self.rt.store, self.types.array_, &left);
-                Binding::set_unwritten(binding, arr);
+        let (name, fields) = if path.is_null() {
+            (fill.0, vec![fill.1])
+        } else {
+            let path = crate::identities::array::items(path);
+            (path[0], path[1..].to_vec())
+        };
+        if !name.is_null() {
+            if self.fills_from(name, scope) {
+                self.fill_path(name, &fields);
             }
             return;
         }
         if place.is_null()
             || dyad::ty(place) != self.types.binding_
             || !Binding::read(place).unread
-            || Binding::read(place).scope != scope
+            || !self.fills_from(place, scope)
         {
             return;
         }
         Binding::set_unread(place, false);
         Binding::set_unwritten(place, std::ptr::null_mut());
+    }
+
+    /// Whether a statement written in `scope` fills `binding`: one of the block that declared it
+    /// does. Every copy of a file's name shares its record's mark, so only the outermost open
+    /// scope that holds a copy of it fills it: stand-in for #692.
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store.
+    unsafe fn fills_from(&self, binding: DyadPtr, scope: DyadPtr) -> bool {
+        if Binding::read(binding).scope != scope {
+            return false;
+        }
+        let Some(depth) = self.cx.scopes.position(scope) else { return true };
+        if !self.imports.is_file_name(self.types, binding) {
+            return true;
+        }
+        let origin = Binding::origin_of(binding);
+        let key = Binding::read(binding).key(&Binding::spelling(binding));
+        let outer = |r: DyadPtr| {
+            Binding::origin_of(r) == origin
+                && self.cx.scopes.position(Binding::read(r).scope).is_some_and(|at| at < depth)
+        };
+        !self.trie.bindings_for_key(&key).is_some_and(|copies| copies.iter().any(|&r| outer(r)))
+    }
+
+    /// A sibling write of the place the field bindings `fields` reach from the name `name`: each
+    /// place along it still unwritten under the one above is tracked by its own path binding, its
+    /// type's fields unwritten from the first write into it; the last field is filled, and each
+    /// place it completes is filled in the place above it (›A value of several fields is filled
+    /// one field at a time‹ [[R105]]). A place already written is left as it is.
+    ///
+    /// # Safety
+    /// `name` must be a name's binding dyad; `fields` field bindings along its value.
+    unsafe fn fill_path(&mut self, name: DyadPtr, fields: &[DyadPtr]) {
+        let Some((&last, through)) = fields.split_last() else { return };
+        let mut places = vec![name];
+        for &field in through {
+            let place = *places.last().expect("starts with the name");
+            let identity = Binding::read(field).dyad;
+            let unwritten = Binding::read(place).unwritten;
+            if unwritten.is_null()
+                || !crate::identities::array::items(unwritten).contains(&identity)
+            {
+                return;
+            }
+            let below = self.path_below(name, place, field);
+            if Binding::read(below).unwritten.is_null() {
+                let ty = crate::identities::hole::type_in(identity);
+                if !crate::identities::meta::is_record_type(ty) {
+                    return;
+                }
+                self.leave_fields_unwritten(below, ty, false);
+            }
+            places.push(below);
+        }
+        for (&place, &field) in
+            places.iter().rev().zip(std::iter::once(&last).chain(through.iter().rev()))
+        {
+            if !self.fill_field(place, field) {
+                return;
+            }
+        }
+    }
+
+    /// Fills the field `field` of the place `place` tracks, or every field of a union, which is one
+    /// place: a write of any member fills it. Whether the place is now written whole.
+    ///
+    /// # Safety
+    /// `place` must be a binding dyad from the store, `field` a field binding of its value.
+    unsafe fn fill_field(&mut self, place: DyadPtr, field: DyadPtr) -> bool {
+        let unwritten = Binding::read(place).unwritten;
+        if unwritten.is_null() {
+            return true;
+        }
+        let whole = crate::identities::union::is_union(self.types, Binding::read(field).frame);
+        let identity = Binding::read(field).dyad;
+        let left: Vec<DyadPtr> = crate::identities::array::items(unwritten)
+            .iter()
+            .copied()
+            .filter(|&f| !whole && f != identity)
+            .collect();
+        if left.is_empty() {
+            Binding::set_unwritten(place, std::ptr::null_mut());
+            Binding::set_unread(place, false);
+            return true;
+        }
+        let arr = crate::identities::array::build(self.rt.store, self.types.array_, &left);
+        Binding::set_unwritten(place, arr);
+        false
     }
 
     /// `v := T ?` of a type with fields: each field waits for its own write, those with a
@@ -709,29 +894,29 @@ impl<'a> Parser<'a> {
         Binding::set_unwritten(binding, arr);
     }
 
-    /// `v.f` where `v` is a name, `root`, or a field path from the name `chain`: the name and
-    /// the field's binding it reaches when `v` is a name, nulls otherwise. A read of a field
-    /// `v := T ?` left unwritten is refused, a write let through. Where a path under `v` ended,
-    /// `v.f` is refused if `f`'s did, and so is `v.f` read whole, with no `.` after it
-    /// (`dotted`), if a path under it did; a member that is no field, which takes `v` whole, is
-    /// refused too.
+    /// `v.f` where `v` is a name, `root`, or a field path from the name `chain`, `left_path` the
+    /// bindings it was reached by, the name first: the name and the field's binding it reaches
+    /// when `v` is a name, nulls otherwise. A read of a field still unwritten is refused at the
+    /// path's last step, a write let through: no step of a write path is a read (›A value of
+    /// several fields is filled one field at a time‹ [[R105]]). Where a path under `v` ended, `v.f`
+    /// is refused if `f`'s did, and so is `v.f` read whole, with no `.` after it, if a path under
+    /// it did; a member that is no field, which takes `v` whole, is refused too.
     ///
     /// # Safety
-    /// `root` and `chain` must be null or binding dyads from the store; `lhs` a reduced dyad.
+    /// `root` and `chain` must be null or binding dyads from the store; `lhs` a reduced dyad;
+    /// `left_path` null or an `array` of binding dyads.
     pub(super) unsafe fn check_name_field(
         &self,
         root: DyadPtr,
         chain: DyadPtr,
         lhs: DyadPtr,
         name: &str,
-        writes: bool,
-        dotted: bool,
+        next: Next,
+        left_path: DyadPtr,
     ) -> Result<(DyadPtr, DyadPtr), ParseError> {
+        let dotted = matches!(next, Next::Dot { .. });
         let none = (std::ptr::null_mut(), std::ptr::null_mut());
         let parent = if root.is_null() { self.reached_path(lhs, chain) } else { root };
-        if parent.is_null() {
-            return Ok(none);
-        }
         let t = if root.is_null() {
             crate::identities::read::output_type(self.types, lhs)
         } else {
@@ -746,7 +931,7 @@ impl<'a> Parser<'a> {
                 crate::identities::array::items(crate::identities::meta::record_fields_of(t));
             scope.resolve(self.trie, name).ok().filter(|r| fields.contains(&r.identity))
         };
-        if Binding::has_ended_path(parent) {
+        if !parent.is_null() && Binding::has_ended_path(parent) {
             let dead = match &field {
                 None => Some(Binding::spelling(parent)),
                 Some(r) => {
@@ -761,20 +946,68 @@ impl<'a> Parser<'a> {
                 return Err(ParseError::Resolve(ResolveError::Dead(dead)));
             }
         }
-        let Some(field) = field.filter(|_| !root.is_null()) else {
-            return Ok(none);
+        // The name the path starts at and the fields it steps through, this one last; a member
+        // that is no field takes the place before it whole.
+        let mut fields = Vec::new();
+        let from = if root.is_null() {
+            let before = if left_path.is_null() {
+                &[][..]
+            } else {
+                crate::identities::array::items(left_path)
+            };
+            match before.split_first() {
+                Some((&first, rest)) if !chain.is_null() && first == chain => {
+                    fields.extend_from_slice(rest);
+                    chain
+                }
+                _ => std::ptr::null_mut(),
+            }
+        } else {
+            root
         };
-        let unwritten = Binding::read(root).unwritten;
-        if !writes
-            && !unwritten.is_null()
-            && crate::identities::array::items(unwritten).contains(&field.identity)
-        {
-            return Err(ParseError::Unwritten(Box::new(format!(
-                "{}.{name}",
-                Binding::spelling(root)
-            ))));
+        fields.extend(field.as_ref().map(|f| f.binding));
+        let reads = match (&field, next) {
+            (None, _) | (Some(_), Next::Read) => true,
+            (Some(_), Next::Write) => false,
+            (Some(_), Next::Dot { checked_after }) => !checked_after,
+        };
+        if reads && !from.is_null() && !fields.is_empty() {
+            if let Some(path) = self.unwritten_along(from, &fields) {
+                return Err(ParseError::Unwritten(Box::new(path)));
+            }
         }
-        Ok((root, field.binding))
+        match field.filter(|_| !root.is_null()) {
+            Some(field) => Ok((root, field.binding)),
+            None => Ok(none),
+        }
+    }
+
+    /// The first place along the path from the name `from` through the field bindings `fields`
+    /// that sibling writes have not filled, spelled `v.a.b`: one still unwritten under the place
+    /// above it, or the last, written only in part; `None` where the path reaches written bytes.
+    ///
+    /// # Safety
+    /// `from` must be a binding dyad from the store, `fields` field bindings along its value.
+    unsafe fn unwritten_along(&self, from: DyadPtr, fields: &[DyadPtr]) -> Option<String> {
+        let mut place = from;
+        let mut spelled = Binding::spelling(from);
+        for &field in fields {
+            let identity = Binding::read(field).dyad;
+            let unwritten = Binding::read(place).unwritten;
+            if unwritten.is_null()
+                || !crate::identities::array::items(unwritten).contains(&identity)
+            {
+                return None;
+            }
+            spelled.push('.');
+            spelled.push_str(&Binding::spelling(field));
+            let below = Binding::path(place, identity);
+            if below.is_null() || Binding::read(below).unwritten.is_null() {
+                return Some(spelled);
+            }
+            place = below;
+        }
+        Some(spelled)
     }
 
     /// `name := value`, or `name := static value`: one place for every context
@@ -786,12 +1019,7 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         // A type body's member is made as its line is read, with the type.
-        let member = self
-            .cx
-            .definitions
-            .last()
-            .is_some_and(|def| self.cx.scopes.current() == Some(def.scope));
-        if member || !self.static_ahead() {
+        if self.in_type_body_lines() || !self.static_ahead() {
             return self.declare_here(tape);
         }
         let before = self.line_made();
@@ -799,7 +1027,7 @@ impl<'a> Parser<'a> {
         if !matches!(built?, Constructed::Placed) {
             return Ok(Constructed::Decline);
         }
-        let node = tape.at(0).expect("the declaration was just placed").dyad;
+        let node = tape.at(0).expect("the declaration was just placed").value(self.types);
         self.drain()?;
         let plan = self.take_made_since(&before);
         let depth = self.cx.open.len() - 1;
@@ -808,8 +1036,14 @@ impl<'a> Parser<'a> {
         // is a binding dyad from the store.
         unsafe {
             self.run_held(depth, node, &plan, |p| p.run_on_pass(node).map_err(ParseError::Run))?;
-            let named = self.types.through(crate::identities::declare::binding_of(node));
+            let binding = crate::identities::declare::binding_of(node);
+            let named = self.types.through(binding);
             crate::identities::declare::set_declared(node, named);
+            if crate::identities::gate::name_has(self.types, binding, self.types.mut_) {
+                for frame in &mut self.cx.frames {
+                    frame.statics.push(binding);
+                }
+            }
         }
         self.rt.stack_release(mark);
         Ok(Constructed::Placed)
@@ -850,18 +1084,98 @@ impl<'a> Parser<'a> {
         binding
     }
 
+    /// The result place of the function being read, the word `return` at `at` read as a name
+    /// (›A scope's value is what it evaluates to, and `return` is an optional early exit from the
+    /// enclosing function‹ [[R207]]): a place of its result type in its call frame, declared the
+    /// first time the body reads it, unwritten until a write fills it, and held by the body, so
+    /// a `return X` or a raise after a write ends what it holds.
+    pub(super) fn result_place(&mut self, at: usize) -> Result<DyadPtr, ParseError> {
+        match self.receiver() {
+            Receiver::CommandLine => {
+                return Err(self.fail_at(at, ParseError::ReturnOutsideFunction))
+            }
+            Receiver::Deferred => return Err(self.fail_at(at, ParseError::ReturnInDefer)),
+            Receiver::Caller { .. } | Receiver::Nobody => {}
+        }
+        let depth = self.cx.frames.len();
+        if self.cx.once_at == Some(depth) {
+            return Err(self.fail_at(at, ParseError::OnceReadsUnmade));
+        }
+        // A line held for the run is read over stand-ins for the frames open where it was written.
+        if depth <= self.cx.held_depth {
+            return Err(self.fail_at(at, ParseError::ResultPlaceInHeldLine));
+        }
+        let types = self.types;
+        let frame = self.cx.frames.last_mut().expect("a caller is a function's");
+        if frame.slot_body {
+            return Err(self.fail_at(at, ParseError::ResultPlaceInSlot));
+        }
+        // SAFETY: an open frame is a `fn` node, its signature written before its body parses.
+        let output = unsafe { *(dyad::value(frame.frame) as *const DyadPtr).add(super::FN_OUTPUT) };
+        if output == types.void_ {
+            return Err(self.fail_at(at, ParseError::ResultPlaceOfVoid));
+        }
+        // SAFETY: a function's result is a type node from the store.
+        if unsafe { crate::identities::meta::is_node_valued(output, types.fn_type) } {
+            return Err(self.fail_at(at, ParseError::ResultPlaceOfNode));
+        }
+        if !frame.result.is_null() {
+            let place = frame.result;
+            // SAFETY: a result place is a binding dyad from the store.
+            if unsafe { Binding::read(place) }.is_dead() {
+                let dead = ResolveError::Dead("return".into());
+                return Err(self.fail_at(at, ParseError::Resolve(dead)));
+            }
+            return Ok(place);
+        }
+        let body = frame.open_below;
+        let scope = self.cx.open[body].scope.expect("a function body is a block");
+        let binding = self.mint_binding(output, scope, b"return");
+        // SAFETY: `output` is the function's result type, a type node from the store, and
+        // `binding` the binding just minted.
+        unsafe {
+            let width = crate::identities::by_copy::place_width(types, output);
+            let frame = self.cx.frames.last_mut().expect("read above");
+            Binding::lay_out(binding, output, frame.frame, frame.size);
+            frame.size += width;
+            frame.result = binding;
+            Binding::set_unread(binding, true);
+            if crate::identities::meta::is_record_type(output) {
+                self.leave_fields_unwritten(binding, output, false);
+            }
+            let ends = teardown_of_type(types, output);
+            if ends != Teardown::Nothing {
+                if ends.of_record() {
+                    Binding::set_holds(binding);
+                }
+                // The frame starts zeroed, whose end runs nothing, so it is held from this line on.
+                let open = &mut self.cx.open[body];
+                open.exit.push(ExitItem { what: binding, from: open.lines, end: None });
+            }
+        }
+        Ok(binding)
+    }
+
+    /// Whether the lexed `cell` is the word `return` read as a name, the result place: a read
+    /// `.` or `holds`, or a write `=`, stands after it, where `return X` would take a value.
+    pub(super) fn reads_result_place(&mut self, cell: &Cell) -> bool {
+        let types = self.types;
+        self.cell_identity(cell) == types.return_
+            && matches!(self.next_identity(),
+                Some(id) if id == types.dot_ || id == types.union.holds || id == types.assign)
+    }
+
+    /// Whether `binding` is the result place of a function being read.
+    pub(super) fn is_result_place(&self, binding: DyadPtr) -> bool {
+        !binding.is_null() && self.cx.frames.iter().any(|f| f.result == binding)
+    }
+
     /// The gates of the value the name `binding` took, written before it, are the gates of the
     /// name's type (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹
     /// [[R381]]).
-    pub(super) fn gate_name(&mut self, binding: DyadPtr, mint: DyadPtr) {
-        use crate::identities::gate::{add_to_name, words_of};
-        // SAFETY: a cell's gates are null or a gate mint, and `binding` is a binding dyad from
-        // the store.
-        unsafe {
-            for gate in words_of(mint) {
-                add_to_name(self.rt.store, self.types, binding, gate);
-            }
-        }
+    pub(super) fn gate_name(&mut self, binding: DyadPtr, gates: Gates) {
+        // SAFETY: `binding` is a binding dyad from the store.
+        unsafe { crate::identities::gate::add_to_name(self.rt.store, self.types, binding, gates) }
     }
 
     /// Whether the cell at the center is the first of the value being read, only gate words
@@ -875,6 +1189,12 @@ impl<'a> Parser<'a> {
             k -= 1;
         }
         true
+    }
+
+    /// Whether `cell` is the `:=` written where it stands, pointing at the spelling's own binding,
+    /// as opposed to a name or a value that holds `:=`, `b:start.type` read off a declaration.
+    pub(super) fn is_written_declare(&self, cell: &Cell) -> bool {
+        cell.binding(self.types) == self.types.declare_binding
     }
 
     /// The gate words that open the value at the cursor, as written, and where they end; nothing
@@ -905,24 +1225,25 @@ impl<'a> Parser<'a> {
     }
 
     /// The value of the `:=` at the cursor where it waits for the run, held from after the gate
-    /// words that open it, which gate the place the run fills, and whether it is a place with
-    /// no value; `None`, the cursor where it was, for a value parsed here.
-    fn waiting_gated(&mut self) -> Result<Option<(Cell, bool)>, ParseError> {
+    /// words that open it, whether it is a place with no value, and the gates of those words,
+    /// which gate the place the run fills; `None`, the cursor where it was, for a value parsed
+    /// here.
+    fn waiting_gated(&mut self) -> Result<Option<(Cell, bool, Gates)>, ParseError> {
         let at = self.cx.pos;
         let (words, after) = self.gates_ahead();
         self.cx.pos = after;
-        let Some((mut held, hole)) = self.waiting_value()? else {
+        let Some((held, hole)) = self.waiting_value()? else {
             self.cx.pos = at;
             return Ok(None);
         };
+        let mut gates = Gates::NONE;
         for gate in words {
-            // SAFETY: a cell's gates are null or a gate mint, and `gate` is a gate word.
-            let joined = unsafe {
-                crate::identities::gate::joined(self.rt.store, self.types, held.gates, gate)
-            };
-            held.gates = joined.ok_or_else(|| self.fail_at(at, ParseError::DoubleGate))?;
+            // SAFETY: `gate` is a gate word.
+            let joined =
+                unsafe { crate::identities::gate::joined(self.rt.store, self.types, gates, gate) };
+            gates = joined.ok_or_else(|| self.fail_at(at, ParseError::DoubleGate))?;
         }
-        Ok(Some((held, hole)))
+        Ok(Some((held, hole, gates)))
     }
 
     /// A word that gates the value to its right.
@@ -934,23 +1255,29 @@ impl<'a> Parser<'a> {
     /// value's node once it exists (a `fn` publishes it before its body). Legal only
     /// opening its expression; anywhere else it declines.
     fn declare_here(&mut self, tape: &mut ParsingTape) -> Result<Constructed, ParseError> {
-        // The name is the cell to the left: a spelling, the node `regex «…»` placed, whose
-        // text is a pattern, or the node `lex «…»` placed, whose whole text is one spelling
-        // (DESIGN ›A pattern identity is declared `regex «…» := type (…)`‹); anything else
-        // declines.
+        // The name is the cell to the left: a word or a fresh spelling, the node `regex «…»`
+        // placed, whose text is a pattern, or the node `lex «…»` placed, whose whole text is one
+        // spelling (›A pattern identity is declared `regex «…» := type (…)`‹ [[R256]]); any
+        // other node declines, and any other spelling is refused.
         let Some(tok) = tape.at(-1).copied() else {
             return Ok(Constructed::Decline);
         };
-        // Copied out: the cell's text is independent of the `&mut self` the
-        // declaration and value parse need.
+        // Only the `:=` written here declares. A value that gives `:=`, `void == b:start.type`,
+        // wakes this parse where it stands and is declined, and a declined node stands as its
+        // own value (›A constructor's outcome is read off its own node; no holding, no
+        // re-invocation‹ [[R261]]).
+        if !tape.at(0).is_some_and(|c| self.is_written_declare(c)) {
+            return Ok(Constructed::Decline);
+        }
         let (name, pattern): (String, bool) = if tok.constructed {
             // SAFETY: a constructed cell holds a node from the store; a `regex` node's value
             // is a text blob.
             let quoted = unsafe {
-                if dyad::ty(tok.dyad) == self.types.regex_ {
-                    Some((crate::identities::string::text(tok.dyad), true))
+                if dyad::ty(tok.value(self.types)) == self.types.regex_ {
+                    Some((crate::identities::string::text(tok.value(self.types)), true))
                 } else {
-                    crate::identities::lex::quoted(self.types, tok.dyad).map(|text| (text, false))
+                    crate::identities::lex::quoted(self.types, tok.value(self.types))
+                        .map(|text| (text, false))
                 }
             };
             let Some((text, pattern)) = quoted else {
@@ -958,50 +1285,90 @@ impl<'a> Parser<'a> {
             };
             (String::from_utf8_lossy(text).into_owned(), pattern)
         } else {
+            self.refuse_unnamed(tok.spelling(), tok.is_fresh(self.types), tok.start)?;
             (tok.spelling().to_string(), false)
         };
         if name.is_empty() {
             self.cx.pos = tok.start;
             return Err(ParseError::EmptySpelling);
         }
-        let name: &str = &name;
+        let node = self.declare_value(&name, pattern, tok.start)?;
+        tape.remove(-1); // the name token, consumed
+        tape.place(node);
+        Ok(Constructed::Placed)
+    }
+
+    /// A spelling written bare left of `:=`, at `at`, is a name: a word, or a spelling no
+    /// declaration has yet; an operator, a bracket or a leading dot is refused, since a spelling
+    /// of other characters is declared quoted, `lex «+» := …` (›A pattern identity is declared
+    /// `regex «…» := type (…)`‹ [[R256]]), and `.x` reads a declaration further out, which no
+    /// declaration makes.
+    pub(super) fn refuse_unnamed(
+        &mut self,
+        spelling: &str,
+        fresh: bool,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        let skips = spelling.starts_with('.');
+        if !skips && (fresh || crate::identities::fresh::is_word(spelling)) {
+            return Ok(());
+        }
+        self.cx.pos = at;
+        Err(ParseError::NotAName(Box::new(spelling.to_string())))
+    }
+
+    /// `name := value` read from after its `:=`, the name written at `at` as the spelling it
+    /// declares, or with `pattern` the pattern: the declaration's node.
+    pub(super) fn declare_value(
+        &mut self,
+        name: &str,
+        pattern: bool,
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
         // The binding is the name's home before its node exists (DESIGN ›An unknown spelling is
         // a node of type `unknown_name`; `:=` makes the binding, and the node comes with the
         // value‹ [[R251]]).
-        let declared = self.declare_spelling(name, pattern, std::ptr::null_mut(), tok.start);
+        let declared = self.declare_spelling(name, pattern, std::ptr::null_mut(), at);
         let binding = match declared {
             Ok(binding) => binding,
             Err(e) => {
                 // The stuck point is the name itself (it is what shadows).
-                self.cx.pos = tok.start;
+                self.cx.pos = at;
                 return Err(e);
             }
         };
         // A `fn` literal opening the value points the binding at its node before its body
         // parses; the binding is also the one a `lex_rank = …` line in the value writes.
         self.cx.pending_binding = binding;
-        self.cx.filling.push(binding);
-        self.cx.filling_at.push(self.cx.pos);
+        // SAFETY: `binding` is the binding `declare_spelling` just minted.
+        unsafe { self.cx.scopes.begin_building(binding, Some(self.cx.pos)) };
         let (mut typed_at_run, mut unwritten) = (false, false);
+        let mut held_gates = Gates::NONE;
         let value = self.waiting_gated().and_then(|held| match held {
-            Some((held, hole)) => {
-                (typed_at_run, unwritten) = (true, hole);
+            Some((held, hole, gates)) => {
+                (typed_at_run, unwritten, held_gates) = (true, hole, gates);
                 Ok(held)
             }
             None => self.parse_expression_cell(),
         });
-        self.cx.filling.pop();
-        self.cx.filling_at.pop();
-        self.cx.last_declared = binding;
+        self.cx.scopes.end_building();
         self.cx.pending_binding = std::ptr::null_mut();
         let cell = if typed_at_run { value? } else { self.declared_value(value?)? };
-        let value = cell.dyad;
         if self.is_bare_unknown(&cell) {
-            return Err(self.untyped(tok.start, false));
+            return Err(self.untyped(at, false));
         }
+        // The gates the value's own gate words wrote are the name's (›Gates are type nodes:
+        // `x := mut i32 5`; the record holds no gates‹ [[R381]]); the value lands without them.
+        // SAFETY: a parsed cell holds a reduced dyad from the store.
+        let (value, gates) =
+            unsafe { crate::identities::gate::value_parts(cell.value(self.types)) }
+                .unwrap_or((cell.value(self.types), held_gates));
+        // SAFETY: `gates` came from this store.
+        let written =
+            unsafe { crate::identities::gate::words_of(gates) }.contains(&self.types.mut_);
         // SAFETY: `binding` is the binding just declared; `value` a reduced dyad from the store.
-        let declared = unsafe { self.land_at_binding(binding, value, cell.hole) }?;
-        self.gate_name(binding, cell.gates);
+        let declared = unsafe { self.land_at_binding(binding, value, cell.hole, written) }?;
+        self.gate_name(binding, gates);
         // A place whose type its line gives when it runs keeps that type, which a write converts
         // into ([`Self::land_in_run_type`]); one laid out then holds no value until a write fills
         // it, as one declared `T ?` does.
@@ -1014,31 +1381,36 @@ impl<'a> Parser<'a> {
                 Binding::set_unread(binding, true);
             }
         }
-        let node =
-            crate::identities::declare::build(self.rt.store, self.types, binding, value, declared);
-        tape.remove(-1); // the name token, consumed
-        tape.place(node);
-        Ok(Constructed::Placed)
+        Ok(crate::identities::declare::build(self.rt.store, self.types, binding, value, declared))
     }
 
     /// What `:=` makes of its right side, read as a type and the value after it, for a name, a
-    /// field and a parameter alike (›`?` is one value, the unknown; `key := T ?` declares without
-    /// a value‹ [[R103]]): a type with nothing after it gives the place `T ?` makes of it, a type
-    /// a line computes too; a value stands as it is, the one `type` made of what stood after it
-    /// (`type i32`, `type (…)`) among them.
+    /// field and a parameter alike (›`?` is one value, the unknown; `key := T` declares without a
+    /// value, and `key := T ?` is refused‹ [[R103]]): a type with nothing after it gives the place
+    /// `T ?` makes of it, a type a line computes too; a value stands as it is, a type held as a
+    /// value among them ([`Cell::type_value`]: `type i32`, `type (…)`, `dyad (type i32)`, a
+    /// parse's own word whose cell its stamp of `type` or its write of `dyad (type X)` made one).
     pub(super) fn declared_value(&mut self, cell: Cell) -> Result<Cell, ParseError> {
+        use crate::identities::gate;
         if cell.hole || cell.type_value {
             return Ok(cell);
         }
-        let place = self.empty_place_of(cell.dyad).map_err(|e| self.fail_at(cell.start, e))?;
-        let Some((place, gates)) = place else { return Ok(cell) };
+        // A type a line computes, gated: the place is made of the type, with both sets of gates.
+        // SAFETY: a parsed cell holds a reduced dyad from the store.
+        let (value, written) = unsafe { gate::value_parts(cell.value(self.types)) }
+            .unwrap_or((cell.value(self.types), Gates::NONE));
+        let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
+        let Some((place, own)) = place else { return Ok(cell) };
+        // SAFETY: `place` is a node just built.
+        let place = unsafe {
+            let gates = gate::union(self.rt.store, self.types, written, own);
+            gate::give(self.rt.store, self.types, gates, place, false)
+        }
+        .map_err(|e| self.fail_at(cell.start, e))?;
         let mut cell = cell;
-        cell.dyad = place;
+        cell.set_node(place);
         cell.hole = true;
         cell.constructed = true;
-        // SAFETY: a cell's gates are null or a gate mint, and so are `gates`.
-        cell.gates =
-            unsafe { crate::identities::gate::union(self.rt.store, self.types, cell.gates, gates) };
         Ok(cell)
     }
 
@@ -1048,7 +1420,7 @@ impl<'a> Parser<'a> {
     pub(super) fn empty_place_of(
         &mut self,
         value: DyadPtr,
-    ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
+    ) -> Result<Option<(DyadPtr, Gates)>, ParseError> {
         let types = self.types;
         // SAFETY: a parsed value is null or a reduced dyad from the store.
         let gives_type = unsafe {
@@ -1063,32 +1435,38 @@ impl<'a> Parser<'a> {
         self.valueless_place(t).map(Some)
     }
 
-    /// `type T`: the type `T` as a value of `type`, as `i32 1` is a value of `i32`, so a name
-    /// given it holds `T` itself (›The ground is one identity, spelled `type`; `logos` is a
-    /// language‹ [[R134]]). `T` is the whole right side, a type a line computes too:
-    /// `type array i32`, `type pick(1)`. A box the pass has filled gives what it holds; a type
-    /// known only when the program runs stays the value it is, which lands in a `type` place.
-    /// `type ?` is the valueless `type` place, and with nothing to its right `type` stands as
-    /// itself.
-    pub(crate) fn construct_type_value(
+    /// `type`, a word of the one rank (›Every identity has a `parse_rank`, and `(` works in two
+    /// steps‹ [[R259]]): the `( … )` right after it is its own, the body of a new type
+    /// ([`Self::parse_type_body`]); `type ?` is the valueless `type` place; `type T` takes `T` as
+    /// a type takes a value ([`Self::type_operand`]) and gives the type `T` as a value of `type`,
+    /// as `i32 1` is a value of `i32`, so a name given it holds `T` itself (›The ground is one
+    /// identity, spelled `type`; `logos` is a language‹ [[R134]]): `type @i32`, `type pick(1)`.
+    /// A box the pass has filled gives what it holds; a type known only when the program runs
+    /// stays the value it is, which lands in a `type` place. With nothing to take, `type` stands
+    /// as itself.
+    pub(crate) fn construct_type(
         &mut self,
         id: DyadPtr,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        if !self.finds_right_side(tape) {
-            return Ok(Constructed::Decline);
+        if let Some(body) = self.own_bracket(tape) {
+            let node = self.read_own_bracket(tape, body, |p| p.parse_type_body(id))?;
+            tape.place_type_value(node);
+            return Ok(Constructed::Placed);
         }
-        let Some(operand) = self.value_after(tape)? else {
+        let Some(operand) = self.type_operand(tape, 1)? else {
             return Ok(Constructed::Decline);
         };
-        if self.is_bare_unknown(&operand) {
-            let (place, _) = self.valueless_place(id)?;
-            tape.place(place);
-            tape.at_mut(0).expect("placed above").hole = true;
+        if self.takes_unknown(tape, &operand, id)? {
             return Ok(Constructed::Placed);
         }
         let value = self.as_operand(operand)?;
+        tape.remove(1);
         let types = self.types;
+        // The gates a gate word put on a type a place holds join the type's own.
+        // SAFETY: `value` is a reduced dyad from the store.
+        let (value, gates) =
+            unsafe { crate::identities::gate::value_parts(value) }.unwrap_or((value, Gates::NONE));
         // SAFETY: `value` is a reduced dyad from the store, and `type` a type node.
         let landed = unsafe { crate::identities::land(self.rt.store, types, value, types.type_) }
             .map_err(|e| self.fail_at(operand.start, e))?;
@@ -1097,38 +1475,20 @@ impl<'a> Parser<'a> {
             let read = self.settled_type(types.through(landed));
             crate::identities::type_identity_of(types, read)
         };
-        // The gates a gate word put on the type are the type's own: `type mut i32` is `mut i32`.
         let held = match known {
-            // SAFETY: `t` is a type node, and a cell's gates null or a gate mint.
-            Some(t) => unsafe {
-                crate::identities::gate::gated(self.rt.store, types, operand.gates, t)
-            },
-            None if operand.gates.is_null() => landed,
+            // SAFETY: `t` is a type node.
+            Some(t) => unsafe { crate::identities::gate::gated(self.rt.store, types, gates, t) },
+            None if gates.is_none() => landed,
             None => return Err(self.fail_at(operand.start, ParseError::TypeKnownOnlyAtRun)),
         };
         tape.place_type_value(held);
         Ok(Constructed::Placed)
     }
 
-    /// The value after the type at the center, taken off the source: the rest of its expression,
-    /// read as `:=` reads its own right side. Inside a read that ends at a bracket, a condition
-    /// or a range, it is the one cell before that bracket, which only the read around it can
-    /// tell from the value's own.
-    fn value_after(&mut self, tape: &mut ParsingTape) -> Result<Option<Cell>, ParseError> {
-        if self.cx.lex_mode.is_none() {
-            return self.parse_expression_cell().map(Some);
-        }
-        let cell = self.cell_at(tape, 1)?;
-        if cell.is_some() {
-            tape.remove(1);
-        }
-        Ok(cell)
-    }
-
     /// A declaration's right side is `?` alone, with no type to its left.
     pub(super) fn is_bare_unknown(&self, cell: &Cell) -> bool {
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        !cell.hole && unsafe { self.types.through(cell.dyad) } == self.types.unknown
+        !cell.hole && unsafe { self.types.through(cell.value(self.types)) } == self.types.unknown
     }
 
     /// A new name, field or parameter written without its type, the checked error where it is
@@ -1145,8 +1505,8 @@ impl<'a> Parser<'a> {
 
     /// Where `value` lands for `binding`, and whether the open scope holds it: the binding
     /// site's one decision, which `:=` and `&` of a value nothing names both ask (DESIGN
-    /// ›Holding is decided at the binding site, parameters included‹ [[R61]]). Returns what the declare
-    /// node runs.
+    /// ›Holding is decided at the binding site, parameters included‹ [[R61]]). `written` says the
+    /// name's gates let `=` write it after its declaration. Returns what the declare node runs.
     ///
     /// # Safety
     /// `binding` must be the binding being declared; `value` a reduced dyad from the store.
@@ -1155,6 +1515,7 @@ impl<'a> Parser<'a> {
         binding: DyadPtr,
         value: DyadPtr,
         hole: bool,
+        written: bool,
     ) -> Result<DyadPtr, ParseError> {
         let value = if hole {
             value
@@ -1230,10 +1591,14 @@ impl<'a> Parser<'a> {
             } else if crate::identities::read::read_kind(self.types, read)
                 == crate::identities::read::Read::Identity
                 && !crate::identities::gate::is_node(read)
+                && !written
             {
-                // A type held, `type i32`: the name is another spelling of it. A gated type,
-                // `type mut i32`, is held in a `type` place instead, since a gate node where the
-                // binding points is the name's own.
+                // A type held, `type i32`, by a name nothing writes: the name is another spelling
+                // of it (›Every type is minted by its contents through `type_mint`; the name that
+                // holds a `type ( … )` gives it its identity‹ [[R383]]). A `mut` name holds it in a
+                // `type` place instead, which `=` writes (›A `type ?` place is a box, written any
+                // number of times‹ [[R291]]), and so does a gated type, `type mut i32`, since a
+                // gate node where the binding points is the name's own.
                 self.cx.scopes.rebind(binding, read);
                 read
             } else if let Some(t) = crate::identities::node_output(self.types, value) {
@@ -1309,38 +1674,63 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `dyad (T, v)`: `v` lands in `T` where the line is written, and each run of the line makes
-    /// a new node of `T` holding it (›`dyad (T, v)` makes a new node of `T` holding `v` each time
-    /// its line runs‹ [[R371]]). Without a bracket, `dyad` stands as its value.
+    /// `dyad v`: a new node of the type `v` gives, holding `v`, each time the line runs
+    /// (›`dyad (T, v)` makes a new node of `T` holding `v` each time its line runs‹ [[R371]]),
+    /// gated as a gate word gave `v`; a named `v` lands as a copy, which takes no gate but `own`
+    /// (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]). It takes
+    /// what a type a program writes before a value takes ([`Self::type_operand`]), so `dyad ?` is
+    /// its valueless place. A bracket is a scope, so a `,` in it ends a line (›A scope's value is
+    /// what it evaluates to, and `return` is an optional early exit from the enclosing function‹
+    /// [[R207]]), and a bracket of any other number of lines is refused; a `defer` or comment line
+    /// is not counted. A type held as a value, `dyad type X` or `dyad (type X)`, is X as a value,
+    /// no new node, so no second type ([`Cell::as_value`]). With nothing it takes to its right,
+    /// `dyad` stands as its value.
     pub(crate) fn construct_dyad(
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
+        use crate::identities::gate;
         let types = self.types;
-        let Some(bracket) = self.cell_at(tape, 1)?.filter(|c| c.is_bracket()) else {
+        let Some(operand) = self.type_operand(tape, 1)? else {
             return Ok(Constructed::Decline);
         };
-        // SAFETY: the bracket cell holds a node from the store; its arguments are reduced dyads.
-        let (node, gates) = unsafe {
-            let args = self.args_of(bracket.dyad);
-            let [ty, value] = args[..] else {
-                return Err(ParseError::CtorArity);
+        if self.takes_unknown(tape, &operand, types.dyad_)? {
+            return Ok(Constructed::Placed);
+        }
+        let value = if operand.is_bracket() {
+            // SAFETY: the bracket cell holds a node from the store.
+            let lines = unsafe { self.args_of(operand.node()) };
+            let [value] = lines[..] else {
+                return Err(ParseError::DyadTakesOneLine(lines.len()));
             };
-            // A box the pass has not filled holds its type only when the program runs, and the
-            // line does not wait for it: stand-in for #292.
-            let ty = self.type_known_now(ty)?;
-            // A gated type gives a node of the type it gates, standing with its gates as
-            // `mut i32 5` does.
-            let (ty, gates) = crate::identities::gate::parts(ty);
+            value
+        } else {
+            self.as_operand(operand)?
+        };
+        if operand.type_value {
+            tape.remove(1);
+            tape.place_as_value(value);
+            return Ok(Constructed::Placed);
+        }
+        // SAFETY: `value` is a reduced dyad from the store.
+        let (node, gates) = unsafe {
+            let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);
+            let ty = match crate::identities::read::value_type(types, value) {
+                // Arms of two types give one only when the line runs, and the line does not wait
+                // for it: stand-in for #292.
+                Err(ParseError::ArmsDiffer) => return Err(ParseError::TypeKnownOnlyAtRun),
+                ty => ty?,
+            };
             let node =
                 crate::identities::dyad_place::build_of_type(self.rt.store, types, ty, value)?;
             // The node holds the value, and ends it with itself.
             self.take(value);
             (node, gates)
         };
+        // SAFETY: `node` is a node just built.
+        let node = unsafe { gate::give(self.rt.store, types, gates, node, false) }?;
         tape.remove(1);
         tape.place(node);
-        tape.at_mut(0).expect("placed above").gates = gates;
         Ok(Constructed::Placed)
     }
 
@@ -1367,18 +1757,20 @@ impl<'a> Parser<'a> {
             tape.place(value);
             return Ok(Constructed::Placed);
         };
-        let (node, own) = self.valueless_place(t)?;
         // The place of a gated type, `x.type ?`, has that type's gates.
-        let gates = tape.at(-1).map_or(std::ptr::null_mut(), |cell| cell.gates);
-        // SAFETY: a cell's gates are null or a gate mint, and so are `own`.
-        let gates =
-            unsafe { crate::identities::gate::union(self.rt.store, self.types, gates, own) };
+        let node = self.gated_place(t)?;
         tape.remove(-1);
         tape.place(node);
-        let cell = tape.at_mut(0).expect("placed above");
-        cell.hole = true;
-        cell.gates = gates;
+        tape.at_mut(0).expect("placed above").hole = true;
         Ok(Constructed::Placed)
+    }
+
+    /// [`Self::valueless_place`] of `t`, gated as `t` is: `mut i32 ?` is `i32 ?` gated `mut`.
+    fn gated_place(&mut self, t: DyadPtr) -> Result<DyadPtr, ParseError> {
+        use crate::identities::gate;
+        let (node, gates) = self.valueless_place(t)?;
+        // SAFETY: `node` is a node just built.
+        unsafe { gate::give(self.rt.store, self.types, gates, node, false) }
     }
 
     /// The type `t` at the center, whose parse takes the value to its right, finding `?` alone
@@ -1394,24 +1786,18 @@ impl<'a> Parser<'a> {
         if !self.is_bare_unknown(operand) {
             return Ok(false);
         }
-        let (node, own) = self.valueless_place(t)?;
-        let gates = tape.at(0).map_or(std::ptr::null_mut(), |cell| cell.gates);
-        // SAFETY: a cell's gates are null or a gate mint, and so are `own`.
-        let gates =
-            unsafe { crate::identities::gate::union(self.rt.store, self.types, gates, own) };
+        let node = self.gated_place(t)?;
         tape.remove(1);
         tape.place(node);
-        let cell = tape.at_mut(0).expect("placed above");
-        cell.hole = true;
-        cell.gates = gates;
+        tape.at_mut(0).expect("placed above").hole = true;
         Ok(true)
     }
 
     /// What `T ?` makes of the type `t`, the valueless form a declaration takes, whose type
     /// `hole::declared_type` reads: an empty node of a type whose nodes run (›`array` is a
-    /// chooser‹ [[R223]]), else the valueless marker; with the gate mint of a gated `t`, which
-    /// the place's cell carries, `mut i32 ?` as `i32 ?` gated.
-    pub(super) fn valueless_place(&mut self, t: DyadPtr) -> Result<(DyadPtr, DyadPtr), ParseError> {
+    /// chooser‹ [[R223]]), else the valueless marker; with the gates of a gated `t`, which
+    /// [`Self::gated_place`] gates the place with.
+    pub(super) fn valueless_place(&mut self, t: DyadPtr) -> Result<(DyadPtr, Gates), ParseError> {
         let types = self.types;
         // SAFETY: `t` is a type node from the store.
         unsafe {

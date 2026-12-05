@@ -64,6 +64,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
         &["record", "field", "op"],
     );
     let field = cx.store.alloc_head(cx.type_, record);
+    cx.placings.insert(field, super::place::by_frame);
 
     let sides = &["lhs", "rhs"];
     let record = meta::token_record(cx, meta::prec::TIGHT, crate::parse::Assoc::Left, sides);
@@ -91,6 +92,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
     );
     let square_brackets = cx.store.alloc_head(cx.type_, record);
     cx.declare("square_brackets", square_brackets);
+    cx.placings.insert(square_brackets, super::place::whole);
 
     // Outside text, `{` is the curly bracket: its lines kept as a value of the record its names
     // lay out (›`{ … }` outside text is a scope kept as a value, read with `.`‹ [[R374]]).
@@ -202,16 +204,27 @@ pub(crate) unsafe fn field_parts(node: DyadPtr) -> (DyadPtr, DyadPtr) {
     (*p, *p.add(1))
 }
 
-/// Each field of a value of `ty` with its offset in the value, the one its binding carries.
+/// The byte the field `binding` starts at in each value of its type, where its record's layout
+/// put it: in a type body the byte its `offset N` relation holds, which the layout reads there
+/// alone (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut
+/// i32`‹ [[R385]]).
+///
+/// # Safety
+/// `binding` must be a field's binding dyad from the store.
+pub(crate) unsafe fn field_byte(binding: DyadPtr) -> usize {
+    Binding::read(binding).offset
+}
+
+/// Each field of a value of `ty` with its byte in the value, as [`field_byte`] reads it.
 ///
 /// # Safety
 /// `ty` must be a record type node from the store.
-pub(crate) unsafe fn field_offsets<'a>(ty: DyadPtr) -> impl Iterator<Item = (DyadPtr, usize)> + 'a {
+pub(crate) unsafe fn field_offsets(ty: DyadPtr) -> impl Iterator<Item = (DyadPtr, usize)> {
     let fields = super::array::items(meta::record_fields_of(ty));
     let bindings = super::array::items(meta::record_field_bindings_of(ty));
     fields.iter().zip(bindings).map(|(&field, &binding)| {
         // SAFETY: the record keeps a binding per field, minted when its field was declared.
-        (field, unsafe { Binding::read(binding) }.offset)
+        (field, unsafe { field_byte(binding) })
     })
 }
 

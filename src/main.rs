@@ -177,7 +177,7 @@ fn run_program_line(
     let message = |e: ParseError| format!("{path}: {}", report::parse_message(&e));
     let (node, bits) = match p.finish().map_err(message)? {
         Some(given) => given,
-        None => match tail.map(|(cell, _)| cell.dyad) {
+        None => match tail.map(|(cell, _)| cell.value(types)) {
             // A `[…]` last line, which the pass never runs, gives its value now.
             // SAFETY: `node` is a line the parser built.
             Some(node) if unsafe { p.gives_unrun(node) } => {

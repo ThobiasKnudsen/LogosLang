@@ -1,0 +1,2 @@
+# A second file with a `pub` name spelled `v`, as prints_pub.logos has.
+v := pub i32 20

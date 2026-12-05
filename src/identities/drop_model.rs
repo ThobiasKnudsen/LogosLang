@@ -70,27 +70,33 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     let of_ = cx.store.alloc_head(cx.type_, record);
     cx.declare("of", of_);
 
-    let alloc_ = keyword(cx, "alloc", meta::prec::PREFIX, &["count", "init"], |p, _id, tape| {
+    let alloc_ = keyword(cx, "alloc", meta::prec::ONE_RANK, &["count", "init"], |p, _id, tape| {
         let of_ = p.types().of_;
         if p.marker_right(tape, of_) {
             return Err(ParseError::MissingOperand);
         }
         let at = tape.at(0).map_or(0, |word| word.start);
         let count = p.take_right(tape)?;
+        let types = p.types();
         let (gates, init) = if p.marker_right(tape, of_) {
             tape.remove(1);
             p.build_right_side(tape)?;
-            let gates = tape.at(1).map_or(std::ptr::null_mut(), |c| c.gates);
-            (gates, Some(p.take_right(tape)?))
+            let init = p.take_right(tape)?;
+            // The gates a gate word wrote on the value gate the type the pointer points at.
+            // SAFETY: `init` is a reduced dyad just parsed.
+            match unsafe { super::gate::value_parts(init) } {
+                Some((init, gates)) => (gates, Some(init)),
+                None => (super::gate::Gates::NONE, Some(init)),
+            }
         } else {
-            (std::ptr::null_mut(), None)
+            (super::gate::Gates::NONE, None)
         };
         // The cells keep the value in their bytes, so the block holds it, not the line.
         if let Some(init) = init {
             p.take(init);
         }
-        let types = p.types();
         let node = build_alloc(p.store(), types, count, init, gates)?;
+        p.note_effect();
         // `alloc` gives `@T!` (›There is no bare `error «…»`; `abort «…»` stops the program;
         // `alloc` returns `@T!`‹ [[R145]]).
         // SAFETY: `node` is the `alloc` node just built.
@@ -109,7 +115,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
 
     // `own` stands only in a type position, `own @T ?` or `-> own @T`: the word makes the hole,
     // or the function's result, an owning one.
-    let own_ = super::gate::word(cx, "own", meta::prec::PREFIX);
+    let own_ = super::gate::word(cx, "own");
     cx.metas.insert(own_, |p, _id, tape| {
         let Some(&hole) = tape.at(1) else {
             return Err(ParseError::MissingOperand);
@@ -120,14 +126,15 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             }
             tape.remove(1);
             let types = p.types();
-            // SAFETY: `hole.dyad` is what the signature just read after `own`, from the store.
-            let owned = unsafe { own_result(p.store(), types, hole.dyad) }?;
+            // SAFETY: the hole's value is what the signature just read after `own`, from the store.
+            let owned = unsafe { own_result(p.store(), types, hole.value(types)) }?;
             tape.place(owned);
             return Ok(crate::parse::Constructed::Placed);
         }
         tape.remove(1);
-        own_hole(p, hole.dyad)?;
-        tape.place(hole.dyad);
+        let value = hole.value(p.types());
+        own_hole(p, value)?;
+        tape.place(value);
         tape.at_mut(0).expect("placed above").hole = true;
         Ok(crate::parse::Constructed::Placed)
     });
@@ -181,9 +188,9 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     // A place: a name that holds its value, an owning field or an owning cell gets its
     // teardown, and a name, field path or cell whose type fills no `free` the inert `free`. A
     // value no name holds is used as any value is: it runs, then its type's `free`. `free = …`
-    // never reaches here: `=` constructs first and takes the lone `free` as the slot's name.
+    // never reaches here: `=` constructs first and refuses the lone `free`.
     let free_ =
-        keyword(cx, "free", meta::prec::PREFIX, &["place", "pointee", "op"], |p, _id, tape| {
+        keyword(cx, "free", meta::prec::ONE_RANK, &["place", "pointee", "op"], |p, _id, tape| {
             let (place, ended) = match p.place_operand_cell(tape)? {
                 Taken::Place(place, ended) => (place, ended),
                 Taken::Hole(at) => return Err(p.fail_at(at, ParseError::FreeOfHole)),
@@ -360,7 +367,7 @@ pub(super) fn build_alloc(
     types: &Core,
     count: DyadPtr,
     init: Option<DyadPtr>,
-    gates: DyadPtr,
+    gates: super::gate::Gates,
 ) -> Result<DyadPtr, ParseError> {
     use crate::identities::Operand;
     // SAFETY: `count` and `init` are reduced dyads just parsed.
@@ -399,8 +406,7 @@ pub(super) fn build_alloc(
             init
         }
     };
-    // SAFETY: `count` is a reduced dyad and `pointee` a type node, both from the store; `gates`
-    // null or a gate mint.
+    // SAFETY: `count` is a reduced dyad and `pointee` a type node, both from the store.
     unsafe {
         let pointee = super::gate::gated(store, types, gates, pointee);
         let key = [super::read::output_type(types, count), pointee];
@@ -563,8 +569,8 @@ pub(crate) unsafe fn own_result(
 
 /// `move` of a place: `[place]` under `move`'s mint for the moved value's type, which it gives,
 /// so the name that takes it learns whether it holds it. A `{ … }` value kept in its bytes moves
-/// as their address, which the taker copies; any other value as the word its place holds, NULL
-/// there from then on.
+/// as their address, which the taker copies, or where its type has an end as a copy of them, its
+/// place zeroed; any other value as the word its place holds, NULL there from then on.
 ///
 /// # Safety
 /// `place` must be a reduced dyad from the store.
@@ -822,7 +828,7 @@ unsafe fn end_parts(rt: &mut Runtime, t: DyadPtr, this: i64) -> Result<(), RunEr
         if teardown_of_type(rt.types(), ty) == Teardown::Nothing {
             continue;
         }
-        let at = (this as *mut u8).add(crate::binding::Binding::read(binding).offset);
+        let at = (this as *mut u8).add(super::instance::field_byte(binding));
         let value = if super::this::in_bytes(rt.types(), ty) {
             at as i64
         } else {
@@ -1690,7 +1696,7 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
     if t.is_null() {
         return Teardown::Nothing;
     }
-    let t = super::type_identity_of(types, t).unwrap_or(t);
+    let t = super::read::type_under(types, t).unwrap_or(t);
     if t == types.dyad_ {
         return Teardown::Dyad;
     }
@@ -2026,12 +2032,12 @@ mod tests {
     #[test]
     fn an_owning_place_takes_only_an_owning_value() {
         assert_eq!(
-            parse_err("x := i32 1, a := mut try alloc 1 of i32 5, a = &x"),
+            parse_err("x := i32 1, a := mut (try alloc 1 of i32 5), a = &x"),
             ParseError::NonOwningIntoOwning
         );
         // A named owner is copied in: each name frees its own block.
         assert_eq!(
-            run("a := mut try alloc 1 of mut i32 5, b := try alloc 1 of mut i32 6, a = b, a@ = 9, b@"),
+            run("a := mut (try alloc 1 of mut i32 5), b := try alloc 1 of mut i32 6, a = b, a@ = 9, b@"),
             (6, 0)
         );
         assert_eq!(free_log(), vec![5, 6, 9]);
@@ -2039,16 +2045,16 @@ mod tests {
         assert_eq!(run("a := try alloc 1 of mut i32 5, a@ = 9, a@"), (9, 0));
 
         // `=` frees the block it displaces, after building the right side, before the write.
-        assert_eq!(run("a := mut try alloc 1 of i32 5, a = try alloc 1 of i32 6, a@"), (6, 0));
+        assert_eq!(run("a := mut (try alloc 1 of i32 5), a = try alloc 1 of i32 6, a@"), (6, 0));
         assert_eq!(free_log(), vec![5, 6]);
         assert_eq!(
-            run("a := mut try alloc 1 of i32 5, b := try alloc 1 of i32 6, a = move b, a@"),
+            run("a := mut (try alloc 1 of i32 5), b := try alloc 1 of i32 6, a = move b, a@"),
             (6, 0)
         );
         assert_eq!(free_log(), vec![5, 6]);
         // The right side may read what it displaces.
         assert_eq!(
-            run("a := mut try alloc 1 of i32 5, a = try alloc 1 of i32 (a@ + 1), a@"),
+            run("a := mut (try alloc 1 of i32 5), a = try alloc 1 of i32 (a@ + 1), a@"),
             (6, 0)
         );
         // An owner never written frees nothing when the first value lands.
@@ -2152,27 +2158,27 @@ mod tests {
     }
 
     #[test]
-    fn dyad_of_a_type_frees_the_node_each_run_made() {
+    fn a_dyad_frees_the_node_each_run_made() {
         for src in [
-            "d := dyad (i32, 7), 1",
-            "m := i32 3, d := dyad (i32, m), 1",
-            "free (dyad (i32, 7)), 1",
-            "d := dyad (i32, 7), free d, 1",
-            "d := dyad (i32, 7), e := d, 1",
-            "d := mut dyad ?, d = dyad (i32, 7), d = dyad (i64, 8), 1",
-            "for 0..3 ( d := dyad (i32, 2) ), 1",
-            "free (dyad (i32, 7) + 1), 1",
-            "x := dyad (i32, 7) + dyad (i32, 1), 1",
-            "for 0..3 ( x := dyad (i32, 2) + 1 ), 1",
+            "d := dyad (i32 7), 1",
+            "m := i32 3, d := dyad (i32 m), 1",
+            "free (dyad (i32 7)), 1",
+            "d := dyad (i32 7), free d, 1",
+            "d := dyad (i32 7), e := d, 1",
+            "d := mut dyad ?, d = dyad (i32 7), d = dyad (i64 8), 1",
+            "for 0..3 ( d := dyad (i32 2) ), 1",
+            "free (dyad (i32 7) + 1), 1",
+            "x := dyad (i32 7) + dyad (i32 1), 1",
+            "for 0..3 ( x := dyad (i32 2) + 1 ), 1",
             "g := fn () -> dyad ( i32 5 ), free (g() + 1), 1",
             "g := fn () -> dyad ( i32 5 ), x := g() + g(), 1",
             "g := fn () -> dyad ( i32 5 ), x := ( free (g()), g() + 1 ), 1",
             "g := fn () -> dyad ( i32 5 ), k := fn (a := i32 ?, b := i32 ?) -> i32 ( a + b ), free (k(1, g() + 1)), 1",
-            "q := fn (a := i32 ?) -> i32 ( a ), free (q(dyad (i32, 7))), 1",
-            "x := mut i32 ?, x = dyad (i32, 7), 1",
-            "x := i32 dyad (i32, 7), 1",
-            "x := i32 lossy (dyad (f64, 5.5)), 1",
-            "for 0..3 ( x := mut i64 ?, x = dyad (i32, 2) ), 1",
+            "q := fn (a := i32 ?) -> i32 ( a ), free (q(dyad (i32 7))), 1",
+            "x := mut i32 ?, x = dyad (i32 7), 1",
+            "x := i32 dyad (i32 7), 1",
+            "x := i32 lossy (dyad (f64 5.5)), 1",
+            "for 0..3 ( x := mut i64 ?, x = dyad (i32 2) ), 1",
             "g := fn () -> dyad ( i32 5 ), q := fn (a := i32 ?) -> i32 ( a ), free (q(g())), 1",
             "g := fn () -> dyad ( i32 5 ), x := mut i32 ?, x = g(), 1",
             "g := fn () -> dyad ( i32 5 ), x := i64 (g()), 1",
@@ -2182,16 +2188,16 @@ mod tests {
             assert_eq!(run(src), (1, 0), "{src}");
         }
         for (body, call) in [
-            ("f := fn (m := i32 ?) -> i32 ( d := dyad (i32, m), 1 )", "f(i32 3)"),
-            ("f := fn (m := i32 ?) -> dyad ( dyad (i32, m) )", "a := f(i32 3), b := f(i32 4), 1"),
-            ("f := fn (m := i32 ?) -> dyad ( dyad (i32, m) )", "free (f(i32 3)), 1"),
-            ("f := fn (q := dyad ?) -> i32 ( 1 )", "f(dyad (i32, 7))"),
-            ("f := fn (m := i32 ?) -> i32 ( dyad (i32, m) * 1 )", "f(i32 1)"),
-            ("f := fn (m := i32 ?) -> i32 ( dyad (i32, m) )", "f(i32 1)"),
-            ("f := fn (m := i32 ?) -> i32 ( return dyad (i32, m) )", "f(i32 1)"),
-            ("f := fn (m := i32 ?) -> i32 ( x := mut i32 ?, x = dyad (i32, m), x )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( d := dyad (i32 m), 1 )", "f(i32 3)"),
+            ("f := fn (m := i32 ?) -> dyad ( dyad (i32 m) )", "a := f(i32 3), b := f(i32 4), 1"),
+            ("f := fn (m := i32 ?) -> dyad ( dyad (i32 m) )", "free (f(i32 3)), 1"),
+            ("f := fn (q := dyad ?) -> i32 ( 1 )", "f(dyad (i32 7))"),
+            ("f := fn (m := i32 ?) -> i32 ( dyad (i32 m) * 1 )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( dyad (i32 m) )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( return dyad (i32 m) )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( x := mut i32 ?, x = dyad (i32 m), x )", "f(i32 1)"),
             (
-                "q := fn (a := i32 ?) -> i32 ( a ), f := fn (m := i32 ?) -> i32 ( q(dyad (i32, m)) )",
+                "q := fn (a := i32 ?) -> i32 ( a ), f := fn (m := i32 ?) -> i32 ( q(dyad (i32 m)) )",
                 "f(i32 1)",
             ),
         ] {
@@ -2199,7 +2205,7 @@ mod tests {
                 assert_eq!(run(&src), (1, 0), "{src}");
             }
         }
-        let src = "f := fn (m := i32 ?) -> i32 ( d := dyad (i32, m), d + 1 ), free (f(i32 3)), 1";
+        let src = "f := fn (m := i32 ?) -> i32 ( d := dyad (i32 m), d + 1 ), free (f(i32 3)), 1";
         assert_eq!(run_hosted(src), (1, 0), "{src}");
     }
 
@@ -2359,7 +2365,10 @@ mod tests {
     fn alloc_of_a_bare_count_is_that_many_zeroed_bytes() {
         assert_eq!(run("a := try alloc 8,\na@"), (0, 0));
         // An `@u8` is read through only; bytes to write are `alloc n of mut u8 0`.
-        assert_eq!(parse_err("a := mut try alloc 8,\na@ = 200,\n1"), ParseError::PointeeNotMutable);
+        assert_eq!(
+            parse_err("a := mut (try alloc 8),\na@ = 200,\n1"),
+            ParseError::PointeeNotMutable
+        );
         assert_eq!(run("a := try alloc 8 of mut u8 0,\na@ = 200,\na@"), (200, 0));
         // The count-less spelling is gone: `i32 2` is a count, so this is two bytes.
         assert_eq!(run("a := try alloc i32 2,\na@"), (0, 0));
@@ -2577,7 +2586,7 @@ mod tests {
     #[test]
     fn a_write_after_move_is_refused() {
         assert_eq!(
-            parse_err("a := mut try alloc 1 of i32 7,\nb := move a,\na = b"),
+            parse_err("a := mut (try alloc 1 of i32 7),\nb := move a,\na = b"),
             ParseError::Resolve(ResolveError::Dead("a".into()))
         );
     }
@@ -2657,14 +2666,14 @@ mod tests {
                 assert_eq!(free_log(), vec![7], "c = {c}: {body}: freed once");
             }
         }
-        // The name is still live in the later arm, so a declaration there shadows it, and it is
-        // dead after the `if`, in its own line too.
+        // The name is still live in the later arm, where a declaration of its spelling is one of
+        // the arm's own scope and hides it, and it is dead after the `if`, in its own line too.
+        let src = "a := try alloc 1 of i32 7,\nc := i32 1,\n\
+                   if (c == 1) ( b := move a, x := b@ ) else ( a := i32 3 ),\n0";
+        assert_eq!(run(src), (0, 0));
+        assert_eq!(free_log(), vec![7], "freed once, by `b`");
         let dead = || ParseError::Resolve(ResolveError::Dead("a".into()));
         for (tail, refused) in [
-            (
-                "if (c == 1) ( b := move a, x := b@ ) else ( a := i32 3 )",
-                ParseError::Resolve(ResolveError::Shadowed("a".into())),
-            ),
             ("if (c == 1) ( free a ) else ( free a ),\na@", dead()),
             ("x := (if (c == 1) ( free a, i32 0 ) else ( i32 1 )) + a@", dead()),
             ("if (c == 1) ( free a ) else if (c == 2) ( x := 2 ) else ( free a ),\na@", dead()),
@@ -2755,7 +2764,7 @@ mod tests {
     }
 
     /// A record type that fills `free`, so its values live behind a pointer of their own.
-    const KEPT: &str = "r := type ( n := pub mut i32 ?, free = ( print «freed {n}» ) ),\n";
+    const KEPT: &str = "r := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) ),\n";
 
     #[test]
     fn a_record_behind_its_pointer_is_freed_once_and_never_leaks() {
@@ -2771,8 +2780,12 @@ mod tests {
             ("p := try alloc 1 of mut r(1),\np@ = r(2),\nfree p@,\n1".into(), 1),
             ("free (r(1)),\n1".into(), 1),
             ("f := fn () -> r ( r(2) ),\nx := f(),\nx.n".into(), 2),
-            ("d := dyad (r, r(1)),\ne := d,\n1".into(), 1),
-            ("h := type ( b := mut r ?, free = ( free b ) ),\na := r(1),\nv := h(a),\n1".into(), 1),
+            ("d := dyad (r(1)),\ne := d,\n1".into(), 1),
+            (
+                "h := type ( b := mut r ?, free := static pub fn () -> void ( free b ) ),\na := r(1),\nv := h(a),\n1"
+                    .into(),
+                1,
+            ),
             (format!("f := fn () -> i32 ( {body} ),\nf()"), 3),
             (format!("f := fn () -> i32 ( {body} ),\nf.compile(),\nf()"), 3),
         ] {
@@ -2795,7 +2808,7 @@ mod tests {
 
     /// `x`, a record with two owning fields, `p` holding 5 and `q` 6.
     const PAIR: &str = "r := type ( p := pub mut own @i32 ?, q := pub mut own @i32 ?, \
-        free = ( free p, free q ), s := static fn () -> i32 ( 2 ) ),\n\
+        free := static pub fn () -> void ( free p, free q ), s := static fn () -> i32 ( 2 ) ),\n\
         x := mut r ?,\na := try alloc 1 of i32 5,\nx.p = move a,\nb := try alloc 1 of i32 6,\nx.q = move b,\n";
 
     #[test]
@@ -2855,15 +2868,13 @@ mod tests {
     const BAG: &str = "import file «./identities/array.logos», t := type array i32, \
         bagged := type ( \
             items := pub mut t ?, \
-            free = ( free items ), \
-            parse_rank = dyad.parse_rank, \
-            parse = ( tape.is_constructed[0] = true ) ), \
+            free := static pub fn () -> void ( free items ), \
+            parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
         bag := type ( \
             output_type := type ?, \
-            run = ( v := mut output_type ?, v.items = array i32 [4, 5, 6], move v ), \
-            parse_rank = dyad.parse_rank, \
-            associativity = left, \
-            parse = ( \
+            run := static pub fn () -> output_type ( v := mut output_type ?, v.items = array i32 [4, 5, 6], move v ), \
+            associativity := static pub left, \
+            parse := static pub fn (tape := parsing_tape) -> void! ( \
                 if (tape[1].type == scope) ( \
                     tape[0].type = bag, tape[0].output_type = bagged, tape.remove(1) \
                 ) else ( tape[0] = bagged ), \
@@ -2915,14 +2926,90 @@ mod tests {
             assert_eq!(run(&format!("{BAG}{tail}")), (1, 0), "{tail}");
         }
         // The count sees the array: a free that leaves the field alone leaks its one block.
-        let forgetful = BAG.replace("free = ( free items )", "free = ( free (0) )");
+        let forgetful = BAG.replace(
+            "free := static pub fn () -> void ( free items )",
+            "free := static pub fn () -> void ( free (0) )",
+        );
         assert_eq!(run(&format!("{forgetful}b := bag (), 1")), (1, 1));
+    }
+
+    /// A value laid out as an array's, whose `ptr` writes its elements, as an `array i32`'s
+    /// does not, so `append` runs on it; `rows (…)` makes one as `array i32 […]` does.
+    const ROW: &str = "row := type ( \
+            element_type := pub static type i32, \
+            ptr := pub mut own @ mut element_type ?, \
+            size := pub mut u64 0, \
+            capacity := pub mut u64 0, \
+            free := static pub fn () -> void ( for i in 0..size ( free (ptr + i)@ ), free ptr ), \
+            at := pub static fn (k := u64 ?) -> element_type ( (ptr + k)@ ), \
+            append := pub static fn (x := element_type ?) -> void ( \
+                if size == capacity ( \
+                    room := if capacity == 0 ( u64 4 ) else ( capacity * 2 ), \
+                    p := (alloc room of mut element_type ?).value, \
+                    w := p + 0, \
+                    for i in 0..size ( (w + i)@ = (ptr + i)@ ), \
+                    ptr = move p, \
+                    capacity = room \
+                ), \
+                (ptr + size)@ = x, \
+                size = size + 1 \
+            ), \
+            parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
+        rows := type ( \
+            elements := scope ?, \
+            output_type := type ?, \
+            run := static pub fn () -> output_type ( \
+                v := mut output_type ?, \
+                p := (alloc elements.dyads.size of mut i32 ?).value, \
+                w := p + 0, \
+                v.ptr = move p, \
+                v.capacity = elements.dyads.size, \
+                for i in 0..elements.dyads.size ( (w + i)@ = elements.dyads[i], v.size = i + 1 ), \
+                move v \
+            ), \
+            associativity := static pub left, \
+            parse := static pub fn (tape := parsing_tape) -> void! ( \
+                if (tape[1].type == scope) ( \
+                    tape[0].type = rows, tape[0].elements = tape[1], tape[0].output_type = row, tape.remove(1) \
+                ) else ( tape[0] = row ), \
+                tape.is_constructed[0] = true \
+            ) ),\n";
+
+    #[test]
+    fn append_moves_the_elements_to_a_block_twice_as_big_when_size_reaches_capacity() {
+        let grown = "f := fn (n := i32 ?) -> u64 ( \
+                     v := mut rows (1, 2), for k in 0..n ( v.append(k * 10) ), v.capacity * 100 + v.size ), ";
+        let summed = "g := fn (n := i32 ?) -> i32 ( \
+                      v := mut rows (1, 2), for k in 0..n ( v.append(k * 10) ), \
+                      s := mut i32 0, for i in 0..v.size ( s = s + v.at(i) ), s ), ";
+        for (tail, want) in [
+            // 2 fill the first block; the third moves them to 4, the fifth to 8, the ninth to 16.
+            (format!("{grown}f(7)"), 1609),
+            (format!("{grown}f(2)"), 404),
+            (format!("{grown}f(0)"), 202),
+            (format!("{grown}f.compile(), f(7)"), 1609),
+            (format!("{grown}f.compile(), f(2)"), 404),
+            (format!("{summed}g(7)"), 213),
+            (format!("{summed}g.compile(), g(7)"), 213),
+            (format!("{summed}g.compile(), g(2)"), 13),
+            (
+                "v := mut rows (1, 2), for k in 0..9 ( v.append(i32 k * 10) ), v.at(10)"
+                    .to_string(),
+                80,
+            ),
+            (
+                "v := mut rows (1, 2), for k in 0..9 ( v.append(i32 k * 10) ), v.at(1)".to_string(),
+                2,
+            ),
+        ] {
+            assert_eq!(run(&format!("{ROW}{tail}")), (want, 0), "{tail}");
+        }
     }
 
     /// A plain record whose type fills `free`, kept behind its pointer, with a field of a node
     /// type and no word before it.
     const HELD: &str = "import file «./identities/array.logos», t := type array i32, \
-        held := type ( z := pub mut i32 ?, items := pub mut t ?, free = ( free items ) ),\n";
+        held := type ( z := pub mut i32 ?, items := pub mut t ?, free := static pub fn () -> void ( free items ) ),\n";
 
     #[test]
     fn a_field_whose_type_fills_free_owns_the_node_written_into_it() {
@@ -2948,7 +3035,10 @@ mod tests {
             assert_eq!(run(&format!("{HELD}{tail}")), (want, 0), "{tail}");
         }
         // The count sees the array: a free that leaves the field alone leaks its one block.
-        let forgetful = HELD.replace("free = ( free items )", "free = ( free (0) )");
+        let forgetful = HELD.replace(
+            "free := static pub fn () -> void ( free items )",
+            "free := static pub fn () -> void ( free (0) )",
+        );
         assert_eq!(run(&format!("{forgetful}h := mut held ?, h.items = array i32 [1], 1")), (1, 1));
         // A function writing such a field stays interpreted: stand-in for #164.
         let compiled = "f := fn () -> i32 ( h := mut held ?, h.items = array i32 [1, 2], \
@@ -3095,7 +3185,7 @@ mod tests {
         );
         assert_eq!(
             parse_err("t := type ( a := i32 ?, drop = ( 0 ) ),\n1"),
-            ParseError::NoSuchSlot("drop".into())
+            ParseError::TypeBodyLine
         );
         assert_eq!(
             run("import file «./identities/array.logos», x := mut array i32 [1], y := move x, free y, 0"),
@@ -3252,8 +3342,8 @@ mod tests {
             "g := fn (n := i32 ?, q := @i32 ?) -> @i32! \
              ( if (n == 0) (q) else (if (n == 1) (try alloc 1 of i32 5) else (try g(n - 1, q))) )",
             // A `dyad` ends the node it holds, so it makes or borrows as a pointer does.
-            "d := mut dyad ?,\nd = i32 5,\nx := if (c == 1) (dyad (i32, 6)) else (d),\n1",
-            "d := mut dyad ?,\nd = i32 5,\nfree (if (c == 1) (d) else (dyad (i32, 6))),\n1",
+            "d := mut dyad ?,\nd = i32 5,\nx := if (c == 1) (dyad (i32 6)) else (d),\n1",
+            "d := mut dyad ?,\nd = i32 5,\nfree (if (c == 1) (d) else (dyad (i32 6))),\n1",
         ] {
             assert_eq!(parse_err(&format!("{c}{src}")), ParseError::ArmsMakeAndBorrow, "{src}");
         }
@@ -3330,9 +3420,31 @@ mod tests {
         let owning = || ParseError::HandsOnMade("(own @i32)!".into());
         for (src, e) in [
             ("mk := fn () -> @i32! ( try alloc 1 of i32 5 )", owning()),
+            ("mk := fn () -> (@i32)! ( try alloc 1 of i32 5 )", owning()),
             (
-                "mk := fn () -> (@i32)! ( try alloc 1 of i32 5 )",
-                ParseError::HandsOnMade("(own (@i32))!".into()),
+                "mk := fn () -> (mut @i32)! ( try alloc 1 of i32 5 )",
+                ParseError::HandsOnMade("(mut own @i32)!".into()),
+            ),
+            (
+                "mk := fn () -> mut @i32 ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMade("mut own @i32".into()),
+            ),
+            (
+                "mk := fn () -> mut pub @ mut i32 ( (alloc 1 of mut i32 5).value )",
+                ParseError::HandsOnMade("mut pub own @ mut i32".into()),
+            ),
+            ("mk := fn () -> mut @i32! ( try alloc 1 of i32 5 )", owning()),
+            (
+                "pp := type @i32,\nmk := fn () -> mut pp ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMade("mut own pp".into()),
+            ),
+            (
+                "pp := type mut @i32,\nmk := fn () -> pp ( (alloc 1 of i32 5).value )",
+                ParseError::HandsOnMadeNamed("mut own @T".into()),
+            ),
+            (
+                "tt := type @i32!,\nmk := fn () -> tt ( try alloc 1 of i32 5 )",
+                ParseError::HandsOnMadeNamed("(own @T)!".into()),
             ),
             (
                 "c := i32 1,\nmk := fn () -> @i32! \
@@ -3496,10 +3608,10 @@ mod tests {
     fn a_node_of_a_run_type_is_a_use_of_every_name_its_body_reads() {
         const POW: &str = "n := i32 2,\n\
             ^ := type (\n\
-                a := i32 ?, b := i32 ?, output_type := type ?, run = ( a * b * n ),\n\
-                parse_rank = *.parse_rank + 1,\n\
-                associativity = right,\n\
-                parse = (\n\
+                a := i32 ?, b := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( a * b * n ),\n\
+                parse_rank := static pub (*.parse_rank + 1),\n\
+                associativity := static pub right,\n\
+                parse := static pub fn (tape := parsing_tape) -> void! (\n\
                     tape[0].type = ^, tape[0].a = tape[-1],\n\
                     tape[0].b = tape[1],\n\
                     tape[0].output_type = i32,\n\

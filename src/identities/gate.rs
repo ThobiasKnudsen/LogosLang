@@ -1,69 +1,219 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! `pub`, `mut`, `static` and `lossy`, the gate words, and where a gate lives: in the type of the
-//! value it gates. Each set of gate words is one gate mint, a type, and the gates over `X`
-//! are one gate node, `[gate mint | X]`, where `X` is never a gate node itself. `type_mint`
-//! keeps the gate mints and the gate nodes over a type, the gated types. A name's gate node
-//! stands where its binding points: over the type of its bytes for a name laid out in a frame,
-//! over the node it denotes for any other, and in the declared type a field's `?` node holds.
-//! No gate node is no gate: the name is read from its own scope and below, and written
-//! nowhere after its declaration.
-//! ›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]
+//! The attribute words `pub`, `mut`, `static`, `lossy` and `offset`, and the relation node that
+//! holds the attributes over a type `X`: `[relation | → X | → its attributes, size]`, each
+//! attribute a pointer to an instance of it. `type_mint` keeps the relation nodes over a type
+//! and the one instance of each word; no relation node is no attribute.
+//! ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]
 
+use cranelift_codegen::ir::Value;
+
+use super::callable::{self, Callables};
+use super::type_mint::KeyPart;
 use super::{hole, meta, type_mint, Cx};
 use crate::binding::Binding;
+use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{Constructed, ParseError};
+use crate::run::{RunError, Runtime};
 use crate::store::Store;
 use crate::Core;
 
-/// The gate words: `pub`, `mut`, `static`, `lossy`, and the former every gate mint is kept under,
-/// the type of the gate mints.
+/// The attribute words: `pub`, `mut`, `static`, `lossy`; `offset`; `relation`, the type of
+/// every relation node; and the node an `offset` builds whose byte its line gives when it runs,
+/// `[byte, type, op, output_type]`, with the leaf that runs it.
 pub(super) struct GateIds {
     pub(super) words: [DyadPtr; 4],
-    pub(super) gate_: DyadPtr,
+    pub(super) offset: DyadPtr,
+    pub(super) relation: DyadPtr,
+    pub(super) offset_late: DyadPtr,
+    pub(super) offset_late_leaf: DyadPtr,
 }
 
-/// The gate words as written, with their ranks, in the order [`GateIds::words`] and [`words`]
-/// keep them. `lossy` stands with the number types, whose rank it shares (›Every identity has a
-/// `parse_rank`, and `(` works in two steps‹ [[R259]]): in `i32 lossy f64 2.5`, `f64` is built
-/// first, then `lossy`, then `i32`.
-const WORDS: [(&str, f64); 4] = [
-    ("pub", meta::prec::PREFIX),
-    ("mut", meta::prec::PREFIX),
-    ("static", meta::prec::PREFIX),
-    ("lossy", meta::prec::CONVERT),
-];
+/// The attribute words as written, in the order [`GateIds::words`] and [`words`] keep them. They
+/// stand in the one rank with the number types (›Every identity has a `parse_rank`, and `(` works
+/// in two steps‹ [[R259]]): in `i32 lossy f64 2.5`, `f64` is built first, then `lossy`, then `i32`.
+const WORDS: [&str; 4] = ["pub", "mut", "static", "lossy"];
 
-pub(super) fn register(cx: &mut Cx) -> GateIds {
-    let words = WORDS.map(|(spelling, rank)| {
-        let id = word(cx, spelling, rank);
+/// The words of a relation node's value: the type it marks, then its attributes as the words of
+/// an array that never grows, the pointer to its elements and its size.
+const MARKED: usize = 0;
+const ATTRIBUTES: usize = 1;
+const WORDS_OF_NODE: usize = ATTRIBUTES + 2;
+
+/// The words of an array that never grows, from its first.
+const POINTER: usize = 0;
+const SIZE: usize = 1;
+
+pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
+    let words = WORDS.map(|spelling| {
+        let id = word(cx, spelling);
         cx.metas.insert(id, construct);
         id
     });
-    let former = meta::record(cx.store, meta::TYPEREC_TAG, meta::prec::INERT);
-    let gate_ = cx.store.alloc_head(cx.type_, former);
-    GateIds { words, gate_ }
+    let sides = &["byte", "rhs"];
+    let record = meta::token_record(cx, meta::prec::ONE_RANK, crate::parse::Assoc::Right, sides);
+    let offset = cx.store.alloc_head(cx.type_, record);
+    cx.declare("offset", offset);
+    cx.metas.insert(offset, |p, _id, tape| p.construct_offset(tape));
+    let record = meta::record(cx.store, meta::RELATION_TAG, meta::prec::INERT);
+    let relation = cx.store.alloc_head(cx.type_, record);
+    cx.declare("relation", relation);
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        crate::parse::Assoc::Left,
+        &["byte", "type", "op", "output_type"],
+    );
+    let offset_late = cx.store.alloc_head(cx.type_, record);
+    cx.lower.insert(offset_late, lower_late);
+    let offset_late_leaf = callable::mint_native(cx.store, cs.callable, run_late, cs.seed_native);
+    GateIds { words, offset, relation, offset_late, offset_late_leaf }
 }
 
-/// Every gate word with its spelling.
+/// `offset n T` whose byte `n` its line gives when it runs: the type `T` gives, with `offset n`
+/// among its attributes.
+fn run_late(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is `[byte, type, op, output_type]`, the byte running to a `u64` and the type
+    // to a type node's address.
+    unsafe {
+        let ops = dyad::value(node) as *const DyadPtr;
+        let byte = rt.run(*ops)? as u64;
+        let t = rt.run(*ops.add(1))? as usize as DyadPtr;
+        marked_late(rt, byte, t)
+    }
+}
+
+/// The type `t` with `offset byte` among its attributes, as an `offset` node gives it when its
+/// line runs.
+///
+/// # Safety
+/// `t` must be a type node from the store.
+unsafe fn marked_late(rt: &mut Runtime, byte: u64, t: DyadPtr) -> Result<i64, RunError> {
+    if has(t, rt.types().offset) {
+        return Err(RunError::Parse(Box::new(ParseError::DoubleGate)));
+    }
+    let types: *const Core = rt.types();
+    let gates = offset(rt.store(), &*types, byte);
+    Ok(gated(rt.store(), &*types, gates, t) as i64)
+}
+
+fn lower_late(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as `run_late`.
+    unsafe {
+        let ops = dyad::value(node) as *const DyadPtr;
+        let byte = lw.lower(*ops)?;
+        let t = lw.lower(*ops.add(1))?;
+        lw.call_seed(compiled_late as *const () as usize, &[byte, t])
+    }
+}
+
+/// # Safety
+/// Called only by compiled code, with its context, `byte` a `u64` and `t` a type node's address.
+unsafe extern "C" fn compiled_late(ctx: *mut crate::run::Context, byte: i64, t: i64) -> i64 {
+    // SAFETY: the caller's contract.
+    crate::run::interpret_step(ctx, |rt| unsafe { marked_late(rt, byte as u64, t as usize as _) })
+}
+
+/// The attributes a relation node holds apart from the type it marks, carried as that node, so
+/// whatever moves them onto another node moves their instances, an `offset` with its byte.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Gates {
+    node: DyadPtr,
+}
+
+impl Gates {
+    pub(crate) const NONE: Self = Self { node: std::ptr::null_mut() };
+
+    pub(crate) fn is_none(self) -> bool {
+        self.node.is_null()
+    }
+}
+
+/// The attributes of the words `words`.
+///
+/// # Safety
+/// Each of `words` must be an attribute word's identity from the store, and none `offset`, which
+/// [`offset`] gives with its byte.
+///
+/// # Panics
+/// As [`node_over`].
+pub(crate) unsafe fn of_words(store: &mut Store, types: &Core, words: &[DyadPtr]) -> Gates {
+    debug_assert!(!words.contains(&types.offset), "`offset` is given with its byte");
+    let instances: Vec<DyadPtr> = words.iter().map(|&w| instance_of(store, types, w)).collect();
+    carried(store, types, instances)
+}
+
+/// The attribute `offset` alone, holding the byte `byte`.
+///
+/// # Panics
+/// As [`node_over`].
+pub(crate) fn offset(store: &mut Store, types: &Core, byte: u64) -> Gates {
+    let at = offset_instance(store, types, byte);
+    // SAFETY: `at` is an `offset` instance of `byte`.
+    unsafe { carried(store, types, vec![at]) }
+}
+
+/// The one instance of `offset` holding the byte `byte`, made once per byte and kept by
+/// `type_mint`, as each other word's one instance is.
+///
+/// # Panics
+/// Where `type_mint`'s own functions fail: a defect of the seed.
+fn offset_instance(store: &mut Store, types: &Core, byte: u64) -> DyadPtr {
+    let make = |store: &mut Store| Some(store.alloc_blob(types.offset, &byte.to_ne_bytes()));
+    // SAFETY: `types.offset` is the attribute word's identity, the former of its instances.
+    unsafe { type_mint::mint_of_parts(store, types, types.offset, &[KeyPart::Word(byte)], make) }
+        .expect("an `offset` instance is made")
+}
+
+/// Every attribute word with its spelling.
 pub(crate) fn words(types: &Core) -> [(DyadPtr, &'static str); 4] {
     let ids = [types.pub_, types.mut_, types.static_, types.lossy];
-    std::array::from_fn(|i| (ids[i], WORDS[i].0))
+    std::array::from_fn(|i| (ids[i], WORDS[i]))
 }
 
-/// No node is ever typed by a gate word; its identity stands in a gate mint's record.
-pub(super) fn word(cx: &mut Cx, name: &str, rank: f64) -> DyadPtr {
-    let record = meta::token_record(cx, rank, crate::parse::Assoc::Right, &[]);
+/// No node is ever typed by an attribute word but its instances, which a relation node points to.
+pub(super) fn word(cx: &mut Cx, name: &str) -> DyadPtr {
+    let record = meta::token_record(cx, meta::prec::ONE_RANK, crate::parse::Assoc::Right, &[]);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare(name, id);
     id
 }
 
-/// The gate words of the gated type `t` as written before it, `pub mut`, in the order its mint
-/// keeps; `None` where `t` is no gate node.
+/// The one instance of the word `word`, which holds nothing, made once and kept by `type_mint`.
+///
+/// # Safety
+/// `word` must be an attribute word's identity from the store.
+///
+/// # Panics
+/// As [`node_over`].
+unsafe fn instance_of(store: &mut Store, types: &Core, word: DyadPtr) -> DyadPtr {
+    let make = |store: &mut Store| Some(store.alloc_leaf(word));
+    type_mint::mint_of(store, types, word, &[], make).expect("an attribute's instance is made")
+}
+
+/// The attributes of `p`, one pointer to an instance each, in the one order a set of them is
+/// kept in; none where `p` is no relation node. Every read of an attribute asks here.
+///
+/// # Safety
+/// As [`is_node`].
+pub(crate) unsafe fn attributes<'a>(p: DyadPtr) -> &'a [DyadPtr] {
+    if !is_node(p) {
+        return &[];
+    }
+    let array = (dyad::value(p) as *const u64).add(ATTRIBUTES);
+    let block = array.add(POINTER).read() as usize as *const DyadPtr;
+    let size = array.add(SIZE).read() as usize;
+    // SAFETY: the node's array holds `size` instance pointers from `block` on.
+    std::slice::from_raw_parts(block, size)
+}
+
+/// The attribute words of the attributed type `t` as written before it, `offset 1 pub mut`:
+/// `offset` with its byte first, then the others in the order the node keeps; `None` where `t` is
+/// no relation node.
 ///
 /// # Safety
 /// As [`is_node`].
@@ -72,25 +222,43 @@ pub(crate) unsafe fn written(types: &Core, t: DyadPtr) -> Option<String> {
         return None;
     }
     let all = words(types);
-    let written: Vec<&str> = set_of(t)
-        .into_iter()
-        .map(|g| {
-            let word = all.iter().find(|&&(id, _)| id == g);
-            word.expect("a gate mint holds only gate words").1
-        })
-        .collect();
+    let mut written: Vec<String> =
+        byte_of(types, t).map(|n| format!("offset {n}")).into_iter().collect();
+    written.extend(set_of(t).into_iter().filter(|&g| g != types.offset).map(|g| {
+        let word = all.iter().find(|&&(id, _)| id == g);
+        word.expect("a relation node holds only attribute words").1.to_string()
+    }));
     Some(written.join(" "))
 }
 
-/// Whether the value `node` gives is of a type gated `lossy`, which a number type takes with
+/// The byte the `offset` attribute of `p` gives, its instance's field `byte`; `None` where `p` is
+/// no relation node or has no `offset` (›Inside a type body, a field's byte is its `offset N`
+/// relation: `a := offset 1 mut i32`‹ [[R385]]).
+///
+/// # Safety
+/// As [`is_node`].
+pub(crate) unsafe fn byte_of(types: &Core, p: DyadPtr) -> Option<u64> {
+    let at = attributes(p).iter().copied().find(|&a| dyad::ty(a) == types.offset)?;
+    Some(byte_in(at))
+}
+
+/// The field `byte` of the `offset` instance `at`.
+///
+/// # Safety
+/// `at` must be an `offset` instance from the store.
+pub(crate) unsafe fn byte_in(at: DyadPtr) -> u64 {
+    (dyad::value(at) as *const u64).read_unaligned()
+}
+
+/// Whether the value `node` gives is of a type marked `lossy`, which a number type takes with
 /// loss (›A type's `parse` decides what converts into it; unwritten, a value converts only into
-/// a type that holds it exactly‹ [[R155]]): a name, a parameter or a field declared so, or a
-/// call whose result is.
+/// a type that holds it exactly‹ [[R155]]): a name, a parameter or a field declared so, a value
+/// the attribute word gave, or a call whose result is.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn is_lossy(types: &Core, node: DyadPtr) -> bool {
-    let node = types.through(node);
+    let node = crate::binding::through(types, node);
     let t = if node.is_null() {
         node
     } else if dyad::ty(node) == types.binding_ {
@@ -103,7 +271,92 @@ pub(crate) unsafe fn is_lossy(types: &Core, node: DyadPtr) -> bool {
     has(t, types.lossy)
 }
 
-/// Whether `p` is a gate node, a node typed by a gate mint.
+/// Whether `p` is a value an attribute word gave, `[G | v]`: a node whose type word `G` is a
+/// relation node, over the type the value `v` gives (›A gate word reads the nearest value to its
+/// right and gives it with its type gated‹ [[R102]]).
+///
+/// # Safety
+/// `p` must be null or a dyad from the store.
+pub(crate) unsafe fn is_value(p: DyadPtr) -> bool {
+    !p.is_null() && is_node(dyad::ty(p))
+}
+
+/// The value an attribute word gave `p` over, and its attributes; `None` for any other node.
+///
+/// # Safety
+/// As [`is_value`].
+pub(crate) unsafe fn value_parts(p: DyadPtr) -> Option<(DyadPtr, Gates)> {
+    is_value(p).then(|| (dyad::head(p) as DyadPtr, parts(dyad::ty(p)).1))
+}
+
+/// `value` with `gates` among the attributes of its type (›A gate word reads the nearest value to
+/// its right and gives it with its type gated‹ [[R102]]): a type standing as itself gives the
+/// attributed type, `mut i32`; a value the attribute words gave has its one relation node grow;
+/// any other value, a type `held` as a value of `type` among them, gives `[G | value]`, `G` the
+/// relation node of the attributes over the type the value gives. A name read there is a copy, so
+/// its own attributes are not among them (›A type's attributes are one relation node, its type:
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]). A group's members are marked each (›`and`/
+/// `or` on non-booleans build a group; every operator on a group applies to each member‹ [[R37]]).
+/// No attribute gives `value` as it is. An `offset` is carried wherever the value goes, and only a
+/// type's layout reads it, on a field line (›Inside a type body, a field's byte is its `offset N`
+/// relation: `a := offset 1 mut i32`‹ [[R385]]).
+///
+/// # Errors
+/// `DoubleGate` where one of `gates` is among the attributes already, `TypeKnownOnlyAtRun` where
+/// the type the value gives is known only when the program runs.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+///
+/// # Panics
+/// As [`node_over`].
+pub(crate) unsafe fn give(
+    store: &mut Store,
+    types: &Core,
+    gates: Gates,
+    value: DyadPtr,
+    held: bool,
+) -> Result<DyadPtr, ParseError> {
+    if gates.is_none() {
+        return Ok(value);
+    }
+    if let Some((connective, a, b)) = super::group::members(types, value) {
+        let a = give(store, types, gates, a, false)?;
+        let b = give(store, types, gates, b, false)?;
+        return super::group::join(store, types, connective, a, b);
+    }
+    let (under, own, is_type) = match value_parts(value) {
+        Some((v, own)) => (v, own, false),
+        // `?` is a value, the unknown, though the seed spells it as a type node (›`?` is one
+        // value, the unknown; `key := T` declares without a value, and `key := T ?` is refused‹
+        // [[R103]]).
+        None => {
+            match super::type_identity_of(types, value).filter(|&t| !held && t != types.unknown) {
+                Some(t) => {
+                    let (under, own) = parts(t);
+                    (under, own, true)
+                }
+                None => (value, Gates::NONE, false),
+            }
+        }
+    };
+    let had = words_of(own);
+    if words_of(gates).iter().any(|g| had.contains(g)) {
+        return Err(ParseError::DoubleGate);
+    }
+    let gates = union(store, types, own, gates);
+    if is_type {
+        return Ok(over(store, types, gates, under));
+    }
+    let t = super::read::output_type(types, under);
+    if t.is_null() {
+        return Err(ParseError::TypeKnownOnlyAtRun);
+    }
+    let marked = over(store, types, gates, t);
+    Ok(store.alloc_head(marked, under as *mut u8))
+}
+
+/// Whether `p` is a relation node, a node typed `relation`.
 ///
 /// # Safety
 /// `p` must be null or a dyad from the store.
@@ -111,187 +364,248 @@ pub(crate) unsafe fn is_node(p: DyadPtr) -> bool {
     if p.is_null() {
         return false;
     }
-    let mint = dyad::ty(p);
-    !mint.is_null() && meta::kind_of(mint) == Some(meta::GATE_TAG)
+    let ty = dyad::ty(p);
+    !ty.is_null() && meta::kind_of(ty) == Some(meta::RELATION_TAG)
 }
 
-/// What the gates of `p` stand over: `p` itself where it is no gate node.
+/// The type the relation node `p` marks: `p` itself where it is no relation node.
 ///
 /// # Safety
 /// As [`is_node`].
 pub(crate) unsafe fn under(p: DyadPtr) -> DyadPtr {
+    parts(p).0
+}
+
+/// The type the relation node `p` marks, and its attributes: `p` itself and none where `p` is no
+/// relation node.
+///
+/// # Safety
+/// As [`is_node`].
+pub(crate) unsafe fn parts(p: DyadPtr) -> (DyadPtr, Gates) {
     if is_node(p) {
-        dyad::head(p) as DyadPtr
+        ((dyad::value(p) as *const DyadPtr).add(MARKED).read(), Gates { node: p })
     } else {
-        p
+        (p, Gates::NONE)
     }
 }
 
-/// What the gates of `p` stand over, and their mint: `p` itself and null where `p` is no gate
+/// Whether an instance of `word` is among the attributes of `p`; none where `p` is no relation
 /// node.
 ///
 /// # Safety
 /// As [`is_node`].
-pub(crate) unsafe fn parts(p: DyadPtr) -> (DyadPtr, DyadPtr) {
-    if is_node(p) {
-        (dyad::head(p) as DyadPtr, dyad::ty(p))
-    } else {
-        (p, std::ptr::null_mut())
-    }
+pub(crate) unsafe fn has(p: DyadPtr, word: DyadPtr) -> bool {
+    attributes(p).iter().any(|&a| dyad::ty(a) == word)
 }
 
-/// Whether `gate` is among the gates of `p`; none where `p` is no gate node.
-///
-/// # Safety
-/// As [`is_node`].
-pub(crate) unsafe fn has(p: DyadPtr, gate: DyadPtr) -> bool {
-    is_node(p) && meta::gates_of(dyad::ty(p)).any(|g| g == gate)
-}
-
-/// The gates of `p`, in the order their mint keeps.
+/// The words of the attributes of `p`, in the order the node keeps.
 ///
 /// # Safety
 /// As [`is_node`].
 pub(crate) unsafe fn set_of(p: DyadPtr) -> Vec<DyadPtr> {
-    if is_node(p) {
-        meta::gates_of(dyad::ty(p)).collect()
-    } else {
-        Vec::new()
-    }
+    attributes(p).iter().map(|&a| dyad::ty(a)).collect()
 }
 
-/// The one order a set of gate words is kept in, each word once, so a set has one mint however
-/// it was written: `pub mut` and `mut pub` are one.
-fn ordered(gates: &[DyadPtr]) -> Vec<DyadPtr> {
-    let mut set = gates.to_vec();
-    set.sort_unstable();
-    set.dedup();
-    set
-}
-
-fn new_mint(store: &mut Store, gate_: DyadPtr, set: &[DyadPtr]) -> DyadPtr {
-    let record = meta::gate_record(store, set);
-    store.alloc_head(gate_, record)
-}
-
-/// The gate mint of the set `gates`, made once per set.
+/// `instances` in the one order a set of attributes is kept in, one of each word, the first
+/// given kept: `pub mut` and `mut pub` are one.
 ///
 /// # Safety
-/// Each of `gates` must be a gate word's identity from the store.
+/// Each of `instances` must be an attribute's instance from the store.
+unsafe fn ordered(mut instances: Vec<DyadPtr>) -> Vec<DyadPtr> {
+    instances.sort_by_key(|&a| dyad::ty(a));
+    instances.dedup_by_key(|a| dyad::ty(*a));
+    instances
+}
+
+/// The attributes `instances` carried as one, no attribute where there is none.
+///
+/// # Safety
+/// As [`ordered`].
+///
+/// # Panics
+/// As [`node_over`].
+unsafe fn carried(store: &mut Store, types: &Core, instances: Vec<DyadPtr>) -> Gates {
+    if instances.is_empty() {
+        return Gates::NONE;
+    }
+    Gates { node: node_over(store, types, std::ptr::null_mut(), &ordered(instances)) }
+}
+
+/// The relation node over `x` holding `instances`, made once per type, set of attribute words and
+/// byte an `offset` among them holds, and kept by `type_mint` from then on.
+///
+/// # Safety
+/// `x` must be null or a dyad from the store that is no relation node; `instances` some
+/// attributes' instances, in the order [`ordered`] gives.
 ///
 /// # Panics
 /// Where `type_mint`'s own functions fail: a defect of the seed.
-pub(crate) unsafe fn mint_of(store: &mut Store, types: &Core, gates: &[DyadPtr]) -> DyadPtr {
-    let set = ordered(gates);
-    let gate_ = types.gate_;
-    let made = |store: &mut Store| Some(new_mint(store, gate_, &set));
-    type_mint::mint_of(store, types, gate_, &set, made).expect("a gate mint is made")
+unsafe fn node_over(store: &mut Store, types: &Core, x: DyadPtr, instances: &[DyadPtr]) -> DyadPtr {
+    debug_assert!(!is_node(x), "relation nodes never nest");
+    let relation = types.relation;
+    let byte = instances.iter().find(|&&a| dyad::ty(a) == types.offset).map(|&a| byte_in(a));
+    let key: Vec<KeyPart> = std::iter::once(x)
+        .chain(instances.iter().map(|&a| dyad::ty(a)))
+        .map(KeyPart::Node)
+        .chain(byte.map(KeyPart::Word))
+        .collect();
+    let make = |store: &mut Store| Some(made(store, relation, x, instances));
+    type_mint::mint_of_parts(store, types, relation, &key, make).expect("a relation node is made")
 }
 
-/// The gate node of `mint` over `x`, made once per pair.
+/// A new relation node of type `relation` over `x`, its array holding `instances`: a set of
+/// attributes is made whole and never grown, a new attribute making a new node.
 ///
 /// # Safety
-/// `mint` must be a gate mint; `x` null or a dyad from the store that is no gate node.
-///
-/// # Panics
-/// As [`mint_of`].
-pub(crate) unsafe fn over(store: &mut Store, types: &Core, mint: DyadPtr, x: DyadPtr) -> DyadPtr {
-    debug_assert!(!is_node(x), "gates never nest");
-    let made = |store: &mut Store| Some(store.alloc_head(mint, x as *mut u8));
-    type_mint::mint_of(store, types, mint, &[x], made).expect("a gate node is made")
+/// As [`node_over`]; `relation` must be the type of relation nodes.
+unsafe fn made(store: &mut Store, relation: DyadPtr, x: DyadPtr, instances: &[DyadPtr]) -> DyadPtr {
+    debug_assert!(!instances.is_empty(), "a relation node holds some attribute");
+    let block = store.alloc_operands(instances);
+    let mut words = [0u64; WORDS_OF_NODE];
+    words[MARKED] = x as usize as u64;
+    words[ATTRIBUTES + POINTER] = block as usize as u64;
+    words[ATTRIBUTES + SIZE] = instances.len() as u64;
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+    store.alloc_blob(relation, &bytes)
 }
 
-/// The gate node of `mint` over the node `x` a name denotes, a function, a type or a number:
-/// it gates `x` for that one name, so it is the name's own and `type_mint` keeps none.
+/// The relation node of `gates` over `x`, made once per type and attributes; where `offset` is
+/// among them, once per type, attributes and byte (›Inside a type body, a field's byte is its
+/// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+///
+/// # Safety
+/// `gates` must be some attribute; `x` null or a dyad from the store that is no relation node.
+///
+/// # Panics
+/// As [`node_over`].
+pub(crate) unsafe fn over(store: &mut Store, types: &Core, gates: Gates, x: DyadPtr) -> DyadPtr {
+    node_over(store, types, x, attributes(gates.node))
+}
+
+/// The relation node of `gates` over the node `x` a name denotes, a function, a type or a
+/// number: it marks `x` for that one name, so it is the name's own and `type_mint` keeps none.
 ///
 /// # Safety
 /// As [`over`].
-pub(super) unsafe fn over_node(store: &mut Store, mint: DyadPtr, x: DyadPtr) -> DyadPtr {
-    debug_assert!(!is_node(x), "gates never nest");
-    store.alloc_head(mint, x as *mut u8)
+pub(super) unsafe fn over_node(store: &mut Store, gates: Gates, x: DyadPtr) -> DyadPtr {
+    debug_assert!(!is_node(x), "relation nodes never nest");
+    made(store, dyad::ty(gates.node), x, attributes(gates.node))
 }
 
-/// The gate mint of `p`'s gates and `gate`.
+/// The type `t` with `gates` among its own attributes, `t` itself where there is no attribute:
+/// an attribute word over a type with nothing after it gives the attributed type, `mut i32`, as
+/// `i32` alone gives `i32` (›A gate word reads the nearest value to its right and gives it with
+/// its type gated‹ [[R102]]).
 ///
 /// # Safety
-/// `p` must be null or a dyad from the store; `gate` a gate word's identity.
+/// `t` must be a type node from the store.
 ///
 /// # Panics
-/// As [`mint_of`].
-unsafe fn mint_with(store: &mut Store, types: &Core, p: DyadPtr, gate: DyadPtr) -> DyadPtr {
-    let mut set = set_of(p);
-    set.push(gate);
-    mint_of(store, types, &set)
-}
-
-/// The type `p` with `gate` added to its gates: the gate node of the larger set over the type
-/// `p`'s gates stand over.
-///
-/// # Safety
-/// `p` must be null or a type node from the store; `gate` a gate word's identity.
-///
-/// # Panics
-/// As [`mint_of`].
-pub(crate) unsafe fn with(store: &mut Store, types: &Core, p: DyadPtr, gate: DyadPtr) -> DyadPtr {
-    let mint = mint_with(store, types, p, gate);
-    over(store, types, mint, under(p))
-}
-
-/// The type `t` with the gates of `mint` among its own, `t` itself where `mint` is null: a gate
-/// word over a type with nothing after it gives the gated type, `mut i32`, as `i32` alone gives
-/// `i32` (›A gate word reads the nearest value to its right and gives it with its type gated‹
-/// [[R102]]).
-///
-/// # Safety
-/// `t` must be a type node from the store; `mint` null or a gate mint.
-///
-/// # Panics
-/// As [`mint_of`].
-pub(crate) unsafe fn gated(store: &mut Store, types: &Core, mint: DyadPtr, t: DyadPtr) -> DyadPtr {
-    if mint.is_null() {
+/// As [`node_over`].
+pub(crate) unsafe fn gated(store: &mut Store, types: &Core, gates: Gates, t: DyadPtr) -> DyadPtr {
+    if gates.is_none() {
         return t;
     }
     let (t, own) = parts(t);
-    let mint = union(store, types, own, mint);
-    over(store, types, mint, t)
+    let gates = union(store, types, own, gates);
+    over(store, types, gates, t)
 }
 
-/// The gate mint of the gates of the mints `a` and `b` together, either null for no gates.
+/// The attributes `a` and `b` together, none where neither has one; where both hold one word,
+/// `a`'s instance is kept.
 ///
 /// # Safety
-/// `a` and `b` must be null or gate mints.
+/// `a` and `b` must come from this store.
 ///
 /// # Panics
-/// As [`mint_of`].
-pub(crate) unsafe fn union(store: &mut Store, types: &Core, a: DyadPtr, b: DyadPtr) -> DyadPtr {
-    if a.is_null() || b.is_null() {
-        return if a.is_null() { b } else { a };
+/// As [`node_over`].
+pub(crate) unsafe fn union(store: &mut Store, types: &Core, a: Gates, b: Gates) -> Gates {
+    if a.is_none() || b.is_none() {
+        return if a.is_none() { b } else { a };
     }
-    let mut set = words_of(a);
-    set.extend(words_of(b));
-    mint_of(store, types, &set)
+    let instances = attributes(a.node).iter().chain(attributes(b.node)).copied().collect();
+    carried(store, types, instances)
 }
 
-/// [`mint_of`] while the seed registers its identities, before a core stands.
+/// `gates` without the attribute `word`, none where none is left.
 ///
 /// # Safety
-/// As [`mint_of`]; `gate_` must be the former [`register`] gave.
-pub(super) unsafe fn early_mint(store: &mut Store, gate_: DyadPtr, gates: &[DyadPtr]) -> DyadPtr {
-    let set = ordered(gates);
-    let made = |store: &mut Store| Some(new_mint(store, gate_, &set));
-    type_mint::early(store, gate_, &set, made).expect("a gate mint is made")
+/// As [`union`]; `word` an attribute word's identity.
+///
+/// # Panics
+/// As [`node_over`].
+pub(crate) unsafe fn without(
+    store: &mut Store,
+    types: &Core,
+    gates: Gates,
+    word: DyadPtr,
+) -> Gates {
+    let instances = attributes(gates.node).iter().copied().filter(|&a| dyad::ty(a) != word);
+    carried(store, types, instances.collect())
+}
+
+/// The type `t` without its attributes of the words `words`, the type it marks where none is
+/// left; `t` itself where it has none of them.
+///
+/// # Safety
+/// `t` must be a dyad from the store; each of `words` an attribute word's identity.
+///
+/// # Panics
+/// As [`node_over`].
+pub(crate) unsafe fn stripped(
+    store: &mut Store,
+    types: &Core,
+    t: DyadPtr,
+    words: &[DyadPtr],
+) -> DyadPtr {
+    if !words.iter().any(|&word| has(t, word)) {
+        return t;
+    }
+    let (under, gates) = parts(t);
+    let gates = words.iter().fold(gates, |gates, &word| without(store, types, gates, word));
+    gated(store, types, gates, under)
+}
+
+/// [`of_words`] while the seed registers its identities, before a core stands.
+///
+/// # Safety
+/// As [`of_words`]; `relation` must be the type [`register`] gave.
+pub(super) unsafe fn early_gates(store: &mut Store, relation: DyadPtr, words: &[DyadPtr]) -> Gates {
+    let instances = words.iter().map(|&word| {
+        let make = |store: &mut Store| Some(store.alloc_leaf(word));
+        type_mint::early(store, word, &[], make).expect("an attribute's instance is made")
+    });
+    let instances = ordered(instances.collect());
+    Gates { node: early_node(store, relation, std::ptr::null_mut(), &instances) }
 }
 
 /// [`over`] while the seed registers its identities.
 ///
 /// # Safety
-/// As [`over`].
-pub(super) unsafe fn early_over(store: &mut Store, mint: DyadPtr, x: DyadPtr) -> DyadPtr {
-    let made = |store: &mut Store| Some(store.alloc_head(mint, x as *mut u8));
-    type_mint::early(store, mint, &[x], made).expect("a gate node is made")
+/// As [`over`]; `gates` must be what [`early_gates`] gave.
+pub(super) unsafe fn early_over(store: &mut Store, gates: Gates, x: DyadPtr) -> DyadPtr {
+    early_node(store, dyad::ty(gates.node), x, attributes(gates.node))
 }
 
-/// The word of the name `binding` its gate node stands in: the declared type a field's `?`
+/// [`node_over`] while the seed registers its identities, with no `offset` among `instances`.
+///
+/// # Safety
+/// As [`node_over`]; `relation` must be the type [`register`] gave.
+unsafe fn early_node(
+    store: &mut Store,
+    relation: DyadPtr,
+    x: DyadPtr,
+    instances: &[DyadPtr],
+) -> DyadPtr {
+    let key: Vec<KeyPart> = std::iter::once(x)
+        .chain(instances.iter().map(|&a| dyad::ty(a)))
+        .map(KeyPart::Node)
+        .collect();
+    let make = |store: &mut Store| Some(made(store, relation, x, instances));
+    type_mint::early(store, relation, &key, make).expect("a relation node is made")
+}
+
+/// The word of the name `binding` its relation node stands in: the declared type a field's `?`
 /// node holds, else what the binding points at.
 ///
 /// # Safety
@@ -305,46 +619,55 @@ pub(crate) unsafe fn word_of_name(types: &Core, binding: DyadPtr) -> DyadPtr {
     }
 }
 
-/// Whether the name `binding` has `gate`, read from the type of its value.
+/// Whether the name `binding` has the attribute `word`, read from the type of its value.
 ///
 /// # Safety
-/// As [`word_of_name`]; `gate` a gate word's identity.
-pub(crate) unsafe fn name_has(types: &Core, binding: DyadPtr, gate: DyadPtr) -> bool {
-    has(word_of_name(types, binding), gate)
+/// As [`word_of_name`]; `word` an attribute word's identity.
+pub(crate) unsafe fn name_has(types: &Core, binding: DyadPtr, word: DyadPtr) -> bool {
+    has(word_of_name(types, binding), word)
 }
 
-/// Gives the name `binding` the gate `gate` beside those it has.
+/// Gives the name `binding` `gates` beside the attributes it has.
 ///
 /// # Safety
 /// As [`name_has`].
 ///
 /// # Panics
-/// As [`mint_of`].
-pub(crate) unsafe fn add_to_name(store: &mut Store, types: &Core, binding: DyadPtr, gate: DyadPtr) {
+/// As [`node_over`].
+pub(crate) unsafe fn add_to_name(store: &mut Store, types: &Core, binding: DyadPtr, gates: Gates) {
+    if gates.is_none() {
+        return;
+    }
     let word = Binding::gated(binding);
     if hole::is_hole(types.unknown, word) {
-        hole::set_type(word, with(store, types, hole::gated_type_in(word), gate));
+        hole::set_type(word, gated(store, types, gates, hole::gated_type_in(word)));
     } else if Binding::read(binding).is_storage() {
-        Binding::set_dyad(binding, with(store, types, word, gate));
+        Binding::set_dyad(binding, gated(store, types, gates, word));
     } else {
-        let mint = mint_with(store, types, word, gate);
-        Binding::set_dyad(binding, over_node(store, mint, under(word)));
+        let (under, own) = parts(word);
+        let gates = union(store, types, own, gates);
+        Binding::set_dyad(binding, made(store, types.relation, under, attributes(gates.node)));
     }
 }
 
-/// Whether `binding`'s gates grant a read from the scope `from`: with no `pub` it is read from
-/// its own scope and below, along the parent links, and with `pub` from any scope (›A value's
+/// Whether `binding`'s attributes grant a read from the scope `from`: with no `pub` it is read
+/// from its own scope and below, along the parent links, and with `pub` from any scope (›A value's
 /// gates are one ordered set in its type, combined as grants and vetoes‹ [[R81]]). A `.` from
 /// outside a file, a type or a `{ … }` reaches only its `pub` names so (›Fields are read with a
-/// dot outside their scope‹ [[R234]]).
+/// dot outside their type, and bare inside it‹ [[R234]]).
 ///
 /// # Safety
 /// `binding` must be a binding dyad from the store; `from` null or a scope node.
 pub(crate) unsafe fn grants_read(types: &Core, binding: DyadPtr, from: DyadPtr) -> bool {
-    if name_has(types, binding, types.pub_) {
-        return true;
-    }
-    let own = Binding::read(binding).scope;
+    name_has(types, binding, types.pub_) || within(from, Binding::read(binding).scope)
+}
+
+/// Whether the scope `from` is `own` or below it, along the parent links: where a name without
+/// `pub` is read.
+///
+/// # Safety
+/// `from` must be null or a scope node.
+pub(crate) unsafe fn within(from: DyadPtr, own: DyadPtr) -> bool {
     let mut at = from;
     while !at.is_null() {
         if at == own {
@@ -355,57 +678,75 @@ pub(crate) unsafe fn grants_read(types: &Core, binding: DyadPtr, from: DyadPtr) 
     false
 }
 
-/// The gate mint of `mint`'s gates and `gate`, `None` where `gate` stands among them already.
+/// `gates` and the attribute word `word`, `None` where `word` stands among them already.
 ///
 /// # Safety
-/// `mint` must be null or a gate mint; `gate` a gate word's identity.
+/// As [`union`]; `word` an attribute word's identity.
 ///
 /// # Panics
-/// As [`mint_of`].
+/// As [`node_over`].
 pub(crate) unsafe fn joined(
     store: &mut Store,
     types: &Core,
-    mint: DyadPtr,
-    gate: DyadPtr,
-) -> Option<DyadPtr> {
-    let mut set: Vec<DyadPtr> =
-        if mint.is_null() { Vec::new() } else { meta::gates_of(mint).collect() };
-    if set.contains(&gate) {
+    gates: Gates,
+    word: DyadPtr,
+) -> Option<Gates> {
+    if has(gates.node, word) {
         return None;
     }
-    set.push(gate);
-    Some(mint_of(store, types, &set))
+    let added = of_words(store, types, &[word]);
+    Some(union(store, types, gates, added))
 }
 
-/// The gates of the gate mint `mint`, none for null.
+/// The words of the attributes `gates` carries, `offset` among them where it is one.
 ///
 /// # Safety
-/// `mint` must be null or a gate mint.
-pub(crate) unsafe fn words_of(mint: DyadPtr) -> Vec<DyadPtr> {
-    if mint.is_null() {
-        Vec::new()
-    } else {
-        meta::gates_of(mint).collect()
-    }
+/// `gates` must come from this store.
+pub(crate) unsafe fn words_of(gates: Gates) -> Vec<DyadPtr> {
+    set_of(gates.node)
 }
 
-/// A gate word reads the nearest value to its right, a word there not built yet started first,
-/// and gives it with `id` among the gates of its type (›A gate word reads the nearest value to
-/// its right and gives it with its type gated‹ [[R102]]). A declaration is no
-/// value to gate, its gate standing right of its own `:=` (›Left of `:=` stands one name (or
-/// regex), and nothing else‹ [[R101]]), and neither is any other line that gives nothing; a
-/// place is one, whatever its type.
+/// An attribute word reads the nearest value to its right, as a type does
+/// (`Parser::type_operand`), and gives it with `id` among the attributes of its type, as [`give`]
+/// gives it (›A gate word reads the nearest value to its right and gives it with its type gated‹
+/// [[R102]]). A declaration is no value to mark, its attributes standing right of its own `:=`
+/// (›Left of `:=` stands one name (or regex), and nothing else‹ [[R101]]), and neither is any
+/// other line that gives nothing; a place is one, whatever its type.
 fn construct(
     p: &mut crate::parse::Parser,
     id: DyadPtr,
     tape: &mut crate::parse::ParsingTape,
 ) -> Result<Constructed, ParseError> {
-    // The cell as built, so the gates a gate word of a lower rank put on it there join this one's:
+    let word_at = tape.at(0).map(|word| word.start);
+    let types = p.types();
+    // SAFETY: `id` is an attribute word.
+    let gates = unsafe { of_words(p.store(), types, &[id]) };
+    mark(p, tape, gates, word_at)
+}
+
+/// The value right of the word at the center, given with `gates` among the attributes of its
+/// type, as [`give`] gives it, in that word's place; an error is placed at `word_at`, where the
+/// word stands.
+pub(crate) fn mark(
+    p: &mut crate::parse::Parser,
+    tape: &mut crate::parse::ParsingTape,
+    gates: Gates,
+    word_at: Option<usize>,
+) -> Result<Constructed, ParseError> {
+    // The value as built, so an attribute word nearer the value built there joins this one's:
     // `lossy mut f64 2.5` is `mut lossy f64`.
-    let Some(right) = p.side_at(tape, 1)? else {
-        return Err(ParseError::MissingOperand);
+    let Some(right) = p.type_operand(tape, 1)? else {
+        let e = if tape.at(1).is_some() {
+            ParseError::GateBeforeLaterWord
+        } else {
+            ParseError::MissingOperand
+        };
+        return Err(match word_at {
+            Some(at) => p.fail_at(at, e),
+            None => e,
+        });
     };
-    let word_at = tape.at(0).map_or(right.start, |word| word.start);
+    let word_at = word_at.unwrap_or(right.start);
     let inner = p.as_operand(right)?;
     tape.remove(1);
     let types = p.types();
@@ -422,13 +763,15 @@ fn construct(
     if gives_nothing {
         return Err(p.fail_at(right.start, ParseError::StatementAsValue));
     }
+    // SAFETY: `inner` is a reduced dyad.
+    let gated = unsafe { give(p.store(), types, gates, inner, right.type_value) };
+    let gated = gated.map_err(|e| match e {
+        ParseError::DoubleGate => p.fail_at(word_at, e),
+        e => p.fail_at(right.start, e),
+    })?;
     let mut value = right;
-    value.dyad = inner;
+    value.set_node(gated);
     value.constructed = true;
-    // SAFETY: the cell's gates are null or a gate mint, and `id` is a gate word.
-    let Some(mint) = (unsafe { joined(p.store(), types, value.gates, id) }) else {
-        return Err(p.fail_at(word_at, ParseError::DoubleGate));
-    };
-    tape.place_gated(value, mint);
+    tape.place_gated(value);
     Ok(Constructed::Placed)
 }

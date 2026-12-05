@@ -129,15 +129,8 @@ impl NumType {
     }
 }
 
-/// Associating right, so of two in a row the one nearer the value is built first: `i64 i32 5` is
-/// `i64 (i32 5)` (›A parse is ranked by what it takes from its right‹ [[R116]]).
 pub(crate) fn register_type(cx: &mut Cx, spelling: &str, nt: NumType) -> DyadPtr {
-    let record = super::meta::record_assoc(
-        cx.store,
-        nt as u8,
-        super::meta::prec::CONVERT,
-        crate::parse::Assoc::Right,
-    );
+    let record = super::meta::value_type_record(cx.store, nt as u8);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare(spelling, id);
     cx.metas.insert(id, construct);
@@ -145,9 +138,10 @@ pub(crate) fn register_type(cx: &mut Cx, spelling: &str, nt: NumType) -> DyadPtr
 }
 
 /// Juxtaposition: the value to the right (`Parser::type_operand`) converts into this type as
-/// any value lands in it; `?` makes this type's valueless place; a bracket is the written
-/// conversion `i32(x)`; a value the gate word `lossy` gated converts as a written conversion
-/// does, losing what this type cannot hold. With no value to the right the type stands as a
+/// any value lands in it, a value the gate word `lossy` gave losing what this type cannot hold;
+/// `?` makes this type's valueless place; a bracket is the written conversion `i32(x)`; a group
+/// converts member by member (›`and`/`or` on non-booleans build a group; every operator on a
+/// group applies to each member‹ [[R37]]). With no value to the right the type stands as a
 /// value, so `f(i32, 3)` passes the type.
 fn construct(
     p: &mut crate::parse::Parser,
@@ -161,21 +155,10 @@ fn construct(
     if p.takes_unknown(tape, &operand, id)? {
         return Ok(crate::parse::Constructed::Placed);
     }
-    // SAFETY: a cell's gates are null or a gate mint.
-    let lossy = unsafe { super::gate::words_of(operand.gates) }.contains(&types.lossy);
-    let node = if lossy {
-        let value = p.as_operand(operand)?;
-        tape.remove(1);
-        // SAFETY: `value` is the reduced dyad `lossy` gated; `id` is this numeric type's node.
-        unsafe {
-            let args = p.args_of(value);
-            p.build_conversion(id, &args, true)
-        }
-        .map_err(|e| p.fail_at(operand.start, e))?
-    } else if operand.is_bracket() {
+    let node = if operand.is_bracket() {
         // `i32(x)`: the bracket is this type's to read, a conversion, never `(`'s call.
         // SAFETY: a bracket cell holds its node from the store.
-        let args = unsafe { p.args_of(operand.dyad) };
+        let args = unsafe { p.args_of(operand.node()) };
         tape.remove(1);
         // SAFETY: `id` is this numeric type's node; `args` are reduced dyads.
         unsafe { p.build_conversion(id, &args, false) }?
@@ -183,8 +166,17 @@ fn construct(
         let value = p.as_operand(operand)?;
         tape.remove(1);
         // SAFETY: `value` is a reduced dyad from the store; `id` is this numeric type's node.
-        unsafe { super::land(p.store(), types, value, id) }
-            .map_err(|e| p.fail_at(operand.start, e))?
+        unsafe {
+            if super::group::members(types, value).is_some() {
+                p.build_conversion(id, &[value], false)
+            } else {
+                match p.checked_conversion(id, value, false)? {
+                    Some(checked) => Ok(checked),
+                    None => super::land(p.store(), types, value, id),
+                }
+            }
+        }
+        .map_err(|e| p.fail_at(operand.start, e))?
     };
     tape.place(node);
     Ok(crate::parse::Constructed::Placed)
@@ -208,7 +200,7 @@ pub(crate) unsafe fn is_void_type(type_node: DyadPtr) -> bool {
         return false;
     }
     let v = dyad::head(type_node);
-    !v.is_null() && *(v as *const u8) == VOID_TAG
+    !v.is_null() && super::meta::kind_in(v) == VOID_TAG
 }
 
 pub(crate) const STRING_TAG: u8 = 11;
@@ -222,7 +214,7 @@ pub(crate) unsafe fn is_comment_type(type_node: DyadPtr) -> bool {
         return false;
     }
     let v = dyad::head(type_node);
-    !v.is_null() && *(v as *const u8) == COMMENT_TAG
+    !v.is_null() && super::meta::kind_in(v) == COMMENT_TAG
 }
 
 /// A pointer type's record carries its pointee as the payload.
@@ -235,7 +227,7 @@ pub(crate) unsafe fn is_pointer_type(type_node: DyadPtr) -> bool {
         return false;
     }
     let v = dyad::head(type_node);
-    !v.is_null() && *(v as *const u8) == ADDR_TAG
+    !v.is_null() && super::meta::kind_in(v) == ADDR_TAG
 }
 
 /// The type a pointer type points at, as its bytes are read: under its gates.
@@ -269,7 +261,7 @@ pub(crate) unsafe fn is_scalar_type(type_node: DyadPtr) -> bool {
     if v.is_null() {
         return false;
     }
-    let tag = *(v as *const u8);
+    let tag = super::meta::kind_in(v);
     tag < VOID_TAG || tag == ADDR_TAG
 }
 
@@ -333,7 +325,7 @@ pub(crate) unsafe fn write_scalar_nt(nt: NumType, slot: *mut u8, bits: i64) {
 /// # Safety
 /// `type_node` must be a numeric or pointer type node.
 pub(crate) unsafe fn of_type_node(type_node: DyadPtr) -> NumType {
-    let tag = *(dyad::head(type_node) as *const u8);
+    let tag = super::meta::kind_in(dyad::head(type_node));
     if tag == ADDR_TAG {
         return NumType::U64;
     }

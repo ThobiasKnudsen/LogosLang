@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The value a type's bodies work on: a parse's node, `tape[0]`, or a `free`'s or `static`
-//! function's value, bound as an unnamed parameter, a `dyad ?` place holding the value's
-//! address: a node's, or a plain record's bytes. A field read, `tape[0].f` or bare `f`,
-//! reaches field `f` of the value by its index: a node's slot holding the node the field
+//! function's value, its unnamed first parameter, a `dyad ?` place holding the value's address:
+//! a node's, or a plain record's bytes. A field read, `tape[0].f` or a bare `f`, reaches field
+//! `f` of the value by its index: a node's slot holding the node the field
 //! holds, or for a field of a number or pointer type the value that node yields; a plain
 //! record's bytes at the field's offset. As `=`'s target, the write of the right side's
 //! node, or of a node holding the value it yields. The owner type each read carries says
@@ -12,6 +12,7 @@
 
 use super::callable::{self, Callables};
 use super::drop_model::{teardown_of_type, Teardown};
+use super::place::{At, Placed};
 use super::read::{carry_of, place_layout, Carry, Read};
 use super::{meta, Cx};
 use crate::compile::{CompileError, Lowerer};
@@ -71,8 +72,8 @@ pub struct ThisIds {
     pub block_leaf: DyadPtr,
 }
 
-/// Neither has a spelling: `.` builds the read right of a parse's `tape[0]`, a bare field
-/// name in a `free` or `static` function builds it too, and `=` the write over it.
+/// Neither has a spelling: `.` builds the read right of a parse's `tape[0]`, a bare field in a
+/// `free` or `static` function builds it too, and `=` the write over it.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
     let op = |cx: &mut Cx, roles: &[&str], run: crate::run::RunFn| {
         let record = meta::operand_record(
@@ -115,6 +116,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
         op(cx, &["cell", "name", "scope", "v", "op"], run_named_write);
     let (block, block_leaf) = op(cx, &["place", "op", "output_type"], run_block);
     cx.lower.insert(block, lower_block);
+    cx.placings.insert(slot, place_field);
+    cx.placings.insert(load, place_field);
+    cx.placings.insert(named, place_named);
+    cx.placings.insert(field_type, super::place::run_now);
+    cx.placings.insert(field_gives, super::place::run_now);
     ThisIds {
         slot,
         slot_leaf,
@@ -201,6 +207,19 @@ pub(crate) unsafe fn empty_node(store: &mut Store, ty: DyadPtr) -> DyadPtr {
         .collect();
     slots.resize(slots.len() + super::run_body::TAIL_LEN, std::ptr::null_mut());
     store.alloc_words(ty, &slots)
+}
+
+/// The new node `tape[0].type = T` makes of `ty`, for the parse to fill (›A type body describes
+/// one level‹ [[R222]]): [`empty_node`] for a type whose values are nodes, a type with nothing in
+/// it for `type`; `None` for any other type: stand-in for #626.
+///
+/// # Safety
+/// `ty` must be null or a valid dyad from the store.
+pub(crate) unsafe fn fresh_node(store: &mut Store, types: &Core, ty: DyadPtr) -> Option<DyadPtr> {
+    if meta::is_record_type(ty) && !is_plain(types, ty) {
+        return Some(empty_node(store, ty));
+    }
+    (ty == types.type_).then(|| super::type_mod::empty(store, types))
 }
 
 /// Whether a field of `ty` holds a node itself, a `type`, a `dyad` or text, as its value.
@@ -513,11 +532,15 @@ pub(crate) unsafe fn build_named_write(
 }
 
 /// The index among `ty`'s fields of the one spelled `name` and its binding, resolved in the
-/// type's own scope as a parse's field is resolved where the type is known.
+/// type's own scope as a parse's field is resolved where the type is known; a type with no
+/// record of fields, such as `type`, has none.
 ///
 /// # Safety
-/// `ty` must be a record type from the store.
+/// `ty` must be a valid dyad from the store.
 unsafe fn field_named(rt: &Runtime, ty: DyadPtr, name: &str) -> Option<(usize, DyadPtr)> {
+    if !meta::is_record_type(ty) {
+        return None;
+    }
     let mut scope = crate::parse::ScopeStack::new();
     scope.push(meta::record_scope_of(ty));
     let found = scope.resolve(rt.index()?, name).ok().filter(|r| r.matched == name.len())?;
@@ -525,21 +548,32 @@ unsafe fn field_named(rt: &Runtime, ty: DyadPtr, name: &str) -> Option<(usize, D
     Some((fields.iter().position(|&f| f == found.identity)?, found.binding))
 }
 
-/// The slot of the field a named read or write reaches, with the field's declared type; only the
-/// node the parse is building has its fields reached so.
+/// Where a named read or write reaches the node the parse is building.
+enum Named {
+    /// The slot of a field of its type, with the field's index and declared type.
+    Slot(*mut DyadPtr, usize, DyadPtr),
+    /// A field of `type` in the record of a new type, the node `tape[0].type = type` made: the
+    /// type, what the field holds and where it lies there.
+    OfType(DyadPtr, meta::TypeField, usize),
+}
+
+/// The field a named read or write reaches, with the field's declared type; only the node the
+/// parse is building has its fields reached so.
 ///
 /// # Safety
 /// `ops` must be the operands of a node [`build_named`] or [`build_named_write`] built.
-unsafe fn named_slot(
-    rt: &mut Runtime,
-    ops: *const DyadPtr,
-) -> Result<(*mut DyadPtr, usize, DyadPtr), RunError> {
+unsafe fn named_slot(rt: &mut Runtime, ops: *const DyadPtr) -> Result<Named, RunError> {
     let this = rt.run(*ops)? as DyadPtr;
     if this.is_null() || rt.fresh_this() != Some(this) || rt.unstamped(this) {
         return Err(RunError::FieldBeforeStamp);
     }
     let ty = dyad::ty(this);
     let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+    if ty == rt.types().type_ {
+        if let Some((holds, at)) = meta::type_field(name) {
+            return Ok(Named::OfType(this, holds, at));
+        }
+    }
     let Some((k, binding)) = field_named(rt, ty, name) else {
         return Err(RunError::NoFieldNamed(Box::new(name.to_string())));
     };
@@ -548,18 +582,33 @@ unsafe fn named_slot(
         return Err(RunError::Parse(Box::new(e)));
     }
     let field = super::array::items(meta::record_fields_of(ty))[k];
-    Ok(((dyad::value(this) as *mut DyadPtr).add(k), k, super::hole::type_in(field)))
+    Ok(Named::Slot((dyad::value(this) as *mut DyadPtr).add(k), k, super::hole::type_in(field)))
 }
 
 fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a named read from `build_named`.
     unsafe {
-        let (slot, k, _) = named_slot(rt, dyad::value(node) as *const DyadPtr)?;
-        let held = slot.read_unaligned();
-        if held.is_null() {
-            return Err(RunError::UnfilledField(k));
+        match named_slot(rt, dyad::value(node) as *const DyadPtr)? {
+            Named::Slot(slot, k, _) => {
+                let held = slot.read_unaligned();
+                if held.is_null() {
+                    return Err(RunError::UnfilledField(k));
+                }
+                Ok(held as i64)
+            }
+            Named::OfType(t, holds, at) => {
+                let word = meta::type_field_word(t, at);
+                let types: *const Core = rt.types();
+                Ok(match holds {
+                    meta::TypeField::U64 => {
+                        let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
+                        rt.store().alloc_blob(u64_, &word.to_ne_bytes()) as i64
+                    }
+                    meta::TypeField::Node if word == 0 => (*types).unknown as i64,
+                    meta::TypeField::Node => word as i64,
+                })
+            }
         }
-        Ok(held as i64)
     }
 }
 
@@ -568,22 +617,34 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let placed = rt.run(*ops.add(3))? as DyadPtr;
-        let (slot, _, declared) = named_slot(rt, ops)?;
         let types: *const Core = rt.types();
-        let value = if reads_whole(&*types, declared) {
+        let land = |rt: &mut Runtime, declared: DyadPtr| {
             super::land(rt.store(), &*types, placed, declared)
-                .map_err(|e| RunError::Parse(Box::new(e)))?
-        } else {
-            placed
+                .map_err(|e| RunError::Parse(Box::new(e)))
         };
-        slot.write_unaligned(value);
+        match named_slot(rt, ops)? {
+            Named::Slot(slot, _, declared) => {
+                let value =
+                    if reads_whole(&*types, declared) { land(rt, declared)? } else { placed };
+                slot.write_unaligned(value);
+            }
+            // The seed lays a type out and mints it by its own words for these fields, with no
+            // check of a word a parse writes (›Every type is minted by its contents through
+            // `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+            Named::OfType(..) => {
+                let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+                let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
+                return Err(RunError::Parse(Box::new(e)));
+            }
+        }
         Ok(0)
     }
 }
 
 /// Where field `k` of the value lies: a node's slot, or the bytes of a plain record, the one a
-/// `static` function called through it writes (DESIGN ›There is no `this`‹), with the field's
-/// declared type; each with the field's index.
+/// `static` function called through it writes (›A `static` function writes the value it is called
+/// on, and respects `mut`‹ [[R239]]), with the field's declared type; each with the field's
+/// index.
 enum Field {
     Slot(*mut DyadPtr, usize),
     Bytes(*mut u8, DyadPtr, usize),
@@ -858,6 +919,33 @@ pub(crate) unsafe fn held_field_addr(
     }))
 }
 
+/// Placed, a field of the parse's own node that its `parse` filled is the node the field holds
+/// (›A tape read checked against a number type reads as that number‹ [[R229]]), landed in the
+/// field's type inside the right side; any other field read needs the running call.
+///
+/// # Safety
+/// `read` must be a reduced node `is_field_read` accepts.
+unsafe fn place_field(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
+    let types: *const Core = rt.types();
+    let types = &*types;
+    if !is_fill(types, read) {
+        return super::place::run_now(rt, read, at);
+    }
+    let held = held(rt, read)?;
+    Ok(Placed::New(match (at, load_type(types, read)) {
+        (At::Inside, Some(ty)) => super::place::land(rt, held, ty)?,
+        _ => held,
+    }))
+}
+
+/// Placed, a field looked up by its name when it runs is the node it holds.
+///
+/// # Safety
+/// `node` must be a reduced node [`is_named`] accepts.
+unsafe fn place_named(rt: &mut Runtime, node: DyadPtr, _at: At) -> Result<Placed, RunError> {
+    Ok(Placed::New(rt.run(node)? as DyadPtr))
+}
+
 /// The node the field a read reaches holds; an unfilled one is the checked error.
 ///
 /// # Safety
@@ -1059,7 +1147,7 @@ fn lower_store(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             }
             _ => lower_receiver(lw, this, owner)?,
         };
-        let offset = crate::binding::Binding::read(binding).offset as i64;
+        let offset = super::instance::field_byte(binding) as i64;
         super::assign::lower_put(lw, carry, base, offset, taken);
         Ok(lw.const_i32(0))
     }
@@ -1135,7 +1223,7 @@ pub(crate) unsafe fn lower_held_slot(
         let ops = dyad::value(place) as *const DyadPtr;
         let (this, binding, owner) = (*ops, *ops.add(3), *ops.add(5));
         if !binding.is_null() && is_plain(lw.types(), owner) {
-            let offset = crate::binding::Binding::read(binding).offset as i64;
+            let offset = super::instance::field_byte(binding) as i64;
             if in_bytes(lw.types(), owner) {
                 let base = lower_receiver(lw, this, owner)?;
                 return Ok(lw.offset_addr(base, offset));
@@ -1234,8 +1322,9 @@ pub(crate) unsafe fn copy_of(store: &mut Store, template: DyadPtr) -> DyadPtr {
     store.alloc_words(ty, &slots)
 }
 
-/// The value a bare `static` call from a `run` hands on: a new value of `ty` whose fields are
-/// the run's own, `places` its parameters in field order (DESIGN ›There is no `this`‹). The
+/// The value a `run` hands on when it calls a `static` function bare: a new value of `ty` whose
+/// fields are the run's own, `places` its parameters in field order (›A bare call of a `static`
+/// function works on the value the calling body is about‹ [[R238]]). The
 /// node itself would not do: its fields hold the operands as written, which the run evaluates.
 pub(crate) fn build_pack(
     store: &mut Store,
