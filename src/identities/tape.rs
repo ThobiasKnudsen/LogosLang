@@ -819,8 +819,8 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The type body right of the cell `k`, the tape lexed on to it first as a read of a cell lexes
-/// on: a scope, or the one line a bracket of one line gives, built; `None` for anything else.
+/// The type body right of the cell `k`, read as `tape[k + 1]` reads it, the tape lexed on to it
+/// first: the scope a bracket gives, built; `None` for anything else.
 ///
 /// # Safety
 /// `tape` must be a live `ParsingTape`.
@@ -830,13 +830,11 @@ unsafe fn body_right_of(
     k: isize,
 ) -> Result<Option<DyadPtr>, RunError> {
     rt.reach(tape, k + 1)?;
-    let types = rt.types();
     let Some(cell) = (*tape).in_reach(k + 1).filter(|c| c.constructed) else {
         return Ok(None);
     };
-    let body = types.through(cell.dyad);
-    let ty = dyad::ty(body);
-    Ok((ty == types.scope || ty == types.declare_).then_some(body))
+    let body = rt.through(cell.node());
+    Ok((dyad::ty(body) == rt.types().scope).then_some(body))
 }
 
 fn run_flag_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

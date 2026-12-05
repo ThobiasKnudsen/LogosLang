@@ -303,19 +303,6 @@ unsafe fn field_default(types: &Core, held: DyadPtr) -> Option<DyadPtr> {
     (matches!(read_kind(types, held), Read::Scalar(_)) && !types.is_storage(held)).then_some(held)
 }
 
-/// The lines of a type body a Logos parse is handed: the scope's lines, or the one line a bracket
-/// of one line gives; `None` for anything else.
-///
-/// # Safety
-/// `body` must be a dyad from the store.
-unsafe fn handed_lines(types: &Core, body: DyadPtr) -> Option<Vec<DyadPtr>> {
-    if dyad::ty(body) == types.scope {
-        Some(crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec())
-    } else {
-        (dyad::ty(body) == types.declare_).then(|| vec![body])
-    }
-}
-
 /// Each field's byte inside a value of a record, and the value's extent: in a type body, where
 /// `reads_offset` holds, a field whose type holds an `offset` starts at its byte; every other
 /// field starts at the next byte its type's alignment allows after the field written before it,
@@ -1835,7 +1822,13 @@ impl<'a> Parser<'a> {
         body: DyadPtr,
     ) -> Result<u64, crate::run::RunError> {
         let types = self.types;
-        let lines = handed_lines(types, body).ok_or(crate::run::RunError::NotAScope(body))?;
+        let lines = if dyad::ty(body) == types.scope {
+            crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec()
+        } else if dyad::ty(body) == types.declare_ {
+            vec![body]
+        } else {
+            return Err(crate::run::RunError::NotAScope(body));
+        };
         let mut def = OpenType::kept(body, Vec::new(), std::ptr::null_mut());
         let (mut fields, mut bindings) = (Vec::new(), Vec::new());
         let mut declares = true;
@@ -1885,29 +1878,23 @@ impl<'a> Parser<'a> {
     }
 
     /// The new type a Logos parse's `tape[0].type = type` stamps over `body`, the scope it is
-    /// handed or a bracket's one line, as the seed's own type body builds those lines: each field
-    /// [`Self::line_field`] takes laid out as C lays out a struct, a hole and a binding of its own
-    /// in a scope of its own, so the lines the parse goes on reading stay as written; `body` the
-    /// scope its `static` members are read in; `type`'s derived constructor, a call's rank and the
-    /// left side. Lines that declare nothing are the parse's to refuse. The type is not kept in
-    /// `type_mint`, which the parse calls; stand-in for #602.
+    /// handed, as the seed's own type body builds its lines: each field [`Self::line_field`] takes
+    /// laid out as C lays out a struct, a hole and a binding of its own in a scope of its own, so
+    /// the lines the parse goes on reading stay as written; `body` the scope its `static` members
+    /// are read in; `type`'s derived constructor, a call's rank and the left side. Lines that
+    /// declare nothing are the parse's to refuse. The type is not kept in `type_mint`, which the
+    /// parse calls; stand-in for #602.
     ///
     /// # Errors
     /// `SlotInHandedBody` for a line that declares a slot, which only a body the seed reads itself
     /// builds; `FieldsNeedFree` for a field that owns what it holds, which only a `free` frees.
     ///
     /// # Safety
-    /// `body` must be a dyad from the store.
+    /// `body` must be a scope from the store.
     pub(super) unsafe fn body_type(&mut self, body: DyadPtr) -> Result<DyadPtr, ParseError> {
         use crate::identities::{array, declare, gate, hole, meta};
         let types = self.types;
-        let lines = handed_lines(types, body)
-            .ok_or(ParseError::Run(crate::run::RunError::NotAScope(body)))?;
-        let statics_scope = if dyad::ty(body) == types.scope {
-            body
-        } else {
-            Binding::read(declare::binding_of(body)).scope
-        };
+        let lines = crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec();
         let (mut fields, mut spellings) = (Vec::new(), Vec::new());
         for line in lines {
             if dyad::ty(line) != types.declare_ {
@@ -1950,7 +1937,7 @@ impl<'a> Parser<'a> {
             holes,
             bindings,
             extent,
-            statics_scope,
+            body,
             rank,
             side,
             parse,

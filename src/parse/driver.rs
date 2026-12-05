@@ -1533,7 +1533,7 @@ impl<'a> Parser<'a> {
     /// type body `body`.
     ///
     /// # Safety
-    /// As `mint_host`; `body` a dyad from the store.
+    /// As `mint_host`; `body` a scope from the store.
     unsafe fn body_type_host(
         parser: *mut (),
         body: DyadPtr,
