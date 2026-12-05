@@ -626,8 +626,8 @@ impl ScopeStack {
         // SAFETY: the caller's contract.
         let record = unsafe { Binding::read(binding) };
         let key = record.key(name);
-        // A failed removal means the entry was already pruned.
-        let _ = trie.remove(&key, record.scope);
+        let removed = trie.remove(&key, record.scope);
+        debug_assert!(removed.is_ok(), "`move_into` moves a binding its scope has entered");
         // SAFETY: as above.
         unsafe { Binding::set_scope(binding, scope) };
         trie.insert(&key, binding);
