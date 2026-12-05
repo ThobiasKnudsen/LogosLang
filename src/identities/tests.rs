@@ -716,6 +716,74 @@ fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
     );
 }
 
+/// A line of a start file's `type` parse that waits for the run is parsed then as the pass would
+/// parse it where it is written, so a bare `type` in it names what `type` was there and never
+/// wakes the parse the line stands in (›A type known only when the program runs still works; what
+/// needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
+    let message = on_work_stack(|| {
+        let (mut store, mut trie, core) = new_core();
+        let file = type_written_by(
+            "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
+             parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+             if tape[1].type == scope (\n            a := mut u64 1,\n            \
+             if tape[1].dyads[0].rhs.type == i32 ( a = 2 ),\n        \
+             ) else if tape[1].type == type (\n            tape[0] = dyad type tape[1]\n        ),\n        \
+             tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
+        );
+        carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let src = "pt := type ( a := pub i32 ?, b := pub u8 ? ), pt.size_bytes";
+        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+        let refused = p.parse_sequence().unwrap_err();
+        crate::report::parse_message(&refused)
+    });
+    assert!(message.contains("`pt` is read before it is written"), "{message}");
+}
+
+/// `type` named in a line of a start file's `type` parse that waits for the run is the Rust `type`
+/// there, as it is where the line is written, never the parse the line stands in, which the start
+/// writes into `type` after the line is held (›A type known only when the program runs still
+/// works; what needs it is parsed when its line runs‹ [[R377]], ›`=` sits beside `:=`, and
+/// returns nothing‹ [[R277]]).
+#[test]
+fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
+    let gives = |arm: &'static str| {
+        on_work_stack(move || {
+            let (mut store, mut trie, core) = new_core();
+            let source = type_written_by(
+                "    parse_rank := static pub f64 fn.parse_rank,\n    \
+                 associativity := static pub right,\n    \
+                 parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+                 if tape[1].type == scope (\n            ARM\n        \
+                 ) else if tape[1].type == type (\n            tape[0] = u8\n        ),\n        \
+                 tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
+            )
+            .source
+            .replace("ARM", arm);
+            let file = carried::File { path: "start.logos", source: source.leak() };
+            carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            let src = "(type ( a := pub i64 ? )) == i64";
+            let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+            let root = p.parse_sequence().map_err(|e| crate::report::parse_message(&e))?;
+            let mut rt = p.into_runtime();
+            // SAFETY: `root` is the sequence just parsed.
+            unsafe { rt.run(root) }.map_err(|e| crate::report::run_message(&e))
+        })
+    };
+    let pass = "found := type i64,\n            tape[0] = found";
+    assert_eq!(gives(pass), Ok(1), "parsed in the pass");
+    let tape = "found := type tape[1].dyads[0].rhs.type,\n            tape[0] = found";
+    assert_eq!(gives(tape), Ok(1), "a tape node, parsed when its line runs");
+    let kept = "key := u64 0,\n            found := type type_mint.kept(key),\n            \
+                tape[0] = i64";
+    assert_eq!(gives(kept), Ok(1), "a call over a local, parsed in the pass");
+}
+
 /// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
 /// are not those every record starts with, at their bytes (›A dependency cycle among core
 /// identities is broken with native versions first‹ [[R16]]), and a start file writes no other

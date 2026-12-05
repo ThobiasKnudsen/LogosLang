@@ -163,6 +163,9 @@ struct Context<'a> {
     /// While a held `type (…)` is built at its run, the function frames open
     /// where it was written: a place declared at that depth is the type's, global.
     held_depth: usize,
+    /// The held line being parsed, whose record of identities as they stood where it was held
+    /// the dispatch reads ([`Parser::as_held`]); null outside one.
+    held_line: *const waiting::HeldLine,
     /// While a held `type (…)` is built at its run, its held node: the place the body is written
     /// in, one for every build of it. Null for a body built where it is read.
     held: DyadPtr,
@@ -260,6 +263,7 @@ impl<'a> Context<'a> {
             feed: None,
             kept: None,
             held_depth: 0,
+            held_line: std::ptr::null(),
             held: std::ptr::null_mut(),
             place_key: mint_key::PlaceKey::None,
             recording: None,
@@ -294,6 +298,7 @@ impl<'a> Context<'a> {
             dir: outer.dir.clone(),
             root: outer.root.clone(),
             held_depth: outer.held_depth,
+            held_line: outer.held_line,
             last_write: outer.last_write,
             reader: outer.reader,
             ..Context::top(source, scopes)

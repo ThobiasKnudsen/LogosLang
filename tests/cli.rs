@@ -5971,6 +5971,56 @@ fn a_line_of_a_body_written_in_a_type_waits_for_the_run() {
 }
 
 #[test]
+fn a_held_line_in_a_type_s_parse_reads_that_type_as_the_pass_did_there() {
+    // Where the line is written, `mk` has no `parse` yet, so naming it there wakes nothing,
+    // whether the line is parsed in the pass or held for the run.
+    let parse = |held: &str| {
+        format!(
+            "mk := type ( parse := static pub fn (tape := parsing_tape) -> void! ( print «woke», \
+             {held}, tape[0] = i64, tape.is_constructed[0] = true, tape.remove(1) ) )"
+        )
+    };
+    let uses = "x := mk ( a := pub i32 ?, b := pub u8 ? ), 0";
+    let scope = "if tape[1].type == scope";
+    let held = "if tape[1].dyads[0].rhs.type == i32";
+    for (body, printed) in [
+        (
+            format!("{scope} ( {held} ( print «i32» ) ) else if tape[1].type == mk ( print «mk» )"),
+            "i32",
+        ),
+        (format!("{scope} ( print «scope» ) else if tape[1].type == mk ( print «mk» )"), "scope"),
+        (
+            format!(
+                "{scope} ( {held} ( print «i32» ) ) else if tape[1].type == i64 ( print «mk» )"
+            ),
+            "i32",
+        ),
+        (format!("{scope} ( {held} ( print «held {{mk == i64}}» ) )"), "held false"),
+        (format!("{scope} ( print «pass {{mk == i64}}» )"), "pass false"),
+    ] {
+        let src = format!("{}, {uses}", parse(&body));
+        assert_eq!(line(&src), format!("woke\n{printed}\n0"), "{src}");
+    }
+    // The parse runs where a function's body is built, before any tier is chosen.
+    let body = format!("{scope} ( {held} ( print «held {{mk == i64}}» ) )");
+    let g = "g := fn () -> i32 ( x := mk ( a := pub i32 ?, b := pub u8 ? ), 5 )";
+    for call in ["g()", "g.compile(), g()"] {
+        let src = format!("{}, {g}, {call}", parse(&body));
+        assert_eq!(line(&src), "woke\nheld false\n5", "{src}");
+    }
+    // A body built when its line runs, each pass of a loop, as one built where it is written.
+    let (mk, uses) = (parse(&body), "x := mk ( a := pub i32 ?, b := pub u8 ? )");
+    for (around, printed) in [
+        ("for i in 0..1", "woke\nheld false\n0"),
+        ("for i in 0..2", "woke\nheld false\nwoke\nheld false\n0"),
+        ("if true", "woke\nheld false\n0"),
+    ] {
+        let src = format!("{around} ( {mk}, {uses} ), 0");
+        assert_eq!(line(&src), printed, "{src}");
+    }
+}
+
+#[test]
 fn a_held_line_checks_the_gates_of_what_it_writes_where_it_is_written() {
     // The place left of `=` stands before the read, so it is read and its gates are checked
     // where the line is written, though the function is never called.
