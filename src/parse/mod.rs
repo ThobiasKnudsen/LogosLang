@@ -217,6 +217,13 @@ struct Context<'a> {
     /// Each `( … )` cell closed with a line refused as a line of a scope, where that line starts
     /// and why: the line the cell stands in decides once it closes.
     held_back: Vec<(DyadPtr, usize, ParseError)>,
+    /// The lines that are `?` alone of the `( … )` cells closed in the line being read, decided
+    /// as it closes, as `held_back` is.
+    held_unknown: Vec<bodies::UnknownLine>,
+    /// Where `source` was written, which a report names a place in it by.
+    origin: crate::report::Origin,
+    /// The furthest place in `source` named so far, which the next is counted on from.
+    named_to: std::cell::Cell<crate::report::Mark>,
 }
 
 impl<'a> Context<'a> {
@@ -274,6 +281,9 @@ impl<'a> Context<'a> {
             tail_values: None,
             program_value: None,
             held_back: Vec::new(),
+            held_unknown: Vec::new(),
+            origin: crate::report::Origin::start(None),
+            named_to: std::cell::Cell::new(crate::report::Mark::START),
         }
     }
 

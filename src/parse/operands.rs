@@ -1571,17 +1571,17 @@ impl<'a> Parser<'a> {
     }
 
     /// What a type or a gate word at the center takes from its right, the cell at `k`: a built
-    /// value or a bare name, what is built at discovery (`.`, `@`, a call, a bracket) finished
-    /// before it, `?`, and a word of its own rank, built before it since each associates right.
-    /// `None` where it stands alone: nothing there, or a word of a later rank still to be built
-    /// (`+`, `not`, a negating `-`), which it does not start, so `i32 -m` is written `i32 (-m)`
-    /// (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
+    /// value or a bare name, what is built at discovery (`.`, `@`, a call) finished before it, a
+    /// held `( … )`, built as it is taken, `?`, and a word of its own rank, built before it since
+    /// each associates right. `None` where it stands alone: nothing there, a `[ … ]`, a list that
+    /// only `array` takes as its own, or a word of a later rank still to be built (`+`, `not`, a
+    /// negating `-`), which it does not start, so `i32 -m` is written `i32 (-m)` (›Every identity
+    /// has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
     pub(crate) fn type_operand(
         &mut self,
         tape: &mut ParsingTape,
         k: isize,
     ) -> Result<Option<Cell>, ParseError> {
-        // A `[ … ]` is a list, which only `array` takes as its own.
         let list = tape
             .in_reach(k)
             .is_some_and(|c| c.held.is_some() && self.cell_identity(c) == self.types.open_sq_);
@@ -1791,18 +1791,27 @@ impl<'a> Parser<'a> {
         for &binding in unsafe { self.checked_reads(callee)? } {
             self.note_frames_read(binding);
         }
+        // SAFETY: as this function's.
+        let unknown = unsafe { fn_unknown(self.types, callee) };
+        if !unknown.is_null() {
+            // SAFETY: a function's `FN_UNKNOWN` is an `unwritten` node.
+            unsafe { self.note_unwritten(unknown) }?;
+        }
         Ok(())
     }
 
     /// A body run here, while the code around it is read, a parse's or a constructor's, uses
     /// every outer name it reads here, each checked as [`Self::check_call_reads`] checks it; the
-    /// functions being parsed do not read them when they run.
+    /// functions being parsed do not read them when they run. It is refused where it may reach
+    /// a `?` written in place of code.
     ///
     /// # Safety
     /// `f` must be null or a dyad from the store.
     pub(crate) unsafe fn check_reads_now(&mut self, f: DyadPtr) -> Result<(), ParseError> {
         // SAFETY: as this function's.
-        unsafe { self.checked_reads(f) }.map(|_| ())
+        unsafe { self.checked_reads(f) }?;
+        // SAFETY: as this function's.
+        unsafe { self.refuse_unwritten(f, &[]) }
     }
 
     /// The outer names `callee`'s body reads, each checked as a bare use here would be.
@@ -1856,5 +1865,66 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(outer)
+    }
+
+    /// The line being read may reach `node`, a `?` written in place of code. Inside a function
+    /// body every call of that function may reach it; where the line runs in the pass, at a
+    /// program's or a file's top level or in a value made once at its definition, it is refused
+    /// once the lines before it have run (›`undefined`, `?`, `@void` and `native`‹ [[R135]]).
+    ///
+    /// # Safety
+    /// `node` must be an `unwritten` node from the store.
+    pub(super) unsafe fn note_unwritten(&mut self, node: DyadPtr) -> Result<(), ParseError> {
+        let runs_now = self.cx.once_at == Some(self.cx.frames.len());
+        if let Some(frame) = self.cx.frames.last_mut().filter(|_| !runs_now) {
+            if frame.unknown.is_null() {
+                frame.unknown = node;
+            }
+            return Ok(());
+        }
+        // SAFETY: the caller's contract.
+        Err(unsafe { self.reaches(node) })
+    }
+
+    /// A call of `callee` over `args` the pass runs now is refused where it may reach a `?`
+    /// written in place of code, an argument's first, then its body's, once the lines before it
+    /// have run.
+    ///
+    /// # Safety
+    /// `callee` must be a resolved dyad from the store, and every `arg` a reduced dyad.
+    pub(super) unsafe fn refuse_unwritten(
+        &mut self,
+        callee: DyadPtr,
+        args: &[DyadPtr],
+    ) -> Result<(), ParseError> {
+        let types = self.types;
+        // SAFETY: the caller's contract.
+        let given = args
+            .iter()
+            .find_map(|&arg| unsafe { crate::identities::flow::first_unwritten(types, arg) });
+        // SAFETY: as above.
+        let node = given.unwrap_or_else(|| unsafe { fn_unknown(types, callee) });
+        if node.is_null() {
+            return Ok(());
+        }
+        // SAFETY: an argument's `?` and a function's `FN_UNKNOWN` are `unwritten` nodes.
+        Err(unsafe { self.reaches(node) })
+    }
+
+    /// The refusal of the line being read, which may reach `node`, after the lines before it
+    /// run; the line itself never runs.
+    ///
+    /// # Safety
+    /// `node` must be an `unwritten` node from the store.
+    unsafe fn reaches(&mut self, node: DyadPtr) -> ParseError {
+        self.unpend_refused_line();
+        let at = self.cx.pos;
+        if let Err(e) = self.drain() {
+            return e;
+        }
+        self.cx.pos = at;
+        // SAFETY: the caller's contract.
+        let place = unsafe { crate::identities::unwritten::place_of(node) };
+        ParseError::ReachesUnwritten(Box::new(place))
     }
 }
