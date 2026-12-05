@@ -261,6 +261,17 @@ pub(super) struct OpenScope {
     held_back: Option<(usize, ParseError)>,
     /// A `{ … }`'s lines: the value they make.
     pub(super) kept: Option<KeptValue>,
+    /// The names declared here that hold a `T!`: one nothing read is refused as the scope closes.
+    pub(super) fallible_names: Vec<FallibleName>,
+}
+
+/// A name declared holding a `T!`, where it is written, and where a read first reached it, with
+/// whether one reached it anywhere else too.
+pub(super) struct FallibleName {
+    pub(super) binding: DyadPtr,
+    pub(super) at: usize,
+    pub(super) read_at: Option<usize>,
+    pub(super) read_again: bool,
 }
 
 /// The value a `{ … }` makes, while its lines are read: the record a `fn` written in it reads its
@@ -2429,7 +2440,7 @@ impl<'a> Parser<'a> {
         let read = self.read_lines(end).and_then(|tail| match lines {
             // SAFETY: `scope` is the block just read, still open.
             Lines::Kept => unsafe { self.close_kept(scope) }.map(Some),
-            _ => Ok(tail),
+            _ => self.check_fallible_names_read().map(|()| tail),
         });
         let tail = match read {
             Ok(tail) => tail,

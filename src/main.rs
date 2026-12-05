@@ -132,6 +132,12 @@ fn run_line(source: &str) -> ExitCode {
         }
     };
 
+    // No line is left to read a top-level name's `T!`.
+    if let Err(e) = p.check_fallible_names_read() {
+        p.exit_after_fault();
+        eprintln!("{}", report::render(path, source, p.offset(), &report::parse_message(&e)));
+        return ExitCode::FAILURE;
+    }
     // The program's end: what the top level holds and defers ends here, last first.
     if let Err(e) = p.exit() {
         eprintln!("{path}: {}", report::parse_message(&e));
