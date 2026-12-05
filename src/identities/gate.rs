@@ -353,10 +353,11 @@ pub(crate) fn asked_by_is(p: &crate::parse::Parser, tape: &crate::parse::Parsing
     tape.at(-1).is_some_and(|c| !c.constructed && p.cell_identity(c) == p.types().is_)
 }
 
-/// `x is w`: whether the value `x` gives has `asked` among the attributes of its type, the
-/// attribute word `w` taking nothing on its right (›`x is c` is membership‹ [[R281]]). It is a
-/// `bool` known here, or, where `x` is a node a tape holds, asked when the parse runs; `x`, `is`
-/// and `w` become one cell holding it.
+/// `x is w`: whether `x` has `asked` among the attributes of its type, the attribute word `w`
+/// taking nothing on its right (›`x is c` is membership‹ [[R281]]). `x` is read as a path, the
+/// node its expression stands for, also where the pass ran it and its value stands in its place
+/// (›Reading a path runs nothing‹ [[R273]]). It is a `bool` known here, or, where `x` is a node a
+/// tape holds, asked when the parse runs; `x`, `is` and `w` become one cell holding it.
 ///
 /// # Safety
 /// `asked` must be an attribute word's identity or an `offset` instance.
@@ -373,6 +374,8 @@ pub(crate) unsafe fn ask(
         return Err(p.fail_at(is_at, ParseError::MissingOperand));
     };
     let types = p.types();
+    let ran = tape.at(-2).map_or(std::ptr::null_mut(), |c| c.ran);
+    let value = if ran.is_null() { value } else { ran };
     let node = if super::tape::node_read(types, value, || false).is_some() {
         let ops = [value, asked, types.asks_attribute_leaf, types.bool_];
         p.store().alloc_words(types.asks_attribute, &ops)

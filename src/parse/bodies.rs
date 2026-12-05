@@ -3055,9 +3055,15 @@ impl<'a> Parser<'a> {
         if !self.in_pass_order() {
             return;
         }
+        let types = self.types;
+        let value = cell.value(types);
         let open = self.cx.open.last_mut().expect("a node is built in an open scope");
         // SAFETY: a constructed cell holds null or a node from the store.
-        if matches!(unsafe { read_kind(self.types, cell.value(self.types)) }, Read::Executable(_)) {
+        let runs = unsafe {
+            matches!(read_kind(types, value), Read::Executable(_))
+                && !crate::identities::ran::stands_ran(types, value)
+        };
+        if runs {
             open.runs.push(cell.start);
         } else {
             open.runs.retain(|&s| !holds_offset((cell.start, cell.end()), s));

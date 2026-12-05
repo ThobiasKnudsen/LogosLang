@@ -663,7 +663,7 @@ impl<'a> Parser<'a> {
     ) -> bool {
         let types = self.types;
         let next = self.peek_token().map(|(id, _)| id);
-        if self.takes_the_place(prev, next, None) {
+        if self.takes_the_place(prev, next) {
             return true;
         }
         let at_end = self.cx.pos >= self.cx.source.len()

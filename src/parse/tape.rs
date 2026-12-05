@@ -51,6 +51,10 @@ pub struct Cell {
     /// its line as a value too, as the stamp's new node of `type` is one, where `tape[k] = type X`
     /// hands back the type.
     pub as_value: bool,
+    /// The node the cell's expression stands for where the pass ran it and the value it gave
+    /// stands in its place; null where nothing ran. What a read of the expression as a path reads
+    /// (›Reading a path runs nothing‹ [[R273]]).
+    pub ran: DyadPtr,
 }
 
 impl Cell {
@@ -70,11 +74,15 @@ impl Cell {
         self.hole = from.hole;
         self.type_value = from.type_value;
         self.as_value = from.as_value;
+        self.ran = from.ran;
     }
 
-    /// The cell placed over `dyad`, its facts cleared.
+    /// The cell placed over `dyad`, its facts cleared; placed over the node it already holds, as a
+    /// woken cell's own constructor places it, it still stands for what it stood for
+    /// ([`Cell::ran`]).
     pub(super) fn over(&mut self, dyad: DyadPtr) {
         let (path, target, root, hole, type_value, as_value) = Self::NO_FACTS;
+        let ran = if dyad == self.dyad { self.ran } else { std::ptr::null_mut() };
         self.dyad = dyad;
         self.constructed = true;
         self.bracket = false;
@@ -85,6 +93,17 @@ impl Cell {
         self.hole = hole;
         self.type_value = type_value;
         self.as_value = as_value;
+        self.ran = ran;
+    }
+
+    /// The node the cell's expression stands for, read as a path: the node the pass ran where it
+    /// ran one, else [`Cell::read_node`].
+    pub fn path_node(&self, types: &Core) -> DyadPtr {
+        if self.ran.is_null() {
+            self.read_node(types)
+        } else {
+            self.ran
+        }
     }
 
     /// The cell over `group`, the node a `(` landed, with the facts of this cell, its line.
@@ -118,6 +137,7 @@ impl Cell {
             hole,
             type_value,
             as_value,
+            ran: std::ptr::null_mut(),
         }
     }
 
@@ -139,6 +159,7 @@ impl Cell {
             hole,
             type_value,
             as_value,
+            ran: std::ptr::null_mut(),
         }
     }
 
@@ -323,6 +344,7 @@ impl ParsingTape {
         c.dyad = dyad;
         c.bracket = false;
         c.type_value = type_value;
+        c.ran = std::ptr::null_mut();
         self.edits += 1;
         true
     }
@@ -695,13 +717,15 @@ impl ParsingTape {
     }
 
     /// The cell `handle` names, which the pass ran, stands for the value its run gave: its span
-    /// and its bracket stay, and no constructor's edit is counted.
-    pub(crate) fn stand_as_ran(&mut self, handle: usize, value: DyadPtr) {
+    /// and its bracket stay, it keeps the node its expression stands for ([`Cell::ran`]), and no
+    /// constructor's edit is counted.
+    pub(crate) fn stand_as_ran(&mut self, types: &Core, handle: usize, value: DyadPtr) {
         debug_assert!(self.nodes[handle].linked, "a handle names a cell on the tape");
         let cell = &mut self.nodes[handle].cell;
-        let bracket = cell.bracket;
+        let (bracket, ran) = (cell.bracket, cell.path_node(types));
         cell.over(value);
         cell.bracket = bracket;
+        cell.ran = ran;
     }
 
     /// A constructor's splice of the `n` cells left of the center: they and the center become one
@@ -758,6 +782,7 @@ impl Carry for Cell {
             hole,
             type_value,
             as_value,
+            ran,
         } = *self;
         dyad.carry(out);
         constructed.carry(out);
@@ -768,6 +793,7 @@ impl Carry for Cell {
         (path, target.0, target.1).carry(out);
         root.carry(out);
         (hole, type_value, as_value).carry(out);
+        ran.carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
@@ -781,6 +807,7 @@ impl Carry for Cell {
         let (path, t0, t1) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
         let root = DyadPtr::uncarry(inp);
         let (hole, type_value, as_value) = <(bool, bool, bool)>::uncarry(inp);
+        let ran = DyadPtr::uncarry(inp);
         Cell {
             dyad,
             constructed,
@@ -795,6 +822,7 @@ impl Carry for Cell {
             hole,
             type_value,
             as_value,
+            ran,
         }
     }
 }

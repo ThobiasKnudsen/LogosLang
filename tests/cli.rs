@@ -21982,7 +21982,9 @@ fn a_group_before_what_runs_early_runs_first_in_written_order() {
 /// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]], ›The pass
 /// runs only as far as it must, in order, and never twice‹ [[R288]]): left of a collection or of
 /// a parse written in Logos, as a call's argument, in an `if` head, and in a function on both
-/// tiers; a gate word still reads a name as a copy, with none of its marks.
+/// tiers; a gate word still reads a name as a copy, with none of its marks. `is` reads what its
+/// left side stands for, a field through a pointer that holds a type among them, bracketed or a
+/// member of a group (›Reading a path runs nothing‹ [[R273]]).
 #[test]
 fn a_value_run_early_keeps_its_marks() {
     let p =
@@ -21991,6 +21993,7 @@ fn a_value_run_early_keeps_its_marks() {
              tape[0] = i32 1, tape.is_constructed[0] = true ) )";
     let array = "import file «./identities/array.logos»";
     let pt = "pt := type ( a := pub mut i32 ?, b := pub i32 ? )";
+    let tt = "tt := type ( a := pub mut type ?, b := pub type ? )";
     let mut cases = vec![
         (
             "x := lossy i64 300, y := u8 x == 44 and i32 is number, \
@@ -22069,13 +22072,51 @@ fn a_value_run_early_keeps_its_marks() {
         ),
         (
             "s := mut «ab», g := fn () -> i32 ( s = «cd», 0 ), \
-             k := fn (r := string ?, n := i32 ?, b := bool ?) -> string ( r ), \
-             y := s == «ab» and i32 is number, print «{k(s, g(), i32 is number)} {y} {s}»"
+             k := fn (r := string ?, n := i32 ?, b := bool ?) -> string ( if b ( r ) else ( «no» ) ), \
+             w := k(s, g(), s is mut and i32 is number), print «{w} {s}»"
                 .to_owned(),
-            "ab false cd\n",
+            "ab cd\n",
+        ),
+        (
+            format!(
+                "{tt}, v := mut tt(i32, i64), r := &v, y := r@.a is mut and i32 is number, \
+                 z := (r@.a) is mut and i32 is number, w := r@.b is mut and i32 is number, \
+                 print «{{y}} {{z}} {{w}} {{r@.a is mut}} {{(r@.a) is mut}}»"
+            ),
+            "true true false true true\n",
+        ),
+        (
+            format!(
+                "{array}, arr := array i32 [1, 2], {tt}, v := mut tt(i32, i64), r := &v, \
+                 y := r@.a is mut and arr[0] == 1, print «{{y}}»"
+            ),
+            "true\n",
+        ),
+        (
+            "tt := type ( a := pub type ? ), v := mut tt(i32), r := &v, \
+             y := r@.a is pub and i32 is number, print «{y} {r@.a is pub}»"
+                .to_owned(),
+            "true true\n",
+        ),
+        (
+            format!(
+                "{tt}, v := mut tt(i32, i64), r := &v, t := mut type i32, \
+                 y := (r@.a or r@.b) is mut and i32 is number, \
+                 z := (r@.b or r@.b) is mut and i32 is number, \
+                 print «{{y}} {{z}} {{(r@.b or t) is mut}} {{(r@.a and r@.b) is mut}}»"
+            ),
+            "true false true false\n",
         ),
     ];
     for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!(
+                "{tt}, v := mut tt(i32, i64), r := &v, \
+                 f := fn () -> bool ( r@.a is mut and i32 is number and (r@.a or r@.b) is mut ), \
+                 {compile}print «{{f()}}»"
+            ),
+            "true\n",
+        ));
         cases.push((
             format!(
                 "x := lossy i64 300, m := mut i32 5, \
@@ -22118,6 +22159,38 @@ fn many_points_after_a_group_walk_it_once() {
     };
     let (none, many) = (fastest(&line(0)), fastest(&line(80)));
     assert!(many < none * 2, "80 points took {many:?}, against {none:?} with none");
+}
+
+/// A value the pass ran early stands for what its run gave and runs nothing again, so a later
+/// point on its line reads it where it stands: a name with marks, run in a bracket at a parse
+/// written in Logos, read by the `+` after the bracket, in a function on both tiers (›The pass
+/// runs only as far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn a_value_run_early_in_a_bracket_is_read_by_a_later_point() {
+    let rd = "rd := type ( parse_rank := static pub type.parse_rank, \
+              associativity := static pub right, \
+              parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), \
+              tape.remove(-1), tape[0] = tape[-1], tape.remove(-1), \
+              tape.is_constructed[0] = true ) )";
+    let mut cases = vec![
+        (format!("{rd}, x := mut i32 5, z := (x + 3 rd) + (x + 4), print «{{z}}»"), "14\n"),
+        (
+            format!(
+                "{rd}, x := pub i32 5, z := ((x + 3 rd)) + (x + 3 rd) + (x + 4), print «{{z}}»"
+            ),
+            "19\n",
+        ),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!(
+                "{rd}, x := mut i32 5, f := fn () -> i32 ( (x + 3 rd) + (x + 4) ), \
+                 {compile}print «{{f()}}»"
+            ),
+            "14\n",
+        ));
+    }
+    assert_runs(&cases);
 }
 
 /// A field read through a pointer is the field written, which the dereference keeps, so it has

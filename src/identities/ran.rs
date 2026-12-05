@@ -54,6 +54,15 @@ pub(crate) fn build(
 
 const OWN: usize = 3;
 
+/// Whether `node` is a value the pass ran already: it gives that value when its line runs and
+/// runs nothing, so no point runs it again.
+///
+/// # Safety
+/// `node` must be null or a dyad from the store.
+pub(crate) unsafe fn stands_ran(types: &Core, node: DyadPtr) -> bool {
+    !node.is_null() && dyad::ty(node) == types.ran.node
+}
+
 /// What a run of a value that moves as `carry` gives, read out of `node`, a node holding it.
 ///
 /// # Safety

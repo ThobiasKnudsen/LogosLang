@@ -919,7 +919,7 @@ macro_rules! infix_construct {
             let node = crate::identities::group::apply(p.store(), &types, id, lhs, rhs, $build)?;
             // SAFETY: `node` was just built over reduced dyads.
             let node = unsafe { crate::identities::rational::slotted(p, node) };
-            tape.reduce_here(node);
+            p.reduce_infix(tape, node, (lhs, rhs))?;
             Ok(crate::parse::Constructed::Placed)
         }
         construct as crate::parse::ConstructFn
