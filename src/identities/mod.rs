@@ -1562,13 +1562,25 @@ pub(crate) unsafe fn commit_call_args(
             read::value_type(types, *arg)?;
         } else if let Some(into) = tape::build_cell_into(store, types, *arg, pty) {
             *arg = into;
-        } else if drop_model::param_holds(types, callee, i) && !is_receiver(callee, i) {
-            *arg = land_held(store, types, *arg, pty, dyad_place::Holder::Call)?;
         } else {
-            *arg = land(store, types, *arg, pty)?;
+            *arg = land_held(store, types, *arg, pty, param_holder(types, callee, i))?;
         }
     }
     Ok(())
+}
+
+/// Who ends what parameter `i` of the `fn` `callee` takes: the call, for a parameter that is
+/// neither `mut` nor its receiver; nobody for any other (›Holding is decided at the binding site,
+/// parameters included‹ [[R61]]).
+///
+/// # Safety
+/// `callee` must be a dyad from the store, a `fn` node's input a record.
+pub(crate) unsafe fn param_holder(types: &Core, callee: DyadPtr, i: usize) -> dyad_place::Holder {
+    if drop_model::param_holds(types, callee, i) && !is_receiver(callee, i) {
+        dyad_place::Holder::Call
+    } else {
+        dyad_place::Holder::Nobody
+    }
 }
 
 /// Whether parameter `i` of the `fn` `callee` is its receiver: the value a `static` function is

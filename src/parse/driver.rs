@@ -1076,7 +1076,7 @@ impl<'a> Parser<'a> {
         }
         // The bracket, lexed on demand: application runs at discovery.
         if let Some(scope) =
-            self.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.node())
+            self.read_arguments(tape, 1, Some(id))?.filter(|c| c.is_bracket()).map(|c| c.node())
         {
             // SAFETY: `scope` is the bracket's node from the store.
             let args = unsafe { self.args_of(scope) };
@@ -1111,14 +1111,17 @@ impl<'a> Parser<'a> {
             return vec![scope];
         };
         self.rt.note_lines_read(scope);
-        let defer_ = self.types.defer_;
-        items
-            .iter()
-            .copied()
-            .filter(|&e| {
-                !crate::identities::numtype::is_comment_type(dyad::ty(e)) && dyad::ty(e) != defer_
-            })
-            .collect()
+        items.iter().copied().filter(|&e| self.is_value_line(e)).collect()
+    }
+
+    /// Whether `e`, a line of a bracket, is one of the values [`Self::args_of`] hands on: no
+    /// prose and no `defer`.
+    ///
+    /// # Safety
+    /// `e` must be a dyad from the store.
+    pub(super) unsafe fn is_value_line(&self, e: DyadPtr) -> bool {
+        let ty = dyad::ty(e);
+        !crate::identities::numtype::is_comment_type(ty) && ty != self.types.defer_
     }
 
     /// `id`'s constructor over a fresh single-token tape, for a construct
