@@ -69,7 +69,6 @@ type = type (
         tape.remove(1)
     ),
 
-    run := static pub fn () -> type ( ? ),
     free := static pub fn () -> void! ( ),
     print := static pub fn () -> string ( ? )
 )
