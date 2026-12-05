@@ -610,6 +610,30 @@ impl ScopeStack {
         self.pending.push(Pending { binding, endpoint: Endpoint::Start });
     }
 
+    /// `binding`, entered under `name` in the scope its record names, is entered in `scope`
+    /// instead, its checks against its siblings passed already: a type body's line is declared
+    /// before its value says whether it is a field or one of the type's own members.
+    ///
+    /// # Safety
+    /// As [`ScopeStack::enter`], `binding` entered already.
+    pub unsafe fn move_into(
+        &mut self,
+        trie: &mut RegexTrie,
+        name: &str,
+        binding: DyadPtr,
+        scope: DyadPtr,
+    ) {
+        // SAFETY: the caller's contract.
+        let record = unsafe { Binding::read(binding) };
+        let key = record.key(name);
+        let removed = trie.remove(&key, record.scope);
+        debug_assert!(removed.is_ok(), "`move_into` moves a binding its scope has entered");
+        // SAFETY: as above.
+        unsafe { Binding::set_scope(binding, scope) };
+        trie.insert(&key, binding);
+        self.journal.push(Journal::Declared { name: key, scope });
+    }
+
     /// A use at `at`, written `written`, read `binding`: every open scope inside the one that
     /// declares it notes the spelling, since a declaration of it there, below the use, would be
     /// what the use reads: stand-in for #356. A use written with dots keeps no record, since a
