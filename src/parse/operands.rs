@@ -43,19 +43,11 @@ pub(crate) enum TapeRead {
 }
 
 /// What a cell standing on the line being parsed, before a point where the parse needs a value,
-/// is to the pass there (›The pass runs only as far as it must, in order, and never twice‹
-/// [[R288]]).
+/// runs there as (›The pass runs only as far as it must, in order, and never twice‹ [[R288]]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Standing {
-    /// A read of a place that the word beside it takes as its place
-    /// ([`Parser::takes_the_place`]) or reads where it lives: what an element read reads in, and
-    /// what `holds` asks; a read of a node that lands whole in a place that takes the node
-    /// itself ([`crate::identities::dyad_place::takes_the_node`]); and a read of a value that
-    /// ends where it lives ([`ends_where_it_lives`]), whose read hands on its place. It runs with
-    /// its line.
-    Place,
-    /// Any other read of a place: it runs first, and stands for what the place holds, which the
-    /// place keeps.
+    /// A read of a place that does not stand for its place ([`Parser::standing`]): it runs
+    /// first, and stands for what the place holds, which the place keeps.
     Read,
     /// A node that runs, or a bracket's scope, which runs its lines: it runs first, and what it
     /// makes is its line's.
@@ -767,8 +759,7 @@ impl<'a> Parser<'a> {
         at: usize,
     ) -> Result<Before, ParseError> {
         self.take_held_before(tape, at)?;
-        let mut standing = self.standing_runs(tape, at);
-        standing.retain(|&(.., what)| what != Standing::Place);
+        let standing = self.standing_runs(tape, at);
         let covered = |s: usize| standing.iter().any(|&(_, from, to, _)| from <= s && s < to);
         let blocked =
             self.cx.open.iter().position(|o| o.runs.iter().any(|&s| s < at && !covered(s)));
@@ -799,8 +790,8 @@ impl<'a> Parser<'a> {
         Ok(Before::Ran)
     }
 
-    /// The cells on `tape` before `at` that the line runs when it runs, each with its handle, the
-    /// source it spans, up to where the next cell starts, and what it is there.
+    /// The cells on `tape` before `at` that run before it ([`Self::standing`]), each with its
+    /// handle, the source it spans, up to where the next cell starts, and what it runs as.
     fn standing_runs(
         &mut self,
         tape: &ParsingTape,
@@ -825,11 +816,16 @@ impl<'a> Parser<'a> {
         standing
     }
 
-    /// What `cell`, standing between `prev` and `next` on the line being parsed, is to a point
-    /// after it ([`Standing`]), `taken` where what it gives lands whole in a place that takes the
-    /// node it reads ([`Self::lands_on_its_node`]); `None` where the line runs nothing for it, as
-    /// for a node whose operation is not built yet. An `=`'s target is not on the tape its right
-    /// side is read on (`assign::read_target`).
+    /// What `cell`, standing between `prev` and `next` on the line being parsed, runs as before a
+    /// point after it ([`Standing`]), `taken` where what it gives lands whole in a place that
+    /// takes the node it reads ([`Self::lands_on_its_node`]); `None` where it runs with its line.
+    /// That is a node whose operation is not built yet, and a read of a place that stands for
+    /// its place: one the word beside it takes as its place ([`Self::takes_the_place`]) or reads
+    /// where it lives, what an element read reads in and what `holds` asks; one that lands whole
+    /// in a place that takes the node itself ([`crate::identities::dyad_place::takes_the_node`]);
+    /// one whose value ends where it lives ([`ends_where_it_lives`]), whose read hands on its
+    /// place. An `=`'s target is not on the tape its right side is read on
+    /// (`assign::read_target`).
     fn standing(
         &self,
         cell: &Cell,
@@ -851,7 +847,7 @@ impl<'a> Parser<'a> {
                 || (taken && out == types.dyad_)
                 // SAFETY: `out` is a type from the store, or null.
                 || unsafe { ends_where_it_lives(types, out) };
-            return Some(if in_place { Standing::Place } else { Standing::Read });
+            return (!in_place).then_some(Standing::Read);
         }
         // SAFETY: a constructed cell holds a node from the store, and a binding the resolver
         // found is a binding dyad.
@@ -877,8 +873,7 @@ impl<'a> Parser<'a> {
         // SAFETY: a part is a reduced dyad this parser built into its store.
         let line = unsafe { Cell::built(part.node) };
         let taken = self.lands_on_its_node(depth, part);
-        !part.runs.is_empty()
-            || self.standing(&line, None, None, taken).is_some_and(|s| s != Standing::Place)
+        !part.runs.is_empty() || self.standing(&line, None, None, taken).is_some()
     }
 
     /// Whether `part`, a line of the bracket or quote open at `depth`, lands whole in a place that
@@ -1048,11 +1043,12 @@ impl<'a> Parser<'a> {
     /// a `-> dyad` call's, is freed once copied; a read of a place that holds nothing yet, or a
     /// node that ends where it lives ([`ends_where_it_lives`]), as itself, which its line reads
     /// when it runs; a `[…]` as itself, each of its items that runs standing for the value it
-    /// gave; a value whose type keeps it in its bytes, in a new node of its type the store holds. Any other value, text a call gave among them, and one with an
-    /// end of its own, stands as a `ran` node of its type, which gives what the run gave, so what
-    /// reads it reads what read the node it ran; what takes it, or the line's end, ends it
-    /// (›Holding is decided at the binding site, parameters included‹ [[R61]]). A statement is
-    /// refused at `at`, with nothing run.
+    /// gave; a value whose type keeps it in its bytes, in a new node of its type the store holds.
+    /// Any other value, text a call gave among them, and one with an end of its own, stands as a
+    /// `ran` node of its type, which gives what the run gave, so what reads it reads what read
+    /// the node it ran; what takes it, or the line's end, ends it (›Holding is decided at the
+    /// binding site, parameters included‹ [[R61]]). A statement is refused at `at`, with nothing
+    /// run.
     ///
     /// # Safety
     /// `node` must be a reduced dyad this parser built into its store.

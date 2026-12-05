@@ -13724,10 +13724,10 @@ fn a_dyad_place_given_to_a_place_that_takes_its_node_runs_with_its_line() {
 
 /// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a read of a value
 /// that ends where it lives (a record whose body fills `free`, an array, or a `dyad` place
-/// holding one) hands on its place, so before a point it runs with its line, and a later
-/// argument's call that replaces it is never read through, at the top level, through a member
-/// call, in a body under a compiled caller and into a compiled function. The `free` here writes
-/// `99`, which a read of the freed record would print.
+/// holding one) hands on its place, so before a point it runs with its line, as an argument or
+/// as an item of a `[…]`, and a later call that replaces it is never read through, at the top
+/// level, through a member call, in a body under a compiled caller and into a compiled function.
+/// The `free` here writes `99`, which a read of the freed record would print.
 #[test]
 fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
     let tt = "tt := mut type ?, tt = i32";
@@ -13737,6 +13737,8 @@ fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
          g := fn () -> i32 ( m = {{ d := pub mut dyad (bag(7)) }}, 0 )"
     );
     let name = format!("{bag}, v := mut bag(4), g := fn () -> i32 ( v = bag(7), 0 )");
+    let items = format!("{bag}, v := mut bag(4), g := fn () -> bag ( v = bag(7), bag(8) )");
+    let arr = "import file «./identities/array.logos»";
     let k = "k := fn (r := bag ?, n := i32 ?, t := i32 ?) -> i32 ( r.n )";
     let (seven, seven_seven) = ("freed 4\n7\nafter\nfreed 7\n", "freed 4\n7 7\nafter\nfreed 7\n");
     for (tail, printed) in [
@@ -13774,6 +13776,29 @@ fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
              print «{y} {a[0]}»"
                 .to_string(),
             "7 7\n",
+        ),
+        (
+            format!(
+                "{arr}, {items}, a := array array bag [[v, g()], [bag(tt 9)]], \
+                 print «{{a[0][0].n}} {{a[0][1].n}} {{a[1][0].n}}», print «after»"
+            ),
+            "freed 4\n7 8 9\nafter\nfreed 7\nfreed 8\nfreed 9\nfreed 7\n",
+        ),
+        (
+            format!(
+                "{arr}, {items}, f := fn () -> i32 ( a := array array bag [[v, g()], [bag(tt 9)]], \
+                 a[0][0].n ), c := fn () -> i32 ( f() ), c.compile(), print «{{c()}}», print «after»"
+            ),
+            seven,
+        ),
+        (
+            format!(
+                "{arr}, {bag}, o := mut {{ b := pub mut bag(4) }}, \
+                 g := fn () -> bag ( o = {{ b := pub mut bag(7) }}, bag(8) ), \
+                 a := array array bag [[o.b, g()], [bag(tt 9)]], \
+                 print «{{a[0][0].n}} {{a[0][1].n}}», print «after»"
+            ),
+            "freed 4\n7 8\nafter\nfreed 7\nfreed 8\nfreed 9\nfreed 7\n",
         ),
     ] {
         let (code, stdout, stderr) = run_line(&format!("{POWER}, {tt}, {tail}"));
