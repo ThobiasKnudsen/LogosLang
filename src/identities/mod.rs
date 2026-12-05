@@ -16,7 +16,6 @@ use crate::regex_trie::RegexTrie;
 use crate::store::Store;
 
 pub use numtype::NumType;
-pub(crate) use type_mod::layout_of;
 
 pub mod binding;
 pub mod dyad;
@@ -30,12 +29,13 @@ pub(crate) mod binary;
 pub(crate) mod bool_mod;
 pub(crate) mod by_copy;
 pub(crate) mod callable;
-mod carried;
+pub(crate) mod carried;
 mod colon;
 mod comment;
 pub(crate) mod convert;
 pub(crate) mod copy;
 pub(crate) mod declare;
+pub(crate) mod direction;
 pub(crate) mod drop_model;
 pub(crate) mod dyad_place;
 pub mod error;
@@ -87,6 +87,7 @@ pub(crate) mod type_mint;
 #[path = "type.rs"]
 mod type_mod;
 pub(crate) mod union;
+mod value_type;
 pub(crate) mod waiting;
 #[path = "while.rs"]
 mod while_mod;
@@ -107,6 +108,8 @@ pub struct Core {
     pub numtypes: [DyadPtr; 10],
     pub lossy: DyadPtr,
     pub bool_: DyadPtr,
+    /// Associativity's type; `left_` and `right_` are its two values.
+    pub direction: DyadPtr,
     pub void_: DyadPtr,
     pub assign: DyadPtr,
     /// The scalar numeric conversion `T(value)`; it has no spelling of its own.
@@ -136,7 +139,13 @@ pub struct Core {
     pub for_: DyadPtr,
     pub return_: DyadPtr,
     pub declare_: DyadPtr,
+    /// The binding the trie resolves `:=` to: a node pointing at it is the `:=` written there,
+    /// the one that declares, where a name or a value that holds `:=` stands as that value (›A
+    /// tape node is a pointer to the binding the trie resolved‹ [[R246]]).
+    pub declare_binding: DyadPtr,
     pub compile_: DyadPtr,
+    /// `type_mint.contents_key(at, b)`'s node; stand-in for #668.
+    pub(crate) contents_key: DyadPtr,
     /// `rational_number`, the numeric literal's type.
     pub rational: DyadPtr,
     /// The text type; inert in the seed.
@@ -173,14 +182,18 @@ pub struct Core {
     pub hold_: DyadPtr,
     /// The copy a place that holds its value takes of a value it would only borrow.
     pub copy_: DyadPtr,
-    /// The gate words; each stands in the record of the gate mints that hold it.
+    /// The attribute words; each is the type of the one instance a relation node points to.
     pub pub_: DyadPtr,
     pub mut_: DyadPtr,
     pub static_: DyadPtr,
-    /// The type of the gate mints, and the former `type_mint` keeps them under.
-    pub gate_: DyadPtr,
-    /// `layout`, a word of a type body, and the type of the node it builds.
-    pub layout_: DyadPtr,
+    /// The type of every relation node, and the former `type_mint` keeps them under.
+    pub relation: DyadPtr,
+    /// `offset`, the attribute a type body's field takes its byte from, and the type of its
+    /// instances, each holding its byte.
+    pub offset: DyadPtr,
+    /// `[byte, type, op, output_type]`: an `offset` whose byte its line gives when it runs, over a
+    /// type, giving that type with `offset` holding the byte among its attributes.
+    pub offset_late: DyadPtr,
     /// Its node is the trace of the load; running it does nothing.
     pub import_: DyadPtr,
     pub file: DyadPtr,
@@ -196,8 +209,8 @@ pub struct Core {
     pub tape: tape::TapeIds,
     pub hashmap: hashmap::HashmapIds,
     pub type_mint: type_mint::Members,
-    /// The section the files the seed carries stand in, whose names live for the run.
-    pub carried: DyadPtr,
+    /// The section each file the seed carries was read into, whose names live for the run.
+    pub carried: carried::Sections,
     /// The operations written in Logos, each with the native version whose name it took.
     pub written: written::Written,
     pub(crate) instructions: instruction::Instructions,
@@ -239,7 +252,6 @@ pub struct Core {
     pub open_curly_: DyadPtr,
     pub close_curly_: DyadPtr,
     pub sep_: DyadPtr,
-    /// Associativity's two values.
     pub left_: DyadPtr,
     pub right_: DyadPtr,
     pub arrow_: DyadPtr,
@@ -251,7 +263,6 @@ pub struct Core {
     pub at_: DyadPtr,
     /// The constructor leaf every pointer type carries: a written conversion, `@i32 &a`.
     pub pointer_ctor: DyadPtr,
-    pub declare_tok: DyadPtr,
     pub ops: ops::OpLeaves,
     pub lower: LowerTable,
 }
@@ -303,6 +314,7 @@ impl Core {
         let i32_ = numtypes[NumType::I32 as usize];
         let void = numtype::register_void(&mut cx);
         let bool_ = bool_mod::register(&mut cx);
+        let (direction, left_, right_) = direction::register(&mut cx);
         let rational = rational::register(&mut cx);
         // Before the operators: their records name operands with string nodes.
         let quote_ = string::register(&mut cx);
@@ -326,8 +338,7 @@ impl Core {
         // The single-native leaves (`and`, `convert`, …) are patched in below.
         let mut op_leaves = ops::register(&mut cx, &callables);
         let array_ = array::register(&mut cx);
-        let record =
-            meta::record_assoc(cx.store, meta::TYPEREC_TAG, meta::prec::ONE_RANK, Assoc::Right);
+        let record = meta::value_type_record(cx.store, meta::TYPEREC_TAG);
         // SAFETY: `type_` was minted above with a null value nothing has read.
         unsafe {
             dyad::set_head(type_, record);
@@ -392,14 +403,23 @@ impl Core {
         // No spelling: it resolves after `.` on an fn-typed value.
         let (compile_, compile_leaf) = fn_mod::register_compile(&mut cx, &callables);
         op_leaves.compile_ = compile_leaf;
+        let (contents_key, contents_key_leaf) = type_mint::register(&mut cx, &callables);
+        op_leaves.contents_key_ = contents_key_leaf;
         let (open_, close_) = paren::register(&mut cx);
         let (return_, return_leaf) = return_mod::register(&mut cx, &callables);
         op_leaves.return_ = return_leaf;
-        let (declare_, declare_leaf, declare_tok) = declare::register(&mut cx, &callables);
+        let (declare_, declare_leaf, declare_binding) = declare::register(&mut cx, &callables);
         op_leaves.declare_ = declare_leaf;
-        let gate::GateIds { words: [pub_, mut_, static_, lossy], gate_ } = gate::register(&mut cx);
-        // SAFETY: `gate_` is the former `gate::register` gave, and `pub_` a gate word.
-        let pub_mint = unsafe { gate::early_mint(cx.store, gate_, &[pub_]) };
+        let gate::GateIds {
+            words: [pub_, mut_, static_, lossy],
+            offset,
+            relation,
+            offset_late,
+            offset_late_leaf,
+        } = gate::register(&mut cx, &callables);
+        op_leaves.offset_late_ = offset_late_leaf;
+        // SAFETY: `relation` is the type `gate::register` gave, and `pub_` an attribute word.
+        let pub_gates = unsafe { gate::early_gates(cx.store, relation, &[pub_]) };
         let (import_, import_leaf) = import::register(&mut cx, &callables);
         op_leaves.import_ = import_leaf;
         let file = file::register(&mut cx);
@@ -407,8 +427,7 @@ impl Core {
         let colon_ = colon::register(&mut cx);
         let unknown = hole::register(&mut cx);
         cx.unknown = unknown;
-        let (sep_, left_, right_) = type_mod::register_syntax(&mut cx);
-        let layout_ = type_mod::register_layout(&mut cx);
+        let sep_ = type_mod::register_syntax(&mut cx);
         let logos = logos::register(&mut cx);
         let unknown_name = fresh::register(&mut cx);
         let instance::InstanceIds {
@@ -459,7 +478,7 @@ impl Core {
             dm.hold_,
             dm.of_,
         );
-        let tape = tape::register(&mut cx, &callables, scope_, array_, void, pub_mint);
+        let tape = tape::register(&mut cx, &callables, scope_, array_, void, pub_gates);
         let hashmap = hashmap::register(&mut cx, &callables);
         let held_type = held_type::register(&mut cx, &callables);
         let this = this::register(&mut cx, &callables);
@@ -487,7 +506,7 @@ impl Core {
             dyad_,
             numtypes[NumType::F64 as usize],
             numtypes[NumType::U64 as usize],
-            pub_mint,
+            pub_gates,
         );
         op_leaves.scope_ = scope::register_exec(&mut cx, scope_, &callables);
 
@@ -549,6 +568,7 @@ impl Core {
             numtypes,
             lossy,
             bool_,
+            direction,
             void_: void,
             assign,
             convert,
@@ -575,7 +595,9 @@ impl Core {
             for_,
             return_,
             declare_,
+            declare_binding,
             compile_,
+            contents_key,
             rational,
             string_,
             quote_,
@@ -599,8 +621,9 @@ impl Core {
             pub_,
             mut_,
             static_,
-            gate_,
-            layout_,
+            relation,
+            offset,
+            offset_late,
             import_,
             file,
             dyad_,
@@ -611,7 +634,7 @@ impl Core {
             tape,
             hashmap,
             type_mint: type_mint::Members::unread(),
-            carried: std::ptr::null_mut(),
+            carried: carried::unread(),
             written: written::unread(),
             instructions,
             held_type,
@@ -654,17 +677,15 @@ impl Core {
             dot_,
             at_,
             pointer_ctor,
-            declare_tok,
             ops: op_leaves,
             lower,
         };
         core.error = error::native(store, &core);
-        core.carried = carried::section(store, &core);
-        core.type_mint = type_mint::load(store, trie, &core, core.carried);
+        core.type_mint = type_mint::load(store, trie, &mut core);
         type_mint::keep_early(store, &core);
-        core.error = error::load(store, trie, &core, core.carried);
-        membership::load(store, trie, &core, core.carried);
-        core.written = written::load(store, trie, &core, core.carried);
+        core.error = error::load(store, trie, &mut core);
+        membership::load(store, trie, &mut core);
+        core.written = written::load(store, trie, &mut core);
         core
     }
 
@@ -684,14 +705,14 @@ impl Core {
         ]
     }
 
-    /// A binding yields the dyad it names, and a value a gate word gave the value it gates, whose
-    /// gates its type alone carries (›Gates are type nodes: `x := mut i32 5`; the record holds no
-    /// gates‹ [[R381]]); anything else passes through.
+    /// A binding yields the dyad it names, and a value an attribute word gave the value it marks,
+    /// whose attributes its type alone carries (›A type's attributes are one relation node, its
+    /// type: `x := mut i32 5`; the binding holds none‹ [[R381]]); anything else passes through.
     ///
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub unsafe fn through(&self, p: DyadPtr) -> DyadPtr {
-        let p = gate::value_parts(self, p).map_or(p, |(value, _)| value);
+        let p = gate::value_parts(p).map_or(p, |(value, _)| value);
         binding::through(self, p)
     }
 
@@ -708,7 +729,7 @@ impl Core {
         if dyad::ty(p) == self.field_ {
             let (record, field) = instance::field_parts(p);
             let (frame, base) = self.frame_of(self.through(record))?;
-            return Some((frame, base + Binding::read(field).offset));
+            return Some((frame, base + instance::field_byte(field)));
         }
         if dyad::ty(p) != self.binding_ {
             return None;
@@ -783,9 +804,10 @@ impl Core {
         self.logos_of(p)
     }
 
-    /// The type a node presents: a hole's or a field node's held type, a gated identity's the one
-    /// its gates stand over presents, `type` for `mut i32` (›Gates are type nodes: `x := mut i32
-    /// 5`; the record holds no gates‹ [[R381]]), else its type word.
+    /// The type a node presents: a hole's or a field node's held type, a relation node over an
+    /// identity the one that identity presents, `type` for `mut i32` (›A type's attributes are one
+    /// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]), else its type
+    /// word.
     ///
     /// # Safety
     /// `p` must be a valid dyad from the store.
@@ -1114,10 +1136,8 @@ unsafe fn land_with(
     ty: DyadPtr,
     how: Landing,
 ) -> Result<DyadPtr, ParseError> {
-    // A gated type is landed in as the type it gates.
-    let Some((ty, (place, _))) = type_identity_of(types, ty)
-        .map(|t| gate::under(t))
-        .and_then(|t| Some((t, read::place_layout(types, t)?)))
+    let Some((ty, (place, _))) =
+        read::type_under(types, ty).and_then(|t| Some((t, read::place_layout(types, t)?)))
     else {
         return Ok(value);
     };
@@ -1201,7 +1221,7 @@ unsafe fn land_leaf(
     }
     // Landed, the value is the place's type's, so a gate a gate word gave it has had its say:
     // `f64 lossy (x)` of an `f64` is a plain `f64`.
-    Ok(gate::value_parts(types, value).map_or(value, |(value, _)| value))
+    Ok(gate::value_parts(value).map_or(value, |(value, _)| value))
 }
 
 /// # Safety
@@ -1296,8 +1316,14 @@ unsafe fn type_name(types: &Core, node: DyadPtr) -> String {
     if node == types.bool_ {
         return "bool".to_string();
     }
+    if node == types.direction {
+        return "direction".to_string();
+    }
     if node == types.binding_ {
         return "binding".to_string();
+    }
+    if node == types.relation {
+        return "relation".to_string();
     }
     match meta::kind_of(node) {
         Some(t) if t <= NumType::F64 as u8 => NumType::from_tag(t).spelling().to_string(),
@@ -1355,7 +1381,7 @@ pub(crate) fn build_init(
     place: DyadPtr,
     value: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
-    assign::build_store(store, types, types.assign, place, value)
+    assign::build_store(store, types, types.assign, place, value, false)
 }
 
 /// Same type, not same node: an owning `@T` and the plain `@T` name one pointee, gates and all.
@@ -1391,8 +1417,8 @@ pub unsafe fn display_value(
 /// # Safety
 /// As [`display_value`], `node` read through.
 unsafe fn shown(types: &Core, node: DyadPtr, bits: i64) -> String {
-    if read::output_type(types, node) == types.bool_ {
-        return if bits != 0 { "true" } else { "false" }.to_string();
+    if let Some(word) = named_value(types, read::output_type(types, node), bits) {
+        return word.to_string();
     }
     // A rational value's bits are the address of its sixteen bytes.
     if read::output_type(types, node) == types.rational {
@@ -1446,14 +1472,25 @@ unsafe fn display_held(types: &Core, ty: DyadPtr, bits: i64) -> String {
     }
     let at = dyad::value(held);
     match read::place_layout(types, of) {
-        Some((read::Read::Scalar(_), _)) if of == types.bool_ => {
-            if numtype::read_scalar_nt(NumType::I32, at) != 0 { "true" } else { "false" }
-                .to_string()
+        Some((read::Read::Scalar(nt), _)) => {
+            let bits = numtype::read_scalar_nt(nt, at);
+            named_value(types, of, bits).map_or_else(|| format_scalar(nt, bits), str::to_string)
         }
-        Some((read::Read::Scalar(nt), _)) => format_scalar(nt, numtype::read_scalar_nt(nt, at)),
         Some((read::Read::Rational, _)) => rational::spell_at(at),
         _ => "dyad".to_string(),
     }
+}
+
+/// The word a value of `ty` shows as where the seed names its values, `bool`'s and `direction`'s;
+/// stand-in for #174.
+fn named_value(types: &Core, ty: DyadPtr, bits: i64) -> Option<&'static str> {
+    if ty == types.bool_ {
+        return Some(if bits != 0 { "true" } else { "false" });
+    }
+    if ty == types.direction {
+        return ["left", "right"].get(usize::try_from(bits).ok()?).copied();
+    }
+    None
 }
 
 /// The container is already sign-extended, so signed integers print as-is.
@@ -1534,16 +1571,16 @@ pub(crate) unsafe fn commit_call_args(
     Ok(())
 }
 
-/// Whether parameter `i` of the `fn` `callee` is the one no name declares: the value a `static`
-/// function is reached through, which the call reads and writes where it stands.
+/// Whether parameter `i` of the `fn` `callee` is its receiver: the value a `static` function is
+/// reached through, which the call reads and writes where it stands.
 ///
 /// # Safety
-/// `callee` must be a `fn` node from the store.
-unsafe fn is_receiver(callee: DyadPtr, i: usize) -> bool {
+/// `callee` must be a `fn` node from the store whose input is a record.
+pub(crate) unsafe fn is_receiver(callee: DyadPtr, i: usize) -> bool {
     let input = *(dyad::value(callee) as *const DyadPtr).add(crate::parse::FN_INPUT);
     array::items(meta::record_field_bindings_of(input))
         .get(i)
-        .is_some_and(|&b| !b.is_null() && !binding::Binding::is_named(b))
+        .is_some_and(|&b| !b.is_null() && binding::Binding::read(b).receiver)
 }
 
 /// Land every value a body gives, each of its lines' that give one, or a `return`'s, in the

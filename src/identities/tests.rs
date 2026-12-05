@@ -69,8 +69,8 @@ unsafe fn arithmetic_mint(
     t: DyadPtr,
 ) -> DyadPtr {
     let mut scopes = ScopeStack::new();
-    scopes.push(core.carried);
-    let arithmetic = scopes.resolve(trie, "arithmetic").expect("the file names its maker").identity;
+    scopes.push(core.root_scope);
+    let arithmetic = scopes.resolve(trie, "arithmetic").expect("the root names the maker").identity;
     let which = instruction::member(core, core.rational, step).expect("`rational_number`'s member");
     type_mint::mint_of(store, core, arithmetic, &[which, t, t], |_| None)
         .expect("the operation made its mint for `t`")
@@ -97,7 +97,8 @@ fn place(store: &mut Store, core: &Core, ty: DyadPtr, bytes: &[u8]) -> (DyadPtr,
     // SAFETY: `binding` was just built into the store; `ty` is a type node.
     unsafe {
         Binding::lay_out(binding, ty, core.root_scope, offset);
-        crate::identities::gate::add_to_name(store, core, binding, core.mut_);
+        let gates = crate::identities::gate::of_words(store, core, &[core.mut_]);
+        crate::identities::gate::add_to_name(store, core, binding, gates);
     }
     (binding, at)
 }
@@ -462,7 +463,7 @@ fn parses_an_empty_record() {
         assert!(!meta::record_scope_of(node).is_null());
         assert!(array::items(meta::record_fields_of(node)).is_empty());
         assert_eq!(meta::record_size_of(node), 0);
-        assert_eq!(meta::record_align_of(node), 1);
+        assert_eq!(meta::align_bytes_of(node), Some(1));
     }
 }
 
@@ -483,7 +484,7 @@ fn parses_a_record_with_typed_fields() {
         let fields = array::items(meta::record_fields_of(node));
         assert_eq!(fields.len(), 2);
         assert_eq!(meta::record_size_of(node), 8); // two i32s, each at its alignment
-        assert_eq!(meta::record_align_of(node), 4);
+        assert_eq!(meta::align_bytes_of(node), Some(4));
         (meta::record_scope_of(node), fields[0], fields[1])
     };
     unsafe {
@@ -497,6 +498,215 @@ fn parses_a_record_with_typed_fields() {
     inner.push(scope);
     assert_eq!(inner.resolve(&trie, "x").unwrap().identity, fx);
     assert_eq!(inner.resolve(&trie, "y").unwrap().identity, fy);
+}
+
+/// Every type keeps its `size_bytes` in its record, written where the type is built, and a place
+/// of the type takes what the record keeps (›`.size_bytes` is a `u64`‹ [[R282]]).
+#[test]
+fn every_type_keeps_its_size_bytes_where_it_is_built() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+
+    let pt = {
+        let mut p =
+            Parser::new("type (a := u8 ?, b := f64 ?)", &mut store, &mut trie, &core, scopes);
+        p.parse_expression().unwrap()
+    };
+    // SAFETY: each node is a type node of `core` or the record type just parsed, no value of
+    // which is laid out.
+    unsafe {
+        for (t, bytes) in [
+            (core.numtypes[NumType::U8 as usize], Some(1)),
+            (core.i32_, Some(4)),
+            (core.void_, Some(0)),
+            (core.rational, Some(16)),
+            (core.type_, Some(8)),
+            (core.dyad_, Some(8)),
+            (core.string_, Some(8)),
+            (core.eq, Some(0)),
+            (core.if_, None),
+            (pt, Some(16)),
+        ] {
+            assert_eq!(meta::size_bytes_of(t), bytes);
+        }
+        meta::keep_size_bytes(pt, 24);
+        assert_eq!(meta::record_size_of(pt), 24);
+        assert_eq!(read::place_layout(&core, pt).map(|(_, width)| width), Some(24));
+    }
+}
+
+/// Every record starts with the four fields identities/type.logos declares first in `type`'s
+/// body, each at the byte `meta::TYPE_FIELDS` lays it at: `size_bytes` holds the size the type
+/// keeps, `origin` the type a mint is of, and a type the seed builds in Rust holds no list
+/// (›A dependency cycle among core identities is broken with native versions first‹ [[R16]]).
+#[test]
+fn every_record_starts_with_the_fields_type_logos_declares_first() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let (a, _) = place(&mut store, &core, core.i32_, &0i32.to_ne_bytes());
+    // SAFETY: `a` is a binding just built into the store.
+    unsafe { scopes.declare(&mut trie, "a", a) }.unwrap();
+    let assign =
+        Parser::new("a = a + 1", &mut store, &mut trie, &core, scopes).parse_expression().unwrap();
+    let at = |name: &str| {
+        let k = meta::TYPE_FIELDS.iter().position(|&(n, _)| n == name).expect("a field of type");
+        meta::type_field_offset(k)
+    };
+    // SAFETY: each node is a type node of `core` or a mint `core` made, each carrying a record
+    // that starts with the four fields.
+    unsafe {
+        let word = |t: DyadPtr, name: &str| {
+            std::ptr::read_unaligned(dyad::head(t).add(at(name)) as *const usize)
+        };
+        let mint = dyad::ty(assign);
+        for t in [core.i32_, core.void_, core.rational, core.type_, core.dyad_, mint] {
+            assert_eq!(word(t, "size_bytes") as u64, meta::size_bytes_of(t).unwrap_or(u64::MAX));
+            assert_eq!(word(t, "origin"), meta::mint_of(t) as usize);
+            assert_eq!((word(t, "static_fields"), word(t, "dynamic_fields")), (0, 0));
+        }
+        assert_eq!(word(mint, "origin"), core.assign as usize, "a mint keeps what made it");
+    }
+}
+
+/// Every type keeps its `align_bytes` beside its `size_bytes`, written where the type is built,
+/// and a place of the type is aligned at what the record keeps (›`.size_bytes` is a `u64`, and
+/// `.align_bytes` is a field beside it‹ [[R282]]).
+#[test]
+fn every_type_keeps_its_align_bytes_where_it_is_built() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+
+    let pt = {
+        let mut p =
+            Parser::new("type (a := u8 ?, b := f64 ?)", &mut store, &mut trie, &core, scopes);
+        p.parse_expression().unwrap()
+    };
+    // SAFETY: each node is a type node of `core` or the record type just parsed, no value of
+    // which is laid out.
+    unsafe {
+        for (t, align) in [
+            (core.numtypes[NumType::U8 as usize], Some(1)),
+            (core.i32_, Some(4)),
+            (core.bool_, Some(4)),
+            (core.void_, Some(1)),
+            (core.rational, Some(8)),
+            (core.type_, Some(8)),
+            (core.dyad_, Some(8)),
+            (core.string_, Some(8)),
+            (core.eq, Some(1)),
+            (core.if_, None),
+            (pt, Some(8)),
+        ] {
+            assert_eq!(meta::align_bytes_of(t), align);
+        }
+        meta::keep_align_bytes(pt, 16);
+        assert_eq!(read::place_align(&core, pt), 16);
+    }
+}
+
+/// A start file's `type = type ( … )` written as identities/type.logos lines 10 to 14 write it,
+/// with `more` after the four fields.
+fn type_written_by(more: &'static str) -> carried::File {
+    let source = format!(
+        "type = type (\n    static_fields := pub array dyad,\n    dynamic_fields := pub array dyad,\n    \
+         size_bytes := pub u64,\n    origin := pub type,\n{more}\n    free := static fn () -> void ( \
+         free static_fields, free dynamic_fields )\n)"
+    );
+    carried::File { path: "start.logos", source: source.leak() }
+}
+
+/// A file the start reads writes the node Rust made for `type` in place: the Rust `type` builds
+/// the right side, and `type` then holds the lists its body gives, its fields and its `static`
+/// members, seen through every type built before, and the slots the body declares (›A dependency
+/// cycle among core identities is broken with native versions first‹ [[R16]], ›`=` sits beside
+/// `:=`, and returns nothing‹ [[R277]]). A program may not write it (›Sections, the arche, and
+/// effect identities: kernel access is a position, not a mode‹ [[R88]]).
+#[test]
+fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
+    let (mut store, mut trie, core) = new_core();
+    // SAFETY: `core.type_` carries its record.
+    let (parse, assoc) = unsafe { (meta::constructor_of(core.type_), meta::assoc_of(core.type_)) };
+    let file = type_written_by(
+        "    width := static fn () -> u64 ( 8 ),\n    parse_rank := static pub 82.5,",
+    );
+    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(meta::parse_rank_of(core.type_), 82.5, "a slot the body declares is written");
+        assert_eq!(meta::constructor_of(core.type_), parse, "one it does not keeps Rust's");
+        assert_eq!(meta::assoc_of(core.type_), assoc);
+    }
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let src = "type.dynamic_fields.size * 100 + type.static_fields.size * 10 \
+               + i32.type.dynamic_fields.size";
+    let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+    let root = p.parse_sequence().unwrap();
+    let mut rt = p.into_runtime();
+    // SAFETY: `root` is the sequence just parsed.
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 414);
+    assert_eq!(
+        script_parse_err("type = type ( x := pub i32 ? ), 1"),
+        ParseError::NotMutable(Box::new("type".into()))
+    );
+}
+
+/// The `parse` a start file's `type` body declares is what `type …` runs from then on (›A
+/// dependency cycle among core identities is broken with native versions first‹ [[R16]]).
+#[test]
+fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
+    let (mut store, mut trie, core) = new_core();
+    let file = type_written_by(
+        "    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1], \
+         tape.is_constructed[0] = true, tape.remove(1) ),",
+    );
+    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    // SAFETY: `core.type_` carries its record.
+    let parse = unsafe { meta::constructor_of(core.type_) };
+    // SAFETY: the slot holds a node from the store.
+    assert_eq!(unsafe { dyad::ty(parse) }, core.fn_type, "the body's `parse` is `type`'s");
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let mut p = Parser::new("(type f64) == f64", &mut store, &mut trie, &core, scopes);
+    let root = p.parse_sequence().unwrap();
+    let mut rt = p.into_runtime();
+    // SAFETY: `root` is the sequence just parsed.
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 1);
+}
+
+/// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
+/// are not those every record starts with, at their bytes (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]]), and a start file writes no other
+/// name Rust made in place.
+#[test]
+fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
+    let swapped = "type = type (\n    dynamic_fields := pub array dyad,\n    static_fields := pub \
+                   array dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
+                   static fn () -> void ( free static_fields, free dynamic_fields )\n)";
+    let short = "type = type ( static_fields := pub array dyad, free := static fn () -> void ( \
+                 free static_fields ) )";
+    for (source, want) in [
+        (
+            swapped,
+            "start.logos:1:1: error: field 1 of this `type` is `dynamic_fields`, at byte 0, 8 \
+             bytes, where every type's record keeps `static_fields`, at byte 0, 8 bytes",
+        ),
+        (
+            short,
+            "start.logos:1:1: error: field 2 of this `type` is nothing, where every type's record \
+             keeps `dynamic_fields`, at byte 8, 8 bytes",
+        ),
+        ("i32 = type ( x := pub i32 ? )", "of those only `type` yet, not `i32`"),
+        ("type = i32", "takes a type body, `type = type ( … )`"),
+    ] {
+        let (mut store, mut trie, core) = new_core();
+        let file = carried::File { path: "start.logos", source };
+        let report = carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap_err();
+        assert!(report.contains(want), "{source}: {report}");
+    }
 }
 
 #[test]
@@ -868,6 +1078,57 @@ fn diff_nullary_fn(src: &str, expect: i64) {
     assert_eq!(jit, interp, "jit != interpreter: {src}");
 }
 
+/// A result type a relation marks is laid out as the type it marks, so the body's value lands in
+/// it as in the plain type, on both tiers (›A type's attributes are one relation node, its type:
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]).
+#[test]
+fn a_result_type_a_relation_marks_is_laid_out_as_the_type_it_marks() {
+    diff_nullary_fn("fn () -> mut i32 ( 3 )", 3);
+    diff_nullary_fn("fn () -> pub i32 ( 3 + 4 )", 7);
+    for tail in ["", "f.compile(), "] {
+        assert_eq!(
+            run_script(&format!("f := fn () -> mut i64 ( 3 ), {tail}f() + 1")),
+            4,
+            "{tail:?}"
+        );
+        assert_eq!(
+            run_script(&format!("t := type pub i32, f := fn () -> t ( 5 ), {tail}f()")),
+            5,
+            "{tail:?}"
+        );
+        assert_eq!(
+            run_script(&format!("f := fn () -> mut i32! ( 3 ), {tail}try f()")),
+            3,
+            "{tail:?}"
+        );
+    }
+    let (mut store, _trie, core) = new_core();
+    // SAFETY: `mut` is a gate word and `i32` a type node, both from this core's store.
+    unsafe {
+        let mut_ = gate::of_words(&mut store, &core, &[core.mut_]);
+        let marked = gate::gated(&mut store, &core, mut_, core.i32_);
+        assert_eq!(read::type_under(&core, marked), Some(core.i32_));
+        assert_eq!(read::place_layout(&core, marked), read::place_layout(&core, core.i32_));
+        assert_eq!(read::carry_of(&core, marked), read::carry_of(&core, core.i32_));
+    }
+}
+
+/// An `offset` made before `type_mint` stands, as a field in its own file would make one, is
+/// one instance per byte, and `type_mint` keeps it from then on, as it keeps every early mint.
+/// The bytes are ones no carried file lays a field at, so none is kept before.
+#[test]
+fn an_offset_made_before_type_mint_stands_is_kept_once_it_stands() {
+    let (mut store, _trie, mut core) = new_core();
+    let members = core.type_mint;
+    core.type_mint = type_mint::Members::unread();
+    let early = gate::offset(&mut store, &core, 1_000_003);
+    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
+    assert_ne!(gate::offset(&mut store, &core, 1_000_007), early);
+    core.type_mint = members;
+    type_mint::keep_early(&mut store, &core);
+    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
+}
+
 #[test]
 fn subtraction_and_multiplication_match_between_tiers() {
     diff_nullary_fn("fn () -> i32 ( 10 - 3 )", 7);
@@ -1099,9 +1360,9 @@ fn logos_comparison(field: &str, rank: &str) -> String {
             lhs := {field} ?,\n\
             rhs := {field} ?,\n\
             output_type := type ?,\n\
-            run = ( lhs == rhs ),\n\
-            parse_rank = {rank},\n\
-            parse = (\n\
+            run := static pub fn () -> output_type ( lhs == rhs ),\n\
+            parse_rank := static pub ({rank}),\n\
+            parse := static pub fn (tape := parsing_tape) -> void! (\n\
                 tape[0].type = ≈, tape[0].lhs = tape[-1],\n\
                 tape[0].rhs = tape[1],\n\
                 tape[0].output_type = bool,\n\
@@ -2358,6 +2619,67 @@ fn a_bool_literal_agrees_across_tiers() {
 }
 
 #[test]
+fn left_and_right_are_the_values_of_direction_on_both_tiers() {
+    // ›Associativity's values are `left` and `right`, the values of the type `direction`‹ [[R216]]
+    assert_eq!(run_script("right.type == direction"), 1);
+    assert_eq!(run_script("left.type == direction"), 1);
+    assert_eq!(
+        run_script("t := type ( associativity := static pub right ), t.associativity == right"),
+        1
+    );
+    // The slot reads the value, so a name or a member that holds `right` gives it too.
+    for side in [
+        "d := right, t := type ( associativity := static pub d ),",
+        "u := type ( a := static pub right ), t := type ( associativity := static pub u.a ),",
+    ] {
+        assert_eq!(run_script(&format!("{side} t.associativity == right")), 1, "{side}");
+    }
+    for not_a_side in ["3", "direction ?", "direction"] {
+        assert_eq!(
+            parse_err(&format!("t := type ( associativity := static pub {not_a_side} )")),
+            ParseError::BadAssociativity,
+            "{not_a_side}"
+        );
+    }
+    assert_eq!(run_script("+.associativity == left"), 1);
+    for tail in ["", "f.compile(), "] {
+        let held = "t := type ( a := static pub right ), f := fn () -> bool ( t.a == right ),\n";
+        assert_eq!(run_script(&format!("{held}{tail}f()")), 1, "{tail:?}");
+        let is_right = "f := fn (d := direction) -> bool ( d == right ),\n";
+        assert_eq!(run_script(&format!("{is_right}{tail}f(right)")), 1, "{tail:?}");
+        assert_eq!(run_script(&format!("{is_right}{tail}f(left)")), 0, "{tail:?}");
+        let gives = "f := fn () -> direction ( left ),\n";
+        assert_eq!(run_script(&format!("{gives}{tail}f() == left")), 1, "{tail:?}");
+        let branches = "f := fn (b := bool) -> direction ( if b (left) else (right) ),\n";
+        assert_eq!(run_script(&format!("{branches}{tail}f(false) == right")), 1, "{tail:?}");
+        assert_eq!(run_script(&format!("{branches}{tail}f(true) == left")), 1, "{tail:?}");
+    }
+    // Held in a place, as a `bool` is.
+    assert_eq!(run_script("d := mut right, d = left, d == left"), 1);
+    assert_eq!(run_script("d := mut direction, d = right, d == right"), 1);
+    let field = "pt := type ( d := pub mut direction, n := pub i32 ), p := mut pt (right, 3),";
+    assert_eq!(run_script(&format!("{field} p.d = left, p.d == left")), 1);
+    assert_eq!(run_script("d := right, x := immediate d, x == right"), 1);
+    assert_eq!(run_script("f := fn () -> direction ( right ), x := immediate f(), x == right"), 1);
+    assert_eq!(run_script("b := true, x := immediate b, x"), 1);
+    // A `direction` is no number, as a `bool` is none.
+    for (direction, bool_) in [
+        ("right + 1", "true + 1"),
+        ("right == 1", "true == 1"),
+        ("i32 right", "i32 true"),
+        ("x := mut i32 1, x = right", "x := mut i32 1, x = true"),
+        ("right < left", "true < false"),
+    ] {
+        assert_eq!(script_parse_err(direction), script_parse_err(bool_), "{direction}");
+    }
+    assert_eq!(script_parse_err("if right (1) else (2)"), ParseError::NonBoolCondition);
+    // No rule names it a map's key or value type yet, as none names `bool`.
+    for map in ["hashmap direction -> i32", "hashmap i32 -> direction", "hashmap bool -> i32"] {
+        assert_eq!(script_parse_err(&format!("m := {map}, 0")), ParseError::HashmapShape, "{map}");
+    }
+}
+
+#[test]
 fn a_type_read_agrees_across_tiers() {
     assert_eq!(
         run_script(
@@ -2495,10 +2817,10 @@ fn a_result_type_is_written_as_a_type_place_is() {
 #[test]
 fn every_place_that_needs_a_type_now_answers_one_operand_alike() {
     let defs = ["x := i32 5", "u := mut type ?"];
-    for src in ["y := x ?", "y := dyad (x, 7)", "fn () -> x ( 7 )", "u = x"] {
+    for src in ["y := x ?", "fn () -> x ( 7 )", "u = x"] {
         assert_eq!(parse_err_after(&defs, src), ParseError::BadDeclaredType, "{src}");
     }
-    for src in ["y := 5 ?", "y := dyad (i32, 7) ?", "y := dyad (dyad (i32, 7), 7)"] {
+    for src in ["y := 5 ?", "y := dyad (i32 7) ?"] {
         assert_eq!(parse_err(src), ParseError::BadDeclaredType, "{src}");
     }
 
@@ -2508,7 +2830,7 @@ fn every_place_that_needs_a_type_now_answers_one_operand_alike() {
     }
     assert_eq!(parses("fn (t := type ?) -> i32 ( t 5 )"), Ok(()));
     let f = ["f := fn () -> dyad ( i32 5 )"];
-    for src in ["y := f() ?", "y := dyad (f(), 7)", "f() 5"] {
+    for src in ["y := f() ?", "f() 5"] {
         assert_eq!(parse_err_after(&f, src), ParseError::TypeKnownOnlyAtRun, "{src}");
     }
     // A member reads the node the call gives, as it reads a value a name holds.
@@ -2555,7 +2877,9 @@ fn runaway_depth_is_a_checked_error_not_an_abort() {
         let shut = ")".repeat(1_000_000);
         let skipped = format!("if false ( {deep}1{shut} ) else ( 1 )");
         assert_eq!(parse_err(&skipped), ParseError::TooDeep);
-        let held = format!("t := type ( a := i32 ?, run = ( {deep}1{shut} ) ), 5");
+        let held = format!(
+            "t := type ( a := i32 ?, run := static pub fn () -> output_type ( {deep}1{shut} ) ), 5"
+        );
         assert_eq!(parse_err(&held), ParseError::TooDeep);
         assert_eq!(run_script("(((((1)))))"), 1);
 
@@ -2623,7 +2947,7 @@ fn the_unknown_is_one_value_a_type_or_dyad_place_holds() {
 /// number types or not, takes `?` as its operand and decides what it is there.
 #[test]
 fn the_identity_that_takes_the_unknown_decides_what_it_is() {
-    let q = "q := type ( v := pub u64 ?, parse_rank = i32.parse_rank, parse = ( \
+    let q = "q := type ( v := pub u64 ?, parse_rank := static pub i32.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( \
              tape[0].type = q, if tape[1] == ? ( tape[0].v = 1 ) else ( tape[0].v = 2 ), \
              tape.remove(1), tape.is_constructed[0] = true ) ),\n";
     assert_eq!(run_script(&format!("{q}x := q ?, x.v")), 1);
@@ -2870,6 +3194,21 @@ fn run_script(src: &str) -> i64 {
     run_script_result(src).unwrap()
 }
 
+/// Runs `src` in the one pass, as the command line does, so a `type ( … )` built when its body
+/// runs reaches the parser: the value the program gives.
+fn run_in_pass(src: &str) -> i64 {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+    p.read_lines(crate::parse::LinesEnd::TextEnd).unwrap();
+    let (node, bits) = p.finish().unwrap().expect("the program gives a value");
+    // SAFETY: `node` is the line that gave the program its value, `bits` that value.
+    let value = unsafe { rational::as_number(&core, node, bits) };
+    p.end_tail().unwrap();
+    value
+}
+
 /// Runs `f` on the work stack, as `main` runs every program: a deep recursion then meets
 /// the stack guard, not the harness's 2 MiB thread.
 fn on_work_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -3000,13 +3339,13 @@ const POW_TYPE: &str = "pw := type (\n\
          place := type_mint.step(type_mint.step(0, pw), l),\n\
          mint := mut type type_mint.kept(place),\n\
          if mint != ? return mint,\n\
-         mint = type ( a := pub l ?, b := pub i32 ?, output_type := static type l, run = ( r := mut output_type 1, for 0..b ( r = r * a ), r ) ),\n\
+         mint = type ( a := pub l ?, b := pub i32 ?, output_type := static type l, run := static pub fn () -> output_type ( r := mut output_type 1, for 0..b ( r = r * a ), r ) ),\n\
          type_mint.keep(place, mint),\n\
          mint\n\
      ),\n\
-     parse_rank = *.parse_rank + 1,\n\
-     associativity = right,\n\
-     parse = (\n\
+     parse_rank := static pub (*.parse_rank + 1),\n\
+     associativity := static pub right,\n\
+     parse := static pub fn (tape := parsing_tape) -> void! (\n\
          if tape[-1].type == void abort «pw takes a left operand»,\n\
          tape[0].type = get_mint(tape[-1].type), tape[0].a = tape[-1],\n\
          tape[0].b = tape[1],\n\
@@ -3056,7 +3395,10 @@ fn a_node_of_a_run_type_runs_the_function_built_for_its_fields() {
     assert_eq!(run_script(&format!("{POW_TYPE}2 pw 3 pw 2")), 512);
     // A type with a run and no parse of its own has no call form.
     assert_eq!(
-        parse_err_after(&["sq2 := type ( a := i32 ?, run = ( a * a ) )"], "sq2(5)"),
+        parse_err_after(
+            &["sq2 := type ( a := i32 ?, run := static pub fn () -> void ( a * a ) )"],
+            "sq2(5)"
+        ),
         ParseError::RunTypeApplied
     );
 }
@@ -3065,8 +3407,8 @@ fn a_node_of_a_run_type_runs_the_function_built_for_its_fields() {
 fn a_parse_is_ranked_by_what_it_takes_from_its_right() {
     let (mut store, mut trie, core) = new_core();
     for def in [
-        "q := type ( parse_rank = dyad.parse_rank, parse = ( tape.is_constructed[0] = true ) )",
-        "chooser := type ( parse_rank = fn.parse_rank, parse = ( tape.is_constructed[0] = true ) )",
+        "q := type ( parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) )",
+        "chooser := type ( parse_rank := static pub fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) )",
     ] {
         let mut s = ScopeStack::new();
         s.push(core.root_scope);
@@ -3076,7 +3418,7 @@ fn a_parse_is_ranked_by_what_it_takes_from_its_right() {
     // SAFETY: each is the binding of a type with a record head.
     unsafe {
         let [q, chooser] = [q, chooser].map(|b| Binding::read(b).dyad);
-        let apply = meta::parse_rank_of(core.dyad_);
+        let apply = meta::prec::APPLY;
         assert_eq!(meta::parse_rank_of(q), apply);
         assert_eq!(meta::parse_rank_of(chooser), meta::parse_rank_of(core.fn_type));
         assert!(meta::parse_rank_of(chooser) > apply);
@@ -3084,11 +3426,11 @@ fn a_parse_is_ranked_by_what_it_takes_from_its_right() {
 }
 
 #[test]
-fn a_run_hands_a_bare_static_call_its_own_value_in_both_tiers() {
+fn a_run_hands_a_static_call_through_self_its_own_value_in_both_tiers() {
     let (mut store, mut trie, core) = new_core();
     let src = "inc := type ( a := i32 ?, output_type := type ?, \
-        twice := static fn () -> i32 ( a * 2 ), run = ( twice() + 1 ), \
-        parse_rank = *.parse_rank + 1, parse = ( tape[0].type = inc, \
+        twice := static fn () -> i32 ( a * 2 ), run := static pub fn () -> output_type ( twice() + 1 ), \
+        parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = inc, \
         tape[0].a = tape[-1], tape[0].output_type = i32, tape.is_constructed[0] = true, \
         tape.remove(-1) ) ),\nf := fn (y := i32 ?) -> i32 ( y inc ),\nf(5)";
     let seq = {
@@ -3139,15 +3481,102 @@ fn a_node_of_a_run_type_compiles_as_a_call_of_its_function() {
 }
 
 #[test]
-fn a_body_slot_takes_a_bracket_and_a_run_type_has_no_place() {
-    assert_eq!(parse_err("t := type (run = 5)"), ParseError::SlotNeedsBody(SlotKind::Run));
-    assert_eq!(parse_err("t := type (parse = 5)"), ParseError::SlotNeedsBody(SlotKind::Parse));
+fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
+    // ›Every type declares its own slots as `static` fields; `type`'s parse checks the mandatory
+    // ones‹ [[R219]]
     assert_eq!(
-        parse_err("t := type (parse = fn (tape := parsing_tape ?) -> void ( tape.recenter(0) ))"),
-        ParseError::SlotNeedsBody(SlotKind::Parse)
+        parse_err("t := type (run = 5)"),
+        ParseError::SlotFilled(SlotKind::Run, Box::default())
+    );
+    assert_eq!(
+        parse_err("t := type (parse_rank = 60)"),
+        ParseError::SlotFilled(SlotKind::ParseRank, Box::new("60".into()))
+    );
+    assert_eq!(
+        parse_err("t := type (parse_rank = *.parse_rank + 1)"),
+        ParseError::SlotFilled(SlotKind::ParseRank, Box::new("(*.parse_rank + 1)".into()))
+    );
+    for wrong in [
+        "t := type (run := static pub 5)",
+        "t := type (parse := static pub fn (tape := parsing_tape) -> void ( tape.recenter(0) ))",
+        "t := type (parse := static pub fn (t := parsing_tape) -> void! ( t.recenter(0) ))",
+        "t := type (parse := pub fn (tape := parsing_tape) -> void! ( tape.recenter(0) ))",
+        "t := type (free := static pub fn (x := i32 ?) -> void ( 0 ))",
+        "t := type (free := static pub fn () -> void! ( 0 ))",
+        "t := type (parse_rank := pub 60)",
+        "t := type (associativity := right)",
+    ] {
+        assert!(matches!(parse_err(wrong), ParseError::SlotForm(_)), "{wrong}");
+    }
+    assert_eq!(
+        parse_err("t := type (parse_rank := static pub *.parse_rank + 1)"),
+        ParseError::SlotNotWhole(SlotKind::ParseRank)
+    );
+    assert_eq!(
+        parse_err("t := type (parse_rank := static pub 60, parse_rank := static pub 61)"),
+        ParseError::Resolve(crate::parse::ResolveError::Redeclared("parse_rank".into()))
+    );
+    assert_eq!(
+        parse_err("t := type (a := i32 ?, run := static pub fn () -> output_type ( a ))"),
+        ParseError::RunArrow(false)
+    );
+    assert_eq!(
+        parse_err(
+            "t := type (a := i32 ?, output_type := static type i32, \
+             run := static pub fn () -> void ( a ))"
+        ),
+        ParseError::RunArrow(true)
+    );
+    assert_eq!(parse_err("free = 5"), ParseError::FreeIsNoPlace);
+    // ›Slot words are known only inside a type body‹ [[R220]]: `b = 3` whatever `b` names.
+    for written in [
+        "t := type (a := static pub mut i32 1, a = 3)",
+        "t := type (x := pub mut i32 ?, x = 3)",
+        "t := type (output_type := static type i32, output_type = i64)",
+        "t := type (w = 5)",
+    ] {
+        assert_eq!(parse_err(written), ParseError::TypeBodyLine, "{written}");
+    }
+    assert_eq!(
+        parse_err("t := type (x := pub i32 ?, lex_rank := static pub 2)"),
+        ParseError::LexRankDeclared
     );
     // `pw` is an infix still waiting for its operands, not a type applied to `?`.
     assert!(matches!(parse_err_after(&[POW_TYPE], "p := pw ?"), ParseError::ConstructorFailed(_)));
+}
+
+#[test]
+fn a_slot_without_pub_ranks_its_parse_and_is_read_only_inside_its_type() {
+    // ›Fields are read with a dot outside their type, and bare inside it‹ [[R234]]
+    let sq = |rank: &str| {
+        format!(
+            "sq := type ( a := pub i32 ?, output_type := static type i32, \
+             run := static fn () -> output_type ( a * a ), \
+             parse_rank := static ({rank}), parse := static fn (tape := parsing_tape) -> void! \
+             ( tape[0].type = sq, tape[0].a = tape[1], tape.remove(1), \
+             tape.is_constructed[0] = true ) ),\nf := fn () -> i32 ( sq 2 + 1 ),\n"
+        )
+    };
+    for tail in ["", "f.compile(), "] {
+        assert_eq!(run_script(&format!("{}{tail}f()", sq("+.parse_rank + 1"))), 5, "{tail:?}");
+        assert_eq!(run_script(&format!("{}{tail}f()", sq("+.parse_rank - 1"))), 9, "{tail:?}");
+    }
+    for read in ["t.parse_rank", "f := fn () -> f64 ( t.parse_rank ), f.compile(), f()"] {
+        assert_eq!(
+            parse_err(&format!(
+                "( t := type ( x := pub i32 ?, parse_rank := static 60 ),\n{read} )"
+            )),
+            ParseError::NotPub(Box::new("parse_rank".into())),
+            "{read}"
+        );
+    }
+    let open = "t := type ( x := pub i32 ?, parse_rank := static pub 60 ),\n\
+                f := fn () -> bool ( t.parse_rank == f64 60 ),\n";
+    for tail in ["", "f.compile(), "] {
+        assert_eq!(run_script(&format!("{open}{tail}f()")), 1, "{tail:?}");
+    }
+    // A type built in the seed declares no gates, so its slots are read as they are.
+    assert_eq!(run_script("+.associativity == left"), 1);
 }
 
 #[test]
@@ -3677,16 +4106,19 @@ fn a_members_gates_are_one_gate_node_in_its_type_however_they_are_written() {
         let [v, w, u] = ["v", "w", "u"].map(|name| fields.resolve(&trie, name).unwrap().binding);
         assert_eq!(Binding::gated(a), Binding::gated(b));
         assert_ne!(Binding::gated(a), Binding::gated(z));
-        assert_eq!(word_of_name(&core, v), word_of_name(&core, w));
+        // Fields lie at their own bytes, so only their words are one set.
+        assert_eq!(set_of(word_of_name(&core, v)), set_of(word_of_name(&core, w)));
         assert_eq!(dyad::ty(Binding::gated(a)), dyad::ty(Binding::gated(b)));
-        // No gate word is no gate node.
-        assert!(!is_node(word_of_name(&core, u)));
+        // A field with no attribute word written holds the `offset` its holder gave it alone.
+        assert_eq!(set_of(word_of_name(&core, u)), [core.offset]);
         // Gating a gated type gives the node of the joined set over the type under it.
-        let mint = crate::identities::gate::mint_of(&mut store, &core, &[core.mut_]);
-        let mut_i32 = crate::identities::gate::over(&mut store, &core, mint, core.i32_);
-        let again = crate::identities::gate::with(&mut store, &core, mut_i32, core.mut_);
+        use crate::identities::gate::{gated, of_words, over};
+        let mut_ = of_words(&mut store, &core, &[core.mut_]);
+        let mut_i32 = over(&mut store, &core, mut_, core.i32_);
+        let again = gated(&mut store, &core, mut_, mut_i32);
         assert_eq!(again, mut_i32);
-        let both = crate::identities::gate::with(&mut store, &core, mut_i32, core.pub_);
+        let pub_ = of_words(&mut store, &core, &[core.pub_]);
+        let both = gated(&mut store, &core, pub_, mut_i32);
         assert_eq!(under(both), core.i32_);
         assert_eq!(set_of(both).len(), 2);
     }
@@ -3868,7 +4300,7 @@ fn redeclaration_in_the_same_scope_is_rejected() {
     let mut p = Parser::new("y := 2", &mut store, &mut trie, &core, s);
     assert_eq!(
         p.parse_expression(),
-        Err(crate::parse::ParseError::Resolve(crate::parse::ResolveError::Shadowed("y".into())))
+        Err(crate::parse::ParseError::Resolve(crate::parse::ResolveError::Redeclared("y".into())))
     );
 }
 
@@ -4816,7 +5248,7 @@ fn a_line_the_pass_ran_keeps_its_node_and_is_not_run_again() {
 fn tape_line_q(body: &str) -> String {
     format!(
         "pt := type ( a := pub mut u64 ?, b := pub mut u64 ? ), \
-         q := type ( v := pub u64 ?, parse_rank = 61, parse = ( tape[0].type = q, \
+         q := type ( v := pub u64 ?, parse_rank := static pub 61, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, \
          {body}, tape.remove(1), tape.is_constructed[0] = true ) )"
     )
 }
@@ -4883,7 +5315,7 @@ fn a_tape_line_no_check_narrowed_lands_by_the_type_of_its_place() {
     // The message names the type the place has, a pointer as it is written.
     for (field, named) in [("@u64", "@u64"), ("@bool", "@bool")] {
         let src = format!(
-            "q := type ( p := {field} ?, parse_rank = 61, parse = ( tape[0].type = q, \
+            "q := type ( p := {field} ?, parse_rank := static pub 61, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, \
              tape[0].p = tape[1].dyads[0], r := tape[0].p, tape.remove(1), \
              tape.is_constructed[0] = true ) ), n := u64 3, x := q [&n]"
         );
@@ -4996,8 +5428,8 @@ fn a_types_own_bodies_read_every_field_and_member() {
     );
     // `run`, and a `parse` that writes its own type's fields through the tape.
     let inc = "inc := type ( a := i32 ?, output_type := type ?, \
-               twice := static fn () -> i32 ( a * 2 ), run = ( twice() + 1 ), \
-               parse_rank = *.parse_rank + 1, parse = ( tape[0].type = inc, \
+               twice := static fn () -> i32 ( a * 2 ), run := static pub fn () -> output_type ( twice() + 1 ), \
+               parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = inc, \
                tape[0].a = tape[-1], tape[0].output_type = i32, tape.is_constructed[0] = true, \
                tape.remove(-1) ) ), f := fn (y := i32 ?) -> i32 ( y inc )";
     for compile in ["", "f.compile(), "] {
@@ -5044,7 +5476,7 @@ fn a_kept_scopes_entries_are_read_from_outside_only_when_pub_both_tiers() {
         let src = format!("m := {{ a := pub i32 1 }}, f := fn () -> i32 ( m.a ), {compile}f()");
         assert_eq!(run_script(&src), 1, "{compile}");
     }
-    // A `fn` entry reads its siblings bare.
+    // A `fn` entry reads its siblings bare, `pub` or not.
     let m = "m := { a := i32 1, f := pub fn () -> i32 ( a + 1 ) }";
     assert_eq!(run_script(&format!("{m}, m.f()")), 2);
     assert_eq!(script_parse_err(&format!("{m}, m.a")), not_pub("a"));
@@ -5066,9 +5498,9 @@ fn a_hashmap_takes_only_the_pub_entries_of_a_scope() {
 fn a_parse_that_stamps_another_type_writes_only_its_pub_fields() {
     let src = |gate: &str, stamp: &str| {
         format!(
-            "box := type ( v := {gate}i32 ?, output_type := static type i32, run = ( v + 1 ) ), \
+            "box := type ( v := {gate}i32 ?, output_type := static type i32, run := static pub fn () -> output_type ( v + 1 ) ), \
              get := fn () -> type ( box ), \
-             wrap := type ( parse_rank = *.parse_rank + 1, parse = ( \
+             wrap := type ( parse_rank := static pub (*.parse_rank + 1), parse := static pub fn (tape := parsing_tape) -> void! ( \
              tape[0].type = {stamp}, tape[0].v = tape[-1], tape.is_constructed[0] = true, \
              tape.remove(-1) ) ), 4 wrap"
         )
@@ -5084,4 +5516,489 @@ fn a_file_is_read_from_outside_only_by_its_pub_names() {
     let lib = "(logos file «tests/fixtures/lib_pub.logos»)";
     assert_eq!(run_script(&format!("{lib}.double(21)")), 42);
     assert_eq!(script_parse_err(&format!("{lib}.helper(1)")), not_pub("helper"));
+}
+
+/// [[R383]]'s place key: a held `type ( … )` reached again finds the mint of a build whose every
+/// read that can change holds the value that build heard, which a `static` float shows, since
+/// contents with a float find no mint; a reach whose reads differ from every build's is built and
+/// kept by what it heard, even where the code it reads is another, and a type with a writable
+/// `static` is new at every reach. A line with an effect runs at every reach, counted through a
+/// `mut` counter. A test's build at every hit is compared with the mint it found.
+#[test]
+fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
+    let k = "k := static pub f64 0.5";
+    let bump = "c := mut i32 0, bump := fn () -> i32 ( c = c + 1, 1 )";
+    let same = "same := fn (x := type ?, y := type ?) -> i32 ( if x == y ( 1 ) else ( 0 ) )";
+    let cases = [
+        (
+            format!(
+                "{same}, arr := fn (t := type ?) -> type ( type ( v := pub t ?, {k} ) ), \
+                 a := type arr(i32), b := type arr(i32), c := type arr(f64), \
+                 same(a, b) * 10 + same(a, c)"
+            ),
+            10,
+        ),
+        (
+            format!(
+                "{same}, arr := fn (t := type ?) -> type ( type ( v := pub t ?, \
+                 n := static pub mut i32 0 ) ), a := type arr(i32), a.n = 7, b := type arr(i32), \
+                 same(a, b) * 10 + b.n"
+            ),
+            0,
+        ),
+        // A parameter of the function the type is written in.
+        (
+            format!(
+                "{same}, mk := fn (x := i32 ?) -> type ( type ( n := static pub i32 x, {k} ) ), \
+                 a := type mk(1), b := type mk(2), c := type mk(1), \
+                 same(a, c) * 100 + b.n * 10 + c.n"
+            ),
+            121,
+        ),
+        // A `mut` name, read in the type and through a call.
+        (
+            format!(
+                "{same}, m := mut i32 1, mk := fn () -> type ( type ( n := static pub i32 m, {k} ) ), \
+                 a := type mk(), m = 5, b := type mk(), m = 1, c := type mk(), \
+                 same(a, c) * 100 + b.n * 10 + c.n"
+            ),
+            151,
+        ),
+        (
+            format!(
+                "{same}, m := mut i32 1, get := fn () -> i32 ( m ), \
+                 mk := fn () -> type ( type ( n := static pub i32 get(), {k} ) ), \
+                 a := type mk(), m = 5, b := type mk(), m = 1, c := type mk(), \
+                 same(a, c) * 100 + b.n * 10 + c.n"
+            ),
+            151,
+        ),
+        // A writable `static` of another type.
+        (
+            format!(
+                "{same}, o := type ( count := static pub mut i32 0 ), \
+                 mk := fn () -> type ( type ( n := static pub i32 o.count, {k} ) ), \
+                 a := type mk(), o.count = 5, b := type mk(), o.count = 0, c := type mk(), \
+                 same(a, c) * 100 + b.n * 10 + c.n"
+            ),
+            150,
+        ),
+        // A loop variable.
+        (
+            format!(
+                "{same}, a := mut type i32, b := mut type i32, s := mut i32 0, \
+                 for j in 0..2 ( for i in 0..2 ( t := type ( v := static pub i32 i, {k} ), \
+                 if j == 0 ( if i == 0 ( a = t ) else ( b = t ) ) \
+                 else ( if i == 0 ( s = s * 10 + same(t, a) ) else ( s = s * 10 + same(t, b) ) ) ) ), \
+                 s * 10 + same(a, b)"
+            ),
+            110,
+        ),
+        // A local of the function the type is written in.
+        (
+            format!(
+                "{same}, mk := fn (x := i32 ?) -> type ( y := i32 x * 2, \
+                 type ( n := static pub i32 y, {k} ) ), \
+                 a := type mk(3), b := type mk(10), c := type mk(3), same(a, c) * 100 + a.n + b.n"
+            ),
+            126,
+        ),
+        // A read that holds a type, and an `if` its value decides, read other names at another
+        // value: each build is found by its own reads.
+        (
+            format!(
+                "{same}, m1 := mut i32 1, m2 := mut i32 10, \
+                 A := type ( h := static pub fn () -> i32 ( m1 ) ), \
+                 B := type ( h := static pub fn () -> i32 ( m2 ) ), \
+                 mk := fn (t := type ?) -> type ( type ( {k}, g := static pub i32 t.h() ) ), \
+                 a := type mk(A), b := type mk(B), c := type mk(A), d := type mk(B), m2 = 20, \
+                 e := type mk(B), same(a, c) * 1000 + same(b, d) * 100 + same(b, e) * 10 + e.g"
+            ),
+            1120,
+        ),
+        (
+            format!(
+                "{same}, m := mut i32 1, n := mut i32 5, mk := fn (t := type ?) -> type ( type ( \
+                 {k}, g := static pub i32 if t == i32 ( m ) else ( n ) ) ), \
+                 a := type mk(i32), b := type mk(f64), c := type mk(i32), d := type mk(f64), n = 6, \
+                 e := type mk(f64), same(a, c) * 1000 + same(b, d) * 100 + same(b, e) * 10 + e.g"
+            ),
+            1106,
+        ),
+        // A line with an effect runs at every reach; what it reads joins the key, a function's
+        // own writable `static` among them, and so does what it gives.
+        (
+            format!(
+                "{same}, {bump}, mk := fn () -> type ( type ( {k}, g := static i32 bump() ) ), \
+                 a := type mk(), c = 0, b := type mk(), same(a, b) * 10 + c"
+            ),
+            11,
+        ),
+        (
+            format!(
+                "{same}, {bump}, mk := fn () -> type ( type ( h := static fn () -> i32 ( bump() ), \
+                 g := static pub i32 h(), {k} ) ), \
+                 a := type mk(), c = 0, b := type mk(), same(a, b) * 10 + c"
+            ),
+            11,
+        ),
+        (format!("{bump}, for 0..3 ( t := type ( g := static i32 bump() ) ), c"), 3),
+        (
+            format!(
+                "{same}, pick := fn () -> type ( k := static mut i32 0, k = 1 - k, \
+                 if k == 1 ( i32 ) else ( f64 ) ), \
+                 mk := fn () -> type ( type ( {k}, v := pub pick() ? ) ), \
+                 a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
+                 same(a, c) * 100 + same(b, d) * 10 + same(a, b)"
+            ),
+            110,
+        ),
+        (
+            format!(
+                "{same}, pick := fn () -> type ( k := static mut i32 0, k = k + 1, \
+                 if k % 2 == 1 ( i32 ) else ( f64 ) ), \
+                 mk := fn () -> type ( type ( {k}, v := pub pick() ? ) ), \
+                 a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
+                 same(a, c) * 100 + same(b, d) * 10 + same(a, b)"
+            ),
+            0,
+        ),
+        // A write into the function's own frame is no effect; a line parsed only where it runs is
+        // known only then, so the type is built at every reach.
+        (
+            format!(
+                "{same}, sq := fn (x := i32 ?) -> i32 ( y := mut i32 0, y = x * x, y ), \
+                 mk := fn () -> type ( type ( g := static pub i32 sq(3), {k} ) ), \
+                 a := type mk(), b := type mk(), same(a, b) * 100 + b.g"
+            ),
+            109,
+        ),
+        (
+            "n := mut i32 0, set := fn (a := dyad ?) -> i32 ( n = a, 1 ), \
+             mk := fn () -> type ( type ( k := static pub i32 set(i32 4) ) ), \
+             a := type mk(), n = 0, b := type mk(), n"
+                .to_string(),
+            4,
+        ),
+        // What a fixed pointer points at can change, so the type is built at every reach.
+        (
+            "v := mut i32 1, p := &v, mk := fn () -> type ( type ( n := static pub i32 p@ ) ), \
+             a := type mk(), v = 5, b := type mk(), a.n * 10 + b.n"
+                .to_string(),
+            15,
+        ),
+        // A call of a member reads what that member's body reads, a bare call the innermost of its
+        // spelling, and so does a call through a member or into a type a `static` names.
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( inner := static pub type ( \
+             h := static pub fn () -> i32 ( m ) ), g := static pub i32 inner.h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        (
+            format!(
+                "{bump}, mk := fn () -> type ( type ( inner := static pub type ( \
+                 h := static pub fn () -> i32 ( bump() ) ), g := static pub i32 inner.h() ) ), \
+                 a := type mk(), b := type mk(), c"
+            ),
+            2,
+        ),
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( 7 ), \
+             inner := static pub type ( h := static pub fn () -> i32 ( m ), \
+             g := static pub i32 h() ) ) ), \
+             a := type mk(), m = 2, b := type mk(), a.inner.g * 10 + b.inner.g"
+                .to_string(),
+            12,
+        ),
+        // A member hides an outer name of its spelling in its type's code; a leading dot skips
+        // it.
+        (
+            format!(
+                "{same}, e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 4, \
+                 g := static pub i32 e, {k} ) ), \
+                 a := type mk(), e = 1, b := type mk(), same(a, b) * 10 + b.g"
+            ),
+            14,
+        ),
+        (
+            format!(
+                "{same}, h := mut i32 9, mk := fn () -> type ( type ( \
+                 h := static pub fn () -> i32 ( 5 ), g := static pub i32 h(), {k} ) ), \
+                 a := type mk(), h = 1, b := type mk(), same(a, b) * 10 + b.g"
+            ),
+            15,
+        ),
+        (
+            format!(
+                "{same}, e := mut i32 9, mk := fn () -> type ( type ( e := static pub i32 4, \
+                 g := static pub i32 .e, {k} ) ), \
+                 a := type mk(), e = 1, b := type mk(), same(a, b) * 10 + b.g"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "{same}, m := mut i32 1, mk := fn () -> type ( type ( n := static pub mut i32 0, \
+                 h := static pub fn () -> i32 ( n = m, n ), g := static pub i32 h() ) ), \
+                 a := type mk(), m = 2, b := type mk(), m = 1, c := type mk(), \
+                 same(a, c) * 100 + same(a, b) * 10 + b.g"
+            ),
+            2,
+        ),
+        (
+            "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), \
+             mk := fn () -> type ( type ( al := static pub type T, g := static pub i32 al.h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        // A called function with a line parsed only where it runs is known only then.
+        (
+            "n := mut i32 1, get := fn () -> i32 ( n ), \
+             f := fn (a := dyad ?) -> i32 ( y := i32 a + get(), y ), \
+             mk := fn () -> type ( type ( g := static pub i32 f(i32 4) ) ), \
+             p := type mk(), n = 2, q := type mk(), p.g * 10 + q.g"
+                .to_string(),
+            56,
+        ),
+        (
+            format!(
+                "{bump}, cfg := type ( b := static pub fn () -> i32 ( bump() ) ), \
+                 f := fn (a := dyad ?) -> i32 ( y := i32 a + cfg.b(), y ), \
+                 mk := fn () -> type ( type ( g := static pub i32 f(i32 4) ) ), \
+                 p := type mk(), q := type mk(), c"
+            ),
+            2,
+        ),
+        // A value whose type's `free` runs where it ends, in a called function.
+        (
+            "c := mut i32 0, w := type ( x := pub i32 ?, free := static pub fn () -> void ( \
+             c = c + 1 ) ), f := fn () -> i32 ( a := w(1), 5 ), \
+             mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+             p := type mk(), q := type mk(), c"
+                .to_string(),
+            2,
+        ),
+        // The address of a name that can change is another at another call.
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &y ), \
+             y = y + d, t.p@ ), w := fn () -> i32 ( pad := i32 1, h(2) ), h(1) * 10 + w()"
+                .to_string(),
+            67,
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &y ), \
+             t.p@ = 40 + d, y ), w := fn () -> i32 ( pad := i32 1, h(2) ), h(1) * 100 + w()"
+                .to_string(),
+            4142,
+        ),
+        // A fixed name that holds a map holds entries that can change.
+        (
+            "tab := hashmap i32 -> i32, tab[1] = 10, \
+             mk := fn () -> type ( type ( v := static pub i32 tab[1] ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
+                .to_string(),
+            1020,
+        ),
+        (
+            "tab := hashmap i32 -> i32, tab[1] = 10, get := fn () -> i32 ( tab[1] ), \
+             mk := fn () -> type ( type ( v := static pub i32 get() ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
+                .to_string(),
+            1020,
+        ),
+        (
+            "get := fn (t := hashmap i32 -> i32 ?) -> i32 ( t[1] ), \
+             tab := hashmap i32 -> i32, tab[1] = 10, \
+             mk := fn () -> type ( type ( v := static pub i32 get(tab) ) ), \
+             a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
+                .to_string(),
+            1020,
+        ),
+        // A member read through a call, a bracket, or a name declared in the type's construction.
+        (
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
+             mk := fn () -> type ( type ( g := static pub i32 T(10).h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 100 + b.g"
+                .to_string(),
+            1112,
+        ),
+        (
+            "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), \
+             mk := fn () -> type ( type ( g := static pub i32 (T).h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        (
+            format!(
+                "{bump}, T := type ( h := static pub fn () -> i32 ( bump() ) ), \
+                 mk := fn () -> type ( type ( g := static pub i32 (T).h() ) ), \
+                 a := type mk(), b := type mk(), c"
+            ),
+            2,
+        ),
+        (
+            "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), id := fn () -> type ( T ), \
+             mk := fn () -> type ( type ( g := static pub i32 id().h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        (
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
+             mko := fn () -> T ( T(10) ), \
+             mk := fn () -> type ( type ( g := static pub i32 mko().h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 100 + b.g"
+                .to_string(),
+            1112,
+        ),
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( inner := static pub type ( \
+             k := static pub fn () -> i32 ( m ) ), g := static pub i32 (inner).k() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( \
+             g := static pub i32 (type ( h := static pub fn () -> i32 ( m ) )).h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        (
+            "T := type ( k := static pub mut i32 1 ), id := fn () -> type ( T ), \
+             mk := fn () -> type ( type ( g := static pub i32 id().k ) ), \
+             a := type mk(), T.k = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        (
+            "T := type ( k := static pub mut i32 1, x := pub i32 ? ), \
+             mk := fn () -> type ( type ( g := static pub i32 T(1).k ) ), \
+             a := type mk(), T.k = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        (
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
+             mk := fn () -> type ( type ( k := static pub fn () -> i32 ( o := T(1), o.h() ), \
+             g := static pub i32 k() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            23,
+        ),
+        (
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
+             f := fn () -> i32 ( t := type ( g := static pub i32 T(10).h() ), t.g ), \
+             mk := fn () -> type ( type ( o := static pub i32 f() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.o * 100 + b.o"
+                .to_string(),
+            1112,
+        ),
+        // A function or a type declared in the type's construction and called there.
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             k := fn () -> i32 ( m ), k() ), g := static pub i32 h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        (
+            format!(
+                "{bump}, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+                 k := fn () -> i32 ( bump() ), k() ), g := static pub i32 h() ) ), \
+                 a := type mk(), b := type mk(), c"
+            ),
+            2,
+        ),
+        (
+            "m := mut i32 1, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             inner := type ( k := static pub fn () -> i32 ( m ) ), inner.k() ), \
+             g := static pub i32 h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            12,
+        ),
+        // The address of what a bracket gives.
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &(y) ), \
+             y = y + d, t.p@ ), w := fn () -> i32 ( pad := i32 1, h(2) ), h(1) * 10 + w()"
+                .to_string(),
+            67,
+        ),
+        (
+            "h := fn (d := i32 ?) -> i32 ( y := mut i32 5, t := type ( p := static pub &(y) ), \
+             t.p@ = 40 + d, y ), w := fn () -> i32 ( pad := i32 1, h(2) ), h(1) * 100 + w()"
+                .to_string(),
+            4142,
+        ),
+        // A range after `for` with no loop variable is read.
+        (
+            "lo := mut i32 0, mk := fn () -> type ( type ( h := static pub fn () -> i32 ( \
+             s := mut i32 0, for lo..3 ( s = 7 ), s ), g := static pub i32 h() ) ), \
+             a := type mk(), lo = 5, b := type mk(), a.g * 10 + b.g"
+                .to_string(),
+            70,
+        ),
+        // A call that gives a record hands its callee's effect on.
+        (
+            "c := mut i32 0, P := type ( a := pub i32 ?, b := pub i32 ? ), \
+             f := fn () -> i32 ( k := fn () -> P ( c = c + 1, P(1, 2) ), r := k(), r.a ), \
+             mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+             a := type mk(), c = 0, b := type mk(), c"
+                .to_string(),
+            1,
+        ),
+    ];
+    for (src, want) in cases {
+        assert_eq!(run_in_pass(&src), want, "{src}");
+    }
+    // The functions a held type calls, compiled.
+    let compiled = [
+        (
+            "c := mut i32 0, w := type ( x := pub i32 ?, free := static pub fn () -> void ( \
+             c = c + 1 ) ), f := fn () -> i32 ( a := w(1), 5 ), f.compile(), \
+             mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+             p := type mk(), q := type mk(), c",
+            2,
+        ),
+        (
+            "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), T.h.compile(), \
+             mk := fn () -> type ( type ( al := static pub type T, g := static pub i32 al.h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g",
+            12,
+        ),
+        (
+            "m := mut i32 1, T := type ( h := static pub fn () -> i32 ( m ) ), T.h.compile(), \
+             mk := fn () -> type ( type ( g := static pub i32 (T).h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 10 + b.g",
+            12,
+        ),
+        (
+            "m := mut i32 1, T := type ( x := pub i32 ?, h := static pub fn () -> i32 ( m + x ) ), \
+             T.h.compile(), mk := fn () -> type ( type ( g := static pub i32 T(10).h() ) ), \
+             a := type mk(), m = 2, b := type mk(), a.g * 100 + b.g",
+            1112,
+        ),
+        (
+            "lo := mut i32 0, f := fn () -> i32 ( s := mut i32 0, for lo..3 ( s = 7 ), s ), \
+             f.compile(), mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+             a := type mk(), lo = 5, b := type mk(), a.g * 10 + b.g",
+            70,
+        ),
+        (
+            "c := mut i32 0, P := type ( a := pub i32 ?, b := pub i32 ? ), \
+             f := fn () -> i32 ( k := fn () -> P ( c = c + 1, P(1, 2) ), r := k(), r.a ), \
+             f.compile(), mk := fn () -> type ( type ( g := static pub i32 f() ) ), \
+             a := type mk(), c = 0, b := type mk(), c",
+            1,
+        ),
+    ];
+    for (src, want) in compiled {
+        assert_eq!(run_in_pass(src), want, "{src}");
+    }
 }

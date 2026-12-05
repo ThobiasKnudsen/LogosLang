@@ -1,39 +1,48 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The `static`-member record every identity carries in its value slot: parse rank
-//! and associativity, the constructor and destructor leaves, the run-body slot, and the
-//! layout its values are read by.
+//! The record every type carries in its value slot: first the fields identities/type.logos
+//! declares first in `type`'s body, then the seed's own words, its Rust copy of the type's slots
+//! and of the layout its values are read by.
 //!
-//! Record layout (unaligned, native-endian, byte offsets):
+//! Record layout (unaligned, native-endian), each part right after the one before it:
 //!
 //! ```text
-//! [0]        u8   kind: the type-tag namespace (see below)
-//! [1]        u8   associativity (0 left-to-right, 1 right-to-left)
-//! [2..10]    f64  parse_rank
-//! [10..18]   u64  constructor: a `seed-parse` callable leaf, the `fn` a type body's `parse`
-//!                 filled, or 0; every record type has one, `type`'s derived one by default
-//! [18..26]   u64  destructor: the owning pointer's teardown, else 0
-//! [26..34]   u64  run body: the lexed body a `run = (…)` line held, or 0
-//! [34..42]   u64  extent: a `seed-extent` callable leaf for a token that reads its own
-//!                 extent, or 0
-//! [42..50]   u64  mint of: the type this one is a mint of, or 0
-//! [50..58]   u64  chooser: a `seed-choose` callable leaf that makes a built-in operation's mint
-//!                 for a set of field types, or 0
-//! [58]       u8   1 where the type's definition says a value of it is its node's address
-//! [59]       u8   where its nodes carry the `own` mark: `EVERY_NODE` here for every node, else
-//!                 the slot of each node that holds it, the `own` word or null; `NO_SLOT` nowhere
-//! [60]       u8   the slots whose node a node of this type hands on as its value, one bit each
-//! [61]       u8   the slots whose lines it hands on the last of, one bit each
-//! [62..70]   u64  placing: a `seed-place` callable leaf saying what a parse's placed right side
-//!                 makes of a node of this type, or 0 for a node placed operand by operand
-//! [70..]     payload, per kind:
+//! TYPE_FIELDS, laid out as C lays out a struct:
+//!   static_fields   word  the type's `array dyad` of its `static` members, or 0
+//!   dynamic_fields  word  its `array dyad` of its values' fields, or 0
+//!   size_bytes      u64   the bytes a value of the type takes, written once where the type is
+//!                         built; `NO_SIZE` for a type the seed holds no value of
+//!   origin          word  the type this one is a mint of, or 0
+//! kind              u8    the type-tag namespace (see below)
+//! associativity     u8    0 left-to-right, 1 right-to-left
+//! parse_rank        f64
+//! constructor       word  a `seed-parse` callable leaf, the `fn` a type body's `parse` filled,
+//!                         or 0; every record type has one, `type`'s derived one by default
+//! destructor        word  the owning pointer's teardown, else 0
+//! run body          word  the lexed body the `run` line held, or 0
+//! extent            word  a `seed-extent` callable leaf for a token that reads its own extent,
+//!                         or 0
+//! chooser           word  a `seed-choose` callable leaf that makes a built-in operation's mint
+//!                         for a set of field types, or 0
+//! align_bytes       u64   the byte a place of the type starts at a multiple of, written with
+//!                         `size_bytes`; `NO_SIZE` where that is
+//! node value        u8   1 where the type's definition says a value of it is its node's address
+//! own               u8    where its nodes carry the `own` mark: `EVERY_NODE` here for every
+//!                         node, else the slot of each node that holds it, the `own` word or
+//!                         null; `NO_SLOT` nowhere
+//! hands on          u8    the slots whose node a node of this type hands on as its value, one
+//!                         bit each
+//! hands on lines    u8    the slots whose lines it hands on the last of, one bit each
+//! placing           word  a `seed-place` callable leaf saying what a parse's placed right side
+//!                         makes of a node of this type, or 0 for a node placed operand by operand
+//! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
 //!                                 none), then arity × `dyad@` role-name strings; a token's
 //!                                 roles name the sides it stands between, never a slot
 //!              RECORD            see `RECORD_TAG`
-//!              GATE              see `GATE_TAG`
+//!              RELATION          see `RELATION_TAG`
 //!            a mint's is its origin's, no op or output slot, then `[output_type, op, key]`,
 //!            the words its nodes share and the array of field types it was made for
 //! ```
@@ -46,7 +55,7 @@ use crate::parse::{Assoc, ExtentFn};
 use crate::store::Store;
 
 use super::mint::ChooseFn;
-use super::numtype::ADDR_TAG;
+use super::numtype::{NumType, ADDR_TAG, VOID_TAG};
 use super::{string, Cx};
 use crate::dyad;
 
@@ -66,35 +75,134 @@ pub(crate) const TOKEN_TAG: u8 = 19;
 pub(crate) const CALLABLE_TAG: u8 = 20;
 /// Values are calling-convention identities; the value slot holds the name string node.
 pub(crate) const CONVENTION_TAG: u8 = 21;
-/// Values are `[len: u64][data: @dyad]`, 16 bytes; a list never lives inline in a node.
+/// Values are the seed's growing arrays of `dyad@`, laid out by identities/array.rs; a list never
+/// lives inline in a node.
 pub(crate) const ARRAY_TAG: u8 = 22;
-/// A record type node's record: payload `[scope: @dyad][fields: @dyad][size_bytes: u64]
-/// [body: @dyad][free: @dyad][bracket builder: @dyad][field bindings: @dyad][align: usize]`,
-/// 64 bytes, locked at definition; `body` is null where the type has none, `free` where its body
-/// fills none.
+/// A record type node's record: payload `[scope: @dyad][fields: @dyad][body: @dyad][free: @dyad]
+/// [bracket builder: @dyad][field bindings: @dyad]`, 48 bytes, locked at definition; `body` is
+/// null where the type has none, `free` where its body fills none.
 pub(crate) const RECORD_TAG: u8 = 23;
 /// Values are dyad views: the value IS the viewed node's address.
 pub(crate) const DYAD_TAG: u8 = 24;
-/// A gate mint's record: payload `[count: u8]`, then that many gate words, each a `dyad@`, in
-/// the one order a set of gates is kept in. A node typed by a gate mint is a gate node.
-pub(crate) const GATE_TAG: u8 = 25;
+/// `relation`'s record, no payload: a node typed `relation` is a relation node, the type it marks
+/// and then its attributes as an array that never grows, pointer and size (›A type's attributes
+/// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
+pub(crate) const RELATION_TAG: u8 = 25;
 
-const ASSOC_OFF: usize = 1;
+const WORD: usize = std::mem::size_of::<DyadPtr>();
+
+/// What a place of a field of [`TYPE_FIELDS`] holds, as the seed lays out its declared type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TypeField {
+    /// A node's address, 0 for none: an `array dyad`'s (›A value of a type built by a Logos
+    /// `parse` travels as a pointer‹ [[R225]]) or a `type`'s.
+    Node,
+    U64,
+}
+
+impl TypeField {
+    /// The bytes a place of it takes, which are also its alignment.
+    pub(crate) const fn bytes(self) -> usize {
+        match self {
+            TypeField::Node => WORD,
+            TypeField::U64 => 8,
+        }
+    }
+}
+
+/// The fields identities/type.logos declares first in `type`'s body, in its order: every record
+/// starts with them.
+pub(crate) const TYPE_FIELDS: [(&str, TypeField); 4] = [
+    ("static_fields", TypeField::Node),
+    ("dynamic_fields", TypeField::Node),
+    ("size_bytes", TypeField::U64),
+    ("origin", TypeField::Node),
+];
+
+/// Where the `k`th of [`TYPE_FIELDS`] lies, as C lays out a struct: at the next multiple of its
+/// bytes.
+pub(crate) const fn type_field_offset(k: usize) -> usize {
+    let mut end = 0usize;
+    let mut i = 0;
+    while i < k {
+        end = end.next_multiple_of(TYPE_FIELDS[i].1.bytes()) + TYPE_FIELDS[i].1.bytes();
+        i += 1;
+    }
+    end.next_multiple_of(TYPE_FIELDS[k].1.bytes())
+}
+
+/// The offset of the field of [`TYPE_FIELDS`] spelled `name`; no other spelling compiles.
+const fn type_field_at(name: &str) -> usize {
+    let name = name.as_bytes();
+    let mut k = 0;
+    while k < TYPE_FIELDS.len() {
+        let spelled = TYPE_FIELDS[k].0.as_bytes();
+        let mut same = spelled.len() == name.len();
+        let mut i = 0;
+        while same && i < name.len() {
+            same = spelled[i] == name[i];
+            i += 1;
+        }
+        if same {
+            return type_field_offset(k);
+        }
+        k += 1;
+    }
+    panic!("no field of `TYPE_FIELDS` is spelled so")
+}
+
+/// The field of `type` spelled `name`, read by [`TYPE_FIELDS`], the native version of
+/// identities/type.logos's lines for them: what it holds, and where it lies in every type's record
+/// (›A scope lays out its declarations; a use reaches the offset through its binding‹ [[R294]]).
+pub(crate) fn type_field(name: &str) -> Option<(TypeField, usize)> {
+    let k = TYPE_FIELDS.iter().position(|&(spelled, _)| spelled == name)?;
+    Some((TYPE_FIELDS[k].1, type_field_offset(k)))
+}
+
+/// The word the field of `type` at `at` holds in the record of `id`.
+///
+/// # Safety
+/// `id` must carry a record; `at` must be an offset [`type_field`] gave.
+pub(crate) unsafe fn type_field_word(id: DyadPtr, at: usize) -> u64 {
+    std::ptr::read_unaligned(dyad::head(id).add(at) as *const u64)
+}
+
+/// # Safety
+/// As [`type_field_word`], the record one no value of which is laid out yet.
+pub(crate) unsafe fn put_type_field_word(id: DyadPtr, at: usize, word: u64) {
+    std::ptr::write_unaligned(dyad::head(id).add(at) as *mut u64, word);
+}
+
+/// Where [`TYPE_FIELDS`] end, and the seed's own words begin.
+const TYPE_FIELDS_END: usize = {
+    let last = TYPE_FIELDS.len() - 1;
+    (type_field_offset(last) + TYPE_FIELDS[last].1.bytes()).next_multiple_of(WORD)
+};
+
+const SIZE_OFF: usize = type_field_at("size_bytes");
+/// The type this one is a mint of, which `origin` reads.
+const ORIGIN_OFF: usize = type_field_at("origin");
+
+const KIND_OFF: usize = TYPE_FIELDS_END;
+const ASSOC_OFF: usize = KIND_OFF + 1;
 /// The parse_rank.
-const PREC_OFF: usize = 2;
-const CTOR_OFF: usize = 10;
-const DTOR_OFF: usize = 18;
+const PREC_OFF: usize = ASSOC_OFF + 1;
+const CTOR_OFF: usize = PREC_OFF + 8;
+const DTOR_OFF: usize = CTOR_OFF + WORD;
 /// The lexed `run` body with its constructed functions.
-const RUN_BODY_OFF: usize = 26;
-const EXTENT_OFF: usize = 34;
-const MINT_OF_OFF: usize = 42;
-const CHOOSER_OFF: usize = 50;
-const NODE_VALUE_OFF: usize = 58;
-const OWN_OFF: usize = 59;
-const HANDS_ON_OFF: usize = 60;
-const HANDS_ON_LINES_OFF: usize = 61;
-const PLACE_OFF: usize = 62;
-pub(crate) const PAYLOAD_OFF: usize = 70;
+const RUN_BODY_OFF: usize = DTOR_OFF + WORD;
+const EXTENT_OFF: usize = RUN_BODY_OFF + WORD;
+const CHOOSER_OFF: usize = EXTENT_OFF + WORD;
+const ALIGN_OFF: usize = CHOOSER_OFF + WORD;
+const NODE_VALUE_OFF: usize = ALIGN_OFF + 8;
+const OWN_OFF: usize = NODE_VALUE_OFF + 1;
+const HANDS_ON_OFF: usize = OWN_OFF + 1;
+const HANDS_ON_LINES_OFF: usize = HANDS_ON_OFF + 1;
+const PLACE_OFF: usize = HANDS_ON_LINES_OFF + 1;
+pub(crate) const PAYLOAD_OFF: usize = PLACE_OFF + WORD;
+
+/// The `size_bytes` and `align_bytes` of a type the seed holds no value of, a parse-only lexeme.
+pub(crate) const NO_SIZE: u64 = u64::MAX;
 
 /// The one parse_rank axis. Higher binds tighter. A constructor at or above `OPEN`
 /// runs at discovery, one below at the segment boundary, highest first, associativity
@@ -127,10 +235,12 @@ pub(crate) mod prec {
     /// below `:=`/`=`; the right cell is lexed lazily inside the constructor.
     pub const TIGHT: f64 = 92.5;
     /// One rank, built before every operation, of the words that take the nearest value to their
-    /// right and no operation: `type`, the number types and `rational_number`, the gate words `mut`,
-    /// `pub`, `static`, `own` and `lossy`, `alloc`, and `free` (stand-in for #384). Each associates
-    /// right, so of two in a row the one nearer the value is built first (›Every identity has a
-    /// `parse_rank`, and `(` works in two steps‹ [[R259]]).
+    /// right and no operation: the types a program writes before a value ([`value_type_record`]),
+    /// the gate words `mut`, `pub`, `static`, `own` and `lossy`, `alloc`, and `free`
+    /// (stand-in for #384). Each associates right, so of two in a row the one nearer the value is
+    /// built first (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
+    ///
+    /// [`value_type_record`]: super::value_type_record
     pub const ONE_RANK: f64 = 82.0;
     /// A pointer type taking the pointer to its right, `@i32 &a`: below `&`, whose pointer it
     /// takes, above the one rank, whose words take its hole whole, `own @i32 ?`. ›A parse is ranked
@@ -185,21 +295,36 @@ pub(crate) mod prec {
 
 /// A record with no payload.
 pub(crate) fn record(store: &mut Store, kind: u8, parse_rank: f64) -> *mut u8 {
-    record_assoc(store, kind, parse_rank, Assoc::Left)
-}
-
-/// A record with no payload, for a type whose values are their nodes' addresses.
-pub(crate) fn record_of_nodes(store: &mut Store, kind: u8, parse_rank: f64) -> *mut u8 {
-    let mut blob = header(kind, Assoc::Left, parse_rank);
-    blob[NODE_VALUE_OFF] = 1;
-    store.alloc_bytes(&blob)
-}
-
-/// Right for a prefix word, so that in a chain the rightmost runs first and each finds
-/// its operand constructed.
-pub(crate) fn record_assoc(store: &mut Store, kind: u8, parse_rank: f64, assoc: Assoc) -> *mut u8 {
     debug_assert_ne!(kind, TOKEN_TAG, "a token's record names its sides: `token_record`");
-    let blob = header(kind, assoc, parse_rank);
+    store.alloc_bytes(&header(kind, Assoc::Left, parse_rank))
+}
+
+/// A record with no payload, for a type whose values are their nodes' addresses, a word each.
+pub(crate) fn record_of_nodes(store: &mut Store, kind: u8, parse_rank: f64) -> *mut u8 {
+    of_nodes(store, header(kind, Assoc::Left, parse_rank))
+}
+
+/// The record of a type a program writes before a value, `i64 m`, `bool true` (›A type's `parse`
+/// decides what converts into it; unwritten, a value converts only into a type that holds it
+/// exactly‹ [[R155]]).
+pub(crate) fn value_type_record(store: &mut Store, kind: u8) -> *mut u8 {
+    store.alloc_bytes(&value_type_header(kind))
+}
+
+/// As [`value_type_record`], for a type whose values are their nodes' addresses.
+pub(crate) fn value_type_record_of_nodes(store: &mut Store, kind: u8) -> *mut u8 {
+    of_nodes(store, value_type_header(kind))
+}
+
+/// In the one rank, associating right so that in a chain, `bool bool true`, the rightmost runs
+/// first and each finds its operand constructed.
+fn value_type_header(kind: u8) -> [u8; PAYLOAD_OFF] {
+    header(kind, Assoc::Right, prec::ONE_RANK)
+}
+
+fn of_nodes(store: &mut Store, mut blob: [u8; PAYLOAD_OFF]) -> *mut u8 {
+    blob[NODE_VALUE_OFF] = 1;
+    put_extent(&mut blob, Extent { size_bytes: 8, align: 8 });
     store.alloc_bytes(&blob)
 }
 
@@ -215,7 +340,7 @@ pub(crate) fn operand_record(
 }
 
 /// A parse-only token's record, `sides` the sides it stands between, `lhs` first where it
-/// continues what stands to its left (`..`, `.`, `:=`), none where it starts what follows it
+/// continues what stands to its left (`..`, `.`), none where it starts what follows it
 /// (`«`, `(`, a gate word).
 pub(crate) fn token_record(cx: &mut Cx, parse_rank: f64, assoc: Assoc, sides: &[&str]) -> *mut u8 {
     roles_record(cx, TOKEN_TAG, parse_rank, assoc, sides)
@@ -249,7 +374,7 @@ pub(crate) unsafe fn mint_record(
     let kind = kind_of(origin).expect("a mint's origin carries a record");
     debug_assert_eq!(kind, TUPLE_TAG, "a built-in's mint's nodes are fixed operand runs");
     let mut blob = header(kind, Assoc::Left, prec::INERT).to_vec();
-    blob[MINT_OF_OFF..MINT_OF_OFF + 8].copy_from_slice(&(origin as usize).to_ne_bytes());
+    put_origin(&mut blob, origin);
     // Its nodes carry the `own` mark, hand on, and are placed as the origin's are.
     let shared = OWN_OFF..PAYLOAD_OFF;
     blob[shared.clone()]
@@ -287,7 +412,7 @@ pub(crate) unsafe fn instruction_record(
 /// # Safety
 /// As `parse_rank_of`.
 pub(crate) unsafe fn mint_of(id: DyadPtr) -> DyadPtr {
-    std::ptr::read_unaligned(dyad::head(id).add(MINT_OF_OFF) as *const DyadPtr)
+    std::ptr::read_unaligned(dyad::head(id).add(ORIGIN_OFF) as *const DyadPtr)
 }
 
 const MINT_OUTPUT: usize = 0;
@@ -338,29 +463,10 @@ pub(crate) fn pointer_record(
     store.alloc_bytes(&blob)
 }
 
-pub(crate) fn gate_record(store: &mut Store, gates: &[DyadPtr]) -> *mut u8 {
-    let mut blob = header(GATE_TAG, Assoc::Left, prec::INERT).to_vec();
-    blob.push(u8::try_from(gates.len()).expect("a gate mint holds a handful of gate words"));
-    for &gate in gates {
-        blob.extend_from_slice(&(gate as usize).to_ne_bytes());
-    }
-    store.alloc_bytes(&blob)
-}
-
-/// The gate words of the gate mint `id`, in the order its record keeps.
-///
-/// # Safety
-/// `id` must carry a `GATE_TAG` record.
-pub(crate) unsafe fn gates_of(id: DyadPtr) -> impl Iterator<Item = DyadPtr> {
-    let payload = dyad::head(id).add(PAYLOAD_OFF);
-    let words = payload.add(1) as *const DyadPtr;
-    // SAFETY: the record holds `count` words after its count byte.
-    (0..usize::from(*payload)).map(move |k| unsafe { words.add(k).read_unaligned() })
-}
-
-/// What a value of a record type takes: its `size_bytes`, and the alignment a place of it
-/// starts at, as C lays out a struct (›Every name of a scope is seen from anywhere in it; written
-/// order counts in four cases only‹ [[R372]]).
+/// What a value of a type takes: its `size_bytes`, and its `align_bytes`, the alignment a place of
+/// it starts at, as C lays out a struct (›Every name of a scope is seen from anywhere in it; written
+/// order counts in four cases only‹ [[R372]], ›`.size_bytes` is a `u64`, and `.align_bytes` is a
+/// field beside it‹ [[R282]]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Extent {
     pub(crate) size_bytes: u64,
@@ -399,14 +505,14 @@ fn record_blob(
     debug_assert!(!parse.is_null(), "every record type has a constructor");
     let mut blob = header(RECORD_TAG, assoc, parse_rank).to_vec();
     blob[CTOR_OFF..DTOR_OFF].copy_from_slice(&(parse as usize).to_ne_bytes());
+    put_extent(&mut blob, extent);
     blob.extend_from_slice(&(scope as usize).to_ne_bytes());
     blob.extend_from_slice(&(fields as usize).to_ne_bytes());
-    blob.extend_from_slice(&extent.size_bytes.to_ne_bytes());
     blob.extend_from_slice(&(body as usize).to_ne_bytes());
     blob.extend_from_slice(&0usize.to_ne_bytes());
     blob.extend_from_slice(&0usize.to_ne_bytes());
     blob.extend_from_slice(&(bindings as usize).to_ne_bytes());
-    blob.extend_from_slice(&extent.align.to_ne_bytes());
+    blob.extend_from_slice(&0usize.to_ne_bytes());
     blob.extend_from_slice(&0usize.to_ne_bytes());
     blob
 }
@@ -426,14 +532,35 @@ pub(crate) fn formed_record(
 ) -> *mut u8 {
     let mut blob =
         record_blob(scope, fields, bindings, extent, body, prec::APPLY, Assoc::Left, parse);
-    blob[MINT_OF_OFF..MINT_OF_OFF + 8].copy_from_slice(&(former as usize).to_ne_bytes());
+    put_origin(&mut blob, former);
     store.alloc_bytes(&blob)
 }
 
 /// Where a record type's payload ends.
-const RECORD_END: usize = INSTRUCTION_OFF + 8;
+const RECORD_END: usize = CLOSED_SLOTS_OFF + 8;
 
-const INSTRUCTION_OFF: usize = ALIGN_OFF + 8;
+const INSTRUCTION_OFF: usize = FIELD_BINDINGS_OFF + 8;
+
+const CLOSED_SLOTS_OFF: usize = INSTRUCTION_OFF + 8;
+
+/// The slots the body of the record type `id` declared without `pub`, one bit per slot, which a
+/// read through `.` from outside the type does not reach; none for a type with no record payload.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn closed_slots_of(id: DyadPtr) -> u8 {
+    if is_record_type(id) {
+        *dyad::head(id).add(CLOSED_SLOTS_OFF)
+    } else {
+        0
+    }
+}
+
+/// # Safety
+/// As `record_scope_of`.
+pub(crate) unsafe fn close_slots(id: DyadPtr, slots: u8) {
+    *dyad::head(id).add(CLOSED_SLOTS_OFF) = slots;
+}
 
 /// The machine instruction a mint's run names, kept on the mint once its run is built, which its
 /// nodes run in place of the run (›Which machine operation an operator is (`+` over `i32` →
@@ -465,7 +592,7 @@ pub(crate) fn minted_record(
     parse: DyadPtr,
 ) -> *mut u8 {
     let mut blob = record_blob(scope, none, none, extent, scope, prec::APPLY, Assoc::Left, parse);
-    blob[MINT_OF_OFF..MINT_OF_OFF + 8].copy_from_slice(&(former as usize).to_ne_bytes());
+    put_origin(&mut blob, former);
     for &argument in arguments {
         blob.extend_from_slice(&(argument as usize).to_ne_bytes());
     }
@@ -495,10 +622,49 @@ pub(crate) unsafe fn record_fields_of(id: DyadPtr) -> DyadPtr {
     std::ptr::read_unaligned(dyad::head(id).add(PAYLOAD_OFF + 8) as *const DyadPtr)
 }
 
+/// The size the record type `id`'s layout kept: its [`size_bytes_of`], which every record type has.
+///
 /// # Safety
 /// As `record_scope_of`.
 pub(crate) unsafe fn record_size_of(id: DyadPtr) -> u64 {
-    std::ptr::read_unaligned(dyad::head(id).add(PAYLOAD_OFF + 16) as *const u64)
+    std::ptr::read_unaligned(dyad::head(id).add(SIZE_OFF) as *const u64)
+}
+
+/// The bytes a value of the type `id` takes, its `size_bytes` (›`.size_bytes` is a `u64`‹
+/// [[R282]]), as written where the type was built; `None` for a type the seed holds no value of.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn size_bytes_of(id: DyadPtr) -> Option<u64> {
+    let bytes = std::ptr::read_unaligned(dyad::head(id).add(SIZE_OFF) as *const u64);
+    (bytes != NO_SIZE).then_some(bytes)
+}
+
+/// Writes the type `id`'s `size_bytes`, as the code that builds the type does.
+///
+/// # Safety
+/// `id` must carry a record no value of which is laid out yet.
+pub(crate) unsafe fn keep_size_bytes(id: DyadPtr, bytes: u64) {
+    std::ptr::write_unaligned(dyad::head(id).add(SIZE_OFF) as *mut u64, bytes);
+}
+
+/// The alignment a place of the type `id` starts at, its `align_bytes` (›`.size_bytes` is a `u64`,
+/// and `.align_bytes` is a field beside it‹ [[R282]]), as written where the type was built; `None`
+/// for a type the seed holds no value of.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn align_bytes_of(id: DyadPtr) -> Option<u64> {
+    let bytes = std::ptr::read_unaligned(dyad::head(id).add(ALIGN_OFF) as *const u64);
+    (bytes != NO_SIZE).then_some(bytes)
+}
+
+/// Writes the type `id`'s `align_bytes`, as the code that builds the type does.
+///
+/// # Safety
+/// As [`keep_size_bytes`].
+pub(crate) unsafe fn keep_align_bytes(id: DyadPtr, bytes: u64) {
+    std::ptr::write_unaligned(dyad::head(id).add(ALIGN_OFF) as *mut u64, bytes);
 }
 
 /// The definition body's scope, or null where the type has no body.
@@ -506,13 +672,13 @@ pub(crate) unsafe fn record_size_of(id: DyadPtr) -> u64 {
 /// # Safety
 /// As `record_scope_of`.
 pub(crate) unsafe fn record_body_of(id: DyadPtr) -> DyadPtr {
-    std::ptr::read_unaligned(dyad::head(id).add(PAYLOAD_OFF + 24) as *const DyadPtr)
+    std::ptr::read_unaligned(dyad::head(id).add(PAYLOAD_OFF + 16) as *const DyadPtr)
 }
 
-const INSTANCES_FREE_OFF: usize = PAYLOAD_OFF + 32;
+const INSTANCES_FREE_OFF: usize = PAYLOAD_OFF + 24;
 
-/// The `fn` a `free = (…)` line filled, over the one unnamed value parameter; null where the type
-/// body fills none.
+/// The `fn` the `free` line declared, over the one unnamed value parameter; null where the type
+/// body declares none.
 ///
 /// # Safety
 /// As `record_scope_of`.
@@ -526,7 +692,7 @@ pub(crate) unsafe fn install_instances_free(id: DyadPtr, free: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(INSTANCES_FREE_OFF) as *mut DyadPtr, free);
 }
 
-const BRACKET_BUILDER_OFF: usize = PAYLOAD_OFF + 40;
+const BRACKET_BUILDER_OFF: usize = PAYLOAD_OFF + 32;
 
 /// The run type whose node builds a value of this type from a bracket; null where none
 /// does. stand-in for #152.
@@ -543,7 +709,7 @@ pub(crate) unsafe fn install_bracket_builder(id: DyadPtr, builder: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(BRACKET_BUILDER_OFF) as *mut DyadPtr, builder);
 }
 
-const FIELD_BINDINGS_OFF: usize = PAYLOAD_OFF + 48;
+const FIELD_BINDINGS_OFF: usize = PAYLOAD_OFF + 40;
 
 /// The array of the fields' bindings, in the order of `record_fields_of`, each carrying its
 /// field's offset in a value (DESIGN ›A scope lays out its declarations; a use reaches the
@@ -555,27 +721,56 @@ pub(crate) unsafe fn record_field_bindings_of(id: DyadPtr) -> DyadPtr {
     std::ptr::read_unaligned(dyad::head(id).add(FIELD_BINDINGS_OFF) as *const DyadPtr)
 }
 
-const ALIGN_OFF: usize = PAYLOAD_OFF + 56;
-
-/// The alignment a place of the record type `id` starts at, kept when its fields were laid out.
-///
-/// # Safety
-/// As `record_scope_of`.
-pub(crate) unsafe fn record_align_of(id: DyadPtr) -> usize {
-    std::ptr::read_unaligned(dyad::head(id).add(ALIGN_OFF) as *const usize)
-}
-
 fn header(kind: u8, assoc: Assoc, parse_rank: f64) -> [u8; PAYLOAD_OFF] {
     let mut h = [0u8; PAYLOAD_OFF];
-    h[0] = kind;
+    h[KIND_OFF] = kind;
     h[ASSOC_OFF] = match assoc {
         Assoc::Left => 0,
         Assoc::Right => 1,
     };
     h[PREC_OFF..CTOR_OFF].copy_from_slice(&parse_rank.to_ne_bytes());
     h[OWN_OFF] = NO_SLOT;
-    // The other slots from CTOR_OFF on stay zero until their writers fill them.
+    put_extent(&mut h, native_extent(kind));
+    // The two lists, the origin and the slots from CTOR_OFF on stay zero until their writers
+    // fill them.
     h
+}
+
+/// The kind byte of the record at `record`.
+///
+/// # Safety
+/// `record` must be a record from the store.
+pub(crate) unsafe fn kind_in(record: *const u8) -> u8 {
+    *record.add(KIND_OFF)
+}
+
+/// The `size_bytes` and `align_bytes` the seed's native `type` writes into a type of `kind` it
+/// builds, whose values that kind alone lays out (›A dependency cycle among core identities is
+/// broken with native versions first‹ [[R16]]), aligned as C aligns them: a number its width,
+/// `void` no bytes at 1, a pair of `i64`s sixteen bytes at 8, and a pointer, a type and a node
+/// address a word. `NO_SIZE` for any other kind, whose builder writes them itself or whose types
+/// hold no value.
+fn native_extent(kind: u8) -> Extent {
+    let (size_bytes, align) = match kind {
+        k if k < VOID_TAG => {
+            let bytes = NumType::from_tag(k).bytes() as u64;
+            (bytes, bytes)
+        }
+        VOID_TAG => (0, 1),
+        FRACTION_TAG => (16, 8),
+        ADDR_TAG | TYPEREC_TAG | DYAD_TAG => (8, 8),
+        _ => (NO_SIZE, NO_SIZE),
+    };
+    Extent { size_bytes, align: align as usize }
+}
+
+fn put_extent(record: &mut [u8], extent: Extent) {
+    record[SIZE_OFF..SIZE_OFF + 8].copy_from_slice(&extent.size_bytes.to_ne_bytes());
+    record[ALIGN_OFF..ALIGN_OFF + 8].copy_from_slice(&(extent.align as u64).to_ne_bytes());
+}
+
+fn put_origin(record: &mut [u8], origin: DyadPtr) {
+    record[ORIGIN_OFF..ORIGIN_OFF + WORD].copy_from_slice(&(origin as usize).to_ne_bytes());
 }
 
 /// Null is the undefined constructor of a delimiter token or a data type, inert on the tape.
@@ -621,7 +816,7 @@ pub(crate) unsafe fn install_destructor(id: DyadPtr, leaf: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(DTOR_OFF) as *mut DyadPtr, leaf);
 }
 
-/// The lexed body a `run = (…)` line held, constructed per field-type set;
+/// The lexed body the `run` line held, constructed per field-type set;
 /// null for a type with no run.
 ///
 /// # Safety
@@ -675,10 +870,15 @@ pub(crate) unsafe fn chooser_of(id: DyadPtr) -> DyadPtr {
     std::ptr::read_unaligned(dyad::head(id).add(CHOOSER_OFF) as *const DyadPtr)
 }
 
+/// A type that chooses a mint per set of operand types holds no bytes of its own: its nodes are
+/// its mints' (›`array` is a chooser‹ [[R223]]). It aligns at 1, as a record of no fields does.
+///
 /// # Safety
 /// `id` must carry a record and `leaf` must be a callable leaf whose entry is a `ChooseFn`.
 pub(crate) unsafe fn install_chooser(id: DyadPtr, leaf: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(CHOOSER_OFF) as *mut DyadPtr, leaf);
+    keep_size_bytes(id, 0);
+    keep_align_bytes(id, 1);
 }
 
 /// # Safety
@@ -734,7 +934,7 @@ pub(crate) unsafe fn kind_of(id: DyadPtr) -> Option<u8> {
     if v.is_null() || (dyad::ty(t) != t && kind_of(t) != Some(TYPEREC_TAG)) {
         None
     } else {
-        Some(*(v as *const u8))
+        Some(kind_in(v))
     }
 }
 
@@ -886,6 +1086,16 @@ pub(crate) unsafe fn assoc_of(id: DyadPtr) -> Assoc {
     } else {
         Assoc::Right
     }
+}
+
+/// Writes the type `id`'s `parse_rank` and associativity.
+///
+/// # Safety
+/// As `parse_rank_of`.
+pub(crate) unsafe fn keep_rank(id: DyadPtr, parse_rank: f64, assoc: Assoc) {
+    let v = dyad::head(id);
+    std::ptr::write_unaligned(v.add(PREC_OFF) as *mut [u8; 8], parse_rank.to_ne_bytes());
+    *v.add(ASSOC_OFF) = matches!(assoc, Assoc::Right).into();
 }
 
 /// # Safety

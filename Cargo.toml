@@ -28,3 +28,7 @@ cranelift-native = "0.133.1"
 regex = "1"
 regex-automata = { version = "0.4.14", default-features = false, features = ["meta", "unicode"] }
 regex-syntax = "0.8"
+
+# Faster debug tests. `debug-assertions` and `overflow-checks` are `dev` settings of their own, so both stay on.
+[profile.dev]
+opt-level = 1
