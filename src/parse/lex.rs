@@ -353,7 +353,7 @@ impl<'a> Parser<'a> {
         if matches!(self.peek_token(), Some((t, _)) if t == types.assign || t == types.dot_) {
             return Ok(None);
         }
-        self.held_now(id)
+        self.held_value(id)
     }
 
     /// The place of the `dyad` name `cell` spells, where the lexer read it through to the node it
@@ -420,6 +420,15 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: `held` is the live node the place holds now.
         Ok(Some(unsafe { crate::identities::dyad_place::stable(self.rt.store, types, held) }))
+    }
+
+    /// [`Self::held_now`] as one value: a node whose reading would run code stands as a node
+    /// reached by path does, so reading the place runs nothing (›Reading a path runs nothing‹
+    /// [[R273]]); `.` and `[` reach the node itself through the place ([`Self::through_place`]).
+    pub(super) fn held_value(&mut self, place: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
+        let held = self.held_now(place)?;
+        // SAFETY: `held` is a live node from the store.
+        Ok(held.map(|node| unsafe { self.path_operand(node) }))
     }
 
     /// A slot of the call a held `type (…)` is being built in, which is live: a name of the

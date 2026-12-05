@@ -58,6 +58,8 @@ pub enum RunError {
     CellNotANode,
     /// `insert` of a null fragment.
     NoFragment,
+    /// `==` or `!=` between a type and a piece of tape of other than one node; how many it holds.
+    NotOneNode(usize),
     /// `tape.construct` over a tape no running constructor was handed.
     ConstructOffPass,
     /// `tape.construct` from a node at or left of the parse's own; the `from` given.
@@ -712,6 +714,18 @@ impl<'a> Runtime<'a> {
         // `hosting` for exactly this call; `ctor_tape` is the tape it handed the running
         // constructor, alive until that constructor's run returns.
         (host.lex_on)(host.parser, tape, k).map_err(|e| RunError::Parse(Box::new(e)))
+    }
+
+    /// [`Runtime::reach`] past every cell: `tape` lexed on to its boundary, so a read of it whole
+    /// sees no frontier.
+    ///
+    /// # Safety
+    /// `tape` must be a live `ParsingTape`.
+    pub(crate) unsafe fn reach_boundary(
+        &mut self,
+        tape: *mut crate::parse::ParsingTape,
+    ) -> Result<(), RunError> {
+        self.reach(tape, isize::MAX)
     }
 
     /// What the cell `k` of `tape` stands for, read by the parser running the pass as `read`
