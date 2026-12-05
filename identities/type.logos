@@ -14,7 +14,8 @@ type = type (
     size_bytes := pub u64,
     origin := pub type,
 
-    parse_rank := static pub f64 fn.parse_rank,
+    # stand-in for #535
+    parse_rank := static pub f64 type.parse_rank,
     associativity := static pub right,
     parse := static pub fn (tape := parsing_tape) -> void! (
         if not tape.is_constructed[1]
