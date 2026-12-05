@@ -24,16 +24,16 @@ use crate::Core;
 
 /// The attribute words: `pub`, `mut`, `static`, `lossy`; `offset`; `relation`, the type of
 /// every relation node; the node that asks a value a tape holds for an attribute, with its leaf;
-/// and the node an `offset` builds whose byte its line gives when it runs,
-/// `[byte, type, op, output_type]`, with the leaf that runs it.
+/// and the node that marks a type or a value when its line runs ([`marks_at_run`]), with the leaf
+/// that runs it.
 pub(super) struct GateIds {
     pub(super) words: [DyadPtr; 4],
     pub(super) offset: DyadPtr,
     pub(super) relation: DyadPtr,
     pub(super) asks: DyadPtr,
     pub(super) asks_leaf: DyadPtr,
-    pub(super) offset_late: DyadPtr,
-    pub(super) offset_late_leaf: DyadPtr,
+    pub(super) marks_at_run: DyadPtr,
+    pub(super) marks_at_run_leaf: DyadPtr,
 }
 
 /// The attribute words as written, in the order [`GateIds::words`] and [`words`] keep them. They
@@ -80,56 +80,148 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
-        &["byte", "type", "op", "output_type"],
+        &["byte", "gates", "marked", "op", "output_type"],
     );
-    let offset_late = cx.store.alloc_head(cx.type_, record);
-    cx.lower.insert(offset_late, lower_late);
-    let offset_late_leaf = callable::mint_native(cx.store, cs.callable, run_late, cs.seed_native);
-    GateIds { words, offset, relation, asks, asks_leaf, offset_late, offset_late_leaf }
+    let marks_at_run = cx.store.alloc_head(cx.type_, record);
+    cx.lower.insert(marks_at_run, lower_marks);
+    let marks_at_run_leaf = callable::mint_native(cx.store, cs.callable, run_marks, cs.seed_native);
+    GateIds { words, offset, relation, asks, asks_leaf, marks_at_run, marks_at_run_leaf }
 }
 
-/// `offset n T` whose byte `n` its line gives when it runs: the type `T` gives, with `offset n`
-/// among its attributes.
-fn run_late(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: `node` is `[byte, type, op, output_type]`, the byte running to a `u64` and the type
-    // to a type node's address.
-    unsafe {
-        let ops = dyad::value(node) as *const DyadPtr;
-        let byte = rt.run(*ops)? as u64;
-        let t = rt.run(*ops.add(1))? as usize as DyadPtr;
-        marked_late(rt, byte, t)
-    }
-}
+/// The words of a [`marks_at_run`] node's value: the node giving the byte of an `offset`, null
+/// where it has none; the attributes known where the line is read, a relation node over nothing,
+/// null where there is none; and the node giving the type to mark.
+const BYTE: usize = 0;
+const KNOWN: usize = 1;
+const TO_MARK: usize = 2;
 
-/// The type `t` with `offset byte` among its attributes, as an `offset` node gives it when its
-/// line runs.
+/// The words of the node `node` that [`marks_at_run`] built.
 ///
 /// # Safety
-/// `t` must be a type node from the store.
-unsafe fn marked_late(rt: &mut Runtime, byte: u64, t: DyadPtr) -> Result<i64, RunError> {
-    if has(t, rt.types().offset) {
+/// `node` must be such a node.
+unsafe fn marks_parts(node: DyadPtr) -> (DyadPtr, Gates, DyadPtr) {
+    let ops = dyad::value(node) as *const DyadPtr;
+    (ops.add(BYTE).read(), Gates { node: ops.add(KNOWN).read() }, ops.add(TO_MARK).read())
+}
+
+/// A node that gives the type `marked` gives when its line runs, with `gates` among its
+/// attributes and, where `byte` is a node, `offset` holding the byte it gives: one node for every
+/// attribute word over a type known only then, the byte one attribute among the rest (›A type
+/// known only when the program runs still works; what needs it is parsed when its line runs‹
+/// [[R377]]).
+///
+/// # Safety
+/// `byte` must be null or a node giving a `u64`, and `gates` then carry no `offset`; `marked` a
+/// reduced dyad from the store giving a type.
+unsafe fn marks_at_run(
+    store: &mut Store,
+    types: &Core,
+    byte: DyadPtr,
+    gates: Gates,
+    marked: DyadPtr,
+) -> DyadPtr {
+    let ops = [byte, gates.node, marked, types.ops.marks_at_run_, types.type_];
+    store.alloc_words(types.marks_at_run, &ops)
+}
+
+/// The node `node` that [`marks_at_run`] built, with `gates` and, where `byte` is a node,
+/// `offset` holding the byte it gives among the attributes it holds, as a value the attribute
+/// words gave has its one relation node grow (›A value's gates are one ordered set in its type,
+/// combined as grants and vetoes‹ [[R81]]).
+///
+/// # Errors
+/// `DoubleGate` where `node` holds an attribute among `gates`, or both give a byte.
+///
+/// # Safety
+/// `node` must be such a node; `byte` null or a node giving a `u64`.
+///
+/// # Panics
+/// As [`node_over`].
+unsafe fn grown_marks(
+    store: &mut Store,
+    types: &Core,
+    byte: DyadPtr,
+    gates: Gates,
+    node: DyadPtr,
+) -> Result<DyadPtr, ParseError> {
+    let (had_byte, had, marked) = marks_parts(node);
+    let bytes = [!byte.is_null(), !had_byte.is_null()];
+    let offsets =
+        [bytes[0] || has(gates.node, types.offset), bytes[1] || has(had.node, types.offset)];
+    let had_words = words_of(had);
+    if (offsets[0] && offsets[1]) || words_of(gates).iter().any(|g| had_words.contains(g)) {
+        return Err(ParseError::DoubleGate);
+    }
+    let byte = if bytes[0] { byte } else { had_byte };
+    let gates = union(store, types, had, gates);
+    Ok(marks_at_run(store, types, byte, gates, marked))
+}
+
+fn run_marks(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is what `marks_at_run` built: its byte node runs to a `u64`, and the node it
+    // marks to a type node's address.
+    unsafe {
+        let (byte, _, marked) = marks_parts(node);
+        let byte = if byte.is_null() { 0 } else { rt.run(byte)? };
+        let t = rt.run(marked)?;
+        marked_at_run(rt, node, byte as u64, t as usize as DyadPtr)
+    }
+}
+
+/// What the node `node` gives when its line runs: the type `t` with the attributes it holds among
+/// its own, and `offset byte` where it has a byte node. The words join the one set the type
+/// marked has (›A value's gates are one ordered set in its type, combined as grants and vetoes‹
+/// [[R81]]).
+///
+/// # Errors
+/// `DoubleGate` where the type marked has a byte already and the node gives one too.
+///
+/// # Safety
+/// `node` must be what [`marks_at_run`] built, and `t` a type node from the store.
+unsafe fn marked_at_run(
+    rt: &mut Runtime,
+    node: DyadPtr,
+    byte: u64,
+    t: DyadPtr,
+) -> Result<i64, RunError> {
+    let (byte_node, known, _) = marks_parts(node);
+    let types: *const Core = rt.types();
+    let gates = if byte_node.is_null() {
+        known
+    } else {
+        let at = offset(rt.store(), &*types, byte);
+        union(rt.store(), &*types, known, at)
+    };
+    if has(t, (*types).offset) && has(gates.node, (*types).offset) {
         return Err(RunError::Parse(Box::new(ParseError::DoubleGate)));
     }
-    let types: *const Core = rt.types();
-    let gates = offset(rt.store(), &*types, byte);
     Ok(gated(rt.store(), &*types, gates, t) as i64)
 }
 
-fn lower_late(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
-    // SAFETY: as `run_late`.
+fn lower_marks(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as `run_marks`.
     unsafe {
-        let ops = dyad::value(node) as *const DyadPtr;
-        let byte = lw.lower(*ops)?;
-        let t = lw.lower(*ops.add(1))?;
-        lw.call_seed(compiled_late as *const () as usize, &[byte, t])
+        let (byte, _, marked) = marks_parts(node);
+        let byte = if byte.is_null() { lw.const_i64(0) } else { lw.lower(byte)? };
+        let t = lw.lower(marked)?;
+        let node = lw.node_addr(node);
+        lw.call_seed(compiled_marks as *const () as usize, &[node, byte, t])
     }
 }
 
 /// # Safety
-/// Called only by compiled code, with its context, `byte` a `u64` and `t` a type node's address.
-unsafe extern "C" fn compiled_late(ctx: *mut crate::run::Context, byte: i64, t: i64) -> i64 {
+/// Called only by compiled code, with its context, `node` what [`marks_at_run`] built, `byte` a
+/// `u64` and `t` a type node's address.
+unsafe extern "C" fn compiled_marks(
+    ctx: *mut crate::run::Context,
+    node: i64,
+    byte: i64,
+    t: i64,
+) -> i64 {
     // SAFETY: the caller's contract.
-    crate::run::interpret_step(ctx, |rt| unsafe { marked_late(rt, byte as u64, t as usize as _) })
+    crate::run::interpret_step(ctx, |rt| unsafe {
+        marked_at_run(rt, node as usize as _, byte as u64, t as usize as _)
+    })
 }
 
 /// The attributes a relation node holds apart from the type it marks, carried as that node, so
@@ -450,36 +542,77 @@ pub(crate) unsafe fn give(
     value: DyadPtr,
     held: bool,
 ) -> Result<DyadPtr, ParseError> {
-    if gates.is_none() {
+    give_marks(store, types, gates, std::ptr::null_mut(), value, held)
+}
+
+/// [`give`], with `offset` also among the attributes where `byte` is a node, holding the byte it
+/// gives when its line runs. A type the line gives only when it runs, a `type ?` parameter or
+/// box or a `-> type` call, and any type where the byte is known only then, is marked by the one
+/// node [`marks_at_run`] builds, as the type it gives then would be marked here (›A type known
+/// only when the program runs still works; what needs it is parsed when its line runs‹
+/// [[R377]]); over such a node the words grow it.
+///
+/// # Errors
+/// As [`give`]; `OffsetByteAtRun` over a value where `byte` is a node.
+///
+/// # Safety
+/// As [`give`]; `byte` null or a reduced dyad from the store giving a `u64`.
+///
+/// # Panics
+/// As [`node_over`].
+unsafe fn give_marks(
+    store: &mut Store,
+    types: &Core,
+    gates: Gates,
+    byte: DyadPtr,
+    value: DyadPtr,
+    held: bool,
+) -> Result<DyadPtr, ParseError> {
+    if gates.is_none() && byte.is_null() {
         return Ok(value);
     }
     if let Some((connective, a, b)) = super::group::members(types, value) {
-        let a = give(store, types, gates, a, false)?;
-        let b = give(store, types, gates, b, false)?;
+        let a = give_marks(store, types, gates, byte, a, false)?;
+        let b = give_marks(store, types, gates, byte, b, false)?;
         return super::group::join(store, types, connective, a, b);
     }
+    if dyad::ty(value) == types.marks_at_run && !held {
+        return grown_marks(store, types, byte, gates, value);
+    }
+    let identity = super::type_identity_of(types, value);
     let (under, own, is_type) = match value_parts(value) {
         Some((v, own)) => (v, own, false),
         // `?` is a value, the unknown, though the seed spells it as a type node (›`?` is one
         // value, the unknown; `key := T` declares without a value, and `key := T ?` is refused‹
         // [[R103]]).
-        None => {
-            match super::type_identity_of(types, value).filter(|&t| !held && t != types.unknown) {
-                Some(t) => {
-                    let (under, own) = parts(t);
-                    (under, own, true)
-                }
-                None => (value, Gates::NONE, false),
+        None => match identity.filter(|&t| !held && t != types.unknown) {
+            Some(t) => {
+                let (under, own) = parts(t);
+                (under, own, true)
             }
-        }
+            None => (value, Gates::NONE, false),
+        },
     };
     let had = words_of(own);
-    if words_of(gates).iter().any(|g| had.contains(g)) {
+    let byte_again = !byte.is_null() && had.contains(&types.offset);
+    if byte_again || words_of(gates).iter().any(|g| had.contains(g)) {
         return Err(ParseError::DoubleGate);
     }
     let gates = union(store, types, own, gates);
+    // A place `?` makes holds no type yet, so `a := pub type ?` marks a place of `type`.
+    let given_at_run = !held
+        && under == value
+        && identity.is_none()
+        && !types.is_hole(value)
+        && super::read::output_type(types, value) == types.type_;
+    if given_at_run || (is_type && !byte.is_null()) {
+        return Ok(marks_at_run(store, types, byte, gates, under));
+    }
     if is_type {
         return Ok(over(store, types, gates, under));
+    }
+    if !byte.is_null() {
+        return Err(ParseError::OffsetByteAtRun);
     }
     let t = super::read::output_type(types, under);
     if t.is_null() {
@@ -487,6 +620,34 @@ pub(crate) unsafe fn give(
     }
     let marked = over(store, types, gates, t);
     Ok(store.alloc_head(marked, under as *mut u8))
+}
+
+/// What a declaration takes from the value `node`: the value an attribute word gave and its
+/// attributes, as [`value_parts`] gives them; for the attribute words over a type known only when
+/// the line runs, the node giving that type and the attributes known here, which the name takes
+/// as it takes those of a type known here (›A type known only when the program runs still works;
+/// what needs it is parsed when its line runs‹ [[R377]]), unless that type is `held` as a value,
+/// whose marks are not the name's (›A type's attributes are one relation node, its type: `x :=
+/// mut i32 5`; the binding holds none‹ [[R381]]). A byte known only then stays with the type, in a
+/// node of its own. `None` for any other node.
+///
+/// # Safety
+/// `node` must be null or a dyad from the store.
+pub(crate) unsafe fn declared_parts(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+    held: bool,
+) -> Option<(DyadPtr, Gates)> {
+    let marks = !node.is_null() && dyad::ty(node) == types.marks_at_run;
+    if marks && !held {
+        let (byte, known, marked) = marks_parts(node);
+        if byte.is_null() {
+            return Some((marked, known));
+        }
+        return Some((marks_at_run(store, types, byte, Gates::NONE, marked), known));
+    }
+    value_parts(node)
 }
 
 /// Whether `p` is a relation node, a node typed `relation`.
@@ -858,16 +1019,17 @@ fn construct(
     let types = p.types();
     // SAFETY: `id` is an attribute word.
     let gates = unsafe { of_words(p.store(), types, &[id]) };
-    mark(p, tape, gates, word_at)
+    mark(p, tape, gates, std::ptr::null_mut(), word_at)
 }
 
 /// The value right of the word at the center, given with `gates` among the attributes of its
-/// type, as [`give`] gives it, in that word's place; an error is placed at `word_at`, where the
-/// word stands.
+/// type, and `offset` holding the byte `byte` gives where it is a node, as [`give_marks`] gives
+/// it, in that word's place; an error is placed at `word_at`, where the word stands.
 pub(crate) fn mark(
     p: &mut crate::parse::Parser,
     tape: &mut crate::parse::ParsingTape,
     gates: Gates,
+    byte: DyadPtr,
     word_at: Option<usize>,
 ) -> Result<Constructed, ParseError> {
     // The value as built, so an attribute word nearer the value built there joins this one's:
@@ -918,8 +1080,8 @@ pub(crate) fn mark(
     // The type gated is that of the node a `dyad` gives.
     let inner = p.read_for_its_type(tape, 1, inner)?;
     tape.remove(1);
-    // SAFETY: `inner` is a reduced dyad.
-    let gated = unsafe { give(p.store(), types, gates, inner, right.type_value) };
+    // SAFETY: `inner` is a reduced dyad, and `byte` null or one giving a `u64`.
+    let gated = unsafe { give_marks(p.store(), types, gates, byte, inner, right.type_value) };
     let gated = gated.map_err(|e| match e {
         ParseError::DoubleGate => p.fail_at(word_at, e),
         e => p.fail_at(right.start, e),

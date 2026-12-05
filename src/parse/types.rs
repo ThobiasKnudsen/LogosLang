@@ -622,9 +622,10 @@ impl<'a> Parser<'a> {
 
     /// `offset`'s constructor: the byte to its right, a `u64`, then the value after it, given with
     /// `offset` holding that byte among the attributes of its type, as an attribute word gives
-    /// one; a byte known only when the line runs gives a node that marks the type then
-    /// ([`Self::offset_when_run`]) (›Inside a type body, a field's byte is its `offset N`
-    /// relation: `a := offset 1 mut i32`‹ [[R385]]).
+    /// one; a byte known only when the line runs is one too, which marks a type when the line
+    /// runs, as `at` is in `tape[1].dyads[k].rhs = offset at f.rhs` (›Inside a type body, a
+    /// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]), and is
+    /// refused over any other value, placed at the byte.
     pub(crate) fn construct_offset(
         &mut self,
         tape: &mut ParsingTape,
@@ -653,13 +654,18 @@ impl<'a> Parser<'a> {
         if tape.at(1).is_none() {
             return Err(self.fail_at(word_at, ParseError::OffsetForm));
         }
-        let Ok(n) = n else {
-            return self.offset_when_run(tape, node, byte.start, word_at);
+        let (gates, at_run) = match n {
+            Ok(n) => (
+                crate::identities::gate::offset(self.rt.store, types, n as u64),
+                std::ptr::null_mut(),
+            ),
+            Err(_) => (crate::identities::gate::Gates::NONE, node),
         };
-        let gates = crate::identities::gate::offset(self.rt.store, types, n as u64);
         // A word built after the byte, `offset 1 + 1`, leaves the field's type unread.
-        crate::identities::gate::mark(self, tape, gates, Some(word_at)).map_err(|e| match e {
+        crate::identities::gate::mark(self, tape, gates, at_run, Some(word_at)).map_err(|e| match e
+        {
             ParseError::GateBeforeLaterWord => ParseError::OffsetForm,
+            ParseError::OffsetByteAtRun => self.fail_at(byte.start, e),
             e => e,
         })
     }
@@ -685,43 +691,6 @@ impl<'a> Parser<'a> {
         };
         // SAFETY: `asked` is the word `offset` or an instance of it.
         unsafe { gate::ask(self, tape, asked) }
-    }
-
-    /// `offset n T` whose byte `byte`, written at `byte_at`, is known only when its line runs:
-    /// a node in `offset`'s place that gives the type `T` gives, with `offset` holding the byte
-    /// among its attributes, as `at` is in `tape[1].dyads[k].rhs = offset at f.rhs` (›Inside a
-    /// type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
-    /// A value that is no type is refused, its type's byte being unknown here.
-    fn offset_when_run(
-        &mut self,
-        tape: &mut ParsingTape,
-        byte: DyadPtr,
-        byte_at: usize,
-        word_at: usize,
-    ) -> Result<Constructed, ParseError> {
-        use crate::identities::{gate, read, type_identity_of};
-        let Some(right) = self.type_operand(tape, 1)? else {
-            return Err(self.fail_at(word_at, ParseError::OffsetForm));
-        };
-        let value = self.as_operand(right)?;
-        let types = self.types;
-        // SAFETY: `value` is a reduced dyad just parsed.
-        let (gives_type, known) = unsafe {
-            let known = type_identity_of(types, value).filter(|_| !right.type_value);
-            (!right.hole && read::output_type(types, value) == types.type_, known)
-        };
-        if !gives_type {
-            return Err(self.fail_at(byte_at, ParseError::OffsetByteAtRun));
-        }
-        // SAFETY: `known` is a type node.
-        if known.is_some_and(|t| unsafe { gate::has(t, types.offset) }) {
-            return Err(self.fail_at(word_at, ParseError::DoubleGate));
-        }
-        tape.remove(1);
-        let ops = [byte, value, types.ops.offset_late_, types.type_];
-        let node = self.rt.store.alloc_words(types.offset_late, &ops);
-        tape.place(node);
-        Ok(Constructed::Placed)
     }
 
     /// `T!`, a value of `T` or an error: `union ( value := T, err := error )`, that very mint,
