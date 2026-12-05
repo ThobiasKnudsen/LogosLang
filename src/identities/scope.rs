@@ -115,7 +115,11 @@ pub(crate) unsafe fn set_kept_as(node: DyadPtr, ty: DyadPtr) {
 /// `node` must be a scope node from the store.
 pub(crate) unsafe fn kept_flow(node: DyadPtr) -> Option<Flow> {
     let word = *(dyad::value(node) as *const DyadPtr).add(FLOW) as usize;
-    (word != 0).then(|| Flow { gives: (word - 1) & 1 != 0, falls: (word - 1) & 2 != 0 })
+    (word != 0).then(|| Flow {
+        gives: (word - 1) & 1 != 0,
+        falls: (word - 1) & 2 != 0,
+        unwritten: (word - 1) & 4 != 0,
+    })
 }
 
 /// Keeps how `node`'s lines end, once it is closed, so no walk reads them again (›Reading a
@@ -128,8 +132,17 @@ pub(crate) unsafe fn keep_flow(node: DyadPtr, flow: Flow) {
     if (*slots.add(OP)).is_null() {
         return;
     }
-    let word = 1 + usize::from(flow.gives) + 2 * usize::from(flow.falls);
+    let word =
+        1 + usize::from(flow.gives) + 2 * usize::from(flow.falls) + 4 * usize::from(flow.unwritten);
     *slots.add(FLOW) = std::ptr::without_provenance_mut(word);
+}
+
+/// Drops what [`keep_flow`] kept, once a line of `node` changed how it ends.
+///
+/// # Safety
+/// `node` must be a scope node from the store.
+pub(crate) unsafe fn forget_flow(node: DyadPtr) {
+    *(dyad::value(node) as *mut DyadPtr).add(FLOW) = std::ptr::null_mut();
 }
 
 /// The block closed: it runs as a sequence over its `dyads`.

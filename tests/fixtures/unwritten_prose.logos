@@ -1,0 +1,36 @@
+same_line := pub fn () -> i32 (
+    ?   # not written
+),
+own_line := pub fn () -> i32 (
+    ?
+    # not written
+),
+in_arm := pub fn (c := bool) -> i32 (
+    x := i32 if c (
+        ?   # not written
+    ) else (
+        1
+    ),
+    x
+),
+after_if := pub fn (c := bool) -> i32 (
+    if c ( ? ) else ( 1 )   # one arm is not written
+),
+deferred := pub fn () -> i32 (
+    ?,
+    defer print «d»
+),
+k := pub type (
+    a := i32 ?,
+    output_type := static type i32,
+    run := static pub fn () -> output_type (
+        ?   # not written
+    ),
+    parse_rank := static pub 60,
+    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = k, tape[0].a = tape[1], tape.remove(1), tape.is_constructed[0] = true )
+),
+pt := pub type (
+    f := pub static fn () -> i32 (
+        ?   # not written
+    )
+)

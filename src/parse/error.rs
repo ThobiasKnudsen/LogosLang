@@ -143,6 +143,11 @@ pub enum ParseError {
     KeptScopeGives,
     /// A `defer` gives a value, which nothing takes when its scope ends.
     DeferGives,
+    /// A line the pass runs may reach a `?` written in place of code; where that `?` is written.
+    ReachesUnwritten(Box<String>),
+    /// A value is needed, and only a `?` written in place of code gives it, so its type is not
+    /// known.
+    UnwrittenValue,
     /// A value is needed, and some path ends without giving one: a block one of whose lines
     /// gives only on some paths, a loop.
     EndsWithoutValue,

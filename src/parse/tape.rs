@@ -270,6 +270,8 @@ pub struct ParsingTape {
     /// The words that started a word standing at their side, to take it, the innermost last:
     /// each is being built, so no side of the word it started.
     takers: Vec<usize>,
+    /// Where the text it was lexed from was written, for a held copy read later from that text.
+    pub(crate) origin: Option<crate::report::Origin>,
 }
 
 impl ParsingTape {
@@ -279,6 +281,11 @@ impl ParsingTape {
 
     pub fn edits(&self) -> u64 {
         self.edits
+    }
+
+    /// Where the text it was lexed from was written, for a held copy read from that text.
+    pub(crate) fn written_at(&self) -> crate::report::Origin {
+        self.origin.clone().unwrap_or_else(|| crate::report::Origin::start(None))
     }
 
     /// How many cells have been removed so far, for [`Self::taken_since`].
@@ -780,8 +787,19 @@ impl Carry for Cell {
 
 impl Carry for ParsingTape {
     fn carry(&self, out: &mut Out) {
-        let ParsingTape { nodes, head, tail, center, len, edits, sealed, inner, taken, takers } =
-            self;
+        let ParsingTape {
+            nodes,
+            head,
+            tail,
+            center,
+            len,
+            edits,
+            sealed,
+            inner,
+            taken,
+            takers,
+            origin,
+        } = self;
         debug_assert!(takers.is_empty(), "a tape is carried while no constructor runs on it");
         out.usize(nodes.len());
         for &Node { cell, prev, next, linked } in nodes {
@@ -792,6 +810,7 @@ impl Carry for ParsingTape {
         (*len, *edits, *sealed).carry(out);
         inner.carry(out);
         taken.carry(out);
+        origin.as_ref().map(|o| (o.file.clone(), o.line, o.col)).carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
@@ -817,6 +836,8 @@ impl Carry for ParsingTape {
             inner,
             taken: Carry::uncarry(inp),
             takers: Vec::new(),
+            origin: Option::<(Option<String>, usize, usize)>::uncarry(inp)
+                .map(|(file, line, col)| crate::report::Origin { file, line, col }),
         }
     }
 }
