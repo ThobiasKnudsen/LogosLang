@@ -262,6 +262,17 @@ pub(super) struct OpenScope {
     held_back: Option<(usize, ParseError)>,
     /// A `{ … }`'s lines: the value they make.
     pub(super) kept: Option<KeptValue>,
+    /// The names declared here that hold a `T!`: one nothing read is refused as the scope closes.
+    pub(super) fallible_names: Vec<FallibleName>,
+}
+
+/// A name declared holding a `T!`, where it is written, and where a read first reached it, with
+/// whether one reached it anywhere else too.
+pub(super) struct FallibleName {
+    pub(super) binding: DyadPtr,
+    pub(super) at: usize,
+    pub(super) read_at: Option<usize>,
+    pub(super) read_again: bool,
 }
 
 /// The value a `{ … }` makes, while its lines are read: the record a `fn` written in it reads its
@@ -1402,11 +1413,8 @@ impl<'a> Parser<'a> {
         // SAFETY: `value` is what the reduced dyad just parsed gives.
         if unsafe { flow::of(self.types, value) }.gives {
             // SAFETY: as above.
-            let e = match unsafe { flow::gives_fallible(self.types, value) } {
-                true => ParseError::FallibleUnread,
-                false => ParseError::DeferGives,
-            };
-            return Err(self.fail_at(body.start, e));
+            let e = unsafe { flow::dropped(self.types, value) }.err();
+            return Err(self.fail_at(body.start, e.unwrap_or(ParseError::DeferGives)));
         }
         Ok(value)
     }
@@ -2193,11 +2201,10 @@ impl<'a> Parser<'a> {
         let refused = match open.ended_by {
             Some((Flow { gives: true, .. }, ended)) => {
                 // SAFETY: a line is a reduced dyad from the store.
-                if unsafe { flow::gives_fallible(self.types, ended.value(self.types)) } {
+                match unsafe { flow::dropped(self.types, ended.value(self.types)) } {
                     // Nothing reads a `T!` with a line after it, so it is refused where it stands.
-                    Some((ended.start, ParseError::FallibleUnread))
-                } else {
-                    Some((line.start, ParseError::LineAfterValue))
+                    Err(e) => Some((ended.start, e)),
+                    Ok(()) => Some((line.start, ParseError::LineAfterValue)),
                 }
             }
             Some(_) => Some((line.start, ParseError::LineAfterLeave)),
@@ -2215,11 +2222,8 @@ impl<'a> Parser<'a> {
         let flow = unsafe { flow::of(self.types, line.value(self.types)) };
         if let Some(e) = open.gives_none.clone().filter(|_| flow.gives) {
             // SAFETY: as above.
-            let e = match unsafe { flow::gives_fallible(self.types, line.value(self.types)) } {
-                true => ParseError::FallibleUnread,
-                false => e,
-            };
-            return Err(self.fail_at(line.start, e));
+            let dropped = unsafe { flow::dropped(self.types, line.value(self.types)) };
+            return Err(self.fail_at(line.start, dropped.err().unwrap_or(e)));
         }
         if flow.gives {
             self.note_body_gives(line.start)?;
@@ -2436,7 +2440,7 @@ impl<'a> Parser<'a> {
         let read = self.read_lines(end).and_then(|tail| match lines {
             // SAFETY: `scope` is the block just read, still open.
             Lines::Kept => unsafe { self.close_kept(scope) }.map(Some),
-            _ => Ok(tail),
+            _ => self.check_fallible_names_read().map(|()| tail),
         });
         let tail = match read {
             Ok(tail) => tail,
