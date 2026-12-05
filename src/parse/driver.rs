@@ -414,6 +414,57 @@ impl<'a> Parser<'a> {
         Ok(tape.at(offset).copied())
     }
 
+    /// The cell built next: of the unconstructed ones that start before `before` and rank above
+    /// `above`, the one of highest parse_rank, associativity breaking ties (›Every identity has a
+    /// `parse_rank`, and `(` works in two steps‹ [[R259]]).
+    fn next_to_build(
+        &self,
+        tape: &ParsingTape,
+        before: usize,
+        above: f64,
+    ) -> Option<(usize, ConstructFn, DyadPtr)> {
+        let mut best: Option<(usize, f64, ConstructFn, DyadPtr)> = None;
+        for (n, c) in tape.iter() {
+            if c.constructed || c.held.is_some() || c.start >= before {
+                continue;
+            }
+            let id = self.cell_identity(c);
+            let Some(construct) = self.ctor_of(id) else { continue };
+            let prec = self.precedence_of_cell(id);
+            if prec <= above {
+                continue;
+            }
+            let right = self.assoc_of_cell(id) == Assoc::Right;
+            let better = match best {
+                None => true,
+                Some((_, bp, _, _)) => prec > bp || (prec == bp && right),
+            };
+            if better {
+                best = Some((n, prec, construct, id));
+            }
+        }
+        best.map(|(n, _, construct, id)| (n, construct, id))
+    }
+
+    /// The words that start before `at` and rank above `above`, built now as the boundary builds
+    /// them, for a word of that rank read as it is lexed, which takes the node they leave on its
+    /// left. The center stays on that word's cell.
+    pub(super) fn build_before(
+        &mut self,
+        tape: &mut ParsingTape,
+        at: usize,
+        above: f64,
+    ) -> Result<(), ParseError> {
+        let center = tape.mark();
+        while let Some((n, construct, id)) = self.next_to_build(tape, at, above) {
+            tape.center_on(n);
+            let built = self.run_ctor(construct, id, tape, false);
+            tape.restore(center);
+            built?;
+        }
+        Ok(())
+    }
+
     /// At the boundary: the unconstructed cells built highest parse_rank first,
     /// associativity breaking ties, no lookahead. Before each, the comment cells
     /// built so far are lifted out, one a constructor built here included; what
@@ -445,24 +496,8 @@ impl<'a> Parser<'a> {
             if self.waits_at_end(tape)? {
                 continue;
             }
-            let mut best: Option<(usize, f64, ConstructFn, DyadPtr)> = None;
-            for (n, c) in tape.iter() {
-                if c.constructed || c.held.is_some() {
-                    continue;
-                }
-                let id = self.cell_identity(c);
-                let Some(construct) = self.ctor_of(id) else { continue };
-                let prec = self.precedence_of_cell(id);
-                let right = self.assoc_of_cell(id) == Assoc::Right;
-                let better = match best {
-                    None => true,
-                    Some((_, bp, _, _)) => prec > bp || (prec == bp && right),
-                };
-                if better {
-                    best = Some((n, prec, construct, id));
-                }
-            }
-            let Some((n, _, construct, id)) = best else {
+            let Some((n, construct, id)) = self.next_to_build(tape, usize::MAX, f64::NEG_INFINITY)
+            else {
                 // A bracket no word took is built at the segment's end, in written order.
                 if let Some(n) = tape.first_held(usize::MAX) {
                     tape.center_on(n);
