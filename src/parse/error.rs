@@ -412,6 +412,8 @@ pub enum ParseError {
     OffsetForm,
     /// `offset`'s byte is no `u64`.
     OffsetByte,
+    /// `offset` over a value, its byte known only when the line runs.
+    OffsetByteAtRun,
     /// A field that would end past the store's whole room, which no value outgrows.
     LayoutTooFar,
     /// `holds` after a value that is no union.

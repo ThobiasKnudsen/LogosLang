@@ -6091,13 +6091,13 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
     }
 }
 
-/// A start file's `type` parse that gives each field its byte as identities/type.logos line 47
-/// does, `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` known only when the line runs:
-/// `offset at f.rhs` is built (›Inside a type body, a field's byte is its `offset N` relation:
-/// `a := offset 1 mut i32`‹ [[R385]]), and the write into the tape's line is what the seed
-/// refuses.
+/// A start file's `type` parse that gives each field its byte as identities/type.logos does,
+/// `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` known only when the line runs: the
+/// seed reads `f.rhs` there as a `dyad`, not as the type it holds, and refuses a byte known only
+/// then over it (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1
+/// mut i32`‹ [[R385]]).
 #[test]
-fn a_start_file_s_type_parse_builds_offset_at_a_byte_known_only_when_its_line_runs() {
+fn a_start_file_s_type_parse_stops_at_offset_at_a_byte_known_only_when_its_line_runs() {
     let (mut store, mut trie, core) = new_core();
     let file = type_written_by(
         "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
@@ -6122,8 +6122,8 @@ fn a_start_file_s_type_parse_builds_offset_at_a_byte_known_only_when_its_line_ru
     let message = ran.map_or_else(|e| crate::report::parse_message(&e), |v| v.to_string());
     assert!(
         message.contains(
-            "held line:1:39: error: this is not an assignable place\n  \
-             tape[1].dyads[k].rhs = offset at f.rhs\n"
+            "held line:1:31: error: this byte is known only when the program runs, and `offset` \
+             over a value needs it now"
         ),
         "{message}"
     );

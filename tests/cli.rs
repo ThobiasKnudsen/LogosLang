@@ -19170,7 +19170,8 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
     assert_runs(&cases);
     let form = "`offset` takes the byte, then the value it marks: `a := offset 4 mut i32`";
     let byte = "the byte `offset` gives is a `u64`, such as `4`, or a name holding one";
-    let at_run = "the declared or assigned type must be a type value";
+    let at_run =
+        "this byte is known only when the program runs, and `offset` over a value needs it";
     let unmatched = "these types do not match";
     for (src, message) in [
         ("t := type ( a := offset ), 0".to_string(), form),
@@ -23023,8 +23024,9 @@ fn a_bracket_a_parse_takes_off_the_tape_runs_only_where_its_node_keeps_it() {
 /// whether it is known here or only then (›A gate word reads the nearest value to its right and
 /// gives it with its type gated‹ [[R102]], ›A type known only when the program runs still works;
 /// what needs it is parsed when its line runs‹ [[R377]]); a name declared over such a type takes
-/// the words known here, and one holding it takes none. Over a value whose byte is known only
-/// then, every word, written left or right of that `offset`, joins the one set of its type.
+/// the words written in its declaration, and one holding it takes none. Over a value, a byte known
+/// only then is refused, unless the value is a `dyad` whose node the line has only when it runs:
+/// that line waits, and takes the byte then.
 #[test]
 fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
     let pick = "pick := fn (n := i32 ?) -> type ( if n == 1 (i64) else (i32) ), ";
@@ -23060,12 +23062,21 @@ fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
         ("f := fn (t := type ?) -> type ( u := type mut t, u ), print «{f(i32)}»", "mut i32"),
         ("t := mut type ?, t = i32, print «{mut t}»", "mut i32"),
         ("t := mut type ?, t = i32, u := mut t, u = 5, print «{u}»", "5"),
-        ("f := fn (n := u64 ?) -> i32 ( x := offset n (i32 5), x ), print «{f(4)}»", "5"),
-        ("f := fn (n := u64 ?) -> type ( (pub offset n (i32 5)).type ), print «{f(4)}»", "pub i32"),
-        ("f := fn (n := u64 ?) -> type ( (offset n pub (i32 5)).type ), print «{f(4)}»", "pub i32"),
         (
-            "f := fn (n := u64 ?) -> type ( x := (pub offset n (i32 5)), x.type ), print «{f(4)}»",
-            "pub i32",
+            "f := fn (n := u64 ?, t := type ?) -> i32 ( x := mut offset n t, x = 5, x ), \
+             print «{f(4, i32)}»",
+            "5",
+        ),
+        (
+            "f := fn (n := u64 ?, t := type ?) -> i32 ( x := offset n mut t, x = 5, x ), \
+             print «{f(4, i32)}»",
+            "5",
+        ),
+        ("f := fn (n := u64 ?) -> i32 ( x := mut offset n i32, x = 5, x ), print «{f(4)}»", "5"),
+        (
+            "f := fn (n := u64 ?, k := i32 ?) -> bool ( d := dyad (k + 1), (offset n d) is offset 4 \
+             ), print «{f(4, 9)}»",
+            "true",
         ),
     ] {
         cases.push((src.to_string(), format!("{printed}\n")));
@@ -23088,16 +23099,21 @@ fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
             "this gate word already gates the value",
         ),
         (
-            "f := fn (n := u64 ?) -> i32 ( offset 4 offset n (i32 5) ), print «{f(4)}»",
+            "f := fn (n := u64 ?, k := i32 ?) -> i32 ( d := dyad (k + 1), offset 2 (offset n d) ), \
+             print «{f(4, 9)}»",
             "this gate word already gates the value",
         ),
         (
-            "f := fn (n := u64 ?, m := u64 ?) -> i32 ( offset m offset n (i32 5) ), print «{f(4, 2)}»",
-            "this gate word already gates the value",
+            "n := u64 4, k := i32 9, x := offset n (k + 1), print «{x}»",
+            "1:37: error: this byte is known only when the program runs",
         ),
         (
-            "f := fn (n := u64 ?) -> i32 ( pub offset n pub (i32 5) ), print «{f(4)}»",
-            "this gate word already gates the value",
+            "n := u64 4, g := fn () -> i32 ( print «g», 5 ), x := offset n (g()), print «{x}»",
+            "1:61: error: this byte is known only when the program runs",
+        ),
+        (
+            "f := fn (n := u64 ?, k := i32 ?) -> i32 ( offset n (k * 2) ), print «{f(4, 9)}»",
+            "1:50: error: this byte is known only when the program runs",
         ),
     ]);
 }

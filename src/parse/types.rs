@@ -624,7 +624,8 @@ impl<'a> Parser<'a> {
     /// `offset` holding that byte among the attributes of its type, as an attribute word gives
     /// one; a byte known only when the line runs is one too, which marks a type when the line
     /// runs, as `at` is in `tape[1].dyads[k].rhs = offset at f.rhs` (›Inside a type body, a
-    /// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+    /// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]), and is
+    /// refused over any other value, placed at the byte.
     pub(crate) fn construct_offset(
         &mut self,
         tape: &mut ParsingTape,
@@ -664,6 +665,7 @@ impl<'a> Parser<'a> {
         crate::identities::gate::mark(self, tape, gates, at_run, Some(word_at)).map_err(|e| match e
         {
             ParseError::GateBeforeLaterWord => ParseError::OffsetForm,
+            ParseError::OffsetByteAtRun => self.fail_at(byte.start, e),
             e => e,
         })
     }

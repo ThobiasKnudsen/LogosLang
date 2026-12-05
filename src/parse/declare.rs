@@ -1397,9 +1397,15 @@ impl<'a> Parser<'a> {
         // gates for the name.
         let node = value.value(self.types);
         // SAFETY: a built cell holds a reduced dyad from the store.
-        let (under, written) =
-            unsafe { crate::identities::gate::declared_parts(self.types, node, value.type_value) }
-                .unwrap_or((node, Gates::NONE));
+        let (under, written) = unsafe {
+            crate::identities::gate::declared_parts(
+                self.rt.store,
+                self.types,
+                node,
+                value.type_value,
+            )
+        }
+        .unwrap_or((node, Gates::NONE));
         let mut held = value;
         held.set_node(under);
         // SAFETY: as above.
@@ -1423,6 +1429,7 @@ impl<'a> Parser<'a> {
         // SAFETY: a parsed cell holds a reduced dyad from the store.
         let (value, gates) = unsafe {
             crate::identities::gate::declared_parts(
+                self.rt.store,
                 self.types,
                 cell.value(self.types),
                 cell.type_value,
@@ -1473,9 +1480,10 @@ impl<'a> Parser<'a> {
         }
         // A type a line computes, gated: the place is made of the type, with both sets of gates.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        let (value, written) =
-            unsafe { gate::declared_parts(self.types, cell.value(self.types), cell.type_value) }
-                .unwrap_or((cell.value(self.types), Gates::NONE));
+        let (value, written) = unsafe {
+            gate::declared_parts(self.rt.store, self.types, cell.value(self.types), cell.type_value)
+        }
+        .unwrap_or((cell.value(self.types), Gates::NONE));
         let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
         let Some((place, own)) = place else { return Ok(cell) };
         // SAFETY: `place` is a node just built.
