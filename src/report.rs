@@ -136,9 +136,9 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::ArmsMakeAndBorrow => {
-            "make a value in every arm, or borrow in every arm: one arm of this `if`, or one line \
-             that gives this block its value, makes its value and another borrows one, so who \
-             owns it would be known only when it runs"
+            "make a value in every arm, or borrow in every arm: one arm of this `if` or `catch`, \
+             or one line that gives this block its value, makes its value and another borrows \
+             one, so who owns it would be known only when it runs"
                 .into()
         }
         ParseError::LineAfterValue => {
@@ -729,19 +729,39 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::FallibleUnread => {
             "this gives a value or an error, a `T!`, and nothing reads it: an error must be \
-             handled, passed on with `try`, as in `x := try f()`, or read with `if`, as in \
+             handled, passed on with `try`, as in `x := try f()`, handled on the spot with \
+             `catch`, as in `x := f() catch 0`, or read with `if`, as in \
              `r := f(), if r holds err ( … )`"
                 .into()
         }
         ParseError::FallibleNameUnread(name) => format!(
             "`{name}` holds a value or an error, a `T!`, and nothing reads it: an error must be \
-             handled, passed on with `try`, as in `x := try {name}`, or read with `if`, as in \
+             handled, passed on with `try`, as in `x := try {name}`, handled on the spot with \
+             `catch`, as in `x := {name} catch 0`, or read with `if`, as in \
              `if {name} holds err ( … )`"
         ),
         ParseError::FreeOfFallible => {
             "`free` throws away a value nobody wants, and a `T!` may hold an error, which must be \
-             handled: passed on with `try`, as in `x := try f()`, or read with `if`, as in \
+             handled: passed on with `try`, as in `x := try f()`, handled on the spot with \
+             `catch`, as in `x := f() catch 0`, or read with `if`, as in \
              `r := f(), if r holds err ( … )`"
+                .into()
+        }
+        ParseError::CatchNeedsFallible => {
+            "`catch` handles a value or an error, a `T!`, and the value on its left is none, so \
+             it has no error to handle"
+                .into()
+        }
+        ParseError::CatchInsideExpression => {
+            "`catch` takes the whole expression on its left, and this word takes the `T!` first, \
+             before `catch` could handle it; a `catch` over a `T!` inside a larger expression is \
+             not built yet: put the `catch` right after the `T!`, in brackets, as in \
+             `a + (half(b) catch 0)`"
+                .into()
+        }
+        ParseError::CatchArmGivesNothing => {
+            "a `catch` arm gives the value its `T!` would have given, or leaves, by a `return`, \
+             a raise or an `abort`, and on some path this one does neither"
                 .into()
         }
         ParseError::HoldsNeedsMember => {

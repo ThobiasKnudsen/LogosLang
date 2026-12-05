@@ -2088,6 +2088,19 @@ fn the_power_demo_prints_nine() {
 }
 
 #[test]
+fn importing_power_logos_sets_its_operator() {
+    let import = "import file «identities/power.logos»";
+    // The file's own demo prints `9` before the line that uses `^`.
+    for (tail, want) in [
+        ("x := i32 2, x ^ 3", "9\n8"),
+        ("g := fn (x := i32 ?) -> i32 ( x ^ 3 ), g.compile(), g(3)", "9\n27"),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{import}, {tail}"));
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{tail}: stderr: {stderr}");
+    }
+}
+
+#[test]
 fn the_power_demo_takes_floats_fractions_and_negative_exponents() {
     // The demo's own `^`, its last line swapped for each case.
     let demo = std::fs::read_to_string("identities/power.logos").unwrap();
@@ -11553,6 +11566,211 @@ fn a_name_whose_t_bang_nothing_reads_is_refused_where_it_is_declared() {
     }
     let src = format!("{half}, r := half(8), g := fn () -> i32 ( r.value ), print «{{g()}}»");
     assert_eq!(line(&src), "4", "{src}");
+}
+
+/// R140: `catch` handles the `T!` on its left on the spot: its value, or where it holds an error,
+/// what the arm on its right gives, landed in `T`, unless the arm leaves by a `return`, a raise or
+/// an `abort`. It builds its whole right side, so a bare arm runs to the end of its expression;
+/// a value the arm makes is the line's value, ended once. A bare `return` in the arm ends the
+/// result place on every path, as an `if` arm's does (R70, rule 2). On both tiers.
+#[test]
+fn catch_handles_a_t_bang_on_the_spot_with_its_arm() {
+    let big = "error.big := «a number is too big»";
+    let half =
+        "half := fn (n := i32 ?) -> i32! ( if n > 100 ( error.big «{n} is too big» ), n / 2 )";
+    for compile in ["", "g.compile(), "] {
+        for (g, call, want) in [
+            ("g := fn (n := i32 ?) -> i32 ( half(n) catch 0 - 1 )", "{g(300)} {g(8)}", "-1 4"),
+            (
+                "g := fn (n := i32 ?) -> i32 ( half(n) catch ( print «missed {n}», 7 ) )",
+                "{g(300)} {g(8)}",
+                "missed 300\n7 4",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32 ( x := half(n) catch ( return 0 - 1 ), x + 1 )",
+                "{g(300)} {g(8)}",
+                "-1 5",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32 ( half(n) catch ( if n > 1000 ( return 1 ), 2 ) )",
+                "{g(8)} {g(300)} {g(3000)}",
+                "4 2 1",
+            ),
+            ("g := fn (n := i32 ?) -> i32 ( r := half(n), r catch 3 )", "{g(300)} {g(8)}", "3 4"),
+            (
+                "g := fn (n := i32 ?) -> i32 ( half(half(n * 4) catch 400) catch 1 )",
+                "{g(300)} {g(8)}",
+                "1 8",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32 ( half(n) catch half(n / 3) catch 9 )",
+                "{g(300)} {g(900)} {g(8)}",
+                "50 9 4",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32 ( if half(n) catch (0) == 0 ( 1 ) else ( 2 ) )",
+                "{g(300)} {g(8)}",
+                "1 2",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32 ( s := mut i32 0, \
+                 for i in 0..4 ( s = s + (half(i * n) catch 1000) ), s )",
+                "{g(100)}",
+                "2050",
+            ),
+            (
+                "g := fn (n := i32 ?) -> i32! ( x := half(n) catch ( error.big «again» ), x + 1 )",
+                "{g(8).value} {g(300).err[0].message}",
+                "5 again",
+            ),
+            ("g := fn (x := f64 ?) -> i32 ( i32 lossy (x) catch 0 )", "{g(f64 7.5)}", "7"),
+        ] {
+            let src = format!("{big}, {half}, {g}, {compile}print «{call}»");
+            assert_eq!(line(&src), want, "{src}");
+        }
+    }
+    let src = format!(
+        "{big}, {half}, x := half(300) catch 0, y := half(8) catch 0, r := half(300), \
+         z := mut i32 0, z = r catch 7, print «{{x}} {{y}} {{z}} {{1 + (half(300) catch 9)}}», \
+         p := alloc 1 of i32 5 catch ( abort «out of memory» ), print «{{p@}}», \
+         half(300) catch 0"
+    );
+    assert_eq!(line(&src), "0 4 7 10\n5\n0", "{src}");
+    let (code, stdout, stderr) =
+        run_line(&format!("{big}, {half}, x := half(300) catch ( abort «stopped» ), print «x»"));
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(stderr.contains("run error: stopped"), "stderr: {stderr}");
+
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static pub fn () -> void ( print «freed {n}» ) ), \
+               error.no := «no», \
+               mk := fn (k := i32 ?) -> bag! ( if k > 5 ( error.no «big» ), bag(k) )";
+    for compile in ["", "g.compile(), "] {
+        let src = format!(
+            "{bag}, g := fn (k := i32 ?) -> i32 ( x := mk(k) catch bag(0), x.n ), {compile}\
+             print «{{g(1)}} {{g(9)}}»"
+        );
+        assert_eq!(line(&src), "freed 1\nfreed 0\n1 0", "{src}");
+    }
+    // A bare `return` in the arm ends the result place on every path, as in an `if` arm (R70).
+    for g in [
+        format!(
+            "{big}, {half}, g := fn (n := i32 ?) -> i32! ( return.value = 1, \
+             x := half(n) catch ( return ), return.value = x + 1, return )"
+        ),
+        format!(
+            "{bag}, g := fn (k := i32 ?) -> bag! ( return.value = bag(k), \
+             x := mk(k) catch ( return ), return.value = bag(x.n + 10), return )"
+        ),
+    ] {
+        let src = format!("{g}, print «{{g(1).value}}»");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}");
+        let second = src.match_indices("return.value = ").nth(1).expect("written twice").0;
+        let want = format!("1:{}: error: `return` is dead here", src[..second].chars().count() + 1);
+        assert!(stderr.contains(&want), "{src}\nstderr: {stderr}");
+    }
+    for (tail, want) in [
+        (
+            "x := mk(1) catch bag(0), y := mk(9) catch bag(7), print «{x.n} {y.n}»",
+            "1 7\nfreed 7\nfreed 1",
+        ),
+        ("a := bag(4), x := mk(9) catch (move a), print «{x.n}»", "4\nfreed 4"),
+        ("a := bag(4), x := mk(1) catch (move a), print «{x.n}»", "freed 4\n1\nfreed 1"),
+    ] {
+        let src = format!("{bag}, {tail}");
+        assert_eq!(line(&src), want, "{src}");
+    }
+}
+
+/// R140: `catch` is refused over a value that is no `T!`, after a word built before it that would
+/// take the `T!` as its operand, and with an arm that gives nothing or another type on some path.
+#[test]
+fn catch_is_refused_over_no_t_bang_and_with_an_arm_that_gives_no_t() {
+    let half = "half := fn (n := i32 ?) -> i32! ( n / 2 )";
+    let array = "import file «./identities/array.logos», a := array i32 [1, 2, 3]";
+    let no_t_bang =
+        "error: `catch` handles a value or an error, a `T!`, and the value on its left \
+                     is none, so it has no error to handle";
+    let inside = "error: `catch` takes the whole expression on its left, and this word takes the \
+                  `T!` first, before `catch` could handle it";
+    let nothing =
+        "error: a `catch` arm gives the value its `T!` would have given, or leaves, by a \
+                   `return`, a raise or an `abort`, and on some path this one does neither";
+    for (head, tail, mark, message) in [
+        (half, "x := i32 3 catch 0, x", "i32", no_t_bang),
+        (half, "x := 1 + half(8) catch 0, x", "+", inside),
+        (half, "x := half(8) catch ( print «x» ), x", "( print", nothing),
+        (
+            half,
+            "g := fn (k := i32 ?) -> i32 ( half(k) catch ( if k > 1 ( 1 ) ) ), 0",
+            "( if",
+            nothing,
+        ),
+        (half, "x := half(8) catch f64 2.5, x", "f64", "error: these types do not match"),
+        (half, "x := try half(8) catch 0, x", "catch", "error: `try` passes on the error"),
+        (array, "a[1] = 5 catch ( abort «out of range» ), print «x»", "5", no_t_bang),
+    ] {
+        let src = format!("{head}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}\nstderr: {stderr}");
+        let at = head.chars().count() + 2 + tail[..tail.find(mark).unwrap()].chars().count() + 1;
+        assert!(stderr.contains(&format!("1:{at}: {message}")), "{src}\nstderr: {stderr}");
+    }
+}
+
+/// R140 and R70: `catch`, sugar over `if`, makes its value in every arm or borrows it in every
+/// arm, as a used `if` does. An arm that makes a value beside a `T!` read through a name, which
+/// borrows, is refused at the `catch`, and so is an arm that borrows beside a kept `T!`, which
+/// makes; on both tiers. The long form of each is refused alike.
+#[test]
+fn catch_makes_its_value_in_every_arm_or_borrows_it_in_every_arm() {
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static pub fn () -> void ( print «freed {n}» ) ), \
+               error.no := «no», \
+               mk := fn (k := i32 ?) -> bag! ( if k > 5 ( error.no «big» ), bag(k) )";
+    let boxed = "box := type ( p := pub mut own @i32 ?, \
+                 free := static pub fn () -> void ( print «free {p@}», free p ) ), \
+                 error.no := «no», \
+                 mk := fn (k := i32 ?) -> box! ( if k > 5 ( error.no «big» ), \
+                 x := mut box ?, a := try alloc 1 of i32 k, x.p = move a, x )";
+    let message = "error: make a value in every arm, or borrow in every arm";
+    for (head, tail) in [
+        (bag, "r := mk(9), x := r catch bag(0), print «{x.n}»"),
+        (
+            bag,
+            "g := fn (k := i32 ?) -> i32 ( r := mk(k), x := r catch bag(0), x.n ), g.compile(), \
+             print «{g(9)}»",
+        ),
+        (
+            boxed,
+            "r := mk(9), x := r catch ( b := mut box ?, c := try alloc 1 of i32 7, \
+             b.p = move c, b ), print «{x.p@}»",
+        ),
+        (bag, "a := bag(2), x := mk(9) catch a, print «{x.n}»"),
+        (
+            bag,
+            "g := fn (k := i32 ?) -> i32 ( a := bag(2), x := mk(k) catch a, x.n ), g.compile(), \
+             print «{g(9)}»",
+        ),
+        (boxed, "a := mk(2) catch ( abort «no» ), x := mk(9) catch a, print «{x.p@}»"),
+    ] {
+        let src = format!("{head}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}\nstderr: {stderr}");
+        let at =
+            head.chars().count() + 2 + tail[..tail.rfind("catch").unwrap()].chars().count() + 1;
+        assert!(stderr.contains(&format!("1:{at}: {message}")), "{src}\nstderr: {stderr}");
+    }
+    for tail in [
+        "r := mk(9), x := if r holds err ( bag(0) ) else ( r.value ), print «{x.n}»",
+        "a := bag(2), x := if mk(9) holds err ( a ) else ( mk(9).value ), print «{x.n}»",
+    ] {
+        let src = format!("{bag}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}\nstderr: {stderr}");
+        assert!(stderr.contains(message), "{src}\nstderr: {stderr}");
+    }
 }
 
 /// R140: a function that gives `void!` holds `value` where its body ends and `err` where a raise
