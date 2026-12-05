@@ -6,17 +6,13 @@
 error.expected_parsed := «what follows `type` is not built yet»,
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
+error.offset_not_read := «a field that gives its own byte, `offset N`, is not read yet»,
 
 type = type (
     static_fields := pub array dyad,
     dynamic_fields := pub array dyad,
     size_bytes := pub u64,
     origin := pub type,
-
-    has := static fn (t := type, relation := type) -> bool ( ? ),
-    byte_of := static fn (t := type) -> u64 ( ? ),
-    align_of := static fn (t := type) -> u64 ( ? ),
-    check_slots := static fn (made := type) -> void! ( ? ),
 
     parse_rank := static pub f64 fn.parse_rank,
     associativity := static pub right,
@@ -36,16 +32,20 @@ type = type (
                 if f.type != lex «:=»
                     error.field_not_declaration «this line of a type body declares nothing: {f}»,
                 entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),
-                if has(f.rhs.type, static) (
-                    if has(f.rhs.type, mut) ( shared = false ),
+                if f.rhs is static (
+                    if f.rhs is mut ( shared = false ),
                     tape[0].static_fields.append(entry)
                 ) else (
-                    a := align_of(f.rhs.type),
-                    if not has(f.rhs.type, offset) (
+                    a := f.rhs.type.align_bytes,
+                    start := mut u64 0,
+                    if f.rhs is offset (
+                        error.offset_not_read «a field that gives its own byte is not read yet: {f}»
+                    ) else (
                         at = (at + a - 1) / a * a,
+                        start = at,
                         tape[1].dyads[k].rhs = offset at f.rhs
                     ),
-                    stop := byte_of(f.rhs.type) + f.rhs.type.size_bytes,
+                    stop := start + f.rhs.type.size_bytes,
                     if stop > end ( end = stop ),
                     if a > widest ( widest = a ),
                     at = stop,
@@ -53,7 +53,6 @@ type = type (
                 )
             ),
             tape[0].size_bytes = (end + widest - 1) / widest * widest,
-            check_slots(tape[0]),
             key = type_mint.contents_key(key, tape[1]),
             if shared (
                 found := type type_mint.kept(key),
