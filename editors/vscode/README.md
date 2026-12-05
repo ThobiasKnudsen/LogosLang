@@ -30,8 +30,8 @@ Inside `«…»`, a `{…}` is code again and gets the same groups; a `#` commen
 Bracket pair colorization is off for Logos (`colorizedBracketPairs` in `language-configuration.json`), since it would paint the brackets by depth over the purple.
 
 ```logos
-f := fn (a := mut i32 ?) -> i32 ( a + 1 ),   # f and a white, fn and i32 teal, mut coral
-print «{f(2).type} ok»                       # print blue, the quote marks and braces purple, ok green
+f := fn (a := mut i32) -> i32 ( a + 1 ),   # f and a white, fn and i32 teal, mut coral
+print «{f(2).type} ok»                     # print blue, the quote marks and braces purple, ok green
 ```
 
 ## Change a color
