@@ -54,19 +54,9 @@ unsafe fn choose(_: &mut Store, types: &Core, key: &[DyadPtr]) -> Option<mint::M
 }
 
 /// The place an `=` at the center of `tape` writes, read before its right side: the nearest node
-/// to its left, a word there not built yet built first, and removed. The write is checked against
-/// the gates that grant it here, since whether a place may be written needs nothing from the right
-/// side.
-pub(crate) fn read_target(
-    p: &mut crate::parse::Parser,
-    tape: &mut crate::parse::ParsingTape,
-) -> Result<crate::parse::Cell, ParseError> {
-    let target = read_place(p, tape)?;
-    p.check_write(&target)?;
-    Ok(target)
-}
-
-/// As [`read_target`], unchecked.
+/// to its left, a word there not built yet built first, and removed. The gates that grant the
+/// write are checked by the caller ([`crate::parse::Parser::check_write`]), since whether a place
+/// may be written needs nothing from the right side.
 fn read_place(
     p: &mut crate::parse::Parser,
     tape: &mut crate::parse::ParsingTape,
@@ -151,16 +141,32 @@ fn construct(
     id: DyadPtr,
     tape: &mut crate::parse::ParsingTape,
 ) -> Result<crate::parse::Constructed, ParseError> {
-    let types = p.types();
     let place = read_place(p, tape)?;
     if writes_in_place(p, &place) {
         return construct_in_place(p, place, tape);
     }
-    p.check_write(&place)?;
+    // A wait for the run met past the place carries it: its line writes it when it runs.
+    write_into(p, id, tape, &place).map_err(|e| e.written_into(&place))
+}
+
+/// `=` over `place`, read by [`read_place`].
+fn write_into(
+    p: &mut crate::parse::Parser,
+    id: DyadPtr,
+    tape: &mut crate::parse::ParsingTape,
+    place: &crate::parse::Cell,
+) -> Result<crate::parse::Constructed, ParseError> {
+    let types = p.types();
+    p.check_write(place)?;
+    p.write_waits(place)?;
     let target = place.value(types);
     let value = p.parse_expression_cell()?;
     let as_value = value.as_value;
-    let value = p.held_type_or(value.value(types));
+    let value = value.value(types);
+    // A right side that ends in a line held for the run gives a `dyad`, as a landing does.
+    // SAFETY: `value` is a reduced dyad just parsed.
+    unsafe { super::waiting::lands_in(types, value, types.dyad_) };
+    let value = p.held_type_or(value);
     // SAFETY: `target` and `value` are reduced dyads from the store.
     let value = unsafe { p.land_in_run_type(target, value) }?;
     // SAFETY: `target` is the reduced dyad of the cell to the left.
@@ -214,8 +220,8 @@ fn construct(
         }
         p.note_receiver_write(target);
     }
-    p.note_write(node, &place);
-    p.note_place_write(&place);
+    p.note_write(node, place);
+    p.note_place_write(place);
     tape.place(node);
     Ok(crate::parse::Constructed::Placed)
 }
@@ -235,7 +241,7 @@ unsafe fn displace(store: &mut Store, types: &Core, node: DyadPtr, free: DyadPtr
 /// A literal right side commits to the target's type; a non-literal one must
 /// already be it. Shared with the declaration's first write, so a name's first write and
 /// every later one over a place of one type are nodes of one mint. The gates were checked
-/// where `=` read its place ([`read_target`]); a declaration's first write has none to meet.
+/// where `=` read its place ([`write_into`]); a declaration's first write has none to meet.
 /// `as_value` is [`crate::parse::Cell::as_value`] of the right side, which a tape cell keeps.
 pub(super) fn build_store(
     store: &mut Store,
@@ -283,7 +289,7 @@ pub(super) fn build_store(
             return Err(ParseError::ArmsDiffer);
         }
         // SAFETY: `lhs_d` is a tape cell read, `rhs` a reduced dyad.
-        return Ok(unsafe { super::tape::build_write(store, types, lhs_d, rhs, as_value) });
+        return unsafe { super::tape::build_write(store, types, lhs_d, rhs, as_value) };
     }
     if lhs_ty == types.hashmap.get {
         // SAFETY: `lhs_d` is a get node, `rhs` a reduced dyad.
