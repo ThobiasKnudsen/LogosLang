@@ -65,7 +65,7 @@ pub(crate) const TAG_LINE: &str = "tag";
 pub(crate) const MOST_MEMBERS: usize = (u64::MAX >> (64 - 8 * TAG_BYTES)) as usize;
 
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
-    let record = meta::record(cx.store, meta::TYPEREC_TAG, meta::prec::READER);
+    let record = meta::value_type_record(cx.store, meta::TYPEREC_TAG);
     let union = cx.store.alloc_head(cx.type_, record);
     cx.declare("union", union);
     cx.metas.insert(union, |p, _id, tape| p.construct_union(tape));

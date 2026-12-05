@@ -36,6 +36,8 @@ pub enum RunError {
     Output(Box<String>),
     /// `abort «…»` ran; its quote's text.
     Aborted(Box<String>),
+    /// A `?` written in place of code was reached; where it is written.
+    Unwritten(Box<String>),
     /// A raise ran where nothing takes its error: the category as it is declared, `error.X`,
     /// and the message.
     Raised(Box<(String, String)>),
@@ -58,6 +60,8 @@ pub enum RunError {
     CellNotANode,
     /// `insert` of a null fragment.
     NoFragment,
+    /// `==` or `!=` between a type and a piece of tape of other than one node; how many it holds.
+    NotOneNode(usize),
     /// `tape.construct` over a tape no running constructor was handed.
     ConstructOffPass,
     /// `tape.construct` from a node at or left of the parse's own; the `from` given.
@@ -468,6 +472,10 @@ pub struct Runtime<'a> {
     stood: Vec<DyadPtr>,
     /// The brackets whose lines a refusal waits on, until a reader takes them as data.
     unread_lines: Vec<DyadPtr>,
+    /// The lines that are `?` alone of brackets a reader may yet take as data, each the bracket's
+    /// block, the line's index there and the `?` it was written as: code not written yet until
+    /// a reader takes the bracket's lines as data, which makes each the value `?` again.
+    unwritten_lines: Vec<(DyadPtr, usize, DyadPtr)>,
     /// Set while an `alloc` that got no memory makes its error, whose hop needs memory too: an
     /// `alloc` that gets none then stops the run.
     refusing_alloc: bool,
@@ -520,6 +528,9 @@ pub(crate) struct Host {
     /// The place in `type_mint` a type body a Logos parse is handed reaches by its contents from a
     /// place the parse gives; stand-in for #668.
     pub(crate) contents_key: unsafe fn(*mut (), u64, DyadPtr) -> Result<u64, RunError>,
+    /// The new type a Logos parse's stamp `tape[0].type = type` makes over the type body it is
+    /// handed, as the seed builds that body; stand-in for #602.
+    pub(crate) body_type: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -550,6 +561,7 @@ impl<'a> Runtime<'a> {
             line_values: Vec::new(),
             stood: Vec::new(),
             unread_lines: Vec::new(),
+            unwritten_lines: Vec::new(),
             refusing_alloc: false,
             ctx: Context::new(),
         }
@@ -577,9 +589,35 @@ impl<'a> Runtime<'a> {
         self.unread_lines.push(bracket);
     }
 
-    /// A reader took the lines of `bracket` as data.
+    /// A reader took the lines of `bracket` as data, so a line of it that is `?` alone is the
+    /// value `?` (›`undefined`, `?`, `@void` and `native`‹ [[R135]]).
     pub(crate) fn note_lines_read(&mut self, bracket: DyadPtr) {
         self.unread_lines.retain(|&b| b != bracket);
+        self.unwritten_lines.retain(|&(scope, at, written)| {
+            if scope != bracket {
+                return true;
+            }
+            // SAFETY: `scope` is the bracket's block, which holds a line at `at`.
+            unsafe {
+                crate::identities::scope::set_item(scope, at, written);
+                crate::identities::scope::forget_flow(scope);
+            }
+            false
+        });
+    }
+
+    /// Line `at` of `scope`, a bracket's block, is `?` alone, `written`, and stands as code not
+    /// written yet unless a reader takes the bracket's lines as data.
+    pub(crate) fn hold_unwritten(&mut self, scope: DyadPtr, at: usize, written: DyadPtr) {
+        self.unwritten_lines.push((scope, at, written));
+    }
+
+    /// Whether line `at` of `scope`, held by [`Self::hold_unwritten`], is still code: no reader
+    /// took its bracket's lines as data. Nothing waits on it after.
+    pub(crate) fn take_unwritten(&mut self, scope: DyadPtr, at: usize) -> bool {
+        let before = self.unwritten_lines.len();
+        self.unwritten_lines.retain(|&(s, a, _)| (s, a) != (scope, at));
+        self.unwritten_lines.len() != before
     }
 
     /// Whether no reader took the lines of `bracket`, held back by [`Self::hold_back_lines`];
@@ -714,6 +752,18 @@ impl<'a> Runtime<'a> {
         (host.lex_on)(host.parser, tape, k).map_err(|e| RunError::Parse(Box::new(e)))
     }
 
+    /// [`Runtime::reach`] past every cell: `tape` lexed on to its boundary, so a read of it whole
+    /// sees no frontier.
+    ///
+    /// # Safety
+    /// `tape` must be a live `ParsingTape`.
+    pub(crate) unsafe fn reach_boundary(
+        &mut self,
+        tape: *mut crate::parse::ParsingTape,
+    ) -> Result<(), RunError> {
+        self.reach(tape, isize::MAX)
+    }
+
     /// What the cell `k` of `tape` stands for, read by the parser running the pass as `read`
     /// says, when `tape` is the one the running constructor was handed; `None` for any other.
     ///
@@ -798,6 +848,19 @@ impl<'a> Runtime<'a> {
         };
         // SAFETY: as `mint_held`.
         (host.contents_key)(host.parser, at, body)
+    }
+
+    /// The new type the stamp `tape[0].type = type` makes over the type body `body`, built by the
+    /// parser running the pass.
+    ///
+    /// # Safety
+    /// `body` must be a dyad from the store.
+    pub(crate) unsafe fn body_type(&mut self, body: DyadPtr) -> Result<DyadPtr, RunError> {
+        let Some(host) = self.lexer.and_then(|l| l.host) else {
+            return Err(RunError::NoParser);
+        };
+        // SAFETY: as `mint_held`.
+        (host.body_type)(host.parser, body)
     }
 
     /// Parse `node`, a line that waits for the run, through the parser running the pass.

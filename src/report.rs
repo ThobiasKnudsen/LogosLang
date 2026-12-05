@@ -14,12 +14,71 @@ use crate::run::RunError;
 /// bytes; any offset is safe (past the end clamps, inside a multibyte character
 /// counts that character).
 pub fn line_col(source: &str, offset: usize) -> (usize, usize) {
+    let found = line_col_from(source, Mark::START, offset);
+    (found.line, found.col)
+}
+
+/// Byte `offset` of a text and its `line` and `col`, as [`line_col`] gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    pub offset: usize,
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Mark {
+    pub const START: Mark = Mark { offset: 0, line: 1, col: 1 };
+}
+
+/// [`line_col`] of `offset`, counted on from `from`, a mark in `source` found before: a reader
+/// that asks for its places in order reads each byte once (›Reading a program takes time in step
+/// with its size; no walk runs once per path‹ [[R170]]). A mark past `offset` counts from the start.
+pub fn line_col_from(source: &str, from: Mark, offset: usize) -> Mark {
     let offset = offset.min(source.len());
-    let before = &source.as_bytes()[..offset];
-    let line = 1 + before.iter().filter(|&&b| b == b'\n').count();
-    let line_start = before.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    let col = 1 + String::from_utf8_lossy(&before[line_start..]).chars().count();
-    (line, col)
+    let from = if from.offset <= offset { from } else { Mark::START };
+    let between = &source.as_bytes()[from.offset..offset];
+    // A character is counted at its first byte, so a count may stop or resume inside one.
+    let chars = |bytes: &[u8]| bytes.iter().filter(|&&b| b & 0xC0 != 0x80).count();
+    match between.iter().rposition(|&b| b == b'\n') {
+        Some(last) => Mark {
+            offset,
+            line: from.line + between.iter().filter(|&&b| b == b'\n').count(),
+            col: 1 + chars(&between[last + 1..]),
+        },
+        None => Mark { offset, line: from.line, col: from.col + chars(between) },
+    }
+}
+
+/// Where the first byte of a text being read was written, as a report names a place: the file,
+/// `None` for the command line, and the line and column there. A held copy of a body or a line
+/// is read from a text of its own, which starts where the author wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub file: Option<String>,
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Origin {
+    /// A text read from its start: a file's, or the command line's.
+    pub fn start(file: Option<String>) -> Self {
+        Origin { file, line: 1, col: 1 }
+    }
+
+    /// Where `place`, a mark in the text this is the origin of, was written.
+    pub fn at(&self, place: Mark) -> Origin {
+        let Mark { line, col, .. } = place;
+        let col = if line == 1 { self.col + col - 1 } else { col };
+        Origin { file: self.file.clone(), line: self.line + line - 1, col }
+    }
+
+    /// `file:line:col`, or `line:col` on the command line.
+    pub fn place(&self) -> String {
+        match &self.file {
+            Some(file) => format!("{file}:{}:{}", self.line, self.col),
+            None => format!("{}:{}", self.line, self.col),
+        }
+    }
 }
 
 /// `file:line:col: error: message`, the source line, and a caret under the
@@ -77,9 +136,9 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::ArmsMakeAndBorrow => {
-            "make a value in every arm, or borrow in every arm: one arm of this `if`, or one line \
-             that gives this block its value, makes its value and another borrows one, so who \
-             owns it would be known only when it runs"
+            "make a value in every arm, or borrow in every arm: one arm of this `if` or `catch`, \
+             or one line that gives this block its value, makes its value and another borrows \
+             one, so who owns it would be known only when it runs"
                 .into()
         }
         ParseError::LineAfterValue => {
@@ -106,6 +165,15 @@ pub fn parse_message(e: &ParseError) -> String {
             "this gives a value, and a `defer` gives none: it runs as its scope ends, and nothing \
              takes a value there; a value nobody wants is thrown away with `free`, as in \
              `defer free (f())`"
+                .into()
+        }
+        ParseError::ReachesUnwritten(place) => format!(
+            "this may reach the `?` at {place}, which stands in place of code not written yet, \
+             so it cannot run until that code is written"
+        ),
+        ParseError::UnwrittenValue => {
+            "only a `?` written in place of code gives this value, so its type is known only once \
+             that code is written"
                 .into()
         }
         ParseError::HeldGivenUnmoved => {
@@ -783,8 +851,18 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("the field `{name}` of this `type` holds a list of nodes, so it is an `array dyad`")
         }
         ParseError::TypeFieldWritten(name) => format!(
-            "a parse does not write `{name}`: the seed fills it from the type's contents, and \
-             checks no value written there"
+            "a parse does not write `{name}`: the seed checks no node written there against the \
+             type it lays out"
+        ),
+        ParseError::TypeFieldDiffers(d) => format!(
+            "this type is refused: its parse writes {} into `{}`, where the seed's layout of its \
+             fields gives {}",
+            d.written, d.name, d.laid
+        ),
+        ParseError::SlotInHandedBody(kind) => format!(
+            "the slot `{}` is declared in a body a parse is handed, where the seed builds no slot \
+             yet: only a `type ( … )` the seed reads itself declares one",
+            kind.spelling()
         ),
     }
 }
@@ -845,6 +923,9 @@ pub fn run_message(e: &RunError) -> String {
         RunError::NotText => "`lex` takes a string".into(),
         RunError::Output(why) => format!("print could not write to stdout: {why}"),
         RunError::Aborted(message) => message.to_string(),
+        RunError::Unwritten(place) => {
+            format!("the `?` at {place} is reached, and the code there is not written yet")
+        }
         RunError::Raised(raised) => format!("{}: {}", raised.0, raised.1),
         RunError::NoTape => "there is no tape behind this receiver".into(),
         RunError::OffTape => "this index is off the tape".into(),
@@ -872,6 +953,10 @@ pub fn run_message(e: &RunError) -> String {
                 .into()
         }
         RunError::NoFragment => "insert takes a tape fragment".into(),
+        RunError::NotOneNode(n) => format!(
+            "a type is compared with a piece of tape of one node, the identity it names; this \
+             piece holds {n}"
+        ),
         RunError::ConstructOffPass => "`tape.construct` builds nodes only on the tape a running \
                                        parse was handed, never on a `lex «…»` fragment"
             .into(),
@@ -1006,6 +1091,10 @@ pub fn compile_message(e: &CompileError) -> String {
                 work_stack()
             )
         }
+        CompileError::Unwritten(place) => format!(
+            "this function may reach the `?` at {place}, which stands in place of code not \
+             written yet, so it cannot be built until that code is written"
+        ),
     }
 }
 
@@ -1029,6 +1118,20 @@ mod tests {
         let src = "x := «a»\nzz";
         let off = src.find("»").unwrap();
         assert_eq!(line_col(src, off), (1, 8));
+        assert_eq!(line_col(src, src.find('«').unwrap() + 1), (1, 7));
+    }
+
+    #[test]
+    fn a_place_counted_on_from_any_mark_is_the_place_counted_from_the_start() {
+        let src = "x := «a»\nyy «b», ? \n\n ?«»";
+        for from in 0..=src.len() {
+            let mark = line_col_from(src, Mark::START, from);
+            for offset in 0..=src.len() + 1 {
+                let (line, col) = line_col(src, offset);
+                let found = line_col_from(src, mark, offset);
+                assert_eq!((found.line, found.col), (line, col), "from {from} to {offset}");
+            }
+        }
     }
 
     #[test]

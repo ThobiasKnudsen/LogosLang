@@ -88,6 +88,7 @@ pub(crate) mod type_mint;
 #[path = "type.rs"]
 mod type_mod;
 pub(crate) mod union;
+pub(crate) mod unwritten;
 mod value_type;
 pub(crate) mod waiting;
 #[path = "while.rs"]
@@ -230,6 +231,7 @@ pub struct Core {
     pub here: here::HereIds,
     pub dyad_place: dyad_place::DyadPlaceIds,
     pub waiting: waiting::WaitingIds,
+    pub unwritten: unwritten::UnwrittenIds,
     pub ran: ran::RanIds,
     /// The identity of the cell a `[` lands, as `scope` is a `(`'s.
     pub square_brackets: DyadPtr,
@@ -500,6 +502,7 @@ impl Core {
         let here = here::register(&mut cx, &callables);
         let dyad_place = dyad_place::register(&mut cx, &callables);
         let waiting = waiting::register(&mut cx, &callables);
+        let unwritten = unwritten::register(&mut cx, &callables);
         let ran = ran::register(&mut cx, &callables);
         // Last: the `binding` type's fields are `@dyad` places, so it waits for `dyad` and `@`.
         binding::register_type(
@@ -655,6 +658,7 @@ impl Core {
             here,
             dyad_place,
             waiting,
+            unwritten,
             ran,
             square_brackets,
             callable_: callables.callable,
@@ -1040,9 +1044,10 @@ pub(crate) unsafe fn resolve_binary(
 /// converted exactly, a value whose type lies inside `ty` under the conversion node a written
 /// `ty (value)` builds, and a number of a type gated `lossy` into a number type `ty` with loss;
 /// anything else is refused where it is written. An `if` lands each arm,
-/// so arms of two types meet in `ty`, and a block its last line. A type no place can have takes
-/// the value as it stands. DESIGN ›A type's `parse` decides what converts into it; unwritten, a
-/// value converts only into a type that holds it exactly‹, ›`if` reads its own right side‹.
+/// so arms of two types meet in `ty`, and a block its last line; a `?` written in place of code
+/// gives a value of `ty`. A type no place can have takes the value as it stands. DESIGN ›A type's
+/// `parse` decides what converts into it; unwritten, a value converts only into a type that holds
+/// it exactly‹, ›`if` reads its own right side‹.
 ///
 /// # Safety
 /// `value` must be a reduced dyad and `ty` null or a type node, both from the store.
@@ -1146,10 +1151,15 @@ unsafe fn land_with(
         return Ok(value);
     };
     match read::value_type(types, value) {
-        Ok(_) | Err(ParseError::ArmsDiffer) => {}
+        Ok(_) | Err(ParseError::ArmsDiffer | ParseError::UnwrittenValue) => {}
         Err(e) => return Err(e),
     }
     let mut landed = value;
+    // The place says the type a `?` written in place of code gives; a `dyad` place takes the
+    // value's own type, which nothing says yet.
+    if place != read::Read::Container(types.dyad_) {
+        flow::land_unwritten(types, &mut landed, ty);
+    }
     flow::rewrite_given(types, &mut landed, &mut |leaf| {
         land_leaf(store, types, leaf, ty, place, how)
     })?;
@@ -1566,13 +1576,25 @@ pub(crate) unsafe fn commit_call_args(
             read::value_type(types, *arg)?;
         } else if let Some(into) = tape::build_cell_into(store, types, *arg, pty) {
             *arg = into;
-        } else if drop_model::param_holds(types, callee, i) && !is_receiver(callee, i) {
-            *arg = land_held(store, types, *arg, pty, dyad_place::Holder::Call)?;
         } else {
-            *arg = land(store, types, *arg, pty)?;
+            *arg = land_held(store, types, *arg, pty, param_holder(types, callee, i))?;
         }
     }
     Ok(())
+}
+
+/// Who ends what parameter `i` of the `fn` `callee` takes: the call, for a parameter that is
+/// neither `mut` nor its receiver; nobody for any other (›Holding is decided at the binding site,
+/// parameters included‹ [[R61]]).
+///
+/// # Safety
+/// `callee` must be a dyad from the store, a `fn` node's input a record.
+pub(crate) unsafe fn param_holder(types: &Core, callee: DyadPtr, i: usize) -> dyad_place::Holder {
+    if drop_model::param_holds(types, callee, i) && !is_receiver(callee, i) {
+        dyad_place::Holder::Call
+    } else {
+        dyad_place::Holder::Nobody
+    }
 }
 
 /// Whether parameter `i` of the `fn` `callee` is its receiver: the value a `static` function is

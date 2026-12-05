@@ -98,6 +98,9 @@ pub struct TapeIds {
     /// `[tape, k, op]`: the identity the cell names, read through its binding.
     pub cell_identity: DyadPtr,
     pub cell_identity_leaf: DyadPtr,
+    /// `==`'s and `!=`'s leaves between a type and a one-node piece of tape, by `[equal]` and
+    /// `[piece on the left]`.
+    pub identity_cmp: [[DyadPtr; 2]; 2],
 }
 
 /// The members are declared in the type's own scope, where `.` resolves them, each `pub`, since
@@ -172,6 +175,11 @@ pub(super) fn register(
     let (bracket_arg, bracket_arg_leaf) = read(cx, &["bracket"], run_bracket_arg);
     let (cell_into, cell_into_leaf) = read(cx, &["tape", "k", "i", "type"], run_cell_into);
     let (cell_identity, cell_identity_leaf) = read(cx, &["tape", "k"], run_cell_identity);
+    let identity_cmp = [
+        [run_identity_cmp::<false, false> as crate::run::RunFn, run_identity_cmp::<false, true>],
+        [run_identity_cmp::<true, false>, run_identity_cmp::<true, true>],
+    ]
+    .map(|runs| runs.map(|run| callable::mint_native(cx.store, cs.callable, run, cs.seed_native)));
     cx.lower.insert(bracket_arg, lower_bracket_arg);
     for id in [slot, cell_dyad_at, cell_value, cell_number, cell_node, cell_into] {
         cx.placings.insert(id, place_line);
@@ -241,6 +249,7 @@ pub(super) fn register(
         cell_into_leaf,
         cell_identity,
         cell_identity_leaf,
+        identity_cmp,
     }
 }
 
@@ -663,8 +672,20 @@ pub(crate) unsafe fn build_flag_write(
     act(store, types.tape.flag_write, types.tape.flag_write_leaf, &[recv, k, flag])
 }
 
-/// `insert` takes a tape: a `lex «…»` node as it stands, or a `parsing_tape` place by
-/// its address; anything else is the checked error.
+/// A piece of tape as an operation over one takes it, read at run by [`fragment_of`]: a
+/// `lex «…»` node as it stands, else a `parsing_tape` value by its address; `None` for anything
+/// else.
+///
+/// # Safety
+/// `operand` must be a reduced dyad from the store.
+pub(crate) unsafe fn piece(store: &mut Store, types: &Core, operand: DyadPtr) -> Option<DyadPtr> {
+    if super::lex::is_fragment(types, operand) {
+        return Some(operand);
+    }
+    receiver_addr(store, types, types.through(operand))
+}
+
+/// `insert` takes a tape, as [`piece`] builds it; anything else is the checked error.
 ///
 /// # Safety
 /// `args` must be reduced dyads from the store.
@@ -682,12 +703,7 @@ pub(crate) unsafe fn build_member(
             return Err(ParseError::CtorArity);
         };
         let k = index(store, types, k)?;
-        let cells = if super::lex::is_fragment(types, cells) {
-            cells
-        } else {
-            let d = types.through(cells);
-            receiver_addr(store, types, d).ok_or(ParseError::InsertTakesTape)?
-        };
+        let cells = piece(store, types, cells).ok_or(ParseError::InsertTakesTape)?;
         return Ok(act(store, op, leaf, &[recv, k, cells]));
     }
     if op == ids.construct {
@@ -795,7 +811,8 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
 
 /// The cell takes the new node `this::fresh_node` makes of the type, a value of it, so a new node
 /// of `type` is a type held as a value (›`?` is one value, the unknown; `key := T` declares
-/// without a value, and `key := T ?` is refused‹ [[R103]]).
+/// without a value, and `key := T ?` is refused‹ [[R103]]). A new node of `type` over a type body
+/// is the type the seed builds of that body, beside the one the parse builds; stand-in for #602.
 fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a stamp node from `build_stamp`; its type operand gives a type node or
     // null.
@@ -804,8 +821,11 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let (tape, k) = tape_at(rt, ops)?;
         let ty = rt.run(*ops.add(2))? as DyadPtr;
         let types: *const Core = rt.types();
-        let Some(fresh) = super::this::fresh_node(rt.store(), &*types, ty) else {
-            return Err(RunError::StampNotANodeType);
+        let body = if ty == (*types).type_ { body_right_of(rt, tape, k)? } else { None };
+        let fresh = match body {
+            Some(body) => rt.body_type(body)?,
+            None => super::this::fresh_node(rt.store(), &*types, ty)
+                .ok_or(RunError::StampNotANodeType)?,
         };
         if !(*tape).set_dyad(k, fresh, dyad::ty(fresh) == (*types).type_) {
             return Err(RunError::OffTape);
@@ -813,6 +833,24 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         rt.restamp(fresh);
         Ok(0)
     }
+}
+
+/// The type body right of the cell `k`, read as `tape[k + 1]` reads it, the tape lexed on to it
+/// first: the scope a bracket gives, built; `None` for anything else.
+///
+/// # Safety
+/// `tape` must be a live `ParsingTape`.
+unsafe fn body_right_of(
+    rt: &mut Runtime,
+    tape: *mut ParsingTape,
+    k: isize,
+) -> Result<Option<DyadPtr>, RunError> {
+    rt.reach(tape, k + 1)?;
+    let Some(cell) = (*tape).in_reach(k + 1).filter(|c| c.constructed) else {
+        return Ok(None);
+    };
+    let body = rt.through(cell.node());
+    Ok((dyad::ty(body) == rt.types().scope).then_some(body))
 }
 
 fn run_flag_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
@@ -852,18 +890,54 @@ fn run_insert(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
-        let arg = *ops.add(2);
-        let frag = if super::lex::is_fragment(rt.types(), arg) {
-            rt.run(arg)? as *mut ParsingTape
-        } else {
-            tape_of(rt, arg)?
-        };
-        if frag.is_null() {
-            return Err(RunError::NoFragment);
-        }
-        let cells = (*frag).cells();
+        let cells = (*fragment_of(rt, *ops.add(2))?).cells();
         (*tape).splice(k, cells);
         Ok(0)
+    }
+}
+
+/// The piece of tape `arg` runs to: the handle a `lex «…»` node gives, else the one at the address
+/// it gives. Read whole, the tape the running parse was handed holds every cell up to its boundary,
+/// however far it was read before (›A `tape[k]` read past the lexed frontier lexes on demand for
+/// every constructor‹ [[R231]]).
+///
+/// # Safety
+/// `arg` must be what [`piece`] built.
+unsafe fn fragment_of(rt: &mut Runtime, arg: DyadPtr) -> Result<*mut ParsingTape, RunError> {
+    let frag = if super::lex::is_fragment(rt.types(), arg) {
+        rt.run(arg)? as *mut ParsingTape
+    } else {
+        tape_of(rt, arg)?
+    };
+    if frag.is_null() {
+        return Err(RunError::NoFragment);
+    }
+    rt.reach_boundary(frag)?;
+    Ok(frag)
+}
+
+/// A type against a piece of tape of one node, the identity that node names (›What `lex` returns:
+/// a `parsing_tape` fragment‹ [[R242]]); a piece of any other length is refused.
+fn run_identity_cmp<const EQUAL: bool, const PIECE_LEFT: bool>(
+    rt: &mut Runtime,
+    node: DyadPtr,
+) -> Result<i64, RunError> {
+    // SAFETY: `node` is `==`'s or `!=`'s node over a type and a `parsing_tape`, its two sides
+    // reduced dyads; a type side gives a type node's address.
+    unsafe {
+        let ops = dyad::value(node) as *const DyadPtr;
+        let (cells, ty) = if PIECE_LEFT {
+            let cells = (*fragment_of(rt, *ops)?).cells();
+            (cells, rt.run(*ops.add(1))?)
+        } else {
+            let ty = rt.run(*ops)?;
+            ((*fragment_of(rt, *ops.add(1))?).cells(), ty)
+        };
+        let ty = ty as usize as DyadPtr;
+        let [cell] = cells[..] else {
+            return Err(RunError::NotOneNode(cells.len()));
+        };
+        Ok(i64::from(dyad::types_read_the_same(rt.through(cell.node()), ty) == EQUAL))
     }
 }
 
@@ -875,12 +949,38 @@ fn run_remove(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         if (*tape).in_reach(k).is_none() {
             return Ok(0);
         }
-        // A bracket taken off the tape never runs, so its lines are no scope's.
+        let built = cell_on(rt, tape, 0).node();
+        // A bracket the parse's node runs keeps its lines as code; one it holds as data, or
+        // throws away, never runs them as a scope's.
         if let Some(cell) = (*tape).remove(k) {
-            rt.note_lines_read(cell.node());
+            if !runs_taken(rt, built, cell.node()) {
+                rt.note_lines_read(cell.node());
+            }
         }
         Ok(0)
     }
+}
+
+/// Whether `built`, the node at `tape[0]`, runs `taken`, a cell its parse takes off the tape:
+/// `taken` is that node, or the value of a field of it whose type takes a value (›A field is
+/// filled at run, per evaluation; its type decides how the operand is used‹ [[R193]]).
+///
+/// # Safety
+/// `built` and `taken` must be dyads from the store.
+unsafe fn runs_taken(rt: &Runtime, built: DyadPtr, taken: DyadPtr) -> bool {
+    if built == taken {
+        return true;
+    }
+    let ty = dyad::ty(built);
+    if rt.fresh_this() != Some(built) || !meta::is_record_type(ty) {
+        return false;
+    }
+    let slots = dyad::value(built) as *const DyadPtr;
+    let types = rt.types();
+    super::array::items(meta::record_fields_of(ty)).iter().enumerate().any(|(i, &field)| {
+        slots.add(i).read_unaligned() == taken
+            && super::this::reads_whole(types, super::hole::type_in(field))
+    })
 }
 
 fn run_recenter(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

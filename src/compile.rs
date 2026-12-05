@@ -105,6 +105,8 @@ pub enum CompileError {
     Cranelift(String),
     /// A body nested deeper than the compiling thread's stack holds.
     TooDeep,
+    /// A body that may reach a `?` written in place of code; where that `?` is written.
+    Unwritten(Box<String>),
 }
 
 /// One thing being lowered that ends values when a `return` or a fault leaves through it, read
@@ -1638,7 +1640,8 @@ unsafe fn install(fn_node: DyadPtr, entry: usize) {
 
 /// The shared work of [`compile_fn`] and [`compile_into`]: the body's machine
 /// code, nothing minted or installed; `None` for a `native`, whose machine code is its
-/// body (›`undefined`, `?`, `@void` and `native`‹ [[R135]]).
+/// body. A compile is a build, so a body that may reach a `?` written in place of code
+/// is refused (›`undefined`, `?`, `@void` and `native`‹ [[R135]]).
 ///
 /// # Safety
 /// As [`compile_fn`].
@@ -1647,6 +1650,11 @@ unsafe fn compile_fn_body(
     types: &Core,
     fn_node: DyadPtr,
 ) -> Result<Option<Artifact>, CompileError> {
+    let unknown = crate::parse::fn_unknown(types, fn_node);
+    if !unknown.is_null() {
+        let place = crate::identities::unwritten::place_of(unknown);
+        return Err(CompileError::Unwritten(Box::new(place)));
+    }
     let fields = dyad::value(fn_node) as *const DyadPtr;
     let body = *fields.add(FN_BODY);
     if body.is_null() {

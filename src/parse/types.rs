@@ -560,14 +560,22 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        // With nothing to its right `union` stands as itself, as every word that reads its right
-        // side does.
-        if !self.finds_right_side(tape) {
-            return Ok(Constructed::Decline);
-        }
-        if !self.at_open() {
-            return Err(ParseError::UnionNeedsMembers);
-        }
+        // `union` is a word of the one rank whose `( … )` is its own (›Every identity has a
+        // `parse_rank`, and `(` works in two steps‹ [[R259]]); with nothing it takes to its right
+        // it stands as itself.
+        let Some(members) = self.own_bracket(tape) else {
+            return match self.type_operand(tape, 1)? {
+                Some(other) => Err(self.fail_at(other.start, ParseError::UnionNeedsMembers)),
+                None => Ok(Constructed::Decline),
+            };
+        };
+        let node = self.read_own_bracket(tape, members, |p| p.union_body())?;
+        tape.place(node);
+        Ok(Constructed::Placed)
+    }
+
+    /// The union a `( members )` read from its opener at the frontier makes.
+    fn union_body(&mut self) -> Result<DyadPtr, ParseError> {
         let own_name = self.name_given(&[self.types.type_, self.types.union.union]);
         let opened_at = self.cx.pos;
         self.expect_open()?;
@@ -604,14 +612,12 @@ impl<'a> Parser<'a> {
             return Err(self.fail_at(opened_at, e));
         }
         // SAFETY: the lines are holes just built with their bindings, their types type nodes.
-        let node = unsafe {
+        unsafe {
             self.check_members(&lines[1..], &bindings[1..])
                 .map_err(|e| self.fail_at(opened_at, e))?;
             let mint = self.mint_union(scope, body, &lines, &bindings)?;
-            self.named_type(own_name, mint, std::ptr::null_mut())?
-        };
-        tape.place(node);
-        Ok(Constructed::Placed)
+            self.named_type(own_name, mint, std::ptr::null_mut())
+        }
     }
 
     /// `offset`'s constructor: the byte to its right, a `u64`, then the value after it, given with
@@ -1877,6 +1883,81 @@ impl<'a> Parser<'a> {
         type_mint::walk(self.rt.store, types, at, &key)
     }
 
+    /// The new type a Logos parse's `tape[0].type = type` stamps over `body`, the scope it is
+    /// handed, as the seed's own type body builds its lines: each field [`Self::line_field`] takes
+    /// laid out as C lays out a struct, a hole and a binding of its own in a scope of its own, so
+    /// the lines the parse goes on reading stay as written; `body` the scope its `static` members
+    /// are read in; `type`'s derived constructor, a call's rank and the left side. Lines that
+    /// declare nothing are the parse's to refuse. The type is not kept in `type_mint`, which the
+    /// parse calls; stand-in for #602.
+    ///
+    /// # Errors
+    /// `SlotInHandedBody` for a line that declares a slot, which only a body the seed reads itself
+    /// builds; `FieldsNeedFree` for a field that owns what it holds, which only a `free` frees.
+    ///
+    /// # Safety
+    /// `body` must be a scope from the store.
+    pub(super) unsafe fn body_type(&mut self, body: DyadPtr) -> Result<DyadPtr, ParseError> {
+        use crate::identities::{array, declare, gate, hole, meta};
+        let types = self.types;
+        let lines = crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec();
+        let (mut fields, mut spellings) = (Vec::new(), Vec::new());
+        for line in lines {
+            if dyad::ty(line) != types.declare_ {
+                continue;
+            }
+            let binding = declare::binding_of(line);
+            let spelled = Binding::spelling(binding);
+            if let Some(kind) = SlotKind::named(&spelled) {
+                return Err(ParseError::SlotInHandedBody(kind));
+            }
+            if gate::name_has(types, binding, types.static_) {
+                continue;
+            }
+            if let Some(field) = self.line_field(line, binding) {
+                fields.push(field);
+                spellings.push(spelled);
+            }
+        }
+        let (typed, extent) = self.laid_out_types(&fields).ok_or(ParseError::LayoutTooFar)?;
+        let ty = self.rt.store.alloc_leaf(types.type_);
+        let field_scope = self.open_scope();
+        let (mut holes, mut bindings) = (Vec::new(), Vec::new());
+        let declared =
+            fields.iter().zip(&spellings).zip(typed).try_for_each(|((&f, name), (t, at))| {
+                let field = hole::build(self.rt.store, types.unknown, t, hole::default_in(f));
+                let binding = self.declare_field_name(name, field, self.cx.pos)?;
+                Binding::set_field_offset(binding, ty, at.byte);
+                holes.push(field);
+                bindings.push(binding);
+                Ok(())
+            });
+        self.cx.scopes.pop();
+        declared?;
+        let holes = array::build(self.rt.store, types.array_, &holes);
+        let bindings = array::build(self.rt.store, types.array_, &bindings);
+        let (rank, side, parse) = (meta::prec::APPLY, Assoc::Left, types.derived_parse);
+        let record = meta::record_layout(
+            self.rt.store,
+            field_scope,
+            holes,
+            bindings,
+            extent,
+            body,
+            rank,
+            side,
+            parse,
+        );
+        dyad::set_head(ty, record.cast());
+        let unfreed: Vec<String> = crate::identities::copy::owning_fields(types, ty)
+            .map(|b| Binding::spelling(b))
+            .collect();
+        if !unfreed.is_empty() {
+            return Err(ParseError::FieldsNeedFree(unfreed));
+        }
+        Ok(ty)
+    }
+
     /// The field `line`, the declaration of `binding` in a body a Logos parse is handed, declares
     /// as the seed's own type body builds it: the hole `name := T ?` left, or one over the type
     /// the name was declared with, `name := T` or `size := u64 0`, the [`field_default`] written
@@ -1916,8 +1997,9 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
+        let mut fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
             .map_err(ParseError::Resolve)?;
+        fragment.origin = Some(self.origin_at(start - 1));
         // What its construction reads and does is known only once it is built where it runs.
         self.note_unseen();
         let cells = self.rt.store.keep_tape(fragment);
@@ -1956,7 +2038,7 @@ impl<'a> Parser<'a> {
         let open_fns = held.frames;
         let bytes = crate::identities::string::text(held.text);
         let text: &'a str = std::str::from_utf8(bytes).expect("copied from the source text");
-        let cells = (*held.cells).held_cells();
+        let (cells, origin) = ((*held.cells).held_cells(), (*held.cells).written_at());
         let mut chain = Vec::new();
         let mut at = held.scope;
         while !at.is_null() {
@@ -1979,6 +2061,7 @@ impl<'a> Parser<'a> {
             place_key,
             recording: Some(Self::recording(base_depth, depth, held.name)),
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
+            origin,
             ..Context::nested(&self.cx, text, nested)
         };
         let self_type = self.rt.store.alloc_leaf(self.types.type_);
@@ -2097,9 +2180,10 @@ impl<'a> Parser<'a> {
                 // SAFETY: `text` is the string node just built; its bytes live for the store.
                 let held = unsafe { crate::identities::string::text(text) };
                 let held = std::str::from_utf8(held).expect("copied from the source text");
-                let fragment =
+                let mut fragment =
                     lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
                         .map_err(ParseError::Resolve)?;
+                fragment.origin = Some(self.origin_at(start - 1));
                 let cells = self.rt.store.keep_tape(fragment);
                 let body = crate::identities::run_body::build(self.rt.store, types, text, cells);
                 self.cx.definitions.last_mut().expect("checked above").run_body = body;
@@ -2278,7 +2362,8 @@ impl<'a> Parser<'a> {
         }
         let out = *(dyad::value(spec) as *const DyadPtr).add(FN_OUTPUT);
         let numeric = crate::identities::is_numtype_node(types, out);
-        if !numeric && out != types.rational {
+        // A run that may reach a `?` written in place of code runs where its line runs.
+        if !numeric && out != types.rational || !fn_unknown(types, spec).is_null() {
             return Ok(None);
         }
         let failed = |e: crate::run::RunError| {
