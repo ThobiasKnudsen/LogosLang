@@ -36,7 +36,7 @@ pub(super) struct Kept {
 
 /// A line held for the run, as [`Parser::hold_text`] left it: every cell of its text, lexed
 /// against the scopes open where it is written, the part before `cut` parsed there, what a
-/// bare field or a bare call there needs to reach the value its body is about: the type
+/// bare field or call there needs to reach the value its body is about: the type
 /// definitions open there and a `run` body's fields, and whether the line is the `T ?` a `:=`
 /// declares its name with, which lays out a new node of `T`.
 #[derive(Default)]
@@ -55,7 +55,7 @@ pub(crate) struct HeldLine {
 pub(super) struct CtorStart {
     cells: Vec<Cell>,
     own: usize,
-    reach: [usize; 19],
+    reach: [usize; 18],
     line: [usize; 11],
     lex_mode: Option<super::driver::RightSide>,
     notes: (usize, usize),
@@ -70,6 +70,7 @@ struct Flags {
     member_asleep: bool,
     member_root: DyadPtr,
     member_path: Vec<DyadPtr>,
+    member_type_value: bool,
     field_hole: bool,
     result_type: bool,
     each_pass: bool,
@@ -80,7 +81,6 @@ struct Flags {
     next_block: super::bodies::BlockValue,
     narrow_next: Option<(CellKey, DyadPtr)>,
     last_write: super::LastWrite,
-    last_declared: DyadPtr,
     held: DyadPtr,
     handed_tail: Option<(DyadPtr, Vec<DyadPtr>)>,
     cuts: Vec<usize>,
@@ -178,7 +178,7 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             }
             let r = self.token_at(at, true)?;
-            let id = r.identity;
+            let id = self.stands_for(r.binding, r.identity);
             if id == types.sep_ || self.is_closer(id) || id == types.else_ {
                 return Ok(None);
             }
@@ -243,7 +243,7 @@ impl<'a> Parser<'a> {
             let at = self.cx.pos;
             let ends_here = at >= self.cx.source.len();
             let r = if ends_here { None } else { Some(self.token_at(at, true)?) };
-            let id = r.as_ref().map(|r| r.identity);
+            let id = r.as_ref().map(|r| self.stands_for(r.binding, r.identity));
             let boundary = ends_here
                 || id.is_some_and(|id| {
                     id == types.sep_ || self.is_closer(id) || (bare_branch && id == types.else_)
@@ -373,7 +373,7 @@ impl<'a> Parser<'a> {
     /// that is none, or a `type ?` box, which a body reads when it runs.
     pub(super) fn gives_type_at_run(&self, cell: &Cell) -> bool {
         let types = self.types;
-        let d = cell.dyad;
+        let d = cell.value(types);
         if d.is_null() || cell.type_value {
             return false;
         }
@@ -390,13 +390,12 @@ impl<'a> Parser<'a> {
     /// uses a type needs it: one that gives such a type, or a `dyad` whose node, which may be a
     /// type, is known only when the program runs.
     fn may_give_type_at_run(&self, cell: &Cell) -> bool {
+        let node = cell.value(self.types);
         // SAFETY: a cell holds null or a resolved dyad from the store.
         self.gives_type_at_run(cell)
-            || (!cell.dyad.is_null()
+            || (!node.is_null()
                 && !cell.type_value
-                && unsafe {
-                    crate::identities::dyad_place::known_only_at_run(self.types, cell.dyad)
-                })
+                && unsafe { crate::identities::dyad_place::known_only_at_run(self.types, node) })
     }
 
     /// Whether `node`, built, gives a type only by running.
@@ -497,6 +496,7 @@ impl<'a> Parser<'a> {
                 member_asleep: cx.member_asleep,
                 member_root: cx.member_root,
                 member_path: cx.member_path.clone(),
+                member_type_value: cx.member_type_value,
                 field_hole: cx.field_hole,
                 result_type: cx.result_type,
                 each_pass: cx.each_pass,
@@ -507,7 +507,6 @@ impl<'a> Parser<'a> {
                 next_block: cx.next_block,
                 narrow_next: cx.narrow_next,
                 last_write: cx.last_write,
-                last_declared: cx.last_declared,
                 held: cx.held,
                 handed_tail: cx.handed_tail.clone(),
                 cuts: cx.cuts.clone(),
@@ -518,15 +517,14 @@ impl<'a> Parser<'a> {
 
     /// The depths of every stack a constructor pushes onto while it reads, and of the names it
     /// declares and ends.
-    fn ctor_reach(&self) -> [usize; 19] {
+    fn ctor_reach(&self) -> [usize; 18] {
         let cx = &self.cx;
         let at = |o: Option<usize>| o.map_or(0, |d| d + 1);
         [
             cx.open.len(),
             cx.frames.len(),
             cx.definitions.len(),
-            cx.filling.len(),
-            cx.filling_at.len(),
+            cx.scopes.building_depth(),
             cx.deferring.len(),
             cx.scopes.depth(),
             cx.scopes.ends_mark(),
@@ -563,6 +561,7 @@ impl<'a> Parser<'a> {
         cx.member_asleep = f.member_asleep;
         cx.member_root = f.member_root;
         cx.member_path = std::mem::take(&mut f.member_path);
+        cx.member_type_value = f.member_type_value;
         cx.field_hole = f.field_hole;
         cx.result_type = f.result_type;
         cx.each_pass = f.each_pass;
@@ -573,7 +572,6 @@ impl<'a> Parser<'a> {
         cx.next_block = f.next_block;
         cx.narrow_next = f.narrow_next;
         cx.last_write = f.last_write;
-        cx.last_declared = f.last_declared;
         cx.held = f.held;
         cx.handed_tail = f.handed_tail.take();
         cx.cuts = std::mem::take(&mut f.cuts);
@@ -620,7 +618,7 @@ impl<'a> Parser<'a> {
                 if c.held.is_some() {
                     true
                 } else if c.constructed {
-                    c.bracket && crate::dyad::ty(c.dyad) == types.waiting.line
+                    c.bracket && crate::dyad::ty(c.value(types)) == types.waiting.line
                 } else {
                     crate::identities::read::read_kind(types, c.identity(types))
                         == crate::identities::read::Read::Container(types.dyad_)
@@ -656,7 +654,8 @@ impl<'a> Parser<'a> {
         let open = self.cx.open.last_mut().expect("a segment is read in an open scope");
         let notes = open.line_notes_since(mark);
         open.runs.retain(|&s| !(from..end).contains(&s));
-        let (mut start, mut cut, mut kept, mut gates) = (from, cut, kept, std::ptr::null_mut());
+        let gates = crate::identities::gate::Gates::NONE;
+        let (mut start, mut cut, mut kept, mut gates) = (from, cut, kept, gates);
         let value = !tape.segment.line;
         if value {
             // The gate words that open a value are not held: they gate the held value where it is
@@ -664,7 +663,7 @@ impl<'a> Parser<'a> {
             self.cx.pos = from;
             let (words, after) = self.gates_ahead();
             for gate in words {
-                // SAFETY: `gates` is null or a gate mint, and `gate` a gate word.
+                // SAFETY: `gate` is a gate word.
                 let joined =
                     unsafe { crate::identities::gate::joined(self.rt.store, types, gates, gate) };
                 gates = joined.ok_or_else(|| self.fail_at(from, ParseError::DoubleGate))?;
@@ -686,13 +685,13 @@ impl<'a> Parser<'a> {
         let lays_out = value && hole;
         let mut held = self.hold_text(start, end, cut, kept, place, lays_out)?;
         if value {
-            // SAFETY: `held` holds the line `hold_text` just built, which has not run, and
-            // `gates` is null or a gate mint.
-            held.dyad = unsafe {
-                crate::identities::waiting::set_into(types, held.dyad, types.dyad_);
-                crate::identities::gate::give(self.rt.store, types, gates, held.dyad, false)
-            }
-            .map_err(|e| self.fail_at(from, e))?;
+            let line = held.value(types);
+            // SAFETY: `held` holds the line `hold_text` just built, which has not run.
+            let gated = unsafe {
+                crate::identities::waiting::set_into(types, line, types.dyad_);
+                crate::identities::gate::give(self.rt.store, types, gates, line, false)
+            };
+            held.set_node(gated.map_err(|e| self.fail_at(from, e))?);
         }
         (held.start, held.len) = (from, end - from);
         tape.hold_whole(held);
@@ -734,9 +733,10 @@ impl<'a> Parser<'a> {
     }
 
     /// The part of a segment left to the run, from the cursor to `end` at the top (`depth` 0) or
-    /// to its closer inside a bracket, refused where it declares a name, returns, or ends a
-    /// name, which a part parsed only when it runs cannot do yet: stand-in for #281. A `fn` or
-    /// `type` body is read where it is built, so the rest of its level is not looked at.
+    /// to its closer inside a bracket, refused where it returns or ends a name, or declares one
+    /// at its top, which a part parsed only when it runs cannot do yet: stand-in for #281. A
+    /// bracket's own lines declare in the bracket's scope, which ends with it. A `fn` or `type`
+    /// body is read where it is built, so the rest of its level is not looked at.
     fn refuse_held_words(&mut self, end: usize, depth: usize) -> Result<(), ParseError> {
         self.check_stack()?;
         let types = self.types;
@@ -770,8 +770,9 @@ impl<'a> Parser<'a> {
                 if id == types.fn_type || id == types.type_ {
                     skipping = true;
                 }
-                let refused = [types.return_, types.free_, types.move_, types.declare_tok];
-                if !skipping && refused.contains(&id) {
+                let refused = [types.return_, types.free_, types.move_];
+                let declares = depth == 0 && id == types.declare_;
+                if !skipping && (declares || refused.contains(&id)) {
                     self.cx.pos = at;
                     let word = self.cx.source[at..at + r.matched].to_string();
                     return Err(ParseError::WaitingLineHolds(Box::new(word)));
@@ -803,13 +804,20 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let fragment = lex_fragment(&self.cx.scopes, self.trie, self.rt.store, types, held)
+        let fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
             .map_err(|e| self.lex_error(start, e))?;
         let held_cells = fragment.held_cells();
+        let read = self.read_where_built(&held_cells);
         for (k, cell) in held_cells.iter().enumerate() {
             self.cx.pos = start + cell.start;
             let binding = cell.binding(types);
-            if self.note_held_use(&held_cells, k)? || binding.is_null() {
+            if self.note_held_use(&held_cells, k)? {
+                continue;
+            }
+            if read[k] {
+                self.refuse_unbuilt(&held_cells, k)?;
+            }
+            if binding.is_null() {
                 continue;
             }
             // SAFETY: a resolved cell's identity is a dyad from the store.
@@ -819,6 +827,8 @@ impl<'a> Parser<'a> {
             self.check_held_read(binding, start + cell.start)?;
             self.note_outer_read(binding);
         }
+        // What the line calls and does is known only once it is parsed where it runs.
+        self.note_unseen();
         self.cx.pos = end;
         // SAFETY: `held` is the store's copy of the line, which holds each kept cell's spelling
         // `start` bytes before the source did.
@@ -850,15 +860,185 @@ impl<'a> Parser<'a> {
         Ok(unsafe { Cell::built(node) })
     }
 
+    /// Whether each of a held line's cells, in source order, is read where the line is built: all
+    /// but those in the `{…}` of a quote no `print`, `abort` or `error` raise stands before, which
+    /// stay text (›`print «…»` is the output word‹ [[R304]], ›`error.X «…»` reads `{…}` exactly
+    /// as `print «…»` does‹ [[R147]]). A quote's own cells follow it inside its extent:
+    /// stand-in for #683.
+    fn read_where_built(&self, cells: &[Cell]) -> Vec<bool> {
+        let types = self.types;
+        let id = |j: usize| self.cell_identity(&cells[j]);
+        let holder: Vec<Option<usize>> = (0..cells.len())
+            .map(|i| (0..i).rev().find(|&q| cells[q].end() > cells[i].start))
+            .collect();
+        // The `n`th cell before `cells[q]` in the same quote, or outside every quote.
+        let before = |q: usize, n: usize| {
+            (0..q).rev().filter(|&j| holder[j] == holder[q]).nth(n - 1).map(id)
+        };
+        let mut read = vec![true; cells.len()];
+        for i in 0..cells.len() {
+            let Some(q) = holder[i] else { continue };
+            let word = before(q, 1);
+            let reads = [types.print.print, types.abort.abort, types.error.error]
+                .iter()
+                .any(|&w| word == Some(w));
+            // `error .X «…»`, a category this held text declares.
+            let raises =
+                before(q, 2) == Some(types.dot_) && before(q, 3) == Some(types.error.error);
+            read[i] = read[q] && (reads || raises);
+        }
+        read
+    }
+
+    /// `cells[k]`, a cell of a held line, refused as its line's build would refuse it, where past
+    /// the line's own declarations of its spelling around it, it reads a declaration of the
+    /// scopes open here that is still building its value, or a leading dot skips one with nothing
+    /// further out (›Every name of a scope is seen from anywhere in it; written order counts in
+    /// four cases only‹ [[R372]]). A cell is a declaration, and so no read, where
+    /// [`Parser::takes_spelling`] says.
+    fn refuse_unbuilt(&mut self, cells: &[Cell], k: usize) -> Result<(), ParseError> {
+        let types = self.types;
+        let id = |j: usize| cells.get(j).map(|c| self.cell_identity(c));
+        if self.takes_spelling(k.checked_sub(1).and_then(id), id(k + 1)) {
+            return Ok(());
+        }
+        let spelling = cells[k].spelling();
+        let name = spelling.trim_start_matches('.');
+        let dots = spelling.len() - name.len();
+        // Each leading dot skips one declaration outward, the line's own around it first.
+        let read = if dots == 0 {
+            spelling
+        } else {
+            let Some(outward) = dots.checked_sub(self.declared_around(cells, k)) else {
+                return Ok(());
+            };
+            &spelling[dots - outward..]
+        };
+        let refused = match self.cx.scopes.resolve_written(self.trie, read) {
+            Err(e @ ResolveError::Unbuilt(_)) => e,
+            Err(e @ ResolveError::NothingOutward(_)) => {
+                let skipped = self.cx.scopes.declared(self.trie, name);
+                // SAFETY: a resolved declaration's binding is a binding dyad from the store.
+                let building =
+                    skipped.is_ok_and(|r| unsafe { crate::binding::building(types, r.binding) });
+                if !building {
+                    return Ok(());
+                }
+                e
+            }
+            _ => return Ok(()),
+        };
+        if dots == 0 && self.declared_around(cells, k) > 0 {
+            return Ok(());
+        }
+        Err(ParseError::Resolve(refused))
+    }
+
+    /// How many declarations of the spelling of `cells[k]` the held line makes in the scopes
+    /// around it, which its build finds before any open here (›Name resolution: a bare name is
+    /// the innermost declaration of its spelling, each leading dot skips one more outward, and a
+    /// spelling is declared again only in another scope‹ [[R335]]): each written above the read,
+    /// and a member of a type body written below it where the read stands in a function written
+    /// in that body, which runs once the type is built; any other line below the read has not run
+    /// when the read does (›Every name of a scope is seen from anywhere in it; written order
+    /// counts in four cases only‹ [[R372]]). A type body is the bracket after `type`, after a
+    /// closed bracket (a call that gives the former), or after a type the line declares. A
+    /// declaration's scope is the bracket around it, the whole line at its top; a parameter's is
+    /// its function's, which holds the body, the last bracket of the function's line; a `for`
+    /// name's is its loop's body, the last bracket of its line: stand-in for #683.
+    fn declared_around(&self, cells: &[Cell], k: usize) -> usize {
+        let mut open = Vec::new();
+        let mut inside = vec![None; cells.len()];
+        let mut closed_at = vec![cells.len(); cells.len()];
+        for (i, cell) in cells.iter().enumerate() {
+            let id = self.cell_identity(cell);
+            if self.is_closer(id) {
+                if let Some(o) = open.pop() {
+                    closed_at[o] = i;
+                }
+            }
+            inside[i] = open.last().copied();
+            if self.is_opener(id) {
+                open.push(i);
+            }
+        }
+        let types = self.types;
+        let name = cells[k].spelling().trim_start_matches('.');
+        let id = |j: usize| cells.get(j).map(|c| self.cell_identity(c));
+        let holds = |o: usize| o < k && k < closed_at[o];
+        // The last bracket at the level of `cells[from]`, from it to that line's end.
+        let last_bracket = |from: usize| {
+            let level = inside[from];
+            let end = level.map_or(cells.len(), |o| closed_at[o]);
+            (from..end)
+                .take_while(|&i| inside[i] != level || id(i) != Some(types.sep_))
+                .filter(|&i| inside[i] == level && id(i).is_some_and(|o| self.is_opener(o)))
+                .last()
+        };
+        // Whether `cells[k]` stands in a function written inside the bracket opened at `open`.
+        let in_function = |open: usize| {
+            let mut at = inside[k];
+            while let Some(b) = at {
+                if b == open {
+                    return false;
+                }
+                let level = inside[b];
+                let from = level.map_or(0, |o| o + 1);
+                let after_fn = (from..b)
+                    .rev()
+                    .take_while(|&i| inside[i] != level || id(i) != Some(types.sep_))
+                    .any(|i| inside[i] == level && id(i) == Some(types.fn_type));
+                if after_fn {
+                    return true;
+                }
+                at = level;
+            }
+            false
+        };
+        // A spelling the line declares above `cells[f]` with a type as its value, as the former
+        // `x` in `x := type type, m := x ( … )`, or whose value the former itself builds, as in
+        // `type := .type ( … )`.
+        let declared_above = |f: usize| {
+            let spelling = cells[f].spelling().trim_start_matches('.');
+            let value = |j: usize| {
+                (j + 2..f).map(id).find(|&w| !w.is_some_and(|w| self.is_gate_word(w))).flatten()
+            };
+            (0..f).any(|j| {
+                cells[j].spelling() == spelling
+                    && self.takes_spelling(j.checked_sub(1).and_then(id), id(j + 1))
+                    && value(j).is_none_or(|v| v == types.type_)
+            })
+        };
+        (0..cells.len())
+            .filter(|&j| j != k && cells[j].spelling() == name)
+            .filter(|&j| {
+                let prev = j.checked_sub(1).and_then(id);
+                if !self.takes_spelling(prev, id(j + 1)) {
+                    return false;
+                }
+                if prev == Some(types.for_) {
+                    return j < k && last_bracket(j).is_some_and(holds);
+                }
+                let Some(open) = inside[j] else { return j < k };
+                let before = open.checked_sub(1).and_then(id);
+                let parameter = before == Some(types.fn_type);
+                let member = before == Some(types.type_)
+                    || before.is_some_and(|b| self.is_closer(b))
+                    || open.checked_sub(1).is_some_and(declared_above);
+                (j < k || (member && in_function(open)))
+                    && (holds(open) || (parameter && last_bracket(open).is_some_and(holds)))
+            })
+            .count()
+    }
+
     /// Whether `cells[k]`, a cell of a held line, is no outer name: a member spelled after `.` or
     /// `:`, or a field of the value its body is about. What the line's parse notes on the open
     /// definition is noted here, since the body's callers and its later lines read it before the
-    /// line first runs: a bare
-    /// field read, or written where `=` follows it, and a bare call of a `static` function that
-    /// writes mark a `static` function's receiver (›A `static` function writes the value it is
-    /// called on, and respects `mut`‹ [[R239]]); in a parse, a stamp, `.type =`, has the node's
-    /// later fields read by name, since the type it stamps is known only at run. A bare field is
-    /// refused where [`Parser::names_own_field`] refuses it.
+    /// line first runs: a field read, or written where `=` follows it, and a bare call of a
+    /// `static` function that writes mark a `static` function's receiver (›A `static` function
+    /// writes the value it is called on, and respects `mut`‹ [[R239]]); in a parse, a stamp,
+    /// `.type =`, has the node's later fields read by name, since the type it stamps is known only
+    /// at run. A field is refused where [`Parser::own_field`] refuses it.
     fn note_held_use(&mut self, cells: &[Cell], k: usize) -> Result<bool, ParseError> {
         let types = self.types;
         let cell = &cells[k];
@@ -873,7 +1053,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(true);
         }
-        let field = self.names_own_field(cell)?;
+        let field = self.own_field(cell, next)?;
         let bits = if field {
             RECEIVER_READS | (u64::from(next == Some(types.assign)) * RECEIVER_WRITES)
         } else if next == Some(types.open_) {
@@ -905,26 +1085,29 @@ impl<'a> Parser<'a> {
                 self.read_where_lexed(tape, &mut cell)?;
             } else if let Some((name, gates)) =
                 // SAFETY: a constructed cell holds a reduced dyad from the store.
-                unsafe { crate::identities::gate::value_parts(self.types, cell.dyad) }
+                unsafe {
+                    crate::identities::gate::value_parts(cell.value(self.types))
+                }
             {
                 // A gate word's value is the value it read, read here, then gated again (›A gate
                 // word reads the nearest value to its right and gives it with its type gated‹
                 // [[R102]]).
                 let mut read = cell;
-                (read.dyad, read.constructed) = (name, false);
+                read.set_node(name);
+                read.constructed = false;
                 self.read_where_lexed(tape, &mut read)?;
-                if read.dyad != name {
-                    // SAFETY: `gates` is a gate mint, and `read.dyad` a reduced dyad.
-                    cell.dyad = unsafe {
+                if read.node() != name {
+                    // SAFETY: `gates` came from this store, and `read`'s node is a reduced dyad.
+                    let gated = unsafe {
                         crate::identities::gate::give(
                             self.rt.store,
                             self.types,
                             gates,
-                            read.dyad,
+                            read.node(),
                             false,
                         )
-                    }
-                    .map_err(|e| self.fail_at(cell.start, e))?;
+                    };
+                    cell.set_node(gated.map_err(|e| self.fail_at(cell.start, e))?);
                 }
             }
             tape.push(cell);
@@ -989,7 +1172,7 @@ impl<'a> Parser<'a> {
         let kept = Kept { cells: vec![cell], notes };
         let mut held = self.hold_text(start, end, end, kept, None, true)?;
         // SAFETY: `held` holds the line `hold_text` just built, which has not run.
-        unsafe { crate::identities::waiting::set_into(types, held.dyad, types.dyad_) };
+        unsafe { crate::identities::waiting::set_into(types, held.value(types), types.dyad_) };
         (held.start, held.len) = (start, end - start);
         self.cx.pos = at;
         Ok(Some(held))
@@ -1003,9 +1186,10 @@ impl<'a> Parser<'a> {
         let end = start + self.cx.source[start..at].trim_end().len();
         let held = self.hold_text(start, end, start, Kept::default(), None, false)?;
         self.cx.pos = at;
+        let node = held.value(self.types);
         // SAFETY: `held` holds the line `hold_text` just built, which has not run.
-        unsafe { crate::identities::waiting::set_into(self.types, held.dyad, self.types.bool_) };
-        Ok(held.dyad)
+        unsafe { crate::identities::waiting::set_into(self.types, node, self.types.bool_) };
+        Ok(node)
     }
 
     /// Parse `node`, which waits for the run, inside the run that reached it: a held line over
@@ -1039,20 +1223,7 @@ impl<'a> Parser<'a> {
         // One frame per function open where the line was written, so a read of their names is
         // no capture and a name declared in the line is laid out in the program frame.
         let depth = open_fns.len();
-        let frames = open_fns
-            .iter()
-            .map(|&f| OpenFn {
-                frame: f,
-                size: 0,
-                below: 0,
-                outer: Vec::new(),
-                open_below: 0,
-                returns: Vec::new(),
-                result: std::ptr::null_mut(),
-                slot_body: false,
-                gives_at: None,
-            })
-            .collect();
+        let frames = open_fns.iter().map(|&f| OpenFn::reopened(f)).collect();
         let cx = Context {
             pos: line.cut,
             frames,

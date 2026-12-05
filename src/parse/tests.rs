@@ -63,10 +63,10 @@ fn dyad_cells(tags: &[usize]) -> Vec<Cell> {
 fn offset_indexing_is_cursor_relative() {
     let mut t = ParsingTape::from_cells(dyad_cells(&[10, 11, 12, 13]));
     t.set_cursor(2);
-    assert_eq!(t.at(0).unwrap().dyad, dyad(12));
-    assert_eq!(t.at(-1).unwrap().dyad, dyad(11));
-    assert_eq!(t.at(1).unwrap().dyad, dyad(13));
-    assert_eq!(t.at(-2).unwrap().dyad, dyad(10));
+    assert_eq!(t.at(0).unwrap().node(), dyad(12));
+    assert_eq!(t.at(-1).unwrap().node(), dyad(11));
+    assert_eq!(t.at(1).unwrap().node(), dyad(13));
+    assert_eq!(t.at(-2).unwrap().node(), dyad(10));
     assert!(t.at(2).is_none());
     assert!(t.at(-3).is_none());
     assert_eq!(t.cursor(), 2);
@@ -77,8 +77,8 @@ fn insert_left_keeps_cursor_on_same_cell() {
     let mut t = ParsingTape::from_cells(dyad_cells(&[10, 11, 12]));
     t.set_cursor(1);
     t.insert(0, unsafe { Cell::built(dyad(99)) });
-    assert_eq!(t.at(0).unwrap().dyad, dyad(11));
-    assert_eq!(t.at(-1).unwrap().dyad, dyad(99));
+    assert_eq!(t.at(0).unwrap().node(), dyad(11));
+    assert_eq!(t.at(-1).unwrap().node(), dyad(99));
     assert_eq!(t.len(), 4);
     assert_eq!(t.cursor(), 2);
 }
@@ -88,9 +88,9 @@ fn insert_right_leaves_cursor() {
     let mut t = ParsingTape::from_cells(dyad_cells(&[10, 11, 12]));
     t.set_cursor(1);
     t.insert(1, unsafe { Cell::built(dyad(99)) });
-    assert_eq!(t.at(0).unwrap().dyad, dyad(11));
-    assert_eq!(t.at(1).unwrap().dyad, dyad(99));
-    assert_eq!(t.at(2).unwrap().dyad, dyad(12));
+    assert_eq!(t.at(0).unwrap().node(), dyad(11));
+    assert_eq!(t.at(1).unwrap().node(), dyad(99));
+    assert_eq!(t.at(2).unwrap().node(), dyad(12));
 }
 
 #[test]
@@ -98,9 +98,9 @@ fn remove_left_keeps_cursor_on_same_cell() {
     let mut t = ParsingTape::from_cells(dyad_cells(&[10, 11, 12]));
     t.set_cursor(2);
     let gone = t.remove(-1);
-    assert_eq!(gone.unwrap().dyad, dyad(11));
-    assert_eq!(t.at(0).unwrap().dyad, dyad(12));
-    assert_eq!(t.at(-1).unwrap().dyad, dyad(10));
+    assert_eq!(gone.unwrap().node(), dyad(11));
+    assert_eq!(t.at(0).unwrap().node(), dyad(12));
+    assert_eq!(t.at(-1).unwrap().node(), dyad(10));
     assert_eq!(t.len(), 2);
 }
 
@@ -109,13 +109,13 @@ fn removing_the_center_moves_it_to_the_next_cell_or_past_the_end() {
     let mut t = ParsingTape::from_cells(dyad_cells(&[10, 11, 12]));
     t.set_cursor(1);
     t.remove(0);
-    assert_eq!(t.at(0).unwrap().dyad, dyad(12));
+    assert_eq!(t.at(0).unwrap().node(), dyad(12));
     t.remove(0);
     assert!(t.at(0).is_none(), "past the end");
-    assert_eq!(t.at(-1).unwrap().dyad, dyad(10), "the tail is still behind the center");
+    assert_eq!(t.at(-1).unwrap().node(), dyad(10), "the tail is still behind the center");
     assert_eq!(t.cursor(), t.len());
     t.insert(1, unsafe { Cell::built(dyad(7)) });
-    assert_eq!(t.last().unwrap().dyad, dyad(7));
+    assert_eq!(t.last().unwrap().node(), dyad(7));
     assert_eq!(t.len(), 2);
 }
 
@@ -129,7 +129,7 @@ fn unconstructed_and_constructed_cells_coexist() {
     assert_eq!(t.is_constructed(1), Some(true));
     assert_eq!(t.own_text(), Some("abc"));
     assert_eq!(t.spelling(1), Some(""), "a built cell answers the empty text");
-    assert_eq!(t.at(1).unwrap().dyad, dyad(7));
+    assert_eq!(t.at(1).unwrap().node(), dyad(7));
     assert_eq!(t.len(), 2);
 }
 
@@ -147,7 +147,7 @@ fn a_cell_is_rewritable_in_place_until_placed() {
     assert_eq!(t.len(), 1);
     let c = *t.at(0).unwrap();
     assert!(c.constructed);
-    assert_eq!((c.dyad, c.start, c.len), (dyad(9), 0, 6));
+    assert_eq!((c.node(), c.start, c.len), (dyad(9), 0, 6));
     t.recenter(0);
     assert_eq!(t.cursor(), 0);
 }
@@ -167,6 +167,35 @@ fn go(
     // SAFETY: `node` was just parsed into the store.
     let v = rt.hosting(&scopes, trie, None, |rt| unsafe { rt.run(node) });
     (v.unwrap_or_else(|e| panic!("{src}: {e:?}")), scopes)
+}
+
+/// An `import` of a file whose text is one the seed carries gives the section the start read it
+/// into, and reads nothing again (›Importing is dropping the text there, wrapped in its own
+/// scope‹ [[R306]]).
+#[test]
+fn an_import_of_each_carried_file_gives_the_section_the_start_read_it_into() {
+    let mut store = crate::store::Store::new();
+    let mut trie = crate::regex_trie::RegexTrie::new();
+    let core = crate::identities::Core::build(&mut store, &mut trie);
+    for path in [
+        "identities/type_mint.logos",
+        "identities/array.logos",
+        "identities/error.logos",
+        "identities/collections.logos",
+        "identities/arithmetic.logos",
+    ] {
+        let text = std::fs::read_to_string(path).expect("the repository holds the file");
+        let (section, _) =
+            crate::identities::carried::section_of(&core, &text).expect("a carried file's text");
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        scopes.push_section(&mut store, core.scope);
+        let source = format!("import file «./{path}»");
+        let mut p = Parser::new(&source, &mut store, &mut trie, &core, scopes);
+        p.read_lines(LinesEnd::TextEnd).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        p.finish().unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        assert!(p.take_imports().names_of(section).is_some(), "{path}: another section");
+    }
 }
 
 #[test]
@@ -280,8 +309,8 @@ fn lex_hands_back_the_tape_unconstructed() {
     );
     // SAFETY: a fresh cell's dyad is the `unknown_name` node the lexer built, its value a text.
     unsafe {
-        assert_eq!(dyad::ty(cells[1].dyad), types.unknown_name, "a fresh spelling is a node");
-        assert_eq!(crate::identities::string::text(cells[1].dyad), b"a", "holding its spelling");
+        assert_eq!(dyad::ty(cells[1].node()), types.unknown_name, "a fresh spelling is a node");
+        assert_eq!(crate::identities::string::text(cells[1].node()), b"a", "holding its spelling");
     }
     assert!(cells[1].binding(types).is_null(), "a fresh spelling names no binding");
     assert_eq!(cells[1].spelling(), "a");
@@ -310,13 +339,14 @@ fn a_handle_outlives_the_center_and_counts_edits() {
     let own = t.mark();
     let edits = t.edits();
     t.recenter(1);
-    assert_eq!(t.cell_at_mark(own).map(|c| c.dyad), Some(dyad(11)));
+    assert_eq!(t.cell_at_mark(own).map(|c| c.node()), Some(dyad(11)));
     assert_eq!(t.edits(), edits, "moving the center is not an edit");
     t.restore(own);
-    assert_eq!(t.at(0).unwrap().dyad, dyad(11));
-    t.set_dyad(0, dyad(7));
+    assert_eq!(t.at(0).unwrap().node(), dyad(11));
+    t.set_dyad(0, dyad(7), true);
     assert!(t.cell_at_mark(own).unwrap().constructed, "a write keeps the flag");
-    assert_eq!(t.cell_at_mark(own).unwrap().dyad, dyad(7));
+    assert!(t.cell_at_mark(own).unwrap().type_value, "a write says what the cell holds");
+    assert_eq!(t.cell_at_mark(own).unwrap().node(), dyad(7));
     assert_eq!(t.edits(), edits + 1, "a write is an edit");
     t.set_constructed(0, false);
     assert!(!t.cell_at_mark(own).unwrap().constructed, "the flag is its own write");
@@ -335,7 +365,7 @@ fn a_fragment_splices_in_order_with_its_spellings() {
     }];
     let mut t = ParsingTape::from_cells(dyad_cells(&[10, 11]));
     t.splice(1, frag.clone());
-    let ids: Vec<_> = t.cells().iter().map(|c| c.dyad).collect();
+    let ids: Vec<_> = t.cells().iter().map(|c| c.node()).collect();
     assert_eq!(ids, vec![dyad(10), dyad(1), dyad(2), dyad(11)]);
     assert_eq!(t.spelling(1), Some("x"));
     assert_eq!(t.spelling(2), Some("y"));
@@ -343,7 +373,7 @@ fn a_fragment_splices_in_order_with_its_spellings() {
 
     let mut t = ParsingTape::from_cells(dyad_cells(&[10]));
     t.splice(0, frag.clone());
-    let ids: Vec<_> = t.cells().iter().map(|c| c.dyad).collect();
+    let ids: Vec<_> = t.cells().iter().map(|c| c.node()).collect();
     assert_eq!(ids, vec![dyad(1), dyad(2), dyad(10)]);
 
     let mut empty = ParsingTape::new();
@@ -354,7 +384,7 @@ fn a_fragment_splices_in_order_with_its_spellings() {
     let mut t = ParsingTape::from_cells(dyad_cells(&[10, 11]));
     let own = t.cells();
     t.splice(2, own);
-    let ids: Vec<_> = t.cells().iter().map(|c| c.dyad).collect();
+    let ids: Vec<_> = t.cells().iter().map(|c| c.node()).collect();
     assert_eq!(ids, vec![dyad(10), dyad(11), dyad(10), dyad(11)]);
 }
 
@@ -375,9 +405,9 @@ fn a_logos_constructor_runs_when_its_identity_appears() {
     let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, scopes);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run = ( sq(a) ), \
-            parse_rank = *.parse_rank + 1, \
-            parse = ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
+            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
+            parse_rank := static pub (*.parse_rank + 1), \
+            parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
         &mut store,
         &mut trie,
@@ -419,9 +449,9 @@ fn every_record_type_runs_the_constructor_its_own_slot_holds() {
     let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, s);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run = ( sq(a) ), \
-            parse_rank = *.parse_rank + 1, \
-            parse = ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
+            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
+            parse_rank := static pub (*.parse_rank + 1), \
+            parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
         &mut store,
         &mut trie,
@@ -509,7 +539,7 @@ fn a_constructor_writes_a_cell_from_logos() {
     };
     // SAFETY: `tape` is a live box the natives write through.
     unsafe {
-        let plus = (*tape).at(0).unwrap().dyad;
+        let plus = (*tape).at(0).unwrap().node();
         let rec = tape_name(&mut store, &core, tape);
         scopes.declare(&mut trie, "t", rec).unwrap();
 
@@ -526,9 +556,9 @@ fn a_constructor_writes_a_cell_from_logos() {
         let (_, s) = go("t[0] = g", &mut store, &mut trie, types, s);
         let c = *(*tape).at(0).unwrap();
         assert!(!c.constructed, "a write never sets the flag");
-        assert_ne!(c.dyad, plus, "the pointer is replaced");
+        assert_ne!(c.node(), plus, "the pointer is replaced");
         assert_eq!(
-            types.through(c.dyad),
+            types.through(c.node()),
             types.through(s.resolve(&trie, "g").unwrap().binding),
             "the cell now names g"
         );
@@ -571,7 +601,7 @@ fn the_tape_affordances_are_reachable_from_logos() {
     // SAFETY: `tape` is a live box; the natives and the checks below read through the same handle.
     unsafe {
         assert_eq!((*tape).len(), 3);
-        let plus = (*tape).at(1).unwrap().dyad;
+        let plus = (*tape).at(1).unwrap().node();
         assert!(!(*tape).at(1).unwrap().constructed, "a lexed cell is unconstructed");
 
         let rec = tape_name(&mut store, &core, tape);
@@ -587,9 +617,9 @@ fn the_tape_affordances_are_reachable_from_logos() {
         assert_eq!(crate::identities::string::text(v as DyadPtr), b"+");
         let (_, s) = go("t.remove(1)", &mut store, &mut trie, types, s);
         assert_eq!((*tape).len(), 2);
-        assert_ne!((*tape).at(1).unwrap().dyad, plus, "remove takes the cell");
+        assert_ne!((*tape).at(1).unwrap().node(), plus, "remove takes the cell");
 
-        let (a_rec, b_rec) = ((*tape).at(0).unwrap().dyad, (*tape).at(1).unwrap().dyad);
+        let (a_rec, b_rec) = ((*tape).at(0).unwrap().node(), (*tape).at(1).unwrap().node());
         let (_, s) = go("i := i64 1", &mut store, &mut trie, types, s);
         let (v, s) = go("t[i]", &mut store, &mut trie, types, s);
         assert_eq!(v as DyadPtr, b_rec, "an index may be a name");
@@ -612,9 +642,9 @@ fn the_tape_affordances_are_reachable_from_logos() {
         let (_, s) = go("t[0] = i32 7", &mut store, &mut trie, types, s);
         let c0 = *(*tape).at(0).unwrap();
         assert!(!c0.constructed, "a write replaces the pointer and nothing more");
-        assert_eq!(dyad::ty(c0.dyad), core.i32_);
+        assert_eq!(dyad::ty(c0.node()), core.i32_);
         let (v, s) = go("t[0]", &mut store, &mut trie, types, s);
-        assert_eq!(v as DyadPtr, c0.dyad, "the element read yields the cell");
+        assert_eq!(v as DyadPtr, c0.node(), "the element read yields the cell");
         let (_, s) = go("t.is_constructed[0] = true", &mut store, &mut trie, types, s);
         let (v, s) = go("t.is_constructed[0]", &mut store, &mut trie, types, s);
         assert_eq!(v, 1, "the flag is the constructor's own write");
@@ -627,7 +657,7 @@ fn the_tape_affordances_are_reachable_from_logos() {
 
         let (_, s) = go("t.insert(0, lex «9»)", &mut store, &mut trie, types, s);
         assert_eq!((*tape).len(), 3);
-        assert_eq!((*tape).at(0).unwrap().dyad, c0.dyad, "the center stays on its cell");
+        assert_eq!((*tape).at(0).unwrap().node(), c0.node(), "the center stays on its cell");
         let (_, s) = go("t.recenter(-1)", &mut store, &mut trie, types, s);
         let (v, s) = go("t.is_constructed[0]", &mut store, &mut trie, types, s);
         assert_eq!(v, 0, "a spliced cell is unconstructed");
@@ -644,7 +674,7 @@ fn the_tape_affordances_are_reachable_from_logos() {
         let (_, s) = go("t[0] = i32 9", &mut store, &mut trie, types, s);
         let (v, s) = go("t[0]", &mut store, &mut trie, types, s);
         assert_eq!(dyad::ty(v as DyadPtr), core.i32_, "the written cell, now the center");
-        assert_ne!(v as DyadPtr, c0.dyad);
+        assert_ne!(v as DyadPtr, c0.node());
         let (v, s) = go("t.spelling[0]", &mut store, &mut trie, types, s);
         assert_eq!(crate::identities::string::text(v as DyadPtr), b"9");
         let mut p = Parser::new("t.insert(0, i32 9)", &mut store, &mut trie, types, s);
@@ -654,7 +684,7 @@ fn the_tape_affordances_are_reachable_from_logos() {
         // A use of a name handed in is its binding; the flag is untouched.
         let (_, s) = go("t[0] = t", &mut store, &mut trie, types, s);
         assert!(!(*tape).at(0).unwrap().constructed);
-        assert_eq!((*tape).at(0).unwrap().dyad, rec);
+        assert_eq!((*tape).at(0).unwrap().node(), rec);
 
         // Through a function taking the tape as a pointer parameter.
         let (_, s) = go(
@@ -713,7 +743,7 @@ fn out_of_scope_is_distinct_from_unknown() {
 }
 
 #[test]
-fn shadowing_is_rejected() {
+fn a_spelling_is_declared_again_only_in_another_scope() {
     let mut trie = RegexTrie::new();
     let mut scopes = ScopeStack::new();
     let (outer, inner) = (dyad(100), dyad(101));
@@ -722,17 +752,20 @@ fn shadowing_is_rejected() {
     unsafe { scopes.declare(&mut trie, "a", rec(dyad(1))) }.unwrap();
     assert_eq!(
         unsafe { scopes.declare(&mut trie, "a", rec(dyad(2))) },
-        Err(ResolveError::Shadowed("a".into()))
+        Err(ResolveError::Redeclared("a".into()))
     );
     scopes.push(inner);
-    assert_eq!(
-        unsafe { scopes.declare(&mut trie, "a", rec(dyad(3))) },
-        Err(ResolveError::Shadowed("a".into()))
-    );
+    unsafe { scopes.declare(&mut trie, "a", rec(dyad(3))) }.unwrap();
+    assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, dyad(3));
+    assert_eq!(scopes.resolve_written(&trie, ".a").unwrap().identity, dyad(1));
+    assert_eq!(scopes.resolve_written(&trie, ".a").unwrap().matched, 2);
+    scopes.pop();
+    assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, dyad(1));
+    assert_eq!(scopes.resolve_written(&trie, ".a"), Err(ResolveError::NothingOutward("a".into())));
 }
 
 #[test]
-fn a_spelling_is_shadowed_only_by_one_that_matches_it_whole() {
+fn a_spelling_is_redeclared_only_by_one_that_matches_it_whole() {
     let mut trie = RegexTrie::new();
     let mut scopes = ScopeStack::new();
     scopes.push(dyad(100));
@@ -741,7 +774,7 @@ fn a_spelling_is_shadowed_only_by_one_that_matches_it_whole() {
     assert_eq!(scopes.resolve(&trie, "@!").unwrap().identity, dyad(2));
     assert_eq!(
         unsafe { scopes.declare(&mut trie, "@!", rec(dyad(3))) },
-        Err(ResolveError::Shadowed("@!".into()))
+        Err(ResolveError::Redeclared("@!".into()))
     );
 }
 

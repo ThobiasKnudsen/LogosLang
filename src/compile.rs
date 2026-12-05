@@ -1656,27 +1656,21 @@ unsafe fn compile_fn_body(
     compile_body(lower, types, fn_node, body, ret).map(Some)
 }
 
-/// How the declared output travels in the container: not at all for `void`,
-/// as an address for a type value, a value that is its node's address, a record behind its
-/// pointer, or a record's result slot, at its width for a scalar.
+/// How the declared output travels in the container, as the interpreter's call carries it: not
+/// at all for `void`, the word [`carry_of`](crate::identities::read::carry_of) gives for a
+/// number, a pointer or a box, and the address of its bytes for a value carried by them.
 ///
 /// # Safety
 /// `out` must be a type node from the store.
 unsafe fn return_kind(types: &Core, out: DyadPtr) -> Result<Option<NumType>, CompileError> {
-    use crate::identities::read::{carry_of, place_kind, Carry, Read};
-    if is_void_type(out) {
-        Ok(None)
-    } else if out == types.type_
-        || out == types.dyad_
-        || crate::identities::meta::value_is_node(out, types.fn_type)
-        || matches!(place_kind(types, out), Read::Behind(_))
-        || carry_of(types, out).and_then(Carry::bytes).is_some()
-    {
-        Ok(Some(NumType::I64))
-    } else if crate::identities::numtype::is_scalar_type(out) {
-        Ok(Some(of_type_node(out)))
-    } else {
-        Err(CompileError::NotLowerable(out))
+    use crate::identities::read::{carry_of, type_under, Carry};
+    if type_under(types, out).is_some_and(|t| is_void_type(t)) {
+        return Ok(None);
+    }
+    match carry_of(types, out) {
+        Some(Carry::Word(nt)) => Ok(Some(nt)),
+        Some(Carry::Bytes(_)) => Ok(Some(NumType::I64)),
+        None => Err(CompileError::NotLowerable(out)),
     }
 }
 

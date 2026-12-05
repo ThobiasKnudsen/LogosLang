@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `union ( a := T, b := U )`: a type whose value holds one of its members at a time. Its first
-//! line is its own, `tag := layout (u8, 0)`, then each member at [`room_at`], the first byte after
-//! the tag its widest member's alignment allows. The tag is the held member's place among the
+//! line is its own, the tag, a `u8` at byte 0, then each member at [`room_at`], the first byte
+//! after the tag its widest member's alignment allows. The tag is the held member's place among the
 //! lines, so 0, the tag's own, while it holds none. A member read `v.a` is a
 //! dereference of a `member` node `{type: member, value: [base, union, tag, access, op,
 //! output_type]}`, which runs to the room's address: a write sets the tag, ending the member
@@ -143,6 +143,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
 /// # Safety
 /// `ty` must be null or a type node from the store.
 pub(crate) unsafe fn fallible_members(types: &Core, ty: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
+    let ty = super::read::type_under(types, ty)?;
     if !is_union(types, ty) {
         return None;
     }
@@ -311,7 +312,8 @@ fn lower_fill(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         let node = lw.node_addr(node);
         lw.call_seed(compiled_start as *const () as usize, &[node, at])?;
         if let Some((carry, taken)) = taken {
-            super::assign::lower_put(lw, carry, at, room_at(union) as i64, taken);
+            let room = room_at(union) as i64;
+            super::assign::lower_put(lw, carry, at, room, taken);
         }
         Ok(at)
     }
@@ -339,8 +341,8 @@ pub(crate) unsafe fn is_union(types: &Core, t: DyadPtr) -> bool {
 /// Each line's byte in a value of the union `ty`, written onto its binding, as C lays out a
 /// struct of the tag and a C union of the members: the tag at 0, every member at the first byte
 /// after it that the widest member's alignment allows, and the size rounded up to that alignment
-/// (›Inside a type body, `layout` gives a field its type and its byte: `a := layout (mut i32,
-/// 1)`‹ [[R385]]).
+/// (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹
+/// [[R385]]).
 ///
 /// # Safety
 /// `ty` must be a type node from the store, `lines` its tag hole and then its member holes, and
@@ -395,7 +397,7 @@ pub(crate) unsafe fn is_tag_line(union: DyadPtr, line: DyadPtr) -> bool {
 /// # Safety
 /// As [`members`].
 unsafe fn room_at(union: DyadPtr) -> usize {
-    Binding::read(member_bindings(union)[0]).offset
+    super::instance::field_byte(member_bindings(union)[0])
 }
 
 /// The place of the member `member` of the union value `value`, of the union type `union`: a
@@ -438,6 +440,35 @@ pub(crate) unsafe fn build_member(
         store.alloc_words(types.union.take, &[read, types.union.take_leaf, member_type])
     } else {
         read
+    }
+}
+
+/// Makes each member step on the path to the place `node` reaches a write, so writing that place
+/// selects every member the path passes through: a step of a write path writes its member and is
+/// no read (›A union holds one of its members at a time: `union ( a := T, b := U )`‹ [[R379]]).
+/// The walk stops at the first step that is neither a member nor a field.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn select_along(types: &Core, node: DyadPtr) {
+    let mut at = node;
+    loop {
+        if dyad::ty(at) == types.deref_ {
+            let room = pointer::deref_parts(at).0;
+            if dyad::ty(room) != types.union.member {
+                return;
+            }
+            let word = dyad::value(*(dyad::value(room) as *const DyadPtr).add(3)) as *mut u64;
+            if std::ptr::read_unaligned(word) == Access::Read as u64 {
+                std::ptr::write_unaligned(word, Access::Write as u64);
+            }
+            let base = base_in(room);
+            at = pointer::address_place(types, base).unwrap_or(base);
+        } else if let Some((into, _)) = super::this::field_step(types, at) {
+            at = into;
+        } else {
+            return;
+        }
     }
 }
 

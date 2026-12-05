@@ -40,20 +40,23 @@ arithmetic := pub type (
                 if not (l is number) or not (r is number) abort «`{spelled}` takes numbers, and this type is none»,
                 if l != r abort «`{spelled}` takes two values of one type»,
                 if l == (f32 or f64) and step_of == rational_number.rem abort «`{spelled}` has no instruction for a float»,
+                chosen := type arithmetic.instruction(l, step_of),
                 made = type (
                     lhs := pub l ?,
                     rhs := pub r ?,
                     output_type := pub static type l,
-                    step := static type instruction(l, step_of),
-                    run = ( step(lhs, rhs) )
+                    step := static type chosen,
+                    run := static pub fn () -> output_type ( step(lhs, rhs) )
                 ),
                 type_mint.keep(place, made),
                 made
             ),
 
-            parse_rank = rank,
-            associativity = left,
-            parse = (
+            parse_rank := static pub rank,
+            associativity := static pub left,
+            parse := static pub fn (tape := parsing_tape) -> void! (
+                if (tape[-1].type == scope) ( if (tape[-1].dyads.size == 1) ( tape[-1] = tape[-1].dyads[0] ) ),
+                if (tape[1].type == scope) ( if (tape[1].dyads.size == 1) ( tape[1] = tape[1].dyads[0] ) ),
                 l := type tape[-1].gives,
                 r := type tape[1].gives,
                 # With nothing on either side, the operation stands as itself; a side nothing has

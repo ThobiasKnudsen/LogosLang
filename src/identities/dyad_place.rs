@@ -144,9 +144,9 @@ pub(crate) unsafe fn land(
     Err(ParseError::DyadTakesNode)
 }
 
-/// `dyad (ty, value)`: `value` landed in `ty` where the line is written, held in a new node of
-/// `ty` each time the line runs (›`dyad (T, v)` makes a new node of `T` holding `v` each time its
-/// line runs‹ [[R371]]).
+/// `dyad (value)`: `value` landed in `ty`, the type it gives, where the line is written, held in a
+/// new node of `ty` each time the line runs (›`dyad (T, v)` makes a new node of `T` holding `v`
+/// each time its line runs‹ [[R371]]).
 ///
 /// # Safety
 /// `ty` must be a type identity and `value` a reduced dyad, both from the store.
@@ -156,7 +156,7 @@ pub(crate) unsafe fn build_of_type(
     ty: DyadPtr,
     value: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
-    // A value that is a node itself: stand-in for #295.
+    // A value that is a node itself: stand-in for #673.
     if ty == types.dyad_ || !is_data(types, ty) {
         return Err(ParseError::BadDyadType);
     }
@@ -239,9 +239,9 @@ pub(crate) unsafe fn borrows(types: &Core, value: DyadPtr) -> bool {
 /// The slot of a new node's `borrows` mark.
 const BORROWS: usize = 2;
 
-/// The type of the node `value` makes, where that is known where it is written: `dyad (T, v)`'s
-/// `T`, which a `.type` on it reads through to (›A `dyad ?` place is transparent: a placeholder
-/// for a new node of any type‹ [[R293]]).
+/// The type of the node `value` makes, where that is known where it is written: `dyad (v)`'s,
+/// the type `v` gives, which a `.type` on it reads through to (›A `dyad ?` place is
+/// transparent: a placeholder for a new node of any type‹ [[R293]]).
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -255,8 +255,8 @@ pub(crate) unsafe fn made_type(types: &Core, value: DyadPtr) -> Option<DyadPtr> 
 }
 
 /// Whether the node `value` gives, and so its type, is known only when the program runs: a
-/// `dyad` place or call the pass has not read through. A hole gives no node, and `dyad (T, v)`
-/// gives one of `T`.
+/// `dyad` place or call the pass has not read through. A hole gives no node, and `dyad (v)`
+/// gives one of the type `v` gives.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -269,10 +269,10 @@ pub(crate) unsafe fn known_only_at_run(types: &Core, value: DyadPtr) -> bool {
 /// What `value` gives where a value is read from it, when it gives a `dyad` no name holds: the
 /// value the node it gives holds (›A `dyad ?` place is transparent: a placeholder for a new
 /// node of any type‹ [[R293]]), read each time the line runs at the type that node is made of
-/// where that is known where `value` is written (`dyad (T, v)`'s `T`), else at `into`, the type
-/// of the place it lands in, which the node lands in when it runs, as `into lossy (…)` with
-/// `lossy`. `None` for any other value, into a `dyad ?` or `type ?` box, which takes the node,
-/// and where neither type is known here.
+/// where that is known where `value` is written (`dyad (v)`'s, the type `v` gives), else at
+/// `into`, the type of the place it lands in, which the node lands in when it runs, as
+/// `into lossy (…)` with `lossy`. `None` for any other value, into a `dyad ?` or `type ?` box,
+/// which takes the node, and where neither type is known here.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store; `into` null or a type node.
