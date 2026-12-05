@@ -304,26 +304,27 @@ unsafe fn value_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseErro
 /// # Safety
 /// `line` must be a reduced dyad from the store.
 pub(crate) unsafe fn check_line_value(types: &Core, line: DyadPtr) -> Result<(), ParseError> {
-    match given_read(types, line)? {
-        (_, Some(read)) if super::union::fallible_members(types, read.ty).is_some() => {
-            Err(ParseError::FallibleUnread)
-        }
-        _ => Ok(()),
-    }
+    given_read(types, line)?;
+    dropped(types, line)
 }
 
-/// Whether some node that gives the value of `line` gives a `T!`.
+/// `value` given where nothing reads it, or held where a read may never reach it: refused where
+/// a node that gives it gives a `T!`, whose error must be handled (›Target: errors are values
+/// (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]).
 ///
 /// # Safety
-/// `line` must be a reduced dyad from the store.
-pub(crate) unsafe fn gives_fallible(types: &Core, line: DyadPtr) -> bool {
-    let mut fallible = false;
-    let mut line = line;
-    let _ = walk(types, &mut line, &mut |slot: *mut DyadPtr| {
-        fallible |= super::union::is_fallible_value(types, *slot);
-        Ok(())
-    });
-    fallible
+/// `value` must be a reduced dyad from the store.
+pub(crate) unsafe fn dropped(types: &Core, value: DyadPtr) -> Result<(), ParseError> {
+    let mut value = value;
+    walk(types, &mut value, &mut |slot: *mut DyadPtr| {
+        let node = *slot;
+        let ty = read::output_type(types, node);
+        match !types.is_hole(node) && super::union::fallible_members(types, ty).is_some() {
+            true => Err(ParseError::FallibleUnread),
+            false => Ok(()),
+        }
+    })
+    .map(|_| ())
 }
 
 /// How `node` ends as a line, and the value its nodes that give one give together, `None` where

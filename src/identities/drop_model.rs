@@ -201,7 +201,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
                     unsafe { super::read::value_type(types, value) }
                         .map_err(|e| p.fail_at(at, e))?;
                     // SAFETY: as above.
-                    if unsafe { super::union::is_fallible_value(types, value) } {
+                    if unsafe { super::flow::dropped(types, value) }.is_err() {
                         return Err(p.fail_at(at, ParseError::FreeOfFallible));
                     }
                     // SAFETY: as above.

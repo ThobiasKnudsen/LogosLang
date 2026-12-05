@@ -1424,8 +1424,8 @@ impl<'a> Parser<'a> {
             .last()
             .is_some_and(|def| self.cx.scopes.current() == Some(def.scope));
         // SAFETY: as above.
-        let fallible = unsafe { crate::identities::union::is_fallible_value(self.types, value) };
-        if !cell.hole && !member && fallible {
+        let fallible = || unsafe { crate::identities::flow::dropped(self.types, value) }.is_err();
+        if !cell.hole && !member && fallible() {
             self.note_fallible_name(binding, at);
         }
         self.gate_name(binding, gates);

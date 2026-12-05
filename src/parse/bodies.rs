@@ -1412,11 +1412,8 @@ impl<'a> Parser<'a> {
         // SAFETY: `value` is what the reduced dyad just parsed gives.
         if unsafe { flow::of(self.types, value) }.gives {
             // SAFETY: as above.
-            let e = match unsafe { flow::gives_fallible(self.types, value) } {
-                true => ParseError::FallibleUnread,
-                false => ParseError::DeferGives,
-            };
-            return Err(self.fail_at(body.start, e));
+            let e = unsafe { flow::dropped(self.types, value) }.err();
+            return Err(self.fail_at(body.start, e.unwrap_or(ParseError::DeferGives)));
         }
         Ok(value)
     }
@@ -2203,11 +2200,10 @@ impl<'a> Parser<'a> {
         let refused = match open.ended_by {
             Some((Flow { gives: true, .. }, ended)) => {
                 // SAFETY: a line is a reduced dyad from the store.
-                if unsafe { flow::gives_fallible(self.types, ended.value(self.types)) } {
+                match unsafe { flow::dropped(self.types, ended.value(self.types)) } {
                     // Nothing reads a `T!` with a line after it, so it is refused where it stands.
-                    Some((ended.start, ParseError::FallibleUnread))
-                } else {
-                    Some((line.start, ParseError::LineAfterValue))
+                    Err(e) => Some((ended.start, e)),
+                    Ok(()) => Some((line.start, ParseError::LineAfterValue)),
                 }
             }
             Some(_) => Some((line.start, ParseError::LineAfterLeave)),
@@ -2225,11 +2221,8 @@ impl<'a> Parser<'a> {
         let flow = unsafe { flow::of(self.types, line.value(self.types)) };
         if let Some(e) = open.gives_none.clone().filter(|_| flow.gives) {
             // SAFETY: as above.
-            let e = match unsafe { flow::gives_fallible(self.types, line.value(self.types)) } {
-                true => ParseError::FallibleUnread,
-                false => e,
-            };
-            return Err(self.fail_at(line.start, e));
+            let dropped = unsafe { flow::dropped(self.types, line.value(self.types)) };
+            return Err(self.fail_at(line.start, dropped.err().unwrap_or(e)));
         }
         if flow.gives {
             self.note_body_gives(line.start)?;
