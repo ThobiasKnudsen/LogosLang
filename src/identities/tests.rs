@@ -607,8 +607,8 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
     }
 }
 
-/// A start file's `type = type ( … )` opened as identities/type.logos opens it, with `more` after
-/// the four fields.
+/// A start file's `type = type ( … )` that declares the four fields every record starts with, then
+/// `more`.
 fn type_written_by(more: &'static str) -> carried::File {
     let source = format!(
         "type = type (\n    static_fields := pub array dyad,\n    dynamic_fields := pub array dyad,\n    \
