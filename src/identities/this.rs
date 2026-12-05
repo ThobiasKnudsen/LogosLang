@@ -628,10 +628,22 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                     if reads_whole(&*types, declared) { land(rt, declared)? } else { placed };
                 slot.write_unaligned(value);
             }
-            // The seed lays a type out and mints it by its own words for these fields, with no
-            // check of a word a parse writes (›Every type is minted by its contents through
-            // `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
-            Named::OfType(..) => {
+            // The seed keeps the number in the type's own word, so a parse's write only agrees
+            // with it (›A dependency cycle among core identities is broken with native versions
+            // first‹ [[R16]], ›Plain data and hand-written types are one identity, `type`‹ [[R209]]).
+            Named::OfType(t, meta::TypeField::U64, at) => {
+                let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
+                let value = land(rt, u64_)?;
+                let written = rt.run(value)? as u64;
+                let laid = meta::type_field_word(t, at);
+                if written != laid {
+                    let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+                    let differs = crate::parse::FieldDiffers { name: name.into(), written, laid };
+                    let e = crate::parse::ParseError::TypeFieldDiffers(Box::new(differs));
+                    return Err(RunError::Parse(Box::new(e)));
+                }
+            }
+            Named::OfType(_, meta::TypeField::Node, _) => {
                 let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
                 let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
                 return Err(RunError::Parse(Box::new(e)));

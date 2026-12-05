@@ -58,6 +58,8 @@ pub enum RunError {
     CellNotANode,
     /// `insert` of a null fragment.
     NoFragment,
+    /// `==` or `!=` between a type and a piece of tape of other than one node; how many it holds.
+    NotOneNode(usize),
     /// `tape.construct` over a tape no running constructor was handed.
     ConstructOffPass,
     /// `tape.construct` from a node at or left of the parse's own; the `from` given.
@@ -520,6 +522,9 @@ pub(crate) struct Host {
     /// The place in `type_mint` a type body a Logos parse is handed reaches by its contents from a
     /// place the parse gives; stand-in for #668.
     pub(crate) contents_key: unsafe fn(*mut (), u64, DyadPtr) -> Result<u64, RunError>,
+    /// The new type a Logos parse's stamp `tape[0].type = type` makes over the type body it is
+    /// handed, as the seed builds that body; stand-in for #602.
+    pub(crate) body_type: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -714,6 +719,18 @@ impl<'a> Runtime<'a> {
         (host.lex_on)(host.parser, tape, k).map_err(|e| RunError::Parse(Box::new(e)))
     }
 
+    /// [`Runtime::reach`] past every cell: `tape` lexed on to its boundary, so a read of it whole
+    /// sees no frontier.
+    ///
+    /// # Safety
+    /// `tape` must be a live `ParsingTape`.
+    pub(crate) unsafe fn reach_boundary(
+        &mut self,
+        tape: *mut crate::parse::ParsingTape,
+    ) -> Result<(), RunError> {
+        self.reach(tape, isize::MAX)
+    }
+
     /// What the cell `k` of `tape` stands for, read by the parser running the pass as `read`
     /// says, when `tape` is the one the running constructor was handed; `None` for any other.
     ///
@@ -798,6 +815,19 @@ impl<'a> Runtime<'a> {
         };
         // SAFETY: as `mint_held`.
         (host.contents_key)(host.parser, at, body)
+    }
+
+    /// The new type the stamp `tape[0].type = type` makes over the type body `body`, built by the
+    /// parser running the pass.
+    ///
+    /// # Safety
+    /// `body` must be a dyad from the store.
+    pub(crate) unsafe fn body_type(&mut self, body: DyadPtr) -> Result<DyadPtr, RunError> {
+        let Some(host) = self.lexer.and_then(|l| l.host) else {
+            return Err(RunError::NoParser);
+        };
+        // SAFETY: as `mint_held`.
+        (host.body_type)(host.parser, body)
     }
 
     /// Parse `node`, a line that waits for the run, through the parser running the pass.

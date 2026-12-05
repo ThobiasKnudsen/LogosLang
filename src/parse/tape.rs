@@ -711,6 +711,13 @@ impl ParsingTape {
         cell.len = end.saturating_sub(first.start);
     }
 
+    /// The cell `handle` names stands unconstructed, for the driver's next turn, as a name holding
+    /// its value does.
+    pub(crate) fn wake(&mut self, handle: usize) {
+        debug_assert!(self.nodes[handle].linked, "a handle names a cell on the tape");
+        self.nodes[handle].cell.constructed = false;
+    }
+
     /// An infix constructor's splice: `tape[-1]`, the center and `tape[+1]`
     /// become one constructed cell spanning all three.
     pub fn reduce_here(&mut self, dyad: DyadPtr) {

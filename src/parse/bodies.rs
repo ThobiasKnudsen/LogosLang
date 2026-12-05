@@ -143,8 +143,8 @@ enum Lines {
     Own,
     /// A `[…]`'s items, which go whole to the call that takes them.
     List,
-    /// A call's argument list.
-    Arguments,
+    /// A call's argument list, with its callee where the call knows it before it reads the list.
+    Arguments(Option<DyadPtr>),
     /// A `{…}`'s lines, the scope itself the value: its last line, which the parse adds, makes
     /// the value of the record its names lay out (›`{ … }` outside text is a scope kept as a
     /// value, read with `.`‹ [[R374]]).
@@ -220,8 +220,9 @@ pub(super) struct OpenScope {
     /// (DESIGN ›A bracket goes to the call whole‹).
     pub(super) list: bool,
     /// A call's argument list, which is never the scope its lines stand in: at its close, what
-    /// it holds for `&` goes to the scope the call stands in.
-    pub(super) arguments: bool,
+    /// it holds for `&` goes to the scope the call stands in. It holds the callee where the call
+    /// knows it before it reads the list, whose parameters say where each line lands.
+    pub(super) arguments: Option<Option<DyadPtr>>,
     /// A quote's parts read so far, its text and its `{…}` alike, which are its lines: they go to
     /// the word that reads the quote, and one the pass ran first stands here for the value it
     /// gave.
@@ -229,9 +230,9 @@ pub(super) struct OpenScope {
     /// The names `exit` holds for `&`: values `&` landed here, and those an argument list
     /// read here handed on.
     address_holds: Vec<DyadPtr>,
-    /// Where the callee starts whose argument list a call is reading: a `(` right after it
-    /// opens that list.
-    arguments_after: Option<usize>,
+    /// Where the callee starts whose argument list a call is reading, with the callee where the
+    /// call knows it: a `(` right after it opens that list.
+    arguments_after: Option<(usize, Option<DyadPtr>)>,
     /// The tape cells and lines a check in this scope has narrowed, each with the type
     /// its read yields.
     pub(super) narrowed: Vec<(CellKey, DyadPtr)>,
@@ -246,8 +247,9 @@ pub(super) struct OpenScope {
     /// A line inside the line being parsed gave a name this scope holds, or its address, and
     /// it was not moved: the line may not give it as this scope's value.
     gives_held: bool,
-    /// How the line that ended the scope ends, once one did: every line after it is refused.
-    ended_by: Option<Flow>,
+    /// How the line that ended the scope ends, and that line, once one did: every line after it
+    /// is refused.
+    ended_by: Option<(Flow, Cell)>,
     /// A program's or an imported file's top level, which a line that gives a value ends.
     top: bool,
     /// Once a line the pass ran gave the scope its value, that line's index: the lines after
@@ -322,7 +324,7 @@ impl OpenScope {
     /// argument list's and a `[…]`'s are parts of the line the call that takes them stands in
     /// (›A bracket goes to the call whole‹ [[R228]]), and a quote's of the line its word stands in.
     pub(super) fn own_lines(&self) -> bool {
-        !self.list && !self.arguments && self.quote.is_none()
+        !self.list && self.arguments.is_none() && self.quote.is_none()
     }
 
     /// Line `line`, a part of the line being parsed that the pass ran first, stands for `value` in
@@ -1330,7 +1332,7 @@ impl<'a> Parser<'a> {
         let landed = self.cx.open[open_below..]
             .iter()
             .flat_map(|s| {
-                let in_line = |h: &ExitItem| s.arguments || h.from == s.lines + 1;
+                let in_line = |h: &ExitItem| s.arguments.is_some() || h.from == s.lines + 1;
                 s.exit.iter().filter(move |h| {
                     h.end.is_none() && in_line(h) && s.address_holds.contains(&h.what)
                 })
@@ -1409,11 +1411,17 @@ impl<'a> Parser<'a> {
         if let Some(at) = self.returns_from(from).first().map(|r| r.at) {
             return Err(self.fail_at(at, ParseError::ReturnInDefer));
         }
-        // SAFETY: `body` is the reduced dyad just parsed.
-        if unsafe { flow::of(self.types, body.value(self.types)) }.gives {
-            return Err(self.fail_at(body.start, ParseError::DeferGives));
+        let value = body.value(self.types);
+        // SAFETY: `value` is what the reduced dyad just parsed gives.
+        if unsafe { flow::of(self.types, value) }.gives {
+            // SAFETY: as above.
+            let e = match unsafe { flow::gives_fallible(self.types, value) } {
+                true => ParseError::FallibleUnread,
+                false => ParseError::DeferGives,
+            };
+            return Err(self.fail_at(body.start, e));
         }
-        Ok(body.value(self.types))
+        Ok(value)
     }
 
     /// `if cond then` with an optional `else else`: the node is
@@ -2196,21 +2204,34 @@ impl<'a> Parser<'a> {
         }
         let open = self.cx.open.last_mut().expect("checked above");
         let refused = match open.ended_by {
-            Some(Flow { gives: true, .. }) => Some(ParseError::LineAfterValue),
-            Some(_) => Some(ParseError::LineAfterLeave),
+            Some((Flow { gives: true, .. }, ended)) => {
+                // SAFETY: a line is a reduced dyad from the store.
+                if unsafe { flow::gives_fallible(self.types, ended.value(self.types)) } {
+                    // Nothing reads a `T!` with a line after it, so it is refused where it stands.
+                    Some((ended.start, ParseError::FallibleUnread))
+                } else {
+                    Some((line.start, ParseError::LineAfterValue))
+                }
+            }
+            Some(_) => Some((line.start, ParseError::LineAfterLeave)),
             None => None,
         };
-        if let Some(e) = refused {
+        if let Some((at, e)) = refused {
             if open.cell {
-                open.held_back.get_or_insert((line.start, e));
+                open.held_back.get_or_insert((at, e));
                 return Ok(());
             }
-            return Err(self.fail_at(line.start, e));
+            return Err(self.fail_at(at, e));
         }
         let open = self.cx.open.last().expect("checked above");
         // SAFETY: a line is a reduced dyad from the store.
         let flow = unsafe { flow::of(self.types, line.value(self.types)) };
         if let Some(e) = open.gives_none.clone().filter(|_| flow.gives) {
+            // SAFETY: as above.
+            let e = match unsafe { flow::gives_fallible(self.types, line.value(self.types)) } {
+                true => ParseError::FallibleUnread,
+                false => e,
+            };
             return Err(self.fail_at(line.start, e));
         }
         if flow.gives {
@@ -2239,7 +2260,7 @@ impl<'a> Parser<'a> {
             }
         }
         if flow.ends_scope() {
-            self.cx.open.last_mut().expect("checked above").ended_by = Some(flow);
+            self.cx.open.last_mut().expect("checked above").ended_by = Some((flow, *line));
         }
         Ok(())
     }
@@ -2352,9 +2373,10 @@ impl<'a> Parser<'a> {
     /// cell a reader may yet take as data.
     pub(crate) fn parse_paren_cell(&mut self, tape: &ParsingTape) -> Result<Cell, ParseError> {
         let left = tape.at(-1).map(|c| c.start);
-        let arguments =
-            left.is_some() && self.cx.open.last().is_some_and(|o| o.arguments_after == left);
-        let lines = if arguments { Lines::Arguments } else { Lines::Own };
+        let lines = match self.cx.open.last().and_then(|o| o.arguments_after) {
+            Some((at, callee)) if left == Some(at) => Lines::Arguments(callee),
+            _ => Lines::Own,
+        };
         self.cx.next_passes_out = self.starts_line(tape);
         self.parse_block_as(lines, true, LinesEnd::Closer).map(|(_, value)| value)
     }
@@ -2365,15 +2387,16 @@ impl<'a> Parser<'a> {
     }
 
     /// The cell `offset` right of the center, read by a call whose callee stands just left of
-    /// it: a `(` lexed there is the call's argument list.
+    /// it: a `(` lexed there is the call's argument list. `callee` is the callee, where the call
+    /// knows it before it reads the list.
     pub(crate) fn read_arguments(
         &mut self,
         tape: &mut ParsingTape,
         offset: isize,
+        callee: Option<DyadPtr>,
     ) -> Result<Option<Cell>, ParseError> {
-        let callee = tape.at(offset - 1).map(|c| c.start);
-        let was =
-            self.cx.open.last_mut().map(|o| std::mem::replace(&mut o.arguments_after, callee));
+        let after = tape.at(offset - 1).map(|c| (c.start, callee));
+        let was = self.cx.open.last_mut().map(|o| std::mem::replace(&mut o.arguments_after, after));
         let cell = self.cell_at(tape, offset);
         if let (Some(open), Some(was)) = (self.cx.open.last_mut(), was) {
             open.arguments_after = was;
@@ -2396,7 +2419,11 @@ impl<'a> Parser<'a> {
             (BlockValue::Void, _) => Some(ParseError::VoidBodyGives),
             _ => None,
         };
-        let (list, arguments) = (lines == Lines::List, lines == Lines::Arguments);
+        let arguments = match lines {
+            Lines::Arguments(callee) => Some(callee),
+            _ => None,
+        };
+        let list = lines == Lines::List;
         let passes_out = std::mem::take(&mut self.cx.next_passes_out)
             && matches!(value, BlockValue::Used | BlockValue::Body)
             && lines == Lines::Own;
@@ -2448,7 +2475,7 @@ impl<'a> Parser<'a> {
             self.cx.held_back.push((scope, start, e));
         }
         self.hand_on_notes(&mut closed);
-        if closed.arguments {
+        if closed.arguments.is_some() {
             self.hand_on_address_holds(&mut closed);
         }
         let own = closed.own_lines();
@@ -2905,7 +2932,7 @@ impl<'a> Parser<'a> {
                             && ty != self.types.square_brackets
                     }
                 } else {
-                    self.runs_first(&unrun)
+                    self.runs_first(depth, &unrun)
                 };
                 items.push((unrun, runs, depth, part));
             }

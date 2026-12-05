@@ -686,14 +686,11 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
         discovery: bool,
     ) -> Result<(), ParseError> {
-        let (built_as, gates) = self.gated_type_parts(id);
-        let logos = self.is_logos_ctor(built_as);
-        // A word built as it is lexed that takes the node before it, or whose parse is written in
-        // Logos and so runs first what stands before it, reads what is written there, so the
-        // brackets held there are built first, in order; at the boundary a word takes the nearest
-        // node on each side, the bracket to its left built, the one to its right held until it
-        // reads it.
-        if discovery && (logos || self.reads_left(id)) {
+        // A word built as it is lexed that takes the node before it reads what is written there, so
+        // the brackets held there are built first, in order; at the boundary a word takes the
+        // nearest node on each side, the bracket to its left built, the one to its right held until
+        // it reads it.
+        if discovery && self.reads_left(id) {
             let at = tape.at(0).map_or(usize::MAX, |c| c.start);
             self.take_held_before(tape, at)?;
         } else {
@@ -701,6 +698,8 @@ impl<'a> Parser<'a> {
         }
         let own = tape.mark();
         let edits = tape.edits();
+        let (built_as, gates) = self.gated_type_parts(id);
+        let logos = self.is_logos_ctor(built_as);
         let taken = tape.taken_mark();
         // Dispatching the cell's identity is the body's read of its name: a
         // callee, an operator, a keyword alike.
@@ -840,7 +839,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The bracket held at `k` of `tape`, built as the word beside it takes it: its lines are read
-    /// from after its opener, and the lexer goes on from where it stood.
+    /// from after its opener, and the lexer goes on from where it stood. The bracket stood in the
+    /// source already, so building it is no edit of the word that reads it.
     pub(super) fn take_held(&mut self, tape: &mut ParsingTape, k: isize) -> Result<(), ParseError> {
         let Some(&cell) = tape.at(k) else { return Ok(()) };
         if cell.held.is_none() {
@@ -848,6 +848,7 @@ impl<'a> Parser<'a> {
         }
         let id = self.cell_identity(&cell);
         let construct = self.ctor_of(id).expect("a held bracket's opener has a constructor");
+        let edits = tape.edits();
         let center = tape.mark();
         let handle = tape.handle_at(k).expect("read above");
         tape.at_mut(k).expect("read above").held = None;
@@ -858,6 +859,7 @@ impl<'a> Parser<'a> {
         self.ended_after(tape, cell.start)?;
         self.cx.pos = frontier;
         tape.restore(center);
+        tape.lexed_on(edits);
         Ok(())
     }
 
@@ -1076,7 +1078,7 @@ impl<'a> Parser<'a> {
         }
         // The bracket, lexed on demand: application runs at discovery.
         if let Some(scope) =
-            self.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.node())
+            self.read_arguments(tape, 1, Some(id))?.filter(|c| c.is_bracket()).map(|c| c.node())
         {
             // SAFETY: `scope` is the bracket's node from the store.
             let args = unsafe { self.args_of(scope) };
@@ -1111,14 +1113,17 @@ impl<'a> Parser<'a> {
             return vec![scope];
         };
         self.rt.note_lines_read(scope);
-        let defer_ = self.types.defer_;
-        items
-            .iter()
-            .copied()
-            .filter(|&e| {
-                !crate::identities::numtype::is_comment_type(dyad::ty(e)) && dyad::ty(e) != defer_
-            })
-            .collect()
+        items.iter().copied().filter(|&e| self.is_value_line(e)).collect()
+    }
+
+    /// Whether `e`, a line of a bracket, is one of the values [`Self::args_of`] hands on: no
+    /// prose and no `defer`.
+    ///
+    /// # Safety
+    /// `e` must be a dyad from the store.
+    pub(super) unsafe fn is_value_line(&self, e: DyadPtr) -> bool {
+        let ty = dyad::ty(e);
+        !crate::identities::numtype::is_comment_type(ty) && ty != self.types.defer_
     }
 
     /// `id`'s constructor over a fresh single-token tape, for a construct
@@ -1524,6 +1529,7 @@ impl<'a> Parser<'a> {
             read_tape: Self::read_tape_host,
             construct_tape: Self::construct_tape_host,
             contents_key: Self::contents_key_host,
+            body_type: Self::body_type_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
     }
@@ -1591,6 +1597,19 @@ impl<'a> Parser<'a> {
     ) -> Result<u64, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
         p.body_key(at, body)
+    }
+
+    /// The runtime's way back into the parser running it: the new type a stamp makes over the
+    /// type body `body`.
+    ///
+    /// # Safety
+    /// As `mint_host`; `body` a scope from the store.
+    unsafe fn body_type_host(
+        parser: *mut (),
+        body: DyadPtr,
+    ) -> Result<DyadPtr, crate::run::RunError> {
+        let p = &mut *parser.cast::<Self>();
+        p.body_type(body).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
     /// The runtime's way back into the parser running it: parse what waits for the run.
