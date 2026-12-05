@@ -98,6 +98,9 @@ pub struct TapeIds {
     /// `[tape, k, op]`: the identity the cell names, read through its binding.
     pub cell_identity: DyadPtr,
     pub cell_identity_leaf: DyadPtr,
+    /// `==`'s and `!=`'s leaves between a type and a one-node piece of tape, by `[equal]` and
+    /// `[piece on the left]`.
+    pub identity_cmp: [[DyadPtr; 2]; 2],
 }
 
 /// The members are declared in the type's own scope, where `.` resolves them, each `pub`, since
@@ -172,6 +175,11 @@ pub(super) fn register(
     let (bracket_arg, bracket_arg_leaf) = read(cx, &["bracket"], run_bracket_arg);
     let (cell_into, cell_into_leaf) = read(cx, &["tape", "k", "i", "type"], run_cell_into);
     let (cell_identity, cell_identity_leaf) = read(cx, &["tape", "k"], run_cell_identity);
+    let identity_cmp = [
+        [run_identity_cmp::<false, false> as crate::run::RunFn, run_identity_cmp::<false, true>],
+        [run_identity_cmp::<true, false>, run_identity_cmp::<true, true>],
+    ]
+    .map(|runs| runs.map(|run| callable::mint_native(cx.store, cs.callable, run, cs.seed_native)));
     cx.lower.insert(bracket_arg, lower_bracket_arg);
     for id in [slot, cell_dyad_at, cell_value, cell_number, cell_node, cell_into] {
         cx.placings.insert(id, place_line);
@@ -241,6 +249,7 @@ pub(super) fn register(
         cell_into_leaf,
         cell_identity,
         cell_identity_leaf,
+        identity_cmp,
     }
 }
 
@@ -663,8 +672,20 @@ pub(crate) unsafe fn build_flag_write(
     act(store, types.tape.flag_write, types.tape.flag_write_leaf, &[recv, k, flag])
 }
 
-/// `insert` takes a tape: a `lex «…»` node as it stands, or a `parsing_tape` place by
-/// its address; anything else is the checked error.
+/// A piece of tape as an operation over one takes it, read at run by [`fragment_of`]: a
+/// `lex «…»` node as it stands, else a `parsing_tape` value by its address; `None` for anything
+/// else.
+///
+/// # Safety
+/// `operand` must be a reduced dyad from the store.
+pub(crate) unsafe fn piece(store: &mut Store, types: &Core, operand: DyadPtr) -> Option<DyadPtr> {
+    if super::lex::is_fragment(types, operand) {
+        return Some(operand);
+    }
+    receiver_addr(store, types, types.through(operand))
+}
+
+/// `insert` takes a tape, as [`piece`] builds it; anything else is the checked error.
 ///
 /// # Safety
 /// `args` must be reduced dyads from the store.
@@ -682,12 +703,7 @@ pub(crate) unsafe fn build_member(
             return Err(ParseError::CtorArity);
         };
         let k = index(store, types, k)?;
-        let cells = if super::lex::is_fragment(types, cells) {
-            cells
-        } else {
-            let d = types.through(cells);
-            receiver_addr(store, types, d).ok_or(ParseError::InsertTakesTape)?
-        };
+        let cells = piece(store, types, cells).ok_or(ParseError::InsertTakesTape)?;
         return Ok(act(store, op, leaf, &[recv, k, cells]));
     }
     if op == ids.construct {
@@ -852,18 +868,54 @@ fn run_insert(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
-        let arg = *ops.add(2);
-        let frag = if super::lex::is_fragment(rt.types(), arg) {
-            rt.run(arg)? as *mut ParsingTape
-        } else {
-            tape_of(rt, arg)?
-        };
-        if frag.is_null() {
-            return Err(RunError::NoFragment);
-        }
-        let cells = (*frag).cells();
+        let cells = (*fragment_of(rt, *ops.add(2))?).cells();
         (*tape).splice(k, cells);
         Ok(0)
+    }
+}
+
+/// The piece of tape `arg` runs to: the handle a `lex «…»` node gives, else the one at the address
+/// it gives. Read whole, the tape the running parse was handed holds every cell up to its boundary,
+/// however far it was read before (›A `tape[k]` read past the lexed frontier lexes on demand for
+/// every constructor‹ [[R231]]).
+///
+/// # Safety
+/// `arg` must be what [`piece`] built.
+unsafe fn fragment_of(rt: &mut Runtime, arg: DyadPtr) -> Result<*mut ParsingTape, RunError> {
+    let frag = if super::lex::is_fragment(rt.types(), arg) {
+        rt.run(arg)? as *mut ParsingTape
+    } else {
+        tape_of(rt, arg)?
+    };
+    if frag.is_null() {
+        return Err(RunError::NoFragment);
+    }
+    rt.reach_boundary(frag)?;
+    Ok(frag)
+}
+
+/// A type against a piece of tape of one node, the identity that node names (›What `lex` returns:
+/// a `parsing_tape` fragment‹ [[R242]]); a piece of any other length is refused.
+fn run_identity_cmp<const EQUAL: bool, const PIECE_LEFT: bool>(
+    rt: &mut Runtime,
+    node: DyadPtr,
+) -> Result<i64, RunError> {
+    // SAFETY: `node` is `==`'s or `!=`'s node over a type and a `parsing_tape`, its two sides
+    // reduced dyads; a type side gives a type node's address.
+    unsafe {
+        let ops = dyad::value(node) as *const DyadPtr;
+        let (cells, ty) = if PIECE_LEFT {
+            let cells = (*fragment_of(rt, *ops)?).cells();
+            (cells, rt.run(*ops.add(1))?)
+        } else {
+            let ty = rt.run(*ops)?;
+            ((*fragment_of(rt, *ops.add(1))?).cells(), ty)
+        };
+        let ty = ty as usize as DyadPtr;
+        let [cell] = cells[..] else {
+            return Err(RunError::NotOneNode(cells.len()));
+        };
+        Ok(i64::from(dyad::types_read_the_same(rt.through(cell.node()), ty) == EQUAL))
     }
 }
 

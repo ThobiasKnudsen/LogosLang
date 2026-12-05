@@ -42,6 +42,10 @@ pub struct DyadPlaceIds {
     /// node, and a record whose values are nodes, that node.
     pub reach: DyadPtr,
     pub reach_leaf: DyadPtr,
+    /// `[node, op, output_type]`: a new copy of the node reached by path whose address `node`
+    /// gives, as a `dyad`.
+    pub copy: DyadPtr,
+    pub copy_leaf: DyadPtr,
 }
 
 /// No spelling: the landing in a `dyad ?` place builds the new node, a read of a `dyad` value
@@ -78,7 +82,17 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
     );
     let reach = cx.store.alloc_head(cx.type_, record);
     let reach_leaf = callable::mint_native(cx.store, cs.callable, run_reach, cs.seed_native);
-    DyadPlaceIds { new_node, new_node_leaf, read, read_leaf, reach, reach_leaf }
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        Assoc::Left,
+        &["node", "op", "output_type"],
+    );
+    let copy = cx.store.alloc_head(cx.type_, record);
+    cx.lower.insert(copy, lower_copy);
+    let copy_leaf = callable::mint_native(cx.store, cs.callable, run_copy, cs.seed_native);
+    DyadPlaceIds { new_node, new_node_leaf, read, read_leaf, reach, reach_leaf, copy, copy_leaf }
 }
 
 /// Who ends what a `dyad ?` place takes (›Holding is decided at the binding site, parameters
@@ -197,6 +211,62 @@ unsafe fn is_data(types: &Core, t: DyadPtr) -> bool {
             _
         ))
     ) && carry_of(types, t).is_some()
+}
+
+/// `dyad n` over `node`, a node reached by path as its address: a new copy of that node each time
+/// the line runs (›Reading a path runs nothing‹ [[R273]]).
+pub(crate) fn build_copy(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
+    let ids = types.dyad_place;
+    store.alloc_words(ids.copy, &[node, ids.copy_leaf, types.dyad_])
+}
+
+fn run_copy(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is a node from `build_copy`, whose operand gives a node's address.
+    unsafe {
+        let reached = rt.run(*(dyad::value(node) as *const DyadPtr))? as usize as DyadPtr;
+        copy_reached(rt, reached)
+    }
+}
+
+fn lower_copy(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as `run_copy`.
+    let reached = unsafe { lw.lower(*(dyad::value(node) as *const DyadPtr)) }?;
+    lw.call_seed(compiled_copy_reached as *const () as usize, &[reached])
+}
+
+/// # Safety
+/// Called only by compiled code, with its context and `reached` a node's address.
+unsafe extern "C" fn compiled_copy_reached(ctx: *mut crate::run::Context, reached: DyadPtr) -> i64 {
+    // SAFETY: the caller's contract.
+    crate::run::interpret_step(ctx, |rt| unsafe { copy_reached(rt, reached) })
+}
+
+/// A node of a kind [`copy_node`] does not copy is held as it is.
+///
+/// # Safety
+/// `reached` must be null or a node from the store.
+unsafe fn copy_reached(rt: &mut Runtime, reached: DyadPtr) -> Result<i64, RunError> {
+    let reached = rt.through(reached);
+    if reached.is_null() {
+        return Err(RunError::NullPointer);
+    }
+    Ok(copy_node(rt.store(), reached).unwrap_or(reached) as i64)
+}
+
+/// A new node of `node`'s type holding its slots, the nodes they hold shared: an operator's or a
+/// `:=`'s operands. `None` for a node of any other kind.
+///
+/// # Safety
+/// `node` must be a node from the store.
+unsafe fn copy_node(store: &mut Store, node: DyadPtr) -> Option<DyadPtr> {
+    let ty = dyad::ty(node);
+    let origin = super::mint::origin(ty);
+    if meta::kind_of(origin) != Some(meta::TUPLE_TAG) {
+        return None;
+    }
+    let len = meta::arity_of(origin);
+    let slots = std::slice::from_raw_parts(dyad::value(node) as *const DyadPtr, len).to_vec();
+    Some(store.alloc_words(ty, &slots))
 }
 
 pub(crate) fn build_new_node(
@@ -443,7 +513,9 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 }
 
 /// The value of `into` `held` gives: its own where it is of `into`, else what it lands as there,
-/// refused as the parse error it is where it cannot; one handed on by its bytes' address is
+/// read as a node reached by path is ([`super::pointer::reached`]), so a node whose reading would
+/// run code runs nothing, refused as the parse error it is where it cannot; one handed on by its
+/// bytes' address is
 /// copied into the line's scratch, so it outlives `held`, which may end first.
 ///
 /// # Safety
@@ -462,6 +534,7 @@ unsafe fn read_held(
         }
         _ => {
             let node = stable(rt.store(), &*types, held);
+            let node = super::pointer::reached(rt.store(), &*types, node);
             let landed = super::land_read(rt.store(), &*types, node, into, lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;
             match carry {

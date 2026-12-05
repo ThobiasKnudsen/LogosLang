@@ -321,8 +321,10 @@ unsafe fn choose_arith(
 
 /// What `c`'s mint over the field types `key` runs, giving a `bool`: a comparison of two values
 /// of one number type or of two run-time rationals; and for `==` and `!=`, of a map and `?`, of
-/// two types by reading, of two values of one other machine type (a `bool`), of two values read
-/// as the address of a node (a dyad, text) and of two pointers; stand-in for #462.
+/// two types by reading, of a type and a one-node piece of tape by the identity that node names
+/// (›What `lex` returns: a `parsing_tape` fragment‹ [[R242]]), of two values of one other machine
+/// type (a `bool`), of two values read as the address of a node (a dyad, text) and of two
+/// pointers; stand-in for #462.
 ///
 /// # Safety
 /// `key` must hold type nodes from the store, or null.
@@ -347,6 +349,8 @@ unsafe fn choose_compare(types: &Core, c: CmpOp, key: &[DyadPtr]) -> Option<mint
         return None;
     } else if l == types.type_ && r == types.type_ {
         types.ops.type_cmp_leaf(matches!(c, CmpOp::Eq))
+    } else if let Some(piece_left) = type_and_piece(types, l, r) {
+        types.tape.identity_cmp[usize::from(matches!(c, CmpOp::Eq))][usize::from(piece_left)]
     } else if let (true, Some((Read::Scalar(nt), _))) =
         (l == r, super::read::place_layout(types, l))
     {
@@ -359,6 +363,16 @@ unsafe fn choose_compare(types: &Core, c: CmpOp, key: &[DyadPtr]) -> Option<mint
         return None;
     };
     Some(mint::Made { output_type: types.bool_, op })
+}
+
+/// Whether the types `l` and `r` are a type and a piece of tape, with the piece on the left.
+fn type_and_piece(types: &Core, l: DyadPtr, r: DyadPtr) -> Option<bool> {
+    let piece = types.tape.parsing_tape;
+    match [l, r] {
+        [t, p] if t == types.type_ && p == piece => Some(false),
+        [p, t] if t == types.type_ && p == piece => Some(true),
+        _ => None,
+    }
 }
 
 /// The number type `l` and `r` both are; `None` where they differ or are no number type.
@@ -479,6 +493,19 @@ fn build_identity_compare(
         };
         let truth = if matches!(c, CmpOp::Eq) { same } else { !same };
         return Ok(Some(bool_mod::literal_node(store, types.bool_, truth)));
+    }
+    // The piece is taken as `insert` takes it, and anything else is left to the numeric rule.
+    // SAFETY: as above.
+    unsafe {
+        let key = [super::read::output_type(types, lhs), super::read::output_type(types, rhs)];
+        if let Some(piece_left) = type_and_piece(types, key[0], key[1]) {
+            let (piece, ty) = if piece_left { (lhs, rhs) } else { (rhs, lhs) };
+            let Some(piece) = super::tape::piece(store, types, piece) else {
+                return Ok(None);
+            };
+            let words = if piece_left { [piece, ty] } else { [ty, piece] };
+            return mint::node(store, types, op, &key, &words).map(Some);
+        }
     }
     // A tape cell compares as the identity it names, read at run as its `.type` is.
     // SAFETY: as above.

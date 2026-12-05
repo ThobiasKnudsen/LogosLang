@@ -847,6 +847,10 @@ pub fn run_message(e: &RunError) -> String {
                 .into()
         }
         RunError::NoFragment => "insert takes a tape fragment".into(),
+        RunError::NotOneNode(n) => format!(
+            "a type is compared with a piece of tape of one node, the identity it names; this \
+             piece holds {n}"
+        ),
         RunError::ConstructOffPass => "`tape.construct` builds nodes only on the tape a running \
                                        parse was handed, never on a `lex «…»` fragment"
             .into(),

@@ -712,23 +712,12 @@ impl<'a> Parser<'a> {
         Ok(Some((member, 0)))
     }
 
-    /// A node reached by path, as a value: itself when reading it runs
-    /// nothing (a name, a literal, a place), else its address, so reading a
-    /// path never runs code.
+    /// A node reached by path, as a value ([`crate::identities::pointer::reached`]).
     ///
     /// # Safety
     /// `node` must be a node from the store.
-    unsafe fn path_operand(&mut self, node: DyadPtr) -> DyadPtr {
-        use crate::identities::read::{read_kind, Read};
-        let types = self.types;
-        let runs = dyad::ty(node) != types.binding_
-            && (dyad::ty(node) == types.scope
-                || matches!(read_kind(types, node), Read::Executable(_)));
-        if runs {
-            self.reach(node)
-        } else {
-            node
-        }
+    pub(super) unsafe fn path_operand(&mut self, node: DyadPtr) -> DyadPtr {
+        crate::identities::pointer::reached(self.rt.store, self.types, node)
     }
 
     /// # Safety
@@ -1423,6 +1412,7 @@ impl<'a> Parser<'a> {
         if !self.is_dyad_place(place) {
             return held;
         }
+        let held = self.known_node(held, std::ptr::null_mut()).unwrap_or(held);
         crate::identities::dyad_place::build_reach(self.rt.store, self.types, place, held)
     }
 
@@ -2119,7 +2109,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `value` must be a dyad from the store; `root` null or a binding dyad.
-    unsafe fn known_node(&self, value: DyadPtr, root: DyadPtr) -> Option<DyadPtr> {
+    pub(super) unsafe fn known_node(&self, value: DyadPtr, root: DyadPtr) -> Option<DyadPtr> {
         use crate::identities::{declare, read};
         let types = self.types;
         if !root.is_null() {
