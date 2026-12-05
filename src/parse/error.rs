@@ -456,8 +456,22 @@ pub enum ParseError {
     TypeFieldsDiffer(Box<FieldsDiffer>),
     /// A list field of `type = type ( … )` that is no `array dyad`; carries the field's name.
     TypeListNotDyads(Box<String>),
-    /// A parse writes one of the fields every record starts with; carries the field's name.
+    /// A parse writes a node into one of the fields every record starts with; carries the field's
+    /// name.
     TypeFieldWritten(Box<String>),
+    /// A parse writes a number into one of the fields every record starts with that is not the
+    /// one the seed's layout of the type gives.
+    TypeFieldDiffers(Box<FieldDiffers>),
+    /// A line of a body a Logos parse is handed declares a slot.
+    SlotInHandedBody(SlotKind),
+}
+
+/// The field a parse writes, the number it writes and the one the seed's layout gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldDiffers {
+    pub name: String,
+    pub written: u64,
+    pub laid: u64,
 }
 
 /// Where the file's fields of `type` and the seed's record part: the `k`th field each lays out,
