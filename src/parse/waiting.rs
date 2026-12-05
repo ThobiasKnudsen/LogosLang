@@ -436,18 +436,28 @@ impl<'a> Parser<'a> {
             return Ok(false);
         }
         let Some(end) = tape.segment.ends_at.filter(|_| tape.sealed) else { return Ok(false) };
-        let cells: Vec<Cell> = tape.iter().map(|(_, c)| *c).collect();
-        let ids: Vec<DyadPtr> = cells.iter().map(|c| self.cell_identity(c)).collect();
-        let waits = (1..cells.len()).any(|k| {
-            let prev = k.checked_sub(2).map(|p| ids[p]);
-            self.may_give_type_at_run(&cells[k - 1]) && self.used_after(prev, Some(ids[k]))
-        });
+        let (mut two_back, mut one_back) = (None, None);
+        let mut at = tape.handle_after(None);
+        let waits = loop {
+            let Some(n) = at else { break false };
+            let id = |h| self.cell_identity(tape.cell_of(h));
+            if one_back.is_some_and(|(_, gives)| gives)
+                && self.used_after(two_back.map(id), Some(id(n)))
+            {
+                break true;
+            }
+            let gives = tape.may_give_type(n, |c| self.may_give_type_at_run(c));
+            two_back = one_back.map(|(h, _)| h);
+            one_back = Some((n, gives));
+            at = tape.handle_after(Some(n));
+        };
         if !waits {
             return Ok(false);
         }
         if tape.segment.part {
             return Err(ParseError::WaitsForRun(None));
         }
+        let cells = tape.iter().map(|(_, c)| *c).collect();
         self.hold_segment(tape, cells, end, None)?;
         Ok(true)
     }

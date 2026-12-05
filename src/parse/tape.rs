@@ -241,6 +241,9 @@ struct Node {
     /// A removed node stays in the arena, unlinked, so a handle to it can
     /// still say that its cell is gone.
     linked: bool,
+    /// What [`ParsingTape::may_give_type`] last answered for this cell; `None` once the node
+    /// is written.
+    may_give_type: Option<bool>,
 }
 
 /// The working frontier of a scope: a doubly linked list of cells with a
@@ -365,7 +368,31 @@ impl ParsingTape {
         if let Some(c) = self.checkpoint.as_mut().filter(|c| k < c.arena) {
             c.written.push((k, self.nodes[k]));
         }
-        &mut self.nodes[k]
+        let node = &mut self.nodes[k];
+        node.may_give_type = None;
+        node
+    }
+
+    /// Whether the cell `handle` names may stand for a type known only when the program runs,
+    /// as `answer` says of it; kept on the node, so it is asked again only once the node is
+    /// written (›Reading a program takes time in step with its size; no walk runs once per
+    /// path‹ [[R170]]).
+    pub(super) fn may_give_type(
+        &mut self,
+        handle: usize,
+        answer: impl FnOnce(&Cell) -> bool,
+    ) -> bool {
+        let node = &mut self.nodes[handle];
+        *node.may_give_type.get_or_insert_with(|| answer(&node.cell))
+    }
+
+    /// The handle of the cell after the one `handle` names, which the tape may be written
+    /// between: the first cell's with `None`.
+    pub(super) fn handle_after(&self, handle: Option<usize>) -> Option<usize> {
+        match handle {
+            None => self.head,
+            Some(n) => self.nodes[n].next,
+        }
     }
 
     /// A read lexed on from a count of `edits`: what it lexed, and built as it lexed it, stood in
@@ -634,8 +661,13 @@ impl ParsingTape {
         let mut n = self.head;
         while let Some(k) = n {
             n = self.nodes[k].next;
-            *self.node_mut(k) =
-                Node { cell: self.nodes[k].cell, prev: None, next: None, linked: false };
+            *self.node_mut(k) = Node {
+                cell: self.nodes[k].cell,
+                prev: None,
+                next: None,
+                linked: false,
+                may_give_type: None,
+            };
         }
         (self.head, self.tail, self.center, self.len) = (None, None, None, 0);
         self.takers.clear();
@@ -643,7 +675,7 @@ impl ParsingTape {
     }
 
     fn alloc(&mut self, cell: Cell) -> usize {
-        self.nodes.push(Node { cell, prev: None, next: None, linked: false });
+        self.nodes.push(Node { cell, prev: None, next: None, linked: false, may_give_type: None });
         self.nodes.len() - 1
     }
 
@@ -896,7 +928,7 @@ impl Carry for ParsingTape {
         debug_assert!(segment.running == 0, "a tape is carried while no constructor runs on it");
         debug_assert!(checkpoint.is_none(), "a tape is carried while no constructor runs on it");
         out.usize(nodes.len());
-        for &Node { cell, prev, next, linked } in nodes {
+        for &Node { cell, prev, next, linked, may_give_type: _ } in nodes {
             cell.carry(out);
             (prev, next, linked).carry(out);
         }
@@ -913,7 +945,7 @@ impl Carry for ParsingTape {
             .map(|_| {
                 let cell = Cell::uncarry(inp);
                 let (prev, next, linked) = Carry::uncarry(inp);
-                Node { cell, prev, next, linked }
+                Node { cell, prev, next, linked, may_give_type: None }
             })
             .collect();
         let (head, tail, center) = Carry::uncarry(inp);

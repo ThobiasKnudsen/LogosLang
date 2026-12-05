@@ -98,6 +98,31 @@ fn a_tape_goes_back_to_its_checkpoint() {
 }
 
 #[test]
+fn a_tape_keeps_a_cells_answer_until_the_cell_is_written() {
+    let mut t = ParsingTape::from_cells(dyad_cells(&[10, 11]));
+    let handles: Vec<usize> = t.iter().map(|(n, _)| n).collect();
+    let asked = std::cell::Cell::new(0);
+    let ask = |t: &mut ParsingTape, n| {
+        t.may_give_type(n, |c| {
+            asked.set(asked.get() + 1);
+            c.node() == dyad(11)
+        })
+    };
+    assert!(!ask(&mut t, handles[0]));
+    assert!(ask(&mut t, handles[1]));
+    assert!(ask(&mut t, handles[1]));
+    assert_eq!(asked.get(), 2);
+    t.set_cursor(1);
+    t.at_mut(0).unwrap().set_node(dyad(12));
+    assert!(!ask(&mut t, handles[1]));
+    assert!(!ask(&mut t, handles[0]));
+    assert_eq!(asked.get(), 3);
+    assert_eq!(t.handle_after(None), Some(handles[0]));
+    assert_eq!(t.handle_after(Some(handles[0])), Some(handles[1]));
+    assert_eq!(t.handle_after(Some(handles[1])), None);
+}
+
+#[test]
 fn insert_left_keeps_cursor_on_same_cell() {
     let mut t = ParsingTape::from_cells(dyad_cells(&[10, 11, 12]));
     t.set_cursor(1);
