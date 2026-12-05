@@ -746,8 +746,18 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("the field `{name}` of this `type` holds a list of nodes, so it is an `array dyad`")
         }
         ParseError::TypeFieldWritten(name) => format!(
-            "a parse does not write `{name}`: the seed fills it from the type's contents, and \
-             checks no value written there"
+            "a parse does not write `{name}`: the seed checks no node written there against the \
+             type it lays out"
+        ),
+        ParseError::TypeFieldDiffers(d) => format!(
+            "this type is refused: its parse writes {} into `{}`, where the seed's layout of its \
+             fields gives {}",
+            d.written, d.name, d.laid
+        ),
+        ParseError::SlotInHandedBody(kind) => format!(
+            "the slot `{}` is declared in a body a parse is handed, where the seed builds no slot \
+             yet: only a `type ( … )` the seed reads itself declares one",
+            kind.spelling()
         ),
     }
 }

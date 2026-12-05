@@ -1510,16 +1510,31 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
 
 /// Every type keeps the four fields identities/type.logos declares first, read through the type
 /// where `type`'s line for each lays it in the type's record: a type the seed builds holds no list
-/// and no `origin` yet, nor does one a parse makes with `tape[0].type = type`. A parse writes none
-/// of the four: the seed lays out and mints a type by them (›A dependency cycle among core
-/// identities is broken with native versions first‹ [[R16]], ›Every type is minted by its contents
-/// through `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+/// and no `origin` yet, nor does one a parse makes with `tape[0].type = type`. A parse writes
+/// `size_bytes` only where the number agrees with the seed's layout of the type, computed or
+/// written, and no node into the other three, which the seed would keep unchecked (›A dependency
+/// cycle among core identities is broken with native versions first‹ [[R16]], ›Plain data and
+/// hand-written types are one identity, `type`‹ [[R209]]).
 #[test]
-fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_none() {
+fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_only_the_size_laid_out() {
     let mk = "mk := type ( associativity := static pub right, \
               parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = type, \
               WRITE tape.is_constructed[0] = true ) ), t := type mk";
     let made = mk.replace("WRITE ", "");
+    let over = "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
+                right, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = \
+                type, n := mut u64 5, WRITE tape.is_constructed[0] = true, tape.remove(1) ) ), \
+                t := mk ( a := pub i32 ?, b := pub u8 ? ), print «{t.size_bytes}»";
+    for write in ["tape[0].size_bytes = 8,", "tape[0].size_bytes = (n + 3) / 4 * 4,"] {
+        let src = over.replace("WRITE", write);
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), "8\n"), "{src}: stderr: {stderr}");
+    }
+    let src = over.replace("WRITE", "tape[0].size_bytes = n,");
+    let (code, _, stderr) = run_line(&src);
+    let refused = "this type is refused: its parse writes 5 into `size_bytes`, where the seed's \
+                   layout of its fields gives 8";
+    assert!(code != Some(0) && stderr.contains(refused), "{src}: stderr: {stderr}");
     for (src, printed) in [
         (
             "print «{i32.origin == ?} {i32.static_fields == ?} {type.dynamic_fields == ?}»".into(),
@@ -1538,7 +1553,7 @@ fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_none() {
     }
     for (write, refused) in [
         ("tape[0].origin = union,", "a parse does not write `origin`"),
-        ("tape[0].size_bytes = 1000000000000,", "a parse does not write `size_bytes`"),
+        ("tape[0].size_bytes = 1000000000000,", "writes 1000000000000 into `size_bytes`"),
         ("tape[0].dynamic_fields = i32,", "a parse does not write `dynamic_fields`"),
         ("tape[0].nope = 1,", "has no field `nope`"),
     ] {
@@ -2272,31 +2287,56 @@ fn stamper(ty: &str) -> String {
 
 /// The new node a parse's `tape[0].type = type` makes is a value, so a name holds it with `type`
 /// written first or without it (›`?` is one value, the unknown; `key := T` declares without a
-/// value, and `key := T ?` is refused‹ [[R103]]).
+/// value, and `key := T ?` is refused‹ [[R103]]). Over a type body it is the type the seed builds
+/// of that body, its fields laid out as C lays them out, its `static` members read through it and
+/// its values made by `type`'s derived parse; over anything else, a type with nothing in it (›A
+/// dependency cycle among core identities is broken with native versions first‹ [[R16]]).
 #[test]
-fn a_parse_stamps_its_node_with_type_and_makes_a_type_with_nothing_in_it() {
+fn a_parse_stamps_its_node_with_type_and_makes_the_type_its_body_declares() {
     let mk = stamper("type");
     for made in ["type mk", "mk"] {
         let size = format!("fn () -> u64 ( t := {made} ( a := pub i32 ? ), t.size_bytes )");
         let typed = format!("fn () -> bool ( t := {made} 1, t.type == type )");
+        let fields = format!(
+            "t := {made} ( a := pub i32 ?, b := pub u8 ?, k := static pub i32 5 ), \
+             f := fn () -> i32 ( v := t (3, 4), v.a + i32 v.b + t.k )"
+        );
         for (src, want) in [
             (
                 format!(
                     "{mk}, t := {made} ( a := pub i32 ?, b := pub u8 ? ), \
                      print «{{t.size_bytes}} {{t.type == type}}»"
                 ),
-                "0 true",
+                "8 true",
             ),
+            (format!("{mk}, t := {made} ( a := pub f64 ? ), v := t (2.5), v.a"), "2.5"),
+            (format!("{mk}, {fields}, f()"), "12"),
+            (format!("{mk}, {fields}, f.compile(), f()"), "12"),
             (format!("{mk}, a := {made} 1, print «{{a == a}}»"), "true"),
-            (format!("{mk}, t := {made} 1, v := t (), print «{{v.type == t}}»"), "true"),
-            (format!("{mk}, f := {size}, f()"), "0"),
-            (format!("{mk}, f := {size}, f.compile(), f()"), "0"),
+            (
+                format!("{mk}, t := {made} 1, v := t (), print «{{v.type == t}} {{t.size_bytes}}»"),
+                "true 0",
+            ),
+            (format!("{mk}, f := {size}, f()"), "4"),
+            (format!("{mk}, f := {size}, f.compile(), f()"), "4"),
             (format!("{mk}, f := {typed}, f()"), "true"),
             (format!("{mk}, f := {typed}, f.compile(), f()"), "true"),
         ] {
             let (code, stdout, stderr) = run_line(&src);
             assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
         }
+    }
+    for (body, want) in [
+        (
+            "a := pub i32 ?, parse_rank := static pub 60",
+            "the slot `parse_rank` is declared in a body",
+        ),
+        ("h := pub b ?", "the field `h` owns what it holds"),
+    ] {
+        let freed = "b := type ( x := pub i32 ?, free := static fn () -> void ( ) )";
+        let src = format!("{mk}, {freed}, t := mk ( {body} ), 0");
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
     }
 }
 

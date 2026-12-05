@@ -303,6 +303,19 @@ unsafe fn field_default(types: &Core, held: DyadPtr) -> Option<DyadPtr> {
     (matches!(read_kind(types, held), Read::Scalar(_)) && !types.is_storage(held)).then_some(held)
 }
 
+/// The lines of a type body a Logos parse is handed: the scope's lines, or the one line a bracket
+/// of one line gives; `None` for anything else.
+///
+/// # Safety
+/// `body` must be a dyad from the store.
+unsafe fn handed_lines(types: &Core, body: DyadPtr) -> Option<Vec<DyadPtr>> {
+    if dyad::ty(body) == types.scope {
+        Some(crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec())
+    } else {
+        (dyad::ty(body) == types.declare_).then(|| vec![body])
+    }
+}
+
 /// Each field's byte inside a value of a record, and the value's extent: in a type body, where
 /// `reads_offset` holds, a field whose type holds an `offset` starts at its byte; every other
 /// field starts at the next byte its type's alignment allows after the field written before it,
@@ -1822,13 +1835,7 @@ impl<'a> Parser<'a> {
         body: DyadPtr,
     ) -> Result<u64, crate::run::RunError> {
         let types = self.types;
-        let lines = if dyad::ty(body) == types.scope {
-            crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec()
-        } else if dyad::ty(body) == types.declare_ {
-            vec![body]
-        } else {
-            return Err(crate::run::RunError::NotAScope(body));
-        };
+        let lines = handed_lines(types, body).ok_or(crate::run::RunError::NotAScope(body))?;
         let mut def = OpenType::kept(body, Vec::new(), std::ptr::null_mut());
         let (mut fields, mut bindings) = (Vec::new(), Vec::new());
         let mut declares = true;
@@ -1875,6 +1882,87 @@ impl<'a> Parser<'a> {
             _ => vec![KeyPart::Node(self.rt.store.alloc_leaf(types.type_))],
         };
         type_mint::walk(self.rt.store, types, at, &key)
+    }
+
+    /// The new type a Logos parse's `tape[0].type = type` stamps over `body`, the scope it is
+    /// handed or a bracket's one line, as the seed's own type body builds those lines: each field
+    /// [`Self::line_field`] takes laid out as C lays out a struct, a hole and a binding of its own
+    /// in a scope of its own, so the lines the parse goes on reading stay as written; `body` the
+    /// scope its `static` members are read in; `type`'s derived constructor, a call's rank and the
+    /// left side. Lines that declare nothing are the parse's to refuse. The type is not kept in
+    /// `type_mint`, which the parse calls; stand-in for #602.
+    ///
+    /// # Errors
+    /// `SlotInHandedBody` for a line that declares a slot, which only a body the seed reads itself
+    /// builds; `FieldsNeedFree` for a field that owns what it holds, which only a `free` frees.
+    ///
+    /// # Safety
+    /// `body` must be a dyad from the store.
+    pub(super) unsafe fn body_type(&mut self, body: DyadPtr) -> Result<DyadPtr, ParseError> {
+        use crate::identities::{array, declare, gate, hole, meta};
+        let types = self.types;
+        let lines = handed_lines(types, body)
+            .ok_or(ParseError::Run(crate::run::RunError::NotAScope(body)))?;
+        let statics_scope = if dyad::ty(body) == types.scope {
+            body
+        } else {
+            Binding::read(declare::binding_of(body)).scope
+        };
+        let (mut fields, mut spellings) = (Vec::new(), Vec::new());
+        for line in lines {
+            if dyad::ty(line) != types.declare_ {
+                continue;
+            }
+            let binding = declare::binding_of(line);
+            let spelled = Binding::spelling(binding);
+            if let Some(kind) = SlotKind::named(&spelled) {
+                return Err(ParseError::SlotInHandedBody(kind));
+            }
+            if gate::name_has(types, binding, types.static_) {
+                continue;
+            }
+            if let Some(field) = self.line_field(line, binding) {
+                fields.push(field);
+                spellings.push(spelled);
+            }
+        }
+        let (typed, extent) = self.laid_out_types(&fields).ok_or(ParseError::LayoutTooFar)?;
+        let ty = self.rt.store.alloc_leaf(types.type_);
+        let field_scope = self.open_scope();
+        let (mut holes, mut bindings) = (Vec::new(), Vec::new());
+        let declared =
+            fields.iter().zip(&spellings).zip(typed).try_for_each(|((&f, name), (t, at))| {
+                let field = hole::build(self.rt.store, types.unknown, t, hole::default_in(f));
+                let binding = self.declare_field_name(name, field, self.cx.pos)?;
+                Binding::set_field_offset(binding, ty, at.byte);
+                holes.push(field);
+                bindings.push(binding);
+                Ok(())
+            });
+        self.cx.scopes.pop();
+        declared?;
+        let holes = array::build(self.rt.store, types.array_, &holes);
+        let bindings = array::build(self.rt.store, types.array_, &bindings);
+        let (rank, side, parse) = (meta::prec::APPLY, Assoc::Left, types.derived_parse);
+        let record = meta::record_layout(
+            self.rt.store,
+            field_scope,
+            holes,
+            bindings,
+            extent,
+            statics_scope,
+            rank,
+            side,
+            parse,
+        );
+        dyad::set_head(ty, record.cast());
+        let unfreed: Vec<String> = crate::identities::copy::owning_fields(types, ty)
+            .map(|b| Binding::spelling(b))
+            .collect();
+        if !unfreed.is_empty() {
+            return Err(ParseError::FieldsNeedFree(unfreed));
+        }
+        Ok(ty)
     }
 
     /// The field `line`, the declaration of `binding` in a body a Logos parse is handed, declares

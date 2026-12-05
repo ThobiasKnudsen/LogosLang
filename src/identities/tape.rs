@@ -795,7 +795,8 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
 
 /// The cell takes the new node `this::fresh_node` makes of the type, a value of it, so a new node
 /// of `type` is a type held as a value (›`?` is one value, the unknown; `key := T` declares
-/// without a value, and `key := T ?` is refused‹ [[R103]]).
+/// without a value, and `key := T ?` is refused‹ [[R103]]). A new node of `type` over a type body
+/// is the type the seed builds of that body, beside the one the parse builds; stand-in for #602.
 fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a stamp node from `build_stamp`; its type operand gives a type node or
     // null.
@@ -804,8 +805,11 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let (tape, k) = tape_at(rt, ops)?;
         let ty = rt.run(*ops.add(2))? as DyadPtr;
         let types: *const Core = rt.types();
-        let Some(fresh) = super::this::fresh_node(rt.store(), &*types, ty) else {
-            return Err(RunError::StampNotANodeType);
+        let body = if ty == (*types).type_ { body_right_of(rt, tape, k)? } else { None };
+        let fresh = match body {
+            Some(body) => rt.body_type(body)?,
+            None => super::this::fresh_node(rt.store(), &*types, ty)
+                .ok_or(RunError::StampNotANodeType)?,
         };
         if !(*tape).set_dyad(k, fresh, dyad::ty(fresh) == (*types).type_) {
             return Err(RunError::OffTape);
@@ -813,6 +817,26 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         rt.restamp(fresh);
         Ok(0)
     }
+}
+
+/// The type body right of the cell `k`, the tape lexed on to it first as a read of a cell lexes
+/// on: a scope, or the one line a bracket of one line gives, built; `None` for anything else.
+///
+/// # Safety
+/// `tape` must be a live `ParsingTape`.
+unsafe fn body_right_of(
+    rt: &mut Runtime,
+    tape: *mut ParsingTape,
+    k: isize,
+) -> Result<Option<DyadPtr>, RunError> {
+    rt.reach(tape, k + 1)?;
+    let types = rt.types();
+    let Some(cell) = (*tape).in_reach(k + 1).filter(|c| c.constructed) else {
+        return Ok(None);
+    };
+    let body = types.through(cell.dyad);
+    let ty = dyad::ty(body);
+    Ok((ty == types.scope || ty == types.declare_).then_some(body))
 }
 
 fn run_flag_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

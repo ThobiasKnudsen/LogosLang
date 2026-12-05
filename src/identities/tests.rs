@@ -677,6 +677,45 @@ fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
     assert_eq!(unsafe { rt.run(root) }.unwrap(), 1);
 }
 
+/// Once a start file writes `type` in place, its `parse` stamps each new type over the body it is
+/// handed, as identities/type.logos does, and the seed builds that body beside it: the type's
+/// values are made and read as the seed lays them out, and the size the parse works out is kept
+/// where it agrees with that layout and refused where it does not (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]], ›Plain data and hand-written types
+/// are one identity, `type`‹ [[R209]]).
+#[test]
+fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
+    let (mut store, mut trie, core) = new_core();
+    let file = type_written_by(
+        "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
+         parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+         if tape[1].type == scope (\n            tape[0].type = type,\n            \
+         n := mut u64 tape[1].dyads.size,\n            tape[0].size_bytes = n * 4\n        ),\n        \
+         tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
+    );
+    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    let mut run = |src: &str| {
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+        let root = p.parse_sequence()?;
+        let mut rt = p.into_runtime();
+        // SAFETY: `root` is the sequence just parsed.
+        unsafe { rt.run(root) }.map_err(ParseError::Run)
+    };
+    let pair = "pt := type ( a := pub i32 ?, b := pub u8 ? )";
+    assert_eq!(run(&format!("{pair}, pt.size_bytes")), Ok(8));
+    assert_eq!(run(&format!("{pair}, v := pt (7, 2), v.a")), Ok(7));
+    assert_eq!(run(&format!("{pair}, v := pt (7, 2), v.b")), Ok(2));
+    let refused = run("t := type ( a := pub i32 ?, b := pub u8 ?, c := pub u8 ? ), 0").unwrap_err();
+    let message = crate::report::parse_message(&refused);
+    assert!(
+        message
+            .contains("writes 12 into `size_bytes`, where the seed's layout of its fields gives 8"),
+        "{message}"
+    );
+}
+
 /// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
 /// are not those every record starts with, at their bytes (›A dependency cycle among core
 /// identities is broken with native versions first‹ [[R16]]), and a start file writes no other
