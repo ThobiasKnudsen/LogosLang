@@ -1,0 +1,14 @@
+{
+  "name": "logos-vscode-test",
+  "private": true,
+  "description": "Checks the Logos grammar in editors/vscode with the tokenizer VS Code uses.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.3.2"
+  }
+}
