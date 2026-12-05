@@ -1988,8 +1988,9 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
-            .map_err(ParseError::Resolve)?;
+        let fragment =
+            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
+                .map_err(ParseError::Resolve)?;
         // What its construction reads and does is known only once it is built where it runs.
         self.note_unseen();
         let cells = self.rt.store.keep_tape(fragment);
@@ -2170,7 +2171,7 @@ impl<'a> Parser<'a> {
                 let held = unsafe { crate::identities::string::text(text) };
                 let held = std::str::from_utf8(held).expect("copied from the source text");
                 let fragment =
-                    lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
+                    lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
                         .map_err(ParseError::Resolve)?;
                 let cells = self.rt.store.keep_tape(fragment);
                 let body = crate::identities::run_body::build(self.rt.store, types, text, cells);

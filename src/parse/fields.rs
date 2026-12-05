@@ -239,8 +239,11 @@ impl<'a> Parser<'a> {
             return Err(ParseError::StampOutsideParse);
         }
         // The type a `dyad` holds is known where its line runs (›A `dyad ?` place is
-        // transparent: a placeholder for a new node of any type‹ [[R293]]).
+        // transparent: a placeholder for a new node of any type‹ [[R293]]), so the node's later
+        // fields are read by name.
         if crate::identities::dyad_place::known_only_at_run(types, value) {
+            let def = self.cx.definitions.last_mut().expect("is_node_cell found a parse body");
+            def.stamps_at_run = true;
             return Err(self.known_at_run());
         }
         let def = self.cx.definitions.last_mut().expect("is_node_cell found a parse body");

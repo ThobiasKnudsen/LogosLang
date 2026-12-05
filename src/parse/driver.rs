@@ -219,6 +219,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         tape.push(cell);
+        tape.segment.last_lexed = Some(cell.start);
         if !cell.constructed && id == self.types.try_.try_ {
             self.open_try(cell.start);
         }
@@ -736,7 +737,12 @@ impl<'a> Parser<'a> {
             (Err(e @ ParseError::WaitsForRun(_)), Some(start)) => {
                 self.wait_from(tape, start, discovery, e)
             }
-            (built, _) => built,
+            (built, start) => {
+                if start.is_some() {
+                    tape.forget_checkpoint();
+                }
+                built
+            }
         }
     }
 

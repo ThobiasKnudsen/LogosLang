@@ -206,6 +206,12 @@ impl Store {
         ptr
     }
 
+    /// How many cells the lines held for the run lexed where they were held.
+    #[cfg(test)]
+    pub(crate) fn held_cells_lexed(&self) -> usize {
+        self.lines.iter().map(|l| l.lexed()).sum()
+    }
+
     /// `line` lives as long as the store, at the address returned.
     pub(crate) fn keep_line(&mut self, line: HeldLine) -> *mut HeldLine {
         let mut boxed = Box::new(line);

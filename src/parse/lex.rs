@@ -159,20 +159,22 @@ pub fn lex_fragment(
     types: &Core,
     text: &str,
 ) -> Result<ParsingTape, ResolveError> {
-    lex_tape(scopes, trie, store, types, text, true)
+    lex_tape(scopes, trie, store, types, text, (0, &[]), true)
 }
 
 /// As [`lex_fragment`], for a body or a line lexed once and read only where it is built: a name
 /// still building its value lexes to its binding, which that read judges (›Every name of a scope
-/// is seen from anywhere in it; written order counts in four cases only‹ [[R372]]).
+/// is seen from anywhere in it; written order counts in four cases only‹ [[R372]]). It is lexed
+/// from `from`, after `before`, the cells that stand before there, nearest first.
 pub(super) fn lex_held(
     scopes: &ScopeStack,
     trie: &RegexTrie,
     store: &mut Store,
     types: &Core,
     text: &str,
+    (from, before): (usize, &[Cell]),
 ) -> Result<ParsingTape, ResolveError> {
-    lex_tape(scopes, trie, store, types, text, false)
+    lex_tape(scopes, trie, store, types, text, (from, before), false)
 }
 
 fn lex_tape(
@@ -181,13 +183,14 @@ fn lex_tape(
     store: &mut Store,
     types: &Core,
     text: &str,
+    (mut pos, before): (usize, &[Cell]),
     judged: bool,
 ) -> Result<ParsingTape, ResolveError> {
     let mut tape = ParsingTape::new();
-    let mut pos = 0;
-    while let Some((cell, opened)) =
-        lex_token(scopes, trie, store, types, text, pos, tape.iter_back(), judged)?
-    {
+    while let Some((cell, opened)) = {
+        let left = tape.iter_back().chain(before);
+        lex_token(scopes, trie, store, types, text, pos, left, judged)?
+    } {
         tape.push(cell);
         pos = cell.end();
         lex_scopes(scopes, trie, store, types, text, opened, &mut tape.inner, judged)?;

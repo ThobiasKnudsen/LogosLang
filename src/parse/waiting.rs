@@ -50,10 +50,9 @@ pub(crate) struct HeldLine {
 }
 
 /// The parse where the outermost constructor on a segment's tape in a body starts
-/// ([`Parser::ctor_start`]): the tape's cells, which of them is the constructor's, the depths of
-/// what a constructor pushes, and what it sets while it reads.
+/// ([`Parser::ctor_start`]), the tape's cells kept at a checkpoint: the constructor's cell, the
+/// depths of what a constructor pushes, and what it sets while it reads.
 pub(super) struct CtorStart {
-    cells: Vec<Cell>,
     own: usize,
     reach: [usize; 18],
     line: [usize; 11],
@@ -118,6 +117,14 @@ impl Carry for HeldLine {
         let definitions = Carry::uncarry(inp);
         let run_fields = Carry::uncarry(inp);
         HeldLine { cells, cut, kept, definitions, run_fields, lays_out: Carry::uncarry(inp) }
+    }
+}
+
+#[cfg(test)]
+impl HeldLine {
+    /// How many cells were lexed for the line where it was held.
+    pub(crate) fn lexed(&self) -> usize {
+        self.cells.len() + self.cells.inner.len()
     }
 }
 
@@ -475,18 +482,17 @@ impl<'a> Parser<'a> {
 
     /// The parse where the outermost constructor on `tape`, at its center, starts, the brackets it
     /// reads before it built, where its segment may wait for the run: in a body, on a segment's
-    /// tape.
-    pub(super) fn ctor_start(&self, tape: &ParsingTape) -> Option<CtorStart> {
+    /// tape. The tape keeps a checkpoint there, which the caller forgets once the constructor is
+    /// built.
+    pub(super) fn ctor_start(&self, tape: &mut ParsingTape) -> Option<CtorStart> {
         if !self.waits_here() || !tape.segment.plain || tape.segment.part {
             return None;
         }
         let own = tape.mark()?;
-        let cells: Vec<(usize, Cell)> = tape.iter().map(|(n, c)| (n, *c)).collect();
-        let own = cells.iter().position(|&(n, _)| n == own)?;
         let cx = &self.cx;
         let open = cx.open.last()?;
+        tape.checkpoint();
         Some(CtorStart {
-            cells: cells.into_iter().map(|(_, c)| c).collect(),
             own,
             reach: self.ctor_reach(),
             line: open.line_reach(),
@@ -595,14 +601,23 @@ impl<'a> Parser<'a> {
         discovery: bool,
         failed: ParseError,
     ) -> Result<(), ParseError> {
-        let ParseError::WaitsForRun(place) = failed else { return Err(failed) };
+        let ParseError::WaitsForRun(place) = failed else {
+            tape.forget_checkpoint();
+            return Err(failed);
+        };
         if !self.back_to(&mut before) {
+            tape.forget_checkpoint();
             return Err(ParseError::WaitsForRun(place));
         }
-        let own = before.cells[before.own];
-        let (mut kept, mut cut) = match tape.segment.ends_at {
-            Some(end) if !discovery && tape.sealed => (before.cells, end),
-            _ => (before.cells[..before.own].to_vec(), own.start),
+        tape.back_to_checkpoint();
+        let mut kept = tape.cells();
+        let own = tape.iter().position(|(n, _)| n == before.own).expect("its cell stood then");
+        let mut cut = match tape.segment.ends_at {
+            Some(end) if !discovery && tape.sealed => end,
+            _ => {
+                kept.truncate(own);
+                tape.cell_of(before.own).start
+            }
         };
         // The place an `=` read stands as it read it here, where what reaches it is known, in
         // place of the cells it was read from.
@@ -650,7 +665,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(), ParseError> {
         let types = self.types;
         let (from, mark) = tape.segment.from.expect("a segment notes where it began");
-        let (boundary, hole) = self.segment_end(from)?;
+        let (boundary, hole) = self.segment_end(tape.segment.last_lexed.unwrap_or(from))?;
         let end = from + self.cx.source[from..boundary].trim_end().len();
         self.cx.pos = cut;
         self.refuse_held_words(end, 0)?;
@@ -703,7 +718,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Where the segment that starts at `from` ends: at its `,`, the closer that
+    /// Where the segment ends, read on from its word at `from`: at its `,`, the closer that
     /// ends it, the `else` that ends a bare branch, or the end of the text, brackets read whole;
     /// with whether its last word is `?`, so it makes a place with no value (›`?` is one value,
     /// the unknown; `key := T ?` declares without a value‹ [[R103]]).
@@ -785,10 +800,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The text from `start` to `end` held for the run as it is written, lexed against the scopes
-    /// open here, its names checked as a use of them is, and parsed from `cut` each time it runs:
-    /// `kept` is its part before `cut`, parsed here, and `place`, where one is given, the place
-    /// its `=` writes. The cursor ends at `end`.
+    /// The text from `start` to `end` held for the run as it is written, and parsed from `cut` each
+    /// time it runs: `kept` is its part before `cut`, parsed here, and `place`, where one is given,
+    /// the place its `=` writes. From its first cell `kept` did not build, it is lexed against the
+    /// scopes open here and its names are checked as a use of them is; what was built before that
+    /// was read where it was built. The cursor ends at `end`.
     fn hold_text(
         &mut self,
         start: usize,
@@ -807,8 +823,16 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
-            .map_err(|e| self.lex_error(start, e))?;
+        // SAFETY: `held` is the store's copy of the line, which holds each kept cell's spelling
+        // `start` bytes before the source did.
+        let cells: Vec<Cell> =
+            kept.cells.iter().map(|c| unsafe { c.moved_to(held, start) }).collect();
+        let from = cells.iter().find(|c| !c.constructed).map_or(cut - start, |c| c.start);
+        let from = from.min(cut - start);
+        let built: Vec<Cell> = cells.iter().rev().filter(|c| c.start < from).copied().collect();
+        let fragment =
+            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (from, &built))
+                .map_err(|e| self.lex_error(start, e))?;
         let held_cells = fragment.held_cells();
         let read = self.read_where_built(&held_cells);
         for (k, cell) in held_cells.iter().enumerate() {
@@ -833,9 +857,6 @@ impl<'a> Parser<'a> {
         // What the line calls and does is known only once it is parsed where it runs.
         self.note_unseen();
         self.cx.pos = end;
-        // SAFETY: `held` is the store's copy of the line, which holds each kept cell's spelling
-        // `start` bytes before the source did.
-        let cells = kept.cells.into_iter().map(|c| unsafe { c.moved_to(held, start) }).collect();
         let kept = Kept { cells, ..kept };
         let line = HeldLine {
             cells: fragment,

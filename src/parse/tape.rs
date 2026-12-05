@@ -272,6 +272,17 @@ pub struct ParsingTape {
     takers: Vec<usize>,
     /// The segment the driver lexes onto the tape and builds there.
     pub(super) segment: Segment,
+    /// What puts the cells back as they stood at [`Self::checkpoint`].
+    checkpoint: Option<Checkpoint>,
+}
+
+/// The list as it stood at a checkpoint: its head, tail, center and length, how many nodes the
+/// arena held, and each of those nodes as it stood before each write since, oldest first.
+#[derive(Debug)]
+struct Checkpoint {
+    list: (Option<usize>, Option<usize>, Option<usize>, usize),
+    arena: usize,
+    written: Vec<(usize, Node)>,
 }
 
 /// A segment as the driver lexes and builds it on its tape, for a part of it that waits for the
@@ -292,6 +303,8 @@ pub(super) struct Segment {
     pub(super) part: bool,
     /// Where its boundary stands, once lexed to it.
     pub(super) ends_at: Option<usize>,
+    /// Where the last cell lexed onto it starts, before its boundary.
+    pub(super) last_lexed: Option<usize>,
     /// Held for the run, through here.
     pub(super) held_to: Option<usize>,
 }
@@ -315,6 +328,39 @@ impl ParsingTape {
         self.taken.split_off(mark.min(self.taken.len()))
     }
 
+    /// From here the tape keeps what [`Self::back_to_checkpoint`] needs to put its cells back as
+    /// they stand now, until that or [`Self::forget_checkpoint`]: each write keeps the node it
+    /// writes, so putting back takes as long as the writes since did.
+    pub(super) fn checkpoint(&mut self) {
+        let list = (self.head, self.tail, self.center, self.len);
+        self.checkpoint = Some(Checkpoint { list, arena: self.nodes.len(), written: Vec::new() });
+    }
+
+    pub(super) fn forget_checkpoint(&mut self) {
+        self.checkpoint = None;
+    }
+
+    /// The cells, and the center, as they stood at [`Self::checkpoint`]; a node made since is
+    /// off the tape. The count of edits, the removed cells and the segment stay as they are.
+    pub(super) fn back_to_checkpoint(&mut self) {
+        let Some(Checkpoint { list, arena, written }) = self.checkpoint.take() else { return };
+        for (k, node) in written.into_iter().rev() {
+            self.nodes[k] = node;
+        }
+        for node in &mut self.nodes[arena..] {
+            *node = Node { prev: None, next: None, linked: false, ..*node };
+        }
+        (self.head, self.tail, self.center, self.len) = list;
+    }
+
+    /// The node `k`, to be written: kept first where a checkpoint is open and it stood then.
+    fn node_mut(&mut self, k: usize) -> &mut Node {
+        if let Some(c) = self.checkpoint.as_mut().filter(|c| k < c.arena) {
+            c.written.push((k, self.nodes[k]));
+        }
+        &mut self.nodes[k]
+    }
+
     /// A read lexed on from a count of `edits`: what it lexed, and built as it lexed it, stood in
     /// the source already, so the frontier counts as untouched.
     pub(super) fn lexed_on(&mut self, edits: u64) {
@@ -336,7 +382,7 @@ impl ParsingTape {
         let Some(n) = self.reach_node(offset) else {
             return false;
         };
-        let c = &mut self.nodes[n].cell;
+        let c = &mut self.node_mut(n).cell;
         c.dyad = dyad;
         c.bracket = false;
         c.type_value = type_value;
@@ -350,7 +396,7 @@ impl ParsingTape {
         let Some(n) = self.reach_node(offset) else {
             return false;
         };
-        self.nodes[n].cell = cell;
+        self.node_mut(n).cell = cell;
         self.edits += 1;
         true
     }
@@ -360,7 +406,7 @@ impl ParsingTape {
         let Some(n) = self.reach_node(offset) else {
             return false;
         };
-        self.nodes[n].cell.constructed = flag;
+        self.node_mut(n).cell.constructed = flag;
         self.edits += 1;
         true
     }
@@ -452,7 +498,8 @@ impl ParsingTape {
     }
 
     pub fn at_mut(&mut self, offset: isize) -> Option<&mut Cell> {
-        self.node_at(offset).map(move |n| &mut self.nodes[n].cell)
+        let n = self.node_at(offset)?;
+        Some(&mut self.node_mut(n).cell)
     }
 
     /// The handle of the cell at `offset`, as `iter` hands them out.
@@ -580,7 +627,7 @@ impl ParsingTape {
         let mut n = self.head;
         while let Some(k) = n {
             n = self.nodes[k].next;
-            self.nodes[k] =
+            *self.node_mut(k) =
                 Node { cell: self.nodes[k].cell, prev: None, next: None, linked: false };
         }
         (self.head, self.tail, self.center, self.len) = (None, None, None, 0);
@@ -597,25 +644,26 @@ impl ParsingTape {
         match at {
             Some(a) => {
                 let p = self.nodes[a].prev;
-                self.nodes[n].prev = p;
-                self.nodes[n].next = Some(a);
-                self.nodes[a].prev = Some(n);
+                let node = self.node_mut(n);
+                (node.prev, node.next) = (p, Some(a));
+                self.node_mut(a).prev = Some(n);
                 match p {
-                    Some(p) => self.nodes[p].next = Some(n),
+                    Some(p) => self.node_mut(p).next = Some(n),
                     None => self.head = Some(n),
                 }
             }
             None => {
-                self.nodes[n].prev = self.tail;
-                self.nodes[n].next = None;
-                match self.tail {
-                    Some(t) => self.nodes[t].next = Some(n),
+                let tail = self.tail;
+                let node = self.node_mut(n);
+                (node.prev, node.next) = (tail, None);
+                match tail {
+                    Some(t) => self.node_mut(t).next = Some(n),
                     None => self.head = Some(n),
                 }
                 self.tail = Some(n);
             }
         }
-        self.nodes[n].linked = true;
+        self.node_mut(n).linked = true;
         self.len += 1;
         self.edits += 1;
     }
@@ -658,19 +706,18 @@ impl ParsingTape {
         let n = self.node_at(offset)?;
         let Node { cell, prev, next, .. } = self.nodes[n];
         match prev {
-            Some(p) => self.nodes[p].next = next,
+            Some(p) => self.node_mut(p).next = next,
             None => self.head = next,
         }
         match next {
-            Some(x) => self.nodes[x].prev = prev,
+            Some(x) => self.node_mut(x).prev = prev,
             None => self.tail = prev,
         }
         if self.center == Some(n) {
             self.center = next;
         }
-        self.nodes[n].prev = None;
-        self.nodes[n].next = None;
-        self.nodes[n].linked = false;
+        let node = self.node_mut(n);
+        (node.prev, node.next, node.linked) = (None, None, false);
         self.len -= 1;
         self.edits += 1;
         let until = next.map_or(usize::MAX, |x| self.nodes[x].cell.start);
@@ -734,7 +781,7 @@ impl ParsingTape {
     /// and its bracket stay, and no constructor's edit is counted.
     pub(crate) fn stand_as_ran(&mut self, handle: usize, value: DyadPtr) {
         debug_assert!(self.nodes[handle].linked, "a handle names a cell on the tape");
-        let cell = &mut self.nodes[handle].cell;
+        let cell = &mut self.node_mut(handle).cell;
         let bracket = cell.bracket;
         cell.over(value);
         cell.bracket = bracket;
@@ -744,7 +791,7 @@ impl ParsingTape {
     /// its value does.
     pub(crate) fn wake(&mut self, handle: usize) {
         debug_assert!(self.nodes[handle].linked, "a handle names a cell on the tape");
-        self.nodes[handle].cell.constructed = false;
+        self.node_mut(handle).cell.constructed = false;
     }
 
     /// An infix constructor's splice: `tape[-1]`, the center and `tape[+1]`
@@ -835,9 +882,11 @@ impl Carry for ParsingTape {
             taken,
             takers,
             segment,
+            checkpoint,
         } = self;
         debug_assert!(takers.is_empty(), "a tape is carried while no constructor runs on it");
         debug_assert!(segment.running == 0, "a tape is carried while no constructor runs on it");
+        debug_assert!(checkpoint.is_none(), "a tape is carried while no constructor runs on it");
         out.usize(nodes.len());
         for &Node { cell, prev, next, linked } in nodes {
             cell.carry(out);
@@ -873,6 +922,7 @@ impl Carry for ParsingTape {
             taken: Carry::uncarry(inp),
             takers: Vec::new(),
             segment: Segment::default(),
+            checkpoint: None,
         }
     }
 }
