@@ -629,6 +629,9 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
+        if crate::identities::gate::asked_by_is(self, tape) {
+            return self.ask_offset(tape);
+        }
         let word_at = tape.at(0).map_or(self.cx.pos, |word| word.start);
         let Some(byte) = self.type_operand(tape, 1)? else {
             return Err(self.fail_at(word_at, ParseError::OffsetForm));
@@ -659,6 +662,29 @@ impl<'a> Parser<'a> {
             ParseError::GateBeforeLaterWord => ParseError::OffsetForm,
             e => e,
         })
+    }
+
+    /// `x is offset N`, right of `is`: `offset` takes its byte only where a number or a name
+    /// stands to its right, and asks for that byte; with none there it asks for any byte
+    /// (›`x is c` is membership‹ [[R281]]).
+    fn ask_offset(&mut self, tape: &mut ParsingTape) -> Result<Constructed, ParseError> {
+        use crate::identities::gate;
+        let byte = tape.at(1).copied().filter(|c| !c.bracket && c.held.is_none());
+        let asked = match byte.filter(|c| self.is_operand_cell(c)) {
+            Some(byte) => {
+                let node = self.as_operand(byte)?;
+                let types = self.types;
+                let u64_ = types.numtypes[crate::identities::NumType::U64 as usize];
+                // SAFETY: `node` is a reduced dyad just read, and `u64_` a number type node.
+                let n = unsafe { crate::identities::tape::constant_value(types, node, u64_) };
+                let n = n.map_err(|_| self.fail_at(byte.start, ParseError::OffsetByte))?;
+                tape.remove(1);
+                gate::offset_instance(self.rt.store, types, n as u64)
+            }
+            None => self.types.offset,
+        };
+        // SAFETY: `asked` is the word `offset` or an instance of it.
+        unsafe { gate::ask(self, tape, asked) }
     }
 
     /// `offset n T` whose byte `byte`, written at `byte_at`, is known only when its line runs:

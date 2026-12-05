@@ -193,6 +193,9 @@ pub struct Core {
     /// `offset`, the attribute a type body's field takes its byte from, and the type of its
     /// instances, each holding its byte.
     pub offset: DyadPtr,
+    /// `x is w` for an attribute word `w` over a value a tape holds, asked when the parse runs.
+    pub asks_attribute: DyadPtr,
+    pub asks_attribute_leaf: DyadPtr,
     /// `[byte, type, op, output_type]`: an `offset` whose byte its line gives when it runs, over a
     /// type, giving that type with `offset` holding the byte among its attributes.
     pub offset_late: DyadPtr,
@@ -261,6 +264,8 @@ pub struct Core {
     pub arrow_: DyadPtr,
     pub else_: DyadPtr,
     pub in_: DyadPtr,
+    /// `is`, which the word to its right takes (›`x is c` is membership‹ [[R281]]).
+    pub is_: DyadPtr,
     pub of_: DyadPtr,
     pub dotdot_: DyadPtr,
     pub dot_: DyadPtr,
@@ -396,7 +401,7 @@ impl Core {
         op_leaves.not_ = not_leaf;
         let (subset, subset_leaf) = subset::register(&mut cx, &callables);
         op_leaves.subset_ = subset_leaf;
-        membership::register(&mut cx);
+        let is_ = membership::register(&mut cx);
         let (if_, if_leaf, else_) = if_mod::register(&mut cx, &callables);
         op_leaves.if_ = if_leaf;
         let (while_, while_leaf) = while_mod::register(&mut cx, &callables);
@@ -418,6 +423,8 @@ impl Core {
             words: [pub_, mut_, static_, lossy],
             offset,
             relation,
+            asks: asks_attribute,
+            asks_leaf: asks_attribute_leaf,
             offset_late,
             offset_late_leaf,
         } = gate::register(&mut cx, &callables);
@@ -629,6 +636,8 @@ impl Core {
             static_,
             relation,
             offset,
+            asks_attribute,
+            asks_attribute_leaf,
             offset_late,
             import_,
             file,
@@ -680,6 +689,7 @@ impl Core {
             arrow_,
             else_,
             in_,
+            is_,
             of_,
             dotdot_,
             dot_,
@@ -909,7 +919,7 @@ macro_rules! infix_construct {
             let node = crate::identities::group::apply(p.store(), &types, id, lhs, rhs, $build)?;
             // SAFETY: `node` was just built over reduced dyads.
             let node = unsafe { crate::identities::rational::slotted(p, node) };
-            tape.reduce_here(node);
+            p.reduce_infix(tape, node, (lhs, rhs))?;
             Ok(crate::parse::Constructed::Placed)
         }
         construct as crate::parse::ConstructFn
@@ -1040,7 +1050,8 @@ pub(crate) unsafe fn resolve_binary(
     Ok(([lhs, rhs], nt))
 }
 
-/// What lands in a place of type `ty`: the value itself where its type is `ty`, a plain number
+/// What lands in a place of type `ty`: a tape's cell or line as `ty` takes it when the parse runs
+/// ([`tape::build_cell_into`]), the value itself where its type is `ty`, a plain number
 /// converted exactly, a value whose type lies inside `ty` under the conversion node a written
 /// `ty (value)` builds, and a number of a type gated `lossy` into a number type `ty` with loss;
 /// anything else is refused where it is written. An `if` lands each arm,
@@ -1147,6 +1158,12 @@ unsafe fn land_with(
     ty: DyadPtr,
     how: Landing,
 ) -> Result<DyadPtr, ParseError> {
+    // A conversion with loss converts what the line gives, which a cell's own landing never does.
+    if !how.lossy {
+        if let Some(into) = tape::build_cell_into(store, types, value, ty) {
+            return Ok(into);
+        }
+    }
     let Some((ty, (place, _))) =
         read::type_under(types, ty).and_then(|t| Some((t, read::place_layout(types, t)?)))
     else {
@@ -1582,8 +1599,6 @@ pub(crate) unsafe fn commit_call_args(
         let pty = params.get(i).map_or(std::ptr::null_mut(), |&p| hole::type_in(p));
         if pty.is_null() {
             read::value_type(types, *arg)?;
-        } else if let Some(into) = tape::build_cell_into(store, types, *arg, pty) {
-            *arg = into;
         } else {
             *arg = land_held(store, types, *arg, pty, param_holder(types, callee, i))?;
         }
