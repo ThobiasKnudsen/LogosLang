@@ -565,7 +565,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The `T!` `operand` gives, with its `value` and `err` members; `None` for any other operand.
-    fn fallible_parts(&self, operand: DyadPtr) -> Option<[DyadPtr; 3]> {
+    pub(super) fn fallible_parts(&self, operand: DyadPtr) -> Option<[DyadPtr; 3]> {
         let types = self.types;
         // SAFETY: `operand` is a reduced dyad, its output type null or a type node.
         unsafe {
@@ -593,11 +593,7 @@ impl<'a> Parser<'a> {
             Receiver::Deferred => return Err(self.fail_at(at, ParseError::ErrorInDefer)),
         };
         let types = self.types;
-        // SAFETY: `operand` is a reduced dyad from the store.
-        let kept = unsafe {
-            let path = crate::identities::drop_model::handed_through(types, operand);
-            self.line_made().contains(&path[0])
-        };
+        let kept = self.line_keeps(operand);
         // SAFETY: `operand` gives `fallible`, whose members are `value` and `err`, and the
         // receiver's output is a `T!` with its `err` member.
         let (node, ret) = unsafe {
@@ -609,6 +605,14 @@ impl<'a> Parser<'a> {
             unsafe { self.note_return(ret, at) }?;
         }
         Ok(node)
+    }
+
+    /// Whether `operand` is a value its line makes and holds, which runs once and is read again
+    /// where the line holds it, rather than a place read where it is needed.
+    pub(super) fn line_keeps(&self, operand: DyadPtr) -> bool {
+        // SAFETY: `operand` is a reduced dyad from the store.
+        let path = unsafe { crate::identities::drop_model::handed_through(self.types, operand) };
+        self.line_made().contains(&path[0])
     }
 
     /// The `«…»` to the right of `print`, `abort` or a raise, read into its parts: text runs, and

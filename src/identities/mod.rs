@@ -30,6 +30,7 @@ pub(crate) mod bool_mod;
 pub(crate) mod by_copy;
 pub(crate) mod callable;
 pub(crate) mod carried;
+pub(crate) mod catch;
 mod colon;
 mod comment;
 pub(crate) mod convert;
@@ -223,6 +224,7 @@ pub struct Core {
     pub abort: abort::AbortIds,
     pub union: union::UnionIds,
     pub try_: try_mod::TryIds,
+    pub catch: catch::CatchIds,
     pub run_body: run_body::RunBodyIds,
     pub by_copy: by_copy::ByCopyIds,
     pub here: here::HereIds,
@@ -490,6 +492,7 @@ impl Core {
         let abort = abort::register(&mut cx, &callables);
         let union = union::register(&mut cx, &callables);
         let try_ = try_mod::register(&mut cx, &callables);
+        let catch = catch::register(&mut cx, &callables);
         let run_body = run_body::register(&mut cx);
         let by_copy = by_copy::register(&mut cx, &callables);
         let (copy_, copy_leaf) = copy::register(&mut cx, &callables);
@@ -646,6 +649,7 @@ impl Core {
             abort,
             union,
             try_,
+            catch,
             run_body,
             by_copy,
             here,

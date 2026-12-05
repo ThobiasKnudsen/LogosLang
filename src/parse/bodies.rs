@@ -274,6 +274,18 @@ pub(super) struct FallibleName {
     pub(super) read_again: bool,
 }
 
+/// Where a construct with arms, `if` or `catch`, stood as it read them: `depth`, the open scopes
+/// around it; in the ended log, where its arms began and where its then arm ended; among the
+/// returns, where its condition began, where its then arm began and where it ended.
+pub(super) struct ArmMarks {
+    pub(super) depth: usize,
+    pub(super) log_start: usize,
+    pub(super) log_then: usize,
+    pub(super) returns_start: usize,
+    pub(super) returns_then: usize,
+    pub(super) returns_else: usize,
+}
+
 /// The value a `{ … }` makes, while its lines are read: the record a `fn` written in it reads its
 /// sibling names through, as a `static` function reads its value's fields (›A type body describes
 /// one level‹ [[R222]]).
@@ -1500,19 +1512,33 @@ impl<'a> Parser<'a> {
             }
         }
 
-        // A held name an arm moved or freed ends on every path: an arm that did not end it
-        // frees it at its end, an else-less `if` in the arm it gains, and a condition that
-        // leaves before either arm runs frees it too (DESIGN ›`move` and `free` are static: the
-        // parse marks the name dead‹, rule 2).
+        let marks = ArmMarks {
+            depth: if_depth,
+            log_start,
+            log_then,
+            returns_start,
+            returns_then,
+            returns_else,
+        };
+        Ok(self.if_over(marks, [cond, then, els]))
+    }
+
+    /// The `if` node over a condition and its arms, read at `marks`. A held name an arm moved or
+    /// freed ends on every path: an arm that did not end it frees it at its end, an else-less `if`
+    /// in the arm it gains, and a condition that leaves before either arm runs frees it too
+    /// (DESIGN ›`move` and `free` are static: the parse marks the name dead‹, rule 2).
+    pub(super) fn if_over(&mut self, marks: ArmMarks, [cond, then, els]: [DyadPtr; 3]) -> DyadPtr {
+        let ArmMarks { depth, log_start, log_then, returns_start, returns_then, returns_else } =
+            marks;
         let log_end = self.cx.ended_log.len();
-        let then_ended = self.ended_outside(log_start..log_then, if_depth);
-        let else_ended = self.ended_outside(log_then..log_end, if_depth);
+        let then_ended = self.ended_outside(log_start..log_then, depth);
+        let else_ended = self.ended_outside(log_then..log_end, depth);
         let not_in = |ended: &[DyadPtr], other: &[DyadPtr]| -> Vec<DyadPtr> {
             other.iter().copied().filter(|name| !ended.contains(name)).collect()
         };
         let then_ends = not_in(&then_ended, &else_ended);
         let else_ends = not_in(&else_ended, &then_ended);
-        let condition_ends = self.ended_outside(log_start..log_end, if_depth);
+        let condition_ends = self.ended_outside(log_start..log_end, depth);
         // A `return` in the condition or the then arm leaves through the `if`, which frees
         // these on its way, though its line may end them after it, in the else arm. An else
         // arm's `return` stands after the then arm in the log, so its line never ends them.
@@ -1524,17 +1550,124 @@ impl<'a> Parser<'a> {
         for r in &mut in_then[..returns_else - returns_then] {
             r.live.retain(|name| !then_ends.contains(name));
         }
-        let node = crate::identities::if_mod::build(self.rt.store, types, cond, then, els);
+        let node = crate::identities::if_mod::build(self.rt.store, self.types, cond, then, els);
         // SAFETY: `node` was just built; the ends are places the enclosing scopes hold.
         unsafe {
             crate::identities::if_mod::set_ends(
                 self.rt.store,
-                types,
+                self.types,
                 node,
                 [&then_ends, &else_ends, &condition_ends],
             )
         };
-        Ok(node)
+        node
+    }
+
+    /// `catch` and its arm, over the `T!` on its left: that `T!`'s value, or where it holds an
+    /// error, what the arm gives, landed in `T`, unless the arm leaves (›Target: errors are values
+    /// (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]). Built after every operator, it
+    /// takes the whole expression on its left, built first; an operator there would take the
+    /// `T!` as one of its operands, and a `catch` does not yet cover a `T!` inside its left side.
+    pub(crate) fn construct_catch(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
+        use crate::identities::meta::prec;
+        let at = tape.at(0).map_or(self.cx.pos, |c| c.start);
+        let operator = tape.iter().map(|(_, c)| *c).find(|c| {
+            let id = self.cell_identity(c);
+            c.start < at
+                && !c.constructed
+                && self.reads_left(id)
+                && self.precedence_of_cell(id) > prec::RETURN
+        });
+        if let Some(word) = operator {
+            return Err(self.fail_at(word.start, ParseError::CatchInsideExpression));
+        }
+        self.build_before(tape, at, prec::RETURN)?;
+        let Some(left) = tape.at(-1).copied().filter(|c| self.is_operand_cell(c)) else {
+            return Err(self.fail_at(at, ParseError::MissingOperand));
+        };
+        let operand = self.as_operand(left)?;
+        let Some(fallible) = self.fallible_parts(operand) else {
+            return Err(self.fail_at(left.start, ParseError::CatchNeedsFallible));
+        };
+        tape.remove(-1);
+        let node = self.catch_over(operand, fallible)?;
+        tape.place(node);
+        Ok(Constructed::Placed)
+    }
+
+    /// The `catch` node over `operand`, of the `T!` whose members `fallible` names, its arm read
+    /// at the cursor.
+    fn catch_over(
+        &mut self,
+        operand: DyadPtr,
+        [fallible, value, err]: [DyadPtr; 3],
+    ) -> Result<DyadPtr, ParseError> {
+        use crate::identities::{catch, hole, try_mod, union};
+        let types = self.types;
+        let kept = self.line_keeps(operand);
+        // SAFETY: `operand` gives `fallible`, whose members are `value` and `err`.
+        let (first, read, holds) = unsafe {
+            let (first, read) = try_mod::read_once(self.rt.store, types, operand, fallible, kept);
+            (first, read, union::build_holds(self.rt.store, types, read, fallible, err))
+        };
+        // SAFETY: `value` is a member hole of `fallible`.
+        let ty = unsafe { hole::type_in(value) };
+        self.skip_whitespace();
+        let arm_at = self.cx.pos;
+        let (arm, marks) = self.read_arm()?;
+        let arm = self.land_arm(arm, ty, arm_at)?;
+        let access = if kept { union::Access::Take } else { union::Access::Read };
+        // SAFETY: as above.
+        let given =
+            unsafe { union::build_member(self.rt.store, types, read, fallible, value, access) };
+        let choice = self.if_over(marks, [holds, arm, given]);
+        Ok(catch::build(self.rt.store, types, first, choice, ty))
+    }
+
+    /// An arm at the cursor, read as an `if`'s then arm is, with the marks [`Self::if_over`]
+    /// takes for an `if` whose condition is built and whose else arm is not read.
+    fn read_arm(&mut self) -> Result<(DyadPtr, ArmMarks), ParseError> {
+        self.cx.runtime_depth += 1;
+        let (depth, log_start, returns_start) =
+            (self.cx.open.len(), self.cx.ended_log.len(), self.returns_len());
+        self.cx.next_passes_out = false;
+        let arm = self.parse_branch();
+        self.cx.handed_tail = None;
+        self.cx.runtime_depth -= 1;
+        let marks = ArmMarks {
+            depth,
+            log_start,
+            log_then: self.cx.ended_log.len(),
+            returns_start,
+            returns_then: returns_start,
+            returns_else: self.returns_len(),
+        };
+        Ok((arm?, marks))
+    }
+
+    /// `arm`, read at `at`, each node that gives its value landed in `ty`, as a function's result
+    /// lands in its `->` type; every path through it gives one or leaves.
+    fn land_arm(&mut self, arm: DyadPtr, ty: DyadPtr, at: usize) -> Result<DyadPtr, ParseError> {
+        let (store, types) = (&mut *self.rt.store, self.types);
+        let mut arm = arm;
+        // SAFETY: `arm` is the reduced dyad just parsed; `ty` is a type node from the store.
+        let flow = unsafe {
+            crate::identities::waiting::lands_in(types, arm, ty);
+            flow::rewrite_given(types, &mut arm, &mut |leaf| {
+                if dyad::ty(leaf) == types.waiting.line {
+                    return Ok(leaf);
+                }
+                crate::identities::land(store, types, leaf, ty)
+            })
+        };
+        match flow {
+            Ok(Flow { falls: false, .. }) => Ok(arm),
+            Ok(_) => Err(self.fail_at(at, ParseError::CatchArmGivesNothing)),
+            Err(e) => Err(self.fail_at(at, e)),
+        }
     }
 
     /// The held names the ended log's `range` ended that a scope outside depth `inside` holds, in
