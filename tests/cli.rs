@@ -11703,6 +11703,60 @@ fn catch_is_refused_over_no_t_bang_and_with_an_arm_that_gives_no_t() {
     }
 }
 
+/// R140 and R70: `catch`, sugar over `if`, makes its value in every arm or borrows it in every
+/// arm, as a used `if` does. An arm that makes a value beside a `T!` read through a name, which
+/// borrows, is refused at the `catch`, and so is an arm that borrows beside a kept `T!`, which
+/// makes; on both tiers. The long form of each is refused alike.
+#[test]
+fn catch_makes_its_value_in_every_arm_or_borrows_it_in_every_arm() {
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static pub fn () -> void ( print «freed {n}» ) ), \
+               error.no := «no», \
+               mk := fn (k := i32 ?) -> bag! ( if k > 5 ( error.no «big» ), bag(k) )";
+    let boxed = "box := type ( p := pub mut own @i32 ?, \
+                 free := static pub fn () -> void ( print «free {p@}», free p ) ), \
+                 error.no := «no», \
+                 mk := fn (k := i32 ?) -> box! ( if k > 5 ( error.no «big» ), \
+                 x := mut box ?, a := try alloc 1 of i32 k, x.p = move a, x )";
+    let message = "error: make a value in every arm, or borrow in every arm";
+    for (head, tail) in [
+        (bag, "r := mk(9), x := r catch bag(0), print «{x.n}»"),
+        (
+            bag,
+            "g := fn (k := i32 ?) -> i32 ( r := mk(k), x := r catch bag(0), x.n ), g.compile(), \
+             print «{g(9)}»",
+        ),
+        (
+            boxed,
+            "r := mk(9), x := r catch ( b := mut box ?, c := try alloc 1 of i32 7, \
+             b.p = move c, b ), print «{x.p@}»",
+        ),
+        (bag, "a := bag(2), x := mk(9) catch a, print «{x.n}»"),
+        (
+            bag,
+            "g := fn (k := i32 ?) -> i32 ( a := bag(2), x := mk(k) catch a, x.n ), g.compile(), \
+             print «{g(9)}»",
+        ),
+        (boxed, "a := mk(2) catch ( abort «no» ), x := mk(9) catch a, print «{x.p@}»"),
+    ] {
+        let src = format!("{head}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}\nstderr: {stderr}");
+        let at =
+            head.chars().count() + 2 + tail[..tail.rfind("catch").unwrap()].chars().count() + 1;
+        assert!(stderr.contains(&format!("1:{at}: {message}")), "{src}\nstderr: {stderr}");
+    }
+    for tail in [
+        "r := mk(9), x := if r holds err ( bag(0) ) else ( r.value ), print «{x.n}»",
+        "a := bag(2), x := if mk(9) holds err ( a ) else ( mk(9).value ), print «{x.n}»",
+    ] {
+        let src = format!("{bag}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}\nstderr: {stderr}");
+        assert!(stderr.contains(message), "{src}\nstderr: {stderr}");
+    }
+}
+
 /// R140: a function that gives `void!` holds `value` where its body ends and `err` where a raise
 /// or a `try` leaves it; its body gives nothing, as a `-> void` one's, ending what it holds on
 /// either way out; on both tiers.

@@ -1565,7 +1565,7 @@ impl<'a> Parser<'a> {
     /// The `if` node over a condition and its arms, read at `marks`. A held name an arm moved or
     /// freed ends on every path: an arm that did not end it frees it at its end, an else-less `if`
     /// in the arm it gains, and a condition that leaves before either arm runs frees it too
-    /// (DESIGN ›`move` and `free` are static: the parse marks the name dead‹, rule 2).
+    /// (›`move` and `free` are static: the parse marks the name dead‹ [[R70]], rule 2).
     pub(super) fn if_over(&mut self, marks: ArmMarks, [cond, then, els]: [DyadPtr; 3]) -> DyadPtr {
         let ArmMarks { depth, log_start, log_then, returns_start, returns_then, returns_else } =
             marks;
@@ -1606,7 +1606,7 @@ impl<'a> Parser<'a> {
     /// error, what the arm gives, landed in `T`, unless the arm leaves (›Target: errors are values
     /// (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]). Built after every operator, it
     /// takes the whole expression on its left, built first; an operator there would take the
-    /// `T!` as one of its operands, and a `catch` does not yet cover a `T!` inside its left side.
+    /// `T!` as one of its operands, so it is refused (stand-in for #159).
     pub(crate) fn construct_catch(
         &mut self,
         tape: &mut ParsingTape,
@@ -1633,6 +1633,10 @@ impl<'a> Parser<'a> {
         };
         tape.remove(-1);
         let node = self.catch_over(operand, fallible)?;
+        // Its value is read where it is written, as a used `if`'s is, through the records.
+        // SAFETY: `node` is the `catch` just built over reduced dyads.
+        unsafe { crate::identities::drop_model::handed_ends(self.types, node) }
+            .map_err(|e| self.fail_at(at, e))?;
         tape.place(node);
         Ok(Constructed::Placed)
     }

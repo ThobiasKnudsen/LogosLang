@@ -136,9 +136,9 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::ArmsMakeAndBorrow => {
-            "make a value in every arm, or borrow in every arm: one arm of this `if`, or one line \
-             that gives this block its value, makes its value and another borrows one, so who \
-             owns it would be known only when it runs"
+            "make a value in every arm, or borrow in every arm: one arm of this `if` or `catch`, \
+             or one line that gives this block its value, makes its value and another borrows \
+             one, so who owns it would be known only when it runs"
                 .into()
         }
         ParseError::LineAfterValue => {
