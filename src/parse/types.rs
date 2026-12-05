@@ -1419,13 +1419,14 @@ impl<'a> Parser<'a> {
             return self.hold_type_body(own_name.binding);
         }
         let node = self.rt.store.alloc_leaf(id);
-        if !own_name.is_none() {
-            // The body's lines name the type they are building (DESIGN ›An unknown spelling is
-            // a node of type `unknown_name`; `:=` makes the binding, and the node comes with
-            // the value‹ [[R251]]).
-            // SAFETY: the binding is the one `:=` is filling, live for the whole drive.
-            unsafe { self.cx.scopes.publish(own_name.binding, node) };
+        if own_name.is_none() {
+            return self.build_type_body(node, own_name);
         }
+        // The body's lines name the type they are building (DESIGN ›An unknown spelling is
+        // a node of type `unknown_name`; `:=` makes the binding, and the node comes with
+        // the value‹ [[R251]]).
+        // SAFETY: the binding is the one `:=` is filling, live for the whole drive.
+        unsafe { self.cx.scopes.publish(own_name.binding, node) };
         self.build_type_body(node, own_name)
     }
 
@@ -1443,6 +1444,21 @@ impl<'a> Parser<'a> {
     /// Builds the type body at the cursor into `self_type`, a type node with no record yet, for
     /// `own_name`, none where no name holds the type.
     fn build_type_body(
+        &mut self,
+        self_type: DyadPtr,
+        own_name: OwnName,
+    ) -> Result<DyadPtr, ParseError> {
+        let from = self.rt.store.lines_held();
+        let built = self.build_type_lines(self_type, own_name)?;
+        if !own_name.is_none() {
+            // A line held in the body saw the name stand for a type with no record yet.
+            self.keep_as_held(from, &[self_type, built], |_| std::ptr::null_mut());
+        }
+        Ok(built)
+    }
+
+    /// [`Self::build_type_body`]'s lines, read and built.
+    fn build_type_lines(
         &mut self,
         self_type: DyadPtr,
         own_name: OwnName,

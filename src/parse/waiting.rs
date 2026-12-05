@@ -38,7 +38,9 @@ pub(super) struct Kept {
 /// against the scopes open where it is written, the part before `cut` parsed there, what a
 /// bare field or call there needs to reach the value its body is about: the type
 /// definitions open there and a `run` body's fields, and whether the line is the `T ?` a `:=`
-/// declares its name with, which lays out a new node of `T`.
+/// declares its name with, which lays out a new node of `T`. With them, each identity whose record
+/// was written after the line was held, first by the first write, beside a node of that record as
+/// it stood where the line was held, or null where it had none, which its parse dispatches by.
 #[derive(Default)]
 pub(crate) struct HeldLine {
     cells: ParsingTape,
@@ -47,6 +49,7 @@ pub(crate) struct HeldLine {
     definitions: Vec<OpenType>,
     run_fields: Option<(DyadPtr, Vec<DyadPtr>, DyadPtr)>,
     lays_out: bool,
+    as_held: Vec<(DyadPtr, DyadPtr)>,
 }
 
 /// The parse where the outermost constructor on a segment's tape in a body starts
@@ -101,13 +104,14 @@ impl Carry for Kept {
 
 impl Carry for HeldLine {
     fn carry(&self, out: &mut Out) {
-        let HeldLine { cells, cut, kept, definitions, run_fields, lays_out } = self;
+        let HeldLine { cells, cut, kept, definitions, run_fields, lays_out, as_held } = self;
         cells.carry(out);
         cut.carry(out);
         kept.carry(out);
         definitions.carry(out);
         run_fields.carry(out);
         lays_out.carry(out);
+        as_held.carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
@@ -116,7 +120,16 @@ impl Carry for HeldLine {
         let kept = Carry::uncarry(inp);
         let definitions = Carry::uncarry(inp);
         let run_fields = Carry::uncarry(inp);
-        HeldLine { cells, cut, kept, definitions, run_fields, lays_out: Carry::uncarry(inp) }
+        let lays_out = Carry::uncarry(inp);
+        HeldLine {
+            cells,
+            cut,
+            kept,
+            definitions,
+            run_fields,
+            lays_out,
+            as_held: Carry::uncarry(inp),
+        }
     }
 }
 
@@ -913,6 +926,7 @@ impl<'a> Parser<'a> {
             definitions: self.cx.definitions.clone(),
             run_fields: self.cx.run_fields.clone(),
             lays_out,
+            as_held: self.held_view().to_vec(),
         };
         let line = self.rt.store.keep_line(line);
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
@@ -1300,6 +1314,7 @@ impl<'a> Parser<'a> {
             pos: line.cut,
             frames,
             held_depth: depth,
+            held_line: line,
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
             kept: Some(line.kept.clone()),
             definitions: line.definitions.clone(),
@@ -1338,5 +1353,55 @@ impl<'a> Parser<'a> {
                 &crate::report::parse_message(&e),
             )))
         })
+    }
+
+    /// The identities written since the held line being parsed was held, each beside its record
+    /// as it stood there; empty outside a held line.
+    fn held_view(&self) -> &[(DyadPtr, DyadPtr)] {
+        // SAFETY: a held line lives as long as the store, and nothing writes one while it is
+        // parsed (`Self::keep_as_held`).
+        unsafe { self.cx.held_line.as_ref() }.map_or(&[], |line| &line.as_held)
+    }
+
+    /// What the dispatch reads `id`'s slots from: in a held line, its record as it stood where
+    /// the line was held, null where it had none, since the line is parsed as the pass parsed it
+    /// there (›A type known only when the program runs still works; what needs it is parsed when
+    /// its line runs‹ [[R377]]); `id` itself otherwise.
+    pub(super) fn as_held(&self, id: DyadPtr) -> DyadPtr {
+        let view = self.held_view();
+        view.iter().find(|&&(written, _)| written == id).map_or(id, |&(_, was)| was)
+    }
+
+    /// Each line held from the count `from` on that does not keep `ids` yet keeps them as `was`
+    /// makes them: their records as they stood where it was held, which change now. A line whose
+    /// parse is under way keeps nothing, since a write its own parse makes counts as made. `was`
+    /// runs only where a line keeps what it makes.
+    pub(crate) fn keep_as_held(
+        &mut self,
+        from: usize,
+        ids: &[DyadPtr],
+        was: impl FnOnce(&mut Store) -> DyadPtr,
+    ) {
+        let mut lines = self.rt.store.lines_held_from(from);
+        if lines.is_empty() {
+            return;
+        }
+        let parsing: Vec<*const HeldLine> =
+            std::iter::once(&self.cx).chain(&self.outer).map(|cx| cx.held_line).collect();
+        lines.retain(|&line| !parsing.contains(&line.cast_const()));
+        let unkept = |line: *mut HeldLine, id: &DyadPtr| {
+            // SAFETY: a held line lives as long as the store, and this one is not being parsed.
+            unsafe { (*line).as_held.iter().all(|(kept, _)| kept != id) }
+        };
+        if !lines.iter().any(|&line| ids.iter().any(|id| unkept(line, id))) {
+            return;
+        }
+        let was = was(self.rt.store);
+        for line in lines {
+            for id in ids.iter().filter(|id| unkept(line, id)) {
+                // SAFETY: as above; no reference to the line is held while it is not parsed.
+                unsafe { (*line).as_held.push((*id, was)) };
+            }
+        }
     }
 }

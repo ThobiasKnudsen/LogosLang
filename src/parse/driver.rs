@@ -67,8 +67,12 @@ fn logos_constructor(
             return Ok(outcome);
         }
     }
-    // SAFETY: `id` is the identity whose slot `construct_of` just read.
-    let f = unsafe { crate::identities::meta::constructor_of(id) };
+    // SAFETY: `id` is a resolved dyad from the store; its record is the one `ctor_of` chose this
+    // constructor from.
+    let f = unsafe {
+        let record = p.dispatch_record(id).expect("`ctor_of` chose this from the cell's record");
+        crate::identities::meta::constructor_of(record)
+    };
     // SAFETY: `f` is the fn the type's constructor slot holds, `id` the type.
     unsafe { p.run_logos_ctor(f, id, tape) }
 }
@@ -84,7 +88,7 @@ fn instances_constructor(
         return Ok(Constructed::Decline);
     };
     // SAFETY: `awake_type` found the slot filled on this record type.
-    let f = unsafe { crate::identities::meta::constructor_of(t) };
+    let f = unsafe { crate::identities::meta::constructor_of(p.as_held(t)) };
     // An instance's parse runs over the instance, never over a type's fresh node.
     let outer = p.rt.set_fresh_this(None);
     // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of that type.
@@ -631,12 +635,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The record whose slots decide a cell: an identity's own, or a function's signature.
+    /// The record whose slots decide a cell: an identity's own, as a held line saw it, or a
+    /// function's signature.
     ///
     /// # Safety
     /// `id` must be null or a dyad from the store.
     unsafe fn dispatch_record(&self, id: DyadPtr) -> Option<DyadPtr> {
-        self.identity_head(id).or_else(|| self.signature_of(id))
+        match self.identity_head(id) {
+            Some(head) => Some(self.as_held(head))
+                .filter(|&was| !was.is_null() && crate::identities::meta::kind_of(was).is_some()),
+            None => self.signature_of(id),
+        }
     }
 
     /// A function value's signature, the record of its parameters, which the value holds where
@@ -697,10 +706,11 @@ impl<'a> Parser<'a> {
             let ty = dyad::ty(id);
             let fn_type = self.types.fn_type;
             let wakes = |t: DyadPtr| {
+                let t = self.as_held(t);
                 meta::is_record_type(t) && !meta::written_parse_of(t, fn_type).is_null()
             };
             // A node of a type with a run stands for the value its run yields.
-            if wakes(ty) && meta::run_body_of(ty).is_null() {
+            if wakes(ty) && meta::run_body_of(self.as_held(ty)).is_null() {
                 return Some(ty);
             }
             if ty == self.types.fn_type || ty == self.types.type_ {
@@ -715,7 +725,7 @@ impl<'a> Parser<'a> {
     pub(super) fn precedence_of_cell(&self, id: DyadPtr) -> f64 {
         if let Some(t) = self.awake_type(id) {
             // SAFETY: `awake_type` found `t` a record type.
-            return unsafe { crate::identities::meta::parse_rank_of(t) };
+            return unsafe { crate::identities::meta::parse_rank_of(self.as_held(t)) };
         }
         // SAFETY: `id` is null or a resolved dyad from the store.
         unsafe {
@@ -730,7 +740,7 @@ impl<'a> Parser<'a> {
     fn assoc_of_cell(&self, id: DyadPtr) -> Assoc {
         if let Some(t) = self.awake_type(id) {
             // SAFETY: `awake_type` found `t` a record type.
-            return unsafe { crate::identities::meta::assoc_of(t) };
+            return unsafe { crate::identities::meta::assoc_of(self.as_held(t)) };
         }
         // SAFETY: `id` is null or a resolved dyad from the store.
         unsafe {
