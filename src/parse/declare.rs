@@ -1712,6 +1712,23 @@ impl<'a> Parser<'a> {
             tape.place_as_value(value);
             return Ok(Constructed::Placed);
         }
+        // A node reached by path is the node itself, so `dyad` holds a new copy of it (›Reading a
+        // path runs nothing‹ [[R273]]); the seed gives such a node as its address, `@dyad`, or as
+        // a read of a line of the tape a parse runs on: stand-in for #694.
+        // SAFETY: `value` is a reduced dyad from the store.
+        let reached = unsafe {
+            let root = if dyad::ty(value) == types.binding_ { value } else { std::ptr::null_mut() };
+            self.known_node(value, root).is_some()
+                || matches!(
+                    crate::identities::tape::node_read(types, value, || false),
+                    Some(crate::identities::tape::NodeRead::Node { .. })
+                )
+        };
+        if reached {
+            tape.remove(1);
+            tape.place(crate::identities::dyad_place::build_copy(self.rt.store, types, value));
+            return Ok(Constructed::Placed);
+        }
         // SAFETY: `value` is a reduced dyad from the store.
         let (node, gates) = unsafe {
             let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);

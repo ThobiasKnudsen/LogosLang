@@ -727,6 +727,18 @@ pub fn parse_message(e: &ParseError) -> String {
              and no `try`; `abort «…»` stops the program"
                 .into()
         }
+        ParseError::FallibleUnread => {
+            "this gives a value or an error, a `T!`, and nothing reads it: an error must be \
+             handled, passed on with `try`, as in `x := try f()`, or read with `if`, as in \
+             `r := f(), if r holds err ( … )`"
+                .into()
+        }
+        ParseError::FreeOfFallible => {
+            "`free` throws away a value nobody wants, and a `T!` may hold an error, which must be \
+             handled: passed on with `try`, as in `x := try f()`, or read with `if`, as in \
+             `r := f(), if r holds err ( … )`"
+                .into()
+        }
         ParseError::HoldsNeedsMember => {
             "`holds` is followed by the name of a member of the union: `v holds a`".into()
         }
@@ -814,8 +826,18 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("the field `{name}` of this `type` holds a list of nodes, so it is an `array dyad`")
         }
         ParseError::TypeFieldWritten(name) => format!(
-            "a parse does not write `{name}`: the seed fills it from the type's contents, and \
-             checks no value written there"
+            "a parse does not write `{name}`: the seed checks no node written there against the \
+             type it lays out"
+        ),
+        ParseError::TypeFieldDiffers(d) => format!(
+            "this type is refused: its parse writes {} into `{}`, where the seed's layout of its \
+             fields gives {}",
+            d.written, d.name, d.laid
+        ),
+        ParseError::SlotInHandedBody(kind) => format!(
+            "the slot `{}` is declared in a body a parse is handed, where the seed builds no slot \
+             yet: only a `type ( … )` the seed reads itself declares one",
+            kind.spelling()
         ),
     }
 }
@@ -906,6 +928,10 @@ pub fn run_message(e: &RunError) -> String {
                 .into()
         }
         RunError::NoFragment => "insert takes a tape fragment".into(),
+        RunError::NotOneNode(n) => format!(
+            "a type is compared with a piece of tape of one node, the identity it names; this \
+             piece holds {n}"
+        ),
         RunError::ConstructOffPass => "`tape.construct` builds nodes only on the tape a running \
                                        parse was handed, never on a `lex «…»` fragment"
             .into(),
