@@ -7,7 +7,7 @@ error.expected_parsed := «what follows `type` is not built yet»,
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
 
-type := pub .type (
+type = type (
     static_fields := pub array dyad,
     dynamic_fields := pub array dyad,
     size_bytes := pub u64,

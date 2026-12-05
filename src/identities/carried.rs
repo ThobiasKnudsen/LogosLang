@@ -64,14 +64,8 @@ pub(super) fn read(
     let section = scopes.push_section(store, core.scope);
     core.carried[at] = section;
     let core = &*core;
-    {
-        let mut p = Parser::new(file.source, store, trie, core, scopes);
-        let read = p.read_lines(LinesEnd::TextEnd).and_then(|_| p.finish());
-        if let Err(e) = read {
-            let message = crate::report::parse_message(&e);
-            panic!("{}", crate::report::render(file.path, file.source, p.offset(), &message));
-        }
-        p.hand_exit();
+    if let Err(message) = read_lines(store, trie, core, scopes, file) {
+        panic!("{message}");
     }
     // SAFETY: `section` is the scope node the file's lines landed in.
     let names = unsafe { declared_names(core, section) };
@@ -79,6 +73,40 @@ pub(super) fn read(
         .publish_pubs(&names)
         .unwrap_or_else(|e| panic!("{}: {}", file.path, crate::report::parse_message(&e)));
     section
+}
+
+/// Reads `file`'s lines as the start reads them, in the innermost scope of `scopes`; the report of
+/// the first error, which names the line.
+fn read_lines(
+    store: &mut Store,
+    trie: &mut RegexTrie,
+    core: &Core,
+    scopes: ScopeStack,
+    file: &File,
+) -> Result<(), String> {
+    let mut p = Parser::new(file.source, store, trie, core, scopes).reading_start();
+    let read = p.read_lines(LinesEnd::TextEnd).and_then(|_| p.finish());
+    if let Err(e) = read {
+        let message = crate::report::parse_message(&e);
+        return Err(crate::report::render(file.path, file.source, p.offset(), &message));
+    }
+    p.hand_exit();
+    Ok(())
+}
+
+/// Reads `file` as a file the start reads, after the start, into a section of its own under the
+/// root; the report of its first error.
+#[cfg(test)]
+pub(super) fn read_after_start(
+    store: &mut Store,
+    trie: &mut RegexTrie,
+    core: &Core,
+    file: &File,
+) -> Result<(), String> {
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    scopes.push_section(store, core.scope);
+    read_lines(store, trie, core, scopes, file)
 }
 
 /// The section the start read the carried file whose text is `text` into, with that text; `None`

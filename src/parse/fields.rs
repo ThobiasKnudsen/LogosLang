@@ -2235,10 +2235,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The shared metadata stored once per type: `.arity`, `.roles[i]`,
-    /// `.parse_rank`, `.associativity`, `.parse`, `.run`, a `static` member,
-    /// `.size_bytes`, `.align_bytes`, `.scope`; a null slot is the honest undefined and errors until
-    /// `?` exists.
+    /// The shared metadata stored once per type: the fields of `type` its record starts with,
+    /// `.arity`, `.roles[i]`, `.parse_rank`, `.associativity`, `.parse`, `.run`, a `static`
+    /// member, `.align_bytes`, `.scope`; a null slot is the honest undefined and errors until `?`
+    /// exists.
     ///
     /// # Safety
     /// `logos` must be a type identity node from the store.
@@ -2261,6 +2261,9 @@ impl<'a> Parser<'a> {
         let operand_kind = matches!(meta::kind_of(logos), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         if let Some(kind) = SlotKind::named(name) {
             self.slot_read_gate(logos, kind)?;
+        }
+        if let Some((holds, at)) = meta::type_field(name) {
+            return self.type_field_value(logos, holds, at);
         }
         match name {
             "arity" if operand_kind => {
@@ -2306,11 +2309,7 @@ impl<'a> Parser<'a> {
                 }
                 Ok(self.rt.store.alloc_head(self.types.dyad_, held as *mut u8))
             }
-            // The fields every type keeps, read from its record: stand-in for #625.
-            "size_bytes" => {
-                let bytes = meta::size_bytes_of(logos).ok_or(ParseError::BadReflectRead)?;
-                Ok(self.scalar_value(NumType::U64, bytes as i64))
-            }
+            // A type's `align_bytes`, read from its record: stand-in for #625.
             "align_bytes" => {
                 let bytes = meta::align_bytes_of(logos).ok_or(ParseError::BadReflectRead)?;
                 Ok(self.scalar_value(NumType::U64, bytes as i64))
@@ -2331,6 +2330,30 @@ impl<'a> Parser<'a> {
                     None => Err(ParseError::BadReflectRead),
                 }
             }
+        }
+    }
+
+    /// A field of `type` read through the type `logos`, in its record where `type`'s line for
+    /// the field lays it: a number, or the node the word holds, `?` where it holds none. A
+    /// `size_bytes` the seed keeps no value of is no value either.
+    ///
+    /// # Safety
+    /// `logos` must be a type identity node carrying a record; `at` an offset `meta::type_field`
+    /// gave.
+    unsafe fn type_field_value(
+        &mut self,
+        logos: DyadPtr,
+        holds: crate::identities::meta::TypeField,
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
+        use crate::identities::meta::{self, TypeField};
+        use crate::identities::numtype::NumType;
+        let word = meta::type_field_word(logos, at);
+        match holds {
+            TypeField::U64 if word == meta::NO_SIZE => Err(ParseError::BadReflectRead),
+            TypeField::U64 => Ok(self.scalar_value(NumType::U64, word as i64)),
+            TypeField::Node if word == 0 => Ok(self.types.unknown),
+            TypeField::Node => Ok(self.path_operand(word as usize as DyadPtr)),
         }
     }
 
