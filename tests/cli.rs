@@ -23023,7 +23023,8 @@ fn a_bracket_a_parse_takes_off_the_tape_runs_only_where_its_node_keeps_it() {
 /// whether it is known here or only then (›A gate word reads the nearest value to its right and
 /// gives it with its type gated‹ [[R102]], ›A type known only when the program runs still works;
 /// what needs it is parsed when its line runs‹ [[R377]]); a name declared over such a type takes
-/// the words known here, and one holding it takes none.
+/// the words known here, and one holding it takes none. Over a value whose byte is known only
+/// then, every word, written left or right of that `offset`, joins the one set of its type.
 #[test]
 fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
     let pick = "pick := fn (n := i32 ?) -> type ( if n == 1 (i64) else (i32) ), ";
@@ -23060,6 +23061,12 @@ fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
         ("t := mut type ?, t = i32, print «{mut t}»", "mut i32"),
         ("t := mut type ?, t = i32, u := mut t, u = 5, print «{u}»", "5"),
         ("f := fn (n := u64 ?) -> i32 ( x := offset n (i32 5), x ), print «{f(4)}»", "5"),
+        ("f := fn (n := u64 ?) -> type ( (pub offset n (i32 5)).type ), print «{f(4)}»", "pub i32"),
+        ("f := fn (n := u64 ?) -> type ( (offset n pub (i32 5)).type ), print «{f(4)}»", "pub i32"),
+        (
+            "f := fn (n := u64 ?) -> type ( x := (pub offset n (i32 5)), x.type ), print «{f(4)}»",
+            "pub i32",
+        ),
     ] {
         cases.push((src.to_string(), format!("{printed}\n")));
     }
@@ -23078,6 +23085,18 @@ fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
         ),
         (
             "f := fn (t := type ?) -> type ( mut mut t ), 0",
+            "this gate word already gates the value",
+        ),
+        (
+            "f := fn (n := u64 ?) -> i32 ( offset 4 offset n (i32 5) ), print «{f(4)}»",
+            "this gate word already gates the value",
+        ),
+        (
+            "f := fn (n := u64 ?, m := u64 ?) -> i32 ( offset m offset n (i32 5) ), print «{f(4, 2)}»",
+            "this gate word already gates the value",
+        ),
+        (
+            "f := fn (n := u64 ?) -> i32 ( pub offset n pub (i32 5) ), print «{f(4)}»",
             "this gate word already gates the value",
         ),
     ]);
