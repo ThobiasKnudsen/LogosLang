@@ -458,7 +458,7 @@ impl<'a> Parser<'a> {
             return Err(ParseError::WaitsForRun(None));
         }
         let cells = tape.iter().map(|(_, c)| *c).collect();
-        self.hold_segment(tape, cells, end, None)?;
+        self.hold_segment(tape, (cells, 0), end, None)?;
         Ok(true)
     }
 
@@ -486,8 +486,17 @@ impl<'a> Parser<'a> {
             return Err(ParseError::WaitsForRun(None));
         }
         let kept = tape.iter().map(|(_, c)| *c).collect();
-        self.hold_segment(tape, kept, cell.start, None)?;
+        self.hold_segment(tape, (kept, 0), cell.start, None)?;
         Ok(true)
+    }
+
+    /// Whether the text a hold of `tape`'s segment would take ends where the parse already knows:
+    /// a plain segment's at its `,`, closer or the end of the text, and one that stops where a
+    /// right side's read stops, a condition before its body, once it is lexed there (›A type known
+    /// only when the program runs still works; what needs it is parsed when its line runs‹
+    /// [[R377]]).
+    fn end_known(tape: &ParsingTape) -> bool {
+        tape.segment.plain || (tape.sealed && tape.segment.ends_at.is_some())
     }
 
     /// The parse where the outermost constructor on `tape`, at its center, starts, the brackets it
@@ -495,7 +504,7 @@ impl<'a> Parser<'a> {
     /// tape. The tape keeps a checkpoint there, which the caller forgets once the constructor is
     /// built.
     pub(super) fn ctor_start(&self, tape: &mut ParsingTape) -> Option<CtorStart> {
-        if !self.waits_here() || !tape.segment.plain || tape.segment.part {
+        if !self.waits_here() || !Self::end_known(tape) || tape.segment.part {
             return None;
         }
         let own = tape.mark()?;
@@ -657,7 +666,22 @@ impl<'a> Parser<'a> {
                 kept.pop();
             }
         }
-        self.hold_segment(tape, kept, cut, place.map(|p| *p))
+        let stay = self.built_after(&kept[..own.min(kept.len())], tape.cell_of(before.own));
+        self.hold_segment(tape, (kept, stay), cut, place.map(|p| *p))
+    }
+
+    /// How many of `before`, the cells kept before `own`, the constructor that waits, stand
+    /// through the last word not built yet that is built after `own`, as a `return` before what it
+    /// returns: such a word is built over what waits, and waits in its turn where it needs its
+    /// type.
+    fn built_after(&self, before: &[Cell], own: &Cell) -> usize {
+        use crate::identities::meta::prec::INERT;
+        let rank = self.precedence_of_cell(self.cell_identity(own));
+        let later = |c: &Cell| {
+            let r = self.precedence_of_cell(self.cell_identity(c));
+            !c.constructed && INERT < r && r < rank
+        };
+        before.iter().rposition(later).map_or(0, |k| k + 1)
     }
 
     /// The segment on `tape`, held for the run from `cut` (›A `dyad ?` place is transparent: a
@@ -665,18 +689,31 @@ impl<'a> Parser<'a> {
     /// and built before the cut, which runs when it runs, and the rest of its text, to its
     /// boundary, is parsed then. What its line noted since the segment began goes with it. A
     /// segment that is a whole line of its scope gives what that line gives; any other gives a
-    /// `dyad`, as a `-> dyad` call does. The tape is left holding the held node alone.
+    /// `dyad`, as a `-> dyad` call does. The tape is left holding the held node alone, but for
+    /// the first `stay` of `kept`, words built after what waits: where the line has noted nothing,
+    /// they stay on the tape and are built here over the rest, held as a value, a `dyad`, since
+    /// only the part that needs the type waits (›A type known only when the program runs still
+    /// works; what needs it is parsed when its line runs‹ [[R377]]).
     fn hold_segment(
         &mut self,
         tape: &mut ParsingTape,
-        kept: Vec<Cell>,
+        (kept, stay): (Vec<Cell>, usize),
         cut: usize,
         place: Option<Cell>,
     ) -> Result<(), ParseError> {
         let types = self.types;
         let (from, mark) = tape.segment.from.expect("a segment notes where it began");
-        let (boundary, hole) = self.segment_end(tape.segment.last_lexed.unwrap_or(from))?;
+        let (boundary, hole) = match tape.segment.ends_at.filter(|_| !tape.segment.plain) {
+            Some(end) => (end, false),
+            None => self.segment_end(tape.segment.last_lexed.unwrap_or(from))?,
+        };
         let end = from + self.cx.source[from..boundary].trim_end().len();
+        let noted = self.cx.open.last().is_some_and(|o| o.line_notes_mark() != mark);
+        let alone = stay > 0 && place.is_none() && !noted;
+        let (from, kept) = match alone {
+            true => (kept.get(stay).map_or(cut, |c| c.start), kept[stay..].to_vec()),
+            false => (from, kept),
+        };
         self.cx.pos = cut;
         self.refuse_held_words(end, 0)?;
         let open = self.cx.open.last_mut().expect("a segment is read in an open scope");
@@ -684,7 +721,7 @@ impl<'a> Parser<'a> {
         open.runs.retain(|&s| !(from..end).contains(&s));
         let gates = crate::identities::gate::Gates::NONE;
         let (mut start, mut cut, mut kept, mut gates) = (from, cut, kept, gates);
-        let value = !tape.segment.line;
+        let value = alone || !tape.segment.line;
         if value {
             // The gate words that open a value are not held: they gate the held value where it is
             // written, as a gate word gives what it reads.
@@ -700,8 +737,7 @@ impl<'a> Parser<'a> {
             (start, cut) = (after, cut.max(after));
         }
         // What was lexed and not built is built when the line runs: a name in it is read here as
-        // a use of it, and it holds no word the run cannot check where it is written
-        // (stand-in for #281).
+        // a use of it, and it holds no word the run cannot check where it is written.
         for cell in kept.iter().filter(|c| !c.constructed) {
             if cell.is_fresh(types) {
                 self.as_operand(*cell)?;
@@ -722,7 +758,7 @@ impl<'a> Parser<'a> {
             held.set_node(gated.map_err(|e| self.fail_at(from, e))?);
         }
         (held.start, held.len) = (from, end - from);
-        tape.hold_whole(held);
+        tape.hold_from(if alone { from } else { 0 }, held);
         tape.segment.held_to = Some(boundary);
         self.cx.pos = boundary;
         Ok(())
@@ -762,7 +798,8 @@ impl<'a> Parser<'a> {
 
     /// The part of a segment left to the run, from the cursor to `end` at the top (`depth` 0) or
     /// to its closer inside a bracket, refused where it returns or ends a name, or declares one
-    /// at its top, which a part parsed only when it runs cannot do yet: stand-in for #281. A
+    /// at its top, which a part parsed only when it runs cannot do (›A type known only when the
+    /// program runs still works; what needs it is parsed when its line runs‹ [[R377]]). A
     /// bracket's own lines declare in the bracket's scope, which ends with it. A `fn` or `type`
     /// body is read where it is built, so the rest of its level is not looked at.
     fn refuse_held_words(&mut self, end: usize, depth: usize) -> Result<(), ParseError> {
@@ -802,8 +839,8 @@ impl<'a> Parser<'a> {
                 let declares = depth == 0 && id == types.declare_;
                 if !skipping && (declares || refused.contains(&id)) {
                     self.cx.pos = at;
-                    let word = self.cx.source[at..at + r.matched].to_string();
-                    return Err(ParseError::WaitingLineHolds(Box::new(word)));
+                    let word = Box::new(self.cx.source[at..at + r.matched].to_string());
+                    return Err(ParseError::WaitingLineHolds { word, declares });
                 }
             }
             prev = Some(id);
