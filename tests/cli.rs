@@ -1043,6 +1043,14 @@ fn an_import_below_a_read_of_the_record_it_sets_leaves_that_read_as_it_was() {
         let refused = format!("{at}: error: `v` is read above this line");
         assert!(stderr.contains(&refused), "{program}: {stderr}");
     }
+    // So is a carried file's name, which the start set in the root, read with a dot above an
+    // import of its file.
+    let program =
+        "array := i32 5, ( x := .array i32 [1, 2], import file «./identities/array.logos», \
+                   print «{x[1]} {.array}» )";
+    let (code, _, stderr) = run_line(program);
+    assert_eq!(code, Some(1), "{program}: stderr: {stderr}");
+    assert!(stderr.contains("1:81: error: `array` is read above this line"), "{program}: {stderr}");
 }
 
 /// ›A call is a use of every outer name the callee's body reads‹ [[R71]]
@@ -1255,6 +1263,40 @@ fn logos_file_and_import_read_one_loaded_scope() {
     assert_eq!(line(&format!("x := (logos {prints}).v, import {prints}, x + v")), "imp\n4");
 }
 
+/// The files the seed carries are read at its start as an `import` reads a file, so their `pub`
+/// names stand in every program and every file it imports, and reading one again gives the scope
+/// the start read it into (›Importing is dropping the text there, wrapped in its own scope‹
+/// [[R306]]).
+#[test]
+fn a_carried_files_pub_names_are_ambient_and_reading_it_again_gives_the_starts_scope() {
+    assert_eq!(line("x := array i32 [1, 2], x[1]"), "2");
+    assert_eq!(line("f := fn () -> i32 ( x := array i32 [1, 2], x[1] ), f.compile(), f()"), "2");
+    assert_eq!(line("import file «./identities/error.logos», 1"), "1");
+    let array = "(logos file «./identities/array.logos»).array";
+    assert_eq!(line(&format!("{array} == array")), "true");
+    assert_eq!(line(&format!("import file «./identities/array.logos», {array} == array")), "true");
+    assert_eq!(line(&format!("g := fn () -> bool ( {array} == array ), g.compile(), g()")), "true");
+    for (file, name) in [
+        ("type_mint", "type_mint"),
+        ("collections", "number"),
+        ("collections", "pointer"),
+        ("arithmetic", "arithmetic"),
+    ] {
+        let read = format!("(logos file «./identities/{file}.logos»).{name} == {name}");
+        assert_eq!(line(&read), "true", "{read}");
+    }
+    let collections = "import file «./identities/collections.logos»";
+    assert_eq!(line(&format!("{collections}, @i32 is pointer")), "true");
+    let arithmetic = "import file «./identities/arithmetic.logos»";
+    assert_eq!(line(&format!("{arithmetic}, x := i32 3, y := i32 4, x + y * 2")), "11");
+    let maker = "^^ := type arithmetic.operation(«^^», rational_number.mul, u64 70)";
+    assert_eq!(line(&format!("{maker}, x := i32 3, x ^^ 4")), "12");
+    // A name its file does not write `pub` stays the file's.
+    let (code, _, stderr) = run_line("hops");
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("`hops` is not in scope here"), "{stderr}");
+}
+
 #[test]
 fn logos_with_a_bracket_is_the_plain_group_and_type_reads_no_file() {
     assert_eq!(line("x := logos (1 + 2), x"), "3");
@@ -1464,6 +1506,47 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
         !out.status.success() && stderr.contains("compiled code cannot parse"),
         "{src}: stderr: {stderr}"
     );
+}
+
+/// Every type keeps the four fields identities/type.logos declares first, read through the type
+/// where `type`'s line for each lays it in the type's record: a type the seed builds holds no list
+/// and no `origin` yet, nor does one a parse makes with `tape[0].type = type`. A parse writes none
+/// of the four: the seed lays out and mints a type by them (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]], ›Every type is minted by its contents
+/// through `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+#[test]
+fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_none() {
+    let mk = "mk := type ( associativity := static pub right, \
+              parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = type, \
+              WRITE tape.is_constructed[0] = true ) ), t := type mk";
+    let made = mk.replace("WRITE ", "");
+    for (src, printed) in [
+        (
+            "print «{i32.origin == ?} {i32.static_fields == ?} {type.dynamic_fields == ?}»".into(),
+            "true true true",
+        ),
+        ("f := fn () -> bool ( i32.origin == ? ), f.compile(), f()".into(), "true"),
+        (
+            format!("{made}, print «{{t.size_bytes}} {{t.origin == ?}} {{t.dynamic_fields == ?}}»"),
+            "0 true true",
+        ),
+        (format!("{made}, f := fn () -> u64 ( t.size_bytes ), f.compile(), f()"), "0"),
+    ] {
+        let out = logos().arg(&src).output().unwrap();
+        assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), printed, "{src}");
+    }
+    for (write, refused) in [
+        ("tape[0].origin = union,", "a parse does not write `origin`"),
+        ("tape[0].size_bytes = 1000000000000,", "a parse does not write `size_bytes`"),
+        ("tape[0].dynamic_fields = i32,", "a parse does not write `dynamic_fields`"),
+        ("tape[0].nope = 1,", "has no field `nope`"),
+    ] {
+        let src = mk.replace("WRITE", write) + ", x := t ?, 0";
+        let out = logos().arg(&src).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(refused), "{src}: stderr: {stderr}");
+    }
 }
 
 /// `ch`, a type whose parse runs `body` and then takes what stands right of it off the tape.
@@ -2166,7 +2249,7 @@ fn a_parse_that_stamps_a_chosen_type_refuses_what_that_type_cannot_take() {
         (format!("{narrow}, x := i64 4, q x"), "these types do not match"),
         (format!("{}, x := i32 4, q x", stamp("3")), "`tape[0].type = T` takes a type"),
         (format!("{}, x := i32 4, q x", stamp("i32")), "and of no other type yet"),
-        (format!("{}, q 1", stamp("type, tape[0].size_bytes = 4")), "has no field `size_bytes`"),
+        (format!("{}, q 1", stamp("type, tape[0].size = 4")), "has no field `size`"),
         (format!("{}, q 1", stamp("type, tape[0].align_bytes = 4")), "has no field `align_bytes`"),
     ] {
         let (code, _, stderr) = run_line(&src);
@@ -14696,6 +14779,35 @@ fn free_and_move_refuse_what_they_cannot_take_where_it_stands() {
         assert!(stdout.is_empty(), "{src}: stdout: {stdout}");
         let col = src.find(operand).expect("the operand is in the program") + 1;
         let head = format!("<command line>:1:{col}: error: {message}");
+        assert!(stderr.starts_with(&head), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A name a carried file declares is one the run starts with, whichever copy of it a line reads,
+/// the root's or one an `import` of the file set in a bracket or a body, so no program ends it
+/// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+#[test]
+fn a_carried_file_s_name_is_not_ended_through_any_copy_of_it() {
+    let array = "import file «./identities/array.logos»";
+    for (src, ends) in [
+        ("move array, 1".to_string(), "move array"),
+        ("g := fn () -> i32 ( free arithmetic, 1 ), g()".into(), "free arithmetic"),
+        (format!("( {array}, move array ), x := array i32 [1, 2], x[1]"), "move array"),
+        (format!("( {array}, free array ), 1"), "free array"),
+        (format!("g := fn () -> i32 ( {array}, move array, 1 ), g()"), "move array"),
+        (
+            "( import file «./identities/collections.logos», move pointer ), @i32 is pointer"
+                .into(),
+            "move pointer",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stdout.is_empty(), "{src}: stdout: {stdout}");
+        let at = src.find(ends).expect("the ending word is in the program") + "move ".len();
+        let col = src[..at].chars().count() + 1;
+        let name = &ends["move ".len()..];
+        let head = format!("<command line>:1:{col}: error: `{name}` is a name the run starts with");
         assert!(stderr.starts_with(&head), "{src}: stderr: {stderr}");
     }
 }
