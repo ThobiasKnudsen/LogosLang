@@ -73,6 +73,10 @@ pub struct Parser<'a> {
     /// (›Sections, the arche, and effect identities: kernel access is a position, not a mode‹
     /// [[R88]]).
     reads_start: bool,
+    /// What each group a line built runs as before a point after it, for `taken` or not, kept so
+    /// a later point does not walk its members again (›Reading a program takes time in step with
+    /// its size; no walk runs once per path‹ [[R170]]).
+    group_standing: std::cell::RefCell<HashMap<(DyadPtr, bool), Option<operands::Standing>>>,
 }
 
 /// Everything a sub-parse (a held `type (…)`, a run body, an `import`) sets aside and puts
@@ -398,6 +402,7 @@ impl<'a> Parser<'a> {
             imports: Imports::default(),
             lower: None,
             reads_start: false,
+            group_standing: std::cell::RefCell::default(),
         }
     }
 

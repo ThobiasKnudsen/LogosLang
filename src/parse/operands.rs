@@ -189,11 +189,7 @@ impl<'a> Parser<'a> {
             use crate::identities::meta::prec;
             rank == prec::ONE_RANK || rank > prec::POINTER_TYPE
         };
-        // The attribute words by a list, stand-in for #286.
-        let attribute = |c: &Cell| {
-            let id = self.cell_identity(c);
-            self.is_gate_word(id) || id == self.types.offset
-        };
+        let attribute = |c: &Cell| self.is_attribute_word(self.cell_identity(c));
         let readers = cells
             .iter()
             .rev()
@@ -727,7 +723,12 @@ impl<'a> Parser<'a> {
             Some(c) => Some(self.cell_identity(c)),
             None => self.next_identity(),
         };
-        if self.takes_the_place(prev, next) {
+        let after = match (tape.at(1), tape.at(2)) {
+            (_, Some(c)) => Some(self.cell_identity(c)),
+            (Some(_), None) => self.next_identity(),
+            (None, None) => None,
+        };
+        if self.takes_the_place(prev, next, after) {
             return Ok(None);
         }
         self.run_first(tape, cell.start)?;
@@ -741,16 +742,30 @@ impl<'a> Parser<'a> {
         Ok(Some(value))
     }
 
-    /// Whether the operand between `prev` and `next` stands for its place, not for what it gives:
-    /// what `=` writes, `&` points at, and `free` and `move` end.
-    pub(super) fn takes_the_place(&self, prev: Option<DyadPtr>, next: Option<DyadPtr>) -> bool {
+    /// Whether the operand between `prev` and `next`, `after` standing past `next`, stands for its
+    /// place, not for what it gives: what `=` writes, `&` points at, and `free` and `move` end;
+    /// and what an attribute word right of `is` asks, which reads the attributes of its dyad's
+    /// type, a path (›`x is c` is membership‹ [[R281]], ›Reading a path runs nothing‹ [[R273]]).
+    pub(super) fn takes_the_place(
+        &self,
+        prev: Option<DyadPtr>,
+        next: Option<DyadPtr>,
+        after: Option<DyadPtr>,
+    ) -> bool {
         let types = self.types;
         next == Some(types.assign)
+            || (next == Some(types.is_) && after.is_some_and(|w| self.is_attribute_word(w)))
             || prev.is_some_and(|p| {
                 p == types.free_
                     || p == types.move_
                     || self.precedence_of_cell(p) == crate::identities::meta::prec::ADDRESS
             })
+    }
+
+    /// Whether `id` is an attribute word, which right of `is` asks the attributes of the value on
+    /// its left: by a list, stand-in for #286.
+    pub(super) fn is_attribute_word(&self, id: DyadPtr) -> bool {
+        self.is_gate_word(id) || id == self.types.offset
     }
 
     /// A point at `at` where the parse needs a value: what stands before it runs first
@@ -903,7 +918,7 @@ impl<'a> Parser<'a> {
             let built = |line: DyadPtr| unsafe { Cell::built(line) };
             let line = |node: DyadPtr| {
                 let cell = built(node);
-                item(self.holds_group(&cell), self.standing(&cell, None, None, false))
+                item(self.holds_group(&cell), self.standing(&cell, [None; 3], false))
             };
             if open.own_lines() {
                 for (_, runs, acts) in open.unrun.iter().map(|u| line(u.node)) {
@@ -950,7 +965,12 @@ impl<'a> Parser<'a> {
                 Some((_, c)) => Some(self.cell_identity(c)),
                 None => self.next_identity(),
             };
-            if let Some(what) = self.standing(&cell, prev, next, false) {
+            let after = match (cells.get(i + 1), cells.get(i + 2)) {
+                (_, Some((_, c))) => Some(self.cell_identity(c)),
+                (Some(_), None) => self.next_identity(),
+                (None, None) => None,
+            };
+            if let Some(what) = self.standing(&cell, [prev, next, after], false) {
                 let end = cells.get(i + 1).map_or(usize::MAX, |(_, c)| c.start);
                 standing.push((n, cell.start, end, what));
             }
@@ -958,26 +978,25 @@ impl<'a> Parser<'a> {
         standing
     }
 
-    /// What `cell`, standing between `prev` and `next` on the line being parsed, runs as before a
-    /// point after it ([`Standing`]), `taken` where what it gives lands whole in a place that
-    /// takes the node it reads ([`Self::lands_on_its_node`]); `None` where it runs with its line.
-    /// That is a node whose operation is not built yet, and a read of a place that stands for
-    /// its place: one the word beside it takes as its place ([`Self::takes_the_place`]) or reads
-    /// where it lives, what an element read reads in and what `holds` asks; one that lands whole
-    /// in a place that takes the node itself ([`crate::identities::dyad_place::takes_the_node`]);
-    /// one whose value ends where it lives ([`ends_where_it_lives`]), whose read hands on its
-    /// place. An `=`'s target is not on the tape its right side is read on
-    /// (`assign::read_target`). A group its line built runs as the most a member runs as, each
-    /// member read on its own.
-    fn standing(
-        &self,
-        cell: &Cell,
-        prev: Option<DyadPtr>,
-        next: Option<DyadPtr>,
-        taken: bool,
-    ) -> Option<Standing> {
+    /// What `cell`, standing between `prev` and `next` on the line being parsed, `after` past
+    /// `next` (`around`), runs as before a point after it ([`Standing`]), `taken` where what it
+    /// gives lands whole in a place that takes the node it reads ([`Self::lands_on_its_node`]);
+    /// `None` where it runs with its line.
+    /// That is a node whose operation is not built yet; what stands for a value the pass ran
+    /// already, which gives that value when its line runs, so nothing runs twice (›The pass runs
+    /// only as far as it must, in order, and never twice‹ [[R288]]); and a read of a place that
+    /// stands for its place: one the word beside it takes as its place
+    /// ([`Self::takes_the_place`]) or reads where it lives, what an element read reads in and what
+    /// `holds` asks; one that lands whole in a place that takes the node itself
+    /// ([`crate::identities::dyad_place::takes_the_node`]); one whose value ends where it lives
+    /// ([`ends_where_it_lives`]), whose read hands on its place. An `=`'s target is not on the
+    /// tape its right side is read on (`assign::read_target`). A group its line built stands for
+    /// its places where a place read would, and otherwise runs as the most a member runs as, each
+    /// member read on its own, once.
+    fn standing(&self, cell: &Cell, around: [Option<DyadPtr>; 3], taken: bool) -> Option<Standing> {
         use crate::identities::read::{output_type, read_kind, Dispatch, Read};
         let types = self.types;
+        let [prev, next, after] = around;
         let node = if cell.constructed { cell.value(types) } else { cell.binding(types) };
         if node.is_null() {
             return None;
@@ -985,18 +1004,31 @@ impl<'a> Parser<'a> {
         // SAFETY: a constructed cell holds a node from the store, and a binding the resolver
         // found is a binding dyad.
         if let Some((_, a, b)) = unsafe { self.group_built(node) } {
+            if self.takes_the_place(prev, next, after) {
+                return None;
+            }
+            if let Some(&kept) = self.group_standing.borrow().get(&(node, taken)) {
+                return kept;
+            }
             // SAFETY: a group's members are reduced dyads from the store.
             let cells = [a, b].map(|m| unsafe { Cell::built(m) });
-            let members = cells.map(|c| self.standing(&c, None, None, taken));
-            if members.contains(&Some(Standing::Runs)) {
-                return Some(Standing::Runs);
-            }
-            return members.into_iter().flatten().next();
+            let members = cells.map(|c| self.standing(&c, [None; 3], taken));
+            let what = if members.contains(&Some(Standing::Runs)) {
+                Some(Standing::Runs)
+            } else {
+                members.into_iter().flatten().next()
+            };
+            self.group_standing.borrow_mut().insert((node, taken), what);
+            return what;
+        }
+        // SAFETY: `node` is a node from the store or a binding dyad.
+        if unsafe { dyad::ty(node) } == types.ran.node {
+            return None;
         }
         if self.reads_a_place(node) {
             // SAFETY: `node` reads a place, a binding dyad or a node from the store.
             let out = unsafe { output_type(types, node) };
-            let in_place = self.takes_the_place(prev, next)
+            let in_place = self.takes_the_place(prev, next, after)
                 || next.is_some_and(|n| n == types.open_sq_ || n == types.union.holds)
                 || (taken && out == types.dyad_)
                 // SAFETY: `out` is a type from the store, or null.
@@ -1039,7 +1071,7 @@ impl<'a> Parser<'a> {
         // SAFETY: a part is a reduced dyad this parser built into its store.
         let line = unsafe { Cell::built(part.node) };
         let taken = self.lands_on_its_node(depth, part);
-        !part.runs.is_empty() || self.standing(&line, None, None, taken).is_some()
+        !part.runs.is_empty() || self.standing(&line, [None; 3], taken).is_some()
     }
 
     /// Whether `part`, a line of the bracket or quote open at `depth`, lands whole in a place that
@@ -1162,7 +1194,8 @@ impl<'a> Parser<'a> {
         use crate::identities::drop_model::end_line;
         use crate::identities::{ran, read};
         let types = self.types;
-        let own = self.handed_through(node);
+        let own: std::collections::HashSet<DyadPtr> =
+            self.handed_through(node).into_iter().collect();
         let ends: Vec<DyadPtr> = plan.iter().copied().filter(|m| !own.contains(m)).collect();
         let mark = self.rt.line_mark();
         let before = self.cx.open[depth].stood.len();
@@ -1253,7 +1286,7 @@ impl<'a> Parser<'a> {
         if let Some((connective, a, b)) = self.group_built(node) {
             let mut members = [a, b];
             for member in &mut members {
-                if self.standing(&Cell::built(*member), None, None, false).is_some() {
+                if self.standing(&Cell::built(*member), [None; 3], false).is_some() {
                     *member = self.ran_value(at, *member)?;
                 }
             }
@@ -1353,7 +1386,7 @@ impl<'a> Parser<'a> {
     /// `item` must be a reduced dyad this parser built into its store.
     unsafe fn item_runs(&self, item: DyadPtr) -> bool {
         if dyad::ty(item) != self.types.square_brackets {
-            return self.standing(&Cell::built(item), None, None, false).is_some();
+            return self.standing(&Cell::built(item), [None; 3], false).is_some();
         }
         let items = crate::identities::scope::exprs_of(item).unwrap_or(&[]);
         items.iter().any(|&i| self.item_runs(i))

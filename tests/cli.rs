@@ -7075,12 +7075,15 @@ fn a_tape_cell_checked_to_hold_a_type_passes_as_a_type() {
     // Unchecked, or checked and then the tape edited, the cell is checked when the parse runs:
     // a type passes, and anything else is refused where it is written.
     let unchecked = "u := type g(tape[1]), print «{u == i32}»,";
+    let declared = "u := type tape[1], print «{u == i32}»,";
     let outside = "if (tape[1].type == type) print «x», u := type g(tape[1]), print «{u == i32}»,";
     let edited = "if (tape[1].type != type) abort «no», tape.remove(1), u := type g(tape[1]),";
     for (body, arg, refused) in [
         (unchecked, "i32", None),
+        (declared, "i32", None),
         (outside, "i32", None),
         (unchecked, "5", Some("this is read as `type`, but it holds no literal or constant")),
+        (declared, "5", Some("this is read as `type`, but it holds no literal or constant")),
         (edited, "i32", Some("this is read as `type`, but it holds no literal or constant")),
         // A name holding the cell is no type.
         ("t := tape[1], u := type g(t),", "i32", Some("must be a type value")),
@@ -21821,6 +21824,38 @@ fn a_value_run_early_keeps_its_marks() {
             "true false\n",
         ),
         ("x := mut i32 5, y := mut x == 5 and i32 is number, y".to_owned(), "true\n"),
+        ("t := mut type i32, y := t is mut and i32 is number, print «{y}»".to_owned(), "true\n"),
+        (
+            "s := mut «ab», if s is mut and i32 is number ( print «y» ) else ( print «n» )"
+                .to_owned(),
+            "y\n",
+        ),
+        (
+            format!(
+                "{array}, arr := array i32 [1, 2], t := mut type i32, \
+                 y := t is mut and arr[0] == 1, print «{{y}}»"
+            ),
+            "true\n",
+        ),
+        (
+            "t := mut type i32, u := type i64, y := (t or u) is mut and i32 is number, \
+             print «{y} {(t or u) is mut}»"
+                .to_owned(),
+            "true true\n",
+        ),
+        (
+            "t := mut type i32, g := fn () -> i32 ( t = i64, 0 ), \
+             y := t == i32 and g() == 0 and i32 is number, print «{y} {t}»"
+                .to_owned(),
+            "true i64\n",
+        ),
+        (
+            "s := mut «ab», g := fn () -> i32 ( s = «cd», 0 ), \
+             k := fn (r := string ?, n := i32 ?, b := bool ?) -> string ( r ), \
+             y := s == «ab» and i32 is number, print «{k(s, g(), i32 is number)} {y} {s}»"
+                .to_owned(),
+            "ab false cd\n",
+        ),
     ];
     for compile in ["", "f.compile(), "] {
         cases.push((
@@ -21831,8 +21866,40 @@ fn a_value_run_early_keeps_its_marks() {
             ),
             "true\n",
         ));
+        cases.push((
+            format!(
+                "t := mut type i32, s := mut «ab», \
+                 f := fn () -> bool ( t is mut and i32 is number and s is mut and @i32 is pointer ), \
+                 {compile}print «{{f()}}»"
+            ),
+            "true\n",
+        ));
     }
     assert_runs(&cases);
+}
+
+/// A group of place reads before many points on its line runs first once, and no later point runs
+/// it or walks it again, so the points cost what they cost without the group (›Reading a program
+/// takes time in step with its size; no walk runs once per path‹ [[R170]], ›The pass runs only as
+/// far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn many_points_after_a_group_walk_it_once() {
+    let group = vec!["x"; 300].join(" or ");
+    let line = |points: usize| {
+        let points = " and i32 is number".repeat(points);
+        format!("x := mut i32 1, y := ({group}) == 1{points} and true, y")
+    };
+    let fastest = |program: &str| {
+        let runs = (0..3).map(|_| {
+            let start = std::time::Instant::now();
+            let (code, stdout, stderr) = run_line(program);
+            assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "stderr: {stderr}");
+            start.elapsed()
+        });
+        runs.min().expect("three runs")
+    };
+    let (none, many) = (fastest(&line(0)), fastest(&line(80)));
+    assert!(many < none * 2, "80 points took {many:?}, against {none:?} with none");
 }
 
 /// A field read through a pointer is the field written, which the dereference keeps, so it has
@@ -22094,8 +22161,8 @@ fn the_lines_around_a_question_mark_are_checked_as_usual() {
     let checked = |arm: &str| {
         format!(
             "c := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
-             parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[1].type != type) {arm}, \
-             t := type tape[1], tape[0] = t, tape.remove(1), tape.is_constructed[0] = true ) )"
+             parse := static pub fn (tape := parsing_tape) -> void! ( if not (tape[1].type ⊆ u64) \
+             {arm}, tape[0] = tape[1] * 2, tape.remove(1), tape.is_constructed[0] = true ) )"
         )
     };
     let unchecked = checked("( ? )");
@@ -22111,9 +22178,9 @@ fn the_lines_around_a_question_mark_are_checked_as_usual() {
             "f := fn () -> i32 ( print «s», ?, print «t» )",
             "this gives nothing, and a value is needed",
         ),
-        (unchecked.as_str(), "the declared or assigned type must be a type value"),
+        (unchecked.as_str(), "this operator cannot compute over these operands"),
     ]);
-    assert_runs(&[(format!("{}, x := type c i32, x", checked("abort «no»")), "i32\n")]);
+    assert_runs(&[(format!("{}, print «{{c 5}}»", checked("abort «no»")), "10\n")]);
 }
 
 /// A bracket that holds only a `?` written in place of code, where a value is wanted, is that
