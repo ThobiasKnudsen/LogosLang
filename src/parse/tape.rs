@@ -233,6 +233,12 @@ impl Cell {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many answers [`ParsingTape::may_give_type`] worked out on this thread.
+    pub(crate) static TYPE_ANSWERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Node {
     cell: Cell,
@@ -383,7 +389,11 @@ impl ParsingTape {
         answer: impl FnOnce(&Cell) -> bool,
     ) -> bool {
         let node = &mut self.nodes[handle];
-        *node.may_give_type.get_or_insert_with(|| answer(&node.cell))
+        *node.may_give_type.get_or_insert_with(|| {
+            #[cfg(test)]
+            TYPE_ANSWERS.with(|n| n.set(n.get() + 1));
+            answer(&node.cell)
+        })
     }
 
     /// The handle of the cell after the one `handle` names, which the tape may be written
