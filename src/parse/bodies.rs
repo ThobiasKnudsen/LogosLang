@@ -2393,7 +2393,12 @@ impl<'a> Parser<'a> {
 
     /// Where the author wrote byte `at` of the source being read, a held copy's included.
     pub(super) fn origin_at(&self, at: usize) -> crate::report::Origin {
-        self.cx.origin.at(self.cx.source, at)
+        let furthest = self.cx.named_to.get();
+        let place = crate::report::line_col_from(self.cx.source, furthest, at);
+        if place.offset >= furthest.offset {
+            self.cx.named_to.set(place);
+        }
+        self.cx.origin.at(place)
     }
 
     /// Why `line`, a line of the innermost scope, may not give a name the scope holds as the

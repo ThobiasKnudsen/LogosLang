@@ -14,12 +14,39 @@ use crate::run::RunError;
 /// bytes; any offset is safe (past the end clamps, inside a multibyte character
 /// counts that character).
 pub fn line_col(source: &str, offset: usize) -> (usize, usize) {
+    let found = line_col_from(source, Mark::START, offset);
+    (found.line, found.col)
+}
+
+/// Byte `offset` of a text and its `line` and `col`, as [`line_col`] gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    pub offset: usize,
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Mark {
+    pub const START: Mark = Mark { offset: 0, line: 1, col: 1 };
+}
+
+/// [`line_col`] of `offset`, counted on from `from`, a mark in `source` found before: a reader
+/// that asks for its places in order reads each byte once (›Reading a program takes time in step
+/// with its size; no walk runs once per path‹ [[R170]]). A mark past `offset` counts from the start.
+pub fn line_col_from(source: &str, from: Mark, offset: usize) -> Mark {
     let offset = offset.min(source.len());
-    let before = &source.as_bytes()[..offset];
-    let line = 1 + before.iter().filter(|&&b| b == b'\n').count();
-    let line_start = before.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    let col = 1 + String::from_utf8_lossy(&before[line_start..]).chars().count();
-    (line, col)
+    let from = if from.offset <= offset { from } else { Mark::START };
+    let between = &source.as_bytes()[from.offset..offset];
+    // A character is counted at its first byte, so a count may stop or resume inside one.
+    let chars = |bytes: &[u8]| bytes.iter().filter(|&&b| b & 0xC0 != 0x80).count();
+    match between.iter().rposition(|&b| b == b'\n') {
+        Some(last) => Mark {
+            offset,
+            line: from.line + between.iter().filter(|&&b| b == b'\n').count(),
+            col: 1 + chars(&between[last + 1..]),
+        },
+        None => Mark { offset, line: from.line, col: from.col + chars(between) },
+    }
 }
 
 /// Where the first byte of a text being read was written, as a report names a place: the file,
@@ -38,9 +65,9 @@ impl Origin {
         Origin { file, line: 1, col: 1 }
     }
 
-    /// Where byte `offset` of `source`, the text this is the origin of, was written.
-    pub fn at(&self, source: &str, offset: usize) -> Origin {
-        let (line, col) = line_col(source, offset);
+    /// Where `place`, a mark in the text this is the origin of, was written.
+    pub fn at(&self, place: Mark) -> Origin {
+        let Mark { line, col, .. } = place;
         let col = if line == 1 { self.col + col - 1 } else { col };
         Origin { file: self.file.clone(), line: self.line + line - 1, col }
     }
@@ -1011,6 +1038,20 @@ mod tests {
         let src = "x := «a»\nzz";
         let off = src.find("»").unwrap();
         assert_eq!(line_col(src, off), (1, 8));
+        assert_eq!(line_col(src, src.find('«').unwrap() + 1), (1, 7));
+    }
+
+    #[test]
+    fn a_place_counted_on_from_any_mark_is_the_place_counted_from_the_start() {
+        let src = "x := «a»\nyy «b», ? \n\n ?«»";
+        for from in 0..=src.len() {
+            let mark = line_col_from(src, Mark::START, from);
+            for offset in 0..=src.len() + 1 {
+                let (line, col) = line_col(src, offset);
+                let found = line_col_from(src, mark, offset);
+                assert_eq!((found.line, found.col), (line, col), "from {from} to {offset}");
+            }
+        }
     }
 
     #[test]
