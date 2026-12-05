@@ -158,7 +158,7 @@ fn construct(
     let node = if operand.is_bracket() {
         // `i32(x)`: the bracket is this type's to read, a conversion, never `(`'s call.
         // SAFETY: a bracket cell holds its node from the store.
-        let args = unsafe { p.args_of(operand.dyad) };
+        let args = unsafe { p.args_of(operand.node()) };
         tape.remove(1);
         // SAFETY: `id` is this numeric type's node; `args` are reduced dyads.
         unsafe { p.build_conversion(id, &args, false) }?

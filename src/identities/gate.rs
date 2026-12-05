@@ -770,7 +770,7 @@ pub(crate) fn mark(
         e => p.fail_at(right.start, e),
     })?;
     let mut value = right;
-    value.dyad = gated;
+    value.set_node(gated);
     value.constructed = true;
     tape.place_gated(value);
     Ok(Constructed::Placed)
