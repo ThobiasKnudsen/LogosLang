@@ -108,7 +108,7 @@ fn construct(p: &mut Parser, tape: &mut ParsingTape) -> Result<Constructed, Pars
     }
     let filled = match next.filter(|c| c.constructed) {
         // SAFETY: a constructed cell holds a node from the store; `ty` is the mint just read.
-        Some(c) => unsafe { from_scope(p, ty, c.dyad, c.start) }?,
+        Some(c) => unsafe { from_scope(p, ty, c.node(), c.start) }?,
         None => None,
     };
     if let Some(filled) = filled {

@@ -55,6 +55,8 @@ arithmetic := pub type (
             parse_rank := static pub rank,
             associativity := static pub left,
             parse := static pub fn (tape := parsing_tape) -> void! (
+                if (tape[-1].type == scope) ( if (tape[-1].dyads.size == 1) ( tape[-1] = tape[-1].dyads[0] ) ),
+                if (tape[1].type == scope) ( if (tape[1].dyads.size == 1) ( tape[1] = tape[1].dyads[0] ) ),
                 l := type tape[-1].gives,
                 r := type tape[1].gives,
                 # With nothing on either side, the operation stands as itself; a side nothing has
