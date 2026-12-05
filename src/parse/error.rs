@@ -320,9 +320,10 @@ pub enum ParseError {
     /// `type_mint.contents_key` given something other than a place and one read of a node the
     /// tape holds; stand-in for #668.
     ContentsKeyTakesBody,
-    /// A line that waits for the run to parse it holds `:=`, `return`, `free` or `move`, whose
-    /// checks the parse makes where they are written; carries the word.
-    WaitingLineHolds(Box<String>),
+    /// A part of a line that waits for the run to parse it holds `:=`, `return`, `free` or `move`,
+    /// whose checks the parse makes where they are written; carries the word as written, and
+    /// whether it declares.
+    WaitingLineHolds { word: Box<String>, declares: bool },
     /// A `while` condition reads the node a call that gives a `dyad` gives where the scan that
     /// holds such a condition before it is parsed does not see it: through a bracket or a
     /// member's call.
