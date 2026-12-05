@@ -2,12 +2,12 @@
 # a value that holds one `i32`, one mint per type, kept by `type_mint`. The mint fills a `parse` of
 # its own, which takes a `[…]` after a value and gives what the value holds.
 wrap := pub type (
-    parse_rank = fn.parse_rank,
-    associativity = right,
-    parse = (
+    parse_rank := static pub fn.parse_rank,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
         if tape[1] == ? (
             tape.is_constructed[0] = true
-        ) else if (tape[1].type == type) (
+        ) else if (tape[1].gives == type) (
             t := type tape[1],
             place := type_mint.step(type_mint.step(0, wrap), t),
             mint := mut type type_mint.kept(place),
@@ -17,9 +17,8 @@ wrap := pub type (
                     v := pub mut inner,
                     get := pub static fn () -> inner ( v ),
 
-                    parse_rank = dyad.parse_rank,
-                    associativity = left,
-                    parse = (
+                    associativity := static pub left,
+                    parse := static pub fn (tape := parsing_tape) -> void! (
                         if (tape[0].type != type and tape[1].type == square_brackets) (
                             tape[0] = tape[0].get(),
                             tape.remove(1)

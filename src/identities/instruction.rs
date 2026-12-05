@@ -28,6 +28,13 @@ pub struct Instructions {
     arith: [[DyadPtr; 11]; 5],
 }
 
+impl Instructions {
+    /// Whether `id` is one of the instructions.
+    pub(crate) fn contains(&self, id: DyadPtr) -> bool {
+        !id.is_null() && self.arith.iter().flatten().any(|&i| i == id)
+    }
+}
+
 /// `families` holds the seed's operation of each `ArithOp`, in its order.
 pub(super) fn register(
     cx: &mut Cx,
@@ -112,7 +119,7 @@ pub(crate) unsafe fn named_by(types: &Core, spec: DyadPtr) -> Option<DyadPtr> {
         return None;
     }
     let instruction = dyad::ty(line);
-    if !types.instructions.arith.iter().flatten().any(|&i| i == instruction) {
+    if !types.instructions.contains(instruction) {
         return None;
     }
     let parameters = array::items(meta::record_field_bindings_of(*slots.add(FN_INPUT)));
@@ -137,7 +144,7 @@ fn construct(
     id: DyadPtr,
     tape: &mut ParsingTape,
 ) -> Result<Constructed, ParseError> {
-    let Some(bracket) = p.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.dyad)
+    let Some(bracket) = p.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.node())
     else {
         return Ok(Constructed::Decline);
     };
