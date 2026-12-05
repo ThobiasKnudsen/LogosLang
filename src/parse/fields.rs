@@ -610,10 +610,18 @@ impl<'a> Parser<'a> {
         name: &str,
         call: Option<Vec<DyadPtr>>,
     ) -> Result<Option<(DyadPtr, usize)>, ParseError> {
+        use crate::identities::{mint, read};
         if let Some(field) = self.node_field(node, name)? {
             return Ok(Some((field, 0)));
         }
-        self.static_member_access(tape, node, left, dyad::ty(node), name, call)
+        let member = self.static_member_access(tape, node, left, dyad::ty(node), name, call)?;
+        if member.is_none()
+            && name == mint::STATIC_FIELD
+            && read::stores_no_output(self.types, node)
+        {
+            return Ok(Some((read::gives(self.types, node)?, 0)));
+        }
+        Ok(member)
     }
 
     /// Whether a read of `t`'s field `name` moves a whole value of its declared type
@@ -783,9 +791,9 @@ impl<'a> Parser<'a> {
                     // A value a gate word gave stands with its gate node for its type word, which
                     // reducing it to its operand hops: `(mut i32 5).type` is `mut i32`.
                     // SAFETY: a cell holds null or a dyad from the store.
-                    let gated = unsafe { gate::is_value(left.dyad) };
+                    let gated = unsafe { gate::is_value(left.read_node(self.types)) };
                     if which == TypeRead::Own && left.constructed && gated {
-                        break 'read dyad::ty(left.dyad);
+                        break 'read dyad::ty(left.read_node(self.types));
                     }
                     // A name's type is read with its relation node, a field's too: with `x := mut
                     // i32 5`, `x.type` is `mut i32` (›`x.type` reads the type word of the node a
@@ -916,7 +924,7 @@ impl<'a> Parser<'a> {
                         self.construct_applied(callee, member, (nstart, nlen), bracket)?;
                     let Some(applied) = applied else { return Ok((member, 0)) };
                     self.cx.member_type_value = applied.type_value;
-                    return Ok((applied.dyad, 1));
+                    return Ok((applied.value(self.types), 1));
                 }
                 if let Some(read) = self.reached_member(node, name, index, key.is_some())? {
                     return Ok(read);
@@ -1169,7 +1177,8 @@ impl<'a> Parser<'a> {
         let Some(left) = tape.at(-1).copied() else {
             return Err(ParseError::MissingOperand);
         };
-        let (lhs, root) = (self.operand_dyad(left)?, left.binding(self.types));
+        let read = self.read_operand(left)?;
+        let (lhs, root) = (self.settled_dyad(read), left.binding(self.types));
         // The member is read by its spelling at the offset it was lexed at, so a
         // keyword there (`.type`, `.error`) reads as a name and never wakes.
         self.cx.member_asleep = true;
@@ -1187,7 +1196,7 @@ impl<'a> Parser<'a> {
         // bracket is the member's argument list.
         self.read_arguments(tape, 2)?;
         let index = self.index_at(tape, 2);
-        let bracket = tape.at(2).filter(|c| c.is_bracket()).map(|c| c.dyad);
+        let bracket = tape.at(2).filter(|c| c.is_bracket()).map(|c| c.node());
         // SAFETY: a bracket cell is a node from the store.
         let call = bracket.map(|d| unsafe { self.args_of(d) });
         let key = self.index_node_at(tape, 2);
@@ -1200,7 +1209,11 @@ impl<'a> Parser<'a> {
             (plain && next == Some(self.types.assign), plain && next == Some(self.types.dot_));
         let source = self.cx.source;
         // A name its value's parse woke stands constructed and still holds its binding.
-        let woke = tape.at(-1).filter(|c| c.constructed && !c.dyad.is_null()).map(|c| c.dyad);
+        let woke = tape
+            .at(-1)
+            .filter(|c| c.constructed)
+            .map(|c| c.read_node(self.types))
+            .filter(|d| !d.is_null());
         // SAFETY: a constructed cell's dyad is a dyad from the store.
         let named = woke.filter(|&d| unsafe { dyad::ty(d) } == self.types.binding_).unwrap_or(root);
         let path_root = if named.is_null() { left.root } else { named };
@@ -1466,7 +1479,7 @@ impl<'a> Parser<'a> {
         if !c.constructed {
             return None;
         }
-        let d = c.dyad;
+        let d = c.node();
         // SAFETY: a dyad cell is a node from the store; a `square_brackets` node's value
         // holds its `dyads` first, as a scope's does.
         unsafe {
@@ -1499,7 +1512,7 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         let (scope, key) = self.parse_block(true, LinesEnd::Closer)?;
-        let key = key.dyad;
+        let key = key.value(self.types);
         self.take_closer(self.types.open_sq_)?;
         // An index right after a tape value is the element read, a slot node
         // the identity to its left owns; after a `.` it stays a passive cell.
@@ -1908,7 +1921,7 @@ impl<'a> Parser<'a> {
             // SAFETY: a built cell holds a dyad from the store.
             let bracket = next.is_bracket()
                 || (next.constructed
-                    && unsafe { crate::identities::tape::bracket_kind(self.types, next.dyad) }
+                    && unsafe { crate::identities::tape::bracket_kind(self.types, next.node()) }
                         .is_some());
             let at = if reads_after {
                 k + 1
@@ -1939,7 +1952,7 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         let lhs = match tape.at(-1).copied() {
-            Some(cell) => self.as_operand(cell)?,
+            Some(cell) => self.read_operand(cell)?,
             None => return Err(ParseError::MissingOperand),
         };
         let Some(m) = self.cell_at(tape, 1)? else {
@@ -2236,10 +2249,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The shared metadata stored once per type: `.arity`, `.roles[i]`,
-    /// `.parse_rank`, `.associativity`, `.parse`, `.run`, a `static` member,
-    /// `.size_bytes`, `.align_bytes`, `.scope`; a null slot is the honest undefined and errors until
-    /// `?` exists.
+    /// The shared metadata stored once per type: the fields of `type` its record starts with,
+    /// `.arity`, `.roles[i]`, `.parse_rank`, `.associativity`, `.parse`, `.run`, a `static`
+    /// member, `.align_bytes`, `.scope`; a null slot is the honest undefined and errors until `?`
+    /// exists.
     ///
     /// # Safety
     /// `logos` must be a type identity node from the store.
@@ -2262,6 +2275,9 @@ impl<'a> Parser<'a> {
         let operand_kind = matches!(meta::kind_of(logos), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         if let Some(kind) = SlotKind::named(name) {
             self.slot_read_gate(logos, kind)?;
+        }
+        if let Some((holds, at)) = meta::type_field(name) {
+            return self.type_field_value(logos, holds, at);
         }
         match name {
             "arity" if operand_kind => {
@@ -2307,11 +2323,7 @@ impl<'a> Parser<'a> {
                 }
                 Ok(self.rt.store.alloc_head(self.types.dyad_, held as *mut u8))
             }
-            // The fields every type keeps, read from its record: stand-in for #625.
-            "size_bytes" => {
-                let bytes = meta::size_bytes_of(logos).ok_or(ParseError::BadReflectRead)?;
-                Ok(self.scalar_value(NumType::U64, bytes as i64))
-            }
+            // A type's `align_bytes`, read from its record: stand-in for #625.
             "align_bytes" => {
                 let bytes = meta::align_bytes_of(logos).ok_or(ParseError::BadReflectRead)?;
                 Ok(self.scalar_value(NumType::U64, bytes as i64))
@@ -2332,6 +2344,30 @@ impl<'a> Parser<'a> {
                     None => Err(ParseError::BadReflectRead),
                 }
             }
+        }
+    }
+
+    /// A field of `type` read through the type `logos`, in its record where `type`'s line for
+    /// the field lays it: a number, or the node the word holds, `?` where it holds none. A
+    /// `size_bytes` the seed keeps no value of is no value either.
+    ///
+    /// # Safety
+    /// `logos` must be a type identity node carrying a record; `at` an offset `meta::type_field`
+    /// gave.
+    unsafe fn type_field_value(
+        &mut self,
+        logos: DyadPtr,
+        holds: crate::identities::meta::TypeField,
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
+        use crate::identities::meta::{self, TypeField};
+        use crate::identities::numtype::NumType;
+        let word = meta::type_field_word(logos, at);
+        match holds {
+            TypeField::U64 if word == meta::NO_SIZE => Err(ParseError::BadReflectRead),
+            TypeField::U64 => Ok(self.scalar_value(NumType::U64, word as i64)),
+            TypeField::Node if word == 0 => Ok(self.types.unknown),
+            TypeField::Node => Ok(self.path_operand(word as usize as DyadPtr)),
         }
     }
 

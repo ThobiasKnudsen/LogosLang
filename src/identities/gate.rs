@@ -766,7 +766,7 @@ pub(crate) fn mark(
     // place it lands in says its type, or refuses it where nothing does.
     // SAFETY: as above.
     if unsafe { super::read::value_type(types, inner) } == Err(ParseError::UnwrittenValue) {
-        value.dyad = inner;
+        value.set_node(inner);
         tape.place_gated(value);
         return Ok(Constructed::Placed);
     }
@@ -779,7 +779,7 @@ pub(crate) fn mark(
         ParseError::DoubleGate => p.fail_at(word_at, e),
         e => p.fail_at(right.start, e),
     })?;
-    value.dyad = gated;
+    value.set_node(gated);
     tape.place_gated(value);
     Ok(Constructed::Placed)
 }

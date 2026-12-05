@@ -7,7 +7,7 @@ error.expected_parsed := «what follows `type` is not built yet»,
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
 
-type := pub .type (
+type = type (
     static_fields := pub array dyad,
     dynamic_fields := pub array dyad,
     size_bytes := pub u64,
@@ -69,24 +69,4 @@ type := pub .type (
     ),
 
     free := static pub fn () -> void ( )
-)
-
-a := i32 a,
-e := array i32 [0],
-b := type (
-    a := static f64 .a,
-    b := .b ?,
-    c := type (
-        a := static f32 ..a,
-        b := static pub i32 a + i32 .a + i32 ..a + i32 e[0],
-        c := @.c (..a + .a)
-    )
-    d := type (
-        d := c.b
-        import c
-        e := b
-        a := … # would nolonger be an error
-        is_true := fn () -> bool (d == e)
-        probably_false := fn () -> bool (d == .e)
-    )
 )

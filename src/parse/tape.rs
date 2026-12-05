@@ -14,11 +14,10 @@ use crate::start_graph::{Carry, In, Out};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {
     /// The binding or the node.
-    pub dyad: DyadPtr,
+    dyad: DyadPtr,
     pub constructed: bool,
-    /// The constructed cell is the group a `(` landed, so the identity to its
-    /// left may claim it (`X (…)` is X's decision); goes when the seed stops
-    /// unwrapping a one-expression group to its expression.
+    /// The constructed cell is the group a `(` landed, so the identity to its left may claim it
+    /// (`X (…)` is X's decision), also once the pass has run it and its node is the value it gave.
     pub bracket: bool,
     /// One past the closer of a bracket paired and not built: the word that takes it builds it
     /// (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
@@ -86,6 +85,16 @@ impl Cell {
         self.hole = hole;
         self.type_value = type_value;
         self.as_value = as_value;
+    }
+
+    /// The cell over `group`, the node a `(` landed, with the facts of this cell, its line.
+    pub(super) fn grouped(self, group: DyadPtr) -> Self {
+        Cell { dyad: group, ..self }
+    }
+
+    /// The cell a native or a reader writes `dyad` into, its facts kept.
+    pub(crate) fn set_node(&mut self, dyad: DyadPtr) {
+        self.dyad = dyad;
     }
 }
 
@@ -167,10 +176,34 @@ impl Cell {
         lexed.then(|| (self.start, self.end()))
     }
 
-    /// The binding read through to its dyad, or a node itself.
+    /// The binding or the node itself; for the group a `(` landed, the group, whose lines a
+    /// taker of the bracket reads.
+    pub fn node(&self) -> DyadPtr {
+        self.dyad
+    }
+
+    /// What a reader of the cell's value takes, as the node gives it
+    /// ([`crate::identities::scope::value_of`]).
+    pub fn value(&self, types: &Core) -> DyadPtr {
+        // SAFETY: a cell's dyad is null or a dyad from the store.
+        unsafe { crate::identities::scope::value_of(types, self.dyad) }
+    }
+
+    /// The node the cell's expression stands for, as `.` and `:` read it: a bracket written here
+    /// stands for what its value is read from, any other cell for its node (›Reading a path runs
+    /// nothing‹ [[R273]]).
+    pub fn read_node(&self, types: &Core) -> DyadPtr {
+        if self.is_bracket() {
+            self.value(types)
+        } else {
+            self.dyad
+        }
+    }
+
+    /// The value's binding read through to its dyad, or a node itself.
     pub fn identity(&self, types: &Core) -> DyadPtr {
         // SAFETY: a cell's dyad is null or a dyad from the store.
-        unsafe { types.through(self.dyad) }
+        unsafe { types.through(self.value(types)) }
     }
 
     /// Null when the cell holds no binding (a fresh spelling, a minted
@@ -655,7 +688,7 @@ impl ParsingTape {
         center.bracket = false;
     }
 
-    /// A bracket standing as its one expression stands with that expression's facts.
+    /// The group a `(` landed, with the facts of the line it stands for.
     pub fn place_bracket_cell(&mut self, cell: Cell) {
         self.place_bracket(cell.dyad);
         self.at_mut(0).expect("placed above").facts_from(&cell);

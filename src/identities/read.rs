@@ -209,7 +209,7 @@ pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
             *(dyad::value(spec) as *const DyadPtr).add(FN_OUTPUT)
         };
     }
-    if op == types.if_ || op == types.scope {
+    if stores_no_output(types, node) {
         return super::flow::value_type(types, node).unwrap_or(types.void_);
     }
     if let Some(t) = super::mint::output_type_of(op) {
@@ -222,6 +222,19 @@ pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
     }
 }
 
+/// Whether `node` is an `if` or a block, which store no type of what they give: it is worked out
+/// when asked, from the line that gives the value (›A mint's output type is written in its
+/// `output_type := static …` declaration; a type that does not mint has its parse write it into
+/// each node‹ [[R194]]).
+///
+/// # Safety
+/// `node` must be null or a dyad from the store, read through its binding.
+pub(crate) unsafe fn stores_no_output(types: &Core, node: DyadPtr) -> bool {
+    !node.is_null()
+        && types.storage_type(node).is_none()
+        && (dyad::ty(node) == types.if_ || dyad::ty(node) == types.scope)
+}
+
 /// The type `node` gives where its value is used, or the error that says why it gives none.
 /// DESIGN ›`=` sits beside `:=`, and returns nothing‹, ›`if` reads its own right side‹.
 ///
@@ -232,11 +245,9 @@ pub(crate) unsafe fn value_type(
     node: DyadPtr,
 ) -> Result<DyadPtr, crate::parse::ParseError> {
     let d = types.through(node);
-    if !d.is_null() && types.storage_type(d).is_none() {
-        let ty = dyad::ty(d);
-        if ty == types.if_ || ty == types.scope || ty == types.unwritten.unwritten {
-            return super::flow::value_type(types, d);
-        }
+    let unwritten = !d.is_null() && dyad::ty(d) == types.unwritten.unwritten;
+    if stores_no_output(types, d) || (unwritten && types.storage_type(d).is_none()) {
+        return super::flow::value_type(types, d);
     }
     match output_type(types, node) {
         t if t == types.void_ => Err(crate::parse::ParseError::StatementAsValue),

@@ -1051,7 +1051,13 @@ impl<'a> Parser<'a> {
         let hole = waits.hole;
         let held = self.hold_line(waits, hole)?;
         // SAFETY: `held` holds the line `hold_line` just built, which has not run.
-        unsafe { crate::identities::waiting::set_into(self.types, held.dyad, self.types.dyad_) };
+        unsafe {
+            crate::identities::waiting::set_into(
+                self.types,
+                held.value(self.types),
+                self.types.dyad_,
+            )
+        };
         Ok(Some((held, hole)))
     }
 
@@ -1065,8 +1071,14 @@ impl<'a> Parser<'a> {
         let held = self.hold_line(waits, false)?;
         self.cx.pos = end;
         // SAFETY: `held` holds the line `hold_line` just built, which has not run.
-        unsafe { crate::identities::waiting::set_into(self.types, held.dyad, self.types.bool_) };
-        Ok(held.dyad)
+        unsafe {
+            crate::identities::waiting::set_into(
+                self.types,
+                held.value(self.types),
+                self.types.bool_,
+            )
+        };
+        Ok(held.value(self.types))
     }
 
     /// Parse `node`, which waits for the run, inside the run that reached it: a held line over

@@ -243,6 +243,18 @@ impl SlotKind {
     }
 }
 
+impl Parser<'_> {
+    /// Whether the type body built last declares the slot `kind`.
+    pub(crate) fn built_declares(&self, kind: SlotKind) -> bool {
+        self.cx.built_slots & kind.bit() != 0
+    }
+
+    /// The bindings of the `static` members the type body built last declares, in written order.
+    pub(crate) fn built_statics(&self) -> &[DyadPtr] {
+        &self.cx.built_statics
+    }
+}
+
 /// A `lex_rank = …` line writes the rank onto the binding of the declaration the body is the
 /// value of; stand-in for Question 358.
 const LEX_RANK: &str = "lex_rank";
@@ -534,7 +546,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Constructed, ParseError> {
         let (_, value) = self.parse_kept_block()?;
         self.take_closer(self.types.open_curly_)?;
-        tape.place(value.dyad);
+        tape.place(value.value(self.types));
         Ok(Constructed::Placed)
     }
 
@@ -1062,8 +1074,8 @@ impl<'a> Parser<'a> {
             }
             use crate::identities::gate;
             // SAFETY: a parsed cell holds a reduced dyad from the store.
-            let (value, gates) =
-                unsafe { gate::value_parts(cell.dyad) }.unwrap_or((cell.dyad, gate::Gates::NONE));
+            let (value, gates) = unsafe { gate::value_parts(cell.value(self.types)) }
+                .unwrap_or((cell.value(self.types), gate::Gates::NONE));
             if self.is_bare_unknown(&cell) {
                 return Err(self.untyped(start, relaxed));
             }
@@ -1196,8 +1208,8 @@ impl<'a> Parser<'a> {
                 // `static direction`, which the value's own check refuses.
                 // SAFETY: a parsed cell holds a reduced dyad from the store.
                 let (value, gates) = unsafe {
-                    crate::identities::gate::value_parts(cell.dyad)
-                        .unwrap_or_else(|| crate::identities::gate::parts(cell.dyad))
+                    crate::identities::gate::value_parts(cell.value(self.types))
+                        .unwrap_or_else(|| crate::identities::gate::parts(cell.value(self.types)))
                 };
                 // SAFETY: `gates` came from this store.
                 let words = unsafe { crate::identities::gate::words_of(gates) };
@@ -1466,6 +1478,8 @@ impl<'a> Parser<'a> {
             return Ok(*kept);
         }
         self.expect_close()?;
+        self.cx.built_slots = def.declared_slots;
+        self.cx.built_statics.clone_from(&def.statics);
         // SAFETY: the fields were just built, their bindings minted for them.
         let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
             .ok_or_else(|| self.fail_at(opened_at, ParseError::LayoutTooFar))?;
@@ -2251,7 +2265,7 @@ impl<'a> Parser<'a> {
             if crate::identities::hole::type_in(field) == types.type_ {
                 continue;
             }
-            let slot = types.through(*slots.add(i));
+            let slot = crate::identities::scope::value_node(types, *slots.add(i));
             let comptime = match read_kind(types, slot) {
                 Read::Scalar(_) | Read::Rational => !types.is_storage(slot),
                 // A literal handed on by `rational_number`, or into a rational field.

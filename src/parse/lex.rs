@@ -316,18 +316,18 @@ impl<'a> Parser<'a> {
             if dyad_box {
                 if let Some(held) = self.read_through(id)? {
                     self.cx.each_pass_read |= self.cx.each_pass;
-                    cell.dyad = held;
+                    cell.set_node(held);
                 }
             } else if self.is_live_call_slot(id) {
                 // The running call's slot is that call's value (DESIGN ›A type is a
                 // comptime value‹): a use of it in the held body is the type it holds.
                 let held = self.settled_type(id);
                 if held != id {
-                    cell.dyad = held;
+                    cell.set_node(held);
                 }
             }
             // The cell holds what the name holds now, so its dispatch reads no name.
-            if cell.dyad != named {
+            if cell.node() != named {
                 self.note_outer_read(named);
             }
         }
@@ -371,7 +371,7 @@ impl<'a> Parser<'a> {
         // SAFETY: a resolved name's binding is a dyad from the store.
         let place = unsafe { types.through(named.binding) };
         // SAFETY: `place` is the dyad the binding names, or the binding itself.
-        (place != cell.dyad && unsafe { self.is_dyad_place(place) }).then_some(place)
+        (place != cell.node() && unsafe { self.is_dyad_place(place) }).then_some(place)
     }
 
     /// Whether `place` is a `dyad` place the pass reads where it runs its line: a name, or an
@@ -553,7 +553,7 @@ impl<'a> Parser<'a> {
         }
         let unbuilt = match self.resolve_fresh(cell.spelling()) {
             Ok(r) if r.matched == cell.len => {
-                cell.dyad = r.binding;
+                cell.set_node(r.binding);
                 false
             }
             Err(ResolveError::Unbuilt(_)) => true,
@@ -561,7 +561,7 @@ impl<'a> Parser<'a> {
             _ => unsafe { crate::binding::building(types, cell.binding(types)) },
         };
         if unbuilt && !cell.is_fresh(types) {
-            cell.dyad = crate::identities::fresh::node(self.rt.store, types, cell.spelling());
+            cell.set_node(crate::identities::fresh::node(self.rt.store, types, cell.spelling()));
         }
     }
 

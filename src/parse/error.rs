@@ -442,6 +442,27 @@ pub enum ParseError {
     /// `move` or `free` of a name the run starts with (`i32`), which every section reads;
     /// carries the name.
     EndsPrimordialName(Box<String>),
+    /// A file the start reads writes a name Rust made other than `type` with `=`; carries the
+    /// name.
+    WrittenInPlaceOnlyType(Box<String>),
+    /// `type = …` in a file the start reads with a right side that is no type body.
+    TypeWrittenByBody,
+    /// The fields `type = type ( … )` declares first differ from those every record starts
+    /// with.
+    TypeFieldsDiffer(Box<FieldsDiffer>),
+    /// A list field of `type = type ( … )` that is no `array dyad`; carries the field's name.
+    TypeListNotDyads(Box<String>),
+    /// A parse writes one of the fields every record starts with; carries the field's name.
+    TypeFieldWritten(Box<String>),
+}
+
+/// Where the file's fields of `type` and the seed's record part: the `k`th field each lays out,
+/// as its spelling, its byte and its width, `None` where the file declares fewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldsDiffer {
+    pub k: usize,
+    pub file: Option<(String, usize, usize)>,
+    pub seed: (&'static str, usize, usize),
 }
 
 impl ParseError {
