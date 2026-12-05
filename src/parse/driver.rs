@@ -1124,6 +1124,22 @@ impl<'a> Parser<'a> {
         !crate::identities::numtype::is_comment_type(ty) && ty != self.types.defer_
     }
 
+    /// What the conversion `T (…)` converts: the bracket's lines, as [`Self::args_of`] gives
+    /// them, but where the bracket holds only a `?` written in place of code, or only a bracket
+    /// that does, that line, still code, which lands in `T` as it lands wherever a place says its
+    /// type (›`undefined`, `?`, `@void` and `native`‹ [[R135]]). The conversion stands as the
+    /// line, as `T (4)` stands as the number, never as a bracket, whose lines a later parse would
+    /// take.
+    ///
+    /// # Safety
+    /// `bracket` must be a node from the store.
+    pub(crate) unsafe fn converted_of(&mut self, bracket: DyadPtr) -> Vec<DyadPtr> {
+        match crate::identities::unwritten::line_of(self.types, bracket) {
+            Some(line) => vec![line],
+            None => self.args_of(bracket),
+        }
+    }
+
     /// `id`'s constructor over a fresh single-token tape, for a construct
     /// invoked from inside another constructor. `Ok(None)` when `id` has no
     /// constructor or it declined.

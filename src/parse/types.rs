@@ -1997,8 +1997,9 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
+        let mut fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
             .map_err(ParseError::Resolve)?;
+        fragment.origin = Some(self.origin_at(start - 1));
         // What its construction reads and does is known only once it is built where it runs.
         self.note_unseen();
         let cells = self.rt.store.keep_tape(fragment);
@@ -2037,7 +2038,7 @@ impl<'a> Parser<'a> {
         let open_fns = held.frames;
         let bytes = crate::identities::string::text(held.text);
         let text: &'a str = std::str::from_utf8(bytes).expect("copied from the source text");
-        let cells = (*held.cells).held_cells();
+        let (cells, origin) = ((*held.cells).held_cells(), (*held.cells).written_at());
         let mut chain = Vec::new();
         let mut at = held.scope;
         while !at.is_null() {
@@ -2060,6 +2061,7 @@ impl<'a> Parser<'a> {
             place_key,
             recording: Some(Self::recording(base_depth, depth, held.name)),
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
+            origin,
             ..Context::nested(&self.cx, text, nested)
         };
         let self_type = self.rt.store.alloc_leaf(self.types.type_);
@@ -2178,9 +2180,10 @@ impl<'a> Parser<'a> {
                 // SAFETY: `text` is the string node just built; its bytes live for the store.
                 let held = unsafe { crate::identities::string::text(text) };
                 let held = std::str::from_utf8(held).expect("copied from the source text");
-                let fragment =
+                let mut fragment =
                     lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
                         .map_err(ParseError::Resolve)?;
+                fragment.origin = Some(self.origin_at(start - 1));
                 let cells = self.rt.store.keep_tape(fragment);
                 let body = crate::identities::run_body::build(self.rt.store, types, text, cells);
                 self.cx.definitions.last_mut().expect("checked above").run_body = body;
@@ -2359,7 +2362,8 @@ impl<'a> Parser<'a> {
         }
         let out = *(dyad::value(spec) as *const DyadPtr).add(FN_OUTPUT);
         let numeric = crate::identities::is_numtype_node(types, out);
-        if !numeric && out != types.rational {
+        // A run that may reach a `?` written in place of code runs where its line runs.
+        if !numeric && out != types.rational || !fn_unknown(types, spec).is_null() {
             return Ok(None);
         }
         let failed = |e: crate::run::RunError| {
