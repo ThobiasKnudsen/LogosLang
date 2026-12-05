@@ -243,6 +243,18 @@ impl SlotKind {
     }
 }
 
+impl Parser<'_> {
+    /// Whether the type body built last declares the slot `kind`.
+    pub(crate) fn built_declares(&self, kind: SlotKind) -> bool {
+        self.cx.built_slots & kind.bit() != 0
+    }
+
+    /// The bindings of the `static` members the type body built last declares, in written order.
+    pub(crate) fn built_statics(&self) -> &[DyadPtr] {
+        &self.cx.built_statics
+    }
+}
+
 /// A `lex_rank = …` line writes the rank onto the binding of the declaration the body is the
 /// value of; stand-in for Question 358.
 const LEX_RANK: &str = "lex_rank";
@@ -1466,6 +1478,8 @@ impl<'a> Parser<'a> {
             return Ok(*kept);
         }
         self.expect_close()?;
+        self.cx.built_slots = def.declared_slots;
+        self.cx.built_statics.clone_from(&def.statics);
         // SAFETY: the fields were just built, their bindings minted for them.
         let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
             .ok_or_else(|| self.fail_at(opened_at, ParseError::LayoutTooFar))?;

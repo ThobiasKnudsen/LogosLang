@@ -1211,8 +1211,14 @@ impl<'a> Parser<'a> {
         owner: DyadPtr,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        // SAFETY: `owner` is the record type whose slot holds `f`.
-        let this = unsafe { crate::identities::this::empty_node(self.rt.store, owner) };
+        use crate::identities::this::{empty_node, fresh_node};
+        // `type`, whose `parse` a start file may write, starts from a new type, as
+        // `tape[0].type = type` makes one.
+        // SAFETY: `owner` is the type whose slot holds `f`: `type`, or a record type.
+        let this = unsafe {
+            fresh_node(self.rt.store, self.types, owner)
+                .unwrap_or_else(|| empty_node(self.rt.store, owner))
+        };
         let outer = self.rt.set_fresh_this(Some(this));
         // SAFETY: as this function's own contract; the node was just built.
         let out = unsafe { self.run_logos_body(f, this, tape) };

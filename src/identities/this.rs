@@ -548,21 +548,32 @@ unsafe fn field_named(rt: &Runtime, ty: DyadPtr, name: &str) -> Option<(usize, D
     Some((fields.iter().position(|&f| f == found.identity)?, found.binding))
 }
 
-/// The slot of the field a named read or write reaches, with the field's declared type; only the
-/// node the parse is building has its fields reached so.
+/// Where a named read or write reaches the node the parse is building.
+enum Named {
+    /// The slot of a field of its type, with the field's index and declared type.
+    Slot(*mut DyadPtr, usize, DyadPtr),
+    /// A field of `type` in the record of a new type, the node `tape[0].type = type` made: the
+    /// type, what the field holds and where it lies there.
+    OfType(DyadPtr, meta::TypeField, usize),
+}
+
+/// The field a named read or write reaches, with the field's declared type; only the node the
+/// parse is building has its fields reached so.
 ///
 /// # Safety
 /// `ops` must be the operands of a node [`build_named`] or [`build_named_write`] built.
-unsafe fn named_slot(
-    rt: &mut Runtime,
-    ops: *const DyadPtr,
-) -> Result<(*mut DyadPtr, usize, DyadPtr), RunError> {
+unsafe fn named_slot(rt: &mut Runtime, ops: *const DyadPtr) -> Result<Named, RunError> {
     let this = rt.run(*ops)? as DyadPtr;
     if this.is_null() || rt.fresh_this() != Some(this) || rt.unstamped(this) {
         return Err(RunError::FieldBeforeStamp);
     }
     let ty = dyad::ty(this);
     let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+    if ty == rt.types().type_ {
+        if let Some((holds, at)) = meta::type_field(name) {
+            return Ok(Named::OfType(this, holds, at));
+        }
+    }
     let Some((k, binding)) = field_named(rt, ty, name) else {
         return Err(RunError::NoFieldNamed(Box::new(name.to_string())));
     };
@@ -571,18 +582,33 @@ unsafe fn named_slot(
         return Err(RunError::Parse(Box::new(e)));
     }
     let field = super::array::items(meta::record_fields_of(ty))[k];
-    Ok(((dyad::value(this) as *mut DyadPtr).add(k), k, super::hole::type_in(field)))
+    Ok(Named::Slot((dyad::value(this) as *mut DyadPtr).add(k), k, super::hole::type_in(field)))
 }
 
 fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a named read from `build_named`.
     unsafe {
-        let (slot, k, _) = named_slot(rt, dyad::value(node) as *const DyadPtr)?;
-        let held = slot.read_unaligned();
-        if held.is_null() {
-            return Err(RunError::UnfilledField(k));
+        match named_slot(rt, dyad::value(node) as *const DyadPtr)? {
+            Named::Slot(slot, k, _) => {
+                let held = slot.read_unaligned();
+                if held.is_null() {
+                    return Err(RunError::UnfilledField(k));
+                }
+                Ok(held as i64)
+            }
+            Named::OfType(t, holds, at) => {
+                let word = meta::type_field_word(t, at);
+                let types: *const Core = rt.types();
+                Ok(match holds {
+                    meta::TypeField::U64 => {
+                        let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
+                        rt.store().alloc_blob(u64_, &word.to_ne_bytes()) as i64
+                    }
+                    meta::TypeField::Node if word == 0 => (*types).unknown as i64,
+                    meta::TypeField::Node => word as i64,
+                })
+            }
         }
-        Ok(held as i64)
     }
 }
 
@@ -591,15 +617,26 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let placed = rt.run(*ops.add(3))? as DyadPtr;
-        let (slot, _, declared) = named_slot(rt, ops)?;
         let types: *const Core = rt.types();
-        let value = if reads_whole(&*types, declared) {
+        let land = |rt: &mut Runtime, declared: DyadPtr| {
             super::land(rt.store(), &*types, placed, declared)
-                .map_err(|e| RunError::Parse(Box::new(e)))?
-        } else {
-            placed
+                .map_err(|e| RunError::Parse(Box::new(e)))
         };
-        slot.write_unaligned(value);
+        match named_slot(rt, ops)? {
+            Named::Slot(slot, _, declared) => {
+                let value =
+                    if reads_whole(&*types, declared) { land(rt, declared)? } else { placed };
+                slot.write_unaligned(value);
+            }
+            // The seed lays a type out and mints it by its own words for these fields, with no
+            // check of a word a parse writes (›Every type is minted by its contents through
+            // `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+            Named::OfType(..) => {
+                let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+                let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
+                return Err(RunError::Parse(Box::new(e)));
+            }
+        }
         Ok(0)
     }
 }

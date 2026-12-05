@@ -69,8 +69,8 @@ unsafe fn arithmetic_mint(
     t: DyadPtr,
 ) -> DyadPtr {
     let mut scopes = ScopeStack::new();
-    scopes.push(core.carried);
-    let arithmetic = scopes.resolve(trie, "arithmetic").expect("the file names its maker").identity;
+    scopes.push(core.root_scope);
+    let arithmetic = scopes.resolve(trie, "arithmetic").expect("the root names the maker").identity;
     let which = instruction::member(core, core.rational, step).expect("`rational_number`'s member");
     type_mint::mint_of(store, core, arithmetic, &[which, t, t], |_| None)
         .expect("the operation made its mint for `t`")
@@ -463,7 +463,7 @@ fn parses_an_empty_record() {
         assert!(!meta::record_scope_of(node).is_null());
         assert!(array::items(meta::record_fields_of(node)).is_empty());
         assert_eq!(meta::record_size_of(node), 0);
-        assert_eq!(meta::record_align_of(node), 1);
+        assert_eq!(meta::align_bytes_of(node), Some(1));
     }
 }
 
@@ -484,7 +484,7 @@ fn parses_a_record_with_typed_fields() {
         let fields = array::items(meta::record_fields_of(node));
         assert_eq!(fields.len(), 2);
         assert_eq!(meta::record_size_of(node), 8); // two i32s, each at its alignment
-        assert_eq!(meta::record_align_of(node), 4);
+        assert_eq!(meta::align_bytes_of(node), Some(4));
         (meta::record_scope_of(node), fields[0], fields[1])
     };
     unsafe {
@@ -533,6 +533,179 @@ fn every_type_keeps_its_size_bytes_where_it_is_built() {
         meta::keep_size_bytes(pt, 24);
         assert_eq!(meta::record_size_of(pt), 24);
         assert_eq!(read::place_layout(&core, pt).map(|(_, width)| width), Some(24));
+    }
+}
+
+/// Every record starts with the four fields identities/type.logos declares first in `type`'s
+/// body, each at the byte `meta::TYPE_FIELDS` lays it at: `size_bytes` holds the size the type
+/// keeps, `origin` the type a mint is of, and a type the seed builds in Rust holds no list
+/// (›A dependency cycle among core identities is broken with native versions first‹ [[R16]]).
+#[test]
+fn every_record_starts_with_the_fields_type_logos_declares_first() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let (a, _) = place(&mut store, &core, core.i32_, &0i32.to_ne_bytes());
+    // SAFETY: `a` is a binding just built into the store.
+    unsafe { scopes.declare(&mut trie, "a", a) }.unwrap();
+    let assign =
+        Parser::new("a = a + 1", &mut store, &mut trie, &core, scopes).parse_expression().unwrap();
+    let at = |name: &str| {
+        let k = meta::TYPE_FIELDS.iter().position(|&(n, _)| n == name).expect("a field of type");
+        meta::type_field_offset(k)
+    };
+    // SAFETY: each node is a type node of `core` or a mint `core` made, each carrying a record
+    // that starts with the four fields.
+    unsafe {
+        let word = |t: DyadPtr, name: &str| {
+            std::ptr::read_unaligned(dyad::head(t).add(at(name)) as *const usize)
+        };
+        let mint = dyad::ty(assign);
+        for t in [core.i32_, core.void_, core.rational, core.type_, core.dyad_, mint] {
+            assert_eq!(word(t, "size_bytes") as u64, meta::size_bytes_of(t).unwrap_or(u64::MAX));
+            assert_eq!(word(t, "origin"), meta::mint_of(t) as usize);
+            assert_eq!((word(t, "static_fields"), word(t, "dynamic_fields")), (0, 0));
+        }
+        assert_eq!(word(mint, "origin"), core.assign as usize, "a mint keeps what made it");
+    }
+}
+
+/// Every type keeps its `align_bytes` beside its `size_bytes`, written where the type is built,
+/// and a place of the type is aligned at what the record keeps (›`.size_bytes` is a `u64`, and
+/// `.align_bytes` is a field beside it‹ [[R282]]).
+#[test]
+fn every_type_keeps_its_align_bytes_where_it_is_built() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+
+    let pt = {
+        let mut p =
+            Parser::new("type (a := u8 ?, b := f64 ?)", &mut store, &mut trie, &core, scopes);
+        p.parse_expression().unwrap()
+    };
+    // SAFETY: each node is a type node of `core` or the record type just parsed, no value of
+    // which is laid out.
+    unsafe {
+        for (t, align) in [
+            (core.numtypes[NumType::U8 as usize], Some(1)),
+            (core.i32_, Some(4)),
+            (core.bool_, Some(4)),
+            (core.void_, Some(1)),
+            (core.rational, Some(8)),
+            (core.type_, Some(8)),
+            (core.dyad_, Some(8)),
+            (core.string_, Some(8)),
+            (core.eq, Some(1)),
+            (core.if_, None),
+            (pt, Some(8)),
+        ] {
+            assert_eq!(meta::align_bytes_of(t), align);
+        }
+        meta::keep_align_bytes(pt, 16);
+        assert_eq!(read::place_align(&core, pt), 16);
+    }
+}
+
+/// A start file's `type = type ( … )` written as identities/type.logos lines 10 to 14 write it,
+/// with `more` after the four fields.
+fn type_written_by(more: &'static str) -> carried::File {
+    let source = format!(
+        "type = type (\n    static_fields := pub array dyad,\n    dynamic_fields := pub array dyad,\n    \
+         size_bytes := pub u64,\n    origin := pub type,\n{more}\n    free := static fn () -> void ( \
+         free static_fields, free dynamic_fields )\n)"
+    );
+    carried::File { path: "start.logos", source: source.leak() }
+}
+
+/// A file the start reads writes the node Rust made for `type` in place: the Rust `type` builds
+/// the right side, and `type` then holds the lists its body gives, its fields and its `static`
+/// members, seen through every type built before, and the slots the body declares (›A dependency
+/// cycle among core identities is broken with native versions first‹ [[R16]], ›`=` sits beside
+/// `:=`, and returns nothing‹ [[R277]]). A program may not write it (›Sections, the arche, and
+/// effect identities: kernel access is a position, not a mode‹ [[R88]]).
+#[test]
+fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
+    let (mut store, mut trie, core) = new_core();
+    // SAFETY: `core.type_` carries its record.
+    let (parse, assoc) = unsafe { (meta::constructor_of(core.type_), meta::assoc_of(core.type_)) };
+    let file = type_written_by(
+        "    width := static fn () -> u64 ( 8 ),\n    parse_rank := static pub 82.5,",
+    );
+    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(meta::parse_rank_of(core.type_), 82.5, "a slot the body declares is written");
+        assert_eq!(meta::constructor_of(core.type_), parse, "one it does not keeps Rust's");
+        assert_eq!(meta::assoc_of(core.type_), assoc);
+    }
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let src = "type.dynamic_fields.size * 100 + type.static_fields.size * 10 \
+               + i32.type.dynamic_fields.size";
+    let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+    let root = p.parse_sequence().unwrap();
+    let mut rt = p.into_runtime();
+    // SAFETY: `root` is the sequence just parsed.
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 414);
+    assert_eq!(
+        script_parse_err("type = type ( x := pub i32 ? ), 1"),
+        ParseError::NotMutable(Box::new("type".into()))
+    );
+}
+
+/// The `parse` a start file's `type` body declares is what `type …` runs from then on (›A
+/// dependency cycle among core identities is broken with native versions first‹ [[R16]]).
+#[test]
+fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
+    let (mut store, mut trie, core) = new_core();
+    let file = type_written_by(
+        "    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1], \
+         tape.is_constructed[0] = true, tape.remove(1) ),",
+    );
+    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    // SAFETY: `core.type_` carries its record.
+    let parse = unsafe { meta::constructor_of(core.type_) };
+    // SAFETY: the slot holds a node from the store.
+    assert_eq!(unsafe { dyad::ty(parse) }, core.fn_type, "the body's `parse` is `type`'s");
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let mut p = Parser::new("(type f64) == f64", &mut store, &mut trie, &core, scopes);
+    let root = p.parse_sequence().unwrap();
+    let mut rt = p.into_runtime();
+    // SAFETY: `root` is the sequence just parsed.
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 1);
+}
+
+/// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
+/// are not those every record starts with, at their bytes (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]]), and a start file writes no other
+/// name Rust made in place.
+#[test]
+fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
+    let swapped = "type = type (\n    dynamic_fields := pub array dyad,\n    static_fields := pub \
+                   array dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
+                   static fn () -> void ( free static_fields, free dynamic_fields )\n)";
+    let short = "type = type ( static_fields := pub array dyad, free := static fn () -> void ( \
+                 free static_fields ) )";
+    for (source, want) in [
+        (
+            swapped,
+            "start.logos:1:1: error: field 1 of this `type` is `dynamic_fields`, at byte 0, 8 \
+             bytes, where every type's record keeps `static_fields`, at byte 0, 8 bytes",
+        ),
+        (
+            short,
+            "start.logos:1:1: error: field 2 of this `type` is nothing, where every type's record \
+             keeps `dynamic_fields`, at byte 8, 8 bytes",
+        ),
+        ("i32 = type ( x := pub i32 ? )", "of those only `type` yet, not `i32`"),
+        ("type = i32", "takes a type body, `type = type ( … )`"),
+    ] {
+        let (mut store, mut trie, core) = new_core();
+        let file = carried::File { path: "start.logos", source };
+        let report = carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap_err();
+        assert!(report.contains(want), "{source}: {report}");
     }
 }
 

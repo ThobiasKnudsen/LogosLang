@@ -29,7 +29,7 @@ pub(crate) mod binary;
 pub(crate) mod bool_mod;
 pub(crate) mod by_copy;
 pub(crate) mod callable;
-mod carried;
+pub(crate) mod carried;
 mod colon;
 mod comment;
 pub(crate) mod convert;
@@ -209,8 +209,8 @@ pub struct Core {
     pub tape: tape::TapeIds,
     pub hashmap: hashmap::HashmapIds,
     pub type_mint: type_mint::Members,
-    /// The section the files the seed carries stand in, whose names live for the run.
-    pub carried: DyadPtr,
+    /// The section each file the seed carries was read into, whose names live for the run.
+    pub carried: carried::Sections,
     /// The operations written in Logos, each with the native version whose name it took.
     pub written: written::Written,
     pub(crate) instructions: instruction::Instructions,
@@ -634,7 +634,7 @@ impl Core {
             tape,
             hashmap,
             type_mint: type_mint::Members::unread(),
-            carried: std::ptr::null_mut(),
+            carried: carried::unread(),
             written: written::unread(),
             instructions,
             held_type,
@@ -681,12 +681,11 @@ impl Core {
             lower,
         };
         core.error = error::native(store, &core);
-        core.carried = carried::section(store, &core);
-        core.type_mint = type_mint::load(store, trie, &core, core.carried);
+        core.type_mint = type_mint::load(store, trie, &mut core);
         type_mint::keep_early(store, &core);
-        core.error = error::load(store, trie, &core, core.carried);
-        membership::load(store, trie, &core, core.carried);
-        core.written = written::load(store, trie, &core, core.carried);
+        core.error = error::load(store, trie, &mut core);
+        membership::load(store, trie, &mut core);
+        core.written = written::load(store, trie, &mut core);
         core
     }
 

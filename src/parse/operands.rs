@@ -1106,8 +1106,18 @@ impl<'a> Parser<'a> {
                 return Ok(Taken::Hole(cell.start));
             }
             // Every section reads the arche's names, an import included, so ending one
-            // here would end it there: stand-in for #35.
-            if scope == self.types.root_scope {
+            // here would end it there, through whichever copy of its record it is read by:
+            // stand-in for #35.
+            let home = if binding.is_null() {
+                scope
+            } else {
+                // SAFETY: a resolved binding is a binding dyad from the store, and so is its
+                // origin.
+                unsafe { Binding::read(Binding::origin_of(binding)) }.scope
+            };
+            if home == self.types.root_scope
+                || crate::identities::carried::is_section(self.types, home)
+            {
                 self.cx.pos = cell.start;
                 return Err(ParseError::EndsPrimordialName(Box::new(cell.spelling().into())));
             }
@@ -1299,7 +1309,7 @@ impl<'a> Parser<'a> {
         if self.cx.scopes.crosses_barrier(scope) {
             return true;
         }
-        self.imports.is_file_name(binding) && self.cx.scopes.in_barrier()
+        self.imports.is_file_name(self.types, binding) && self.cx.scopes.in_barrier()
     }
 
     /// A value made once (`static`, `immediate`) runs at parse, where a name of the
@@ -1337,7 +1347,7 @@ impl<'a> Parser<'a> {
         // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
         let scope = unsafe { Binding::read(binding).scope };
         // A file's name lies below every function, wherever its copy stands: stand-in for #692.
-        let depth = if self.imports.is_file_name(binding) {
+        let depth = if self.imports.is_file_name(self.types, binding) {
             0
         } else {
             self.cx.scopes.position(scope).unwrap_or(0)
@@ -1498,8 +1508,7 @@ impl<'a> Parser<'a> {
             if !is_static
                 && !self.cx.scopes.is_open(fields.scope)
                 && !self.outer.iter().any(|c| c.scopes.is_open(fields.scope))
-                && !self.imports.is_file_name(binding)
-                && fields.scope != self.types.carried
+                && !self.imports.is_file_name(self.types, binding)
             {
                 return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));
             }

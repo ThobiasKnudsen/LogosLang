@@ -796,7 +796,7 @@ impl<'a> Parser<'a> {
             return false;
         }
         let Some(depth) = self.cx.scopes.position(scope) else { return true };
-        if !self.imports.is_file_name(binding) {
+        if !self.imports.is_file_name(self.types, binding) {
             return true;
         }
         let origin = Binding::origin_of(binding);
