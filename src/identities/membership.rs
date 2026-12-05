@@ -16,11 +16,7 @@ use crate::Core;
 /// `pointer`'s member that tells a pointer type, given machine code here.
 const MADE_BY_AT: &str = "made_by_at";
 
-const FILE: carried::File = carried::File {
-    path: "identities/collections.logos",
-    source: include_str!("../../identities/collections.logos"),
-};
-const NAMES: [&str; 2] = ["number", "pointer"];
+const FILE: &carried::File = &carried::COLLECTIONS;
 
 /// `is` at the rank of `==`, below the words right of it whose parse takes it: an attribute word,
 /// a collection.
@@ -32,17 +28,16 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
     is
 }
 
-/// Reads identities/collections.logos into `section`, the carried files' own, gives `pointer`'s
-/// `made_by_at` its machine-code body, and gives the root the collections.
+/// Reads identities/collections.logos, and gives `pointer`'s `made_by_at` its machine-code body.
 ///
 /// # Panics
 /// Where the file the seed was built with does not parse or run: a defect of the seed.
-pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
-    carried::read(store, trie, core, section, &FILE);
-    let pointer = carried::name_in(trie, section, &FILE, "pointer").identity;
+pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) {
+    let section = carried::read(store, trie, core, FILE);
+    let pointer = carried::name_in(trie, section, FILE, "pointer").identity;
     // SAFETY: the file declared `pointer` as a type with a body, and `made_by_at` a function in it.
     unsafe {
-        let made_by_at = carried::name_in(trie, meta::record_body_of(pointer), &FILE, MADE_BY_AT);
+        let made_by_at = carried::name_in(trie, meta::record_body_of(pointer), FILE, MADE_BY_AT);
         let f = made_by_at.identity;
         assert!(dyad::ty(f) == core.fn_type, "{}: `{MADE_BY_AT}` is no function", FILE.path);
         let slots = dyad::value(f) as *mut DyadPtr;
@@ -50,11 +45,6 @@ pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &Core, section
         *slots.add(FN_BCODE) = callable::mint(store, core.callable_, entry, core.conv_container);
         *slots.add(FN_BODY) = std::ptr::null_mut();
     }
-    let published: Vec<(String, DyadPtr)> = NAMES
-        .iter()
-        .map(|&name| (name.to_string(), carried::name_in(trie, section, &FILE, name).binding))
-        .collect();
-    carried::publish(store, trie, core, &FILE, &published);
 }
 
 /// `pointer.made_by_at(t)`: whether `t`, under its gates, is a pointer type. Native, since Logos

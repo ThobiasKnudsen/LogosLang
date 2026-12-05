@@ -7,7 +7,7 @@ error.expected_parsed := «what follows `type` is not built yet»,
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
 
-type := pub .type (
+type = type (
     static_fields := pub array dyad,
     dynamic_fields := pub array dyad,
     size_bytes := pub u64,
@@ -16,12 +16,11 @@ type := pub .type (
     has := static fn (t := type, relation := type) -> bool ( ? ),
     byte_of := static fn (t := type) -> u64 ( ? ),
     align_of := static fn (t := type) -> u64 ( ? ),
-    step_contents := static fn (at := u64, line := dyad) -> u64 ( ? ),
     check_slots := static fn (made := type) -> void! ( ? ),
 
     parse_rank := static pub f64 fn.parse_rank,
     associativity := static pub right,
-    parse := static pub fn (tape := parse_tape) -> void! (
+    parse := static pub fn (tape := parsing_tape) -> void! (
         if not tape.is_constructed[1]
             error.expected_parsed «the right side of `type` must be built before `type` is»,
         if tape[1].type == scope (
@@ -52,10 +51,10 @@ type := pub .type (
                     at = stop,
                     tape[0].dynamic_fields.append(entry)
                 ),
-                key = step_contents(key, f)
             ),
             tape[0].size_bytes = (end + widest - 1) / widest * widest,
             check_slots(tape[0]),
+            key = type_mint.contents_key(key, tape[1]),
             if shared (
                 found := type type_mint.kept(key),
                 if found != ? ( tape[0] = found ) else ( type_mint.keep(key, tape[0]) )
@@ -69,27 +68,5 @@ type := pub .type (
         tape.remove(1)
     ),
 
-    run := static pub fn () -> type ( ? ),
-    free := static pub fn () -> void! ( ),
-    print := static pub fn () -> string ( ? )
-)
-
-a := i32 a,
-e := array i32 [0],
-b := type (
-    a := static f64 .a,
-    b := .b ?,
-    c := type (
-        a := static f32 ..a,
-        b := static pub i32 a + i32 .a + i32 ..a + i32 e[0],
-        c := @.c (..a + .a)
-    )
-    d := type (
-        d := c.b
-        import c
-        e := b
-        a := … # would nolonger be an error
-        is_true := fn () -> bool (d == e)
-        probably_false := fn () -> bool (d == .e)
-    )
+    free := static pub fn () -> void ( )
 )

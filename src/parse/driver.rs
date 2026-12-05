@@ -167,7 +167,7 @@ impl<'a> Parser<'a> {
         };
         if !cell.constructed && !self.after_tight_read(tape) {
             if self.reads_result_place(&cell) {
-                cell.dyad = self.result_place(start)?;
+                cell.set_node(self.result_place(start)?);
             } else {
                 let next = self.peek_token().map(|(id, _)| id);
                 let field = self.own_field(&cell, next);
@@ -178,7 +178,7 @@ impl<'a> Parser<'a> {
                     // Left unbuilt, as a name is, so a value whose type has a parse wakes it:
                     // `items[1]`.
                     let name = cell.spelling().trim_start_matches('.');
-                    cell.dyad = self.this_field(name, start)?;
+                    cell.set_node(self.this_field(name, start)?);
                 }
             }
         }
@@ -401,7 +401,7 @@ impl<'a> Parser<'a> {
             let mut prose = Vec::new();
             for (n, c) in tape.iter() {
                 if self.is_comment_cell(c) {
-                    prose.push((n, c.dyad, leads));
+                    prose.push((n, c.value(self.types), leads));
                 } else {
                     leads = false;
                 }
@@ -448,6 +448,8 @@ impl<'a> Parser<'a> {
                 let Some((n, _)) = woken else { break };
                 tape.center_on(n);
                 let Some(cell) = tape.at_mut(0) else { break };
+                let value = cell.value(self.types);
+                cell.set_node(value);
                 cell.bracket = false;
                 cell.constructed = false;
                 continue;
@@ -462,7 +464,7 @@ impl<'a> Parser<'a> {
             let mut reduced = cell;
             let operand = self.as_operand(cell)?;
             match self.under_try(operand, cell.start)? {
-                read if read == operand => reduced.dyad = operand,
+                read if read == operand => reduced.set_node(operand),
                 read => reduced.over(read),
             }
             reduced.constructed = true;
@@ -503,7 +505,7 @@ impl<'a> Parser<'a> {
     /// unconsumed) and constructed to exactly one cell: what a discovery-time
     /// constructor drives.
     pub fn parse_expression(&mut self) -> Result<DyadPtr, ParseError> {
-        self.parse_expression_cell().map(|c| c.dyad)
+        self.parse_expression_cell().map(|c| c.value(self.types))
     }
 
     /// [`Self::parse_expression`] with the cell's facts, for the reader that consumes them.
@@ -523,7 +525,7 @@ impl<'a> Parser<'a> {
             1 => Ok(items[0].0),
             _ => {
                 self.cx.pos = items[1].1;
-                Err(self.leftover_error(items[0].0.dyad))
+                Err(self.leftover_error(items[0].0.value(self.types)))
             }
         }
     }
@@ -736,16 +738,20 @@ impl<'a> Parser<'a> {
             // A Logos-written constructor placed its node, or an instance's
             // parse let it stand: the node's run is the function built for its field-type set.
             // SAFETY: a constructed cell's dyad is null or a node from the store.
-            let record = !cell.dyad.is_null()
-                && unsafe { crate::identities::meta::is_record_type(dyad::ty(cell.dyad)) };
+            let record = !cell.value(self.types).is_null()
+                && unsafe {
+                    crate::identities::meta::is_record_type(dyad::ty(cell.value(self.types)))
+                };
             // A node a parse placed, of any type, as opposed to a name or a call's result.
             // SAFETY: `record` saw a node from the store.
-            let built = logos && record && unsafe { !self.types.is_storage(cell.dyad) };
+            let built =
+                logos && record && unsafe { !self.types.is_storage(cell.value(self.types)) };
             if logos && record && (instance || built) {
                 let spelling = cell.spelling().to_string();
                 // SAFETY: the node is the one `run_logos_ctor` minted for `id`, or its mint's.
-                let folded =
-                    unsafe { self.resolve_specialization(cell.dyad, cell.start, &spelling)? };
+                let folded = unsafe {
+                    self.resolve_specialization(cell.value(self.types), cell.start, &spelling)?
+                };
                 if let Some(lit) = folded {
                     let lit = self.gate_built(gates, lit, false, cell.start)?;
                     tape.place(lit);
@@ -755,9 +761,9 @@ impl<'a> Parser<'a> {
             // A node that runs a function's body is a use of every outer name
             // that body reads, checked where the node comes to exist, whichever
             // constructor built it; the error points at the construct's own token.
-            if !cell.dyad.is_null() {
+            if !cell.value(self.types).is_null() {
                 // SAFETY: a constructed cell holds a node from the store.
-                let callee = unsafe { dyad::ty(cell.dyad) };
+                let callee = unsafe { dyad::ty(cell.value(self.types)) };
                 // SAFETY: `callee` is the resolved identity of the cell.
                 if let Err(e) = unsafe { self.check_call_reads(callee) } {
                     self.cx.pos = cell.start;
@@ -772,23 +778,24 @@ impl<'a> Parser<'a> {
             }
             // A node a parse built runs, and is never parsed again, though the value its run
             // yields is read by its own type's parse; a bracket waits for the segment's end.
+            let value = cell.value(self.types);
             // SAFETY: `built` saw a node from the store.
             let reparsed =
-                !ran && built && self.awake_type(cell.dyad) == Some(unsafe { dyad::ty(cell.dyad) });
+                !ran && built && self.awake_type(value) == Some(unsafe { dyad::ty(value) });
             let gave = ran || matches!(outcome, Constructed::Gave);
             // A value a gate word read whole has had its turn, and so has a type held as a value.
             // SAFETY: a constructed cell's dyad is null or a node from the store.
-            let gated = !gave
-                && (!gates.is_none() || unsafe { crate::identities::gate::is_value(cell.dyad) });
+            let gated =
+                !gave && (!gates.is_none() || unsafe { crate::identities::gate::is_value(value) });
             let had_turn = gated || cell.type_value;
-            if !same && !reparsed && !had_turn && !cell.bracket && self.wakes(cell.dyad, gave) {
+            if !same && !reparsed && !had_turn && !cell.bracket && self.wakes(value, gave) {
                 tape.set_constructed(0, false);
             }
-            self.note_made(cell.dyad);
+            self.note_made(value);
             self.note_runs(&cell);
             if !gates.is_none() {
-                let built = self.gate_built(gates, cell.dyad, cell.type_value, cell.start)?;
-                tape.at_mut(0).expect("the cell stands at its mark").dyad = built;
+                let built = self.gate_built(gates, value, cell.type_value, cell.start)?;
+                tape.at_mut(0).expect("the cell stands at its mark").set_node(built);
             }
             return Ok(());
         }
@@ -826,11 +833,9 @@ impl<'a> Parser<'a> {
         if gates.is_none() || built.is_null() {
             return Ok(built);
         }
-        let field = self.in_field_line();
         // SAFETY: `built` is a reduced dyad a constructor placed.
-        let gated = unsafe {
-            crate::identities::gate::give(self.rt.store, self.types, gates, built, held, field)
-        };
+        let gated =
+            unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, built, held) };
         gated.map_err(|e| self.fail_at(at, e))
     }
 
@@ -952,7 +957,7 @@ impl<'a> Parser<'a> {
     /// type body: a comment node or one expression, an optional `,` after it
     /// consumed. `None` at the sequence's end. Where parse order is run order the item is left pending.
     pub fn parse_next(&mut self) -> Option<Result<DyadPtr, ParseError>> {
-        self.next_cell().map(|item| item.map(|c| c.dyad))
+        self.next_cell().map(|item| item.map(|c| c.value(self.types)))
     }
 
     /// Whether the cell at `tape`'s center starts the line being read: it stands on the line's own
@@ -962,7 +967,9 @@ impl<'a> Parser<'a> {
             && (1..)
                 .map_while(|k| tape.at(-k))
                 // SAFETY: a cell on the tape holds a dyad from the store.
-                .all(|c| unsafe { crate::identities::numtype::is_comment_type(dyad::ty(c.dyad)) })
+                .all(|c| unsafe {
+                    crate::identities::numtype::is_comment_type(dyad::ty(c.value(self.types)))
+                })
     }
 
     /// [`Self::parse_next`] as the cell, its facts with it.
@@ -971,7 +978,7 @@ impl<'a> Parser<'a> {
             // What the last segment yielded, its expression and the prose
             // lifted out of it, goes out first.
             if let Some(item) = self.cx.queued.pop_front() {
-                self.pend_line(item.dyad);
+                self.pend_line(item.value(self.types));
                 return Some(Ok(item));
             }
             self.skip_whitespace();
@@ -988,7 +995,7 @@ impl<'a> Parser<'a> {
             match waits {
                 Ok(Some(held)) => {
                     // SAFETY: `held` holds the line `hold_line` just built.
-                    unsafe { self.fill_if_sibling_write(held.dyad) };
+                    unsafe { self.fill_if_sibling_write(held.value(self.types)) };
                     if !bare_branch {
                         self.consume_separator();
                     }
@@ -1021,11 +1028,11 @@ impl<'a> Parser<'a> {
             }
             if items.len() > 1 {
                 self.cx.pos = items[1].1;
-                return Some(Err(self.leftover_error(items[0].0.dyad)));
+                return Some(Err(self.leftover_error(items[0].0.value(self.types))));
             }
             if let Some(&(item, _)) = items.first() {
                 // SAFETY: `item` is a reduced dyad just constructed.
-                unsafe { self.fill_if_sibling_write(item.dyad) };
+                unsafe { self.fill_if_sibling_write(item.value(self.types)) };
             }
             let open = self.cx.open.last_mut().expect("a line is read in an open scope");
             let handed = std::mem::take(&mut open.prose);
@@ -1069,7 +1076,7 @@ impl<'a> Parser<'a> {
         }
         // The bracket, lexed on demand: application runs at discovery.
         if let Some(scope) =
-            self.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.dyad)
+            self.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.node())
         {
             // SAFETY: `scope` is the bracket's node from the store.
             let args = unsafe { self.args_of(scope) };
@@ -1129,7 +1136,7 @@ impl<'a> Parser<'a> {
         let mut tape = ParsingTape::new();
         // SAFETY: `self.cx.source` outlives the parse; `id` came from the index.
         tape.push(unsafe { Cell::lexed(id, self.cx.source, start, len) });
-        Ok(self.constructed_cell(construct, id, &mut tape)?.map(|c| c.dyad))
+        Ok(self.constructed_cell(construct, id, &mut tape)?.map(|c| c.value(self.types)))
     }
 
     /// `id`'s constructor over the bracket a reader already read after `id`'s spelling, on a fresh
@@ -1206,8 +1213,14 @@ impl<'a> Parser<'a> {
         owner: DyadPtr,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        // SAFETY: `owner` is the record type whose slot holds `f`.
-        let this = unsafe { crate::identities::this::empty_node(self.rt.store, owner) };
+        use crate::identities::this::{empty_node, fresh_node};
+        // `type`, whose `parse` a start file may write, starts from a new type, as
+        // `tape[0].type = type` makes one.
+        // SAFETY: `owner` is the type whose slot holds `f`: `type`, or a record type.
+        let this = unsafe {
+            fresh_node(self.rt.store, self.types, owner)
+                .unwrap_or_else(|| empty_node(self.rt.store, owner))
+        };
         let outer = self.rt.set_fresh_this(Some(this));
         // SAFETY: as this function's own contract; the node was just built.
         let out = unsafe { self.run_logos_body(f, this, tape) };
@@ -1293,7 +1306,7 @@ impl<'a> Parser<'a> {
     fn operand_now(&self, tape: &ParsingTape, k: isize) -> Option<DyadPtr> {
         let cell = tape.at(k)?;
         if cell.constructed {
-            return Some(cell.dyad);
+            return Some(cell.value(self.types));
         }
         if !self.is_operand_cell(cell) || cell.is_fresh(self.types) {
             return None;
@@ -1337,7 +1350,7 @@ impl<'a> Parser<'a> {
             open.runs = runs;
         }
         match over.at(0) {
-            Some(c) if c.constructed => Ok((c.dyad, over.len())),
+            Some(c) if c.constructed => Ok((c.value(self.types), over.len())),
             _ => {
                 self.cx.pos = start;
                 Err(ParseError::CellLeftUnconstructed(Box::new(
@@ -1430,7 +1443,7 @@ impl<'a> Parser<'a> {
         use crate::identities::{error, union};
         let types = self.types;
         let (_, err) = union::fallible_members(types, fallible).expect("a `void!` is a `T!`");
-        let held = union::held_member(types, fallible, at);
+        let held = union::held_member(fallible, at);
         let Some((_, room)) = held.filter(|&(m, _)| m == err) else {
             return Ok(Constructed::Placed);
         };
@@ -1497,6 +1510,7 @@ impl<'a> Parser<'a> {
             parse_waiting: Self::parse_waiting_host,
             read_tape: Self::read_tape_host,
             construct_tape: Self::construct_tape_host,
+            contents_key: Self::contents_key_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
     }
@@ -1552,6 +1566,20 @@ impl<'a> Parser<'a> {
         p.construct_held_type(node).map(|ty| ty as i64)
     }
 
+    /// The runtime's way back into the parser running it: the place a type body reaches in
+    /// `type_mint` by its contents from the place `at`.
+    ///
+    /// # Safety
+    /// As `mint_host`; `at` a place `type_mint` gave, `body` a dyad from the store.
+    unsafe fn contents_key_host(
+        parser: *mut (),
+        at: u64,
+        body: DyadPtr,
+    ) -> Result<u64, crate::run::RunError> {
+        let p = &mut *parser.cast::<Self>();
+        p.body_key(at, body)
+    }
+
     /// The runtime's way back into the parser running it: parse what waits for the run.
     ///
     /// # Safety
@@ -1601,7 +1629,7 @@ impl<'a> Parser<'a> {
         if let Some(open) = self.cx.open.get_mut(depth) {
             open.runs = runs;
         }
-        built.map(|c| c.dyad)
+        built.map(|c| c.value(self.types))
     }
 
     /// `cells` built as one line that ends after them, as the driver builds a segment: the one

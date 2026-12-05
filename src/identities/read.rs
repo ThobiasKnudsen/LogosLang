@@ -209,7 +209,7 @@ pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
             *(dyad::value(spec) as *const DyadPtr).add(FN_OUTPUT)
         };
     }
-    if op == types.if_ || op == types.scope {
+    if stores_no_output(types, node) {
         return super::flow::value_type(types, node).unwrap_or(types.void_);
     }
     if let Some(t) = super::mint::output_type_of(op) {
@@ -222,6 +222,19 @@ pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
     }
 }
 
+/// Whether `node` is an `if` or a block, which store no type of what they give: it is worked out
+/// when asked, from the line that gives the value (›A mint's output type is written in its
+/// `output_type := static …` declaration; a type that does not mint has its parse write it into
+/// each node‹ [[R194]]).
+///
+/// # Safety
+/// `node` must be null or a dyad from the store, read through its binding.
+pub(crate) unsafe fn stores_no_output(types: &Core, node: DyadPtr) -> bool {
+    !node.is_null()
+        && types.storage_type(node).is_none()
+        && (dyad::ty(node) == types.if_ || dyad::ty(node) == types.scope)
+}
+
 /// The type `node` gives where its value is used, or the error that says why it gives none.
 /// DESIGN ›`=` sits beside `:=`, and returns nothing‹, ›`if` reads its own right side‹.
 ///
@@ -232,10 +245,7 @@ pub(crate) unsafe fn value_type(
     node: DyadPtr,
 ) -> Result<DyadPtr, crate::parse::ParseError> {
     let d = types.through(node);
-    if !d.is_null()
-        && types.storage_type(d).is_none()
-        && (dyad::ty(d) == types.if_ || dyad::ty(d) == types.scope)
-    {
+    if stores_no_output(types, d) {
         return super::flow::value_type(types, d);
     }
     match output_type(types, node) {
@@ -378,17 +388,17 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
 }
 
 /// The byte a place of `t` starts at a multiple of, as C aligns it (›Foreign code is a
-/// declaration, and the C ABI is the common language‹ [[R186]]): a number its own width, a
-/// record the alignment its layout kept, and every other place, a pair of `i64`s or an
-/// eight-byte box, eight.
+/// declaration, and the C ABI is the common language‹ [[R186]]): the `align_bytes` the type
+/// keeps where the place holds the type's own bytes, and eight where it holds an address.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_align(types: &Core, t: DyadPtr) -> usize {
     match place_layout(types, t) {
-        Some((Read::Scalar(nt), _)) => nt.bytes(),
-        Some((Read::Aggregate, _)) => type_under(types, t).map_or(8, |t| meta::record_align_of(t)),
-        _ => 8,
+        None | Some((Read::Container(_) | Read::Behind(_), _)) => 8,
+        Some(_) => {
+            type_under(types, t).and_then(|t| meta::align_bytes_of(t)).map_or(8, |a| a as usize)
+        }
     }
 }
 
@@ -990,9 +1000,8 @@ mod tests {
             assert_eq!(place_align(types, std::ptr::null_mut()), 8);
             let offsets = |k: usize| {
                 let t = declare::declared_of(exprs[k]);
-                let at: Vec<usize> = crate::identities::instance::field_offsets(types, t)
-                    .map(|(_, at)| at)
-                    .collect();
+                let at: Vec<usize> =
+                    crate::identities::instance::field_offsets(t).map(|(_, at)| at).collect();
                 (at, meta::record_size_of(t), place_align(types, t))
             };
             assert_eq!(offsets(0), (vec![0, 8, 16], 24, 8));

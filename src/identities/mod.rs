@@ -29,7 +29,7 @@ pub(crate) mod binary;
 pub(crate) mod bool_mod;
 pub(crate) mod by_copy;
 pub(crate) mod callable;
-mod carried;
+pub(crate) mod carried;
 mod colon;
 mod comment;
 pub(crate) mod convert;
@@ -144,6 +144,8 @@ pub struct Core {
     /// tape node is a pointer to the binding the trie resolved‹ [[R246]]).
     pub declare_binding: DyadPtr,
     pub compile_: DyadPtr,
+    /// `type_mint.contents_key(at, b)`'s node; stand-in for #668.
+    pub(crate) contents_key: DyadPtr,
     /// `rational_number`, the numeric literal's type.
     pub rational: DyadPtr,
     /// The text type; inert in the seed.
@@ -186,12 +188,15 @@ pub struct Core {
     pub static_: DyadPtr,
     /// The type of every relation node, and the former `type_mint` keeps them under.
     pub relation: DyadPtr,
-    /// `offset`, the attribute a type body's field takes its byte from, a word only a type body
-    /// knows, and the type of its instances, each holding its byte.
+    /// `offset`, the attribute a type body's field takes its byte from, and the type of its
+    /// instances, each holding its byte.
     pub offset: DyadPtr,
     /// `x is w` for an attribute word `w` over a value a tape holds, asked when the parse runs.
     pub asks_attribute: DyadPtr,
     pub asks_attribute_leaf: DyadPtr,
+    /// `[byte, type, op, output_type]`: an `offset` whose byte its line gives when it runs, over a
+    /// type, giving that type with `offset` holding the byte among its attributes.
+    pub offset_late: DyadPtr,
     /// Its node is the trace of the load; running it does nothing.
     pub import_: DyadPtr,
     pub file: DyadPtr,
@@ -207,8 +212,8 @@ pub struct Core {
     pub tape: tape::TapeIds,
     pub hashmap: hashmap::HashmapIds,
     pub type_mint: type_mint::Members,
-    /// The section the files the seed carries stand in, whose names live for the run.
-    pub carried: DyadPtr,
+    /// The section each file the seed carries was read into, whose names live for the run.
+    pub carried: carried::Sections,
     /// The operations written in Logos, each with the native version whose name it took.
     pub written: written::Written,
     pub(crate) instructions: instruction::Instructions,
@@ -403,6 +408,8 @@ impl Core {
         // No spelling: it resolves after `.` on an fn-typed value.
         let (compile_, compile_leaf) = fn_mod::register_compile(&mut cx, &callables);
         op_leaves.compile_ = compile_leaf;
+        let (contents_key, contents_key_leaf) = type_mint::register(&mut cx, &callables);
+        op_leaves.contents_key_ = contents_key_leaf;
         let (open_, close_) = paren::register(&mut cx);
         let (return_, return_leaf) = return_mod::register(&mut cx, &callables);
         op_leaves.return_ = return_leaf;
@@ -414,7 +421,10 @@ impl Core {
             relation,
             asks: asks_attribute,
             asks_leaf: asks_attribute_leaf,
+            offset_late,
+            offset_late_leaf,
         } = gate::register(&mut cx, &callables);
+        op_leaves.offset_late_ = offset_late_leaf;
         // SAFETY: `relation` is the type `gate::register` gave, and `pub_` an attribute word.
         let pub_gates = unsafe { gate::early_gates(cx.store, relation, &[pub_]) };
         let (import_, import_leaf) = import::register(&mut cx, &callables);
@@ -594,6 +604,7 @@ impl Core {
             declare_,
             declare_binding,
             compile_,
+            contents_key,
             rational,
             string_,
             quote_,
@@ -621,6 +632,7 @@ impl Core {
             offset,
             asks_attribute,
             asks_attribute_leaf,
+            offset_late,
             import_,
             file,
             dyad_,
@@ -631,7 +643,7 @@ impl Core {
             tape,
             hashmap,
             type_mint: type_mint::Members::unread(),
-            carried: std::ptr::null_mut(),
+            carried: carried::unread(),
             written: written::unread(),
             instructions,
             held_type,
@@ -679,12 +691,11 @@ impl Core {
             lower,
         };
         core.error = error::native(store, &core);
-        core.carried = carried::section(store, &core);
-        core.type_mint = type_mint::load(store, trie, &core, core.carried);
+        core.type_mint = type_mint::load(store, trie, &mut core);
         type_mint::keep_early(store, &core);
-        core.error = error::load(store, trie, &core, core.carried);
-        membership::load(store, trie, &core, core.carried);
-        core.written = written::load(store, trie, &core, core.carried);
+        core.error = error::load(store, trie, &mut core);
+        membership::load(store, trie, &mut core);
+        core.written = written::load(store, trie, &mut core);
         core
     }
 
@@ -728,7 +739,7 @@ impl Core {
         if dyad::ty(p) == self.field_ {
             let (record, field) = instance::field_parts(p);
             let (frame, base) = self.frame_of(self.through(record))?;
-            return Some((frame, base + instance::field_byte(self, field)));
+            return Some((frame, base + instance::field_byte(field)));
         }
         if dyad::ty(p) != self.binding_ {
             return None;

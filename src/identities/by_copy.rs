@@ -212,7 +212,7 @@ pub(crate) unsafe fn words(types: &Core, f: DyadPtr) -> usize {
 /// # Safety
 /// `node` must be a valid dyad from the store whose type is a plain record or moves as its bytes.
 pub(crate) unsafe fn record_addr(rt: &mut Runtime, node: DyadPtr) -> Result<*mut u8, RunError> {
-    let node = rt.through(node);
+    let node = super::scope::value_node(rt.types(), node);
     match read_kind(rt.types(), node) {
         // No whole read of a record place: its bytes are where it lies.
         Read::Aggregate => {
@@ -239,7 +239,7 @@ pub(crate) unsafe fn lower_record_addr(
     lw: &mut Lowerer,
     node: DyadPtr,
 ) -> Result<Value, CompileError> {
-    let node = lw.through(node);
+    let node = super::scope::value_node(lw.types(), node);
     match read_kind(lw.types(), node) {
         Read::Aggregate => lw.place_addr(node),
         Read::Behind(_) => {
@@ -296,9 +296,9 @@ unsafe fn out_of(types: &Core, node: DyadPtr) -> DyadPtr {
 }
 
 /// The width of the place a `move` under the out node `node` empties, its bytes handed on as a
-/// copy: one whose type has an end, so a scope's end that still holds the place, as the one a
-/// bare `return` in an arm leaves through holds the result place, ends nothing there (›`free` and
-/// `move` end a name; no drop flag‹ [[R60]]). `None` for any other out node.
+/// copy and the place zeroed, its NULL form: one whose type has an end, so a `return` that leaves
+/// its line before another arm ends the same place, and frees what its line ended, finds it empty
+/// (›`free` and `move` end a name; no drop flag‹ [[R60]]). `None` for any other out node.
 ///
 /// # Safety
 /// `node` must be an out node from `build_out`.

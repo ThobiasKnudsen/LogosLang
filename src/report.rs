@@ -330,6 +330,12 @@ pub fn parse_message(e: &ParseError) -> String {
              parameter take only a node yet"
                 .into()
         }
+        ParseError::ContentsKeyTakesBody => {
+            "`type_mint.contents_key` takes the place its key starts from and one read of a node \
+             the tape holds, the type body a parse is handed, as in \
+             `type_mint.contents_key(type_mint.step(0, t), tape[1])`"
+                .into()
+        }
         ParseError::WaitingLineHolds(word) => format!(
             "this line needs a type known only when it runs, a `dyad` value's or a type a name or \
              a call gives then, so it is parsed only when it runs, and such a line cannot hold \
@@ -615,6 +621,10 @@ pub fn parse_message(e: &ParseError) -> String {
              still lets it be written from outside"
                 .into()
         }
+        ParseError::UnionMemberOffset => {
+            "a union lays its members out at one byte, after its tag, so a member takes no `offset`"
+                .into()
+        }
         ParseError::UnionMemberTag => {
             "a union's own first line is `tag`, the byte that says which member it holds, so no \
              member is named `tag`"
@@ -668,17 +678,20 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::OffsetForm => {
-            "`offset` stands right of a field's `:=`, under no pointer, and takes the byte the \
-             field starts at, then the field's type: `a := offset 4 mut i32`; a byte worked out \
-             by a sum stands in brackets: `a := offset (1 + 1) mut i32`"
+            "`offset` takes the byte, then the value it marks: `a := offset 4 mut i32`; a byte \
+             worked out by a sum stands in brackets: `a := offset (1 + 1) mut i32`"
                 .into()
         }
         ParseError::OffsetByte => {
-            "the byte `offset` gives a field is a `u64` known where the type is built, such as `4`"
+            "the byte `offset` gives is a `u64`, such as `4`, or a name holding one, such as `n` \
+             after `n := u64 4`"
                 .into()
         }
-        ParseError::OffsetOutsideField => {
-            "`offset` gives a field its byte, and this is no field".into()
+        ParseError::OffsetByteAtRun => {
+            "this byte is known only when the program runs, and `offset` over a value needs it \
+             now: such a byte marks a type, `a := offset n pub i32`, and a value takes a byte \
+             known where the line is read, such as `4`"
+                .into()
         }
         ParseError::LayoutTooFar => format!(
             "a field ends past byte {}, the store's whole room, which no value outgrows",
@@ -706,6 +719,35 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::EndsPrimordialName(name) => format!(
             "`{name}` is a name the run starts with, which every imported file reads too, so \
              this program cannot end it: give it a name of your own, `t := {name}`, and end that"
+        ),
+        ParseError::WrittenInPlaceOnlyType(name) => format!(
+            "a file the start reads writes a name the run starts with in place, and of those only \
+             `type` yet, not `{name}`"
+        ),
+        ParseError::TypeWrittenByBody => {
+            "`type = …` in a file the start reads takes a type body, `type = type ( … )`".into()
+        }
+        ParseError::TypeFieldsDiffer(d) => {
+            let (name, at, width) = d.seed;
+            let file = match &d.file {
+                Some((spelled, file_at, file_width)) => {
+                    format!("`{spelled}`, at byte {file_at}, {file_width} bytes")
+                }
+                None => "nothing".into(),
+            };
+            format!(
+                "field {} of this `type` is {file}, where every type's record keeps `{name}`, at \
+                 byte {at}, {width} bytes: this file's first fields of `type` and the seed's record \
+                 must agree",
+                d.k + 1
+            )
+        }
+        ParseError::TypeListNotDyads(name) => {
+            format!("the field `{name}` of this `type` holds a list of nodes, so it is an `array dyad`")
+        }
+        ParseError::TypeFieldWritten(name) => format!(
+            "a parse does not write `{name}`: the seed fills it from the type's contents, and \
+             checks no value written there"
         ),
     }
 }

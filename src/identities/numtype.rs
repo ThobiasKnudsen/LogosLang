@@ -158,7 +158,7 @@ fn construct(
     let node = if operand.is_bracket() {
         // `i32(x)`: the bracket is this type's to read, a conversion, never `(`'s call.
         // SAFETY: a bracket cell holds its node from the store.
-        let args = unsafe { p.args_of(operand.dyad) };
+        let args = unsafe { p.args_of(operand.node()) };
         tape.remove(1);
         // SAFETY: `id` is this numeric type's node; `args` are reduced dyads.
         unsafe { p.build_conversion(id, &args, false) }?
@@ -200,7 +200,7 @@ pub(crate) unsafe fn is_void_type(type_node: DyadPtr) -> bool {
         return false;
     }
     let v = dyad::head(type_node);
-    !v.is_null() && *(v as *const u8) == VOID_TAG
+    !v.is_null() && super::meta::kind_in(v) == VOID_TAG
 }
 
 pub(crate) const STRING_TAG: u8 = 11;
@@ -214,7 +214,7 @@ pub(crate) unsafe fn is_comment_type(type_node: DyadPtr) -> bool {
         return false;
     }
     let v = dyad::head(type_node);
-    !v.is_null() && *(v as *const u8) == COMMENT_TAG
+    !v.is_null() && super::meta::kind_in(v) == COMMENT_TAG
 }
 
 /// A pointer type's record carries its pointee as the payload.
@@ -227,7 +227,7 @@ pub(crate) unsafe fn is_pointer_type(type_node: DyadPtr) -> bool {
         return false;
     }
     let v = dyad::head(type_node);
-    !v.is_null() && *(v as *const u8) == ADDR_TAG
+    !v.is_null() && super::meta::kind_in(v) == ADDR_TAG
 }
 
 /// The type a pointer type points at, as its bytes are read: under its gates.
@@ -261,7 +261,7 @@ pub(crate) unsafe fn is_scalar_type(type_node: DyadPtr) -> bool {
     if v.is_null() {
         return false;
     }
-    let tag = *(v as *const u8);
+    let tag = super::meta::kind_in(v);
     tag < VOID_TAG || tag == ADDR_TAG
 }
 
@@ -325,7 +325,7 @@ pub(crate) unsafe fn write_scalar_nt(nt: NumType, slot: *mut u8, bits: i64) {
 /// # Safety
 /// `type_node` must be a numeric or pointer type node.
 pub(crate) unsafe fn of_type_node(type_node: DyadPtr) -> NumType {
-    let tag = *(dyad::head(type_node) as *const u8);
+    let tag = super::meta::kind_in(dyad::head(type_node));
     if tag == ADDR_TAG {
         return NumType::U64;
     }
