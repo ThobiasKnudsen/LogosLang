@@ -23066,5 +23066,10 @@ fn a_type_body_line_is_static_by_what_its_value_carries() {
             "t := type ( b := pub (static square_brackets ?) ), 0",
             "declarations of non-numeric types are not in the seed yet",
         ),
+        // A hole names a field's type on the field's own line, not in a body its value opens.
+        (
+            "t := type ( bump := static pub fn () -> i32 ( b := square_brackets ?, 0 ) ), 0",
+            "declarations of non-numeric types are not in the seed yet",
+        ),
     ]);
 }
