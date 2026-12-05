@@ -426,12 +426,12 @@ impl<'a> Parser<'a> {
             });
         }
         with.extend(args);
-        if self.in_pass_order() && self.returns_type(member) {
+        if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }
         // The call's result is no member: the path was the member's own.
         self.cx.member_path.clear();
-        self.build_fn_call(member, &with).map(Some)
+        self.build_fn_call(f, &with).map(Some)
     }
 
     /// The slot of the node being built that the field `f` names: `f`
@@ -1052,7 +1052,7 @@ impl<'a> Parser<'a> {
             self.cx.member_path = self.field_path(&left, binding);
             let types = self.types;
             if union::is_tag_line(value_type, member) {
-                let tag = union::build_tag_read(self.rt.store, types, lhs, value_type);
+                let tag = union::build_tag_read(self.rt.store, types, lhs, value_type, binding);
                 return Ok((tag, 0));
             }
             // SAFETY: `lhs` is a reduced dyad from the store.
@@ -1091,12 +1091,13 @@ impl<'a> Parser<'a> {
             self.cx.member_path = self.field_path(&left, binding);
             let types = self.types;
             return Ok((
-                crate::identities::pointer::build_deref(
+                crate::identities::pointer::build_field_deref(
                     self.rt.store,
                     types,
                     ptr_expr,
                     crate::identities::hole::type_in(field),
                     base_off as usize + offset,
+                    binding,
                 ),
                 0,
             ));
@@ -1360,48 +1361,20 @@ impl<'a> Parser<'a> {
         Ok(Constructed::Gave)
     }
 
-    /// `is`'s constructor: `x is c` is the call `c.contains(x)`, built by the two reads `.` builds
-    /// the written call through a type with, so it takes and gives what that call does (›`x is c`
-    /// is membership‹ [[R281]]).
-    pub(crate) fn construct_membership(
+    /// `is`'s constructor builds nothing: the word to its right checks the left side through its
+    /// own parse, which takes `is` (›`x is c` is membership‹ [[R281]]). With a side missing `is`
+    /// stands as itself, so a parse can name it, `tape[-1] == is`; with a value on each side here,
+    /// nothing to its right took it.
+    pub(crate) fn construct_unasked_membership(
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        use crate::identities::membership::CONTAINS;
-        let Some((element, collection)) = self.binary_operands(tape)? else {
+        let Some((_, collection)) = self.binary_operands(tape)? else {
             return Ok(Constructed::Decline);
         };
-        let right = *tape.at(1).expect("`binary_operands` found a right side");
-        let refused = |p: &mut Self| p.fail_at(right.start, ParseError::NotACollection);
-        let t = self.type_operand_now(collection, right.start, ParseError::NotACollection)?;
-        // SAFETY: `t` is a type node; the member and `element` are reduced dyads from the store.
-        let call = unsafe {
-            let t = crate::identities::gate::under(t);
-            let member = self.static_member_read(t, CONTAINS)?.filter(|&m| self.gives_bool(m));
-            match member {
-                Some(member) => {
-                    let none = Receiver::Nothing;
-                    self.call_member(tape, member, CONTAINS, &right, none, vec![element])?
-                }
-                None => None,
-            }
-        };
-        let call = call.ok_or_else(|| refused(self))?;
-        tape.reduce_here(call);
-        Ok(Constructed::Placed)
-    }
-
-    /// Whether `member` holds a function whose declared output is a `bool`, read under its gates.
-    ///
-    /// # Safety
-    /// `member` must be a dyad from the store.
-    unsafe fn gives_bool(&self, member: DyadPtr) -> bool {
-        let f = self.types.through(member);
-        if f.is_null() || dyad::ty(f) != self.types.fn_type {
-            return false;
-        }
-        let output = *(dyad::value(f) as *const DyadPtr).add(FN_OUTPUT);
-        crate::identities::gate::under(output) == self.types.bool_
+        let right = tape.at(1).expect("`binary_operands` found a right side").start;
+        self.type_operand_now(collection, right, ParseError::IsNotTaken)?;
+        Err(self.fail_at(right, ParseError::IsNotTaken))
     }
 
     /// `held`, the node `place` was read through to, as `.` and `[` take it: what a `dyad` place
@@ -2432,7 +2405,8 @@ impl<'a> Parser<'a> {
         self.read_gate(binding)?;
         self.cx.member_path = vec![binding];
         self.note_outer_read(binding);
-        Ok(Some(identity))
+        // The name, as a bare name stands for its value, so what reads its marks finds them.
+        Ok(Some(if binding.is_null() { identity } else { binding }))
     }
 
     /// `lhs.name` read as a `static` member of `logos`, the type `lhs` is read through: the

@@ -418,7 +418,7 @@ pub(crate) unsafe fn field_path(
         fields.push(field);
         at = into;
     }
-    if dyad::ty(at) == types.deref_ && super::pointer::reads_folded_field(types, at) {
+    if dyad::ty(at) == types.deref_ && !super::pointer::field_of(at).is_null() {
         return FieldPath::Unfollowed;
     }
     if fields.is_empty() {

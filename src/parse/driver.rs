@@ -671,11 +671,12 @@ impl<'a> Parser<'a> {
     /// instance does, and so does any expression of the type‹ [[R230]]): an instance whose type
     /// fills `parse`, or a type with a constructor that an expression `gave`.
     pub(super) fn wakes(&self, value: DyadPtr, gave: bool) -> bool {
-        // SAFETY: `value` is null or a reduced dyad from the store.
-        self.is_awake_instance(value)
-            || (gave
-                && unsafe { self.identity_head(value) }.is_some()
-                && self.ctor_of(value).is_some())
+        // SAFETY: `value` is null or a reduced dyad from the store, and so is what a name holds.
+        let (named, head) = unsafe {
+            let named = self.types.through(value);
+            (named, self.identity_head(named))
+        };
+        self.is_awake_instance(value) || (gave && head.is_some() && self.ctor_of(named).is_some())
     }
 
     /// A node its type's `parse` built, standing on the tape, or any expression known at
@@ -804,7 +805,8 @@ impl<'a> Parser<'a> {
         }
         let was = std::mem::replace(&mut self.cx.discovering, discovery);
         let reader = std::mem::replace(&mut self.cx.reader, built_as);
-        let outcome = construct(self, built_as, tape);
+        let asked = self.asked_of_each(construct, id, tape).transpose();
+        let outcome = asked.unwrap_or_else(|| construct(self, built_as, tape));
         self.cx.reader = reader;
         self.cx.discovering = was;
         let outcome = outcome?;
@@ -1367,13 +1369,58 @@ impl<'a> Parser<'a> {
             let Some((connective, a, b)) = (unsafe { group::members(types, side) }) else {
                 continue;
             };
-            let a = self.written_over(written, tape, k, a)?;
-            let b = self.written_over(written, tape, k, b)?;
+            let none = std::ptr::null_mut();
+            let (a, _) =
+                self.over_member(logos_constructor, written, tape, -1..=1, k, (a, none))?;
+            let (b, _) =
+                self.over_member(logos_constructor, written, tape, -1..=1, k, (b, none))?;
             let joined = group::join(self.rt.store, types, connective, a, b)?;
             tape.reduce_here(joined);
             return Ok(Some(Constructed::Placed));
         }
         Ok(None)
+    }
+
+    /// `x is c` where `x` is a group: what `c` builds asked of each member, the answers joined
+    /// (›`and`/`or` on non-booleans build a group; every operator on a group applies to each
+    /// member‹ [[R37]]). `None` where no group stands left of an unbuilt `is`.
+    fn asked_of_each(
+        &mut self,
+        construct: ConstructFn,
+        id: DyadPtr,
+        tape: &mut ParsingTape,
+    ) -> Result<Option<Constructed>, ParseError> {
+        use crate::identities::{gate, group};
+        if !gate::asked_by_is(self, tape) {
+            return Ok(None);
+        }
+        self.take_held(tape, -2)?;
+        let Some(value) = self.operand_now(tape, -2) else {
+            return Ok(None);
+        };
+        // SAFETY: a built cell holds a reduced dyad from the store.
+        let Some((connective, a, b)) = (unsafe { group::members(self.types, value) }) else {
+            return Ok(None);
+        };
+        // Each member's own node where the pass ran the group, which an attribute asks of.
+        let ran = tape.at(-2).map_or(std::ptr::null_mut(), |c| c.ran);
+        // SAFETY: a cell's `ran` is null or a reduced dyad from the store.
+        let ran = (!ran.is_null()).then(|| unsafe { group::members(self.types, ran) }).flatten();
+        let ran = ran.map_or([std::ptr::null_mut(); 2], |(_, a, b)| [a, b]);
+        let mut asked = [a, b];
+        for (member, ran) in asked.iter_mut().zip(ran) {
+            let (built, standing) =
+                self.over_member(construct, id, tape, -2..=0, -2, (*member, ran))?;
+            // A word that took no `is` asked nothing, as over one value.
+            if standing > 1 {
+                let right = tape.at(0).map_or(self.cx.pos, |c| c.start);
+                return Err(self.fail_at(right, ParseError::IsNotTaken));
+            }
+            *member = built;
+        }
+        let joined = group::join(self.rt.store, self.types, connective, asked[0], asked[1])?;
+        tape.reduce_left(2, joined);
+        Ok(Some(Constructed::Placed))
     }
 
     /// What the operand at `k` gives as an infix reads it, a name its binding, read without the
@@ -1390,28 +1437,57 @@ impl<'a> Parser<'a> {
         Some(if binding.is_null() { self.cell_identity(cell) } else { binding })
     }
 
-    /// The node `written`'s parse builds over `tape`'s operands, the one at `k` replaced by
-    /// `member`.
-    fn written_over(
+    /// The node `construct` builds for `id` over the cells `window` of `tape` around the center,
+    /// the one at `k` replaced by `member`, one member of a group there with the node the pass ran
+    /// for it or null ([`Cell::ran`]), and how many of the window's cells stand after it, its own
+    /// among them.
+    fn over_member(
         &mut self,
-        written: DyadPtr,
-        tape: &ParsingTape,
+        construct: ConstructFn,
+        id: DyadPtr,
+        tape: &mut ParsingTape,
+        window: std::ops::RangeInclusive<isize>,
         k: isize,
-        member: DyadPtr,
-    ) -> Result<DyadPtr, ParseError> {
+        (member, ran): (DyadPtr, DyadPtr),
+    ) -> Result<(DyadPtr, usize), ParseError> {
+        // The window is cut off from its line, so what stands before it runs first here, where
+        // a parse written in Logos over the window would need it to: stand-in for #670.
+        let mut ran_before = None;
+        if self.is_logos_ctor(self.gated_type_parts(id).0) {
+            let from = tape.at(*window.start()).map_or(self.cx.pos, |c| c.start);
+            if let super::operands::Before::Ran = self.ran_first(tape, from)? {
+                ran_before = Some(from);
+            }
+        }
         let mut over = ParsingTape::new();
-        for i in -1..=1 {
+        let center = -*window.start();
+        for i in window {
             let mut cell = *tape.at(i).expect("an operation stands between its operands");
             if i == k {
                 cell.over(member);
+                cell.ran = ran;
             }
             over.push(cell);
         }
-        over.set_cursor(1);
+        over.set_cursor(center as usize);
         let start = over.at(0).map_or(self.cx.pos, |c| c.start);
-        self.run_ctor(logos_constructor, written, &mut over, self.cx.discovering)?;
+        // What runs in the node built here runs in the one `tape`'s cell becomes, which the line
+        // notes once that is built.
+        let runs = self.cx.open.last().map(|o| o.runs.clone());
+        // The member stands where the group did, so what the line noted there is not noted here,
+        // nor what stands before the window once that ran first.
+        let from = tape.at(k).map_or(usize::MAX, |c| c.start);
+        let to = tape.at(k + 1).map_or(usize::MAX, |c| c.start);
+        let window_from = ran_before.unwrap_or(0);
+        if let Some(open) = self.cx.open.last_mut() {
+            open.runs.retain(|&s| s >= window_from && !(from <= s && s < to));
+        }
+        self.run_ctor(construct, id, &mut over, self.cx.discovering)?;
+        if let (Some(runs), Some(open)) = (runs, self.cx.open.last_mut()) {
+            open.runs = runs;
+        }
         match over.at(0) {
-            Some(c) if c.constructed => Ok(c.value(self.types)),
+            Some(c) if c.constructed => Ok((c.value(self.types), over.len())),
             _ => {
                 self.cx.pos = start;
                 Err(ParseError::CellLeftUnconstructed(Box::new(
