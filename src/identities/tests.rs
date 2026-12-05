@@ -6090,3 +6090,41 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         assert_eq!(run_in_pass(src), want, "{src}");
     }
 }
+
+/// A start file's `type` parse that gives each field its byte as identities/type.logos line 47
+/// does, `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` known only when the line runs:
+/// `offset at f.rhs` is built (›Inside a type body, a field's byte is its `offset N` relation:
+/// `a := offset 1 mut i32`‹ [[R385]]), and the write into the tape's line is what the seed
+/// refuses.
+#[test]
+fn a_start_file_s_type_parse_builds_offset_at_a_byte_known_only_when_its_line_runs() {
+    let (mut store, mut trie, core) = new_core();
+    let file = type_written_by(
+        "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
+         parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+         if tape[1].type == scope (\n            tape[0].type = type,\n            \
+         at := mut u64 0,\n            for k in 0..tape[1].dyads.size (\n                \
+         f := dyad tape[1].dyads[k],\n                \
+         tape[1].dyads[k].rhs = offset at f.rhs,\n                at = at + 4\n            ),\n            \
+         tape[0].size_bytes = at\n        ),\n        \
+         tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
+    );
+    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let src = "pt := type ( a := pub i32 ?, b := pub i32 ? ), pt.size_bytes";
+    let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+    let ran = p.parse_sequence().and_then(|root| {
+        let mut rt = p.into_runtime();
+        // SAFETY: `root` is the sequence just parsed.
+        unsafe { rt.run(root) }.map_err(ParseError::Run)
+    });
+    let message = ran.map_or_else(|e| crate::report::parse_message(&e), |v| v.to_string());
+    assert!(
+        message.contains(
+            "held line:1:39: error: this is not an assignable place\n  \
+             tape[1].dyads[k].rhs = offset at f.rhs\n"
+        ),
+        "{message}"
+    );
+}

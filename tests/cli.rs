@@ -19170,8 +19170,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
     assert_runs(&cases);
     let form = "`offset` takes the byte, then the value it marks: `a := offset 4 mut i32`";
     let byte = "the byte `offset` gives is a `u64`, such as `4`, or a name holding one";
-    let at_run =
-        "this byte is known only when the program runs, and `offset` over a value needs it";
+    let at_run = "the declared or assigned type must be a type value";
     let unmatched = "these types do not match";
     for (src, message) in [
         ("t := type ( a := offset ), 0".to_string(), form),
@@ -23016,5 +23015,70 @@ fn a_bracket_a_parse_takes_off_the_tape_runs_only_where_its_node_keeps_it() {
     assert_refused(&[
         ("x := ( 1, 2 ) - 3, print «{x}»", "this line never runs"),
         ("f := fn () -> i32 ( x := ( ?, i32 5 ) * 2, x )", "`*` takes numbers"),
+    ]);
+}
+
+/// An attribute word over a type known only when its line runs marks that type when the line
+/// runs, as it marks one known in the pass, on both tiers, a byte `offset` takes among them
+/// whether it is known here or only then (›A gate word reads the nearest value to its right and
+/// gives it with its type gated‹ [[R102]], ›A type known only when the program runs still works;
+/// what needs it is parsed when its line runs‹ [[R377]]); a name declared over such a type takes
+/// the words known here, and one holding it takes none.
+#[test]
+fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
+    let pick = "pick := fn (n := i32 ?) -> type ( if n == 1 (i64) else (i32) ), ";
+    let mut cases = Vec::new();
+    for compile in ["", "f.compile(), "] {
+        for (f, call, printed) in [
+            ("fn (t := type ?) -> type ( mut t )", "f(i32)", "mut i32"),
+            ("fn (t := type ?) -> type ( pub mut t )", "f(i32)", "pub mut i32"),
+            ("fn (t := type ?) -> type ( offset 2 t )", "f(i32)", "offset 2 i32"),
+            ("fn (n := u64 ?, t := type ?) -> type ( offset n t )", "f(4, i32)", "offset 4 i32"),
+            ("fn (n := u64 ?) -> type ( offset n mut i32 )", "f(4)", "offset 4 mut i32"),
+            (
+                "fn (t := type ?, k := u64 ?) -> type ( mut offset k t )",
+                "f(i32, 8)",
+                "offset 8 mut i32",
+            ),
+            (
+                "fn (t := type ?, k := u64 ?) -> type ( offset k mut t )",
+                "f(i32, 8)",
+                "offset 8 mut i32",
+            ),
+            ("fn (n := i32 ?) -> type ( mut pick(n) )", "f(1)", "mut i64"),
+            ("fn (t := type ?) -> type ( mut t )", "f(pub i32)", "pub mut i32"),
+        ] {
+            cases.push((
+                format!("{pick}f := {f}, {compile}print «{{{call}}}»"),
+                format!("{printed}\n"),
+            ));
+        }
+    }
+    for (src, printed) in [
+        ("f := fn (t := type ?) -> i32 ( x := mut t, x = 6, x ), print «{f(i32)}»", "6"),
+        ("f := fn (t := type ?) -> type ( u := type mut t, u ), print «{f(i32)}»", "mut i32"),
+        ("t := mut type ?, t = i32, print «{mut t}»", "mut i32"),
+        ("t := mut type ?, t = i32, u := mut t, u = 5, print «{u}»", "5"),
+        ("f := fn (n := u64 ?) -> i32 ( x := offset n (i32 5), x ), print «{f(4)}»", "5"),
+    ] {
+        cases.push((src.to_string(), format!("{printed}\n")));
+    }
+    for (src, printed) in &cases {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed.as_str()), "{src}: stderr: {stderr}");
+    }
+    assert_refused(&[
+        (
+            "f := fn (t := type ?) -> type ( offset 2 t ), print «{f(offset 4 i32)}»",
+            "this gate word already gates the value",
+        ),
+        (
+            "f := fn (t := type ?) -> type ( offset 2 offset 3 t ), print «{f(i32)}»",
+            "this gate word already gates the value",
+        ),
+        (
+            "f := fn (t := type ?) -> type ( mut mut t ), 0",
+            "this gate word already gates the value",
+        ),
     ]);
 }
