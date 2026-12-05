@@ -7366,8 +7366,24 @@ fn a_type_any_node_gives_at_run_is_used_in_a_body_as_one_known_in_the_pass_is() 
             "true false",
         ),
         ("g := fn (t := type ?) -> i64 ( x := i64 5, p := @t &x, p@ ), COMPILE g(i64)".into(), "5"),
+        ("g := fn (t := type ?) -> type ( @ t ), COMPILE print «{g(i32) == (@ i32)}»".into(), "true"),
         (
             format!("{pick}, g := fn (n := i32) -> type ( @(pick(n)) ), COMPILE print «{{g(1) == @i64}}»"),
+            "true",
+        ),
+        // `@` over a name that holds a type with a mark, declared outside the body or in it.
+        (
+            "x := mut i32 1, kk := type mut i32, g := fn () -> i32 ( p := @ kk &x, p@ = 7, x ), \
+             COMPILE g()"
+                .into(),
+            "7",
+        ),
+        (
+            "kk := type pub i32, g := fn () -> bool ( (@ kk) == (@ pub i32) ), COMPILE g()".into(),
+            "true",
+        ),
+        (
+            "g := fn () -> bool ( kk := type mut i32, (@ kk) == (@ mut i32) ), COMPILE g()".into(),
             "true",
         ),
         (
