@@ -43,6 +43,7 @@ array := pub type (
         if tape[1] == ? (
             tape.is_constructed[0] = true
         ) else if (tape[1].type != void) (
+            if (tape[1].type == scope) ( if (tape[1].dyads.size == 1) ( tape[1] = tape[1].dyads[0] ) ),
             if (tape[1].type != type)
                 error.not_a_type «id after array is not a type»,
             t := type tape[1],
@@ -72,7 +73,6 @@ array := pub type (
                         ),
 
                         # Takes a bracket at application's rank (DESIGN ›A parse is ranked by what it takes from its right‹).
-                        parse_rank := static pub dyad.parse_rank,
                         associativity := static pub left,
                         # Its `tape` is the mint's own, not `array`'s (›`tape` is a word the `parse` slot declares into its body‹ [[R191]]).
                         parse := static pub fn (tape := parsing_tape) -> void! (

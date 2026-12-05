@@ -121,7 +121,8 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let b = rt.run(*ops.add(1))? as DyadPtr;
         let types = rt.types();
         if super::tape::is_line_type_read(types, read) && super::is_numtype_node(types, b) {
-            let cell = super::tape::line_of_type_read(rt, read)?;
+            let line = super::tape::line_of_type_read(rt, read)?;
+            let cell = super::scope::value_node(rt.types(), line);
             if dyad::ty(cell) == rt.types().rational {
                 let nt = super::numtype::of_type_node(b);
                 return Ok(i64::from(super::rational::mold_to(cell, nt).is_some()));

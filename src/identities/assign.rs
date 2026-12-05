@@ -61,6 +61,16 @@ pub(crate) fn read_target(
     p: &mut crate::parse::Parser,
     tape: &mut crate::parse::ParsingTape,
 ) -> Result<crate::parse::Cell, ParseError> {
+    let target = read_place(p, tape)?;
+    p.check_write(&target)?;
+    Ok(target)
+}
+
+/// As [`read_target`], unchecked.
+fn read_place(
+    p: &mut crate::parse::Parser,
+    tape: &mut crate::parse::ParsingTape,
+) -> Result<crate::parse::Cell, ParseError> {
     let types = p.types();
     let at = tape.at(0).map(|c| c.start);
     // `free` built on its own would read the `=` as its operand.
@@ -70,15 +80,70 @@ pub(crate) fn read_target(
     let Some(mut target) = p.side_at(tape, -1)? else {
         return Err(ParseError::MissingOperand);
     };
-    target.dyad = p.as_operand(target)?;
+    target.set_node(p.as_operand(target)?);
     target.constructed = true;
     tape.remove(-1);
     // The place is reached when the `=` runs, after its right side.
     if let Some(at) = at {
         p.runs_inside(target.start, at);
     }
-    p.check_write(&target)?;
     Ok(target)
+}
+
+/// Whether `=` writes `target` in place: a name Rust made, written in a file the start reads
+/// (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), the one place such a name is written
+/// (›Sections, the arche, and effect identities: kernel access is a position, not a mode‹
+/// [[R88]]).
+fn writes_in_place(p: &crate::parse::Parser, target: &crate::parse::Cell) -> bool {
+    use crate::binding::Binding;
+    let types = p.types();
+    let named = target.value(types);
+    // SAFETY: a cell holds a reduced dyad from the store; a binding's origin is a binding.
+    p.reads_start()
+        && target.path.is_null()
+        && unsafe {
+            dyad::ty(named) == types.binding_
+                && Binding::read(Binding::origin_of(named)).scope == types.root_scope
+        }
+}
+
+/// `type = type ( … )`: its right side built, reading the Rust `type`, and written into the node
+/// Rust made for `type`; the line then holds nothing to run.
+fn construct_in_place(
+    p: &mut crate::parse::Parser,
+    place: crate::parse::Cell,
+    tape: &mut crate::parse::ParsingTape,
+) -> Result<crate::parse::Constructed, ParseError> {
+    use crate::binding::Binding;
+    use crate::parse::SlotKind;
+    let types = p.types();
+    let binding = place.value(types);
+    // SAFETY: `writes_in_place` found `place`'s value a binding dyad.
+    let named = unsafe { Binding::read(binding).dyad };
+    if named != types.type_ {
+        // SAFETY: as above.
+        let spelled = unsafe { Binding::spelling(binding) };
+        return Err(ParseError::WrittenInPlaceOnlyType(Box::new(spelled)));
+    }
+    let value = p.parse_expression_cell()?;
+    // SAFETY: a parsed cell holds a reduced dyad from the store.
+    let made = unsafe { types.through(p.held_type_or(value.value(types))) };
+    // SAFETY: `made` is a reduced dyad from the store.
+    if made == types.type_ || !unsafe { meta::is_record_type(made) } {
+        return Err(ParseError::TypeWrittenByBody);
+    }
+    let written = super::type_mod::Written {
+        made,
+        statics: p.built_statics().to_vec(),
+        parse: p.built_declares(SlotKind::Parse),
+        rank: p.built_declares(SlotKind::ParseRank),
+        assoc: p.built_declares(SlotKind::Associativity),
+    };
+    // SAFETY: `made` is the record type the type body on the right just built.
+    unsafe { super::type_mod::write_in_place(p.store(), types, written) }
+        .map_err(|e| p.fail_at(place.start, e))?;
+    tape.remove(0);
+    Ok(crate::parse::Constructed::Placed)
 }
 
 fn construct(
@@ -87,10 +152,15 @@ fn construct(
     tape: &mut crate::parse::ParsingTape,
 ) -> Result<crate::parse::Constructed, ParseError> {
     let types = p.types();
-    let place = read_target(p, tape)?;
-    let target = place.dyad;
-    let value = p.parse_expression()?;
-    let value = p.held_type_or(value);
+    let place = read_place(p, tape)?;
+    if writes_in_place(p, &place) {
+        return construct_in_place(p, place, tape);
+    }
+    p.check_write(&place)?;
+    let target = place.value(types);
+    let value = p.parse_expression_cell()?;
+    let as_value = value.as_value;
+    let value = p.held_type_or(value.value(types));
     // SAFETY: `target` and `value` are reduced dyads from the store.
     let value = unsafe { p.land_in_run_type(target, value) }?;
     // SAFETY: `target` is the reduced dyad of the cell to the left.
@@ -135,7 +205,7 @@ fn construct(
     } {
         return Err(ParseError::NonOwningIntoOwning);
     }
-    let node = build_store(p.store(), types, id, target, value)?;
+    let node = build_store(p.store(), types, id, target, value, as_value)?;
     // SAFETY: `target` is the reduced dyad of the cell to the left; `node` the write just built
     // over it.
     unsafe {
@@ -145,6 +215,7 @@ fn construct(
         p.note_receiver_write(target);
     }
     p.note_write(node, &place);
+    p.note_place_write(&place);
     tape.place(node);
     Ok(crate::parse::Constructed::Placed)
 }
@@ -165,12 +236,14 @@ unsafe fn displace(store: &mut Store, types: &Core, node: DyadPtr, free: DyadPtr
 /// already be it. Shared with the declaration's first write, so a name's first write and
 /// every later one over a place of one type are nodes of one mint. The gates were checked
 /// where `=` read its place ([`read_target`]); a declaration's first write has none to meet.
+/// `as_value` is [`crate::parse::Cell::as_value`] of the right side, which a tape cell keeps.
 pub(super) fn build_store(
     store: &mut Store,
     types: &Core,
     op: DyadPtr,
     lhs: DyadPtr,
     rhs: DyadPtr,
+    as_value: bool,
 ) -> Result<DyadPtr, ParseError> {
     // An `if` whose arms give two types gives one where a typed place lands each arm.
     // SAFETY: `rhs` is a reduced dyad from the store.
@@ -201,7 +274,7 @@ pub(super) fn build_store(
             return Err(ParseError::ArmsDiffer);
         }
         // SAFETY: `lhs_d` is a tape cell read, `rhs` a reduced dyad.
-        return Ok(unsafe { super::tape::build_write(store, types, lhs_d, rhs) });
+        return Ok(unsafe { super::tape::build_write(store, types, lhs_d, rhs, as_value) });
     }
     if lhs_ty == types.hashmap.get {
         // SAFETY: `lhs_d` is a get node, `rhs` a reduced dyad.

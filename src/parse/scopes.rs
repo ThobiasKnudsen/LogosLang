@@ -66,7 +66,7 @@ pub enum ResolveError {
     /// Declared in an open scope but made dead by a `move` or `free`; only
     /// `:=` may follow (DESIGN ›Name resolution is scope-filtered‹).
     Dead(String),
-    /// Declared, but its `:=` is still driving its value: the node does not exist yet.
+    /// Declared, but its line has not run yet: its `:=` is still building its value.
     Unbuilt(String),
     /// A declaration below a use, in its scope, that read the spelling further out.
     ReadAbove(String),
@@ -129,6 +129,15 @@ struct Pending {
     endpoint: Endpoint,
 }
 
+/// A declaration whose `:=` is building its value.
+#[derive(Debug)]
+struct Building {
+    binding: DyadPtr,
+    /// Where its right side starts in the source; none for a field or a parameter, whose right
+    /// side is the type of its place and names nothing.
+    at: Option<usize>,
+}
+
 /// A bare name or a field path `name.f.g` a `move` or `free` is about to end, handed back so
 /// the keyword's constructor can mark it dead with the node it built.
 #[derive(Debug)]
@@ -175,9 +184,22 @@ pub struct ScopeStack {
     /// Stack depths where a body that runs again or later begins; `move`/`free`
     /// of a name declared below one is refused (DESIGN ›Memory and concurrency‹).
     barriers: Vec<usize>,
-    /// Per open scope, each spelling a use inside it read from a scope further out: where the
-    /// first such use stands, and whether one stands anywhere else: stand-in for #356.
-    read_outward: HashMap<DyadPtr, HashMap<String, (usize, bool)>>,
+    /// Per open scope, the uses inside it of each spelling read further out: stand-in for #356.
+    read_outward: HashMap<DyadPtr, HashMap<String, OutwardRead>>,
+    /// The declarations this parse is building the values of, innermost last; each binding says
+    /// so itself ([`Binding::building`]), for every parse that meets it.
+    building: Vec<Building>,
+}
+
+/// The uses inside an open scope that read one spelling from a scope further out.
+#[derive(Debug, Clone, Copy)]
+struct OutwardRead {
+    /// Where the first such use stands.
+    first: usize,
+    /// Whether one stands anywhere else.
+    elsewhere: bool,
+    /// The record every such use read; null where they read more than one.
+    record: DyadPtr,
 }
 
 impl Default for ScopeStack {
@@ -195,6 +217,48 @@ impl ScopeStack {
             pending: Vec::new(),
             barriers: Vec::new(),
             read_outward: HashMap::new(),
+            building: Vec::new(),
+        }
+    }
+
+    /// `binding`'s `:=` builds its value, whose right side starts at `at` (none for a field or a
+    /// parameter), until [`Self::end_building`]: no read may take it meanwhile (›Every name of a
+    /// scope is seen from anywhere in it; written order counts in four cases only‹ [[R372]]).
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store; this writes its `building`.
+    pub unsafe fn begin_building(&mut self, binding: DyadPtr, at: Option<usize>) {
+        // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
+        unsafe { Binding::set_building(binding, true) };
+        self.building.push(Building { binding, at });
+    }
+
+    /// The innermost declaration [`Self::begin_building`] opened has its value: a read may take it.
+    pub fn end_building(&mut self) {
+        if let Some(b) = self.building.pop() {
+            // SAFETY: `begin_building`'s caller gave a binding dyad from the store.
+            unsafe { Binding::set_building(b.binding, false) };
+        }
+    }
+
+    /// The innermost declaration this parse is building whose right side is its value, with
+    /// where that starts: the binding a `lex_rank = …` line writes and the name a type takes its
+    /// identity from.
+    pub fn filling(&self) -> Option<(DyadPtr, usize)> {
+        self.building.iter().rev().find_map(|b| Some((b.binding, b.at?)))
+    }
+
+    /// `binding`, which `:=` is building, points at `node`, its value's own node, and a read takes
+    /// it from now on (›An unknown spelling is a node of type `unknown_name`; `:=` makes the
+    /// binding, and the node comes with the value‹ [[R251]]).
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store; this writes its `dyad`.
+    pub unsafe fn publish(&mut self, binding: DyadPtr, node: DyadPtr) {
+        // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
+        unsafe {
+            Binding::set_dyad(binding, node);
+            Binding::set_building(binding, false);
         }
     }
 
@@ -301,7 +365,7 @@ impl ScopeStack {
     }
 
     pub fn resolve(&self, trie: &RegexTrie, name: &str) -> Result<Resolved, ResolveError> {
-        self.select(trie, name, false, Left::Value)
+        self.select(trie, name, false, Left::Value, true)
     }
 
     /// As `resolve`, for `spelling` as a cell holds it: a leading `.` skips one declaration, as
@@ -312,42 +376,56 @@ impl ScopeStack {
         spelling: &str,
     ) -> Result<Resolved, ResolveError> {
         let left = if spelling.starts_with('.') { Left::Nothing } else { Left::Value };
-        self.select(trie, spelling, false, left)
+        self.select(trie, spelling, false, left, true)
+    }
+
+    /// The declaration `name` names here, whether or not a read may take it yet: what a leading
+    /// dot written before the name skips.
+    pub fn declared(&self, trie: &RegexTrie, name: &str) -> Result<Resolved, ResolveError> {
+        self.select_skipping(trie, name, false, Left::Value, 0, false)
     }
 
     /// `text` resolved where `left` stands left of it. With `fresh` the fresh-spelling patterns
     /// compete too: a spelling nothing declared answers with `fresh` set and the run's length.
+    /// With `judged`, a declaration still building its value is no read here; without, it is
+    /// the name the spelling stands for, as a body read only where it is built records it.
     pub fn resolve_after(
         &self,
         trie: &RegexTrie,
         text: &str,
         fresh: bool,
         left: Left,
+        judged: bool,
     ) -> Result<Resolved, ResolveError> {
-        self.select(trie, text, fresh, left)
+        self.select(trie, text, fresh, left, judged)
     }
 
     /// The one selection rule (DESIGN ›The scope's constructor is the driver‹):
     /// a match ending between two word characters is no candidate; of the
     /// rest, highest `lex_rank` first, longest match at equal rank. A spelling's declarations
     /// count innermost first, and each leading dot skips one ([`skipping_dots`]). Lexed, `.x`
-    /// with no declaration that far out answers as a fresh spelling, so a body lexed before its
-    /// own declarations exist finds them where it is built.
+    /// with no declaration that far out, or one still building its value, answers as a fresh
+    /// spelling, so a body lexed before its own declarations exist finds them where it is built.
     fn select(
         &self,
         trie: &RegexTrie,
         text: &str,
         include_fresh: bool,
         left: Left,
+        judged: bool,
     ) -> Result<Resolved, ResolveError> {
         let dots = skipping_dots(text, left);
         if dots == 0 {
-            return self.select_skipping(trie, text, include_fresh, left, 0);
+            return self.select_skipping(trie, text, include_fresh, left, 0, judged);
         }
         let name = &text[dots..];
-        let found = match self.select_skipping(trie, name, false, Left::Nothing, dots) {
-            Err(ResolveError::NothingOutward(_) | ResolveError::Unknown(_)) if include_fresh => {
-                let run = self.select_skipping(trie, name, true, Left::Nothing, 0)?;
+        let found = match self.select_skipping(trie, name, false, Left::Nothing, dots, judged) {
+            Err(
+                ResolveError::NothingOutward(_)
+                | ResolveError::Unknown(_)
+                | ResolveError::Unbuilt(_),
+            ) if include_fresh => {
+                let run = self.select_skipping(trie, name, true, Left::Nothing, 0, judged)?;
                 Resolved { fresh: true, ..run }
             }
             found => found?,
@@ -356,7 +434,9 @@ impl ScopeStack {
     }
 
     /// [`Self::select`] over `text` with no leading dot, the declaration `skip` levels outward of
-    /// the innermost.
+    /// the innermost. With `judged`, one still building its value ([`Binding::building`]) is
+    /// still the one chosen, at its own extent: lexed, it is a fresh spelling, which a `:=` may
+    /// declare in a scope inside; read, it is refused.
     fn select_skipping(
         &self,
         trie: &RegexTrie,
@@ -364,6 +444,7 @@ impl ScopeStack {
         include_fresh: bool,
         left: Left,
         skip: usize,
+        judged: bool,
     ) -> Result<Resolved, ResolveError> {
         if text.is_empty() {
             return Err(ResolveError::Unknown(String::new()));
@@ -375,7 +456,7 @@ impl ScopeStack {
         let fields = |r: DyadPtr| unsafe { Binding::read(r) };
         // One candidate per binding, at its longest match: an optional tail
         // reports every end, an alternation holds the binding on each path.
-        let mut cands: Vec<(DyadPtr, usize, bool)> = Vec::new();
+        let mut cands: Vec<(DyadPtr, usize, bool, bool)> = Vec::new();
         let mut why_none: Option<ResolveError> = None;
         for m in &matches {
             let cuts_word =
@@ -428,34 +509,39 @@ impl ScopeStack {
                 }
                 continue;
             };
-            match cands.iter_mut().find(|(r, _, _)| *r == binding) {
+            let readable = !judged || !fields(binding).building;
+            match cands.iter_mut().find(|(r, _, _, _)| *r == binding) {
                 Some(e) => e.1 = e.1.max(m.matched),
-                None => cands.push((binding, m.matched, fresh)),
+                None => cands.push((binding, m.matched, fresh, readable)),
             }
         }
-        let mut best: Option<(f64, usize, Resolved)> = None;
+        let mut best: Option<(f64, usize, Resolved, bool)> = None;
         let mut tied = false;
-        for (binding, matched, fresh) in cands {
+        for (binding, matched, fresh, readable) in cands {
             let f = fields(binding);
             // Off its binding: a second name for one identity ranks on its own.
             let rank = f.lex_rank;
             let better = match &best {
                 None => true,
-                Some((r, n, _)) => rank > *r || (rank == *r && matched > *n),
+                Some((r, n, _, _)) => rank > *r || (rank == *r && matched > *n),
             };
             if better {
                 // SAFETY: `binding` is a binding dyad from the store.
                 let identity = unsafe { f.names(binding) };
                 let r = Resolved { fresh, matched, binding, identity, scope: f.scope };
-                best = Some((rank, matched, r));
+                best = Some((rank, matched, r, readable));
                 tied = false;
-            } else if matches!(&best, Some((r, n, _)) if rank == *r && matched == *n) {
+            } else if matches!(&best, Some((r, n, _, _)) if rank == *r && matched == *n) {
                 tied = true;
             }
         }
         match best {
             Some(_) if tied => Err(ResolveError::Tied),
-            Some((_, _, r)) => Ok(r),
+            Some((_, _, r, false)) if include_fresh => {
+                Ok(Resolved { fresh: true, identity: std::ptr::null_mut(), ..r })
+            }
+            Some((_, matched, _, false)) => Err(ResolveError::Unbuilt(text[..matched].to_string())),
+            Some((_, _, r, true)) => Ok(r),
             None => Err(why_none.unwrap_or_else(|| ResolveError::Unknown(unknown_spelling(text)))),
         }
     }
@@ -519,17 +605,35 @@ impl ScopeStack {
         self.pending.push(Pending { binding, endpoint: Endpoint::Start });
     }
 
-    /// A use at `at` read `spelling` from a declaration of `scope`: every open scope inside that
-    /// one notes it, since a declaration of the spelling there, below the use, would be what the
-    /// use reads: stand-in for #356.
-    pub fn note_read(&mut self, spelling: &str, scope: DyadPtr, at: usize) {
-        let Some(from) = self.position(scope) else { return };
+    /// A use at `at`, written `written`, read `binding`: every open scope inside the one that
+    /// declares it notes the spelling, since a declaration of it there, below the use, would be
+    /// what the use reads: stand-in for #356. A use written with dots keeps no record, since a
+    /// declaration of the same record there may be one more for its dots to skip.
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store.
+    pub unsafe fn note_read(&mut self, written: &str, binding: DyadPtr, at: usize) {
+        // SAFETY: the caller hands a binding dyad from the store.
+        let Some(from) = self.position(unsafe { Binding::read(binding) }.scope) else { return };
+        let spelling = written.trim_start_matches('.');
+        let record = if spelling.len() == written.len() {
+            // SAFETY: as above.
+            unsafe { Binding::origin_of(binding) }
+        } else {
+            std::ptr::null_mut()
+        };
         for &inside in &self.open[from + 1..] {
             let reads = self.read_outward.entry(inside).or_default();
             match reads.get_mut(spelling) {
-                Some((first, elsewhere)) => *elsewhere |= *first != at,
+                Some(read) => {
+                    read.elsewhere |= read.first != at;
+                    if read.record != record {
+                        read.record = std::ptr::null_mut();
+                    }
+                }
                 None => {
-                    reads.insert(spelling.to_string(), (at, false));
+                    let read = OutwardRead { first: at, elsewhere: false, record };
+                    reads.insert(spelling.to_string(), read);
                 }
             }
         }
@@ -538,7 +642,9 @@ impl ScopeStack {
     /// Whether a declaration of `name` into `scope`, written at `at`, stands below a use in that
     /// scope that read the spelling further out, none of `siblings`, the scopes it is checked
     /// against as one, declaring it already: the seed sees a name only below its declaration, so
-    /// the use would change what it reads: stand-in for #356.
+    /// the use would change what it reads: stand-in for #356. A declaration of the record every
+    /// such use read, each written without a dot, gives them the same value; only the scope and
+    /// the line its copy holds are its own.
     ///
     /// # Safety
     /// `binding` must be a binding dyad from the store.
@@ -551,18 +657,21 @@ impl ScopeStack {
         siblings: &[DyadPtr],
         at: usize,
     ) -> bool {
-        let Some(&(first, elsewhere)) = self.read_outward.get(&scope).and_then(|r| r.get(name))
-        else {
+        let Some(&read) = self.read_outward.get(&scope).and_then(|r| r.get(name)) else {
             return false;
         };
         // SAFETY: the caller hands a binding dyad from the store.
+        if unsafe { Binding::origin_of(binding) } == read.record {
+            return false;
+        }
+        // SAFETY: as above.
         let key = unsafe { Binding::read(binding) }.key(name);
         // SAFETY: every pointer the trie stores is a binding dyad from the store.
         let scope_of = |r: DyadPtr| unsafe { Binding::read(r) }.scope;
         let declared = trie
             .bindings_for_key(&key)
             .is_some_and(|b| b.iter().any(|&r| siblings.contains(&scope_of(r))));
-        (first != at || elsewhere) && !declared
+        (read.first != at || read.elsewhere) && !declared
     }
 
     /// The live binding of one of `scopes` that a declaration of `name`, keyed as `binding`'s
@@ -620,22 +729,28 @@ impl ScopeStack {
         self.journal.len()
     }
 
-    /// The names of scopes still open that a `move` or `free` ended since `mark` are live again,
-    /// as rollback leaves them, and stay in the journal and the pending endpoints: the next arm
-    /// of an `if` starts from the names as they stood when the `if` began (›A binding is live
-    /// while its scope is open and it is not dead; it carries a range‹ [[R337]]). Returns each
-    /// such name once, with the node that ended it.
+    /// The names of scopes still open, and the names `file_name` says a file declares, that a
+    /// `move` or `free` ended since `mark` are live again, as rollback leaves them, and stay in
+    /// the journal and the pending endpoints: the next arm of an `if` starts from the names as
+    /// they stood when the `if` began (›A binding is live while its scope is open and it is not
+    /// dead; it carries a range‹ [[R337]]). Returns each such name once, with the node that ended
+    /// it.
     ///
     /// # Safety
     /// Every journalled binding must be a binding dyad from the store.
-    pub unsafe fn undo_ends(&mut self, mark: usize) -> Vec<(DyadPtr, DyadPtr)> {
+    pub unsafe fn undo_ends(
+        &mut self,
+        mark: usize,
+        file_name: impl Fn(DyadPtr) -> bool,
+    ) -> Vec<(DyadPtr, DyadPtr)> {
         let mut undone: Vec<(DyadPtr, DyadPtr)> = Vec::new();
         for act in self.journal[mark..].iter().rev() {
             let &Journal::Ended { binding, prev_end } = act else {
                 continue;
             };
+            // A file's name outlives the scope its copy stands in: stand-in for #692.
             // SAFETY: the caller's contract.
-            if !self.is_open(unsafe { Binding::read(binding).scope }) {
+            if !self.is_open(unsafe { Binding::read(binding).scope }) && !file_name(binding) {
                 continue;
             }
             // SAFETY: as above.
@@ -645,27 +760,6 @@ impl ScopeStack {
             }
         }
         undone
-    }
-
-    /// `binding`, which a `move` or `free` ended since `mark`, is live as if nothing had ended it:
-    /// its end goes back to what it was at `mark`, and its journal entries since then and its
-    /// pending end go, so neither a line's close nor an enclosing `if` ends it again.
-    ///
-    /// # Safety
-    /// `binding` must be a binding dyad from the store.
-    pub unsafe fn spare(&mut self, mark: usize, binding: DyadPtr) {
-        let mut at = self.journal.len();
-        while at > mark {
-            at -= 1;
-            if let Journal::Ended { binding: ended, prev_end } = self.journal[at] {
-                if ended == binding {
-                    // SAFETY: the caller's contract.
-                    unsafe { Binding::replace_end(binding, prev_end) };
-                    self.journal.remove(at);
-                }
-            }
-        }
-        self.pending.retain(|p| p.binding != binding || p.endpoint != Endpoint::End);
     }
 
     /// Every endpoint pending for `scope` now points at `item`, the line as a

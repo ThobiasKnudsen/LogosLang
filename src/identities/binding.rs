@@ -69,6 +69,10 @@ pub struct Binding {
     pub unread: bool,
     /// Its line gives its type when it runs, and a write converts into that type.
     pub typed_at_run: bool,
+    /// Its `:=`, field line or parameter line is building its value, and no `fn` or `type (…)`
+    /// literal has pointed it at its node yet: no read may take it (›Every name of a scope is
+    /// seen from anywhere in it; written order counts in four cases only‹ [[R372]]).
+    pub building: bool,
     /// The binding site made the name the owner of the node it holds (›Holding is decided at
     /// the binding site, parameters included‹ [[R61]]).
     pub holds: bool,
@@ -105,6 +109,7 @@ impl Binding {
             pattern: false,
             unread: false,
             typed_at_run: false,
+            building: false,
             holds: false,
             receiver: false,
         }
@@ -191,14 +196,6 @@ impl Binding {
         let f = Self::shared(dyad);
         (*f).frame = ty;
         (*f).offset = offset;
-    }
-
-    /// A field of each value of `ty` whose byte its `offset` gate holds, not the binding.
-    ///
-    /// # Safety
-    /// As `Binding::read`; `ty` a type node.
-    pub unsafe fn set_field_frame(dyad: DyadPtr, ty: DyadPtr) {
-        (*Self::shared(dyad)).frame = ty;
     }
 
     /// Store `rec` and return its dyad, the value every trie entry is and every use of the name
@@ -369,6 +366,12 @@ impl Binding {
 
     /// # Safety
     /// As `Binding::read`.
+    pub unsafe fn set_building(dyad: DyadPtr, building: bool) {
+        (*Self::shared(dyad)).building = building;
+    }
+
+    /// # Safety
+    /// As `Binding::read`.
     pub unsafe fn set_holds(dyad: DyadPtr) {
         (*Self::shared(dyad)).holds = true;
     }
@@ -442,9 +445,28 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
     }
 }
 
+/// Whether `p` is a name whose line gives its type when it runs, so a write into it converts
+/// into that type (›A type known only when the program runs still works; what needs it is parsed
+/// when its line runs‹ [[R377]]).
+///
+/// # Safety
+/// `p` must be null or a valid dyad from the store.
+pub unsafe fn typed_at_run(types: &Core, p: DyadPtr) -> bool {
+    !p.is_null() && dyad::ty(p) == types.binding_ && Binding::read(p).typed_at_run
+}
+
+/// Whether `p` is a name still building its value, which no read may take yet
+/// ([`Binding::building`]).
+///
+/// # Safety
+/// `p` must be null or a valid dyad from the store.
+pub unsafe fn building(types: &Core, p: DyadPtr) -> bool {
+    !p.is_null() && dyad::ty(p) == types.binding_ && Binding::read(p).building
+}
+
 /// Give the `binding` type its layout and spelling at the end of the build: its fields
 /// wait for `dyad`, `@`, and `array` to exist. Each is read from outside, so each is `pub`,
-/// its type a gate node of the gate mint `pub_mint`.
+/// its type a relation node holding `pub_gates`.
 pub(super) fn register_type(
     cx: &mut Cx,
     scope_ty: DyadPtr,
@@ -452,7 +474,7 @@ pub(super) fn register_type(
     dyad_ty: DyadPtr,
     f64_ty: DyadPtr,
     u64_ty: DyadPtr,
-    pub_mint: DyadPtr,
+    pub_gates: super::gate::Gates,
 ) {
     let binding_ = cx.binding_;
     let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut());
@@ -472,8 +494,8 @@ pub(super) fn register_type(
         ("offset", u64_ty),
     ];
     for (i, (name, ty)) in typed.into_iter().enumerate() {
-        // SAFETY: `pub_mint` is a gate mint and `ty` a type node.
-        let gated = unsafe { super::gate::early_over(cx.store, pub_mint, ty) };
+        // SAFETY: `pub_gates` is what `gate::early_gates` gave, and `ty` a type node.
+        let gated = unsafe { super::gate::early_over(cx.store, pub_gates, ty) };
         let field = super::hole::build(cx.store, cx.unknown, gated, std::ptr::null_mut());
         let binding = cx.declare_in(scope, name, field);
         // SAFETY: `binding` was just minted by `declare_in`; `binding_` is the type node.

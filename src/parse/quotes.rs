@@ -72,6 +72,39 @@ impl Imports {
             _ => None,
         })
     }
+
+    /// Whether `scope` is a file's section, whose names live for the run: one a `logos` or an
+    /// `import` loaded, or one the start read a carried file into.
+    pub(super) fn is_file_section(&self, types: &crate::Core, scope: DyadPtr) -> bool {
+        self.sections.contains(&scope) || crate::identities::carried::is_section(types, scope)
+    }
+
+    /// Whether `binding` is a name a file declares, whose place the file keeps for the run,
+    /// whatever scope an `import` set its copy in.
+    pub(super) fn is_file_name(&self, types: &crate::Core, binding: DyadPtr) -> bool {
+        // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin.
+        !binding.is_null()
+            && self
+                .is_file_section(types, unsafe { Binding::read(Binding::origin_of(binding)) }.scope)
+    }
+}
+
+/// Each name the lines of a file read into `section` declared, its spelling and its binding there,
+/// in declaration order.
+///
+/// # Safety
+/// `section` must be the scope node a file's lines landed in.
+pub(crate) unsafe fn declared_names(types: &Core, section: DyadPtr) -> Vec<(String, DyadPtr)> {
+    // SAFETY: as this function's; a declare line holds the binding it declared.
+    unsafe {
+        crate::identities::scope::exprs_of(section)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|&&line| dyad::ty(line) == types.declare_)
+            .map(|&line| crate::identities::declare::binding_of(line))
+            .map(|binding| (Binding::spelling(binding), binding))
+            .collect()
+    }
 }
 
 /// A file a `file «…»` reached: its node, the path as written and where it is on this computer.
@@ -164,10 +197,7 @@ impl<'a> Parser<'a> {
         }
         let (file, section) = self.read_logos_after(tape)?;
         let names = self.imports.names_of(section).expect("a loaded section").to_vec();
-        // SAFETY: each name is a binding dyad the file's pass built.
-        let pubs: Vec<_> =
-            names.into_iter().filter(|&(_, b)| unsafe { self.read_gate(b) }.is_ok()).collect();
-        self.publish(&pubs)?;
+        self.publish_pubs(&names)?;
         let types = self.types;
         let node = self.rt.store.alloc_words(types.import_, &[file.node, types.ops.import_]);
         tape.place(node);
@@ -281,6 +311,7 @@ impl<'a> Parser<'a> {
         }
         let parts = self.interpolated_quote("print")?;
         let node = crate::identities::print::build(self.rt.store, self.types, &parts);
+        self.note_effect();
         tape.place(node);
         Ok(Constructed::Placed)
     }
@@ -327,7 +358,7 @@ impl<'a> Parser<'a> {
             }
             // SAFETY: as above, and not null.
             let name = unsafe { Binding::spelling(lexed) };
-            if self.consume_token(self.types.declare_tok) {
+            if self.consume_token(self.types.declare_) {
                 return self.declare_category(tape, &name, word);
             }
             self.cx.pos = word;
@@ -340,13 +371,13 @@ impl<'a> Parser<'a> {
             self.cx.pos = word;
             return Err(ParseError::ErrorNeedsCategory);
         }
-        if self.consume_token(self.types.declare_tok) {
+        if self.consume_token(self.types.declare_) {
             self.cx.pos = word;
             return Err(ParseError::ErrorNeedsCategory);
         }
         if let Some((at, len)) = self.lex_spelling() {
             let name = format!("error.{}", &self.cx.source[at..at + len]);
-            let declares = self.consume_token(self.types.declare_tok);
+            let declares = self.consume_token(self.types.declare_);
             if declares || self.quote_follows() {
                 // One word: a path written apart is no name the lex could read.
                 if at != end + 1 {
@@ -674,7 +705,7 @@ impl<'a> Parser<'a> {
             // SAFETY: as above.
             let prose =
                 |&e: &DyadPtr| unsafe { crate::identities::numtype::is_comment_type(dyad::ty(e)) };
-            (!lines.iter().all(prose)).then_some(value.dyad)
+            (!lines.iter().all(prose)).then_some(value.value(self.types))
         });
         (self.cx.cuts, self.cx.cuts_end) = (cuts, cuts_end);
         self.cx.source = whole;
@@ -739,6 +770,13 @@ impl<'a> Parser<'a> {
         // SAFETY: `node` is the `file` node `reach_file` built.
         let text = std::str::from_utf8(unsafe { crate::identities::file::bytes(*node) })
             .map_err(|_| ParseError::FileRead(format!("{path}: it is not UTF-8 text")))?;
+        if let Some((section, text)) = crate::identities::carried::section_of(self.types, text) {
+            // SAFETY: the start read the carried file's lines into `section`.
+            let names = unsafe { declared_names(self.types, section) };
+            let loaded = ImportState::Loaded { section, names, text };
+            self.imports.entries.insert(canon.clone(), loaded);
+            return Ok(section);
+        }
         // Sources are process-lived: every span and every later report
         // indexes into its file's text.
         let text: &'static str = Box::leak(text.to_owned().into_boxed_str());
@@ -809,30 +847,28 @@ impl<'a> Parser<'a> {
         let message = |e: ParseError| crate::report::parse_message(&e);
         self.read_lines(LinesEnd::TextEnd).map_err(message)?;
         self.drain().map_err(message)?;
-        let types = self.types;
-        // SAFETY: `section` is the file's scope node, its lines nodes from the store; a declare
-        // line holds the binding it declared.
-        let names = unsafe {
-            crate::identities::scope::exprs_of(section)
-                .unwrap_or(&[])
-                .iter()
-                .filter(|&&line| dyad::ty(line) == types.declare_)
-                .map(|&line| crate::identities::declare::binding_of(line))
-                .map(|binding| (Binding::spelling(binding), binding))
-                .collect()
-        };
-        Ok(names)
+        // SAFETY: `section` is the file's scope node, its lines read above.
+        Ok(unsafe { declared_names(self.types, section) })
     }
 
-    /// Pub-only exposure, the ordinary visibility rule: a collision with a name live in the
-    /// importer's scope is the ordinary redeclaration error. Idempotent where an open scope already
-    /// holds the name, or a live name for the same identity. The importer's name is a copy of
-    /// the file's binding record in the importer's scope that holds only its scope and line, so
-    /// an end or a `lex_rank` written anywhere is the name's everywhere
-    /// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+    /// Sets where the parse stands each of `names`, a file's, that the gate read lets through: its
+    /// `pub` names (›`file «path»` and `url «address»` reach a file; `import` sets its `pub` names
+    /// where it stands‹ [[R375]]).
+    pub(crate) fn publish_pubs(&mut self, names: &[(String, DyadPtr)]) -> Result<(), ParseError> {
+        // SAFETY: each name is a binding dyad a file's pass built.
+        let pubs: Vec<_> =
+            names.iter().filter(|(_, b)| unsafe { self.read_gate(*b) }.is_ok()).cloned().collect();
+        self.publish(&pubs)
+    }
+
+    /// Sets each of `pubs` where the parse stands, as a copy of the file's binding record that holds
+    /// only its scope and line, so an end or a `lex_rank` written anywhere is the name's everywhere;
+    /// one that [`Self::declaring_scopes`] hold already, or a live name for the same identity, is
+    /// not set again (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
     pub(crate) fn publish(&mut self, pubs: &[(String, DyadPtr)]) -> Result<(), ParseError> {
         // A collision is the import's: reported where the import stands.
         let at = self.cx.pos;
+        let here = self.declaring_scopes();
         for (name, exported) in pubs {
             // SAFETY: `exported` is a binding dyad the file's pass built, and every binding the
             // trie or the scopes hand back is one from the store.
@@ -841,8 +877,7 @@ impl<'a> Parser<'a> {
                 let key = Binding::read(*exported).key(name);
                 let held = self.trie.bindings_for_key(&key).is_some_and(|bindings| {
                     bindings.iter().any(|&r| {
-                        self.cx.scopes.is_open(Binding::read(r).scope)
-                            && Binding::origin_of(r) == origin
+                        here.contains(&Binding::read(r).scope) && Binding::origin_of(r) == origin
                     })
                 });
                 let names = |r: DyadPtr| Binding::read(r).names(r);
@@ -850,7 +885,7 @@ impl<'a> Parser<'a> {
                 held || self
                     .cx
                     .scopes
-                    .live_in(self.trie, name, *exported, &self.cx.scopes.open)
+                    .live_in(self.trie, name, *exported, &here)
                     .ok()
                     .flatten()
                     .is_some_and(|r| names(r) == identity)

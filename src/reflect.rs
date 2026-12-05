@@ -63,7 +63,7 @@ pub enum Shape {
         fields: Vec<DyadPtr>,
         size_bytes: u64,
     },
-    /// An array of `dyad@` behind the node's `[len, data]` value.
+    /// An array of `dyad@`, read through identities/array.rs.
     Array {
         /// The elements, in order.
         items: Vec<DyadPtr>,
@@ -170,7 +170,7 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
     }
     if meta::is_record_type(logos) {
         return Shape::Instance {
-            fields: instance::field_offsets(types, logos).collect(),
+            fields: instance::field_offsets(logos).collect(),
             size: meta::record_size_of(logos) as usize,
         };
     }
@@ -359,7 +359,9 @@ mod tests {
             ("mut", prec::ONE_RANK, true),
             ("own", prec::ONE_RANK, true),
             ("alloc", prec::ONE_RANK, true),
-            ("bool", prec::INERT, false),
+            ("bool", prec::ONE_RANK, true),
+            ("string", prec::ONE_RANK, true),
+            ("direction", prec::ONE_RANK, true),
             ("void", prec::INERT, false),
         ];
         for &(spelling, parse_rank, has_ctor) in cases {
@@ -468,6 +470,26 @@ mod tests {
     }
 
     #[test]
+    fn the_effect_slot_marks_a_body_whose_run_a_caller_sees() {
+        let (_store, core, roots) = parse_all(&[
+            "n := mut i32 0",
+            "p := fn () -> i32 ( print «p», 1 )",
+            "fn () -> i32 ( y := mut i32 0, y = 2, y )",
+            "fn () -> i32 ( 2 + 1 )",
+            "fn () -> i32 ( n = 1, 1 )",
+            "fn () -> i32 ( print «x», 1 )",
+            "fn () -> i32 ( p() )",
+            "fn (a := dyad ?) -> i32 ( n = a, 1 )",
+            "fn (a := dyad ?) -> i32 ( y := mut i32 0, y = a, y )",
+        ]);
+        // SAFETY: each root from the third is the fn value just parsed.
+        let effects: Vec<u64> =
+            roots[2..].iter().map(|&f| unsafe { crate::parse::fn_effect(&core, f) }).collect();
+        let (runs, unseen) = (crate::parse::EFFECT_RUNS, crate::parse::EFFECT_UNSEEN);
+        assert_eq!(effects, [0, 0, runs, runs, runs, unseen, unseen]);
+    }
+
+    #[test]
     fn a_node_box_describes_as_a_container() {
         let (_store, core, roots) = parse_all(&["a := type ?", "d := dyad ?", "x := i32 5"]);
         let types = &core;
@@ -555,7 +577,7 @@ mod tests {
             assert_eq!(meta::kind_of(core.scope), Some(meta::TUPLE_TAG));
             assert_eq!(meta::kind_of(core.array_), Some(meta::ARRAY_TAG));
             assert_eq!(meta::kind_of(core.fn_type), Some(meta::TUPLE_TAG));
-            assert_eq!(meta::arity_of(core.fn_type), crate::parse::FN_SLOTS);
+            assert_eq!(meta::arity_of(core.fn_type), crate::parse::FN_FIELDS.len());
         }
     }
 
@@ -636,7 +658,7 @@ mod tests {
             // As C lays out an `i32` then an `i64`: `b` at its alignment, byte 8.
             assert_eq!(size_bytes, 16);
             let offsets: Vec<usize> =
-                instance::field_offsets(types, slots[1].node).map(|(_, at)| at).collect();
+                instance::field_offsets(slots[1].node).map(|(_, at)| at).collect();
             assert_eq!(offsets, [0, 8]);
 
             let Shape::Tuple { slots } = describe(types, roots[2]) else {

@@ -66,7 +66,8 @@ pub enum RunError {
     NoThis,
     /// A parse read or wrote a field of `tape[0]` while the cell still held the type.
     FieldBeforeStamp,
-    /// `tape[0].type = T` with a `T` that gave no type whose values are nodes when the parse ran.
+    /// `tape[0].type = T` with a `T` whose new node is not said: no type, or a type other than
+    /// `type` whose values are not nodes.
     StampNotANodeType,
     /// A parse read or wrote a field the type it stamped as it ran does not have.
     NoFieldNamed(Box<String>),
@@ -516,6 +517,9 @@ pub(crate) struct Host {
     /// the one node they give standing at `from`.
     pub(crate) construct_tape:
         unsafe fn(*mut (), *mut crate::parse::ParsingTape, isize, isize) -> Result<(), RunError>,
+    /// The place in `type_mint` a type body a Logos parse is handed reaches by its contents from a
+    /// place the parse gives; stand-in for #668.
+    pub(crate) contents_key: unsafe fn(*mut (), u64, DyadPtr) -> Result<u64, RunError>,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -781,6 +785,19 @@ impl<'a> Runtime<'a> {
         // set by `hosting` for exactly this call; nothing reads the runtime through
         // `self` until the parser hands it back.
         (host.mint)(host.parser, node)
+    }
+
+    /// The place in `type_mint` the type body `body` reaches from the place `at`, read by the
+    /// parser running the pass.
+    ///
+    /// # Safety
+    /// `at` must be a place `type_mint` gave, and `body` a dyad from the store.
+    pub(crate) unsafe fn contents_key(&mut self, at: u64, body: DyadPtr) -> Result<u64, RunError> {
+        let Some(host) = self.lexer.and_then(|l| l.host) else {
+            return Err(RunError::NoParser);
+        };
+        // SAFETY: as `mint_held`.
+        (host.contents_key)(host.parser, at, body)
     }
 
     /// Parse `node`, a line that waits for the run, through the parser running the pass.

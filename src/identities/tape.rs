@@ -32,6 +32,8 @@ pub struct TapeIds {
     pub slot_leaf: DyadPtr,
     pub write: DyadPtr,
     pub write_leaf: DyadPtr,
+    /// The leaf of a write of `dyad (type X)` ([`crate::parse::Cell::as_value`]).
+    pub write_value_leaf: DyadPtr,
     /// `tape[0].type = T` for a `T` the parse gets as it runs: `[tape, k, type, op]`, a new
     /// node of that type placed in the cell, the node the parse builds from there.
     pub stamp: DyadPtr,
@@ -107,7 +109,7 @@ pub(super) fn register(
     scope_ty: DyadPtr,
     array_ty: DyadPtr,
     void_ty: DyadPtr,
-    pub_mint: DyadPtr,
+    pub_gates: super::gate::Gates,
 ) -> TapeIds {
     let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut());
     // SAFETY: `void_ty` is the type node `Core::build` minted.
@@ -148,6 +150,8 @@ pub(super) fn register(
     };
     let (slot, slot_leaf) = read(cx, &["tape", "k"], run_slot);
     let (write, write_leaf) = op(cx, &["tape", "k", "cell", "op"], run_write);
+    let write_value_leaf =
+        callable::mint_native(cx.store, cs.callable, run_write_value, cs.seed_native);
     let (stamp, stamp_leaf) = op(cx, &["tape", "k", "type", "op"], run_stamp);
     let (is_constructed, is_constructed_leaf) = read(cx, &["tape", "k"], run_is_constructed);
     let (flag_write, flag_write_leaf) = op(cx, &["tape", "k", "flag", "op"], run_flag_write);
@@ -185,8 +189,8 @@ pub(super) fn register(
         ("recenter", recenter),
         ("construct", construct),
     ] {
-        // SAFETY: `pub_mint` is a gate mint and `id` an identity just built.
-        let gated = unsafe { super::gate::over_node(cx.store, pub_mint, id) };
+        // SAFETY: `pub_gates` is `pub` alone and `id` an identity just built.
+        let gated = unsafe { super::gate::over_node(cx.store, pub_gates, id) };
         cx.declare_in(scope, name, gated);
     }
     TapeIds {
@@ -195,6 +199,7 @@ pub(super) fn register(
         slot_leaf,
         write,
         write_leaf,
+        write_value_leaf,
         stamp,
         stamp_leaf,
         is_constructed,
@@ -323,7 +328,8 @@ pub(crate) unsafe fn build_slot(
     Ok(node(store, types.tape.slot, types.tape.slot_leaf, &[recv, k], output))
 }
 
-/// The cell takes the node placing makes of `cell` when the write runs.
+/// The cell takes the node placing makes of `cell` when the write runs; where `as_value`, the
+/// parse wrote `dyad (type X)`, and the line holds X as a value.
 ///
 /// # Safety
 /// `slot` must be a slot node from `build_slot`.
@@ -332,11 +338,13 @@ pub(crate) unsafe fn build_write(
     types: &Core,
     slot: DyadPtr,
     cell: DyadPtr,
+    as_value: bool,
 ) -> DyadPtr {
     let ops = dyad::value(slot) as *const DyadPtr;
     let (recv, k) = (*ops, *ops.add(1));
     let cell = super::place::build(store, types, cell);
-    act(store, types.tape.write, types.tape.write_leaf, &[recv, k, cell])
+    let leaf = if as_value { types.tape.write_value_leaf } else { types.tape.write_leaf };
+    act(store, types.tape.write, leaf, &[recv, k, cell])
 }
 
 /// The cell takes a new node of the type `ty` gives when the stamp runs.
@@ -611,7 +619,7 @@ fn run_cell_identity(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let cell = read_cell(rt, dyad::value(node) as *const DyadPtr)?;
-        Ok(rt.through(cell.dyad) as i64)
+        Ok(rt.through(cell.node()) as i64)
     }
 }
 
@@ -753,18 +761,31 @@ fn run_slot(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let (tape, k) = tape_at(rt, dyad::value(node) as *const DyadPtr)?;
         let taken = rt.read_on_tape(tape, k, TapeRead::Cell)?;
-        Ok(taken.unwrap_or_else(|| cell_on(rt, tape, k).dyad) as i64)
+        Ok(taken.unwrap_or_else(|| cell_on(rt, tape, k).node()) as i64)
     }
 }
 
-/// The pointer replaced and nothing more; the flag is the constructor's line.
 fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    write(rt, node, false)
+}
+
+/// `tape[k] = dyad (type X)`: the cell holds X as a value, as the stamp's new node of `type` is
+/// one (›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
+/// refused‹ [[R103]]).
+fn run_write_value(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    write(rt, node, true)
+}
+
+/// The pointer replaced and nothing more, the cell holding a type as a value where it did or
+/// `as_value` says so; the flag is the constructor's line.
+fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let dyad = rt.run(*ops.add(2))? as DyadPtr;
-        if !(*tape).set_dyad(k, dyad) {
+        let held = as_value || (*tape).in_reach(k).is_some_and(|c| c.type_value);
+        if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);
         }
         rt.stamp(dyad);
@@ -772,20 +793,21 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// Only a type whose values are nodes has slots for the parse to fill; a plain record's value
-/// is its bytes.
+/// The cell takes the new node `this::fresh_node` makes of the type, a value of it, so a new node
+/// of `type` is a type held as a value (›`?` is one value, the unknown; `key := T` declares
+/// without a value, and `key := T ?` is refused‹ [[R103]]).
 fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a stamp node from `build_stamp`; its type operand gives a type node or
-    // null, and `is_record_type` admits only a record type to `empty_node`.
+    // null.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let ty = rt.run(*ops.add(2))? as DyadPtr;
-        if ty.is_null() || !meta::is_record_type(ty) || super::this::is_plain(rt.types(), ty) {
+        let types: *const Core = rt.types();
+        let Some(fresh) = super::this::fresh_node(rt.store(), &*types, ty) else {
             return Err(RunError::StampNotANodeType);
-        }
-        let fresh = super::this::empty_node(rt.store(), ty);
-        if !(*tape).set_dyad(k, fresh) {
+        };
+        if !(*tape).set_dyad(k, fresh, dyad::ty(fresh) == (*types).type_) {
             return Err(RunError::OffTape);
         }
         rt.restamp(fresh);
@@ -855,7 +877,7 @@ fn run_remove(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         }
         // A bracket taken off the tape never runs, so its lines are no scope's.
         if let Some(cell) = (*tape).remove(k) {
-            rt.note_lines_read(cell.dyad);
+            rt.note_lines_read(cell.node());
         }
         Ok(0)
     }
@@ -900,7 +922,7 @@ unsafe fn slot_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, Ru
         return Ok(rt.through(held));
     }
     let cell = read_cell(rt, ops)?;
-    Ok(rt.through(cell.dyad))
+    Ok(rt.through(cell.node()))
 }
 
 /// The identity's name, never the appearance's text (that is `t.spelling[k]`); a cell
@@ -959,7 +981,7 @@ pub(crate) fn run_line_type(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunE
             };
             match rt.read_on_tape(tape, k, read)? {
                 Some(operand) => operand,
-                None => crate::binding::through(rt.types(), cell_on(rt, tape, k).dyad),
+                None => crate::binding::through(rt.types(), cell_on(rt, tape, k).node()),
             }
         } else {
             line_of_type_read(rt, node)?
@@ -1039,11 +1061,22 @@ pub(crate) unsafe fn type_read_key(types: &Core, read: DyadPtr) -> Option<(DyadP
     cell_key(types, read)
 }
 
+/// The value the cell or line a read names holds: a bracket of one line holds its line's (›A
+/// scope's value is what it evaluates to, and `return` is an optional early exit from the
+/// enclosing function‹ [[R207]]).
+///
+/// # Safety
+/// As [`read_target`].
+unsafe fn value_target(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, RunError> {
+    let read = read_target(rt, ops)?;
+    Ok(super::scope::value_node(rt.types(), read))
+}
+
 /// Checked again here: a tape edited between the check and this read may hold another cell.
 fn run_cell_value(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
-        let cell = read_target(rt, dyad::value(node) as *const DyadPtr)?;
+        let cell = value_target(rt, dyad::value(node) as *const DyadPtr)?;
         // A gated type, `mut i32`, is a type (›Gates are type nodes: `x := mut i32 5`; the record
         // holds no gates‹ [[R381]]).
         if dyad::ty(super::gate::under(cell)) == rt.types().type_ {
@@ -1109,7 +1142,7 @@ fn run_cell_number(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let cell = read_target(rt, ops)?;
+        let cell = value_target(rt, ops)?;
         constant_value(rt.types(), cell, *ops.add(3))
     }
 }
@@ -1133,7 +1166,7 @@ fn run_cell_node(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let cell = read_target(rt, ops)?;
+        let cell = value_target(rt, ops)?;
         let ty = *ops.add(3);
         if super::node_output(rt.types(), cell) != Some(ty) {
             return Err(RunError::CellNotANode);
@@ -1182,7 +1215,7 @@ fn run_cell_into(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let mut line = read_target(rt, ops)?;
+        let mut line = value_target(rt, ops)?;
         let ty = *ops.add(3);
         if !super::meta::is_node_valued(ty, rt.types().fn_type) {
             if let Some((from, carry)) = made_value(rt.types(), line, ty) {

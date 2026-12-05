@@ -209,6 +209,19 @@ pub(crate) unsafe fn empty_node(store: &mut Store, ty: DyadPtr) -> DyadPtr {
     store.alloc_words(ty, &slots)
 }
 
+/// The new node `tape[0].type = T` makes of `ty`, for the parse to fill (›A type body describes
+/// one level‹ [[R222]]): [`empty_node`] for a type whose values are nodes, a type with nothing in
+/// it for `type`; `None` for any other type: stand-in for #626.
+///
+/// # Safety
+/// `ty` must be null or a valid dyad from the store.
+pub(crate) unsafe fn fresh_node(store: &mut Store, types: &Core, ty: DyadPtr) -> Option<DyadPtr> {
+    if meta::is_record_type(ty) && !is_plain(types, ty) {
+        return Some(empty_node(store, ty));
+    }
+    (ty == types.type_).then(|| super::type_mod::empty(store, types))
+}
+
 /// Whether a field of `ty` holds a node itself, a `type`, a `dyad` or text, as its value.
 ///
 /// # Safety
@@ -519,11 +532,15 @@ pub(crate) unsafe fn build_named_write(
 }
 
 /// The index among `ty`'s fields of the one spelled `name` and its binding, resolved in the
-/// type's own scope as a parse's field is resolved where the type is known.
+/// type's own scope as a parse's field is resolved where the type is known; a type with no
+/// record of fields, such as `type`, has none.
 ///
 /// # Safety
-/// `ty` must be a record type from the store.
+/// `ty` must be a valid dyad from the store.
 unsafe fn field_named(rt: &Runtime, ty: DyadPtr, name: &str) -> Option<(usize, DyadPtr)> {
+    if !meta::is_record_type(ty) {
+        return None;
+    }
     let mut scope = crate::parse::ScopeStack::new();
     scope.push(meta::record_scope_of(ty));
     let found = scope.resolve(rt.index()?, name).ok().filter(|r| r.matched == name.len())?;
@@ -531,21 +548,32 @@ unsafe fn field_named(rt: &Runtime, ty: DyadPtr, name: &str) -> Option<(usize, D
     Some((fields.iter().position(|&f| f == found.identity)?, found.binding))
 }
 
-/// The slot of the field a named read or write reaches, with the field's declared type; only the
-/// node the parse is building has its fields reached so.
+/// Where a named read or write reaches the node the parse is building.
+enum Named {
+    /// The slot of a field of its type, with the field's index and declared type.
+    Slot(*mut DyadPtr, usize, DyadPtr),
+    /// A field of `type` in the record of a new type, the node `tape[0].type = type` made: the
+    /// type, what the field holds and where it lies there.
+    OfType(DyadPtr, meta::TypeField, usize),
+}
+
+/// The field a named read or write reaches, with the field's declared type; only the node the
+/// parse is building has its fields reached so.
 ///
 /// # Safety
 /// `ops` must be the operands of a node [`build_named`] or [`build_named_write`] built.
-unsafe fn named_slot(
-    rt: &mut Runtime,
-    ops: *const DyadPtr,
-) -> Result<(*mut DyadPtr, usize, DyadPtr), RunError> {
+unsafe fn named_slot(rt: &mut Runtime, ops: *const DyadPtr) -> Result<Named, RunError> {
     let this = rt.run(*ops)? as DyadPtr;
     if this.is_null() || rt.fresh_this() != Some(this) || rt.unstamped(this) {
         return Err(RunError::FieldBeforeStamp);
     }
     let ty = dyad::ty(this);
     let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+    if ty == rt.types().type_ {
+        if let Some((holds, at)) = meta::type_field(name) {
+            return Ok(Named::OfType(this, holds, at));
+        }
+    }
     let Some((k, binding)) = field_named(rt, ty, name) else {
         return Err(RunError::NoFieldNamed(Box::new(name.to_string())));
     };
@@ -554,18 +582,33 @@ unsafe fn named_slot(
         return Err(RunError::Parse(Box::new(e)));
     }
     let field = super::array::items(meta::record_fields_of(ty))[k];
-    Ok(((dyad::value(this) as *mut DyadPtr).add(k), k, super::hole::type_in(field)))
+    Ok(Named::Slot((dyad::value(this) as *mut DyadPtr).add(k), k, super::hole::type_in(field)))
 }
 
 fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a named read from `build_named`.
     unsafe {
-        let (slot, k, _) = named_slot(rt, dyad::value(node) as *const DyadPtr)?;
-        let held = slot.read_unaligned();
-        if held.is_null() {
-            return Err(RunError::UnfilledField(k));
+        match named_slot(rt, dyad::value(node) as *const DyadPtr)? {
+            Named::Slot(slot, k, _) => {
+                let held = slot.read_unaligned();
+                if held.is_null() {
+                    return Err(RunError::UnfilledField(k));
+                }
+                Ok(held as i64)
+            }
+            Named::OfType(t, holds, at) => {
+                let word = meta::type_field_word(t, at);
+                let types: *const Core = rt.types();
+                Ok(match holds {
+                    meta::TypeField::U64 => {
+                        let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
+                        rt.store().alloc_blob(u64_, &word.to_ne_bytes()) as i64
+                    }
+                    meta::TypeField::Node if word == 0 => (*types).unknown as i64,
+                    meta::TypeField::Node => word as i64,
+                })
+            }
         }
-        Ok(held as i64)
     }
 }
 
@@ -574,15 +617,26 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let placed = rt.run(*ops.add(3))? as DyadPtr;
-        let (slot, _, declared) = named_slot(rt, ops)?;
         let types: *const Core = rt.types();
-        let value = if reads_whole(&*types, declared) {
+        let land = |rt: &mut Runtime, declared: DyadPtr| {
             super::land(rt.store(), &*types, placed, declared)
-                .map_err(|e| RunError::Parse(Box::new(e)))?
-        } else {
-            placed
+                .map_err(|e| RunError::Parse(Box::new(e)))
         };
-        slot.write_unaligned(value);
+        match named_slot(rt, ops)? {
+            Named::Slot(slot, _, declared) => {
+                let value =
+                    if reads_whole(&*types, declared) { land(rt, declared)? } else { placed };
+                slot.write_unaligned(value);
+            }
+            // The seed lays a type out and mints it by its own words for these fields, with no
+            // check of a word a parse writes (›Every type is minted by its contents through
+            // `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+            Named::OfType(..) => {
+                let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+                let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
+                return Err(RunError::Parse(Box::new(e)));
+            }
+        }
         Ok(0)
     }
 }
@@ -737,7 +791,7 @@ unsafe fn field_at(
         let k = rt.run(*ops.add(1))?;
         let (index, (field, offset)) = usize::try_from(k)
             .ok()
-            .and_then(|k| Some((k, super::instance::field_offsets(rt.types(), owner).nth(k)?)))
+            .and_then(|k| Some((k, super::instance::field_offsets(owner).nth(k)?)))
             .ok_or(RunError::BadIndex(k))?;
         return Ok(Field::Bytes(bytes.add(offset), super::hole::type_in(field), index));
     }
@@ -1093,7 +1147,7 @@ fn lower_store(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             }
             _ => lower_receiver(lw, this, owner)?,
         };
-        let offset = super::instance::field_byte(lw.types(), binding) as i64;
+        let offset = super::instance::field_byte(binding) as i64;
         super::assign::lower_put(lw, carry, base, offset, taken);
         Ok(lw.const_i32(0))
     }
@@ -1169,7 +1223,7 @@ pub(crate) unsafe fn lower_held_slot(
         let ops = dyad::value(place) as *const DyadPtr;
         let (this, binding, owner) = (*ops, *ops.add(3), *ops.add(5));
         if !binding.is_null() && is_plain(lw.types(), owner) {
-            let offset = super::instance::field_byte(lw.types(), binding) as i64;
+            let offset = super::instance::field_byte(binding) as i64;
             if in_bytes(lw.types(), owner) {
                 let base = lower_receiver(lw, this, owner)?;
                 return Ok(lw.offset_addr(base, offset));

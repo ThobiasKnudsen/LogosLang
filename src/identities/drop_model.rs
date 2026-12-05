@@ -84,7 +84,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             let init = p.take_right(tape)?;
             // The gates a gate word wrote on the value gate the type the pointer points at.
             // SAFETY: `init` is a reduced dyad just parsed.
-            match unsafe { super::gate::value_parts(types, init) } {
+            match unsafe { super::gate::value_parts(init) } {
                 Some((init, gates)) => (gates, Some(init)),
                 None => (super::gate::Gates::NONE, Some(init)),
             }
@@ -96,6 +96,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             p.take(init);
         }
         let node = build_alloc(p.store(), types, count, init, gates)?;
+        p.note_effect();
         // `alloc` gives `@T!` (›There is no bare `error «…»`; `abort «…»` stops the program;
         // `alloc` returns `@T!`‹ [[R145]]).
         // SAFETY: `node` is the `alloc` node just built.
@@ -125,14 +126,15 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             }
             tape.remove(1);
             let types = p.types();
-            // SAFETY: `hole.dyad` is what the signature just read after `own`, from the store.
-            let owned = unsafe { own_result(p.store(), types, hole.dyad) }?;
+            // SAFETY: the hole's value is what the signature just read after `own`, from the store.
+            let owned = unsafe { own_result(p.store(), types, hole.value(types)) }?;
             tape.place(owned);
             return Ok(crate::parse::Constructed::Placed);
         }
         tape.remove(1);
-        own_hole(p, hole.dyad)?;
-        tape.place(hole.dyad);
+        let value = hole.value(p.types());
+        own_hole(p, value)?;
+        tape.place(value);
         tape.at_mut(0).expect("placed above").hole = true;
         Ok(crate::parse::Constructed::Placed)
     });
@@ -826,7 +828,7 @@ unsafe fn end_parts(rt: &mut Runtime, t: DyadPtr, this: i64) -> Result<(), RunEr
         if teardown_of_type(rt.types(), ty) == Teardown::Nothing {
             continue;
         }
-        let at = (this as *mut u8).add(super::instance::field_byte(rt.types(), binding));
+        let at = (this as *mut u8).add(super::instance::field_byte(binding));
         let value = if super::this::in_bytes(rt.types(), ty) {
             at as i64
         } else {
@@ -2156,27 +2158,27 @@ mod tests {
     }
 
     #[test]
-    fn dyad_of_a_type_frees_the_node_each_run_made() {
+    fn a_dyad_frees_the_node_each_run_made() {
         for src in [
-            "d := dyad (i32, 7), 1",
-            "m := i32 3, d := dyad (i32, m), 1",
-            "free (dyad (i32, 7)), 1",
-            "d := dyad (i32, 7), free d, 1",
-            "d := dyad (i32, 7), e := d, 1",
-            "d := mut dyad ?, d = dyad (i32, 7), d = dyad (i64, 8), 1",
-            "for 0..3 ( d := dyad (i32, 2) ), 1",
-            "free (dyad (i32, 7) + 1), 1",
-            "x := dyad (i32, 7) + dyad (i32, 1), 1",
-            "for 0..3 ( x := dyad (i32, 2) + 1 ), 1",
+            "d := dyad (i32 7), 1",
+            "m := i32 3, d := dyad (i32 m), 1",
+            "free (dyad (i32 7)), 1",
+            "d := dyad (i32 7), free d, 1",
+            "d := dyad (i32 7), e := d, 1",
+            "d := mut dyad ?, d = dyad (i32 7), d = dyad (i64 8), 1",
+            "for 0..3 ( d := dyad (i32 2) ), 1",
+            "free (dyad (i32 7) + 1), 1",
+            "x := dyad (i32 7) + dyad (i32 1), 1",
+            "for 0..3 ( x := dyad (i32 2) + 1 ), 1",
             "g := fn () -> dyad ( i32 5 ), free (g() + 1), 1",
             "g := fn () -> dyad ( i32 5 ), x := g() + g(), 1",
             "g := fn () -> dyad ( i32 5 ), x := ( free (g()), g() + 1 ), 1",
             "g := fn () -> dyad ( i32 5 ), k := fn (a := i32 ?, b := i32 ?) -> i32 ( a + b ), free (k(1, g() + 1)), 1",
-            "q := fn (a := i32 ?) -> i32 ( a ), free (q(dyad (i32, 7))), 1",
-            "x := mut i32 ?, x = dyad (i32, 7), 1",
-            "x := i32 dyad (i32, 7), 1",
-            "x := i32 lossy (dyad (f64, 5.5)), 1",
-            "for 0..3 ( x := mut i64 ?, x = dyad (i32, 2) ), 1",
+            "q := fn (a := i32 ?) -> i32 ( a ), free (q(dyad (i32 7))), 1",
+            "x := mut i32 ?, x = dyad (i32 7), 1",
+            "x := i32 dyad (i32 7), 1",
+            "x := i32 lossy (dyad (f64 5.5)), 1",
+            "for 0..3 ( x := mut i64 ?, x = dyad (i32 2) ), 1",
             "g := fn () -> dyad ( i32 5 ), q := fn (a := i32 ?) -> i32 ( a ), free (q(g())), 1",
             "g := fn () -> dyad ( i32 5 ), x := mut i32 ?, x = g(), 1",
             "g := fn () -> dyad ( i32 5 ), x := i64 (g()), 1",
@@ -2186,16 +2188,16 @@ mod tests {
             assert_eq!(run(src), (1, 0), "{src}");
         }
         for (body, call) in [
-            ("f := fn (m := i32 ?) -> i32 ( d := dyad (i32, m), 1 )", "f(i32 3)"),
-            ("f := fn (m := i32 ?) -> dyad ( dyad (i32, m) )", "a := f(i32 3), b := f(i32 4), 1"),
-            ("f := fn (m := i32 ?) -> dyad ( dyad (i32, m) )", "free (f(i32 3)), 1"),
-            ("f := fn (q := dyad ?) -> i32 ( 1 )", "f(dyad (i32, 7))"),
-            ("f := fn (m := i32 ?) -> i32 ( dyad (i32, m) * 1 )", "f(i32 1)"),
-            ("f := fn (m := i32 ?) -> i32 ( dyad (i32, m) )", "f(i32 1)"),
-            ("f := fn (m := i32 ?) -> i32 ( return dyad (i32, m) )", "f(i32 1)"),
-            ("f := fn (m := i32 ?) -> i32 ( x := mut i32 ?, x = dyad (i32, m), x )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( d := dyad (i32 m), 1 )", "f(i32 3)"),
+            ("f := fn (m := i32 ?) -> dyad ( dyad (i32 m) )", "a := f(i32 3), b := f(i32 4), 1"),
+            ("f := fn (m := i32 ?) -> dyad ( dyad (i32 m) )", "free (f(i32 3)), 1"),
+            ("f := fn (q := dyad ?) -> i32 ( 1 )", "f(dyad (i32 7))"),
+            ("f := fn (m := i32 ?) -> i32 ( dyad (i32 m) * 1 )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( dyad (i32 m) )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( return dyad (i32 m) )", "f(i32 1)"),
+            ("f := fn (m := i32 ?) -> i32 ( x := mut i32 ?, x = dyad (i32 m), x )", "f(i32 1)"),
             (
-                "q := fn (a := i32 ?) -> i32 ( a ), f := fn (m := i32 ?) -> i32 ( q(dyad (i32, m)) )",
+                "q := fn (a := i32 ?) -> i32 ( a ), f := fn (m := i32 ?) -> i32 ( q(dyad (i32 m)) )",
                 "f(i32 1)",
             ),
         ] {
@@ -2203,7 +2205,7 @@ mod tests {
                 assert_eq!(run(&src), (1, 0), "{src}");
             }
         }
-        let src = "f := fn (m := i32 ?) -> i32 ( d := dyad (i32, m), d + 1 ), free (f(i32 3)), 1";
+        let src = "f := fn (m := i32 ?) -> i32 ( d := dyad (i32 m), d + 1 ), free (f(i32 3)), 1";
         assert_eq!(run_hosted(src), (1, 0), "{src}");
     }
 
@@ -2778,7 +2780,7 @@ mod tests {
             ("p := try alloc 1 of mut r(1),\np@ = r(2),\nfree p@,\n1".into(), 1),
             ("free (r(1)),\n1".into(), 1),
             ("f := fn () -> r ( r(2) ),\nx := f(),\nx.n".into(), 2),
-            ("d := dyad (r, r(1)),\ne := d,\n1".into(), 1),
+            ("d := dyad (r(1)),\ne := d,\n1".into(), 1),
             (
                 "h := type ( b := mut r ?, free := static pub fn () -> void ( free b ) ),\na := r(1),\nv := h(a),\n1"
                     .into(),
@@ -2867,12 +2869,10 @@ mod tests {
         bagged := type ( \
             items := pub mut t ?, \
             free := static pub fn () -> void ( free items ), \
-            parse_rank := static pub dyad.parse_rank, \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
         bag := type ( \
             output_type := type ?, \
             run := static pub fn () -> output_type ( v := mut output_type ?, v.items = array i32 [4, 5, 6], move v ), \
-            parse_rank := static pub dyad.parse_rank, \
             associativity := static pub left, \
             parse := static pub fn (tape := parsing_tape) -> void! ( \
                 if (tape[1].type == scope) ( \
@@ -2931,6 +2931,79 @@ mod tests {
             "free := static pub fn () -> void ( free (0) )",
         );
         assert_eq!(run(&format!("{forgetful}b := bag (), 1")), (1, 1));
+    }
+
+    /// A value laid out as an array's, whose `ptr` writes its elements, as an `array i32`'s
+    /// does not, so `append` runs on it; `rows (…)` makes one as `array i32 […]` does.
+    const ROW: &str = "row := type ( \
+            element_type := pub static type i32, \
+            ptr := pub mut own @ mut element_type ?, \
+            size := pub mut u64 0, \
+            capacity := pub mut u64 0, \
+            free := static pub fn () -> void ( for i in 0..size ( free (ptr + i)@ ), free ptr ), \
+            at := pub static fn (k := u64 ?) -> element_type ( (ptr + k)@ ), \
+            append := pub static fn (x := element_type ?) -> void ( \
+                if size == capacity ( \
+                    room := if capacity == 0 ( u64 4 ) else ( capacity * 2 ), \
+                    p := (alloc room of mut element_type ?).value, \
+                    w := p + 0, \
+                    for i in 0..size ( (w + i)@ = (ptr + i)@ ), \
+                    ptr = move p, \
+                    capacity = room \
+                ), \
+                (ptr + size)@ = x, \
+                size = size + 1 \
+            ), \
+            parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
+        rows := type ( \
+            elements := scope ?, \
+            output_type := type ?, \
+            run := static pub fn () -> output_type ( \
+                v := mut output_type ?, \
+                p := (alloc elements.dyads.size of mut i32 ?).value, \
+                w := p + 0, \
+                v.ptr = move p, \
+                v.capacity = elements.dyads.size, \
+                for i in 0..elements.dyads.size ( (w + i)@ = elements.dyads[i], v.size = i + 1 ), \
+                move v \
+            ), \
+            associativity := static pub left, \
+            parse := static pub fn (tape := parsing_tape) -> void! ( \
+                if (tape[1].type == scope) ( \
+                    tape[0].type = rows, tape[0].elements = tape[1], tape[0].output_type = row, tape.remove(1) \
+                ) else ( tape[0] = row ), \
+                tape.is_constructed[0] = true \
+            ) ),\n";
+
+    #[test]
+    fn append_moves_the_elements_to_a_block_twice_as_big_when_size_reaches_capacity() {
+        let grown = "f := fn (n := i32 ?) -> u64 ( \
+                     v := mut rows (1, 2), for k in 0..n ( v.append(k * 10) ), v.capacity * 100 + v.size ), ";
+        let summed = "g := fn (n := i32 ?) -> i32 ( \
+                      v := mut rows (1, 2), for k in 0..n ( v.append(k * 10) ), \
+                      s := mut i32 0, for i in 0..v.size ( s = s + v.at(i) ), s ), ";
+        for (tail, want) in [
+            // 2 fill the first block; the third moves them to 4, the fifth to 8, the ninth to 16.
+            (format!("{grown}f(7)"), 1609),
+            (format!("{grown}f(2)"), 404),
+            (format!("{grown}f(0)"), 202),
+            (format!("{grown}f.compile(), f(7)"), 1609),
+            (format!("{grown}f.compile(), f(2)"), 404),
+            (format!("{summed}g(7)"), 213),
+            (format!("{summed}g.compile(), g(7)"), 213),
+            (format!("{summed}g.compile(), g(2)"), 13),
+            (
+                "v := mut rows (1, 2), for k in 0..9 ( v.append(i32 k * 10) ), v.at(10)"
+                    .to_string(),
+                80,
+            ),
+            (
+                "v := mut rows (1, 2), for k in 0..9 ( v.append(i32 k * 10) ), v.at(1)".to_string(),
+                2,
+            ),
+        ] {
+            assert_eq!(run(&format!("{ROW}{tail}")), (want, 0), "{tail}");
+        }
     }
 
     /// A plain record whose type fills `free`, kept behind its pointer, with a field of a node
@@ -3269,8 +3342,8 @@ mod tests {
             "g := fn (n := i32 ?, q := @i32 ?) -> @i32! \
              ( if (n == 0) (q) else (if (n == 1) (try alloc 1 of i32 5) else (try g(n - 1, q))) )",
             // A `dyad` ends the node it holds, so it makes or borrows as a pointer does.
-            "d := mut dyad ?,\nd = i32 5,\nx := if (c == 1) (dyad (i32, 6)) else (d),\n1",
-            "d := mut dyad ?,\nd = i32 5,\nfree (if (c == 1) (d) else (dyad (i32, 6))),\n1",
+            "d := mut dyad ?,\nd = i32 5,\nx := if (c == 1) (dyad (i32 6)) else (d),\n1",
+            "d := mut dyad ?,\nd = i32 5,\nfree (if (c == 1) (d) else (dyad (i32 6))),\n1",
         ] {
             assert_eq!(parse_err(&format!("{c}{src}")), ParseError::ArmsMakeAndBorrow, "{src}");
         }

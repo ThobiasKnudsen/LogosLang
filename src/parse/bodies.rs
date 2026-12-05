@@ -34,6 +34,31 @@ pub(super) struct OpenFn {
     pub(super) slot_body: bool,
     /// Where the first of the body's lines that gives the body its value starts.
     pub(super) gives_at: Option<usize>,
+    /// The function's `FN_EFFECT` bits.
+    pub(super) effect: u64,
+    /// The writable `static`s declared in the body so far, a function's written in it among them:
+    /// the function's `FN_STATICS` list.
+    pub(super) statics: Vec<DyadPtr>,
+}
+
+impl OpenFn {
+    /// The frame of `f`, open where a held body was written, as that body is parsed at its run:
+    /// a read of `f`'s names is no capture, and nothing is claimed in it.
+    pub(super) fn reopened(f: DyadPtr) -> Self {
+        OpenFn {
+            frame: f,
+            size: 0,
+            below: 0,
+            outer: Vec::new(),
+            open_below: 0,
+            returns: Vec::new(),
+            result: std::ptr::null_mut(),
+            slot_body: false,
+            gives_at: None,
+            effect: 0,
+            statics: Vec::new(),
+        }
+    }
 }
 
 /// A `return` in a function body being parsed. Its line may still end names after it, in a
@@ -360,11 +385,27 @@ pub const FN_OUTER: usize = 5;
 /// `static` function's body reads or writes a field of its value; null for neither.
 pub const FN_RECEIVER: usize = 6;
 
-pub const FN_SLOTS: usize = FN_RECEIVER + 1;
+/// A `u64` leaf of [`EFFECT_RUNS`] and [`EFFECT_UNSEEN`] bits; null for neither. The seed's own
+/// slot, past [`FN_FIELDS`], so no program reads it.
+pub const FN_EFFECT: usize = 7;
 
-/// The fields' names in slot order, as reflection reads them.
-pub const FN_FIELDS: [&str; FN_SLOTS] =
+/// An `array` of the bindings of the writable `static`s the body declares, or null: what a call
+/// reads besides its arguments and its outer names. The seed's own slot, as [`FN_EFFECT`] is.
+pub const FN_STATICS: usize = 8;
+
+pub const FN_SLOTS: usize = FN_STATICS + 1;
+
+/// The fields a program reads, in slot order.
+pub const FN_FIELDS: [&str; FN_EFFECT] =
     ["input", "output_type", "body", "bcode", "frame", "outer", "receiver"];
+
+/// The body does what a caller sees besides its value: it prints, allocates, writes a place
+/// outside its own frame, or calls a function that does.
+pub const EFFECT_RUNS: u64 = 1;
+
+/// The body does or reads what is known only when it runs: a line parsed only then, a
+/// `type ( … )` built only then, or a call of a function that holds one.
+pub const EFFECT_UNSEEN: u64 = 2;
 
 /// Refuses a value a function hands on through a pointer result, `made` as `handed_ends` reads
 /// it, that the result does not say: a borrow under an owning `@T`, or, where the result is
@@ -534,6 +575,19 @@ pub unsafe fn fn_outer<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
     }
 }
 
+/// Empty for a function that declares none, and for one whose body is still being parsed.
+///
+/// # Safety
+/// As [`fn_outer`].
+pub unsafe fn fn_statics<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
+    let statics = *(dyad::value(fn_node) as *const DyadPtr).add(FN_STATICS);
+    if statics.is_null() {
+        &[]
+    } else {
+        crate::identities::array::items(statics)
+    }
+}
+
 /// The [`FN_RECEIVER`] bits; `0` for anything but a built function node.
 ///
 /// # Safety
@@ -548,6 +602,22 @@ pub(crate) unsafe fn fn_receiver(types: &Core, f: DyadPtr) -> u64 {
     } else {
         std::ptr::read_unaligned(dyad::value(leaf) as *const u64)
     }
+}
+
+/// The [`FN_EFFECT`] bits, with [`EFFECT_RUNS`] where a `static` function writes its value;
+/// `0` for anything but a built function node.
+///
+/// # Safety
+/// `f` must be a resolved dyad from the store.
+pub(crate) unsafe fn fn_effect(types: &Core, f: DyadPtr) -> u64 {
+    if f.is_null() || dyad::ty(f) != types.fn_type {
+        return 0;
+    }
+    let leaf = *(dyad::value(f) as *const DyadPtr).add(FN_EFFECT);
+    let bits =
+        if leaf.is_null() { 0 } else { std::ptr::read_unaligned(dyad::value(leaf) as *const u64) };
+    let writes = fn_receiver(types, f) & RECEIVER_WRITES != 0;
+    bits | if writes { EFFECT_RUNS } else { 0 }
 }
 
 /// Deliberately no scope unwrapping: a sequence-valued condition may carry
@@ -786,8 +856,8 @@ impl<'a> Parser<'a> {
             crate::identities::array::items(crate::identities::meta::record_field_bindings_of(ty));
         if let Some(feed) = self.cx.feed.as_mut() {
             for cell in &mut feed.cells {
-                if let Some(i) = field_bindings.iter().position(|&f| f == cell.dyad) {
-                    cell.dyad = names_now[i];
+                if let Some(i) = field_bindings.iter().position(|&f| f == cell.value(self.types)) {
+                    cell.set_node(names_now[i]);
                 }
             }
         }
@@ -860,8 +930,8 @@ impl<'a> Parser<'a> {
         if let (Ok(origin), Some(feed)) =
             (members.resolve(self.trie, STATIC_FIELD), self.cx.feed.as_mut())
         {
-            for cell in feed.cells.iter_mut().filter(|c| c.dyad == origin.binding) {
-                cell.dyad = binding;
+            for cell in feed.cells.iter_mut().filter(|c| c.value(self.types) == origin.binding) {
+                cell.set_node(binding);
             }
         }
         Ok(())
@@ -1036,7 +1106,7 @@ impl<'a> Parser<'a> {
         };
         if !binding.is_null() {
             // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
-            unsafe { Binding::set_dyad(binding, node) };
+            unsafe { self.cx.scopes.publish(binding, node) };
         }
         // A type's `run` body is a function for `return`, its result place the node's value
         // (›A scope's value is what it evaluates to, and `return` is an optional early exit from
@@ -1055,6 +1125,8 @@ impl<'a> Parser<'a> {
             result: std::ptr::null_mut(),
             slot_body: result.is_none() && !run_body,
             gives_at: None,
+            effect: 0,
+            statics: Vec::new(),
         });
         // SAFETY: `input` is the record just built, `params` its bindings.
         unsafe {
@@ -1095,8 +1167,16 @@ impl<'a> Parser<'a> {
         self.cx.runtime_depth -= 1;
         self.cx.scopes.pop();
         self.cx.scopes.pop_barrier();
-        let OpenFn { size: frame_size, outer, returns, result: place, gives_at, .. } =
-            self.cx.frames.pop().expect("parse_fn pushed a frame");
+        let OpenFn {
+            size: frame_size,
+            outer,
+            returns,
+            result: place,
+            gives_at,
+            effect,
+            statics,
+            ..
+        } = self.cx.frames.pop().expect("parse_fn pushed a frame");
         let body = body?;
         if let Some(at) = gives_at.filter(|_| !place.is_null()) {
             return Err(self.fail_at(at, ParseError::ResultWrittenGives));
@@ -1175,12 +1255,25 @@ impl<'a> Parser<'a> {
         } else {
             crate::identities::array::build(self.rt.store, self.types.array_, &outer)
         };
+        let effect = if effect != 0 {
+            let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
+            self.rt.store.alloc_blob(u64_ty, &effect.to_ne_bytes())
+        } else {
+            std::ptr::null_mut()
+        };
+        let statics = if statics.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            crate::identities::array::build(self.rt.store, self.types.array_, &statics)
+        };
         // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above, nothing else's.
         unsafe {
             let slots = dyad::value(node) as *mut DyadPtr;
             *slots.add(FN_BODY) = body;
             *slots.add(FN_FRAME) = frame;
             *slots.add(FN_OUTER) = outer;
+            *slots.add(FN_EFFECT) = effect;
+            *slots.add(FN_STATICS) = statics;
         }
         Ok(node)
     }
@@ -1254,9 +1347,9 @@ impl<'a> Parser<'a> {
             return self.take_right(tape);
         }
         let mut cell = *tape.at(0).expect("the word's own cell");
-        cell.dyad = self.result_place(cell.start)?;
+        cell.set_node(self.result_place(cell.start)?);
         self.check_unwritten(&cell)?;
-        Ok(cell.dyad)
+        Ok(cell.value(self.types))
     }
 
     /// `return a` of a name a scope the `return` leaves holds: the operand becomes `move a`, and
@@ -1304,10 +1397,10 @@ impl<'a> Parser<'a> {
             return Err(self.fail_at(at, ParseError::ReturnInDefer));
         }
         // SAFETY: `body` is the reduced dyad just parsed.
-        if unsafe { flow::of(self.types, body.dyad) }.gives {
+        if unsafe { flow::of(self.types, body.value(self.types)) }.gives {
             return Err(self.fail_at(body.start, ParseError::DeferGives));
         }
-        Ok(body.dyad)
+        Ok(body.value(self.types))
     }
 
     /// `if cond then` with an optional `else else`: the node is
@@ -1351,7 +1444,11 @@ impl<'a> Parser<'a> {
         let branches = then.and_then(|then| {
             let els = if self.consume_else() {
                 // SAFETY: the journal holds the bindings this parse ended.
-                ended_by_then = unsafe { self.cx.scopes.undo_ends(ends_mark) };
+                ended_by_then = unsafe {
+                    self.cx
+                        .scopes
+                        .undo_ends(ends_mark, |b| self.imports.is_file_name(self.types, b))
+                };
                 if self.consume_token(self.types.if_) {
                     self.parse_if(if_type, alone)
                 } else {
@@ -1368,18 +1465,8 @@ impl<'a> Parser<'a> {
         self.cx.narrow_next = None;
         self.cx.runtime_depth -= 1;
         let (then, els) = branches?;
-        let log_end = self.cx.ended_log.len();
-        let spared =
-            self.spared_by_leaving_arms([(then, log_start..log_then), (els, log_then..log_end)]);
-        for &name in &spared {
-            // SAFETY: `name` is a binding dyad the ended log held.
-            unsafe { self.cx.scopes.spare(ends_mark, name) };
-        }
         // What the then arm ended is dead after the `if`, as what the else arm ended is.
         for (name, node) in ended_by_then {
-            if spared.contains(&name) {
-                continue;
-            }
             // SAFETY: `name` is a binding dyad the journal held.
             if !unsafe { Binding::read(name) }.is_dead() {
                 // SAFETY: as above.
@@ -1402,29 +1489,15 @@ impl<'a> Parser<'a> {
         // frees it at its end, an else-less `if` in the arm it gains, and a condition that
         // leaves before either arm runs frees it too (DESIGN ›`move` and `free` are static: the
         // parse marks the name dead‹, rule 2).
+        let log_end = self.cx.ended_log.len();
+        let then_ended = self.ended_outside(log_start..log_then, if_depth);
+        let else_ended = self.ended_outside(log_then..log_end, if_depth);
         let not_in = |ended: &[DyadPtr], other: &[DyadPtr]| -> Vec<DyadPtr> {
             other.iter().copied().filter(|name| !ended.contains(name)).collect()
         };
-        let then_ended = not_in(&spared, &self.ended_outside(log_start..log_then, if_depth));
-        let else_ended = not_in(&spared, &self.ended_outside(log_then..log_end, if_depth));
         let then_ends = not_in(&then_ended, &else_ended);
         let else_ends = not_in(&else_ended, &then_ended);
-        let condition_ends = not_in(&spared, &self.ended_outside(log_start..log_end, if_depth));
-        // A spared name ended nothing: no line's close settles an end for it.
-        if !spared.is_empty() {
-            let gone: Vec<usize> = (log_start..log_end)
-                .filter(|&at| spared.contains(&self.cx.ended_log[at].0))
-                .collect();
-            for &at in gone.iter().rev() {
-                self.cx.ended_log.remove(at);
-            }
-            for r in self.returns_from(returns_start) {
-                r.cursor -= gone.iter().filter(|&&at| at < r.cursor).count();
-            }
-            for scope in &mut self.cx.open[..if_depth] {
-                scope.ended.retain(|name| !spared.contains(name));
-            }
-        }
+        let condition_ends = self.ended_outside(log_start..log_end, if_depth);
         // A `return` in the condition or the then arm leaves through the `if`, which frees
         // these on its way, though its line may end them after it, in the else arm. An else
         // arm's `return` stands after the then arm in the log, so its line never ends them.
@@ -1447,27 +1520,6 @@ impl<'a> Parser<'a> {
             )
         };
         Ok(node)
-    }
-
-    /// The names an arm of an `if` ended where that arm always leaves (`flow`'s answer): none of
-    /// the lines after the `if` runs on its path, so it ends nothing for them, and no other arm
-    /// frees them (›A scope's value is what it evaluates to, and `return` is an optional early
-    /// exit from the enclosing function‹ [[R207]]). Only the result place is spared: every other
-    /// name keeps rule 2 of ›`move` and `free` are static: the parse marks the name dead‹ [[R70]].
-    fn spared_by_leaving_arms(&self, arms: [(DyadPtr, std::ops::Range<usize>); 2]) -> Vec<DyadPtr> {
-        let mut spared = Vec::new();
-        for (arm, range) in arms {
-            // SAFETY: `arm` is null or the reduced dyad of an arm just parsed.
-            if arm.is_null() || !unsafe { flow::of(self.types, arm) }.ends_scope() {
-                continue;
-            }
-            for &(name, _) in &self.cx.ended_log[range] {
-                if self.is_result_place(name) && !spared.contains(&name) {
-                    spared.push(name);
-                }
-            }
-        }
-        spared
     }
 
     /// The held names the ended log's `range` ended that a scope outside depth `inside` holds, in
@@ -1507,7 +1559,7 @@ impl<'a> Parser<'a> {
         self.cx.next_block = BlockValue::Condition;
         let cond = self.parse_block(false, LinesEnd::Condition);
         self.cx.next_block = BlockValue::Used;
-        let cond = cond?.1.dyad;
+        let cond = cond?.1.value(self.types);
         // SAFETY: `cond` is the reduced dyad just parsed.
         if unsafe { crate::identities::read::output_type(self.types, cond) } != self.types.bool_ {
             return Err(ParseError::NonBoolCondition);
@@ -1705,7 +1757,7 @@ impl<'a> Parser<'a> {
         let parts: Vec<(DyadPtr, usize)> = self
             .drive_until_open(RightSide::Range)?
             .into_iter()
-            .map(|(c, s)| (c.dyad, s))
+            .map(|(c, s)| (c.value(self.types), s))
             .collect();
         let dotdot = self.types.dotdot_;
         let types = self.types;
@@ -1993,6 +2045,8 @@ impl<'a> Parser<'a> {
             }
         };
         if let Some((out, _)) = record_out {
+            // SAFETY: `callee` is a reduced dyad from the store.
+            unsafe { self.note_call_effect(callee) };
             // The record result is copied out where the call runs: into the name that
             // takes it, else scratch.
             return Ok(crate::identities::by_copy::build_result(
@@ -2009,6 +2063,8 @@ impl<'a> Parser<'a> {
         // SAFETY: `callee` is a reduced dyad.
         if unsafe { self.returns_type(callee) } {
             self.check_call_reads(callee)?;
+            // SAFETY: as above.
+            unsafe { self.note_call_effect(callee) };
             // A call that waits for the run gives a type value then.
             if !self.runs_in_pass(&args) {
                 return Ok(call);
@@ -2034,7 +2090,7 @@ impl<'a> Parser<'a> {
     /// `[expr0 … exprN, null]` yielding the trailing one, itself the scope
     /// its declarations live in (DESIGN ›A scope's value is what it evaluates to‹).
     pub fn parse_sequence(&mut self) -> Result<DyadPtr, ParseError> {
-        self.parse_sequence_cell().map(|c| c.dyad)
+        self.parse_sequence_cell().map(|c| c.value(self.types))
     }
 
     /// [`Self::parse_sequence`] as the cell, its facts with it.
@@ -2051,7 +2107,8 @@ impl<'a> Parser<'a> {
             let line = self.one_of(items)?;
             let open = self.cx.open.last_mut().expect("the condition's scope is open");
             let handed = std::mem::take(&mut open.prose);
-            let lines = before.into_iter().chain([line.dyad]).chain(handed).chain(after);
+            let lines =
+                before.into_iter().chain([line.value(self.types)]).chain(handed).chain(after);
             for item in lines {
                 // SAFETY: `item` is the line just parsed or a comment lifted out of it.
                 unsafe { self.close_line(item) };
@@ -2066,12 +2123,14 @@ impl<'a> Parser<'a> {
             };
             let mut line = item?;
             // SAFETY: a line is a reduced dyad from the store.
-            let prose = unsafe { crate::identities::numtype::is_comment_type(dyad::ty(line.dyad)) };
+            let prose = unsafe {
+                crate::identities::numtype::is_comment_type(dyad::ty(line.value(self.types)))
+            };
             if !prose {
                 self.check_line_runs(&mut line, held_back)?;
             }
             // SAFETY: `line` is the line `next_cell` just returned.
-            unsafe { self.close_line(line.dyad) };
+            unsafe { self.close_line(line.value(self.types)) };
             if !prose {
                 tail = Some((line, self.cx.pos));
             }
@@ -2137,7 +2196,7 @@ impl<'a> Parser<'a> {
         }
         let open = self.cx.open.last().expect("checked above");
         // SAFETY: a line is a reduced dyad from the store.
-        let flow = unsafe { flow::of(self.types, line.dyad) };
+        let flow = unsafe { flow::of(self.types, line.value(self.types)) };
         if let Some(e) = open.gives_none.clone().filter(|_| flow.gives) {
             return Err(self.fail_at(line.start, e));
         }
@@ -2146,13 +2205,13 @@ impl<'a> Parser<'a> {
         }
         let open = self.cx.open.last_mut().expect("checked above");
         // SAFETY: as above.
-        let passes = unsafe { flow::passes_value(self.types, line.dyad) };
+        let passes = unsafe { flow::passes_value(self.types, line.value(self.types)) };
         if std::mem::take(&mut open.moves_through) && !passes {
             return Err(self.fail_at(line.start, ParseError::HeldTakenOnTheWay));
         }
         if std::mem::take(&mut open.gives_held) && flow.gives {
             // SAFETY: as above.
-            if let Some(e) = unsafe { self.gives_held(line.dyad) } {
+            if let Some(e) = unsafe { self.gives_held(line.value(self.types)) } {
                 return Err(self.fail_at(line.start, e));
             }
         }
@@ -2162,7 +2221,7 @@ impl<'a> Parser<'a> {
         let open = self.cx.open.last().expect("checked above");
         if flow.gives && open.top {
             // SAFETY: as above.
-            if let Err(e) = unsafe { flow::check_line_value(self.types, line.dyad) } {
+            if let Err(e) = unsafe { flow::check_line_value(self.types, line.value(self.types)) } {
                 return Err(self.fail_at(line.start, e));
             }
         }
@@ -2202,7 +2261,7 @@ impl<'a> Parser<'a> {
     fn give_held_out(&mut self, line: &mut Cell) -> Result<(), ParseError> {
         let types = self.types;
         // SAFETY: a line is a reduced dyad from the store.
-        let place = unsafe { types.through(line.dyad) };
+        let place = unsafe { types.through(line.value(self.types)) };
         let reach = self.cx.open.iter().rposition(|o| !o.passes_out).unwrap_or(0);
         // SAFETY: `place` is a dyad from the store.
         let lent = unsafe { crate::identities::drop_model::lent_place(types, place) };
@@ -2249,10 +2308,10 @@ impl<'a> Parser<'a> {
             }
         }
         let open = &mut self.cx.open[inner];
-        if let Some(pending) = open.unrun.last_mut().filter(|u| u.node == line.dyad) {
+        if let Some(pending) = open.unrun.last_mut().filter(|u| u.node == line.value(self.types)) {
             pending.node = moved;
         }
-        line.dyad = moved;
+        line.set_node(moved);
         Ok(())
     }
 
@@ -2443,23 +2502,27 @@ impl<'a> Parser<'a> {
         }
         let used =
             matches!(value, BlockValue::Used | BlockValue::Body | BlockValue::Condition) && own;
-        // One line, and nothing for the end to run: the line stands as itself, so a `.` reads
-        // the line's node (›`x.type` reads the type word of the node a name or an expression
-        // stands for‹ [[R279]]), and what it holds to its end the line the block stands in
-        // holds, unless that line runs it again.
+        // One line whose end runs nothing: the block gives its line's value, and the line around it
+        // holds what the block held (›A scope's value is what it evaluates to, and `return` is an
+        // optional early exit from the enclosing function‹ [[R207]]).
         let ends_run = closed.exit.iter().any(ExitItem::held_somewhere);
         let lends = value == BlockValue::Used && own;
         if values > 0 && exprs.len() == 1 && !ends_run && (closed.held.is_empty() || lends) {
             if let Some(open) = self.cx.open.last_mut() {
                 open.made.append(&mut closed.held);
             }
-            let line = tail.map(|(cell, _)| cell).filter(|c| c.dyad == exprs[0]);
+            let line = tail.map(|(cell, _)| cell).filter(|c| c.value(self.types) == exprs[0]);
             // SAFETY: `exprs` are reduced dyads from the store.
-            let cell = line.unwrap_or_else(|| unsafe { Cell::built(exprs[0]) });
+            let line = line.unwrap_or_else(|| unsafe { Cell::built(exprs[0]) });
             if used {
-                self.hand_on_block(cell.dyad, handed);
+                self.hand_on_block(line.value(self.types), handed);
             }
-            return Ok((scope, cell));
+            if !cell {
+                return Ok((scope, line));
+            }
+            // SAFETY: `scope` was minted by `open_scope` above, is unaliased and holds one line.
+            unsafe { crate::identities::scope::fill_as_line(self.types, scope) };
+            return Ok((scope, line.grouped(scope)));
         }
         let exit: Vec<DyadPtr> =
             closed.exit.iter().map(|h| h.build(self.rt.store, self.types)).collect();
@@ -2670,7 +2733,7 @@ impl<'a> Parser<'a> {
         }
         let open = self.cx.open.last_mut().expect("a node is built in an open scope");
         // SAFETY: a constructed cell holds null or a node from the store.
-        if matches!(unsafe { read_kind(self.types, cell.dyad) }, Read::Executable(_)) {
+        if matches!(unsafe { read_kind(self.types, cell.value(self.types)) }, Read::Executable(_)) {
             open.runs.push(cell.start);
         } else {
             open.runs.retain(|&s| !holds_offset((cell.start, cell.end()), s));
