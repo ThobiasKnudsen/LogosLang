@@ -438,6 +438,9 @@ impl<'a> Parser<'a> {
         if !waits {
             return Ok(false);
         }
+        if tape.segment.part {
+            return Err(ParseError::WaitsForRun(None));
+        }
         self.hold_segment(tape, cells, end, None)?;
         Ok(true)
     }
@@ -461,7 +464,7 @@ impl<'a> Parser<'a> {
         if !self.used_after(prev, next) {
             return Ok(false);
         }
-        if tape.segment.running != 0 || !tape.segment.plain {
+        if tape.segment.running != 0 || !tape.segment.plain || tape.segment.part {
             self.cx.pos = cell.start;
             return Err(ParseError::WaitsForRun(None));
         }
@@ -474,7 +477,7 @@ impl<'a> Parser<'a> {
     /// reads before it built, where its segment may wait for the run: in a body, on a segment's
     /// tape.
     pub(super) fn ctor_start(&self, tape: &ParsingTape) -> Option<CtorStart> {
-        if !self.waits_here() || !tape.segment.plain {
+        if !self.waits_here() || !tape.segment.plain || tape.segment.part {
             return None;
         }
         let own = tape.mark()?;

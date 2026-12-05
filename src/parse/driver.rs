@@ -1047,18 +1047,21 @@ impl<'a> Parser<'a> {
             }
             self.note_cuts();
             let mut tape = ParsingTape::new();
-            tape.segment.line = self.cx.open.last().is_some_and(|o| o.own_lines());
+            let own = self.cx.open.last().is_some_and(|o| o.own_lines());
+            (tape.segment.line, tape.segment.part) = (own, !own);
             // A line is where a part of it that waits for the run is taken up: what reaches
-            // here waits for nothing that runs it later.
+            // here waits for nothing that runs it later. A line of an argument list, a `[…]` or a
+            // quote is a part of the line that takes it, which waits in its place.
+            let refused = |e: ParseError| if own { e.refused_now() } else { e };
             let lexed = self.start_from_kept(&mut tape).and_then(|()| self.lex_segment(&mut tape));
             let boundary = match lexed {
                 Ok(b) => b,
-                Err(e) => return Some(Err(e.refused_now())),
+                Err(e) => return Some(Err(refused(e))),
             };
             self.cx.line_tape = &tape;
             let Built { items, before, after } = match self.construct_segment(&mut tape) {
                 Ok(built) => built,
-                Err(e) => return Some(Err(e.refused_now())),
+                Err(e) => return Some(Err(refused(e))),
             };
             // The `,` is consumed once the segment before it is constructed; a
             // `,` where nothing stands is purely for the reader.
@@ -1119,7 +1122,7 @@ impl<'a> Parser<'a> {
         }
         // The bracket, lexed on demand: application runs at discovery.
         if let Some(scope) =
-            self.read_arguments(tape, 1)?.filter(|c| c.is_bracket()).map(|c| c.node())
+            self.read_arguments(tape, 1, Some(id))?.filter(|c| c.is_bracket()).map(|c| c.node())
         {
             // SAFETY: `scope` is the bracket's node from the store.
             let args = unsafe { self.args_of(scope) };
@@ -1154,14 +1157,17 @@ impl<'a> Parser<'a> {
             return vec![scope];
         };
         self.rt.note_lines_read(scope);
-        let defer_ = self.types.defer_;
-        items
-            .iter()
-            .copied()
-            .filter(|&e| {
-                !crate::identities::numtype::is_comment_type(dyad::ty(e)) && dyad::ty(e) != defer_
-            })
-            .collect()
+        items.iter().copied().filter(|&e| self.is_value_line(e)).collect()
+    }
+
+    /// Whether `e`, a line of a bracket, is one of the values [`Self::args_of`] hands on: no
+    /// prose and no `defer`.
+    ///
+    /// # Safety
+    /// `e` must be a dyad from the store.
+    pub(super) unsafe fn is_value_line(&self, e: DyadPtr) -> bool {
+        let ty = dyad::ty(e);
+        !crate::identities::numtype::is_comment_type(ty) && ty != self.types.defer_
     }
 
     /// `id`'s constructor over a fresh single-token tape, for a construct

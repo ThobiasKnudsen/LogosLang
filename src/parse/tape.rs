@@ -287,6 +287,9 @@ pub(super) struct Segment {
     pub(super) plain: bool,
     /// It is a whole line of a scope whose lines are its own.
     pub(super) line: bool,
+    /// It is a whole line of a scope whose lines are parts of the line that takes the scope, so
+    /// a part of it that waits for the run makes that line wait.
+    pub(super) part: bool,
     /// Where its boundary stands, once lexed to it.
     pub(super) ends_at: Option<usize>,
     /// Held for the run, through here.
@@ -735,6 +738,13 @@ impl ParsingTape {
         let bracket = cell.bracket;
         cell.over(value);
         cell.bracket = bracket;
+    }
+
+    /// The cell `handle` names stands unconstructed, for the driver's next turn, as a name holding
+    /// its value does.
+    pub(crate) fn wake(&mut self, handle: usize) {
+        debug_assert!(self.nodes[handle].linked, "a handle names a cell on the tape");
+        self.nodes[handle].cell.constructed = false;
     }
 
     /// An infix constructor's splice: `tape[-1]`, the center and `tape[+1]`

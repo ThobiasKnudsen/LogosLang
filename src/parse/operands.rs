@@ -42,6 +42,29 @@ pub(crate) enum TapeRead {
     Gives,
 }
 
+/// What a cell standing on the line being parsed, before a point where the parse needs a value,
+/// runs there as (›The pass runs only as far as it must, in order, and never twice‹ [[R288]]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Standing {
+    /// A read of a place that does not stand for its place ([`Parser::standing`]): it runs
+    /// first, and stands for what the place holds, which the place keeps.
+    Read,
+    /// A node that runs, or a bracket's scope, which runs its lines: it runs first, and what it
+    /// makes is its line's.
+    Runs,
+}
+
+/// Whether a value of type `ty` has an end of its own kept where it lives, which a read hands on
+/// rather than copies: a record whose body fills `free`, an owning pointer, a record holding
+/// either. A `dyad`'s is the node it holds, known once the place is read.
+///
+/// # Safety
+/// `ty` must be null or a valid dyad from the store.
+unsafe fn ends_where_it_lives(types: &Core, ty: DyadPtr) -> bool {
+    use crate::identities::drop_model::{teardown_of_type, Teardown};
+    !matches!(teardown_of_type(types, ty), Teardown::Nothing | Teardown::Dyad)
+}
+
 impl<'a> Parser<'a> {
     /// `fn`'s constructor claims it so a recursive self-call inside the body
     /// resolves the published signature.
@@ -825,7 +848,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Before, ParseError> {
         self.take_held_before(tape, at)?;
         let standing = self.standing_runs(tape, at);
-        let covered = |s: usize| standing.iter().any(|&(_, from, to)| from <= s && s < to);
+        let covered = |s: usize| standing.iter().any(|&(_, from, to, _)| from <= s && s < to);
         let blocked =
             self.cx.open.iter().position(|o| o.runs.iter().any(|&s| s < at && !covered(s)));
         if let Some(depth) = blocked {
@@ -833,62 +856,165 @@ impl<'a> Parser<'a> {
         }
         self.drain()?;
         let depth = self.cx.open.len() - 1;
-        for (handle, from, _) in standing {
-            let node = self.as_operand(*tape.cell_of(handle))?;
+        for (handle, from, _, what) in standing {
+            let cell = *tape.cell_of(handle);
+            let node = self.as_operand(cell)?;
             let plan = self.line_made();
             // SAFETY: a standing cell holds a node this parser built into its store, or names a
             // binding the resolver found.
             let value = unsafe { self.run_early(depth, from, node, &plan)? };
-            self.note_made(value);
+            if what == Standing::Runs {
+                self.note_made(value);
+            }
             tape.stand_as_ran(handle, value);
+            // A cell that has not had its turn keeps it where what it now stands for wakes, as a
+            // name holding that does (›A name of a type with an instances' `parse` wakes it, as
+            // the instance does, and so does any expression of the type‹ [[R230]]).
+            if !cell.constructed && self.wakes(value, true) {
+                tape.wake(handle);
+            }
             self.ran_through(tape, handle);
         }
         Ok(Before::Ran)
     }
 
-    /// The cells on `tape` before `at` that the line runs when it runs, each with its handle and
-    /// the source it spans, up to where the next cell starts.
-    fn standing_runs(&self, tape: &ParsingTape, at: usize) -> Vec<(usize, usize, usize)> {
+    /// The cells on `tape` before `at` that run before it ([`Self::standing`]), each with its
+    /// handle, the source it spans, up to where the next cell starts, and what it runs as.
+    fn standing_runs(
+        &mut self,
+        tape: &ParsingTape,
+        at: usize,
+    ) -> Vec<(usize, usize, usize, Standing)> {
         let cells: Vec<(usize, Cell)> = tape.iter().map(|(n, c)| (n, *c)).collect();
-        let ends = cells.iter().skip(1).map(|(_, c)| c.start).chain(std::iter::once(usize::MAX));
-        cells
-            .iter()
-            .zip(ends)
-            .filter(|((_, c), _)| c.start < at && self.runs_standing(c))
-            .map(|(&(n, c), end)| (n, c.start, end))
-            .collect()
+        let mut standing = Vec::new();
+        for (i, &(n, cell)) in cells.iter().enumerate() {
+            if cell.start >= at {
+                break;
+            }
+            let prev = i.checked_sub(1).map(|p| self.cell_identity(&cells[p].1));
+            let next = match cells.get(i + 1) {
+                Some((_, c)) => Some(self.cell_identity(c)),
+                None => self.next_identity(),
+            };
+            if let Some(what) = self.standing(&cell, prev, next, false) {
+                let end = cells.get(i + 1).map_or(usize::MAX, |(_, c)| c.start);
+                standing.push((n, cell.start, end, what));
+            }
+        }
+        standing
     }
 
-    /// Whether the line runs `cell` when it runs: a node that runs, a bracket's scope, which runs
-    /// its lines, and a read of a place holding a number or a pointer, which a call after it may
-    /// write. A node whose operation is not built yet is none of them. An `=`'s target is not on
-    /// the tape its right side is read on (`assign::read_place`).
-    fn runs_standing(&self, cell: &Cell) -> bool {
-        use crate::identities::read::{read_kind, Dispatch, Read};
+    /// What `cell`, standing between `prev` and `next` on the line being parsed, runs as before a
+    /// point after it ([`Standing`]), `taken` where what it gives lands whole in a place that
+    /// takes the node it reads ([`Self::lands_on_its_node`]); `None` where it runs with its line.
+    /// That is a node whose operation is not built yet, and a read of a place that stands for
+    /// its place: one the word beside it takes as its place ([`Self::takes_the_place`]) or reads
+    /// where it lives, what an element read reads in and what `holds` asks; one that lands whole
+    /// in a place that takes the node itself ([`crate::identities::dyad_place::takes_the_node`]);
+    /// one whose value ends where it lives ([`ends_where_it_lives`]), whose read hands on its
+    /// place. An `=`'s target is not on the tape its right side is read on
+    /// (`assign::read_place`).
+    fn standing(
+        &self,
+        cell: &Cell,
+        prev: Option<DyadPtr>,
+        next: Option<DyadPtr>,
+        taken: bool,
+    ) -> Option<Standing> {
+        use crate::identities::read::{output_type, read_kind, Dispatch, Read};
         let types = self.types;
-        let node = if cell.constructed { cell.value(self.types) } else { cell.binding(types) };
+        let node = if cell.constructed { cell.value(types) } else { cell.binding(types) };
         if node.is_null() {
-            return false;
+            return None;
+        }
+        if self.reads_a_place(node) {
+            // SAFETY: `node` reads a place, a binding dyad or a node from the store.
+            let out = unsafe { output_type(types, node) };
+            let in_place = self.takes_the_place(prev, next)
+                || next.is_some_and(|n| n == types.open_sq_ || n == types.union.holds)
+                || (taken && out == types.dyad_)
+                // SAFETY: `out` is a type from the store, or null.
+                || unsafe { ends_where_it_lives(types, out) };
+            return (!in_place).then_some(Standing::Read);
         }
         // SAFETY: a constructed cell holds a node from the store, and a binding the resolver
         // found is a binding dyad.
-        unsafe {
-            if dyad::ty(node) == types.scope {
-                return true;
-            }
-            match read_kind(types, node) {
-                Read::Executable(Dispatch::Call(_) | Dispatch::Leaf(_)) => true,
-                Read::Scalar(_) | Read::Pointer(_) => types.storage_type(node).is_some(),
-                _ => false,
-            }
-        }
+        let runs = unsafe {
+            dyad::ty(node) == types.scope
+                || matches!(
+                    read_kind(types, node),
+                    Read::Executable(Dispatch::Call(_) | Dispatch::Leaf(_))
+                )
+        };
+        runs.then_some(Standing::Runs)
+    }
+
+    /// Whether `node` reads a place, a name or a path through one, whatever the type it holds.
+    fn reads_a_place(&self, node: DyadPtr) -> bool {
+        // SAFETY: `node` is null, a node from the store or a binding dyad.
+        !node.is_null() && unsafe { self.types.storage_type(node).is_some() }
     }
 
     /// Whether a part of the line being parsed, a closed line of an argument list or `[…]`, runs
     /// before a call the pass runs after it: it holds a node that runs, or the line runs it.
-    pub(super) fn runs_first(&self, part: &UnrunLine) -> bool {
+    pub(super) fn runs_first(&self, depth: usize, part: &UnrunLine) -> bool {
         // SAFETY: a part is a reduced dyad this parser built into its store.
-        !part.runs.is_empty() || self.runs_standing(&unsafe { Cell::built(part.node) })
+        let line = unsafe { Cell::built(part.node) };
+        let taken = self.lands_on_its_node(depth, part);
+        !part.runs.is_empty() || self.standing(&line, None, None, taken).is_some()
+    }
+
+    /// Whether `part`, a line of the bracket or quote open at `depth`, lands whole in a place that
+    /// takes the node it gives itself ([`crate::identities::dyad_place::takes_the_node`]): a line
+    /// of an argument list whose parameter or field is such a place, and any line of one whose
+    /// call reads its callee only after the list, as a member call does, where that place is not
+    /// known yet: stand-in for #712.
+    fn lands_on_its_node(&self, depth: usize, part: &UnrunLine) -> bool {
+        let open = &self.cx.open[depth];
+        let callee = match open.arguments {
+            None => return false,
+            Some(None) => return true,
+            Some(Some(callee)) => callee,
+        };
+        // SAFETY: an argument list's scope is the block `open_scope` minted, whose lines are
+        // reduced dyads from the store, and its callee a resolved dyad.
+        unsafe {
+            let lines = open.scope.and_then(|s| crate::identities::scope::exprs_of(s));
+            let mut values = lines.unwrap_or(&[]).iter().filter(|&&e| self.is_value_line(e));
+            values.position(|&e| e == part.node).is_some_and(|i| self.takes_its_node(callee, i))
+        }
+    }
+
+    /// Whether argument `i` of a call of `callee`, as written, lands in a place that takes the
+    /// node it gives itself ([`crate::identities::dyad_place::takes_the_node`]): a field of a
+    /// record type, or a parameter of a function, after the receiver a call hands a `static`
+    /// function that works on a value.
+    ///
+    /// # Safety
+    /// `callee` must be a resolved dyad from the store.
+    unsafe fn takes_its_node(&self, callee: DyadPtr, i: usize) -> bool {
+        use crate::identities::dyad_place::{takes_the_node, Holder};
+        use crate::identities::{array, hole, meta, param_holder};
+        let types = self.types;
+        if let Some(ty) = self.identity_head(callee).filter(|&t| meta::is_record_type(t)) {
+            let fields = array::items(meta::record_fields_of(ty));
+            return fields
+                .get(i)
+                .is_some_and(|&f| takes_the_node(types, hole::type_in(f), Holder::Nobody));
+        }
+        let f = types.through(callee);
+        if f.is_null() || dyad::ty(f) != types.fn_type {
+            return false;
+        }
+        let input = *(dyad::value(f) as *const DyadPtr).add(super::FN_INPUT);
+        if !meta::is_record_type(input) {
+            return false;
+        }
+        let at = i + usize::from(self.takes_this(f));
+        let params = array::items(meta::record_fields_of(input));
+        params
+            .get(at)
+            .is_some_and(|&p| takes_the_node(types, hole::type_in(p), param_holder(types, f, at)))
     }
 
     /// Line `line` of the bracket or quote open at `depth`, a part of the line being parsed, runs
@@ -999,12 +1125,15 @@ impl<'a> Parser<'a> {
         open.runs.retain(|&s| !(from <= s && s < to));
     }
 
-    /// What stands for `node` once the pass has run it here, holding what its run gave: the node
-    /// or the type a `-> dyad` or `-> type` call gave, as itself, a node the run made copied into
-    /// the store and freed; a `[…]` as itself, each of its items that runs standing for the
-    /// value it gave; a value whose type keeps it in its bytes, in a new node of its type the
-    /// store holds. Any other value, text among them, and one with an end of its own, stands as
-    /// a `ran` node of its type, which gives what the run gave, so what reads it reads what read
+    /// What stands for `node` once the pass has run it here, holding what its run gave: a node
+    /// it gave, a `dyad`'s, a type or text, on the store's copy of it ([`dyad_place::stable`]),
+    /// which a node a place keeps, read or handed on, stays the place's, and one the run made,
+    /// a `-> dyad` call's, is freed once copied; a read of a place that holds nothing yet, or a
+    /// node that ends where it lives ([`ends_where_it_lives`]), as itself, which its line reads
+    /// when it runs; a `[…]` as itself, each of its items that runs standing for the value it
+    /// gave; a value whose type keeps it in its bytes, in a new node of its type the store holds.
+    /// Any other value, text a call gave among them, and one with an end of its own, stands as a
+    /// `ran` node of its type, which gives what the run gave, so what reads it reads what read
     /// the node it ran; what takes it, or the line's end, ends it (›Holding is decided at the
     /// binding site, parameters included‹ [[R61]]). A statement is refused at `at`, with nothing
     /// run.
@@ -1012,7 +1141,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `node` must be a reduced dyad this parser built into its store.
     unsafe fn ran_value(&mut self, at: usize, node: DyadPtr) -> Result<DyadPtr, ParseError> {
-        use crate::identities::drop_model::{teardown_of, teardown_of_type, Teardown};
+        use crate::identities::drop_model::{handed_ends, teardown_of, teardown_of_type, Teardown};
         use crate::identities::read::{self, place_layout, Read};
         use crate::identities::{dyad_place, ran};
         let types = self.types;
@@ -1021,8 +1150,17 @@ impl<'a> Parser<'a> {
             return Ok(node);
         }
         let out = read::value_type(types, node).map_err(|e| self.fail_at(at, e))?;
-        if out == types.dyad_ || out == types.type_ {
+        let layout = place_layout(types, out).map(|(r, _)| r);
+        let place = self.reads_a_place(node);
+        if out == types.dyad_
+            || out == types.type_
+            || (place && matches!(layout, Some(Read::Container(_))))
+        {
+            let made = handed_ends(types, node).map_err(|e| self.fail_at(at, e))? == Some(true);
             let held = self.run_on_pass(node).map_err(ParseError::Run)? as usize as DyadPtr;
+            if place && (held.is_null() || ends_where_it_lives(types, dyad::ty(held))) {
+                return Ok(node);
+            }
             if held.is_null() {
                 return Err(self.fail_at(at, ParseError::Run(crate::run::RunError::NullPointer)));
             }
@@ -1031,7 +1169,7 @@ impl<'a> Parser<'a> {
                 return Ok(held);
             }
             let stood = dyad_place::stable(self.rt.store, types, held);
-            if stood == held {
+            if stood == held || !made {
                 return Ok(stood);
             }
             dyad_place::release(&mut self.rt, held as i64);
@@ -1046,7 +1184,6 @@ impl<'a> Parser<'a> {
             };
         }
         let ends = teardown_of(types, node) != Teardown::Nothing;
-        let layout = place_layout(types, out).map(|(r, _)| r);
         let carry = read::carry_of(types, out);
         let (stood, word) = match (layout, carry) {
             (Some(Read::Container(_)), _) | (_, None) => {
@@ -1102,7 +1239,7 @@ impl<'a> Parser<'a> {
     /// `item` must be a reduced dyad this parser built into its store.
     unsafe fn item_runs(&self, item: DyadPtr) -> bool {
         if dyad::ty(item) != self.types.square_brackets {
-            return self.runs_standing(&Cell::built(item));
+            return self.standing(&Cell::built(item), None, None, false).is_some();
         }
         let items = crate::identities::scope::exprs_of(item).unwrap_or(&[]);
         items.iter().any(|&i| self.item_runs(i))

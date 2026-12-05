@@ -14170,6 +14170,509 @@ fn what_a_part_the_pass_ran_early_made_ends_where_its_line_ends() {
     }
 }
 
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: where a parse
+/// written in Logos needs a value, a read of a place written before it is read first, whatever
+/// the place holds, so a call after the read that writes the place does not reach it. A body
+/// runs in written order on both tiers.
+#[test]
+fn a_place_read_before_a_point_is_read_first_whatever_its_type() {
+    let g = |write: &str| format!("g := fn () -> i32 ( {write}, 0 )");
+    let twice = |want: &str| format!("{want}\n{want}\n");
+    for (defs, body, kind, show, reset, want) in [
+        (
+            format!("t := mut type i32, {}", g("t = i64")),
+            "t == i32 and g() == 0 and 2 ^ 2 == 4",
+            "bool",
+            "{t}",
+            "t = i32",
+            "true i64",
+        ),
+        (
+            format!(
+                "pt := type ( a := pub mut i32 ? ), v := mut pt(1), {}, \
+                 k := fn (r := pt ?, n := i32 ?, b := bool ?) -> i32 ( r.a )",
+                g("v.a = 9")
+            ),
+            "k(v, g(), 2 ^ 2 == 4)",
+            "i32",
+            "{v.a}",
+            "v.a = 1",
+            "1 9",
+        ),
+        (
+            format!(
+                "s := mut «ab», {}, k := fn (r := string ?, n := i32 ?, b := bool ?) -> string ( r )",
+                g("s = «cd»")
+            ),
+            "k(s, g(), 2 ^ 2 == 4)",
+            "string",
+            "{s}",
+            "s = «ab»",
+            "ab cd",
+        ),
+        (
+            format!("x := mut i32 1, {}", g("x = 5")),
+            "x == 1 and g() == 0 and 2 ^ 2 == 4",
+            "bool",
+            "{x}",
+            "x = 1",
+            "true 5",
+        ),
+        (
+            format!("x := i32 1, w := i32 2, p := mut &x, q := &x, {}", g("p = &w")),
+            "p == q and g() == 0 and 2 ^ 2 == 4",
+            "bool",
+            "{p@}",
+            "p = &x",
+            "true 2",
+        ),
+    ] {
+        let line = format!("{POWER}, {defs}, y := {body}, print «{{y}} {show}»");
+        let (code, stdout, stderr) = run_line(&line);
+        assert_eq!((code, stdout.as_str()), (Some(0), format!("{want}\n").as_str()), "{body}: stderr: {stderr}");
+        let tiers = format!(
+            "{POWER}, {defs}, f := fn () -> {kind} ( {body} ), print «{{f()}} {show}», {reset}, \
+             f.compile(), print «{{f()}} {show}»"
+        );
+        let (code, stdout, stderr) = run_line(&tiers);
+        assert_eq!((code, stdout.as_str()), (Some(0), twice(want).as_str()), "{body}: stderr: {stderr}");
+    }
+    // Inside a quote too, and text read so stands for the text its place holds, as the name does.
+    for (tail, printed) in [
+        (
+            format!("s := mut «ab», {}, print «{{s}} {{g()}} {{2 ^ 2}}», print «{{s}}»", g("s = «cd»")),
+            "ab 0 4\ncd\n",
+        ),
+        ("s := «ab», print «{s == s and 2 ^ 2 == 4}»".to_string(), "true\n"),
+        // A box read first still stands as the type it held, which takes what follows it.
+        (
+            "tt := mut type ?, tt = u64, h := fn () -> type ( i32 ), x := tt 5 == 5 and h() 5 == 5, \
+             print «{x}»"
+                .to_string(),
+            "true\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{POWER}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a `dyad` place
+/// read before a point stands for what the place holds there, which the place ends, once.
+#[test]
+fn a_dyad_place_read_before_a_point_is_ended_by_its_place_once() {
+    let entry = "m := { d := pub dyad (i32 3) }";
+    let tt = "tt := mut type ?, tt = i32";
+    let pt = "pt := type ( a := pub mut i32 ?, b := pub mut i32 ? )";
+    let adds = "pt := type ( x := pub mut i32 ?, y := pub i32 ?, \
+                add := pub static fn (k := i32 ?) -> void ( x = x + k ) )";
+    let takes = "k := fn (r := dyad ?, n := i32 ?, b := bool ?) -> i32 ( n )";
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) )";
+    for (tail, printed) in [
+        (format!("{entry}, {tt}, y := m.d + tt 5, print «{{y}}»"), "8\n"),
+        (format!("{entry}, {tt}, print «{{m.d}} {{tt 5}}»"), "3 5\n"),
+        (format!("{entry}, y := m.d + m.d + 2 ^ 2, print «{{y}}»"), "10\n"),
+        (
+            format!(
+                "{entry}, import file «./identities/array.logos», a := array i32 [1, 2], \
+                 print «{{m.d}} {{a[0]}}»"
+            ),
+            "3 1\n",
+        ),
+        (
+            format!(
+                "m := {{ d := pub dyad (bag(4)) }}, {takes}, y := k(m.d, 0, 2 ^ 2 == 4), \
+                 print «{{y}}», print «after»"
+            ),
+            "0\nafter\nfreed 4\n",
+        ),
+        (
+            format!(
+                "{entry}, f := fn () -> i32 ( m.d + m.d + 2 ^ 2 ), print «{{f()}}», print «{{f()}}»"
+            ),
+            "10\n10\n",
+        ),
+        (
+            format!(
+                "{entry}, {tt}, f := fn () -> i32 ( m.d + tt 5 ), g := fn () -> i32 ( f() ), \
+                 print «{{f()}}», g.compile(), print «{{g()}}»"
+            ),
+            "8\n8\n",
+        ),
+        (
+            format!(
+                "{pt}, f := fn (a := dyad ?) -> i32 ( a.a + 1 ), g := fn () -> i32 ( f(pt(1, 2)) ), \
+                 print «{{f(pt(1, 2))}}», g.compile(), print «{{g()}}»"
+            ),
+            "2\n2\n",
+        ),
+        (
+            format!(
+                "{pt}, f := fn (a := dyad ?) -> i32 ( a.a ), v := mut pt(1, 2), y := f(v), \
+                 print «{{y}} {{v.a}}»"
+            ),
+            "1 1\n",
+        ),
+        (
+            format!(
+                "{adds}, d := mut dyad (pt (1, 2)), d.add(2 ^ 2), print «{{d.x}}», \
+                 h := fn () -> void ( d.add(2 ^ 2) ), h(), print «{{d.x}}»"
+            ),
+            "5\n9\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{POWER}, {bag}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: what a `dyad`
+/// entry holds, read before a point, is read there, so a later part of the line that replaces,
+/// frees or moves it reads nothing freed; an entry that holds nothing yet is read when its line
+/// runs; and a node that hands on what a place holds, an `if` or a bracket, leaves it the place's.
+#[test]
+fn what_a_dyad_entry_holds_read_before_a_point_is_read_there_and_stays_its_own() {
+    let tt = "tt := mut type ?, tt = i32";
+    let md = "m := mut { d := pub mut dyad (i32 3) }";
+    let gr = "g := fn () -> i32 ( m = { d := pub mut dyad (i32 9) }, 0 )";
+    let k = "k := fn (r := i32 ?, n := i32 ?, t := i32 ?) -> i32 ( r )";
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) )";
+    let pt = "pt := type ( a := pub mut i32 ?, b := pub mut i32 ? )";
+    for (tail, printed) in [
+        (format!("{md}, {gr}, y := m.d + g() + tt 1, print «{{y}} {{m.d}}»"), "4 9\n"),
+        (format!("{md}, {gr}, {k}, y := k(m.d, g(), tt 1), print «{{y}} {{m.d}}»"), "3 9\n"),
+        (format!("{md}, {gr}, print «{{m.d}} {{g()}} {{tt 1}} {{m.d}}»"), "3 0 1 9\n"),
+        (format!("{md}, {gr}, y := m.d + g() + 2 ^ 2, print «{{y}} {{m.d}}»"), "7 9\n"),
+        (
+            format!(
+                "{md}, {gr}, x := if (m.d == i32 3 and g() == 0 and tt 1 == 1) ( 1 ) else ( 0 ), \
+                 print «{{x}} {{m.d}}»"
+            ),
+            "1 9\n",
+        ),
+        (
+            format!(
+                "{md}, {gr}, o := type ( y := static pub (m.d + g() + 2 ^ 2) ), \
+                 print «{{o.y}} {{m.d}}»"
+            ),
+            "7 9\n",
+        ),
+        (format!("{md}, {gr}, y := (m.d) + g() + tt 1, print «{{y}} {{m.d}}»"), "4 9\n"),
+        (
+            format!(
+                "{md}, {gr}, f := fn () -> i32 ( m.d + g() + 2 ^ 2 ), print «{{f()}} {{m.d}}», \
+                 m = {{ d := pub mut dyad (i32 3) }}, c := fn () -> i32 ( f() ), c.compile(), \
+                 print «{{c()}} {{m.d}}»"
+            ),
+            "7 9\n7 9\n",
+        ),
+        (
+            format!(
+                "{md}, o := type ( rep := static pub fn () -> i32 ( m = {{ d := pub mut dyad (i32 9) }}, 0 ) ), \
+                 y := m.d + o.rep() + tt 1, print «{{y}} {{m.d}}»"
+            ),
+            "4 9\n",
+        ),
+        (format!("{md}, {k}, y := k(m.d, ( free m.d, 0 ), tt 1), print «{{y}}»"), "3\n"),
+        (
+            format!(
+                "{md}, k2 := fn (r := i32 ?, n := dyad ?, t := i32 ?) -> i32 ( r ), \
+                 y := k2(m.d, move m.d, tt 1), print «{{y}}»"
+            ),
+            "3\n",
+        ),
+        (
+            format!(
+                "{pt}, m := mut {{ d := pub mut dyad (pt (1, 2)) }}, \
+                 g := fn () -> i32 ( m = {{ d := pub mut dyad (pt (7, 8)) }}, 0 ), \
+                 k := fn (r := pt ?, n := i32 ?, t := i32 ?) -> i32 ( r.a ), y := k(m.d, g(), tt 1), \
+                 print «{{y}} {{m.d.a}}»"
+            ),
+            "1 7\n",
+        ),
+        (
+            format!(
+                "{bag}, m := mut {{ d := pub mut dyad (bag(4)) }}, \
+                 g := fn () -> i32 ( m = {{ d := pub mut dyad (bag(7)) }}, 0 ), \
+                 k := fn (r := dyad ?, n := i32 ?, t := i32 ?) -> i32 ( n ), y := k(m.d, g(), tt 1), \
+                 print «{{y}}», print «after»"
+            ),
+            "freed 4\n0\nafter\nfreed 7\n",
+        ),
+        // An entry that holds nothing yet.
+        (
+            "m := mut { d := pub mut dyad ? }, k := fn (r := dyad ?, n := i32 ?) -> i32 ( n ), \
+             print «{k(m.d, tt 1)}»"
+                .to_string(),
+            "1\n",
+        ),
+        (
+            "m := mut { t := pub mut type ? }, k := fn (r := type ?, n := i32 ?) -> i32 ( n ), \
+             print «{k(m.t, tt 1)}»"
+                .to_string(),
+            "1\n",
+        ),
+        (
+            "m := mut { s := pub mut string ? }, k := fn (r := string ?, n := i32 ?) -> i32 ( n ), \
+             print «{k(m.s, tt 1)}»"
+                .to_string(),
+            "1\n",
+        ),
+        (
+            "m := mut { d := pub mut dyad ? }, k := fn (r := dyad ?, n := i32 ?) -> i32 ( n ), \
+             f := fn () -> i32 ( k(m.d, 2 ^ 2) ), print «{f()}», c := fn () -> i32 ( f() ), \
+             c.compile(), print «{c()}»"
+                .to_string(),
+            "4\n4\n",
+        ),
+        // A node that hands on what a place holds.
+        (format!("{md}, c := mut true, x := (if c (m.d) else (m.d)) + tt 1, print «{{x}} {{m.d}}»"), "4 3\n"),
+        (format!("{md}, w := mut i32 0, x := ( w = 1, m.d ) + tt 1, print «{{x}} {{m.d}}»"), "4 3\n"),
+        (
+            "d := mut dyad (i32 3), c := mut true, x := (if c (d) else (d)) + tt 1, print «{x} {d}»"
+                .to_string(),
+            "4 3\n",
+        ),
+        (
+            format!(
+                "{md}, c := mut true, f := fn () -> i32 ( (if c (m.d) else (m.d)) + 2 ^ 2 ), \
+                 print «{{f()}} {{m.d}}», g := fn () -> i32 ( f() ), g.compile(), print «{{g()}} {{m.d}}»"
+            ),
+            "7 3\n7 3\n",
+        ),
+        (
+            format!(
+                "{k}, m := mut {{ d := pub mut dyad (i32 3), f := pub fn () -> i32 ( k(d, 0, 2 ^ 2) ) }}, \
+                 print «{{m.f()}}»"
+            ),
+            "3\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{POWER}, {tt}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a `dyad` place
+/// given whole, before a point, to a `mut dyad ?` parameter or a `dyad ?` field, which works on
+/// the node the place holds (›A `dyad ?` place is transparent‹ [[R293]]), runs with its line, so
+/// the call writes that node, through a function, a member call and a constructor, on both tiers.
+#[test]
+fn a_dyad_place_given_to_a_place_that_takes_its_node_runs_with_its_line() {
+    let tt = "tt := mut type ?, tt = i32";
+    let pt = "pt := type ( a := pub mut i32 ?, b := pub mut i32 ? ), m := mut { d := pub mut dyad (pt (1, 2)) }";
+    let set = "k := fn (r := mut dyad ?, n := i32 ?) -> void ( r.a = n )";
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) )";
+    for (tail, printed) in [
+        (
+            format!(
+                "{pt}, {set}, k(m.d, tt 4), print «{{m.d.a}}», f := fn (n := i32 ?) -> void ( k(m.d, tt n) ), \
+                 f(5), print «{{m.d.a}}», c := fn () -> void ( f(6) ), c.compile(), c(), print «{{m.d.a}}»"
+            ),
+            "4\n5\n6\n",
+        ),
+        (
+            format!(
+                "{pt}, {set}, k(m.d, 2 ^ 2), print «{{m.d.a}}», f := fn () -> void ( k(m.d, 2 ^ 3) ), f(), \
+                 print «{{m.d.a}}», m.d.a = 1, c := fn () -> void ( f() ), c.compile(), c(), print «{{m.d.a}}»"
+            ),
+            "4\n8\n8\n",
+        ),
+        (
+            "m := mut { d := pub mut dyad (i32 3) }, k := fn (r := mut dyad ?, n := i32 ?) -> i32 ( r + n ), \
+             f := fn () -> i32 ( k(m.d, 2 ^ 2) ), print «{k(m.d, tt 4)} {f()}», c := fn () -> i32 ( f() ), \
+             c.compile(), print «{c()}»"
+                .to_string(),
+            "7 7\n7\n",
+        ),
+        (
+            format!(
+                "{bag}, m := mut {{ d := pub mut dyad (bag(4)) }}, \
+                 k := fn (r := mut dyad ?, n := i32 ?) -> void ( r.n = n ), k(m.d, tt 9), print «{{m.d.n}}», \
+                 f := fn () -> void ( k(m.d, 2 ^ 2) ), c := fn () -> void ( f() ), c.compile(), c(), \
+                 print «{{m.d.n}}», print «after»"
+            ),
+            "9\n4\nafter\nfreed 4\n",
+        ),
+        (
+            format!(
+                "{pt}, o := type ( set := pub static fn (r := mut dyad ?, n := i32 ?) -> void ( r.a = n ) ), \
+                 o.set(m.d, tt 4), print «{{m.d.a}}», f := fn () -> void ( o.set(m.d, 2 ^ 3) ), \
+                 c := fn () -> void ( f() ), c.compile(), c(), print «{{m.d.a}}»"
+            ),
+            "4\n8\n",
+        ),
+        (
+            "m := mut { d := pub mut dyad (i32 3) }, h := type ( d := pub mut dyad ?, x := pub i32 ? ), \
+             v := mut h (m.d, tt 1), print «{v.d} {v.x}», f := fn () -> i32 ( w := h (m.d, 2 ^ 2), w.x ), \
+             c := fn () -> i32 ( f() ), c.compile(), print «{f()} {c()}»"
+                .to_string(),
+            "3 1\n4 4\n",
+        ),
+        (
+            format!(
+                "{pt}, {set}, import file «./identities/array.logos», a := array i32 [4, 5], k(m.d, a[0]), \
+                 print «{{m.d.a}}»"
+            ),
+            "4\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{POWER}, {tt}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a read of a value
+/// that ends where it lives (a record whose body fills `free`, an array, or a `dyad` place
+/// holding one) hands on its place, so before a point it runs with its line, as an argument or
+/// as an item of a `[…]`, and a later call that replaces it is never read through, at the top
+/// level, through a member call, in a body under a compiled caller and into a compiled function.
+/// The `free` here writes `99`, which a read of the freed record would print.
+#[test]
+fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
+    let tt = "tt := mut type ?, tt = i32";
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}», n = 99 ) )";
+    let entry = format!(
+        "{bag}, m := mut {{ d := pub mut dyad (bag(4)) }}, \
+         g := fn () -> i32 ( m = {{ d := pub mut dyad (bag(7)) }}, 0 )"
+    );
+    let name = format!("{bag}, v := mut bag(4), g := fn () -> i32 ( v = bag(7), 0 )");
+    let items = format!("{bag}, v := mut bag(4), g := fn () -> bag ( v = bag(7), bag(8) )");
+    let arr = "import file «./identities/array.logos»";
+    let k = "k := fn (r := bag ?, n := i32 ?, t := i32 ?) -> i32 ( r.n )";
+    let (seven, seven_seven) = ("freed 4\n7\nafter\nfreed 7\n", "freed 4\n7 7\nafter\nfreed 7\n");
+    for (tail, printed) in [
+        (format!("{entry}, {k}, y := k(m.d, g(), tt 1), print «{{y}}», print «after»"), seven),
+        (
+            format!("{entry}, {k}, k.compile(), y := k(m.d, g(), 2 ^ 2), print «{{y}}», print «after»"),
+            seven,
+        ),
+        (
+            format!(
+                "{entry}, {k}, f := fn () -> i32 ( k(m.d, g(), tt 1) ), c := fn () -> i32 ( f() ), \
+                 c.compile(), print «{{c()}}», print «after»"
+            ),
+            seven,
+        ),
+        (
+            format!(
+                "{entry}, k := fn (r := dyad ?, n := i32 ?, t := i32 ?) -> i32 ( r.n ), \
+                 y := k(m.d, g(), tt 1), print «{{y}}», print «after»"
+            ),
+            seven,
+        ),
+        (format!("{name}, {k}, y := k(v, g(), tt 1), print «{{y}} {{v.n}}», print «after»"), seven_seven),
+        (
+            format!(
+                "{name}, o := type ( k := pub static fn (r := bag ?, n := i32 ?, t := i32 ?) -> i32 ( r.n ) ), \
+                 y := o.k(v, g(), 2 ^ 2), print «{{y}} {{v.n}}», print «after»"
+            ),
+            seven_seven,
+        ),
+        (
+            "import file «./identities/array.logos», a := mut array i32 [1, 2], \
+             g := fn () -> i32 ( a = array i32 [7, 8], 0 ), \
+             k := fn (r := array i32 ?, n := i32 ?, t := i32 ?) -> i32 ( r[0] ), y := k(a, g(), tt 1), \
+             print «{y} {a[0]}»"
+                .to_string(),
+            "7 7\n",
+        ),
+        (
+            format!(
+                "{arr}, {items}, a := array array bag [[v, g()], [bag(tt 9)]], \
+                 print «{{a[0][0].n}} {{a[0][1].n}} {{a[1][0].n}}», print «after»"
+            ),
+            "freed 4\n7 8 9\nafter\nfreed 7\nfreed 8\nfreed 9\nfreed 7\n",
+        ),
+        (
+            format!(
+                "{arr}, {items}, f := fn () -> i32 ( a := array array bag [[v, g()], [bag(tt 9)]], \
+                 a[0][0].n ), c := fn () -> i32 ( f() ), c.compile(), print «{{c()}}», print «after»"
+            ),
+            seven,
+        ),
+        (
+            format!(
+                "{arr}, {bag}, o := mut {{ b := pub mut bag(4) }}, \
+                 g := fn () -> bag ( o = {{ b := pub mut bag(7) }}, bag(8) ), \
+                 a := array array bag [[o.b, g()], [bag(tt 9)]], \
+                 print «{{a[0][0].n}} {{a[0][1].n}}», print «after»"
+            ),
+            "freed 4\n7 8\nafter\nfreed 7\nfreed 8\nfreed 9\nfreed 7\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{POWER}, {tt}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a place read
+/// before a point that a word right of it reads where it lives, a union `holds` asks or a map an
+/// element read reads in, runs with its line, as a place `=` writes does.
+#[test]
+fn a_place_a_word_after_it_reads_where_it_lives_runs_with_its_line() {
+    let u = "u := mut union ( i := mut i32, f := mut f64 ), u.i = 3";
+    let mk = "mk := fn (n := i32 ?) -> i32! ( n )";
+    for (tail, printed) in [
+        (format!("{u}, tt := mut type ?, tt = i32, y := u holds i and tt 5 == 5, print «{{y}}»"), "true\n"),
+        (format!("{mk}, r := mk(8), y := r holds value and 2 ^ 2 == 4, print «{{y}}»"), "true\n"),
+        (
+            format!(
+                "{mk}, r := mk(3), x := if (r holds value and 2 ^ 2 == 4) ( 1 ) else ( 0 ), \
+                 print «{{x}}»"
+            ),
+            "1\n",
+        ),
+        (
+            format!(
+                "{u}, import file «./identities/array.logos», a := array i32 [1, 2], \
+                 y := u holds i and a[0] == 1, print «{{y}}»"
+            ),
+            "true\n",
+        ),
+        (
+            format!(
+                "{u}, k := fn () -> bool ( u holds i and 2 ^ 2 == 4 ), print «{{k()}}», \
+                 k.compile(), print «{{k()}}»"
+            ),
+            "true\ntrue\n",
+        ),
+        (
+            format!(
+                "{mk}, k := fn (n := i32 ?) -> bool ( r := mk(n), r holds value and 2 ^ 2 == 4 ), \
+                 print «{{k(3)}}», k.compile(), print «{{k(3)}}»"
+            ),
+            "true\ntrue\n",
+        ),
+        (
+            "m := mut hashmap u64 -> u64, tt := mut type ?, tt = u64, (m)[tt 4] = 5, print «{m[4]}»"
+                .to_string(),
+            "5\n",
+        ),
+        (
+            "m := mut { h := pub mut hashmap u64 -> u64 }, (m.h)[2 ^ 2] = 5, (m.h)[0] = 2 ^ 2, \
+             print «{(m.h)[4]} {(m.h)[0]}»"
+                .to_string(),
+            "5 4\n",
+        ),
+        (
+            "m := mut hashmap u64 -> u64, k := fn () -> u64 ( (m)[2 ^ 2] = 5, (m)[4] ), \
+             print «{k()}»"
+                .to_string(),
+            "5\n",
+        ),
+        (
+            "f := fn (a := dyad ?) -> u64 ( m := hashmap dyad -> u64, (m)[a] = 5, (m)[a] ), \
+             g := fn () -> u64 ( f(i32) ), print «{f(i32)}», g.compile(), print «{g()}»"
+                .to_string(),
+            "5\n5\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{POWER}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
 /// DESIGN ›Pointer types are prefix `@T`; dereference is postfix `x@`; `&x` is address-of‹
 /// [[R162]].
 #[test]

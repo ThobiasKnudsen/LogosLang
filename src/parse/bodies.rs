@@ -143,8 +143,8 @@ enum Lines {
     Own,
     /// A `[…]`'s items, which go whole to the call that takes them.
     List,
-    /// A call's argument list.
-    Arguments,
+    /// A call's argument list, with its callee where the call knows it before it reads the list.
+    Arguments(Option<DyadPtr>),
     /// A `{…}`'s lines, the scope itself the value: its last line, which the parse adds, makes
     /// the value of the record its names lay out (›`{ … }` outside text is a scope kept as a
     /// value, read with `.`‹ [[R374]]).
@@ -220,8 +220,9 @@ pub(super) struct OpenScope {
     /// (DESIGN ›A bracket goes to the call whole‹).
     pub(super) list: bool,
     /// A call's argument list, which is never the scope its lines stand in: at its close, what
-    /// it holds for `&` goes to the scope the call stands in.
-    pub(super) arguments: bool,
+    /// it holds for `&` goes to the scope the call stands in. It holds the callee where the call
+    /// knows it before it reads the list, whose parameters say where each line lands.
+    pub(super) arguments: Option<Option<DyadPtr>>,
     /// A quote's parts read so far, its text and its `{…}` alike, which are its lines: they go to
     /// the word that reads the quote, and one the pass ran first stands here for the value it
     /// gave.
@@ -229,9 +230,9 @@ pub(super) struct OpenScope {
     /// The names `exit` holds for `&`: values `&` landed here, and those an argument list
     /// read here handed on.
     address_holds: Vec<DyadPtr>,
-    /// Where the callee starts whose argument list a call is reading: a `(` right after it
-    /// opens that list.
-    arguments_after: Option<usize>,
+    /// Where the callee starts whose argument list a call is reading, with the callee where the
+    /// call knows it: a `(` right after it opens that list.
+    arguments_after: Option<(usize, Option<DyadPtr>)>,
     /// The tape cells and lines a check in this scope has narrowed, each with the type
     /// its read yields.
     pub(super) narrowed: Vec<(CellKey, DyadPtr)>,
@@ -323,7 +324,7 @@ impl OpenScope {
     /// argument list's and a `[…]`'s are parts of the line the call that takes them stands in
     /// (›A bracket goes to the call whole‹ [[R228]]), and a quote's of the line its word stands in.
     pub(super) fn own_lines(&self) -> bool {
-        !self.list && !self.arguments && self.quote.is_none()
+        !self.list && self.arguments.is_none() && self.quote.is_none()
     }
 
     /// Line `line`, a part of the line being parsed that the pass ran first, stands for `value` in
@@ -1348,7 +1349,7 @@ impl<'a> Parser<'a> {
         let landed = self.cx.open[open_below..]
             .iter()
             .flat_map(|s| {
-                let in_line = |h: &ExitItem| s.arguments || h.from == s.lines + 1;
+                let in_line = |h: &ExitItem| s.arguments.is_some() || h.from == s.lines + 1;
                 s.exit.iter().filter(move |h| {
                     h.end.is_none() && in_line(h) && s.address_holds.contains(&h.what)
                 })
@@ -2405,9 +2406,10 @@ impl<'a> Parser<'a> {
     /// cell a reader may yet take as data.
     pub(crate) fn parse_paren_cell(&mut self, tape: &ParsingTape) -> Result<Cell, ParseError> {
         let left = tape.at(-1).map(|c| c.start);
-        let arguments =
-            left.is_some() && self.cx.open.last().is_some_and(|o| o.arguments_after == left);
-        let lines = if arguments { Lines::Arguments } else { Lines::Own };
+        let lines = match self.cx.open.last().and_then(|o| o.arguments_after) {
+            Some((at, callee)) if left == Some(at) => Lines::Arguments(callee),
+            _ => Lines::Own,
+        };
         self.cx.next_passes_out = self.starts_line(tape);
         self.parse_block_as(lines, true, LinesEnd::Closer).map(|(_, value)| value)
     }
@@ -2418,15 +2420,16 @@ impl<'a> Parser<'a> {
     }
 
     /// The cell `offset` right of the center, read by a call whose callee stands just left of
-    /// it: a `(` lexed there is the call's argument list.
+    /// it: a `(` lexed there is the call's argument list. `callee` is the callee, where the call
+    /// knows it before it reads the list.
     pub(crate) fn read_arguments(
         &mut self,
         tape: &mut ParsingTape,
         offset: isize,
+        callee: Option<DyadPtr>,
     ) -> Result<Option<Cell>, ParseError> {
-        let callee = tape.at(offset - 1).map(|c| c.start);
-        let was =
-            self.cx.open.last_mut().map(|o| std::mem::replace(&mut o.arguments_after, callee));
+        let after = tape.at(offset - 1).map(|c| (c.start, callee));
+        let was = self.cx.open.last_mut().map(|o| std::mem::replace(&mut o.arguments_after, after));
         let cell = self.cell_at(tape, offset);
         if let (Some(open), Some(was)) = (self.cx.open.last_mut(), was) {
             open.arguments_after = was;
@@ -2449,7 +2452,11 @@ impl<'a> Parser<'a> {
             (BlockValue::Void, _) => Some(ParseError::VoidBodyGives),
             _ => None,
         };
-        let (list, arguments) = (lines == Lines::List, lines == Lines::Arguments);
+        let arguments = match lines {
+            Lines::Arguments(callee) => Some(callee),
+            _ => None,
+        };
+        let list = lines == Lines::List;
         let passes_out = std::mem::take(&mut self.cx.next_passes_out)
             && matches!(value, BlockValue::Used | BlockValue::Body)
             && lines == Lines::Own;
@@ -2501,7 +2508,7 @@ impl<'a> Parser<'a> {
             self.cx.held_back.push((scope, start, e));
         }
         self.hand_on_notes(&mut closed);
-        if closed.arguments {
+        if closed.arguments.is_some() {
             self.hand_on_address_holds(&mut closed);
         }
         let own = closed.own_lines();
@@ -2958,7 +2965,7 @@ impl<'a> Parser<'a> {
                             && ty != self.types.square_brackets
                     }
                 } else {
-                    self.runs_first(&unrun)
+                    self.runs_first(depth, &unrun)
                 };
                 items.push((unrun, runs, depth, part));
             }
