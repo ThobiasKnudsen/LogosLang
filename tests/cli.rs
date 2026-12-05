@@ -8837,6 +8837,63 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
     }
 }
 
+/// `dyad` over a value whose node is known only when the program runs, as an `if` over `dyad`
+/// values, reads it alike bare or in a bracket: in a body its line waits for the run, and where the
+/// pass runs the line, the value runs first (›`dyad (T, v)` makes a new node of `T` holding `v`
+/// each time its line runs‹ [[R371]]).
+#[test]
+fn a_dyad_over_a_value_known_only_at_run_reads_it_alike_bare_or_bracketed() {
+    let bag =
+        "bag := type ( n := pub mut i32 ?, free := static fn () -> void ( print «freed {n}» ) )";
+    let pt = "pt := type ( x := pub i32 ?, y := pub i32 ? )";
+    let f = "f := fn () -> dyad ( i64 5 )";
+    let over_d = "if (true) (d) else (d)";
+    let over_f = "if (true) (f()) else (f())";
+    let mut cases = Vec::new();
+    for (src, v, want) in [
+        (
+            "g := fn (d := dyad ?) -> i64 ( e := VALUE, e ), print «{g(i64 3)}»".into(),
+            over_d,
+            "3\n",
+        ),
+        (
+            format!(
+                "{pt}, g := fn (d := dyad ?) -> i32 ( e := VALUE, e.x ), print «{{g(pt (1, 2))}}»"
+            ),
+            over_d,
+            "1\n",
+        ),
+        (
+            format!(
+                "{bag}, g := fn (d := dyad ?) -> i32 ( e := VALUE, 1 ), print «{{g(bag (4))}}»"
+            ),
+            over_d,
+            "freed 4\nfreed 4\n1\n",
+        ),
+        (format!("{f}, g := fn () -> i64 ( e := VALUE, e ), print «{{g()}}»"), over_f, "5\n"),
+        (format!("{f}, e := VALUE, print «{{e}}»"), over_f, "5\n"),
+        ("d := mut dyad ?, d = i64 3, e := VALUE, print «{e}»".into(), over_d, "3\n"),
+        (
+            "g := fn (f := dyad ?) -> i32 ( entry := VALUE, 0 ), 0".into(),
+            "if (f.lhs == ?) (f.rhs) else (f.lhs)",
+            "0\n",
+        ),
+    ] {
+        for spelled in [format!("dyad {v}"), format!("dyad ({v})")] {
+            cases.push((src.replace("VALUE", &spelled), want));
+        }
+    }
+    assert_runs(&cases);
+    for spelled in [format!("dyad {over_d}"), format!("dyad ({over_d})")] {
+        let src = format!(
+            "g := fn (d := dyad ?) -> i64 ( e := {spelled}, e ), g.compile(), print «{{g(i64 3)}}»"
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("the function stays interpreted"), "{src}: stderr: {stderr}");
+    }
+}
+
 /// ›A scope's value is what it evaluates to, and `return` is an optional early exit from the
 /// enclosing function‹ [[R207]]: a `,` ends a line of a bracket, so `dyad (mut i32, 5)` is a scope
 /// of two lines, not a type and a value, and is refused where it is written, at the top level and
