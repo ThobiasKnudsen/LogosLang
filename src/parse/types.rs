@@ -4,6 +4,7 @@
 //! Type bodies: the field list, the slot fills and `static` members, a held `type (…)`
 //! built at its run, and a run type's specialization and comptime fold.
 
+use super::declare::Settled;
 use super::*;
 use crate::dyad;
 use crate::identities::type_mint::{self, KeyPart};
@@ -1062,19 +1063,6 @@ impl<'a> Parser<'a> {
                 }
                 return Err(self.untyped(start, relaxed));
             }
-            // `name := static …`: one place stored with the type, not a field of the layout;
-            // never a parameter, which each call fills.
-            if self.static_ahead() {
-                if !relaxed {
-                    self.cx.pos = start;
-                    return Err(ParseError::StaticMisplaced);
-                }
-                self.static_member(name, start)?;
-                if !self.consume_separator() {
-                    break;
-                }
-                continue;
-            }
             // The binding is the name's home from its `:=`, so on its own line the name is the
             // innermost of its spelling, and `.name` the one outside (›An unknown spelling is a
             // node of type `unknown_name`; `:=` makes the binding, and the node comes with the
@@ -1085,26 +1073,37 @@ impl<'a> Parser<'a> {
             } else {
                 self.declare_member(scope, name, binding, start)?;
             }
+            let outer = std::mem::replace(&mut self.cx.field_hole, relaxed);
+            let settled =
+                if relaxed { self.read_body_line(binding) } else { self.read_field_value(binding) };
+            self.cx.field_hole = outer;
+            let settled = settled?;
+            // What the value carries decides: `static` makes one place stored with the type, not
+            // a field of the layout, whatever word wrote it (›A type's attributes are one relation
+            // node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]); never a
+            // parameter, which each call fills.
+            if settled.is_static(self.types) {
+                if !relaxed {
+                    self.cx.pos = start;
+                    return Err(ParseError::StaticMisplaced);
+                }
+                self.static_member(name, binding, settled, start)?;
+                if !self.consume_separator() {
+                    break;
+                }
+                continue;
+            }
             // `name := T ?` declares the field's type through the hole `?` built, and so does
             // `name := T`. A default, `size := u64 0`, is a constant: the field's dyad is that
             // value, and each new node starts with it in the field's slot.
             let mut default = std::ptr::null_mut();
-            let outer = std::mem::replace(&mut self.cx.field_hole, relaxed);
-            // SAFETY: `binding` was minted above.
-            unsafe { self.cx.scopes.begin_building(binding, None) };
-            let value = self.parse_expression_cell().and_then(|c| self.declared_value(c));
-            self.cx.scopes.end_building();
-            self.cx.field_hole = outer;
-            let cell = value?;
             // A field line's comments are the body's, as a `static` line's are; a parameter's
             // go to the line the `fn` stands in.
             if relaxed {
                 self.settle_body_prose();
             }
             use crate::identities::gate;
-            // SAFETY: a parsed cell holds a reduced dyad from the store.
-            let (value, gates) = unsafe { gate::value_parts(cell.value(self.types)) }
-                .unwrap_or((cell.value(self.types), gate::Gates::NONE));
+            let (cell, value, gates) = settled.parts();
             if self.is_bare_unknown(&cell) {
                 return Err(self.untyped(start, relaxed));
             }
@@ -1174,21 +1173,36 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// `name := static value` in a type body, read from after its `:=`, with `name`, written at
-    /// `at`, read as the spelling it declares, as a field's is: one place stored with the type
-    /// (DESIGN ›Two muts, and the storage partition‹), met by its siblings alone (›Name
-    /// resolution: a bare name is the innermost declaration of its spelling, each leading dot
-    /// skips one more outward, and a spelling is declared again only in another scope‹ [[R335]]).
-    fn static_member(&mut self, name: &str, at: usize) -> Result<(), ParseError> {
-        let body = self.cx.definitions.last().expect("a member is declared in a type body").scope;
+    /// The right side of a type body's line declaring `binding`, read from after its `:=` once,
+    /// alike for a field and a `static` member, before what it carries says which the line is: a
+    /// `fn` written as the value takes the type's value first, and a hole names a field's type
+    /// with no place of its own (`field_hole`, the caller's).
+    fn read_body_line(&mut self, binding: DyadPtr) -> Result<Settled, ParseError> {
         self.note_cuts();
         let outer_member = self.cx.member_fn_depth.replace(self.cx.frames.len());
-        let node = self.declare_value(name, false, at);
+        let settled = self.read_declared(binding).and_then(|read| self.settle_declared(read));
         self.cx.member_fn_depth = outer_member;
-        let node = node?;
+        settled
+    }
+
+    /// The type body's line declaring `binding` as `name`, written at `at`, is a `static`
+    /// member, over its right side `settled`: one place stored with the type (›Two muts, and the
+    /// storage partition‹ [[R129]]), met by its siblings alone (›Name resolution: a bare name is
+    /// the innermost declaration of its spelling, each leading dot skips one more outward, and a
+    /// spelling is declared again only in another scope‹ [[R335]]).
+    fn static_member(
+        &mut self,
+        name: &str,
+        binding: DyadPtr,
+        settled: Settled,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        let body = self.cx.definitions.last().expect("a member is declared in a type body").scope;
+        // SAFETY: `binding` was entered among the fields under `name`, its siblings checked.
+        unsafe { self.cx.scopes.move_into(self.trie, name, binding, body) };
+        self.refuse_unplaced(&settled)?;
+        let node = self.land_declared(binding, settled, at)?;
         self.pend_line(node);
-        // SAFETY: `node` is the declare node just built.
-        let binding = unsafe { crate::identities::declare::binding_of(node) };
         self.cx.definitions.last_mut().expect("read above").statics.push(binding);
         // SAFETY: `binding` is the binding just declared; the pending bindings were minted by this
         // parser's declares.

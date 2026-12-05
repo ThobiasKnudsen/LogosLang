@@ -20,6 +20,39 @@ pub(super) enum Next {
     Read,
 }
 
+/// A declaration's right side as parsed: its cell, where it starts, and the line's notes before it.
+pub(super) struct DeclaredRead {
+    cell: Cell,
+    from: usize,
+    notes: (usize, usize),
+}
+
+/// What `:=` makes of a right side ([`Parser::settle_declared`]): the cell, the value that lands
+/// without its attributes, and those attributes, the one read of what the declaration is.
+pub(super) struct Settled {
+    cell: Cell,
+    value: DyadPtr,
+    gates: Gates,
+    typed_at_run: bool,
+    unwritten: bool,
+}
+
+impl Settled {
+    /// The cell the right side gave, as `:=` makes it, the value that lands without its
+    /// attributes, and those attributes.
+    pub(super) fn parts(&self) -> (Cell, DyadPtr, Gates) {
+        (self.cell, self.value, self.gates)
+    }
+
+    /// Whether the declaration is `static`, as the attributes its value carries say, whatever
+    /// word wrote them (›A type's attributes are one relation node, its type: `x := mut i32 5`;
+    /// the binding holds none‹ [[R381]]).
+    pub(super) fn is_static(&self, types: &Core) -> bool {
+        // SAFETY: `gates` came from this store.
+        unsafe { crate::identities::gate::words_of(self.gates) }.contains(&types.static_)
+    }
+}
+
 impl<'a> Parser<'a> {
     /// A write into a name is granted by its own binding, and into a place reached by a path by
     /// every binding along it; the constructor's fill of its fresh node is granted; a write of a
@@ -1382,17 +1415,33 @@ impl<'a> Parser<'a> {
                 return Err(e);
             }
         };
+        let read = self.read_declared(binding)?;
+        let settled = self.settle_declared(read)?;
+        self.land_declared(binding, settled, at)
+    }
+
+    /// The right side of the declaration of `binding`, read from the cursor.
+    pub(super) fn read_declared(&mut self, binding: DyadPtr) -> Result<DeclaredRead, ParseError> {
         // A `fn` literal opening the value points the binding at its node before its body
         // parses; the binding is also the one a `lex_rank = …` line in the value writes.
         self.cx.pending_binding = binding;
-        // SAFETY: `binding` is the binding `declare_spelling` just minted.
+        // SAFETY: `binding` is a binding dyad from the store, being declared.
         unsafe { self.cx.scopes.begin_building(binding, Some(self.cx.pos)) };
         self.skip_whitespace();
         let (from, notes) = (self.cx.pos, self.cx.open.last().map(|o| o.line_notes_mark()));
-        let value = self.parse_expression_cell();
+        let cell = self.parse_expression_cell();
         self.cx.scopes.end_building();
         self.cx.pending_binding = std::ptr::null_mut();
-        let value = value?;
+        Ok(DeclaredRead { cell: cell?, from, notes: notes.unwrap_or_default() })
+    }
+
+    /// What `:=` makes of the right side `read`: a type with nothing after it gives the place
+    /// [`Self::declared_value`] makes, and a line whose type only the run gives is held for it. The
+    /// attributes the right side carries are read here once, off the value, whatever word wrote
+    /// them (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding
+    /// holds none‹ [[R381]]).
+    pub(super) fn settle_declared(&mut self, read: DeclaredRead) -> Result<Settled, ParseError> {
+        let DeclaredRead { cell: value, from, notes } = read;
         // A line held for the run is what the gate words over it gave: the held line keeps those
         // gates for the name.
         let node = value.value(self.types);
@@ -1404,7 +1453,7 @@ impl<'a> Parser<'a> {
         // SAFETY: as above.
         let (typed_at_run, unwritten) = match unsafe { self.held_lays_out(under) } {
             Some(lays_out) => (true, lays_out),
-            None => match self.hold_bare_type(from, notes.unwrap_or_default(), held)? {
+            None => match self.hold_bare_type(from, notes, held)? {
                 Some(line) => {
                     held = line;
                     (true, true)
@@ -1414,15 +1463,64 @@ impl<'a> Parser<'a> {
         };
         let held_gates = if typed_at_run { written } else { Gates::NONE };
         let cell = if typed_at_run { held } else { self.declared_value(value)? };
-        if self.is_bare_unknown(&cell) {
-            return Err(self.untyped(at, false));
-        }
-        // The gates the value's own gate words wrote are the name's (›Gates are type nodes:
-        // `x := mut i32 5`; the record holds no gates‹ [[R381]]); the value lands without them.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
         let (value, gates) =
             unsafe { crate::identities::gate::value_parts(cell.value(self.types)) }
                 .unwrap_or((cell.value(self.types), held_gates));
+        Ok(Settled { cell, value, gates, typed_at_run, unwritten })
+    }
+
+    /// The right side of a parameter or a union's member declaring `binding`, read from the cursor
+    /// as a field's type: a type with nothing after it gives the place [`Self::declared_value`]
+    /// makes, with the attributes its value carries.
+    pub(super) fn read_field_value(&mut self, binding: DyadPtr) -> Result<Settled, ParseError> {
+        // SAFETY: `binding` is a binding dyad from the store, being declared.
+        unsafe { self.cx.scopes.begin_building(binding, None) };
+        let cell = self.parse_expression_cell().and_then(|c| self.declared_value(c));
+        self.cx.scopes.end_building();
+        let cell = cell?;
+        // SAFETY: a parsed cell holds a reduced dyad from the store.
+        let (value, gates) =
+            unsafe { crate::identities::gate::value_parts(cell.value(self.types)) }
+                .unwrap_or((cell.value(self.types), Gates::NONE));
+        Ok(Settled { cell, value, gates, typed_at_run: false, unwritten: false })
+    }
+
+    /// A `static` member's `T ?` is a place of its own, so its type must lay one out, where a
+    /// field's names the field's type alone (`field_hole`).
+    pub(super) fn refuse_unplaced(&mut self, settled: &Settled) -> Result<(), ParseError> {
+        let types = self.types;
+        // SAFETY: a settled value is a reduced dyad from the store, and a hole's type a type node.
+        let unplaced = unsafe {
+            types.is_hole(settled.value)
+                && crate::identities::read::place_layout(
+                    types,
+                    crate::identities::gate::under(crate::identities::hole::declared_type(
+                        types.unknown,
+                        settled.value,
+                    )),
+                )
+                .is_none()
+        };
+        if unplaced {
+            return Err(self.fail_at(settled.cell.start, ParseError::NonNumericDeclaredType));
+        }
+        Ok(())
+    }
+
+    /// The declaration of `binding`, its name written at `at`, over the right side `settled`: the
+    /// value lands at the binding, and the attributes it carried are the name's; the declaration's
+    /// node.
+    pub(super) fn land_declared(
+        &mut self,
+        binding: DyadPtr,
+        settled: Settled,
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
+        let Settled { cell, value, gates, typed_at_run, unwritten } = settled;
+        if self.is_bare_unknown(&cell) {
+            return Err(self.untyped(at, false));
+        }
         // SAFETY: `gates` came from this store.
         let written =
             unsafe { crate::identities::gate::words_of(gates) }.contains(&self.types.mut_);
