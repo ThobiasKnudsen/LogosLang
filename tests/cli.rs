@@ -8999,8 +8999,19 @@ fn a_type_compares_with_a_one_node_piece_of_tape_by_the_identity_it_names() {
     let (code, stdout, stderr) = run_line("print «{lex «a + b» == i32}»");
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
     assert!(stderr.contains("this piece holds 3"), "stderr: {stderr}");
+    // The parse's own tape is read to its boundary, `mk` and its bracket, whether or not a read
+    // lexed the bracket before.
+    for (body, printed) in [
+        ("print «{tape == mk}»", ""),
+        ("print «{tape[1].type == scope}», print «{tape == mk}»", "true\n"),
+    ] {
+        let src = body_line_parse(body);
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), printed), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("this piece holds 2"), "{src}: stderr: {stderr}");
+    }
     // The piece is taken as `insert` takes it, so a call or a choice that gives one is refused
-    // where it is written, as on dev, never read as an address.
+    // where it is written, never read as an address.
     let g = "g := fn () -> parsing_tape ( lex «i32» )";
     for src in [
         format!("{g}, print «{{g() == i32}}»"),

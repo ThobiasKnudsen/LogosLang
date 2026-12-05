@@ -716,6 +716,18 @@ impl<'a> Runtime<'a> {
         (host.lex_on)(host.parser, tape, k).map_err(|e| RunError::Parse(Box::new(e)))
     }
 
+    /// [`Runtime::reach`] past every cell: `tape` lexed on to its boundary, so a read of it whole
+    /// sees no frontier.
+    ///
+    /// # Safety
+    /// `tape` must be a live `ParsingTape`.
+    pub(crate) unsafe fn reach_boundary(
+        &mut self,
+        tape: *mut crate::parse::ParsingTape,
+    ) -> Result<(), RunError> {
+        self.reach(tape, isize::MAX)
+    }
+
     /// What the cell `k` of `tape` stands for, read by the parser running the pass as `read`
     /// says, when `tape` is the one the running constructor was handed; `None` for any other.
     ///

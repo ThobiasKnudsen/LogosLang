@@ -875,7 +875,9 @@ fn run_insert(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 }
 
 /// The piece of tape `arg` runs to: the handle a `lex «…»` node gives, else the one at the address
-/// it gives.
+/// it gives. Read whole, the tape the running parse was handed holds every cell up to its boundary,
+/// however far it was read before (›A `tape[k]` read past the lexed frontier lexes on demand for
+/// every constructor‹ [[R231]]).
 ///
 /// # Safety
 /// `arg` must be what [`piece`] built.
@@ -888,6 +890,7 @@ unsafe fn fragment_of(rt: &mut Runtime, arg: DyadPtr) -> Result<*mut ParsingTape
     if frag.is_null() {
         return Err(RunError::NoFragment);
     }
+    rt.reach_boundary(frag)?;
     Ok(frag)
 }
 
