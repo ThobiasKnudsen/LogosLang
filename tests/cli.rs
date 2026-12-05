@@ -1510,15 +1510,16 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
 
 /// Every type keeps the four fields identities/type.logos declares first, read through the type
 /// where `type`'s line for each lays it in the type's record: a type the seed builds holds no list
-/// and no `origin` yet, and a parse that makes a type with `tape[0].type = type` writes its own
-/// (›A dependency cycle among core identities is broken with native versions first‹ [[R16]], ›A
-/// scope lays out its declarations; a use reaches the offset through its binding‹ [[R294]]).
+/// and no `origin` yet, nor does one a parse makes with `tape[0].type = type`. A parse writes none
+/// of the four: the seed lays out and mints a type by them (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]], ›Every type is minted by its contents
+/// through `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
 #[test]
-fn a_type_s_first_four_fields_are_read_and_written_in_its_record() {
+fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_none() {
     let mk = "mk := type ( associativity := static pub right, \
               parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = type, \
-              tape[0].size_bytes = 12, tape[0].origin = i32, tape.is_constructed[0] = true ) ), \
-              t := type mk";
+              WRITE tape.is_constructed[0] = true ) ), t := type mk";
+    let made = mk.replace("WRITE ", "");
     for (src, printed) in [
         (
             "print «{i32.origin == ?} {i32.static_fields == ?} {type.dynamic_fields == ?}»".into(),
@@ -1526,23 +1527,26 @@ fn a_type_s_first_four_fields_are_read_and_written_in_its_record() {
         ),
         ("f := fn () -> bool ( i32.origin == ? ), f.compile(), f()".into(), "true"),
         (
-            format!("{mk}, print «{{t.size_bytes}} {{t.origin == i32}} {{t.dynamic_fields == ?}}»"),
-            "12 true true",
+            format!("{made}, print «{{t.size_bytes}} {{t.origin == ?}} {{t.dynamic_fields == ?}}»"),
+            "0 true true",
         ),
-        (format!("{mk}, f := fn () -> u64 ( t.size_bytes ), f.compile(), f()"), "12"),
+        (format!("{made}, f := fn () -> u64 ( t.size_bytes ), f.compile(), f()"), "0"),
     ] {
         let out = logos().arg(&src).output().unwrap();
         assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), printed, "{src}");
     }
-    // A field `type` does not declare is refused when the parse writes it.
-    let src = mk.replace("tape[0].origin = i32", "tape[0].nope = 1") + ", 0";
-    let out = logos().arg(&src).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success() && stderr.contains("has no field `nope`"),
-        "{src}: stderr: {stderr}"
-    );
+    for (write, refused) in [
+        ("tape[0].origin = union,", "a parse does not write `origin`"),
+        ("tape[0].size_bytes = 1000000000000,", "a parse does not write `size_bytes`"),
+        ("tape[0].dynamic_fields = i32,", "a parse does not write `dynamic_fields`"),
+        ("tape[0].nope = 1,", "has no field `nope`"),
+    ] {
+        let src = mk.replace("WRITE", write) + ", x := t ?, 0";
+        let out = logos().arg(&src).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(refused), "{src}: stderr: {stderr}");
+    }
 }
 
 /// `ch`, a type whose parse runs `body` and then takes what stands right of it off the tape.

@@ -447,6 +447,8 @@ pub enum ParseError {
     TypeFieldsDiffer(Box<FieldsDiffer>),
     /// A list field of `type = type ( … )` that is no `array dyad`; carries the field's name.
     TypeListNotDyads(Box<String>),
+    /// A parse writes one of the fields every record starts with; carries the field's name.
+    TypeFieldWritten(Box<String>),
 }
 
 /// Where the file's fields of `type` and the seed's record part: the `k`th field each lays out,

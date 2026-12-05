@@ -628,14 +628,13 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                     if reads_whole(&*types, declared) { land(rt, declared)? } else { placed };
                 slot.write_unaligned(value);
             }
-            Named::OfType(t, meta::TypeField::U64, at) => {
-                let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
-                let value = land(rt, u64_)?;
-                let bits = super::tape::constant_value(&*types, value, u64_)?;
-                meta::put_type_field_word(t, at, bits as u64);
-            }
-            Named::OfType(t, meta::TypeField::Node, at) => {
-                meta::put_type_field_word(t, at, rt.through(placed) as u64);
+            // The seed lays a type out and mints it by its own words for these fields, with no
+            // check of a word a parse writes (›Every type is minted by its contents through
+            // `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+            Named::OfType(..) => {
+                let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+                let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
+                return Err(RunError::Parse(Box::new(e)));
             }
         }
         Ok(0)
