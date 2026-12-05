@@ -61,6 +61,25 @@ pub(crate) unsafe fn land(node: DyadPtr, ty: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(OUTPUT) = ty;
 }
 
+/// The line `?` alone that the bracket `node` holds as its only code, or that a bracket holding
+/// only such a bracket holds; `None` for any other node.
+///
+/// # Safety
+/// `node` must be a node from the store.
+pub(crate) unsafe fn line_of(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    let mut inner = node;
+    while dyad::ty(inner) == types.scope {
+        let lines = super::scope::exprs_of(inner).unwrap_or_default();
+        let mut code = lines.iter().filter(|&&line| !super::flow::is_prose(types, line));
+        let (Some(&line), None) = (code.next(), code.next()) else { break };
+        if dyad::ty(line) == types.unwritten.unwritten {
+            return Some(line);
+        }
+        inner = line;
+    }
+    None
+}
+
 /// Where the `?` of `node` is written.
 ///
 /// # Safety

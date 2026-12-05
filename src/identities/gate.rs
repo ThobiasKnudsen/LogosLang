@@ -762,11 +762,13 @@ pub(crate) fn mark(
     }
     let mut value = right;
     value.constructed = true;
-    // Code not written yet has no type for the attribute to gate: it stands as written, and the
-    // place it lands in says its type, or refuses it where nothing does.
+    // Code not written yet has no type for the attribute to gate: it stands as written, a bracket
+    // as the line it holds, as `T ( ? )` takes it, and the place it lands in says its type, or
+    // refuses it where nothing does.
     // SAFETY: as above.
     if unsafe { super::read::value_type(types, inner) } == Err(ParseError::UnwrittenValue) {
-        value.set_node(inner);
+        // SAFETY: as above.
+        value.set_node(unsafe { super::unwritten::line_of(types, inner) }.unwrap_or(inner));
         tape.place_gated(value);
         return Ok(Constructed::Placed);
     }

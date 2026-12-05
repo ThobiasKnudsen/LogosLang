@@ -1129,19 +1129,10 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `bracket` must be a node from the store.
     pub(crate) unsafe fn converted_of(&mut self, bracket: DyadPtr) -> Vec<DyadPtr> {
-        let types = self.types;
-        let mut inner = bracket;
-        while dyad::ty(inner) == types.scope {
-            let lines = crate::identities::scope::exprs_of(inner).unwrap_or_default();
-            let mut code =
-                lines.iter().filter(|&&line| !crate::identities::flow::is_prose(types, line));
-            let (Some(&line), None) = (code.next(), code.next()) else { break };
-            if dyad::ty(line) == types.unwritten.unwritten {
-                return vec![line];
-            }
-            inner = line;
+        match crate::identities::unwritten::line_of(self.types, bracket) {
+            Some(line) => vec![line],
+            None => self.args_of(bracket),
         }
-        self.args_of(bracket)
     }
 
     /// `id`'s constructor over a fresh single-token tape, for a construct

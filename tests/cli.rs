@@ -20733,6 +20733,21 @@ fn a_bracket_holding_only_a_question_mark_takes_the_type_its_place_says() {
         ("f := fn (y := i32) -> i32 ( x := y + i32 ( ? ), x )".into(), "print «{f(1)}»", "1:44"),
         ("f := fn () -> i32 ( x := i32 (( ? )) + 1, x )".into(), "print «{f()}»", "1:33"),
         ("f := fn () -> f64 ( x := f64 i32 ( ? ) + 1, x )".into(), "print «{f()}»", "1:36"),
+        // The same with an attribute word between the type and the bracket.
+        ("f := fn () -> i32 ( x := i32 lossy ( ? ) + 1, x )".into(), "print «{f()}»", "1:38"),
+        ("f := fn () -> i32 ( x := i32 lossy ( ? ) * 2, x )".into(), "print «{f()}»", "1:38"),
+        ("f := fn () -> i32 ( x := i32 lossy ( ? ) / 2, x )".into(), "print «{f()}»", "1:38"),
+        ("f := fn () -> i32 ( x := i32 lossy ( ? ) % 2, x )".into(), "print «{f()}»", "1:38"),
+        (
+            "f := fn (y := i32) -> i32 ( x := y + i32 lossy ( ? ), x )".into(),
+            "print «{f(1)}»",
+            "1:50",
+        ),
+        ("f := fn () -> f64 ( x := f64 lossy ( ? ) + 1.0, x )".into(), "print «{f()}»", "1:38"),
+        ("f := fn () -> u8 ( x := u8 lossy ( ? ) + u8 1, x )".into(), "print «{f()}»", "1:36"),
+        ("f := fn () -> bool ( x := i32 lossy ( ? ) + 1 == 2, x )".into(), "print «{f()}»", "1:39"),
+        (format!("{g1}f := fn () -> i32 ( g(i32 lossy ( ? ) + 1) )"), "print «{f()}»", "1:68"),
+        ("f := fn () -> i32 ( x := i32 static ( ? ) + 1, x )".into(), "print «{f()}»", "1:39"),
         // The taken arm of an `if` the pass decides, and a `scope`, are the bracket they give.
         (
             "f := fn () -> i32 ( x := i32 if true ( ? ) else ( 1 ), x )".into(),
@@ -20770,6 +20785,8 @@ fn a_bracket_holding_only_a_question_mark_takes_the_type_its_place_says() {
         ("print «a», x := string ( ? ), print «c»", "1:26"),
         ("g := fn (n := type) -> type ( n ), print «a», print «{g(( ? )) == ?}»", "1:59"),
         ("print «a», x := i32 ( ? ) + 1, print «c»", "1:23"),
+        ("print «a», x := i32 lossy ( ? ) + 1, print «c»", "1:29"),
+        ("print «a», x := i32 static ( ? ) + 1, print «c»", "1:30"),
         ("print «a», x := i32 if true ( ? ) else ( 1 ), print «c»", "1:31"),
     ] {
         refused(src, place, false);
