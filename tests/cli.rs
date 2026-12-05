@@ -10287,8 +10287,19 @@ fn what_a_union_does_not_take_is_refused_where_it_is_written() {
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
         assert!(stderr.contains(&format!("error: {message}")), "{src}: stderr: {stderr}");
     }
-    // With nothing to its right the word stands as itself.
+    // With nothing to its right the word stands as itself; it is a word of the one rank, so a word
+    // of a later rank after its members is not taken (›Every identity has a `parse_rank`, and `(`
+    // works in two steps‹ [[R259]]).
     assert_eq!(line("x := type union, x == union"), "true");
+    assert_eq!(line("print «{union.parse_rank == type.parse_rank}»"), "true");
+    for src in [
+        "x := i32 1, u := union ( a := mut i32 ) + x",
+        "f := fn (x := i32 ?) -> bool ( u := union ( a := mut i32 ) + x, true ), f.compile(), f(1)",
+    ] {
+        let (code, _, stderr) = run_line(src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("`+` takes numbers"), "{src}: stderr: {stderr}");
+    }
     // A member that only borrows is a pointer, and 255 members are told apart.
     let members = (0..255).map(|k| format!("m{k} := mut i32")).collect::<Vec<_>>().join(", ");
     for (src, want) in [
