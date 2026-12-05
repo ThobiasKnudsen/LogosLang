@@ -71,7 +71,6 @@ type = type (
         )
     ),
 
-    free := static pub fn () -> void ( ),
-    print := static pub fn () -> string ( ? )
+    free := static pub fn () -> void ( )
 )
 
