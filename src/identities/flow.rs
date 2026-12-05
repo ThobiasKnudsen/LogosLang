@@ -22,23 +22,27 @@ pub(crate) struct Flow {
     pub gives: bool,
     /// Some path through it ends with no value and goes on to the next line.
     pub falls: bool,
+    /// Some path through it ends at a `?` written in place of code, which stands for any code:
+    /// it may give, go on or leave.
+    pub unwritten: bool,
 }
 
 impl Flow {
-    pub(crate) const STATEMENT: Flow = Flow { gives: false, falls: true };
-    pub(crate) const VALUE: Flow = Flow { gives: true, falls: false };
+    pub(crate) const STATEMENT: Flow = Flow { gives: false, falls: true, unwritten: false };
+    pub(crate) const VALUE: Flow = Flow { gives: true, falls: false, unwritten: false };
     /// A `return`, a raise or an `abort`: every path leaves.
-    pub(crate) const LEAVES: Flow = Flow { gives: false, falls: false };
+    pub(crate) const LEAVES: Flow = Flow { gives: false, falls: false, unwritten: false };
+    const UNWRITTEN: Flow = Flow { gives: false, falls: false, unwritten: true };
 
     /// Every path ends the scope, so a line written after it never runs.
     pub(crate) fn ends_scope(self) -> bool {
-        !self.falls
+        !self.falls && !self.unwritten
     }
 
     /// The scope's value where the scope is used as one: refused where a path gives none.
     fn as_value(self) -> Result<(), ParseError> {
         match self {
-            Flow { gives: false, .. } => Err(ParseError::StatementAsValue),
+            Flow { gives: false, unwritten: false, .. } => Err(ParseError::StatementAsValue),
             Flow { falls: true, .. } => Err(ParseError::EndsWithoutValue),
             _ => Ok(()),
         }
@@ -48,6 +52,12 @@ impl Flow {
 /// Told each slot of a node that gives the value as itself, in line order, once each.
 pub(crate) trait Given {
     fn value(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError>;
+
+    /// Told each slot that holds a `?` written in place of code whose value no place has taken
+    /// yet, so it has no type.
+    fn unwritten(&mut self, _slot: *mut DyadPtr) -> Result<(), ParseError> {
+        Ok(())
+    }
 }
 
 impl<F: FnMut(*mut DyadPtr) -> Result<(), ParseError>> Given for F {
@@ -100,6 +110,16 @@ unsafe fn flow_of(
         return Ok(Flow::STATEMENT);
     }
     let ty = dyad::ty(node);
+    if ty == types.unwritten.unwritten {
+        // Landed, it gives a value of its place's type, which a further place lands as any.
+        if let Some(given) = given {
+            match super::unwritten::landed_type(types, node) {
+                Some(_) => given.value(slot)?,
+                None => given.unwritten(slot)?,
+            }
+        }
+        return Ok(Flow::UNWRITTEN);
+    }
     if leaves(types, ty) {
         return Ok(Flow::LEAVES);
     }
@@ -108,13 +128,17 @@ unsafe fn flow_of(
             if let Some(kept) = scope::kept_flow(node).filter(|_| given.is_none()) {
                 return Ok(kept);
             }
-            let mut flow = Flow { gives: false, falls: true };
+            // A line after a `?` is read as after any line that goes on; the block ends as the
+            // last line of its run it reaches ends.
+            let mut flow = Flow::STATEMENT;
             for line in line_slots(lines) {
+                if !(*line).is_null() && is_prose(types, *line) {
+                    continue;
+                }
                 let line =
                     flow_of(types, line, given.as_mut().map(|g| &mut **g as &mut dyn Given))?;
-                flow.gives |= line.gives;
+                flow = Flow { gives: flow.gives || line.gives, ..line };
                 if line.ends_scope() {
-                    flow.falls = false;
                     break;
                 }
             }
@@ -127,11 +151,15 @@ unsafe fn flow_of(
                 Some(els) => flow_of(types, els, given)?,
                 None => Flow::STATEMENT,
             };
-            Ok(Flow { gives: then.gives || els.gives, falls: then.falls || els.falls })
+            Ok(Flow {
+                gives: then.gives || els.gives,
+                falls: then.falls || els.falls,
+                unwritten: then.unwritten || els.unwritten,
+            })
         }
         Some(Passing::Body(body)) => {
             let body = flow_of(types, body, given)?;
-            Ok(Flow { gives: body.gives, falls: true })
+            Ok(Flow { gives: body.gives, ..Flow::STATEMENT })
         }
         None if read::output_type(types, node) == types.void_ => Ok(Flow::STATEMENT),
         None => {
@@ -243,13 +271,13 @@ pub(crate) unsafe fn giving_lines(types: &Core, lines: DyadPtr) -> Vec<DyadPtr> 
     giving
 }
 
-/// The type of the value a block or an `if` gives where it is used as one, or why it gives
-/// none: an `if` needs its `else` and each arm a value, and a block a value on every path that
-/// does not leave. Every node that gives it gives one type, and every one makes its value or
-/// every one borrows one, as `if` arms do (›`if` reads its own right side‹).
+/// The type of the value a block, an `if` or a `?` written in place of code gives where it is
+/// used as one, or why it gives none: an `if` needs its `else` and each arm a value, and a block a
+/// value on every path that does not leave. Every node that gives it gives one type, and every one
+/// makes its value or every one borrows one, as `if` arms do (›`if` reads its own right side‹).
 ///
 /// # Safety
-/// `node` must be a scope or `if` node from the store.
+/// `node` must be a scope, `if` or `unwritten` node from the store.
 pub(crate) unsafe fn value_type(types: &Core, node: DyadPtr) -> Result<DyadPtr, ParseError> {
     value_read(types, node).map(|v| v.ty)
 }
@@ -266,7 +294,7 @@ struct ValueRead {
 }
 
 /// # Safety
-/// `node` must be a scope or `if` node from the store.
+/// As [`value_type`].
 unsafe fn value_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseError> {
     if dyad::ty(node) == types.if_ {
         let (then, els) = super::if_mod::arm_slots(node);
@@ -274,27 +302,31 @@ unsafe fn value_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseErro
             return Err(ParseError::MissingElse);
         }
         // An arm that gives nothing makes the `if` give nothing, whichever arm it is, so a
-        // sibling arm's two types are no use of a value.
+        // sibling arm's two types are no use of a value. An arm only a `?` gives may give either.
         let mut arms = Vec::with_capacity(2);
+        let mut unwritten = 0;
         for arm in [*then, *els] {
             match arm_read(types, arm) {
                 Ok(v) => arms.push(v),
                 Err(ParseError::StatementAsValue) => return Err(ParseError::ArmGivesNothing),
+                Err(ParseError::UnwrittenValue) => unwritten += 1,
                 Err(ParseError::ArmsDiffer) => {}
                 Err(e) => return Err(e),
             }
         }
-        return match arms[..] {
-            [a, b] if super::same_type(a.ty, b.ty) => {
+        return match (&arms[..], unwritten) {
+            ([a, b], _) if super::same_type(a.ty, b.ty) => {
                 let made = super::drop_model::arms_end_alike(a.made, b.made)?;
-                Ok(ValueRead { made, ..a })
+                Ok(ValueRead { made, ..*a })
             }
+            ([a], 1) => Ok(*a),
+            ([], 2) => Err(ParseError::UnwrittenValue),
             _ => Err(ParseError::ArmsDiffer),
         };
     }
     let (flow, read) = given_read(types, node)?;
     flow.as_value()?;
-    Ok(read.expect("a block that gives on some path has a node that gives"))
+    read.ok_or(ParseError::UnwrittenValue)
 }
 
 /// What a line gives where nothing lands it, at a program's or a file's top level: every node
@@ -304,26 +336,27 @@ unsafe fn value_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseErro
 /// # Safety
 /// `line` must be a reduced dyad from the store.
 pub(crate) unsafe fn check_line_value(types: &Core, line: DyadPtr) -> Result<(), ParseError> {
-    match given_read(types, line)? {
-        (_, Some(read)) if super::union::fallible_members(types, read.ty).is_some() => {
-            Err(ParseError::FallibleUnread)
-        }
-        _ => Ok(()),
-    }
+    given_read(types, line)?;
+    dropped(types, line)
 }
 
-/// Whether some node that gives the value of `line` gives a `T!`.
+/// `value` given where nothing reads it, or held where a read may never reach it: refused where
+/// a node that gives it gives a `T!`, whose error must be handled (›Target: errors are values
+/// (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]).
 ///
 /// # Safety
-/// `line` must be a reduced dyad from the store.
-pub(crate) unsafe fn gives_fallible(types: &Core, line: DyadPtr) -> bool {
-    let mut fallible = false;
-    let mut line = line;
-    let _ = walk(types, &mut line, &mut |slot: *mut DyadPtr| {
-        fallible |= super::union::is_fallible_value(types, *slot);
-        Ok(())
-    });
-    fallible
+/// `value` must be a reduced dyad from the store.
+pub(crate) unsafe fn dropped(types: &Core, value: DyadPtr) -> Result<(), ParseError> {
+    let mut value = value;
+    walk(types, &mut value, &mut |slot: *mut DyadPtr| {
+        let node = *slot;
+        let ty = read::output_type(types, node);
+        match !types.is_hole(node) && super::union::fallible_members(types, ty).is_some() {
+            true => Err(ParseError::FallibleUnread),
+            false => Ok(()),
+        }
+    })
+    .map(|_| ())
 }
 
 /// How `node` ends as a line, and the value its nodes that give one give together, `None` where
@@ -369,9 +402,61 @@ unsafe fn arm_read(types: &Core, node: DyadPtr) -> Result<ValueRead, ParseError>
         if leaves(types, ty) {
             return Err(ParseError::StatementAsValue);
         }
+        if ty == types.unwritten.unwritten {
+            let ty =
+                super::unwritten::landed_type(types, node).ok_or(ParseError::UnwrittenValue)?;
+            return Ok(ValueRead { ty, made: None });
+        }
     }
     let ty = read::value_type(types, node)?;
     Ok(ValueRead { ty, made: super::drop_model::handed_ends(types, node)? })
+}
+
+/// The value of the node in `slot` lands in a place of type `ty`: each `?` written in place of
+/// code it may end at, and that no place has taken yet, gives a value of `ty` (›`undefined`, `?`,
+/// `@void` and `native`‹ [[R135]]).
+///
+/// # Safety
+/// As [`walk`]; `ty` must be a type node.
+pub(crate) unsafe fn land_unwritten(types: &Core, slot: *mut DyadPtr, ty: DyadPtr) {
+    struct Lands(DyadPtr);
+    impl Given for Lands {
+        fn value(&mut self, _: *mut DyadPtr) -> Result<(), ParseError> {
+            Ok(())
+        }
+        fn unwritten(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
+            // SAFETY: the walk hands on only a slot that holds a node `unwritten::build` made.
+            unsafe { super::unwritten::land(*slot, self.0) };
+            Ok(())
+        }
+    }
+    let _ = walk(types, slot, &mut Lands(ty));
+}
+
+/// The first `?` written in place of code that `node`'s value may end at, landed or not.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn first_unwritten(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    struct First<'a>(&'a Core, Option<DyadPtr>);
+    impl Given for First<'_> {
+        fn value(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
+            // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
+            if unsafe { dyad::ty(*slot) } == self.0.unwritten.unwritten {
+                self.unwritten(slot)?;
+            }
+            Ok(())
+        }
+        fn unwritten(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
+            // SAFETY: as above.
+            self.1.get_or_insert(unsafe { *slot });
+            Ok(())
+        }
+    }
+    let mut first = First(types, None);
+    let mut at = node;
+    let _ = walk(types, &mut at, &mut first);
+    first.1
 }
 
 /// Writes over each node that gives the value of the node in `slot` what `leaf` makes of it.

@@ -65,7 +65,7 @@ pub(crate) const TAG_LINE: &str = "tag";
 pub(crate) const MOST_MEMBERS: usize = (u64::MAX >> (64 - 8 * TAG_BYTES)) as usize;
 
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
-    let record = meta::record(cx.store, meta::TYPEREC_TAG, meta::prec::READER);
+    let record = meta::value_type_record(cx.store, meta::TYPEREC_TAG);
     let union = cx.store.alloc_head(cx.type_, record);
     cx.declare("union", union);
     cx.metas.insert(union, |p, _id, tape| p.construct_union(tape));
@@ -152,14 +152,6 @@ pub(crate) unsafe fn fallible_members(types: &Core, ty: DyadPtr) -> Option<(Dyad
     };
     let named = member_bindings(ty).iter().map(|&b| Binding::spelling(b)).eq(["value", "err"]);
     (named && super::error::is_value(types, hole::type_in(err))).then_some((value, err))
-}
-
-/// Whether `node` gives a `T!`.
-///
-/// # Safety
-/// `node` must be a reduced dyad from the store.
-pub(crate) unsafe fn is_fallible_value(types: &Core, node: DyadPtr) -> bool {
-    !types.is_hole(node) && fallible_members(types, super::read::output_type(types, node)).is_some()
 }
 
 /// What a function that gives `ty` hands back for `value`, one of the values its body gives: where

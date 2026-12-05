@@ -36,6 +36,8 @@ pub enum RunError {
     Output(Box<String>),
     /// `abort «…»` ran; its quote's text.
     Aborted(Box<String>),
+    /// A `?` written in place of code was reached; where it is written.
+    Unwritten(Box<String>),
     /// A raise ran where nothing takes its error: the category as it is declared, `error.X`,
     /// and the message.
     Raised(Box<(String, String)>),
@@ -470,6 +472,10 @@ pub struct Runtime<'a> {
     stood: Vec<DyadPtr>,
     /// The brackets whose lines a refusal waits on, until a reader takes them as data.
     unread_lines: Vec<DyadPtr>,
+    /// The lines that are `?` alone of brackets a reader may yet take as data, each the bracket's
+    /// block, the line's index there and the `?` it was written as: code not written yet until
+    /// a reader takes the bracket's lines as data, which makes each the value `?` again.
+    unwritten_lines: Vec<(DyadPtr, usize, DyadPtr)>,
     /// Set while an `alloc` that got no memory makes its error, whose hop needs memory too: an
     /// `alloc` that gets none then stops the run.
     refusing_alloc: bool,
@@ -555,6 +561,7 @@ impl<'a> Runtime<'a> {
             line_values: Vec::new(),
             stood: Vec::new(),
             unread_lines: Vec::new(),
+            unwritten_lines: Vec::new(),
             refusing_alloc: false,
             ctx: Context::new(),
         }
@@ -582,9 +589,35 @@ impl<'a> Runtime<'a> {
         self.unread_lines.push(bracket);
     }
 
-    /// A reader took the lines of `bracket` as data.
+    /// A reader took the lines of `bracket` as data, so a line of it that is `?` alone is the
+    /// value `?` (›`undefined`, `?`, `@void` and `native`‹ [[R135]]).
     pub(crate) fn note_lines_read(&mut self, bracket: DyadPtr) {
         self.unread_lines.retain(|&b| b != bracket);
+        self.unwritten_lines.retain(|&(scope, at, written)| {
+            if scope != bracket {
+                return true;
+            }
+            // SAFETY: `scope` is the bracket's block, which holds a line at `at`.
+            unsafe {
+                crate::identities::scope::set_item(scope, at, written);
+                crate::identities::scope::forget_flow(scope);
+            }
+            false
+        });
+    }
+
+    /// Line `at` of `scope`, a bracket's block, is `?` alone, `written`, and stands as code not
+    /// written yet unless a reader takes the bracket's lines as data.
+    pub(crate) fn hold_unwritten(&mut self, scope: DyadPtr, at: usize, written: DyadPtr) {
+        self.unwritten_lines.push((scope, at, written));
+    }
+
+    /// Whether line `at` of `scope`, held by [`Self::hold_unwritten`], is still code: no reader
+    /// took its bracket's lines as data. Nothing waits on it after.
+    pub(crate) fn take_unwritten(&mut self, scope: DyadPtr, at: usize) -> bool {
+        let before = self.unwritten_lines.len();
+        self.unwritten_lines.retain(|&(s, a, _)| (s, a) != (scope, at));
+        self.unwritten_lines.len() != before
     }
 
     /// Whether no reader took the lines of `bracket`, held back by [`Self::hold_back_lines`];

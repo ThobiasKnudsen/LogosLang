@@ -949,12 +949,38 @@ fn run_remove(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         if (*tape).in_reach(k).is_none() {
             return Ok(0);
         }
-        // A bracket taken off the tape never runs, so its lines are no scope's.
+        let built = cell_on(rt, tape, 0).node();
+        // A bracket the parse's node runs keeps its lines as code; one it holds as data, or
+        // throws away, never runs them as a scope's.
         if let Some(cell) = (*tape).remove(k) {
-            rt.note_lines_read(cell.node());
+            if !runs_taken(rt, built, cell.node()) {
+                rt.note_lines_read(cell.node());
+            }
         }
         Ok(0)
     }
+}
+
+/// Whether `built`, the node at `tape[0]`, runs `taken`, a cell its parse takes off the tape:
+/// `taken` is that node, or the value of a field of it whose type takes a value (›A field is
+/// filled at run, per evaluation; its type decides how the operand is used‹ [[R193]]).
+///
+/// # Safety
+/// `built` and `taken` must be dyads from the store.
+unsafe fn runs_taken(rt: &Runtime, built: DyadPtr, taken: DyadPtr) -> bool {
+    if built == taken {
+        return true;
+    }
+    let ty = dyad::ty(built);
+    if rt.fresh_this() != Some(built) || !meta::is_record_type(ty) {
+        return false;
+    }
+    let slots = dyad::value(built) as *const DyadPtr;
+    let types = rt.types();
+    super::array::items(meta::record_fields_of(ty)).iter().enumerate().any(|(i, &field)| {
+        slots.add(i).read_unaligned() == taken
+            && super::this::reads_whole(types, super::hole::type_in(field))
+    })
 }
 
 fn run_recenter(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

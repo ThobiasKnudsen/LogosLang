@@ -251,11 +251,13 @@ pub(super) fn build_store(
     rhs: DyadPtr,
     as_value: bool,
 ) -> Result<DyadPtr, ParseError> {
-    // An `if` whose arms give two types gives one where a typed place lands each arm.
+    // An `if` whose arms give two types gives one where a typed place lands each arm, and a `?`
+    // written in place of code one where a typed place lands it.
     // SAFETY: `rhs` is a reduced dyad from the store.
-    let arms_differ = match unsafe { super::read::value_type(types, rhs) } {
-        Ok(_) => false,
-        Err(ParseError::ArmsDiffer) => true,
+    let (arms_differ, unwritten) = match unsafe { super::read::value_type(types, rhs) } {
+        Ok(_) => (false, false),
+        Err(ParseError::ArmsDiffer) => (true, false),
+        Err(ParseError::UnwrittenValue) => (false, true),
         Err(e) => return Err(e),
     };
     // SAFETY: `lhs` is a reduced dyad from the store.
@@ -273,6 +275,13 @@ pub(super) fn build_store(
         } else {
             ParseError::BadAssignTarget
         });
+    }
+    // A tape's cell and its flag take the value as it stands, landing it nowhere.
+    // SAFETY: `lhs_d` is a reduced dyad from the store.
+    let on_tape =
+        unsafe { super::tape::is_cell_read(types, lhs_d) } || lhs_ty == types.tape.is_constructed;
+    if unwritten && on_tape {
+        return Err(ParseError::UnwrittenValue);
     }
     // SAFETY: `lhs_d` is a reduced dyad from the store.
     if unsafe { super::tape::is_cell_read(types, lhs_d) } {

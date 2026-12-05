@@ -830,9 +830,10 @@ impl<'a> Parser<'a> {
         let from = cells.iter().find(|c| !c.constructed).map_or(cut - start, |c| c.start);
         let from = from.min(cut - start);
         let built: Vec<Cell> = cells.iter().rev().filter(|c| c.start < from).copied().collect();
-        let fragment =
+        let mut fragment =
             lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (from, &built))
                 .map_err(|e| self.lex_error(start, e))?;
+        fragment.origin = Some(self.origin_at(start));
         let held_cells = fragment.held_cells();
         let read = self.read_where_built(&held_cells);
         for (k, cell) in held_cells.iter().enumerate() {
@@ -1232,7 +1233,7 @@ impl<'a> Parser<'a> {
         let bytes = crate::identities::string::text(text);
         let text: &'a str = std::str::from_utf8(bytes).expect("copied from the source text");
         let line = &*line;
-        let cells = line.cells.held_cells();
+        let (cells, origin) = (line.cells.held_cells(), line.cells.written_at());
         let mut chain = Vec::new();
         let mut at = scope;
         while !at.is_null() {
@@ -1257,6 +1258,7 @@ impl<'a> Parser<'a> {
             definitions: line.definitions.clone(),
             run_fields: line.run_fields.clone(),
             next_block: if into.is_null() { BlockValue::Thrown } else { BlockValue::Returned },
+            origin,
             ..Context::nested(&self.cx, text, nested)
         };
         let lays_out = line.lays_out;

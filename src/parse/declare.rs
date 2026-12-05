@@ -647,6 +647,9 @@ impl<'a> Parser<'a> {
             let name = unsafe { Binding::spelling(binding) };
             return Err(ParseError::Resolve(ResolveError::Dead(name)));
         }
+        if !next_is(types.assign) && !next_is(types.declare_) && !next_is(types.colon_) {
+            self.note_fallible_read(binding, at);
+        }
         // SAFETY: as above.
         if !unsafe { Binding::read(binding) }.unread
             || next_is(types.assign)
@@ -665,6 +668,53 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: as above.
         Err(ParseError::Unwritten(Box::new(unsafe { Binding::spelling(binding) })))
+    }
+
+    /// `binding`, just declared at `at`, holds a `T!`, which a read must reach before its scope
+    /// closes (›Target: errors are values (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]).
+    fn note_fallible_name(&mut self, binding: DyadPtr, at: usize) {
+        let open = self.cx.open.last_mut().expect("a name is declared inside an open scope");
+        let name = FallibleName { binding, at, read_at: None, read_again: false };
+        open.fallible_names.push(name);
+    }
+
+    /// The note of `binding` as a name that holds a `T!`, in this parse or one it interrupted.
+    fn fallible_name(&mut self, binding: DyadPtr) -> Option<&mut FallibleName> {
+        let outer = self.outer.iter_mut().rev().map(|cx| &mut cx.open);
+        std::iter::once(&mut self.cx.open)
+            .chain(outer)
+            .flat_map(|open| open.iter_mut().rev())
+            .flat_map(|scope| scope.fallible_names.iter_mut())
+            .find(|name| name.binding == binding)
+    }
+
+    /// A read of `binding` written at `at` reaches the `T!` it holds.
+    fn note_fallible_read(&mut self, binding: DyadPtr, at: usize) {
+        if let Some(name) = self.fallible_name(binding) {
+            match name.read_at {
+                None => name.read_at = Some(at),
+                Some(first) if first != at => name.read_again = true,
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Whether the read written at `at` is the only one that reached the `T!` `binding` holds.
+    pub(crate) fn only_read_at(&mut self, binding: DyadPtr, at: usize) -> bool {
+        self.fallible_name(binding).is_some_and(|n| n.read_at == Some(at) && !n.read_again)
+    }
+
+    /// A name of the innermost open scope whose `T!` nothing read is refused where it is
+    /// declared: an error must be handled.
+    pub fn check_fallible_names_read(&mut self) -> Result<(), ParseError> {
+        let open = self.cx.open.last().expect("a scope is open");
+        let Some(name) = open.fallible_names.iter().find(|n| n.read_at.is_none()) else {
+            return Ok(());
+        };
+        let (binding, at) = (name.binding, name.at);
+        self.cx.pos = at;
+        // SAFETY: a noted name's binding is a binding dyad from the store.
+        Err(ParseError::FallibleNameUnread(Box::new(unsafe { Binding::spelling(binding) })))
     }
 
     /// A use of `binding` in a line held for the run, written at `at` with the cursor after it,
@@ -1378,6 +1428,16 @@ impl<'a> Parser<'a> {
             unsafe { crate::identities::gate::words_of(gates) }.contains(&self.types.mut_);
         // SAFETY: `binding` is the binding just declared; `value` a reduced dyad from the store.
         let declared = unsafe { self.land_at_binding(binding, value, cell.hole, written) }?;
+        let member = self
+            .cx
+            .definitions
+            .last()
+            .is_some_and(|def| self.cx.scopes.current() == Some(def.scope));
+        // SAFETY: as above.
+        let fallible = || unsafe { crate::identities::flow::dropped(self.types, value) }.is_err();
+        if !cell.hole && !member && fallible() {
+            self.note_fallible_name(binding, at);
+        }
         self.gate_name(binding, gates);
         // A place whose type its line gives when it runs keeps that type, which a write converts
         // into ([`Self::land_in_run_type`]); one laid out then holds no value until a write fills
@@ -1710,7 +1770,7 @@ impl<'a> Parser<'a> {
         }
         let value = if operand.is_bracket() {
             // SAFETY: the bracket cell holds a node from the store.
-            let lines = unsafe { self.args_of(operand.node()) };
+            let lines = unsafe { self.converted_of(operand.node()) };
             let [value] = lines[..] else {
                 return Err(ParseError::DyadTakesOneLine(lines.len()));
             };

@@ -762,6 +762,19 @@ pub(crate) fn mark(
     if declares {
         return Err(p.fail_at(word_at, ParseError::GateNeedsValue));
     }
+    let mut value = right;
+    value.constructed = true;
+    // Code not written yet has no type for the attribute to gate: it stands as written, a bracket
+    // as the line it holds, as `T ( ? )` takes it, and the place it lands in says its type, or
+    // refuses it where nothing does.
+    // SAFETY: as above.
+    if unsafe { super::read::value_type(types, inner) } == Err(ParseError::UnwrittenValue) {
+        // SAFETY: as above.
+        value.set_node(unsafe { super::unwritten::line_of(types, inner) }.unwrap_or(inner));
+        tape.remove(1);
+        tape.place_gated(value);
+        return Ok(Constructed::Placed);
+    }
     if gives_nothing {
         return Err(p.fail_at(right.start, ParseError::StatementAsValue));
     }
@@ -774,9 +787,7 @@ pub(crate) fn mark(
         ParseError::DoubleGate => p.fail_at(word_at, e),
         e => p.fail_at(right.start, e),
     })?;
-    let mut value = right;
     value.set_node(gated);
-    value.constructed = true;
     tape.place_gated(value);
     Ok(Constructed::Placed)
 }

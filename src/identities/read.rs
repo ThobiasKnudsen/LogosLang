@@ -245,7 +245,8 @@ pub(crate) unsafe fn value_type(
     node: DyadPtr,
 ) -> Result<DyadPtr, crate::parse::ParseError> {
     let d = types.through(node);
-    if stores_no_output(types, d) {
+    let unwritten = !d.is_null() && dyad::ty(d) == types.unwritten.unwritten;
+    if stores_no_output(types, d) || (unwritten && types.storage_type(d).is_none()) {
         return super::flow::value_type(types, d);
     }
     match output_type(types, node) {
@@ -705,8 +706,7 @@ mod tests {
              # prose\n\
              e11 := w.scope,\n\
              e12 := x + i32 2,\n\
-             e13 := f(1, 2),\n\
-             ?",
+             e13 := f(1, 2)",
         );
         let types = &core;
         // SAFETY: every node was just parsed into `_store`, which is alive.
@@ -754,7 +754,11 @@ mod tests {
                 other => panic!("a `+` application reads as its leaf, got {other:?}"),
             }
             assert_eq!(read_kind(types, exprs[13]), Read::Executable(Dispatch::Call(f)));
-            assert_eq!(read_kind(types, exprs[14]), Read::Identity);
+            // A line that is `?` alone is code not written yet, so `?` is read by its spelling.
+            let mut root = ScopeStack::new();
+            root.push(core.root_scope);
+            let unknown = root.resolve(&_trie, "?").unwrap().binding;
+            assert_eq!(read_kind(types, unknown), Read::Identity);
         }
     }
 
