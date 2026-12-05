@@ -2900,7 +2900,7 @@ mod tests {
         // Held by the call, or by the line where the callee holds nothing: freed once either way.
         for (tail, want) in [
             ("k(try p(), g() + 1)", 8),
-            ("k3(try p(), h(), immediate h())", 7),
+            ("k3(try p(), h(), ( s := static h(), s ))", 7),
             ("x := k(try p(), g() + 1), x", 8),
             ("x := ( free (h()), k(try p(), g() + 1) ), x", 8),
             ("q := fn () -> i32! ( k(try p(), g() + 1) ), (try q()) + (try q())", 16),
