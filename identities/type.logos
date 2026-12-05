@@ -62,10 +62,13 @@ type = type (
         ) else if tape[1].type == type (
             # An alias passes the type through: `t := type i32` holds `i32`, not an empty `i32`.
             tape[0] = dyad type tape[1]
-        ) else
+        ) else if tape[1].type != void
             error.not_type «what follows `type` is neither a type nor a body in brackets: {tape[1]}»,
-        tape.is_constructed[0] = true,
-        tape.remove(1)
+        # With nothing to its right, the parse touches nothing, and `type` stands as its own value.
+        if tape[1].type != void (
+            tape.is_constructed[0] = true,
+            tape.remove(1)
+        )
     ),
 
     free := static pub fn () -> void ( ),
