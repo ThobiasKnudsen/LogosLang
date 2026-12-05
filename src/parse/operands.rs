@@ -1241,17 +1241,17 @@ impl<'a> Parser<'a> {
     }
 
     /// What a type or a gate word at the center takes from its right, the cell at `k`: a built
-    /// value or a bare name, what is built at discovery (`.`, `@`, a call, a bracket) finished
-    /// before it, `?`, and a word of its own rank, built before it since each associates right.
-    /// `None` where it stands alone: nothing there, or a word of a later rank still to be built
-    /// (`+`, `not`, a negating `-`), which it does not start, so `i32 -m` is written `i32 (-m)`
-    /// (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
+    /// value or a bare name, what is built at discovery (`.`, `@`, a call) finished before it, a
+    /// held `( … )`, built as it is taken, `?`, and a word of its own rank, built before it since
+    /// each associates right. `None` where it stands alone: nothing there, a `[ … ]`, a list that
+    /// only `array` takes as its own, or a word of a later rank still to be built (`+`, `not`, a
+    /// negating `-`), which it does not start, so `i32 -m` is written `i32 (-m)` (›Every identity
+    /// has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
     pub(crate) fn type_operand(
         &mut self,
         tape: &mut ParsingTape,
         k: isize,
     ) -> Result<Option<Cell>, ParseError> {
-        // A `[ … ]` is a list, which only `array` takes as its own.
         let list = tape
             .in_reach(k)
             .is_some_and(|c| c.held.is_some() && self.cell_identity(c) == self.types.open_sq_);
