@@ -803,6 +803,17 @@ pub(crate) unsafe fn destructor_of(id: DyadPtr) -> DyadPtr {
     std::ptr::read_unaligned(dyad::head(id).add(DTOR_OFF) as *const DyadPtr)
 }
 
+/// A node of `id`'s type over a copy of its record: its slots as they stand now, which a later
+/// write into `id`'s record leaves as they are.
+///
+/// # Safety
+/// `id` must carry a record [`value_type_record`] laid, its header alone.
+pub(crate) unsafe fn record_as_it_stands(store: &mut Store, id: DyadPtr) -> DyadPtr {
+    let record = std::slice::from_raw_parts(dyad::head(id), PAYLOAD_OFF);
+    let copy = store.alloc_bytes(record);
+    store.alloc_head(dyad::ty(id), copy)
+}
+
 /// # Safety
 /// `id` must carry a record and `leaf` must be a callable leaf whose entry is a `ConstructFn`.
 pub(crate) unsafe fn install_constructor(id: DyadPtr, leaf: DyadPtr) {

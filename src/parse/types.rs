@@ -1419,14 +1419,19 @@ impl<'a> Parser<'a> {
             return self.hold_type_body(own_name.binding);
         }
         let node = self.rt.store.alloc_leaf(id);
-        if !own_name.is_none() {
-            // The body's lines name the type they are building (DESIGN ›An unknown spelling is
-            // a node of type `unknown_name`; `:=` makes the binding, and the node comes with
-            // the value‹ [[R251]]).
-            // SAFETY: the binding is the one `:=` is filling, live for the whole drive.
-            unsafe { self.cx.scopes.publish(own_name.binding, node) };
+        if own_name.is_none() {
+            return self.build_type_body(node, own_name);
         }
-        self.build_type_body(node, own_name)
+        // The body's lines name the type they are building (DESIGN ›An unknown spelling is
+        // a node of type `unknown_name`; `:=` makes the binding, and the node comes with
+        // the value‹ [[R251]]).
+        // SAFETY: the binding is the one `:=` is filling, live for the whole drive.
+        unsafe { self.cx.scopes.publish(own_name.binding, node) };
+        let from = self.rt.store.lines_held();
+        let built = self.build_type_body(node, own_name)?;
+        // A line held in the body saw the name stand for a type with no record yet.
+        self.keep_as_held(from, &[node, built], |_| std::ptr::null_mut());
+        Ok(built)
     }
 
     /// Runs the lines of the open type body parsed and not yet run; a failure among them is the
