@@ -1461,6 +1461,7 @@ impl<'a> Parser<'a> {
             read_tape: Self::read_tape_host,
             construct_tape: Self::construct_tape_host,
             contents_key: Self::contents_key_host,
+            body_type: Self::body_type_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
     }
@@ -1528,6 +1529,19 @@ impl<'a> Parser<'a> {
     ) -> Result<u64, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
         p.body_key(at, body)
+    }
+
+    /// The runtime's way back into the parser running it: the new type a stamp makes over the
+    /// type body `body`.
+    ///
+    /// # Safety
+    /// As `mint_host`; `body` a scope from the store.
+    unsafe fn body_type_host(
+        parser: *mut (),
+        body: DyadPtr,
+    ) -> Result<DyadPtr, crate::run::RunError> {
+        let p = &mut *parser.cast::<Self>();
+        p.body_type(body).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
     /// The runtime's way back into the parser running it: parse what waits for the run.
