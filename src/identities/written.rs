@@ -12,10 +12,8 @@ use crate::regex_trie::RegexTrie;
 use crate::store::Store;
 use crate::Core;
 
-const FILE: carried::File = carried::File {
-    path: "identities/arithmetic.logos",
-    source: include_str!("../../identities/arithmetic.logos"),
-};
+const FILE: &carried::File = &carried::ARITHMETIC;
+/// The names the file declares in place of the native versions the seed started with.
 const NAMES: [&str; 4] = ["+", "*", "/", "%"];
 
 /// An operation written in Logos, and the native version whose name it took.
@@ -35,26 +33,17 @@ pub(super) const fn unread() -> Written {
     [Replaced { written: null, native: null }; NAMES.len()]
 }
 
-/// Reads the file into `section`, the carried files' own, and gives the root each of its names in
-/// place of the native version.
+/// Reads the file, its `pub` names set in the root in place of the native versions.
 ///
 /// # Panics
 /// Where the file does not parse or run, or the root holds no native version of a name it
 /// declares: a defect of the seed.
-pub(super) fn load(
-    store: &mut Store,
-    trie: &mut RegexTrie,
-    core: &Core,
-    section: DyadPtr,
-) -> Written {
+pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> Written {
     let natives = NAMES.map(|name| {
         trie.remove(&regex::escape(name), core.root_scope)
             .unwrap_or_else(|_| panic!("{}: the seed declares no `{name}`", FILE.path))
     });
-    carried::read(store, trie, core, section, &FILE);
-    let declared = NAMES.map(|name| carried::name_in(trie, section, &FILE, name));
-    let published: Vec<(String, DyadPtr)> =
-        NAMES.iter().zip(&declared).map(|(name, d)| ((*name).to_string(), d.binding)).collect();
-    carried::publish(store, trie, core, &FILE, &published);
-    std::array::from_fn(|i| Replaced { written: declared[i].identity, native: natives[i] })
+    let section = carried::read(store, trie, core, FILE);
+    let declared = NAMES.map(|name| carried::name_in(trie, section, FILE, name).identity);
+    std::array::from_fn(|i| Replaced { written: declared[i], native: natives[i] })
 }

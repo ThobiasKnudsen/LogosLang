@@ -169,6 +169,35 @@ fn go(
     (v.unwrap_or_else(|e| panic!("{src}: {e:?}")), scopes)
 }
 
+/// An `import` of a file whose text is one the seed carries gives the section the start read it
+/// into, and reads nothing again (›Importing is dropping the text there, wrapped in its own
+/// scope‹ [[R306]]).
+#[test]
+fn an_import_of_each_carried_file_gives_the_section_the_start_read_it_into() {
+    let mut store = crate::store::Store::new();
+    let mut trie = crate::regex_trie::RegexTrie::new();
+    let core = crate::identities::Core::build(&mut store, &mut trie);
+    for path in [
+        "identities/type_mint.logos",
+        "identities/array.logos",
+        "identities/error.logos",
+        "identities/collections.logos",
+        "identities/arithmetic.logos",
+    ] {
+        let text = std::fs::read_to_string(path).expect("the repository holds the file");
+        let (section, _) =
+            crate::identities::carried::section_of(&core, &text).expect("a carried file's text");
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        scopes.push_section(&mut store, core.scope);
+        let source = format!("import file «./{path}»");
+        let mut p = Parser::new(&source, &mut store, &mut trie, &core, scopes);
+        p.read_lines(LinesEnd::TextEnd).unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        p.finish().unwrap_or_else(|e| panic!("{path}: {e:?}"));
+        assert!(p.take_imports().names_of(section).is_some(), "{path}: another section");
+    }
+}
+
 #[test]
 fn a_scope_carries_its_enclosing_scope() {
     let mut store = crate::store::Store::new();
@@ -314,8 +343,9 @@ fn a_handle_outlives_the_center_and_counts_edits() {
     assert_eq!(t.edits(), edits, "moving the center is not an edit");
     t.restore(own);
     assert_eq!(t.at(0).unwrap().dyad, dyad(11));
-    t.set_dyad(0, dyad(7));
+    t.set_dyad(0, dyad(7), true);
     assert!(t.cell_at_mark(own).unwrap().constructed, "a write keeps the flag");
+    assert!(t.cell_at_mark(own).unwrap().type_value, "a write says what the cell holds");
     assert_eq!(t.cell_at_mark(own).unwrap().dyad, dyad(7));
     assert_eq!(t.edits(), edits + 1, "a write is an edit");
     t.set_constructed(0, false);
@@ -375,9 +405,9 @@ fn a_logos_constructor_runs_when_its_identity_appears() {
     let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, scopes);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run = ( sq(a) ), \
-            parse_rank = *.parse_rank + 1, \
-            parse = ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
+            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
+            parse_rank := static pub (*.parse_rank + 1), \
+            parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
         &mut store,
         &mut trie,
@@ -419,9 +449,9 @@ fn every_record_type_runs_the_constructor_its_own_slot_holds() {
     let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, s);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run = ( sq(a) ), \
-            parse_rank = *.parse_rank + 1, \
-            parse = ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
+            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
+            parse_rank := static pub (*.parse_rank + 1), \
+            parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
         &mut store,
         &mut trie,
@@ -713,7 +743,7 @@ fn out_of_scope_is_distinct_from_unknown() {
 }
 
 #[test]
-fn shadowing_is_rejected() {
+fn a_spelling_is_declared_again_only_in_another_scope() {
     let mut trie = RegexTrie::new();
     let mut scopes = ScopeStack::new();
     let (outer, inner) = (dyad(100), dyad(101));
@@ -722,17 +752,20 @@ fn shadowing_is_rejected() {
     unsafe { scopes.declare(&mut trie, "a", rec(dyad(1))) }.unwrap();
     assert_eq!(
         unsafe { scopes.declare(&mut trie, "a", rec(dyad(2))) },
-        Err(ResolveError::Shadowed("a".into()))
+        Err(ResolveError::Redeclared("a".into()))
     );
     scopes.push(inner);
-    assert_eq!(
-        unsafe { scopes.declare(&mut trie, "a", rec(dyad(3))) },
-        Err(ResolveError::Shadowed("a".into()))
-    );
+    unsafe { scopes.declare(&mut trie, "a", rec(dyad(3))) }.unwrap();
+    assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, dyad(3));
+    assert_eq!(scopes.resolve_written(&trie, ".a").unwrap().identity, dyad(1));
+    assert_eq!(scopes.resolve_written(&trie, ".a").unwrap().matched, 2);
+    scopes.pop();
+    assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, dyad(1));
+    assert_eq!(scopes.resolve_written(&trie, ".a"), Err(ResolveError::NothingOutward("a".into())));
 }
 
 #[test]
-fn a_spelling_is_shadowed_only_by_one_that_matches_it_whole() {
+fn a_spelling_is_redeclared_only_by_one_that_matches_it_whole() {
     let mut trie = RegexTrie::new();
     let mut scopes = ScopeStack::new();
     scopes.push(dyad(100));
@@ -741,7 +774,7 @@ fn a_spelling_is_shadowed_only_by_one_that_matches_it_whole() {
     assert_eq!(scopes.resolve(&trie, "@!").unwrap().identity, dyad(2));
     assert_eq!(
         unsafe { scopes.declare(&mut trie, "@!", rec(dyad(3))) },
-        Err(ResolveError::Shadowed("@!".into()))
+        Err(ResolveError::Redeclared("@!".into()))
     );
 }
 

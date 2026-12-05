@@ -5,14 +5,15 @@
 //! `false` are shared value nodes typed `bool` with no parse construct.
 
 use super::numtype::NumType;
-use super::{meta, Cx};
+use super::{meta, value_type, Cx};
 use crate::dyad::DyadPtr;
 
 pub(super) fn register(cx: &mut Cx) -> DyadPtr {
     // The record carries the I32 width kind; bool-ness lives in the identity itself.
-    let record = meta::record(cx.store, NumType::I32 as u8, meta::prec::INERT);
+    let record = meta::value_type_record(cx.store, NumType::I32 as u8);
     let bool_ = cx.store.alloc_head(cx.type_, record);
     cx.declare("bool", bool_);
+    cx.metas.insert(bool_, value_type::exact);
 
     let true_ = literal(cx, bool_, 1);
     cx.declare("true", true_);

@@ -26,8 +26,11 @@ pub enum ParseError {
     /// holds no value there: a parameter or local of the function around it, or a
     /// name declared in the loop or branch around it.
     OnceReadsUnmade,
-    /// A field named bare inside a parse, where it goes through `tape[0]`.
+    /// A field read bare inside a parse, where it goes through `tape[0]`.
     BareFieldInParse(Box<String>),
+    /// A field named bare where the line is about no value of its type: the type body's own
+    /// lines, or a type inside it.
+    FieldWithoutValue(Box<String>),
     /// `tape[0].type = …` anywhere but on a parse's own cell.
     StampOutsideParse,
     /// `tape[0].type = T` for a `T` that gives no type.
@@ -35,8 +38,8 @@ pub enum ParseError {
     /// A `static` function that works on a value, called where no value is at hand: `name` as
     /// the call spells it, `member` when that is the name of the member holding it.
     StaticFnNeedsValue { name: Box<String>, member: bool },
-    /// A slot word left of `=` where no type is being defined.
-    SlotOutsideDefinition,
+    /// `free = …`: `free` frees a value, and is no place to write.
+    FreeIsNoPlace,
     /// `t.x` where `x` is a place per node, not stored with the type.
     PerNodeThroughType(String),
     /// A binding in a type body inserted a teardown, which no scope exit runs.
@@ -52,20 +55,32 @@ pub enum ParseError {
     /// `=` into an owning place of what owns nothing there: a `&` or a plain
     /// `@T`, or, through a pointer's cell, which takes no copy, a borrowed owner.
     NonOwningIntoOwning,
-    /// `dyad (T, v)` for a `T` whose value does not move whole into a new node.
+    /// `dyad (v)` for a `v` whose type's value does not move whole into a new node.
     BadDyadType,
+    /// `dyad (…)` over a bracket of the given number of lines, where it takes one.
+    DyadTakesOneLine(usize),
     /// `x := T ?` for a `T` known only when its line runs, whose value does not move whole into
     /// the new node laid out then.
     RunPlaceNotData,
-    /// `parse_rank = …` whose value is not a number known at the definition.
+    /// A `parse_rank` whose value is not a number known at the definition.
     NonComptimeRank,
-    /// `associativity = …` with something other than `left` or `right`.
+    /// An `associativity` whose value is no `direction` known at the definition.
     BadAssociativity,
     /// `lex_rank = …` in a type body that is not a declaration's value: the
     /// rank is the name's, and here there is no name.
     LexRankNeedsName,
-    /// `parse = …` or `run = …` with anything but a bracket on its right.
-    SlotNeedsBody(SlotKind),
+    /// `lex_rank := …` in a type body, where the name's rank is written `lex_rank = …`.
+    LexRankDeclared,
+    /// A rank or a side whose `static` gates only part of its value.
+    SlotNotWhole(SlotKind),
+    /// A slot declared with other gate words, parameters or arrow than its own.
+    SlotForm(SlotKind),
+    /// A slot written `kind = …`, with the value written for a rank or a side, as its
+    /// declaration shows it.
+    SlotFilled(SlotKind, Box<String>),
+    /// A `run` whose arrow disagrees with the type: `true` where the type declares an
+    /// `output_type` and the arrow is `void`, `false` where it declares none.
+    RunArrow(bool),
     /// A type with a `run` applied to arguments, `sq(3)`: only its `parse`
     /// fills a node's fields and output, so the call form builds no node.
     RunTypeApplied,
@@ -219,6 +234,9 @@ pub enum ParseError {
     CategoryApart(Box<String>),
     /// `lex «» := …`: a spelling of no text, which no lex could ever match.
     EmptySpelling,
+    /// `+ := …` or `.x := …`: left of `:=` stands neither a name nor a quoted spelling; carries
+    /// what stands there.
+    NotAName(Box<String>),
     /// A `}` in a `print` quote with no `{` before it.
     StrayInterpolationClose,
     /// `tape.insert(k, …)` was handed something that is not a tape: `insert`
@@ -289,6 +307,9 @@ pub enum ParseError {
     /// new node: one that is no node where nothing holds the place, or one with an end of its own
     /// that a parameter would only borrow.
     DyadTakesNode,
+    /// `type_mint.contents_key` given something other than a place and one read of a node the
+    /// tape holds; stand-in for #668.
+    ContentsKeyTakesBody,
     /// A line that waits for the run to parse it holds `:=`, `return`, `free` or `move`, whose
     /// checks the parse makes where they are written; carries the word.
     WaitingLineHolds(Box<String>),
@@ -342,16 +363,16 @@ pub enum ParseError {
     /// A function hands on a value made in it, as its last value or through a `return`, and its
     /// result, a pointer, lacks `own`: the result as it is written with `own`.
     HandsOnMade(String),
+    /// As [`Self::HandsOnMade`], where the result does not write its pointer out, as through a
+    /// name, so no `own` stands right before it: the result with its pointer written out, `@T`.
+    HandsOnMadeNamed(String),
     /// A function whose result says `-> own @T` hands on a borrow, as its last value or through a
     /// `return`.
     OwnResultBorrows,
     /// A `return` in a type's `run` hands on a borrowed pointer, where the `run`'s last value is
     /// a pointer made there and so marks it to hand on what it makes.
     RunReturnBorrows,
-    /// `w = …` in a type body where `w` is no slot and nothing declared.
-    NoSuchSlot(String),
-    /// A type body whose fields, named here, own what they hold, and no `free = (…)` to
-    /// free it.
+    /// A type body whose fields, named here, own what they hold, and no `free` to free it.
     FieldsNeedFree(Vec<String>),
     /// A name of a `{ … }` whose value its scope's end runs a teardown for, or that does not
     /// move whole into a field; carries the name.
@@ -369,18 +390,20 @@ pub enum ParseError {
     UnionLine,
     /// `pub` before a union's member, which every scope reads.
     UnionMemberPub,
+    /// `offset` in a union member's type, which the union lays out itself.
+    UnionMemberOffset,
     /// A member named as the union's own line, `tag`.
     UnionMemberTag,
     /// A member of a union, named here, whose value does not move whole into a place.
     UnionMemberUnkept(Box<String>),
     /// A union type applied to values, as a type with fields is.
     UnionApplied,
-    /// `layout` with no `( T, byte )` after it, or with something other than a type first.
-    LayoutForm,
-    /// `layout`'s byte is no `u64` known where the type is built.
-    LayoutByte,
-    /// `layout` right of a parameter's or a union member's `:=`, which is no field of a type body.
-    LayoutOutsideField,
+    /// `offset` with no byte and value after it.
+    OffsetForm,
+    /// `offset`'s byte is no `u64`.
+    OffsetByte,
+    /// `offset` over a value, its byte known only when the line runs.
+    OffsetByteAtRun,
     /// A field that would end past the store's whole room, which no value outgrows.
     LayoutTooFar,
     /// `holds` after a value that is no union.
@@ -414,6 +437,27 @@ pub enum ParseError {
     /// `move` or `free` of a name the run starts with (`i32`), which every section reads;
     /// carries the name.
     EndsPrimordialName(Box<String>),
+    /// A file the start reads writes a name Rust made other than `type` with `=`; carries the
+    /// name.
+    WrittenInPlaceOnlyType(Box<String>),
+    /// `type = …` in a file the start reads with a right side that is no type body.
+    TypeWrittenByBody,
+    /// The fields `type = type ( … )` declares first differ from those every record starts
+    /// with.
+    TypeFieldsDiffer(Box<FieldsDiffer>),
+    /// A list field of `type = type ( … )` that is no `array dyad`; carries the field's name.
+    TypeListNotDyads(Box<String>),
+    /// A parse writes one of the fields every record starts with; carries the field's name.
+    TypeFieldWritten(Box<String>),
+}
+
+/// Where the file's fields of `type` and the seed's record part: the `k`th field each lays out,
+/// as its spelling, its byte and its width, `None` where the file declares fewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldsDiffer {
+    pub k: usize,
+    pub file: Option<(String, usize, usize)>,
+    pub seed: (&'static str, usize, usize),
 }
 
 impl ParseError {

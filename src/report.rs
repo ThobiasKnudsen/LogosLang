@@ -234,8 +234,9 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("unknown category `{name}`: declare it with `{name} := «description»`")
         }
         ParseError::CategoryDeclared(name) => format!(
-            "the category `{name}` is already declared and still in scope: a category is \
-             declared once where it can be seen, and it lasts as long as its scope"
+            "the category `{name}` is already declared in this scope: a scope declares a \
+             category once, a scope inside this one may declare it again, and it lasts as long \
+             as its scope"
         ),
         ParseError::CategoryApart(name) => {
             format!("a category's name is one word: write `{name}`, with no space inside it")
@@ -247,6 +248,10 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::EmptySpelling => {
             "a declared spelling must not be empty: no text could ever lex as it".into()
         }
+        ParseError::NotAName(spelling) => format!(
+            "`{spelling}` cannot stand left of `:=`: a declaration's left side is a bare name, or a \
+             spelling of other characters quoted as `lex «…»`"
+        ),
         ParseError::StrayInterpolationClose => {
             "this `}` closes no `{`: write `\\}` to print a brace".into()
         }
@@ -325,6 +330,12 @@ pub fn parse_message(e: &ParseError) -> String {
              parameter take only a node yet"
                 .into()
         }
+        ParseError::ContentsKeyTakesBody => {
+            "`type_mint.contents_key` takes the place its key starts from and one read of a node \
+             the tape holds, the type body a parse is handed, as in \
+             `type_mint.contents_key(type_mint.step(0, t), tape[1])`"
+                .into()
+        }
         ParseError::WaitingLineHolds(word) => format!(
             "this line needs a type known only when it runs, a `dyad` value's or a type a name or \
              a call gives then, so it is parsed only when it runs, and such a line cannot hold \
@@ -351,7 +362,7 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::TypeBodyLine => {
-            "a type body line fills a slot (`parse_rank = …`, `parse = (…)`), declares a field (`x := i32 ?`) or a member (`y := static 3`), or is prose".into()
+            "a type body line declares a field (`x := i32 ?`), a member (`y := static 3`) or a slot (`parse_rank := static 60`), or is prose".into()
         }
         ParseError::StaticMisplaced => {
             "`static` makes one place for a type or a function, `y := static 3`, never on a parameter, which each call fills".into()
@@ -371,10 +382,16 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::BadDyadType => {
-            "`dyad (T, v)` cannot make a node of this type yet: it takes a type whose value moves \
-             whole (a number, a bool, a pointer, a rational, a record kept in its bytes)"
+            "`dyad (v)` cannot make a node of this value's type yet: it takes a value whose \
+             type's value moves whole (a number, a bool, a pointer, a rational, a record kept in \
+             its bytes), or a type with `type` written before it in the bracket, as in \
+             `dyad (type i32)` or `dyad (type t)` for a name `t` that holds a type"
                 .into()
         }
+        ParseError::DyadTakesOneLine(lines) => format!(
+            "`dyad` takes a bracket of one line, the value it makes a node of, and this bracket is \
+             a scope of {lines} lines: write that value as one line, as in `dyad (mut i32 5)`"
+        ),
         ParseError::RunPlaceNotData => {
             "this place's type is known only when its line runs, and a place is laid out then \
              only for a type whose value moves whole (a number, a bool, a pointer, a rational, a \
@@ -390,23 +407,55 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::NonComptimeRank => {
             "a parse_rank must be a number known when the type is defined".into()
         }
-        ParseError::BadAssociativity => "associativity is `left` or `right`".into(),
-        ParseError::SlotNeedsBody(SlotKind::Parse) => {
-            "`parse` is a bare body over the tape, `parse = (…)`".into()
+        ParseError::BadAssociativity => {
+            "associativity is a `direction` known when the type is defined: `left` or `right`".into()
         }
-        ParseError::SlotNeedsBody(SlotKind::Free) => {
-            "`free` is a bare body over the value, `free = (…)`".into()
+        ParseError::SlotNotWhole(kind) => format!(
+            "`static` gates only the value nearest it, so a slot's value is written in brackets: \
+             `{}`",
+            match kind {
+                SlotKind::ParseRank => SlotKind::ParseRank.form().to_string(),
+                kind => format!("{} := static (…)", kind.spelling()),
+            }
+        ),
+        ParseError::SlotForm(kind) => format!("the slot `{}` is declared `{}`", kind.spelling(), kind.form()),
+        ParseError::SlotFilled(kind, value) => {
+            let declared = match kind {
+                SlotKind::ParseRank | SlotKind::Associativity if !value.is_empty() => {
+                    format!("{} := static {value}", kind.spelling())
+                }
+                kind => kind.form().to_string(),
+            };
+            format!(
+                "a type declares each of its slots in its own body with `:=`, as a `static` member: \
+                 `{declared}`"
+            )
         }
-        ParseError::SlotNeedsBody(_) => {
-            "`run` is a bare body over the value's fields, `run = (…)`".into()
+        ParseError::RunArrow(true) => {
+            "this type declares an `output_type`, so its `run` gives it: \
+             `run := static fn () -> output_type ( … )`"
+                .into()
+        }
+        ParseError::RunArrow(false) => {
+            "this type declares no `output_type`, so its `run` gives nothing: \
+             `run := static fn () -> void ( … )`"
+                .into()
+        }
+        ParseError::FreeIsNoPlace => {
+            "`free` frees a value, `free x`, and is no place to write; a type declares its own as \
+             `free := static fn () -> void ( … )`"
+                .into()
         }
         ParseError::NoSuchField(name) => {
             format!("no field `{name}` is declared above in the type body")
         }
         ParseError::NotAField(name) => format!("this value's type has no field `{name}`"),
-        ParseError::BareFieldInParse(name) => {
-            format!("a parse writes and reads a field through its cell, `tape[0].{name}`, never bare")
-        }
+        ParseError::BareFieldInParse(name) => format!(
+            "a parse writes and reads a field of its node through its cell, `tape[0].{name}`, never bare"
+        ),
+        ParseError::FieldWithoutValue(name) => format!(
+            "`{name}` is a field, one per value of its type, and this line is about no value of that type: read it through one, `v.{name}`"
+        ),
         ParseError::StampOutsideParse => {
             "`tape[0].type = T` starts a node only in a parse, on its own cell `tape[0]`".into()
         }
@@ -420,7 +469,7 @@ pub fn parse_message(e: &ParseError) -> String {
                 "by the member that holds it".to_string()
             };
             format!(
-                "`{name}` works on a value of its type: call it through one, {through}, or bare from that type's `run`, `free` or `static` functions; any other call has no value, so it takes only a function that uses no field"
+                "`{name}` works on a value of its type: call it through one, {through}, or bare in that type's `run`, `free` or `static` functions; any other call has no value, so it takes only a function that uses no field"
             )
         }
         ParseError::FlagTakesBool => {
@@ -432,12 +481,14 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::RunBodyFailed { name, rendered } => {
             format!("the run body of `{name}` could not be constructed for these field types:\n{rendered}")
         }
-        ParseError::SlotOutsideDefinition => {
-            "a slot is filled on a line of the type body itself: `parse_rank = …`, `run = (…)`".into()
-        }
         ParseError::PerNodeThroughType(name) => format!(
             "`{name}` is a place in each node, not stored with the type: read it through a node"
         ),
+        ParseError::LexRankDeclared => {
+            "lex_rank is the rank of the name the type is the value of, not a member of the type: \
+             write `lex_rank = …`"
+                .into()
+        }
         ParseError::LexRankNeedsName => {
             "lex_rank is the name's: write it in a declaration, `x := type (lex_rank = …)`, \
              or on the name, `x:lex_rank = …`"
@@ -492,7 +543,7 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::EndUnderFree(spelled) => {
             let (path, holder) = &**spelled;
             format!(
-                "the type of `{holder}` fills its own `free = (…)`, which frees `{path}` with \
+                "the type of `{holder}` declares its own `free`, which frees `{path}` with \
                  the rest of `{holder}`: `move` and `free` cannot take `{path}` out alone; free \
                  `{holder}` whole"
             )
@@ -513,6 +564,11 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::HandsOnMade(owning) => {
             format!("this function hands on a value it made: write `-> {owning}`")
         }
+        ParseError::HandsOnMadeNamed(owning) => format!(
+            "this function hands on a value it made, and `own` stands only right before a \
+             pointer, which its result does not write out: write it out, `-> {owning}`, `T` the \
+             type it points to"
+        ),
         ParseError::OwnResultBorrows => {
             "this function hands on a borrow, but its result says `-> own`, which hands on a \
              value made here; make or move the value, or write the result without `own`"
@@ -524,10 +580,6 @@ pub fn parse_message(e: &ParseError) -> String {
              only borrows, the last value too"
                 .into()
         }
-        ParseError::NoSuchSlot(name) => format!(
-            "`{name}` names no slot: a type body fills `parse = (…)`, `run = (…)`, \
-             `free = (…)` and its ranks, and declares a member of its own, `{name} := static …`"
-        ),
         ParseError::FieldsNeedFree(fields) => {
             let named = fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
             let (which, own, it) = match fields.len() {
@@ -535,8 +587,8 @@ pub fn parse_message(e: &ParseError) -> String {
                 _ => ("fields", "own what they hold", "they"),
             };
             format!(
-                "the {which} {named} {own}, so {it} must be freed by the type's \
-                 `free = (…)`, which this type body does not fill"
+                "the {which} {named} {own}, so {it} must be freed by the type's own `free`, \
+                 `free := static fn () -> void ( … )`, which this type body does not declare"
             )
         }
         ParseError::KeptEntry(name) => format!(
@@ -567,6 +619,10 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::UnionMemberPub => {
             "every member of a union is read from outside it, so a member takes no `pub`; `mut` \
              still lets it be written from outside"
+                .into()
+        }
+        ParseError::UnionMemberOffset => {
+            "a union lays its members out at one byte, after its tag, so a member takes no `offset`"
                 .into()
         }
         ParseError::UnionMemberTag => {
@@ -621,18 +677,20 @@ pub fn parse_message(e: &ParseError) -> String {
              place and write the member, `v := mut num ?, v.a = …`"
                 .into()
         }
-        ParseError::LayoutForm => {
-            "`layout` takes the field's type, then the byte the field starts at: \
-             `a := layout (mut i32, 4)`"
+        ParseError::OffsetForm => {
+            "`offset` takes the byte, then the value it marks: `a := offset 4 mut i32`; a byte \
+             worked out by a sum stands in brackets: `a := offset (1 + 1) mut i32`"
                 .into()
         }
-        ParseError::LayoutByte => {
-            "the byte `layout` gives a field is a `u64` known where the type is built, such as `4`"
+        ParseError::OffsetByte => {
+            "the byte `offset` gives is a `u64`, such as `4`, or a name holding one, such as `n` \
+             after `n := u64 4`"
                 .into()
         }
-        ParseError::LayoutOutsideField => {
-            "`layout` gives a field of a type body its type and its byte, and this is no such \
-             field: `t := type ( a := layout (mut i32, 4) )`"
+        ParseError::OffsetByteAtRun => {
+            "this byte is known only when the program runs, and `offset` over a value needs it \
+             now: such a byte marks a type, `a := offset n pub i32`, and a value takes a byte \
+             known where the line is read, such as `4`"
                 .into()
         }
         ParseError::LayoutTooFar => format!(
@@ -662,6 +720,35 @@ pub fn parse_message(e: &ParseError) -> String {
             "`{name}` is a name the run starts with, which every imported file reads too, so \
              this program cannot end it: give it a name of your own, `t := {name}`, and end that"
         ),
+        ParseError::WrittenInPlaceOnlyType(name) => format!(
+            "a file the start reads writes a name the run starts with in place, and of those only \
+             `type` yet, not `{name}`"
+        ),
+        ParseError::TypeWrittenByBody => {
+            "`type = …` in a file the start reads takes a type body, `type = type ( … )`".into()
+        }
+        ParseError::TypeFieldsDiffer(d) => {
+            let (name, at, width) = d.seed;
+            let file = match &d.file {
+                Some((spelled, file_at, file_width)) => {
+                    format!("`{spelled}`, at byte {file_at}, {file_width} bytes")
+                }
+                None => "nothing".into(),
+            };
+            format!(
+                "field {} of this `type` is {file}, where every type's record keeps `{name}`, at \
+                 byte {at}, {width} bytes: this file's first fields of `type` and the seed's record \
+                 must agree",
+                d.k + 1
+            )
+        }
+        ParseError::TypeListNotDyads(name) => {
+            format!("the field `{name}` of this `type` holds a list of nodes, so it is an `array dyad`")
+        }
+        ParseError::TypeFieldWritten(name) => format!(
+            "a parse does not write `{name}`: the seed fills it from the type's contents, and \
+             checks no value written there"
+        ),
     }
 }
 
@@ -670,14 +757,24 @@ pub(crate) fn resolve_message(e: &ResolveError) -> String {
         ResolveError::Unknown(n) if n.is_empty() => "unknown name".into(),
         ResolveError::Unknown(n) => format!("unknown name `{n}`"),
         ResolveError::OutOfScope(n) => format!("`{n}` is not in scope here"),
-        ResolveError::Shadowed(n) => format!(
-            "`{n}` is already declared and still in scope; declaring it again would \
-             leave the first one shadowed (a name ended by `free {n}` may be declared again)"
+        ResolveError::NothingOutward(n) => format!(
+            "`.{n}` reads the declaration of `{n}` one scope further out than the innermost, \
+             and none stands there"
+        ),
+        ResolveError::Redeclared(n) => format!(
+            "`{n}` is already declared in this scope and still live; a scope declares a \
+             spelling once (a name ended by `free {n}` may be declared again), and a scope \
+             inside this one may declare it again"
         ),
         ResolveError::Dead(n) => format!("`{n}` is dead here: it was moved or freed above"),
         ResolveError::Unbuilt(n) => {
             format!("`{n}` is used inside its own declaration, before its value is built")
         }
+        ResolveError::ReadAbove(n) => format!(
+            "`{n}` is read above this line, in this scope, as the `{n}` further out, and the seed \
+             does not yet let a name be read above its declaration: declare `{n}` above that \
+             read, or give this one another name"
+        ),
         ResolveError::Tied => {
             "two spellings match here with the same lex_rank; give one of them a higher lex_rank"
                 .into()
@@ -749,8 +846,9 @@ pub fn run_message(e: &RunError) -> String {
         RunError::FieldBeforeStamp => {
             "`tape[0]` still holds the type: `tape[0].type = T` makes it a new node first".into()
         }
-        RunError::StampNotANodeType => "`tape[0].type = T` makes a node of a type written \
-                                        `type (…)` with a `run` or a `parse` of its own"
+        RunError::StampNotANodeType => "`tape[0].type = T` makes a new node of `type`, or of a \
+                                        type written `type (…)` with a `run` or a `parse` of its \
+                                        own, and of no other type yet"
             .into(),
         RunError::NoFieldNamed(name) => {
             format!("the type `tape[0]` was made a node of has no field `{name}`")

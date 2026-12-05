@@ -1,11 +1,10 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! `:=`, the declaration operator, and the `declare` node it builds:
-//! `[lhs, rhs, declared, op]`, the binding, the right side as written, and
-//! what the seed made of it, real graph structure, so anything downstream
-//! sees that a declaration happened without re-reading source. Running one
-//! runs `declared` for effect and yields unit.
+//! `:=`, the declaration operator, one identity for its spelling and its nodes,
+//! `[lhs, rhs, declared, op]`: the binding, the right side as written, and what
+//! the seed made of it, so a reader sees a declaration without the source.
+//! Running one runs `declared` for effect and yields unit.
 
 use cranelift_codegen::ir::Value;
 
@@ -24,26 +23,25 @@ const DECL_RHS: usize = 1;
 /// The declared binding, construction initializer or snapshot the run executes.
 const DECL_DECLARED: usize = 2;
 
-/// The trie longest-matches `:=` over the binding read `:`.
-/// Returns `(declare identity, leaf, := token)`.
+/// The trie longest-matches `:=` over the binding read `:`. The spelling and the nodes it builds
+/// are one identity, so a `:=` line's `.type` is `:=` (›`.gives` reads the type a node gives when
+/// it runs, on any node; `.type` stays the node's own type‹ [[R387]]), its first fields `lhs` and
+/// `rhs` (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]). Returns `(declare identity, leaf,
+/// the binding of the spelling)`.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPtr) {
-    let sides = &["lhs", "rhs"];
-    let record = meta::token_record(cx, meta::prec::DECLARE, crate::parse::Assoc::Left, sides);
-    let token = cx.store.alloc_head(cx.type_, record);
-    cx.declare(":=", token);
-    cx.metas.insert(token, |p, _id, tape| p.construct_decl(tape));
-
     let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
-        meta::prec::INERT,
+        meta::prec::DECLARE,
         Assoc::Left,
         &["lhs", "rhs", "declared", "op"],
     );
     let declare = cx.store.alloc_head(cx.type_, record);
+    let spelling = cx.declare(":=", declare);
+    cx.metas.insert(declare, |p, _id, tape| p.construct_decl(tape));
     cx.lower.insert(declare, lower);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
-    (declare, leaf, token)
+    (declare, leaf, spelling)
 }
 
 pub(crate) fn build(

@@ -1,0 +1,20 @@
+{
+  "enableArtifact": false,
+  "enabledPlugins": {
+    "vercel@claude-plugins-official": false
+  },
+  "disableClaudeAiConnectors": true,
+  "skillOverrides": {
+    "cloudflare": "off",
+    "cloudflare-email-service": "off",
+    "cloudflare-one": "off",
+    "cloudflare-one-migrations": "off",
+    "agents-sdk": "off",
+    "durable-objects": "off",
+    "sandbox-sdk": "off",
+    "turnstile-spin": "off",
+    "workers-best-practices": "off",
+    "wrangler": "off",
+    "web-perf": "off"
+  }
+}
