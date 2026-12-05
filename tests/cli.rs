@@ -5831,6 +5831,23 @@ fn a_bare_condition_or_return_side_that_waits_waits_alone_as_its_bracketed_spell
     }
 }
 
+/// A word kept before a part held alone that needs that part's type waits in its turn, and its
+/// line reads the part again from its text when it runs, bare as in a bracket (›A type known only
+/// when the program runs still works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_word_that_waits_over_a_part_held_alone_reads_that_part_again_when_its_line_runs() {
+    for arm in
+        ["found := type tape[1].dyads[0].rhs.type", "found := (type tape[1].dyads[0].rhs.type)"]
+    {
+        let src = format!(
+            "mk := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+             if tape[1].type == scope ( {arm}, print «{{found == i64}}» ), tape[0] = i32, \
+             tape.is_constructed[0] = true, tape.remove(1) ) ), x := mk ( a := pub i64 ? ), 0"
+        );
+        assert_eq!(run_line(&src), (Some(0), "true\n0\n".into(), String::new()), "{src}");
+    }
+}
+
 #[test]
 fn a_line_that_reads_a_dyad_name_is_parsed_where_it_is_written_up_to_the_name() {
     for (src, want) in [

@@ -658,17 +658,18 @@ impl<'a> Parser<'a> {
             kept.retain(|c| c.end() <= place.start || c.start >= place.end());
             kept.insert(at.min(kept.len()), *place);
         } else {
-            // A `dyad` name, a bracket not built yet, or a group whose line waits, that ends what
-            // was kept is read again from the held text where the line runs, so it is read as one
-            // lexed there is: the parse of the node it holds then included, what its line runs
-            // before a bracket run first, and the gates a group's line gives.
+            // A `dyad` name, a bracket not built yet, or a part held for the run, a group's line
+            // or a part of this segment held alone, that ends what was kept is read again from the
+            // held text where the line runs, so it is read as one lexed there is: the parse of the
+            // node it holds then included, what its line runs before a bracket run first, and the
+            // gates a group's line gives.
             let types = self.types;
             // SAFETY: a lexed cell's identity, and a built cell's node, are dyads from the store.
             let read_again = |c: &Cell| unsafe {
                 if c.held.is_some() {
                     true
                 } else if c.constructed {
-                    c.bracket && crate::dyad::ty(c.value(types)) == types.waiting.line
+                    crate::dyad::ty(c.value(types)) == types.waiting.line
                 } else {
                     crate::identities::read::read_kind(types, c.identity(types))
                         == crate::identities::read::Read::Container(types.dyad_)
@@ -724,7 +725,13 @@ impl<'a> Parser<'a> {
         let noted = self.cx.open.last().is_some_and(|o| o.line_notes_mark() != mark);
         let alone = stay > 0 && place.is_none() && !noted;
         let (from, kept) = match alone {
-            true => (kept.get(stay).map_or(cut, |c| c.start), kept[stay..].to_vec()),
+            true => {
+                // A built cell starts at its own word, not where its text does, so the part held
+                // alone starts after the last word that stays.
+                self.cx.pos = kept[stay - 1].end();
+                self.skip_whitespace();
+                (self.cx.pos, kept[stay..].to_vec())
+            }
             false => (from, kept),
         };
         self.cx.pos = cut;
