@@ -20936,13 +20936,16 @@ fn two_names_of_one_mint_in_a_body_do_not_convert_into_each_other() {
 }
 
 /// A name declared in a body that runs later holds one dyad per mint, found again at the next
-/// run ([[R383]]): its address tells it from another name's of the same contents, `==` still
-/// compares by reading, and a type that is never found again is a new one at each run. A union
-/// in a body gets its name's dyad from the same place, on both tiers.
+/// run ([[R383]]): a `hashmap type` keys it apart from another name's of the same contents, two
+/// names are two places, `==` still compares by reading, and a type that is never found again is
+/// a new one at each run. A union in a body gets its name's dyad from the same place, on both
+/// tiers.
 #[test]
 fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
     let defs = "meters := type ( v := pub f64 ? ), seconds := type ( v := pub f64 ? )";
-    let own = |body: &str| format!("m := type ( {body} ), &m");
+    let keys = "h := mut hashmap type -> i32";
+    let minted = |body: &str| format!("m := type ( {body} ), m");
+    let twice = "x := type f(), y := type f(), h[x] = 1, h[y] = 2, print «{h[x]} {h[y]}»";
     let mut cases = vec![
         (format!("f := fn () -> bool ( {defs}, &meters == &seconds ), f()"), "false\n"),
         (format!("f := fn () -> bool ( {defs}, &meters == &meters ), f()"), "true\n"),
@@ -20959,11 +20962,11 @@ fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
         // The same written name is the same type at every run, and another written name is not.
         (
             format!(
-                "f := fn () -> @dyad ( {defs}, &meters ), \
-                 g := fn () -> @dyad ( meters := type ( v := pub f64 ? ), &meters ), \
-                 print «{{f() == f()}} {{f() == g()}}»"
+                "f := fn () -> type ( {defs}, meters ), \
+                 g := fn () -> type ( meters := type ( v := pub f64 ? ), meters ), \
+                 {keys}, h[f()] = 1, h[g()] = 2, print «{{h[f()]}} {{h[g()]}}»"
             ),
-            "true false\n",
+            "1 2\n",
         ),
         // A value of one call's type fits a place of the next call's.
         (
@@ -20975,24 +20978,24 @@ fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
         // One name, a mint per argument: one dyad for each.
         (
             format!(
-                "mk := fn (t := type ?) -> @dyad ( {} ), \
-                 print «{{mk(i32) == mk(i32)}} {{mk(i32) == mk(f64)}} {{mk(f64) == mk(f64)}}»",
-                own("e := pub static type t")
+                "mk := fn (t := type ?) -> type ( {} ), {keys}, h[mk(i32)] = 1, h[mk(f64)] = 2, \
+                 print «{{h[mk(i32)]}} {{h[mk(f64)]}}»",
+                minted("e := pub static type t")
             ),
-            "true false true\n",
+            "1 2\n",
         ),
         // A name written in a type body built at each run is one written name too.
         (
             format!(
-                "f := fn () -> @dyad ( {} ), print «{{f() == f()}}»",
-                own("u := pub static type ( x := pub i32 ? )")
+                "f := fn () -> type ( {} ), {keys}, {twice}",
+                minted("u := pub static type ( x := pub i32 ? )")
             ),
-            "true\n",
+            "2 2\n",
         ),
         // A writable `static` keeps its type from every other, an earlier run's too.
         (
-            format!("f := fn () -> @dyad ( {} ), print «{{f() == f()}}»", own("n := pub static mut i32 0")),
-            "false\n",
+            format!("f := fn () -> type ( {} ), {keys}, {twice}", minted("n := pub static mut i32 0")),
+            "1 2\n",
         ),
     ];
     for compile in ["", "f.compile(), g.compile(), "] {
@@ -21009,29 +21012,120 @@ fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
     assert_runs(&cases);
 }
 
-/// A name that holds a type known only when its line runs hands out the address of the dyad it
-/// holds then, as a name whose type the pass knows does ([[R377]], [[R383]]), on both tiers.
+/// `&` of a name that holds a type and has a place, a box, a parameter `t := type ?` or a name in a
+/// body, points at that place, and `@` reads and writes it as in C (›Pointer types are prefix `@T`;
+/// dereference is postfix `x@`; `&x` is address-of‹ [[R162]], ›A pointer points at a gated type:
+/// `&a` of a `mut i32` is `@ mut i32`, and `mut` before a pointer gates the pointer itself‹
+/// [[R382]]), on both tiers where a compiled path exists.
 #[test]
-fn the_address_of_a_name_filled_at_run_is_its_dyad_s_on_both_tiers() {
+fn the_address_of_a_name_that_holds_a_type_is_its_place_on_both_tiers() {
     let meters = "meters := type ( v := pub f64 ? )";
     let mut cases = Vec::new();
     for compile in ["", "f.compile(), "] {
-        cases.push((
-            format!(
-                "{meters}, f := fn (t := type ?) -> bool ( &t == &meters ), \
-                 {compile}print «{{f(meters)}} {{f(i32)}}»"
+        cases.extend([
+            (
+                format!(
+                    "{meters}, f := fn (t := type ?) -> bool ( &t == &meters ), \
+                     {compile}print «{{f(meters)}} {{f(i32)}}»"
+                ),
+                "false false\n",
             ),
-            "true false\n",
-        ));
-        cases.push((
-            format!(
-                "{meters}, f := fn () -> bool ( t := mut type ?, t = meters, &t == &meters ), \
-                 {compile}f()"
+            (
+                format!(
+                    "{meters}, f := fn () -> bool ( t := mut type ?, t = meters, &t == &meters ), \
+                     {compile}f()"
+                ),
+                "false\n",
             ),
-            "true\n",
-        ));
+            (
+                format!(
+                    "f := fn (t := type ?) -> bool ( p := &t, p@ == i32 ), \
+                     {compile}print «{{f(i32)}} {{f(f64)}}»"
+                ),
+                "true false\n",
+            ),
+            (
+                format!(
+                    "f := fn () -> bool ( t := mut type i32, p := &t, p@ == i32 ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "true\n",
+            ),
+            (
+                format!(
+                    "f := fn () -> type ( t := mut type i32, p := &t, p@ = f64, t ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "f64\n",
+            ),
+            (
+                format!(
+                    "f := fn () -> type ( t := mut type i32, p := &t, t = i64, p@ ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "i64\n",
+            ),
+            (
+                format!(
+                    "t := mut type i32, f := fn () -> type ( p := &t, p@ = f64, t ), \
+                     {compile}print «{{f()}} {{t}}»"
+                ),
+                "f64 f64\n",
+            ),
+        ]);
     }
+    cases.extend(
+        [
+            (
+                "t := mut type i32, p := &t, print «{p@ == i32}», p@ = f64, print «{t}», t = i64, \
+                 print «{p@}»",
+                "true\nf64\ni64\n",
+            ),
+            ("t := mut type i32, p := &t, print «{p.type == (@ mut type)}»", "true\n"),
+            ("t := mut type i32, u := mut type i32, print «{&t == &u} {&t == &t}»", "false true\n"),
+            (
+                "r := type ( k := pub mut type ? ), v := mut r (i32), p := &v.k, p@ = f64, \
+                 print «{v.k}»",
+                "f64\n",
+            ),
+            // A body that declares a record type is not compiled yet.
+            (
+                "f := fn () -> bool ( meters := type ( v := pub f64 ? ), p := &meters, \
+                 p.type == (@type) and p@ == meters ), print «{f()}»",
+                "true\n",
+            ),
+        ]
+        .map(|(src, want)| (src.to_string(), want)),
+    );
     assert_runs(&cases);
+    assert_refused(&[(
+        "f := fn (t := type ?) -> bool ( p := &t, p@ = f64, true ), f(i32)",
+        "1:47: error: this pointer points at a value that is not `mut`",
+    )]);
+}
+
+/// `&` of a `dyad` box points at the box, not at the node it holds, so a write into the box is
+/// read through the pointer (›Pointer types are prefix `@T`; dereference is postfix `x@`; `&x` is
+/// address-of‹ [[R162]]).
+#[test]
+fn the_address_of_a_dyad_box_is_its_place() {
+    assert_runs(
+        &[
+            ("d := mut dyad ?, d = i32, p := &d, print «{p@} {p@ == i32}»", "i32 true\n"),
+            ("d := mut dyad ?, d = i32 5, p := &d, d = i32 7, print «{p@}»", "7\n"),
+            (
+                "f := fn () -> i32 ( d := mut dyad ?, d = i32 5, p := &d, d = i32 7, i32 (p@) ), \
+                 print «{f()}»",
+                "7\n",
+            ),
+            (
+                "f := fn () -> bool ( d := mut dyad ?, d = i32, p := &d, p@ == i32 ), \
+                 print «{f()}»",
+                "true\n",
+            ),
+        ]
+        .map(|(src, want)| (src.to_string(), want)),
+    );
 }
 
 /// `@T` is minted through `type_mint` by its pointee, so every spelling of one pointer type is one
