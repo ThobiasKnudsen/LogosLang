@@ -1313,6 +1313,9 @@ impl<'a> Parser<'a> {
         if self.cx.placed.is_none() || !self.starts_line(tape) {
             return Err(self.fail_at(at, ParseError::MacroOutsideTypeBody));
         }
+        // The lines its operand holds are no lines of the type body, so a `macro` among them
+        // stands nowhere.
+        let mut placed = self.cx.placed.take().unwrap_or_default();
         let before = self.line_made();
         let outer = self.rt.open_inline();
         self.cx.macros += 1;
@@ -1331,12 +1334,12 @@ impl<'a> Parser<'a> {
             Ok(node)
         });
         self.rt.stack_release(mark);
-        let texts = self.rt.close_inline(outer);
+        placed.extend(self.rt.close_inline(outer));
+        self.cx.placed = Some(placed);
         let node = ran.map_err(|e| match e {
             ParseError::OnceReadsUnmade => ParseError::MacroReadsUnmade,
             e => e,
         })?;
-        self.cx.placed.get_or_insert_with(Vec::new).extend(texts);
         // SAFETY: `node` is a reduced dyad from the store.
         if unsafe { crate::identities::read::output_type(self.types, node) } == self.types.void_ {
             tape.remove(0);

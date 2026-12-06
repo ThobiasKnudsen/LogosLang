@@ -21548,6 +21548,14 @@ fn a_macro_or_inline_out_of_its_place_is_refused() {
             "1:29: error: `macro` stands only as a whole line",
         ),
         (
+            "t := type ( macro ( x := i32 1, macro if true ( inline «b := pub u8 ?» ) ) ), 1",
+            "1:33: error: `macro` stands only as a whole line",
+        ),
+        (
+            "t := type ( macro if true ( g := fn () -> void ( macro 5 ) ) ), 1",
+            "1:50: error: `macro` stands only as a whole line",
+        ),
+        (
             "inline «x := 5»",
             "1:1: error: `inline` puts its code where the `macro` around it stands, \
              and no `macro` is around it",
