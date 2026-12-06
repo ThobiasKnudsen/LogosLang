@@ -570,18 +570,6 @@ fn every_reader_asks_the_binding_whether_a_name_is_still_building() {
             "a",
         ),
         (
-            "f := fn () -> i32 ( m := type ( c := static pub i32 ( .c + 1 ) ), m.c ), @c := \
-             immediate f(), print «{c}»",
-            "type body:1:25",
-            "c",
-        ),
-        (
-            "f := fn () -> i32 ( m := type ( c := static pub i32 ( .c + 1 ) ), m.c ), @c := i32 ( \
-             immediate f() ), print «{c}»",
-            "type body:1:25",
-            "c",
-        ),
-        (
             "mk := fn () -> type ( type ( k := static pub i32 ( move a ) ) ), @a := type mk(), \
              print «{a.k}»",
             "type body:1:30",
@@ -604,18 +592,6 @@ fn every_reader_asks_the_binding_whether_a_name_is_still_building() {
              mk() ?, a = 5, print «{a}»",
             "type body:1:30",
             "a",
-        ),
-        (
-            "f := fn () -> i32 ( m := type ( k := static pub i32 ( move c ) ), m.k ), @c := \
-             immediate f(), print «{c}»",
-            "type body:1:30",
-            "c",
-        ),
-        (
-            "f := fn () -> i32 ( m := type ( k := static pub i32 ( move c ) ), m.k ), @c := i32 ( \
-             immediate f() ), print «{c}»",
-            "type body:1:30",
-            "c",
         ),
     ] {
         let callee = &src[..src.find(" :=").expect("each program declares its function first")];
@@ -1379,7 +1355,7 @@ fn left_and_right_show_as_the_values_of_direction() {
           pt := type ( d := pub mut direction, n := pub i32 )\np := mut pt (right, 3)\n\
           print «{p.d}»\np.d = left\nprint «{p.d}»\n\
           f := fn (b := bool) -> direction ( if b (left) else (right) )\nf.compile()\n\
-          print «{f(false)}»\nx := immediate f(true)\nx\n",
+          print «{f(false)}»\nx := static f(true)\nx\n",
     );
     assert_eq!(
         echoes,
@@ -4985,7 +4961,7 @@ fn a_square_bracket_is_a_paren_that_closes_only_itself() {
         ("t := type ( a := i32 ?, run := static pub fn () -> void ( print «a» ] print «b» ) )", "] print"),
         ("t := type ( a := i32 ?, run := static pub fn () -> output_type ( k := [1 ), print «b» ) )", "), print"),
         ("f := fn () -> i32 ( t := type ( a := i32 ? ] ), 1 )", "] )"),
-        ("f := fn () -> i32 ( t := type ( k := static immediate [1 ) ), 1 )", ") ), 1"),
+        ("f := fn () -> i32 ( t := type ( k := static [1 ) ), 1 )", ") ), 1"),
         ("if false ( 1 ] 2 ) else ( 3 )", "] 2"),
         ("if false ( k := [1 ) ) else ( 3 )", ") ) else"),
         ("if true ( 3 ) else ( 1 ] 2 )", "] 2"),
@@ -5010,7 +4986,7 @@ fn a_held_or_skipped_bracket_is_refused_where_it_is_written_before_anything_runs
              tape.remove(-1) )), {tail}"
         )
     };
-    let held_type = "print «a», t := type ( k := static immediate [1 ) ), print «b»";
+    let held_type = "print «a», t := type ( k := static [1 ) ), print «b»";
     for (src, stray) in [
         (bump("print «a» ] print «b»", "3 bump"), "] print"),
         (bump("print «a», k := [1 ), print «b»", "3 bump"), "), print"),
@@ -5019,7 +4995,7 @@ fn a_held_or_skipped_bracket_is_refused_where_it_is_written_before_anything_runs
         (bump("x := ( 1 ], print «b»", "3 bump"), "], print"),
         (bump(held_type, "3 bump"), ") ), print"),
         (bump(held_type, "5"), ") ), print"),
-        ("f := fn () -> i32 ( t := type ( k := static immediate [1 ) ), 1 ), 5".into(), ") ), 1"),
+        ("f := fn () -> i32 ( t := type ( k := static [1 ) ), 1 ), 5".into(), ") ), 1"),
         ("if false ( k := [1 ) ) else ( print «ok» )".into(), ") ) else"),
         ("if true ( print «ok» ) else ( k := [1 ) )".into(), ") )"),
         ("f := fn () -> i32 ( if false ( k := [1 ) ) else ( 7 ) ), f()".into(), ") ) else"),
@@ -7048,8 +7024,8 @@ fn a_failed_repl_line_keeps_the_ends_its_pass_ran() {
     let fns = "g := fn () -> i32 ( abort «x» )\nh := fn () -> i32 ( 1 )";
     let (echoes, stderr) = repl(
         format!("{bag}\n{fns}\n")
-            + "a := bag(1)\n( free a, n := immediate h(), nosuch )\na.n\n\
-               b := bag(2)\n( n := immediate g(), free b, 1 )\nprint «{b.n}»\n",
+            + "a := bag(1)\n( free a, n := static h(), nosuch )\na.n\n\
+               b := bag(2)\n( n := static g(), free b, 1 )\nprint «{b.n}»\n",
     );
     assert_eq!(echoes, ["freed 1", "2", "freed 2"], "stderr: {stderr}");
     assert!(stderr.contains("`a` is dead here"), "stderr: {stderr}");
@@ -7062,12 +7038,12 @@ fn a_fault_in_the_pass_frees_what_a_nested_line_ended_once() {
         "bag := type ( n := mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) ), \
                g := fn () -> i32 ( abort «x» ), h := fn () -> i32 ( 1 ), a := bag(1)";
     for tail in [
-        "x := ( free a, n := immediate g(), 1 )",
-        "y := g(), x := ( m := i32 1, free a, n := immediate h(), 1 )",
-        "x := ( m := i32 1, free a, n := immediate g(), 1 )",
-        "x := ( m := immediate g(), free a, 1 )",
-        "x := ( free a, m := immediate h(), i32 1 ) + immediate g()",
-        "x := ( m := immediate h(), free a, i32 1 ) + immediate g()",
+        "x := ( free a, n := static g(), 1 )",
+        "y := g(), x := ( m := i32 1, free a, n := static h(), 1 )",
+        "x := ( m := i32 1, free a, n := static g(), 1 )",
+        "x := ( m := static g(), free a, 1 )",
+        "x := ( free a, m := static h(), i32 1 ) + ( n := static g(), n )",
+        "x := ( m := static h(), free a, i32 1 ) + ( n := static g(), n )",
     ] {
         let out = logos().arg(format!("{bag}, {tail}, 1")).output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{tail}");
@@ -7082,7 +7058,7 @@ fn a_block_that_fails_to_parse_frees_what_its_run_lines_hold() {
         "bag := type ( n := mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) ), \
                h := fn () -> i32 ( 1 )";
     for tail in ["nosuch", "&b", "return b", "return 1, 2"] {
-        let src = format!("{bag}, x := ( b := bag(2), n := immediate h(), {tail} )");
+        let src = format!("{bag}, x := ( b := bag(2), n := static h(), {tail} )");
         let out = logos().arg(src).output().unwrap();
         assert_eq!(out.status.code(), Some(1), "{tail}");
         assert_eq!(String::from_utf8_lossy(&out.stdout), "freed 2\n", "{tail}");
@@ -9268,7 +9244,6 @@ fn a_bracket_holding_a_type_reads_what_follows_it_as_a_name_holding_the_type_doe
         (none, "type", "u := type i32, x := u 3, x.type", "x := (i32) 3, x.type", "i32"),
         (none, "i32", "u := type i32, v := type u, v 3", "u := type i32, (u) 3", "3"),
         (mk, "i32", "u := type mk(), u 3", "(mk()) 3", "3"),
-        (mk, "i32", "u := type immediate mk(), u 3", "(immediate mk()) 3", "3"),
         (pt, "i32", "u := type pt, v := u(4), v.a", "v := (pt)(4), v.a", "4"),
         (o, "i32", "u := type o.e, u 3", "(o.e) 3", "3"),
         (none, "type", "u := type i32, u", "(i32)", "i32"),
@@ -9293,23 +9268,8 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
     // Before a boundary, or an operator that reads to its left, each word that reads its own
     // right side declines, its identity standing as its own value.
     for word in [
-        "fn",
-        "if",
-        "while",
-        "for",
-        "defer",
-        "immediate",
-        "type",
-        "scope",
-        "dyad",
-        "print",
-        "lex",
-        "file",
-        "error",
-        "abort",
-        "regex",
-        "import",
-        "logos",
+        "fn", "if", "while", "for", "defer", "type", "scope", "dyad", "print", "lex", "file",
+        "error", "abort", "regex", "import", "logos",
     ] {
         for src in [format!("x := type {word}, x == {word}"), format!("({word}) == {word}")] {
             assert_eq!(line(&src), "true", "{src}");
@@ -9439,8 +9399,8 @@ fn a_value_the_parse_needs_in_an_argument_list_runs_after_the_earlier_arguments_
         (format!("{defs}, d := dyad (i32 7), x := k(h(), d + 1), x"), "h\n9"),
         (format!("{defs}, d := dyad (i32 7), x := ( free (h()), k(h(), d + 1) ), x"), "h\nh\n9"),
         (format!("{defs}, d := dyad (i32 7), f := fn () -> i32 ( k(h(), d + 1) ), f()"), "h\n9"),
-        (format!("{defs}, {g}, k(h(), immediate g())"), "h\ng\n3"),
-        (format!("{defs}, {g}, print «{{h()}} {{immediate g()}}»"), "h\ng\n1 2"),
+        (format!("{defs}, {g}, k(h(), ( s := static g(), s ))"), "h\ng\n3"),
+        (format!("{defs}, {g}, print «{{h()}} {{( s := static g(), s )}}»"), "h\ng\n1 2"),
         (format!("{defs}, {mk}, kt(h(), mk())"), "h\nmk\n1"),
         (format!("{defs}, {g}, {mk}, kt(h(), type ( s := static g() ))"), "h\ng\n1"),
         (format!("{defs}, {q}, k(h(), (q [5, i32 7]).v)"), "h\nq\n6"),
@@ -9463,7 +9423,10 @@ fn a_value_the_parse_needs_in_an_argument_list_runs_after_the_earlier_arguments_
     let k2 = "k2 := fn (a := bag ?, b := i32 ?) -> i32 ( b )";
     for (src, want) in [
         (format!("{defs}, {bag}, d := dyad (i32 7), kb(mb(), h(), d + 1)"), "mb\nh\nfreed 4\n9"),
-        (format!("{defs}, {g}, {bag}, kb(mb(), h(), immediate g())"), "mb\nh\ng\nfreed 4\n3"),
+        (
+            format!("{defs}, {g}, {bag}, kb(mb(), h(), ( s := static g(), s ))"),
+            "mb\nh\ng\nfreed 4\n3",
+        ),
         (format!("{bag}, {gd}, {k2}, k2(mb(), gd() + 1)"), "mb\ng\nfreed 4\n3"),
         (
             format!("{bag}, {gd}, {k2}, f := fn () -> i32 ( k2(mb(), gd() + 1) ), f()"),
@@ -9478,8 +9441,9 @@ fn a_value_the_parse_needs_in_an_argument_list_runs_after_the_earlier_arguments_
     assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
     assert_eq!(stdout, "mb\ng\nfreed 4\n", "{src}");
     // A loop's condition runs on every pass, its arguments with it.
-    let src =
-        format!("{defs}, {g}, i := mut i32 0, while i < k(h(), immediate g()) ( i = i + 1 ), i");
+    let src = format!(
+        "{defs}, {g}, i := mut i32 0, while i < k(h(), ( s := static g(), s )) ( i = i + 1 ), i"
+    );
     assert_eq!(line(&src), "g\nh\nh\nh\nh\n3", "{src}");
 }
 
@@ -9704,29 +9668,17 @@ fn the_pass_runs_only_as_far_as_it_must_in_order_and_never_twice() {
     assert!(stderr.contains("`p` is read before it is written"), "stderr: {stderr}");
 }
 
+/// No identity declares `immediate`: it is a spelling nothing declares, the unknown-name error
+/// (›An unknown spelling is a node of type `unknown_name`; `:=` makes the binding, and the node
+/// comes with the value‹ [[R251]]).
 #[test]
-fn immediate_runs_its_expression_as_it_parses_and_stands_as_the_value() {
-    let array = "import file «./identities/array.logos»";
-    assert_eq!(line(&format!("{array}, n := immediate ( 2 + 3 ), a := array i32 [n], a[0]")), "5");
-    assert_eq!(line("x := immediate 2 + 3, x"), "5");
-    let bump = "c := mut i32 0, bump := fn () -> i32 ( c = c + 1, c )";
-    // It reads to the comma, and runs after what stands before it.
-    assert_eq!(line(&format!("{bump}, y := immediate bump() + 10, y * 10 + c")), "111");
-    // A body holds the value: `bump` ran once, while the body parsed.
-    assert_eq!(
-        line(&format!("{bump}, f := fn () -> i32 ( immediate bump() ), f() * 100 + f() * 10 + c")),
-        "111"
+fn immediate_is_an_unknown_name() {
+    let (code, stdout, stderr) = run_line("x := immediate 5");
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(
+        stderr.starts_with("<command line>:1:6: error: unknown name `immediate`"),
+        "stderr: {stderr}"
     );
-    assert_eq!(line("b := immediate ( 2 < 3 ), b"), "true");
-    assert_eq!(
-        line("g := fn (t := type ?) -> type ( t ), u := type immediate g(i64), v := u 7, v"),
-        "7"
-    );
-    // A name of the body has no value while the body parses.
-    let (_echoes, stderr) = repl(b"h := fn (x := i32 ?) -> i32 ( immediate x + 1 )\n");
-    assert!(stderr.contains("made once"), "stderr: {stderr}");
-    let (echoes, stderr) = repl(b"immediate 2 + 3\n");
-    assert_eq!(echoes, ["5"], "stderr: {stderr}");
 }
 
 #[test]
@@ -10193,7 +10145,7 @@ fn a_comment_is_a_line_of_the_scope_its_text_is_in() {
             "1\n",
         ),
         ("x := 5 # «c» * 2, here.scope.dyads.size".to_owned(), "2\n"),
-        ("x := immediate 5 # «c» * 2, here.scope.dyads.size".to_owned(), "2\n"),
+        ("x := static 5 # «c» * 2, here.scope.dyads.size".to_owned(), "2\n"),
         ("y := mut i32 1, y = 5 # «c» * 2, here.scope.dyads.size".to_owned(), "3\n"),
         ("defer print «a» # «c», here.scope.dyads.size".to_owned(), "a\n2\n"),
         ("t := type ( v := i32 ? # «c» ), ( free (1), here.scope.dyads.size )".to_owned(), "1\n"),
@@ -10326,7 +10278,7 @@ fn a_body_lexed_once_holds_the_scopes_of_its_quotes() {
         (run_body("print «{n} {a + 1} {«)»} {«x {«y»}»}»"), "1 4 ) x {«y»}\n"),
         (run_body("\n# «note {a}»\nprint «a={a}»\n"), "a=3\n"),
         (
-            "f := fn () -> i32 ( t := type ( k := static immediate ( print «v {1}», i32 1 ) ), 1 ), f()"
+            "f := fn () -> i32 ( t := type ( k := static ( print «v {1}», i32 1 ) ), 1 ), f()"
                 .to_string(),
             "v 1\n1\n",
         ),
@@ -10429,7 +10381,7 @@ fn a_text_node_and_a_place_of_text_read_as_the_node() {
         ("«a»", "a\n"),
         ("s := «a», s", "a\n"),
         ("if (true) ( «a» ) else ( «b» )", "a\n"),
-        ("immediate «a»", "a\n"),
+        ("s := static «a», s", "a\n"),
         ("import file «tests/fixtures/pub_text.logos», s", "a\n"),
         (
             "sq := type ( a := dyad ?, parse := static pub fn (tape := parsing_tape) -> void! ( n := tape[-1]:name, \
@@ -11858,53 +11810,45 @@ fn one_try_covers_every_t_bang_on_its_right_in_its_expression() {
     }
 }
 
-/// A `static` value and an `immediate` operand run once, where they are parsed, as a line the
-/// pass runs early: a `try` there reads the value its operand gave, and what the run made beside
-/// the value that leaves it ends with its line (›The pass runs only as far as it must, in order,
-/// and never twice‹ [[R288]], ›Holding is decided at the binding site, parameters included‹
-/// [[R61]]). On both tiers.
+/// A `static` value runs once, where it is parsed, as a line the pass runs early: a `try` there
+/// reads the value its operand gave, and what the run made beside the value that leaves it ends
+/// with its line (›The pass runs only as far as it must, in order, and never twice‹ [[R288]],
+/// ›Holding is decided at the binding site, parameters included‹ [[R61]]). On both tiers.
 #[test]
-fn a_static_or_immediate_value_runs_as_a_line_that_holds_what_it_made() {
+fn a_static_value_runs_as_a_line_that_holds_what_it_made() {
     let g = "g := fn () -> i32! ( 5 )";
     for (tail, want) in [
         ("p := static (try g()), p", "5"),
         ("p := static (try g()) + 1, p", "6"),
         ("p := static mut (try g()), p = p + 1, p", "6"),
-        ("x := immediate try g(), x", "5"),
     ] {
         let src = format!("{g}, {tail}");
         assert_eq!(line(&src), want, "{src}");
     }
     for compile in ["", "f.compile(), "] {
-        for body in ["p := static (try g()), p", "immediate try g()"] {
-            let src = format!("{g}, f := fn () -> i32! ( {body} ), {compile}try f()");
-            assert_eq!(line(&src), "5", "{src}");
-        }
+        let src = format!("{g}, f := fn () -> i32! ( p := static (try g()), p ), {compile}try f()");
+        assert_eq!(line(&src), "5", "{src}");
     }
     let bad = "error.bad := «bad», g := fn () -> i32! ( error.bad «no» )";
-    for value in ["p := static (try g())", "p := immediate try g()"] {
-        let src = format!("{bad}, print «before», {value}, print «never»");
-        let (code, stdout, stderr) = run_line(&src);
-        assert_eq!((code, stdout.as_str()), (Some(1), "before\n"), "{src}\nstderr: {stderr}");
-        assert!(stderr.contains("run error: error.bad: no"), "{src}\nstderr: {stderr}");
-    }
+    let src = format!("{bad}, print «before», p := static (try g()), print «never»");
+    let (code, stdout, stderr) = run_line(&src);
+    assert_eq!((code, stdout.as_str()), (Some(1), "before\n"), "{src}\nstderr: {stderr}");
+    assert!(stderr.contains("run error: error.bad: no"), "{src}\nstderr: {stderr}");
     let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) ), \
                mb := fn () -> bag ( print «mb», bag(4) ), h := fn () -> i32 ( print «h», 1 )";
     for (tail, want) in [
         ("p := static (mb()).n, print «p {p}»", "mb\nfreed 4\np 4"),
-        ("x := h() + immediate (mb()).n, print «x {x}»", "mb\nh\nfreed 4\nx 5"),
+        ("x := h() + ( p := static (mb()).n, p ), print «x {x}»", "mb\nh\nfreed 4\nx 5"),
     ] {
         let src = format!("{bag}, {tail}");
         assert_eq!(line(&src), want, "{src}");
     }
     for compile in ["", "f.compile(), "] {
-        for body in ["p := static (mb()).n, p", "immediate (mb()).n"] {
-            let src = format!(
-                "{bag}, f := fn () -> i32 ( {body} ), print «defined», {compile}\
-                 print «{{f()}} {{f()}}»"
-            );
-            assert_eq!(line(&src), "mb\nfreed 4\ndefined\n4 4", "{src}");
-        }
+        let src = format!(
+            "{bag}, f := fn () -> i32 ( p := static (mb()).n, p ), print «defined», {compile}\
+             print «{{f()}} {{f()}}»"
+        );
+        assert_eq!(line(&src), "mb\nfreed 4\ndefined\n4 4", "{src}");
     }
 }
 
@@ -13914,13 +13858,13 @@ fn a_fault_ends_every_live_scope_as_its_end_would() {
         ("f := fn () -> i32 ( ( a := box (1, 2), abort «in» ) ), f()", "free\n", "in"),
         // Lines the pass ran early, in a block the fault unwinds.
         (
-            "g := fn () -> i32 ( abort «stop» ), x := ( a := box (1, 2), n := immediate g(), 1 ), 1",
+            "g := fn () -> i32 ( abort «stop» ), x := ( a := box (1, 2), n := static g(), 1 ), 1",
             "free\n",
             "stop",
         ),
         (
             "g := fn () -> i32 ( abort «stop» ), \
-             x := ( a := box (1, 2), free a, n := immediate g(), 1 ), 1",
+             x := ( a := box (1, 2), free a, n := static g(), 1 ), 1",
             "free\n",
             "stop",
         ),
@@ -15299,7 +15243,7 @@ fn a_value_whose_type_fills_free_lives_behind_a_pointer() {
     let g = "g := fn () -> i32 ( abort «stop» ), k := fn (q := @bag ?) -> i32 ( q@.n )";
     let fails = "f := fn () -> i32 ( a := bag(1), x := ( free a, g() ), x )";
     let mut faults = vec![
-        (format!("{g}, a := bag(1), x := immediate ( free a, g() ), 1"), "freed 1\n"),
+        (format!("{g}, a := bag(1), x := static ( free a, g() ), 1"), "freed 1\n"),
         (format!("{g}, {fails}, f()"), "freed 1\n"),
         (format!("{g}, {fails}, f.compile(), f()"), "freed 1\n"),
     ];
@@ -16764,7 +16708,7 @@ fn a_function_written_inside_a_body_about_a_value_is_about_none() {
         ),
         (
             format!("{t}h := pub static fn () -> i32 ( c := static x, c ) ), v := t (5), v.h()"),
-            "1:175: error: a value made once, where it is written (`static`, `immediate`), cannot use a name",
+            "1:175: error: a value made once, where it is written (`static`), cannot use a name",
         ),
     ] {
         let (code, _, stderr) = run_line(&src);
@@ -17087,7 +17031,7 @@ fn a_leading_dot_stands_where_no_value_does_after_a_word_that_reads_ahead() {
         ("x := i32 1, ( x := i32 2, if .x == 1 ( print «one» ) else ( print «other» ) )", "one"),
         ("x := mut i32 0, ( x := i32 5, while .x < 3 ( .x = .x + 1 ), print «{.x}» )", "3"),
         ("a := try alloc 1 of i32 7, ( a := i32 1, b := move .a, print «{b@}» )", "7"),
-        ("x := i32 1, ( x := i32 2, y := i32 immediate .x, print «{y}» )", "1"),
+        ("x := i32 1, ( x := i32 2, y := static .x, print «{y}» )", "1"),
         ("print «{*.parse_rank} {+.parse_rank}»", "70.0 60.0"),
         ("pt := type ( a := pub i32 ? ), m := pt (4), a := i32 9, ( a := i32 1, print «{m.a} {m . a}» )", "4 4"),
     ]);
@@ -22949,8 +22893,7 @@ fn a_line_that_may_reach_a_question_mark_in_place_of_code_is_refused() {
         ("f := fn () -> void ( defer ( print «a», ? ), print «body» ), f()".into(), "", "1:41"),
         ("f := fn () -> void ( ( print «a», ? ), print «after» ), f()".into(), "", "1:35"),
         (format!("{f}, pt := type ( a := static i32 f() )"), "", "1:21"),
-        (format!("{f}, g := fn () -> i32 ( immediate f() )"), "", "1:21"),
-        ("g := fn () -> dyad ( immediate ( ? ) ), print «b»".into(), "", "1:34"),
+        (format!("{f}, g := fn () -> i32 ( k := static f(), k )"), "", "1:21"),
         (format!("{k}, print «{{k 2}}»"), "", "1:98"),
         (
             "import file «tests/fixtures/unwritten.logos», print «{area(2.0)}»".into(),

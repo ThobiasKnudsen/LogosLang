@@ -22,7 +22,7 @@ pub enum ParseError {
     StaticMisplaced,
     /// `pub` on a parameter, which only its function reads.
     PubParameter,
-    /// A value made once at the definition (`static`, `immediate`) read a name that
+    /// A value made once at the definition (`static`) read a name that
     /// holds no value there: a parameter or local of the function around it, or a
     /// name declared in the loop or branch around it.
     OnceReadsUnmade,
@@ -337,9 +337,6 @@ pub enum ParseError {
     /// A `-> type` call could not be resolved at parse time: its arguments
     /// were not comptime-known, or it did not yield a type.
     NonComptimeTypeCall,
-    /// An `immediate` whose value the graph cannot hold: a record or a run-time
-    /// rational, which live in the run's frame, or a pointer.
-    ImmediateNotHeld,
     /// A nested function reached a local or parameter of an enclosing
     /// function: a closure capture, which v1 does not support; it would read
     /// the wrong frame at run time.

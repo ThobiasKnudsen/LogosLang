@@ -439,7 +439,7 @@ pub fn parse_message(e: &ParseError) -> String {
             "a parameter takes no `pub`: only its own function reads it".into()
         }
         ParseError::OnceReadsUnmade => {
-            "a value made once, where it is written (`static`, `immediate`), cannot use a name that has no value there yet: a parameter or local of the function around it, or a name of the loop or branch around it".into()
+            "a value made once, where it is written (`static`), cannot use a name that has no value there yet: a parameter or local of the function around it, or a name of the loop or branch around it".into()
         }
         ParseError::DeferInTypeBody => "a type body cannot own what needs a teardown".into(),
         ParseError::TypeKnownOnlyAtRun | ParseError::WaitsForRun(_) => {
@@ -566,11 +566,6 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("this identity's constructor failed while parsing: {msg}")
         }
         ParseError::Run(e) => format!("run error: {}", run_message(e)),
-        ParseError::ImmediateNotHeld => {
-            "`immediate` stands as a number, a bool, a type or a node; this expression's value \
-             is none of those (a record, a run-time rational or a pointer lives in the run's frame)"
-                .into()
-        }
         ParseError::NonComptimeTypeCall => {
             "a `-> type` call must be evaluable at parse time; \
              its arguments must be comptime-known"
