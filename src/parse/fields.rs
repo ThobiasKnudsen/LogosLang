@@ -1632,45 +1632,27 @@ impl<'a> Parser<'a> {
         let Some(cell) = self.side_at(tape, 1)? else {
             return Err(ParseError::BadAddressOf);
         };
-        let operand = self.as_operand(cell)?;
-        // SAFETY: `operand` is a dyad from the store.
-        let (named, node) = unsafe {
-            (
-                dyad::ty(operand) == self.types.binding_,
-                self.settled_type(self.types.through(operand)),
-            )
+        // `&` reads no box: a `dyad` name the lexer read through to the node it holds is met as
+        // its place again (›Pointer types are prefix `@T`; dereference is postfix `x@`; `&x` is
+        // address-of‹ [[R162]]).
+        let operand = match self.name_read_through(&cell) {
+            Some(place) => place,
+            None => self.as_operand(cell)?,
         };
+        // SAFETY: `operand` is a dyad from the store.
+        let (named, node) =
+            unsafe { (dyad::ty(operand) == self.types.binding_, self.types.through(operand)) };
         // SAFETY: `node` is a resolved dyad from the store.
         let addr = unsafe {
-            use crate::identities::read::{place_node, read_kind, Read};
+            use crate::identities::read::place_node;
             let types = self.types;
             if types.is_hole(node) {
                 return Err(ParseError::BadAddressOf);
             }
             match place_node(self.rt.store, types, node) {
-                // A name whose type is known only when the line runs holds its dyad then, and
-                // hands out that dyad's address as a name whose type the pass knows does
-                // ([[R377]]): the eight bytes of its place, read as an `@dyad`.
-                Some(place)
-                    if named
-                        && types.is_storage(place)
-                        && read_kind(types, place) == Read::Container(types.type_) =>
-                {
-                    self.check_capture(node)?;
-                    self.hear_address(place);
-                    let at_dyad = crate::identities::pointer::at_dyad(self.rt.store, types);
-                    let held = crate::identities::pointer::build_address(
-                        self.rt.store,
-                        types,
-                        types.addr_,
-                        place,
-                        std::ptr::null_mut(),
-                        at_dyad,
-                    );
-                    crate::identities::pointer::build_deref(self.rt.store, types, held, at_dyad, 0)
-                }
                 Some(place) if types.is_storage(place) || dyad::ty(place) == types.deref_ => {
-                    if !has_address(types, place) {
+                    // A box's eight bytes hold a node's address, read whole as `@` reads them.
+                    if !has_address(types, place) && !self.is_box(place) {
                         return Err(ParseError::BadAddressOf);
                     }
                     let pointee = self.address_pointee(&cell, operand, place);
@@ -1678,8 +1660,8 @@ impl<'a> Parser<'a> {
                 }
                 // A node's field, a map entry, a tape cell: a place with no address to hand out.
                 Some(_) => return Err(ParseError::BadAddressOf),
-                // A name that holds a type or a function holds a dyad, whose address is the
-                // name's identity ([[R383]]).
+                // A name with no place that holds a type or a function hands out its dyad's own
+                // address: stand-in for #731.
                 None if named
                     && (crate::identities::is_type_value(types, node)
                         || dyad::ty(node) == types.fn_type) =>
