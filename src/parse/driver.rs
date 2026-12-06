@@ -580,10 +580,19 @@ impl<'a> Parser<'a> {
     /// [`Self::parse_expression`] with the cell's facts, for the reader that consumes them.
     pub(crate) fn parse_expression_cell(&mut self) -> Result<Cell, ParseError> {
         let mut tape = ParsingTape::new();
-        self.lex_segment(&mut tape)?;
-        let built = self.construct_segment(&mut tape)?;
-        let items = self.hand_to_line(built);
+        let items = self.segment_items(&mut tape)?;
         self.one_of(items)
+    }
+
+    /// The segment at the cursor lexed onto `tape` and constructed: what its constructors left,
+    /// in order, its comments handed to the line.
+    pub(super) fn segment_items(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Vec<(Cell, usize)>, ParseError> {
+        self.lex_segment(tape)?;
+        let built = self.construct_segment(tape)?;
+        Ok(self.hand_to_line(built))
     }
 
     /// None is an empty expression, more than one the leftover cell, reported

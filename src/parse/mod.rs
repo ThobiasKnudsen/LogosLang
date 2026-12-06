@@ -193,6 +193,14 @@ struct Context<'a> {
     /// While a type body's field declaration reads its type: a hole there names the field's type
     /// and needs no place, so a type without one, `square_brackets ?`, may stand.
     field_hole: bool,
+    /// How many `macro`s are open around the position, whose run an `inline` gives its text to.
+    macros: u32,
+    /// While a type body reads a line that declares nothing: the texts a `macro` standing as that
+    /// line placed there, which the body reads as its own lines next; `None` elsewhere.
+    placed: Option<Vec<Vec<u8>>>,
+    /// The source is code a `macro` placed in a type body: its end ends the body's lines, and a
+    /// place in it is no place in the body's own text.
+    reading_placed: bool,
     /// While a function's signature reads the `T` of `-> T`, built included: `own` there marks
     /// the result.
     result_type: bool,
@@ -275,6 +283,9 @@ impl<'a> Context<'a> {
             member_fn_depth: None,
             once_at: None,
             field_hole: false,
+            macros: 0,
+            placed: None,
+            reading_placed: false,
             result_type: false,
             ended_log: Vec::new(),
             dropping: 0,

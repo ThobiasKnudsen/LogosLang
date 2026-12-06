@@ -285,6 +285,49 @@ impl OwnName {
     }
 }
 
+/// What the parse reads: the text, the cursor in it, and what it keeps of places in it. Swapped
+/// with the parse's own to read code a `macro` placed, and swapped back after.
+struct Reading<'a> {
+    source: &'a str,
+    pos: usize,
+    feed: Option<lex::Feed>,
+    kept: Option<waiting::Kept>,
+    cuts: Vec<usize>,
+    cuts_end: usize,
+    origin: crate::report::Origin,
+    named_to: crate::report::Mark,
+    reading_placed: bool,
+}
+
+impl<'a> Reading<'a> {
+    /// The start of `source`, code a `macro` placed where `origin` names.
+    fn placed(source: &'a str, origin: crate::report::Origin) -> Self {
+        Reading {
+            source,
+            pos: 0,
+            feed: None,
+            kept: None,
+            cuts: Vec::new(),
+            cuts_end: 0,
+            origin,
+            named_to: crate::report::Mark::START,
+            reading_placed: true,
+        }
+    }
+
+    fn swap(&mut self, cx: &mut Context<'a>) {
+        std::mem::swap(&mut self.source, &mut cx.source);
+        std::mem::swap(&mut self.pos, &mut cx.pos);
+        std::mem::swap(&mut self.feed, &mut cx.feed);
+        std::mem::swap(&mut self.kept, &mut cx.kept);
+        std::mem::swap(&mut self.cuts, &mut cx.cuts);
+        std::mem::swap(&mut self.cuts_end, &mut cx.cuts_end);
+        std::mem::swap(&mut self.origin, &mut cx.origin);
+        self.named_to = cx.named_to.replace(self.named_to);
+        std::mem::swap(&mut self.reading_placed, &mut cx.reading_placed);
+    }
+}
+
 /// Where a field lies in each value of its record: its byte, and whether its type gave it with
 /// `offset N`.
 #[derive(Clone, Copy)]
@@ -962,19 +1005,25 @@ impl<'a> Parser<'a> {
         bindings: &mut Vec<DyadPtr>,
     ) -> Result<(), ParseError> {
         let relaxed = list == FieldList::TypeBody;
+        // A place in code a `macro` placed is no place in the held body's text, which the key
+        // of the build counts its lines by.
+        let counted = relaxed && !self.cx.reading_placed;
         loop {
             if relaxed {
                 // A type body's line has run as it was read, its `static` made there.
                 self.cx.open.last_mut().expect("the type body's scope is open").runs.clear();
-                if self.place_check(fields, bindings)? {
-                    return Ok(());
-                }
+            }
+            if counted && self.place_check(fields, bindings)? {
+                return Ok(());
             }
             if self.at_close() {
                 break;
             }
             if relaxed {
                 if self.at_end() {
+                    if self.cx.reading_placed {
+                        break;
+                    }
                     return Err(ParseError::UnclosedBracket);
                 }
                 if let Some(def) = self.cx.definitions.last_mut() {
@@ -1052,6 +1101,14 @@ impl<'a> Parser<'a> {
                         self.peek_token(),
                         Some((id, _)) if id == self.types.sep_
                     );
+                if relaxed && !alone && word.is_some() && !assigns {
+                    self.cx.pos = start;
+                    self.code_line(start, scope, fields, bindings)?;
+                    if !self.consume_separator() {
+                        break;
+                    }
+                    continue;
+                }
                 if relaxed && !alone {
                     self.cx.pos = start;
                     return Err(if word.is_none() && !assigns {
@@ -1168,10 +1225,125 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        if relaxed {
+        if counted {
             self.place_check(fields, bindings)?;
         }
         Ok(())
+    }
+
+    /// A line of a type body that declares nothing, at `start`, read through the one line step:
+    /// it stands only where its constructors took it whole, a `macro` that stands as nothing, and
+    /// the code that `macro` placed is read next, as lines of the body (›`macro x` runs `x` while
+    /// the pass builds what holds it, and stands as its value; `inline «…»` reads its text as code
+    /// in the place of the nearest `macro`‹ [[R400]]).
+    fn code_line(
+        &mut self,
+        start: usize,
+        scope: DyadPtr,
+        fields: &mut Vec<DyadPtr>,
+        bindings: &mut Vec<DyadPtr>,
+    ) -> Result<(), ParseError> {
+        self.note_cuts();
+        let outer = self.cx.placed.replace(Vec::new());
+        let mut tape = ParsingTape::new();
+        let line = std::mem::replace(&mut self.cx.line_tape, &tape);
+        let items = self.segment_items(&mut tape);
+        self.cx.line_tape = line;
+        let placed = std::mem::replace(&mut self.cx.placed, outer).unwrap_or_default();
+        if !items?.is_empty() {
+            return Err(self.fail_at(start, ParseError::TypeBodyLine));
+        }
+        self.settle_body_prose();
+        for text in placed {
+            self.read_placed(start, &text, scope, fields, bindings)?;
+        }
+        Ok(())
+    }
+
+    /// `text`, code a `macro` standing at `start` placed, read as lines of the type body around it
+    /// by the reader of the body's own lines, over the scopes, frames and fields open there; a
+    /// failure in it is shown in it, and placed where the `macro` stands.
+    fn read_placed(
+        &mut self,
+        start: usize,
+        text: &[u8],
+        scope: DyadPtr,
+        fields: &mut Vec<DyadPtr>,
+        bindings: &mut Vec<DyadPtr>,
+    ) -> Result<(), ParseError> {
+        let text = String::from_utf8_lossy(text);
+        let node = crate::identities::string::build_text(
+            self.rt.store,
+            self.types.string_,
+            text.as_bytes(),
+        );
+        // SAFETY: `node` is the string node just built; its bytes live as long as the store.
+        let bytes = unsafe { crate::identities::string::text(node) };
+        let placed: &'a str = std::str::from_utf8(bytes).expect("copied from a `str` just above");
+        let mut reading = Reading::placed(placed, self.origin_at(start));
+        reading.swap(&mut self.cx);
+        let read = self.field_lines(FieldList::TypeBody, scope, fields, bindings).and_then(|()| {
+            self.skip_whitespace();
+            match self.cx.source[self.cx.pos..].chars().next() {
+                Some(_) if !self.at_close() => Err(ParseError::Trailing),
+                Some(closer) => Err(ParseError::StrayCloser(Box::new(closer.to_string()))),
+                None => Ok(()),
+            }
+        });
+        let failed_at = self.cx.pos;
+        reading.swap(&mut self.cx);
+        read.map_err(|e| {
+            let message = crate::report::parse_message(&e);
+            let rendered = crate::report::render("placed code", placed, failed_at, &message);
+            self.fail_at(start, ParseError::PlacedCodeFailed(Box::new(rendered)))
+        })
+    }
+
+    /// `macro x` standing as a whole line of a type body, the line [`Self::code_line`] reads: `x`
+    /// runs now, after the body's lines before it, and the texts each `inline` in it gave go
+    /// where the `macro` stands, which then stands as nothing; a value it gives stands as itself,
+    /// a line that declares nothing (›`macro x` runs `x` while the pass builds what holds it, and
+    /// stands as its value; `inline «…»` reads its text as code in the place of the nearest
+    /// `macro`‹ [[R400]]).
+    pub(crate) fn construct_macro(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
+        let at = tape.at(0).map_or(self.cx.pos, |cell| cell.start);
+        if self.cx.placed.is_none() || !self.starts_line(tape) {
+            return Err(self.fail_at(at, ParseError::MacroOutsideTypeBody));
+        }
+        let before = self.line_made();
+        let outer = self.rt.open_inline();
+        self.cx.macros += 1;
+        let operand = self.parse_expression();
+        self.cx.macros -= 1;
+        let mark = self.rt.stack_mark();
+        let ran = operand.and_then(|node| {
+            self.drain_body()?;
+            let plan = self.take_made_since(&before);
+            let depth = self.cx.open.len() - 1;
+            // SAFETY: `node` is the operand just parsed into this parser's store, `plan` what its
+            // line made.
+            unsafe {
+                self.run_held(depth, node, &plan, |p| p.run_on_pass(node).map_err(ParseError::Run))
+            }?;
+            Ok(node)
+        });
+        self.rt.stack_release(mark);
+        let texts = self.rt.close_inline(outer);
+        let node = ran.map_err(|e| match e {
+            ParseError::OnceReadsUnmade => ParseError::MacroReadsUnmade,
+            e => e,
+        })?;
+        self.cx.placed.get_or_insert_with(Vec::new).extend(texts);
+        // SAFETY: `node` is a reduced dyad from the store.
+        if unsafe { crate::identities::read::output_type(self.types, node) } == self.types.void_ {
+            tape.remove(0);
+        } else {
+            tape.place(node);
+        }
+        Ok(Constructed::Placed)
     }
 
     /// `name := static value` in a type body, read from after its `:=`, with `name`, written at

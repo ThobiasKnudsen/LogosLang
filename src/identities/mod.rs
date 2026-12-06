@@ -56,10 +56,13 @@ pub(crate) mod hole;
 #[path = "if.rs"]
 pub(crate) mod if_mod;
 pub mod import;
+pub mod inline;
 pub(crate) mod instance;
 pub(crate) mod instruction;
 pub mod lex;
 mod logos;
+#[path = "macro.rs"]
+mod macro_mod;
 pub(crate) mod membership;
 pub(crate) mod meta;
 pub(crate) mod mint;
@@ -223,6 +226,7 @@ pub struct Core {
     pub place: place::PlaceIds,
     pub lex: lex::LexIds,
     pub print: print::PrintIds,
+    pub inline: inline::InlineIds,
     pub error: error::ErrorIds,
     pub abort: abort::AbortIds,
     pub union: union::UnionIds,
@@ -495,6 +499,8 @@ impl Core {
         let place = place::register(&mut cx, &callables);
         let lex = lex::register(&mut cx, &callables);
         let print = print::register(&mut cx, &callables);
+        let inline = inline::register(&mut cx, &callables);
+        macro_mod::register(&mut cx);
         let error = error::register(&mut cx, &callables);
         let abort = abort::register(&mut cx, &callables);
         let union = union::register(&mut cx, &callables);
@@ -655,6 +661,7 @@ impl Core {
             place,
             lex,
             print,
+            inline,
             error,
             abort,
             union,
