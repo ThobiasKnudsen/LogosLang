@@ -293,6 +293,9 @@ struct Laid {
     given: bool,
 }
 
+/// Each field's type with where it lies, and the value's extent.
+type LaidTypes = (Vec<(DyadPtr, Laid)>, crate::identities::meta::Extent);
+
 /// The value a field line writes for the field to start as, `size := u64 0`: a whole value, which
 /// each new node starts with in the field's slot; `None` for anything else.
 ///
@@ -444,8 +447,7 @@ impl<'a> Parser<'a> {
     unsafe fn laid_out_types(
         &mut self,
         fields: &[DyadPtr],
-    ) -> Result<Option<(Vec<(DyadPtr, Laid)>, crate::identities::meta::Extent)>, crate::run::RunError>
-    {
+    ) -> Result<Option<LaidTypes>, crate::run::RunError> {
         use crate::identities::{gate, hole};
         let Some((laid, extent)) = lay_out_fields(self.types, fields, true) else {
             return Ok(None);

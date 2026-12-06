@@ -329,8 +329,8 @@ pub(super) fn build_store(
     // Left: a place with an address, a frame's or a dereference's cell, a call place's
     // included, written through it whole.
     let lhs_d = match place {
-        // SAFETY: `call` came from `place_of`.
         Some(Place::Call(call)) => {
+            // SAFETY: `call` came from `place_of`.
             unsafe { call_place(store, types, call) }.map_err(ParseError::Run)?
         }
         _ => lhs_d,
