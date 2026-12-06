@@ -21453,6 +21453,210 @@ fn a_type_s_place_and_changing_reads_find_its_mint() {
     assert_runs(&cases);
 }
 
+/// A `macro` standing as a line of a type body places there the text each `inline` it runs gave,
+/// read as lines of that body ([[R400]]): `make(i32, true)` has `capacity` and `append`, and
+/// `make(i32, false)` has neither. A type made so is built once per key, and a function over it
+/// gives the same on both tiers.
+#[test]
+fn a_macro_in_a_type_body_places_the_text_inline_gives() {
+    let make = "make := static fn (t := type ?, growing := bool ?) -> type ( type ( \
+                ptr := pub mut @ mut t ?, size := pub mut u64 ?, \
+                macro if growing ( inline «capacity := pub mut u64 ?, \
+                append := pub static fn (x := t ?) -> void ( size = size + 1 )» ), \
+                at := pub static fn (i := u64 ?) -> t ( ? ) ) )";
+    let counts = "make := fn (t := type ?, growing := bool ?) -> type ( type ( \
+                  size := pub mut u64 ?, macro if growing ( inline «capacity := pub mut u64 ?, \
+                  append := pub static fn (x := t ?) -> void ( \
+                  size = size + 1, capacity = capacity + 2 )» ) ) )";
+    assert_prints(&[
+        (
+            &format!(
+                "{make}, print «{{make(i32, true).size_bytes}} {{make(i32, false).size_bytes}} \
+                 {{make(i32, true) == make(i32, true)}} {{make(i32, false) == make(i32, true)}}»"
+            ),
+            "24 16 true false",
+        ),
+        (
+            "growing := true, t := type ( size := pub mut u64 ?, \
+             macro if growing ( inline «capacity := pub mut u64 ?» ) ), print «{t.size_bytes}»",
+            "16",
+        ),
+        (
+            "t := type ( a := pub u8 ?, macro if true ( inline «b := pub u8 ?» ), \
+             macro if false ( inline «c := pub u8 ?» ) ), print «{t.size_bytes}»",
+            "2",
+        ),
+        (
+            "t := type ( macro if true ( inline «a := pub u8 ?», inline «b := pub u16 ?» ), \
+             c := pub u8 ? ), print «{t.size_bytes}»",
+            "6",
+        ),
+        (
+            "t := type ( macro if true ( g := fn (n := i32 ?) -> void ( inline «b{n} := pub u8 ?» ), \
+             g(1), g(2) ) ), print «{t.size_bytes}»",
+            "2",
+        ),
+        (
+            "t := type (\n    macro if true (\n        inline «\n            a := pub u8 ?,\n            \
+             b := pub u16 ?\n        »\n    )\n),\nprint «{t.size_bytes}»",
+            "4",
+        ),
+        (
+            "t := type ( macro if true ( inline «macro if true ( inline «b := pub u8 ?» )» ) ), \
+             print «{t.size_bytes}»",
+            "1",
+        ),
+    ]);
+    assert_both_tiers(&[
+        (
+            &format!(
+                "{counts}, grow := type make(i32, true), f := fn () -> u64 ( \
+                 v := mut grow (0, 0), v.append(5), v.append(6), v.size * 10 + v.capacity ), f()"
+            ),
+            "24",
+        ),
+        (
+            &format!(
+                "{counts}, fixed := type make(i32, false), \
+                 f := fn () -> u64 ( v := fixed (3), v.size ), print «{{fixed.size_bytes}}», f()"
+            ),
+            "8\n3",
+        ),
+    ]);
+    assert_refused(&[
+        (
+            &format!(
+                "{counts}, fixed := type make(i32, false), v := fixed (3), print «{{v.capacity}}»"
+            ),
+            "unknown name `capacity`",
+        ),
+        (
+            &format!("{counts}, fixed := type make(i32, false), v := mut fixed (3), v.append(1)"),
+            "unknown name `append`",
+        ),
+    ]);
+}
+
+/// A held type with a `macro` line is kept by its key as any held type is ([[R400]], [[R297]]):
+/// a reach whose reads hold their values finds it, also where only the place key can, since a
+/// `static` float's contents find no mint; a read in the `macro` that can change keys it. An effect
+/// in the `macro` runs at every reach, as code with an effect does in a held type.
+#[test]
+fn a_held_type_with_a_macro_line_is_found_by_its_key() {
+    let arr = "arr := fn (t := type ?) -> type ( type ( v := pub t ?, k := static pub f64 0.5, \
+               macro if true ( inline «c := pub u8 ?» ) ) )";
+    assert_prints(&[
+        (&format!("{arr}, print «{{arr(i32) == arr(i32)}} {{arr(i32) == arr(f64)}}»"), "true false"),
+        (
+            "vec := fn (t := type ?) -> type ( type ( size := pub mut u64 ?, \
+             load := static pub f64 0.75, macro if true ( inline «capacity := pub mut u64 ?» ) ) ), \
+             a := vec(i32) (1, 2), total := fn (v := vec(i32) ?) -> u64 ( v.size + v.capacity ), \
+             print «{total(a)}»",
+            "3",
+        ),
+        (
+            "flag := mut bool false, make := fn () -> type ( type ( size := pub u64 ?, \
+             macro if flag ( inline «c := pub u8 ?» ) ) ), a := type make(), flag = true, \
+             b := type make(), print «{a.size_bytes} {b.size_bytes} {a == b}»",
+            "8 16 false",
+        ),
+        (
+            "make := fn (g := bool ?) -> type ( type ( size := pub u64 ?, \
+             macro ( print «ran», inline «c := pub u8 ?» ) ) ), \
+             a := type make(true), b := type make(true), print «{a == b}»",
+            "ran\nran\ntrue",
+        ),
+    ]);
+    assert_both_tiers(&[(
+        &format!("{arr}, f := fn () -> bool ( arr(i32) == arr(i32) ), f()"),
+        "true",
+    )]);
+}
+
+/// The text after `inline` is built as any text is ([[R400]]): `{ }` splices what the macro has
+/// made, a value read there keys the type as any read does, and `\{` keeps a brace for the code.
+#[test]
+fn the_text_inline_gives_splices_braces_and_keeps_escaped_ones() {
+    assert_prints(&[
+        (
+            "name := «x», t := type ( macro if true ( inline «{name} := pub f32 ?» ) ), \
+             v := t (2.5), print «{v.x}»",
+            "2.5",
+        ),
+        (
+            "t := type ( v := pub i32 ?, macro if true ( \
+             inline «show := pub static fn () -> void ( print «value \\{v\\}» )» ) ), \
+             w := t (7), w.show()",
+            "value 7",
+        ),
+        (
+            "make := fn (n := i32 ?) -> type ( type ( macro if true ( inline «a{n} := pub i32 ?» ) ) ), \
+             x := make(1) (5), y := make(2) (6), \
+             print «{x.a1} {y.a2} {make(1) == make(2)} {make(1) == make(1)}»",
+            "5 6 false true",
+        ),
+    ]);
+}
+
+/// `macro` stands only as a whole line of a type body yet, `inline` only inside a `macro`, and
+/// a `macro` that reads a name with no value while the pass builds is refused. Code a `macro`
+/// placed is read as the body's lines are, so what they refuse it refuses; its error shows where
+/// the `macro` stands, then the placed text with its own place.
+#[test]
+fn a_macro_or_inline_out_of_its_place_is_refused() {
+    let unmade = "f := fn (g := bool ?) -> type ( t := static type ( size := pub mut u64 ?, \
+                  macro if g ( inline «capacity := pub mut u64 ?» ) ), t ), 1";
+    let bad = "make := fn (growing := bool ?) -> type ( type ( size := pub mut u64 ?, \
+               macro if growing ( inline «capacity := pub mut foo ?» ) ) ), \
+               print «{make(true).size_bytes}»";
+    assert_refused(&[
+        ("x := macro 5, x", "1:6: error: `macro` stands only as a whole line of a type body yet"),
+        ("f := fn () -> i32 ( macro 5 ), 1", "1:21: error: `macro` stands only as a whole line"),
+        (
+            "t := type ( macro if true ( macro if true ( inline «b := pub u8 ?» ) ) ), 1",
+            "1:29: error: `macro` stands only as a whole line",
+        ),
+        (
+            "t := type ( macro ( x := i32 1, macro if true ( inline «b := pub u8 ?» ) ) ), 1",
+            "1:33: error: `macro` stands only as a whole line",
+        ),
+        (
+            "t := type ( macro if true ( g := fn () -> void ( macro 5 ) ) ), 1",
+            "1:50: error: `macro` stands only as a whole line",
+        ),
+        (
+            "inline «x := 5»",
+            "1:1: error: `inline` puts its code where the `macro` around it stands, \
+             and no `macro` is around it",
+        ),
+        (
+            "t := type ( macro if true ( inline 5 ) ), 1",
+            "1:36: error: `inline` must be followed by a «…» quote",
+        ),
+        ("t := type ( x := pub u8 ?, macro 5 ), 1", "1:28: error: a type body line declares"),
+        (
+            unmade,
+            "error: a `macro` runs while the pass builds what holds it, \
+             and this name has no value there yet",
+        ),
+        (
+            "t := type ( a := pub u8 ?, macro if true ( inline «a := pub u8 ?» ) ), 1",
+            "error: `a` is already declared in this scope",
+        ),
+        (
+            "t := type ( macro if true ( inline «a := pub u8 ?)» ) ), 1",
+            "error: this `)` closes nothing",
+        ),
+    ]);
+    let want = "<command line>: run error: building this `type (…)` failed:\n\
+                type body:1:26: error: the code a `macro` placed here failed as lines of this type \
+                body:\n  ( size := pub mut u64 ?, macro if growing ( inline «capacity := pub mut foo ?» \
+                ) )\n                           ^\n\
+                placed code:1:21: error: unknown name `foo`\n  capacity := pub mut foo ?\n                      \
+                ^\n";
+    assert_eq!(run_line(bad), (Some(1), String::new(), want.to_string()), "{bad}");
+}
+
 /// Each build of a held `type ( … )` records what its construction reads and does as the parser
 /// reads it ([[R383]]): a call through a member, a member read through a call or a bracket, a
 /// function declared in the construction and called there, a range after `for`, a call that gives

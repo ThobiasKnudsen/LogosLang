@@ -329,6 +329,27 @@ impl<'a> Parser<'a> {
         Ok(Constructed::Placed)
     }
 
+    /// `inline «…»`, its quote read as `print` reads one: only inside a `macro`, whose place takes
+    /// the text when it runs (›`macro x` runs `x` while the pass builds what holds it, and stands
+    /// as its value; `inline «…»` reads its text as code in the place of the nearest `macro`‹
+    /// [[R400]]).
+    pub(crate) fn construct_inline(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
+        if !self.finds_right_side(tape) {
+            return Ok(Constructed::Decline);
+        }
+        if self.cx.macros == 0 {
+            let at = tape.at(0).map_or(self.cx.pos, |cell| cell.start);
+            return Err(self.fail_at(at, ParseError::InlineOutsideMacro));
+        }
+        let parts = self.interpolated_quote("inline")?;
+        let node = crate::identities::inline::build(self.rt.store, self.types, &parts);
+        tape.place(node);
+        Ok(Constructed::Placed)
+    }
+
     /// `error`'s own parse (›Error values are in v0.1.0; an error names a category, which is a
     /// scoped name‹ [[R143]]). A category is a name, the path `error.X` written as one word, so
     /// the lex reads it as it reads every name, wherever it is in reach, and wakes this parse on

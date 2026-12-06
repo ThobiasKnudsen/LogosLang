@@ -439,6 +439,24 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::TypeBodyLine => {
             "a type body line declares a field (`x := i32 ?`), a member (`y := static 3`) or a slot (`parse_rank := static 60`), or is prose".into()
         }
+        ParseError::MacroOutsideTypeBody => {
+            "`macro` stands only as a whole line of a type body yet, as in \
+             `macro if growing ( inline «capacity := pub mut u64 ?» )`"
+                .into()
+        }
+        ParseError::MacroReadsUnmade => {
+            "a `macro` runs while the pass builds what holds it, and this name has no value there \
+             yet: a parameter or local of a function that has not been called, or a name of the \
+             loop or branch around it"
+                .into()
+        }
+        ParseError::InlineOutsideMacro => {
+            "`inline` puts its code where the `macro` around it stands, and no `macro` is around it"
+                .into()
+        }
+        ParseError::PlacedCodeFailed(rendered) => {
+            format!("the code a `macro` placed here failed as lines of this type body:\n{rendered}")
+        }
         ParseError::StaticMisplaced => {
             "`static` makes one place for a type or a function, `y := static 3`, never on a parameter, which each call fills".into()
         }
@@ -1015,6 +1033,11 @@ pub fn run_message(e: &RunError) -> String {
                 .into()
         }
         RunError::MintFailed(rendered) => format!("building this `type (…)` failed:\n{rendered}"),
+        RunError::InlineOutsideMacro => {
+            "`inline` puts its code where the `macro` around it stands, and no `macro` is running \
+             here"
+                .into()
+        }
         RunError::WaitFailed(rendered) => {
             format!(
                 "a line that needs a type known only when it runs is parsed then, and here it \
