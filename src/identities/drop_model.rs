@@ -1734,7 +1734,7 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
 /// the same on every path that hands one on: an `if` whose arms make a value in one and borrow
 /// one in another is refused, since who owns it would show only when it runs. `None` where no
 /// path hands on a value with an end, as a copied number; a `return` hands on its operand.
-/// DESIGN ›`move` and `free` are static: the parse marks the name dead‹.
+/// ›`move` and `free` are static: the parse marks the name dead‹ [[R70]].
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
