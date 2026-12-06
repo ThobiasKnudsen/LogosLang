@@ -5824,6 +5824,33 @@ fn a_word_that_waits_over_a_part_held_alone_reads_that_part_again_when_its_line_
     }
 }
 
+/// A word that waits takes what it reads on its left with it, whatever that word's rank: `mut`
+/// right of `is` asks the value left of `is`, so `x is mut` waits whole, and a word before it that
+/// it does not read stays and is built over it (›A type known only when the program runs still
+/// works; what needs it is parsed when its line runs‹ [[R377]], ›A type's attributes are one
+/// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
+#[test]
+fn a_word_that_waits_takes_what_it_reads_on_its_left_with_it() {
+    for body in [
+        "(lossy d) is lossy",
+        "(mut d) is mut",
+        "return (mut d) is mut",
+        "if (mut d) is mut ( return true ), false",
+    ] {
+        let src = format!("g := fn (d := dyad ?) -> bool ( {body} ), COMPILE g(f64 2.5)");
+        let interpreted = src.replace("COMPILE ", "");
+        let (code, stdout, stderr) = run_line(&interpreted);
+        assert_eq!((code, stdout.trim_end()), (Some(0), "true"), "{interpreted}: stderr: {stderr}");
+        let compiled = src.replace("COMPILE ", "g.compile(), ");
+        let (code, _, stderr) = run_line(&compiled);
+        assert_eq!(code, Some(1), "{compiled}");
+        assert!(
+            stderr.contains("is parsed only when it runs") && stderr.contains("stays interpreted"),
+            "{compiled}: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn a_line_that_reads_a_dyad_name_is_parsed_where_it_is_written_up_to_the_name() {
     for (src, want) in [
