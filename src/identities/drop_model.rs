@@ -3088,6 +3088,44 @@ mod tests {
         );
     }
 
+    /// A `return`, a raise or a `try` that leaves a type's own code between a move out of its
+    /// block and the write that gives the block up is refused: on that path the block still holds
+    /// the element, which the value's `free` would end again.
+    #[test]
+    fn leaving_a_type_s_own_code_before_its_block_is_given_up_is_refused() {
+        let boxed = |out: &str, take: &str| {
+            format!(
+                "error.empty := «nothing to take», \
+                 box := type ( ptr := pub mut own @ mut i32 ?, \
+                 free := static pub fn () -> void ( free ptr ), \
+                 take := pub static fn () -> {out} ( {take} ) ), "
+            )
+        };
+        let fresh = "ptr = (alloc 1 of mut i32 0).value";
+        let left = ParseError::ExitKeepsBlock(Box::new("ptr".into()));
+        for (out, take) in [
+            ("i32", format!("x := move ptr@, if true ( return x ), {fresh}, x")),
+            ("i32!", format!("x := move ptr@, if x == 0 ( error.empty «empty» ), {fresh}, x")),
+            (
+                "i32!",
+                format!(
+                    "f := fn () -> i32! ( i32 1 ), x := move ptr@, y := try f(), {fresh}, x + y"
+                ),
+            ),
+        ] {
+            assert_eq!(parse_err(&format!("{}0", boxed(out, &take))), left, "{take}");
+        }
+        // Leaving after the block is given up, or from a function written inside, is not.
+        let filled = "b := mut box ?, b.ptr = (alloc 1 of mut i32 7).value, ";
+        for take in [
+            format!("x := move ptr@, {fresh}, if true ( return x ), x"),
+            format!("x := move ptr@, g := fn () -> i32 ( return 1 ), {fresh}, x + g() - 1"),
+        ] {
+            let src = format!("{}{filled}b.take() * 10 + b.ptr@", boxed("i32", &take));
+            assert_eq!(run(&src), (70, 0), "{take}");
+        }
+    }
+
     /// A `dyad` cell holds a node and owns nothing, so what moves out of it is that node, which
     /// another cell takes: `append` over `dyad` elements is read.
     #[test]

@@ -1403,6 +1403,7 @@ impl<'a> Parser<'a> {
             return Err(self.fail_at(at, ParseError::ReturnOutsideFunction));
         };
         let open_below = frame.open_below;
+        self.check_exit_gives_up_blocks(at)?;
         let types = self.types;
         let place = types.through(*(dyad::value(node) as *const DyadPtr));
         let left = |p: DyadPtr| self.holder_of(p).is_some_and(|holder| holder >= open_below);

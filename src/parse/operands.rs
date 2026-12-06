@@ -1729,6 +1729,30 @@ impl<'a> Parser<'a> {
         Err(self.fail_at(at, ParseError::BlockKeptAfterMove(Box::new(spelled))))
     }
 
+    /// A `return` at `at` that leaves the `static` function being read, not a function written
+    /// inside it, while a move out of a block it holds still waits for the write that gives the
+    /// block up: refused there.
+    pub(super) fn check_exit_gives_up_blocks(&mut self, at: usize) -> Result<(), ParseError> {
+        let Some(def) = self.cx.definitions.last() else {
+            return Ok(());
+        };
+        let Some(&(field, _, _)) = def.moved_out.first() else {
+            return Ok(());
+        };
+        if def.this_param.is_null() {
+            return Ok(());
+        }
+        let frame = self.cx.frames.last().map(|f| f.frame);
+        // SAFETY: the receiver is a binding dyad from the store, and so is a moved-out field.
+        let (leaves, spelled) = unsafe {
+            (frame == Some(Binding::read(def.this_param).frame), Binding::spelling(field))
+        };
+        if !leaves {
+            return Ok(());
+        }
+        Err(self.fail_at(at, ParseError::ExitKeepsBlock(Box::new(spelled))))
+    }
+
     /// Whether `place` is reached through something that only borrows it
     /// (`drop_model::only_borrows`): a cell through its pointer, past the steps `p + k`, and
     /// whatever that pointer is reached through in turn; a field path through its name and fields.

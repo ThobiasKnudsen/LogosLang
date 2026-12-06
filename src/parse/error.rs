@@ -363,6 +363,9 @@ pub enum ParseError {
     /// A `static` function moves an element out of the block its value's field, spelled here,
     /// holds, and does not then give the block up by writing that field.
     BlockKeptAfterMove(Box<String>),
+    /// A `return`, a raise or a `try` leaves that `static` function after such a move and before
+    /// the write that gives the block up; carries the field's spelling.
+    ExitKeepsBlock(Box<String>),
     /// `move` or `free` of a field path under a holder whose type fills its own `free`, which
     /// frees the field with the rest: the path, then that holder, each spelled.
     EndUnderFree(Box<(String, String)>),

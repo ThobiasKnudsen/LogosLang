@@ -615,6 +615,11 @@ pub fn parse_message(e: &ParseError) -> String {
              only to give that whole block up: write `{field} = …` after it, in this block or one \
              around it"
         ),
+        ParseError::ExitKeepsBlock(field) => format!(
+            "this leaves the function while an element moved out of the block `{field}` holds is \
+             still in it, so the value's `free` would end that element again: write `{field} = …` \
+             before leaving"
+        ),
         ParseError::EndUnderFree(spelled) => {
             let (path, holder) = &**spelled;
             format!(
