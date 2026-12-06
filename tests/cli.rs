@@ -5831,16 +5831,18 @@ fn a_word_that_waits_over_a_part_held_alone_reads_that_part_again_when_its_line_
 /// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
 #[test]
 fn a_word_that_waits_takes_what_it_reads_on_its_left_with_it() {
-    for body in [
-        "(lossy d) is lossy",
-        "(mut d) is mut",
-        "return (mut d) is mut",
-        "if (mut d) is mut ( return true ), false",
+    for (gives, body, want) in [
+        ("bool", "(lossy d) is lossy", "true"),
+        ("bool", "(mut d) is mut", "true"),
+        ("bool", "return (mut d) is mut", "true"),
+        ("bool", "if (mut d) is mut ( return true ), false", "true"),
+        // `mut` looks for `is` on its left and, finding none, takes nothing there.
+        ("f64", "return mut d", "2.5"),
     ] {
-        let src = format!("g := fn (d := dyad ?) -> bool ( {body} ), COMPILE g(f64 2.5)");
+        let src = format!("g := fn (d := dyad ?) -> {gives} ( {body} ), COMPILE g(f64 2.5)");
         let interpreted = src.replace("COMPILE ", "");
         let (code, stdout, stderr) = run_line(&interpreted);
-        assert_eq!((code, stdout.trim_end()), (Some(0), "true"), "{interpreted}: stderr: {stderr}");
+        assert_eq!((code, stdout.trim_end()), (Some(0), want), "{interpreted}: stderr: {stderr}");
         let compiled = src.replace("COMPILE ", "g.compile(), ");
         let (code, _, stderr) = run_line(&compiled);
         assert_eq!(code, Some(1), "{compiled}");
