@@ -231,7 +231,7 @@ impl<'a> Parser<'a> {
             if let Some(construct) = self.ctor_of(id) {
                 let prec = self.precedence_of_cell(id);
                 // A right-side read stops before its caller's bracket, so an
-                // identity that reads its own bracket (`type`, `fn`) is not woken
+                // identity that reads its own bracket (`if`, `scope`) is not woken
                 // there; a reader followed by a tight read never wakes (DESIGN ›Text is the quote‹).
                 let reader = prec == crate::identities::meta::prec::READER
                     || prec == crate::identities::meta::prec::DECLARE;
@@ -242,13 +242,12 @@ impl<'a> Parser<'a> {
                     || self.declared_name(&cell, tape.at(1));
                 if prec >= crate::identities::meta::prec::OPEN
                     && !asleep
-                    && (!lazy
-                        || crate::identities::meta::prec::built_as_lexed(prec)
-                        || self.goes_before_reader(id, prec))
+                    && (!lazy || crate::identities::meta::prec::built_as_lexed(prec))
                 {
                     let opener = self.is_opener(id);
                     if opener && !lazy && !self.reads_element(tape) {
                         self.skip_bracket(id)?;
+                        self.skip_return_and_body()?;
                         tape.at_mut(0).expect("pushed above").held = Some(self.cx.pos);
                     } else {
                         if opener {
@@ -287,17 +286,6 @@ impl<'a> Parser<'a> {
         }
         let id = self.token_at(at, true)?.identity;
         Ok(self.boundary_of(id).unwrap_or(Boundary::Eof))
-    }
-
-    /// A cell a reader's lazy read lexes that would construct before the reader at the
-    /// boundary: the same rank, both associating right, so the right one goes first
-    /// (DESIGN ›A reader's read builds an equal right-associative cell first‹).
-    fn goes_before_reader(&self, id: DyadPtr, prec: f64) -> bool {
-        let reader = self.cx.reader;
-        !reader.is_null()
-            && self.precedence_of_cell(reader) == prec
-            && self.assoc_of_cell(reader) == Assoc::Right
-            && self.assoc_of_cell(id) == Assoc::Right
     }
 
     /// Construct at discovery what a lazy read lexed and its reader left on the
@@ -836,8 +824,15 @@ impl<'a> Parser<'a> {
         if cell.constructed {
             let instance = same && self.is_awake_instance(built_as);
             if same && !instance {
-                // The flag set on the untouched cell: the identity stands as
-                // its own value.
+                // The flag set on the untouched cell: the identity stands as its own value, and a
+                // `?` it left to its right makes its place (›`array` is a chooser‹ [[R223]]).
+                let unknown =
+                    tape.at(1).copied().filter(|c| c.constructed && self.is_bare_unknown(c));
+                if let Some(right) = unknown {
+                    let d = self.operand_dyad(cell)?;
+                    let t = self.type_known_now(d)?;
+                    self.takes_unknown(tape, &right, t)?;
+                }
                 return Ok(());
             }
             // A Logos-written constructor placed its node, or an instance's
@@ -962,6 +957,11 @@ impl<'a> Parser<'a> {
         let frontier = std::mem::replace(&mut self.cx.pos, cell.end());
         self.cut_at(tape, cell.start)?;
         self.run_ctor(construct, id, tape, false)?;
+        // A `-> T ( … )` held with the bracket is a function's, which only its `fn` reads.
+        if Some(self.cx.pos) != cell.held {
+            self.skip_whitespace();
+            return Err(ParseError::Trailing);
+        }
         self.ended_after(tape, cell.start)?;
         self.cx.pos = frontier;
         tape.restore(center);
@@ -974,6 +974,16 @@ impl<'a> Parser<'a> {
     pub(crate) fn own_bracket(&self, tape: &ParsingTape) -> Option<Cell> {
         let cell = tape.in_reach(1).copied()?;
         (cell.held.is_some() && self.cell_identity(&cell) == self.types.open_).then_some(cell)
+    }
+
+    /// The node right of the center that a word reading its own right side finds there: none
+    /// where nothing stands there, or an operator still to be built that takes the word as its left
+    /// side, as `==` does in `fn == f.type`.
+    pub(crate) fn right_side(&self, tape: &ParsingTape) -> Option<Cell> {
+        let cell = tape.in_reach(1).copied()?;
+        let id = self.cell_identity(&cell);
+        let operator = !cell.constructed && self.ctor_of(id).is_some() && self.reads_left(id);
+        (!operator).then_some(cell)
     }
 
     /// `read` over `bracket`, the [`Self::own_bracket`] of the word at the center, from its
