@@ -853,7 +853,7 @@ pub fn parse_message(e: &ParseError) -> String {
             )
         }
         ParseError::TypeListNotDyads(name) => {
-            format!("the field `{name}` of this `type` holds a list of nodes, so it is an `array dyad`")
+            format!("the field `{name}` of this `type` holds a list of nodes, so it is a `vec dyad`")
         }
         ParseError::TypeFieldWritten(name) => format!(
             "a parse does not write `{name}`: the seed checks no node written there against the \

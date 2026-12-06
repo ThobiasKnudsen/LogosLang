@@ -470,7 +470,7 @@ pub enum ParseError {
     /// The fields `type = type ( … )` declares first differ from those every record starts
     /// with.
     TypeFieldsDiffer(Box<FieldsDiffer>),
-    /// A list field of `type = type ( … )` that is no `array dyad`; carries the field's name.
+    /// A list field of `type = type ( … )` that is no `vec dyad`; carries the field's name.
     TypeListNotDyads(Box<String>),
     /// A parse writes a node into one of the fields every record starts with; carries the field's
     /// name.

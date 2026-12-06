@@ -104,9 +104,11 @@ unsafe fn check_fields(types: &Core, fields: &[(DyadPtr, DyadPtr)]) -> Result<()
     Ok(())
 }
 
-/// A new value of `list_type`, a list of `dyad` as identities/array.logos builds one, holding
-/// `entries`: its `ptr` a block of their addresses and its `size` their count; `None` where
-/// `list_type` is no such list.
+/// A new value of `list_type`, a list of `dyad` as identities/vec.logos builds one, holding
+/// `entries`: its `ptr` a block of their addresses, its `size` and `capacity` their count; `None`
+/// where `list_type` is no such list (›A type keeps its fields as `dynamic_fields` and
+/// `static_fields`, each a `vec dyad` in written order (an `array dyad` until 6 December 2026); no
+/// spelling keys them‹ [[R392]]).
 ///
 /// # Safety
 /// `list_type` must be a type node from the store, `entries` nodes from the store.
@@ -123,13 +125,15 @@ unsafe fn list_of(
         .map(|(binding, ty)| (Binding::spelling(binding), ty))
         .collect();
     let slot = |name: &str| fields.iter().position(|(spelled, _)| spelled == name);
-    let (Some(ptr), Some(size)) = (slot("ptr"), slot("size")) else {
+    let (Some(ptr), Some(size), Some(capacity)) = (slot("ptr"), slot("size"), slot("capacity"))
+    else {
         return Ok(None);
     };
     let (ptr_type, size_type) = (fields[ptr].1, fields[size].1);
     let addresses = meta::kind_of(ptr_type) == Some(super::numtype::ADDR_TAG)
         && super::numtype::pointee_of(ptr_type) == types.dyad_;
-    if !addresses || size_type != types.numtypes[super::numtype::NumType::U64 as usize] {
+    let u64_ty = types.numtypes[super::numtype::NumType::U64 as usize];
+    if !addresses || size_type != u64_ty || fields[capacity].1 != u64_ty {
         return Ok(None);
     }
     let block = super::drop_model::heap_alloc(std::mem::size_of_val(entries)) as *mut DyadPtr;
@@ -142,7 +146,9 @@ unsafe fn list_of(
     let list = super::this::empty_node(store, list_type);
     let slots = dyad::value(list) as *mut DyadPtr;
     *slots.add(ptr) = store.alloc_blob(ptr_type, &(block as u64).to_ne_bytes());
-    *slots.add(size) = store.alloc_blob(size_type, &(entries.len() as u64).to_ne_bytes());
+    for at in [size, capacity] {
+        *slots.add(at) = store.alloc_blob(u64_ty, &(entries.len() as u64).to_ne_bytes());
+    }
     Ok(Some(list))
 }
 

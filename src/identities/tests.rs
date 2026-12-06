@@ -611,7 +611,7 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
 /// `more`.
 fn type_written_by(more: &'static str) -> carried::File {
     let source = format!(
-        "type = type (\n    static_fields := pub array dyad,\n    dynamic_fields := pub array dyad,\n    \
+        "type = type (\n    static_fields := pub vec dyad,\n    dynamic_fields := pub vec dyad,\n    \
          size_bytes := pub u64,\n    origin := pub type,\n{more}\n    free := static fn () -> void ( \
          free static_fields, free dynamic_fields )\n)"
     );
@@ -790,10 +790,10 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
 /// name Rust made in place.
 #[test]
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
-    let swapped = "type = type (\n    dynamic_fields := pub array dyad,\n    static_fields := pub \
-                   array dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
+    let swapped = "type = type (\n    dynamic_fields := pub vec dyad,\n    static_fields := pub \
+                   vec dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
                    static fn () -> void ( free static_fields, free dynamic_fields )\n)";
-    let short = "type = type ( static_fields := pub array dyad, free := static fn () -> void ( \
+    let short = "type = type ( static_fields := pub vec dyad, free := static fn () -> void ( \
                  free static_fields ) )";
     for (source, want) in [
         (
@@ -814,6 +814,31 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
         let report = carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap_err();
         assert!(report.contains(want), "{source}: {report}");
     }
+}
+
+/// identities/type.logos, read as the start reads a file, writes `type` in place, whose two lists
+/// are `vec dyad`s, as full as their room: its four fields, and no `static` member but its slots
+/// (›A type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written
+/// order (an `array dyad` until 6 December 2026); no spelling keys them‹ [[R392]]).
+#[test]
+fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
+    let value = on_work_stack(|| {
+        let (mut store, mut trie, core) = new_core();
+        let source =
+            std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
+        let file = carried::File { path: "identities/type.logos", source: source.leak() };
+        carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let src = "d := type.dynamic_fields, s := i32.type.static_fields, \
+                   d.size * 1000 + d.capacity * 100 + s.size * 10 + s.capacity";
+        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+        let root = p.parse_sequence().unwrap();
+        let mut rt = p.into_runtime();
+        // SAFETY: `root` is the sequence just parsed.
+        unsafe { rt.run(root) }.unwrap()
+    });
+    assert_eq!(value, 4400);
 }
 
 #[test]

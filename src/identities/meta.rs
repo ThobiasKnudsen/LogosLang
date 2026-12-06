@@ -9,8 +9,8 @@
 //!
 //! ```text
 //! TYPE_FIELDS, laid out as C lays out a struct:
-//!   static_fields   word  the type's `array dyad` of its `static` members, or 0
-//!   dynamic_fields  word  its `array dyad` of its values' fields, or 0
+//!   static_fields   word  the type's `vec dyad` of its `static` members, or 0
+//!   dynamic_fields  word  its `vec dyad` of its values' fields, or 0
 //!   size_bytes      u64   the bytes a value of the type takes, written once where the type is
 //!                         built; `NO_SIZE` for a type the seed holds no value of
 //!   origin          word  the type this one is a mint of, or 0
@@ -94,7 +94,7 @@ const WORD: usize = std::mem::size_of::<DyadPtr>();
 /// What a place of a field of [`TYPE_FIELDS`] holds, as the seed lays out its declared type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeField {
-    /// A node's address, 0 for none: an `array dyad`'s (›A value of a type built by a Logos
+    /// A node's address, 0 for none: a `vec dyad`'s (›A value of a type built by a Logos
     /// `parse` travels as a pointer‹ [[R225]]) or a `type`'s.
     Node,
     U64,
