@@ -217,8 +217,8 @@ pub(crate) mod prec {
     pub const IMPORT: f64 = 95.0;
     /// `:=` and `=`: each reads its left and drives its right side to the boundary.
     pub const DECLARE: f64 = 93.0;
-    /// The identities that read their own bracket or right side: `fn`, `for`, `while`, `defer`,
-    /// `if`, `scope`.
+    /// The identities that read their own bracket or right side: `for`, `while`, `defer`, `if`,
+    /// `scope`.
     pub const READER: f64 = 92.0;
     /// `(`: the discovery threshold.
     pub const OPEN: f64 = 90.0;
@@ -236,7 +236,7 @@ pub(crate) mod prec {
     pub const TIGHT: f64 = 92.5;
     /// One rank, built before every operation, of the words that take the nearest value to their
     /// right and no operation: the types a program writes before a value ([`value_type_record`]),
-    /// the gate words `mut`, `pub`, `static`, `own` and `lossy`, `alloc`, and `free`
+    /// `fn`, the gate words `mut`, `pub`, `static`, `own` and `lossy`, `alloc`, and `free`
     /// (stand-in for #384). Each associates right, so of two in a row the one nearer the value is
     /// built first (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
     ///

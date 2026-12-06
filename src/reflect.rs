@@ -334,7 +334,7 @@ mod tests {
             ("type", prec::ONE_RANK, true),
             ("logos", prec::READER, true),
             ("language", prec::INERT, false),
-            ("fn", prec::READER, true),
+            ("fn", prec::ONE_RANK, true),
             ("if", prec::READER, true),
             ("not", prec::NOT, true),
             ("⊆", prec::COMPARE, true),
