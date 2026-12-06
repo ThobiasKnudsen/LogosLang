@@ -21517,7 +21517,8 @@ fn a_macro_in_a_type_body_places_the_text_inline_gives() {
 
 /// A held type with a `macro` line is kept by its key as any held type is ([[R400]], [[R297]]):
 /// a reach whose reads hold their values finds it, also where only the place key can, since a
-/// `static` float's contents find no mint; a read in the `macro` that can change keys it.
+/// `static` float's contents find no mint; a read in the `macro` that can change keys it. An effect
+/// in the `macro` runs at every reach, as code with an effect does in a held type.
 #[test]
 fn a_held_type_with_a_macro_line_is_found_by_its_key() {
     let arr = "arr := fn (t := type ?) -> type ( type ( v := pub t ?, k := static pub f64 0.5, \
@@ -21536,6 +21537,12 @@ fn a_held_type_with_a_macro_line_is_found_by_its_key() {
              macro if flag ( inline «c := pub u8 ?» ) ) ), a := type make(), flag = true, \
              b := type make(), print «{a.size_bytes} {b.size_bytes} {a == b}»",
             "8 16 false",
+        ),
+        (
+            "make := fn (g := bool ?) -> type ( type ( size := pub u64 ?, \
+             macro ( print «ran», inline «c := pub u8 ?» ) ) ), \
+             a := type make(true), b := type make(true), print «{a == b}»",
+            "ran\nran\ntrue",
         ),
     ]);
     assert_both_tiers(&[(
@@ -21571,7 +21578,8 @@ fn the_text_inline_gives_splices_braces_and_keeps_escaped_ones() {
 
 /// `macro` stands only as a whole line of a type body yet, `inline` only inside a `macro`, and
 /// a `macro` that reads a name with no value while the pass builds is refused. Code a `macro`
-/// placed is read as the body's lines are, so what they refuse it refuses.
+/// placed is read as the body's lines are, so what they refuse it refuses; its error shows where
+/// the `macro` stands, then the placed text with its own place.
 #[test]
 fn a_macro_or_inline_out_of_its_place_is_refused() {
     let unmade = "f := fn (g := bool ?) -> type ( t := static type ( size := pub mut u64 ?, \
@@ -21609,8 +21617,6 @@ fn a_macro_or_inline_out_of_its_place_is_refused() {
             "error: a `macro` runs while the pass builds what holds it, \
              and this name has no value there yet",
         ),
-        (bad, "the code a `macro` placed here failed as lines of this type body"),
-        (bad, "error: unknown name `foo`"),
         (
             "t := type ( a := pub u8 ?, macro if true ( inline «a := pub u8 ?» ) ), 1",
             "error: `a` is already declared in this scope",
@@ -21620,6 +21626,13 @@ fn a_macro_or_inline_out_of_its_place_is_refused() {
             "error: this `)` closes nothing",
         ),
     ]);
+    let want = "<command line>: run error: building this `type (…)` failed:\n\
+                type body:1:26: error: the code a `macro` placed here failed as lines of this type \
+                body:\n  ( size := pub mut u64 ?, macro if growing ( inline «capacity := pub mut foo ?» \
+                ) )\n                           ^\n\
+                placed code:1:21: error: unknown name `foo`\n  capacity := pub mut foo ?\n                      \
+                ^\n";
+    assert_eq!(run_line(bad), (Some(1), String::new(), want.to_string()), "{bad}");
 }
 
 /// Each build of a held `type ( … )` records what its construction reads and does as the parser
