@@ -404,12 +404,19 @@ pub fn parse_message(e: &ParseError) -> String {
              `type_mint.contents_key(type_mint.step(0, t), tape[1])`"
                 .into()
         }
-        ParseError::WaitingLineHolds(word) => format!(
-            "this line needs a type known only when it runs, a `dyad` value's or a type a name or \
-             a call gives then, so it is parsed only when it runs, and such a line cannot hold \
-             `{word}` yet: a `:=` inside it would declare a name whose type is known only then, \
-             and a `return`, `free` or `move` is checked where it is written"
-        ),
+        ParseError::WaitingLineHolds { word, declares } => {
+            let why = if *declares {
+                "it would declare a name whose type is known only then"
+            } else {
+                "a `return`, `free` or `move` is checked where it is written; a `move` can be \
+                 written on a line before, as `m := move c, z := t ( m )` for `z := t ( move c )`"
+            };
+            format!(
+                "this part of the line needs a type known only when it runs, a `dyad` value's or \
+                 a type a name or a call gives then, so it is parsed only when it runs, and it \
+                 cannot hold `{word}`: {why}"
+            )
+        }
         ParseError::DyadReadEachPass => {
             "a `while` condition cannot read what a call that gives a `dyad` gives through a \
              bracket or a member yet: such a condition is held only where the call is written \
@@ -439,7 +446,7 @@ pub fn parse_message(e: &ParseError) -> String {
             "a parameter takes no `pub`: only its own function reads it".into()
         }
         ParseError::OnceReadsUnmade => {
-            "a value made once, where it is written (`static`, `immediate`), cannot use a name that has no value there yet: a parameter or local of the function around it, or a name of the loop or branch around it".into()
+            "a value made once, where it is written (`static`), cannot use a name that has no value there yet: a parameter or local of the function around it, or a name of the loop or branch around it".into()
         }
         ParseError::DeferInTypeBody => "a type body cannot own what needs a teardown".into(),
         ParseError::TypeKnownOnlyAtRun | ParseError::WaitsForRun(_) => {
@@ -566,11 +573,6 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("this identity's constructor failed while parsing: {msg}")
         }
         ParseError::Run(e) => format!("run error: {}", run_message(e)),
-        ParseError::ImmediateNotHeld => {
-            "`immediate` stands as a number, a bool, a type or a node; this expression's value \
-             is none of those (a record, a run-time rational or a pointer lives in the run's frame)"
-                .into()
-        }
         ParseError::NonComptimeTypeCall => {
             "a `-> type` call must be evaluable at parse time; \
              its arguments must be comptime-known"

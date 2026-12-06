@@ -55,7 +55,6 @@ pub mod here;
 pub(crate) mod hole;
 #[path = "if.rs"]
 pub(crate) mod if_mod;
-mod immediate;
 pub mod import;
 pub(crate) mod instance;
 pub(crate) mod instruction;
@@ -496,7 +495,6 @@ impl Core {
         let place = place::register(&mut cx, &callables);
         let lex = lex::register(&mut cx, &callables);
         let print = print::register(&mut cx, &callables);
-        immediate::register(&mut cx);
         let error = error::register(&mut cx, &callables);
         let abort = abort::register(&mut cx, &callables);
         let union = union::register(&mut cx, &callables);

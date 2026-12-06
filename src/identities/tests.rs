@@ -2791,9 +2791,9 @@ fn left_and_right_are_the_values_of_direction_on_both_tiers() {
     assert_eq!(run_script("d := mut direction, d = right, d == right"), 1);
     let field = "pt := type ( d := pub mut direction, n := pub i32 ), p := mut pt (right, 3),";
     assert_eq!(run_script(&format!("{field} p.d = left, p.d == left")), 1);
-    assert_eq!(run_script("d := right, x := immediate d, x == right"), 1);
-    assert_eq!(run_script("f := fn () -> direction ( right ), x := immediate f(), x == right"), 1);
-    assert_eq!(run_script("b := true, x := immediate b, x"), 1);
+    assert_eq!(run_script("d := right, x := static d, x == right"), 1);
+    assert_eq!(run_script("f := fn () -> direction ( right ), x := static f(), x == right"), 1);
+    assert_eq!(run_script("b := true, x := static b, x"), 1);
     // A `direction` is no number, as a `bool` is none.
     for (direction, bool_) in [
         ("right + 1", "true + 1"),

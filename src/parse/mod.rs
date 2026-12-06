@@ -183,10 +183,13 @@ struct Context<'a> {
     built_statics: Vec<DyadPtr>,
     /// A cell the branch about to open is checked against a type, with that type.
     narrow_next: Option<(CellKey, DyadPtr)>,
+    /// The name `catch (e)` gives the block about to open, where it is spelled, and the read of
+    /// the error it borrows: that block's first line declares it.
+    name_next: Option<((usize, usize), DyadPtr)>,
     /// While a `static` line of a type body is read, the frame depth a
     /// `fn` written as the member's value opens at: that `fn` takes the value first.
     member_fn_depth: Option<usize>,
-    /// While a `static` name's value or an `immediate` operand parses: the frame depth
+    /// While a `static` name's value parses: the frame depth
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
@@ -272,6 +275,7 @@ impl<'a> Context<'a> {
             built_slots: 0,
             built_statics: Vec::new(),
             narrow_next: None,
+            name_next: None,
             member_fn_depth: None,
             once_at: None,
             field_hole: false,
