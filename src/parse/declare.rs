@@ -1249,9 +1249,10 @@ impl<'a> Parser<'a> {
     /// The gates of the value the name `binding` took, written before it, are the gates of the
     /// name's type (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹
     /// [[R381]]).
-    pub(super) fn gate_name(&mut self, binding: DyadPtr, gates: Gates) {
+    pub(super) fn gate_name(&mut self, binding: DyadPtr, gates: Gates) -> Result<(), ParseError> {
         // SAFETY: `binding` is a binding dyad from the store.
         unsafe { crate::identities::gate::add_to_name(self.rt.store, self.types, binding, gates) }
+            .map_err(ParseError::Run)
     }
 
     /// Whether the cell at the center is the first of the value being read, only gate words
@@ -1447,7 +1448,7 @@ impl<'a> Parser<'a> {
         if !cell.hole && !member && fallible() {
             self.note_fallible_name(binding, at);
         }
-        self.gate_name(binding, gates);
+        self.gate_name(binding, gates)?;
         // A place whose type its line gives when it runs keeps that type, which a write converts
         // into ([`Self::land_in_run_type`]); one laid out then holds no value until a write fills
         // it, as one declared `T ?` does.
@@ -1482,7 +1483,8 @@ impl<'a> Parser<'a> {
         let Some((place, own)) = place else { return Ok(cell) };
         // SAFETY: `place` is a node just built.
         let place = unsafe {
-            let gates = gate::union(self.rt.store, self.types, written, own);
+            let gates = gate::union(self.rt.store, self.types, written, own)
+                .map_err(|e| self.fail_at(cell.start, ParseError::Run(e)))?;
             gate::give(self.rt.store, self.types, gates, place, false)
         }
         .map_err(|e| self.fail_at(cell.start, e))?;
@@ -1556,7 +1558,8 @@ impl<'a> Parser<'a> {
         };
         let held = match known {
             // SAFETY: `t` is a type node.
-            Some(t) => unsafe { crate::identities::gate::gated(self.rt.store, types, gates, t) },
+            Some(t) => unsafe { crate::identities::gate::gated(self.rt.store, types, gates, t) }
+                .map_err(ParseError::Run)?,
             None if gates.is_none() => landed,
             None => return Err(self.fail_at(operand.start, ParseError::TypeKnownOnlyAtRun)),
         };
@@ -1602,6 +1605,7 @@ impl<'a> Parser<'a> {
             crate::identities::waiting::lands_in(self.types, value, self.types.dyad_);
             crate::identities::read::value_type(self.types, value)?;
             crate::identities::copy::taken(self.rt.store, self.types, value)
+                .map_err(ParseError::Run)?
         };
         // A bare name as the value is its binding (a use); the declaration inspects
         // the dyad behind it and keeps `value` as what the initializer stores.
@@ -1709,7 +1713,8 @@ impl<'a> Parser<'a> {
                     self.rt.store,
                     self.types,
                     crate::identities::numtype::gated_pointee_of(ty),
-                );
+                )
+                .map_err(ParseError::Run)?;
                 // A pointer is 8 bytes (U64-wide), whatever it points at.
                 let place = self.place_for(binding, owning_ty, 8);
                 let init = crate::identities::build_init(self.rt.store, self.types, place, value)?;
@@ -1718,6 +1723,7 @@ impl<'a> Parser<'a> {
                 init
             } else if let Some((ty_node, width)) =
                 crate::identities::copy_place(self.rt.store, self.types, value)
+                    .map_err(ParseError::Run)?
             {
                 // A run-time value is a copy (DESIGN ›`:=` decides nothing about copy or
                 // reference; the type's reading rule does‹): fresh per-call storage of its type,

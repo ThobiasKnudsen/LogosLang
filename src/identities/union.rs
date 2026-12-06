@@ -418,9 +418,9 @@ pub(crate) unsafe fn build_member(
     union: DyadPtr,
     member: DyadPtr,
     access: Access,
-) -> DyadPtr {
+) -> Result<DyadPtr, RunError> {
     use super::drop_model::{teardown_of_type, Teardown};
-    let base = base_of(store, types, value, union);
+    let base = base_of(store, types, value, union)?;
     let tag = tag_of(store, types, union, member);
     let member_type = hole::type_in(member);
     let ends = teardown_of_type(types, member_type) != Teardown::Nothing;
@@ -429,18 +429,18 @@ pub(crate) unsafe fn build_member(
     let word = store.alloc_blob(u64_ty, &(access as u64).to_ne_bytes());
     if member_type == types.void_ {
         let ops = [base, union, tag, word, types.union.leaf, types.void_];
-        return store.alloc_words(types.union.member, &ops);
+        return Ok(store.alloc_words(types.union.member, &ops));
     }
     // The room is written as the member is, by its gates.
-    let room_type = pointer::make_pointer_type(store, types, hole::gated_type_in(member));
+    let room_type = pointer::make_pointer_type(store, types, hole::gated_type_in(member))?;
     let ops = [base, union, tag, word, types.union.leaf, room_type];
     let room = store.alloc_words(types.union.member, &ops);
     let read = pointer::build_deref(store, types, room, member_type, 0);
-    if access == Access::Take {
+    Ok(if access == Access::Take {
         store.alloc_words(types.union.take, &[read, types.union.take_leaf, member_type])
     } else {
         read
-    }
+    })
 }
 
 /// Makes each member step on the path to the place `node` reaches a write, so writing that place
@@ -496,11 +496,11 @@ pub(crate) unsafe fn build_holds(
     value: DyadPtr,
     union: DyadPtr,
     member: DyadPtr,
-) -> DyadPtr {
-    let base = base_of(store, types, value, union);
+) -> Result<DyadPtr, RunError> {
+    let base = base_of(store, types, value, union)?;
     let tag = tag_of(store, types, union, member);
     let ops = [base, union, tag, types.union.asks_leaf, types.bool_];
-    store.alloc_words(types.union.asks, &ops)
+    Ok(store.alloc_words(types.union.asks, &ops))
 }
 
 /// `value.tag`: the tag of the union value `value`, of the union type `union`, a `u8` read with
@@ -514,10 +514,10 @@ pub(crate) unsafe fn build_tag_read(
     value: DyadPtr,
     union: DyadPtr,
     tag: DyadPtr,
-) -> DyadPtr {
-    let base = base_of(store, types, value, union);
+) -> Result<DyadPtr, RunError> {
+    let base = base_of(store, types, value, union)?;
     let u8_ty = types.numtypes[NumType::U8 as usize];
-    pointer::build_field_deref(store, types, base, u8_ty, 0, tag)
+    Ok(pointer::build_field_deref(store, types, base, u8_ty, 0, tag))
 }
 
 /// What runs to the address of the union value `value`: the address of a place, or a value
@@ -525,11 +525,16 @@ pub(crate) unsafe fn build_tag_read(
 ///
 /// # Safety
 /// As [`build_member`].
-unsafe fn base_of(store: &mut Store, types: &Core, value: DyadPtr, union: DyadPtr) -> DyadPtr {
+unsafe fn base_of(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+    union: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     if types.is_storage(value) || dyad::ty(value) == types.deref_ {
         pointer::build_address(store, types, types.addr_, value, std::ptr::null_mut(), union)
     } else {
-        value
+        Ok(value)
     }
 }
 

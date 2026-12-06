@@ -302,6 +302,9 @@ struct Laid {
     given: bool,
 }
 
+/// Each field's type with where it lies, and the value's extent.
+type LaidTypes = (Vec<(DyadPtr, Laid)>, crate::identities::meta::Extent);
+
 /// The value a field line writes for the field to start as, `size := u64 0`: a whole value, which
 /// each new node starts with in the field's slot; `None` for anything else.
 ///
@@ -429,15 +432,17 @@ impl<'a> Parser<'a> {
         ty: DyadPtr,
         fields: &[DyadPtr],
         bindings: &[DyadPtr],
-    ) -> Option<crate::identities::meta::Extent> {
-        let (typed, extent) = self.laid_out_types(fields)?;
+    ) -> Result<Option<crate::identities::meta::Extent>, crate::run::RunError> {
+        let Some((typed, extent)) = self.laid_out_types(fields)? else {
+            return Ok(None);
+        };
         for ((&field, &binding), (t, at)) in fields.iter().zip(bindings).zip(typed) {
             if !at.given {
                 crate::identities::hole::set_type(field, t);
             }
             Binding::set_field_offset(binding, ty, at.byte);
         }
-        Some(extent)
+        Ok(Some(extent))
     }
 
     /// Each of a type body's fields laid out, with its type as the holder's parse gives it: a
@@ -451,19 +456,21 @@ impl<'a> Parser<'a> {
     unsafe fn laid_out_types(
         &mut self,
         fields: &[DyadPtr],
-    ) -> Option<(Vec<(DyadPtr, Laid)>, crate::identities::meta::Extent)> {
+    ) -> Result<Option<LaidTypes>, crate::run::RunError> {
         use crate::identities::{gate, hole};
-        let (laid, extent) = lay_out_fields(self.types, fields, true)?;
+        let Some((laid, extent)) = lay_out_fields(self.types, fields, true) else {
+            return Ok(None);
+        };
         let mut typed = Vec::with_capacity(fields.len());
         for (&field, at) in fields.iter().zip(laid) {
             let mut t = hole::gated_type_in(field);
             if !at.given {
-                let offset = gate::offset(self.rt.store, self.types, at.byte as u64);
-                t = gate::gated(self.rt.store, self.types, offset, t);
+                let offset = gate::offset(self.rt.store, self.types, at.byte as u64)?;
+                t = gate::gated(self.rt.store, self.types, offset, t)?;
             }
             typed.push((t, at));
         }
-        Some((typed, extent))
+        Ok(Some((typed, extent)))
     }
 
     /// The record a `{ … }` is a value of: each live name of `scope` that holds bytes a field of
@@ -665,7 +672,8 @@ impl<'a> Parser<'a> {
         let Ok(n) = n else {
             return self.offset_when_run(tape, node, byte.start, word_at);
         };
-        let gates = crate::identities::gate::offset(self.rt.store, types, n as u64);
+        let gates = crate::identities::gate::offset(self.rt.store, types, n as u64)
+            .map_err(ParseError::Run)?;
         // A word built after the byte, `offset 1 + 1`, leaves the field's type unread.
         crate::identities::gate::mark(self, tape, gates, Some(word_at)).map_err(|e| match e {
             ParseError::GateBeforeLaterWord => ParseError::OffsetForm,
@@ -688,7 +696,7 @@ impl<'a> Parser<'a> {
                 let n = unsafe { crate::identities::tape::constant_value(types, node, u64_) };
                 let n = n.map_err(|_| self.fail_at(byte.start, ParseError::OffsetByte))?;
                 tape.remove(1);
-                gate::offset_instance(self.rt.store, types, n as u64)
+                gate::offset_instance(self.rt.store, types, n as u64).map_err(ParseError::Run)?
             }
             None => self.types.offset,
         };
@@ -1156,7 +1164,8 @@ impl<'a> Parser<'a> {
             // The gates the value was given are the field's, in the type its `?` node holds
             // (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]).
             // SAFETY: `logos` is a type node.
-            let declared = unsafe { gate::gated(self.rt.store, self.types, gates, logos) };
+            let declared = unsafe { gate::gated(self.rt.store, self.types, gates, logos) }
+                .map_err(ParseError::Run)?;
             let field = crate::identities::hole::build(
                 self.rt.store,
                 self.types.unknown,
@@ -1536,6 +1545,7 @@ impl<'a> Parser<'a> {
         self.cx.built_statics.clone_from(&def.statics);
         // SAFETY: the fields were just built, their bindings minted for them.
         let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
+            .map_err(ParseError::Run)?
             .ok_or_else(|| self.fail_at(opened_at, ParseError::LayoutTooFar))?;
         // SAFETY: `def` was just closed over these fields and their names.
         let (contents, keys) = unsafe { self.type_contents(&def, &fields, &bindings, opened_at) };
@@ -1907,7 +1917,7 @@ impl<'a> Parser<'a> {
                 None => declares = false,
             }
         }
-        let contents = match self.laid_out_types(&fields) {
+        let contents = match self.laid_out_types(&fields)? {
             Some((typed, _)) => {
                 // `line_field` hands back the body's own hole for `name := T ?`, which a key leaves
                 // as it is: a field given its byte here is keyed through a hole of its own.
@@ -1967,7 +1977,10 @@ impl<'a> Parser<'a> {
                 spellings.push(spelled);
             }
         }
-        let (typed, extent) = self.laid_out_types(&fields).ok_or(ParseError::LayoutTooFar)?;
+        let (typed, extent) = self
+            .laid_out_types(&fields)
+            .map_err(ParseError::Run)?
+            .ok_or(ParseError::LayoutTooFar)?;
         let ty = self.rt.store.alloc_leaf(types.type_);
         let field_scope = self.open_scope();
         let (mut holes, mut bindings) = (Vec::new(), Vec::new());
@@ -2462,7 +2475,8 @@ impl<'a> Parser<'a> {
                 && dyad::ty(slot) != types.tape.bracket_arg
             {
                 *slots.add(i) =
-                    crate::identities::tape::build_bracket_arg(self.rt.store, types, slot);
+                    crate::identities::tape::build_bracket_arg(self.rt.store, types, slot)
+                        .map_err(ParseError::Run)?;
             }
         }
         crate::identities::run_body::field_types(types, ty, node, output)

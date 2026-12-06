@@ -1477,7 +1477,8 @@ impl<'a> Parser<'a> {
         if self.ends_outer_name(Binding::read(binding).scope, binding) {
             return Err(ParseError::MoveOfOuterName);
         }
-        let moved = crate::identities::drop_model::build_move(self.rt.store, self.types, binding);
+        let moved = crate::identities::drop_model::build_move(self.rt.store, self.types, binding)
+            .map_err(ParseError::Run)?;
         *(dyad::value(node) as *mut DyadPtr) = moved;
         self.mark_dead(Ended::name(binding), moved);
         Ok(())
@@ -1703,23 +1704,36 @@ impl<'a> Parser<'a> {
             let (first, read) = try_mod::read_once(self.rt.store, types, operand, fallible, kept);
             (first, read, union::build_holds(self.rt.store, types, read, fallible, err))
         };
+        let holds = holds.map_err(ParseError::Run)?;
         // SAFETY: `value` is a member hole of `fallible`.
         let ty = unsafe { hole::type_in(value) };
         self.skip_whitespace();
         let arm_at = self.cx.pos;
-        let named = self.catch_name().map(|name| {
-            // SAFETY: as above.
-            let error = unsafe {
-                union::build_member(self.rt.store, types, read, fallible, err, union::Access::Read)
-            };
-            (name, error)
-        });
+        let named = self
+            .catch_name()
+            .map(|name| {
+                // SAFETY: as above.
+                unsafe {
+                    union::build_member(
+                        self.rt.store,
+                        types,
+                        read,
+                        fallible,
+                        err,
+                        union::Access::Read,
+                    )
+                }
+                .map(|error| (name, error))
+            })
+            .transpose()
+            .map_err(ParseError::Run)?;
         let (arm, marks) = self.read_arm(named)?;
         let arm = self.land_arm(arm, ty, arm_at)?;
         let access = if kept { union::Access::Take } else { union::Access::Read };
         // SAFETY: as above.
         let given =
-            unsafe { union::build_member(self.rt.store, types, read, fallible, value, access) };
+            unsafe { union::build_member(self.rt.store, types, read, fallible, value, access) }
+                .map_err(ParseError::Run)?;
         let choice = self.if_over(marks, [holds, arm, given]);
         Ok(catch::build(self.rt.store, types, first, choice, ty))
     }
@@ -1790,6 +1804,7 @@ impl<'a> Parser<'a> {
         let (store, types, source) = (&mut *self.rt.store, self.types, self.cx.source);
         // SAFETY: `error` is the member read just built.
         let (ty, width) = unsafe { crate::identities::copy_place(store, types, error) }
+            .map_err(ParseError::Run)?
             .expect("the error a `T!` holds moves whole into a place");
         let binding = self.declare_name(&source[start..start + len], ty, start)?;
         // SAFETY: `binding` was just declared; `ty` is a type node.
@@ -2703,7 +2718,8 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: as above.
         let moved =
-            unsafe { crate::identities::drop_model::build_move(self.rt.store, types, place) };
+            unsafe { crate::identities::drop_model::build_move(self.rt.store, types, place) }
+                .map_err(ParseError::Run)?;
         let inner = self.cx.open.len() - 1;
         if holder == inner {
             // The line gives the scope its value, so no line after it reads the name: the scope
@@ -2910,13 +2926,16 @@ impl<'a> Parser<'a> {
                 }
                 if let Some(at) = held_at(place) {
                     closed.exit[at].end = Some(tail);
-                    // SAFETY: `place` is a place this scope's binding site laid out, and `tail`
-                    // indexes the scope's own lines, which nothing else reads yet.
-                    unsafe {
-                        let moved =
-                            crate::identities::drop_model::build_move(self.rt.store, types, place);
-                        crate::identities::scope::set_item(scope, tail, moved);
+                    // SAFETY: `place` is a place this scope's binding site laid out.
+                    let moved = unsafe {
+                        crate::identities::drop_model::build_move(self.rt.store, types, place)
                     }
+                    .map_err(|e| {
+                        self.end_after_fault(&closed);
+                        ParseError::Run(e)
+                    })?;
+                    // SAFETY: `tail` indexes the scope's own lines, which nothing else reads yet.
+                    unsafe { crate::identities::scope::set_item(scope, tail, moved) };
                 }
             }
             // What the lines that give the block its value give is the block's own, handed on
@@ -3016,6 +3035,7 @@ impl<'a> Parser<'a> {
                 Some(at) => {
                     self.cx.open[open].exit[at].end = Some(made_at);
                     crate::identities::drop_model::build_move(self.rt.store, types, name)
+                        .map_err(ParseError::Run)?
                 }
                 None => name,
             });
