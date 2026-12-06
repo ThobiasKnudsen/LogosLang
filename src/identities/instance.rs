@@ -276,7 +276,8 @@ pub(crate) unsafe fn build_ctor(
         // name does (›A filled `static free` is the value's teardown; one name owns each value‹
         // [[R65]]); a `dyad` field's node is the holder's to copy.
         let owns = ty != types.dyad_ && super::copy::field_needs_owner(types, binding);
-        ops.push(if owns { super::copy::taken(store, types, landed) } else { landed });
+        let held = if owns { super::copy::taken(store, types, landed) } else { Ok(landed) };
+        ops.push(held.map_err(ParseError::Run)?);
     }
     ops.push(std::ptr::null_mut());
     Ok(store.alloc_words(construct, &ops))

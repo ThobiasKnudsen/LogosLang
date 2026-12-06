@@ -71,14 +71,14 @@ pub(crate) unsafe fn build(
     [fallible, value, err]: [DyadPtr; 3],
     receiver: Option<(DyadPtr, DyadPtr)>,
     kept: bool,
-) -> (DyadPtr, Option<DyadPtr>) {
+) -> Result<(DyadPtr, Option<DyadPtr>), RunError> {
     let none = std::ptr::null_mut();
     // Built first, so the hop it adds can name it as its location; its parts are written below.
     let node = store.alloc_words(types.try_.try_, &[none; 5]);
     let (first, read) = read_once(store, types, operand, fallible, kept);
     // `passed` makes the longer error of its own and the command line only reads it, so the error
     // is read and the union frees it.
-    let error = union::build_member(store, types, read, fallible, err, union::Access::Read);
+    let error = union::build_member(store, types, read, fallible, err, union::Access::Read)?;
     let (leave, ret) = match receiver {
         Some((output, output_err)) => {
             let passing = super::error::build_passing(store, types, error, node);
@@ -88,13 +88,13 @@ pub(crate) unsafe fn build(
         }
         None => (super::error::build_handed(store, types, error), None),
     };
-    let holds = union::build_holds(store, types, read, fallible, err);
+    let holds = union::build_holds(store, types, read, fallible, err)?;
     let check = super::if_mod::build(store, types, holds, leave, none);
     let access = if kept { union::Access::Take } else { union::Access::Read };
-    let given = union::build_member(store, types, read, fallible, value, access);
+    let given = union::build_member(store, types, read, fallible, value, access)?;
     let parts = [first, check, given, types.try_.leaf, super::hole::type_in(value)];
     std::ptr::copy_nonoverlapping(parts.as_ptr(), dyad::value(node) as *mut DyadPtr, parts.len());
-    (node, ret)
+    Ok((node, ret))
 }
 
 /// How a node over `operand`, a value of the `T!` `fallible`, reads it, as `(first, read)`: a

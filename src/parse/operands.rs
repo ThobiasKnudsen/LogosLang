@@ -1520,7 +1520,9 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 match unsafe {
                     crate::identities::read::place_node(self.rt.store, self.types, value)
-                } {
+                }
+                .map_err(ParseError::Run)?
+                {
                     Some(place) => Taken::Place(place, self.ended_path(place, &cell)?),
                     None => Taken::Value(value, cell.start),
                 }
