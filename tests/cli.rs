@@ -22894,6 +22894,7 @@ fn a_line_that_may_reach_a_question_mark_in_place_of_code_is_refused() {
         ("f := fn () -> void ( ( print «a», ? ), print «after» ), f()".into(), "", "1:35"),
         (format!("{f}, pt := type ( a := static i32 f() )"), "", "1:21"),
         (format!("{f}, g := fn () -> i32 ( k := static f(), k )"), "", "1:21"),
+        ("g := fn () -> i32 ( k := static i32 ( ? ), k ), print «b»".into(), "", "1:39"),
         (format!("{k}, print «{{k 2}}»"), "", "1:98"),
         (
             "import file «tests/fixtures/unwritten.logos», print «{area(2.0)}»".into(),
