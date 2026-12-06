@@ -1564,10 +1564,11 @@ fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_only_the
     }
 }
 
-/// `ch`, a type whose parse runs `body` and then takes what stands right of it off the tape.
+/// `ch`, a type whose parse runs `body` and then takes what stands right of it off the tape, at
+/// application's rank, so before the words it reads are built.
 fn tape_reader(body: &str) -> String {
     format!(
-        "ch := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+        "ch := type ( associativity := static pub right, \
          parse := static pub fn (tape := parsing_tape) -> void! ( {body}, tape.remove(1), tape.is_constructed[0] = true ) )"
     )
 }
@@ -1741,7 +1742,7 @@ fn a_parse_reads_a_member_of_the_node_its_tape_holds() {
     // enclosing function‹ [[R207]]).
     for (src, printed) in [
         (
-            "q := type ( parse_rank := static pub fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( \
+            "q := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
              print «{tape[1].dyads[1].size_bytes} {tape[1].dyads.size}», tape.remove(1), \
              tape.is_constructed[0] = true ) ), c := type q [i64, i8]",
             "1 2\n",
@@ -3524,10 +3525,10 @@ fn an_array_travels_as_its_address() {
     let array = "import file «./identities/array.logos», a := array i32 [1, 2, 3]";
     for (tail, printed) in [
         ("b := a, b[1]", "2"),
-        ("f := fn (p := array i32 ?) -> i32 ( p[1] ), f(a)", "2"),
-        ("f := fn (p := array i32 ?) -> i32 ( p[1] + p[2] ), f.compile(), f(a)", "5"),
-        ("f := fn (p := array i32 ?) -> u64 ( p.size_bytes() + p.size ), f(a)", "15"),
-        ("f := fn (p := array i32 ?) -> i32 ( p[0] = i32 9, 0 ), free (f(a)), a[0]", "9"),
+        ("f := fn (p := array i32) -> i32 ( p[1] ), f(a)", "2"),
+        ("f := fn (p := array i32) -> i32 ( p[1] + p[2] ), f.compile(), f(a)", "5"),
+        ("f := fn (p := array i32) -> u64 ( p.size_bytes() + p.size ), f(a)", "15"),
+        ("f := fn (p := array i32) -> i32 ( p[0] = i32 9, 0 ), free (f(a)), a[0]", "9"),
         (
             "t := type array i32, mk := fn (v := i32 ?) -> t ( c := array i32 [v, 1], c ), \
              m := mk(3), n := mk(4), m[0] + n[0]",
@@ -3546,8 +3547,8 @@ fn an_array_travels_as_its_address() {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), printed, "{tail}");
     }
     for tail in [
-        "f := fn (p := array i32 ?) -> i32 ( p[1] ), f(5)",
-        "f := fn (p := array i32 ?) -> i32 ( p[1] ), f(array u8 [1, 2])",
+        "f := fn (p := array i32) -> i32 ( p[1] ), f(5)",
+        "f := fn (p := array i32) -> i32 ( p[1] ), f(array u8 [1, 2])",
     ] {
         let out = logos().arg(format!("{array}, {tail}")).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -3576,9 +3577,11 @@ fn a_call_result_takes_its_index_as_a_name_does() {
         ("f := fn () -> i32 ( mk()[1] + mk().at(0) ), f()", "3"),
         ("f := fn () -> i32 ( mk()[1] + mk().at(0) ), f.compile(), f()", "3"),
         ("(a)[2]", "3"),
-        ("array i32 [4, 5][1]", "5"),
+        // A read after a held list takes the list, so the array's index is written in brackets
+        // (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
+        ("(array i32 [4, 5])[1]", "5"),
         // A bracket an identity to its left claims stays that identity's argument.
-        ("f := fn (p := array i32 ?) -> i32 ( p[1] ), f(a)", "2"),
+        ("f := fn (p := array i32) -> i32 ( p[1] ), f(a)", "2"),
     ] {
         let out = logos().arg(format!("{array}, {tail}")).output().unwrap();
         assert!(out.status.success(), "{tail}: stderr: {}", String::from_utf8_lossy(&out.stderr));
@@ -3745,8 +3748,9 @@ fn the_array_written_in_logos_reads_an_element_and_its_size() {
         ("a[-1]", "the index type is not within the size type"),
         ("a[1.5]", "the index type is not within the size type"),
         ("b := array u8 [1, 300]", "an element does not fit the element type"),
-        // The list is written in square brackets; a parenthesis is a scope argument.
-        ("b := array i32 (1, 2)", "the list is written in square brackets, `array i32 [1, 2]`"),
+        // A parenthesis after the element type is that type's to take, as `i32 (a + b)` is
+        // (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
+        ("b := array i32 (1, 2)", "a conversion takes exactly one value"),
         (
             "t := type array u8, x := mut t ?, x = [4, 300]",
             "an element does not fit the element type",
@@ -3920,12 +3924,12 @@ fn an_array_element_is_written_where_the_read_finds_it() {
         ("b := a, b[0] = i32 7, a[0]", "1"),
         ("b := a, b[0] = i32 7, b[0]", "7"),
         ("b := array u8 [1, 2], b[1] = 200, b[1]", "200"),
-        ("f := fn (p := array i32 ?) -> void ( p[1] = 8 ), f(a), a[1]", "8"),
-        ("f := fn (p := array i32 ?) -> void ( p[1] = 8 ), f.compile(), f(a), a[1]", "8"),
+        ("f := fn (p := array i32) -> void ( p[1] = 8 ), f(a), a[1]", "8"),
+        ("f := fn (p := array i32) -> void ( p[1] = 8 ), f.compile(), f(a), a[1]", "8"),
         ("f := fn (i := u64 ?) -> void ( a[i] = 6 ), f(2), a[2]", "6"),
         ("f := fn (i := u64 ?) -> void ( a[i] = 6 ), f.compile(), f(0), a[0]", "6"),
         (
-            "f := fn (p := array i32 ?, i := u64 ?) -> void ( p[i + 1] = 8 ), f.compile(), \
+            "f := fn (p := array i32, i := u64 ?) -> void ( p[i + 1] = 8 ), f.compile(), \
              f(a, 1), a[2]",
             "8",
         ),
@@ -5159,8 +5163,9 @@ fn a_read_where_the_tape_reaches_no_cell_is_a_constructed_void() {
 
 #[test]
 fn a_cell_a_constructor_reads_from_the_tape_arrives_unbuilt() {
-    // `i32` is the type itself, not a conversion of the bracket, which stays for the reader.
-    let src = "c := type ( parse_rank := static pub fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( \
+    // `i32` is the type itself, not a conversion of the bracket, which stays for the reader: `c`,
+    // at application's rank, is built before the one rank.
+    let src = "c := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
                print «{tape[1].type == type} {tape[2].type == scope} {tape[2].dyads.size}», \
                tape.remove(2), tape.remove(1), tape.remove(0) ) ), c i32 (1, 2, 3), 7";
     let out = logos().args([src]).output().unwrap();
@@ -8376,7 +8381,7 @@ fn a_field_of_an_array_is_written_only_through_a_mut_name() {
     for tail in [
         "a := array i32 [1, 2, 3], a.size = 9, 0",
         "a := array i32 [1, 2, 3], a.ptr = try alloc 1 of i32 ?, 0",
-        "f := fn (a := array i32 ?) -> u64 ( a.size = 7, a.size ), 0",
+        "f := fn (a := array i32) -> u64 ( a.size = 7, a.size ), 0",
     ] {
         let (code, _, stderr) = run_line(&format!("{arrays}{tail}"));
         assert_eq!(code, Some(1), "{tail}: stderr: {stderr}");
@@ -8982,7 +8987,7 @@ fn an_operator_reads_through_a_dyad_no_name_holds() {
         ),
         (
             format!(
-                "{arrays}, {calls}, ka := fn (a := array i32 ?, b := i32 ?) -> i32 ( a[0] + b ), \
+                "{arrays}, {calls}, ka := fn (a := array i32, b := i32 ?) -> i32 ( a[0] + b ), \
                  ka(array i32 [h(), 2], g() + 1)"
             ),
             "h\ng\n4",
@@ -15033,7 +15038,7 @@ fn a_place_whose_value_ends_where_it_lives_runs_with_its_line() {
         (
             "import file «./identities/array.logos», a := mut array i32 [1, 2], \
              g := fn () -> i32 ( a = array i32 [7, 8], 0 ), \
-             k := fn (r := array i32 ?, n := i32 ?, t := i32 ?) -> i32 ( r[0] ), y := k(a, g(), tt 1), \
+             k := fn (r := array i32, n := i32 ?, t := i32 ?) -> i32 ( r[0] ), y := k(a, g(), tt 1), \
              print «{y} {a[0]}»"
                 .to_string(),
             "7 7\n",
@@ -15958,8 +15963,8 @@ fn an_array_holds_arrays_as_their_addresses() {
         ("b[1].size", "2"),
         ("b[0][1] = i32 9, b[0][1]", "9"),
         ("f := fn () -> i32 ( b[1][0] ), f.compile(), f()", "3"),
-        ("f := fn (p := array t ?) -> i32 ( p[1][1] ), f(b)", "4"),
-        ("f := fn (p := array t ?) -> i32 ( p[1][1] ), f.compile(), f(b)", "4"),
+        ("f := fn (p := array t) -> i32 ( p[1][1] ), f(b)", "4"),
+        ("f := fn (p := array t) -> i32 ( p[1][1] ), f.compile(), f(b)", "4"),
         ("u := type array t, u == array t", "true"),
         // A copy is its name's own, so it moves in.
         ("z := array i32 [5], w := z, c := array t [move w], c[0][0]", "5"),
@@ -16477,7 +16482,7 @@ fn an_array_is_freed_by_its_owner_and_a_borrow_outliving_it_reads_nothing() {
     let array = "import file «./identities/array.logos», a := array i32 [1, 2, 3]";
     for (tail, printed) in [
         ("free a, 5", "5"),
-        ("b := a, f := fn (p := array i32 ?) -> i32 ( p[1] ), f(b)", "2"),
+        ("b := a, f := fn (p := array i32) -> i32 ( p[1] ), f(b)", "2"),
         // A copy is its own array, so it outlives the one it was made from.
         ("b := a, free a, b[0]", "1"),
     ] {
@@ -16490,7 +16495,7 @@ fn an_array_is_freed_by_its_owner_and_a_borrow_outliving_it_reads_nothing() {
     assert!(stderr.contains("`a` is dead here"), "stderr: {stderr}");
     // A call's result that only borrows the argument the call frees as it returns is handed
     // back as its copy, so it outlives the argument.
-    let tail = "f := fn (q := array i32 ?) -> array i32 ( q ), w := f(array i32 [1, 2]), w[0]";
+    let tail = "f := fn (q := array i32) -> array i32 ( q ), w := f(array i32 [1, 2]), w[0]";
     let (code, stdout, stderr) = run_line(&format!("{array}, {tail}"));
     assert_eq!((code, stdout.trim()), (Some(0), "1"), "stderr: {stderr}");
 }
@@ -23218,4 +23223,58 @@ fn a_bracket_a_parse_takes_off_the_tape_runs_only_where_its_node_keeps_it() {
         ("x := ( 1, 2 ) - 3, print «{x}»", "this line never runs"),
         ("f := fn () -> i32 ( x := ( ?, i32 5 ) * 2, x )", "`*` takes numbers"),
     ]);
+}
+
+// `fn` and `array` in the one rank (›Every identity has a `parse_rank`, and `(` works in two
+// steps‹ [[R259]]).
+
+/// `fn`, `array`, `type` and `i32` are built in one rank, on both tiers.
+#[test]
+fn fn_and_array_stand_in_the_one_rank() {
+    assert_eq!(
+        line("print «fn {fn.parse_rank} type {type.parse_rank} i32 {i32.parse_rank} array {array.parse_rank}»"),
+        "fn 82.0 type 82.0 i32 82.0 array 82.0"
+    );
+    let same = "fn.parse_rank == type.parse_rank and array.parse_rank == i32.parse_rank";
+    assert_eq!(line(&format!("f := fn () -> bool ( {same} ), f.compile(), f()")), "true");
+}
+
+/// A function's literal is its parameters, its return type and its body, which `fn` takes whole;
+/// a return type takes no bracket (›Inside a right-side read, a `(` after a node that is not yet
+/// an operand belongs to that node‹ [[R268]]).
+#[test]
+fn a_function_literal_takes_its_return_type_and_body() {
+    let pt = "pt := type ( a := pub i32 ?, b := pub i32 ? ), f := fn () -> pt ( pt(1, 2) )";
+    let arr = "f := fn () -> array i32 ( array i32 [4, 5] )";
+    for (src, printed) in [
+        (format!("{pt}, f().b"), "2"),
+        (format!("{pt}, g := fn () -> i32 ( f().b ), g.compile(), g()"), "2"),
+        (format!("{arr}, f()[1]"), "5"),
+        (format!("{arr}, g := fn () -> i32 ( f()[1] ), g.compile(), g()"), "5"),
+        // A name with a leading dot in the body is read where the body is built, not before.
+        ("mk := fn (t := type ?) -> type ( type ( t := static pub type .t ) ), 0".into(), "0"),
+        (
+            "f := fn () -> i32 ( mk := fn (t := type ?) -> type ( type ( t := static pub type .t ) ), 1 ), \
+             f.compile(), f()"
+                .into(),
+            "1",
+        ),
+    ] {
+        assert_eq!(line(&src), printed, "{src}");
+    }
+}
+
+/// `array` builds after the reads at discovery, so `@i32` is built before `array` takes it, and
+/// `array ?` is an empty node of `array` (›`array` is a chooser‹ [[R223]]).
+#[test]
+fn array_in_the_one_rank_takes_a_pointer_type_and_the_unknown() {
+    for (src, printed) in [
+        ("p := i32 5, a := array @i32 [&p], a[0]@", "5"),
+        ("f := fn () -> i32 ( p := i32 5, a := array @i32 [&p], a[0]@ ), f.compile(), f()", "5"),
+        ("n := array ?, 0", "0"),
+        ("f := fn () -> i32 ( n := array ?, 1 ), f.compile(), f()", "1"),
+        ("x := (array i32 [4, 5])[1], x", "5"),
+    ] {
+        assert_eq!(line(src), printed, "{src}");
+    }
 }

@@ -30,7 +30,7 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     // [[R259]]); with nothing it takes to its right it stands as itself.
     cx.metas.insert(cx.fn_type, |p, id, tape| {
         let Some(literal) = p.own_bracket(tape) else {
-            return match p.type_operand(tape, 1)? {
+            return match p.right_side(tape) {
                 Some(other) if p.takes_unknown(tape, &other, id)? => {
                     Ok(crate::parse::Constructed::Placed)
                 }
