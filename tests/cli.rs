@@ -5753,10 +5753,6 @@ fn a_line_that_reads_a_dyad_name_in_a_body_is_parsed_when_it_runs() {
              f(i64 2)",
             "this gives nothing, and a value is needed here",
         ),
-        (
-            "f := fn (a := dyad ?) -> i64 ( if a > 0 ( return 1 ), 2 ), f(i64 2)",
-            "cannot hold `return` yet",
-        ),
         ("f := fn (a := dyad ?) -> i64 ( a ), f.compile(), f(i64 42)", "cannot be compiled yet"),
     ] {
         let out = logos().arg(src).output().unwrap();
@@ -5766,6 +5762,90 @@ fn a_line_that_reads_a_dyad_name_in_a_body_is_parsed_when_it_runs() {
     let (echoes, stderr) =
         repl("f := fn (a := dyad ?) -> i64 ( a * 2 )\nprint «{f(i64 21)}»\nf(4)\n");
     assert_eq!(echoes, ["42", "8"], "stderr: {stderr}");
+}
+
+/// A bare `if` or `while` condition, or a bare `return` side, that needs a type known only when it
+/// runs waits alone, as its bracketed spelling does, so the two spellings mean one thing (›`if`
+/// needs no brackets around a complete condition or its body‹ [[R175]], ›A type known only when the
+/// program runs still works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_bare_condition_or_return_side_that_waits_waits_alone_as_its_bracketed_spelling_does() {
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static fn () -> void ( print «freed {n}» ) )";
+    let program =
+        |body: &str, tail: &str| format!("{bag}, f := fn (d := dyad ?) -> i64 ( {body} ), {tail}");
+    for (bare, bracketed, calls, want) in [
+        (
+            "if d > 0 ( return 1 ), 2",
+            "if (d > 0) ( return 1 ), 2",
+            "{f(i64 2)} {f(i64 0)}",
+            "1 2\n",
+        ),
+        (
+            "n := mut i64 0, while n < d ( n = n + 1, if n == 2 ( return n ) ), n",
+            "n := mut i64 0, while (n < d) ( n = n + 1, if n == 2 ( return n ) ), n",
+            "{f(i64 5)} {f(i64 1)}",
+            "2 1\n",
+        ),
+        (
+            "b := bag (4), if d > 0 ( free b ), 2",
+            "b := bag (4), if (d > 0) ( free b ), 2",
+            "{f(i64 2)} {f(i64 0)}",
+            "freed 4\nfreed 4\n2 2\n",
+        ),
+        (
+            "b := bag (4), if d > 0 ( c := move b ), 2",
+            "b := bag (4), if (d > 0) ( c := move b ), 2",
+            "{f(i64 2)} {f(i64 0)}",
+            "freed 4\nfreed 4\n2 2\n",
+        ),
+        (
+            "if d > 0 ( 1 ) else if d < 0 ( 3 ) else ( 2 )",
+            "if (d > 0) ( 1 ) else if (d < 0) ( 3 ) else ( 2 )",
+            "{f(i64 2)} {f(i64 0)} {f(i64 -1)}",
+            "1 2 3\n",
+        ),
+        ("return d + 1", "return (d + 1)", "{f(i64 2)}", "3\n"),
+        ("if d ( 1 ) else ( 2 )", "if (d) ( 1 ) else ( 2 )", "{f(true)}", "1\n"),
+    ] {
+        for body in [bare, bracketed] {
+            let src = program(body, &format!("print «{calls}»"));
+            assert_eq!(run_line(&src), (Some(0), want.into(), String::new()), "{src}");
+        }
+    }
+    for (bare, bracketed, tail, refusal) in [
+        (
+            "if d > 0 ( return 1 ), 2",
+            "if (d > 0) ( return 1 ), 2",
+            "f.compile(), f(i64 2)",
+            "compile() failed: a line of this function is parsed only when it runs",
+        ),
+        ("if d ( 1 ) else ( 2 )", "if (d) ( 1 ) else ( 2 )", "f(i64)", "these types do not match"),
+    ] {
+        for body in [bare, bracketed] {
+            let src = program(body, tail);
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(refusal), "{src}: stderr: {stderr}");
+        }
+    }
+}
+
+/// A word kept before a part held alone that needs that part's type waits in its turn, and its
+/// line reads the part again from its text when it runs, bare as in a bracket (›A type known only
+/// when the program runs still works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_word_that_waits_over_a_part_held_alone_reads_that_part_again_when_its_line_runs() {
+    for arm in
+        ["found := type tape[1].dyads[0].rhs.type", "found := (type tape[1].dyads[0].rhs.type)"]
+    {
+        let src = format!(
+            "mk := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+             if tape[1].type == scope ( {arm}, print «{{found == i64}}» ), tape[0] = i32, \
+             tape.is_constructed[0] = true, tape.remove(1) ) ), x := mk ( a := pub i64 ? ), 0"
+        );
+        assert_eq!(run_line(&src), (Some(0), "true\n0\n".into(), String::new()), "{src}");
+    }
 }
 
 #[test]
@@ -17608,12 +17688,22 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
         assert_eq!(code, Some(1), "{src}");
         assert!(stderr.contains("`a` is dead here"), "{src}: stderr: {stderr}");
     }
-    // The part of a line parsed when it runs holds no `move`.
+    // The part of a line parsed when it runs holds no `move`, and the refusal names the line before
+    // that does it.
     let src = "f := fn (t := type ?) -> i32! ( a := try alloc 1 of i32 5, x := t (move a)@, 1 ), \
                try f(i32)";
     let (code, stdout, stderr) = run_line(src);
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
-    assert!(stderr.contains("such a line cannot hold `move` yet"), "{src}: stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "cannot hold `move`: a `return`, `free` or `move` is checked where it is written; a \
+             `move` can be written on a line before, as `m := move c, z := t ( m )`"
+        ),
+        "{src}: stderr: {stderr}"
+    );
+    let src = "f := fn (t := type ?) -> i32! ( a := try alloc 1 of i32 5, m := move a, \
+               x := t (m)@, x ), print «{try f(i32)}»";
+    assert_eq!(run_line(src), (Some(0), "5\n".into(), String::new()), "{src}");
 }
 
 /// Where the pass runs the line, a node that gives a type runs where it is built, whatever its
