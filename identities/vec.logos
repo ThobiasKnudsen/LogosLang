@@ -1,0 +1,133 @@
+# The growing array, `vec i32`, written as identities/array.logos is until the two merge into one
+# definition: before a `[…]`, `vec` builds a node whose run makes a new value each time it runs, and
+# `append` grows a value (›`vec T` is the growing array, a type of its own beside `array`, which
+# never grows; the two merge into one definition once `macro` and `inline` are built‹ [[R401]]).
+
+error.index_out_of_range := «an index lies outside its vec»,
+error.index_type := «an index is of a type that could lie outside its vec»,
+error.not_a_type := «what stands after `vec` is no type»,
+error.not_a_list := «a vec's list is not written in square brackets»,
+error.element_type := «an element does not fit its vec's element type»,
+
+vec := pub type (
+    # The parse asks through a call, so the branch it guards is built where it is written: stand-in for #456.
+    bytes_of := static fn (t := type ?) -> u64 ( t.size_bytes ),
+
+    elements := square_brackets ?,
+    output_type := type ?,
+
+    run := static pub fn () -> output_type (
+        v := mut output_type ?,
+        # `ptr` owns the block and reads it only; `w`, a plain pointer into it, writes it. The block
+        # is read out of the `@T!` `alloc` gives: stand-in for #159.
+        p := (alloc elements.dyads.size of mut v.element_type ?).value,
+        w := p + 0,
+        v.ptr = move p,
+        v.capacity = elements.dyads.size,
+        # size counts only written elements, so a failed `=` leaves free nothing unwritten to walk.
+        for i in 0..elements.dyads.size (
+            (w + i)@ = elements.dyads[i],
+            v.size = i + 1
+        ),
+        move v
+    ),
+
+    # Above application, so it takes its element type before anything else reads it.
+    parse_rank := static pub fn.parse_rank,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        # Nothing to its right, or a type with no instance bytes: `vec` touches nothing and stands as
+        # its own value.
+        if tape[1] == ? (
+            tape.is_constructed[0] = true
+        ) else if (tape[1].type != void) (
+            if (tape[1].type == scope) ( if (tape[1].dyads.size == 1) ( tape[1] = tape[1].dyads[0] ) ),
+            if (tape[1].type != type)
+                error.not_a_type «id after vec is not a type»,
+            t := type tape[1],
+            if bytes_of(t) != 0 (
+                place := type_mint.step(type_mint.step(0, vec), t),
+                mint := mut type type_mint.kept(place),
+                if mint == ? (
+                    mint = type (
+                        element_type := pub static type t,
+                        ptr := pub mut own @element_type ?,
+                        size := pub mut u64 0,
+                        capacity := pub mut u64 0,
+
+                        free := static pub fn () -> void (
+                            for i in 0..size ( free (ptr + i)@ ),
+                            free ptr
+                        ),
+
+                        at := pub static fn (index := u64 ?) -> element_type (
+                            if index >= size error.index_out_of_range «the index is at or past the vec's size»,
+                            (ptr + index)@
+                        ),
+                        at_signed := static fn (index := i64 ?) -> element_type (
+                            if index < 0 or u64 lossy (index) >= size
+                                error.index_out_of_range «the index is negative or at or past the vec's size»,
+                            (ptr + index)@
+                        ),
+
+                        # A full block moves its elements to one twice as big, which frees the old
+                        # block without running their `free`.
+                        append := pub static fn (x := element_type ?) -> void (
+                            if size == capacity (
+                                room := if capacity == 0 ( u64 4 ) else ( capacity * 2 ),
+                                # stand-in for #159
+                                p := (alloc room of mut element_type ?).value,
+                                w := p + 0,
+                                for i in 0..size ( (w + i)@ = move (ptr + i)@ ),
+                                ptr = move p,
+                                capacity = room
+                            ),
+                            # The slot past `size` holds no element yet, so this builds one.
+                            (ptr + size)@ = x,
+                            size = size + 1
+                        ),
+
+                        associativity := static pub left,
+                        parse := static pub fn (tape := parsing_tape) -> void! (
+                            if (tape[0].type != type and tape[1].type == square_brackets) (
+                                # A signed index goes to `at_signed`, whose bounds check refuses a negative value.
+                                if (tape[1].dyads[0].gives ⊆ tape[0].size.type) (
+                                    tape[0] = tape[0].at(tape[1].dyads[0])
+                                ) else (
+                                    if (tape[1].dyads[0].type == rational_number)
+                                        error.index_type «the index type is not within the size type, so the index could lie outside the vec»,
+                                    if (not tape[1].dyads[0].gives ⊆ i64)
+                                        error.index_type «the index is not an integer»,
+                                    tape[0] = tape[0].at_signed(tape[1].dyads[0])
+                                ),
+                                tape.remove(1)
+                            ),
+                            tape.is_constructed[0] = true
+                        )
+                    ),
+                    type_mint.keep(place, mint)
+                ),
+                if (tape[2].type == scope)
+                    error.not_a_list «the list is written in square brackets, `vec i32 [1, 2]`, not `vec i32 (1, 2)`»,
+                # Right of another `vec` this one is the element type, and the list is the outer one's.
+                if (tape[2].type == square_brackets and tape[-1] != vec) (
+                    for i in 0..tape[2].dyads.size (
+                        if (tape[2].dyads[i].type != square_brackets and tape[2].dyads[i].type != scope) (
+                            if not (tape[2].dyads[i].gives ⊆ t)
+                                error.element_type «an element does not fit the element type»
+                        )
+                    ),
+                    tape[0].type = vec,
+                    tape[0].elements = tape[2],
+                    tape[0].output_type = mint,
+                    tape.is_constructed[0] = true,
+                    tape.remove(2),
+                    tape.remove(1)
+                ) else (
+                    tape[0] = mint,
+                    tape.remove(1)
+                )
+            )
+        )
+    )
+)

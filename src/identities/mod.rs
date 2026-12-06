@@ -702,6 +702,7 @@ impl Core {
         core.type_mint = type_mint::load(store, trie, &mut core);
         type_mint::keep_early(store, &core);
         core.error = error::load(store, trie, &mut core);
+        carried::read(store, trie, &mut core, &carried::VEC);
         membership::load(store, trie, &mut core);
         core.written = written::load(store, trie, &mut core);
         core

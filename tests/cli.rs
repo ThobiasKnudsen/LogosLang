@@ -23219,3 +23219,38 @@ fn a_bracket_a_parse_takes_off_the_tape_runs_only_where_its_node_keeps_it() {
         ("f := fn () -> i32 ( x := ( ?, i32 5 ) * 2, x )", "`*` takes numbers"),
     ]);
 }
+
+// `vec`, identities/vec.logos, carried at start.
+
+/// `vec T` grows: `append` writes the cell past `size` into a `vec i32` whose elements are read
+/// only, and a full block moves to one twice as big, on both tiers (›`vec T` is the growing array,
+/// a type of its own beside `array`, which never grows; the two merge into one definition once
+/// `macro` and `inline` are built‹ [[R401]]).
+#[test]
+fn a_vec_appends_and_grows_with_no_import() {
+    let grown = "f := fn (n := i32 ?) -> u64 ( v := mut vec i32 [1, 2], for k in 0..n ( \
+                 v.append(k * 10) ), v.capacity * 100 + v.size ), ";
+    assert_runs(&[
+        ("v := mut vec i32 [1, 2], v.append(i32 3), print «{v.size} {v.capacity}»".into(), "3 4\n"),
+        (format!("{grown}print «{{f(7)}} {{f(2)}} {{f(0)}}»"), "1609 404 202\n"),
+        (format!("{grown}f.compile(), print «{{f(7)}} {{f(2)}} {{f(0)}}»"), "1609 404 202\n"),
+        (
+            "v := mut vec i32 [], v.append(i32 4), v.append(i32 5), print «{v[1]} {v.capacity}»"
+                .into(),
+            "5 4\n",
+        ),
+        (
+            "v := mut vec (vec i32) [], v.append(vec i32 [1]), v.append(vec i32 [2, 3]), \
+             print «{v.size} {v[1].size} {v[1][1]}»"
+                .into(),
+            "2 2 3\n",
+        ),
+        ("print «{(type vec i32).size_bytes} {(type array i32).size_bytes}»".into(), "24 16\n"),
+    ]);
+    assert_refused(&[
+        ("v := vec i32 [1, 2], v.append(i32 3)", "`v` is not `mut`"),
+        ("v := mut vec i32 [1, 2], print «{v[2]}»", "the index is at or past the vec's size"),
+        ("v := vec i32 (1, 2)", "the list is written in square brackets"),
+        ("v := vec u8 [1, 300]", "an element does not fit the element type"),
+    ]);
+}
