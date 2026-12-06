@@ -4764,7 +4764,9 @@ fn a_pointer_lands_where_it_drops_a_gate_and_never_where_it_gains_one() {
 /// ›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a
 /// pointer gates the pointer itself‹ [[R382]]: «A read-only pointer to a writable value is a
 /// conversion of the pointer's type, `s := @i32 &a`»; a conversion gains no gate, and `==` tells
-/// `@ mut i32` from `@i32`.
+/// `@ mut i32` from `@i32`, while `.type` sees through the marks under the pointer (›`.` reads a
+/// value's fields and its type with every mark seen through; `:` follows the graph one step at a
+/// time‹ [[R279]]).
 #[test]
 fn a_written_pointer_conversion_drops_a_gate_and_never_gains_one() {
     let a = "a := mut i32 5, ";
@@ -4784,8 +4786,8 @@ fn a_written_pointer_conversion_drops_a_gate_and_never_gains_one() {
     assert_eq!(script_parse_err("b := i32 5, p := @ mut i32 &b"), ParseError::TypeMismatch);
     assert_eq!(script_parse_err("x := f64 2.5, p := @i32 &x"), ParseError::TypeMismatch);
     let q = "q := mut &a, if ";
-    assert_eq!(run_script(&format!("{a}{q}(q.type == (@ mut i32)) (1) else (0)")), 1);
-    assert_eq!(run_script(&format!("{a}{q}(q.type == (@i32)) (1) else (0)")), 0);
+    assert_eq!(run_script(&format!("{a}{q}(q.type == (@ mut i32)) (1) else (0)")), 0);
+    assert_eq!(run_script(&format!("{a}{q}(q.type == (@i32)) (1) else (0)")), 1);
     assert_eq!(run_script("if ((@ mut i32) == (@i32)) (1) else (0)"), 0);
 }
 

@@ -782,44 +782,20 @@ impl<'a> Parser<'a> {
             let source = self.cx.source;
             let name = &source[nstart..nstart + nlen];
             if let Some(which) = TypeRead::of_member(name) {
-                use crate::identities::gate;
-                let t = 'read: {
-                    // A value a gate word gave stands with its gate node for its type word, which
-                    // reducing it to its operand hops: `(mut i32 5).type` is `mut i32`.
-                    // SAFETY: a cell holds null or a dyad from the store.
-                    let gated = unsafe { gate::is_value(left.read_node(self.types)) };
-                    if which == TypeRead::Own && left.constructed && gated {
-                        break 'read dyad::ty(left.read_node(self.types));
-                    }
-                    // A name's type is read with its relation node, a field's too: with `x := mut
-                    // i32 5`, `x.type` is `mut i32` (›`x.type` reads the type word of the node a
-                    // name or an expression stands for‹ [[R279]], ›A type's attributes are one
-                    // relation node, its type: `x := mut i32 5`; the binding holds none‹
-                    // [[R381]]). What a name gives is its value, not its place.
-                    let named = match left.target.1 {
-                        field if field.is_null() => self.cx.member_root,
-                        field => field,
-                    };
-                    let t = self.type_read(lhs, which)?;
-                    if which == TypeRead::Gives || named.is_null() {
-                        break 'read t;
-                    }
-                    // Only the name's own type is gated by it: a `dyad` place's `.type` is the
-                    // type of the node it holds, which the place's gates do not reach.
-                    let word = gate::word_of_name(self.types, named);
-                    let (own, gates) = gate::parts(word);
-                    if own == t {
-                        gate::gated(self.rt.store, self.types, gates, t)
-                    } else {
-                        t
-                    }
-                };
                 if which == TypeRead::Gives {
-                    return Ok((t, 0));
+                    return Ok((self.type_read(lhs, which)?, 0));
                 }
-                // Where a value lies is its holder's layout, not its type: stand-in for #642.
-                let types = self.types;
-                return Ok((gate::stripped(self.rt.store, types, t, &[types.offset]), 0));
+                // A value a gate word gave stands with its relation node for its type word, which
+                // reducing it to its operand hops: `(mut i32 5).type` is `i32`, as `x.type` is.
+                let node = left.read_node(self.types);
+                // SAFETY: a cell holds null or a dyad from the store.
+                let t = if left.constructed && unsafe { crate::identities::gate::is_value(node) } {
+                    dyad::ty(node)
+                } else {
+                    self.type_read(lhs, which)?
+                };
+                let seen = crate::identities::read::seen_through(self.rt.store, self.types, t);
+                return Ok((seen, 0));
             }
             // A member the read of a tape node answers where it is written; any other one the
             // caller read through to the node the tape holds ([`Self::held_tape_node`]).
@@ -2097,12 +2073,14 @@ impl<'a> Parser<'a> {
         (!node.is_null()).then_some(node)
     }
 
-    /// `.type`, read on every value (DESIGN ›`x.type` reads the type word of the node a name or
-    /// an expression stands for‹): a tape cell's when the constructor runs, a field's declared
-    /// type through `tape[0]`, a node reached by path or an operator expression its own type word,
-    /// a view the viewed node's, a name its own and a call the type it returns. `.gives` is read
-    /// on every value the same way, as the type the node gives when it runs (›`.gives` reads the
-    /// type a node gives when it runs, on any node; `.type` stays the node's own type‹ [[R387]]).
+    /// `.type`, read on every value (›`.` reads a value's fields and its type with every mark seen
+    /// through; `:` follows the graph one step at a time‹ [[R279]]), its marks still on it, which
+    /// [`crate::identities::read::seen_through`] then sees through: a tape cell's when the
+    /// constructor runs, a field's declared type through `tape[0]`, a node reached by path or an
+    /// operator expression its own type word, a view the viewed node's, a name its own and a call
+    /// the type it returns. `.gives` is read on every value the same way, as the type the node
+    /// gives when it runs (›`.gives` reads the type a node gives when it runs, on any node; `.type`
+    /// stays the node's own type‹ [[R387]]).
     ///
     /// # Safety
     /// `lhs` must be a reduced dyad from the store.
