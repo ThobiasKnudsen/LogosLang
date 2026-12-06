@@ -56,7 +56,8 @@ impl<'a> Parser<'a> {
 
     /// A write into a place a path reaches from a dereference, `p@ = …` or `p@.f.g = …`, is
     /// granted by what the pointer points at, as each field after it grants its own step
-    /// (›An access along a path needs every gate on the path to grant it‹ [[R122]]).
+    /// (›An access along a path needs every gate on the path to grant it‹ [[R122]]), but for the
+    /// first write of the cell past a type's last element ([`Self::is_slot_past_size`]).
     ///
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
@@ -68,7 +69,8 @@ impl<'a> Parser<'a> {
             if dyad::ty(at) == types.deref_ {
                 let into_result = crate::identities::union::member_of_place(types, at)
                     .is_some_and(|place| self.is_result_place(place));
-                if into_result || pointer::writes_through(types, at) {
+                let first_write = at == node && self.is_slot_past_size(at);
+                if into_result || first_write || pointer::writes_through(types, at) {
                     return Ok(());
                 }
                 return Err(ParseError::PointeeNotMutable);

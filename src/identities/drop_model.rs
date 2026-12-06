@@ -2950,11 +2950,11 @@ mod tests {
         assert_eq!(run(&format!("{forgetful}b := bag (), 1")), (1, 1));
     }
 
-    /// A value laid out as an array's, whose `ptr` writes its elements, as an `array i32`'s
-    /// does not, so `append` runs on it; `rows (…)` makes one as `array i32 […]` does.
+    /// A value laid out as a `vec`'s, whose elements are read only, so `append` writes only the
+    /// cell past them; `rows (…)` makes one as `vec i32 […]` does.
     const ROW: &str = "row := type ( \
             element_type := pub static type i32, \
-            ptr := pub mut own @ mut element_type ?, \
+            ptr := pub mut own @element_type ?, \
             size := pub mut u64 0, \
             capacity := pub mut u64 0, \
             free := static pub fn () -> void ( for i in 0..size ( free (ptr + i)@ ), free ptr ), \
@@ -3085,6 +3085,45 @@ mod tests {
                  drop1 := pub static fn () -> void ( free ptr@ ) ), 0"
             ),
             ParseError::EndThroughBorrow
+        );
+    }
+
+    /// A `dyad` cell holds a node and owns nothing, so what moves out of it is that node, which
+    /// another cell takes: `append` over `dyad` elements is read.
+    #[test]
+    fn a_dyad_cell_takes_the_node_moved_out_of_another() {
+        let nodes = ROW
+            .replace("element_type := pub static type i32", "element_type := pub static type dyad");
+        assert_eq!(run(&format!("{nodes}0")), (0, 0));
+        // A value made where it is moved still has an end, which a cell does not take.
+        assert_eq!(
+            parse_err("p := (alloc 2 of mut dyad ?).value, d := dyad (i32 5), p@ = move d, 0"),
+            ParseError::DyadTakesNode
+        );
+    }
+
+    #[test]
+    fn only_the_cell_past_size_is_written_without_mut_and_only_by_the_type_s_own_code() {
+        let with = |put: &str| ROW.replace("(ptr + size)@ = x", put);
+        // `append`'s own write runs on read-only elements; `row`'s test above runs it.
+        assert_eq!(run(&format!("{ROW}v := mut rows (1, 2), v.append(i32 3), v.at(2)")), (3, 0));
+        for put in [
+            "(ptr + 0)@ = x",
+            "(ptr + capacity)@ = x",
+            "(ptr + 1 + size)@ = x",
+            "(ptr + (size + 0))@ = x",
+            "(ptr - size)@ = x",
+        ] {
+            assert_eq!(
+                parse_err(&format!("{}0", with(put))),
+                ParseError::PointeeNotMutable,
+                "{put}"
+            );
+        }
+        // Outside the type's own code the same cell is refused.
+        assert_eq!(
+            parse_err(&format!("{ROW}v := mut rows (1, 2), (v.ptr + v.size)@ = i32 3, 0")),
+            ParseError::PointeeNotMutable
         );
     }
 

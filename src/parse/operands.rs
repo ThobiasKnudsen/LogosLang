@@ -1681,6 +1681,31 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether `place` is `(ptr + size)@`, the cell just past the last element of the block of
+    /// [`Self::own_block_field`], where `size` is the value's own field of that spelling: a write
+    /// there fills it for the first time (›`vec T` is the growing array, a type of its own beside
+    /// `array`, which never grows; the two merge into one definition once `macro` and `inline`
+    /// are built‹ [[R401]]).
+    pub(crate) fn is_slot_past_size(&self, place: DyadPtr) -> bool {
+        use crate::identities::{binary::step_parts, pointer, this};
+        let (Some(def), Some(_)) = (self.about_value(), self.own_block_field(place)) else {
+            return false;
+        };
+        let types = self.types;
+        // SAFETY: `place` is a dereference of the store, its pointer and the step's parts too.
+        unsafe {
+            let Some((base, k)) = step_parts(types, pointer::deref_parts(place).0) else {
+                return false;
+            };
+            let direct =
+                this::field_step(types, base).is_some_and(|(into, _)| into == def.this_param);
+            direct
+                && this::field_step(types, k).is_some_and(|(into, field)| {
+                    into == def.this_param && !field.is_null() && Binding::spelling(field) == "size"
+                })
+        }
+    }
+
     /// A move at `at` out of the block `field` holds, which the `static` function being read must
     /// give up after it by writing `field` ([`Self::note_receiver_write`]).
     pub(crate) fn note_block_move(&mut self, field: DyadPtr, at: usize) {

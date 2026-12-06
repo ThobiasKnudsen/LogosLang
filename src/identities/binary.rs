@@ -451,6 +451,30 @@ pub(crate) unsafe fn step_base(types: &Core, node: DyadPtr) -> DyadPtr {
     node
 }
 
+/// The pointer and the index of the one step `p + k` that `node` is, `k` as written before
+/// [`pointer_step`] counts it in bytes; `None` for any other node, `p - k` and a literal `k`
+/// among them.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn step_parts(types: &Core, node: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
+    let node = types.through(node);
+    let operands = |n: DyadPtr| dyad::value(n) as *const DyadPtr;
+    let is_op = |n: DyadPtr, op: DyadPtr| mint::origin(dyad::ty(n)) == op;
+    if !is_op(node, types.plus)
+        || !super::numtype::is_pointer_type(super::read::output_type(types, node))
+    {
+        return None;
+    }
+    let (pointer, bytes) = (*operands(node), *operands(node).add(1));
+    if !is_op(bytes, types.times) {
+        return None;
+    }
+    let k = *operands(bytes);
+    let k = if is_op(k, types.convert) { *operands(k) } else { k };
+    Some((pointer, k))
+}
+
 /// When either side is a rational value, the other must be one too or a literal; a
 /// concrete number beside a rational is the mismatch. `false` when neither side is one.
 ///
