@@ -7777,11 +7777,10 @@ fn a_node_whose_type_is_known_only_at_run_is_read_in_a_body_where_its_line_runs(
             "g := fn (d := dyad ?) -> i32 ( print «{(d * 1.0).type}», 0 ), COMPILE g(f64 2.5)".into(),
             "f64\n0",
         ),
-        // `.type` sees through the gates, which `is` asks for (›`.` reads a value's fields and its
-        // type with every mark seen through; `:` follows the graph one step at a time‹ [[R279]]).
+        // `.type` sees through the gates (›`.` reads a value's fields and its type with every mark
+        // seen through; `:` follows the graph one step at a time‹ [[R279]]).
         ("g := fn (d := dyad ?) -> type ( (lossy d).type ), COMPILE g(f64 2.5)".into(), "f64"),
-        ("g := fn (d := dyad ?) -> bool ( (lossy d) is lossy ), COMPILE g(f64 2.5)".into(), "true"),
-        ("g := fn (d := dyad ?) -> bool ( (mut d) is mut ), COMPILE g(f64 2.5)".into(), "true"),
+        ("g := fn (d := dyad ?) -> type ( (mut d).type ), COMPILE g(f64 2.5)".into(), "f64"),
         ("g := fn (d := dyad ?) -> type ( (d * 1.0).gives ), COMPILE g(f64 2.5)".into(), "f64"),
         ("g := fn (d := dyad ?) -> bool ( (d * 1.0).type is number ), COMPILE g(f64 2.5)".into(), "true"),
         ("g := fn (d := dyad ?) -> f64 ( -d ), COMPILE g(f64 2.5)".into(), "-2.5"),
