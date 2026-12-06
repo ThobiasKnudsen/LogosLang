@@ -249,6 +249,7 @@ impl<'a> Parser<'a> {
                     let opener = self.is_opener(id);
                     if opener && !lazy && !self.reads_element(tape) {
                         self.skip_bracket(id)?;
+                        self.skip_return_and_body()?;
                         tape.at_mut(0).expect("pushed above").held = Some(self.cx.pos);
                     } else {
                         if opener {
@@ -836,8 +837,13 @@ impl<'a> Parser<'a> {
         if cell.constructed {
             let instance = same && self.is_awake_instance(built_as);
             if same && !instance {
-                // The flag set on the untouched cell: the identity stands as
-                // its own value.
+                // The flag set on the untouched cell: the identity stands as its own value, and a
+                // `?` it left to its right makes its place (›`array` is a chooser‹ [[R223]]).
+                if let Some(right) = tape.at(1).copied().filter(|c| c.constructed) {
+                    let d = self.operand_dyad(cell)?;
+                    let t = self.type_known_now(d)?;
+                    self.takes_unknown(tape, &right, t)?;
+                }
                 return Ok(());
             }
             // A Logos-written constructor placed its node, or an instance's
@@ -962,6 +968,11 @@ impl<'a> Parser<'a> {
         let frontier = std::mem::replace(&mut self.cx.pos, cell.end());
         self.cut_at(tape, cell.start)?;
         self.run_ctor(construct, id, tape, false)?;
+        // A `-> T ( … )` held with the bracket is a function's, which only its `fn` reads.
+        if Some(self.cx.pos) != cell.held {
+            self.skip_whitespace();
+            return Err(ParseError::Trailing);
+        }
         self.ended_after(tape, cell.start)?;
         self.cx.pos = frontier;
         tape.restore(center);

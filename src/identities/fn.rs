@@ -25,23 +25,35 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     cx.placings.insert(cx.fn_type, super::place::whole);
     // The pending `:=` binding is claimed so a self-call in the body
     // resolves the published signature.
+    // `fn` is a word of the one rank whose literal is its own: the parameters' `( … )` held with
+    // the `-> T ( … )` after it (›Every identity has a `parse_rank`, and `(` works in two steps‹
+    // [[R259]]); with nothing it takes to its right it stands as itself.
     cx.metas.insert(cx.fn_type, |p, id, tape| {
-        if !p.finds_right_side(tape) {
-            return Ok(crate::parse::Constructed::Decline);
-        }
+        let Some(literal) = p.own_bracket(tape) else {
+            return match p.type_operand(tape, 1)? {
+                Some(other) if p.takes_unknown(tape, &other, id)? => {
+                    Ok(crate::parse::Constructed::Placed)
+                }
+                Some(other) => Err(p.fail_at(other.start, crate::parse::ParseError::ExpectedOpen)),
+                None => Ok(crate::parse::Constructed::Decline),
+            };
+        };
         // Claimed only when the literal is the whole value, the gate words that gate it aside;
         // elsewhere suppressed around the parse so a deeper literal can still claim it.
-        let node = if p.opens_value(tape) {
-            let binding = p.take_pending_binding();
-            // SAFETY: `binding` is null or the binding `:=` handed over.
-            unsafe { p.parse_fn(id, binding) }?
-        } else {
-            let suppressed = p.take_pending_binding();
-            // SAFETY: a null `binding` publishes nothing.
-            let node = unsafe { p.parse_fn(id, std::ptr::null_mut()) };
-            p.restore_pending_binding(suppressed);
-            node?
-        };
+        let claims = p.opens_value(tape);
+        let node = p.read_own_bracket(tape, literal, |p| {
+            if claims {
+                let binding = p.take_pending_binding();
+                // SAFETY: `binding` is null or the binding `:=` handed over.
+                unsafe { p.parse_fn(id, binding) }
+            } else {
+                let suppressed = p.take_pending_binding();
+                // SAFETY: a null `binding` publishes nothing.
+                let node = unsafe { p.parse_fn(id, std::ptr::null_mut()) };
+                p.restore_pending_binding(suppressed);
+                node
+            }
+        })?;
         tape.place(node);
         Ok(crate::parse::Constructed::Placed)
     });
@@ -53,8 +65,8 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
-        meta::prec::READER,
-        Assoc::Left,
+        meta::prec::ONE_RANK,
+        Assoc::Right,
         &crate::parse::FN_FIELDS,
     );
     // SAFETY: `fn_type` was allocated by [`register`] and nothing has read its value slot.
