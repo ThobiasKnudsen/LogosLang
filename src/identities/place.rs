@@ -52,7 +52,7 @@ pub(crate) unsafe fn build(
     if !value.is_null() && dyad::ty(value) == types.waiting.line {
         return Err(crate::parse::ParseError::WaitsForRun(None));
     }
-    let output = super::pointer::at_dyad(store, types);
+    let output = super::pointer::at_dyad(store, types).map_err(crate::parse::ParseError::Run)?;
     Ok(store.alloc_words(types.place.place, &[value, types.place.place_leaf, output]))
 }
 
@@ -151,7 +151,7 @@ pub(crate) unsafe fn operands(
             Placed::New(new)
                 if layout == Layout::Call && super::tape::bracket_kind(types, new).is_some() =>
             {
-                super::tape::build_bracket_arg(rt.store(), types, new)
+                super::tape::build_bracket_arg(rt.store(), types, new)?
             }
             Placed::New(new) => new,
         };
@@ -247,7 +247,7 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
             store.alloc_blob(ty, std::slice::from_raw_parts(bits as usize as *const u8, width))
         }
         Read::Container(t) if t == types.type_ || at == At::Whole => bits as usize as DyadPtr,
-        _ => super::tape::node_operand(rt, bits as usize as DyadPtr),
+        _ => super::tape::node_operand(rt, bits as usize as DyadPtr)?,
     }))
 }
 

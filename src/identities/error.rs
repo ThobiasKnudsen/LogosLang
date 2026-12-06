@@ -226,7 +226,8 @@ pub(super) fn native(store: &mut Store, core: &Core) -> ErrorIds {
     let record = meta::record_layout(store, scope, none, none, extent, scope, rank, assoc, parse);
     let block = store.alloc_head(core.type_, record);
     // SAFETY: `block` is the type node just made.
-    let value = unsafe { super::pointer::make_pointer_type(store, core, block) };
+    let value = unsafe { super::pointer::make_pointer_type(store, core, block) }
+        .expect("a type minted before `type_mint` stands is noted, and noting cannot fail");
     ErrorIds { value, native: value, ..core.error }
 }
 
