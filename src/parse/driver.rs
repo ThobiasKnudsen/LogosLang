@@ -826,7 +826,9 @@ impl<'a> Parser<'a> {
             if same && !instance {
                 // The flag set on the untouched cell: the identity stands as its own value, and a
                 // `?` it left to its right makes its place (›`array` is a chooser‹ [[R223]]).
-                if let Some(right) = tape.at(1).copied().filter(|c| c.constructed) {
+                let unknown =
+                    tape.at(1).copied().filter(|c| c.constructed && self.is_bare_unknown(c));
+                if let Some(right) = unknown {
                     let d = self.operand_dyad(cell)?;
                     let t = self.type_known_now(d)?;
                     self.takes_unknown(tape, &right, t)?;
