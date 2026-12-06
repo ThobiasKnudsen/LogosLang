@@ -884,6 +884,50 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// After a `( … )` held unbuilt, the `-> T ( … )` that continues it, read past and built by
+    /// nothing: a function's return type and body, which its `fn` takes with its parameters. A
+    /// return type takes no bracket, so the body is the first `(` after a lexeme of it, one
+    /// standing first being part of it (›Inside a right-side read, a `(` after a node that is not
+    /// yet an operand belongs to that node‹ [[R268]]). With no arrow, or no body before the
+    /// segment ends, the cursor stays where it stood.
+    pub(super) fn skip_return_and_body(&mut self) -> Result<(), ParseError> {
+        let after = self.cx.pos;
+        self.skip_whitespace();
+        let at = self.cx.pos;
+        let arrow = (at < self.cx.source.len())
+            .then(|| self.token_at(at, true).ok())
+            .flatten()
+            .filter(|r| r.identity == self.types.arrow_);
+        let Some(arrow) = arrow else {
+            self.cx.pos = after;
+            return Ok(());
+        };
+        self.cx.pos += arrow.matched;
+        let mut typed = false;
+        loop {
+            self.skip_whitespace();
+            let at = self.cx.pos;
+            if at >= self.cx.source.len() {
+                break;
+            }
+            let r = self.token_at(at, true)?;
+            if r.identity == self.types.sep_ || self.is_closer(r.identity) {
+                break;
+            }
+            self.cx.pos += r.matched;
+            if r.identity == self.types.open_ && typed {
+                self.skip_bracket(r.identity)?;
+                return Ok(());
+            }
+            if self.closer_of(r.identity).is_some() {
+                self.skip_bracket(r.identity)?;
+            }
+            typed = true;
+        }
+        self.cx.pos = after;
+        Ok(())
+    }
+
     pub(super) fn consume_else(&mut self) -> bool {
         self.consume_token(self.types.else_)
     }

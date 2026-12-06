@@ -3602,7 +3602,7 @@ fn a_parse_is_ranked_by_what_it_takes_from_its_right() {
         let apply = meta::prec::APPLY;
         assert_eq!(meta::parse_rank_of(q), apply);
         assert_eq!(meta::parse_rank_of(chooser), meta::parse_rank_of(core.fn_type));
-        assert!(meta::parse_rank_of(chooser) > apply);
+        assert_eq!(meta::parse_rank_of(chooser), meta::prec::ONE_RANK);
     }
 }
 
