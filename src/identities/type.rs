@@ -107,8 +107,7 @@ unsafe fn check_fields(types: &Core, fields: &[(DyadPtr, DyadPtr)]) -> Result<()
 /// A new value of `list_type`, a list of `dyad` as identities/vec.logos builds one, holding
 /// `entries`: its `ptr` a block of their addresses, its `size` and `capacity` their count; `None`
 /// where `list_type` is no such list (›A type keeps its fields as `dynamic_fields` and
-/// `static_fields`, each a `vec dyad` in written order (an `array dyad` until 6 December 2026); no
-/// spelling keys them‹ [[R392]]).
+/// `static_fields`, each a `vec dyad` in written order; no spelling keys them‹ [[R392]]).
 ///
 /// # Safety
 /// `list_type` must be a type node from the store, `entries` nodes from the store.

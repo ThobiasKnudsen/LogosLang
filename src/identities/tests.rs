@@ -819,7 +819,7 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
 /// identities/type.logos, read as the start reads a file, writes `type` in place, whose two lists
 /// are `vec dyad`s, as full as their room: its four fields, and no `static` member but its slots
 /// (›A type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written
-/// order (an `array dyad` until 6 December 2026); no spelling keys them‹ [[R392]]).
+/// order; no spelling keys them‹ [[R392]]).
 #[test]
 fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
     let value = on_work_stack(|| {
