@@ -1685,7 +1685,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The `catch` node over `operand`, of the `T!` whose members `fallible` names, its arm read
-    /// at the cursor.
+    /// at the cursor, after the `(e)` that names the error for it where one is written.
     fn catch_over(
         &mut self,
         operand: DyadPtr,
@@ -1703,7 +1703,14 @@ impl<'a> Parser<'a> {
         let ty = unsafe { hole::type_in(value) };
         self.skip_whitespace();
         let arm_at = self.cx.pos;
-        let (arm, marks) = self.read_arm()?;
+        let named = self.catch_name().map(|name| {
+            // SAFETY: as above.
+            let error = unsafe {
+                union::build_member(self.rt.store, types, read, fallible, err, union::Access::Read)
+            };
+            (name, error)
+        });
+        let (arm, marks) = self.read_arm(named)?;
         let arm = self.land_arm(arm, ty, arm_at)?;
         let access = if kept { union::Access::Take } else { union::Access::Read };
         // SAFETY: as above.
@@ -1713,14 +1720,36 @@ impl<'a> Parser<'a> {
         Ok(catch::build(self.rt.store, types, first, choice, ty))
     }
 
+    /// `(e)` at the cursor with a bracket after it, the name `catch (e) ( … )` gives its error:
+    /// where its spelling lies, with the cursor past it. Anything else is `None`, the cursor where
+    /// it was; a bracket with one name in it and a bracket after it is no expression.
+    fn catch_name(&mut self) -> Option<(usize, usize)> {
+        let at = self.cx.pos;
+        let named = self
+            .consume_token(self.types.open_)
+            .then(|| self.lex_spelling_fresh())
+            .flatten()
+            .filter(|_| self.consume_token(self.types.close_) && self.at_open());
+        if named.is_none() {
+            self.cx.pos = at;
+        }
+        named.map(|(start, len, _)| (start, len))
+    }
+
     /// An arm at the cursor, read as an `if`'s then arm is, with the marks [`Self::if_over`]
-    /// takes for an `if` whose condition is built and whose else arm is not read.
-    fn read_arm(&mut self) -> Result<(DyadPtr, ArmMarks), ParseError> {
+    /// takes for an `if` whose condition is built and whose else arm is not read. A `named` arm,
+    /// a bracket, declares the name in its first line ([`Self::declare_name_next`]).
+    fn read_arm(
+        &mut self,
+        named: Option<((usize, usize), DyadPtr)>,
+    ) -> Result<(DyadPtr, ArmMarks), ParseError> {
         self.cx.runtime_depth += 1;
         let (depth, log_start, returns_start) =
             (self.cx.open.len(), self.cx.ended_log.len(), self.returns_len());
         self.cx.next_passes_out = false;
+        self.cx.name_next = named;
         let arm = self.parse_branch();
+        self.cx.name_next = None;
         self.cx.handed_tail = None;
         self.cx.runtime_depth -= 1;
         let marks = ArmMarks {
@@ -1732,6 +1761,37 @@ impl<'a> Parser<'a> {
             returns_else: self.returns_len(),
         };
         Ok((arm?, marks))
+    }
+
+    /// The first line of the block just opened, where `catch (e)` handed it its name: `e :=` the
+    /// error, closed as any line is.
+    fn declare_name_next(&mut self) -> Result<(), ParseError> {
+        let Some((name, error)) = self.cx.name_next.take() else {
+            return Ok(());
+        };
+        let line = self.borrow_error(name, error)?;
+        // SAFETY: `line` is the declaration just built, a line of the innermost scope.
+        unsafe { self.close_line(line) };
+        Ok(())
+    }
+
+    /// `e := error` in the open scope, `e` spelled at `(start, len)`: `e` names the error, a place
+    /// of the frame that borrows what `error` reads, as a parameter borrows its argument, so no
+    /// copy is made, nothing is held and the `T!` still ends it.
+    fn borrow_error(
+        &mut self,
+        (start, len): (usize, usize),
+        error: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        let (store, types, source) = (&mut *self.rt.store, self.types, self.cx.source);
+        // SAFETY: `error` is the member read just built.
+        let (ty, width) = unsafe { crate::identities::copy_place(store, types, error) }
+            .expect("the error a `T!` holds moves whole into a place");
+        let binding = self.declare_name(&source[start..start + len], ty, start)?;
+        // SAFETY: `binding` was just declared; `ty` is a type node.
+        let place = unsafe { self.place_for(binding, ty, width) };
+        let init = crate::identities::build_init(self.rt.store, types, place, error)?;
+        Ok(crate::identities::declare::build(self.rt.store, types, binding, error, init))
     }
 
     /// `arm`, read at `at`, each node that gives its value landed in `ty`, as a function's result
@@ -2762,11 +2822,14 @@ impl<'a> Parser<'a> {
         };
         self.cx.open.push(open);
         let array_ = self.types.array_;
-        let read = self.read_lines(end).and_then(|tail| match lines {
-            // SAFETY: `scope` is the block just read, still open.
-            Lines::Kept => unsafe { self.close_kept(scope) }.map(Some),
-            _ => self.check_fallible_names_read().map(|()| tail),
-        });
+        let read =
+            self.declare_name_next().and_then(|()| self.read_lines(end)).and_then(
+                |tail| match lines {
+                    // SAFETY: `scope` is the block just read, still open.
+                    Lines::Kept => unsafe { self.close_kept(scope) }.map(Some),
+                    _ => self.check_fallible_names_read().map(|()| tail),
+                },
+            );
         let tail = match read {
             Ok(tail) => tail,
             Err(e) => {
