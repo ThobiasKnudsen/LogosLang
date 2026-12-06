@@ -1705,13 +1705,24 @@ impl<'a> Parser<'a> {
         let ty = unsafe { hole::type_in(value) };
         self.skip_whitespace();
         let arm_at = self.cx.pos;
-        let named = self.catch_name().map(|name| {
-            // SAFETY: as above.
-            let error = unsafe {
-                union::build_member(self.rt.store, types, read, fallible, err, union::Access::Read)
-            };
-            (name, error)
-        });
+        let named = self
+            .catch_name()
+            .map(|name| {
+                // SAFETY: as above.
+                unsafe {
+                    union::build_member(
+                        self.rt.store,
+                        types,
+                        read,
+                        fallible,
+                        err,
+                        union::Access::Read,
+                    )
+                }
+                .map(|error| (name, error))
+            })
+            .transpose()
+            .map_err(ParseError::Run)?;
         let (arm, marks) = self.read_arm(named)?;
         let arm = self.land_arm(arm, ty, arm_at)?;
         let access = if kept { union::Access::Take } else { union::Access::Read };
@@ -1789,6 +1800,7 @@ impl<'a> Parser<'a> {
         let (store, types, source) = (&mut *self.rt.store, self.types, self.cx.source);
         // SAFETY: `error` is the member read just built.
         let (ty, width) = unsafe { crate::identities::copy_place(store, types, error) }
+            .map_err(ParseError::Run)?
             .expect("the error a `T!` holds moves whole into a place");
         let binding = self.declare_name(&source[start..start + len], ty, start)?;
         // SAFETY: `binding` was just declared; `ty` is a type node.

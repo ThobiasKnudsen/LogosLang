@@ -708,8 +708,7 @@ pub(super) unsafe fn early_gates(store: &mut Store, relation: DyadPtr, words: &[
     let instances = words.iter().map(|&word| {
         let make = |store: &mut Store| Ok(Some(store.alloc_leaf(word)));
         type_mint::early(store, word, &[], make)
-            .ok()
-            .flatten()
+            .expect("making an attribute's instance cannot fail")
             .expect("an attribute's instance is made")
     });
     let instances = ordered(instances.collect());
@@ -739,7 +738,9 @@ unsafe fn early_node(
         .map(KeyPart::Node)
         .collect();
     let make = |store: &mut Store| Ok(Some(made(store, relation, x, instances)));
-    type_mint::early(store, relation, &key, make).ok().flatten().expect("a relation node is made")
+    type_mint::early(store, relation, &key, make)
+        .expect("making a relation node cannot fail")
+        .expect("a relation node is made")
 }
 
 /// The word of the name `binding` its relation node stands in: the declared type a field's `?`
