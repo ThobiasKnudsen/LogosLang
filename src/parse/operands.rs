@@ -1262,7 +1262,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `run`, a run the pass makes of `node` before the line the scope open at `depth` is
-    /// parsing runs: an early part of it, a `static` value or an `immediate` operand (›The pass
+    /// parsing runs: an early part of it or a `static` value (›The pass
     /// runs only as far as it must, in order, and never twice‹ [[R288]]). The value of each node
     /// of `plan` that runs, but for what `node`'s own value passes through (each member's, where
     /// `node` is a group), is the line's, which holds it to its end, last made first, as if the
@@ -1783,7 +1783,7 @@ impl<'a> Parser<'a> {
         self.imports.is_file_name(self.types, binding) && self.cx.scopes.in_barrier()
     }
 
-    /// A value made once (`static`, `immediate`) runs at parse, where a name of the
+    /// A value made once (`static`) runs at parse, where a name of the
     /// loop or branch around it has no value yet.
     pub(super) fn check_made(&self, binding: DyadPtr) -> Result<(), ParseError> {
         // A bare field of the body's value has no binding.

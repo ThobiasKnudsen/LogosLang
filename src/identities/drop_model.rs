@@ -1744,7 +1744,7 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
 /// the same on every path that hands one on: an `if` whose arms make a value in one and borrow
 /// one in another is refused, since who owns it would show only when it runs. `None` where no
 /// path hands on a value with an end, as a copied number; a `return` hands on its operand.
-/// DESIGN ›`move` and `free` are static: the parse marks the name dead‹.
+/// ›`move` and `free` are static: the parse marks the name dead‹ [[R70]].
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -2910,7 +2910,7 @@ mod tests {
         // Held by the call, or by the line where the callee holds nothing: freed once either way.
         for (tail, want) in [
             ("k(try p(), g() + 1)", 8),
-            ("k3(try p(), h(), immediate h())", 7),
+            ("k3(try p(), h(), ( s := static h(), s ))", 7),
             ("x := k(try p(), g() + 1), x", 8),
             ("x := ( free (h()), k(try p(), g() + 1) ), x", 8),
             ("q := fn () -> i32! ( k(try p(), g() + 1) ), (try q()) + (try q())", 16),
