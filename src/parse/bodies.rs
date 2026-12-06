@@ -3153,16 +3153,16 @@ impl<'a> Parser<'a> {
     /// the program is parsed, each of `reads` a type, a literal or the no value a call through a
     /// type works on; a part that reads a parameter or a local waits for the run. A file read as
     /// Logos reads only its address, written as plain text, so it always runs in the pass and asks
-    /// nothing here. `immediate` and a `static` initializer ask for the pass where the parse would
-    /// not need it ([`Self::parse_in_pass`]).
+    /// nothing here. A `static` initializer asks for the pass where the parse would not need it
+    /// ([`Self::parse_in_pass`]).
     pub(super) fn runs_in_pass(&self, reads: &[DyadPtr]) -> bool {
         self.cx.runtime_depth == 0
             // SAFETY: each read is a reduced dyad from the store.
             || reads.iter().all(|&r| unsafe { crate::identities::is_comptime_arg(self.types, r) })
     }
 
-    /// `parse`, a part the author asks the pass to run once where it is written, an `immediate`
-    /// operand or a `static` initializer: every part of it runs in the pass, and a read of a name
+    /// `parse`, a part the author asks the pass to run once where it is written, a `static`
+    /// initializer: every part of it runs in the pass, and a read of a name
     /// that only the run gives a value is refused (`once_at`). It runs before the line it stands
     /// in closes, so the `?`s of its cells are decided once it is read.
     pub(super) fn parse_in_pass<T>(
@@ -3448,61 +3448,6 @@ impl<'a> Parser<'a> {
     unsafe fn held_after_fault(&self, open: &OpenScope, item: &ExitItem) -> bool {
         item.held_at_fault(self.types, open.ran)
             && !open.reached.iter().any(|&n| self.holds(item, n))
-    }
-
-    /// `immediate x` (DESIGN ›`immediate x` runs the expression to its right as soon as
-    /// it is parsed, and stands as its value‹): the operand is read as a `static` value is,
-    /// once at the definition, runs after everything before it, and its value is the cell.
-    pub(crate) fn construct_immediate(
-        &mut self,
-        tape: &mut ParsingTape,
-    ) -> Result<Constructed, ParseError> {
-        let before = self.line_made();
-        let operand = self.parse_in_pass(Self::parse_expression);
-        // SAFETY: the operand was just parsed into this parser's store.
-        let value = unsafe { self.immediate_value(operand?, &before) }?;
-        tape.place(value);
-        Ok(Constructed::Placed)
-    }
-
-    /// What an `immediate` operand stands as: itself when nothing runs, else what the
-    /// graph can hold of its result: a value its type keeps in a machine word, a type or a node.
-    /// Its line holds what else the run made ([`Self::run_held`]); `before` is
-    /// [`Self::line_made`] before the operand was parsed.
-    ///
-    /// # Safety
-    /// `node` must be a reduced dyad this parser built into its store.
-    unsafe fn immediate_value(
-        &mut self,
-        node: DyadPtr,
-        before: &[DyadPtr],
-    ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::numtype::NumType;
-        use crate::identities::read::{output_type, place_layout, read_kind, Dispatch, Read};
-        use crate::identities::{operand_of, Operand};
-        let types = self.types;
-        let kind = read_kind(types, node);
-        let place = types.is_storage(node);
-        if !matches!(kind, Read::Executable(_)) && !place {
-            return Ok(node);
-        }
-        if let Read::Executable(Dispatch::Call(f)) = kind {
-            if self.returns_type(f) {
-                return self.eval_type_call(node);
-            }
-        }
-        let given = output_type(types, node);
-        let (ty, nt) = match (operand_of(types, node), place_layout(types, given)) {
-            (Operand::Literal, _) => (types.i32_, NumType::I32),
-            (_, Some((Read::Scalar(nt), _))) => (given, nt),
-            _ => return Err(ParseError::ImmediateNotHeld),
-        };
-        self.drain()?;
-        let plan = self.take_made_since(before);
-        let depth = self.cx.open.len() - 1;
-        let bits =
-            self.run_held(depth, node, &plan, |p| p.run_on_pass(node).map_err(ParseError::Run))?;
-        Ok(self.rt.store.alloc_blob(ty, &bits.to_ne_bytes()[..nt.bytes()]))
     }
 
     /// The end of the program: the root scope's own run (DESIGN ›The scope's
