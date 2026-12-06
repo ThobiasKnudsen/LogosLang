@@ -139,7 +139,8 @@ unsafe fn convert_to(
     if from == ty {
         return Ok(landed);
     }
-    Ok(super::convert::build_convert(store, types, landed, from, ty))
+    super::convert::build_convert(store, types, landed, from, ty)
+        .map_err(crate::parse::ParseError::Run)
 }
 
 fn address_record(cx: &mut Cx, parse_rank: f64, assoc: Assoc) -> *mut u8 {
@@ -159,7 +160,7 @@ pub(crate) unsafe fn build_addr(
     types: &Core,
     place: DyadPtr,
     held: DyadPtr,
-) -> DyadPtr {
+) -> Result<DyadPtr, RunError> {
     let pointee = super::read::output_type(types, place);
     build_address(store, types, types.addr_, place, held, pointee)
 }
@@ -177,8 +178,8 @@ pub(crate) unsafe fn build_address(
     place: DyadPtr,
     held: DyadPtr,
     pointee: DyadPtr,
-) -> DyadPtr {
-    let pointee = pointed_at(store, types, pointee);
+) -> Result<DyadPtr, RunError> {
+    let pointee = pointed_at(store, types, pointee)?;
     mint::node_of_any(store, types, ty, &[pointee], &[place, held])
 }
 
@@ -189,7 +190,7 @@ pub(crate) unsafe fn build_address(
 ///
 /// # Safety
 /// `t` must be a type node from the store.
-unsafe fn pointed_at(store: &mut Store, types: &Core, t: DyadPtr) -> DyadPtr {
+unsafe fn pointed_at(store: &mut Store, types: &Core, t: DyadPtr) -> Result<DyadPtr, RunError> {
     super::gate::stripped(store, types, t, &[types.offset])
 }
 
@@ -198,12 +199,16 @@ unsafe fn pointed_at(store: &mut Store, types: &Core, t: DyadPtr) -> DyadPtr {
 ///
 /// # Safety
 /// `key` must hold a type node from the store.
-unsafe fn choose_address(store: &mut Store, types: &Core, key: &[DyadPtr]) -> Option<mint::Made> {
+unsafe fn choose_address(
+    store: &mut Store,
+    types: &Core,
+    key: &[DyadPtr],
+) -> Result<Option<mint::Made>, RunError> {
     let &[pointee] = key else {
-        return None;
+        return Ok(None);
     };
-    let output_type = make_pointer_type(store, types, pointee);
-    Some(mint::Made { output_type, op: types.ops.addr_ })
+    let output_type = make_pointer_type(store, types, pointee)?;
+    Ok(Some(mint::Made { output_type, op: types.ops.addr_ }))
 }
 
 /// The place whose address `node` hands out when it runs the address operation, `&x`'s or an
@@ -257,10 +262,10 @@ pub(crate) fn address_value(
     types: &Core,
     pointee: DyadPtr,
     addr: DyadPtr,
-) -> DyadPtr {
+) -> Result<DyadPtr, RunError> {
     // SAFETY: `pointee` is the type node the address was taken of.
-    let ty = unsafe { make_pointer_type(store, types, pointee) };
-    store.alloc_blob(ty, &(addr as usize as u64).to_ne_bytes())
+    let ty = unsafe { make_pointer_type(store, types, pointee) }?;
+    Ok(store.alloc_blob(ty, &(addr as usize as u64).to_ne_bytes()))
 }
 
 /// A node reached by path, or held in a `dyad` place, as a value, which reading runs nothing
@@ -269,7 +274,11 @@ pub(crate) fn address_value(
 ///
 /// # Safety
 /// `node` must be a node from the store.
-pub(crate) unsafe fn reached(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
+pub(crate) unsafe fn reached(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     use super::read::{read_kind, Read};
     let ty = crate::dyad::ty(node);
     let runs = ty != types.binding_
@@ -277,7 +286,7 @@ pub(crate) unsafe fn reached(store: &mut Store, types: &Core, node: DyadPtr) -> 
     if runs {
         address_value(store, types, types.dyad_, node)
     } else {
-        node
+        Ok(node)
     }
 }
 
@@ -286,14 +295,11 @@ pub(crate) unsafe fn reached(store: &mut Store, types: &Core, node: DyadPtr) -> 
 ///
 /// # Safety
 /// `pointee` must be a type node from the store.
-///
-/// # Panics
-/// Where `type_mint`'s own functions fail: a defect of the seed.
 pub(crate) unsafe fn make_pointer_type(
     store: &mut Store,
     types: &Core,
     pointee: DyadPtr,
-) -> DyadPtr {
+) -> Result<DyadPtr, RunError> {
     let (type_, ctor) = (types.type_, types.pointer_ctor);
     mint_pointer(store, types, types.at_, pointee, |store, pointee| {
         new_pointer_type(store, type_, pointee, ctor)
@@ -307,23 +313,22 @@ pub(crate) unsafe fn make_pointer_type(
 /// # Safety
 /// `pointee` must be a type node from the store, and `make` must give a pointer type node of the
 /// pointee it is handed.
-///
-/// # Panics
-/// As [`make_pointer_type`].
 unsafe fn mint_pointer(
     store: &mut Store,
     types: &Core,
     former: DyadPtr,
     pointee: DyadPtr,
     make: impl FnOnce(&mut Store, DyadPtr) -> DyadPtr,
-) -> DyadPtr {
-    let pointee = pointed_at(store, types, pointee);
+) -> Result<DyadPtr, RunError> {
+    let pointee = pointed_at(store, types, pointee)?;
     // A gated pointee is one node per gated type already, kept by `type_mint`.
     if super::meta::kind_of(pointee).is_none() && !super::gate::is_node(pointee) {
-        return make(store, pointee);
+        return Ok(make(store, pointee));
     }
-    type_mint::mint_of(store, types, former, &[pointee], |store| Some(make(store, pointee)))
-        .expect("a pointer type is made")
+    let made = type_mint::mint_of(store, types, former, &[pointee], |store| {
+        Ok(Some(make(store, pointee)))
+    })?;
+    Ok(made.expect("a pointer type is made"))
 }
 
 /// A pointer type taking the value to its right as [`construct_conversion`] takes it, ranked as
@@ -349,13 +354,14 @@ pub(super) unsafe fn early_pointer_type(cx: &mut Cx, pointee: DyadPtr) -> DyadPt
     if super::meta::kind_of(pointee).is_none() {
         return new_pointer_type(cx.store, type_, pointee, ctor);
     }
-    let made = |store: &mut Store| Some(new_pointer_type(store, type_, pointee, ctor));
+    let made = |store: &mut Store| Ok(Some(new_pointer_type(store, type_, pointee, ctor)));
     type_mint::early(cx.store, std::ptr::null_mut(), &[type_mint::KeyPart::Node(pointee)], made)
+        .expect("making a pointer type cannot fail")
         .expect("a pointer type is made")
 }
 
 /// `@dyad`, what a read of a cell, a line, a field, a name or a scope gives back.
-pub(crate) fn at_dyad(store: &mut Store, types: &Core) -> DyadPtr {
+pub(crate) fn at_dyad(store: &mut Store, types: &Core) -> Result<DyadPtr, RunError> {
     // SAFETY: `dyad_` is a type node `Core::build` minted.
     unsafe { make_pointer_type(store, types, types.dyad_) }
 }
@@ -366,14 +372,11 @@ pub(crate) fn at_dyad(store: &mut Store, types: &Core) -> DyadPtr {
 ///
 /// # Safety
 /// `pointee` must be a type node from the store.
-///
-/// # Panics
-/// As [`make_pointer_type`].
 pub(crate) unsafe fn make_owning_pointer_type(
     store: &mut Store,
     types: &Core,
     pointee: DyadPtr,
-) -> DyadPtr {
+) -> Result<DyadPtr, RunError> {
     let (type_, teardown) = (types.type_, types.ops.teardown_);
     mint_pointer(store, types, types.own_, pointee, |store, pointee| {
         let value = meta::pointer_record(store, pointee, Assoc::Left, meta::prec::INERT);

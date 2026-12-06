@@ -178,7 +178,7 @@ pub(crate) unsafe fn build_convert(
     operand: DyadPtr,
     from: DyadPtr,
     to: DyadPtr,
-) -> DyadPtr {
+) -> Result<DyadPtr, RunError> {
     mint::node_of_any(store, types, types.convert, &[from, to], &[operand])
 }
 
@@ -187,11 +187,15 @@ pub(crate) unsafe fn build_convert(
 ///
 /// # Safety
 /// `key` must hold type nodes from the store.
-unsafe fn choose(_: &mut Store, types: &Core, key: &[DyadPtr]) -> Option<mint::Made> {
+unsafe fn choose(
+    _: &mut Store,
+    types: &Core,
+    key: &[DyadPtr],
+) -> Result<Option<mint::Made>, RunError> {
     let &[_, to] = key else {
-        return None;
+        return Ok(None);
     };
-    Some(mint::Made { output_type: to, op: types.ops.convert_ })
+    Ok(Some(mint::Made { output_type: to, op: types.ops.convert_ }))
 }
 
 /// `(operand, from, to)`.

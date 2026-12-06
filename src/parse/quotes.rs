@@ -123,7 +123,7 @@ impl<'a> Parser<'a> {
             return Ok(Constructed::Decline);
         }
         let reached = self.reach_file()?;
-        let file = self.reach(reached.node);
+        let file = self.reach(reached.node)?;
         tape.place(file);
         Ok(Constructed::Placed)
     }
@@ -217,7 +217,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let (_, section) = self.read_logos_after(tape)?;
-        Ok(Some(self.reach(section)))
+        Ok(Some(self.reach(section)?))
     }
 
     /// `.name` over a file's scope: its name `name` where the gate read lets it through, used as
@@ -620,7 +620,8 @@ impl<'a> Parser<'a> {
         let (node, ret) = unsafe {
             let store = &mut *self.rt.store;
             crate::identities::try_mod::build(store, types, operand, fallible, receiver, kept)
-        };
+        }
+        .map_err(ParseError::Run)?;
         if let Some(ret) = ret {
             // SAFETY: `ret` is the `return` node just built.
             unsafe { self.note_return(ret, at) }?;
@@ -764,7 +765,8 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
-        let node = crate::identities::here::build_here(self.rt.store, self.types, scope);
+        let node = crate::identities::here::build_here(self.rt.store, self.types, scope)
+            .map_err(ParseError::Run)?;
         tape.place(node);
         Ok(Constructed::Placed)
     }

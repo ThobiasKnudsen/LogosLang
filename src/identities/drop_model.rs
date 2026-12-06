@@ -169,7 +169,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             return Err(ParseError::MoveOfUnownedPath);
         }
         // SAFETY: as above.
-        let node = unsafe { build_move(p.store(), types, place) };
+        let node = unsafe { build_move(p.store(), types, place) }.map_err(ParseError::Run)?;
         tape.place(node);
         if let Some(ended) = ended {
             p.mark_dead(ended, node);
@@ -401,6 +401,7 @@ pub(super) fn build_alloc(
         Some(init) => {
             // SAFETY: as above.
             unsafe { crate::identities::copy_place(store, types, init) }
+                .map_err(ParseError::Run)?
                 .ok_or(ParseError::UnsupportedOperands)?
                 .0
         }
@@ -412,14 +413,14 @@ pub(super) fn build_alloc(
     // SAFETY: `init` is null or a reduced dyad of `pointee`'s type; `pointee` a type node.
     let init = unsafe {
         if !init.is_null() && super::copy::owns(types, pointee) {
-            super::copy::taken(store, types, init)
+            super::copy::taken(store, types, init).map_err(ParseError::Run)?
         } else {
             init
         }
     };
     // SAFETY: `count` is a reduced dyad and `pointee` a type node, both from the store.
     unsafe {
-        let pointee = super::gate::gated(store, types, gates, pointee);
+        let pointee = super::gate::gated(store, types, gates, pointee).map_err(ParseError::Run)?;
         let key = [super::read::output_type(types, count), pointee];
         super::mint::node(store, types, types.alloc_, &key, &[count, init])
     }
@@ -434,12 +435,12 @@ unsafe fn choose_alloc(
     store: &mut Store,
     types: &Core,
     key: &[DyadPtr],
-) -> Option<super::mint::Made> {
+) -> Result<Option<super::mint::Made>, RunError> {
     let &[_, pointee] = key else {
-        return None;
+        return Ok(None);
     };
-    let output_type = super::pointer::make_owning_pointer_type(store, types, pointee);
-    Some(super::mint::Made { output_type, op: types.ops.alloc_ })
+    let output_type = super::pointer::make_owning_pointer_type(store, types, pointee)?;
+    Ok(Some(super::mint::Made { output_type, op: types.ops.alloc_ }))
 }
 
 /// What `move`'s mint over the field type `key` gives back, that type, and runs;
@@ -447,11 +448,15 @@ unsafe fn choose_alloc(
 ///
 /// # Safety
 /// `key` must hold a type node from the store.
-unsafe fn choose_move(_: &mut Store, types: &Core, key: &[DyadPtr]) -> Option<super::mint::Made> {
+unsafe fn choose_move(
+    _: &mut Store,
+    types: &Core,
+    key: &[DyadPtr],
+) -> Result<Option<super::mint::Made>, RunError> {
     let &[t] = key else {
-        return None;
+        return Ok(None);
     };
-    Some(super::mint::Made { output_type: t, op: types.ops.move_ })
+    Ok(Some(super::mint::Made { output_type: t, op: types.ops.move_ }))
 }
 
 fn free_node(store: &mut Store, types: &Core, slots: [DyadPtr; 3]) -> DyadPtr {
@@ -562,7 +567,8 @@ unsafe fn owning_pointer(
     if meta::kind_of(ty) != Some(numtype::ADDR_TAG) || !meta::destructor_of(ty).is_null() {
         return Err(ParseError::OwnNeedsPointer);
     }
-    Ok(super::pointer::make_owning_pointer_type(store, types, numtype::gated_pointee_of(ty)))
+    super::pointer::make_owning_pointer_type(store, types, numtype::gated_pointee_of(ty))
+        .map_err(ParseError::Run)
 }
 
 /// The result type `-> own @T` gives its calls, the owning `@T` (›Three fail-closed ownership
@@ -585,14 +591,18 @@ pub(crate) unsafe fn own_result(
 ///
 /// # Safety
 /// `place` must be a reduced dyad from the store.
-pub(crate) unsafe fn build_move(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr {
+pub(crate) unsafe fn build_move(
+    store: &mut Store,
+    types: &Core,
+    place: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     let ty = super::read::output_type(types, place);
-    let moved = super::mint::node_of_any(store, types, types.move_, &[ty], &[place]);
-    if super::this::in_bytes(types, ty) {
+    let moved = super::mint::node_of_any(store, types, types.move_, &[ty], &[place])?;
+    Ok(if super::this::in_bytes(types, ty) {
         super::by_copy::build_out(store, types, moved)
     } else {
         moved
-    }
+    })
 }
 
 /// What `free` of the place runs: a name that holds its value (`holder`) or an entry of a
@@ -3126,10 +3136,10 @@ mod tests {
         use crate::identities::pointer::{make_owning_pointer_type, make_pointer_type};
         // SAFETY: `i32_` and `i64_` are type nodes `Core::build` minted.
         unsafe {
-            let own = make_owning_pointer_type(&mut store, &core, i32_);
-            let again = make_owning_pointer_type(&mut store, &core, i32_);
-            let wide = make_owning_pointer_type(&mut store, &core, i64_);
-            let borrow = make_pointer_type(&mut store, &core, i32_);
+            let own = make_owning_pointer_type(&mut store, &core, i32_).expect("minted");
+            let again = make_owning_pointer_type(&mut store, &core, i32_).expect("minted");
+            let wide = make_owning_pointer_type(&mut store, &core, i64_).expect("minted");
+            let borrow = make_pointer_type(&mut store, &core, i32_).expect("minted");
             assert_eq!(own, again, "two `own @i32` are one type");
             assert_ne!(own, wide, "`own @i64` is another");
             assert_ne!(own, borrow, "`@i32` is another");
