@@ -404,12 +404,19 @@ pub fn parse_message(e: &ParseError) -> String {
              `type_mint.contents_key(type_mint.step(0, t), tape[1])`"
                 .into()
         }
-        ParseError::WaitingLineHolds(word) => format!(
-            "this line needs a type known only when it runs, a `dyad` value's or a type a name or \
-             a call gives then, so it is parsed only when it runs, and such a line cannot hold \
-             `{word}` yet: a `:=` inside it would declare a name whose type is known only then, \
-             and a `return`, `free` or `move` is checked where it is written"
-        ),
+        ParseError::WaitingLineHolds { word, declares } => {
+            let why = if *declares {
+                "it would declare a name whose type is known only then"
+            } else {
+                "a `return`, `free` or `move` is checked where it is written; a `move` can be \
+                 written on a line before, as `m := move c, z := t ( m )` for `z := t ( move c )`"
+            };
+            format!(
+                "this part of the line needs a type known only when it runs, a `dyad` value's or \
+                 a type a name or a call gives then, so it is parsed only when it runs, and it \
+                 cannot hold `{word}`: {why}"
+            )
+        }
         ParseError::DyadReadEachPass => {
             "a `while` condition cannot read what a call that gives a `dyad` gives through a \
              bracket or a member yet: such a condition is held only where the call is written \
