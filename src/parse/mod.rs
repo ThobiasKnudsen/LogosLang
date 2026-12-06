@@ -73,6 +73,10 @@ pub struct Parser<'a> {
     /// (›Sections, the arche, and effect identities: kernel access is a position, not a mode‹
     /// [[R88]]).
     reads_start: bool,
+    /// What each group a line built runs as before a point after it, for `taken` or not, kept so
+    /// a later point does not walk its members again (›Reading a program takes time in step with
+    /// its size; no walk runs once per path‹ [[R170]]).
+    group_standing: std::cell::RefCell<HashMap<(DyadPtr, bool), Option<operands::Standing>>>,
 }
 
 /// Everything a sub-parse (a held `type (…)`, a run body, an `import`) sets aside and puts
@@ -131,9 +135,6 @@ struct Context<'a> {
     /// The last `=` built, or held line that writes when it runs: what the sibling-write rule
     /// reads at the next item.
     last_write: LastWrite,
-    /// While a held line is parsed up to a cut where an `=` stands: the source ends before that
-    /// `=`, so what was read last is the place it writes.
-    cut_before_assign: bool,
     /// Whether the constructor now running was woken at discovery, its token
     /// just lexed and the source after it unread, rather than at the boundary:
     /// an identity that reads its own bracket reads source only at discovery.
@@ -162,6 +163,9 @@ struct Context<'a> {
     /// While a held `type (…)` is built at its run, the function frames open
     /// where it was written: a place declared at that depth is the type's, global.
     held_depth: usize,
+    /// The held line being parsed, whose record of identities as they stood where it was held
+    /// the dispatch reads ([`Parser::as_held`]); null outside one.
+    held_line: *const waiting::HeldLine,
     /// While a held `type (…)` is built at its run, its held node: the place the body is written
     /// in, one for every build of it. Null for a body built where it is read.
     held: DyadPtr,
@@ -252,7 +256,6 @@ impl<'a> Context<'a> {
             root: None,
             queued: std::collections::VecDeque::new(),
             last_write: LastWrite::NONE,
-            cut_before_assign: false,
             discovering: false,
             member_asleep: false,
             reader: std::ptr::null_mut(),
@@ -263,6 +266,7 @@ impl<'a> Context<'a> {
             feed: None,
             kept: None,
             held_depth: 0,
+            held_line: std::ptr::null(),
             held: std::ptr::null_mut(),
             place_key: mint_key::PlaceKey::None,
             recording: None,
@@ -298,6 +302,7 @@ impl<'a> Context<'a> {
             dir: outer.dir.clone(),
             root: outer.root.clone(),
             held_depth: outer.held_depth,
+            held_line: outer.held_line,
             last_write: outer.last_write,
             reader: outer.reader,
             ..Context::top(source, scopes)
@@ -402,6 +407,7 @@ impl<'a> Parser<'a> {
             imports: Imports::default(),
             lower: None,
             reads_start: false,
+            group_standing: std::cell::RefCell::default(),
         }
     }
 

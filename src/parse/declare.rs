@@ -112,9 +112,26 @@ impl<'a> Parser<'a> {
         }
         let held = self.settled_type(place);
         if held == place {
-            return Err(ParseError::TypeKnownOnlyAtRun);
+            return Err(self.known_at_run());
         }
         crate::identities::land(self.rt.store, types, value, dyad::ty(held))
+    }
+
+    /// An `=` into `place`, read before its right side, where the place's type is known only when
+    /// the program runs and the write waits for it: in a body, before the right side is parsed,
+    /// so the write is held from its `=`, with the place it writes ([`Self::land_in_run_type`]).
+    pub(crate) fn write_waits(&self, place: &Cell) -> Result<(), ParseError> {
+        let target = place.value(self.types);
+        // SAFETY: a read target holds a reduced dyad from the store.
+        let waits = self.waits_here()
+            && unsafe {
+                crate::binding::typed_at_run(self.types, target)
+                    && self.settled_type(target) == target
+            };
+        if waits {
+            return Err(ParseError::WaitsForRun(Some(Box::new(*place))));
+        }
+        Ok(())
     }
 
     /// The bindings a write into the cell's node must be granted by: the cell's path, or
@@ -1274,28 +1291,6 @@ impl<'a> Parser<'a> {
         self.gates_ahead().0.contains(&self.types.static_)
     }
 
-    /// The value of the `:=` at the cursor where it waits for the run, held from after the gate
-    /// words that open it, whether it is a place with no value, and the gates of those words,
-    /// which gate the place the run fills; `None`, the cursor where it was, for a value parsed
-    /// here.
-    fn waiting_gated(&mut self) -> Result<Option<(Cell, bool, Gates)>, ParseError> {
-        let at = self.cx.pos;
-        let (words, after) = self.gates_ahead();
-        self.cx.pos = after;
-        let Some((held, hole)) = self.waiting_value()? else {
-            self.cx.pos = at;
-            return Ok(None);
-        };
-        let mut gates = Gates::NONE;
-        for gate in words {
-            // SAFETY: `gate` is a gate word.
-            let joined =
-                unsafe { crate::identities::gate::joined(self.rt.store, self.types, gates, gate) };
-            gates = joined.ok_or_else(|| self.fail_at(at, ParseError::DoubleGate))?;
-        }
-        Ok(Some((held, hole, gates)))
-    }
-
     /// A word that gates the value to its right.
     pub(super) fn is_gate_word(&self, id: DyadPtr) -> bool {
         crate::identities::gate::words(self.types).iter().any(|&(word, _)| word == id)
@@ -1392,18 +1387,33 @@ impl<'a> Parser<'a> {
         self.cx.pending_binding = binding;
         // SAFETY: `binding` is the binding `declare_spelling` just minted.
         unsafe { self.cx.scopes.begin_building(binding, Some(self.cx.pos)) };
-        let (mut typed_at_run, mut unwritten) = (false, false);
-        let mut held_gates = Gates::NONE;
-        let value = self.waiting_gated().and_then(|held| match held {
-            Some((held, hole, gates)) => {
-                (typed_at_run, unwritten, held_gates) = (true, hole, gates);
-                Ok(held)
-            }
-            None => self.parse_expression_cell(),
-        });
+        self.skip_whitespace();
+        let (from, notes) = (self.cx.pos, self.cx.open.last().map(|o| o.line_notes_mark()));
+        let value = self.parse_expression_cell();
         self.cx.scopes.end_building();
         self.cx.pending_binding = std::ptr::null_mut();
-        let cell = if typed_at_run { value? } else { self.declared_value(value?)? };
+        let value = value?;
+        // A line held for the run is what the gate words over it gave: the held line keeps those
+        // gates for the name.
+        let node = value.value(self.types);
+        // SAFETY: a built cell holds a reduced dyad from the store.
+        let (under, written) =
+            unsafe { crate::identities::gate::value_parts(node) }.unwrap_or((node, Gates::NONE));
+        let mut held = value;
+        held.set_node(under);
+        // SAFETY: as above.
+        let (typed_at_run, unwritten) = match unsafe { self.held_lays_out(under) } {
+            Some(lays_out) => (true, lays_out),
+            None => match self.hold_bare_type(from, notes.unwrap_or_default(), held)? {
+                Some(line) => {
+                    held = line;
+                    (true, true)
+                }
+                None => (false, false),
+            },
+        };
+        let held_gates = if typed_at_run { written } else { Gates::NONE };
+        let cell = if typed_at_run { held } else { self.declared_value(value)? };
         if self.is_bare_unknown(&cell) {
             return Err(self.untyped(at, false));
         }
@@ -1580,6 +1590,7 @@ impl<'a> Parser<'a> {
         let value = if hole {
             value
         } else {
+            crate::identities::waiting::lands_in(self.types, value, self.types.dyad_);
             crate::identities::read::value_type(self.types, value)?;
             crate::identities::copy::taken(self.rt.store, self.types, value)
         };
@@ -1767,6 +1778,9 @@ impl<'a> Parser<'a> {
         } else {
             self.as_operand(operand)?
         };
+        // A line held for the run gives a `dyad` here, whether or not a bracket holds `v`.
+        // SAFETY: `value` is a reduced dyad just parsed.
+        unsafe { crate::identities::waiting::lands_in(types, value, types.dyad_) };
         if operand.type_value {
             tape.remove(1);
             tape.place_as_value(value);
@@ -1789,6 +1803,15 @@ impl<'a> Parser<'a> {
             tape.place(crate::identities::dyad_place::build_copy(self.rt.store, types, value));
             return Ok(Constructed::Placed);
         }
+        // The node is made of the type of the node a `dyad` gives, so where that is known only at
+        // run, it is read through wherever the line is parsed: in a body the line waits, and where
+        // the pass runs it, it runs first.
+        // SAFETY: `value` is a reduced dyad from the store.
+        let value = if unsafe { crate::identities::dyad_place::known_only_at_run(types, value) } {
+            self.read_through_value(tape, 1, value)?
+        } else {
+            value
+        };
         // SAFETY: `value` is a reduced dyad from the store.
         let (node, gates) = unsafe {
             let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);

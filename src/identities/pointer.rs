@@ -67,7 +67,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> PointerIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
-        &["pointer", "pointee", "offset", "op", "output_type"],
+        &["pointer", "pointee", "offset", "field", "op", "output_type"],
     );
     let deref = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(deref, lower_deref);
@@ -263,6 +263,24 @@ pub(crate) fn address_value(
     store.alloc_blob(ty, &(addr as usize as u64).to_ne_bytes())
 }
 
+/// A node reached by path, or held in a `dyad` place, as a value, which reading runs nothing
+/// (›Reading a path runs nothing‹ [[R273]]): itself where reading it runs nothing (a name, a
+/// literal, a place), else its address: stand-in for #694.
+///
+/// # Safety
+/// `node` must be a node from the store.
+pub(crate) unsafe fn reached(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
+    use super::read::{read_kind, Read};
+    let ty = crate::dyad::ty(node);
+    let runs = ty != types.binding_
+        && (ty == types.scope || matches!(read_kind(types, node), Read::Executable(_)));
+    if runs {
+        address_value(store, types, types.dyad_, node)
+    } else {
+        node
+    }
+}
+
 /// `@pointee`, one node per pointee (›Every type is minted by its contents through `type_mint`;
 /// the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
 ///
@@ -373,9 +391,23 @@ pub(crate) fn build_deref(
     pointee: DyadPtr,
     offset: usize,
 ) -> DyadPtr {
+    build_field_deref(store, types, ptr_expr, pointee, offset, std::ptr::null_mut())
+}
+
+/// [`build_deref`] of a field `p@.f` folded into the dereference, `field` its binding, which
+/// the node keeps as the field it reads.
+pub(crate) fn build_field_deref(
+    store: &mut Store,
+    types: &Core,
+    ptr_expr: DyadPtr,
+    pointee: DyadPtr,
+    offset: usize,
+    field: DyadPtr,
+) -> DyadPtr {
     let off_node =
         store.alloc_blob(types.numtypes[NumType::U64 as usize], &(offset as u64).to_ne_bytes());
-    store.alloc_words(types.deref_, &[ptr_expr, pointee, off_node, types.ops.deref_, pointee])
+    let words = [ptr_expr, pointee, off_node, field, types.ops.deref_, pointee];
+    store.alloc_words(types.deref_, &words)
 }
 
 /// # Safety
@@ -386,46 +418,25 @@ pub(crate) unsafe fn deref_parts(node: DyadPtr) -> (DyadPtr, DyadPtr, u64) {
     (*p, *p.add(1), off)
 }
 
-/// Whether the dereference reads a field `p@.f` folded into it: past the record's start, or of
-/// another type than the record its pointer points at.
+/// The binding of the field `p@.f` or `p@.f.g` the dereference reads folded into it; null for
+/// a read of the whole place its pointer points at.
 ///
 /// # Safety
 /// `node` must be a deref node from `build_deref`.
-pub(crate) unsafe fn reads_folded_field(types: &Core, node: DyadPtr) -> bool {
-    let (ptr, pointee, offset) = deref_parts(node);
-    if offset != 0 {
-        return true;
-    }
-    let target = super::read::output_type(types, ptr);
-    if target.is_null() || !super::numtype::is_pointer_type(target) {
-        return false;
-    }
-    let record = super::numtype::pointee_of(target);
-    !record.is_null() && record != pointee && meta::is_record_type(record)
+pub(crate) unsafe fn field_of(node: DyadPtr) -> DyadPtr {
+    *(dyad::value(node) as *const DyadPtr).add(3)
 }
 
-/// The type of `place` with its gates, what `&place` points at: the gated type of `name`, the
-/// name `place` was read from, or what the pointer a dereference reads through points at. A
-/// place reached any other way, a field read through a dereference among them, gives its type
-/// with no gate.
+/// The type of `place` with its gates, what `&place` points at: the marks
+/// [`super::gate::marked_type`] reads of `name`, the name `place` was read from, or else of
+/// `place`; its type with no gate where those mark another type.
 ///
 /// # Safety
 /// `name` must be null or a binding dyad, and `place` a frame's place or a deref node, from the
 /// store.
 pub(crate) unsafe fn gated_place_type(types: &Core, name: DyadPtr, place: DyadPtr) -> DyadPtr {
     let plain = super::read::output_type(types, place);
-    let gated = if !name.is_null() {
-        super::gate::word_of_name(types, name)
-    } else if dyad::ty(place) == types.deref_ && !reads_folded_field(types, place) {
-        let target = super::read::output_type(types, deref_parts(place).0);
-        if super::numtype::is_pointer_type(target) {
-            super::numtype::gated_pointee_of(target)
-        } else {
-            plain
-        }
-    } else {
-        plain
-    };
+    let gated = super::gate::marked_type(types, if name.is_null() { place } else { name });
     if super::gate::under(gated) == plain {
         gated
     } else {

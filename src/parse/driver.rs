@@ -67,8 +67,12 @@ fn logos_constructor(
             return Ok(outcome);
         }
     }
-    // SAFETY: `id` is the identity whose slot `construct_of` just read.
-    let f = unsafe { crate::identities::meta::constructor_of(id) };
+    // SAFETY: `id` is a resolved dyad from the store; its record is the one `ctor_of` chose this
+    // constructor from.
+    let f = unsafe {
+        let record = p.dispatch_record(id).expect("`ctor_of` chose this from the cell's record");
+        crate::identities::meta::constructor_of(record)
+    };
     // SAFETY: `f` is the fn the type's constructor slot holds, `id` the type.
     unsafe { p.run_logos_ctor(f, id, tape) }
 }
@@ -84,7 +88,7 @@ fn instances_constructor(
         return Ok(Constructed::Decline);
     };
     // SAFETY: `awake_type` found the slot filled on this record type.
-    let f = unsafe { crate::identities::meta::constructor_of(t) };
+    let f = unsafe { crate::identities::meta::constructor_of(p.as_held(t)) };
     // An instance's parse runs over the instance, never over a type's fresh node.
     let outer = p.rt.set_fresh_this(None);
     // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of that type.
@@ -139,11 +143,24 @@ impl<'a> Parser<'a> {
         stop_at_open: Option<RightSide>,
     ) -> Result<Boundary, ParseError> {
         let was = std::mem::replace(&mut self.cx.lex_mode, stop_at_open);
+        if tape.segment.from.is_none() {
+            let open = self.cx.open.last().expect("a segment is read in an open scope");
+            tape.segment.from = Some((self.cx.pos, open.line_notes_mark()));
+            tape.segment.plain = stop_at_open.is_none();
+        }
         let result = loop {
-            match self.lex_next(tape, false) {
+            let lexed = self.lex_next(tape, false);
+            if let (Ok(None), Some(end)) = (&lexed, tape.segment.held_to) {
+                self.cx.pos = end;
+                tape.sealed = true;
+                tape.segment.ends_at = Some(end);
+                break self.boundary_at(end);
+            }
+            match lexed {
                 Ok(None) => {}
                 Ok(Some(boundary)) => {
                     tape.sealed = true;
+                    tape.segment.ends_at = Some(self.cx.pos);
                     break Ok(boundary);
                 }
                 Err(e) => break Err(e),
@@ -202,7 +219,11 @@ impl<'a> Parser<'a> {
             self.cx.pos = start;
             return Ok(Some(Boundary::Open));
         }
+        if !cell.constructed && self.waits_for_named_type(tape, &cell)? {
+            return Ok(None);
+        }
         tape.push(cell);
+        tape.segment.last_lexed = Some(cell.start);
         if !cell.constructed && id == self.types.try_.try_ {
             self.open_try(cell.start);
         }
@@ -256,6 +277,16 @@ impl<'a> Parser<'a> {
         } else {
             None
         }
+    }
+
+    /// The boundary that stands at `at`, where a segment's scan stopped: the end of the text, or
+    /// the token there ([`Self::boundary_of`]).
+    pub(super) fn boundary_at(&mut self, at: usize) -> Result<Boundary, ParseError> {
+        if at >= self.cx.source.len() {
+            return Ok(Boundary::Eof);
+        }
+        let id = self.token_at(at, true)?.identity;
+        Ok(self.boundary_of(id).unwrap_or(Boundary::Eof))
     }
 
     /// A cell a reader's lazy read lexes that would construct before the reader at the
@@ -466,6 +497,9 @@ impl<'a> Parser<'a> {
                 tape.center_on(n);
                 tape.remove(0);
             }
+            if self.waits_at_end(tape)? {
+                continue;
+            }
             let Some((n, construct, id)) = self.next_to_build(tape, usize::MAX, f64::NEG_INFINITY)
             else {
                 // A bracket no word took is built at the segment's end, in written order.
@@ -601,12 +635,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The record whose slots decide a cell: an identity's own, or a function's signature.
+    /// The record whose slots decide a cell: an identity's own, as a held line saw it, or a
+    /// function's signature.
     ///
     /// # Safety
     /// `id` must be null or a dyad from the store.
     unsafe fn dispatch_record(&self, id: DyadPtr) -> Option<DyadPtr> {
-        self.identity_head(id).or_else(|| self.signature_of(id))
+        match self.identity_head(id) {
+            Some(head) => Some(self.as_held(head))
+                .filter(|&was| !was.is_null() && crate::identities::meta::kind_of(was).is_some()),
+            None => self.signature_of(id),
+        }
     }
 
     /// A function value's signature, the record of its parameters, which the value holds where
@@ -641,11 +680,12 @@ impl<'a> Parser<'a> {
     /// instance does, and so does any expression of the type‹ [[R230]]): an instance whose type
     /// fills `parse`, or a type with a constructor that an expression `gave`.
     pub(super) fn wakes(&self, value: DyadPtr, gave: bool) -> bool {
-        // SAFETY: `value` is null or a reduced dyad from the store.
-        self.is_awake_instance(value)
-            || (gave
-                && unsafe { self.identity_head(value) }.is_some()
-                && self.ctor_of(value).is_some())
+        // SAFETY: `value` is null or a reduced dyad from the store, and so is what a name holds.
+        let (named, head) = unsafe {
+            let named = self.types.through(value);
+            (named, self.identity_head(named))
+        };
+        self.is_awake_instance(value) || (gave && head.is_some() && self.ctor_of(named).is_some())
     }
 
     /// A node its type's `parse` built, standing on the tape, or any expression known at
@@ -666,10 +706,11 @@ impl<'a> Parser<'a> {
             let ty = dyad::ty(id);
             let fn_type = self.types.fn_type;
             let wakes = |t: DyadPtr| {
+                let t = self.as_held(t);
                 meta::is_record_type(t) && !meta::written_parse_of(t, fn_type).is_null()
             };
             // A node of a type with a run stands for the value its run yields.
-            if wakes(ty) && meta::run_body_of(ty).is_null() {
+            if wakes(ty) && meta::run_body_of(self.as_held(ty)).is_null() {
                 return Some(ty);
             }
             if ty == self.types.fn_type || ty == self.types.type_ {
@@ -684,7 +725,7 @@ impl<'a> Parser<'a> {
     pub(super) fn precedence_of_cell(&self, id: DyadPtr) -> f64 {
         if let Some(t) = self.awake_type(id) {
             // SAFETY: `awake_type` found `t` a record type.
-            return unsafe { crate::identities::meta::parse_rank_of(t) };
+            return unsafe { crate::identities::meta::parse_rank_of(self.as_held(t)) };
         }
         // SAFETY: `id` is null or a resolved dyad from the store.
         unsafe {
@@ -699,7 +740,7 @@ impl<'a> Parser<'a> {
     fn assoc_of_cell(&self, id: DyadPtr) -> Assoc {
         if let Some(t) = self.awake_type(id) {
             // SAFETY: `awake_type` found `t` a record type.
-            return unsafe { crate::identities::meta::assoc_of(t) };
+            return unsafe { crate::identities::meta::assoc_of(self.as_held(t)) };
         }
         // SAFETY: `id` is null or a resolved dyad from the store.
         unsafe {
@@ -720,20 +761,51 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
         discovery: bool,
     ) -> Result<(), ParseError> {
+        let outermost = tape.segment.running == 0;
+        tape.segment.running += 1;
+        let parts = self.gated_type_parts(id);
+        let logos = self.is_logos_ctor(parts.0);
         // A word built as it is lexed that takes the node before it reads what is written there, so
         // the brackets held there are built first, in order; at the boundary a word takes the
         // nearest node on each side, the bracket to its left built, the one to its right held until
         // it reads it.
-        if discovery && self.reads_left(id) {
+        let held = if discovery && self.reads_left(id) {
             let at = tape.at(0).map_or(usize::MAX, |c| c.start);
-            self.take_held_before(tape, at)?;
+            self.take_held_before(tape, at)
         } else {
-            self.take_held(tape, -1)?;
+            self.take_held(tape, -1)
+        };
+        let start = if held.is_ok() && outermost { self.ctor_start(tape) } else { None };
+        let built =
+            held.and_then(|()| self.construct_cell(construct, id, parts, logos, tape, discovery));
+        tape.segment.running -= 1;
+        match (built, start) {
+            (Err(e @ ParseError::WaitsForRun(_)), Some(start)) => {
+                self.wait_from(tape, start, discovery, e)
+            }
+            (built, start) => {
+                if start.is_some() {
+                    tape.forget_checkpoint();
+                }
+                built
+            }
         }
+    }
+
+    /// The constructor of the cell at the center of `tape`, run, and the driver's rule read off
+    /// its outcome ([`Self::run_ctor`]): `id` built as the type its gates stand over, `logos`
+    /// where that type's parse is written in Logos.
+    fn construct_cell(
+        &mut self,
+        construct: ConstructFn,
+        id: DyadPtr,
+        (built_as, gates): (DyadPtr, Gates),
+        logos: bool,
+        tape: &mut ParsingTape,
+        discovery: bool,
+    ) -> Result<(), ParseError> {
         let own = tape.mark();
         let edits = tape.edits();
-        let (built_as, gates) = self.gated_type_parts(id);
-        let logos = self.is_logos_ctor(built_as);
         let taken = tape.taken_mark();
         // Dispatching the cell's identity is the body's read of its name: a
         // callee, an operator, a keyword alike.
@@ -743,7 +815,8 @@ impl<'a> Parser<'a> {
         }
         let was = std::mem::replace(&mut self.cx.discovering, discovery);
         let reader = std::mem::replace(&mut self.cx.reader, built_as);
-        let outcome = construct(self, built_as, tape);
+        let asked = self.asked_of_each(construct, id, tape).transpose();
+        let outcome = asked.unwrap_or_else(|| construct(self, built_as, tape));
         self.cx.reader = reader;
         self.cx.discovering = was;
         let outcome = outcome?;
@@ -804,7 +877,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 unsafe { self.note_call_effect(callee) };
             }
-            let ran = self.run_type_where_built(tape)?.is_some();
+            let ran = self.run_type_where_built(tape, false)?.is_some();
             if ran {
                 cell = *tape.at(0).expect("the cell stands at its mark");
             }
@@ -1018,39 +1091,30 @@ impl<'a> Parser<'a> {
             }
             self.skip_whitespace();
             let bare_branch = self.cx.else_ends == Some(self.cx.open.len());
-            if self.cx.pos >= self.cx.source.len()
+            // A held line kept whole where it is written is built from what it kept.
+            let ended = self.cx.pos >= self.cx.source.len()
                 || self.at_close()
-                || (bare_branch && self.at_branch_end())
-            {
+                || (bare_branch && self.at_branch_end());
+            if ended && self.cx.kept.is_none() {
                 return None;
-            }
-            let waits = self
-                .waiting_line_end(false)
-                .and_then(|end| end.map(|e| self.hold_line(e, false)).transpose());
-            match waits {
-                Ok(Some(held)) => {
-                    // SAFETY: `held` holds the line `hold_line` just built.
-                    unsafe { self.fill_if_sibling_write(held.value(self.types)) };
-                    if !bare_branch {
-                        self.consume_separator();
-                    }
-                    self.cx.queued.push_back(held);
-                    continue;
-                }
-                Ok(None) => {}
-                Err(e) => return Some(Err(e)),
             }
             self.note_cuts();
             let mut tape = ParsingTape::new();
-            self.start_from_kept(&mut tape);
-            let boundary = match self.lex_segment(&mut tape) {
+            let own = self.cx.open.last().is_some_and(|o| o.own_lines());
+            (tape.segment.line, tape.segment.part) = (own, !own);
+            // A line is where a part of it that waits for the run is taken up: what reaches
+            // here waits for nothing that runs it later. A line of an argument list, a `[…]` or a
+            // quote is a part of the line that takes it, which waits in its place.
+            let refused = |e: ParseError| if own { e.refused_now() } else { e };
+            let lexed = self.start_from_kept(&mut tape).and_then(|()| self.lex_segment(&mut tape));
+            let boundary = match lexed {
                 Ok(b) => b,
-                Err(e) => return Some(Err(e)),
+                Err(e) => return Some(Err(refused(e))),
             };
             self.cx.line_tape = &tape;
             let Built { items, before, after } = match self.construct_segment(&mut tape) {
                 Ok(built) => built,
-                Err(e) => return Some(Err(e)),
+                Err(e) => return Some(Err(refused(e))),
             };
             // The `,` is consumed once the segment before it is constructed; a
             // `,` where nothing stands is purely for the reader.
@@ -1063,7 +1127,7 @@ impl<'a> Parser<'a> {
             }
             if items.len() > 1 {
                 self.cx.pos = items[1].1;
-                return Some(Err(self.leftover_error(items[0].0.value(self.types))));
+                return Some(Err(self.leftover_error(items[0].0.value(self.types)).refused_now()));
             }
             if let Some(&(item, _)) = items.first() {
                 // SAFETY: `item` is a reduced dyad just constructed.
@@ -1295,6 +1359,11 @@ impl<'a> Parser<'a> {
     ) -> Result<Option<Constructed>, ParseError> {
         use crate::identities::{group, operand_of, Operand};
         let types = self.types;
+        // Its parse reads the left side's type first, which in a body waits for the run where
+        // that side's type is known only then, before the right side is built.
+        if !self.in_pass_order() {
+            self.read_tape(tape, -1, TapeRead::Type)?;
+        }
         // Its parse reads the right side this way too.
         self.cell_at(tape, 1)?;
         let (Some(l), Some(r)) = (self.operand_now(tape, -1), self.operand_now(tape, 1)) else {
@@ -1310,13 +1379,58 @@ impl<'a> Parser<'a> {
             let Some((connective, a, b)) = (unsafe { group::members(types, side) }) else {
                 continue;
             };
-            let a = self.written_over(written, tape, k, a)?;
-            let b = self.written_over(written, tape, k, b)?;
+            let none = std::ptr::null_mut();
+            let (a, _) =
+                self.over_member(logos_constructor, written, tape, -1..=1, k, (a, none))?;
+            let (b, _) =
+                self.over_member(logos_constructor, written, tape, -1..=1, k, (b, none))?;
             let joined = group::join(self.rt.store, types, connective, a, b)?;
             tape.reduce_here(joined);
             return Ok(Some(Constructed::Placed));
         }
         Ok(None)
+    }
+
+    /// `x is c` where `x` is a group: what `c` builds asked of each member, the answers joined
+    /// (›`and`/`or` on non-booleans build a group; every operator on a group applies to each
+    /// member‹ [[R37]]). `None` where no group stands left of an unbuilt `is`.
+    fn asked_of_each(
+        &mut self,
+        construct: ConstructFn,
+        id: DyadPtr,
+        tape: &mut ParsingTape,
+    ) -> Result<Option<Constructed>, ParseError> {
+        use crate::identities::{gate, group};
+        if !gate::asked_by_is(self, tape) {
+            return Ok(None);
+        }
+        self.take_held(tape, -2)?;
+        let Some(value) = self.operand_now(tape, -2) else {
+            return Ok(None);
+        };
+        // SAFETY: a built cell holds a reduced dyad from the store.
+        let Some((connective, a, b)) = (unsafe { group::members(self.types, value) }) else {
+            return Ok(None);
+        };
+        // Each member's own node where the pass ran the group, which an attribute asks of.
+        let ran = tape.at(-2).map_or(std::ptr::null_mut(), |c| c.ran);
+        // SAFETY: a cell's `ran` is null or a reduced dyad from the store.
+        let ran = (!ran.is_null()).then(|| unsafe { group::members(self.types, ran) }).flatten();
+        let ran = ran.map_or([std::ptr::null_mut(); 2], |(_, a, b)| [a, b]);
+        let mut asked = [a, b];
+        for (member, ran) in asked.iter_mut().zip(ran) {
+            let (built, standing) =
+                self.over_member(construct, id, tape, -2..=0, -2, (*member, ran))?;
+            // A word that took no `is` asked nothing, as over one value.
+            if standing > 1 {
+                let right = tape.at(0).map_or(self.cx.pos, |c| c.start);
+                return Err(self.fail_at(right, ParseError::IsNotTaken));
+            }
+            *member = built;
+        }
+        let joined = group::join(self.rt.store, self.types, connective, asked[0], asked[1])?;
+        tape.reduce_left(2, joined);
+        Ok(Some(Constructed::Placed))
     }
 
     /// What the operand at `k` gives as an infix reads it, a name its binding, read without the
@@ -1333,28 +1447,57 @@ impl<'a> Parser<'a> {
         Some(if binding.is_null() { self.cell_identity(cell) } else { binding })
     }
 
-    /// The node `written`'s parse builds over `tape`'s operands, the one at `k` replaced by
-    /// `member`.
-    fn written_over(
+    /// The node `construct` builds for `id` over the cells `window` of `tape` around the center,
+    /// the one at `k` replaced by `member`, one member of a group there with the node the pass ran
+    /// for it or null ([`Cell::ran`]), and how many of the window's cells stand after it, its own
+    /// among them.
+    fn over_member(
         &mut self,
-        written: DyadPtr,
-        tape: &ParsingTape,
+        construct: ConstructFn,
+        id: DyadPtr,
+        tape: &mut ParsingTape,
+        window: std::ops::RangeInclusive<isize>,
         k: isize,
-        member: DyadPtr,
-    ) -> Result<DyadPtr, ParseError> {
+        (member, ran): (DyadPtr, DyadPtr),
+    ) -> Result<(DyadPtr, usize), ParseError> {
+        // The window is cut off from its line, so what stands before it runs first here, where
+        // a parse written in Logos over the window would need it to: stand-in for #670.
+        let mut ran_before = None;
+        if self.is_logos_ctor(self.gated_type_parts(id).0) {
+            let from = tape.at(*window.start()).map_or(self.cx.pos, |c| c.start);
+            if let super::operands::Before::Ran = self.ran_first(tape, from)? {
+                ran_before = Some(from);
+            }
+        }
         let mut over = ParsingTape::new();
-        for i in -1..=1 {
+        let center = -*window.start();
+        for i in window {
             let mut cell = *tape.at(i).expect("an operation stands between its operands");
             if i == k {
                 cell.over(member);
+                cell.ran = ran;
             }
             over.push(cell);
         }
-        over.set_cursor(1);
+        over.set_cursor(center as usize);
         let start = over.at(0).map_or(self.cx.pos, |c| c.start);
-        self.run_ctor(logos_constructor, written, &mut over, self.cx.discovering)?;
+        // What runs in the node built here runs in the one `tape`'s cell becomes, which the line
+        // notes once that is built.
+        let runs = self.cx.open.last().map(|o| o.runs.clone());
+        // The member stands where the group did, so what the line noted there is not noted here,
+        // nor what stands before the window once that ran first.
+        let from = tape.at(k).map_or(usize::MAX, |c| c.start);
+        let to = tape.at(k + 1).map_or(usize::MAX, |c| c.start);
+        let window_from = ran_before.unwrap_or(0);
+        if let Some(open) = self.cx.open.last_mut() {
+            open.runs.retain(|&s| s >= window_from && !(from <= s && s < to));
+        }
+        self.run_ctor(construct, id, &mut over, self.cx.discovering)?;
+        if let (Some(runs), Some(open)) = (runs, self.cx.open.last_mut()) {
+            open.runs = runs;
+        }
         match over.at(0) {
-            Some(c) if c.constructed => Ok(c.value(self.types)),
+            Some(c) if c.constructed => Ok((c.value(self.types), over.len())),
             _ => {
                 self.cx.pos = start;
                 Err(ParseError::CellLeftUnconstructed(Box::new(

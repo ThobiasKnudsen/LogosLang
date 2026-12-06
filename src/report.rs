@@ -442,7 +442,7 @@ pub fn parse_message(e: &ParseError) -> String {
             "a value made once, where it is written (`static`, `immediate`), cannot use a name that has no value there yet: a parameter or local of the function around it, or a name of the loop or branch around it".into()
         }
         ParseError::DeferInTypeBody => "a type body cannot own what needs a teardown".into(),
-        ParseError::TypeKnownOnlyAtRun => {
+        ParseError::TypeKnownOnlyAtRun | ParseError::WaitsForRun(_) => {
             "which type this is is known only when the program runs, and this needs it now".into()
         }
         ParseError::NonOwningIntoOwning => {
@@ -772,9 +772,9 @@ pub fn parse_message(e: &ParseError) -> String {
             let members = members.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
             format!("`{name}` is no member of this union, whose members are {members}")
         }
-        ParseError::NotACollection => {
-            "`is` asks a collection, a type whose member `contains` gives a `bool`: `x is number` \
-             calls `number.contains(x)`, and what stands to the right of `is` is no such type"
+        ParseError::IsNotTaken => {
+            "nothing to the right of `is` checks the left side: in `x is c`, `c`'s own parse sees \
+             `is` on its left and checks, as `mut` does in `x is mut` and `number` in `t is number`"
                 .into()
         }
         ParseError::UnionApplied => {

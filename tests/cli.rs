@@ -2088,6 +2088,19 @@ fn the_power_demo_prints_nine() {
 }
 
 #[test]
+fn importing_power_logos_sets_its_operator() {
+    let import = "import file «identities/power.logos»";
+    // The file's own demo prints `9` before the line that uses `^`.
+    for (tail, want) in [
+        ("x := i32 2, x ^ 3", "9\n8"),
+        ("g := fn (x := i32 ?) -> i32 ( x ^ 3 ), g.compile(), g(3)", "9\n27"),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{import}, {tail}"));
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{tail}: stderr: {stderr}");
+    }
+}
+
+#[test]
 fn the_power_demo_takes_floats_fractions_and_negative_exponents() {
     // The demo's own `^`, its last line swapped for each case.
     let demo = std::fs::read_to_string("identities/power.logos").unwrap();
@@ -2749,6 +2762,12 @@ fn a_parse_written_in_logos_reads_its_operands_as_a_built_in_operation_does() {
         ("n := i32 5, free n, x := n OP n".to_owned(), Err(dead)),
         ("x := dyad (i32 7) OP dyad (i32 7), x".to_owned(), Ok("49\n")),
         ("g := fn () -> dyad ( i32 5 ), x := g() OP g(), x".to_owned(), Ok("25\n")),
+        ("g := fn () -> dyad ( i32 5 ), f := fn () -> i32 ( g() OP g() ), f()".to_owned(), Ok("25\n")),
+        (
+            "g := fn () -> dyad ( i32 5 ), f := fn () -> i32 ( g() OP g() ), f.compile(), f()"
+                .to_owned(),
+            Err("the function stays interpreted"),
+        ),
         (
             "g := fn () -> dyad ( print «g», i32 2 ), h := fn () -> i32 ( print «h», 1 ), h() OP g()"
                 .to_owned(),
@@ -5707,6 +5726,11 @@ fn a_line_that_reads_a_dyad_name_in_a_body_is_parsed_when_it_runs() {
         // A name declared from such a line is a `dyad`, the lines that read it waiting too.
         ("f := fn (a := dyad ?) -> i64 ( x := a + 1, x ), f(i64 2)", "3"),
         ("f := fn (a := dyad ?) -> bool ( x := a + 1, x.type == i32 ), f(i32 2)", "true"),
+        // An operation reads its left side before it builds a right bracket that declares a name,
+        // and a line of that bracket declares in the bracket's scope when the line runs.
+        ("f := fn (a := dyad ?) -> i64 ( a - ( g := i64 1, g ) ), f(i64 3)", "2"),
+        ("f := fn (a := dyad ?) -> bool ( a == ( g := i32 1, g ) ), f(i32 1)", "true"),
+        ("f := fn (a := dyad ?) -> i64 ( a * ( g := a + 1, g ) ), f(i64 3)", "12"),
         // A compiled caller of a function whose lines wait.
         (
             "f := fn (a := dyad ?) -> i64 ( a ), g := fn () -> i64 ( f(i64 3) + f(42) ), \
@@ -5723,7 +5747,12 @@ fn a_line_that_reads_a_dyad_name_in_a_body_is_parsed_when_it_runs() {
         ("f := fn (a := dyad ?) -> i64 ( a ), f(f64 2.5)", "these types do not match"),
         ("f := fn (a := dyad ?) -> i64 ( a ), f(1/2)", "no exact value"),
         ("f := fn (a := dyad ?) -> i64 ( a + «x» ), f(i64 1)", "`+` takes numbers"),
-        ("f := fn (a := dyad ?) -> i64 ( g(x := a + 1), 2 ), f(i64 2)", "cannot hold `:=` yet"),
+        // A `:=` before the part that waits is built where it is written, as over a known type.
+        (
+            "g := fn (b := i64 ?) -> i64 ( b ), f := fn (a := dyad ?) -> i64 ( g(x := a + 1), 2 ), \
+             f(i64 2)",
+            "this gives nothing, and a value is needed here",
+        ),
         (
             "f := fn (a := dyad ?) -> i64 ( if a > 0 ( return 1 ), 2 ), f(i64 2)",
             "cannot hold `return` yet",
@@ -5783,6 +5812,82 @@ fn a_line_that_reads_a_dyad_name_is_parsed_where_it_is_written_up_to_the_name() 
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && stderr.contains("unknown name"), "{src}: {stderr}");
         assert!(!stderr.contains("held line"), "{src}: stderr: {stderr}");
+    }
+}
+
+/// ›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]: an `if`
+/// or `while` condition lands in `bool` as a value lands in a place of `bool`, so a `dyad` that
+/// holds a `bool` is read through, in a body too.
+#[test]
+fn a_condition_reads_the_bool_a_dyad_holds() {
+    let g = "g := fn (d := dyad ?) -> i64 ( if d ( i64 1 ) else ( i64 2 ) )";
+    for (src, want) in [
+        (format!("{g}, print «{{g(true)}} {{g(false)}}»"), "1 2"),
+        (
+            format!(
+                "{g}, c := fn () -> i64 ( g(true) * 10 + g(false) ), c.compile(), print «{{c()}}»"
+            ),
+            "12",
+        ),
+        (
+            "g := fn (d := dyad ?) -> i64 ( n := mut i64 0, while d ( n = n + 1 ), n ), \
+             print «{g(false)}»"
+                .into(),
+            "0",
+        ),
+        (
+            "g := fn (a := dyad ?) -> i64 ( c := a > 0, if c ( i64 1 ) else ( i64 2 ) ), \
+             print «{g(i64 3)} {g(i64 -3)}»"
+                .into(),
+            "1 2",
+        ),
+        (
+            "d := mut dyad ?, d = true, g := fn () -> i64 ( if d ( i64 1 ) else ( i64 2 ) ), \
+             print «{g()}»"
+                .into(),
+            "1",
+        ),
+        (
+            "g := fn (d := dyad ?) -> i64 ( if (d) ( i64 1 ) else ( i64 2 ) ), \
+             print «{g(true)} {g(false)}»"
+                .into(),
+            "1 2",
+        ),
+        (
+            "g := fn (d := dyad ?) -> i64 ( x := if d ( i64 1 ) else ( i64 2 ), x ), \
+             print «{g(true)} {g(false)}»"
+                .into(),
+            "1 2",
+        ),
+        (
+            "g := fn (d := dyad ?) -> i64 ( x := mut i64 0, if d ( x = 1 ), x ), \
+             print «{g(true)} {g(false)}»"
+                .into(),
+            "1 0",
+        ),
+        (
+            "n := mut i64 0, d := mut dyad ?, d = true, \
+             while d ( n = n + 1, if n == 3 ( d = false ) ), print «{n}»"
+                .into(),
+            "3",
+        ),
+    ] {
+        let out = logos().arg(&src).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{src}: stderr: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{want}\n"), "{src}");
+    }
+    // A `dyad` that holds no `bool` is refused, when its line runs in a body.
+    for (src, refusal) in [
+        (format!("{g}, print «{{g(i64 5)}}»"), "these types do not match"),
+        (
+            "d := mut dyad ?, d = i64 4, x := if d ( i64 1 ) else ( i64 2 ), print «{x}»".into(),
+            "this condition must be a bool",
+        ),
+    ] {
+        let out = logos().arg(&src).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(refusal), "{src}: stderr: {stderr}");
     }
 }
 
@@ -5863,6 +5968,56 @@ fn a_line_of_a_body_written_in_a_type_waits_for_the_run() {
                t := type ( n := i64 ?, free := static pub fn () -> void ( total = total + g() + n ) ), \
                h := fn () -> void ( x := t (3) ), h(), total";
     assert_eq!(line(src), "4", "{src}");
+}
+
+#[test]
+fn a_held_line_in_a_type_s_parse_reads_that_type_as_the_pass_did_there() {
+    // Where the line is written, `mk` has no `parse` yet, so naming it there wakes nothing,
+    // whether the line is parsed in the pass or held for the run.
+    let parse = |held: &str| {
+        format!(
+            "mk := type ( parse := static pub fn (tape := parsing_tape) -> void! ( print «woke», \
+             {held}, tape[0] = i64, tape.is_constructed[0] = true, tape.remove(1) ) )"
+        )
+    };
+    let uses = "x := mk ( a := pub i32 ?, b := pub u8 ? ), 0";
+    let scope = "if tape[1].type == scope";
+    let held = "if tape[1].dyads[0].rhs.type == i32";
+    for (body, printed) in [
+        (
+            format!("{scope} ( {held} ( print «i32» ) ) else if tape[1].type == mk ( print «mk» )"),
+            "i32",
+        ),
+        (format!("{scope} ( print «scope» ) else if tape[1].type == mk ( print «mk» )"), "scope"),
+        (
+            format!(
+                "{scope} ( {held} ( print «i32» ) ) else if tape[1].type == i64 ( print «mk» )"
+            ),
+            "i32",
+        ),
+        (format!("{scope} ( {held} ( print «held {{mk == i64}}» ) )"), "held false"),
+        (format!("{scope} ( print «pass {{mk == i64}}» )"), "pass false"),
+    ] {
+        let src = format!("{}, {uses}", parse(&body));
+        assert_eq!(line(&src), format!("woke\n{printed}\n0"), "{src}");
+    }
+    // The parse runs where a function's body is built, before any tier is chosen.
+    let body = format!("{scope} ( {held} ( print «held {{mk == i64}}» ) )");
+    let g = "g := fn () -> i32 ( x := mk ( a := pub i32 ?, b := pub u8 ? ), 5 )";
+    for call in ["g()", "g.compile(), g()"] {
+        let src = format!("{}, {g}, {call}", parse(&body));
+        assert_eq!(line(&src), "woke\nheld false\n5", "{src}");
+    }
+    // A body built when its line runs, each pass of a loop, as one built where it is written.
+    let (mk, uses) = (parse(&body), "x := mk ( a := pub i32 ?, b := pub u8 ? )");
+    for (around, printed) in [
+        ("for i in 0..1", "woke\nheld false\n0"),
+        ("for i in 0..2", "woke\nheld false\nwoke\nheld false\n0"),
+        ("if true", "woke\nheld false\n0"),
+    ] {
+        let src = format!("{around} ( {mk}, {uses} ), 0");
+        assert_eq!(line(&src), printed, "{src}");
+    }
 }
 
 #[test]
@@ -6003,11 +6158,11 @@ fn a_quote_part_of_a_body_that_reads_a_dyad_value_gives_it_when_it_runs() {
         run_line("f := fn (a := dyad ?) -> void ( abort «bad {a + 1}» ), f(i64 5)");
     assert_eq!(code, Some(1), "stderr: {stderr}");
     assert!(stderr.contains("bad 6"), "stderr: {stderr}");
-    // A part that gives nothing is refused when its line is parsed, as it runs.
+    // A part that gives nothing is refused where it is written, as over a known type.
     let src = "x := mut i64 0, f := fn (a := dyad ?) -> void ( print «{x = a + 1}» ), f(i64 5)";
     let (code, _, stderr) = run_line(src);
     assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
-    assert!(stderr.contains("held line") && stderr.contains("gives nothing"), "stderr: {stderr}");
+    assert!(!stderr.contains("held line") && stderr.contains("gives nothing"), "stderr: {stderr}");
 }
 
 #[test]
@@ -7075,12 +7230,15 @@ fn a_tape_cell_checked_to_hold_a_type_passes_as_a_type() {
     // Unchecked, or checked and then the tape edited, the cell is checked when the parse runs:
     // a type passes, and anything else is refused where it is written.
     let unchecked = "u := type g(tape[1]), print «{u == i32}»,";
+    let declared = "u := type tape[1], print «{u == i32}»,";
     let outside = "if (tape[1].type == type) print «x», u := type g(tape[1]), print «{u == i32}»,";
     let edited = "if (tape[1].type != type) abort «no», tape.remove(1), u := type g(tape[1]),";
     for (body, arg, refused) in [
         (unchecked, "i32", None),
+        (declared, "i32", None),
         (outside, "i32", None),
         (unchecked, "5", Some("this is read as `type`, but it holds no literal or constant")),
+        (declared, "5", Some("this is read as `type`, but it holds no literal or constant")),
         (edited, "i32", Some("this is read as `type`, but it holds no literal or constant")),
         // A name holding the cell is no type.
         ("t := tape[1], u := type g(t),", "i32", Some("must be a type value")),
@@ -7109,6 +7267,41 @@ fn a_tape_cell_checked_to_hold_a_type_passes_as_a_type() {
     let out = logos().args([&src]).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("it holds something else"), "{src}: stderr: {stderr}");
+}
+
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: after a check, `:=`
+/// over `tape[1]` declares an empty place of the type the node holds; unchecked, a box of the node.
+#[test]
+fn a_checked_tape_node_declares_an_empty_place_of_the_type_it_holds() {
+    let r = |check: &str, write: &str| {
+        format!(
+            "r := type ( parse_rank := static pub fn.parse_rank, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {check} t := mut tape[1], \
+             t = {write}, tape.remove(1), tape[0] = t + 1, tape.is_constructed[0] = true ) )"
+        )
+    };
+    let checked = "if tape[1].type != type ( abort «no» ),";
+    for (src, gives) in [
+        (format!("{}, x := r i64, print «{{x}} {{x.type}}»", r(checked, "5")), Ok("6 i64")),
+        (format!("{}, g := fn () -> i64 ( r i64 ), g.compile(), g()", r(checked, "5")), Ok("6")),
+        (format!("{}, g := fn () -> u8 ( r u8 ), g()", r(checked, "5")), Ok("6")),
+        (
+            format!("{}, x := r u8", r(checked, "300")),
+            Err("has no exact value in the type it lands in"),
+        ),
+        (format!("{}, x := r i64", r("", "5")), Err("these types do not match")),
+    ] {
+        let out = logos().args([&src]).output().unwrap();
+        let (stdout, stderr) =
+            (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        match gives {
+            Ok(gives) => {
+                assert!(out.status.success(), "{src}: stderr: {stderr}");
+                assert_eq!(stdout.lines().last(), Some(gives), "{src}");
+            }
+            Err(refused) => assert!(stderr.contains(refused), "{src}: stderr: {stderr}"),
+        }
+    }
 }
 
 /// ›Every type is minted by its contents through `type_mint`; the name that holds a `type ( … )`
@@ -7300,6 +7493,259 @@ fn what_needs_a_type_known_only_at_run_is_parsed_when_its_line_runs() {
     let src = "mk := fn (t := type ?) -> type ( t ), g := fn () -> i32 ( mk(i32) 3 ), \
                g.compile(), g()";
     assert_eq!(run_line(src), (Some(0), "3\n".into(), String::new()), "{src}");
+}
+
+/// In a body, a node that gives a type known only at run is used as one known in the pass is,
+/// whatever its form: the part of the line that needs it waits for the run, keeping what it built
+/// (›A type known only when the program runs still works; what needs it is parsed when its line
+/// runs‹ [[R377]]). `COMPILE` stands where the compiled tier compiles `g`, which then stays
+/// interpreted.
+#[test]
+fn a_type_any_node_gives_at_run_is_used_in_a_body_as_one_known_in_the_pass_is() {
+    let pick = "pick := fn (n := i32) -> type ( if n == 1 (i64) else (i32) )";
+    let k = "k := fn (a := i64) -> i64 ( a )";
+    let map = "m := hashmap type -> type, m[i32] = i64";
+    for (src, want) in [
+        // A value read after the type, the type a call, a bracket, a map read, an `if`, a box
+        // or a pointer's target gives.
+        (format!("{pick}, {k}, g := fn (n := i32) -> i64 ( k(pick(n) 5) ), COMPILE g(1)"), "5"),
+        (format!("{pick}, {k}, g := fn (n := i32) -> i64 ( k((pick(n)) 5) ), COMPILE g(1)"), "5"),
+        (
+            format!(
+                "{pick}, g := fn (n := i32) -> type ( x := (pick(n)) 5, x.type ), \
+                 COMPILE print «{{g(1)}} {{g(0)}}»"
+            ),
+            "i64 i32",
+        ),
+        (format!("{map}, g := fn () -> type ( x := m[i32] 5, x.type ), COMPILE g()"), "i64"),
+        (
+            "g := fn (c := bool) -> type ( x := (if c (i32) else (i64)) 5, x.type ), \
+             COMPILE print «{g(true)} {g(false)}»"
+                .into(),
+            "i32 i64",
+        ),
+        ("g := fn (c := bool) -> i64 ( (if c (i64) else (i32)) 5 ), COMPILE g(true)".into(), "5"),
+        (
+            "g := fn (t := type ?) -> type ( x := t 5, x.type ), COMPILE print «{g(i64)} {g(u8)}»"
+                .into(),
+            "i64 u8",
+        ),
+        (
+            "g := fn (p := @type ?) -> type ( x := p@ 5, x.type ), \
+             p := try alloc 1 of type i64, COMPILE g(p)"
+                .into(),
+            "i64",
+        ),
+        // The line before it is parsed where it is written, and the lines after it too.
+        (
+            format!("{pick}, g := fn (n := i32) -> i32 ( a := 1, x := (pick(n)) 5, a + 1 ), COMPILE g(1)"),
+            "2",
+        ),
+        (
+            format!(
+                "{pick}, g := fn (n := i32) -> i32 ( for 0..2 ( print «{{(pick(n)) 3}}» ), 1 ), \
+                 COMPILE g(1)"
+            ),
+            "3\n3\n1",
+        ),
+        // A place of the type, `T` alone or `T ?`, laid out when the line runs.
+        (format!("{map}, g := fn () -> i64 ( x := mut m[i32], x = 5, x ), COMPILE g()"), "5"),
+        (
+            "g := fn (c := bool) -> i64 ( x := mut if c (i64) else (i32), x = 5, i64 (x) ), \
+             COMPILE print «{g(true)} {g(false)}»"
+                .into(),
+            "5 5",
+        ),
+        (
+            format!("{pick}, g := fn (n := i32) -> i64 ( u := mut (pick(n)), u = 5, u ), COMPILE g(1)"),
+            "5",
+        ),
+        (format!("{pick}, g := fn () -> i64 ( u := mut pick(1), u = 5, u ), COMPILE g()"), "5"),
+        (
+            format!(
+                "{pick}, g := fn (n := i32) -> i64 ( x := mut (pick(n)) ?, x = 5, i64 (x) ), \
+                 COMPILE print «{{g(1)}} {{g(0)}}»"
+            ),
+            "5 5",
+        ),
+        // What reads a type: `!`, `@` and `is`.
+        (
+            "g := fn (t := type ?) -> type ( m := mut type t, m! ), \
+             COMPILE print «{g(i32) == i32!} {g(i64) == i32!}»"
+                .into(),
+            "true false",
+        ),
+        (
+            "g := fn (t := type ?) -> type ( @t ), COMPILE print «{g(i32) == @i32} {g(i64) == @i32}»"
+                .into(),
+            "true false",
+        ),
+        ("g := fn (t := type ?) -> i64 ( x := i64 5, p := @t &x, p@ ), COMPILE g(i64)".into(), "5"),
+        ("g := fn (t := type ?) -> type ( @ t ), COMPILE print «{g(i32) == (@ i32)}»".into(), "true"),
+        (
+            format!("{pick}, g := fn (n := i32) -> type ( @(pick(n)) ), COMPILE print «{{g(1) == @i64}}»"),
+            "true",
+        ),
+        // `@` over a name that holds a type with a mark, declared outside the body or in it.
+        (
+            "x := mut i32 1, kk := type mut i32, g := fn () -> i32 ( p := @ kk &x, p@ = 7, x ), \
+             COMPILE g()"
+                .into(),
+            "7",
+        ),
+        (
+            "kk := type pub i32, g := fn () -> bool ( (@ kk) == (@ pub i32) ), COMPILE g()".into(),
+            "true",
+        ),
+        (
+            "g := fn () -> bool ( kk := type mut i32, (@ kk) == (@ mut i32) ), COMPILE g()".into(),
+            "true",
+        ),
+        (
+            "g := fn (c := type ?) -> bool ( i32 is c ), COMPILE print «{g(number)} {g(pointer)}»"
+                .into(),
+            "true false",
+        ),
+        ("g := fn (t := type ?) -> bool ( @t is pointer ), COMPILE g(i32)".into(), "true"),
+    ] {
+        let interpreted = src.replace("COMPILE ", "");
+        let (code, stdout, stderr) = run_line(&interpreted);
+        assert_eq!((code, stdout.trim_end()), (Some(0), want), "{interpreted}: stderr: {stderr}");
+        let compiled = src.replace("COMPILE ", "g.compile(), ");
+        let (code, _, stderr) = run_line(&compiled);
+        assert_eq!(code, Some(1), "{compiled}");
+        assert!(
+            stderr.contains("is parsed only when it runs") && stderr.contains("stays interpreted"),
+            "{compiled}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_node_whose_type_is_known_only_at_run_is_read_in_a_body_where_its_line_runs() {
+    let pick = "pick := fn (n := i32) -> type ( if n == 1 (i64) else (i32) )";
+    let f = "f := fn () -> dyad ( i32 5 )";
+    let k = "k := fn (a := i64) -> i64 ( a )";
+    for (src, want) in [
+        // What a bracket, a call or a name gives as a `dyad`, read by an operator, `.type` or a
+        // `while` condition.
+        (format!("{pick}, g := fn (n := i32) -> i64 ( (pick(n) 5) + 1 ), COMPILE g(1)"), "6"),
+        (format!("{pick}, g := fn (n := i32) -> i64 ( (1 + pick(n) 5) ), COMPILE g(1)"), "6"),
+        (format!("{f}, g := fn () -> i32 ( (f()) + 1 ), COMPILE g()"), "6"),
+        (format!("{f}, g := fn () -> type ( (f()).type ), COMPILE g()"), "i32"),
+        (
+            "g := fn (a := dyad ?) -> i64 ( if a > 0 ( i64 1 + a ) else ( i64 2 ) ), \
+             COMPILE g(i64 5)"
+                .into(),
+            "6",
+        ),
+        (
+            format!("{f}, g := fn () -> i32 ( n := mut i32 0, while f() > n ( n = n + 1 ), n ), COMPILE g()"),
+            "5",
+        ),
+        (
+            "p := try alloc 1 of i32 6, g := fn (a := dyad ?) -> i32 ( a@ + 1 ), COMPILE g(p)".into(),
+            "7",
+        ),
+        // A bracket whose line waits gives its value where a value is needed: a cast, `lossy`,
+        // an argument, `=`, `:=` and a condition.
+        (
+            format!(
+                "{pick}, g := fn (n := i32) -> i64 ( x := mut i64 0, x = i64 ((pick(n)) 5), x ), \
+                 COMPILE print «{{g(1)}} {{g(0)}}»"
+            ),
+            "5 5",
+        ),
+        (format!("{pick}, g := fn (n := i32) -> i32 ( i32 lossy ((pick(n)) 5) ), COMPILE g(1)"), "5"),
+        (format!("{pick}, {k}, g := fn (n := i32) -> i64 ( k(((pick(n)) 5)) ), COMPILE g(1)"), "5"),
+        (format!("{pick}, g := fn (n := i32) -> i64 ( y := ((pick(n)) 5), i64 (y) ), COMPILE g(0)"), "5"),
+        (
+            "g := fn (a := dyad ?) -> i64 ( m := mut i64 0, m = (a + 1), m ), COMPILE g(i64 5)"
+                .into(),
+            "6",
+        ),
+        (format!("{f}, g := fn () -> i32 ( if ((f()).type == i32) ( 1 ) else ( 2 ) ), COMPILE g()"), "1"),
+        // A bracket whose line waits gives that line's value to every reader, its gates included,
+        // and a prefix operation, a gate word, `!`, `@` and a `for` range read a `dyad` through.
+        (
+            "g := fn (d := dyad ?) -> type ( (d * 1.0).type ), COMPILE print «{g(f64 2.5)} {g(i32 2)}»"
+                .into(),
+            "f64 i32",
+        ),
+        ("g := fn (d := dyad ?) -> type ( (d + d).type ), COMPILE g(f64 2.5)".into(), "f64"),
+        (
+            "g := fn (d := dyad ?) -> i32 ( print «{(d * 1.0).type}», 0 ), COMPILE g(f64 2.5)".into(),
+            "f64\n0",
+        ),
+        ("g := fn (d := dyad ?) -> type ( (lossy d).type ), COMPILE g(f64 2.5)".into(), "lossy f64"),
+        ("g := fn (d := dyad ?) -> type ( (mut d).type ), COMPILE g(f64 2.5)".into(), "mut f64"),
+        ("g := fn (d := dyad ?) -> type ( (d * 1.0).gives ), COMPILE g(f64 2.5)".into(), "f64"),
+        ("g := fn (d := dyad ?) -> bool ( (d * 1.0).type is number ), COMPILE g(f64 2.5)".into(), "true"),
+        ("g := fn (d := dyad ?) -> f64 ( -d ), COMPILE g(f64 2.5)".into(), "-2.5"),
+        ("g := fn (d := dyad ?) -> f64 ( -(d * 1.0) ), COMPILE g(f64 2.5)".into(), "-2.5"),
+        ("e := fn () -> dyad ( f64 2.5 ), g := fn () -> f64 ( -(e()) ), COMPILE g()".into(), "-2.5"),
+        ("g := fn (d := dyad ?) -> bool ( not d ), COMPILE g(true)".into(), "false"),
+        ("g := fn (d := dyad ?) -> bool ( not ((d * 1.0) == 2.5) ), COMPILE g(f64 2.5)".into(), "false"),
+        ("g := fn (d := dyad ?) -> type ( d! ), COMPILE print «{g(i32) == i32!}»".into(), "true"),
+        ("g := fn (d := dyad ?) -> type ( @d ), COMPILE print «{g(i32) == @i32}»".into(), "true"),
+        (
+            "g := fn (d := dyad ?) -> i32 ( n := mut i32 0, for i in 0..d ( n = n + i ), n ), \
+             COMPILE g(i32 3)"
+                .into(),
+            "3",
+        ),
+        // A `dyad` before a value may be a type that builds it.
+        ("g := fn (d := dyad ?) -> i32 ( d 2 ), COMPILE g(i32)".into(), "2"),
+        ("g := fn (d := dyad ?) -> i64 ( x := d 2, x ), COMPILE g(i64)".into(), "2"),
+        // A gate word over a name whose line waits gates the name read where the line runs, and
+        // the gate words opening a value that waits gate the place it fills.
+        ("g := fn (a := dyad ?) -> i64 ( x := mut a + 1, x ), COMPILE g(i64 5)".into(), "6"),
+        (
+            "g := fn (a := dyad ?) -> i64 ( x := pub mut a + 1, x = x + 1, x ), COMPILE g(i64 5)"
+                .into(),
+            "7",
+        ),
+        (format!("{pick}, g := fn (n := i32) -> i64 ( x := mut pick(n) 5, x = 7, x ), COMPILE g(1)"), "7"),
+        (format!("{pick}, g := fn (n := i32) -> i64 ( u := mut pick(n), u = 3, u ), COMPILE g(1)"), "3"),
+    ] {
+        let interpreted = src.replace("COMPILE ", "");
+        let (code, stdout, stderr) = run_line(&interpreted);
+        assert_eq!((code, stdout.trim_end()), (Some(0), want), "{interpreted}: stderr: {stderr}");
+        let compiled = src.replace("COMPILE ", "g.compile(), ");
+        let (code, _, stderr) = run_line(&compiled);
+        assert_eq!(code, Some(1), "{compiled}");
+        assert!(
+            stderr.contains("is parsed only when it runs") && stderr.contains("stays interpreted"),
+            "{compiled}: {stderr}"
+        );
+    }
+    // The value a waiting line gives converts as one known where it is written does.
+    let (code, _, stderr) =
+        run_line(&format!("{pick}, g := fn (n := i32) -> i32 ( i32 ((pick(n)) 5) ), g(1)"));
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("run error: these types do not match"), "stderr: {stderr}");
+    // A parse body reads a member of the node its tape holds, through a bracket too.
+    let r = "r := type ( parse_rank := static pub fn.parse_rank, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             print «{(tape[1]).size_bytes}», tape.remove(1), tape.is_constructed[0] = true ) ), r i64";
+    let (code, stdout, stderr) = run_line(r);
+    assert_eq!((code, stdout.as_str()), (Some(0), "8\ntype\n"), "stderr: {stderr}");
+    // A write a parse places waits whole where its right side reads a `-> dyad` call, so the
+    // call runs in the parse's own call and the node is placed over what it gave.
+    let g = "g := fn () -> dyad ( i64 6 )";
+    let cell = "q := type ( parse_rank := static pub 60, \
+                parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = g() + 1, \
+                tape.remove(1), tape.is_constructed[0] = true ) )";
+    let field = "q := type ( m := dyad ?, parse_rank := static pub 60, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, \
+                 tape[0].m = g() + 1, tape[0] = tape[0].m, tape.remove(1), \
+                 tape.is_constructed[0] = true ) )";
+    assert_runs(&[
+        (format!("{g}, {cell}, q 1"), "7\n"),
+        (format!("{g}, {cell}, h := fn () -> i64 ( q 1 ), h.compile(), h()"), "7\n"),
+        (format!("{g}, {field}, q 1"), "7\n"),
+        (format!("{g}, {field}, h := fn () -> i64 ( q 1 ), h.compile(), h()"), "7\n"),
+    ]);
 }
 
 #[test]
@@ -8388,6 +8834,63 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
         assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// `dyad` over a value whose node is known only when the program runs, as an `if` over `dyad`
+/// values, reads it alike bare or in a bracket: in a body its line waits for the run, and where the
+/// pass runs the line, the value runs first (›`dyad (T, v)` makes a new node of `T` holding `v`
+/// each time its line runs‹ [[R371]]).
+#[test]
+fn a_dyad_over_a_value_known_only_at_run_reads_it_alike_bare_or_bracketed() {
+    let bag =
+        "bag := type ( n := pub mut i32 ?, free := static fn () -> void ( print «freed {n}» ) )";
+    let pt = "pt := type ( x := pub i32 ?, y := pub i32 ? )";
+    let f = "f := fn () -> dyad ( i64 5 )";
+    let over_d = "if (true) (d) else (d)";
+    let over_f = "if (true) (f()) else (f())";
+    let mut cases = Vec::new();
+    for (src, v, want) in [
+        (
+            "g := fn (d := dyad ?) -> i64 ( e := VALUE, e ), print «{g(i64 3)}»".into(),
+            over_d,
+            "3\n",
+        ),
+        (
+            format!(
+                "{pt}, g := fn (d := dyad ?) -> i32 ( e := VALUE, e.x ), print «{{g(pt (1, 2))}}»"
+            ),
+            over_d,
+            "1\n",
+        ),
+        (
+            format!(
+                "{bag}, g := fn (d := dyad ?) -> i32 ( e := VALUE, 1 ), print «{{g(bag (4))}}»"
+            ),
+            over_d,
+            "freed 4\nfreed 4\n1\n",
+        ),
+        (format!("{f}, g := fn () -> i64 ( e := VALUE, e ), print «{{g()}}»"), over_f, "5\n"),
+        (format!("{f}, e := VALUE, print «{{e}}»"), over_f, "5\n"),
+        ("d := mut dyad ?, d = i64 3, e := VALUE, print «{e}»".into(), over_d, "3\n"),
+        (
+            "g := fn (f := dyad ?) -> i32 ( entry := VALUE, 0 ), 0".into(),
+            "if (f.lhs == ?) (f.rhs) else (f.lhs)",
+            "0\n",
+        ),
+    ] {
+        for spelled in [format!("dyad {v}"), format!("dyad ({v})")] {
+            cases.push((src.replace("VALUE", &spelled), want));
+        }
+    }
+    assert_runs(&cases);
+    for spelled in [format!("dyad {over_d}"), format!("dyad ({over_d})")] {
+        let src = format!(
+            "g := fn (d := dyad ?) -> i64 ( e := {spelled}, e ), g.compile(), print «{{g(i64 3)}}»"
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("the function stays interpreted"), "{src}: stderr: {stderr}");
     }
 }
 
@@ -17178,17 +17681,26 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
     let (code, _, stderr) = run_line(src);
     assert_eq!(code, Some(1), "{src}");
     assert!(stderr.contains("is parsed only when it runs"), "{src}: {stderr}");
-    // A line that waits for its type holds no `move`, with `?` after the type or without.
+    // A `move` built where it is written, before the type is known, ends its name's life there,
+    // with `?` after the type or without.
     let pk = "pk := fn (p := @i32 ?) -> type ( if p@ == 1 (i64) else (i32) )";
     for value in ["pk(move a)", "pk(move a) ?"] {
+        let body = format!("a := try alloc 1 of i32 n, u := mut {value}, u = 5");
         let src = format!(
-            "{pk}, f := fn (n := i32 ?) -> type! ( a := try alloc 1 of i32 n, u := mut {value}, \
-             u = 5, u.type ), try f(1)"
+            "{pk}, f := fn (n := i32 ?) -> type! ( {body}, u.type ), print «{{try f(1)}} {{try f(2)}}»"
         );
-        let (code, stdout, stderr) = run_line(&src);
-        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
-        assert!(stderr.contains("such a line cannot hold `move` yet"), "{src}: stderr: {stderr}");
+        assert_eq!(run_line(&src), (Some(0), "i64 i32\n".into(), String::new()), "{src}");
+        let src = format!("{pk}, f := fn (n := i32 ?) -> i32! ( {body}, a@ ), try f(1)");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}");
+        assert!(stderr.contains("`a` is dead here"), "{src}: stderr: {stderr}");
     }
+    // The part of a line parsed when it runs holds no `move`.
+    let src = "f := fn (t := type ?) -> i32! ( a := try alloc 1 of i32 5, x := t (move a)@, 1 ), \
+               try f(i32)";
+    let (code, stdout, stderr) = run_line(src);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+    assert!(stderr.contains("such a line cannot hold `move` yet"), "{src}: stderr: {stderr}");
 }
 
 /// Where the pass runs the line, a node that gives a type runs where it is built, whatever its
@@ -17222,6 +17734,15 @@ fn a_node_that_gives_a_type_runs_where_the_pass_builds_it() {
         ),
     ] {
         assert_eq!(line(&src), want, "{src}");
+    }
+    // `move` takes the place such a node stands for, not the type it gives.
+    for src in [format!("{p}, x := move p@, x"), format!("{m}, x := move m[i32], x")] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(
+            stderr.contains("moving out of a field or cell that owns nothing"),
+            "{src}: stderr: {stderr}"
+        );
     }
 }
 
@@ -19273,6 +19794,8 @@ fn a_type_field_is_a_box_its_run_reads_when_it_runs() {
         (format!("{pass}, d := mut dyad ?, d = i32, (pass d) == i32"), "true\n"),
         (format!("{pass}, f := fn (d := dyad ?) -> bool ( (pass d) == f64 ), f(f64)"), "true\n"),
         (format!("{sq}, t := mut type ?, t = i64, sq t"), "16\n"),
+        // A body's type known only at run fills the field when the line runs.
+        (format!("{sq}, f := fn (u := type ?) -> i32 ( sq u ), f(i32)"), "16\n"),
         (format!("{pass}, q := mut (pass i32), q = 5, q.type"), "mut i32\n"),
         // A `run` line that reads a value after the field's type is parsed when it runs.
         (format!("{mk}, mk i32"), "7\n"),
@@ -19281,15 +19804,15 @@ fn a_type_field_is_a_box_its_run_reads_when_it_runs() {
         assert_eq!(code, Some(0), "{src}: stderr: {stderr}");
         assert_eq!(stdout, want, "{src}");
     }
-    let at_run = "which type this is is known only when the program runs, and this needs it now";
-    for (src, error) in [
-        (format!("{pass}, pass (i32 5)"), "the declared or assigned type must be a type value"),
-        (format!("{sq}, f := fn (u := type ?) -> i32 ( sq u ), f(i32)"), at_run),
-    ] {
-        let (code, _, stderr) = run_line(&src);
-        assert_eq!(code, Some(1), "{src}");
-        assert!(stderr.contains(error) && !stderr.contains("run error"), "{src}: {stderr}");
-    }
+    let src = format!("{sq}, f := fn (u := type ?) -> i32 ( sq u ), f.compile(), f(i32)");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}");
+    assert!(stderr.contains("stays interpreted"), "{src}: {stderr}");
+    let src = format!("{pass}, pass (i32 5)");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}");
+    let error = "the declared or assigned type must be a type value";
+    assert!(stderr.contains(error) && !stderr.contains("run error"), "{src}: {stderr}");
 }
 
 #[test]
@@ -20488,7 +21011,7 @@ fn two_names_of_one_mint_in_a_body_do_not_convert_into_each_other() {
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: {stderr}");
-        assert!(stderr.contains("held line:1:6: error: these types do not match"), "{src}: {stderr}");
+        assert!(stderr.contains("these types do not match"), "{src}: {stderr}");
     }
     // A value of the name's own type is taken, at every run.
     assert_runs(&[(
@@ -20500,13 +21023,16 @@ fn two_names_of_one_mint_in_a_body_do_not_convert_into_each_other() {
 }
 
 /// A name declared in a body that runs later holds one dyad per mint, found again at the next
-/// run ([[R383]]): its address tells it from another name's of the same contents, `==` still
-/// compares by reading, and a type that is never found again is a new one at each run. A union
-/// in a body gets its name's dyad from the same place, on both tiers.
+/// run ([[R383]]): a `hashmap type` keys it apart from another name's of the same contents, two
+/// names are two places, `==` still compares by reading, and a type that is never found again is
+/// a new one at each run. A union in a body gets its name's dyad from the same place, on both
+/// tiers.
 #[test]
 fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
     let defs = "meters := type ( v := pub f64 ? ), seconds := type ( v := pub f64 ? )";
-    let own = |body: &str| format!("m := type ( {body} ), &m");
+    let keys = "h := mut hashmap type -> i32";
+    let minted = |body: &str| format!("m := type ( {body} ), m");
+    let twice = "x := type f(), y := type f(), h[x] = 1, h[y] = 2, print «{h[x]} {h[y]}»";
     let mut cases = vec![
         (format!("f := fn () -> bool ( {defs}, &meters == &seconds ), f()"), "false\n"),
         (format!("f := fn () -> bool ( {defs}, &meters == &meters ), f()"), "true\n"),
@@ -20523,11 +21049,11 @@ fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
         // The same written name is the same type at every run, and another written name is not.
         (
             format!(
-                "f := fn () -> @dyad ( {defs}, &meters ), \
-                 g := fn () -> @dyad ( meters := type ( v := pub f64 ? ), &meters ), \
-                 print «{{f() == f()}} {{f() == g()}}»"
+                "f := fn () -> type ( {defs}, meters ), \
+                 g := fn () -> type ( meters := type ( v := pub f64 ? ), meters ), \
+                 {keys}, h[f()] = 1, h[g()] = 2, print «{{h[f()]}} {{h[g()]}}»"
             ),
-            "true false\n",
+            "1 2\n",
         ),
         // A value of one call's type fits a place of the next call's.
         (
@@ -20539,24 +21065,24 @@ fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
         // One name, a mint per argument: one dyad for each.
         (
             format!(
-                "mk := fn (t := type ?) -> @dyad ( {} ), \
-                 print «{{mk(i32) == mk(i32)}} {{mk(i32) == mk(f64)}} {{mk(f64) == mk(f64)}}»",
-                own("e := pub static type t")
+                "mk := fn (t := type ?) -> type ( {} ), {keys}, h[mk(i32)] = 1, h[mk(f64)] = 2, \
+                 print «{{h[mk(i32)]}} {{h[mk(f64)]}}»",
+                minted("e := pub static type t")
             ),
-            "true false true\n",
+            "1 2\n",
         ),
         // A name written in a type body built at each run is one written name too.
         (
             format!(
-                "f := fn () -> @dyad ( {} ), print «{{f() == f()}}»",
-                own("u := pub static type ( x := pub i32 ? )")
+                "f := fn () -> type ( {} ), {keys}, {twice}",
+                minted("u := pub static type ( x := pub i32 ? )")
             ),
-            "true\n",
+            "2 2\n",
         ),
         // A writable `static` keeps its type from every other, an earlier run's too.
         (
-            format!("f := fn () -> @dyad ( {} ), print «{{f() == f()}}»", own("n := pub static mut i32 0")),
-            "false\n",
+            format!("f := fn () -> type ( {} ), {keys}, {twice}", minted("n := pub static mut i32 0")),
+            "1 2\n",
         ),
     ];
     for compile in ["", "f.compile(), g.compile(), "] {
@@ -20573,29 +21099,120 @@ fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
     assert_runs(&cases);
 }
 
-/// A name that holds a type known only when its line runs hands out the address of the dyad it
-/// holds then, as a name whose type the pass knows does ([[R377]], [[R383]]), on both tiers.
+/// `&` of a name that holds a type and has a place, a box, a parameter `t := type ?` or a name in a
+/// body, points at that place, and `@` reads and writes it as in C (›Pointer types are prefix `@T`;
+/// dereference is postfix `x@`; `&x` is address-of‹ [[R162]], ›A pointer points at a gated type:
+/// `&a` of a `mut i32` is `@ mut i32`, and `mut` before a pointer gates the pointer itself‹
+/// [[R382]]), on both tiers where a compiled path exists.
 #[test]
-fn the_address_of_a_name_filled_at_run_is_its_dyad_s_on_both_tiers() {
+fn the_address_of_a_name_that_holds_a_type_is_its_place_on_both_tiers() {
     let meters = "meters := type ( v := pub f64 ? )";
     let mut cases = Vec::new();
     for compile in ["", "f.compile(), "] {
-        cases.push((
-            format!(
-                "{meters}, f := fn (t := type ?) -> bool ( &t == &meters ), \
-                 {compile}print «{{f(meters)}} {{f(i32)}}»"
+        cases.extend([
+            (
+                format!(
+                    "{meters}, f := fn (t := type ?) -> bool ( &t == &meters ), \
+                     {compile}print «{{f(meters)}} {{f(i32)}}»"
+                ),
+                "false false\n",
             ),
-            "true false\n",
-        ));
-        cases.push((
-            format!(
-                "{meters}, f := fn () -> bool ( t := mut type ?, t = meters, &t == &meters ), \
-                 {compile}f()"
+            (
+                format!(
+                    "{meters}, f := fn () -> bool ( t := mut type ?, t = meters, &t == &meters ), \
+                     {compile}f()"
+                ),
+                "false\n",
             ),
-            "true\n",
-        ));
+            (
+                format!(
+                    "f := fn (t := type ?) -> bool ( p := &t, p@ == i32 ), \
+                     {compile}print «{{f(i32)}} {{f(f64)}}»"
+                ),
+                "true false\n",
+            ),
+            (
+                format!(
+                    "f := fn () -> bool ( t := mut type i32, p := &t, p@ == i32 ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "true\n",
+            ),
+            (
+                format!(
+                    "f := fn () -> type ( t := mut type i32, p := &t, p@ = f64, t ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "f64\n",
+            ),
+            (
+                format!(
+                    "f := fn () -> type ( t := mut type i32, p := &t, t = i64, p@ ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "i64\n",
+            ),
+            (
+                format!(
+                    "t := mut type i32, f := fn () -> type ( p := &t, p@ = f64, t ), \
+                     {compile}print «{{f()}} {{t}}»"
+                ),
+                "f64 f64\n",
+            ),
+        ]);
     }
+    cases.extend(
+        [
+            (
+                "t := mut type i32, p := &t, print «{p@ == i32}», p@ = f64, print «{t}», t = i64, \
+                 print «{p@}»",
+                "true\nf64\ni64\n",
+            ),
+            ("t := mut type i32, p := &t, print «{p.type == (@ mut type)}»", "true\n"),
+            ("t := mut type i32, u := mut type i32, print «{&t == &u} {&t == &t}»", "false true\n"),
+            (
+                "r := type ( k := pub mut type ? ), v := mut r (i32), p := &v.k, p@ = f64, \
+                 print «{v.k}»",
+                "f64\n",
+            ),
+            // A body that declares a record type is not compiled yet.
+            (
+                "f := fn () -> bool ( meters := type ( v := pub f64 ? ), p := &meters, \
+                 p.type == (@type) and p@ == meters ), print «{f()}»",
+                "true\n",
+            ),
+        ]
+        .map(|(src, want)| (src.to_string(), want)),
+    );
     assert_runs(&cases);
+    assert_refused(&[(
+        "f := fn (t := type ?) -> bool ( p := &t, p@ = f64, true ), f(i32)",
+        "1:47: error: this pointer points at a value that is not `mut`",
+    )]);
+}
+
+/// `&` of a `dyad` box points at the box, not at the node it holds, so a write into the box is
+/// read through the pointer (›Pointer types are prefix `@T`; dereference is postfix `x@`; `&x` is
+/// address-of‹ [[R162]]).
+#[test]
+fn the_address_of_a_dyad_box_is_its_place() {
+    assert_runs(
+        &[
+            ("d := mut dyad ?, d = i32, p := &d, print «{p@} {p@ == i32}»", "i32 true\n"),
+            ("d := mut dyad ?, d = i32 5, p := &d, d = i32 7, print «{p@}»", "7\n"),
+            (
+                "f := fn () -> i32 ( d := mut dyad ?, d = i32 5, p := &d, d = i32 7, i32 (p@) ), \
+                 print «{f()}»",
+                "7\n",
+            ),
+            (
+                "f := fn () -> bool ( d := mut dyad ?, d = i32, p := &d, p@ == i32 ), \
+                 print «{f()}»",
+                "true\n",
+            ),
+        ]
+        .map(|(src, want)| (src.to_string(), want)),
+    );
 }
 
 /// `@T` is minted through `type_mint` by its pointee, so every spelling of one pointer type is one
@@ -21490,17 +22107,23 @@ fn array_and_power_keep_their_mints_in_type_mint() {
     assert!(stderr.contains("get_mint"), "stderr: {stderr}");
 }
 
-/// `prime`, a collection written in Logos: a type whose `static` member `contains` takes a `u64`.
-const PRIME: &str = "prime := type ( contains := pub static fn (n := u64 ?) -> bool ( \
-     if n < 2 return false, d := mut u64 2, while d * d <= n ( if n % d == 0 return false, \
-     d = d + 1 ), true ) )";
+/// `prime`, a collection written in Logos: its parse, seeing `is` on its left, makes its cell a
+/// node of `check`, whose field `n` takes the left side as a `u64` and whose `run` asks it. Its
+/// rank is below `+`'s, so `3 + 4 is prime` asks `7`.
+const PRIME: &str = "prime := type ( check := static type ( n := pub u64 ?, \
+     output_type := static type bool, run := static fn () -> output_type ( if n < 2 return false, \
+     d := mut u64 2, while d * d <= n ( if n % d == 0 return false, d = d + 1 ), true ) ), \
+     parse_rank := static pub f64 55, associativity := static pub left, \
+     parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[-1] == is) ( \
+     tape[0].type = check, tape[0].n = tape[-2], tape.is_constructed[0] = true, tape.remove(-1), \
+     tape.remove(-1) ) ) )";
 
-/// ›`x is c` is membership‹ [[R281]]: «`x is c` calls `c.contains(x)` and gives what it gives, a
-/// `bool`», so `7 is prime` is `prime.contains(7)`; `number` is the collection of the number
-/// types and `pointer` of the pointer types, each read under its gates; inside a function,
+/// ›`x is c` is membership‹ [[R281]]: the right side's own parse sees `is` on its left and checks
+/// the value left of `is`, so `7 is prime` is `prime`'s parse; `number` is the collection of the
+/// number types and `pointer` of the pointer types, each read under its gates; inside a function,
 /// compiled or not, and inside a parse.
 #[test]
-fn is_calls_the_collection_s_contains() {
+fn is_asks_the_collection_s_own_parse() {
     let mut cases = vec![
         ("print «{i32 is number} {bool is number} {string is number}»".to_owned(), "true false false\n"),
         ("x := i32 3, print «{x.type is number}»".to_owned(), "true\n"),
@@ -21519,9 +22142,10 @@ fn is_calls_the_collection_s_contains() {
             "true true false false\n",
         ),
         (
-            "pointer.contains.compile(), print «{@i32 is pointer} {pointer.contains(i32)}»"
+            "x := i32 3, if x.type is number ( print «y» ) else ( print «n» ), \
+             if x.type is pointer ( print «p» ) else ( print «q» )"
                 .to_owned(),
-            "true false\n",
+            "y\nq\n",
         ),
         (format!("{PRIME}, print «{{7 is prime}} {{8 is prime}} {{3 + 4 is prime}}»"), "true false true\n"),
         (format!("{PRIME}, n := u64 9, print «{{n is prime}}»"), "false\n"),
@@ -21534,10 +22158,43 @@ fn is_calls_the_collection_s_contains() {
                 .to_owned(),
             "true true\nfalse false\nfalse true\n0\n",
         ),
+        (
+            "p := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( \
+             print «{tape[-1] is number} {tape[-1] is pointer}», if tape[-1] is number ( print «y» ) \
+             else ( print «n» ), tape.remove(-1), tape[0] = i32 1, tape.is_constructed[0] = true ) ), \
+             y := i32 p, z := bool p, w := @i32 p, 0"
+                .to_owned(),
+            "true false\ny\nfalse false\nn\nfalse true\nn\n0\n",
+        ),
+        (
+            "print «{(i32 and bool) is number} {(i32 or bool) is number} {(i32 or i64) is number} \
+             {(bool or string) is number} {(i32 or bool) is pointer} {(@i32 or bool) is pointer}»"
+                .to_owned(),
+            "false true true false false true\n",
+        ),
+        ("x := (i32 or bool) is number, x".to_owned(), "true\n"),
+        (format!("{PRIME}, print «{{(7 or 8) is prime}} {{(7 and 8) is prime}}»"), "true false\n"),
+        (
+            "print «{(i32 or bool or i64) is number} {((i32 or bool) or i64) is number} \
+             {(i32 or (bool or i64)) is number} {(@i32 or bool or i64) is pointer} \
+             {((bool or string) and i64) is number}»"
+                .to_owned(),
+            "true true true true false\n",
+        ),
+        ("x := ((i32 or bool) and i64) is number, x".to_owned(), "true\n"),
+        ("if (i32 or bool or i64) is number ( print «y» ) else ( print «n» )".to_owned(), "y\n"),
     ];
     for compile in ["", "f.compile(), "] {
         cases.push((
             format!("f := fn (t := type ?) -> bool ( t is number ), {compile}print «{{f(i32)}} {{f(bool)}}»"),
+            "true false\n",
+        ));
+        let both = if compile.is_empty() { "" } else { "f.compile(), g.compile(), " };
+        cases.push((
+            format!(
+                "f := fn () -> bool ( (i32 or bool or i64) is number ), \
+                 g := fn () -> bool ( ((bool or string) and i64) is number ), {both}print «{{f()}} {{g()}}»"
+            ),
             "true false\n",
         ));
         cases.push((
@@ -21562,15 +22219,717 @@ fn is_calls_the_collection_s_contains() {
     assert_runs(&cases);
 }
 
-/// `is` asks a collection, a type with a member `contains` that gives a `bool` (›`x is c` is
-/// membership‹ [[R281]]); anything else on its right is refused where it is written.
+/// A value right of `is` whose own parse does not take `is` checks nothing, and is refused where
+/// it is written (›`x is c` is membership‹ [[R281]]): a type with no parse, a number, a type with
+/// a member `contains`, a bracket, over one value or a group alike; in a body, a right side known
+/// only at run waits for the run and is refused there (›A type known only when the program runs
+/// still works; what needs it is parsed when its line runs‹ [[R377]]).
 #[test]
 fn is_refuses_what_is_no_collection() {
-    let counts = "counts := type ( contains := pub static fn (n := u64 ?) -> i32 ( i32 1 ) )";
-    for src in ["i32 is bool", "i32 is 5", &format!("{counts}, 7 is counts")] {
+    let counts = "counts := type ( contains := pub static fn (n := u64 ?) -> bool ( true ) ), \
+                  7 is counts";
+    let refused = [
+        "i32 is bool",
+        "i32 is 5",
+        counts,
+        "print «{i32 is (number)}»",
+        "x := (i32 or bool) is bool, 0",
+        "print «{(i32 or bool) is 5}»",
+        "print «{(i32 or bool) is (number)}»",
+    ];
+    for src in refused {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}");
-        assert!(stderr.contains("`is` asks a collection"), "{src}: stderr: {stderr}");
+        assert!(
+            stderr.contains("nothing to the right of `is` checks the left side"),
+            "{src}: stderr: {stderr}"
+        );
+    }
+    let (code, stdout, stderr) =
+        run_line("f := fn (c := type ?) -> bool ( i32 is c ), print «{f(bool)}»");
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(stderr.contains("is parsed then, and here it failed"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("nothing to the right of `is` checks the left side"),
+        "stderr: {stderr}"
+    );
+}
+
+/// An attribute word right of `is` asks the value left of it for that attribute, in the relation
+/// node its type is, and takes nothing on its right, so an `if` keeps `( … )` as its arm (›`x is
+/// c` is membership‹ [[R281]]): a name, a parameter, a value the words gave, in a function on
+/// both tiers; a name holding a type gives a value of `type`, which has none; a tape cell is asked
+/// when the parse runs.
+#[test]
+fn is_asks_an_attribute_word() {
+    let mut cases = vec![
+        ("x := mut i32 5, print «{x is mut} {x is static} {x is pub}»".to_owned(), "true false false\n"),
+        (
+            "t := type mut i32, u := mut type i32, print «{t is mut} {u is mut} {i32 is mut} \
+             {(mut i32 5) is mut}»"
+                .to_owned(),
+            "false true false true\n",
+        ),
+        (
+            "x := lossy f64 2.5, y := pub mut static i32 1, print «{x is lossy} {x is mut} \
+             {y is pub} {y is static} {y is mut} {y is lossy}»"
+                .to_owned(),
+            "true false true true true false\n",
+        ),
+        (
+            "x := mut i32 5, if x is mut ( print «m» ) else ( print «n» ), \
+             if not x is static ( print «s» ), print «{x is mut and x is pub} {not x is pub}»"
+                .to_owned(),
+            "m\ns\nfalse true\n",
+        ),
+        (
+            "q := type ( c := static pub (i32 is offset), d := static pub (i32 is offset 8) ), \
+             print «{q.c} {q.d}»"
+                .to_owned(),
+            "false false\n",
+        ),
+        (
+            "p := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) \
+             -> void! ( print «{tape[-1] is mut} {tape[-1] is pub}», tape.remove(-1), \
+             tape[0] = i32 1, tape.is_constructed[0] = true ) ), x := mut i32 3, y := x p, \
+             z := true p, w := pub i32 4 p, 0"
+                .to_owned(),
+            "true false\nfalse false\nfalse true\n0\n",
+        ),
+    ];
+    for compile in ["", "f.compile(), g.compile(), h.compile(), "] {
+        cases.push((
+            format!(
+                "f := fn () -> bool ( x := mut i32 5, x is mut ), \
+                 g := fn (n := mut i32 ?) -> bool ( n is mut ), \
+                 h := fn (n := i32 ?) -> bool ( if n is mut ( return true ), false ), \
+                 {compile}print «{{f()}} {{g(3)}} {{h(3)}}»"
+            ),
+            "true true false\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
+/// `x is w` reads the marks of every value the same way (›A type's attributes are one relation
+/// node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]): a name that holds a
+/// number, a type or a function as one that holds a place, a member read through its type, a
+/// field read bare in its type's function, a place through a pointer, and each member of a group,
+/// joined by its word (›`and`/`or` on non-booleans build a group; every operator on a group
+/// applies to each member‹ [[R37]]); in a function on both tiers.
+#[test]
+fn is_reads_the_marks_of_every_value() {
+    let mut cases = vec![
+        (
+            "x := pub i32 5, n := pub 5, m := 5, math := pub type ( a := pub i32 ? ), \
+             print «{x is pub} {n is pub} {m is pub} {math is pub}»"
+                .to_owned(),
+            "true true false true\n",
+        ),
+        (
+            "v := pub mut type i32, w := pub mut fn () -> i32 ( 1 ), k := fn () -> i32 ( 1 ), \
+             print «{v is pub} {v is mut} {w is pub} {w is mut} {k is pub}»"
+                .to_owned(),
+            "true true true true false\n",
+        ),
+        (
+            "q := type ( c := static pub 5, d := static pub i32 7, f := static pub fn () -> i32 ( 1 ) ), \
+             print «{q.c is static} {q.d is static} {q.f is static} {q.c + 1} {q.f()}»"
+                .to_owned(),
+            "true true true 6 1\n",
+        ),
+        (
+            "x := mut i32 5, y := i32 4, p := &x, r := &y, \
+             print «{p@ is mut} {r@ is mut} {p is mut}», p@ = 6, x"
+                .to_owned(),
+            "true false false\n6\n",
+        ),
+        (
+            "a := mut i32 1, b := i32 2, print «{(a or b) is mut} {(a and b) is mut} {(b or b) is mut}»"
+                .to_owned(),
+            "true false false\n",
+        ),
+        ("o := type ( e := pub static type i32 ), o.e 3".to_owned(), "3\n"),
+        (
+            "pt := type ( a := pub mut i32 ?, b := pub i32 ? ), v := mut pt(1, 2), p := &v, \
+             print «{v.a is mut} {p@.a is mut} {p@.a is pub} {p@.b is mut}», p@.a = 5, v.a"
+                .to_owned(),
+            "true true true false\n5\n",
+        ),
+        (
+            "in := type ( x := pub i32 ?, y := pub mut i32 ? ), \
+             out := type ( k := pub i64 ?, i := pub mut in ? ), v := mut out(1, in(2, 3)), p := &v, \
+             print «{p@.i.y is mut} {p@.i.x is mut} {p@.k is mut}»"
+                .to_owned(),
+            "true false false\n",
+        ),
+    ];
+    for compile in ["", "f.compile(), g.compile(), pt.m.compile(), "] {
+        let fg = if compile.is_empty() { "" } else { "f.compile(), g.compile(), " };
+        cases.push((
+            format!(
+                "pt := type ( a := pub mut i32 ?, b := pub i32 ? ), v := mut pt(1, 2), p := &v, \
+                 f := fn (r := @ mut pt ?) -> bool ( r@.a is mut and not r@.b is mut ), \
+                 g := fn (r := mut pt ?) -> bool ( r.a is mut ), {fg}print «{{f(p)}} {{g(v)}}»"
+            ),
+            "true true\n",
+        ));
+        cases.push((
+            format!(
+                "pt := type ( a := mut i32 ?, b := i32 ?, \
+                 m := static pub fn () -> bool ( a = 9, a is mut and not b is mut ) ), \
+                 f := fn () -> bool ( n := pub 5, x := mut i32 5, p := &x, n is pub and p@ is mut ), \
+                 g := fn (a := mut i32 ?, b := i32 ?) -> bool ( (a or b) is mut and not (a and b) is mut ), \
+                 p := mut pt(4, 5), {compile}print «{{p.m()}} {{f()}} {{g(1, 2)}}»"
+            ),
+            "true true true\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
+/// A value of a `lossy` type converts with loss wherever it is read, through a pointer, as a
+/// field through a pointer and as a field bare in its type's function too (›A type's `parse`
+/// decides what converts into it; unwritten, a value converts only into a type that holds it
+/// exactly‹ [[R155]]), on both tiers; a value with no `lossy` still converts only exactly.
+#[test]
+fn a_lossy_value_converts_with_loss_however_it_is_read() {
+    let mut cases = vec![
+        ("x := lossy i64 300, p := &x, n := u8 p@, n".to_owned(), "44\n"),
+        (
+            "pt := type ( a := pub lossy i64 ?, b := pub i64 ? ), v := pt(300, 300), p := &v, \
+             n := u8 p@.a, m := u8 v.a, print «{n} {m}»"
+                .to_owned(),
+            "44 44\n",
+        ),
+    ];
+    for compile in ["", "f.compile(), pt.k.compile(), "] {
+        cases.push((
+            format!(
+                "x := lossy i64 300, f := fn (r := @ lossy i64 ?) -> u8 ( n := u8 r@, n ), \
+                 pt := type ( a := lossy i64 ?, k := static pub fn () -> u8 ( n := u8 a, n ) ), \
+                 v := pt(300), {compile}print «{{f(&x)}} {{v.k()}}»"
+            ),
+            "44 44\n",
+        ));
+    }
+    assert_runs(&cases);
+    let (code, _, stderr) = run_line("x := i64 300, p := &x, n := u8 p@, n");
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("these types do not match"), "stderr: {stderr}");
+}
+
+/// Inside a parse, a tape read lands in a place of a number type as the number its line holds,
+/// however the place takes it: a typed declaration, a conversion with loss, a field a call fills,
+/// an `if` arm (›A tape read checked against a number type reads as that number‹ [[R229]]); a line
+/// that holds no such number is the checked error where the parse runs.
+#[test]
+fn a_tape_read_lands_as_the_number_its_line_holds() {
+    let parse = |line: &str, after: &str| {
+        format!(
+            "pt := type ( a := pub i32 ? ), p := type ( parse_rank := static pub 50, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {line}, tape.remove(-1), \
+             tape[0] = i32 1, tape.is_constructed[0] = true ) ), y := {after} p, 0"
+        )
+    };
+    let cases = [
+        (parse("x := i32 tape[-1], print «{x + 1}»", "3"), "4\n0\n"),
+        (parse("x := i32 lossy (tape[-1]), print «{x}»", "3"), "3\n0\n"),
+        (parse("v := pt(tape[-1]), print «{v.a}»", "3"), "3\n0\n"),
+        (parse("x := if true ( i32 tape[-1] ) else ( i32 0 ), print «{x}»", "3"), "3\n0\n"),
+    ];
+    assert_runs(&cases);
+    let (code, _, stderr) = run_line(&parse("x := i32 tape[-1], print «{x}»", "«a»"));
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("it holds no literal or constant of it"), "stderr: {stderr}");
+}
+
+/// What a line runs before a group left of `is` or under arithmetic runs first, once and in
+/// written order, and then the group is asked member by member (›The pass runs only as far as it
+/// must, in order, and never twice‹ [[R288]], ›`and`/`or` on non-booleans build a group; every
+/// operator on a group applies to each member‹ [[R37]]): after a call, a read through a pointer,
+/// a member's call and an element, in an `if` head, a `static` and a call's argument.
+#[test]
+fn a_group_is_asked_after_what_its_line_runs_before_it() {
+    let array = "import file «./identities/array.logos», a := array i32 [1, 2, 3]";
+    let fgh = "f := fn () -> i32 ( print «f», 1 ), g := fn () -> i32 ( print «g», 2 ), \
+               h := fn () -> i32 ( print «h», 3 )";
+    let cases = [
+        (
+            "h := fn () -> bool ( print «h», true ), z := h() and (i32 or bool) is number, z"
+                .to_owned(),
+            "h\ntrue\n",
+        ),
+        ("x := mut i32 1, p := &x, y := p@ == 1 and (@i32 or bool) is pointer, y".to_owned(), "true\n"),
+        (
+            "pt := type ( a := pub i32 ?, m := static pub fn () -> i32 ( a * 2 ) ), v := pt(1), \
+             y := v.m() == 2 and (i32 or bool or i64) is number, y"
+                .to_owned(),
+            "true\n",
+        ),
+        (
+            format!(
+                "{array}, x := a[0] == 1 and (i32 or bool) is number, \
+                 y := (i32 or bool) is number and a[0] == 1, print «{{x}} {{y}}»"
+            ),
+            "true true\n",
+        ),
+        (
+            format!("{fgh}, if h() == 3 and (i32 or bool) is number ( print «y» ) else ( print «n» )"),
+            "h\ny\n",
+        ),
+        (
+            format!("{fgh}, q := type ( c := static pub (h() == 3 and (i32 or bool) is number) ), print «{{q.c}}»"),
+            "h\ntrue\n",
+        ),
+        (
+            format!("{fgh}, k := fn (b := bool ?) -> bool ( b ), print «{{k(h() == 3 and (i32 or bool) is number)}}»"),
+            "h\ntrue\n",
+        ),
+        (
+            "h := fn () -> i32 ( print «h», 3 ), f := fn () -> type ( print «f», i32 ), \
+             g := fn () -> type ( print «g», bool ), z := h() == 3 and (f() or g()) is number, z"
+                .to_owned(),
+            "h\nf\ng\ntrue\n",
+        ),
+        (format!("{fgh}, z := h() == 3 and (f() or g()) + 1 == 2, z"), "h\nf\ng\ntrue\n"),
+        (
+            "x := i32 1, y := i32 2, z := i32 3, print «{(x or y or z) + 1 * 2 == 5} \
+             {((x or y) + 1) * 2 == 6} {(x or y) * 2 + (y or z) * 3 == 13}»"
+                .to_owned(),
+            "true true true\n",
+        ),
+    ];
+    assert_runs(&cases);
+}
+
+/// A group written before what the pass runs early on its line runs first, each member once, in
+/// written order, and what follows it reads what its members gave then (›The pass runs only as
+/// far as it must, in order, and never twice‹ [[R288]], ›`and`/`or` on non-booleans build a group;
+/// every operator on a group applies to each member‹ [[R37]]): before a collection's parse, a
+/// group asked of it and arithmetic over a group, on a line, in an `if` head, a `static`, a call's
+/// argument and a loop, and in a function on both tiers; a group of values with an end, as a
+/// call's argument, each ended once. A native word over a group needs nothing run early, and
+/// nothing runs. Something that runs beside a group, which an operator not built yet applies to
+/// each member, cannot run first once: the line is refused with nothing run, as where it stands
+/// on the tape, in an argument list or on the line around one, and runs once per member in a
+/// function.
+#[test]
+fn a_group_before_what_runs_early_runs_first_in_written_order() {
+    let fgh = "f := fn () -> i32 ( print «f», 1 ), g := fn () -> i32 ( print «g», 2 ), \
+               h := fn () -> i32 ( print «h», 3 )";
+    let a5 = "a := mut i32 1, g := fn () -> i32 ( a = 5, 0 )";
+    let fgh_then = |end: &str| format!("{fgh}, y := (f() or g()) == 1 and h() == 3 and {end}");
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) ), \
+               mk := fn (k := i32 ?) -> bag ( print «mk {k}», bag(k) ), \
+               kk := fn (b := bag ?, c := bool ?) -> i32 ( b.n )";
+    let count = "x := mut i32 0, h := fn () -> i32 ( x = x + 1, x ), a := i32 1, b := i32 2";
+    let cases = [
+        (format!("{}, print «{{y}}»", fgh_then("i32 is number")), "f\ng\nh\ntrue\n"),
+        (format!("{}, print «{{y}}»", fgh_then("@i32 is pointer")), "f\ng\nh\ntrue\n"),
+        (format!("{}, print «{{y}}»", fgh_then("(i32 or bool) is number")), "f\ng\nh\ntrue\n"),
+        (
+            format!("c := mut i32 1, d := i32 2, {}, print «{{y}}»", fgh_then("(c or d) is mut")),
+            "f\ng\nh\ntrue\n",
+        ),
+        (
+            format!("c := i32 1, d := i32 2, {}, print «{{y}}»", fgh_then("(c or d) + 1 == 3")),
+            "f\ng\nh\ntrue\n",
+        ),
+        (
+            format!("{fgh}, y := ((f() or g()) or h()) == 1 and h() == 3 and i32 is number, y"),
+            "f\ng\nh\nh\ntrue\n",
+        ),
+        (
+            format!("{a5}, y := (a or a) == 5 and g() == 0 and i32 is number, print «{{y}} {{a}}»"),
+            "false 5\n",
+        ),
+        (
+            format!(
+                "{a5}, c := i32 1, d := i32 2, y := (a or a) == 5 and g() == 0 and (c or d) + 1 == 3, \
+                 print «{{y}} {{a}}»"
+            ),
+            "false 5\n",
+        ),
+        (
+            format!(
+                "{a5}, b := i32 2, c := i32 9, \
+                 y := ((a or b) or c) == 5 and g() == 0 and i32 is number, print «{{y}} {{a}}»"
+            ),
+            "false 5\n",
+        ),
+        (
+            "x := mut i32 0, f := fn () -> i32 ( x = x + 1, x ), h := fn () -> i32 ( x = x * 10, x ), \
+             y := (f() or f()) > 0 and h() == 20 and i32 is number, print «{y} {x}»"
+                .to_owned(),
+            "true 20\n",
+        ),
+        (
+            "import file «./identities/array.logos», a := mut array i32 [1, 2], x := mut i32 1, \
+             g := fn () -> i32 ( x = 5, 0 ), y := (x or x) == 5 and g() == a[0] - 1, print «{y} {x}»"
+                .to_owned(),
+            "false 5\n",
+        ),
+        (
+            format!(
+                "{a5}, if (a or a) == 5 and g() == 0 and i32 is number ( print «y» ) else ( print «n» )"
+            ),
+            "n\n",
+        ),
+        (
+            format!(
+                "{a5}, q := type ( c := static pub ((a or a) == 5 and g() == 0 and i32 is number) ), \
+                 print «{{q.c}}»"
+            ),
+            "false\n",
+        ),
+        (
+            format!(
+                "{fgh}, k := fn (a := bool ?, b := i32 ?, c := bool ?) -> bool ( a ), \
+                 print «{{k((f() or g()) == 1, h(), i32 is number)}}»"
+            ),
+            "f\ng\nh\ntrue\n",
+        ),
+        (
+            format!(
+                "{fgh}, i := mut i32 0, while i < 2 ( \
+                 print «{{(f() or g()) == 1 and h() == 3 and i32 is number}}», i = i + 1 )"
+            ),
+            "f\ng\nh\ntrue\nf\ng\nh\ntrue\n",
+        ),
+        (
+            format!(
+                "{fgh}, k := fn () -> bool ( (f() or g()) == 1 and h() == 3 and i32 is number ), \
+                 print «{{k()}}», k.compile(), print «{{k()}}»"
+            ),
+            "f\ng\nh\ntrue\nf\ng\nh\ntrue\n",
+        ),
+        (
+            format!("{bag}, x := kk((mk(4) or mk(5)), i32 is number) == 4, print «{{x}}», print «end»"),
+            "mk 4\nmk 5\nfreed 4\nfreed 5\ntrue\nend\n",
+        ),
+        (
+            format!("{bag}, x := kk((mk(4) or mk(5)), @i32 is pointer) == 4, print «{{x}}», print «end»"),
+            "mk 4\nmk 5\nfreed 4\nfreed 5\ntrue\nend\n",
+        ),
+        (
+            format!(
+                "{bag}, b1 := mk(4), y := kk((b1 or mk(5)), i32 is number) == 4, print «{{y}}», \
+                 print «end»"
+            ),
+            "mk 4\nmk 5\nfreed 5\ntrue\nend\nfreed 4\n",
+        ),
+        (
+            format!(
+                "{bag}, w := fn () -> bool ( kk((mk(4) or mk(5)), i32 is number) == 4 ), \
+                 print «{{w()}}», w.compile(), print «{{w()}}», print «end»"
+            ),
+            "mk 4\nfreed 4\nmk 5\nfreed 5\ntrue\nmk 4\nfreed 4\nmk 5\nfreed 5\ntrue\nend\n",
+        ),
+        (
+            format!("{count}, y := ((a or b) + h()) == 3 and i32 is number, print «{{y}} {{x}}»"),
+            "false 2\n",
+        ),
+        (
+            format!(
+                "{count}, k := fn () -> bool ( (a or b) + h() == 3 and i32 is number ), \
+                 print «{{k()}} {{x}}», x = 0, k.compile(), print «{{k()}} {{x}}»"
+            ),
+            "false 2\nfalse 2\n",
+        ),
+    ];
+    assert_runs(&cases);
+    let (code, stdout, stderr) = run_line(
+        "h := fn () -> i32 ( print «h», 3 ), a := mut i32 1, b := i32 2, \
+         y := h() == 3 and (a or b) is mut, z := true and 5",
+    );
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(stderr.contains("these operands must be bools"), "stderr: {stderr}");
+    let counted = "x := mut i32 0, h := fn () -> i32 ( print «h», x = x + 1, x ), a := i32 1, \
+                   b := i32 2, c := i32 3, \
+                   k2 := fn (p := i32 ?, t := bool ?) -> i32 ( p ), \
+                   k3 := fn (p := i32 ?, q := i32 ?, t := bool ?) -> i32 ( p + q )";
+    for refused in [
+        "y := (a or b) + h() == 3 and i32 is number",
+        "y := (a or b) + h() == 3 and @i32 is pointer",
+        "if (a or b) + h() == 3 and i32 is number ( print «y» ) else ( print «n» )",
+        "y := (a or b or c) + h() == 6 and i32 is number",
+        "y := h() + (a or b) == 5 and i32 is number",
+        "y := (a or b) == h() and i32 is number",
+        "y := k3((a or b), h(), i32 is number) == 4",
+        "y := k3(h(), (a or b), i32 is number) == 3",
+        "y := k3((a or b), k2(h(), i32 is number), true) == 4",
+        "y := (a or b) + k2(h(), i32 is number) == 3",
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{counted}, {refused}, print «{{x}}»"));
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{refused}: stderr: {stderr}");
+        assert!(stderr.contains("the parse needs a value here"), "{refused}: stderr: {stderr}");
+    }
+    let (code, stdout, stderr) =
+        run_line(&format!("{fgh}, y := (f() or g()) + (3 or 4) == 9 and i32 is number"));
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(stderr.contains("the parse needs a value here"), "stderr: {stderr}");
+}
+
+/// A name, a field or a call the pass runs early on its line keeps the marks of the type it
+/// gives, so a conversion and `is` read them as where nothing runs early (›A type's attributes
+/// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]], ›The pass
+/// runs only as far as it must, in order, and never twice‹ [[R288]]): left of a collection or of
+/// a parse written in Logos, as a call's argument, in an `if` head, and in a function on both
+/// tiers; a gate word still reads a name as a copy, with none of its marks. `is` reads what its
+/// left side stands for, a field through a pointer that holds a type among them, bracketed or a
+/// member of a group (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn a_value_run_early_keeps_its_marks() {
+    let p =
+        "p := type ( parse_rank := static pub type.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), \
+             tape[0] = i32 1, tape.is_constructed[0] = true ) )";
+    let array = "import file «./identities/array.logos»";
+    let pt = "pt := type ( a := pub mut i32 ?, b := pub i32 ? )";
+    let tt = "tt := type ( a := pub mut type ?, b := pub type ? )";
+    let mut cases = vec![
+        (
+            "x := lossy i64 300, y := u8 x == 44 and i32 is number, \
+             w := u8 x == 44 and @i32 is pointer, print «{y} {w}»"
+                .to_owned(),
+            "true true\n",
+        ),
+        (
+            "x := lossy i64 300, if u8 x == 44 and i32 is number ( print «y» ) else ( print «n» )"
+                .to_owned(),
+            "y\n",
+        ),
+        (
+            "x := lossy i64 300, f := fn (n := u8 ?, b := bool ?) -> bool ( b ), \
+             print «{f(x, i32 is number)}»"
+                .to_owned(),
+            "true\n",
+        ),
+        (format!("{p}, x := lossy i64 300, y := u8 x == 44 and 3 p == 1, y"), "true\n"),
+        (
+            "x := mut i32 5, z := pub i32 4, y := x is mut and i32 is number, \
+             w := z is pub and @i32 is pointer, print «{y} {w}»"
+                .to_owned(),
+            "true true\n",
+        ),
+        (
+            "x := mut i32 5, if x is mut and i32 is number ( print «y» ) else ( print «n» )"
+                .to_owned(),
+            "y\n",
+        ),
+        (
+            format!(
+                "{pt}, v := mut pt(1, 2), p := &v, y := v.a is mut and i32 is number, \
+                 z := p@.a is mut and i32 is number, w := v.b is mut and i32 is number, \
+                 print «{{y}} {{z}} {{w}}»"
+            ),
+            "true true false\n",
+        ),
+        (
+            "f := fn () -> mut i32 ( print «f», 5 ), y := f() is mut and i32 is number, y"
+                .to_owned(),
+            "f\ntrue\n",
+        ),
+        (
+            format!(
+                "{array}, {pt}, s := mut array pt [pt(1, 2), pt(3, 4)], \
+                 print «{{(s[0].a or s[1].b) is mut}} {{(s[0].b and s[1].a) is mut}}»"
+            ),
+            "true false\n",
+        ),
+        ("x := mut i32 5, y := mut x == 5 and i32 is number, y".to_owned(), "true\n"),
+        ("t := mut type i32, y := t is mut and i32 is number, print «{y}»".to_owned(), "true\n"),
+        (
+            "s := mut «ab», if s is mut and i32 is number ( print «y» ) else ( print «n» )"
+                .to_owned(),
+            "y\n",
+        ),
+        (
+            format!(
+                "{array}, arr := array i32 [1, 2], t := mut type i32, \
+                 y := t is mut and arr[0] == 1, print «{{y}}»"
+            ),
+            "true\n",
+        ),
+        (
+            "t := mut type i32, u := type i64, y := (t or u) is mut and i32 is number, \
+             print «{y} {(t or u) is mut}»"
+                .to_owned(),
+            "true true\n",
+        ),
+        (
+            "t := mut type i32, g := fn () -> i32 ( t = i64, 0 ), \
+             y := t == i32 and g() == 0 and i32 is number, print «{y} {t}»"
+                .to_owned(),
+            "true i64\n",
+        ),
+        (
+            "s := mut «ab», g := fn () -> i32 ( s = «cd», 0 ), \
+             k := fn (r := string ?, n := i32 ?, b := bool ?) -> string ( if b ( r ) else ( «no» ) ), \
+             w := k(s, g(), s is mut and i32 is number), print «{w} {s}»"
+                .to_owned(),
+            "ab cd\n",
+        ),
+        (
+            format!(
+                "{tt}, v := mut tt(i32, i64), r := &v, y := r@.a is mut and i32 is number, \
+                 z := (r@.a) is mut and i32 is number, w := r@.b is mut and i32 is number, \
+                 print «{{y}} {{z}} {{w}} {{r@.a is mut}} {{(r@.a) is mut}}»"
+            ),
+            "true true false true true\n",
+        ),
+        (
+            format!(
+                "{array}, arr := array i32 [1, 2], {tt}, v := mut tt(i32, i64), r := &v, \
+                 y := r@.a is mut and arr[0] == 1, print «{{y}}»"
+            ),
+            "true\n",
+        ),
+        (
+            "tt := type ( a := pub type ? ), v := mut tt(i32), r := &v, \
+             y := r@.a is pub and i32 is number, print «{y} {r@.a is pub}»"
+                .to_owned(),
+            "true true\n",
+        ),
+        (
+            format!(
+                "{tt}, v := mut tt(i32, i64), r := &v, t := mut type i32, \
+                 y := (r@.a or r@.b) is mut and i32 is number, \
+                 z := (r@.b or r@.b) is mut and i32 is number, \
+                 print «{{y}} {{z}} {{(r@.b or t) is mut}} {{(r@.a and r@.b) is mut}}»"
+            ),
+            "true false true false\n",
+        ),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!(
+                "{tt}, v := mut tt(i32, i64), r := &v, \
+                 f := fn () -> bool ( r@.a is mut and i32 is number and (r@.a or r@.b) is mut ), \
+                 {compile}print «{{f()}}»"
+            ),
+            "true\n",
+        ));
+        cases.push((
+            format!(
+                "x := lossy i64 300, m := mut i32 5, \
+                 f := fn () -> bool ( u8 x == 44 and i32 is number and m is mut and i32 is number ), \
+                 {compile}print «{{f()}}»"
+            ),
+            "true\n",
+        ));
+        cases.push((
+            format!(
+                "t := mut type i32, s := mut «ab», \
+                 f := fn () -> bool ( t is mut and i32 is number and s is mut and @i32 is pointer ), \
+                 {compile}print «{{f()}}»"
+            ),
+            "true\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
+/// A group of place reads before many points on its line runs first once, and no later point runs
+/// it or walks it again, so the points cost what they cost without the group (›Reading a program
+/// takes time in step with its size; no walk runs once per path‹ [[R170]], ›The pass runs only as
+/// far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn many_points_after_a_group_walk_it_once() {
+    let group = vec!["x"; 300].join(" or ");
+    let line = |points: usize| {
+        let points = " and i32 is number".repeat(points);
+        format!("x := mut i32 1, y := ({group}) == 1{points} and true, y")
+    };
+    let fastest = |program: &str| {
+        let runs = (0..3).map(|_| {
+            let start = std::time::Instant::now();
+            let (code, stdout, stderr) = run_line(program);
+            assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "stderr: {stderr}");
+            start.elapsed()
+        });
+        runs.min().expect("three runs")
+    };
+    let (none, many) = (fastest(&line(0)), fastest(&line(80)));
+    assert!(many < none * 2, "80 points took {many:?}, against {none:?} with none");
+}
+
+/// A value the pass ran early stands for what its run gave and runs nothing again, so a later
+/// point on its line reads it where it stands: a name with marks, run in a bracket at a parse
+/// written in Logos, read by the `+` after the bracket, in a function on both tiers (›The pass
+/// runs only as far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn a_value_run_early_in_a_bracket_is_read_by_a_later_point() {
+    let rd = "rd := type ( parse_rank := static pub type.parse_rank, \
+              associativity := static pub right, \
+              parse := static pub fn (tape := parsing_tape) -> void! ( tape.remove(-1), \
+              tape.remove(-1), tape[0] = tape[-1], tape.remove(-1), \
+              tape.is_constructed[0] = true ) )";
+    let mut cases = vec![
+        (format!("{rd}, x := mut i32 5, z := (x + 3 rd) + (x + 4), print «{{z}}»"), "14\n"),
+        (
+            format!(
+                "{rd}, x := pub i32 5, z := ((x + 3 rd)) + (x + 3 rd) + (x + 4), print «{{z}}»"
+            ),
+            "19\n",
+        ),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!(
+                "{rd}, x := mut i32 5, f := fn () -> i32 ( (x + 3 rd) + (x + 4) ), \
+                 {compile}print «{{f()}}»"
+            ),
+            "14\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
+/// A field read through a pointer is the field written, which the dereference keeps, so it has
+/// that field's marks where two fields lie at one byte too (›Inside a type body, a field's byte
+/// is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]], ›A type's attributes are one
+/// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]): `is`, a
+/// conversion and `&` read one field, in a function on both tiers.
+#[test]
+fn a_field_read_through_a_pointer_has_its_own_marks() {
+    let lossy = "pt := type ( a := offset 0 pub lossy i64 ?, b := offset 0 pub i64 ? ), \
+                 v := pt(300, 300), p := &v";
+    let overlay = |first: &str, second: &str| {
+        format!(
+            "pt := type ( {first}, {second} ), v := mut pt(1, 2), p := &v, \
+             print «{{v.a is mut}} {{v.b is mut}} {{p@.a is mut}} {{p@.b is mut}}»"
+        )
+    };
+    let (a, b) = ("a := offset 0 pub mut i32 ?", "b := offset 0 pub i32 ?");
+    let mut cases = vec![
+        (format!("{lossy}, n := u8 p@.a, n"), "44\n"),
+        (overlay(a, b), "true false true false\n"),
+        (overlay(b, a), "true false true false\n"),
+        (format!("{}, r := &p@.a, r@ = 8, v.b", overlay(a, b)), "true false true false\n8\n"),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.push((
+            format!("{lossy}, f := fn (r := @pt ?) -> u8 ( n := u8 r@.a, n ), {compile}print «{{f(p)}}»"),
+            "44\n",
+        ));
+    }
+    assert_runs(&cases);
+    for (src, refusal) in [
+        (format!("{lossy}, n := u8 p@.b, n"), "these types do not match"),
+        (
+            format!("{lossy}, f := fn (r := @pt ?) -> u8 ( n := u8 r@.b, n ), 0"),
+            "these types do not match",
+        ),
+        (
+            format!("{}, r := &p@.b, r@ = 8, 0", overlay(a, b)),
+            "points at a value that is not `mut`",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(refusal), "{src}: stderr: {stderr}");
     }
 }
 
@@ -21787,8 +23146,8 @@ fn the_lines_around_a_question_mark_are_checked_as_usual() {
     let checked = |arm: &str| {
         format!(
             "c := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
-             parse := static pub fn (tape := parsing_tape) -> void! ( if (tape[1].type != type) {arm}, \
-             t := type tape[1], tape[0] = t, tape.remove(1), tape.is_constructed[0] = true ) )"
+             parse := static pub fn (tape := parsing_tape) -> void! ( if not (tape[1].type ⊆ u64) \
+             {arm}, tape[0] = tape[1] * 2, tape.remove(1), tape.is_constructed[0] = true ) )"
         )
     };
     let unchecked = checked("( ? )");
@@ -21804,9 +23163,9 @@ fn the_lines_around_a_question_mark_are_checked_as_usual() {
             "f := fn () -> i32 ( print «s», ?, print «t» )",
             "this gives nothing, and a value is needed",
         ),
-        (unchecked.as_str(), "the declared or assigned type must be a type value"),
+        (unchecked.as_str(), "this operator cannot compute over these operands"),
     ]);
-    assert_runs(&[(format!("{}, x := type c i32, x", checked("abort «no»")), "i32\n")]);
+    assert_runs(&[(format!("{}, print «{{c 5}}»", checked("abort «no»")), "10\n")]);
 }
 
 /// A bracket that holds only a `?` written in place of code, where a value is wanted, is that

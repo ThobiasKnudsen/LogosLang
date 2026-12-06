@@ -181,7 +181,7 @@ impl<'a> Parser<'a> {
     }
 
     /// What answers `.name` after `lhs`, where `lhs` is a read of a tape node or of its type
-    /// word (`tape::node_member`, which the line scan asks too); `None` for any other value.
+    /// word (`tape::node_member`); `None` for any other value.
     fn tape_node_member(&self, lhs: DyadPtr, name: &str) -> Option<NodeMember> {
         use crate::identities::tape;
         // SAFETY: `lhs` is a reduced dyad from the store.
@@ -193,10 +193,9 @@ impl<'a> Parser<'a> {
     /// its type word and `.name` is a member that read does not answer itself: the member is
     /// that node's or that type's, the node read as a node a path reaches is (›`x.type` reads the
     /// type word of the node a name or an expression stands for‹ [[R279]]). It is known where
-    /// the pass has reached the line, once what stands before the read has run, so a body's line
-    /// reading it waits for the run (`waiting_line_end`) as one reading a `dyad` name does
-    /// ([`Self::held_now`]); a read the line scan did not find is refused where it is written.
-    /// `None` for any other read.
+    /// the pass has reached the line, once what stands before the read has run, so in a body the
+    /// read waits for the run ([`Self::known_at_run`]), as one of a `dyad` name does
+    /// ([`Self::held_now`]). `None` for any other read.
     ///
     /// # Safety
     /// `lhs` must be a reduced dyad from the store.
@@ -210,7 +209,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         if !self.in_pass_order() {
-            return Err(ParseError::TypeKnownOnlyAtRun);
+            return Err(self.known_at_run());
         }
         let at = tape.at(-1).map_or(self.cx.pos, |c| c.start);
         self.run_first(tape, at)?;
@@ -239,9 +238,17 @@ impl<'a> Parser<'a> {
         if !self.is_node_cell(cell) || !(*ops.add(2)).is_null() {
             return Err(ParseError::StampOutsideParse);
         }
+        // The type a `dyad` holds is known where its line runs (›A `dyad ?` place is
+        // transparent: a placeholder for a new node of any type‹ [[R293]]), so the node's later
+        // fields are read by name.
+        if crate::identities::dyad_place::known_only_at_run(types, value) {
+            let def = self.cx.definitions.last_mut().expect("is_node_cell found a parse body");
+            def.stamps_at_run = true;
+            return Err(self.known_at_run());
+        }
         let def = self.cx.definitions.last_mut().expect("is_node_cell found a parse body");
         if types.through(value) == def.self_type {
-            return Ok(tape::build_write(self.rt.store, types, cell, def.this_param, false));
+            return tape::build_write(self.rt.store, types, cell, def.this_param, false);
         }
         if crate::identities::read::output_type(types, value) != types.type_ {
             return Err(ParseError::StampNeedsType);
@@ -419,12 +426,12 @@ impl<'a> Parser<'a> {
             });
         }
         with.extend(args);
-        if self.in_pass_order() && self.returns_type(member) {
+        if self.in_pass_order() && self.returns_type(f) {
             self.run_first(tape, left.start)?;
         }
         // The call's result is no member: the path was the member's own.
         self.cx.member_path.clear();
-        self.build_fn_call(member, &with).map(Some)
+        self.build_fn_call(f, &with).map(Some)
     }
 
     /// The slot of the node being built that the field `f` names: `f`
@@ -708,23 +715,12 @@ impl<'a> Parser<'a> {
         Ok(Some((member, 0)))
     }
 
-    /// A node reached by path, as a value: itself when reading it runs
-    /// nothing (a name, a literal, a place), else its address, so reading a
-    /// path never runs code.
+    /// A node reached by path, as a value ([`crate::identities::pointer::reached`]).
     ///
     /// # Safety
     /// `node` must be a node from the store.
     pub(super) unsafe fn path_operand(&mut self, node: DyadPtr) -> DyadPtr {
-        use crate::identities::read::{read_kind, Read};
-        let types = self.types;
-        let runs = dyad::ty(node) != types.binding_
-            && (dyad::ty(node) == types.scope
-                || matches!(read_kind(types, node), Read::Executable(_)));
-        if runs {
-            self.reach(node)
-        } else {
-            node
-        }
+        crate::identities::pointer::reached(self.rt.store, self.types, node)
     }
 
     /// # Safety
@@ -1056,7 +1052,7 @@ impl<'a> Parser<'a> {
             self.cx.member_path = self.field_path(&left, binding);
             let types = self.types;
             if union::is_tag_line(value_type, member) {
-                let tag = union::build_tag_read(self.rt.store, types, lhs, value_type);
+                let tag = union::build_tag_read(self.rt.store, types, lhs, value_type, binding);
                 return Ok((tag, 0));
             }
             // SAFETY: `lhs` is a reduced dyad from the store.
@@ -1095,12 +1091,13 @@ impl<'a> Parser<'a> {
             self.cx.member_path = self.field_path(&left, binding);
             let types = self.types;
             return Ok((
-                crate::identities::pointer::build_deref(
+                crate::identities::pointer::build_field_deref(
                     self.rt.store,
                     types,
                     ptr_expr,
                     crate::identities::hole::type_in(field),
                     base_off as usize + offset,
+                    binding,
                 ),
                 0,
             ));
@@ -1364,55 +1361,20 @@ impl<'a> Parser<'a> {
         Ok(Constructed::Gave)
     }
 
-    /// `is`'s constructor: `x is c` is the call `c.contains(x)`, built by the two reads `.` builds
-    /// the written call through a type with, so it takes and gives what that call does (›`x is c`
-    /// is membership‹ [[R281]]).
-    pub(crate) fn construct_membership(
+    /// `is`'s constructor builds nothing: the word to its right checks the left side through its
+    /// own parse, which takes `is` (›`x is c` is membership‹ [[R281]]). With a side missing `is`
+    /// stands as itself, so a parse can name it, `tape[-1] == is`; with a value on each side here,
+    /// nothing to its right took it.
+    pub(crate) fn construct_unasked_membership(
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        use crate::identities::membership::CONTAINS;
-        let Some((element, collection)) = self.binary_operands(tape)? else {
+        let Some((_, collection)) = self.binary_operands(tape)? else {
             return Ok(Constructed::Decline);
         };
-        let right = *tape.at(1).expect("`binary_operands` found a right side");
-        let refused = |p: &mut Self| p.fail_at(right.start, ParseError::NotACollection);
-        let t = match self.type_known_now(collection) {
-            Ok(t) => t,
-            Err(ParseError::TypeKnownOnlyAtRun) => {
-                return Err(self.fail_at(right.start, ParseError::TypeKnownOnlyAtRun))
-            }
-            Err(e) if e.type_given_by_running() => return Err(e),
-            Err(_) => return Err(refused(self)),
-        };
-        // SAFETY: `t` is a type node; the member and `element` are reduced dyads from the store.
-        let call = unsafe {
-            let t = crate::identities::gate::under(t);
-            let member = self.static_member_read(t, CONTAINS)?.filter(|&m| self.gives_bool(m));
-            match member {
-                Some(member) => {
-                    let none = Receiver::Nothing;
-                    self.call_member(tape, member, CONTAINS, &right, none, vec![element])?
-                }
-                None => None,
-            }
-        };
-        let call = call.ok_or_else(|| refused(self))?;
-        tape.reduce_here(call);
-        Ok(Constructed::Placed)
-    }
-
-    /// Whether `member` holds a function whose declared output is a `bool`, read under its gates.
-    ///
-    /// # Safety
-    /// `member` must be a dyad from the store.
-    unsafe fn gives_bool(&self, member: DyadPtr) -> bool {
-        let f = self.types.through(member);
-        if f.is_null() || dyad::ty(f) != self.types.fn_type {
-            return false;
-        }
-        let output = *(dyad::value(f) as *const DyadPtr).add(FN_OUTPUT);
-        crate::identities::gate::under(output) == self.types.bool_
+        let right = tape.at(1).expect("`binary_operands` found a right side").start;
+        self.type_operand_now(collection, right, ParseError::IsNotTaken)?;
+        Err(self.fail_at(right, ParseError::IsNotTaken))
     }
 
     /// `held`, the node `place` was read through to, as `.` and `[` take it: what a `dyad` place
@@ -1670,45 +1632,27 @@ impl<'a> Parser<'a> {
         let Some(cell) = self.side_at(tape, 1)? else {
             return Err(ParseError::BadAddressOf);
         };
-        let operand = self.as_operand(cell)?;
-        // SAFETY: `operand` is a dyad from the store.
-        let (named, node) = unsafe {
-            (
-                dyad::ty(operand) == self.types.binding_,
-                self.settled_type(self.types.through(operand)),
-            )
+        // `&` reads no box: a `dyad` name the lexer read through to the node it holds is met as
+        // its place again (›Pointer types are prefix `@T`; dereference is postfix `x@`; `&x` is
+        // address-of‹ [[R162]]).
+        let operand = match self.name_read_through(&cell) {
+            Some(place) => place,
+            None => self.as_operand(cell)?,
         };
+        // SAFETY: `operand` is a dyad from the store.
+        let (named, node) =
+            unsafe { (dyad::ty(operand) == self.types.binding_, self.types.through(operand)) };
         // SAFETY: `node` is a resolved dyad from the store.
         let addr = unsafe {
-            use crate::identities::read::{place_node, read_kind, Read};
+            use crate::identities::read::place_node;
             let types = self.types;
             if types.is_hole(node) {
                 return Err(ParseError::BadAddressOf);
             }
             match place_node(self.rt.store, types, node) {
-                // A name whose type is known only when the line runs holds its dyad then, and
-                // hands out that dyad's address as a name whose type the pass knows does
-                // ([[R377]]): the eight bytes of its place, read as an `@dyad`.
-                Some(place)
-                    if named
-                        && types.is_storage(place)
-                        && read_kind(types, place) == Read::Container(types.type_) =>
-                {
-                    self.check_capture(node)?;
-                    self.hear_address(place);
-                    let at_dyad = crate::identities::pointer::at_dyad(self.rt.store, types);
-                    let held = crate::identities::pointer::build_address(
-                        self.rt.store,
-                        types,
-                        types.addr_,
-                        place,
-                        std::ptr::null_mut(),
-                        at_dyad,
-                    );
-                    crate::identities::pointer::build_deref(self.rt.store, types, held, at_dyad, 0)
-                }
                 Some(place) if types.is_storage(place) || dyad::ty(place) == types.deref_ => {
-                    if !has_address(types, place) {
+                    // A box's eight bytes hold a node's address, read whole as `@` reads them.
+                    if !has_address(types, place) && !self.is_box(place) {
                         return Err(ParseError::BadAddressOf);
                     }
                     let pointee = self.address_pointee(&cell, operand, place);
@@ -1716,8 +1660,8 @@ impl<'a> Parser<'a> {
                 }
                 // A node's field, a map entry, a tape cell: a place with no address to hand out.
                 Some(_) => return Err(ParseError::BadAddressOf),
-                // A name that holds a type or a function holds a dyad, whose address is the
-                // name's identity ([[R383]]).
+                // A name with no place that holds a type or a function hands out its dyad's own
+                // address: stand-in for #731.
                 None if named
                     && (crate::identities::is_type_value(types, node)
                         || dyad::ty(node) == types.fn_type) =>
@@ -1853,10 +1797,7 @@ impl<'a> Parser<'a> {
             return Err(ParseError::UnsupportedOperands);
         };
         let base = self.operand_dyad(cell)?;
-        // SAFETY: `base` is a resolved dyad from the store.
-        if !unsafe { crate::identities::is_type_value(self.types, base) } {
-            return Err(ParseError::UnsupportedOperands);
-        }
+        let base = self.type_operand_now(base, cell.start, ParseError::UnsupportedOperands)?;
         tape.remove(1);
         // SAFETY: `base` is a type node from the store, gated or not.
         let logos = unsafe {
@@ -2197,7 +2138,7 @@ impl<'a> Parser<'a> {
             return self.view_member(lhs, "type");
         }
         if dyad_place::known_only_at_run(types, lhs) {
-            return Err(ParseError::TypeKnownOnlyAtRun);
+            return Err(self.known_at_run());
         }
         let t = match which {
             TypeRead::Own => match read::operator_node(types, lhs) {
@@ -2210,7 +2151,7 @@ impl<'a> Parser<'a> {
             TypeRead::Gives => read::gives(types, lhs)?,
         };
         if t.is_null() {
-            return Err(ParseError::TypeKnownOnlyAtRun);
+            return Err(self.known_at_run());
         }
         Ok(t)
     }
@@ -2446,7 +2387,8 @@ impl<'a> Parser<'a> {
         self.read_gate(binding)?;
         self.cx.member_path = vec![binding];
         self.note_outer_read(binding);
-        Ok(Some(identity))
+        // The name, as a bare name stands for its value, so what reads its marks finds them.
+        Ok(Some(if binding.is_null() { identity } else { binding }))
     }
 
     /// `lhs.name` read as a `static` member of `logos`, the type `lhs` is read through: the

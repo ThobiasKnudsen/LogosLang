@@ -607,8 +607,8 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
     }
 }
 
-/// A start file's `type = type ( … )` written as identities/type.logos lines 10 to 14 write it,
-/// with `more` after the four fields.
+/// A start file's `type = type ( … )` that declares the four fields every record starts with, then
+/// `more`.
 fn type_written_by(more: &'static str) -> carried::File {
     let source = format!(
         "type = type (\n    static_fields := pub array dyad,\n    dynamic_fields := pub array dyad,\n    \
@@ -714,6 +714,74 @@ fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
             .contains("writes 12 into `size_bytes`, where the seed's layout of its fields gives 8"),
         "{message}"
     );
+}
+
+/// A line of a start file's `type` parse that waits for the run is parsed then as the pass would
+/// parse it where it is written, so a bare `type` in it names what `type` was there and never
+/// wakes the parse the line stands in (›A type known only when the program runs still works; what
+/// needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
+    let message = on_work_stack(|| {
+        let (mut store, mut trie, core) = new_core();
+        let file = type_written_by(
+            "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
+             parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+             if tape[1].type == scope (\n            a := mut u64 1,\n            \
+             if tape[1].dyads[0].rhs.type == i32 ( a = 2 ),\n        \
+             ) else if tape[1].type == type (\n            tape[0] = dyad type tape[1]\n        ),\n        \
+             tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
+        );
+        carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let src = "pt := type ( a := pub i32 ?, b := pub u8 ? ), pt.size_bytes";
+        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+        let refused = p.parse_sequence().unwrap_err();
+        crate::report::parse_message(&refused)
+    });
+    assert!(message.contains("`pt` is read before it is written"), "{message}");
+}
+
+/// `type` named in a line of a start file's `type` parse that waits for the run is the Rust `type`
+/// there, as it is where the line is written, never the parse the line stands in, which the start
+/// writes into `type` after the line is held (›A type known only when the program runs still
+/// works; what needs it is parsed when its line runs‹ [[R377]], ›`=` sits beside `:=`, and
+/// returns nothing‹ [[R277]]).
+#[test]
+fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
+    let gives = |arm: &'static str| {
+        on_work_stack(move || {
+            let (mut store, mut trie, core) = new_core();
+            let source = type_written_by(
+                "    parse_rank := static pub f64 fn.parse_rank,\n    \
+                 associativity := static pub right,\n    \
+                 parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+                 if tape[1].type == scope (\n            ARM\n        \
+                 ) else if tape[1].type == type (\n            tape[0] = u8\n        ),\n        \
+                 tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
+            )
+            .source
+            .replace("ARM", arm);
+            let file = carried::File { path: "start.logos", source: source.leak() };
+            carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            let src = "(type ( a := pub i64 ? )) == i64";
+            let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+            let root = p.parse_sequence().map_err(|e| crate::report::parse_message(&e))?;
+            let mut rt = p.into_runtime();
+            // SAFETY: `root` is the sequence just parsed.
+            unsafe { rt.run(root) }.map_err(|e| crate::report::run_message(&e))
+        })
+    };
+    let pass = "found := type i64,\n            tape[0] = found";
+    assert_eq!(gives(pass), Ok(1), "parsed in the pass");
+    let tape = "found := type tape[1].dyads[0].rhs.type,\n            tape[0] = found";
+    assert_eq!(gives(tape), Ok(1), "a tape node, parsed when its line runs");
+    let kept = "key := u64 0,\n            found := type type_mint.kept(key),\n            \
+                tape[0] = i64";
+    assert_eq!(gives(kept), Ok(1), "a call over a local, parsed in the pass");
 }
 
 /// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
@@ -2963,6 +3031,55 @@ fn a_compile_that_meets_the_stack_limit_is_a_checked_error() {
         let compiled =
             with_stack_left(64 * 1024, || unsafe { compile_fn(rt.store, &core.lower, &core, f) });
         assert!(matches!(compiled, Err(crate::compile::CompileError::TooDeep)));
+    });
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// each bracket nested around a `dyad` waits for the run, and lexes what it holds past the
+/// bracket inside it, not that bracket again.
+#[test]
+fn brackets_nested_around_a_dyad_lex_each_cell_once() {
+    let nested = |depth: usize| {
+        let inner = format!("{}a + 1){}", "(".repeat(depth), " + 1)".repeat(depth - 1));
+        format!("f := fn (a := dyad ?) -> i64 ( {inner} )")
+    };
+    on_work_stack(move || {
+        for depth in [10, 200] {
+            let src = format!("{}, 0", nested(depth));
+            let (mut store, mut trie, core) = new_core();
+            let before = store.held_cells_lexed();
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            let mut p = Parser::new(&src, &mut store, &mut trie, &core, scopes);
+            p.parse_sequence().unwrap();
+            let lexed = p.into_runtime().store.held_cells_lexed() - before;
+            assert!(lexed <= 4 * depth, "depth {depth}: {lexed} cells lexed");
+        }
+        assert_eq!(run_in_pass(&format!("{}, f(i64 1)", nested(300))), 301);
+        let compiled = format!("{}, c := fn () -> i64 ( f(i64 1) ), c.compile(), c()", nested(300));
+        assert_eq!(run_in_pass(&compiled), 301);
+    });
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// whether a cell may give a type known only at run is worked out once for it, and again only
+/// once a constructor writes it, not at every constructor of its line.
+#[test]
+fn a_long_line_in_a_body_asks_each_cell_its_type_a_bounded_number_of_times() {
+    let line = |terms: usize| format!("f := fn (a := i64 ?) -> i64 ( a{} )", " + 1".repeat(terms));
+    on_work_stack(move || {
+        for terms in [50, 400] {
+            let src = format!("{}, 0", line(terms));
+            let (mut store, mut trie, core) = new_core();
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            let answers = || crate::parse::TYPE_ANSWERS.with(|n| n.get());
+            let before = answers();
+            Parser::new(&src, &mut store, &mut trie, &core, scopes).parse_sequence().unwrap();
+            let asked = answers() - before;
+            assert!(asked <= 8 * terms, "{terms} terms: {asked} answers");
+        }
+        assert_eq!(run_in_pass(&format!("{}, f(i64 1)", line(400))), 401);
     });
 }
 

@@ -17,6 +17,36 @@ pub(super) enum Before {
     Waits(usize),
 }
 
+/// Items of a line standing beside each other, which an operator not built yet may take
+/// together: how many hold a group, how many run, how many do more when they run than read a
+/// place, and how many groups do.
+#[derive(Default, Clone, Copy)]
+struct Beside {
+    groups: usize,
+    runs: usize,
+    acts: usize,
+    groups_acting: usize,
+}
+
+impl Beside {
+    /// An item; one that acts runs.
+    fn add(&mut self, group: bool, runs: bool, acts: bool) {
+        self.groups += usize::from(group);
+        self.runs += usize::from(runs);
+        self.acts += usize::from(acts);
+        self.groups_acting += usize::from(group && acts);
+    }
+
+    /// A group stands among them beside another item that runs, and one of the two acts: a place
+    /// read once gives what it gives read once per member, unless something beside it acts.
+    fn clash(&self) -> bool {
+        let acting_beside_group = self.acts > 0
+            && self.groups > 0
+            && (self.acts, self.groups, self.groups_acting) != (1, 1, 1);
+        acting_beside_group || (self.groups_acting > 0 && self.runs > 1)
+    }
+}
+
 /// Who takes the operands [`Parser::operands`] reads, which decides what a side that is no value
 /// is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +189,11 @@ impl<'a> Parser<'a> {
             use crate::identities::meta::prec;
             rank == prec::ONE_RANK || rank > prec::POINTER_TYPE
         };
+        // The attribute words by a list, stand-in for #286.
+        let attribute = |c: &Cell| {
+            let id = self.cell_identity(c);
+            self.is_gate_word(id) || id == self.types.offset
+        };
         let readers = cells
             .iter()
             .rev()
@@ -167,12 +202,17 @@ impl<'a> Parser<'a> {
                 !c.constructed
                     && !self.ends_value(c)
                     && by_rank(self.precedence_of_cell(id))
-                    && !self.is_delimiter(id)
+                    && (!self.is_delimiter(id) || attribute(c))
             })
             .count();
         let Some(before) = cells.len().checked_sub(readers + 1).map(|k| cells[k]) else {
             return false;
         };
+        // Right of `is` an attribute word takes nothing (›`x is c` is membership‹ [[R281]]).
+        let asks = self.cell_identity(&before) == self.types.is_;
+        if !asks && cells[cells.len() - readers..].iter().any(attribute) {
+            return false;
+        }
         readers > 0
             && !before.constructed
             && self.compares(self.cell_identity(&before))
@@ -408,21 +448,55 @@ impl<'a> Parser<'a> {
         // SAFETY: `read` is a reduced dyad from the store, and `type` a type node.
         unsafe {
             if crate::identities::dyad_place::known_only_at_run(types, read) {
-                return Err(ParseError::TypeKnownOnlyAtRun);
+                return Err(self.known_at_run());
             }
             let landed = crate::identities::land(self.rt.store, types, read, types.type_)?;
-            crate::identities::type_identity_of(types, landed).ok_or(ParseError::TypeKnownOnlyAtRun)
+            crate::identities::type_identity_of(types, landed).ok_or_else(|| self.known_at_run())
         }
     }
 
-    /// A tight extender's left context (`.`'s value, `@`'s pointer, `(`'s
-    /// callee); `None` when the construct opens fresh.
+    /// [`Self::type_known_now`] for a reader whose operand, written at `at`, must be a type: one
+    /// that names no type is `refused` there, and one that names a type only running gives stays
+    /// that refusal, so a body's line waits for the run.
+    pub(crate) fn type_operand_now(
+        &mut self,
+        operand: DyadPtr,
+        at: usize,
+        refused: ParseError,
+    ) -> Result<DyadPtr, ParseError> {
+        match self.type_known_now(operand) {
+            Ok(t) => Ok(t),
+            Err(ParseError::TypeKnownOnlyAtRun) => {
+                Err(self.fail_at(at, ParseError::TypeKnownOnlyAtRun))
+            }
+            Err(e) if e.type_given_by_running() => Err(e),
+            Err(_) => Err(self.fail_at(at, refused)),
+        }
+    }
+
+    /// Where the parse needs a type known only when the program runs: in a body the segment that
+    /// needs it waits for the run (›A type known only when the program runs still works; what
+    /// needs it is parsed when its line runs‹ [[R377]]); where nothing runs it later, the
+    /// checked error.
+    pub(super) fn known_at_run(&self) -> ParseError {
+        if self.waits_here() {
+            ParseError::WaitsForRun(None)
+        } else {
+            ParseError::TypeKnownOnlyAtRun
+        }
+    }
+
+    /// `@`'s pointer, the cell to its left, a `dyad` read through to the node it gives as an
+    /// infix's operand is ([`Self::read_through_value`]); `None` when `@` opens fresh.
     pub(crate) fn left_operand(
         &mut self,
-        tape: &ParsingTape,
+        tape: &mut ParsingTape,
     ) -> Result<Option<DyadPtr>, ParseError> {
         match tape.at(-1) {
-            Some(&cell) if self.is_operand_cell(&cell) => self.as_operand(cell).map(Some),
+            Some(&cell) if self.is_operand_cell(&cell) => {
+                let operand = self.as_operand(cell)?;
+                self.read_through_value(tape, -1, operand).map(Some)
+            }
             _ => Ok(None),
         }
     }
@@ -437,55 +511,67 @@ impl<'a> Parser<'a> {
         Ok(self.operands(tape, [-1, 1], Taker::Operation)?.map(|[lhs, rhs]| (lhs, rhs)))
     }
 
+    /// `node`, an infix built over `sides`, what [`Self::binary_operands`] read of the cells at -1
+    /// and 1 of `tape`, takes their place. Where it is the group of the two and the pass ran
+    /// either, it stands for the group of what each stands for ([`Cell::ran`]), which an attribute
+    /// asks of each member (›`and`/`or` on non-booleans build a group; every operator on a group
+    /// applies to each member‹ [[R37]]).
+    pub(crate) fn reduce_infix(
+        &mut self,
+        tape: &mut ParsingTape,
+        node: DyadPtr,
+        sides: (DyadPtr, DyadPtr),
+    ) -> Result<(), ParseError> {
+        let types = self.types;
+        let ran = |k: isize| tape.at(k).map_or(std::ptr::null_mut(), |c| c.ran);
+        let (l, r) = (ran(-1), ran(1));
+        // SAFETY: `node` is a reduced dyad from the store.
+        let group = unsafe { crate::identities::group::members(types, node) };
+        let path = match group {
+            Some((connective, a, b)) if (a, b) == sides && !(l.is_null() && r.is_null()) => {
+                let path = |ran: DyadPtr, read: DyadPtr| if ran.is_null() { read } else { ran };
+                let (a, b) = (path(l, sides.0), path(r, sides.1));
+                crate::identities::group::join(self.rt.store, types, connective, a, b)?
+            }
+            _ => std::ptr::null_mut(),
+        };
+        tape.reduce_here(node);
+        tape.at_mut(0).expect("the center survives its neighbours").ran = path;
+        Ok(())
+    }
+
+    /// The operand at `k` of `tape`, read as an operation reads each of its sides; `Ok(None)`
+    /// where none stands within reach.
+    pub(crate) fn operand_at(
+        &mut self,
+        tape: &mut ParsingTape,
+        k: isize,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        Ok(self.operands(tape, [k], Taker::Operation)?.map(|[operand]| operand))
+    }
+
     /// The operands at `ks` of `tape`, read as every operation reads what it takes, built in or
     /// written in Logos: each side a name live here (›A dead name takes nothing until `:=`
     /// redeclares it‹ [[R72]]) giving a value refused nowhere (`read::value_type`), and a `dyad`
-    /// read through to the node it gives ([`Self::read_through_value`]). Every side is checked
-    /// before any is read through, so nothing runs before a side is refused. `Ok(None)` when a
-    /// side is structurally missing.
+    /// read through to the node it gives ([`Self::read_through_value`]). Where the pass runs the
+    /// line, every side is checked before any is read through, so nothing runs before a side is
+    /// refused. In a body nothing runs while a side is read, and a side whose type is known only
+    /// when the program runs makes the operation wait, so each side is read before the next is
+    /// built, and a wait leaves the parse as the operation found it. `Ok(None)` when a side is
+    /// structurally missing.
     fn operands<const N: usize>(
         &mut self,
         tape: &mut ParsingTape,
         ks: [isize; N],
         taker: Taker,
     ) -> Result<Option<[DyadPtr; N]>, ParseError> {
-        let types = self.types;
+        let together = if self.in_pass_order() { N.max(1) } else { 1 };
         let mut cells = Vec::with_capacity(N);
-        for k in ks {
-            match self.side_at(tape, k)? {
-                Some(cell) => cells.push(cell),
-                None => return Ok(None),
-            }
-        }
-        // A `T!` on the right of a `try` gives its value there, and the side stands for the read.
-        let mut names = Vec::with_capacity(N);
-        for (cell, k) in cells.iter_mut().zip(ks) {
-            let name = self.name_read(*cell, taker)?;
-            let read = self.under_try(name, cell.start)?;
-            if read != name {
-                tape.at_mut(k).expect("a side stands at its offset").over(read);
-                cell.over(read);
-            }
-            names.push(read);
-        }
-        let mut gives = Vec::with_capacity(N);
-        for (&name, cell) in names.iter().zip(&cells) {
-            // SAFETY: `name` is a reduced dyad from the store.
-            gives.push(match unsafe { crate::identities::read::value_type(types, name) } {
-                Ok(_) => true,
-                Err(e) if taker == Taker::Parse && crate::identities::read::gives_nothing(&e) => {
-                    false
-                }
-                Err(e) => return Err(self.fail_at(cell.start, e)),
-            });
-        }
         let mut read = [std::ptr::null_mut(); N];
-        for (i, k) in ks.into_iter().enumerate() {
-            read[i] = if gives[i] {
-                self.read_through_value(tape, k, names[i])?
-            } else {
-                types.tape.nothing
-            };
+        for (sides, out) in ks.chunks(together).zip(read.chunks_mut(together)) {
+            if !self.read_sides(tape, sides, taker, &mut cells, out)? {
+                return Ok(None);
+            }
         }
         // A side the pass ran while a later side was read stands for the value its run gave.
         for i in 0..N.saturating_sub(1) {
@@ -496,6 +582,60 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Some(read))
+    }
+
+    /// The sides at `ks` of `tape`, read as [`Self::operands`] reads them, into `read`, their cells
+    /// added to `cells`; `false` when a side is structurally missing.
+    fn read_sides(
+        &mut self,
+        tape: &mut ParsingTape,
+        ks: &[isize],
+        taker: Taker,
+        cells: &mut Vec<Cell>,
+        read: &mut [DyadPtr],
+    ) -> Result<bool, ParseError> {
+        let types = self.types;
+        let first = cells.len();
+        for &k in ks {
+            match self.side_at(tape, k)? {
+                Some(cell) => cells.push(cell),
+                None => return Ok(false),
+            }
+        }
+        // A `T!` on the right of a `try` gives its value there, and the side stands for the read.
+        let mut names = Vec::with_capacity(ks.len());
+        for (cell, &k) in cells[first..].iter_mut().zip(ks) {
+            let name = self.name_read(*cell, taker)?;
+            let read = self.under_try(name, cell.start)?;
+            if read != name {
+                tape.at_mut(k).expect("a side stands at its offset").over(read);
+                cell.over(read);
+            }
+            names.push(read);
+        }
+        let mut gives = Vec::with_capacity(ks.len());
+        for (&name, cell) in names.iter().zip(&cells[first..]) {
+            // A side whose last line waits for the run gives what that line gives then, in a
+            // `dyad`, as a landing does (`identities::land`).
+            // SAFETY: `name` is a reduced dyad from the store.
+            unsafe { crate::identities::waiting::lands_in(types, name, types.dyad_) };
+            // SAFETY: as above.
+            gives.push(match unsafe { crate::identities::read::value_type(types, name) } {
+                Ok(_) => true,
+                Err(e) if taker == Taker::Parse && crate::identities::read::gives_nothing(&e) => {
+                    false
+                }
+                Err(e) => return Err(self.fail_at(cell.start, e)),
+            });
+        }
+        for (i, &k) in ks.iter().enumerate() {
+            read[i] = if gives[i] {
+                self.read_through_value(tape, k, names[i])?
+            } else {
+                types.tape.nothing
+            };
+        }
+        Ok(true)
     }
 
     /// The cell an operation takes at `k` of `tape`: a word there not built yet is started first
@@ -576,19 +716,38 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `value`, the operand at `k` of `tape` whose type a gate word builds over: in a body, one
+    /// whose node is known only when the program runs is read through as an operation reads its
+    /// operand ([`Self::read_through_value`]), so its line waits for the run. Where the pass runs
+    /// the line, it stands as it is, and the landing reads it when the line runs:
+    /// stand-in for #452.
+    pub(crate) fn read_for_its_type(
+        &mut self,
+        tape: &mut ParsingTape,
+        k: isize,
+        value: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        // SAFETY: `value` is a reduced dyad from the store.
+        let at_run = unsafe { crate::identities::dyad_place::known_only_at_run(self.types, value) };
+        if at_run && !self.in_pass_order() {
+            return self.read_through_value(tape, k, value);
+        }
+        Ok(value)
+    }
+
     /// `operand`, the cell at `k` of `tape`, read through when it gives a `dyad` no name holds,
     /// where its own type is read, as an infix's operand and by `.type`: the node it gives stands
     /// in its place (›A `dyad ?` place is transparent: a placeholder for a new node of any
     /// type‹ [[R293]]). Where that node's type is known where the operand is written, it is read
     /// at that type each time the line runs (`dyad_place::read_through`, which every landing in a
     /// typed place reads it by too). An entry of a `{ … }` a field path reaches is read as a
-    /// `dyad` name is where the lexer meets it ([`Self::held_now`]). A call whose node's type is
-    /// known only at run runs now, where the pass has reached its line (the top level, or a
-    /// body's line parsed when it runs), after what stands before it ([`Self::run_before`]), and
-    /// its cell stands for the node it gave, as a `dyad` name read there does; a body's line
-    /// holding either waits for the run (`waiting_line_end`), and so does a `while` condition
-    /// holding one (`hold_condition`).
-    pub(super) fn read_through_value(
+    /// `dyad` name is where the lexer meets it ([`Self::held_now`]). Any other node whose node's
+    /// type is known only at run, a call or a bracket, runs now, where the pass has reached its
+    /// line (the top level, or a body's line parsed when it runs), after what stands before it
+    /// ([`Self::run_before`]), and its cell stands for the node it gave, as a `dyad` name read
+    /// there does. In a body, the read of either waits for the run ([`Self::known_at_run`]), and
+    /// a `while` condition holding a call waits as a whole (`hold_condition`).
+    pub(crate) fn read_through_value(
         &mut self,
         tape: &mut ParsingTape,
         k: isize,
@@ -613,11 +772,18 @@ impl<'a> Parser<'a> {
                 self.cx.each_pass_read |= self.cx.each_pass;
                 return Ok(node);
             }
-            let call = matches!(
-                read::read_kind(types, operand),
-                read::Read::Executable(read::Dispatch::Call(_))
-            );
-            if !call || !self.in_pass_order() {
+            let runs = matches!(read::read_kind(types, operand), read::Read::Executable(_));
+            if !self.in_pass_order() {
+                // A field of the parse's own node is a number only inside a check of its type,
+                // and its line never waits (›A tape read checked against a number type reads as
+                // that number‹ [[R229]]).
+                let own_field = crate::identities::this::is_field_read(types, operand)
+                    && crate::identities::this::is_fill(types, operand);
+                let waits =
+                    self.waits_here() && !own_field && (runs || self.is_dyad_place(operand));
+                return if waits { Err(self.known_at_run()) } else { Ok(operand) };
+            }
+            if !runs {
                 return Ok(operand);
             }
         }
@@ -633,7 +799,7 @@ impl<'a> Parser<'a> {
         // SAFETY: as above.
         let node = unsafe { self.run_early(depth, at, operand, &plan)? };
         if let Some(handle) = tape.handle_at(k) {
-            tape.stand_as_ran(handle, node);
+            tape.stand_as_ran(self.types, handle, node);
             self.ran_through(tape, handle);
         }
         Ok(node)
@@ -645,31 +811,24 @@ impl<'a> Parser<'a> {
     /// order, and never twice‹ [[R288]]), so a reader takes it as a type known in the pass (›A
     /// type known only when the program runs still works; what needs it is parsed when its line
     /// runs‹ [[R377]]). `None`, nothing run, for a node that is a type or gives none, a bracket,
+    /// whose lines ran where they were built, unless it is `kept` from a body, where they did not,
     /// a type taken as a value, a place ([`Self::takes_the_place`]), and where the pass does not
     /// run the line: a body, a `while` condition.
     pub(super) fn run_type_where_built(
         &mut self,
         tape: &mut ParsingTape,
+        kept: bool,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{read, type_identity_of};
-        let types = self.types;
         if !self.in_pass_order() || self.cx.each_pass {
             return Ok(None);
         }
         let Some(cell) = tape.at(0).copied() else { return Ok(None) };
-        if !cell.constructed || cell.bracket || cell.type_value || cell.value(self.types).is_null()
-        {
+        let node = cell.value(self.types);
+        if !cell.constructed || (cell.bracket && !kept) || cell.type_value || node.is_null() {
             return Ok(None);
         }
-        let node = cell.value(self.types);
         // SAFETY: a constructed cell holds a node from the store.
-        let gives_type = unsafe {
-            !types.is_storage(node)
-                && !types.is_hole(types.through(node))
-                && read::output_type(types, node) == types.type_
-                && type_identity_of(types, node).is_none()
-        };
-        if !gives_type {
+        if !unsafe { self.runs_for_type(node) } {
             return Ok(None);
         }
         let prev = tape.at(-1).map(|c| self.cell_identity(c));
@@ -686,7 +845,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `node` is a reduced dyad this parser built into its store.
         let value = unsafe { self.run_early(depth, cell.start, node, &plan)? };
         let handle = tape.handle_at(0).expect("the built cell stands at the center");
-        tape.stand_as_ran(handle, value);
+        tape.stand_as_ran(self.types, handle, value);
         self.ran_through(tape, handle);
         Ok(Some(value))
     }
@@ -761,7 +920,8 @@ impl<'a> Parser<'a> {
     /// still open, the earlier parts of each quote still open, and what stands on `tape`, each
     /// of which then stands for the value its run gave. Nothing runs where that line holds
     /// something before `at` that runs and cannot run first: what stands before a branch a
-    /// construct reads, or a node whose operation is not built yet.
+    /// construct reads, a node whose operation is not built yet, or something beside a group
+    /// ([`Self::runs_beside_group`]).
     pub(super) fn run_before(
         &mut self,
         tape: &mut ParsingTape,
@@ -769,11 +929,17 @@ impl<'a> Parser<'a> {
     ) -> Result<Before, ParseError> {
         self.take_held_before(tape, at)?;
         let standing = self.standing_runs(tape, at);
-        let covered = |s: usize| standing.iter().any(|&(_, from, to, _)| from <= s && s < to);
+        let groups = self.group_cells(tape, at);
+        let spans = standing.iter().map(|&(_, from, to, _)| (from, to)).chain(groups);
+        let spans: Vec<(usize, usize)> = spans.collect();
+        let covered = |s: usize| spans.iter().any(|&(from, to)| from <= s && s < to);
         let blocked =
             self.cx.open.iter().position(|o| o.runs.iter().any(|&s| s < at && !covered(s)));
         if let Some(depth) = blocked {
             return Ok(Before::Waits(depth));
+        }
+        if self.runs_beside_group(tape, at, &standing) {
+            return Ok(Before::Waits(self.cx.open.len() - 1));
         }
         self.drain()?;
         let depth = self.cx.open.len() - 1;
@@ -787,7 +953,7 @@ impl<'a> Parser<'a> {
             if what == Standing::Runs {
                 self.note_made(value);
             }
-            tape.stand_as_ran(handle, value);
+            tape.stand_as_ran(self.types, handle, value);
             // A cell that has not had its turn keeps it where what it now stands for wakes, as a
             // name holding that does (›A name of a type with an instances' `parse` wakes it, as
             // the instance does, and so does any expression of the type‹ [[R230]]).
@@ -797,6 +963,82 @@ impl<'a> Parser<'a> {
             self.ran_through(tape, handle);
         }
         Ok(Before::Ran)
+    }
+
+    /// The spans of the cells on `tape` before `at` that hold a group, each up to where the next
+    /// cell starts.
+    fn group_cells(&self, tape: &ParsingTape, at: usize) -> Vec<(usize, usize)> {
+        let cells: Vec<Cell> = tape.iter().map(|(_, c)| *c).collect();
+        let ends = cells.iter().skip(1).map(|c| c.start).chain(std::iter::once(usize::MAX));
+        let spans = cells.iter().zip(ends).filter(|(c, _)| c.start < at && self.holds_group(c));
+        spans.map(|(c, end)| (c.start, end)).collect()
+    }
+
+    /// Whether a group stands before `at` beside something else before it that runs: an operator
+    /// not built yet may apply that to each member, so it cannot run first, once (›`and`/`or` on
+    /// non-booleans build a group; every operator on a group applies to each member‹ [[R37]]).
+    /// What each cell of `tape` runs as is in `standing` ([`Self::standing_runs`]); cells with a
+    /// connective between them stand apart. The parts of an argument list, a `[…]` or a quote
+    /// still open stand beside each other and beside all that the part being parsed holds, the
+    /// earlier lines of a scope open inside it among that.
+    fn runs_beside_group(
+        &self,
+        tape: &ParsingTape,
+        at: usize,
+        standing: &[(usize, usize, usize, Standing)],
+    ) -> bool {
+        let types = self.types;
+        let item = |group: bool, what: Option<Standing>| {
+            (group, what.is_some(), what == Some(Standing::Runs))
+        };
+        let mut stretch = Beside::default();
+        let mut line = Beside::default();
+        for (n, cell) in tape.iter().filter(|(_, c)| c.start < at) {
+            if !cell.constructed && [types.and_, types.or_].contains(&self.cell_identity(cell)) {
+                stretch = Beside::default();
+                continue;
+            }
+            let what = standing.iter().find(|s| s.0 == n).map(|s| s.3);
+            let (group, runs, acts) = item(self.holds_group(cell), what);
+            stretch.add(group, runs, acts);
+            if stretch.clash() {
+                return true;
+            }
+            line.add(group, runs, acts);
+        }
+        let mut inside = (line.groups > 0, line.runs > 0, line.acts > 0);
+        for open in self.cx.open.iter().rev() {
+            // SAFETY: a scope's lines are reduced dyads this parser built into its store.
+            let built = |line: DyadPtr| unsafe { Cell::built(line) };
+            let line = |node: DyadPtr| {
+                let cell = built(node);
+                item(self.holds_group(&cell), self.standing(&cell, None, None, false))
+            };
+            if open.own_lines() {
+                for (_, runs, acts) in open.unrun.iter().map(|u| line(u.node)) {
+                    inside = (inside.0, inside.1 || runs, inside.2 || acts);
+                }
+                continue;
+            }
+            let mut parts = Beside::default();
+            parts.add(inside.0, inside.1, inside.2);
+            for (group, runs, acts) in open.parts().into_iter().map(line) {
+                parts.add(group, runs, acts);
+            }
+            if parts.clash() {
+                return true;
+            }
+            inside = (parts.groups > 0, parts.runs > 0, parts.acts > 0);
+        }
+        false
+    }
+
+    /// Whether `cell` holds a group, built on its line or held by a name.
+    fn holds_group(&self, cell: &Cell) -> bool {
+        let node = if cell.constructed { cell.value(self.types) } else { cell.binding(self.types) };
+        // SAFETY: a constructed cell holds a node from the store, and a binding the resolver
+        // found is a binding dyad.
+        !node.is_null() && unsafe { crate::identities::group::members(self.types, node) }.is_some()
     }
 
     /// The cells on `tape` before `at` that run before it ([`Self::standing`]), each with its
@@ -828,13 +1070,16 @@ impl<'a> Parser<'a> {
     /// What `cell`, standing between `prev` and `next` on the line being parsed, runs as before a
     /// point after it ([`Standing`]), `taken` where what it gives lands whole in a place that
     /// takes the node it reads ([`Self::lands_on_its_node`]); `None` where it runs with its line.
-    /// That is a node whose operation is not built yet, and a read of a place that stands for
-    /// its place: one the word beside it takes as its place ([`Self::takes_the_place`]) or reads
-    /// where it lives, what an element read reads in and what `holds` asks; one that lands whole
-    /// in a place that takes the node itself ([`crate::identities::dyad_place::takes_the_node`]);
-    /// one whose value ends where it lives ([`ends_where_it_lives`]), whose read hands on its
-    /// place. An `=`'s target is not on the tape its right side is read on
-    /// (`assign::read_target`).
+    /// That is a node whose operation is not built yet; what stands for a value the pass ran
+    /// already, which gives that value when its line runs, so nothing runs twice (›The pass runs
+    /// only as far as it must, in order, and never twice‹ [[R288]]); and a read of a place that
+    /// stands for its place: one the word beside it takes as its place
+    /// ([`Self::takes_the_place`]) or reads where it lives, what an element read reads in and what
+    /// `holds` asks; one that lands whole in a place that takes the node itself
+    /// ([`crate::identities::dyad_place::takes_the_node`]); one whose value ends where it lives
+    /// ([`ends_where_it_lives`]), whose read hands on its place. An `=`'s target is not on the
+    /// tape its right side is read on (`assign::read_place`). A group its line built runs as the
+    /// most a member runs as, each member read on its own, once.
     fn standing(
         &self,
         cell: &Cell,
@@ -846,6 +1091,27 @@ impl<'a> Parser<'a> {
         let types = self.types;
         let node = if cell.constructed { cell.value(types) } else { cell.binding(types) };
         if node.is_null() {
+            return None;
+        }
+        // SAFETY: a constructed cell holds a node from the store, and a binding the resolver
+        // found is a binding dyad.
+        if let Some((_, a, b)) = unsafe { self.group_built(node) } {
+            if let Some(&kept) = self.group_standing.borrow().get(&(node, taken)) {
+                return kept;
+            }
+            // SAFETY: a group's members are reduced dyads from the store.
+            let cells = [a, b].map(|m| unsafe { Cell::built(m) });
+            let members = cells.map(|c| self.standing(&c, None, None, taken));
+            let what = if members.contains(&Some(Standing::Runs)) {
+                Some(Standing::Runs)
+            } else {
+                members.into_iter().flatten().next()
+            };
+            self.group_standing.borrow_mut().insert((node, taken), what);
+            return what;
+        }
+        // SAFETY: `node` is a node from the store or a binding dyad.
+        if unsafe { crate::identities::ran::stands_ran(types, node) } {
             return None;
         }
         if self.reads_a_place(node) {
@@ -874,6 +1140,18 @@ impl<'a> Parser<'a> {
     fn reads_a_place(&self, node: DyadPtr) -> bool {
         // SAFETY: `node` is null, a node from the store or a binding dyad.
         !node.is_null() && unsafe { self.types.storage_type(node).is_some() }
+    }
+
+    /// `(connective, lhs, rhs)` where `node` is a group its line built, not a name that holds
+    /// one.
+    ///
+    /// # Safety
+    /// `node` must be a dyad from the store.
+    unsafe fn group_built(&self, node: DyadPtr) -> Option<(DyadPtr, DyadPtr, DyadPtr)> {
+        if dyad::ty(node) == self.types.binding_ {
+            return None;
+        }
+        crate::identities::group::members(self.types, node)
     }
 
     /// Whether a part of the line being parsed, a closed line of an argument list or `[…]`, runs
@@ -986,10 +1264,11 @@ impl<'a> Parser<'a> {
     /// `run`, a run the pass makes of `node` before the line the scope open at `depth` is
     /// parsing runs: an early part of it, a `static` value or an `immediate` operand (›The pass
     /// runs only as far as it must, in order, and never twice‹ [[R288]]). The value of each node
-    /// of `plan` that runs, but for what `node`'s own value passes through, is the line's, which
-    /// holds it to its end, last made first, as if the line had run it: each stands as a value
-    /// the pass ran early (›Holding is decided at the binding site, parameters included‹
-    /// [[R61]]). A fault leaves the line, so what the run made ends before the fault shows.
+    /// of `plan` that runs, but for what `node`'s own value passes through (each member's, where
+    /// `node` is a group), is the line's, which holds it to its end, last made first, as if the
+    /// line had run it: each stands as a value the pass ran early (›Holding is decided at the
+    /// binding site, parameters included‹ [[R61]]). A fault leaves the line, so what the run made
+    /// ends before the fault shows.
     ///
     /// # Safety
     /// `node` must be a reduced dyad this parser built into its store, and `plan` the nodes whose
@@ -1001,10 +1280,11 @@ impl<'a> Parser<'a> {
         plan: &[DyadPtr],
         run: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
-        use crate::identities::drop_model::{end_line, handed_through};
+        use crate::identities::drop_model::end_line;
         use crate::identities::{ran, read};
         let types = self.types;
-        let own = handed_through(types, node);
+        let own: std::collections::HashSet<DyadPtr> =
+            self.handed_through(node).into_iter().collect();
         let ends: Vec<DyadPtr> = plan.iter().copied().filter(|m| !own.contains(m)).collect();
         let mark = self.rt.line_mark();
         let before = self.cx.open[depth].stood.len();
@@ -1037,13 +1317,30 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
+    /// The nodes `node`'s own value passes through on its way out (`drop_model::handed_through`);
+    /// for a group its line built, each member's, since what it gives is what each member gives.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    unsafe fn handed_through(&self, node: DyadPtr) -> Vec<DyadPtr> {
+        match self.group_built(node) {
+            Some((_, a, b)) => [a, b].into_iter().flat_map(|m| self.handed_through(m)).collect(),
+            None => crate::identities::drop_model::handed_through(self.types, node),
+        }
+    }
+
     /// The cell `handle` names ran: what its line had noted as running inside it, up to where the
-    /// next cell starts, has run.
+    /// next cell starts, has run. A group stays noted, since what an operator not built yet
+    /// applies to each member may stand in a scope opened after it ([`Self::run_before`]).
     fn ran_through(&mut self, tape: &ParsingTape, handle: usize) {
-        let from = tape.cell_of(handle).start;
+        let cell = *tape.cell_of(handle);
         let to = tape.next_start(handle).unwrap_or(usize::MAX);
+        let group = self.holds_group(&cell);
         let open = self.cx.open.last_mut().expect("a line is read in an open scope");
-        open.runs.retain(|&s| !(from <= s && s < to));
+        open.runs.retain(|&s| !(cell.start <= s && s < to));
+        if group {
+            open.runs.push(cell.start);
+        }
     }
 
     /// What stands for `node` once the pass has run it here, holding what its run gave: a node
@@ -1052,23 +1349,39 @@ impl<'a> Parser<'a> {
     /// a `-> dyad` call's, is freed once copied; a read of a place that holds nothing yet, or a
     /// node that ends where it lives ([`ends_where_it_lives`]), as itself, which its line reads
     /// when it runs; a `[…]` as itself, each of its items that runs standing for the value it
-    /// gave; a value whose type keeps it in its bytes, in a new node of its type the store holds.
-    /// Any other value, text a call gave among them, and one with an end of its own, stands as a
-    /// `ran` node of its type, which gives what the run gave, so what reads it reads what read
-    /// the node it ran; what takes it, or the line's end, ends it (›Holding is decided at the
-    /// binding site, parameters included‹ [[R61]]). A statement is refused at `at`, with nothing
-    /// run.
+    /// gave; a group as the group of what stands for each member, each member that runs run
+    /// once, in written order, so every operator over it applies to the values its members gave
+    /// (›`and`/`or` on non-booleans build a group; every operator on a group applies to each
+    /// member‹ [[R37]]); a value whose type keeps it in its bytes, in a new node of its type the
+    /// store holds. Any other value, text a call gave among them, one with an end of its own, and
+    /// one whose type `node` gives with marks, a name's, a field's or a call's, stands as a `ran`
+    /// node of that type, marks and all, which gives what the run gave, so what reads it reads
+    /// what read the node it ran (›A type's attributes are one relation node, its type: `x := mut
+    /// i32 5`; the binding holds none‹ [[R381]]); what takes it, or the line's end, ends it
+    /// (›Holding is decided at the binding site, parameters included‹ [[R61]]). A statement is
+    /// refused at `at`, with nothing run.
     ///
     /// # Safety
     /// `node` must be a reduced dyad this parser built into its store.
     unsafe fn ran_value(&mut self, at: usize, node: DyadPtr) -> Result<DyadPtr, ParseError> {
         use crate::identities::drop_model::{handed_ends, teardown_of, teardown_of_type, Teardown};
         use crate::identities::read::{self, place_layout, Read};
-        use crate::identities::{dyad_place, ran};
+        use crate::identities::{dyad_place, gate, ran};
         let types = self.types;
         if dyad::ty(node) == types.square_brackets {
             self.ran_items(at, node)?;
             return Ok(node);
+        }
+        if let Some((connective, a, b)) = self.group_built(node) {
+            let mut members = [a, b];
+            for member in &mut members {
+                if self.standing(&Cell::built(*member), None, None, false).is_some() {
+                    *member = self.ran_value(at, *member)?;
+                }
+            }
+            let [a, b] = members;
+            return crate::identities::group::join(self.rt.store, types, connective, a, b)
+                .map_err(|e| self.fail_at(at, e));
         }
         let out = read::value_type(types, node).map_err(|e| self.fail_at(at, e))?;
         let layout = place_layout(types, out).map(|(r, _)| r);
@@ -1105,6 +1418,8 @@ impl<'a> Parser<'a> {
             };
         }
         let ends = teardown_of(types, node) != Teardown::Nothing;
+        let marked = gate::marked_type(types, node);
+        let given = if gate::is_node(marked) && gate::under(marked) == out { marked } else { out };
         let carry = read::carry_of(types, out);
         let (stood, word) = match (layout, carry) {
             (Some(Read::Container(_)), _) | (_, None) => {
@@ -1122,9 +1437,9 @@ impl<'a> Parser<'a> {
         };
         self.take(node);
         match stood {
-            Some(stood) if !ends => Ok(stood),
-            _ if ends => Ok(self.stand_ran(word, out)),
-            _ => Ok(ran::build(self.rt.store, types, word, false, out)),
+            Some(stood) if !ends && given == out => Ok(stood),
+            _ if ends => Ok(self.stand_ran(word, given)),
+            _ => Ok(ran::build(self.rt.store, types, word, false, given)),
         }
     }
 
@@ -1365,9 +1680,9 @@ impl<'a> Parser<'a> {
         Some(!(def.in_parse || def.in_free))
     }
 
-    /// The one read every prefix constructor makes (`return x`, `not x`, a
-    /// prefix `-`): its side, read as an operation reads one, so a word there not built yet is
-    /// built first, as `move p` in `return move p`.
+    /// The read a prefix word that takes its side whole makes (`return x`, `try x`, `alloc`'s
+    /// count and value): its side as it stands, so a word there not built yet is built first, as
+    /// `move p` in `return move p`.
     pub(crate) fn take_right(&mut self, tape: &mut ParsingTape) -> Result<DyadPtr, ParseError> {
         let Some(cell) = self.side_at(tape, 1)? else {
             return Err(ParseError::MissingOperand);
@@ -1375,6 +1690,16 @@ impl<'a> Parser<'a> {
         let node = self.as_operand(cell)?;
         tape.remove(1);
         Ok(node)
+    }
+
+    /// The read a prefix operation makes of its side (`not x`, a prefix `-`): read as an infix
+    /// reads each of its sides ([`Self::operands`]).
+    pub(crate) fn operand_right(&mut self, tape: &mut ParsingTape) -> Result<DyadPtr, ParseError> {
+        let Some([operand]) = self.operands(tape, [1], Taker::Operation)? else {
+            return Err(ParseError::MissingOperand);
+        };
+        tape.remove(1);
+        Ok(operand)
     }
 
     /// What a type or a gate word at the center takes from its right, the cell at `k`: a built

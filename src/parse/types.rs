@@ -629,6 +629,9 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
+        if crate::identities::gate::asked_by_is(self, tape) {
+            return self.ask_offset(tape);
+        }
         let word_at = tape.at(0).map_or(self.cx.pos, |word| word.start);
         let Some(byte) = self.type_operand(tape, 1)? else {
             return Err(self.fail_at(word_at, ParseError::OffsetForm));
@@ -659,6 +662,29 @@ impl<'a> Parser<'a> {
             ParseError::GateBeforeLaterWord => ParseError::OffsetForm,
             e => e,
         })
+    }
+
+    /// `x is offset N`, right of `is`: `offset` takes its byte only where a number or a name
+    /// stands to its right, and asks for that byte; with none there it asks for any byte
+    /// (›`x is c` is membership‹ [[R281]]).
+    fn ask_offset(&mut self, tape: &mut ParsingTape) -> Result<Constructed, ParseError> {
+        use crate::identities::gate;
+        let byte = tape.at(1).copied().filter(|c| !c.bracket && c.held.is_none());
+        let asked = match byte.filter(|c| self.is_operand_cell(c)) {
+            Some(byte) => {
+                let node = self.as_operand(byte)?;
+                let types = self.types;
+                let u64_ = types.numtypes[crate::identities::NumType::U64 as usize];
+                // SAFETY: `node` is a reduced dyad just read, and `u64_` a number type node.
+                let n = unsafe { crate::identities::tape::constant_value(types, node, u64_) };
+                let n = n.map_err(|_| self.fail_at(byte.start, ParseError::OffsetByte))?;
+                tape.remove(1);
+                gate::offset_instance(self.rt.store, types, n as u64)
+            }
+            None => self.types.offset,
+        };
+        // SAFETY: `asked` is the word `offset` or an instance of it.
+        unsafe { gate::ask(self, tape, asked) }
     }
 
     /// `offset n T` whose byte `byte`, written at `byte_at`, is known only when its line runs:
@@ -709,10 +735,7 @@ impl<'a> Parser<'a> {
             return Err(ParseError::MissingOperand);
         };
         let lhs = self.operand_dyad(left)?;
-        // SAFETY: `lhs` is a reduced dyad off the tape.
-        let Some(value) = (unsafe { crate::identities::type_identity_of(self.types, lhs) }) else {
-            return Err(self.fail_at(left.start, ParseError::FallibleNeedsType));
-        };
+        let value = self.type_operand_now(lhs, left.start, ParseError::FallibleNeedsType)?;
         let mint = self.fallible_of(value, left.start)?;
         tape.remove(-1);
         tape.place(mint);
@@ -1396,13 +1419,14 @@ impl<'a> Parser<'a> {
             return self.hold_type_body(own_name.binding);
         }
         let node = self.rt.store.alloc_leaf(id);
-        if !own_name.is_none() {
-            // The body's lines name the type they are building (DESIGN ›An unknown spelling is
-            // a node of type `unknown_name`; `:=` makes the binding, and the node comes with
-            // the value‹ [[R251]]).
-            // SAFETY: the binding is the one `:=` is filling, live for the whole drive.
-            unsafe { self.cx.scopes.publish(own_name.binding, node) };
+        if own_name.is_none() {
+            return self.build_type_body(node, own_name);
         }
+        // The body's lines name the type they are building (DESIGN ›An unknown spelling is
+        // a node of type `unknown_name`; `:=` makes the binding, and the node comes with
+        // the value‹ [[R251]]).
+        // SAFETY: the binding is the one `:=` is filling, live for the whole drive.
+        unsafe { self.cx.scopes.publish(own_name.binding, node) };
         self.build_type_body(node, own_name)
     }
 
@@ -1420,6 +1444,20 @@ impl<'a> Parser<'a> {
     /// Builds the type body at the cursor into `self_type`, a type node with no record yet, for
     /// `own_name`, none where no name holds the type.
     fn build_type_body(
+        &mut self,
+        self_type: DyadPtr,
+        own_name: OwnName,
+    ) -> Result<DyadPtr, ParseError> {
+        let from = self.rt.store.lines_held();
+        let built = self.build_type_lines(self_type, own_name)?;
+        if !own_name.is_none() {
+            // A line held in the body saw the name stand for a type with no record yet.
+            self.keep_as_held(from, &[self_type, built], |_| std::ptr::null_mut());
+        }
+        Ok(built)
+    }
+
+    fn build_type_lines(
         &mut self,
         self_type: DyadPtr,
         own_name: OwnName,
@@ -1997,8 +2035,9 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
-        let mut fragment = lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
-            .map_err(ParseError::Resolve)?;
+        let mut fragment =
+            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
+                .map_err(ParseError::Resolve)?;
         fragment.origin = Some(self.origin_at(start - 1));
         // What its construction reads and does is known only once it is built where it runs.
         self.note_unseen();
@@ -2181,7 +2220,7 @@ impl<'a> Parser<'a> {
                 let held = unsafe { crate::identities::string::text(text) };
                 let held = std::str::from_utf8(held).expect("copied from the source text");
                 let mut fragment =
-                    lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held)
+                    lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
                         .map_err(ParseError::Resolve)?;
                 fragment.origin = Some(self.origin_at(start - 1));
                 let cells = self.rt.store.keep_tape(fragment);
