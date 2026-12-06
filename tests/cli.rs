@@ -7131,6 +7131,28 @@ fn runaway_compiled_recursion_is_a_clean_error() {
     assert!(out.stdout.is_empty());
 }
 
+/// A mint asked for with the stack nearly used up fails as the run's own recursion does: the
+/// frames end what they hold, then the run error, on both tiers (›A checked error is a fault: the
+/// task that hit it is cancelled‹ [[R141]]).
+#[test]
+fn a_mint_that_runs_out_of_stack_is_a_run_error_after_the_teardown() {
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static pub fn () -> void ( print «freed {n}» ) ), ";
+    let r = "r := fn (t := type ?, b := u64 ?, n := i32 ?) -> i32 ( \
+             if (offset b t) == i32 (r(t, b, n + 1)) else (0) ), ";
+    let g = "g := fn () -> i32 ( k := bag(7), r(i32, 1, 0) ), ";
+    for compile in ["", "r.compile(), g.compile(), "] {
+        let out = logos().arg(format!("{bag}{r}{g}{compile}print «{{g()}}»")).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{compile}stderr: {err}");
+        assert!(
+            err.contains("nested too deep: the run used up its 64 MiB stack"),
+            "{compile}stderr: {err}"
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "freed 7\n", "{compile}stderr: {err}");
+    }
+}
+
 #[test]
 fn an_else_if_chain_selects_the_matching_arm() {
     let (echoes, stderr) = repl(
