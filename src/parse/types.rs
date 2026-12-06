@@ -47,6 +47,10 @@ pub(super) struct OpenType {
     /// The `static` function being read has written a field of its value, itself or through a
     /// bare call.
     pub(super) wrote_receiver: bool,
+    /// Each move the `static` function being read made out of the block a field of its value
+    /// holds, until a write of that field gives the block up: the field's binding, where the
+    /// move stands, and the scopes open there, in which the write must stand.
+    pub(super) moved_out: Vec<(DyadPtr, usize, Vec<DyadPtr>)>,
     /// The fields' scope and the fields declared so far: what a body written
     /// below them reaches by name.
     pub(super) block: (DyadPtr, Vec<DyadPtr>),
@@ -77,6 +81,7 @@ impl Carry for OpenType {
             stamps_at_run,
             read_receiver,
             wrote_receiver,
+            moved_out,
             block,
             instances_free,
             self_type,
@@ -87,6 +92,7 @@ impl Carry for OpenType {
         (*ctor, *run_body, *this_param).carry(out);
         (*in_parse, *in_free, *tape_param).carry(out);
         (*stamps_at_run, *read_receiver, *wrote_receiver).carry(out);
+        moved_out.carry(out);
         block.carry(out);
         (*instances_free, *self_type).carry(out);
         statics.carry(out);
@@ -98,6 +104,7 @@ impl Carry for OpenType {
         let (ctor, run_body, this_param) = Carry::uncarry(inp);
         let (in_parse, in_free, tape_param) = Carry::uncarry(inp);
         let (stamps_at_run, read_receiver, wrote_receiver) = Carry::uncarry(inp);
+        let moved_out = Carry::uncarry(inp);
         let block = Carry::uncarry(inp);
         let (instances_free, self_type) = Carry::uncarry(inp);
         OpenType {
@@ -117,6 +124,7 @@ impl Carry for OpenType {
             stamps_at_run,
             read_receiver,
             wrote_receiver,
+            moved_out,
             block,
             instances_free,
             self_type,
@@ -168,6 +176,7 @@ impl OpenType {
             stamps_at_run: false,
             read_receiver: false,
             wrote_receiver: false,
+            moved_out: Vec::new(),
             block: (scope, fields),
             instances_free: none,
             self_type: ty,
@@ -1486,6 +1495,7 @@ impl<'a> Parser<'a> {
             stamps_at_run: false,
             read_receiver: false,
             wrote_receiver: false,
+            moved_out: Vec::new(),
             block: (field_scope, Vec::new()),
             instances_free: std::ptr::null_mut(),
             self_type,

@@ -1112,6 +1112,7 @@ impl<'a> Parser<'a> {
         def.this_param = this;
         def.read_receiver = false;
         def.wrote_receiver = false;
+        def.moved_out.clear();
         // SAFETY: as above.
         let f = unsafe {
             self.fn_over_body(
@@ -1128,6 +1129,8 @@ impl<'a> Parser<'a> {
         def.this_param = std::ptr::null_mut();
         let receiver = (u64::from(def.read_receiver) * RECEIVER_READS)
             | (u64::from(def.wrote_receiver) * RECEIVER_WRITES);
+        let given_up = self.check_blocks_given_up();
+        let f = f.and_then(|f| given_up.map(|()| f));
         if in_kept {
             let def = self.cx.definitions.pop().expect("pushed above");
             if receiver != 0 {

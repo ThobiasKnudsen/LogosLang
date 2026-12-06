@@ -140,7 +140,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     });
 
     let move_ = keyword(cx, "move", meta::prec::ENDS, &["place"], |p, _id, tape| {
-        let (place, ended) = match p.place_operand_cell(tape)? {
+        let at = tape.at(1).map(|cell| cell.start);
+        let (place, ended) = match p.place_operand_cell(tape, true)? {
             Taken::Place(place, ended) => (place, ended),
             Taken::Value(_, at) | Taken::Hole(at) => {
                 return Err(p.fail_at(at, ParseError::MoveOfValue))
@@ -155,18 +156,23 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         // parameter's included, holds none.
         // A field or cell moves only what it owns: stand-in for #66.
         let name = ended.as_ref().filter(|e| e.is_name());
+        let block = p.own_block_field(place);
         // SAFETY: as above, and `name` holds the binding the resolver returned for it.
         let owner = unsafe {
             name.is_some_and(|e| p.name_holds(e.binding))
                 || p.is_owning_read(place)
                 || is_owning_place(types, place)
                 || is_held_entry(types, place)
+                || block.is_some()
         };
         if !owner && ends && name.is_some() {
             return Err(ParseError::MoveOfBorrow);
         }
         if !owner && name.is_none() {
             return Err(ParseError::MoveOfUnownedPath);
+        }
+        if let (Some(field), Some(at)) = (block, at) {
+            p.note_block_move(field, at);
         }
         // SAFETY: as above.
         let node = unsafe { build_move(p.store(), types, place) };
@@ -192,7 +198,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     let free_ =
         keyword(cx, "free", meta::prec::ONE_RANK, &["place", "pointee", "op"], |p, _id, tape| {
             let at = tape.at(1).map(|cell| cell.start);
-            let (place, ended) = match p.place_operand_cell(tape)? {
+            let (place, ended) = match p.place_operand_cell(tape, false)? {
                 Taken::Place(place, ended) => (place, ended),
                 Taken::Hole(at) => return Err(p.fail_at(at, ParseError::FreeOfHole)),
                 Taken::Value(value, at) => {
@@ -2958,7 +2964,7 @@ mod tests {
                     room := if capacity == 0 ( u64 4 ) else ( capacity * 2 ), \
                     p := (alloc room of mut element_type ?).value, \
                     w := p + 0, \
-                    for i in 0..size ( (w + i)@ = (ptr + i)@ ), \
+                    for i in 0..size ( (w + i)@ = move (ptr + i)@ ), \
                     ptr = move p, \
                     capacity = room \
                 ), \
@@ -3015,6 +3021,71 @@ mod tests {
         ] {
             assert_eq!(run(&format!("{ROW}{tail}")), (want, 0), "{tail}");
         }
+    }
+
+    #[test]
+    fn append_moves_elements_that_fill_free_so_each_is_freed_once() {
+        // Each `cell` owns a block holding its `k`, which its `free` ends through a name, so the
+        // log sees it; the copy `append` takes of `c` holds a block of its own.
+        let cells = "cell := type ( held := pub mut own @ mut i32 ?, \
+                     free := static pub fn () -> void ( p := move held, free p ) ), ";
+        let row = ROW
+            .replace("element_type := pub static type i32", "element_type := pub static type cell");
+        let summed = "f := fn (n := i32 ?) -> i32 ( v := mut row ?, for k in 0..n ( \
+                      c := mut cell ?, c.held = (alloc 1 of mut i32 k).value, v.append(c) ), \
+                      s := mut i32 0, for i in 0..v.size ( s = s + v.at(i).held@ ), s ), ";
+        // 6 grows the block twice, moving 4 cells, then 4 again with the 2 after them.
+        for (n, want) in [(6, 15), (4, 6), (0, 0)] {
+            let src = format!("{cells}{row}{summed}f({n})");
+            assert_eq!(run(&src), (want, 0), "{src}");
+            let mut freed = free_log();
+            freed.sort_unstable();
+            let each_twice: Vec<i64> = (0..n).flat_map(|k| [k, k]).collect();
+            assert_eq!(freed, each_twice, "each `c` and each element freed once: {src}");
+        }
+    }
+
+    #[test]
+    fn a_move_out_of_a_type_s_own_block_is_followed_by_a_write_that_gives_the_block_up() {
+        let boxed = |take: &str| {
+            format!(
+                "box := type ( ptr := pub mut own @ mut i32 ?, \
+                 free := static pub fn () -> void ( free ptr ), take := pub static fn () -> i32 ( {take} ) ), "
+            )
+        };
+        let fresh = "ptr = (alloc 1 of mut i32 0).value";
+        for take in [
+            "move ptr@".to_string(),
+            format!("x := move ptr@, if true ( {fresh} ), x"),
+            format!("x := mut i32 0, if true ( x = move ptr@ ), if true ( {fresh} ), x"),
+        ] {
+            assert_eq!(
+                parse_err(&format!("{}0", boxed(&take))),
+                ParseError::BlockKeptAfterMove(Box::new("ptr".into())),
+                "{take}"
+            );
+        }
+        let filled = "b := mut box ?, b.ptr = (alloc 1 of mut i32 7).value, ";
+        for take in [
+            format!("x := move ptr@, {fresh}, x"),
+            format!("x := mut i32 0, if true ( x = move ptr@ ), {fresh}, x"),
+        ] {
+            assert_eq!(run(&format!("{}{filled}b.take() * 10 + b.ptr@", boxed(&take))), (70, 0));
+        }
+        // Outside a type's own code a cell still moves only what it owns, and a `free` of a cell
+        // reached through the value a `static` function is about is still refused.
+        assert_eq!(
+            parse_err("p := (alloc 2 of mut i32 5).value, x := move (p + 1)@, x"),
+            ParseError::MoveOfUnownedPath
+        );
+        assert_eq!(
+            parse_err(
+                "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( n = 0 ) ), \
+                 holder := type ( ptr := pub mut own @ mut bag ?, \
+                 drop1 := pub static fn () -> void ( free ptr@ ) ), 0"
+            ),
+            ParseError::EndThroughBorrow
+        );
     }
 
     /// A plain record whose type fills `free`, kept behind its pointer, with a field of a node

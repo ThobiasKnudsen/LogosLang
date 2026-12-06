@@ -608,6 +608,11 @@ pub fn parse_message(e: &ParseError) -> String {
              and `free` take a cell through the pointer that owns it"
                 .into()
         }
+        ParseError::BlockKeptAfterMove(field) => format!(
+            "this moves an element out of the block `{field}` holds, which a type's own code does \
+             only to give that whole block up: write `{field} = …` after it, in this block or one \
+             around it"
+        ),
         ParseError::EndUnderFree(spelled) => {
             let (path, holder) = &**spelled;
             format!(

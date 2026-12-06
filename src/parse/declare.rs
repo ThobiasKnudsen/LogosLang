@@ -229,13 +229,20 @@ impl<'a> Parser<'a> {
         if !crate::identities::this::is_field_read(self.types, target) {
             return;
         }
+        let own_field = crate::identities::this::field_step(self.types, target);
         // A field reached through another, `p.x`, lies in the value too.
         let mut this = target;
         while let Some((into, _)) = crate::identities::this::field_step(self.types, this) {
             this = into;
         }
+        let here = self.cx.scopes.current();
         if let Some(def) = self.cx.definitions.last_mut() {
             def.wrote_receiver |= !def.in_parse && !this.is_null() && this == def.this_param;
+            // Writing the field frees the block moved out of, where the move's scopes still stand.
+            if let Some((_, field)) = own_field.filter(|&(into, _)| into == def.this_param) {
+                def.moved_out
+                    .retain(|(f, _, open)| *f != field || !here.is_some_and(|s| open.contains(&s)));
+            }
         }
     }
 
