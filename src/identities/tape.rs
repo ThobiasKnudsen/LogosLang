@@ -274,20 +274,20 @@ pub(crate) unsafe fn receiver_addr(
     store: &mut Store,
     types: &Core,
     lhs: DyadPtr,
-) -> Option<DyadPtr> {
+) -> Result<Option<DyadPtr>, RunError> {
     if dyad::ty(lhs) == types.deref_ {
         let (ptr_expr, pointee, off) = super::pointer::deref_parts(lhs);
         if pointee == types.tape.parsing_tape && off == 0 {
-            return Some(ptr_expr);
+            return Ok(Some(ptr_expr));
         }
-        return None;
+        return Ok(None);
     }
     if types.type_of(lhs) == types.tape.parsing_tape
         && (types.is_storage(lhs) || !types.is_hole(lhs))
     {
-        return Some(super::pointer::build_addr(store, types, lhs, std::ptr::null_mut()));
+        return super::pointer::build_addr(store, types, lhs, std::ptr::null_mut()).map(Some);
     }
-    None
+    Ok(None)
 }
 
 fn node(
@@ -333,7 +333,7 @@ pub(crate) unsafe fn build_slot(
     k: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
     let k = index(store, types, k)?;
-    let output = at_dyad(store, types);
+    let output = at_dyad(store, types).map_err(ParseError::Run)?;
     Ok(node(store, types.tape.slot, types.tape.slot_leaf, &[recv, k], output))
 }
 
@@ -583,10 +583,14 @@ unsafe fn line_of(types: &Core, i: DyadPtr) -> Option<Line> {
 }
 
 /// `b.dyads` of a bracket `b` a call was handed: a cell read with no cell index.
-pub(crate) fn build_bracket_dyads(store: &mut Store, types: &Core, held: DyadPtr) -> DyadPtr {
-    let output = at_dyad(store, types);
+pub(crate) fn build_bracket_dyads(
+    store: &mut Store,
+    types: &Core,
+    held: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let output = at_dyad(store, types)?;
     let ops = [held, std::ptr::null_mut()];
-    node(store, types.tape.cell_dyads, types.tape.cell_dyads_leaf, &ops, output)
+    Ok(node(store, types.tape.cell_dyads, types.tape.cell_dyads_leaf, &ops, output))
 }
 
 /// `b.dyads[i]` of a bracket `b` a call was handed.
@@ -600,17 +604,21 @@ pub(crate) unsafe fn build_bracket_line(
     i: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
     let i = index(store, types, i)?;
-    let output = at_dyad(store, types);
+    let output = at_dyad(store, types).map_err(ParseError::Run)?;
     let ops = [held, std::ptr::null_mut(), i];
     Ok(node(store, types.tape.cell_dyad_at, types.tape.cell_dyad_at_leaf, &ops, output))
 }
 
 /// # Safety
 /// `slot` must be a slot node from `build_slot`.
-pub(crate) unsafe fn build_cell_dyads(store: &mut Store, types: &Core, slot: DyadPtr) -> DyadPtr {
+pub(crate) unsafe fn build_cell_dyads(
+    store: &mut Store,
+    types: &Core,
+    slot: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     let (recv, k) = slot_parts(slot);
-    let output = at_dyad(store, types);
-    node(store, types.tape.cell_dyads, types.tape.cell_dyads_leaf, &[recv, k], output)
+    let output = at_dyad(store, types)?;
+    Ok(node(store, types.tape.cell_dyads, types.tape.cell_dyads_leaf, &[recv, k], output))
 }
 
 /// # Safety
@@ -654,7 +662,7 @@ pub(crate) unsafe fn build_cell_dyad_at(
 ) -> Result<DyadPtr, ParseError> {
     let (recv, k) = slot_parts(slot);
     let i = index(store, types, i)?;
-    let output = at_dyad(store, types);
+    let output = at_dyad(store, types).map_err(ParseError::Run)?;
     Ok(node(store, types.tape.cell_dyad_at, types.tape.cell_dyad_at_leaf, &[recv, k, i], output))
 }
 
@@ -678,9 +686,13 @@ pub(crate) unsafe fn build_flag_write(
 ///
 /// # Safety
 /// `operand` must be a reduced dyad from the store.
-pub(crate) unsafe fn piece(store: &mut Store, types: &Core, operand: DyadPtr) -> Option<DyadPtr> {
+pub(crate) unsafe fn piece(
+    store: &mut Store,
+    types: &Core,
+    operand: DyadPtr,
+) -> Result<Option<DyadPtr>, RunError> {
     if super::lex::is_fragment(types, operand) {
-        return Some(operand);
+        return Ok(Some(operand));
     }
     receiver_addr(store, types, types.through(operand))
 }
@@ -703,7 +715,9 @@ pub(crate) unsafe fn build_member(
             return Err(ParseError::CtorArity);
         };
         let k = index(store, types, k)?;
-        let cells = piece(store, types, cells).ok_or(ParseError::InsertTakesTape)?;
+        let cells = piece(store, types, cells)
+            .map_err(ParseError::Run)?
+            .ok_or(ParseError::InsertTakesTape)?;
         return Ok(act(store, op, leaf, &[recv, k, cells]));
     }
     if op == ids.construct {
@@ -726,7 +740,7 @@ pub(crate) unsafe fn build_member(
     } else if op == ids.spelling {
         types.string_
     } else {
-        at_dyad(store, types)
+        at_dyad(store, types).map_err(ParseError::Run)?
     };
     Ok(node(store, op, leaf, &[recv, k], output))
 }
@@ -1443,16 +1457,22 @@ pub(crate) unsafe fn checked_type(types: &Core, read: DyadPtr) -> Option<DyadPtr
 ///
 /// # Safety
 /// `bracket` must be a scope or `square_brackets` node from the store.
-unsafe fn owned_lines(store: &mut Store, types: &Core, bracket: DyadPtr) -> DyadPtr {
+unsafe fn owned_lines(
+    store: &mut Store,
+    types: &Core,
+    bracket: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     let lines = super::scope::exprs_of(bracket).unwrap_or(&[]);
-    let taken: Vec<DyadPtr> =
-        lines.iter().map(|&line| super::copy::taken(store, types, line)).collect();
+    let taken: Vec<DyadPtr> = lines
+        .iter()
+        .map(|&line| super::copy::taken(store, types, line))
+        .collect::<Result<_, _>>()?;
     if taken == lines {
-        return bracket;
+        return Ok(bracket);
     }
     let mut slots = [std::ptr::null_mut(); super::scope::SLOTS];
     slots[0] = super::array::build(store, types.array_, &taken);
-    store.alloc_words(dyad::ty(bracket), &slots)
+    Ok(store.alloc_words(dyad::ty(bracket), &slots))
 }
 
 /// The operand a node's address gives a placed node: for a type's own fresh node, a copy
@@ -1464,10 +1484,10 @@ unsafe fn owned_lines(store: &mut Store, types: &Core, bracket: DyadPtr) -> Dyad
 ///
 /// # Safety
 /// `d` must be what a `dyad`-valued operand yielded: null or a node's address.
-pub(crate) unsafe fn node_operand(rt: &mut Runtime, d: DyadPtr) -> DyadPtr {
+pub(crate) unsafe fn node_operand(rt: &mut Runtime, d: DyadPtr) -> Result<DyadPtr, RunError> {
     let types: *const Core = rt.types();
     if rt.fresh_this() == Some(d) {
-        return super::this::build_copy(rt.store(), &*types, d);
+        return Ok(super::this::build_copy(rt.store(), &*types, d));
     }
     let store = rt.store();
     if !d.is_null()
@@ -1476,7 +1496,7 @@ pub(crate) unsafe fn node_operand(rt: &mut Runtime, d: DyadPtr) -> DyadPtr {
     {
         return super::read::on_path(store, &*types, d);
     }
-    store.alloc_head((*types).dyad_, d.cast())
+    Ok(store.alloc_head((*types).dyad_, d.cast()))
 }
 
 /// A bracket a node holds in a field: its lines are evaluated each time the node runs, in the
@@ -1488,10 +1508,10 @@ pub(crate) unsafe fn build_bracket_arg(
     store: &mut Store,
     types: &Core,
     bracket: DyadPtr,
-) -> DyadPtr {
-    let bracket = owned_lines(store, types, bracket);
-    let output = at_dyad(store, types);
-    node(store, types.tape.bracket_arg, types.tape.bracket_arg_leaf, &[bracket], output)
+) -> Result<DyadPtr, RunError> {
+    let bracket = owned_lines(store, types, bracket)?;
+    let output = at_dyad(store, types)?;
+    Ok(node(store, types.tape.bracket_arg, types.tape.bracket_arg_leaf, &[bracket], output))
 }
 
 /// The kind of bracket `node` is, `scope` or `square_brackets`, written or wrapped by

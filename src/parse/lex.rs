@@ -444,7 +444,7 @@ impl<'a> Parser<'a> {
     pub(super) fn held_value(&mut self, place: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
         let held = self.held_now(place)?;
         // SAFETY: `held` is a live node from the store.
-        Ok(held.map(|node| unsafe { self.path_operand(node) }))
+        held.map(|node| unsafe { self.path_operand(node) }).transpose()
     }
 
     /// A slot of the call a held `type (…)` is being built in, which is live: a name of the

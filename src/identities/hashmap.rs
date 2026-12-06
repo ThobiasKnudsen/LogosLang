@@ -189,7 +189,7 @@ fn map_type(p: &mut Parser, tape: &mut ParsingTape) -> Result<DyadPtr, ParseErro
         tape.remove(1);
     }
     // SAFETY: `key` and `value` are type identities from the store.
-    Ok(unsafe { mint(p.store(), types, key, value) })
+    unsafe { mint(p.store(), types, key, value) }.map_err(ParseError::Run)
 }
 
 /// A key or value type: one whose value fits the table's `i64` exactly, so a node
@@ -220,7 +220,12 @@ fn param(p: &mut Parser, tape: &mut ParsingTape, offset: isize) -> Result<DyadPt
 ///
 /// # Safety
 /// `key` and `value` must be type identities from the store.
-unsafe fn mint(store: &mut Store, types: &Core, key: DyadPtr, value: DyadPtr) -> DyadPtr {
+unsafe fn mint(
+    store: &mut Store,
+    types: &Core,
+    key: DyadPtr,
+    value: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     let former = types.hashmap.hashmap;
     let made = |store: &mut Store| {
         let scope = super::scope::mint(store, types.scope, std::ptr::null_mut());
@@ -231,10 +236,10 @@ unsafe fn mint(store: &mut Store, types: &Core, key: DyadPtr, value: DyadPtr) ->
         let extent = meta::Extent { size_bytes: 8, align: 8 };
         let parse = types.derived_parse;
         let record = meta::minted_record(store, former, &[key, value], scope, none, extent, parse);
-        Some(store.alloc_head(types.type_, record))
+        Ok(Some(store.alloc_head(types.type_, record)))
     };
-    super::type_mint::mint_of(store, types, former, &[key, value], made)
-        .expect("a map type is made")
+    let map = super::type_mint::mint_of(store, types, former, &[key, value], made)?;
+    Ok(map.expect("a map type is made"))
 }
 
 /// The `(K, V)` a mint was built for, or `None` when `t` is no `hashmap` type.

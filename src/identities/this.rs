@@ -180,10 +180,10 @@ fn build_slot(
     binding: DyadPtr,
     fill: DyadPtr,
     owner: DyadPtr,
-) -> DyadPtr {
-    let output = if declared.is_null() { super::pointer::at_dyad(store, types) } else { declared };
+) -> Result<DyadPtr, RunError> {
+    let output = if declared.is_null() { super::pointer::at_dyad(store, types)? } else { declared };
     let ops = [this, k, binding, fill, owner];
-    node(store, types.this.slot, types.this.slot_leaf, &ops, output)
+    Ok(node(store, types.this.slot, types.this.slot_leaf, &ops, output))
 }
 
 /// A type's own `parse` placing a call on its fresh node: each run of the call takes its own
@@ -256,9 +256,9 @@ pub(crate) unsafe fn build_field_read(
     binding: DyadPtr,
     fill: DyadPtr,
     owner: DyadPtr,
-) -> DyadPtr {
+) -> Result<DyadPtr, RunError> {
     if reads_whole(types, declared) {
-        build_load(store, types, this, k, declared, binding, fill, owner)
+        Ok(build_load(store, types, this, k, declared, binding, fill, owner))
     } else {
         build_slot(store, types, this, k, declared, binding, fill, owner)
     }
@@ -502,10 +502,10 @@ pub(crate) fn build_named(
     cell: DyadPtr,
     name: &str,
     scope: DyadPtr,
-) -> DyadPtr {
+) -> Result<DyadPtr, RunError> {
     let name = super::string::build_text(store, types.string_, name.as_bytes());
-    let output = super::pointer::at_dyad(store, types);
-    node(store, types.this.named, types.this.named_leaf, &[cell, name, scope], output)
+    let output = super::pointer::at_dyad(store, types)?;
+    Ok(node(store, types.this.named, types.this.named_leaf, &[cell, name, scope], output))
 }
 
 /// # Safety

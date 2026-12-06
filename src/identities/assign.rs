@@ -45,12 +45,17 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
 ///
 /// # Safety
 /// `key` must hold a type node from the store, or null.
-unsafe fn choose(_: &mut Store, types: &Core, key: &[DyadPtr]) -> Option<mint::Made> {
+unsafe fn choose(
+    _: &mut Store,
+    types: &Core,
+    key: &[DyadPtr],
+) -> Result<Option<mint::Made>, RunError> {
     let &[place_type] = key else {
-        return None;
+        return Ok(None);
     };
-    let carry = carry_of(types, place_type)?;
-    Some(mint::Made { output_type: types.void_, op: types.ops.put_leaf(carry) })
+    let made = carry_of(types, place_type)
+        .map(|carry| mint::Made { output_type: types.void_, op: types.ops.put_leaf(carry) });
+    Ok(made)
 }
 
 /// The place an `=` at the center of `tape` writes, read before its right side: the nearest node
@@ -194,7 +199,7 @@ fn write_into(
             Err(_) => false,
         };
         if !into_cell && copies() {
-            super::copy::taken(p.store(), types, value)
+            super::copy::taken(p.store(), types, value).map_err(ParseError::Run)?
         } else {
             value
         }
@@ -325,7 +330,9 @@ pub(super) fn build_store(
     // included, written through it whole.
     let lhs_d = match place {
         // SAFETY: `call` came from `place_of`.
-        Some(Place::Call(call)) => unsafe { call_place(store, types, call) },
+        Some(Place::Call(call)) => {
+            unsafe { call_place(store, types, call) }.map_err(ParseError::Run)?
+        }
         _ => lhs_d,
     };
     // SAFETY: `lhs_d` is a reduced dyad from the store.
