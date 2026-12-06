@@ -272,9 +272,9 @@ pub(crate) unsafe fn gives(
     }
 }
 
-/// The type word of the node `node` is, as `.type` reads it (›`x.type` reads the type word of the
-/// node a name or an expression stands for‹ [[R279]]): an operation's mint, an `if`'s `if`, a
-/// bracket's kind; a value's own type with its relation node, and a call's the type it returns.
+/// The type word of the node `node` is, as `.type` reads it before [`seen_through`]: an
+/// operation's mint, an `if`'s `if`, a bracket's kind; a value's own type with its relation node,
+/// and a call's the type it returns.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -286,6 +286,34 @@ pub(crate) unsafe fn own_type(types: &Core, node: DyadPtr) -> DyadPtr {
     match operator_node(types, node) {
         Some(node) => dyad::ty(node),
         None => given_type(types, node),
+    }
+}
+
+/// `t` as `.type` gives it, with every mark seen through: its own relation node and those under
+/// a pointer, so `@ mut i32` is `@i32`, on every tier and inside a parse (›`.` reads a value's
+/// fields and its type with every mark seen through; `:` follows the graph one step at a time‹
+/// [[R279]]). A node that reads the type when the program runs is handed back as it is; the
+/// error is the one the pointer type's mint fails with.
+///
+/// # Safety
+/// `t` must be null or a dyad from the store.
+pub(crate) unsafe fn seen_through(
+    store: &mut Store,
+    types: &Core,
+    t: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let t = super::gate::under(t);
+    if read_kind(types, t) != Read::Identity || !numtype::is_pointer_type(t) {
+        return Ok(t);
+    }
+    let pointee = numtype::gated_pointee_of(t);
+    let bare = seen_through(store, types, pointee)?;
+    if bare == pointee {
+        Ok(t)
+    } else if meta::destructor_of(t).is_null() {
+        super::pointer::make_pointer_type(store, types, bare)
+    } else {
+        super::pointer::make_owning_pointer_type(store, types, bare)
     }
 }
 
