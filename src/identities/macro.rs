@@ -7,10 +7,11 @@
 //! reads its text as code in the place of the nearest `macro`‹ [[R400]]
 
 use super::{meta, Cx};
+use crate::dyad::DyadPtr;
 
 /// A reader at the rank of `if` and `defer` (›Every identity has a `parse_rank`, and `(` works in
 /// two steps‹ [[R259]]): it drives its right side to the boundary.
-pub(crate) fn register(cx: &mut Cx) {
+pub(crate) fn register(cx: &mut Cx) -> DyadPtr {
     let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
@@ -26,4 +27,5 @@ pub(crate) fn register(cx: &mut Cx) {
         }
         p.construct_macro(tape)
     });
+    word
 }

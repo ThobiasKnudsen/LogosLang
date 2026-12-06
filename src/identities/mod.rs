@@ -227,6 +227,7 @@ pub struct Core {
     pub lex: lex::LexIds,
     pub print: print::PrintIds,
     pub inline: inline::InlineIds,
+    pub macro_: DyadPtr,
     pub error: error::ErrorIds,
     pub abort: abort::AbortIds,
     pub union: union::UnionIds,
@@ -500,7 +501,7 @@ impl Core {
         let lex = lex::register(&mut cx, &callables);
         let print = print::register(&mut cx, &callables);
         let inline = inline::register(&mut cx, &callables);
-        macro_mod::register(&mut cx);
+        let macro_ = macro_mod::register(&mut cx);
         let error = error::register(&mut cx, &callables);
         let abort = abort::register(&mut cx, &callables);
         let union = union::register(&mut cx, &callables);
@@ -662,6 +663,7 @@ impl Core {
             lex,
             print,
             inline,
+            macro_,
             error,
             abort,
             union,

@@ -171,8 +171,9 @@ impl Recording {
 }
 
 /// The words the recording knows: those that build from what they are given alone, the machine
-/// instructions among them, and `print`, `alloc`, `=`, `@` and `&`, whose effect or place the
-/// parser reports where it reads them.
+/// instructions among them, `macro` and `inline`, whose operands the construction reads as its
+/// own lines, and `print`, `alloc`, `=`, `@` and `&`, whose effect or place the parser reports
+/// where it reads them.
 fn known_word(t: &Core, id: DyadPtr) -> bool {
     t.instructions.contains(id)
         || [
@@ -214,6 +215,8 @@ fn known_word(t: &Core, id: DyadPtr) -> bool {
             t.minus,
             t.negate,
             t.subset,
+            t.macro_,
+            t.inline.inline,
             t.print.print,
             t.alloc_,
             t.assign,

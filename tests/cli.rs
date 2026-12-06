@@ -21479,6 +21479,11 @@ fn a_macro_in_a_type_body_places_the_text_inline_gives() {
              b := pub u16 ?\n        »\n    )\n),\nprint «{t.size_bytes}»",
             "4",
         ),
+        (
+            "t := type ( macro if true ( inline «macro if true ( inline «b := pub u8 ?» )» ) ), \
+             print «{t.size_bytes}»",
+            "1",
+        ),
     ]);
     assert_both_tiers(&[
         (
@@ -21508,6 +21513,35 @@ fn a_macro_in_a_type_body_places_the_text_inline_gives() {
             "unknown name `append`",
         ),
     ]);
+}
+
+/// A held type with a `macro` line is kept by its key as any held type is ([[R400]], [[R297]]):
+/// a reach whose reads hold their values finds it, also where only the place key can, since a
+/// `static` float's contents find no mint; a read in the `macro` that can change keys it.
+#[test]
+fn a_held_type_with_a_macro_line_is_found_by_its_key() {
+    let arr = "arr := fn (t := type ?) -> type ( type ( v := pub t ?, k := static pub f64 0.5, \
+               macro if true ( inline «c := pub u8 ?» ) ) )";
+    assert_prints(&[
+        (&format!("{arr}, print «{{arr(i32) == arr(i32)}} {{arr(i32) == arr(f64)}}»"), "true false"),
+        (
+            "vec := fn (t := type ?) -> type ( type ( size := pub mut u64 ?, \
+             load := static pub f64 0.75, macro if true ( inline «capacity := pub mut u64 ?» ) ) ), \
+             a := vec(i32) (1, 2), total := fn (v := vec(i32) ?) -> u64 ( v.size + v.capacity ), \
+             print «{total(a)}»",
+            "3",
+        ),
+        (
+            "flag := mut bool false, make := fn () -> type ( type ( size := pub u64 ?, \
+             macro if flag ( inline «c := pub u8 ?» ) ) ), a := type make(), flag = true, \
+             b := type make(), print «{a.size_bytes} {b.size_bytes} {a == b}»",
+            "8 16 false",
+        ),
+    ]);
+    assert_both_tiers(&[(
+        &format!("{arr}, f := fn () -> bool ( arr(i32) == arr(i32) ), f()"),
+        "true",
+    )]);
 }
 
 /// The text after `inline` is built as any text is ([[R400]]): `{ }` splices what the macro has
