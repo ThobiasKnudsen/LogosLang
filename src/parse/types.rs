@@ -1464,7 +1464,6 @@ impl<'a> Parser<'a> {
         Ok(built)
     }
 
-    /// [`Self::build_type_body`]'s lines, read and built.
     fn build_type_lines(
         &mut self,
         self_type: DyadPtr,
