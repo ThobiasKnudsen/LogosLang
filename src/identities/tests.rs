@@ -909,22 +909,6 @@ fn after_start_file(
     })
 }
 
-/// What `src` gives once the start file `file` has written `type` in place: the value, or the
-/// message of the error that stops it.
-fn after_start(file: carried::File, src: &'static str) -> Result<i64, String> {
-    on_work_stack(move || {
-        let (mut store, mut trie, core) = new_core();
-        carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
-        let mut scopes = ScopeStack::new();
-        scopes.push(core.root_scope);
-        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
-        let root = p.parse_sequence().map_err(|e| crate::report::parse_message(&e))?;
-        let mut rt = p.into_runtime();
-        // SAFETY: `root` is the sequence just parsed.
-        unsafe { rt.run(root) }.map_err(|e| crate::report::run_message(&e))
-    })
-}
-
 /// A parse that stamps `tape[0].type = type` reads the new type's lists as `type`'s body declares
 /// them, `vec dyad`s, each empty until the parse appends to it (›A type keeps its fields as
 /// `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no spelling keys
@@ -939,7 +923,7 @@ fn a_parse_reads_the_lists_of_the_type_it_stamps_as_type_declares_them() {
               tape.is_constructed[0] = true,\n        \
               tape.remove(1)\n    )\n),\nx := mk ( a := pub i32 ?, b := pub u8 ? ),\n\
               x.size_bytes * 100 + x.static_fields.capacity * 10 + x.dynamic_fields.size";
-    assert_eq!(after_start(type_written_by(""), mk), Ok(800));
+    assert_eq!(after_start_file(type_written_by(""), &[mk]), Ok(vec![Ok(800)]));
 }
 
 /// A line of a parse that waits for the run reads the type the parse stamps as often as it names
@@ -960,34 +944,15 @@ fn a_held_line_of_a_parse_reads_the_type_it_stamps_twice() {
               )\n        ),\n        \
               tape.is_constructed[0] = true,\n        \
               tape.remove(1)\n    )\n),\nx := mk ( a := pub i32 ? ),\nx.size_bytes";
-    assert_eq!(after_start(type_written_by(""), mk), Ok(4));
+    assert_eq!(after_start_file(type_written_by(""), &[mk]), Ok(vec![Ok(4)]));
 }
 
-/// identities/type.logos with the lines the seed cannot read yet taken out: its error lines, the
-/// unnamed field of `entry`, and the write of a line's `rhs`; then `edits`.
+/// identities/type.logos with the lines the seed cannot read yet taken out, the unnamed field of
+/// `entry` and the write of a line's `rhs`; then `edits`.
 fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
     let mut source =
         std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
     let unread = [
-        (
-            "        if not tape.is_constructed[1]\n            error.expected_parsed «the right \
-             side of `type` must be built before `type` is»,\n",
-            "",
-        ),
-        (
-            "                if f.type != lex «:=»\n                    \
-             error.field_not_declaration «this line of a type body declares nothing: {f}»,\n",
-            "",
-        ),
-        (
-            "error.offset_not_read «a field that gives its own byte is not read yet: {f}»",
-            "start = 0",
-        ),
-        (
-            "        ) else if tape[1].type != void\n            error.not_type «what follows \
-             `type` is neither a type nor a body in brackets: {tape[1]}»,\n",
-            "        ),\n",
-        ),
         ("entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),", "entry := dyad f.lhs,"),
         (",\n                        tape[1].dyads[k].rhs = offset at f.rhs", ""),
     ];
@@ -1015,14 +980,14 @@ fn type_logos_finds_append_on_the_lists_of_the_type_it_stamps() {
         let mut edits = vec![(written.as_str(), two_arguments.as_str())];
         edits.extend(route);
         assert_eq!(
-            after_start(type_logos_with(&edits), program),
-            Err("this identity's constructor failed while parsing: a call's argument count does \
-                 not match its function"
-                .to_string()),
+            after_start_file(type_logos_with(&edits), &[program]),
+            Ok(vec![Err("this identity's constructor failed while parsing: a call's argument \
+                         count does not match its function"
+                .to_string())]),
             "{list}"
         );
         edits[0].1 = &misspelled;
-        let got = after_start(type_logos_with(&edits), program);
+        let got = after_start_file(type_logos_with(&edits), &[program]).unwrap().remove(0);
         assert!(
             got.as_ref()
                 .is_err_and(|e| e.contains("error: this value's type has no field `apend`")
