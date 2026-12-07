@@ -1456,8 +1456,15 @@ impl<'a> Parser<'a> {
         // gates for the name.
         let node = value.value(self.types);
         // SAFETY: a built cell holds a reduced dyad from the store.
-        let (under, written) =
-            unsafe { crate::identities::gate::value_parts(node) }.unwrap_or((node, Gates::NONE));
+        let (under, written) = unsafe {
+            crate::identities::gate::declared_parts(
+                self.rt.store,
+                self.types,
+                node,
+                value.type_value,
+            )
+        }
+        .unwrap_or((node, Gates::NONE));
         let mut held = value;
         held.set_node(under);
         // SAFETY: as above.
@@ -1474,9 +1481,15 @@ impl<'a> Parser<'a> {
         let held_gates = if typed_at_run { written } else { Gates::NONE };
         let cell = if typed_at_run { held } else { self.declared_value(value)? };
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        let (value, gates) =
-            unsafe { crate::identities::gate::value_parts(cell.value(self.types)) }
-                .unwrap_or((cell.value(self.types), held_gates));
+        let (value, gates) = unsafe {
+            crate::identities::gate::declared_parts(
+                self.rt.store,
+                self.types,
+                cell.value(self.types),
+                cell.type_value,
+            )
+        }
+        .unwrap_or((cell.value(self.types), held_gates));
         Ok(Settled { cell, value, gates, typed_at_run, unwritten })
     }
 
@@ -1575,8 +1588,10 @@ impl<'a> Parser<'a> {
         }
         // A type a line computes, gated: the place is made of the type, with both sets of gates.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        let (value, written) = unsafe { gate::value_parts(cell.value(self.types)) }
-            .unwrap_or((cell.value(self.types), Gates::NONE));
+        let (value, written) = unsafe {
+            gate::declared_parts(self.rt.store, self.types, cell.value(self.types), cell.type_value)
+        }
+        .unwrap_or((cell.value(self.types), Gates::NONE));
         let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
         let Some((place, own)) = place else { return Ok(cell) };
         // SAFETY: `place` is a node just built.

@@ -198,9 +198,10 @@ pub struct Core {
     /// `x is w` for an attribute word `w` over a value a tape holds, asked when the parse runs.
     pub asks_attribute: DyadPtr,
     pub asks_attribute_leaf: DyadPtr,
-    /// `[byte, type, op, output_type]`: an `offset` whose byte its line gives when it runs, over a
-    /// type, giving that type with `offset` holding the byte among its attributes.
-    pub offset_late: DyadPtr,
+    /// `[byte, gates, marked, op, output_type]`: the attribute words over a type known only when
+    /// the line runs, or over any type where `offset`'s byte is known only then, giving that type
+    /// with them among its attributes then.
+    pub marks_at_run: DyadPtr,
     /// Its node is the trace of the load; running it does nothing.
     pub import_: DyadPtr,
     pub file: DyadPtr,
@@ -429,10 +430,10 @@ impl Core {
             relation,
             asks: asks_attribute,
             asks_leaf: asks_attribute_leaf,
-            offset_late,
-            offset_late_leaf,
+            marks_at_run,
+            marks_at_run_leaf,
         } = gate::register(&mut cx, &callables);
-        op_leaves.offset_late_ = offset_late_leaf;
+        op_leaves.marks_at_run_ = marks_at_run_leaf;
         // SAFETY: `relation` is the type `gate::register` gave, and `pub_` an attribute word.
         let pub_gates = unsafe { gate::early_gates(cx.store, relation, &[pub_]) };
         let (import_, import_leaf) = import::register(&mut cx, &callables);
@@ -643,7 +644,7 @@ impl Core {
             offset,
             asks_attribute,
             asks_attribute_leaf,
-            offset_late,
+            marks_at_run,
             import_,
             file,
             dyad_,
