@@ -24301,3 +24301,47 @@ fn array_in_the_one_rank_takes_a_pointer_type_and_the_unknown() {
         assert_eq!(line(src), printed, "{src}");
     }
 }
+
+/// `offset` over a `dyad` takes a `mut` byte as it takes `4`: the byte the line holds when it
+/// runs, in a parse and in a function's line parsed when it runs, which stays interpreted
+/// (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹
+/// [[R385]], ›A type known only when the program runs still works; what needs it is parsed when
+/// its line runs‹ [[R377]]).
+#[test]
+fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
+    let parse = |at: &str, line: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {at}, \
+             f := dyad tape[1].dyads[0], {line}, tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             x := mk ( a := pub i32 ?, b := pub u8 ? ), print «ok»"
+        )
+    };
+    let function = |byte: &str, compile: &str| {
+        format!(
+            "f := fn (k := i32 ?) -> bool ( n := mut u64 4, n = n + 3, d := dyad (k + 1), \
+             (offset {byte} d) is offset 7 ), {compile}print «{{f(9)}}»"
+        )
+    };
+    let read = "print «{(offset at f.rhs) is offset 4} {(offset at f.rhs).type}»";
+    assert_runs(&[
+        (parse("at := mut u64 4", read), "true i32\nok\n"),
+        (parse("at := mut u64 4", &read.replace("offset at", "offset 4")), "true i32\nok\n"),
+        (
+            parse(
+                "at := mut u64 4, at = at + 2",
+                "print «{(offset at f.rhs) is offset 6} {(offset at f.rhs) is offset 4}»",
+            ),
+            "true false\nok\n",
+        ),
+        (function("n", ""), "true\n"),
+        (function("7", ""), "true\n"),
+    ]);
+    let write = parse("at := mut u64 4", "tape[1].dyads[0].rhs = offset at f.rhs");
+    let interpreted = "a line of this function is parsed only when it runs";
+    assert_refused(&[
+        (&write, "held line:1:39: error: this is not an assignable place"),
+        (&function("n", "f.compile(), "), interpreted),
+        (&function("7", "f.compile(), "), interpreted),
+    ]);
+}
