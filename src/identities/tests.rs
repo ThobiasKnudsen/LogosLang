@@ -1001,29 +1001,28 @@ fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
 }
 
 /// type.logos's parse reads the lists of the type it stamps as its own body declares them, so the
-/// line of each `append`, parsed when it runs, finds `append` on a `vec dyad` (›A type keeps its
-/// fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no spelling
-/// keys them‹ [[R392]]). Each is given two arguments, so it is refused at its argument count
-/// before a first `append` grows an empty `vec dyad`, which does not run yet; misspelled, it is
-/// refused as no field. The `static` line is reached by sending every field to it.
+/// line of each `append`, parsed when it runs, appends to a `vec dyad` (›A type keeps its fields
+/// as `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no spelling keys
+/// them‹ [[R392]]); misspelled, it is refused as no field. The `static` line is reached by
+/// sending every field to it, which leaves the type no bytes, so the seed's own layout refuses
+/// it once that line has appended them all.
 #[test]
 fn type_logos_finds_append_on_the_lists_of_the_type_it_stamps() {
     let program = "pt := type ( a := pub i32 ?, b := pub u8 ? ), pt.size_bytes";
     let every_field_static = ("if f.rhs is static (", "if f.rhs.type.size_bytes > 0 (");
-    for (list, route) in [("static_fields", Some(every_field_static)), ("dynamic_fields", None)] {
+    let no_bytes = "this type is refused: its parse writes 0 into `size_bytes`, where the seed's \
+                    layout of its fields gives 8";
+    for (list, route, gives) in [
+        ("static_fields", Some(every_field_static), Err(no_bytes.to_string())),
+        ("dynamic_fields", None, Ok(8)),
+    ] {
+        let edits: Vec<_> = route.into_iter().collect();
+        let got = after_start_file(type_logos_with(&edits), &[program]);
+        assert_eq!(got, Ok(vec![gives]), "{list}");
         let written = format!("tape[0].{list}.append(entry)");
-        let two_arguments = format!("tape[0].{list}.append(entry, entry)");
         let misspelled = format!("tape[0].{list}.apend(entry)");
-        let mut edits = vec![(written.as_str(), two_arguments.as_str())];
+        let mut edits = vec![(written.as_str(), misspelled.as_str())];
         edits.extend(route);
-        assert_eq!(
-            after_start_file(type_logos_with(&edits), &[program]),
-            Ok(vec![Err("this identity's constructor failed while parsing: a call's argument \
-                         count does not match its function"
-                .to_string())]),
-            "{list}"
-        );
-        edits[0].1 = &misspelled;
         let got = after_start_file(type_logos_with(&edits), &[program]).unwrap().remove(0);
         assert!(
             got.as_ref()
