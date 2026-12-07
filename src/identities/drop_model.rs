@@ -3098,9 +3098,10 @@ mod tests {
         );
     }
 
-    /// A `return`, a raise or a `try` that leaves a type's own code between a move out of its
-    /// block and the write that gives the block up is refused: on that path the block still holds
-    /// the element, which the value's `free` would end again.
+    /// A `return`, a raise or a `try` that can leave a type's own code between a move out of its
+    /// block and the write that gives the block up is refused, written after the move or earlier
+    /// in a loop around it: on that path the block is kept, which the type's code moves out of
+    /// only to give up whole.
     #[test]
     fn leaving_a_type_s_own_code_before_its_block_is_given_up_is_refused() {
         let boxed = |out: &str, take: &str| {
@@ -3122,14 +3123,40 @@ mod tests {
                     "f := fn () -> i32! ( i32 1 ), x := move ptr@, y := try f(), {fresh}, x + y"
                 ),
             ),
+            (
+                "i32",
+                format!(
+                    "x := mut i32 0, for i in 0..2 ( if i == 1 ( return x ), x = move ptr@ ), \
+                     {fresh}, x"
+                ),
+            ),
+            (
+                "i32",
+                format!(
+                    "x := mut i32 0, i := mut i32 0, \
+                     while i < 2 ( if i == 1 ( return x ), x = move ptr@, i = i + 1 ), {fresh}, x"
+                ),
+            ),
+            (
+                "i32",
+                format!(
+                    "x := mut i32 0, \
+                     for i in 0..2 ( if i == 1 ( return x ), for j in 0..1 ( x = move ptr@ ) ), \
+                     {fresh}, x"
+                ),
+            ),
         ] {
             assert_eq!(parse_err(&format!("{}0", boxed(out, &take))), left, "{take}");
         }
-        // Leaving after the block is given up, or from a function written inside, is not.
+        // Leaving after the block is given up, on this pass or the next, or from a function
+        // written inside, is not.
         let filled = "b := mut box ?, b.ptr = (alloc 1 of mut i32 7).value, ";
         for take in [
             format!("x := move ptr@, {fresh}, if true ( return x ), x"),
             format!("x := move ptr@, g := fn () -> i32 ( return 1 ), {fresh}, x + g() - 1"),
+            format!(
+                "x := mut i32 0, for i in 0..2 ( if i == 1 ( return x ), x = move ptr@, {fresh} ), x"
+            ),
         ] {
             let src = format!("{}{filled}b.take() * 10 + b.ptr@", boxed("i32", &take));
             assert_eq!(run(&src), (70, 0), "{take}");

@@ -1735,24 +1735,41 @@ impl<'a> Parser<'a> {
     /// inside it, while a move out of a block it holds still waits for the write that gives the
     /// block up: refused there.
     pub(super) fn check_exit_gives_up_blocks(&mut self, at: usize) -> Result<(), ParseError> {
-        let Some(def) = self.cx.definitions.last() else {
+        match self.block_move_waiting(0) {
+            Some(field) => Err(self.fail_at(at, ParseError::ExitKeepsBlock(Box::new(field)))),
+            None => Ok(()),
+        }
+    }
+
+    /// A loop read since `from`, during which the function's exits from the `exits`th on were
+    /// written: a move in it that still waits for the write giving its block up is followed on
+    /// the next pass by each of those exits, so the first is refused, as one written after the
+    /// move is.
+    pub(super) fn check_exits_on_next_pass(
+        &mut self,
+        (from, exits): (usize, usize),
+    ) -> Result<(), ParseError> {
+        let frame = self.cx.frames.last();
+        let Some(exit) = frame.and_then(|f| f.returns.get(exits..)?.first()).map(|r| r.at) else {
             return Ok(());
         };
-        let Some(&(field, _, _)) = def.moved_out.first() else {
-            return Ok(());
-        };
+        match self.block_move_waiting(from) {
+            Some(field) => Err(self.fail_at(exit, ParseError::ExitKeepsBlock(Box::new(field)))),
+            None => Ok(()),
+        }
+    }
+
+    /// The spelling of the field whose block a move written at `from` or after left waiting for
+    /// the write that gives it up, while the function being read is the `static` one that moved.
+    fn block_move_waiting(&self, from: usize) -> Option<String> {
+        let def = self.cx.definitions.last()?;
+        let &(field, _, _) = def.moved_out.iter().find(|&&(_, at, _)| at >= from)?;
         if def.this_param.is_null() {
-            return Ok(());
+            return None;
         }
-        let frame = self.cx.frames.last().map(|f| f.frame);
+        let frame = self.cx.frames.last()?.frame;
         // SAFETY: the receiver is a binding dyad from the store, and so is a moved-out field.
-        let (leaves, spelled) = unsafe {
-            (frame == Some(Binding::read(def.this_param).frame), Binding::spelling(field))
-        };
-        if !leaves {
-            return Ok(());
-        }
-        Err(self.fail_at(at, ParseError::ExitKeepsBlock(Box::new(spelled))))
+        unsafe { (frame == Binding::read(def.this_param).frame).then(|| Binding::spelling(field)) }
     }
 
     /// Whether `place` is reached through something that only borrows it

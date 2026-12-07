@@ -32,7 +32,6 @@ vec := pub type (
         move v
     ),
 
-    # Above application, so it takes its element type before anything else reads it.
     parse_rank := static pub fn.parse_rank,
     associativity := static pub right,
     parse := static pub fn (tape := parsing_tape) -> void! (
@@ -108,7 +107,7 @@ vec := pub type (
                     type_mint.keep(place, mint)
                 ),
                 if (tape[2].type == scope)
-                    error.not_a_list «the list is written in square brackets, `vec i32 [1, 2]`, not `vec i32 (1, 2)`»,
+                    error.not_a_list «the list is written in square brackets, `vec (i32) [1, 2]`, not `vec (i32) (1, 2)`»,
                 # Right of another `vec` this one is the element type, and the list is the outer one's.
                 if (tape[2].type == square_brackets and tape[-1] != vec) (
                     for i in 0..tape[2].dyads.size (

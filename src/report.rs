@@ -616,8 +616,9 @@ pub fn parse_message(e: &ParseError) -> String {
              around it"
         ),
         ParseError::ExitKeepsBlock(field) => format!(
-            "this leaves the function while an element moved out of the block `{field}` holds is \
-             still in it, so the value's `free` would end that element again: write `{field} = …` \
+            "this can leave the function after an element is moved out of the block `{field}` \
+             holds, on this pass or a later one, and before `{field} = …` gives that block up, \
+             which a type's own code moves out of only to give up whole: write `{field} = …` \
              before leaving"
         ),
         ParseError::EndUnderFree(spelled) => {
