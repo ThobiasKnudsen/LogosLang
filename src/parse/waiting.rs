@@ -641,6 +641,7 @@ impl<'a> Parser<'a> {
             tape.forget_checkpoint();
             return Err(ParseError::WaitsForRun(place));
         }
+        let reached = tape.reached();
         tape.back_to_checkpoint();
         let mut kept = tape.cells();
         let own = tape.iter().position(|(n, _)| n == before.own).expect("its cell stood then");
@@ -680,20 +681,22 @@ impl<'a> Parser<'a> {
                 kept.pop();
             }
         }
-        let stay = self.built_after(&kept[..own.min(kept.len())], tape.cell_of(before.own));
+        let left = &kept[..own.min(kept.len())];
+        let stay = self.built_after(left, tape.cell_of(before.own), reached);
         self.hold_segment(tape, (kept, stay), cut, place.map(|p| *p))
     }
 
     /// How many of `before`, the cells kept before `own`, the constructor that waits, stand
     /// through the last word not built yet that is built after `own`, as a `return` before what it
     /// returns: such a word is built over what waits, and waits in its turn where it needs its
-    /// type.
-    fn built_after(&self, before: &[Cell], own: &Cell) -> usize {
+    /// type. A cell from `reached` on, where the first cell `own`'s build reached starts, is one
+    /// `own` takes, whatever its rank, as `x is mut` asks `x` from `mut`, and waits with it.
+    fn built_after(&self, before: &[Cell], own: &Cell, reached: usize) -> usize {
         use crate::identities::meta::prec::INERT;
         let rank = self.precedence_of_cell(self.cell_identity(own));
         let later = |c: &Cell| {
             let r = self.precedence_of_cell(self.cell_identity(c));
-            !c.constructed && INERT < r && r < rank
+            c.start < reached && !c.constructed && INERT < r && r < rank
         };
         before.iter().rposition(later).map_or(0, |k| k + 1)
     }

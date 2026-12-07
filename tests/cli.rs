@@ -5843,6 +5843,56 @@ fn a_word_that_waits_over_a_part_held_alone_reads_that_part_again_when_its_line_
     }
 }
 
+/// A word that waits takes what it reads on its left with it, whatever that word's rank: `mut`
+/// right of `is` asks the value left of `is`, so `x is mut` waits whole, and a word before it that
+/// it does not read stays and is built over it (›A type known only when the program runs still
+/// works; what needs it is parsed when its line runs‹ [[R377]], ›A type's attributes are one
+/// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
+#[test]
+fn a_word_that_waits_takes_what_it_reads_on_its_left_with_it() {
+    for (gives, body, want) in [
+        ("bool", "(lossy d) is lossy", "true"),
+        ("bool", "(mut d) is mut", "true"),
+        ("bool", "return (mut d) is mut", "true"),
+        ("bool", "if (mut d) is mut ( return true ), false", "true"),
+        // `mut` looks for `is` on its left and, finding none, takes nothing there.
+        ("f64", "return mut d", "2.5"),
+    ] {
+        let src = format!("g := fn (d := dyad ?) -> {gives} ( {body} ), COMPILE g(f64 2.5)");
+        let interpreted = src.replace("COMPILE ", "");
+        let (code, stdout, stderr) = run_line(&interpreted);
+        assert_eq!((code, stdout.trim_end()), (Some(0), want), "{interpreted}: stderr: {stderr}");
+        let compiled = src.replace("COMPILE ", "g.compile(), ");
+        let (code, _, stderr) = run_line(&compiled);
+        assert_eq!(code, Some(1), "{compiled}");
+        assert!(
+            stderr.contains("is parsed only when it runs") && stderr.contains("stays interpreted"),
+            "{compiled}: {stderr}"
+        );
+    }
+}
+
+/// A bracket kept unbuilt before the part of a line that waits is built where the line runs, its
+/// end read in the held line's text as its start is (›A type known only when the program runs
+/// still works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_bracket_kept_for_a_held_line_is_built_where_the_line_runs() {
+    let calls = "print «{f(i64)} {f(i32)} {f(i64)}»";
+    assert_runs(&[
+        (format!("f := fn (t := type ?) -> i64 ( x := dyad (t 5) + 1, x ), {calls}"), "6 6 6\n"),
+        (
+            format!("f := fn (t := type ?) -> i64 ( if dyad (t 5) + 1 > 3 ( return 1 ), 2 ), {calls}"),
+            "1 1 1\n",
+        ),
+        (
+            "f := fn (d := dyad ?) -> i64 ( if dyad (if (true) (d) else (d)) > 0 ( return 1 ), 2 ), \
+             print «{f(i64 2)} {f(i64 0)}»"
+                .into(),
+            "1 2\n",
+        ),
+    ]);
+}
+
 #[test]
 fn a_line_that_reads_a_dyad_name_is_parsed_where_it_is_written_up_to_the_name() {
     for (src, want) in [
