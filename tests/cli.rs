@@ -5977,6 +5977,7 @@ fn an_if_whose_arms_differ_only_over_a_type_known_at_run_waits_for_it() {
     for (body, want) in [
         ("x := (if d > 0 ( d ) else ( d * 2 )) + 1, x", "4 -5"),
         ("x := if d > 0 ( d ) else ( d * 2 ), x + 1", "4 -5"),
+        ("x := if (d > 0) ( d ) else ( d * 2 ), x + 1", "4 -5"),
         ("c := d > 0, x := (if c ( d ) else ( d * 2 )) + 1, x", "4 -5"),
         ("x := mut i64 0, x = if d > 0 ( d ) else ( d * 2 ), x + 1", "4 -5"),
         ("x := if d > 0 ( d ) else if d < 0 ( d * 2 ) else ( d ), x + 1", "4 -5"),
