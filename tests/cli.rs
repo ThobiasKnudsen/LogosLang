@@ -24033,6 +24033,19 @@ fn a_type_body_line_is_static_by_what_its_value_carries() {
             "2\n",
         ),
         ("t := type ( b := pub square_brackets ? ), print «{t.size_bytes}»".into(), "8\n"),
+        // `.type` sees through `static`, so a type read off a member makes a field.
+        (
+            "s := type ( m := static pub i32 4 ), t := type ( k := pub s.m.type 7 ), v := t (3), \
+             print «{v.k} {t.size_bytes}»"
+                .into(),
+            "3 4\n",
+        ),
+        (
+            "s := type ( m := static pub i32 4 ), t := type ( k := pub s.m.type 7 ), \
+             f := fn () -> i32 ( v := t (3), v.k ), f.compile(), print «{f()}»"
+                .into(),
+            "3\n",
+        ),
     ]);
     assert_refused(&[
         (
