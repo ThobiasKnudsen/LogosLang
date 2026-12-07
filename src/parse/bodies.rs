@@ -2921,6 +2921,8 @@ impl<'a> Parser<'a> {
         };
         self.cx.open.push(open);
         let array_ = self.types.array_;
+        // A hole names a field's type on the field's own line, not in a bracket its value opens.
+        let field_hole = std::mem::replace(&mut self.cx.field_hole, false);
         let read =
             self.declare_name_next().and_then(|()| self.read_lines(end)).and_then(
                 |tail| match lines {
@@ -2929,6 +2931,7 @@ impl<'a> Parser<'a> {
                     _ => self.check_fallible_names_read().map(|()| tail),
                 },
             );
+        self.cx.field_hole = field_hole;
         let tail = match read {
             Ok(tail) => tail,
             Err(e) => {
