@@ -6281,9 +6281,10 @@ fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs(
         assert!(refused.contains(&stop), "{byte}: {refused}");
     }
     // Its line 34, `f.lhs == ?`, is not read yet.
-    let source = type_logos()
-        .source
-        .replace("entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),", "entry := dyad f.lhs,");
+    let unread = "entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),";
+    let source = type_logos().source;
+    assert!(source.contains(unread) && source.contains("tape[1].dyads[k].rhs = offset at f.rhs"));
+    let source = source.replace(unread, "entry := dyad f.lhs,");
     let file = carried::File { path: "identities/type.logos", source: source.leak() };
     let gives = after_start_file(file, &[program]).unwrap();
     let refused = gives[0].as_ref().unwrap_err();
