@@ -243,7 +243,7 @@ impl<'a> Parser<'a> {
         // fields are read by name.
         if crate::identities::dyad_place::known_only_at_run(types, value) {
             let def = self.cx.definitions.last_mut().expect("is_node_cell found a parse body");
-            def.stamps_at_run = true;
+            def.note_stamp(std::ptr::null_mut());
             return Err(self.known_at_run());
         }
         let def = self.cx.definitions.last_mut().expect("is_node_cell found a parse body");
@@ -253,7 +253,8 @@ impl<'a> Parser<'a> {
         if crate::identities::read::output_type(types, value) != types.type_ {
             return Err(ParseError::StampNeedsType);
         }
-        def.stamps_at_run = true;
+        let stamped = crate::identities::type_identity_of(types, value);
+        def.note_stamp(stamped.unwrap_or(std::ptr::null_mut()));
         Ok(tape::build_stamp(self.rt.store, types, cell, value))
     }
 
@@ -807,10 +808,15 @@ impl<'a> Parser<'a> {
                 // `tape[0].f` inside a parse body: a field of the node the parse builds or reads
                 // (›Fields are read with a dot outside their type, and bare inside it‹
                 // [[R234]]).
-                if self.cx.definitions.last().is_some_and(|d| d.stamps_at_run) {
-                    let (types, store) = (self.types, &mut *self.rt.store);
+                if let Some(def) = self.cx.definitions.last().filter(|d| d.stamps_at_run) {
+                    use crate::identities::{this, type_mod};
+                    let (types, stamped) = (self.types, def.stamped);
+                    let declared = (!stamped.is_null())
+                        .then(|| type_mod::declared_field(types, stamped, name))
+                        .flatten()
+                        .unwrap_or(std::ptr::null_mut());
                     let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
-                    let read = crate::identities::this::build_named(store, types, lhs, name, scope);
+                    let read = this::build_named(self.rt.store, types, lhs, name, scope, declared);
                     return Ok((read.map_err(ParseError::Run)?, 0));
                 }
                 let node = self.cx.definitions.last().expect("a parse body is open").this_param;

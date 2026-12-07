@@ -2378,6 +2378,27 @@ fn a_parse_makes_no_new_node_of_union_or_language() {
     }
 }
 
+/// What of a line runs before a constructor written in Logos runs with the line's own new node, so
+/// a parse that stamps its node reads it in a line before `vec i32 [1, 2]` (›The pass runs only as
+/// far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn what_runs_before_a_constructor_keeps_the_new_node_of_its_line() {
+    let mk = word(
+        "mk",
+        "tape[0].type = type, if tape[1].type == scope ( f := dyad tape[1].dyads[0], if f.rhs is \
+         static ( s := 0 ) else ( n := dyad tape[0].size_bytes, v := vec i32 [1, 2], \
+         m := i32 v[0] ) ), tape[0].size_bytes = 4, tape.is_constructed[0] = true, tape.remove(1)",
+    );
+    let g = "g := fn () -> u64 ( x := mk ( a := pub i32 ? ), x.size_bytes )";
+    for src in [
+        format!("{mk}, x := mk ( a := pub i32 ? ), print «{{x.size_bytes}}»"),
+        format!("{mk}, {g}, g()"),
+        format!("{mk}, {g}, g.compile(), g()"),
+    ] {
+        assert_eq!(line(&src), "4", "{src}");
+    }
+}
+
 /// A parse's `tape[k] = x` replaces the node and leaves the cell holding a type as a value if it
 /// did, so a cell `type` built stays so, and a stamp of `type` keeps its node a value through a
 /// later write of the same cell.

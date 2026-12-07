@@ -1161,7 +1161,8 @@ impl<'a> Parser<'a> {
         let in_parse = self.cx.definitions.last().is_some_and(|d| d.in_parse);
         if k.checked_sub(1).is_some_and(|j| self.is_unbuilt_tight_read(&cells[j])) {
             if in_parse && cell.spelling() == "type" && next == Some(types.assign) {
-                self.cx.definitions.last_mut().expect("a parse is open").stamps_at_run = true;
+                let def = self.cx.definitions.last_mut().expect("a parse is open");
+                def.note_stamp(std::ptr::null_mut());
             }
             return Ok(true);
         }

@@ -899,7 +899,8 @@ fn after_start_file(
         let gives = programs.iter().map(|src| {
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
-            let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+            let mut p =
+                Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
             let root = p.parse_sequence().map_err(|e| crate::report::parse_message(&e))?;
             let mut rt = p.into_runtime();
             // SAFETY: `root` is the sequence just parsed.
@@ -907,6 +908,130 @@ fn after_start_file(
         });
         Ok(gives.collect())
     })
+}
+
+/// A parse that stamps `tape[0].type = type` reads the new type's lists as `type`'s body declares
+/// them, `vec dyad`s, each empty until the parse appends to it (›A type keeps its fields as
+/// `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no spelling keys
+/// them‹ [[R392]]).
+#[test]
+fn a_parse_reads_the_lists_of_the_type_it_stamps_as_type_declares_them() {
+    let mk = "mk := type (\n    parse_rank := static pub fn.parse_rank,\n    \
+              associativity := static pub right,\n    \
+              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+              tape[0].type = type,\n        \
+              tape[0].size_bytes = 8 + tape[0].static_fields.size + tape[0].dynamic_fields.capacity,\n        \
+              tape.is_constructed[0] = true,\n        \
+              tape.remove(1)\n    )\n),\n";
+    let read = "x := mk ( a := pub i32 ?, b := pub u8 ? ),\n\
+                x.size_bytes * 100 + x.static_fields.capacity * 10 + x.dynamic_fields.size";
+    let programs = at_top_and_on_both_tiers(mk, read);
+    assert_eq!(after_start_file(type_written_by(""), &programs), Ok(vec![Ok(800); 3]));
+}
+
+/// `body` after `defs` at a program's top, then as the body of `g := fn () -> u64`, called as
+/// written and called compiled.
+fn at_top_and_on_both_tiers(defs: &str, body: &str) -> [&'static str; 3] {
+    let g = format!("{defs}g := fn () -> u64 (\n{body}\n),\n");
+    [format!("{defs}{body}"), format!("{g}g()"), format!("{g}g.compile(),\ng()")]
+        .map(|s| &*s.leak())
+}
+
+/// A line of a parse that waits for the run reads the type the parse stamps as often as it names
+/// it: what of the line runs before a value's own parse runs over the new node, never over the
+/// value (›The pass runs only as far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn a_held_line_of_a_parse_reads_the_type_it_stamps_twice() {
+    let mk = "mk := type (\n    parse_rank := static pub fn.parse_rank,\n    \
+              associativity := static pub right,\n    \
+              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+              tape[0].type = type,\n        \
+              if tape[1].type == scope (\n            \
+              f := dyad tape[1].dyads[0],\n            \
+              if f.rhs is static ( s := 0 ) else (\n                \
+              n := mut u64 0,\n                \
+              n = tape[0].dynamic_fields.size + tape[0].static_fields.capacity,\n                \
+              tape[0].size_bytes = 4 + n\n            \
+              )\n        ),\n        \
+              tape.is_constructed[0] = true,\n        \
+              tape.remove(1)\n    )\n),\n";
+    let programs = at_top_and_on_both_tiers(mk, "x := mk ( a := pub i32 ? ),\nx.size_bytes");
+    assert_eq!(after_start_file(type_written_by(""), &programs), Ok(vec![Ok(4); 3]));
+}
+
+/// A type a parse stamps gets an empty list only in a field every record starts with that the
+/// seed lays out as a node, so a start file declaring `size_bytes` a `vec dyad` leaves the type's
+/// size alone; and the walk over `type`'s fields stops there, so a `size` a program wrote into
+/// `type`'s `dynamic_fields` takes it no further (›A type keeps its fields as `dynamic_fields` and
+/// `static_fields`, each a `vec dyad` in written order; no spelling keys them‹ [[R392]]).
+#[test]
+fn a_stamped_type_gets_lists_only_in_the_node_fields_every_record_starts_with() {
+    let mk = "mk := type (\n    parse_rank := static pub fn.parse_rank,\n    \
+              associativity := static pub right,\n    \
+              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+              tape[0].type = type,\n        \
+              tape[0].size_bytes = 4,\n        \
+              tape.is_constructed[0] = true,\n        \
+              tape.remove(1)\n    )\n),\n";
+    let size_as_list =
+        type_written_by("").source.replace("size_bytes := pub u64", "size_bytes := pub vec dyad");
+    let size_as_list = carried::File { path: "start.logos", source: size_as_list.leak() };
+    let value = format!("{mk}x := mk ( a := pub i32 ? ),\nv := x (7),\nv.a");
+    assert_eq!(after_start_file(size_as_list, &[value.leak()]), Ok(vec![Ok(7)]));
+    let size_written = format!(
+        "type.dynamic_fields.size = 600000,\n{mk}x := mk ( a := pub i32 ? ),\nx.size_bytes"
+    );
+    assert_eq!(after_start_file(type_written_by(""), &[size_written.leak()]), Ok(vec![Ok(4)]));
+}
+
+/// identities/type.logos with the lines the seed cannot read yet taken out, the unnamed field of
+/// `entry` and the write of a line's `rhs`; then `edits`.
+fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
+    let mut source =
+        std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
+    let unread = [
+        ("entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),", "entry := dyad f.lhs,"),
+        (",\n                        tape[1].dyads[k].rhs = offset at f.rhs", ""),
+    ];
+    for &(from, to) in unread.iter().chain(edits) {
+        assert!(source.contains(from), "identities/type.logos no longer holds {from:?}");
+        source = source.replace(from, to);
+    }
+    carried::File { path: "identities/type.logos", source: source.leak() }
+}
+
+/// type.logos's parse reads the lists of the type it stamps as its own body declares them, so the
+/// line of each `append`, parsed when it runs, finds `append` on a `vec dyad` (›A type keeps its
+/// fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no spelling
+/// keys them‹ [[R392]]). Each is given two arguments, so it is refused at its argument count
+/// before a first `append` grows an empty `vec dyad`, which does not run yet; misspelled, it is
+/// refused as no field. The `static` line is reached by sending every field to it.
+#[test]
+fn type_logos_finds_append_on_the_lists_of_the_type_it_stamps() {
+    let program = "pt := type ( a := pub i32 ?, b := pub u8 ? ), pt.size_bytes";
+    let every_field_static = ("if f.rhs is static (", "if f.rhs.type.size_bytes > 0 (");
+    for (list, route) in [("static_fields", Some(every_field_static)), ("dynamic_fields", None)] {
+        let written = format!("tape[0].{list}.append(entry)");
+        let two_arguments = format!("tape[0].{list}.append(entry, entry)");
+        let misspelled = format!("tape[0].{list}.apend(entry)");
+        let mut edits = vec![(written.as_str(), two_arguments.as_str())];
+        edits.extend(route);
+        assert_eq!(
+            after_start_file(type_logos_with(&edits), &[program]),
+            Ok(vec![Err("this identity's constructor failed while parsing: a call's argument \
+                         count does not match its function"
+                .to_string())]),
+            "{list}"
+        );
+        edits[0].1 = &misspelled;
+        let got = after_start_file(type_logos_with(&edits), &[program]).unwrap().remove(0);
+        assert!(
+            got.as_ref()
+                .is_err_and(|e| e.contains("error: this value's type has no field `apend`")
+                    && e.contains(&misspelled)),
+            "{list}: {got:?}"
+        );
+    }
 }
 
 #[test]

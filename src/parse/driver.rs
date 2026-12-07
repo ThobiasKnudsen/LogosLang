@@ -90,11 +90,8 @@ fn instances_constructor(
     // SAFETY: `awake_type` found the slot filled on this record type.
     let f = unsafe { crate::identities::meta::constructor_of(p.as_held(t)) };
     // An instance's parse runs over the instance, never over a type's fresh node.
-    let outer = p.rt.set_fresh_this(None);
     // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of that type.
-    let out = unsafe { p.run_logos_body(f, id, tape) };
-    p.rt.restore_fresh_this(outer);
-    out
+    unsafe { p.run_logos_body(f, id, None, tape) }
 }
 
 /// The constructor a function's signature gives its values, the call defaults' `parse`: a
@@ -1360,11 +1357,8 @@ impl<'a> Parser<'a> {
             fresh_node(self.rt.store, self.types, owner)
                 .unwrap_or_else(|| empty_node(self.rt.store, owner))
         };
-        let outer = self.rt.set_fresh_this(Some(this));
         // SAFETY: as this function's own contract; the node was just built.
-        let out = unsafe { self.run_logos_body(f, this, tape) };
-        self.rt.restore_fresh_this(outer);
-        out
+        unsafe { self.run_logos_body(f, this, Some(this), tape) }
     }
 
     /// What the operation `written`, written in Logos, has the seed do around its parse, where
@@ -1528,7 +1522,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A `parse` body run over the tape with `this` as its node, `tape[0]`.
+    /// A `parse` body run over the tape with `this` as its node, `tape[0]`, and `fresh` the new
+    /// node its call builds, if any; what of the line runs before the call keeps the line's own.
     ///
     /// # Safety
     /// `f` must be a `fn` node over the hidden `tape`/node record and `this`
@@ -1537,6 +1532,7 @@ impl<'a> Parser<'a> {
         &mut self,
         f: DyadPtr,
         this: DyadPtr,
+        fresh: Option<DyadPtr>,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         // A constructor runs now, by nature, so what stands before it runs first, but its left
@@ -1570,6 +1566,7 @@ impl<'a> Parser<'a> {
         let mut given = vec![0u64; width.div_ceil(8)];
         // Inside the call, `caller.scope` reads the pass's position.
         let outer = self.rt.enter_constructor(tape);
+        let outer_fresh = self.rt.set_fresh_this(fresh);
         self.tape_hosts
             .push(super::Handed { outer: self.outer.len(), frames: self.rt.frame_depth() });
         // SAFETY: `call` was just built into the store; the tape and the store are reached only
@@ -1581,6 +1578,7 @@ impl<'a> Parser<'a> {
             }
         };
         self.tape_hosts.pop();
+        self.rt.restore_fresh_this(outer_fresh);
         self.rt.leave_constructor(outer);
         // The tape lives for the call alone: once it returns, the handle names none, so the
         // store keeps no address of the parser's stack.

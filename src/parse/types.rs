@@ -43,6 +43,9 @@ pub(super) struct OpenType {
     /// The parse body read so far stamps a type it gets as it runs, so its node's fields are
     /// reached by name from here.
     pub(super) stamps_at_run: bool,
+    /// The type every stamp read so far makes the node a value of, so the node's fields are those
+    /// it declares; null where the stamps differ or one names a type known only as it runs.
+    pub(super) stamped: DyadPtr,
     /// The `static` function being read has read a field of its value.
     pub(super) read_receiver: bool,
     /// The `static` function being read has written a field of its value, itself or through a
@@ -80,6 +83,7 @@ impl Carry for OpenType {
             in_free,
             tape_param,
             stamps_at_run,
+            stamped,
             read_receiver,
             wrote_receiver,
             moved_out,
@@ -95,7 +99,7 @@ impl Carry for OpenType {
         (*stamps_at_run, *read_receiver, *wrote_receiver).carry(out);
         moved_out.carry(out);
         block.carry(out);
-        (*instances_free, *self_type).carry(out);
+        (*instances_free, *self_type, *stamped).carry(out);
         statics.carry(out);
     }
 
@@ -107,7 +111,7 @@ impl Carry for OpenType {
         let (stamps_at_run, read_receiver, wrote_receiver) = Carry::uncarry(inp);
         let moved_out = Carry::uncarry(inp);
         let block = Carry::uncarry(inp);
-        let (instances_free, self_type) = Carry::uncarry(inp);
+        let (instances_free, self_type, stamped) = Carry::uncarry(inp);
         OpenType {
             scope,
             declared_slots,
@@ -123,6 +127,7 @@ impl Carry for OpenType {
             in_free,
             tape_param,
             stamps_at_run,
+            stamped,
             read_receiver,
             wrote_receiver,
             moved_out,
@@ -175,6 +180,7 @@ impl OpenType {
             in_free: false,
             tape_param: none,
             stamps_at_run: false,
+            stamped: none,
             read_receiver: false,
             wrote_receiver: false,
             moved_out: Vec::new(),
@@ -194,6 +200,13 @@ impl OpenType {
             self.read_receiver |= bits & RECEIVER_READS != 0;
             self.wrote_receiver |= bits & RECEIVER_WRITES != 0;
         }
+    }
+
+    /// The parse body stamps its node a value of `ty`, null for a type known only as it runs.
+    pub(super) fn note_stamp(&mut self, ty: DyadPtr) {
+        let agrees = !self.stamps_at_run || self.stamped == ty;
+        self.stamped = if agrees { ty } else { std::ptr::null_mut() };
+        self.stamps_at_run = true;
     }
 }
 
@@ -1660,6 +1673,7 @@ impl<'a> Parser<'a> {
             in_free: false,
             tape_param: std::ptr::null_mut(),
             stamps_at_run: false,
+            stamped: std::ptr::null_mut(),
             read_receiver: false,
             wrote_receiver: false,
             moved_out: Vec::new(),
@@ -2383,6 +2397,7 @@ impl<'a> Parser<'a> {
                 def.this_param = std::ptr::null_mut();
                 def.in_parse = false;
                 def.stamps_at_run = false;
+                def.stamped = std::ptr::null_mut();
                 def.ctor = f?;
                 Ok(())
             }
