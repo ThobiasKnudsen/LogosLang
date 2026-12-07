@@ -404,12 +404,19 @@ pub fn parse_message(e: &ParseError) -> String {
              `type_mint.contents_key(type_mint.step(0, t), tape[1])`"
                 .into()
         }
-        ParseError::WaitingLineHolds(word) => format!(
-            "this line needs a type known only when it runs, a `dyad` value's or a type a name or \
-             a call gives then, so it is parsed only when it runs, and such a line cannot hold \
-             `{word}` yet: a `:=` inside it would declare a name whose type is known only then, \
-             and a `return`, `free` or `move` is checked where it is written"
-        ),
+        ParseError::WaitingLineHolds { word, declares } => {
+            let why = if *declares {
+                "it would declare a name whose type is known only then"
+            } else {
+                "a `return`, `free` or `move` is checked where it is written; a `move` can be \
+                 written on a line before, as `m := move c, z := t ( m )` for `z := t ( move c )`"
+            };
+            format!(
+                "this part of the line needs a type known only when it runs, a `dyad` value's or \
+                 a type a name or a call gives then, so it is parsed only when it runs, and it \
+                 cannot hold `{word}`: {why}"
+            )
+        }
         ParseError::DyadReadEachPass => {
             "a `while` condition cannot read what a call that gives a `dyad` gives through a \
              bracket or a member yet: such a condition is held only where the call is written \
@@ -432,6 +439,24 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::TypeBodyLine => {
             "a type body line declares a field (`x := i32 ?`), a member (`y := static 3`) or a slot (`parse_rank := static 60`), or is prose".into()
         }
+        ParseError::MacroOutsideTypeBody => {
+            "`macro` stands only as a whole line of a type body yet, as in \
+             `macro if growing ( inline «capacity := pub mut u64 ?» )`"
+                .into()
+        }
+        ParseError::MacroReadsUnmade => {
+            "a `macro` runs while the pass builds what holds it, and this name has no value there \
+             yet: a parameter or local of a function that has not been called, or a name of the \
+             loop or branch around it"
+                .into()
+        }
+        ParseError::InlineOutsideMacro => {
+            "`inline` puts its code where the `macro` around it stands, and no `macro` is around it"
+                .into()
+        }
+        ParseError::PlacedCodeFailed(rendered) => {
+            format!("the code a `macro` placed here failed as lines of this type body:\n{rendered}")
+        }
         ParseError::StaticMisplaced => {
             "`static` makes one place for a type or a function, `y := static 3`, never on a parameter, which each call fills".into()
         }
@@ -439,7 +464,7 @@ pub fn parse_message(e: &ParseError) -> String {
             "a parameter takes no `pub`: only its own function reads it".into()
         }
         ParseError::OnceReadsUnmade => {
-            "a value made once, where it is written (`static`, `immediate`), cannot use a name that has no value there yet: a parameter or local of the function around it, or a name of the loop or branch around it".into()
+            "a value made once, where it is written (`static`), cannot use a name that has no value there yet: a parameter or local of the function around it, or a name of the loop or branch around it".into()
         }
         ParseError::DeferInTypeBody => "a type body cannot own what needs a teardown".into(),
         ParseError::TypeKnownOnlyAtRun | ParseError::WaitsForRun(_) => {
@@ -566,11 +591,6 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("this identity's constructor failed while parsing: {msg}")
         }
         ParseError::Run(e) => format!("run error: {}", run_message(e)),
-        ParseError::ImmediateNotHeld => {
-            "`immediate` stands as a number, a bool, a type or a node; this expression's value \
-             is none of those (a record, a run-time rational or a pointer lives in the run's frame)"
-                .into()
-        }
         ParseError::NonComptimeTypeCall => {
             "a `-> type` call must be evaluable at parse time; \
              its arguments must be comptime-known"
@@ -608,6 +628,27 @@ pub fn parse_message(e: &ParseError) -> String {
              and `free` take a cell through the pointer that owns it"
                 .into()
         }
+        ParseError::BlockKeptAfterMove(field) => format!(
+            "this moves an element out of the block `{field}` holds, which a type's own code does \
+             only to give that whole block up: write `{field} = …` after it, in this block or one \
+             around it"
+        ),
+        ParseError::ExitKeepsBlock(field) => format!(
+            "this leaves the function after an element is moved out of the block `{field}` holds \
+             and before `{field} = …` gives that block up, which a type's own code moves out of \
+             only to give up whole: write `{field} = …` before leaving"
+        ),
+        ParseError::LoopExitKeepsBlock(field) => format!(
+            "on the loop's next pass this leaves the function after an element is moved out of \
+             the block `{field}` holds below it, and before `{field} = …` gives that block up, \
+             which a type's own code moves out of only to give up whole: write `{field} = …` in \
+             the loop after the move"
+        ),
+        ParseError::BlockMoveInDefer(field) => format!(
+            "this moves an element out of the block `{field}` holds inside a `defer`, which runs \
+             as its scope ends: write `{field} = …` after it in the same `defer`, since a write \
+             outside the `defer` does not count as giving the block up there yet"
+        ),
         ParseError::EndUnderFree(spelled) => {
             let (path, holder) = &**spelled;
             format!(
@@ -848,7 +889,7 @@ pub fn parse_message(e: &ParseError) -> String {
             )
         }
         ParseError::TypeListNotDyads(name) => {
-            format!("the field `{name}` of this `type` holds a list of nodes, so it is an `array dyad`")
+            format!("the field `{name}` of this `type` holds a list of nodes, so it is a `vec dyad`")
         }
         ParseError::TypeFieldWritten(name) => format!(
             "a parse does not write `{name}`: the seed checks no node written there against the \
@@ -1013,10 +1054,21 @@ pub fn run_message(e: &RunError) -> String {
                 .into()
         }
         RunError::MintFailed(rendered) => format!("building this `type (…)` failed:\n{rendered}"),
+        RunError::InlineOutsideMacro => {
+            "`inline` puts its code where the `macro` around it stands, and no `macro` is running \
+             here"
+                .into()
+        }
         RunError::WaitFailed(rendered) => {
             format!(
                 "a line that needs a type known only when it runs is parsed then, and here it \
                  failed:\n{rendered}"
+            )
+        }
+        RunError::HeldValueThrown(rendered) => {
+            format!(
+                "a line that needs a type known only when it runs is parsed then, and the value \
+                 it gave where it stands is refused:\n{rendered}"
             )
         }
         RunError::StoodTaken => {

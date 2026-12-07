@@ -9,8 +9,8 @@
 //!
 //! ```text
 //! TYPE_FIELDS, laid out as C lays out a struct:
-//!   static_fields   word  the type's `array dyad` of its `static` members, or 0
-//!   dynamic_fields  word  its `array dyad` of its values' fields, or 0
+//!   static_fields   word  the type's `vec dyad` of its `static` members, or 0
+//!   dynamic_fields  word  its `vec dyad` of its values' fields, or 0
 //!   size_bytes      u64   the bytes a value of the type takes, written once where the type is
 //!                         built; `NO_SIZE` for a type the seed holds no value of
 //!   origin          word  the type this one is a mint of, or 0
@@ -94,7 +94,7 @@ const WORD: usize = std::mem::size_of::<DyadPtr>();
 /// What a place of a field of [`TYPE_FIELDS`] holds, as the seed lays out its declared type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeField {
-    /// A node's address, 0 for none: an `array dyad`'s (›A value of a type built by a Logos
+    /// A node's address, 0 for none: a `vec dyad`'s (›A value of a type built by a Logos
     /// `parse` travels as a pointer‹ [[R225]]) or a `type`'s.
     Node,
     U64,
@@ -217,8 +217,8 @@ pub(crate) mod prec {
     pub const IMPORT: f64 = 95.0;
     /// `:=` and `=`: each reads its left and drives its right side to the boundary.
     pub const DECLARE: f64 = 93.0;
-    /// The identities that read their own bracket or right side: `fn`, `for`, `while`, `defer`,
-    /// `if`, `scope`.
+    /// The identities that read their own bracket or right side: `for`, `while`, `defer`, `if`,
+    /// `scope`.
     pub const READER: f64 = 92.0;
     /// `(`: the discovery threshold.
     pub const OPEN: f64 = 90.0;
@@ -236,7 +236,7 @@ pub(crate) mod prec {
     pub const TIGHT: f64 = 92.5;
     /// One rank, built before every operation, of the words that take the nearest value to their
     /// right and no operation: the types a program writes before a value ([`value_type_record`]),
-    /// the gate words `mut`, `pub`, `static`, `own` and `lossy`, `alloc`, and `free`
+    /// `fn`, the gate words `mut`, `pub`, `static`, `own` and `lossy`, `alloc`, and `free`
     /// (stand-in for #384). Each associates right, so of two in a row the one nearer the value is
     /// built first (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
     ///
@@ -801,6 +801,17 @@ pub(crate) unsafe fn written_parse_of(id: DyadPtr, fn_type: DyadPtr) -> DyadPtr 
 /// As `parse_rank_of`.
 pub(crate) unsafe fn destructor_of(id: DyadPtr) -> DyadPtr {
     std::ptr::read_unaligned(dyad::head(id).add(DTOR_OFF) as *const DyadPtr)
+}
+
+/// A node of `id`'s type over a copy of its record: its slots as they stand now, which a later
+/// write into `id`'s record leaves as they are.
+///
+/// # Safety
+/// `id` must carry a record [`value_type_record`] laid, its header alone.
+pub(crate) unsafe fn record_as_it_stands(store: &mut Store, id: DyadPtr) -> DyadPtr {
+    let record = std::slice::from_raw_parts(dyad::head(id), PAYLOAD_OFF);
+    let copy = store.alloc_bytes(record);
+    store.alloc_head(dyad::ty(id), copy)
 }
 
 /// # Safety

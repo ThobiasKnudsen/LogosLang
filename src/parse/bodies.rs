@@ -70,7 +70,7 @@ impl OpenFn {
 pub(super) struct OpenReturn {
     node: DyadPtr,
     /// Where its word stands, for an error the body's close finds in it.
-    at: usize,
+    pub(super) at: usize,
     /// Whether its operand is made or borrowed, as `handed_ends` reads it.
     made: Option<bool>,
     /// The names the scopes it leaves hold at it, in declaration order; an `if` whose arm
@@ -1112,6 +1112,7 @@ impl<'a> Parser<'a> {
         def.this_param = this;
         def.read_receiver = false;
         def.wrote_receiver = false;
+        def.moved_out.clear();
         // SAFETY: as above.
         let f = unsafe {
             self.fn_over_body(
@@ -1128,6 +1129,8 @@ impl<'a> Parser<'a> {
         def.this_param = std::ptr::null_mut();
         let receiver = (u64::from(def.read_receiver) * RECEIVER_READS)
             | (u64::from(def.wrote_receiver) * RECEIVER_WRITES);
+        // A body that failed keeps its own error and its place.
+        let f = f.and_then(|f| self.check_blocks_given_up().map(|()| f));
         if in_kept {
             let def = self.cx.definitions.pop().expect("pushed above");
             if receiver != 0 {
@@ -1400,6 +1403,7 @@ impl<'a> Parser<'a> {
             return Err(self.fail_at(at, ParseError::ReturnOutsideFunction));
         };
         let open_below = frame.open_below;
+        self.check_exit_gives_up_blocks(at)?;
         let types = self.types;
         let place = types.through(*(dyad::value(node) as *const DyadPtr));
         let left = |p: DyadPtr| self.holder_of(p).is_some_and(|holder| holder >= open_below);
@@ -1473,7 +1477,8 @@ impl<'a> Parser<'a> {
         if self.ends_outer_name(Binding::read(binding).scope, binding) {
             return Err(ParseError::MoveOfOuterName);
         }
-        let moved = crate::identities::drop_model::build_move(self.rt.store, self.types, binding);
+        let moved = crate::identities::drop_model::build_move(self.rt.store, self.types, binding)
+            .map_err(ParseError::Run)?;
         *(dyad::value(node) as *mut DyadPtr) = moved;
         self.mark_dead(Ended::name(binding), moved);
         Ok(())
@@ -1494,7 +1499,7 @@ impl<'a> Parser<'a> {
     /// an optional early exit from the enclosing function‹ [[R207]]), as a raise and a `try` are,
     /// whose error nobody there receives.
     pub(crate) fn parse_deferred(&mut self) -> Result<DyadPtr, ParseError> {
-        let from = self.returns_len();
+        let (start, from) = (self.cx.pos, self.returns_len());
         self.cx.deferring.push(self.cx.frames.len());
         let body = self.parse_expression_cell();
         self.cx.deferring.pop();
@@ -1502,6 +1507,7 @@ impl<'a> Parser<'a> {
         if let Some(at) = self.returns_from(from).first().map(|r| r.at) {
             return Err(self.fail_at(at, ParseError::ReturnInDefer));
         }
+        self.check_defer_gives_up_blocks(start)?;
         let value = body.value(self.types);
         // SAFETY: `value` is what the reduced dyad just parsed gives.
         if unsafe { flow::of(self.types, value) }.gives {
@@ -1605,6 +1611,78 @@ impl<'a> Parser<'a> {
         Ok(self.if_over(marks, [cond, then, els]))
     }
 
+    /// `node`, an `if` just built in a body, whose arms would disagree, one making its value and
+    /// another borrowing one, only over a value of a type known only when the program runs:
+    /// whether they agree is known only then, so the `if` waits for the run and is parsed where its
+    /// line runs (›A type known only when the program runs still works; what needs it is parsed
+    /// when its line runs‹ [[R377]]). Any other `if` is checked where its value is read. An `if`
+    /// that starts its line, `alone`, and whose value passes out of its block where the line runs
+    /// (›A scope's value is what it evaluates to, and `return` is an optional early exit from the
+    /// enclosing function‹ [[R207]]) does not wait: a line held for the run passes out nothing.
+    pub(crate) fn if_arms_known(&mut self, node: DyadPtr, alone: bool) -> Result<(), ParseError> {
+        if !self.waits_here() || alone && self.value_passes_out() {
+            return Ok(());
+        }
+        // SAFETY: `node` is the node `parse_if` just built over reduced dyads.
+        let differ = unsafe {
+            dyad::ty(node) == self.types.if_
+                && crate::identities::drop_model::ends_differ_at_run(self.types, node)
+        };
+        if differ {
+            return Err(self.known_at_run());
+        }
+        Ok(())
+    }
+
+    /// Whether the value of the construct that starts the line being read, just built, passes
+    /// out of its block where the line runs rather than going to a reader: in a block of lines of
+    /// their own, a line follows it, or the block's own value passes out where no reader to its
+    /// right can take it.
+    fn value_passes_out(&mut self) -> bool {
+        let Some(open) = self.cx.open.last() else {
+            return false;
+        };
+        if open.list || open.arguments.is_some() || open.quote.is_some() {
+            return false;
+        }
+        (open.passes_out && !open.cell) || self.line_follows()
+    }
+
+    /// Why a value a line of the innermost scope gives is refused there, as a line that gives
+    /// one is refused where it is written: the refusal of the first scope out from here that a
+    /// value passing out reaches and that gives none, a `-> void` body or a `{ … }`. Where a held
+    /// line nothing lands is parsed, a value reaching its own block is the line's, refused where
+    /// the line stands.
+    pub(super) fn value_refused_here(&self) -> Option<String> {
+        for (at, open) in self.cx.open.iter().enumerate().rev() {
+            if let Some(e) = &open.gives_none {
+                return Some(crate::report::parse_message(e));
+            }
+            if self.cx.held_open == Some(at) {
+                // SAFETY: a held line lives as long as the store.
+                let line = unsafe { self.cx.held_line.as_ref() };
+                return line.and_then(|line| line.value_refused()).map(str::to_owned);
+            }
+            if !open.passes_out {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Whether another line of the block being read follows the cursor: a `,` with neither a
+    /// closer nor the end of the text after it.
+    fn line_follows(&mut self) -> bool {
+        let at = self.cx.pos;
+        let follows = self.consume_separator() && {
+            self.skip_whitespace();
+            self.cx.pos < self.cx.source.len()
+                && !self.peek_token().is_some_and(|(id, _)| self.is_closer(id))
+        };
+        self.cx.pos = at;
+        follows
+    }
+
     /// The `if` node over a condition and its arms, read at `marks`. A held name an arm moved or
     /// freed ends on every path: an arm that did not end it frees it at its end, an else-less `if`
     /// in the arm it gains, and a condition that leaves before either arm runs frees it too
@@ -1685,7 +1763,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The `catch` node over `operand`, of the `T!` whose members `fallible` names, its arm read
-    /// at the cursor.
+    /// at the cursor, after the `(e)` that names the error for it where one is written.
     fn catch_over(
         &mut self,
         operand: DyadPtr,
@@ -1699,28 +1777,70 @@ impl<'a> Parser<'a> {
             let (first, read) = try_mod::read_once(self.rt.store, types, operand, fallible, kept);
             (first, read, union::build_holds(self.rt.store, types, read, fallible, err))
         };
+        let holds = holds.map_err(ParseError::Run)?;
         // SAFETY: `value` is a member hole of `fallible`.
         let ty = unsafe { hole::type_in(value) };
         self.skip_whitespace();
         let arm_at = self.cx.pos;
-        let (arm, marks) = self.read_arm()?;
+        let named = self
+            .catch_name()
+            .map(|name| {
+                // SAFETY: as above.
+                unsafe {
+                    union::build_member(
+                        self.rt.store,
+                        types,
+                        read,
+                        fallible,
+                        err,
+                        union::Access::Read,
+                    )
+                }
+                .map(|error| (name, error))
+            })
+            .transpose()
+            .map_err(ParseError::Run)?;
+        let (arm, marks) = self.read_arm(named)?;
         let arm = self.land_arm(arm, ty, arm_at)?;
         let access = if kept { union::Access::Take } else { union::Access::Read };
         // SAFETY: as above.
         let given =
-            unsafe { union::build_member(self.rt.store, types, read, fallible, value, access) };
+            unsafe { union::build_member(self.rt.store, types, read, fallible, value, access) }
+                .map_err(ParseError::Run)?;
         let choice = self.if_over(marks, [holds, arm, given]);
         Ok(catch::build(self.rt.store, types, first, choice, ty))
     }
 
+    /// `(e)` at the cursor with a bracket after it, the name `catch (e) ( … )` gives its error:
+    /// where its spelling lies, with the cursor past it. Anything else is `None`, the cursor where
+    /// it was; a bracket with one name in it and a bracket after it is no expression.
+    fn catch_name(&mut self) -> Option<(usize, usize)> {
+        let at = self.cx.pos;
+        let named = self
+            .consume_token(self.types.open_)
+            .then(|| self.lex_spelling_fresh())
+            .flatten()
+            .filter(|_| self.consume_token(self.types.close_) && self.at_open());
+        if named.is_none() {
+            self.cx.pos = at;
+        }
+        named.map(|(start, len, _)| (start, len))
+    }
+
     /// An arm at the cursor, read as an `if`'s then arm is, with the marks [`Self::if_over`]
-    /// takes for an `if` whose condition is built and whose else arm is not read.
-    fn read_arm(&mut self) -> Result<(DyadPtr, ArmMarks), ParseError> {
+    /// takes for an `if` whose condition is built and whose else arm is not read. A `named` arm,
+    /// a bracket, declares the name in its first line ([`Self::declare_name_next`]).
+    fn read_arm(
+        &mut self,
+        named: Option<((usize, usize), DyadPtr)>,
+    ) -> Result<(DyadPtr, ArmMarks), ParseError> {
         self.cx.runtime_depth += 1;
         let (depth, log_start, returns_start) =
             (self.cx.open.len(), self.cx.ended_log.len(), self.returns_len());
         self.cx.next_passes_out = false;
+        self.cx.name_next = named;
         let arm = self.parse_branch();
+        self.cx.name_next = None;
         self.cx.handed_tail = None;
         self.cx.runtime_depth -= 1;
         let marks = ArmMarks {
@@ -1732,6 +1852,38 @@ impl<'a> Parser<'a> {
             returns_else: self.returns_len(),
         };
         Ok((arm?, marks))
+    }
+
+    /// The first line of the block just opened, where `catch (e)` handed it its name: `e :=` the
+    /// error, closed as any line is.
+    fn declare_name_next(&mut self) -> Result<(), ParseError> {
+        let Some((name, error)) = self.cx.name_next.take() else {
+            return Ok(());
+        };
+        let line = self.borrow_error(name, error)?;
+        // SAFETY: `line` is the declaration just built, a line of the innermost scope.
+        unsafe { self.close_line(line) };
+        Ok(())
+    }
+
+    /// `e := error` in the open scope, `e` spelled at `(start, len)`: `e` names the error, a place
+    /// of the frame that borrows what `error` reads, as a parameter borrows its argument, so no
+    /// copy is made, nothing is held and the `T!` still ends it.
+    fn borrow_error(
+        &mut self,
+        (start, len): (usize, usize),
+        error: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        let (store, types, source) = (&mut *self.rt.store, self.types, self.cx.source);
+        // SAFETY: `error` is the member read just built.
+        let (ty, width) = unsafe { crate::identities::copy_place(store, types, error) }
+            .map_err(ParseError::Run)?
+            .expect("the error a `T!` holds moves whole into a place");
+        let binding = self.declare_name(&source[start..start + len], ty, start)?;
+        // SAFETY: `binding` was just declared; `ty` is a type node.
+        let place = unsafe { self.place_for(binding, ty, width) };
+        let init = crate::identities::build_init(self.rt.store, types, place, error)?;
+        Ok(crate::identities::declare::build(self.rt.store, types, binding, error, init))
     }
 
     /// `arm`, read at `at`, each node that gives its value landed in `ty`, as a function's result
@@ -1940,6 +2092,7 @@ impl<'a> Parser<'a> {
     fn parse_while_parts(&mut self, alone: bool) -> Result<(DyadPtr, DyadPtr), ParseError> {
         self.skip_whitespace();
         let start = self.cx.pos;
+        let repeats = (start, self.returns_len());
         let held_end = if self.in_pass_order() { self.condition_reads_call() } else { None };
         let cond = if let Some(end) = held_end {
             self.cx.pos = end;
@@ -1967,18 +2120,22 @@ impl<'a> Parser<'a> {
         };
         // A repeated body: parse-time rebinding is off inside.
         self.cx.runtime_depth += 1;
-        let body = self.loop_body(alone);
+        let body = self.loop_body(alone, repeats);
         self.cx.runtime_depth -= 1;
         Ok((cond, body?))
     }
 
-    /// The body of `while` or `for`, a bracket or the next expression, as an `if` arm is read.
-    fn loop_body(&mut self, alone: bool) -> Result<DyadPtr, ParseError> {
+    /// The body of `while` or `for`, a bracket or the next expression, as an `if` arm is read;
+    /// `repeats`, a place in the source and a count of the function's exits, marks where what
+    /// runs again on each pass began.
+    fn loop_body(&mut self, alone: bool, repeats: (usize, usize)) -> Result<DyadPtr, ParseError> {
         self.cx.next_block = BlockValue::Body;
         self.cx.next_passes_out = alone;
         let body = self.parse_branch();
         self.cx.next_block = BlockValue::Used;
-        body
+        let body = body?;
+        self.check_exits_on_next_pass(repeats)?;
+        Ok(body)
     }
 
     /// `for i in a..b ( body )`, with an optional `..step` and optionally no
@@ -2061,6 +2218,7 @@ impl<'a> Parser<'a> {
         self.cx.runtime_depth += 1;
         // A named counter is a name of the enclosing frame; a nameless one is the run's own.
         let mut var = std::ptr::null_mut();
+        let repeats = (self.cx.pos, self.returns_len());
         let body = match name {
             Some((nstart, nlen)) => {
                 let source = self.cx.source;
@@ -2068,11 +2226,11 @@ impl<'a> Parser<'a> {
                     |binding| {
                         // SAFETY: `binding` was just declared; `logos` is a type node.
                         var = unsafe { self.place_for(binding, logos, width) };
-                        self.loop_body(alone)
+                        self.loop_body(alone, repeats)
                     },
                 )
             }
-            None => self.loop_body(alone),
+            None => self.loop_body(alone, repeats),
         };
         self.cx.runtime_depth -= 1;
         self.cx.scopes.pop();
@@ -2639,7 +2797,8 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: as above.
         let moved =
-            unsafe { crate::identities::drop_model::build_move(self.rt.store, types, place) };
+            unsafe { crate::identities::drop_model::build_move(self.rt.store, types, place) }
+                .map_err(ParseError::Run)?;
         let inner = self.cx.open.len() - 1;
         if holder == inner {
             // The line gives the scope its value, so no line after it reads the name: the scope
@@ -2764,11 +2923,14 @@ impl<'a> Parser<'a> {
         let array_ = self.types.array_;
         // A hole names a field's type on the field's own line, not in a bracket its value opens.
         let field_hole = std::mem::replace(&mut self.cx.field_hole, false);
-        let read = self.read_lines(end).and_then(|tail| match lines {
-            // SAFETY: `scope` is the block just read, still open.
-            Lines::Kept => unsafe { self.close_kept(scope) }.map(Some),
-            _ => self.check_fallible_names_read().map(|()| tail),
-        });
+        let read =
+            self.declare_name_next().and_then(|()| self.read_lines(end)).and_then(
+                |tail| match lines {
+                    // SAFETY: `scope` is the block just read, still open.
+                    Lines::Kept => unsafe { self.close_kept(scope) }.map(Some),
+                    _ => self.check_fallible_names_read().map(|()| tail),
+                },
+            );
         self.cx.field_hole = field_hole;
         let tail = match read {
             Ok(tail) => tail,
@@ -2846,13 +3008,16 @@ impl<'a> Parser<'a> {
                 }
                 if let Some(at) = held_at(place) {
                     closed.exit[at].end = Some(tail);
-                    // SAFETY: `place` is a place this scope's binding site laid out, and `tail`
-                    // indexes the scope's own lines, which nothing else reads yet.
-                    unsafe {
-                        let moved =
-                            crate::identities::drop_model::build_move(self.rt.store, types, place);
-                        crate::identities::scope::set_item(scope, tail, moved);
+                    // SAFETY: `place` is a place this scope's binding site laid out.
+                    let moved = unsafe {
+                        crate::identities::drop_model::build_move(self.rt.store, types, place)
                     }
+                    .map_err(|e| {
+                        self.end_after_fault(&closed);
+                        ParseError::Run(e)
+                    })?;
+                    // SAFETY: `tail` indexes the scope's own lines, which nothing else reads yet.
+                    unsafe { crate::identities::scope::set_item(scope, tail, moved) };
                 }
             }
             // What the lines that give the block its value give is the block's own, handed on
@@ -2952,6 +3117,7 @@ impl<'a> Parser<'a> {
                 Some(at) => {
                     self.cx.open[open].exit[at].end = Some(made_at);
                     crate::identities::drop_model::build_move(self.rt.store, types, name)
+                        .map_err(ParseError::Run)?
                 }
                 None => name,
             });
@@ -3156,16 +3322,16 @@ impl<'a> Parser<'a> {
     /// the program is parsed, each of `reads` a type, a literal or the no value a call through a
     /// type works on; a part that reads a parameter or a local waits for the run. A file read as
     /// Logos reads only its address, written as plain text, so it always runs in the pass and asks
-    /// nothing here. `immediate` and a `static` initializer ask for the pass where the parse would
-    /// not need it ([`Self::parse_in_pass`]).
+    /// nothing here. A `static` initializer asks for the pass where the parse would not need it
+    /// ([`Self::parse_in_pass`]).
     pub(super) fn runs_in_pass(&self, reads: &[DyadPtr]) -> bool {
         self.cx.runtime_depth == 0
             // SAFETY: each read is a reduced dyad from the store.
             || reads.iter().all(|&r| unsafe { crate::identities::is_comptime_arg(self.types, r) })
     }
 
-    /// `parse`, a part the author asks the pass to run once where it is written, an `immediate`
-    /// operand or a `static` initializer: every part of it runs in the pass, and a read of a name
+    /// `parse`, a part the author asks the pass to run once where it is written, a `static`
+    /// initializer: every part of it runs in the pass, and a read of a name
     /// that only the run gives a value is refused (`once_at`). It runs before the line it stands
     /// in closes, so the `?`s of its cells are decided once it is read.
     pub(super) fn parse_in_pass<T>(
@@ -3451,61 +3617,6 @@ impl<'a> Parser<'a> {
     unsafe fn held_after_fault(&self, open: &OpenScope, item: &ExitItem) -> bool {
         item.held_at_fault(self.types, open.ran)
             && !open.reached.iter().any(|&n| self.holds(item, n))
-    }
-
-    /// `immediate x` (DESIGN ›`immediate x` runs the expression to its right as soon as
-    /// it is parsed, and stands as its value‹): the operand is read as a `static` value is,
-    /// once at the definition, runs after everything before it, and its value is the cell.
-    pub(crate) fn construct_immediate(
-        &mut self,
-        tape: &mut ParsingTape,
-    ) -> Result<Constructed, ParseError> {
-        let before = self.line_made();
-        let operand = self.parse_in_pass(Self::parse_expression);
-        // SAFETY: the operand was just parsed into this parser's store.
-        let value = unsafe { self.immediate_value(operand?, &before) }?;
-        tape.place(value);
-        Ok(Constructed::Placed)
-    }
-
-    /// What an `immediate` operand stands as: itself when nothing runs, else what the
-    /// graph can hold of its result: a value its type keeps in a machine word, a type or a node.
-    /// Its line holds what else the run made ([`Self::run_held`]); `before` is
-    /// [`Self::line_made`] before the operand was parsed.
-    ///
-    /// # Safety
-    /// `node` must be a reduced dyad this parser built into its store.
-    unsafe fn immediate_value(
-        &mut self,
-        node: DyadPtr,
-        before: &[DyadPtr],
-    ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::numtype::NumType;
-        use crate::identities::read::{output_type, place_layout, read_kind, Dispatch, Read};
-        use crate::identities::{operand_of, Operand};
-        let types = self.types;
-        let kind = read_kind(types, node);
-        let place = types.is_storage(node);
-        if !matches!(kind, Read::Executable(_)) && !place {
-            return Ok(node);
-        }
-        if let Read::Executable(Dispatch::Call(f)) = kind {
-            if self.returns_type(f) {
-                return self.eval_type_call(node);
-            }
-        }
-        let given = output_type(types, node);
-        let (ty, nt) = match (operand_of(types, node), place_layout(types, given)) {
-            (Operand::Literal, _) => (types.i32_, NumType::I32),
-            (_, Some((Read::Scalar(nt), _))) => (given, nt),
-            _ => return Err(ParseError::ImmediateNotHeld),
-        };
-        self.drain()?;
-        let plan = self.take_made_since(before);
-        let depth = self.cx.open.len() - 1;
-        let bits =
-            self.run_held(depth, node, &plan, |p| p.run_on_pass(node).map_err(ParseError::Run))?;
-        Ok(self.rt.store.alloc_blob(ty, &bits.to_ne_bytes()[..nt.bytes()]))
     }
 
     /// The end of the program: the root scope's own run (DESIGN ›The scope's

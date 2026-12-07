@@ -427,6 +427,7 @@ impl ScopeStack {
         let found = match self.select_skipping(trie, name, false, Left::Nothing, dots, judged) {
             Err(
                 ResolveError::NothingOutward(_)
+                | ResolveError::OutOfScope(_)
                 | ResolveError::Unknown(_)
                 | ResolveError::Unbuilt(_),
             ) if include_fresh => {

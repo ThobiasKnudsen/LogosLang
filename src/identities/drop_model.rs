@@ -140,7 +140,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     });
 
     let move_ = keyword(cx, "move", meta::prec::ENDS, &["place"], |p, _id, tape| {
-        let (place, ended) = match p.place_operand_cell(tape)? {
+        let at = tape.at(1).map(|cell| cell.start);
+        let (place, ended) = match p.place_operand_cell(tape, true)? {
             Taken::Place(place, ended) => (place, ended),
             Taken::Value(_, at) | Taken::Hole(at) => {
                 return Err(p.fail_at(at, ParseError::MoveOfValue))
@@ -155,12 +156,14 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         // parameter's included, holds none.
         // A field or cell moves only what it owns: stand-in for #66.
         let name = ended.as_ref().filter(|e| e.is_name());
+        let block = p.own_block_field(place);
         // SAFETY: as above, and `name` holds the binding the resolver returned for it.
         let owner = unsafe {
             name.is_some_and(|e| p.name_holds(e.binding))
                 || p.is_owning_read(place)
                 || is_owning_place(types, place)
                 || is_held_entry(types, place)
+                || block.is_some()
         };
         if !owner && ends && name.is_some() {
             return Err(ParseError::MoveOfBorrow);
@@ -168,8 +171,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         if !owner && name.is_none() {
             return Err(ParseError::MoveOfUnownedPath);
         }
+        if let (Some(field), Some(at)) = (block, at) {
+            p.note_block_move(field, at);
+        }
         // SAFETY: as above.
-        let node = unsafe { build_move(p.store(), types, place) };
+        let node = unsafe { build_move(p.store(), types, place) }.map_err(ParseError::Run)?;
         tape.place(node);
         if let Some(ended) = ended {
             p.mark_dead(ended, node);
@@ -192,7 +198,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     let free_ =
         keyword(cx, "free", meta::prec::ONE_RANK, &["place", "pointee", "op"], |p, _id, tape| {
             let at = tape.at(1).map(|cell| cell.start);
-            let (place, ended) = match p.place_operand_cell(tape)? {
+            let (place, ended) = match p.place_operand_cell(tape, false)? {
                 Taken::Place(place, ended) => (place, ended),
                 Taken::Hole(at) => return Err(p.fail_at(at, ParseError::FreeOfHole)),
                 Taken::Value(value, at) => {
@@ -401,6 +407,7 @@ pub(super) fn build_alloc(
         Some(init) => {
             // SAFETY: as above.
             unsafe { crate::identities::copy_place(store, types, init) }
+                .map_err(ParseError::Run)?
                 .ok_or(ParseError::UnsupportedOperands)?
                 .0
         }
@@ -412,14 +419,14 @@ pub(super) fn build_alloc(
     // SAFETY: `init` is null or a reduced dyad of `pointee`'s type; `pointee` a type node.
     let init = unsafe {
         if !init.is_null() && super::copy::owns(types, pointee) {
-            super::copy::taken(store, types, init)
+            super::copy::taken(store, types, init).map_err(ParseError::Run)?
         } else {
             init
         }
     };
     // SAFETY: `count` is a reduced dyad and `pointee` a type node, both from the store.
     unsafe {
-        let pointee = super::gate::gated(store, types, gates, pointee);
+        let pointee = super::gate::gated(store, types, gates, pointee).map_err(ParseError::Run)?;
         let key = [super::read::output_type(types, count), pointee];
         super::mint::node(store, types, types.alloc_, &key, &[count, init])
     }
@@ -434,12 +441,12 @@ unsafe fn choose_alloc(
     store: &mut Store,
     types: &Core,
     key: &[DyadPtr],
-) -> Option<super::mint::Made> {
+) -> Result<Option<super::mint::Made>, RunError> {
     let &[_, pointee] = key else {
-        return None;
+        return Ok(None);
     };
-    let output_type = super::pointer::make_owning_pointer_type(store, types, pointee);
-    Some(super::mint::Made { output_type, op: types.ops.alloc_ })
+    let output_type = super::pointer::make_owning_pointer_type(store, types, pointee)?;
+    Ok(Some(super::mint::Made { output_type, op: types.ops.alloc_ }))
 }
 
 /// What `move`'s mint over the field type `key` gives back, that type, and runs;
@@ -447,11 +454,15 @@ unsafe fn choose_alloc(
 ///
 /// # Safety
 /// `key` must hold a type node from the store.
-unsafe fn choose_move(_: &mut Store, types: &Core, key: &[DyadPtr]) -> Option<super::mint::Made> {
+unsafe fn choose_move(
+    _: &mut Store,
+    types: &Core,
+    key: &[DyadPtr],
+) -> Result<Option<super::mint::Made>, RunError> {
     let &[t] = key else {
-        return None;
+        return Ok(None);
     };
-    Some(super::mint::Made { output_type: t, op: types.ops.move_ })
+    Ok(Some(super::mint::Made { output_type: t, op: types.ops.move_ }))
 }
 
 fn free_node(store: &mut Store, types: &Core, slots: [DyadPtr; 3]) -> DyadPtr {
@@ -562,7 +573,8 @@ unsafe fn owning_pointer(
     if meta::kind_of(ty) != Some(numtype::ADDR_TAG) || !meta::destructor_of(ty).is_null() {
         return Err(ParseError::OwnNeedsPointer);
     }
-    Ok(super::pointer::make_owning_pointer_type(store, types, numtype::gated_pointee_of(ty)))
+    super::pointer::make_owning_pointer_type(store, types, numtype::gated_pointee_of(ty))
+        .map_err(ParseError::Run)
 }
 
 /// The result type `-> own @T` gives its calls, the owning `@T` (›Three fail-closed ownership
@@ -585,14 +597,18 @@ pub(crate) unsafe fn own_result(
 ///
 /// # Safety
 /// `place` must be a reduced dyad from the store.
-pub(crate) unsafe fn build_move(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr {
+pub(crate) unsafe fn build_move(
+    store: &mut Store,
+    types: &Core,
+    place: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     let ty = super::read::output_type(types, place);
-    let moved = super::mint::node_of_any(store, types, types.move_, &[ty], &[place]);
-    if super::this::in_bytes(types, ty) {
+    let moved = super::mint::node_of_any(store, types, types.move_, &[ty], &[place])?;
+    Ok(if super::this::in_bytes(types, ty) {
         super::by_copy::build_out(store, types, moved)
     } else {
         moved
-    }
+    })
 }
 
 /// What `free` of the place runs: a name that holds its value (`holder`) or an entry of a
@@ -1734,7 +1750,7 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
 /// the same on every path that hands one on: an `if` whose arms make a value in one and borrow
 /// one in another is refused, since who owns it would show only when it runs. `None` where no
 /// path hands on a value with an end, as a copied number; a `return` hands on its operand.
-/// DESIGN ›`move` and `free` are static: the parse marks the name dead‹.
+/// ›`move` and `free` are static: the parse marks the name dead‹ [[R70]].
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -1761,6 +1777,74 @@ pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<b
         .map_or(t, |(value, _)| super::hole::type_in(value));
     Ok(has_end(types, t)
         .then(|| moves_out(types, node) && teardown_of_type(types, t) != Teardown::Nothing))
+}
+
+/// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a
+/// part of its line held for the run: its parse there gives that part's type, so what needs it
+/// waits for the run (›A type known only when the program runs still works; what needs it is
+/// parsed when its line runs‹ [[R377]]).
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn hands_on_held(types: &Core, node: DyadPtr) -> bool {
+    if node.is_null() {
+        return false;
+    }
+    let d = types.through(node);
+    if dyad::ty(d) == types.waiting.line {
+        return true;
+    }
+    if dyad::ty(d) == types.return_ {
+        return hands_on_held(types, *(dyad::value(d) as *const DyadPtr));
+    }
+    handed_operands(types, d).is_some_and(|ops| ops.into_iter().any(|o| hands_on_held(types, o)))
+}
+
+/// Whether the paths that hand on the value `node` gives, one making its value and another
+/// borrowing one, disagree only over a value of a type known only when the program runs: a part
+/// of its line held for the run, which makes the node it gives where a reader lands it in a
+/// `dyad`, or a `dyad` that stands for a node of such a type. Whether they agree is then known
+/// only when that type is (›A type known only when the program runs still works; what needs it is
+/// parsed when its line runs‹ [[R377]]). An arm that leaves gives no value there.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn ends_differ_at_run(types: &Core, node: DyadPtr) -> bool {
+    /// `node`'s ends as [`handed_ends`] reads them, but a value of a type known only at run ends
+    /// nothing where `known_now`, and a held part is made where not.
+    unsafe fn ends(
+        types: &Core,
+        node: DyadPtr,
+        known_now: bool,
+    ) -> Result<Option<bool>, ParseError> {
+        let d = types.through(node);
+        if dyad::ty(d) == types.return_ {
+            return Ok(None);
+        }
+        if let Some(mut operands) = handed_operands(types, d) {
+            // A block's last line held for the run gives no value until a reader lands it.
+            if dyad::ty(d) == types.scope {
+                let landed = super::waiting::last_line(types, d).filter(|l| {
+                    dyad::ty(types.through(*l)) == types.waiting.line && !operands.contains(l)
+                });
+                operands.extend(landed);
+            }
+            let mut ends_alike = None;
+            for operand in operands {
+                ends_alike = arms_end_alike(ends_alike, ends(types, operand, known_now)?)?;
+            }
+            return Ok(ends_alike);
+        }
+        let held = dyad::ty(d) == types.waiting.line;
+        if known_now && (held || super::dyad_place::known_only_at_run(types, node)) {
+            return Ok(None);
+        }
+        if held {
+            return Ok(Some(true));
+        }
+        handed_ends(types, node)
+    }
+    ends(types, node, true).is_ok() && ends(types, node, false).is_err()
 }
 
 /// Whether a value of type `t` has an end beyond its bytes, as [`teardown_of_type`] reads the
@@ -2900,7 +2984,7 @@ mod tests {
         // Held by the call, or by the line where the callee holds nothing: freed once either way.
         for (tail, want) in [
             ("k(try p(), g() + 1)", 8),
-            ("k3(try p(), h(), immediate h())", 7),
+            ("k3(try p(), h(), ( s := static h(), s ))", 7),
             ("x := k(try p(), g() + 1), x", 8),
             ("x := ( free (h()), k(try p(), g() + 1) ), x", 8),
             ("q := fn () -> i32! ( k(try p(), g() + 1) ), (try q()) + (try q())", 16),
@@ -2944,11 +3028,11 @@ mod tests {
         assert_eq!(run(&format!("{forgetful}b := bag (), 1")), (1, 1));
     }
 
-    /// A value laid out as an array's, whose `ptr` writes its elements, as an `array i32`'s
-    /// does not, so `append` runs on it; `rows (…)` makes one as `array i32 […]` does.
+    /// A value laid out as a `vec`'s, whose elements are read only, so `append` writes only the
+    /// cell past them; `rows (…)` makes one as `vec i32 […]` does.
     const ROW: &str = "row := type ( \
             element_type := pub static type i32, \
-            ptr := pub mut own @ mut element_type ?, \
+            ptr := pub mut own @element_type ?, \
             size := pub mut u64 0, \
             capacity := pub mut u64 0, \
             free := static pub fn () -> void ( for i in 0..size ( free (ptr + i)@ ), free ptr ), \
@@ -2958,7 +3042,7 @@ mod tests {
                     room := if capacity == 0 ( u64 4 ) else ( capacity * 2 ), \
                     p := (alloc room of mut element_type ?).value, \
                     w := p + 0, \
-                    for i in 0..size ( (w + i)@ = (ptr + i)@ ), \
+                    for i in 0..size ( (w + i)@ = move (ptr + i)@ ), \
                     ptr = move p, \
                     capacity = room \
                 ), \
@@ -3015,6 +3099,200 @@ mod tests {
         ] {
             assert_eq!(run(&format!("{ROW}{tail}")), (want, 0), "{tail}");
         }
+    }
+
+    #[test]
+    fn append_moves_elements_that_fill_free_so_each_is_freed_once() {
+        // Each `cell` owns a block holding its `k`, which its `free` ends through a name, so the
+        // log sees it; the copy `append` takes of `c` holds a block of its own.
+        let cells = "cell := type ( held := pub mut own @ mut i32 ?, \
+                     free := static pub fn () -> void ( p := move held, free p ) ), ";
+        let row = ROW
+            .replace("element_type := pub static type i32", "element_type := pub static type cell");
+        let summed = "f := fn (n := i32 ?) -> i32 ( v := mut row ?, for k in 0..n ( \
+                      c := mut cell ?, c.held = (alloc 1 of mut i32 k).value, v.append(c) ), \
+                      s := mut i32 0, for i in 0..v.size ( s = s + v.at(i).held@ ), s ), ";
+        // 6 grows the block twice, moving 4 cells, then 4 again with the 2 after them.
+        for (n, want) in [(6, 15), (4, 6), (0, 0)] {
+            let src = format!("{cells}{row}{summed}f({n})");
+            assert_eq!(run(&src), (want, 0), "{src}");
+            let mut freed = free_log();
+            freed.sort_unstable();
+            let each_twice: Vec<i64> = (0..n).flat_map(|k| [k, k]).collect();
+            assert_eq!(freed, each_twice, "each `c` and each element freed once: {src}");
+        }
+    }
+
+    #[test]
+    fn a_move_out_of_a_type_s_own_block_is_followed_by_a_write_that_gives_the_block_up() {
+        let boxed = |take: &str| {
+            format!(
+                "box := type ( ptr := pub mut own @ mut i32 ?, \
+                 free := static pub fn () -> void ( free ptr ), take := pub static fn () -> i32 ( {take} ) ), "
+            )
+        };
+        let fresh = "ptr = (alloc 1 of mut i32 0).value";
+        for take in [
+            "move ptr@".to_string(),
+            format!("x := move ptr@, if true ( {fresh} ), x"),
+            format!("x := mut i32 0, if true ( x = move ptr@ ), if true ( {fresh} ), x"),
+        ] {
+            assert_eq!(
+                parse_err(&format!("{}0", boxed(&take))),
+                ParseError::BlockKeptAfterMove(Box::new("ptr".into())),
+                "{take}"
+            );
+        }
+        let filled = "b := mut box ?, b.ptr = (alloc 1 of mut i32 7).value, ";
+        for take in [
+            format!("x := move ptr@, {fresh}, x"),
+            format!("x := mut i32 0, if true ( x = move ptr@ ), {fresh}, x"),
+        ] {
+            assert_eq!(run(&format!("{}{filled}b.take() * 10 + b.ptr@", boxed(&take))), (70, 0));
+        }
+        // Outside a type's own code a cell still moves only what it owns, and a `free` of a cell
+        // reached through the value a `static` function is about is still refused.
+        assert_eq!(
+            parse_err("p := (alloc 2 of mut i32 5).value, x := move (p + 1)@, x"),
+            ParseError::MoveOfUnownedPath
+        );
+        assert_eq!(
+            parse_err(
+                "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( n = 0 ) ), \
+                 holder := type ( ptr := pub mut own @ mut bag ?, \
+                 drop1 := pub static fn () -> void ( free ptr@ ) ), 0"
+            ),
+            ParseError::EndThroughBorrow
+        );
+    }
+
+    /// A `return`, a raise or a `try` that can leave a type's own code between a move out of its
+    /// block and the write that gives the block up is refused, written after the move or earlier
+    /// in a loop around it, and so is the move in a `defer`, which runs after the write: on such a
+    /// path the block is kept, which the type's code moves out of only to give up whole.
+    #[test]
+    fn leaving_a_type_s_own_code_before_its_block_is_given_up_is_refused() {
+        let boxed = |out: &str, take: &str| {
+            format!(
+                "error.empty := «nothing to take», \
+                 box := type ( ptr := pub mut own @ mut i32 ?, \
+                 free := static pub fn () -> void ( free ptr ), \
+                 take := pub static fn () -> {out} ( {take} ) ), "
+            )
+        };
+        let fresh = "ptr = (alloc 1 of mut i32 0).value";
+        let after: fn(Box<String>) -> ParseError = ParseError::ExitKeepsBlock;
+        let looped: fn(Box<String>) -> ParseError = ParseError::LoopExitKeepsBlock;
+        let deferred: fn(Box<String>) -> ParseError = ParseError::BlockMoveInDefer;
+        for (out, take, refused) in [
+            ("i32", format!("x := move ptr@, if true ( return x ), {fresh}, x"), after),
+            (
+                "i32!",
+                format!("x := move ptr@, if x == 0 ( error.empty «empty» ), {fresh}, x"),
+                after,
+            ),
+            (
+                "i32!",
+                format!(
+                    "f := fn () -> i32! ( i32 1 ), x := move ptr@, y := try f(), {fresh}, x + y"
+                ),
+                after,
+            ),
+            (
+                "i32",
+                format!(
+                    "x := mut i32 0, for i in 0..2 ( if i == 1 ( return x ), x = move ptr@ ), \
+                     {fresh}, x"
+                ),
+                looped,
+            ),
+            (
+                "i32",
+                format!(
+                    "x := mut i32 0, i := mut i32 0, \
+                     while i < 2 ( if i == 1 ( return x ), x = move ptr@, i = i + 1 ), {fresh}, x"
+                ),
+                looped,
+            ),
+            (
+                "i32",
+                format!(
+                    "x := mut i32 0, \
+                     for i in 0..2 ( if i == 1 ( return x ), for j in 0..1 ( x = move ptr@ ) ), \
+                     {fresh}, x"
+                ),
+                looped,
+            ),
+            ("i32", format!("defer ( x := move ptr@, print «{{x}}» ), {fresh}, 0"), deferred),
+            (
+                "i32",
+                format!("if true ( defer ( x := move ptr@, print «{{x}}» ), 0 ), {fresh}, 0"),
+                deferred,
+            ),
+        ] {
+            let refused = refused(Box::new("ptr".into()));
+            assert_eq!(parse_err(&format!("{}0", boxed(out, &take))), refused, "{take}");
+        }
+        // Leaving after the block is given up, on this pass or the next, or from a function
+        // written inside, is not.
+        let filled = "b := mut box ?, b.ptr = (alloc 1 of mut i32 7).value, ";
+        for take in [
+            format!("x := move ptr@, {fresh}, if true ( return x ), x"),
+            format!("x := move ptr@, g := fn () -> i32 ( return 1 ), {fresh}, x + g() - 1"),
+            format!(
+                "x := mut i32 0, for i in 0..2 ( if i == 1 ( return x ), x = move ptr@, {fresh} ), x"
+            ),
+        ] {
+            let src = format!("{}{filled}b.take() * 10 + b.ptr@", boxed("i32", &take));
+            assert_eq!(run(&src), (70, 0), "{take}");
+        }
+        // A `defer` that gives the block up itself runs after the tail is read, here from 7 to 8.
+        let take = "defer ( y := move ptr@, ptr = (alloc 1 of mut i32 (y + 1)).value ), ptr@";
+        let src = format!("{}{filled}b.take() * 10 + b.ptr@", boxed("i32", take));
+        assert_eq!(run(&src), (78, 0), "{take}");
+        // A type written in a `defer` checks its own functions' moves as anywhere else.
+        let written = boxed("i32", &format!("x := move ptr@, {fresh}, x"));
+        let typed = format!("defer ( {} ), 1", written.trim_end_matches(", "));
+        assert_eq!(run(&typed), (1, 0));
+    }
+
+    /// A `dyad` cell holds a node and owns nothing, so what moves out of it is that node, which
+    /// another cell takes: `append` over `dyad` elements is read.
+    #[test]
+    fn a_dyad_cell_takes_the_node_moved_out_of_another() {
+        let nodes = ROW
+            .replace("element_type := pub static type i32", "element_type := pub static type dyad");
+        assert_eq!(run(&format!("{nodes}0")), (0, 0));
+        // A value made where it is moved still has an end, which a cell does not take.
+        assert_eq!(
+            parse_err("p := (alloc 2 of mut dyad ?).value, d := dyad (i32 5), p@ = move d, 0"),
+            ParseError::DyadTakesNode
+        );
+    }
+
+    #[test]
+    fn only_the_cell_past_size_is_written_without_mut_and_only_by_the_type_s_own_code() {
+        let with = |put: &str| ROW.replace("(ptr + size)@ = x", put);
+        // `append`'s own write runs on read-only elements; `row`'s test above runs it.
+        assert_eq!(run(&format!("{ROW}v := mut rows (1, 2), v.append(i32 3), v.at(2)")), (3, 0));
+        for put in [
+            "(ptr + 0)@ = x",
+            "(ptr + capacity)@ = x",
+            "(ptr + 1 + size)@ = x",
+            "(ptr + (size + 0))@ = x",
+            "(ptr - size)@ = x",
+        ] {
+            assert_eq!(
+                parse_err(&format!("{}0", with(put))),
+                ParseError::PointeeNotMutable,
+                "{put}"
+            );
+        }
+        // Outside the type's own code the same cell is refused.
+        assert_eq!(
+            parse_err(&format!("{ROW}v := mut rows (1, 2), (v.ptr + v.size)@ = i32 3, 0")),
+            ParseError::PointeeNotMutable
+        );
     }
 
     /// A plain record whose type fills `free`, kept behind its pointer, with a field of a node
@@ -3126,10 +3404,10 @@ mod tests {
         use crate::identities::pointer::{make_owning_pointer_type, make_pointer_type};
         // SAFETY: `i32_` and `i64_` are type nodes `Core::build` minted.
         unsafe {
-            let own = make_owning_pointer_type(&mut store, &core, i32_);
-            let again = make_owning_pointer_type(&mut store, &core, i32_);
-            let wide = make_owning_pointer_type(&mut store, &core, i64_);
-            let borrow = make_pointer_type(&mut store, &core, i32_);
+            let own = make_owning_pointer_type(&mut store, &core, i32_).expect("minted");
+            let again = make_owning_pointer_type(&mut store, &core, i32_).expect("minted");
+            let wide = make_owning_pointer_type(&mut store, &core, i64_).expect("minted");
+            let borrow = make_pointer_type(&mut store, &core, i32_).expect("minted");
             assert_eq!(own, again, "two `own @i32` are one type");
             assert_ne!(own, wide, "`own @i64` is another");
             assert_ne!(own, borrow, "`@i32` is another");

@@ -89,7 +89,8 @@ impl<'a> Parser<'a> {
 
     /// A write into a place a path reaches from a dereference, `p@ = …` or `p@.f.g = …`, is
     /// granted by what the pointer points at, as each field after it grants its own step
-    /// (›An access along a path needs every gate on the path to grant it‹ [[R122]]).
+    /// (›An access along a path needs every gate on the path to grant it‹ [[R122]]), but for the
+    /// first write of the cell past a type's last element ([`Self::is_slot_past_size`]).
     ///
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
@@ -101,7 +102,8 @@ impl<'a> Parser<'a> {
             if dyad::ty(at) == types.deref_ {
                 let into_result = crate::identities::union::member_of_place(types, at)
                     .is_some_and(|place| self.is_result_place(place));
-                if into_result || pointer::writes_through(types, at) {
+                let first_write = at == node && self.is_slot_past_size(at);
+                if into_result || first_write || pointer::writes_through(types, at) {
                     return Ok(());
                 }
                 return Err(ParseError::PointeeNotMutable);
@@ -262,13 +264,20 @@ impl<'a> Parser<'a> {
         if !crate::identities::this::is_field_read(self.types, target) {
             return;
         }
+        let own_field = crate::identities::this::field_step(self.types, target);
         // A field reached through another, `p.x`, lies in the value too.
         let mut this = target;
         while let Some((into, _)) = crate::identities::this::field_step(self.types, this) {
             this = into;
         }
+        let here = self.cx.scopes.current();
         if let Some(def) = self.cx.definitions.last_mut() {
             def.wrote_receiver |= !def.in_parse && !this.is_null() && this == def.this_param;
+            // Writing the field frees the block moved out of, where the move's scopes still stand.
+            if let Some((_, field)) = own_field.filter(|&(into, _)| into == def.this_param) {
+                def.moved_out
+                    .retain(|(f, _, open)| *f != field || !here.is_some_and(|s| open.contains(&s)));
+            }
         }
     }
 
@@ -1273,9 +1282,10 @@ impl<'a> Parser<'a> {
     /// The gates of the value the name `binding` took, written before it, are the gates of the
     /// name's type (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹
     /// [[R381]]).
-    pub(super) fn gate_name(&mut self, binding: DyadPtr, gates: Gates) {
+    pub(super) fn gate_name(&mut self, binding: DyadPtr, gates: Gates) -> Result<(), ParseError> {
         // SAFETY: `binding` is a binding dyad from the store.
         unsafe { crate::identities::gate::add_to_name(self.rt.store, self.types, binding, gates) }
+            .map_err(ParseError::Run)
     }
 
     /// Whether the cell at the center is the first of the value being read, only gate words
@@ -1536,7 +1546,7 @@ impl<'a> Parser<'a> {
         if !cell.hole && !member && fallible() {
             self.note_fallible_name(binding, at);
         }
-        self.gate_name(binding, gates);
+        self.gate_name(binding, gates)?;
         // A place whose type its line gives when it runs keeps that type, which a write converts
         // into ([`Self::land_in_run_type`]); one laid out then holds no value until a write fills
         // it, as one declared `T ?` does.
@@ -1571,7 +1581,8 @@ impl<'a> Parser<'a> {
         let Some((place, own)) = place else { return Ok(cell) };
         // SAFETY: `place` is a node just built.
         let place = unsafe {
-            let gates = gate::union(self.rt.store, self.types, written, own);
+            let gates = gate::union(self.rt.store, self.types, written, own)
+                .map_err(|e| self.fail_at(cell.start, ParseError::Run(e)))?;
             gate::give(self.rt.store, self.types, gates, place, false)
         }
         .map_err(|e| self.fail_at(cell.start, e))?;
@@ -1645,7 +1656,8 @@ impl<'a> Parser<'a> {
         };
         let held = match known {
             // SAFETY: `t` is a type node.
-            Some(t) => unsafe { crate::identities::gate::gated(self.rt.store, types, gates, t) },
+            Some(t) => unsafe { crate::identities::gate::gated(self.rt.store, types, gates, t) }
+                .map_err(ParseError::Run)?,
             None if gates.is_none() => landed,
             None => return Err(self.fail_at(operand.start, ParseError::TypeKnownOnlyAtRun)),
         };
@@ -1691,6 +1703,7 @@ impl<'a> Parser<'a> {
             crate::identities::waiting::lands_in(self.types, value, self.types.dyad_);
             crate::identities::read::value_type(self.types, value)?;
             crate::identities::copy::taken(self.rt.store, self.types, value)
+                .map_err(ParseError::Run)?
         };
         // A bare name as the value is its binding (a use); the declaration inspects
         // the dyad behind it and keeps `value` as what the initializer stores.
@@ -1798,7 +1811,8 @@ impl<'a> Parser<'a> {
                     self.rt.store,
                     self.types,
                     crate::identities::numtype::gated_pointee_of(ty),
-                );
+                )
+                .map_err(ParseError::Run)?;
                 // A pointer is 8 bytes (U64-wide), whatever it points at.
                 let place = self.place_for(binding, owning_ty, 8);
                 let init = crate::identities::build_init(self.rt.store, self.types, place, value)?;
@@ -1807,6 +1821,7 @@ impl<'a> Parser<'a> {
                 init
             } else if let Some((ty_node, width)) =
                 crate::identities::copy_place(self.rt.store, self.types, value)
+                    .map_err(ParseError::Run)?
             {
                 // A run-time value is a copy (DESIGN ›`:=` decides nothing about copy or
                 // reference; the type's reading rule does‹): fresh per-call storage of its type,
@@ -1876,6 +1891,9 @@ impl<'a> Parser<'a> {
         } else {
             self.as_operand(operand)?
         };
+        // A line held for the run gives a `dyad` here, whether or not a bracket holds `v`.
+        // SAFETY: `value` is a reduced dyad just parsed.
+        unsafe { crate::identities::waiting::lands_in(types, value, types.dyad_) };
         if operand.type_value {
             tape.remove(1);
             tape.place_as_value(value);
@@ -1898,8 +1916,15 @@ impl<'a> Parser<'a> {
             tape.place(crate::identities::dyad_place::build_copy(self.rt.store, types, value));
             return Ok(Constructed::Placed);
         }
-        // The node is made of the type of the node a `dyad` gives.
-        let value = self.read_for_its_type(tape, 1, value)?;
+        // The node is made of the type of the node a `dyad` gives, so where that is known only at
+        // run, it is read through wherever the line is parsed: in a body the line waits, and where
+        // the pass runs it, it runs first.
+        // SAFETY: `value` is a reduced dyad from the store.
+        let value = if unsafe { crate::identities::dyad_place::known_only_at_run(types, value) } {
+            self.read_through_value(tape, 1, value)?
+        } else {
+            value
+        };
         // SAFETY: `value` is a reduced dyad from the store.
         let (node, gates) = unsafe {
             let gates = gate::value_parts(value).map_or(Gates::NONE, |(_, g)| g);

@@ -38,7 +38,11 @@ pub(super) struct Kept {
 /// against the scopes open where it is written, the part before `cut` parsed there, what a
 /// bare field or call there needs to reach the value its body is about: the type
 /// definitions open there and a `run` body's fields, and whether the line is the `T ?` a `:=`
-/// declares its name with, which lays out a new node of `T`.
+/// declares its name with, which lays out a new node of `T`. With them, each identity whose record
+/// was written after the line was held, first by the first write, beside a node of that record as
+/// it stood where the line was held, or null where it had none, which its parse dispatches by.
+/// Last, why a value the line gives there is refused, where a scope a value passing out of it
+/// reaches gives none.
 #[derive(Default)]
 pub(crate) struct HeldLine {
     cells: ParsingTape,
@@ -47,6 +51,15 @@ pub(crate) struct HeldLine {
     definitions: Vec<OpenType>,
     run_fields: Option<(DyadPtr, Vec<DyadPtr>, DyadPtr)>,
     lays_out: bool,
+    as_held: Vec<(DyadPtr, DyadPtr)>,
+    refused: Option<String>,
+}
+
+impl HeldLine {
+    /// Why a value the line gives is refused where it stands, as the parse words it.
+    pub(crate) fn value_refused(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
 }
 
 /// The parse where the outermost constructor on a segment's tape in a body starts
@@ -101,13 +114,16 @@ impl Carry for Kept {
 
 impl Carry for HeldLine {
     fn carry(&self, out: &mut Out) {
-        let HeldLine { cells, cut, kept, definitions, run_fields, lays_out } = self;
+        let HeldLine { cells, cut, kept, definitions, run_fields, lays_out, as_held, refused } =
+            self;
         cells.carry(out);
         cut.carry(out);
         kept.carry(out);
         definitions.carry(out);
         run_fields.carry(out);
         lays_out.carry(out);
+        as_held.carry(out);
+        refused.carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
@@ -116,7 +132,18 @@ impl Carry for HeldLine {
         let kept = Carry::uncarry(inp);
         let definitions = Carry::uncarry(inp);
         let run_fields = Carry::uncarry(inp);
-        HeldLine { cells, cut, kept, definitions, run_fields, lays_out: Carry::uncarry(inp) }
+        let lays_out = Carry::uncarry(inp);
+        let as_held = Carry::uncarry(inp);
+        HeldLine {
+            cells,
+            cut,
+            kept,
+            definitions,
+            run_fields,
+            lays_out,
+            as_held,
+            refused: Carry::uncarry(inp),
+        }
     }
 }
 
@@ -458,7 +485,7 @@ impl<'a> Parser<'a> {
             return Err(ParseError::WaitsForRun(None));
         }
         let cells = tape.iter().map(|(_, c)| *c).collect();
-        self.hold_segment(tape, cells, end, None)?;
+        self.hold_segment(tape, (cells, 0), end, None)?;
         Ok(true)
     }
 
@@ -486,8 +513,17 @@ impl<'a> Parser<'a> {
             return Err(ParseError::WaitsForRun(None));
         }
         let kept = tape.iter().map(|(_, c)| *c).collect();
-        self.hold_segment(tape, kept, cell.start, None)?;
+        self.hold_segment(tape, (kept, 0), cell.start, None)?;
         Ok(true)
+    }
+
+    /// Whether the text a hold of `tape`'s segment would take ends where the parse already knows:
+    /// a plain segment's at its `,`, closer or the end of the text, and one that stops where a
+    /// right side's read stops, a condition before its body, once it is lexed there (›A type known
+    /// only when the program runs still works; what needs it is parsed when its line runs‹
+    /// [[R377]]).
+    fn end_known(tape: &ParsingTape) -> bool {
+        tape.segment.plain || (tape.sealed && tape.segment.ends_at.is_some())
     }
 
     /// The parse where the outermost constructor on `tape`, at its center, starts, the brackets it
@@ -495,7 +531,7 @@ impl<'a> Parser<'a> {
     /// tape. The tape keeps a checkpoint there, which the caller forgets once the constructor is
     /// built.
     pub(super) fn ctor_start(&self, tape: &mut ParsingTape) -> Option<CtorStart> {
-        if !self.waits_here() || !tape.segment.plain || tape.segment.part {
+        if !self.waits_here() || !Self::end_known(tape) || tape.segment.part {
             return None;
         }
         let own = tape.mark()?;
@@ -619,6 +655,7 @@ impl<'a> Parser<'a> {
             tape.forget_checkpoint();
             return Err(ParseError::WaitsForRun(place));
         }
+        let reached = tape.reached();
         tape.back_to_checkpoint();
         let mut kept = tape.cells();
         let own = tape.iter().position(|(n, _)| n == before.own).expect("its cell stood then");
@@ -636,17 +673,18 @@ impl<'a> Parser<'a> {
             kept.retain(|c| c.end() <= place.start || c.start >= place.end());
             kept.insert(at.min(kept.len()), *place);
         } else {
-            // A `dyad` name, a bracket not built yet, or a group whose line waits, that ends what
-            // was kept is read again from the held text where the line runs, so it is read as one
-            // lexed there is: the parse of the node it holds then included, what its line runs
-            // before a bracket run first, and the gates a group's line gives.
+            // A `dyad` name, a bracket not built yet, or a part held for the run, a group's line
+            // or a part of this segment held alone, that ends what was kept is read again from the
+            // held text where the line runs, so it is read as one lexed there is: the parse of the
+            // node it holds then included, what its line runs before a bracket run first, and the
+            // gates a group's line gives.
             let types = self.types;
             // SAFETY: a lexed cell's identity, and a built cell's node, are dyads from the store.
             let read_again = |c: &Cell| unsafe {
                 if c.held.is_some() {
                     true
                 } else if c.constructed {
-                    c.bracket && crate::dyad::ty(c.value(types)) == types.waiting.line
+                    crate::dyad::ty(c.value(types)) == types.waiting.line
                 } else {
                     crate::identities::read::read_kind(types, c.identity(types))
                         == crate::identities::read::Read::Container(types.dyad_)
@@ -657,7 +695,24 @@ impl<'a> Parser<'a> {
                 kept.pop();
             }
         }
-        self.hold_segment(tape, kept, cut, place.map(|p| *p))
+        let left = &kept[..own.min(kept.len())];
+        let stay = self.built_after(left, tape.cell_of(before.own), reached);
+        self.hold_segment(tape, (kept, stay), cut, place.map(|p| *p))
+    }
+
+    /// How many of `before`, the cells kept before `own`, the constructor that waits, stand
+    /// through the last word not built yet that is built after `own`, as a `return` before what it
+    /// returns: such a word is built over what waits, and waits in its turn where it needs its
+    /// type. A cell from `reached` on, where the first cell `own`'s build reached starts, is one
+    /// `own` takes, whatever its rank, as `x is mut` asks `x` from `mut`, and waits with it.
+    fn built_after(&self, before: &[Cell], own: &Cell, reached: usize) -> usize {
+        use crate::identities::meta::prec::INERT;
+        let rank = self.precedence_of_cell(self.cell_identity(own));
+        let later = |c: &Cell| {
+            let r = self.precedence_of_cell(self.cell_identity(c));
+            c.start < reached && !c.constructed && INERT < r && r < rank
+        };
+        before.iter().rposition(later).map_or(0, |k| k + 1)
     }
 
     /// The segment on `tape`, held for the run from `cut` (›A `dyad ?` place is transparent: a
@@ -665,18 +720,37 @@ impl<'a> Parser<'a> {
     /// and built before the cut, which runs when it runs, and the rest of its text, to its
     /// boundary, is parsed then. What its line noted since the segment began goes with it. A
     /// segment that is a whole line of its scope gives what that line gives; any other gives a
-    /// `dyad`, as a `-> dyad` call does. The tape is left holding the held node alone.
+    /// `dyad`, as a `-> dyad` call does. The tape is left holding the held node alone, but for
+    /// the first `stay` of `kept`, words built after what waits: where the line has noted nothing,
+    /// they stay on the tape and are built here over the rest, held as a value, a `dyad`, since
+    /// only the part that needs the type waits (›A type known only when the program runs still
+    /// works; what needs it is parsed when its line runs‹ [[R377]]).
     fn hold_segment(
         &mut self,
         tape: &mut ParsingTape,
-        kept: Vec<Cell>,
+        (kept, stay): (Vec<Cell>, usize),
         cut: usize,
         place: Option<Cell>,
     ) -> Result<(), ParseError> {
         let types = self.types;
         let (from, mark) = tape.segment.from.expect("a segment notes where it began");
-        let (boundary, hole) = self.segment_end(tape.segment.last_lexed.unwrap_or(from))?;
+        let (boundary, hole) = match tape.segment.ends_at.filter(|_| !tape.segment.plain) {
+            Some(end) => (end, false),
+            None => self.segment_end(tape.segment.last_lexed.unwrap_or(from))?,
+        };
         let end = from + self.cx.source[from..boundary].trim_end().len();
+        let noted = self.cx.open.last().is_some_and(|o| o.line_notes_mark() != mark);
+        let alone = stay > 0 && place.is_none() && !noted;
+        let (from, kept) = match alone {
+            true => {
+                // A built cell starts at its own word, not where its text does, so the part held
+                // alone starts after the last word that stays.
+                self.cx.pos = kept[stay - 1].end();
+                self.skip_whitespace();
+                (self.cx.pos, kept[stay..].to_vec())
+            }
+            false => (from, kept),
+        };
         self.cx.pos = cut;
         self.refuse_held_words(end, 0)?;
         let open = self.cx.open.last_mut().expect("a segment is read in an open scope");
@@ -684,7 +758,7 @@ impl<'a> Parser<'a> {
         open.runs.retain(|&s| !(from..end).contains(&s));
         let gates = crate::identities::gate::Gates::NONE;
         let (mut start, mut cut, mut kept, mut gates) = (from, cut, kept, gates);
-        let value = !tape.segment.line;
+        let value = alone || !tape.segment.line;
         if value {
             // The gate words that open a value are not held: they gate the held value where it is
             // written, as a gate word gives what it reads.
@@ -694,14 +768,14 @@ impl<'a> Parser<'a> {
                 // SAFETY: `gate` is a gate word.
                 let joined =
                     unsafe { crate::identities::gate::joined(self.rt.store, types, gates, gate) };
+                let joined = joined.map_err(ParseError::Run)?;
                 gates = joined.ok_or_else(|| self.fail_at(from, ParseError::DoubleGate))?;
             }
             kept.retain(|c| c.start >= after);
             (start, cut) = (after, cut.max(after));
         }
         // What was lexed and not built is built when the line runs: a name in it is read here as
-        // a use of it, and it holds no word the run cannot check where it is written
-        // (stand-in for #281).
+        // a use of it, and it holds no word the run cannot check where it is written.
         for cell in kept.iter().filter(|c| !c.constructed) {
             if cell.is_fresh(types) {
                 self.as_operand(*cell)?;
@@ -722,7 +796,7 @@ impl<'a> Parser<'a> {
             held.set_node(gated.map_err(|e| self.fail_at(from, e))?);
         }
         (held.start, held.len) = (from, end - from);
-        tape.hold_whole(held);
+        tape.hold_from(if alone { from } else { 0 }, held);
         tape.segment.held_to = Some(boundary);
         self.cx.pos = boundary;
         Ok(())
@@ -762,7 +836,8 @@ impl<'a> Parser<'a> {
 
     /// The part of a segment left to the run, from the cursor to `end` at the top (`depth` 0) or
     /// to its closer inside a bracket, refused where it returns or ends a name, or declares one
-    /// at its top, which a part parsed only when it runs cannot do yet: stand-in for #281. A
+    /// at its top, which a part parsed only when it runs cannot do (›A type known only when the
+    /// program runs still works; what needs it is parsed when its line runs‹ [[R377]]). A
     /// bracket's own lines declare in the bracket's scope, which ends with it. A `fn` or `type`
     /// body is read where it is built, so the rest of its level is not looked at.
     fn refuse_held_words(&mut self, end: usize, depth: usize) -> Result<(), ParseError> {
@@ -802,8 +877,8 @@ impl<'a> Parser<'a> {
                 let declares = depth == 0 && id == types.declare_;
                 if !skipping && (declares || refused.contains(&id)) {
                     self.cx.pos = at;
-                    let word = self.cx.source[at..at + r.matched].to_string();
-                    return Err(ParseError::WaitingLineHolds(Box::new(word)));
+                    let word = Box::new(self.cx.source[at..at + r.matched].to_string());
+                    return Err(ParseError::WaitingLineHolds { word, declares });
                 }
             }
             prev = Some(id);
@@ -876,6 +951,8 @@ impl<'a> Parser<'a> {
             definitions: self.cx.definitions.clone(),
             run_fields: self.cx.run_fields.clone(),
             lays_out,
+            as_held: self.held_view().to_vec(),
+            refused: self.value_refused_here(),
         };
         let line = self.rt.store.keep_line(line);
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
@@ -1259,10 +1336,11 @@ impl<'a> Parser<'a> {
         // no capture and a name declared in the line is laid out in the program frame.
         let depth = open_fns.len();
         let frames = open_fns.iter().map(|&f| OpenFn::reopened(f)).collect();
-        let cx = Context {
+        let mut cx = Context {
             pos: line.cut,
             frames,
             held_depth: depth,
+            held_line: line,
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
             kept: Some(line.kept.clone()),
             definitions: line.definitions.clone(),
@@ -1271,6 +1349,7 @@ impl<'a> Parser<'a> {
             origin,
             ..Context::nested(&self.cx, text, nested)
         };
+        cx.held_open = into.is_null().then_some(cx.open.len());
         let lays_out = line.lays_out;
         let g = self.enter(cx);
         // A type with nothing after it is the place `T ?` makes of it.
@@ -1301,5 +1380,55 @@ impl<'a> Parser<'a> {
                 &crate::report::parse_message(&e),
             )))
         })
+    }
+
+    /// The identities written since the held line being parsed was held, each beside its record
+    /// as it stood there; empty outside a held line.
+    fn held_view(&self) -> &[(DyadPtr, DyadPtr)] {
+        // SAFETY: a held line lives as long as the store, and nothing writes one while it is
+        // parsed (`Self::keep_as_held`).
+        unsafe { self.cx.held_line.as_ref() }.map_or(&[], |line| &line.as_held)
+    }
+
+    /// What the dispatch reads `id`'s slots from: in a held line, its record as it stood where
+    /// the line was held, null where it had none, since the line is parsed as the pass parsed it
+    /// there (›A type known only when the program runs still works; what needs it is parsed when
+    /// its line runs‹ [[R377]]); `id` itself otherwise.
+    pub(super) fn as_held(&self, id: DyadPtr) -> DyadPtr {
+        let view = self.held_view();
+        view.iter().find(|&&(written, _)| written == id).map_or(id, |&(_, was)| was)
+    }
+
+    /// Each line held from the count `from` on that does not keep `ids` yet keeps them as `was`
+    /// makes them: their records as they stood where it was held, which change now. A line whose
+    /// parse is under way keeps nothing, since a write its own parse makes counts as made. `was`
+    /// runs only where a line keeps what it makes.
+    pub(crate) fn keep_as_held(
+        &mut self,
+        from: usize,
+        ids: &[DyadPtr],
+        was: impl FnOnce(&mut Store) -> DyadPtr,
+    ) {
+        let mut lines = self.rt.store.lines_held_from(from);
+        if lines.is_empty() {
+            return;
+        }
+        let parsing: Vec<*const HeldLine> =
+            std::iter::once(&self.cx).chain(&self.outer).map(|cx| cx.held_line).collect();
+        lines.retain(|&line| !parsing.contains(&line.cast_const()));
+        let unkept = |line: *mut HeldLine, id: &DyadPtr| {
+            // SAFETY: a held line lives as long as the store, and this one is not being parsed.
+            unsafe { (*line).as_held.iter().all(|(kept, _)| kept != id) }
+        };
+        if !lines.iter().any(|&line| ids.iter().any(|id| unkept(line, id))) {
+            return;
+        }
+        let was = was(self.rt.store);
+        for line in lines {
+            for id in ids.iter().filter(|id| unkept(line, id)) {
+                // SAFETY: as above; no reference to the line is held while it is not parsed.
+                unsafe { (*line).as_held.push((*id, was)) };
+            }
+        }
     }
 }

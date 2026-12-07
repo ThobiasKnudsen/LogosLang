@@ -72,7 +72,8 @@ unsafe fn arithmetic_mint(
     scopes.push(core.root_scope);
     let arithmetic = scopes.resolve(trie, "arithmetic").expect("the root names the maker").identity;
     let which = instruction::member(core, core.rational, step).expect("`rational_number`'s member");
-    type_mint::mint_of(store, core, arithmetic, &[which, t, t], |_| None)
+    type_mint::mint_of(store, core, arithmetic, &[which, t, t], |_| Ok(None))
+        .expect("`type_mint` walks the key")
         .expect("the operation made its mint for `t`")
 }
 
@@ -97,8 +98,8 @@ fn place(store: &mut Store, core: &Core, ty: DyadPtr, bytes: &[u8]) -> (DyadPtr,
     // SAFETY: `binding` was just built into the store; `ty` is a type node.
     unsafe {
         Binding::lay_out(binding, ty, core.root_scope, offset);
-        let gates = crate::identities::gate::of_words(store, core, &[core.mut_]);
-        crate::identities::gate::add_to_name(store, core, binding, gates);
+        let gates = crate::identities::gate::of_words(store, core, &[core.mut_]).expect("minted");
+        crate::identities::gate::add_to_name(store, core, binding, gates).expect("minted");
     }
     (binding, at)
 }
@@ -607,11 +608,11 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
     }
 }
 
-/// A start file's `type = type ( … )` written as identities/type.logos lines 10 to 14 write it,
-/// with `more` after the four fields.
+/// A start file's `type = type ( … )` that declares the four fields every record starts with, then
+/// `more`.
 fn type_written_by(more: &'static str) -> carried::File {
     let source = format!(
-        "type = type (\n    static_fields := pub array dyad,\n    dynamic_fields := pub array dyad,\n    \
+        "type = type (\n    static_fields := pub vec dyad,\n    dynamic_fields := pub vec dyad,\n    \
          size_bytes := pub u64,\n    origin := pub type,\n{more}\n    free := static fn () -> void ( \
          free static_fields, free dynamic_fields )\n)"
     );
@@ -716,16 +717,84 @@ fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
     );
 }
 
+/// A line of a start file's `type` parse that waits for the run is parsed then as the pass would
+/// parse it where it is written, so a bare `type` in it names what `type` was there and never
+/// wakes the parse the line stands in (›A type known only when the program runs still works; what
+/// needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
+    let message = on_work_stack(|| {
+        let (mut store, mut trie, core) = new_core();
+        let file = type_written_by(
+            "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
+             parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+             if tape[1].type == scope (\n            a := mut u64 1,\n            \
+             if tape[1].dyads[0].rhs.type == i32 ( a = 2 ),\n        \
+             ) else if tape[1].type == type (\n            tape[0] = dyad type tape[1]\n        ),\n        \
+             tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
+        );
+        carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let src = "pt := type ( a := pub i32 ?, b := pub u8 ? ), pt.size_bytes";
+        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+        let refused = p.parse_sequence().unwrap_err();
+        crate::report::parse_message(&refused)
+    });
+    assert!(message.contains("`pt` is read before it is written"), "{message}");
+}
+
+/// `type` named in a line of a start file's `type` parse that waits for the run is the Rust `type`
+/// there, as it is where the line is written, never the parse the line stands in, which the start
+/// writes into `type` after the line is held (›A type known only when the program runs still
+/// works; what needs it is parsed when its line runs‹ [[R377]], ›`=` sits beside `:=`, and
+/// returns nothing‹ [[R277]]).
+#[test]
+fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
+    let gives = |arm: &'static str| {
+        on_work_stack(move || {
+            let (mut store, mut trie, core) = new_core();
+            let source = type_written_by(
+                "    parse_rank := static pub f64 fn.parse_rank,\n    \
+                 associativity := static pub right,\n    \
+                 parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+                 if tape[1].type == scope (\n            ARM\n        \
+                 ) else if tape[1].type == type (\n            tape[0] = u8\n        ),\n        \
+                 tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
+            )
+            .source
+            .replace("ARM", arm);
+            let file = carried::File { path: "start.logos", source: source.leak() };
+            carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            let src = "(type ( a := pub i64 ? )) == i64";
+            let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+            let root = p.parse_sequence().map_err(|e| crate::report::parse_message(&e))?;
+            let mut rt = p.into_runtime();
+            // SAFETY: `root` is the sequence just parsed.
+            unsafe { rt.run(root) }.map_err(|e| crate::report::run_message(&e))
+        })
+    };
+    let pass = "found := type i64,\n            tape[0] = found";
+    assert_eq!(gives(pass), Ok(1), "parsed in the pass");
+    let tape = "found := type tape[1].dyads[0].rhs.type,\n            tape[0] = found";
+    assert_eq!(gives(tape), Ok(1), "a tape node, parsed when its line runs");
+    let kept = "key := u64 0,\n            found := type type_mint.kept(key),\n            \
+                tape[0] = i64";
+    assert_eq!(gives(kept), Ok(1), "a call over a local, parsed in the pass");
+}
+
 /// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
 /// are not those every record starts with, at their bytes (›A dependency cycle among core
 /// identities is broken with native versions first‹ [[R16]]), and a start file writes no other
 /// name Rust made in place.
 #[test]
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
-    let swapped = "type = type (\n    dynamic_fields := pub array dyad,\n    static_fields := pub \
-                   array dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
+    let swapped = "type = type (\n    dynamic_fields := pub vec dyad,\n    static_fields := pub \
+                   vec dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
                    static fn () -> void ( free static_fields, free dynamic_fields )\n)";
-    let short = "type = type ( static_fields := pub array dyad, free := static fn () -> void ( \
+    let short = "type = type ( static_fields := pub vec dyad, free := static fn () -> void ( \
                  free static_fields ) )";
     for (source, want) in [
         (
@@ -746,6 +815,31 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
         let report = carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap_err();
         assert!(report.contains(want), "{source}: {report}");
     }
+}
+
+/// identities/type.logos, read as the start reads a file, writes `type` in place, whose two lists
+/// are `vec dyad`s, as full as their room: its four fields, and no `static` member but its slots
+/// (›A type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written
+/// order; no spelling keys them‹ [[R392]]).
+#[test]
+fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
+    let value = on_work_stack(|| {
+        let (mut store, mut trie, core) = new_core();
+        let source =
+            std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
+        let file = carried::File { path: "identities/type.logos", source: source.leak() };
+        carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let src = "d := type.dynamic_fields, s := i32.type.static_fields, \
+                   d.size * 1000 + d.capacity * 100 + s.size * 10 + s.capacity";
+        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+        let root = p.parse_sequence().unwrap();
+        let mut rt = p.into_runtime();
+        // SAFETY: `root` is the sequence just parsed.
+        unsafe { rt.run(root) }.unwrap()
+    });
+    assert_eq!(value, 4400);
 }
 
 #[test]
@@ -1144,8 +1238,8 @@ fn a_result_type_a_relation_marks_is_laid_out_as_the_type_it_marks() {
     let (mut store, _trie, core) = new_core();
     // SAFETY: `mut` is a gate word and `i32` a type node, both from this core's store.
     unsafe {
-        let mut_ = gate::of_words(&mut store, &core, &[core.mut_]);
-        let marked = gate::gated(&mut store, &core, mut_, core.i32_);
+        let mut_ = gate::of_words(&mut store, &core, &[core.mut_]).expect("minted");
+        let marked = gate::gated(&mut store, &core, mut_, core.i32_).expect("minted");
         assert_eq!(read::type_under(&core, marked), Some(core.i32_));
         assert_eq!(read::place_layout(&core, marked), read::place_layout(&core, core.i32_));
         assert_eq!(read::carry_of(&core, marked), read::carry_of(&core, core.i32_));
@@ -2698,9 +2792,9 @@ fn left_and_right_are_the_values_of_direction_on_both_tiers() {
     assert_eq!(run_script("d := mut direction, d = right, d == right"), 1);
     let field = "pt := type ( d := pub mut direction, n := pub i32 ), p := mut pt (right, 3),";
     assert_eq!(run_script(&format!("{field} p.d = left, p.d == left")), 1);
-    assert_eq!(run_script("d := right, x := immediate d, x == right"), 1);
-    assert_eq!(run_script("f := fn () -> direction ( right ), x := immediate f(), x == right"), 1);
-    assert_eq!(run_script("b := true, x := immediate b, x"), 1);
+    assert_eq!(run_script("d := right, x := static d, x == right"), 1);
+    assert_eq!(run_script("f := fn () -> direction ( right ), x := static f(), x == right"), 1);
+    assert_eq!(run_script("b := true, x := static b, x"), 1);
     // A `direction` is no number, as a `bool` is none.
     for (direction, bool_) in [
         ("right + 1", "true + 1"),
@@ -3509,7 +3603,7 @@ fn a_parse_is_ranked_by_what_it_takes_from_its_right() {
         let apply = meta::prec::APPLY;
         assert_eq!(meta::parse_rank_of(q), apply);
         assert_eq!(meta::parse_rank_of(chooser), meta::parse_rank_of(core.fn_type));
-        assert!(meta::parse_rank_of(chooser) > apply);
+        assert_eq!(meta::parse_rank_of(chooser), meta::prec::ONE_RANK);
     }
 }
 
@@ -4201,12 +4295,12 @@ fn a_members_gates_are_one_gate_node_in_its_type_however_they_are_written() {
         assert_eq!(set_of(word_of_name(&core, u)), [core.offset]);
         // Gating a gated type gives the node of the joined set over the type under it.
         use crate::identities::gate::{gated, of_words, over};
-        let mut_ = of_words(&mut store, &core, &[core.mut_]);
-        let mut_i32 = over(&mut store, &core, mut_, core.i32_);
-        let again = gated(&mut store, &core, mut_, mut_i32);
+        let mut_ = of_words(&mut store, &core, &[core.mut_]).expect("minted");
+        let mut_i32 = over(&mut store, &core, mut_, core.i32_).expect("minted");
+        let again = gated(&mut store, &core, mut_, mut_i32).expect("minted");
         assert_eq!(again, mut_i32);
-        let pub_ = of_words(&mut store, &core, &[core.pub_]);
-        let both = gated(&mut store, &core, pub_, mut_i32);
+        let pub_ = of_words(&mut store, &core, &[core.pub_]).expect("minted");
+        let both = gated(&mut store, &core, pub_, mut_i32).expect("minted");
         assert_eq!(under(both), core.i32_);
         assert_eq!(set_of(both).len(), 2);
     }
@@ -4696,7 +4790,9 @@ fn a_pointer_lands_where_it_drops_a_gate_and_never_where_it_gains_one() {
 /// ›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a
 /// pointer gates the pointer itself‹ [[R382]]: «A read-only pointer to a writable value is a
 /// conversion of the pointer's type, `s := @i32 &a`»; a conversion gains no gate, and `==` tells
-/// `@ mut i32` from `@i32`.
+/// `@ mut i32` from `@i32`, while `.type` sees through the marks under the pointer (›`.` reads a
+/// value's fields and its type with every mark seen through; `:` follows the graph one step at a
+/// time‹ [[R279]]).
 #[test]
 fn a_written_pointer_conversion_drops_a_gate_and_never_gains_one() {
     let a = "a := mut i32 5, ";
@@ -4716,8 +4812,8 @@ fn a_written_pointer_conversion_drops_a_gate_and_never_gains_one() {
     assert_eq!(script_parse_err("b := i32 5, p := @ mut i32 &b"), ParseError::TypeMismatch);
     assert_eq!(script_parse_err("x := f64 2.5, p := @i32 &x"), ParseError::TypeMismatch);
     let q = "q := mut &a, if ";
-    assert_eq!(run_script(&format!("{a}{q}(q.type == (@ mut i32)) (1) else (0)")), 1);
-    assert_eq!(run_script(&format!("{a}{q}(q.type == (@i32)) (1) else (0)")), 0);
+    assert_eq!(run_script(&format!("{a}{q}(q.type == (@ mut i32)) (1) else (0)")), 0);
+    assert_eq!(run_script(&format!("{a}{q}(q.type == (@i32)) (1) else (0)")), 1);
     assert_eq!(run_script("if ((@ mut i32) == (@i32)) (1) else (0)"), 0);
 }
 

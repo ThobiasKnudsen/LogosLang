@@ -45,12 +45,17 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
 ///
 /// # Safety
 /// `key` must hold a type node from the store, or null.
-unsafe fn choose(_: &mut Store, types: &Core, key: &[DyadPtr]) -> Option<mint::Made> {
+unsafe fn choose(
+    _: &mut Store,
+    types: &Core,
+    key: &[DyadPtr],
+) -> Result<Option<mint::Made>, RunError> {
     let &[place_type] = key else {
-        return None;
+        return Ok(None);
     };
-    let carry = carry_of(types, place_type)?;
-    Some(mint::Made { output_type: types.void_, op: types.ops.put_leaf(carry) })
+    let made = carry_of(types, place_type)
+        .map(|carry| mint::Made { output_type: types.void_, op: types.ops.put_leaf(carry) });
+    Ok(made)
 }
 
 /// The place an `=` at the center of `tape` writes, read before its right side: the nearest node
@@ -129,6 +134,11 @@ fn construct_in_place(
         rank: p.built_declares(SlotKind::ParseRank),
         assoc: p.built_declares(SlotKind::Associativity),
     };
+    // Every line held so far saw the `type` Rust made.
+    // SAFETY: Rust laid `type`'s record as a value type's, its header alone.
+    p.keep_as_held(0, &[types.type_], |store| unsafe {
+        meta::record_as_it_stands(store, types.type_)
+    });
     // SAFETY: `made` is the record type the type body on the right just built.
     unsafe { super::type_mod::write_in_place(p.store(), types, written) }
         .map_err(|e| p.fail_at(place.start, e))?;
@@ -189,7 +199,7 @@ fn write_into(
             Err(_) => false,
         };
         if !into_cell && copies() {
-            super::copy::taken(p.store(), types, value)
+            super::copy::taken(p.store(), types, value).map_err(ParseError::Run)?
         } else {
             value
         }
@@ -319,8 +329,10 @@ pub(super) fn build_store(
     // Left: a place with an address, a frame's or a dereference's cell, a call place's
     // included, written through it whole.
     let lhs_d = match place {
-        // SAFETY: `call` came from `place_of`.
-        Some(Place::Call(call)) => unsafe { call_place(store, types, call) },
+        Some(Place::Call(call)) => {
+            // SAFETY: `call` came from `place_of`.
+            unsafe { call_place(store, types, call) }.map_err(ParseError::Run)?
+        }
         _ => lhs_d,
     };
     // SAFETY: `lhs_d` is a reduced dyad from the store.
