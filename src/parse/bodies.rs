@@ -1611,6 +1611,78 @@ impl<'a> Parser<'a> {
         Ok(self.if_over(marks, [cond, then, els]))
     }
 
+    /// `node`, an `if` just built in a body, whose arms would disagree, one making its value and
+    /// another borrowing one, only over a value of a type known only when the program runs:
+    /// whether they agree is known only then, so the `if` waits for the run and is parsed where its
+    /// line runs (›A type known only when the program runs still works; what needs it is parsed
+    /// when its line runs‹ [[R377]]). Any other `if` is checked where its value is read. An `if`
+    /// that starts its line, `alone`, and whose value passes out of its block where the line runs
+    /// (›A scope's value is what it evaluates to, and `return` is an optional early exit from the
+    /// enclosing function‹ [[R207]]) does not wait: a line held for the run passes out nothing.
+    pub(crate) fn if_arms_known(&mut self, node: DyadPtr, alone: bool) -> Result<(), ParseError> {
+        if !self.waits_here() || alone && self.value_passes_out() {
+            return Ok(());
+        }
+        // SAFETY: `node` is the node `parse_if` just built over reduced dyads.
+        let differ = unsafe {
+            dyad::ty(node) == self.types.if_
+                && crate::identities::drop_model::ends_differ_at_run(self.types, node)
+        };
+        if differ {
+            return Err(self.known_at_run());
+        }
+        Ok(())
+    }
+
+    /// Whether the value of the construct that starts the line being read, just built, passes
+    /// out of its block where the line runs rather than going to a reader: in a block of lines of
+    /// their own, a line follows it, or the block's own value passes out where no reader to its
+    /// right can take it.
+    fn value_passes_out(&mut self) -> bool {
+        let Some(open) = self.cx.open.last() else {
+            return false;
+        };
+        if open.list || open.arguments.is_some() || open.quote.is_some() {
+            return false;
+        }
+        (open.passes_out && !open.cell) || self.line_follows()
+    }
+
+    /// Why a value a line of the innermost scope gives is refused there, as a line that gives
+    /// one is refused where it is written: the refusal of the first scope out from here that a
+    /// value passing out reaches and that gives none, a `-> void` body or a `{ … }`. Where a held
+    /// line nothing lands is parsed, a value reaching its own block is the line's, refused where
+    /// the line stands.
+    pub(super) fn value_refused_here(&self) -> Option<String> {
+        for (at, open) in self.cx.open.iter().enumerate().rev() {
+            if let Some(e) = &open.gives_none {
+                return Some(crate::report::parse_message(e));
+            }
+            if self.cx.held_open == Some(at) {
+                // SAFETY: a held line lives as long as the store.
+                let line = unsafe { self.cx.held_line.as_ref() };
+                return line.and_then(|line| line.value_refused()).map(str::to_owned);
+            }
+            if !open.passes_out {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Whether another line of the block being read follows the cursor: a `,` with neither a
+    /// closer nor the end of the text after it.
+    fn line_follows(&mut self) -> bool {
+        let at = self.cx.pos;
+        let follows = self.consume_separator() && {
+            self.skip_whitespace();
+            self.cx.pos < self.cx.source.len()
+                && !self.peek_token().is_some_and(|(id, _)| self.is_closer(id))
+        };
+        self.cx.pos = at;
+        follows
+    }
+
     /// The `if` node over a condition and its arms, read at `marks`. A held name an arm moved or
     /// freed ends on every path: an arm that did not end it frees it at its end, an else-less `if`
     /// in the arm it gains, and a condition that leaves before either arm runs frees it too

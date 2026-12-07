@@ -1779,6 +1779,74 @@ pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<b
         .then(|| moves_out(types, node) && teardown_of_type(types, t) != Teardown::Nothing))
 }
 
+/// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a
+/// part of its line held for the run: its parse there gives that part's type, so what needs it
+/// waits for the run (›A type known only when the program runs still works; what needs it is
+/// parsed when its line runs‹ [[R377]]).
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn hands_on_held(types: &Core, node: DyadPtr) -> bool {
+    if node.is_null() {
+        return false;
+    }
+    let d = types.through(node);
+    if dyad::ty(d) == types.waiting.line {
+        return true;
+    }
+    if dyad::ty(d) == types.return_ {
+        return hands_on_held(types, *(dyad::value(d) as *const DyadPtr));
+    }
+    handed_operands(types, d).is_some_and(|ops| ops.into_iter().any(|o| hands_on_held(types, o)))
+}
+
+/// Whether the paths that hand on the value `node` gives, one making its value and another
+/// borrowing one, disagree only over a value of a type known only when the program runs: a part
+/// of its line held for the run, which makes the node it gives where a reader lands it in a
+/// `dyad`, or a `dyad` that stands for a node of such a type. Whether they agree is then known
+/// only when that type is (›A type known only when the program runs still works; what needs it is
+/// parsed when its line runs‹ [[R377]]). An arm that leaves gives no value there.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn ends_differ_at_run(types: &Core, node: DyadPtr) -> bool {
+    /// `node`'s ends as [`handed_ends`] reads them, but a value of a type known only at run ends
+    /// nothing where `known_now`, and a held part is made where not.
+    unsafe fn ends(
+        types: &Core,
+        node: DyadPtr,
+        known_now: bool,
+    ) -> Result<Option<bool>, ParseError> {
+        let d = types.through(node);
+        if dyad::ty(d) == types.return_ {
+            return Ok(None);
+        }
+        if let Some(mut operands) = handed_operands(types, d) {
+            // A block's last line held for the run gives no value until a reader lands it.
+            if dyad::ty(d) == types.scope {
+                let landed = super::waiting::last_line(types, d).filter(|l| {
+                    dyad::ty(types.through(*l)) == types.waiting.line && !operands.contains(l)
+                });
+                operands.extend(landed);
+            }
+            let mut ends_alike = None;
+            for operand in operands {
+                ends_alike = arms_end_alike(ends_alike, ends(types, operand, known_now)?)?;
+            }
+            return Ok(ends_alike);
+        }
+        let held = dyad::ty(d) == types.waiting.line;
+        if known_now && (held || super::dyad_place::known_only_at_run(types, node)) {
+            return Ok(None);
+        }
+        if held {
+            return Ok(Some(true));
+        }
+        handed_ends(types, node)
+    }
+    ends(types, node, true).is_ok() && ends(types, node, false).is_err()
+}
+
 /// Whether a value of type `t` has an end beyond its bytes, as [`teardown_of_type`] reads the
 /// type: a `dyad`'s node included, and a pointer that owns nothing, which borrows what an owning
 /// one of its pointee would end.

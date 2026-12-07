@@ -1125,13 +1125,15 @@ impl<'a> Parser<'a> {
             // here waits for nothing that runs it later. A line of an argument list, a `[…]` or a
             // quote is a part of the line that takes it, which waits in its place.
             let refused = |e: ParseError| if own { e.refused_now() } else { e };
-            let lexed = self.start_from_kept(&mut tape).and_then(|()| self.lex_segment(&mut tape));
-            let boundary = match lexed {
-                Ok(b) => b,
-                Err(e) => return Some(Err(refused(e))),
-            };
-            self.cx.line_tape = &tape;
-            let Built { items, before, after } = match self.construct_segment(&mut tape) {
+            // The line's own tape from before its first word is lexed, since a word may be built
+            // as it is lexed; a line read inside it puts back the tape it found.
+            let outer = std::mem::replace(&mut self.cx.line_tape, std::ptr::from_ref(&tape));
+            let built = self
+                .start_from_kept(&mut tape)
+                .and_then(|()| self.lex_segment(&mut tape))
+                .and_then(|boundary| self.construct_segment(&mut tape).map(|b| (boundary, b)));
+            self.cx.line_tape = outer;
+            let (boundary, Built { items, before, after }) = match built {
                 Ok(built) => built,
                 Err(e) => return Some(Err(refused(e))),
             };

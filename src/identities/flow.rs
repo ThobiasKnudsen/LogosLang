@@ -525,6 +525,9 @@ pub(crate) unsafe fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<Option<
         Some(p) => rt.run_given(node, p.run),
         None => {
             let gives = read::output_type(types, node) != types.void_;
+            if !gives && dyad::ty(node) == types.waiting.line {
+                return super::waiting::run_unlanded(rt, node);
+            }
             rt.run(node).map(|v| gives.then_some(v))
         }
     }

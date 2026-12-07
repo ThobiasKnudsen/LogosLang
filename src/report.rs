@@ -1065,6 +1065,12 @@ pub fn run_message(e: &RunError) -> String {
                  failed:\n{rendered}"
             )
         }
+        RunError::HeldValueThrown(rendered) => {
+            format!(
+                "a line that needs a type known only when it runs is parsed then, and the value \
+                 it gave where it stands is refused:\n{rendered}"
+            )
+        }
         RunError::StoodTaken => {
             "a value the pass ran early was read again after its line ended it or a call took it"
                 .into()
