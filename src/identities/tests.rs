@@ -610,7 +610,7 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
 
 /// A start file's `type = type ( … )` that declares the four fields every record starts with, then
 /// `more`.
-fn type_written_by(more: &'static str) -> carried::File {
+fn type_written_by(more: &str) -> carried::File {
     let source = format!(
         "type = type (\n    static_fields := pub vec dyad,\n    dynamic_fields := pub vec dyad,\n    \
          size_bytes := pub u64,\n    origin := pub type,\n{more}\n    free := static fn () -> void ( \
@@ -627,13 +627,13 @@ fn type_written_by(more: &'static str) -> carried::File {
 /// effect identities: kernel access is a position, not a mode‹ [[R88]]).
 #[test]
 fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
-    let (mut store, mut trie, core) = new_core();
+    let (mut store, mut trie, mut core) = new_core();
     // SAFETY: `core.type_` carries its record.
     let (parse, assoc) = unsafe { (meta::constructor_of(core.type_), meta::assoc_of(core.type_)) };
     let file = type_written_by(
         "    width := static fn () -> u64 ( 8 ),\n    parse_rank := static pub 82.5,",
     );
-    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
     // SAFETY: as above.
     unsafe {
         assert_eq!(meta::parse_rank_of(core.type_), 82.5, "a slot the body declares is written");
@@ -659,12 +659,12 @@ fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
 /// dependency cycle among core identities is broken with native versions first‹ [[R16]]).
 #[test]
 fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
-    let (mut store, mut trie, core) = new_core();
+    let (mut store, mut trie, mut core) = new_core();
     let file = type_written_by(
         "    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1], \
          tape.is_constructed[0] = true, tape.remove(1) ),",
     );
-    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
     // SAFETY: `core.type_` carries its record.
     let parse = unsafe { meta::constructor_of(core.type_) };
     // SAFETY: the slot holds a node from the store.
@@ -686,7 +686,7 @@ fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
 /// are one identity, `type`‹ [[R209]]).
 #[test]
 fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
-    let (mut store, mut trie, core) = new_core();
+    let (mut store, mut trie, mut core) = new_core();
     let file = type_written_by(
         "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
          parse := static pub fn (tape := parsing_tape) -> void! (\n        \
@@ -694,7 +694,7 @@ fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
          n := mut u64 tape[1].dyads.size,\n            tape[0].size_bytes = n * 4\n        ),\n        \
          tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
     );
-    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
     let mut run = |src: &str| {
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
@@ -724,7 +724,7 @@ fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
 #[test]
 fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
     let message = on_work_stack(|| {
-        let (mut store, mut trie, core) = new_core();
+        let (mut store, mut trie, mut core) = new_core();
         let file = type_written_by(
             "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
@@ -733,7 +733,7 @@ fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
              ) else if tape[1].type == type (\n            tape[0] = dyad type tape[1]\n        ),\n        \
              tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
         );
-        carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+        carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let src = "pt := type ( a := pub i32 ?, b := pub u8 ? ), pt.size_bytes";
@@ -753,7 +753,7 @@ fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
 fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
     let gives = |arm: &'static str| {
         on_work_stack(move || {
-            let (mut store, mut trie, core) = new_core();
+            let (mut store, mut trie, mut core) = new_core();
             let source = type_written_by(
                 "    parse_rank := static pub f64 fn.parse_rank,\n    \
                  associativity := static pub right,\n    \
@@ -765,7 +765,7 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
             .source
             .replace("ARM", arm);
             let file = carried::File { path: "start.logos", source: source.leak() };
-            carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+            carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
             let src = "(type ( a := pub i64 ? )) == i64";
@@ -810,9 +810,10 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
         ("i32 = type ( x := pub i32 ? )", "of those only `type` yet, not `i32`"),
         ("type = i32", "takes a type body, `type = type ( … )`"),
     ] {
-        let (mut store, mut trie, core) = new_core();
+        let (mut store, mut trie, mut core) = new_core();
         let file = carried::File { path: "start.logos", source };
-        let report = carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap_err();
+        let report =
+            carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap_err();
         assert!(report.contains(want), "{source}: {report}");
     }
 }
@@ -823,23 +824,89 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
 /// order; no spelling keys them‹ [[R392]]).
 #[test]
 fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
-    let value = on_work_stack(|| {
-        let (mut store, mut trie, core) = new_core();
-        let source =
-            std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
-        let file = carried::File { path: "identities/type.logos", source: source.leak() };
-        carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
-        let mut scopes = ScopeStack::new();
-        scopes.push(core.root_scope);
-        let src = "d := type.dynamic_fields, s := i32.type.static_fields, \
-                   d.size * 1000 + d.capacity * 100 + s.size * 10 + s.capacity";
-        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
-        let root = p.parse_sequence().unwrap();
-        let mut rt = p.into_runtime();
-        // SAFETY: `root` is the sequence just parsed.
-        unsafe { rt.run(root) }.unwrap()
-    });
-    assert_eq!(value, 4400);
+    let src = "d := type.dynamic_fields, s := i32.type.static_fields, \
+               d.size * 1000 + d.capacity * 100 + s.size * 10 + s.capacity";
+    assert_eq!(after_start_file(type_logos(), &[src]), Ok(vec![Ok(4400)]));
+}
+
+/// identities/type.logos, read as the start reads a file, raises from its `parse` the categories
+/// it declares at its top, and passes a type written after `type` through (›Error values are in
+/// v0.1.0; an error names a category, which is a scoped name‹ [[R143]]).
+#[test]
+fn type_logos_read_as_a_start_file_raises_its_own_categories() {
+    let gives =
+        after_start_file(type_logos(), &["t := type i32, t == i32", "t := type 5, 0"]).unwrap();
+    assert_eq!(gives[0], Ok(1));
+    let refused = gives[1].as_ref().unwrap_err();
+    assert!(
+        refused.contains(
+            "error.not_type: what follows `type` is neither a type nor a body in brackets"
+        ),
+        "{refused}"
+    );
+}
+
+/// A file a test reads after the start is a file section as one the start reads is, so the `parse`
+/// its `type` body declares reads the names the file declares beside it, a category, a function
+/// and a value, when a program's `type …` runs it (›Importing is dropping the text there, wrapped
+/// in its own scope‹ [[R306]], ›A call is a use of every outer name the callee's body reads‹
+/// [[R71]]).
+#[test]
+fn a_start_file_s_type_parse_reads_the_names_at_the_file_s_top() {
+    let gives = |top: &str, check: &str| {
+        let more = format!(
+            "    parse := static pub fn (tape := parsing_tape) -> void! ( {check}tape[0] = \
+             tape[1], tape.is_constructed[0] = true, tape.remove(1) ),"
+        );
+        let source = format!("error.p := «p»,\n{top}{}", type_written_by(&more).source);
+        let file = carried::File { path: "start.logos", source: source.leak() };
+        after_start_file(file, &["(type f64) == f64", "t := type 5, 0"]).unwrap()
+    };
+    let refused =
+        |what: &str| Err(format!("this identity's constructor failed while parsing: {what}"));
+    let not_a_type = refused("error.p: not a type");
+    let category = gives("", "if tape[1].type != type error.p «not a type», ");
+    assert_eq!(category, [Ok(1), not_a_type.clone()], "a category");
+    let not_built = gives("", "if not tape.is_constructed[1] error.p «not built», ");
+    assert_eq!(not_built[0], Ok(1), "a category, as type.logos raises it first");
+    let function = gives(
+        "is_type := fn (t := type ?) -> bool ( t == type ),\n",
+        "if not is_type(tape[1].type) error.p «not a type», ",
+    );
+    assert_eq!(function, [Ok(1), not_a_type], "a function");
+    let value = gives("limit := u64 3,\n", "if limit == 3 error.p «at the limit», ");
+    let at_the_limit = refused("error.p: at the limit");
+    assert_eq!(value, [at_the_limit.clone(), at_the_limit], "a value");
+}
+
+/// identities/type.logos as a file the start reads.
+fn type_logos() -> carried::File {
+    let source = std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
+    carried::File { path: "identities/type.logos", source: source.leak() }
+}
+
+/// What each of `programs` gives, run in turn on one core, each in a scope of its own under the
+/// root, so a name one program declares is gone for the next, once `file` is read as a file the
+/// start reads, after the start; the report of the file's first error where it does not read.
+fn after_start_file(
+    file: carried::File,
+    programs: &[&'static str],
+) -> Result<Vec<Result<i64, String>>, String> {
+    let programs = programs.to_vec();
+    on_work_stack(move || {
+        let (mut store, mut trie, mut core) = new_core();
+        carried::read_after_start(&mut store, &mut trie, &mut core, &file)?;
+        let gives = programs.iter().map(|src| {
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+            let root = p.parse_sequence().map_err(|e| crate::report::parse_message(&e))?;
+            let mut rt = p.into_runtime();
+            // SAFETY: `root` is the sequence just parsed.
+            unsafe { rt.run(root) }.map_err(|e| crate::report::run_message(&e))
+        });
+        Ok(gives.collect())
+    })
 }
 
 #[test]
@@ -6194,7 +6261,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
 /// mut i32`‹ [[R385]]).
 #[test]
 fn a_start_file_s_type_parse_stops_at_offset_at_a_byte_known_only_when_its_line_runs() {
-    let (mut store, mut trie, core) = new_core();
+    let (mut store, mut trie, mut core) = new_core();
     let file = type_written_by(
         "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
          parse := static pub fn (tape := parsing_tape) -> void! (\n        \
@@ -6205,7 +6272,7 @@ fn a_start_file_s_type_parse_stops_at_offset_at_a_byte_known_only_when_its_line_
          tape[0].size_bytes = at\n        ),\n        \
          tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
     );
-    carried::read_after_start(&mut store, &mut trie, &core, &file).unwrap();
+    carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
     let src = "pt := type ( a := pub i32 ?, b := pub i32 ? ), pt.size_bytes";
