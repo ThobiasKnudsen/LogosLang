@@ -6255,39 +6255,37 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
 }
 
 /// A start file's `type` parse that gives each field its byte as identities/type.logos does,
-/// `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` known only when the line runs: the
-/// seed reads `f.rhs` there as a `dyad`, not as the type it holds, and refuses a byte known only
-/// then over it (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1
-/// mut i32`‹ [[R385]]).
+/// `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` a `mut` local: `offset` takes the byte
+/// the line holds when it runs, as it takes `4`, and the line stops at the write into the field's
+/// line after it, which is not read yet; identities/type.logos stops there too (›Inside a type
+/// body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
 #[test]
-fn a_start_file_s_type_parse_stops_at_offset_at_a_byte_known_only_when_its_line_runs() {
-    let (mut store, mut trie, mut core) = new_core();
-    let file = type_written_by(
-        "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
-         parse := static pub fn (tape := parsing_tape) -> void! (\n        \
-         if tape[1].type == scope (\n            tape[0].type = type,\n            \
-         at := mut u64 0,\n            for k in 0..tape[1].dyads.size (\n                \
-         f := dyad tape[1].dyads[k],\n                \
-         tape[1].dyads[k].rhs = offset at f.rhs,\n                at = at + 4\n            ),\n            \
-         tape[0].size_bytes = at\n        ),\n        \
-         tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
-    );
-    carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
-    let mut scopes = ScopeStack::new();
-    scopes.push(core.root_scope);
-    let src = "pt := type ( a := pub i32 ?, b := pub i32 ? ), pt.size_bytes";
-    let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
-    let ran = p.parse_sequence().and_then(|root| {
-        let mut rt = p.into_runtime();
-        // SAFETY: `root` is the sequence just parsed.
-        unsafe { rt.run(root) }.map_err(ParseError::Run)
-    });
-    let message = ran.map_or_else(|e| crate::report::parse_message(&e), |v| v.to_string());
-    assert!(
-        message.contains(
-            "held line:1:31: error: this byte is known only when the program runs, and `offset` \
-             over a value needs it now"
-        ),
-        "{message}"
-    );
+fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs() {
+    let written = |byte: &str| {
+        type_written_by(&format!(
+            "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
+             parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+             if tape[1].type == scope (\n            tape[0].type = type,\n            \
+             at := mut u64 0,\n            for k in 0..tape[1].dyads.size (\n                \
+             f := dyad tape[1].dyads[k],\n                \
+             tape[1].dyads[k].rhs = offset {byte} f.rhs,\n                at = at + 4\n            ),\n            \
+             tape[0].size_bytes = at\n        ),\n        \
+             tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),"
+        ))
+    };
+    let program = "pt := type ( a := pub i32 ?, b := pub i32 ? ), pt.size_bytes";
+    for (byte, place) in [("at", "1:39"), ("4", "1:38")] {
+        let gives = after_start_file(written(byte), &[program]).unwrap();
+        let refused = gives[0].as_ref().unwrap_err();
+        let stop = format!("held line:{place}: error: this is not an assignable place");
+        assert!(refused.contains(&stop), "{byte}: {refused}");
+    }
+    // Its line 34, `f.lhs == ?`, is not read yet.
+    let source = type_logos()
+        .source
+        .replace("entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),", "entry := dyad f.lhs,");
+    let file = carried::File { path: "identities/type.logos", source: source.leak() };
+    let gives = after_start_file(file, &[program]).unwrap();
+    let refused = gives[0].as_ref().unwrap_err();
+    assert!(refused.contains("error: this is not an assignable place"), "{refused}");
 }
