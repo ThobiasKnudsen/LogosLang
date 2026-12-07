@@ -1208,9 +1208,10 @@ fn run_cell_value(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The value a constant of `ty` the cell holds is, as a `ty`: the number a literal or a constant
-/// of a type lying inside `ty` holds, or for `type` the type the cell names. Any other dyad, an
-/// expression whose value is known only when it runs, is refused.
+/// The value a constant of `ty` the cell holds is, as a `ty`: the number a literal, a constant
+/// or a value the pass ran already, of a type lying inside `ty`, holds, or for `type` the type
+/// the cell names. Any other dyad, an expression whose value is known only when it runs, is
+/// refused.
 ///
 /// # Safety
 /// `cell` must be a dyad from the store; `ty` `type`, a number type, `bool` or a pointer type node.
@@ -1243,19 +1244,30 @@ unsafe fn constant_of(types: &Core, cell: DyadPtr, ty: DyadPtr) -> Option<i64> {
         }
         return super::rational::mold_to(cell, nt);
     }
-    let v = dyad::value(cell);
-    if v.is_null() {
-        return None;
-    }
-    if from == ty {
-        return Some(read_scalar(ty, v as *const u8));
-    }
-    let inside = super::is_numtype_node(types, from)
-        && super::subset::includes(types, from, ty) == Some(true);
+    // A value the pass ran already holds the word its run gave (›The pass runs only as far as it
+    // must, in order, and never twice‹ [[R288]]).
+    let ran = super::ran::stands_ran(types, cell);
+    let from = if ran { super::read::output_type(types, cell) } else { from };
+    let inside = from == ty
+        || super::is_numtype_node(types, from)
+            && super::subset::includes(types, from, ty) == Some(true);
     if !inside {
         return None;
     }
-    apply_cast(of_type_node(from), nt, read_scalar(from, v as *const u8))
+    let word = if ran {
+        super::ran::word(cell)
+    } else {
+        let v = dyad::value(cell);
+        if v.is_null() {
+            return None;
+        }
+        read_scalar(from, v as *const u8)
+    };
+    if from == ty {
+        Some(word)
+    } else {
+        apply_cast(of_type_node(from), nt, word)
+    }
 }
 
 /// Checked again here, as `run_cell_value` is.
