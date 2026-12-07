@@ -5980,6 +5980,8 @@ fn an_if_whose_arms_differ_only_over_a_type_known_at_run_waits_for_it() {
         ("c := d > 0, x := (if c ( d ) else ( d * 2 )) + 1, x", "4 -5"),
         ("x := mut i64 0, x = if d > 0 ( d ) else ( d * 2 ), x + 1", "4 -5"),
         ("x := if d > 0 ( d ) else if d < 0 ( d * 2 ) else ( d ), x + 1", "4 -5"),
+        // The held line that ends an arm of several lines gives its value once it is landed.
+        ("x := if d > 0 ( d ) else ( print «neg», d * 2 ), x + 1", "neg\n4 -5"),
         ("return if d > 0 ( d ) else ( d * 2 )", "3 -6"),
         ("if d > 0 ( d ) else ( d * 2 )", "3 -6"),
     ] {
@@ -5987,7 +5989,8 @@ fn an_if_whose_arms_differ_only_over_a_type_known_at_run_waits_for_it() {
         let src = format!("{f}print «{{f(i64 3)}} {{f(i64 -3)}}»");
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.trim_end()), (Some(0), want), "{src}: stderr: {stderr}");
-        let first = want.split(' ').next().unwrap_or(want);
+        let printed = want.rsplit('\n').next().unwrap_or(want);
+        let first = printed.split(' ').next().unwrap_or(printed);
         let src = format!("{f}c := fn () -> i64 ( f(i64 3) ), c.compile(), print «{{c()}}»");
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.trim_end()), (Some(0), first), "{src}: stderr: {stderr}");

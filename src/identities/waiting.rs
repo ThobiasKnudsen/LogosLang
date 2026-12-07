@@ -104,15 +104,22 @@ pub(crate) unsafe fn lands_in(types: &Core, value: DyadPtr, into: DyadPtr) -> bo
         return true;
     }
     if ty == types.scope {
-        let lines = super::scope::exprs_of(value).unwrap_or_default();
-        let last = lines.iter().rev().find(|&&line| !super::flow::is_prose(types, line));
-        return last.is_some_and(|&line| lands_in(types, line, into));
+        return last_line(types, value).is_some_and(|line| lands_in(types, line, into));
     }
     if ty == types.if_ {
         let (then, els) = super::if_mod::arm_slots(value);
         return lands_in(types, *then, into) | lands_in(types, *els, into);
     }
     false
+}
+
+/// The line of the block `scope` that [`lands_in`] lands: its last line that is not prose.
+///
+/// # Safety
+/// `scope` must be a scope node from the store.
+pub(crate) unsafe fn last_line(types: &Core, scope: DyadPtr) -> Option<DyadPtr> {
+    let lines = super::scope::exprs_of(scope).unwrap_or_default();
+    lines.iter().rev().copied().find(|&line| !super::flow::is_prose(types, line))
 }
 
 /// The parts [`build_line`] stored: text, line, scope, the open `fn` nodes, `into`.

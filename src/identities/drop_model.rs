@@ -1821,7 +1821,14 @@ pub(crate) unsafe fn ends_differ_at_run(types: &Core, node: DyadPtr) -> bool {
         if dyad::ty(d) == types.return_ {
             return Ok(None);
         }
-        if let Some(operands) = handed_operands(types, d) {
+        if let Some(mut operands) = handed_operands(types, d) {
+            // A block's last line held for the run gives no value until a reader lands it.
+            if dyad::ty(d) == types.scope {
+                let landed = super::waiting::last_line(types, d).filter(|l| {
+                    dyad::ty(types.through(*l)) == types.waiting.line && !operands.contains(l)
+                });
+                operands.extend(landed);
+            }
             let mut ends_alike = None;
             for operand in operands {
                 ends_alike = arms_end_alike(ends_alike, ends(types, operand, known_now)?)?;
