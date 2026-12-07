@@ -39,17 +39,21 @@ pub(super) static VEC: File =
 
 static FILES: [&File; 6] = [&TYPE_MINT, &ARRAY, &ERROR, &VEC, &COLLECTIONS, &ARITHMETIC];
 
-/// The section each file of [`FILES`] was read into, at its place there; null until it is read.
-/// Words only, so the core that holds them is carried in the start graph as its other fields are.
-pub type Sections = [DyadPtr; FILES.len()];
+/// The section each file of [`FILES`] was read into, at its place there, then in a test build the
+/// section of the one file the test reads after the start; null until it is read. Words only, so
+/// the core that holds them is carried in the start graph as its other fields are.
+pub type Sections = [DyadPtr; FILES.len() + cfg!(test) as usize];
+
+/// The place in [`Sections`] of the file a test reads after the start.
+#[cfg(test)]
+const AFTER_START: usize = FILES.len();
 
 /// What a core holds until the files are read.
 pub(super) const fn unread() -> Sections {
-    [std::ptr::null_mut(); FILES.len()]
+    [std::ptr::null_mut(); FILES.len() + cfg!(test) as usize]
 }
 
-/// Reads `file` into a section of its own under the root, and gives the root its `pub` names, as
-/// an `import` there would; returns the section.
+/// Reads `file`, one the seed carries, as the start reads it; returns its section.
 ///
 /// # Panics
 /// Where the file the seed was built with does not parse or run, or the root refuses one of its
@@ -61,31 +65,40 @@ pub(super) fn read(
     file: &'static File,
 ) -> DyadPtr {
     let at = FILES.iter().position(|&f| std::ptr::eq(f, file)).expect("a file the seed carries");
+    read_at(store, trie, core, at, file).unwrap_or_else(|message| panic!("{message}"))
+}
+
+/// Reads `file` after the start as the start reads a file it carries, its section kept in the
+/// place for such a file; the report of its first error.
+///
+/// # Panics
+/// Where a file was read after the start already.
+#[cfg(test)]
+pub(super) fn read_after_start(
+    store: &mut Store,
+    trie: &mut RegexTrie,
+    core: &mut Core,
+    file: &File,
+) -> Result<(), String> {
+    assert!(core.carried[AFTER_START].is_null(), "one file is read after the start");
+    read_at(store, trie, core, AFTER_START, file).map(|_| ())
+}
+
+/// Reads `file` into a section of its own under the root, kept at `at` in the core's sections so
+/// its names live for the run, and gives the root its `pub` names, as an `import` there would;
+/// returns the section, or the report of the first error, which names the line.
+fn read_at(
+    store: &mut Store,
+    trie: &mut RegexTrie,
+    core: &mut Core,
+    at: usize,
+    file: &File,
+) -> Result<DyadPtr, String> {
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
     let section = scopes.push_section(store, core.scope);
     core.carried[at] = section;
     let core = &*core;
-    if let Err(message) = read_lines(store, trie, core, scopes, file) {
-        panic!("{message}");
-    }
-    // SAFETY: `section` is the scope node the file's lines landed in.
-    let names = unsafe { declared_names(core, section) };
-    root_parser(store, trie, core)
-        .publish_pubs(&names)
-        .unwrap_or_else(|e| panic!("{}: {}", file.path, crate::report::parse_message(&e)));
-    section
-}
-
-/// Reads `file`'s lines as the start reads them, in the innermost scope of `scopes`; the report of
-/// the first error, which names the line.
-fn read_lines(
-    store: &mut Store,
-    trie: &mut RegexTrie,
-    core: &Core,
-    scopes: ScopeStack,
-    file: &File,
-) -> Result<(), String> {
     let mut p = Parser::new(file.source, store, trie, core, scopes).reading_start();
     let read = p.read_lines(LinesEnd::TextEnd).and_then(|_| p.finish());
     if let Err(e) = read {
@@ -93,22 +106,12 @@ fn read_lines(
         return Err(crate::report::render(file.path, file.source, p.offset(), &message));
     }
     p.hand_exit();
-    Ok(())
-}
-
-/// Reads `file` as a file the start reads, after the start, into a section of its own under the
-/// root; the report of its first error.
-#[cfg(test)]
-pub(super) fn read_after_start(
-    store: &mut Store,
-    trie: &mut RegexTrie,
-    core: &Core,
-    file: &File,
-) -> Result<(), String> {
-    let mut scopes = ScopeStack::new();
-    scopes.push(core.root_scope);
-    scopes.push_section(store, core.scope);
-    read_lines(store, trie, core, scopes, file)
+    // SAFETY: `section` is the scope node the file's lines landed in.
+    let names = unsafe { declared_names(core, section) };
+    root_parser(store, trie, core)
+        .publish_pubs(&names)
+        .map_err(|e| format!("{}: {}", file.path, crate::report::parse_message(&e)))?;
+    Ok(section)
 }
 
 /// The section the start read the carried file whose text is `text` into, with that text; `None`
@@ -118,7 +121,7 @@ pub(crate) fn section_of(core: &Core, text: &str) -> Option<(DyadPtr, &'static s
     Some((core.carried[at], FILES[at].source)).filter(|(section, _)| !section.is_null())
 }
 
-/// Whether `scope` is a section the start read a carried file into.
+/// Whether `scope` is a section a file was read into as the start reads one.
 pub(crate) fn is_section(core: &Core, scope: DyadPtr) -> bool {
     !scope.is_null() && core.carried.contains(&scope)
 }
