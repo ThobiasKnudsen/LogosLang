@@ -114,17 +114,28 @@ unsafe fn check_fields(types: &Core, fields: &[(DyadPtr, DyadPtr)]) -> Result<()
 /// # Safety
 /// `ty` must be a type node carrying a record.
 pub(crate) unsafe fn declared_field(types: &Core, ty: DyadPtr, name: &str) -> Option<DyadPtr> {
-    let found = declared_fields(types, ty)?
-        .iter()
-        .find(|&&entry| dyad::ty(entry) == types.binding_ && Binding::spelling(entry) == name)?;
-    declared_type(types, *found)
+    let found = declared_fields(types, ty)
+        .find(|&entry| dyad::ty(entry) == types.binding_ && Binding::spelling(entry) == name)?;
+    declared_type(types, found)
 }
 
-/// The entries of `ty`'s `dynamic_fields`; `None` where `ty` holds no such list.
+/// The entries of `ty`'s `dynamic_fields`, each read as the walk reaches it; none where `ty` holds
+/// no such list.
+///
+/// # Safety
+/// `ty` must be a type node carrying a record, and the walk must end before that list changes.
+unsafe fn declared_fields(types: &Core, ty: DyadPtr) -> impl Iterator<Item = DyadPtr> {
+    let (base, count) = fields_block(types, ty).unwrap_or((std::ptr::null(), 0));
+    // SAFETY: the list's block holds `size` entries while the list is unchanged, as the caller
+    // keeps it.
+    (0..count).map(move |k| unsafe { base.add(k).read() })
+}
+
+/// Where `ty`'s `dynamic_fields` keeps its entries, and its `size`.
 ///
 /// # Safety
 /// `ty` must be a type node carrying a record.
-unsafe fn declared_fields<'a>(types: &Core, ty: DyadPtr) -> Option<&'a [DyadPtr]> {
+unsafe fn fields_block(types: &Core, ty: DyadPtr) -> Option<(*const DyadPtr, usize)> {
     let (_, at) = meta::type_field("dynamic_fields")?;
     let list = meta::type_field_word(ty, at) as usize as DyadPtr;
     if list.is_null() {
@@ -137,10 +148,7 @@ unsafe fn declared_fields<'a>(types: &Core, ty: DyadPtr) -> Option<&'a [DyadPtr]
         (!held.is_null()).then(|| (dyad::value(held) as *const u64).read_unaligned())
     };
     let (base, count) = (word(at.ptr)? as usize as *const DyadPtr, word(at.size)? as usize);
-    if base.is_null() {
-        return None;
-    }
-    Some(std::slice::from_raw_parts(base, count))
+    (!base.is_null()).then_some((base, count))
 }
 
 /// The type, gates included, a binding among a type's `dynamic_fields` declares its field with;
@@ -157,10 +165,10 @@ unsafe fn declared_type(types: &Core, entry: DyadPtr) -> Option<DyadPtr> {
 }
 
 /// A new type a Logos `parse` stamps starts with an empty list in each field every record starts
-/// with that `type`'s body declares a list of `dyad`, of the type it declares, for the parse to
-/// `append` to; none where no file has written `type` yet (›A type keeps its fields as
-/// `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no spelling keys
-/// them‹ [[R392]]).
+/// with that the seed lays out as a node and `type`'s body declares a list of `dyad`, of the type
+/// it declares, for the parse to `append` to; none where no file has written `type` yet (›A type
+/// keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written order;
+/// no spelling keys them‹ [[R392]]).
 ///
 /// # Safety
 /// `ty` must be a type node carrying a record.
@@ -169,10 +177,14 @@ pub(crate) unsafe fn give_empty_lists(
     types: &Core,
     ty: DyadPtr,
 ) -> Result<(), RunError> {
-    let entries = declared_fields(types, types.type_).map_or_else(Vec::new, <[_]>::to_vec);
+    // `check_fields` puts the fields every record starts with first, so no later entry can match.
+    let entries: Vec<DyadPtr> =
+        declared_fields(types, types.type_).take(meta::TYPE_FIELDS.len()).collect();
     for entry in entries {
         let Some(declared) = declared_type(types, entry) else { continue };
-        let Some((_, at)) = meta::type_field(&Binding::spelling(entry)) else { continue };
+        let Some((meta::TypeField::Node, at)) = meta::type_field(&Binding::spelling(entry)) else {
+            continue;
+        };
         if let Some(list) = list_of(store, types, super::gate::under(declared), &[])? {
             meta::put_type_field_word(ty, at, list as u64);
         }

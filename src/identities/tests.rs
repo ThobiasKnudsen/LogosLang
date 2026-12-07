@@ -959,6 +959,31 @@ fn a_held_line_of_a_parse_reads_the_type_it_stamps_twice() {
     assert_eq!(after_start_file(type_written_by(""), &programs), Ok(vec![Ok(4); 3]));
 }
 
+/// A type a parse stamps gets an empty list only in a field every record starts with that the
+/// seed lays out as a node, so a start file declaring `size_bytes` a `vec dyad` leaves the type's
+/// size alone; and the walk over `type`'s fields stops there, so a `size` a program wrote into
+/// `type`'s `dynamic_fields` takes it no further (›A type keeps its fields as `dynamic_fields` and
+/// `static_fields`, each a `vec dyad` in written order; no spelling keys them‹ [[R392]]).
+#[test]
+fn a_stamped_type_gets_lists_only_in_the_node_fields_every_record_starts_with() {
+    let mk = "mk := type (\n    parse_rank := static pub fn.parse_rank,\n    \
+              associativity := static pub right,\n    \
+              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+              tape[0].type = type,\n        \
+              tape[0].size_bytes = 4,\n        \
+              tape.is_constructed[0] = true,\n        \
+              tape.remove(1)\n    )\n),\n";
+    let size_as_list =
+        type_written_by("").source.replace("size_bytes := pub u64", "size_bytes := pub vec dyad");
+    let size_as_list = carried::File { path: "start.logos", source: size_as_list.leak() };
+    let value = format!("{mk}x := mk ( a := pub i32 ? ),\nv := x (7),\nv.a");
+    assert_eq!(after_start_file(size_as_list, &[value.leak()]), Ok(vec![Ok(7)]));
+    let size_written = format!(
+        "type.dynamic_fields.size = 600000,\n{mk}x := mk ( a := pub i32 ? ),\nx.size_bytes"
+    );
+    assert_eq!(after_start_file(type_written_by(""), &[size_written.leak()]), Ok(vec![Ok(4)]));
+}
+
 /// identities/type.logos with the lines the seed cannot read yet taken out, the unnamed field of
 /// `entry` and the write of a line's `rhs`; then `edits`.
 fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
