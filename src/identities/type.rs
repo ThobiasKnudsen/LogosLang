@@ -114,6 +114,17 @@ unsafe fn check_fields(types: &Core, fields: &[(DyadPtr, DyadPtr)]) -> Result<()
 /// # Safety
 /// `ty` must be a type node carrying a record.
 pub(crate) unsafe fn declared_field(types: &Core, ty: DyadPtr, name: &str) -> Option<DyadPtr> {
+    let found = declared_fields(types, ty)?
+        .iter()
+        .find(|&&entry| dyad::ty(entry) == types.binding_ && Binding::spelling(entry) == name)?;
+    declared_type(types, *found)
+}
+
+/// The entries of `ty`'s `dynamic_fields`; `None` where `ty` holds no such list.
+///
+/// # Safety
+/// `ty` must be a type node carrying a record.
+unsafe fn declared_fields<'a>(types: &Core, ty: DyadPtr) -> Option<&'a [DyadPtr]> {
     let (_, at) = meta::type_field("dynamic_fields")?;
     let list = meta::type_field_word(ty, at) as usize as DyadPtr;
     if list.is_null() {
@@ -129,18 +140,27 @@ pub(crate) unsafe fn declared_field(types: &Core, ty: DyadPtr, name: &str) -> Op
     if base.is_null() {
         return None;
     }
-    let entries = std::slice::from_raw_parts(base, count);
-    let found = entries
-        .iter()
-        .find(|&&entry| dyad::ty(entry) == types.binding_ && Binding::spelling(entry) == name)?;
-    let field = Binding::read(*found).dyad;
+    Some(std::slice::from_raw_parts(base, count))
+}
+
+/// The type, gates included, a binding among a type's `dynamic_fields` declares its field with;
+/// `None` where it declares no field.
+///
+/// # Safety
+/// `entry` must be a node from the store.
+unsafe fn declared_type(types: &Core, entry: DyadPtr) -> Option<DyadPtr> {
+    if dyad::ty(entry) != types.binding_ {
+        return None;
+    }
+    let field = Binding::read(entry).dyad;
     super::hole::is_hole(types.unknown, field).then(|| super::hole::gated_type_in(field))
 }
 
-/// A new type a Logos `parse` stamps starts with its two lists empty, each of the type `type`'s
-/// body declares it, for the parse to `append` to; none where no file has written `type` yet (›A
-/// type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written
-/// order; no spelling keys them‹ [[R392]]).
+/// A new type a Logos `parse` stamps starts with an empty list in each field every record starts
+/// with that `type`'s body declares a list of `dyad`, of the type it declares, for the parse to
+/// `append` to; none where no file has written `type` yet (›A type keeps its fields as
+/// `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no spelling keys
+/// them‹ [[R392]]).
 ///
 /// # Safety
 /// `ty` must be a type node carrying a record.
@@ -149,9 +169,10 @@ pub(crate) unsafe fn give_empty_lists(
     types: &Core,
     ty: DyadPtr,
 ) -> Result<(), RunError> {
-    for name in ["static_fields", "dynamic_fields"] {
-        let Some(declared) = declared_field(types, types.type_, name) else { continue };
-        let (_, at) = meta::type_field(name).expect("a field every record starts with");
+    let entries = declared_fields(types, types.type_).map_or_else(Vec::new, <[_]>::to_vec);
+    for entry in entries {
+        let Some(declared) = declared_type(types, entry) else { continue };
+        let Some((_, at)) = meta::type_field(&Binding::spelling(entry)) else { continue };
         if let Some(list) = list_of(store, types, super::gate::under(declared), &[])? {
             meta::put_type_field_word(ty, at, list as u64);
         }
