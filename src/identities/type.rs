@@ -177,7 +177,8 @@ pub(crate) unsafe fn give_empty_lists(
     types: &Core,
     ty: DyadPtr,
 ) -> Result<(), RunError> {
-    // `check_fields` puts the fields every record starts with first, so no later entry can match.
+    // `check_fields` refuses a `type` whose first fields are not the ones every record starts
+    // with, so no later entry can match.
     let entries: Vec<DyadPtr> =
         declared_fields(types, types.type_).take(meta::TYPE_FIELDS.len()).collect();
     for entry in entries {
