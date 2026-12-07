@@ -220,6 +220,16 @@ impl Store {
         ptr
     }
 
+    /// How many lines are held so far: those held from here on are counted from it.
+    pub(crate) fn lines_held(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// The lines held from the count `from` on, each at its address, as `keep_line` gave it.
+    pub(crate) fn lines_held_from(&mut self, from: usize) -> Vec<*mut HeldLine> {
+        self.lines[from..].iter_mut().map(|line| std::ptr::addr_of_mut!(**line)).collect()
+    }
+
     pub(crate) fn note_native(&mut self, leaf: DyadPtr) {
         self.natives.push(leaf);
     }

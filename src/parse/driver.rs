@@ -67,8 +67,12 @@ fn logos_constructor(
             return Ok(outcome);
         }
     }
-    // SAFETY: `id` is the identity whose slot `construct_of` just read.
-    let f = unsafe { crate::identities::meta::constructor_of(id) };
+    // SAFETY: `id` is a resolved dyad from the store; its record is the one `ctor_of` chose this
+    // constructor from.
+    let f = unsafe {
+        let record = p.dispatch_record(id).expect("`ctor_of` chose this from the cell's record");
+        crate::identities::meta::constructor_of(record)
+    };
     // SAFETY: `f` is the fn the type's constructor slot holds, `id` the type.
     unsafe { p.run_logos_ctor(f, id, tape) }
 }
@@ -84,7 +88,7 @@ fn instances_constructor(
         return Ok(Constructed::Decline);
     };
     // SAFETY: `awake_type` found the slot filled on this record type.
-    let f = unsafe { crate::identities::meta::constructor_of(t) };
+    let f = unsafe { crate::identities::meta::constructor_of(p.as_held(t)) };
     // An instance's parse runs over the instance, never over a type's fresh node.
     let outer = p.rt.set_fresh_this(None);
     // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of that type.
@@ -227,7 +231,7 @@ impl<'a> Parser<'a> {
             if let Some(construct) = self.ctor_of(id) {
                 let prec = self.precedence_of_cell(id);
                 // A right-side read stops before its caller's bracket, so an
-                // identity that reads its own bracket (`type`, `fn`) is not woken
+                // identity that reads its own bracket (`if`, `scope`) is not woken
                 // there; a reader followed by a tight read never wakes (DESIGN ›Text is the quote‹).
                 let reader = prec == crate::identities::meta::prec::READER
                     || prec == crate::identities::meta::prec::DECLARE;
@@ -238,13 +242,12 @@ impl<'a> Parser<'a> {
                     || self.declared_name(&cell, tape.at(1));
                 if prec >= crate::identities::meta::prec::OPEN
                     && !asleep
-                    && (!lazy
-                        || crate::identities::meta::prec::built_as_lexed(prec)
-                        || self.goes_before_reader(id, prec))
+                    && (!lazy || crate::identities::meta::prec::built_as_lexed(prec))
                 {
                     let opener = self.is_opener(id);
                     if opener && !lazy && !self.reads_element(tape) {
                         self.skip_bracket(id)?;
+                        self.skip_return_and_body()?;
                         tape.at_mut(0).expect("pushed above").held = Some(self.cx.pos);
                     } else {
                         if opener {
@@ -283,17 +286,6 @@ impl<'a> Parser<'a> {
         }
         let id = self.token_at(at, true)?.identity;
         Ok(self.boundary_of(id).unwrap_or(Boundary::Eof))
-    }
-
-    /// A cell a reader's lazy read lexes that would construct before the reader at the
-    /// boundary: the same rank, both associating right, so the right one goes first
-    /// (DESIGN ›A reader's read builds an equal right-associative cell first‹).
-    fn goes_before_reader(&self, id: DyadPtr, prec: f64) -> bool {
-        let reader = self.cx.reader;
-        !reader.is_null()
-            && self.precedence_of_cell(reader) == prec
-            && self.assoc_of_cell(reader) == Assoc::Right
-            && self.assoc_of_cell(id) == Assoc::Right
     }
 
     /// Construct at discovery what a lazy read lexed and its reader left on the
@@ -576,10 +568,19 @@ impl<'a> Parser<'a> {
     /// [`Self::parse_expression`] with the cell's facts, for the reader that consumes them.
     pub(crate) fn parse_expression_cell(&mut self) -> Result<Cell, ParseError> {
         let mut tape = ParsingTape::new();
-        self.lex_segment(&mut tape)?;
-        let built = self.construct_segment(&mut tape)?;
-        let items = self.hand_to_line(built);
+        let items = self.segment_items(&mut tape)?;
         self.one_of(items)
+    }
+
+    /// The segment at the cursor lexed onto `tape` and constructed: what its constructors left,
+    /// in order, its comments handed to the line.
+    pub(super) fn segment_items(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Vec<(Cell, usize)>, ParseError> {
+        self.lex_segment(tape)?;
+        let built = self.construct_segment(tape)?;
+        Ok(self.hand_to_line(built))
     }
 
     /// None is an empty expression, more than one the leftover cell, reported
@@ -631,12 +632,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The record whose slots decide a cell: an identity's own, or a function's signature.
+    /// The record whose slots decide a cell: an identity's own, as a held line saw it, or a
+    /// function's signature.
     ///
     /// # Safety
     /// `id` must be null or a dyad from the store.
     unsafe fn dispatch_record(&self, id: DyadPtr) -> Option<DyadPtr> {
-        self.identity_head(id).or_else(|| self.signature_of(id))
+        match self.identity_head(id) {
+            Some(head) => Some(self.as_held(head))
+                .filter(|&was| !was.is_null() && crate::identities::meta::kind_of(was).is_some()),
+            None => self.signature_of(id),
+        }
     }
 
     /// A function value's signature, the record of its parameters, which the value holds where
@@ -697,10 +703,11 @@ impl<'a> Parser<'a> {
             let ty = dyad::ty(id);
             let fn_type = self.types.fn_type;
             let wakes = |t: DyadPtr| {
+                let t = self.as_held(t);
                 meta::is_record_type(t) && !meta::written_parse_of(t, fn_type).is_null()
             };
             // A node of a type with a run stands for the value its run yields.
-            if wakes(ty) && meta::run_body_of(ty).is_null() {
+            if wakes(ty) && meta::run_body_of(self.as_held(ty)).is_null() {
                 return Some(ty);
             }
             if ty == self.types.fn_type || ty == self.types.type_ {
@@ -715,7 +722,7 @@ impl<'a> Parser<'a> {
     pub(super) fn precedence_of_cell(&self, id: DyadPtr) -> f64 {
         if let Some(t) = self.awake_type(id) {
             // SAFETY: `awake_type` found `t` a record type.
-            return unsafe { crate::identities::meta::parse_rank_of(t) };
+            return unsafe { crate::identities::meta::parse_rank_of(self.as_held(t)) };
         }
         // SAFETY: `id` is null or a resolved dyad from the store.
         unsafe {
@@ -730,7 +737,7 @@ impl<'a> Parser<'a> {
     fn assoc_of_cell(&self, id: DyadPtr) -> Assoc {
         if let Some(t) = self.awake_type(id) {
             // SAFETY: `awake_type` found `t` a record type.
-            return unsafe { crate::identities::meta::assoc_of(t) };
+            return unsafe { crate::identities::meta::assoc_of(self.as_held(t)) };
         }
         // SAFETY: `id` is null or a resolved dyad from the store.
         unsafe {
@@ -826,8 +833,15 @@ impl<'a> Parser<'a> {
         if cell.constructed {
             let instance = same && self.is_awake_instance(built_as);
             if same && !instance {
-                // The flag set on the untouched cell: the identity stands as
-                // its own value.
+                // The flag set on the untouched cell: the identity stands as its own value, and a
+                // `?` it left to its right makes its place (›`array` is a chooser‹ [[R223]]).
+                let unknown =
+                    tape.at(1).copied().filter(|c| c.constructed && self.is_bare_unknown(c));
+                if let Some(right) = unknown {
+                    let d = self.operand_dyad(cell)?;
+                    let t = self.type_known_now(d)?;
+                    self.takes_unknown(tape, &right, t)?;
+                }
                 return Ok(());
             }
             // A Logos-written constructor placed its node, or an instance's
@@ -952,6 +966,11 @@ impl<'a> Parser<'a> {
         let frontier = std::mem::replace(&mut self.cx.pos, cell.end());
         self.cut_at(tape, cell.start)?;
         self.run_ctor(construct, id, tape, false)?;
+        // A `-> T ( … )` held with the bracket is a function's, which only its `fn` reads.
+        if Some(self.cx.pos) != cell.held {
+            self.skip_whitespace();
+            return Err(ParseError::Trailing);
+        }
         self.ended_after(tape, cell.start)?;
         self.cx.pos = frontier;
         tape.restore(center);
@@ -964,6 +983,16 @@ impl<'a> Parser<'a> {
     pub(crate) fn own_bracket(&self, tape: &ParsingTape) -> Option<Cell> {
         let cell = tape.in_reach(1).copied()?;
         (cell.held.is_some() && self.cell_identity(&cell) == self.types.open_).then_some(cell)
+    }
+
+    /// The node right of the center that a word reading its own right side finds there: none
+    /// where nothing stands there, or an operator still to be built that takes the word as its left
+    /// side, as `==` does in `fn == f.type`.
+    pub(crate) fn right_side(&self, tape: &ParsingTape) -> Option<Cell> {
+        let cell = tape.in_reach(1).copied()?;
+        let id = self.cell_identity(&cell);
+        let operator = !cell.constructed && self.ctor_of(id).is_some() && self.reads_left(id);
+        (!operator).then_some(cell)
     }
 
     /// `read` over `bracket`, the [`Self::own_bracket`] of the word at the center, from its
@@ -1096,13 +1125,15 @@ impl<'a> Parser<'a> {
             // here waits for nothing that runs it later. A line of an argument list, a `[…]` or a
             // quote is a part of the line that takes it, which waits in its place.
             let refused = |e: ParseError| if own { e.refused_now() } else { e };
-            let lexed = self.start_from_kept(&mut tape).and_then(|()| self.lex_segment(&mut tape));
-            let boundary = match lexed {
-                Ok(b) => b,
-                Err(e) => return Some(Err(refused(e))),
-            };
-            self.cx.line_tape = &tape;
-            let Built { items, before, after } = match self.construct_segment(&mut tape) {
+            // The line's own tape from before its first word is lexed, since a word may be built
+            // as it is lexed; a line read inside it puts back the tape it found.
+            let outer = std::mem::replace(&mut self.cx.line_tape, std::ptr::from_ref(&tape));
+            let built = self
+                .start_from_kept(&mut tape)
+                .and_then(|()| self.lex_segment(&mut tape))
+                .and_then(|boundary| self.construct_segment(&mut tape).map(|b| (boundary, b)));
+            self.cx.line_tape = outer;
+            let (boundary, Built { items, before, after }) = match built {
                 Ok(built) => built,
                 Err(e) => return Some(Err(refused(e))),
             };

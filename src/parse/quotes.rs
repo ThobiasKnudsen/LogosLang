@@ -123,7 +123,7 @@ impl<'a> Parser<'a> {
             return Ok(Constructed::Decline);
         }
         let reached = self.reach_file()?;
-        let file = self.reach(reached.node);
+        let file = self.reach(reached.node)?;
         tape.place(file);
         Ok(Constructed::Placed)
     }
@@ -217,7 +217,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let (_, section) = self.read_logos_after(tape)?;
-        Ok(Some(self.reach(section)))
+        Ok(Some(self.reach(section)?))
     }
 
     /// `.name` over a file's scope: its name `name` where the gate read lets it through, used as
@@ -325,6 +325,27 @@ impl<'a> Parser<'a> {
         }
         let parts = self.interpolated_quote("abort")?;
         let node = crate::identities::abort::build(self.rt.store, self.types, &parts);
+        tape.place(node);
+        Ok(Constructed::Placed)
+    }
+
+    /// `inline «…»`, its quote read as `print` reads one: only inside a `macro`, whose place takes
+    /// the text when it runs (›`macro x` runs `x` while the pass builds what holds it, and stands
+    /// as its value; `inline «…»` reads its text as code in the place of the nearest `macro`‹
+    /// [[R400]]).
+    pub(crate) fn construct_inline(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
+        if !self.finds_right_side(tape) {
+            return Ok(Constructed::Decline);
+        }
+        if self.cx.macros == 0 {
+            let at = tape.at(0).map_or(self.cx.pos, |cell| cell.start);
+            return Err(self.fail_at(at, ParseError::InlineOutsideMacro));
+        }
+        let parts = self.interpolated_quote("inline")?;
+        let node = crate::identities::inline::build(self.rt.store, self.types, &parts);
         tape.place(node);
         Ok(Constructed::Placed)
     }
@@ -504,7 +525,10 @@ impl<'a> Parser<'a> {
     /// `try` and the value to its right, inside a function that gives a `T!` or at the top level:
     /// over a `T!`, its value, the error passed on; over a value a `T!` on its right gave its value
     /// to, that value (›Target: errors are values (`T!`), handled by `if`, passed on by `try`…‹
-    /// [[R140]]).
+    /// [[R140]]). Over a part of its line held for the run, whether that gives a `T!` is known only
+    /// then, so `try` waits with it (›A type known only when the program runs still works; what
+    /// needs it is parsed when its line runs‹ [[R377]]), where something receives its error: that
+    /// is known here, and the held line is built outside the `defer` or function it stands in.
     pub(crate) fn construct_try(
         &mut self,
         tape: &mut ParsingTape,
@@ -519,6 +543,14 @@ impl<'a> Parser<'a> {
         let node = match self.fallible_parts(operand) {
             Some(fallible) => self.try_over(operand, fallible, at)?,
             None if took => operand,
+            // SAFETY: `operand` is a reduced dyad from the store.
+            None if unsafe {
+                crate::identities::drop_model::hands_on_held(self.types, operand)
+            } =>
+            {
+                self.try_receiver(at)?;
+                return Err(self.known_at_run());
+            }
             None => return Err(self.fail_at(right.start, ParseError::TryNeedsFallible)),
         };
         tape.place(node);
@@ -586,12 +618,7 @@ impl<'a> Parser<'a> {
         fallible: [DyadPtr; 3],
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
-        let receiver = match self.receiver() {
-            Receiver::Caller { output, err } => Some((output, err)),
-            Receiver::CommandLine => None,
-            Receiver::Nobody => return Err(self.fail_at(at, ParseError::TryOutsideFallible)),
-            Receiver::Deferred => return Err(self.fail_at(at, ParseError::ErrorInDefer)),
-        };
+        let receiver = self.try_receiver(at)?;
         let types = self.types;
         let kept = self.line_keeps(operand);
         // SAFETY: `operand` gives `fallible`, whose members are `value` and `err`, and the
@@ -599,12 +626,24 @@ impl<'a> Parser<'a> {
         let (node, ret) = unsafe {
             let store = &mut *self.rt.store;
             crate::identities::try_mod::build(store, types, operand, fallible, receiver, kept)
-        };
+        }
+        .map_err(ParseError::Run)?;
         if let Some(ret) = ret {
             // SAFETY: `ret` is the `return` node just built.
             unsafe { self.note_return(ret, at) }?;
         }
         Ok(node)
+    }
+
+    /// The `T!` and its `err` member that receive the error a `try` at `at` passes on, `None` at
+    /// the top level; refused where nothing receives one.
+    fn try_receiver(&mut self, at: usize) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
+        match self.receiver() {
+            Receiver::Caller { output, err } => Ok(Some((output, err))),
+            Receiver::CommandLine => Ok(None),
+            Receiver::Nobody => Err(self.fail_at(at, ParseError::TryOutsideFallible)),
+            Receiver::Deferred => Err(self.fail_at(at, ParseError::ErrorInDefer)),
+        }
     }
 
     /// Whether `operand` is a value its line makes and holds, which runs once and is read again
@@ -743,7 +782,8 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
-        let node = crate::identities::here::build_here(self.rt.store, self.types, scope);
+        let node = crate::identities::here::build_here(self.rt.store, self.types, scope)
+            .map_err(ParseError::Run)?;
         tape.place(node);
         Ok(Constructed::Placed)
     }

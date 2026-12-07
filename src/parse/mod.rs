@@ -163,6 +163,12 @@ struct Context<'a> {
     /// While a held `type (…)` is built at its run, the function frames open
     /// where it was written: a place declared at that depth is the type's, global.
     held_depth: usize,
+    /// The held line being parsed, whose record of identities as they stood where it was held
+    /// the dispatch reads ([`Parser::as_held`]); null outside one.
+    held_line: *const waiting::HeldLine,
+    /// Where a held line nothing lands is parsed, the index among the open scopes of the block its
+    /// lines stand in, whose value is the line's own.
+    held_open: Option<usize>,
     /// While a held `type (…)` is built at its run, its held node: the place the body is written
     /// in, one for every build of it. Null for a body built where it is read.
     held: DyadPtr,
@@ -180,16 +186,27 @@ struct Context<'a> {
     built_statics: Vec<DyadPtr>,
     /// A cell the branch about to open is checked against a type, with that type.
     narrow_next: Option<(CellKey, DyadPtr)>,
+    /// The name `catch (e)` gives the block about to open, where it is spelled, and the read of
+    /// the error it borrows: that block's first line declares it.
+    name_next: Option<((usize, usize), DyadPtr)>,
     /// While a `static` line of a type body is read, the frame depth a
     /// `fn` written as the member's value opens at: that `fn` takes the value first.
     member_fn_depth: Option<usize>,
-    /// While a `static` name's value or an `immediate` operand parses: the frame depth
+    /// While a `static` name's value parses: the frame depth
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
     /// While a type body's field declaration reads its type: a hole there names the field's type
     /// and needs no place, so a type without one, `square_brackets ?`, may stand.
     field_hole: bool,
+    /// How many `macro`s are open around the position, whose run an `inline` gives its text to.
+    macros: u32,
+    /// While a type body reads a line that declares nothing: the texts a `macro` standing as that
+    /// line placed there, which the body reads as its own lines next; `None` elsewhere.
+    placed: Option<Vec<Vec<u8>>>,
+    /// The source is code a `macro` placed in a type body: its end ends the body's lines, and a
+    /// place in it is no place in the body's own text.
+    reading_placed: bool,
     /// While a function's signature reads the `T` of `-> T`, built included: `own` there marks
     /// the result.
     result_type: bool,
@@ -260,6 +277,8 @@ impl<'a> Context<'a> {
             feed: None,
             kept: None,
             held_depth: 0,
+            held_line: std::ptr::null(),
+            held_open: None,
             held: std::ptr::null_mut(),
             place_key: mint_key::PlaceKey::None,
             recording: None,
@@ -268,9 +287,13 @@ impl<'a> Context<'a> {
             built_slots: 0,
             built_statics: Vec::new(),
             narrow_next: None,
+            name_next: None,
             member_fn_depth: None,
             once_at: None,
             field_hole: false,
+            macros: 0,
+            placed: None,
+            reading_placed: false,
             result_type: false,
             ended_log: Vec::new(),
             dropping: 0,
@@ -294,6 +317,7 @@ impl<'a> Context<'a> {
             dir: outer.dir.clone(),
             root: outer.root.clone(),
             held_depth: outer.held_depth,
+            held_line: outer.held_line,
             last_write: outer.last_write,
             reader: outer.reader,
             ..Context::top(source, scopes)

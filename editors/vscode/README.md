@@ -23,7 +23,7 @@ Linking this folder into `~/.vscode/extensions/` (VSCodium: `~/.vscode-oss/exten
 | edge attribute | coral `#FF7B72` | `pub mut static lossy own offset` |
 | literal | green `#98C379` | numbers, the text inside `«…»`, `true false left right ?` |
 | new word | white `#FFFFFF` | the name left of `:=` (a parameter in `fn (…)` too), and the name a `for` declares, the `i` of `for i in 0..n` |
-| read again | blue `#61AFEF` | every other name, a member after `.` or `:`, and `alloc of print lex immediate` |
+| read again | blue `#61AFEF` | every other name, a member after `.` or `:`, and `alloc of print lex macro` |
 
 Inside `«…»`, a `{…}` is code again and gets the same groups; a `#` comment in it ends at its `}`.
 

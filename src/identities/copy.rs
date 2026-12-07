@@ -40,11 +40,15 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
 ///
 /// # Safety
 /// `key` must hold a type node from the store.
-unsafe fn choose(_: &mut Store, types: &Core, key: &[DyadPtr]) -> Option<super::mint::Made> {
+unsafe fn choose(
+    _: &mut Store,
+    types: &Core,
+    key: &[DyadPtr],
+) -> Result<Option<super::mint::Made>, RunError> {
     let &[t] = key else {
-        return None;
+        return Ok(None);
     };
-    Some(super::mint::Made { output_type: t, op: types.ops.copy_ })
+    Ok(Some(super::mint::Made { output_type: t, op: types.ops.copy_ }))
 }
 
 /// What a value owns beyond its own bytes, which its copy copies too.
@@ -158,10 +162,14 @@ pub(crate) unsafe fn fields<'a>(ty: DyadPtr) -> impl Iterator<Item = (DyadPtr, D
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
-pub(crate) unsafe fn taken(store: &mut Store, types: &Core, value: DyadPtr) -> DyadPtr {
+pub(crate) unsafe fn taken(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     let ty = super::read::output_type(types, value);
     if owned(types, ty).is_none() || teardown_of(types, value) != Teardown::Nothing {
-        return value;
+        return Ok(value);
     }
     super::mint::node_of_any(store, types, types.copy_, &[ty], &[value])
 }

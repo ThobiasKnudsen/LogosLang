@@ -140,7 +140,7 @@ pub(crate) unsafe fn land(
         return Ok(value);
     }
     let from = super::read::output_type(types, value);
-    let made = teardown_of(types, value) != Teardown::Nothing;
+    let made = teardown_of(types, value) != Teardown::Nothing && !moved_from_nobody(types, value);
     if from == types.dyad_ {
         return match (holder, made) {
             (Holder::Nobody, true) => Err(ParseError::DyadTakesNode),
@@ -156,7 +156,7 @@ pub(crate) unsafe fn land(
                 build_new_node(store, types, value, from)
             }
             Holder::Owner => {
-                let copy = super::copy::taken(store, types, value);
+                let copy = super::copy::taken(store, types, value).map_err(ParseError::Run)?;
                 build_new_node(store, types, copy, from)
             }
             _ => node_of(store, types, value, from, types.dyad_),
@@ -166,6 +166,21 @@ pub(crate) unsafe fn land(
         return Ok(value);
     }
     Err(ParseError::DyadTakesNode)
+}
+
+/// Whether `value` moves out of a cell or a field of a `dyad` place, which took only a node and
+/// owns nothing ([`Holder::Nobody`]), so it hands on that node with nothing to end.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+unsafe fn moved_from_nobody(types: &Core, value: DyadPtr) -> bool {
+    let Some(place) = super::drop_model::moved_place(types, value) else {
+        return false;
+    };
+    let place = types.through(place);
+    let cell_or_field =
+        dyad::ty(place) == types.deref_ || super::this::field_step(types, place).is_some();
+    cell_or_field && takes_the_node(types, super::read::output_type(types, place), Holder::Nobody)
 }
 
 /// `dyad (value)`: `value` landed in `ty`, the type it gives, where the line is written, held in a
@@ -186,7 +201,7 @@ pub(crate) unsafe fn build_of_type(
     }
     let landed = super::land(store, types, value, ty)?;
     // The node ends what it holds, so it holds a copy of a value it would only borrow.
-    let landed = super::copy::taken(store, types, landed);
+    let landed = super::copy::taken(store, types, landed).map_err(ParseError::Run)?;
     Ok(build_new_node(store, types, landed, ty))
 }
 
@@ -544,7 +559,7 @@ unsafe fn read_held(
         }
         _ => {
             let node = stable(rt.store(), &*types, held);
-            let node = super::pointer::reached(rt.store(), &*types, node);
+            let node = super::pointer::reached(rt.store(), &*types, node)?;
             let landed = super::land_read(rt.store(), &*types, node, into, lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;
             match carry {

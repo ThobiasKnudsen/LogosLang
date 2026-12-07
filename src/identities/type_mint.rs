@@ -166,21 +166,19 @@ pub(crate) unsafe fn keep(
 }
 
 /// The mint under `former` and the nodes of `key`: the one kept, or the one `make` builds the
-/// first time, kept from then on; `None` where `make` builds none.
+/// first time, kept from then on; `None` where `make` builds none. The error of `make`, or of
+/// `type_mint`'s own functions, as a walk with too little stack left gives, is handed back.
 ///
 /// # Safety
 /// `former` and each node of `key` must be dyads from the store, or null, and `make` must give
 /// a type node from the store.
-///
-/// # Panics
-/// Where `type_mint`'s own functions fail: a defect of the seed.
 pub(crate) unsafe fn mint_of(
     store: &mut Store,
     types: &Core,
     former: DyadPtr,
     key: &[DyadPtr],
-    make: impl FnOnce(&mut Store) -> Option<DyadPtr>,
-) -> Option<DyadPtr> {
+    make: impl FnOnce(&mut Store) -> Result<Option<DyadPtr>, RunError>,
+) -> Result<Option<DyadPtr>, RunError> {
     let parts: Vec<KeyPart> = key.iter().map(|&node| KeyPart::Node(node)).collect();
     mint_of_parts(store, types, former, &parts, make)
 }
@@ -189,27 +187,26 @@ pub(crate) unsafe fn mint_of(
 ///
 /// # Safety
 /// As [`mint_of`], for each node of `key`.
-///
-/// # Panics
-/// As [`mint_of`].
 pub(crate) unsafe fn mint_of_parts(
     store: &mut Store,
     types: &Core,
     former: DyadPtr,
     key: &[KeyPart],
-    make: impl FnOnce(&mut Store) -> Option<DyadPtr>,
-) -> Option<DyadPtr> {
+    make: impl FnOnce(&mut Store) -> Result<Option<DyadPtr>, RunError>,
+) -> Result<Option<DyadPtr>, RunError> {
     if !types.type_mint.is_read() {
         let former = if former == types.at_ { std::ptr::null_mut() } else { former };
         return early(store, former, key, make);
     }
-    let (place, kept) = find(store, types, former, key).expect("`type_mint` walks a key");
+    let (place, kept) = find(store, types, former, key)?;
     if kept.is_some() {
-        return kept;
+        return Ok(kept);
     }
-    let mint = make(store)?;
-    keep(store, types, place, mint).expect("`type_mint` keeps a mint");
-    Some(mint)
+    let Some(mint) = make(store)? else {
+        return Ok(None);
+    };
+    keep(store, types, place, mint)?;
+    Ok(Some(mint))
 }
 
 /// As [`mint_of_parts`] before `type_mint` stands, which is built from mints itself: the store
@@ -222,20 +219,23 @@ pub(crate) unsafe fn early(
     store: &mut Store,
     former: DyadPtr,
     key: &[KeyPart],
-    make: impl FnOnce(&mut Store) -> Option<DyadPtr>,
-) -> Option<DyadPtr> {
+    make: impl FnOnce(&mut Store) -> Result<Option<DyadPtr>, RunError>,
+) -> Result<Option<DyadPtr>, RunError> {
     if let Some(mint) = store.early_mint(former, key) {
-        return Some(mint);
+        return Ok(Some(mint));
     }
-    let mint = make(store)?;
+    let Some(mint) = make(store)? else {
+        return Ok(None);
+    };
     store.note_early_mint(former, key, mint);
-    Some(mint)
+    Ok(Some(mint))
 }
 
 /// Hands `type_mint`, once it stands, the mints the seed made before.
 ///
 /// # Panics
-/// As [`mint_of`].
+/// Where `type_mint`'s own functions fail, before any program runs: a defect of the file the seed
+/// was built with, as [`load`] says.
 pub(super) fn keep_early(store: &mut Store, types: &Core) {
     let early = store.take_early_mints();
     let mut keeper = Keeper::over(store, types);

@@ -104,15 +104,22 @@ pub(crate) unsafe fn lands_in(types: &Core, value: DyadPtr, into: DyadPtr) -> bo
         return true;
     }
     if ty == types.scope {
-        let lines = super::scope::exprs_of(value).unwrap_or_default();
-        let last = lines.iter().rev().find(|&&line| !super::flow::is_prose(types, line));
-        return last.is_some_and(|&line| lands_in(types, line, into));
+        return last_line(types, value).is_some_and(|line| lands_in(types, line, into));
     }
     if ty == types.if_ {
         let (then, els) = super::if_mod::arm_slots(value);
         return lands_in(types, *then, into) | lands_in(types, *els, into);
     }
     false
+}
+
+/// The line of the block `scope` that [`lands_in`] lands: its last line that is not prose.
+///
+/// # Safety
+/// `scope` must be a scope node from the store.
+pub(crate) unsafe fn last_line(types: &Core, scope: DyadPtr) -> Option<DyadPtr> {
+    let lines = super::scope::exprs_of(scope).unwrap_or_default();
+    lines.iter().rev().copied().find(|&line| !super::flow::is_prose(types, line))
 }
 
 /// The parts [`build_line`] stored: text, line, scope, the open `fn` nodes, `into`.
@@ -127,6 +134,32 @@ pub(crate) unsafe fn line_parts<'a>(
     let frames = *ops.add(3);
     let frames = if frames.is_null() { &[][..] } else { array::items(frames) };
     (*ops, line as usize as *mut HeldLine, *ops.add(2), frames, *ops.add(INTO))
+}
+
+/// `node` run as a line of its scope where nothing lands its value: what it gives ends its block
+/// and passes out, or is refused where a scope it reaches gives none (›A scope's value is what it
+/// evaluates to, and `return` is an optional early exit from the enclosing function‹ [[R207]]),
+/// neither of which a line parsed at run can do, so the run stops rather than drop the value;
+/// stand-in for #697.
+///
+/// # Safety
+/// `node` must be a node from [`build_line`] that nothing landed.
+pub(crate) unsafe fn run_unlanded(
+    rt: &mut Runtime,
+    node: DyadPtr,
+) -> Result<Option<i64>, RunError> {
+    let built = rt.parse_waiting(node)?;
+    if rt.run_line(built)?.is_none() {
+        return Ok(None);
+    }
+    let (text, line, ..) = line_parts(node);
+    let text = std::str::from_utf8(super::string::text(text)).expect("copied from the source text");
+    let why = (*line).value_refused().unwrap_or(
+        "this line gave a value, which ends its block and passes out of it, and a line parsed \
+         only when it runs cannot pass a value out yet",
+    );
+    let at = crate::report::render("held line", text, 0, why);
+    Err(RunError::HeldValueThrown(Box::new(at)))
 }
 
 fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

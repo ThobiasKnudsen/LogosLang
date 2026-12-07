@@ -46,7 +46,9 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
         if !p.finds_right_side(tape) {
             return Ok(crate::parse::Constructed::Decline);
         }
-        let node = p.parse_if(id, p.starts_line(tape))?;
+        let alone = p.starts_line(tape);
+        let node = p.parse_if(id, alone)?;
+        p.if_arms_known(node, alone)?;
         tape.place(node);
         Ok(crate::parse::Constructed::Placed)
     });

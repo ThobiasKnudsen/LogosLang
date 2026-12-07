@@ -55,12 +55,14 @@ pub mod here;
 pub(crate) mod hole;
 #[path = "if.rs"]
 pub(crate) mod if_mod;
-mod immediate;
 pub mod import;
+pub mod inline;
 pub(crate) mod instance;
 pub(crate) mod instruction;
 pub mod lex;
 mod logos;
+#[path = "macro.rs"]
+mod macro_mod;
 pub(crate) mod membership;
 pub(crate) mod meta;
 pub(crate) mod mint;
@@ -226,6 +228,8 @@ pub struct Core {
     pub place: place::PlaceIds,
     pub lex: lex::LexIds,
     pub print: print::PrintIds,
+    pub inline: inline::InlineIds,
+    pub macro_: DyadPtr,
     pub error: error::ErrorIds,
     pub abort: abort::AbortIds,
     pub union: union::UnionIds,
@@ -498,7 +502,8 @@ impl Core {
         let place = place::register(&mut cx, &callables);
         let lex = lex::register(&mut cx, &callables);
         let print = print::register(&mut cx, &callables);
-        immediate::register(&mut cx);
+        let inline = inline::register(&mut cx, &callables);
+        let macro_ = macro_mod::register(&mut cx);
         let error = error::register(&mut cx, &callables);
         let abort = abort::register(&mut cx, &callables);
         let union = union::register(&mut cx, &callables);
@@ -659,6 +664,8 @@ impl Core {
             place,
             lex,
             print,
+            inline,
+            macro_,
             error,
             abort,
             union,
@@ -704,6 +711,7 @@ impl Core {
         core.type_mint = type_mint::load(store, trie, &mut core);
         type_mint::keep_early(store, &core);
         core.error = error::load(store, trie, &mut core);
+        carried::read(store, trie, &mut core, &carried::VEC);
         membership::load(store, trie, &mut core);
         core.written = written::load(store, trie, &mut core);
         core
@@ -1233,7 +1241,8 @@ unsafe fn land_leaf(
                     let place = message_type_name(types, gate::under(ty));
                     return Err(ParseError::UnwrittenWholeNumber(Box::new(place)));
                 }
-                return Ok(convert::build_convert(store, types, value, from, ty));
+                return convert::build_convert(store, types, value, from, ty)
+                    .map_err(ParseError::Run);
             }
             from == ty
         }
@@ -1401,17 +1410,19 @@ pub(crate) unsafe fn copy_place(
     store: &mut Store,
     types: &Core,
     value: DyadPtr,
-) -> Option<(DyadPtr, usize)> {
+) -> Result<Option<(DyadPtr, usize)>, crate::run::RunError> {
     if matches!(operand_of(types, value), Operand::Literal) {
-        return None;
+        return Ok(None);
     }
     let t = read::output_type(types, value);
-    let width = read::carry_of(types, t)?.width();
+    let Some(carry) = read::carry_of(types, t) else {
+        return Ok(None);
+    };
     if numtype::is_pointer_type(t) {
         let pointee = numtype::gated_pointee_of(t);
-        return Some((pointer::make_pointer_type(store, types, pointee), width));
+        return Ok(Some((pointer::make_pointer_type(store, types, pointee)?, carry.width())));
     }
-    Some((t, width))
+    Ok(Some((t, carry.width())))
 }
 
 /// The initializing store of a declaration, the node `=` builds, past `=`'s gates: the
@@ -1669,7 +1680,8 @@ pub(crate) unsafe fn commit_fn_body(
         if out || dyad::ty(leaf) == types.waiting.line {
             return Ok(leaf);
         }
-        let leaf = if owned { copy::taken(store, types, leaf) } else { leaf };
+        let leaf =
+            if owned { copy::taken(store, types, leaf).map_err(ParseError::Run)? } else { leaf };
         let leaf = union::filled(store, types, output, leaf)?;
         // The caller holds what the call gives.
         let landed = land_held(store, types, leaf, output, dyad_place::Holder::Owner)?;
@@ -1703,7 +1715,8 @@ pub(crate) unsafe fn build_cast(
         return Err(ParseError::BadCast);
     };
     if tape::checked_type(types, *operand) == Some(target) {
-        return Ok(convert::build_convert(store, types, *operand, target, target));
+        return convert::build_convert(store, types, *operand, target, target)
+            .map_err(ParseError::Run);
     }
     land_as(store, types, *operand, target, lossy)
 }

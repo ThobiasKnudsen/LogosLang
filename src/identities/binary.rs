@@ -16,6 +16,7 @@ use crate::compile::{CompileError, LowerFn, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{bool_literal_value, Assoc, ConstructFn, ParseError};
+use crate::run::RunError;
 use crate::store::Store;
 use crate::Core;
 
@@ -270,16 +271,16 @@ unsafe fn choose<const FAMILY: u8, const OP: u8>(
     store: &mut Store,
     types: &Core,
     key: &[DyadPtr],
-) -> Option<mint::Made> {
+) -> Result<Option<mint::Made>, RunError> {
     match family_of::<FAMILY, OP>() {
         Family::Arith(a) => choose_arith(store, types, a, key),
-        Family::Cmp(c) => choose_compare(types, c, key),
+        Family::Cmp(c) => Ok(choose_compare(types, c, key)),
         Family::Logic(l) => {
             let &[a, b] = key else {
-                return None;
+                return Ok(None);
             };
-            (a == types.bool_ && b == types.bool_)
-                .then(|| mint::Made { output_type: types.bool_, op: types.ops.logic_leaf(l) })
+            Ok((a == types.bool_ && b == types.bool_)
+                .then(|| mint::Made { output_type: types.bool_, op: types.ops.logic_leaf(l) }))
         }
     }
 }
@@ -296,27 +297,29 @@ unsafe fn choose_arith(
     types: &Core,
     a: ArithOp,
     key: &[DyadPtr],
-) -> Option<mint::Made> {
+) -> Result<Option<mint::Made>, RunError> {
     let &[l, r] = key else {
-        return None;
+        return Ok(None);
     };
     let (output_type, op) = if numtype::is_pointer_type(l) {
         let i64_ = types.numtypes[NumType::I64 as usize];
         if !matches!(a, ArithOp::Add | ArithOp::Sub) || r != i64_ {
-            return None;
+            return Ok(None);
         }
-        let output = super::pointer::make_pointer_type(store, types, numtype::gated_pointee_of(l));
+        let output = super::pointer::make_pointer_type(store, types, numtype::gated_pointee_of(l))?;
         (output, types.ops.arith_leaf(a, NumType::I64))
     } else if l == types.rational && r == types.rational {
         (types.rational, types.ops.rational_arith_leaf(a))
     } else {
-        let nt = one_number_type(types, l, r)?;
+        let Some(nt) = one_number_type(types, l, r) else {
+            return Ok(None);
+        };
         if matches!(a, ArithOp::Rem) && nt.is_float() {
-            return None;
+            return Ok(None);
         }
         (types.numtypes[nt as usize], types.ops.arith_leaf(a, nt))
     };
-    Some(mint::Made { output_type, op })
+    Ok(Some(mint::Made { output_type, op }))
 }
 
 /// What `c`'s mint over the field types `key` runs, giving a `bool`: a comparison of two values
@@ -426,6 +429,7 @@ unsafe fn pointer_step(
                     types.numtypes[nt as usize],
                     i64_ty,
                 )
+                .map_err(ParseError::Run)?
             };
             let w = store.alloc_blob(i64_ty, &(width as i64).to_ne_bytes());
             node(store, types, types.times, k, w)?
@@ -449,6 +453,30 @@ pub(crate) unsafe fn step_base(types: &Core, node: DyadPtr) -> DyadPtr {
         return step_base(types, *(dyad::value(node) as *const DyadPtr));
     }
     node
+}
+
+/// The pointer and the index of the one step `p + k` that `node` is, `k` as written before
+/// [`pointer_step`] counts it in bytes; `None` for any other node, `p - k` and a literal `k`
+/// among them.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn step_parts(types: &Core, node: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
+    let node = types.through(node);
+    let operands = |n: DyadPtr| dyad::value(n) as *const DyadPtr;
+    let is_op = |n: DyadPtr, op: DyadPtr| mint::origin(dyad::ty(n)) == op;
+    if !is_op(node, types.plus)
+        || !super::numtype::is_pointer_type(super::read::output_type(types, node))
+    {
+        return None;
+    }
+    let (pointer, bytes) = (*operands(node), *operands(node).add(1));
+    if !is_op(bytes, types.times) {
+        return None;
+    }
+    let k = *operands(bytes);
+    let k = if is_op(k, types.convert) { *operands(k) } else { k };
+    Some((pointer, k))
 }
 
 /// When either side is a rational value, the other must be one too or a literal; a
@@ -500,7 +528,8 @@ fn build_identity_compare(
         let key = [super::read::output_type(types, lhs), super::read::output_type(types, rhs)];
         if let Some(piece_left) = type_and_piece(types, key[0], key[1]) {
             let (piece, ty) = if piece_left { (lhs, rhs) } else { (rhs, lhs) };
-            let Some(piece) = super::tape::piece(store, types, piece) else {
+            let Some(piece) = super::tape::piece(store, types, piece).map_err(ParseError::Run)?
+            else {
                 return Ok(None);
             };
             let words = if piece_left { [piece, ty] } else { [ty, piece] };
@@ -587,18 +616,22 @@ unsafe fn build_negate(
 ///
 /// # Safety
 /// `key` must hold type nodes from the store, or null.
-unsafe fn choose_negate(_: &mut Store, types: &Core, key: &[DyadPtr]) -> Option<mint::Made> {
+unsafe fn choose_negate(
+    _: &mut Store,
+    types: &Core,
+    key: &[DyadPtr],
+) -> Result<Option<mint::Made>, RunError> {
     let &[t] = key else {
-        return None;
+        return Ok(None);
     };
     let op = if t == types.rational {
         types.ops.rational_neg
     } else if is_numtype_node(types, t) {
         types.ops.neg[numtype::of_type_node(t) as usize]
     } else {
-        return None;
+        return Ok(None);
     };
-    Some(mint::Made { output_type: t, op })
+    Ok(Some(mint::Made { output_type: t, op }))
 }
 
 fn lower_negate(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {

@@ -18,11 +18,20 @@ pub enum ParseError {
     /// A line of a `type (…)` body that neither fills a slot, declares a
     /// field or member, nor is prose.
     TypeBodyLine,
+    /// `macro` anywhere but as a whole line of a type body, the one place the seed builds it.
+    MacroOutsideTypeBody,
+    /// A `macro` read a name that holds no value where the pass runs it.
+    MacroReadsUnmade,
+    /// `inline` with no `macro` around it, whose place would take its code.
+    InlineOutsideMacro,
+    /// The code a `macro` placed in a type body failed as lines of the body; the rendered error,
+    /// placed in that code.
+    PlacedCodeFailed(Box<String>),
     /// `static` on a parameter or a union's member, which each value holds.
     StaticMisplaced,
     /// `pub` on a parameter, which only its function reads.
     PubParameter,
-    /// A value made once at the definition (`static`, `immediate`) read a name that
+    /// A value made once at the definition (`static`) read a name that
     /// holds no value there: a parameter or local of the function around it, or a
     /// name declared in the loop or branch around it.
     OnceReadsUnmade,
@@ -320,9 +329,10 @@ pub enum ParseError {
     /// `type_mint.contents_key` given something other than a place and one read of a node the
     /// tape holds; stand-in for #668.
     ContentsKeyTakesBody,
-    /// A line that waits for the run to parse it holds `:=`, `return`, `free` or `move`, whose
-    /// checks the parse makes where they are written; carries the word.
-    WaitingLineHolds(Box<String>),
+    /// A part of a line that waits for the run to parse it holds `:=`, `return`, `free` or `move`,
+    /// whose checks the parse makes where they are written; carries the word as written, and
+    /// whether it declares.
+    WaitingLineHolds { word: Box<String>, declares: bool },
     /// A `while` condition reads the node a call that gives a `dyad` gives where the scan that
     /// holds such a condition before it is parsed does not see it: through a bracket or a
     /// member's call.
@@ -337,9 +347,6 @@ pub enum ParseError {
     /// A `-> type` call could not be resolved at parse time: its arguments
     /// were not comptime-known, or it did not yield a type.
     NonComptimeTypeCall,
-    /// An `immediate` whose value the graph cannot hold: a record or a run-time
-    /// rational, which live in the run's frame, or a pointer.
-    ImmediateNotHeld,
     /// A nested function reached a local or parameter of an enclosing
     /// function: a closure capture, which v1 does not support; it would read
     /// the wrong frame at run time.
@@ -362,6 +369,18 @@ pub enum ParseError {
     /// `&` made, a copy of an owner or a parameter without `own`, or a name that borrows the node
     /// whose pointer reaches it.
     EndThroughBorrow,
+    /// A `static` function moves an element out of the block its value's field, spelled here,
+    /// holds, and does not then give the block up by writing that field.
+    BlockKeptAfterMove(Box<String>),
+    /// A `return`, a raise or a `try` written after such a move leaves that `static` function
+    /// before the write that gives the block up; carries the field's spelling.
+    ExitKeepsBlock(Box<String>),
+    /// As [`Self::ExitKeepsBlock`], for an exit written earlier in a loop than the move, which
+    /// leaves after it on the next pass.
+    LoopExitKeepsBlock(Box<String>),
+    /// Such a move written in a `defer` that does not give the block up itself; carries the field's
+    /// spelling.
+    BlockMoveInDefer(Box<String>),
     /// `move` or `free` of a field path under a holder whose type fills its own `free`, which
     /// frees the field with the rest: the path, then that holder, each spelled.
     EndUnderFree(Box<(String, String)>),
@@ -467,7 +486,7 @@ pub enum ParseError {
     /// The fields `type = type ( … )` declares first differ from those every record starts
     /// with.
     TypeFieldsDiffer(Box<FieldsDiffer>),
-    /// A list field of `type = type ( … )` that is no `array dyad`; carries the field's name.
+    /// A list field of `type = type ( … )` that is no `vec dyad`; carries the field's name.
     TypeListNotDyads(Box<String>),
     /// A parse writes a node into one of the fields every record starts with; carries the field's
     /// name.

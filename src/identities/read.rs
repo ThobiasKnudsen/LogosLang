@@ -13,6 +13,7 @@ use super::meta;
 use super::numtype::{self, NumType, ADDR_TAG, COMMENT_TAG, VOID_TAG};
 use crate::dyad;
 use crate::dyad::DyadPtr;
+use crate::run::RunError;
 use crate::store::Store;
 use crate::Core;
 
@@ -271,9 +272,9 @@ pub(crate) unsafe fn gives(
     }
 }
 
-/// The type word of the node `node` is, as `.type` reads it (›`x.type` reads the type word of the
-/// node a name or an expression stands for‹ [[R279]]): an operation's mint, an `if`'s `if`, a
-/// bracket's kind; a value's own type with its relation node, and a call's the type it returns.
+/// The type word of the node `node` is, as `.type` reads it before [`seen_through`]: an
+/// operation's mint, an `if`'s `if`, a bracket's kind; a value's own type with its relation node,
+/// and a call's the type it returns.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -285,6 +286,34 @@ pub(crate) unsafe fn own_type(types: &Core, node: DyadPtr) -> DyadPtr {
     match operator_node(types, node) {
         Some(node) => dyad::ty(node),
         None => given_type(types, node),
+    }
+}
+
+/// `t` as `.type` gives it, with every mark seen through: its own relation node and those under
+/// a pointer, so `@ mut i32` is `@i32`, on every tier and inside a parse (›`.` reads a value's
+/// fields and its type with every mark seen through; `:` follows the graph one step at a time‹
+/// [[R279]]). A node that reads the type when the program runs is handed back as it is; the
+/// error is the one the pointer type's mint fails with.
+///
+/// # Safety
+/// `t` must be null or a dyad from the store.
+pub(crate) unsafe fn seen_through(
+    store: &mut Store,
+    types: &Core,
+    t: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let t = super::gate::under(t);
+    if read_kind(types, t) != Read::Identity || !numtype::is_pointer_type(t) {
+        return Ok(t);
+    }
+    let pointee = numtype::gated_pointee_of(t);
+    let bare = seen_through(store, types, pointee)?;
+    if bare == pointee {
+        Ok(t)
+    } else if meta::destructor_of(t).is_null() {
+        super::pointer::make_pointer_type(store, types, bare)
+    } else {
+        super::pointer::make_owning_pointer_type(store, types, bare)
     }
 }
 
@@ -577,10 +606,15 @@ unsafe fn call_tail(types: &Core, node: DyadPtr) -> Option<CallTail> {
 ///
 /// # Safety
 /// As `place_of`.
-pub unsafe fn place_node(store: &mut Store, types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    match place_of(types, node)? {
-        Place::Itself => Some(node),
-        Place::Call(call) => Some(call_place(store, types, call)),
+pub unsafe fn place_node(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+) -> Result<Option<DyadPtr>, RunError> {
+    match place_of(types, node) {
+        None => Ok(None),
+        Some(Place::Itself) => Ok(Some(node)),
+        Some(Place::Call(call)) => call_place(store, types, call).map(Some),
     }
 }
 
@@ -590,10 +624,10 @@ pub unsafe fn place_node(store: &mut Store, types: &Core, node: DyadPtr) -> Opti
 ///
 /// # Safety
 /// As `place_of`.
-pub unsafe fn on_path(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
+pub unsafe fn on_path(store: &mut Store, types: &Core, node: DyadPtr) -> Result<DyadPtr, RunError> {
     match call_tail(types, node) {
         Some(call) => call_place(store, types, call),
-        None => node,
+        None => Ok(node),
     }
 }
 
@@ -603,7 +637,11 @@ pub unsafe fn on_path(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr
 ///
 /// # Safety
 /// `call` must come from `place_of`.
-pub unsafe fn call_place(store: &mut Store, types: &Core, call: CallTail) -> DyadPtr {
+pub unsafe fn call_place(
+    store: &mut Store,
+    types: &Core,
+    call: CallTail,
+) -> Result<DyadPtr, RunError> {
     use crate::parse::{FN_BCODE, FN_BODY, FN_OUTPUT, FN_SLOTS};
     let (address, pointee, offset) = super::pointer::deref_parts(call.tail);
     let body = match call.line {
@@ -623,14 +661,14 @@ pub unsafe fn call_place(store: &mut Store, types: &Core, call: CallTail) -> Dya
         false => pointee,
     };
     let gated = if super::gate::under(gated) == pointee { gated } else { pointee };
-    record[FN_OUTPUT] = super::pointer::make_pointer_type(store, types, gated);
+    record[FN_OUTPUT] = super::pointer::make_pointer_type(store, types, gated)?;
     record[FN_BODY] = body;
     record[FN_BCODE] = std::ptr::null_mut();
     let finder = store.alloc_words(dyad::ty(call.callee), &record);
     let args = crate::parse::null_terminated(dyad::value(call.call) as *const DyadPtr);
     let found = crate::parse::build_call(store, finder, args);
     let field = super::pointer::field_of(call.tail);
-    super::pointer::build_field_deref(store, types, found, pointee, offset as usize, field)
+    Ok(super::pointer::build_field_deref(store, types, found, pointee, offset as usize, field))
 }
 
 #[cfg(test)]
@@ -917,7 +955,8 @@ mod tests {
             assert_eq!(place_of(types, exprs[8]), Some(Place::Itself), "a field path");
             assert_eq!(place_of(types, exprs[9]), Some(Place::Itself), "a dereference");
             assert!(matches!(place_of(types, exprs[10]), Some(Place::Call(_))));
-            let place = place_node(&mut store, types, exprs[10]).expect("a call place");
+            let place =
+                place_node(&mut store, types, exprs[10]).ok().flatten().expect("a call place");
             assert_eq!(dyad::ty(place), types.deref_, "met as the dereference it ends in");
             let (found, pointee, _) = super::super::pointer::deref_parts(place);
             assert_eq!(pointee, core.i32_);
@@ -936,7 +975,7 @@ mod tests {
                 (18, "a hole"),
             ] {
                 assert_eq!(place_of(types, exprs[k]), None, "{what}");
-                assert_eq!(place_node(&mut store, types, exprs[k]), None, "{what}");
+                assert_eq!(place_node(&mut store, types, exprs[k]), Ok(None), "{what}");
             }
             assert!(is_lex_rank_field(types, exprs[16]));
             assert!(!is_lex_rank_field(types, exprs[8]));

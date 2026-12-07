@@ -163,8 +163,8 @@ impl Cell {
         }
     }
 
-    /// The cell over `text`, which holds its spelling `shift` bytes before the text it was lexed
-    /// from did; a cell nothing lexed stays as it is.
+    /// The cell over `text`, which holds its spelling, and the bracket it holds, `shift` bytes
+    /// before the text it was lexed from did; a cell nothing lexed stays as it is.
     ///
     /// # Safety
     /// `text` must outlive every read of the cell's spelling and hold it there.
@@ -172,6 +172,7 @@ impl Cell {
         if self.text.is_some() {
             self.text = Some(std::ptr::NonNull::from(text));
             self.start -= shift;
+            self.held = self.held.map(|end| end - shift);
         }
         self
     }
@@ -309,12 +310,14 @@ pub struct ParsingTape {
 }
 
 /// The list as it stood at a checkpoint: its head, tail, center and length, how many nodes the
-/// arena held, and each of those nodes as it stood before each write since, oldest first.
+/// arena held, each of those nodes as it stood before each write since, oldest first, and where
+/// the first cell a constructor reached since starts ([`ParsingTape::in_reach`]).
 #[derive(Debug)]
 struct Checkpoint {
     list: (Option<usize>, Option<usize>, Option<usize>, usize),
     arena: usize,
     written: Vec<(usize, Node)>,
+    reached: std::cell::Cell<usize>,
 }
 
 /// A segment as the driver lexes and builds it on its tape, for a part of it that waits for the
@@ -370,17 +373,27 @@ impl ParsingTape {
     /// writes, so putting back takes as long as the writes since did.
     pub(super) fn checkpoint(&mut self) {
         let list = (self.head, self.tail, self.center, self.len);
-        self.checkpoint = Some(Checkpoint { list, arena: self.nodes.len(), written: Vec::new() });
+        let reached = std::cell::Cell::new(usize::MAX);
+        self.checkpoint =
+            Some(Checkpoint { list, arena: self.nodes.len(), written: Vec::new(), reached });
     }
 
     pub(super) fn forget_checkpoint(&mut self) {
         self.checkpoint = None;
     }
 
+    /// Where the first cell the constructors reached since [`Self::checkpoint`] starts, each
+    /// cell read or written through [`Self::in_reach`]: `usize::MAX` where none was.
+    pub(super) fn reached(&self) -> usize {
+        self.checkpoint.as_ref().map_or(usize::MAX, |c| c.reached.get())
+    }
+
     /// The cells, and the center, as they stood at [`Self::checkpoint`]; a node made since is
     /// off the tape. The count of edits, the removed cells and the segment stay as they are.
     pub(super) fn back_to_checkpoint(&mut self) {
-        let Some(Checkpoint { list, arena, written }) = self.checkpoint.take() else { return };
+        let Some(Checkpoint { list, arena, written, .. }) = self.checkpoint.take() else {
+            return;
+        };
         for (k, node) in written.into_iter().rev() {
             self.nodes[k] = node;
         }
@@ -507,7 +520,11 @@ impl ParsingTape {
                 return None;
             }
         }
-        self.node_at(offset)
+        let n = self.node_at(offset)?;
+        if let Some(c) = &self.checkpoint {
+            c.reached.set(c.reached.get().min(self.nodes[n].cell.start));
+        }
+        Some(n)
     }
 
     /// A tape over `cells`, center on the first.
@@ -679,7 +696,7 @@ impl ParsingTape {
     }
 
     /// The center back on `mark`, or, once the segment is held for the run, on the cell that
-    /// holds it ([`Self::hold_whole`]).
+    /// holds it ([`Self::hold_from`]).
     pub fn restore(&mut self, mark: Option<usize>) {
         self.center = match mark {
             Some(n) if !self.nodes[n].linked && self.segment.held_to.is_some() => self.tail,
@@ -687,10 +704,13 @@ impl ParsingTape {
         };
     }
 
-    /// The tape holding `cell` alone, the center on it: the segment it held is held whole for the
-    /// run in `cell`, so no constructor took its cells.
-    pub(crate) fn hold_whole(&mut self, cell: Cell) {
-        let mut n = self.head;
+    /// The tape holding `cell` in place of its cells that start at `at` or after it, the center on
+    /// it: what they held is held for the run in `cell`, so no constructor took them. The cells
+    /// before `at` stand as they are.
+    pub(crate) fn hold_from(&mut self, at: usize, cell: Cell) {
+        let first = self.iter().find(|(_, c)| c.start >= at).map(|(n, _)| n);
+        let before = first.map_or(self.tail, |k| self.nodes[k].prev);
+        let mut n = first;
         while let Some(k) = n {
             n = self.nodes[k].next;
             *self.node_mut(k) = Node {
@@ -700,8 +720,13 @@ impl ParsingTape {
                 linked: false,
                 may_give_type: None,
             };
+            self.len -= 1;
         }
-        (self.head, self.tail, self.center, self.len) = (None, None, None, 0);
+        match before {
+            Some(b) => self.node_mut(b).next = None,
+            None => self.head = None,
+        }
+        (self.tail, self.center) = (before, before);
         self.takers.clear();
         self.push(cell);
     }
