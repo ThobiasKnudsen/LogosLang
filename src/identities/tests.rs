@@ -885,8 +885,9 @@ fn type_logos() -> carried::File {
     carried::File { path: "identities/type.logos", source: source.leak() }
 }
 
-/// What each of `programs` gives, run in turn once `file` is read as a file the start reads, after
-/// the start; the report of the file's first error where it does not read.
+/// What each of `programs` gives, run in turn in one root, so each sees the names the ones before it
+/// declared, once `file` is read as a file the start reads, after the start; the report of the
+/// file's first error where it does not read.
 fn after_start_file(
     file: carried::File,
     programs: &[&'static str],
