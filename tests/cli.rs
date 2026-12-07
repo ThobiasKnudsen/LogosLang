@@ -5890,6 +5890,16 @@ fn a_bracket_kept_for_a_held_line_is_built_where_the_line_runs() {
                 .into(),
             "1 2\n",
         ),
+        (
+            "f := fn (a := dyad ?) -> i64 ( a + (a + 1) + (a + 1) ), print «{f(i64 1)}»".into(),
+            "5\n",
+        ),
+        (
+            "f := fn (a := dyad ?) -> i64 ( a + (a + 1) + (a + 1) ), \
+             c := fn () -> i64 ( f(i64 1) ), c.compile(), print «{c()}»"
+                .into(),
+            "5\n",
+        ),
     ]);
 }
 
