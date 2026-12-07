@@ -6288,5 +6288,6 @@ fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs(
     let file = carried::File { path: "identities/type.logos", source: source.leak() };
     let gives = after_start_file(file, &[program]).unwrap();
     let refused = gives[0].as_ref().unwrap_err();
-    assert!(refused.contains("error: this is not an assignable place"), "{refused}");
+    let stop = "held line:13:21: error: this is not an assignable place";
+    assert!(refused.contains(stop), "{refused}");
 }
