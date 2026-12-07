@@ -163,8 +163,8 @@ impl Cell {
         }
     }
 
-    /// The cell over `text`, which holds its spelling `shift` bytes before the text it was lexed
-    /// from did; a cell nothing lexed stays as it is.
+    /// The cell over `text`, which holds its spelling, and the bracket it holds, `shift` bytes
+    /// before the text it was lexed from did; a cell nothing lexed stays as it is.
     ///
     /// # Safety
     /// `text` must outlive every read of the cell's spelling and hold it there.
@@ -172,6 +172,7 @@ impl Cell {
         if self.text.is_some() {
             self.text = Some(std::ptr::NonNull::from(text));
             self.start -= shift;
+            self.held = self.held.map(|end| end - shift);
         }
         self
     }

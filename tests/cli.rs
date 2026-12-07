@@ -5872,6 +5872,27 @@ fn a_word_that_waits_takes_what_it_reads_on_its_left_with_it() {
     }
 }
 
+/// A bracket kept unbuilt before the part of a line that waits is built where the line runs, its
+/// end read in the held line's text as its start is (›A type known only when the program runs
+/// still works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_bracket_kept_for_a_held_line_is_built_where_the_line_runs() {
+    let calls = "print «{f(i64)} {f(i32)} {f(i64)}»";
+    assert_runs(&[
+        (format!("f := fn (t := type ?) -> i64 ( x := dyad (t 5) + 1, x ), {calls}"), "6 6 6\n"),
+        (
+            format!("f := fn (t := type ?) -> i64 ( if dyad (t 5) + 1 > 3 ( return 1 ), 2 ), {calls}"),
+            "1 1 1\n",
+        ),
+        (
+            "f := fn (d := dyad ?) -> i64 ( if dyad (if (true) (d) else (d)) > 0 ( return 1 ), 2 ), \
+             print «{f(i64 2)} {f(i64 0)}»"
+                .into(),
+            "1 2\n",
+        ),
+    ]);
+}
+
 #[test]
 fn a_line_that_reads_a_dyad_name_is_parsed_where_it_is_written_up_to_the_name() {
     for (src, want) in [
