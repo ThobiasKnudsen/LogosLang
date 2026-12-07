@@ -899,7 +899,8 @@ fn after_start_file(
         let gives = programs.iter().map(|src| {
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
-            let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
+            let mut p =
+                Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
             let root = p.parse_sequence().map_err(|e| crate::report::parse_message(&e))?;
             let mut rt = p.into_runtime();
             // SAFETY: `root` is the sequence just parsed.
@@ -921,9 +922,19 @@ fn a_parse_reads_the_lists_of_the_type_it_stamps_as_type_declares_them() {
               tape[0].type = type,\n        \
               tape[0].size_bytes = 8 + tape[0].static_fields.size + tape[0].dynamic_fields.capacity,\n        \
               tape.is_constructed[0] = true,\n        \
-              tape.remove(1)\n    )\n),\nx := mk ( a := pub i32 ?, b := pub u8 ? ),\n\
-              x.size_bytes * 100 + x.static_fields.capacity * 10 + x.dynamic_fields.size";
-    assert_eq!(after_start_file(type_written_by(""), &[mk]), Ok(vec![Ok(800)]));
+              tape.remove(1)\n    )\n),\n";
+    let read = "x := mk ( a := pub i32 ?, b := pub u8 ? ),\n\
+                x.size_bytes * 100 + x.static_fields.capacity * 10 + x.dynamic_fields.size";
+    let programs = at_top_and_on_both_tiers(mk, read);
+    assert_eq!(after_start_file(type_written_by(""), &programs), Ok(vec![Ok(800); 3]));
+}
+
+/// `body` after `defs` at a program's top, then as the body of `g := fn () -> u64`, called as
+/// written and called compiled.
+fn at_top_and_on_both_tiers(defs: &str, body: &str) -> [&'static str; 3] {
+    let g = format!("{defs}g := fn () -> u64 (\n{body}\n),\n");
+    [format!("{defs}{body}"), format!("{g}g()"), format!("{g}g.compile(),\ng()")]
+        .map(|s| &*s.leak())
 }
 
 /// A line of a parse that waits for the run reads the type the parse stamps as often as it names
@@ -943,8 +954,9 @@ fn a_held_line_of_a_parse_reads_the_type_it_stamps_twice() {
               tape[0].size_bytes = 4 + n\n            \
               )\n        ),\n        \
               tape.is_constructed[0] = true,\n        \
-              tape.remove(1)\n    )\n),\nx := mk ( a := pub i32 ? ),\nx.size_bytes";
-    assert_eq!(after_start_file(type_written_by(""), &[mk]), Ok(vec![Ok(4)]));
+              tape.remove(1)\n    )\n),\n";
+    let programs = at_top_and_on_both_tiers(mk, "x := mk ( a := pub i32 ? ),\nx.size_bytes");
+    assert_eq!(after_start_file(type_written_by(""), &programs), Ok(vec![Ok(4); 3]));
 }
 
 /// identities/type.logos with the lines the seed cannot read yet taken out, the unnamed field of
