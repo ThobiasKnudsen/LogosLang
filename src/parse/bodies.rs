@@ -70,7 +70,7 @@ impl OpenFn {
 pub(super) struct OpenReturn {
     node: DyadPtr,
     /// Where its word stands, for an error the body's close finds in it.
-    at: usize,
+    pub(super) at: usize,
     /// Whether its operand is made or borrowed, as `handed_ends` reads it.
     made: Option<bool>,
     /// The names the scopes it leaves hold at it, in declaration order; an `if` whose arm
@@ -1112,6 +1112,7 @@ impl<'a> Parser<'a> {
         def.this_param = this;
         def.read_receiver = false;
         def.wrote_receiver = false;
+        def.moved_out.clear();
         // SAFETY: as above.
         let f = unsafe {
             self.fn_over_body(
@@ -1128,6 +1129,8 @@ impl<'a> Parser<'a> {
         def.this_param = std::ptr::null_mut();
         let receiver = (u64::from(def.read_receiver) * RECEIVER_READS)
             | (u64::from(def.wrote_receiver) * RECEIVER_WRITES);
+        // A body that failed keeps its own error and its place.
+        let f = f.and_then(|f| self.check_blocks_given_up().map(|()| f));
         if in_kept {
             let def = self.cx.definitions.pop().expect("pushed above");
             if receiver != 0 {
@@ -1400,6 +1403,7 @@ impl<'a> Parser<'a> {
             return Err(self.fail_at(at, ParseError::ReturnOutsideFunction));
         };
         let open_below = frame.open_below;
+        self.check_exit_gives_up_blocks(at)?;
         let types = self.types;
         let place = types.through(*(dyad::value(node) as *const DyadPtr));
         let left = |p: DyadPtr| self.holder_of(p).is_some_and(|holder| holder >= open_below);
@@ -1495,7 +1499,7 @@ impl<'a> Parser<'a> {
     /// an optional early exit from the enclosing function‹ [[R207]]), as a raise and a `try` are,
     /// whose error nobody there receives.
     pub(crate) fn parse_deferred(&mut self) -> Result<DyadPtr, ParseError> {
-        let from = self.returns_len();
+        let (start, from) = (self.cx.pos, self.returns_len());
         self.cx.deferring.push(self.cx.frames.len());
         let body = self.parse_expression_cell();
         self.cx.deferring.pop();
@@ -1503,6 +1507,7 @@ impl<'a> Parser<'a> {
         if let Some(at) = self.returns_from(from).first().map(|r| r.at) {
             return Err(self.fail_at(at, ParseError::ReturnInDefer));
         }
+        self.check_defer_gives_up_blocks(start)?;
         let value = body.value(self.types);
         // SAFETY: `value` is what the reduced dyad just parsed gives.
         if unsafe { flow::of(self.types, value) }.gives {
@@ -2033,6 +2038,7 @@ impl<'a> Parser<'a> {
     fn parse_while_parts(&mut self, alone: bool) -> Result<(DyadPtr, DyadPtr), ParseError> {
         self.skip_whitespace();
         let start = self.cx.pos;
+        let repeats = (start, self.returns_len());
         let held_end = if self.in_pass_order() { self.condition_reads_call() } else { None };
         let cond = if let Some(end) = held_end {
             self.cx.pos = end;
@@ -2060,18 +2066,22 @@ impl<'a> Parser<'a> {
         };
         // A repeated body: parse-time rebinding is off inside.
         self.cx.runtime_depth += 1;
-        let body = self.loop_body(alone);
+        let body = self.loop_body(alone, repeats);
         self.cx.runtime_depth -= 1;
         Ok((cond, body?))
     }
 
-    /// The body of `while` or `for`, a bracket or the next expression, as an `if` arm is read.
-    fn loop_body(&mut self, alone: bool) -> Result<DyadPtr, ParseError> {
+    /// The body of `while` or `for`, a bracket or the next expression, as an `if` arm is read;
+    /// `repeats`, a place in the source and a count of the function's exits, marks where what
+    /// runs again on each pass began.
+    fn loop_body(&mut self, alone: bool, repeats: (usize, usize)) -> Result<DyadPtr, ParseError> {
         self.cx.next_block = BlockValue::Body;
         self.cx.next_passes_out = alone;
         let body = self.parse_branch();
         self.cx.next_block = BlockValue::Used;
-        body
+        let body = body?;
+        self.check_exits_on_next_pass(repeats)?;
+        Ok(body)
     }
 
     /// `for i in a..b ( body )`, with an optional `..step` and optionally no
@@ -2154,6 +2164,7 @@ impl<'a> Parser<'a> {
         self.cx.runtime_depth += 1;
         // A named counter is a name of the enclosing frame; a nameless one is the run's own.
         let mut var = std::ptr::null_mut();
+        let repeats = (self.cx.pos, self.returns_len());
         let body = match name {
             Some((nstart, nlen)) => {
                 let source = self.cx.source;
@@ -2161,11 +2172,11 @@ impl<'a> Parser<'a> {
                     |binding| {
                         // SAFETY: `binding` was just declared; `logos` is a type node.
                         var = unsafe { self.place_for(binding, logos, width) };
-                        self.loop_body(alone)
+                        self.loop_body(alone, repeats)
                     },
                 )
             }
-            None => self.loop_body(alone),
+            None => self.loop_body(alone, repeats),
         };
         self.cx.runtime_depth -= 1;
         self.cx.scopes.pop();

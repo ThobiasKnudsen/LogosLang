@@ -628,6 +628,27 @@ pub fn parse_message(e: &ParseError) -> String {
              and `free` take a cell through the pointer that owns it"
                 .into()
         }
+        ParseError::BlockKeptAfterMove(field) => format!(
+            "this moves an element out of the block `{field}` holds, which a type's own code does \
+             only to give that whole block up: write `{field} = …` after it, in this block or one \
+             around it"
+        ),
+        ParseError::ExitKeepsBlock(field) => format!(
+            "this leaves the function after an element is moved out of the block `{field}` holds \
+             and before `{field} = …` gives that block up, which a type's own code moves out of \
+             only to give up whole: write `{field} = …` before leaving"
+        ),
+        ParseError::LoopExitKeepsBlock(field) => format!(
+            "on the loop's next pass this leaves the function after an element is moved out of \
+             the block `{field}` holds below it, and before `{field} = …` gives that block up, \
+             which a type's own code moves out of only to give up whole: write `{field} = …` in \
+             the loop after the move"
+        ),
+        ParseError::BlockMoveInDefer(field) => format!(
+            "this moves an element out of the block `{field}` holds inside a `defer`, which runs \
+             as its scope ends: write `{field} = …` after it in the same `defer`, since a write \
+             outside the `defer` does not count as giving the block up there yet"
+        ),
         ParseError::EndUnderFree(spelled) => {
             let (path, holder) = &**spelled;
             format!(
@@ -868,7 +889,7 @@ pub fn parse_message(e: &ParseError) -> String {
             )
         }
         ParseError::TypeListNotDyads(name) => {
-            format!("the field `{name}` of this `type` holds a list of nodes, so it is an `array dyad`")
+            format!("the field `{name}` of this `type` holds a list of nodes, so it is a `vec dyad`")
         }
         ParseError::TypeFieldWritten(name) => format!(
             "a parse does not write `{name}`: the seed checks no node written there against the \

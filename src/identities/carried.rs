@@ -34,8 +34,10 @@ pub(super) static ARITHMETIC: File = File {
     path: "identities/arithmetic.logos",
     source: include_str!("../../identities/arithmetic.logos"),
 };
+pub(super) static VEC: File =
+    File { path: "identities/vec.logos", source: include_str!("../../identities/vec.logos") };
 
-static FILES: [&File; 5] = [&TYPE_MINT, &ARRAY, &ERROR, &COLLECTIONS, &ARITHMETIC];
+static FILES: [&File; 6] = [&TYPE_MINT, &ARRAY, &ERROR, &VEC, &COLLECTIONS, &ARITHMETIC];
 
 /// The section each file of [`FILES`] was read into, at its place there; null until it is read.
 /// Words only, so the core that holds them is carried in the start graph as its other fields are.

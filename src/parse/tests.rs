@@ -231,6 +231,7 @@ fn an_import_of_each_carried_file_gives_the_section_the_start_read_it_into() {
         "identities/type_mint.logos",
         "identities/array.logos",
         "identities/error.logos",
+        "identities/vec.logos",
         "identities/collections.logos",
         "identities/arithmetic.logos",
     ] {

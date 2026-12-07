@@ -56,7 +56,8 @@ impl<'a> Parser<'a> {
 
     /// A write into a place a path reaches from a dereference, `p@ = …` or `p@.f.g = …`, is
     /// granted by what the pointer points at, as each field after it grants its own step
-    /// (›An access along a path needs every gate on the path to grant it‹ [[R122]]).
+    /// (›An access along a path needs every gate on the path to grant it‹ [[R122]]), but for the
+    /// first write of the cell past a type's last element ([`Self::is_slot_past_size`]).
     ///
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
@@ -68,7 +69,8 @@ impl<'a> Parser<'a> {
             if dyad::ty(at) == types.deref_ {
                 let into_result = crate::identities::union::member_of_place(types, at)
                     .is_some_and(|place| self.is_result_place(place));
-                if into_result || pointer::writes_through(types, at) {
+                let first_write = at == node && self.is_slot_past_size(at);
+                if into_result || first_write || pointer::writes_through(types, at) {
                     return Ok(());
                 }
                 return Err(ParseError::PointeeNotMutable);
@@ -229,13 +231,20 @@ impl<'a> Parser<'a> {
         if !crate::identities::this::is_field_read(self.types, target) {
             return;
         }
+        let own_field = crate::identities::this::field_step(self.types, target);
         // A field reached through another, `p.x`, lies in the value too.
         let mut this = target;
         while let Some((into, _)) = crate::identities::this::field_step(self.types, this) {
             this = into;
         }
+        let here = self.cx.scopes.current();
         if let Some(def) = self.cx.definitions.last_mut() {
             def.wrote_receiver |= !def.in_parse && !this.is_null() && this == def.this_param;
+            // Writing the field frees the block moved out of, where the move's scopes still stand.
+            if let Some((_, field)) = own_field.filter(|&(into, _)| into == def.this_param) {
+                def.moved_out
+                    .retain(|(f, _, open)| *f != field || !here.is_some_and(|s| open.contains(&s)));
+            }
         }
     }
 
