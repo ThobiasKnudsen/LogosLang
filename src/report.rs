@@ -634,10 +634,20 @@ pub fn parse_message(e: &ParseError) -> String {
              around it"
         ),
         ParseError::ExitKeepsBlock(field) => format!(
-            "this can leave the function after an element is moved out of the block `{field}` \
-             holds, on this pass or a later one, and before `{field} = …` gives that block up, \
-             which a type's own code moves out of only to give up whole: write `{field} = …` \
-             before leaving"
+            "this leaves the function after an element is moved out of the block `{field}` holds \
+             and before `{field} = …` gives that block up, which a type's own code moves out of \
+             only to give up whole: write `{field} = …` before leaving"
+        ),
+        ParseError::LoopExitKeepsBlock(field) => format!(
+            "on the loop's next pass this leaves the function after an element is moved out of \
+             the block `{field}` holds below it, and before `{field} = …` gives that block up, \
+             which a type's own code moves out of only to give up whole: write `{field} = …` in \
+             the loop after the move"
+        ),
+        ParseError::BlockMoveInDefer(field) => format!(
+            "a `defer` runs as its scope ends, after the lines written below it, so it does not \
+             move an element out of the block `{field}` holds, which a type's own code does only \
+             to give that whole block up right after"
         ),
         ParseError::EndUnderFree(spelled) => {
             let (path, holder) = &**spelled;

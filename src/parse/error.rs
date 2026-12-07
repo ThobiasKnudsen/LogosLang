@@ -372,10 +372,15 @@ pub enum ParseError {
     /// A `static` function moves an element out of the block its value's field, spelled here,
     /// holds, and does not then give the block up by writing that field.
     BlockKeptAfterMove(Box<String>),
-    /// A `return`, a raise or a `try` can leave that `static` function after such a move, written
-    /// after it or earlier in a loop around it, and before the write that gives the block up;
-    /// carries the field's spelling.
+    /// A `return`, a raise or a `try` written after such a move leaves that `static` function
+    /// before the write that gives the block up; carries the field's spelling.
     ExitKeepsBlock(Box<String>),
+    /// As [`Self::ExitKeepsBlock`], for an exit written earlier in a loop than the move, which
+    /// leaves after it on the next pass.
+    LoopExitKeepsBlock(Box<String>),
+    /// Such a move written in a `defer`, which runs after the lines below it, the write that gives
+    /// the block up among them.
+    BlockMoveInDefer(Box<String>),
     /// `move` or `free` of a field path under a holder whose type fills its own `free`, which
     /// frees the field with the rest: the path, then that holder, each spelled.
     EndUnderFree(Box<(String, String)>),

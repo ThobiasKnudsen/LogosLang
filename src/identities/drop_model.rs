@@ -172,7 +172,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             return Err(ParseError::MoveOfUnownedPath);
         }
         if let (Some(field), Some(at)) = (block, at) {
-            p.note_block_move(field, at);
+            p.note_block_move(field, at)?;
         }
         // SAFETY: as above.
         let node = unsafe { build_move(p.store(), types, place) }.map_err(ParseError::Run)?;
@@ -3100,8 +3100,8 @@ mod tests {
 
     /// A `return`, a raise or a `try` that can leave a type's own code between a move out of its
     /// block and the write that gives the block up is refused, written after the move or earlier
-    /// in a loop around it: on that path the block is kept, which the type's code moves out of
-    /// only to give up whole.
+    /// in a loop around it, and so is the move in a `defer`, which runs after the write: on such a
+    /// path the block is kept, which the type's code moves out of only to give up whole.
     #[test]
     fn leaving_a_type_s_own_code_before_its_block_is_given_up_is_refused() {
         let boxed = |out: &str, take: &str| {
@@ -3113,15 +3113,22 @@ mod tests {
             )
         };
         let fresh = "ptr = (alloc 1 of mut i32 0).value";
-        let left = ParseError::ExitKeepsBlock(Box::new("ptr".into()));
-        for (out, take) in [
-            ("i32", format!("x := move ptr@, if true ( return x ), {fresh}, x")),
-            ("i32!", format!("x := move ptr@, if x == 0 ( error.empty «empty» ), {fresh}, x")),
+        let after: fn(Box<String>) -> ParseError = ParseError::ExitKeepsBlock;
+        let looped: fn(Box<String>) -> ParseError = ParseError::LoopExitKeepsBlock;
+        let deferred: fn(Box<String>) -> ParseError = ParseError::BlockMoveInDefer;
+        for (out, take, refused) in [
+            ("i32", format!("x := move ptr@, if true ( return x ), {fresh}, x"), after),
+            (
+                "i32!",
+                format!("x := move ptr@, if x == 0 ( error.empty «empty» ), {fresh}, x"),
+                after,
+            ),
             (
                 "i32!",
                 format!(
                     "f := fn () -> i32! ( i32 1 ), x := move ptr@, y := try f(), {fresh}, x + y"
                 ),
+                after,
             ),
             (
                 "i32",
@@ -3129,6 +3136,7 @@ mod tests {
                     "x := mut i32 0, for i in 0..2 ( if i == 1 ( return x ), x = move ptr@ ), \
                      {fresh}, x"
                 ),
+                looped,
             ),
             (
                 "i32",
@@ -3136,6 +3144,7 @@ mod tests {
                     "x := mut i32 0, i := mut i32 0, \
                      while i < 2 ( if i == 1 ( return x ), x = move ptr@, i = i + 1 ), {fresh}, x"
                 ),
+                looped,
             ),
             (
                 "i32",
@@ -3144,9 +3153,12 @@ mod tests {
                      for i in 0..2 ( if i == 1 ( return x ), for j in 0..1 ( x = move ptr@ ) ), \
                      {fresh}, x"
                 ),
+                looped,
             ),
+            ("i32", format!("defer ( x := move ptr@, print «{{x}}» ), {fresh}, 0"), deferred),
         ] {
-            assert_eq!(parse_err(&format!("{}0", boxed(out, &take))), left, "{take}");
+            let refused = refused(Box::new("ptr".into()));
+            assert_eq!(parse_err(&format!("{}0", boxed(out, &take))), refused, "{take}");
         }
         // Leaving after the block is given up, on this pass or the next, or from a function
         // written inside, is not.

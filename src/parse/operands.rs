@@ -1709,12 +1709,19 @@ impl<'a> Parser<'a> {
     }
 
     /// A move at `at` out of the block `field` holds, which the `static` function being read must
-    /// give up after it by writing `field` ([`Self::note_receiver_write`]).
-    pub(crate) fn note_block_move(&mut self, field: DyadPtr, at: usize) {
+    /// give up after it by writing `field` ([`Self::note_receiver_write`]); a `defer` of that
+    /// function runs after the write, so it is refused there.
+    pub(crate) fn note_block_move(&mut self, field: DyadPtr, at: usize) -> Result<(), ParseError> {
+        if self.cx.deferring.last() == Some(&self.cx.frames.len()) {
+            // SAFETY: a field whose block is moved out of is a binding dyad from the store.
+            let spelled = unsafe { Binding::spelling(field) };
+            return Err(self.fail_at(at, ParseError::BlockMoveInDefer(Box::new(spelled))));
+        }
         let open = self.cx.scopes.open.clone();
         if let Some(def) = self.cx.definitions.last_mut() {
             def.moved_out.push((field, at, open));
         }
+        Ok(())
     }
 
     /// The `static` function just read ends with a move out of a block it kept: refused at the
@@ -1754,7 +1761,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         };
         match self.block_move_waiting(from) {
-            Some(field) => Err(self.fail_at(exit, ParseError::ExitKeepsBlock(Box::new(field)))),
+            Some(field) => Err(self.fail_at(exit, ParseError::LoopExitKeepsBlock(Box::new(field)))),
             None => Ok(()),
         }
     }
