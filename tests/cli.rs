@@ -24200,6 +24200,34 @@ fn a_vec_appends_and_grows_with_no_import() {
     ]);
 }
 
+// A field that owns a block of `dyad` cells.
+
+/// A write a type's own code makes when it runs holds what the field's declared type says (›A
+/// field is filled at run, per evaluation; its type decides how the operand is used‹ [[R193]]),
+/// whatever the block's cells are: a block of `dyad` cells lands in `own @ mut dyad` as a block of
+/// `i32` cells does, and a `vec dyad` takes two types and reads them back, on both tiers.
+#[test]
+fn a_field_takes_a_block_of_dyad_cells_as_it_takes_a_block_of_numbers() {
+    let owner = |cell: &str| {
+        format!(
+            "b := type ( ptr := pub mut own @ mut {cell} ?, \
+             free := static pub fn () -> void ( free ptr ), \
+             g := pub static fn () -> void ( p := (alloc 1 of mut {cell} ?).value, ptr = move p ) ), "
+        )
+    };
+    let compiled = "f := fn () -> i32 ( v := mut b ?, v.g(), 1 ), f.compile(), print «{f()}»";
+    let list = "f := fn () -> u64 ( v := mut (vec dyad) ?, v.append(i32), v.append(u8), \
+                print «{v.at(0)} {v.at(1)}», v.size ), ";
+    assert_runs(&[
+        (format!("{}v := mut b ?, v.g(), print «ok»", owner("dyad")), "ok\n"),
+        (format!("{}v := mut b ?, v.g(), print «ok»", owner("i32")), "ok\n"),
+        (format!("{}{compiled}", owner("dyad")), "1\n"),
+        (format!("{}{compiled}", owner("i32")), "1\n"),
+        (format!("{list}print «{{f()}}»"), "i32 u8\n2\n"),
+        (format!("{list}f.compile(), print «{{f()}}»"), "i32 u8\n2\n"),
+    ]);
+}
+
 /// ›`.` reads a value's fields and its type with every mark seen through; `:` follows the graph
 /// one step at a time‹ [[R279]]: `.type` sees through every mark, under a pointer too, on both
 /// tiers and inside a parse, while `is` and the write check still read the marks (›A type's
