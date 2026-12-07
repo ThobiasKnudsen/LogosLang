@@ -139,6 +139,8 @@ pub enum RunError {
     NoParser,
     /// A held `type (…)` failed to build at its call; the rendered parse error.
     MintFailed(Box<String>),
+    /// An `inline` ran where no `macro` runs, as a function written inside one and called later.
+    InlineOutsideMacro,
     /// A line that waits for the run failed to parse when it ran; the rendered parse error.
     WaitFailed(Box<String>),
     /// A value the pass ran early, with an end of its own, read again after something took it.
@@ -479,6 +481,9 @@ pub struct Runtime<'a> {
     /// Set while an `alloc` that got no memory makes its error, whose hop needs memory too: an
     /// `alloc` that gets none then stops the run.
     refusing_alloc: bool,
+    /// The texts `inline` gave, in order, while the innermost `macro` the pass runs ran; `None`
+    /// where no `macro` runs.
+    inlined: Option<Vec<Vec<u8>>>,
     /// Handed to every jump into machine code.
     pub(crate) ctx: Context,
 }
@@ -563,6 +568,7 @@ impl<'a> Runtime<'a> {
             unread_lines: Vec::new(),
             unwritten_lines: Vec::new(),
             refusing_alloc: false,
+            inlined: None,
             ctx: Context::new(),
         }
     }
@@ -983,6 +989,25 @@ impl<'a> Runtime<'a> {
         let made = make(self);
         self.refusing_alloc = false;
         Some(made)
+    }
+
+    /// A `macro` starts running: the texts `inline` gives from here are its own until
+    /// [`Self::close_inline`] puts back `outer`, what the macro around it had gathered.
+    pub(crate) fn open_inline(&mut self) -> Option<Vec<Vec<u8>>> {
+        self.inlined.replace(Vec::new())
+    }
+
+    /// The `macro` [`Self::open_inline`] gave `outer` for has run: the texts `inline` gave in it.
+    pub(crate) fn close_inline(&mut self, outer: Option<Vec<Vec<u8>>>) -> Vec<Vec<u8>> {
+        std::mem::replace(&mut self.inlined, outer).unwrap_or_default()
+    }
+
+    /// `text` goes where the `macro` running now stands (›`macro x` runs `x` while the pass builds
+    /// what holds it, and stands as its value; `inline «…»` reads its text as code in the place of
+    /// the nearest `macro`‹ [[R400]]).
+    pub(crate) fn inline(&mut self, text: Vec<u8>) -> Result<(), RunError> {
+        self.inlined.as_mut().ok_or(RunError::InlineOutsideMacro)?.push(text);
+        Ok(())
     }
 
     /// Called after freeing a non-null pointer; a place holding nothing never reaches here.

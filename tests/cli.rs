@@ -1827,7 +1827,7 @@ fn a_parse_builds_the_nodes_to_its_right_with_tape_construct() {
 fn a_gated_type_s_members_are_the_type_s_it_gates() {
     for (src, printed) in [
         ("t := type mut i32, print «{t.size_bytes} {t.parse_rank == i32.parse_rank}»", "4 true\n"),
-        ("x := mut i64 5, t := type x.type, print «{t} {t.size_bytes}»", "mut i64 8\n"),
+        ("x := mut i64 5, t := type x.type, print «{t} {t.size_bytes}»", "i64 8\n"),
     ] {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
@@ -1837,16 +1837,25 @@ fn a_gated_type_s_members_are_the_type_s_it_gates() {
 /// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
 /// none‹ [[R381]]: the node's array of attributes is its member `attributes`, each `offset N` an
 /// instance of its own holding its number in its field `byte`, and a value with no attribute has
-/// no relation node. A member the marked type declares under that spelling is the type's.
+/// no relation node. A member the marked type declares under that spelling is the type's. `.type`
+/// sees through every relation node (›`.` reads a value's fields and its type with every mark
+/// seen through; `:` follows the graph one step at a time‹ [[R279]]), so the attributes of a
+/// name's, a parameter's or a field's type are not read through it; `is` asks for each.
 #[test]
 fn a_relation_node_s_attributes_are_read_from_logos() {
     let t = "t := type ( a := offset 4 pub i32, b := pub mut u8 )";
     let own = "t := type ( attributes := static pub i32 3, a := pub i32 )";
     for (src, printed) in [
-        ("x := mut pub i32 5, print «{x.type.attributes.size}»".to_string(), "2\n"),
+        ("t := type mut pub i32, print «{t.attributes.size}»".to_string(), "2\n"),
         ("t := type mut i32, print «{t.attributes.size} {t == i32}»".into(), "1 true\n"),
-        // A field's `.type` leaves its `offset` out; a type written with one holds it.
-        (format!("{t}, v := t (70000, 9), print «{{v.a.type.attributes.size}}»"), "1\n"),
+        (
+            "x := mut pub i32 5, print «{x is mut} {x is pub} {x is static}»".into(),
+            "true true false\n",
+        ),
+        (
+            format!("{t}, v := t (70000, 9), print «{{v.a is pub}} {{v.a is offset 4}} {{v.b is mut}}»"),
+            "true true true\n",
+        ),
         (
             "x := type offset 4 pub i32, print «{x.attributes.size} {x.attributes[1].byte}»".into(),
             "2 4\n",
@@ -1855,19 +1864,13 @@ fn a_relation_node_s_attributes_are_read_from_logos() {
         (format!("{own}, x := mut t (1), print «{{x.attributes}} {{x.type.attributes}}»"), "3 3\n"),
         ("t := type ( attributes := pub i32, a := pub i32 ), x := mut t (1, 2), print «{x.attributes}»".into(), "1\n"),
         (
-            "f := fn () -> u64 ( x := mut pub i32 5, x.type.attributes.size ), f.compile(), print «{f()}»".into(),
-            "2\n",
+            "f := fn () -> bool ( x := mut pub i32 5, x is pub ), f.compile(), print «{f()}»".into(),
+            "true\n",
         ),
+        ("f := fn (a := mut i32 ?) -> bool ( a is mut ), f.compile(), print «{f(4)}»".into(), "true\n"),
         (
-            "f := fn (a := mut i32 ?) -> u64 ( a.type.attributes.size ), f.compile(), print «{f(4)}»".into(),
-            "1\n",
-        ),
-        (
-            format!(
-                "{t}, f := fn (v := t) -> u64 ( v.a.type.attributes.size ), f.compile(), \
-                 print «{{f(t (1, 2))}}»"
-            ),
-            "1\n",
+            format!("{t}, f := fn (v := t) -> bool ( v.a is pub ), f.compile(), print «{{f(t (1, 2))}}»"),
+            "true\n",
         ),
         (
             format!("{own}, f := fn (x := mut t ?) -> i32 ( x.type.attributes ), f.compile(), print «{{f(t (1))}}»"),
@@ -1882,13 +1885,20 @@ fn a_relation_node_s_attributes_are_read_from_logos() {
             "x := i32 5, print «{x.type.attributes.size}»".to_string(),
             "does not fit the node's type",
         ),
+        // `.type` is `i32` here, which has no relation node.
+        ("x := mut pub i32 5, print «{x.type.attributes.size}»".into(), "does not fit the node's type"),
+        (
+            "f := fn (a := mut i32 ?) -> u64 ( a.type.attributes.size ), f.compile(), print «{f(4)}»".into(),
+            "does not fit the node's type",
+        ),
+        (format!("{t}, v := t (7, 9), print «{{v.a.type.attributes.size}}»"), "does not fit the node's type"),
         ("x := mut i32 5, print «{x.type.attributes[1]}»".into(), "does not fit the node's type"),
         (
             "t := type ( attributes := pub i32, a := pub i32 ), x := mut t (1, 2), print «{x.type.attributes}»".into(),
             "is a place in each node",
         ),
         // The first attribute of `offset 4 pub i32` is `pub`'s instance, which holds no byte.
-        (format!("{t}, v := t (7, 9), print «{{v.a.type.attributes[0].byte}}»"), "no field `byte`"),
+        ("x := type offset 4 pub i32, print «{x.attributes[0].byte}»".into(), "no field `byte`"),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
@@ -2009,10 +2019,14 @@ fn a_parse_reads_the_name_and_type_a_line_of_its_bracket_declares() {
     let members = "c := type ch ( i := pub mut i32, f := f64 )";
     for (body, tail, printed) in [
         ("print «{tape[1].dyads[0].lhs:name} {tape[1].dyads[1].lhs:name}»", members, "i f\n"),
+        // `.type` sees through the marks, which `is` asks for (›`.` reads a value's fields and
+        // its type with every mark seen through; `:` follows the graph one step at a time‹
+        // [[R279]]).
         (
-            "print «{tape[1].dyads[0].lhs.type} {tape[1].dyads[1].lhs.type}»",
+            "print «{tape[1].dyads[0].lhs.type} {tape[1].dyads[1].lhs.type} \
+             {tape[1].dyads[0].lhs is pub} {tape[1].dyads[1].lhs is pub}»",
             members,
-            "pub mut i32 f64\n",
+            "i32 f64 true false\n",
         ),
         (
             "print «{(tape[1].dyads[0].lhs.type) == i32} {(tape[1].dyads[1].lhs.type) == i32}»",
@@ -6239,12 +6253,15 @@ fn inclusion_the_design_leaves_open_is_a_checked_error() {
 /// ›A type's `parse` decides what converts into it; unwritten, a value converts only into a type
 /// that holds it exactly‹ [[R155]]: «`⊆` answers the same question», so a pointer type lies inside
 /// another exactly where its pointer lands, and an array of the one takes a pointer of the other.
+/// `.type` sees through the marks under a pointer, so a writable pointer's `.type` and a read-only
+/// one's are one type (›`.` reads a value's fields and its type with every mark seen through; `:`
+/// follows the graph one step at a time‹ [[R279]]).
 #[test]
 fn a_pointer_type_lies_inside_another_where_its_pointer_lands() {
     let types = "print «{(@ mut i32) ⊆ (@i32)} {(@i32) ⊆ (@ mut i32)} {(@i32) ⊆ (@i64)}»";
     let named =
         "a := mut i32 5, p := &a, b := i32 6, q := &b, print «{p.type ⊆ q.type} {q.type ⊆ p.type}»";
-    for (src, printed) in [(types, "true false false"), (named, "true false")] {
+    for (src, printed) in [(types, "true false false"), (named, "true true")] {
         assert_eq!(run_line(src), (Some(0), format!("{printed}\n"), String::new()), "{src}");
     }
     let arrays = "import file «./identities/array.logos», ";
@@ -6258,9 +6275,10 @@ fn a_pointer_type_lies_inside_another_where_its_pointer_lands() {
 }
 
 /// A gate word over a type with nothing after it gives the gated type, which a name holds and
-/// builds gated values with; `.type` gives a name's type with its gates, and `==` and `⊆` read a
-/// gated type as the type it gates (›Gates are type nodes: `x := mut i32 5`; the record holds no
-/// gates‹ [[R381]]).
+/// builds gated values with; `.type` sees through a name's gates (›`.` reads a value's fields and
+/// its type with every mark seen through; `:` follows the graph one step at a time‹ [[R279]]), and
+/// `==` and `⊆` read a gated type as the type it gates (›A type's attributes are one relation node,
+/// its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
 #[test]
 fn a_gated_type_is_a_value_that_builds_gated_values() {
     for (src, printed) in [
@@ -6271,10 +6289,10 @@ fn a_gated_type_is_a_value_that_builds_gated_values() {
         ("t := type mut i32, f := fn (a := t ?) -> i32 ( a = 3, a ), f.compile(), f(1)", "3"),
         ("t := type mut @ mut i32, a := mut i32 1, p := t &a, p@ = 4, a", "4"),
         ("t := type mut i32, print «{t} {t == i32} {t == f64}»", "mut i32 true false"),
-        ("x := mut i32 5, print «{x.type} {x.type == i32}»", "mut i32 true"),
-        ("x := mut i32 5, t := x.type, t = 9, t", "9"),
+        ("x := mut i32 5, print «{x.type} {x.type == i32}»", "i32 true"),
+        ("x := mut i32 5, t := mut x.type, t = 9, t", "9"),
         // What a name gives is its value, not its place.
-        ("x := mut i32 5, print «{x.type} {x.gives}»", "mut i32 i32"),
+        ("x := mut i32 5, print «{x.type} {x.gives}»", "i32 i32"),
         ("f := fn () -> bool ( x := mut i32 5, x.type == i32 ), f.compile(), f()", "true"),
         ("print «{(u32) ⊆ (static u64)} {(mut i32) ⊆ (i32)}»", "true true"),
     ] {
@@ -6283,6 +6301,8 @@ fn a_gated_type_is_a_value_that_builds_gated_values() {
     for (src, message) in [
         ("t := type i32, x := t 5, x = 6", "`x` is not `mut`"),
         ("x := mut i32 5, y := x.gives ?, y = 3", "`y` is not `mut`"),
+        // A name declared of `x.type` has only the marks its own declaration writes.
+        ("x := mut i32 5, t := x.type, t = 9", "`t` is not `mut`"),
     ] {
         let (code, _, stderr) = run_line(src);
         assert!(code == Some(1) && stderr.contains(message), "{src}: stderr: {stderr}");
@@ -7760,8 +7780,10 @@ fn a_node_whose_type_is_known_only_at_run_is_read_in_a_body_where_its_line_runs(
             "g := fn (d := dyad ?) -> i32 ( print «{(d * 1.0).type}», 0 ), COMPILE g(f64 2.5)".into(),
             "f64\n0",
         ),
-        ("g := fn (d := dyad ?) -> type ( (lossy d).type ), COMPILE g(f64 2.5)".into(), "lossy f64"),
-        ("g := fn (d := dyad ?) -> type ( (mut d).type ), COMPILE g(f64 2.5)".into(), "mut f64"),
+        // `.type` sees through the gates (›`.` reads a value's fields and its type with every mark
+        // seen through; `:` follows the graph one step at a time‹ [[R279]]).
+        ("g := fn (d := dyad ?) -> type ( (lossy d).type ), COMPILE g(f64 2.5)".into(), "f64"),
+        ("g := fn (d := dyad ?) -> type ( (mut d).type ), COMPILE g(f64 2.5)".into(), "f64"),
         ("g := fn (d := dyad ?) -> type ( (d * 1.0).gives ), COMPILE g(f64 2.5)".into(), "f64"),
         ("g := fn (d := dyad ?) -> bool ( (d * 1.0).type is number ), COMPILE g(f64 2.5)".into(), "true"),
         ("g := fn (d := dyad ?) -> f64 ( -d ), COMPILE g(f64 2.5)".into(), "-2.5"),
@@ -8079,11 +8101,13 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
         ),
         // A slot is one place per type already, so its fill takes no gate word.
         ("t := type ( parse_rank := static pub 50.0, v := pub i32 ? ), t.parse_rank", "50.0"),
-        // `x.type` is the type with its gates, which read as the type they gate.
+        // `x.type` sees through every gate (›`.` reads a value's fields and its type with every
+        // mark seen through; `:` follows the graph one step at a time‹ [[R279]]), so a name
+        // declared of it is written where its own declaration writes `mut`.
         ("x := mut i32 5, x.type == i32", "true"),
-        ("x := mut i32 5, y := x.type ?, y = 3, y", "3"),
-        ("x := mut i32 5, y := x.type, y = 3, y", "3"),
-        ("p := type ( v := pub mut i32 ? ), q := p(1), y := q.v.type ?, y = 3, y", "3"),
+        ("x := mut i32 5, y := mut x.type ?, y = 3, y", "3"),
+        ("x := mut i32 5, y := mut x.type, y = 3, y", "3"),
+        ("p := type ( v := pub mut i32 ? ), q := p(1), y := mut q.v.type ?, y = 3, y", "3"),
     ] {
         assert_eq!(line(src), want, "{src}");
     }
@@ -8091,6 +8115,8 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
         ("x := i32 5, x = 6", "`x` is not `mut`"),
         ("x := mut i32 5, y := x, y = 2", "`y` is not `mut`"),
         ("x := i32 5, y := x.type ?, y = 3", "`y` is not `mut`"),
+        ("x := mut i32 5, y := x.type ?, y = 3", "`y` is not `mut`"),
+        ("p := type ( v := pub mut i32 ? ), q := p(1), y := q.v.type ?, y = 3", "`y` is not `mut`"),
         ("x := mut mut i32 5", "1:6: error: this gate word already gates the value"),
         ("mut x := i32 5", "1:1: error: a gate word (`pub`, `mut`, `static`) gates the value"),
         ("y := i32 1, pub mut x := i32 5", "1:17: error: a gate word"),
@@ -9165,7 +9191,7 @@ fn a_box_read_and_a_call_for_a_type_run_after_the_part_of_their_line_before_them
         (format!("{h}, {mk_of}, h() == 1 and mk(t) == i32"), "h\nmk\ntrue"),
         (format!("{h}, h() == 1 and t == i32"), "h\ntrue"),
         (format!("{h}, print «{{h()}} {{t}}»"), "h\n1 i32"),
-        (format!("{h}, print «{{h()}} {{t}} {{t.type}}»"), "h\n1 i32 mut type"),
+        (format!("{h}, print «{{h()}} {{t}} {{t.type}}»"), "h\n1 i32 type"),
         (format!("{h}, print «{{h()}} {{u := type t, u}}»"), "h\n1 i32"),
         (format!("{h}, {is_i32}, print «{{h()}} {{is_i32(t)}}»"), "h\n1 true"),
         (format!("{h}, print «{{h()}} {{t}}», x := t 5, x.type"), "h\n1 i32\ni32"),
@@ -17590,7 +17616,7 @@ fn a_mut_name_that_holds_a_type_is_written() {
         ("f := fn () -> i32 ( x := mut type i32, y := x 5, y ), f()".into(), "5"),
         ("x := mut type i32, x = f64, y := x 2.5, y.type".into(), "f64"),
         ("x := mut type i32, for i in 0..3 ( x = i64 ), x".into(), "i64"),
-        ("x := mut type i32, x.type".into(), "mut type"),
+        ("x := mut type i32, print «{x.type} {x is mut}»".into(), "type true"),
         ("x := mut type i32, x == i32".into(), "true"),
         (format!("{map}, x := mut type m[i32], x = f64, x"), "f64"),
         (format!("{mk}, x := mut type mk(), x = f64, x"), "f64"),
@@ -17665,10 +17691,10 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
     let run_pick =
         format!("{pick}, f := fn (n := i32 ?) -> type ( u := mut pick(n), u = 5, u.type )");
     for (src, want) in [
-        (format!("{pick}, u := mut pick(1), u = 5, u.type"), "mut i64"),
+        (format!("{pick}, u := mut pick(1), u = 5, u.type"), "i64"),
         (
             format!("{k}, g := fn () -> type ( u := mut k(i64), u = 5, u.type ), g.compile(), g()"),
-            "mut i64",
+            "i64",
         ),
         (format!("{array}, t := mut array i32, t = [4, 5], t[1]"), "5"),
         (
@@ -17682,25 +17708,29 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
         ("f := fn () -> string ( t := mut «a».type, t = «b», t ), f.compile(), f()".into(), "b"),
         ("a := i32 5, t := mut a.type, t = 3, t + a".into(), "8"),
         ("t := mut type ?, t = i32, x := mut t, x = 7, x".into(), "7"),
-        (format!("{back}, t := mut r 1, t = 5, t.type"), "mut i32"),
+        (format!("{back}, t := mut r 1, t = 5, t.type"), "i32"),
         ("x := mut (if true (i32) else (i64)), x = 3, x".into(), "3"),
-        ("c := true, x := mut (if c (i32) else (i64)), x = 3, x.type".into(), "mut i32"),
-        (
-            "m := hashmap type -> type, m[i32] = i64, x := mut m[i32], x = 5, x.type".into(),
-            "mut i64",
-        ),
-        ("p := try alloc 1 of mut type ?, p@ = i32, t := mut p@, t = 7, t.type".into(), "mut i32"),
+        ("c := true, x := mut (if c (i32) else (i64)), x = 3, x.type".into(), "i32"),
+        ("m := hashmap type -> type, m[i32] = i64, x := mut m[i32], x = 5, x.type".into(), "i64"),
+        ("p := try alloc 1 of mut type ?, p@ = i32, t := mut p@, t = 7, t.type".into(), "i32"),
         // A type known only when its line runs: the place is laid out then.
         (format!("{run_pick}, print «{{f(1)}} {{f(0)}}»"), "i64 i32"),
         ("f := fn (t := type ?) -> i32 ( x := mut t, x = 5, x ), f(i32)".into(), "5"),
         // A field, a `static` member and a parameter.
         (
             format!(
-                "{pick}, pt := type ( a := pub pick(1), b := pub i32 ), p := pt(1, 2), p.a.type"
+                "{pick}, pt := type ( a := pub pick(1), b := pub i32 ), p := pt(1, 2), \
+                 print «{{p.a.type}} {{p.a is pub}}»"
             ),
-            "pub i64",
+            "i64 true",
         ),
-        (format!("{k}, pt := type ( e := pub static k(i64) ), pt.e.type"), "pub static i64"),
+        (
+            format!(
+                "{k}, pt := type ( e := pub static k(i64) ), \
+                 print «{{pt.e.type}} {{pt.e is pub}} {{pt.e is static}}»"
+            ),
+            "i64 true true",
+        ),
         (format!("{pick}, f := fn (a := pick(1)) -> type ( a.type ), f(1)"), "i64"),
         (
             format!(
@@ -17782,10 +17812,13 @@ fn a_node_that_gives_a_type_runs_where_the_pass_builds_it() {
         (format!("{pk}, x := (if pk() (i32) else (i64)) 5, x.type"), "pk\ni32"),
         (format!("{m}, g := fn () -> i32 ( m[i32] = f64, 2 ), x := g() + m[i32] 5, x.type"), "f64"),
         // A gate word over it gates the type it gave, as over a type written there.
-        (format!("{m}, x := mut m[i32] 5, x = 8, x.type"), "mut i64"),
-        (format!("{m}, u := mut m[i32], u = 3, u.type"), "mut i64"),
-        (format!("{p}, x := mut p@ 7, x = 9, x.type"), "mut i32"),
-        ("c := true, x := pub ((if c (i32) else (i64)) 5), x.type".into(), "pub i32"),
+        (format!("{m}, x := mut m[i32] 5, x = 8, x.type"), "i64"),
+        (format!("{m}, u := mut m[i32], u = 3, u.type"), "i64"),
+        (format!("{p}, x := mut p@ 7, x = 9, x.type"), "i32"),
+        (
+            "c := true, x := pub ((if c (i32) else (i64)) 5), print «{x.type} {x is pub}»".into(),
+            "i32 true",
+        ),
         // A function reading the type a line gave reads it as written, so it compiles.
         (
             format!(
@@ -18374,10 +18407,17 @@ fn lossy_is_a_gate_word_and_a_number_type_takes_its_value_with_loss() {
         cases.push((format!("{defs}, {f}, f().value"), want));
         cases.push((format!("{defs}, {f}, g.compile(), f.compile(), f().value"), want));
     }
-    let typed = "y := lossy (f64 2.5), t := type lossy f64, print «{y.type} {t == f64}»";
-    cases.push((typed.to_string(), "lossy f64 true\n"));
-    let joined = "y := lossy mut f64 2.5, z := mut lossy f64 2.5, print «{y.type} {z.type}»";
-    cases.push((joined.to_string(), "mut lossy f64 mut lossy f64\n"));
+    // `.type` sees through the marks, which `is` asks for and a type a name holds prints with (›`.`
+    // reads a value's fields and its type with every mark seen through; `:` follows the graph one
+    // step at a time‹ [[R279]]).
+    let typed =
+        "y := lossy (f64 2.5), t := type lossy f64, print «{y.type} {y is lossy} {t == f64}»";
+    cases.push((typed.to_string(), "f64 true true\n"));
+    let joined = "y := lossy mut f64 2.5, z := mut lossy f64 2.5, \
+                  print «{y.type} {y is lossy} {y is mut} {z is lossy} {z is mut}»";
+    cases.push((joined.to_string(), "f64 true true true true\n"));
+    let written = "t := type lossy mut f64, u := type mut lossy f64, print «{t} {u}»";
+    cases.push((written.to_string(), "mut lossy f64 mut lossy f64\n"));
     assert_runs(&cases);
     for (src, want) in [
         ("y := lossy (f64 2.5), z := y, i32 z", "1:35: error: these types do not match"),
@@ -18391,24 +18431,33 @@ fn lossy_is_a_gate_word_and_a_number_type_takes_its_value_with_loss() {
 
 /// ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]],
 /// ›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]: a gate word
-/// over a value nobody names gives a node whose type is the gate node, so `.type` reads its gates
-/// and a `lossy` one converts with loss wherever it lands, an argument, `=` and a result alike.
-/// Landed, the value is its place's type's, and a copy takes no gate. On both tiers.
+/// over a value nobody names gives a node whose type is the gate node, so `is` reads its gates,
+/// which `.type` sees through (›`.` reads a value's fields and its type with every mark seen
+/// through; `:` follows the graph one step at a time‹ [[R279]]), and a `lossy` one converts with
+/// loss wherever it lands, an argument, `=` and a result alike. Landed, the value is its place's
+/// type's, and a copy takes no gate. On both tiers.
 #[test]
 fn a_gated_value_nobody_names_keeps_its_gate_where_it_lands() {
     let defs = "g := fn (a := f32 ?) -> f32 ( a + 1 )";
     let mut cases = vec![
         ("x := f64 2.5, g := fn (a := f32 ?) -> f32 ( a + 1 ), g(lossy x)".to_string(), "3.5\n"),
-        ("print «{(mut i32 5).type} {(pub i32 5).type}»".to_string(), "mut i32 pub i32\n"),
-        ("x := f64 2.5, print «{(lossy x).type}»".to_string(), "lossy f64\n"),
-        ("x := mut i32 5, y := mut x, print «{y.type}»".to_string(), "mut i32\n"),
+        (
+            "print «{(mut i32 5).type} {(pub i32 5).type} {(mut i32 5) is mut} {(pub i32 5) is pub}»"
+                .to_string(),
+            "i32 i32 true true\n",
+        ),
+        ("x := f64 2.5, print «{(lossy x).type} {(lossy x) is lossy}»".to_string(), "f64 true\n"),
+        ("x := mut i32 5, y := mut x, print «{y.type} {y is mut}»".to_string(), "i32 true\n"),
         ("x := i64 6, x == i64 lossy (i32 5 or i32 6)".to_string(), "true\n"),
     ];
     for (f, want) in [
         ("fn (x := f64 ?) -> f32 ( g(lossy x) )", "3.5\n"),
         ("fn (x := f64 ?) -> f32 ( n := mut f32 0, n = lossy x, n )", "2.5\n"),
         ("fn (x := f64 ?) -> f32 ( lossy x )", "2.5\n"),
-        ("fn (x := f64 ?) -> f32 ( print «{(mut i32 5).type}», f32 lossy x )", "mut i32\n2.5\n"),
+        (
+            "fn (x := f64 ?) -> f32 ( print «{(mut i32 5).type} {(mut i32 5) is mut}», f32 lossy x )",
+            "i32 true\n2.5\n",
+        ),
     ] {
         cases.push((format!("{defs}, f := {f}, f(2.5)"), want));
         cases.push((format!("{defs}, f := {f}, g.compile(), f.compile(), f(2.5)"), want));
@@ -18427,8 +18476,8 @@ fn a_gated_value_nobody_names_keeps_its_gate_where_it_lands() {
 
 /// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
 /// none‹ [[R381]]: a result type a relation marks is laid out, carried and ended as the type it
-/// marks, so a call gives what its body gives, its `.type` keeps the relation, and a name it
-/// lands in takes none. On both tiers.
+/// marks, so a call gives what its body gives, its type keeps the relation, which `is` reads and
+/// `.type` sees through, and a name it lands in takes none. On both tiers.
 #[test]
 fn a_result_type_a_relation_marks_gives_what_its_body_gives() {
     let pt = "pt := type ( a := pub mut i32 ?, b := pub mut i32 ? )";
@@ -18438,8 +18487,11 @@ fn a_result_type_a_relation_marks_gives_what_its_body_gives() {
     for c in ["", "f.compile(), "] {
         cases.extend([
             (
-                format!("f := fn () -> mut i32 ( 3 ), {c}y := f(), print «{{f()}} {{y}} {{y.type}} {{f().type}}»"),
-                "3 3 i32 mut i32\n",
+                format!(
+                    "f := fn () -> mut i32 ( 3 ), {c}y := f(), \
+                     print «{{f()}} {{y}} {{y.type}} {{f().type}} {{f() is mut}} {{y is mut}}»"
+                ),
+                "3 3 i32 i32 true false\n",
             ),
             (format!("f := fn () -> pub i32 ( 3 + 4 ), {c}print «{{f()}}»"), "7\n"),
             (format!("f := fn () -> mut f64 ( 2.5 ), {c}y := f(), print «{{y + 1.0}}»"), "3.5\n"),
@@ -18520,10 +18572,11 @@ fn a_result_type_a_relation_marks_gives_what_its_body_gives() {
             "pp := type mut @i32, f := fn () -> pp ( (alloc 1 of i32 5).value ), 0",
             "write it out, `-> mut own @T`, `T` the type it points to",
         ),
+        // `.type` sees through the field's marks, so its spelling takes `own` as `pp`'s does.
         (
             "t := type ( a := pub mut @i32 ?, b := pub u8 ? ), x := i32 1, v := t(&x, 2), \
              f := fn () -> v.a.type ( (alloc 1 of i32 5).value ), 0",
-            "write it out, `-> pub mut own @T`, `T` the type it points to",
+            "write `-> own v.a.type`",
         ),
     ] {
         let (code, stdout, stderr) = run_line(src);
@@ -18860,13 +18913,17 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "7 2 12\n",
         ),
         (
-            "p := type ( a := pub offset 2 u8 ), v := p (3), print «{v.a.type} {p.size_bytes}»"
+            "p := type ( a := pub offset 2 u8 ), v := p (3), \
+             print «{v.a.type} {v.a is pub} {v.a is offset 2} {p.size_bytes}»"
                 .to_string(),
-            "pub u8 3\n",
+            "u8 true true 3\n",
         ),
         (
-            format!("{t}, v := t (70000, 9), k := v.a, print «{{v.a.type}} {{k.type}} {{k}}»"),
-            "pub mut i32 i32 70000\n",
+            format!(
+                "{t}, v := t (70000, 9), k := v.a, \
+                 print «{{v.a.type}} {{k.type}} {{k}} {{v.a is pub}} {{k is pub}} {{v.a is offset 1}} {{k is offset}}»"
+            ),
+            "i32 i32 70000 true false true false\n",
         ),
         (format!("{t}, v := t (70000, 9), print «{{v.a.type == i32}}»"), "true\n"),
         (
@@ -18925,9 +18982,9 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         (
             "g := fn (n := u64 ?, t := type ?) -> type ( offset n t ), x := type g(4, pub i32), \
              s := type ( c := x, d := pub u8 ), w := s (5, 6), \
-             print «{s.size_bytes} {w.c} {w.d} {w.c.type}»"
+             print «{s.size_bytes} {w.c} {w.d} {w.c.type} {w.c is pub} {w.c is offset 4}»"
                 .to_string(),
-            "12 5 6 pub i32\n",
+            "12 5 6 i32 true true\n",
         ),
         // Under a pointer, `offset` is dropped.
         ("t := type ( p := pub @ offset 4 i32 ), t.size_bytes".to_string(), "8\n"),
@@ -18944,20 +19001,23 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "true 8\n",
         ),
         ("x := type @ @ offset 4 i32, print «{x == (@ @ i32)}»".to_string(), "true\n"),
-        // `&` leaves an `offset` out and keeps every other attribute, `static` among them.
+        // `&` leaves an `offset` out and keeps every other attribute, `static` among them, which
+        // a conversion that gains none takes; `.type` sees through them all (›`.` reads a
+        // value's fields and its type with every mark seen through; `:` follows the graph one
+        // step at a time‹ [[R279]]).
         (
             format!(
-                "{t4}, q := &v.a, q@ = 9, print «{{v.a}} {{q.type == (@ pub mut i32)}} \
-                 {{q.type == (@ offset 4 pub mut i32)}}»"
+                "{t4}, q := &v.a, q@ = 9, r := @ pub mut i32 q, \
+                 print «{{v.a}} {{q.type == @i32}} {{r@}}»"
             ),
-            "9 true true\n",
+            "9 true 9\n",
         ),
         (
-            "x := static mut i32 5, p := &x, p@ = 6, y := offset 1 mut i32 2, q := &y, \
-             r := &(offset 1 i32 3), print «{p.type == (@ mut i32)} {p.type == (@ static mut i32)} \
-             {x} {q.type == (@ mut i32)} {r.type == (@ i32)} {r@}»"
+            "x := static mut i32 5, p := &x, p@ = 6, ps := @ static mut i32 p, \
+             y := offset 1 mut i32 2, q := &y, qs := @ mut i32 q, r := &(offset 1 i32 3), \
+             print «{p.type == @i32} {x} {q.type == @i32} {r.type == @i32} {r@} {ps@} {qs@}»"
                 .to_string(),
-            "false true 6 true true 3\n",
+            "true 6 true true 3 6 2\n",
         ),
         (
             "x := static mut i32 5, p := @ static mut i32 &x, p@ = 6, print «{x}»".to_string(),
@@ -19016,10 +19076,10 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "5\n",
         ),
         (
-            "p := try alloc 1 of offset 4 mut i32 5, r := @ offset 4 mut i32 p, q := &r@, \
-             print «{q.type == r.type} {q.type == (@ mut i32)}», free p"
+            "p := try alloc 1 of offset 4 mut i32 5, r := @ offset 4 mut i32 p, q := &r@, q@ = 6, \
+             print «{q.type == r.type} {q.type == @i32} {p@}», free p"
                 .to_string(),
-            "true true\n",
+            "true true 6\n",
         ),
         ("x := mut i32 7, q := @ offset 4 mut i32 &x, q@ = 8, print «{x}»".to_string(), "8\n"),
         (
@@ -19031,8 +19091,11 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         (format!("{t4}, q := @ offset 4 pub mut i32 &v.a, q@ = 3, print «{{v.a}}»"), "3\n"),
         (format!("{kk}, p := @ kk &v.a, p@ = 7, print «{{v.a}}»"), "7\n"),
         (
-            format!("{kk}, p := &v.a, print «{{p.type == (@ kk)}} {{p.type == (@ pub mut i32)}}»"),
-            "true true\n",
+            format!(
+                "{kk}, p := &v.a, p@ = 8, s := @ pub mut i32 p, \
+                 print «{{p.type == @i32}} {{(@ kk) == (@ pub mut i32)}} {{s@}}»"
+            ),
+            "true true 8\n",
         ),
         (
             format!(
@@ -19045,15 +19108,17 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             format!(
                 "{t4}, x := type v.a.type, y := type offset 4 pub mut i32, \
                  s1 := type ( c := x ), s2 := type ( c := y ), s3 := type ( c := pub mut i32 ), \
-                 print «{{s1 == s3}} {{s2 == s3}} {{s1.size_bytes}} {{s2.size_bytes}} {{x}} {{y}}»"
+                 s4 := type ( c := i32 ), \
+                 print «{{s1 == s3}} {{s2 == s3}} {{s1 == s4}} {{s1.size_bytes}} {{s2.size_bytes}} {{x}} {{y}}»"
             ),
-            "true false 4 8 pub mut i32 offset 4 pub mut i32\n",
+            "false false true 4 8 i32 offset 4 pub mut i32\n",
         ),
         (
             "f := fn (n := type ?) -> type ( n ), t := type ( a := pub f(offset 4 i32), \
-             b := pub u8 ), v := t (1, 2), print «{t.size_bytes} {v.a.type}»"
+             b := pub u8 ), v := t (1, 2), \
+             print «{t.size_bytes} {v.a.type} {v.a is pub} {v.a is offset 4}»"
                 .to_string(),
-            "12 pub i32\n",
+            "12 i32 true true\n",
         ),
         ("t := type ( a := offset (1 + 3) pub i32 ), t.size_bytes".to_string(), "8\n"),
         // A plain field holds the `offset` its holder laid it out at.
@@ -19065,8 +19130,11 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "true false\n",
         ),
         (
-            format!("{pt}, v := pt (1, 2), print «{{v.a.type}} {{v.b.type}} {{pt.size_bytes}}»"),
-            "pub u8 pub i32 8\n",
+            format!(
+                "{pt}, v := pt (1, 2), \
+                 print «{{v.a.type}} {{v.b.type}} {{v.a is pub}} {{v.b is offset 4}} {{pt.size_bytes}}»"
+            ),
+            "u8 i32 true true 8\n",
         ),
         (format!("{pt}, v := pt (1, 2), k := v.b, print «{{k.type}} {{k}}»"), "i32 2\n"),
         (
@@ -19074,19 +19142,21 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
                 "{pt}, v := pt (1, 2), x := type v.b.type, s := type ( c := x ), \
                  print «{{s.size_bytes}} {{x}}»"
             ),
-            "4 pub i32\n",
+            "4 i32\n",
         ),
-        // Two fields of one field's type lie apart.
+        // Two fields of one field's type lie apart. `.type` sees through the field's `pub`, so
+        // each line writes its own (›`.` reads a value's fields and its type with every mark seen
+        // through; `:` follows the graph one step at a time‹ [[R279]]).
         (
             "t := type ( a := pub i32, b := pub i32 ), v := t (1, 2), \
-             s := type ( c := v.a.type, d := v.a.type ), w := s (5, 6), \
+             s := type ( c := pub v.a.type, d := pub v.a.type ), w := s (5, 6), \
              print «{w.c} {w.d} {s.size_bytes}»"
                 .to_string(),
             "5 6 8\n",
         ),
         (
             "t := type ( a := pub i32, b := pub i32 ), v := t (1, 2), \
-             mk := fn (x := type ?) -> type ( type ( c := x, d := x ) ), s := type mk(v.b.type), \
+             mk := fn (x := type ?) -> type ( type ( c := pub x, d := pub x ) ), s := type mk(v.b.type), \
              w := s (5, 6), print «{s.size_bytes} {w.c} {w.d}»"
                 .to_string(),
             "8 5 6\n",
@@ -19102,7 +19172,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         // An entry of a `{ … }` and a parameter carry an `offset` no layout reads.
         (
             "t := type ( a := pub i32 ), u := type ( k := pub i32 ), v := t (1), z := u (2), \
-             w := { p := v.a.type 5, q := z.k.type 6 }, print «{w.p} {w.q}»"
+             w := { p := pub v.a.type 5, q := pub z.k.type 6 }, print «{w.p} {w.q}»"
                 .to_string(),
             "5 6\n",
         ),
@@ -19121,7 +19191,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "n := u64 4, t := type ( a := offset n pub mut i32, b := pub mut u8 ), v := t (7, 2), \
              print «{v.a} {v.b} {v.a.type} {t.size_bytes}»"
                 .to_string(),
-            "7 2 pub mut i32 12\n",
+            "7 2 i32 12\n",
         ),
         (
             "n := mut u64 1, n = 8, t := type ( a := offset n pub i32 ), t.size_bytes".to_string(),
@@ -19131,7 +19201,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "f := fn () -> u64 ( 4 ), t := type ( a := offset f() pub i32, b := pub u8 ), \
              v := t (5, 6), print «{v.a.type} {v.b.type} {t.size_bytes}»"
                 .to_string(),
-            "pub i32 pub u8 12\n",
+            "i32 u8 12\n",
         ),
         (
             "n := u64 4, x := type i32, t := type ( a := offset n x ), t.size_bytes".to_string(),
@@ -19155,10 +19225,10 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "0 0\n",
         ),
         (
-            format!("{t4}, k := v.a.type ?, k = 4, print «{{k}} {{k.type}}»"),
-            "4 pub mut i32\n",
+            format!("{t4}, k := mut v.a.type ?, k = 4, print «{{k}} {{k.type}}»"),
+            "4 i32\n",
         ),
-        (format!("{t4}, k := v.a.type 3, print «{{k}} {{k.type}}»"), "3 pub mut i32\n"),
+        (format!("{t4}, k := v.a.type 3, print «{{k}} {{k.type}}»"), "3 i32\n"),
         (format!("{t4}, d := dyad (v.a.type 5), print «{{d}}»"), "5\n"),
         (
             "t := type ( a := offset 4 mut i32, g := static pub fn (n := a.type ?) -> i32 ( n ) ), \
@@ -19181,7 +19251,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "f := fn (n := i32 ?) -> type ( i32 ), t := type ( a := pub f(offset 1 i32 5) ), \
              v := t (1), print «{v.a.type} {t.size_bytes}»"
                 .to_string(),
-            "pub i32 4\n",
+            "i32 4\n",
         ),
         ("t := type ( a := pub mut i32 (offset 1 i32 5) ), t.size_bytes".to_string(), "4\n"),
     ];
@@ -19193,7 +19263,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
             "3\n",
         ));
         cases.push((
-            format!("{t4}, h := fn () -> i32 ( k := v.a.type ?, k = 3, k ), {compile}h()"),
+            format!("{t4}, h := fn () -> i32 ( k := mut v.a.type ?, k = 3, k ), {compile}h()"),
             "3\n",
         ));
         cases.push((
@@ -19285,14 +19355,14 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ));
         cases.push((
             format!(
-                "x := static mut i32 5, h := fn () -> bool ( p := &x, \
-                 p.type == (@ static mut i32) ), {compile}print «{{h()}}»"
+                "x := static mut i32 5, h := fn () -> bool ( p := &x, q := @ static mut i32 p, \
+                 p.type == @i32 ), {compile}print «{{h()}}»"
             ),
             "true\n",
         ));
         cases.push((
             format!(
-                "{t4}, x := type v.a.type, s := type ( c := x, d := pub mut u8 ), \
+                "{t4}, x := type v.a.type, s := type ( c := pub x, d := pub mut u8 ), \
                  h := fn (w := s ?) -> i32 ( w.c * 10 + w.d ), \
                  {compile}print «{{h(s (5, 6))}} {{s.size_bytes}}»"
             ),
@@ -19310,7 +19380,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         cases.push((
             format!(
                 "t := type ( a := pub i32 ), u := type ( k := pub i32 ), v := t (1), z := u (2), \
-                 s := type ( c := v.a.type, d := z.k.type ), w := s (5, 6), \
+                 s := type ( c := pub v.a.type, d := pub z.k.type ), w := s (5, 6), \
                  h := fn (x := s ?) -> i32 ( x.c * 10 + x.d ), {compile}print «{{h(w)}}»"
             ),
             "56\n",
@@ -19318,7 +19388,7 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         cases.push((
             format!(
                 "t := type ( a := pub i32 ), v := t (1), h := fn () -> i32 ( \
-                 w := {{ p := v.a.type 5, q := v.a.type 6 }}, w.p * 10 + w.q ), \
+                 w := {{ p := pub v.a.type 5, q := pub v.a.type 6 }}, w.p * 10 + w.q ), \
                  {compile}print «{{h()}}»"
             ),
             "56\n",
@@ -19857,7 +19927,7 @@ fn a_type_field_is_a_box_its_run_reads_when_it_runs() {
         (format!("{sq}, t := mut type ?, t = i64, sq t"), "16\n"),
         // A body's type known only at run fills the field when the line runs.
         (format!("{sq}, f := fn (u := type ?) -> i32 ( sq u ), f(i32)"), "16\n"),
-        (format!("{pass}, q := mut (pass i32), q = 5, q.type"), "mut i32\n"),
+        (format!("{pass}, q := mut (pass i32), q = 5, q.type"), "i32\n"),
         // A `run` line that reads a value after the field's type is parsed when it runs.
         (format!("{mk}, mk i32"), "7\n"),
     ] {
@@ -21229,7 +21299,13 @@ fn the_address_of_a_name_that_holds_a_type_is_its_place_on_both_tiers() {
                  print «{p@}»",
                 "true\nf64\ni64\n",
             ),
-            ("t := mut type i32, p := &t, print «{p.type == (@ mut type)}»", "true\n"),
+            // `&t` is `@ mut type`, written through, and `.type` sees through the mark under the
+            // pointer (›`.` reads a value's fields and its type with every mark seen through; `:`
+            // follows the graph one step at a time‹ [[R279]]).
+            (
+                "t := mut type i32, p := &t, print «{p.type == (@ mut type)} {p.type == @type}»",
+                "false true\n",
+            ),
             ("t := mut type i32, u := mut type i32, print «{&t == &u} {&t == &t}»", "false true\n"),
             (
                 "r := type ( k := pub mut type ? ), v := mut r (i32), p := &v.k, p@ = f64, \
@@ -21451,6 +21527,210 @@ fn a_type_s_place_and_changing_reads_find_its_mint() {
         ));
     }
     assert_runs(&cases);
+}
+
+/// A `macro` standing as a line of a type body places there the text each `inline` it runs gave,
+/// read as lines of that body ([[R400]]): `make(i32, true)` has `capacity` and `append`, and
+/// `make(i32, false)` has neither. A type made so is built once per key, and a function over it
+/// gives the same on both tiers.
+#[test]
+fn a_macro_in_a_type_body_places_the_text_inline_gives() {
+    let make = "make := static fn (t := type ?, growing := bool ?) -> type ( type ( \
+                ptr := pub mut @ mut t ?, size := pub mut u64 ?, \
+                macro if growing ( inline «capacity := pub mut u64 ?, \
+                append := pub static fn (x := t ?) -> void ( size = size + 1 )» ), \
+                at := pub static fn (i := u64 ?) -> t ( ? ) ) )";
+    let counts = "make := fn (t := type ?, growing := bool ?) -> type ( type ( \
+                  size := pub mut u64 ?, macro if growing ( inline «capacity := pub mut u64 ?, \
+                  append := pub static fn (x := t ?) -> void ( \
+                  size = size + 1, capacity = capacity + 2 )» ) ) )";
+    assert_prints(&[
+        (
+            &format!(
+                "{make}, print «{{make(i32, true).size_bytes}} {{make(i32, false).size_bytes}} \
+                 {{make(i32, true) == make(i32, true)}} {{make(i32, false) == make(i32, true)}}»"
+            ),
+            "24 16 true false",
+        ),
+        (
+            "growing := true, t := type ( size := pub mut u64 ?, \
+             macro if growing ( inline «capacity := pub mut u64 ?» ) ), print «{t.size_bytes}»",
+            "16",
+        ),
+        (
+            "t := type ( a := pub u8 ?, macro if true ( inline «b := pub u8 ?» ), \
+             macro if false ( inline «c := pub u8 ?» ) ), print «{t.size_bytes}»",
+            "2",
+        ),
+        (
+            "t := type ( macro if true ( inline «a := pub u8 ?», inline «b := pub u16 ?» ), \
+             c := pub u8 ? ), print «{t.size_bytes}»",
+            "6",
+        ),
+        (
+            "t := type ( macro if true ( g := fn (n := i32 ?) -> void ( inline «b{n} := pub u8 ?» ), \
+             g(1), g(2) ) ), print «{t.size_bytes}»",
+            "2",
+        ),
+        (
+            "t := type (\n    macro if true (\n        inline «\n            a := pub u8 ?,\n            \
+             b := pub u16 ?\n        »\n    )\n),\nprint «{t.size_bytes}»",
+            "4",
+        ),
+        (
+            "t := type ( macro if true ( inline «macro if true ( inline «b := pub u8 ?» )» ) ), \
+             print «{t.size_bytes}»",
+            "1",
+        ),
+    ]);
+    assert_both_tiers(&[
+        (
+            &format!(
+                "{counts}, grow := type make(i32, true), f := fn () -> u64 ( \
+                 v := mut grow (0, 0), v.append(5), v.append(6), v.size * 10 + v.capacity ), f()"
+            ),
+            "24",
+        ),
+        (
+            &format!(
+                "{counts}, fixed := type make(i32, false), \
+                 f := fn () -> u64 ( v := fixed (3), v.size ), print «{{fixed.size_bytes}}», f()"
+            ),
+            "8\n3",
+        ),
+    ]);
+    assert_refused(&[
+        (
+            &format!(
+                "{counts}, fixed := type make(i32, false), v := fixed (3), print «{{v.capacity}}»"
+            ),
+            "unknown name `capacity`",
+        ),
+        (
+            &format!("{counts}, fixed := type make(i32, false), v := mut fixed (3), v.append(1)"),
+            "unknown name `append`",
+        ),
+    ]);
+}
+
+/// A held type with a `macro` line is kept by its key as any held type is ([[R400]], [[R297]]):
+/// a reach whose reads hold their values finds it, also where only the place key can, since a
+/// `static` float's contents find no mint; a read in the `macro` that can change keys it. An effect
+/// in the `macro` runs at every reach, as code with an effect does in a held type.
+#[test]
+fn a_held_type_with_a_macro_line_is_found_by_its_key() {
+    let arr = "arr := fn (t := type ?) -> type ( type ( v := pub t ?, k := static pub f64 0.5, \
+               macro if true ( inline «c := pub u8 ?» ) ) )";
+    assert_prints(&[
+        (&format!("{arr}, print «{{arr(i32) == arr(i32)}} {{arr(i32) == arr(f64)}}»"), "true false"),
+        (
+            "vec := fn (t := type ?) -> type ( type ( size := pub mut u64 ?, \
+             load := static pub f64 0.75, macro if true ( inline «capacity := pub mut u64 ?» ) ) ), \
+             a := vec(i32) (1, 2), total := fn (v := vec(i32) ?) -> u64 ( v.size + v.capacity ), \
+             print «{total(a)}»",
+            "3",
+        ),
+        (
+            "flag := mut bool false, make := fn () -> type ( type ( size := pub u64 ?, \
+             macro if flag ( inline «c := pub u8 ?» ) ) ), a := type make(), flag = true, \
+             b := type make(), print «{a.size_bytes} {b.size_bytes} {a == b}»",
+            "8 16 false",
+        ),
+        (
+            "make := fn (g := bool ?) -> type ( type ( size := pub u64 ?, \
+             macro ( print «ran», inline «c := pub u8 ?» ) ) ), \
+             a := type make(true), b := type make(true), print «{a == b}»",
+            "ran\nran\ntrue",
+        ),
+    ]);
+    assert_both_tiers(&[(
+        &format!("{arr}, f := fn () -> bool ( arr(i32) == arr(i32) ), f()"),
+        "true",
+    )]);
+}
+
+/// The text after `inline` is built as any text is ([[R400]]): `{ }` splices what the macro has
+/// made, a value read there keys the type as any read does, and `\{` keeps a brace for the code.
+#[test]
+fn the_text_inline_gives_splices_braces_and_keeps_escaped_ones() {
+    assert_prints(&[
+        (
+            "name := «x», t := type ( macro if true ( inline «{name} := pub f32 ?» ) ), \
+             v := t (2.5), print «{v.x}»",
+            "2.5",
+        ),
+        (
+            "t := type ( v := pub i32 ?, macro if true ( \
+             inline «show := pub static fn () -> void ( print «value \\{v\\}» )» ) ), \
+             w := t (7), w.show()",
+            "value 7",
+        ),
+        (
+            "make := fn (n := i32 ?) -> type ( type ( macro if true ( inline «a{n} := pub i32 ?» ) ) ), \
+             x := make(1) (5), y := make(2) (6), \
+             print «{x.a1} {y.a2} {make(1) == make(2)} {make(1) == make(1)}»",
+            "5 6 false true",
+        ),
+    ]);
+}
+
+/// `macro` stands only as a whole line of a type body yet, `inline` only inside a `macro`, and
+/// a `macro` that reads a name with no value while the pass builds is refused. Code a `macro`
+/// placed is read as the body's lines are, so what they refuse it refuses; its error shows where
+/// the `macro` stands, then the placed text with its own place.
+#[test]
+fn a_macro_or_inline_out_of_its_place_is_refused() {
+    let unmade = "f := fn (g := bool ?) -> type ( t := static type ( size := pub mut u64 ?, \
+                  macro if g ( inline «capacity := pub mut u64 ?» ) ), t ), 1";
+    let bad = "make := fn (growing := bool ?) -> type ( type ( size := pub mut u64 ?, \
+               macro if growing ( inline «capacity := pub mut foo ?» ) ) ), \
+               print «{make(true).size_bytes}»";
+    assert_refused(&[
+        ("x := macro 5, x", "1:6: error: `macro` stands only as a whole line of a type body yet"),
+        ("f := fn () -> i32 ( macro 5 ), 1", "1:21: error: `macro` stands only as a whole line"),
+        (
+            "t := type ( macro if true ( macro if true ( inline «b := pub u8 ?» ) ) ), 1",
+            "1:29: error: `macro` stands only as a whole line",
+        ),
+        (
+            "t := type ( macro ( x := i32 1, macro if true ( inline «b := pub u8 ?» ) ) ), 1",
+            "1:33: error: `macro` stands only as a whole line",
+        ),
+        (
+            "t := type ( macro if true ( g := fn () -> void ( macro 5 ) ) ), 1",
+            "1:50: error: `macro` stands only as a whole line",
+        ),
+        (
+            "inline «x := 5»",
+            "1:1: error: `inline` puts its code where the `macro` around it stands, \
+             and no `macro` is around it",
+        ),
+        (
+            "t := type ( macro if true ( inline 5 ) ), 1",
+            "1:36: error: `inline` must be followed by a «…» quote",
+        ),
+        ("t := type ( x := pub u8 ?, macro 5 ), 1", "1:28: error: a type body line declares"),
+        (
+            unmade,
+            "error: a `macro` runs while the pass builds what holds it, \
+             and this name has no value there yet",
+        ),
+        (
+            "t := type ( a := pub u8 ?, macro if true ( inline «a := pub u8 ?» ) ), 1",
+            "error: `a` is already declared in this scope",
+        ),
+        (
+            "t := type ( macro if true ( inline «a := pub u8 ?)» ) ), 1",
+            "error: this `)` closes nothing",
+        ),
+    ]);
+    let want = "<command line>: run error: building this `type (…)` failed:\n\
+                type body:1:26: error: the code a `macro` placed here failed as lines of this type \
+                body:\n  ( size := pub mut u64 ?, macro if growing ( inline «capacity := pub mut foo ?» \
+                ) )\n                           ^\n\
+                placed code:1:21: error: unknown name `foo`\n  capacity := pub mut foo ?\n                      \
+                ^\n";
+    assert_eq!(run_line(bad), (Some(1), String::new(), want.to_string()), "{bad}");
 }
 
 /// Each build of a held `type ( … )` records what its construction reads and does as the parser
@@ -22089,18 +22369,19 @@ fn a_called_function_s_writable_static_is_read_by_the_construction() {
         cases.push((
             format!(
                 "{pick}, {}mk := fn () -> type ( type ( g := static pub pick() 7 ) ), \
-                 a := type mk(), b := type mk(), print «{{a.g.type}} {{b.g.type}} {{a == b}}»",
+                 a := type mk(), b := type mk(), \
+                 print «{{a.g.type}} {{b.g.type}} {{a.g is static}} {{b.g is pub}} {{a == b}}»",
                 tier(&["pick"])
             ),
-            "pub static i32 pub static i64 false\n",
+            "i32 i64 true true false\n",
         ));
         cases.push((
             format!(
                 "{pick}, {}for i in 0..2 ( t := type ( g := static pub pick() 7 ), \
-                 print «{{t.g.type}}» )",
+                 print «{{t.g.type}} {{t.g is static}}» )",
                 tier(&["pick"])
             ),
-            "pub static i32\npub static i64\n",
+            "i32 true\ni64 true\n",
         ));
         cases.push((
             format!(
@@ -23400,6 +23681,54 @@ fn a_vec_appends_and_grows_with_no_import() {
         ("v := mut vec i32 [1, 2], print «{v[2]}»", "the index is at or past the vec's size"),
         ("v := vec i32 (1, 2)", "a conversion takes exactly one value"),
         ("v := vec u8 [1, 300]", "an element does not fit the element type"),
+    ]);
+}
+
+/// ›`.` reads a value's fields and its type with every mark seen through; `:` follows the graph
+/// one step at a time‹ [[R279]]: `.type` sees through every mark, under a pointer too, on both
+/// tiers and inside a parse, while `is` and the write check still read the marks (›A type's
+/// attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹
+/// [[R381]]), and a type body's line whose type is a marked member's `.type` is a field.
+#[test]
+fn dot_type_sees_through_every_mark() {
+    let marked =
+        "x := mut pub i32 5, a := mut i32 6, p := &a, q := mut @ mut i32 ?, q = &a, pp := &p";
+    let reads = "print «{x.type} {x.type == i32} {p.type == @i32} {p.type == @ mut i32} \
+                 {q.type == @i32} {pp.type == @@i32} {x is mut} {x is pub} {x is static}»";
+    let printed = "i32 true true false true true true true false\n";
+    let postfix =
+        "pf := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) \
+         -> void! ( print «{tape[-1].type == i32} {tape[-1].type == @i32}», \
+         tape.remove(-1), tape[0] = i32 1, tape.is_constructed[0] = true ) )";
+    assert_runs(&[
+        (format!("{marked}, {reads}"), printed),
+        (
+            format!("f := fn () -> i32 ( {marked}, {reads}, 0 ), f.compile(), f()"),
+            &format!("{printed}0\n"),
+        ),
+        ("a := mut i32 5, p := &a, p@ = 6, print «{a}»".into(), "6\n"),
+        ("print «{(mut i32 5).type} {(mut i32 5) is mut}»".into(), "i32 true\n"),
+        (
+            "s := type ( m := static pub i32 4 ), t := type ( k := s.m.type 7 ), \
+             print «{t.size_bytes} {s.m.type} {s.m is static}»"
+                .into(),
+            "4 i32 true\n",
+        ),
+        (
+            format!(
+                "{postfix}, x := mut pub i32 3, a := mut i32 5, q := &a, y := x pf, z := q pf, 0"
+            ),
+            "true false\nfalse true\n0\n",
+        ),
+        (
+            format!("{postfix}, f := fn () -> i32 ( x := mut pub i32 3, x pf ), f.compile(), f()"),
+            "true false\n1\n",
+        ),
+        ("g := fn (d := dyad ?) -> type ( d.type ), print «{g(mut i32 5)}»".into(), "i32\n"),
+    ]);
+    assert_refused(&[
+        ("b := i32 5, p := &b, p@ = 6", "this pointer points at a value that is not `mut`"),
+        ("x := mut pub i32 5, y := x.type 7, y = 8", "`y` is not `mut`"),
     ]);
 }
 
