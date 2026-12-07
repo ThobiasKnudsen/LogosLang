@@ -24,8 +24,8 @@ use crate::Core;
 
 /// The attribute words: `pub`, `mut`, `static`, `lossy`; `offset`; `relation`, the type of
 /// every relation node; the node that asks a value a tape holds for an attribute, with its leaf;
-/// and the node that marks a type or a value when its line runs ([`marks_at_run`]), with the leaf
-/// that runs it.
+/// and the node that marks a type when its line runs ([`marks_at_run`]), with the leaf that runs
+/// it.
 pub(super) struct GateIds {
     pub(super) words: [DyadPtr; 4],
     pub(super) offset: DyadPtr,

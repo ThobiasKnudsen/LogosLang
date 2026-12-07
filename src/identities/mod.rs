@@ -199,9 +199,8 @@ pub struct Core {
     pub asks_attribute: DyadPtr,
     pub asks_attribute_leaf: DyadPtr,
     /// `[byte, gates, marked, op, output_type]`: the attribute words over a type known only when
-    /// the line runs, an `offset` whose byte is known only then among them, giving that type with
-    /// them among its attributes then; or `offset` over a value with such a byte, giving it then
-    /// in a `dyad`.
+    /// the line runs, or over any type where `offset`'s byte is known only then, giving that type
+    /// with them among its attributes then.
     pub marks_at_run: DyadPtr,
     /// Its node is the trace of the load; running it does nothing.
     pub import_: DyadPtr,
