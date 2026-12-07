@@ -12,6 +12,7 @@ use crate::binding::Binding;
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{FieldsDiffer, ParseError};
+use crate::run::RunError;
 use crate::store::Store;
 use crate::Core;
 
@@ -68,7 +69,8 @@ pub(crate) unsafe fn write_in_place(
         let (_, at) = meta::type_field(name).expect("a field every record starts with");
         let k = meta::TYPE_FIELDS.iter().position(|&(spelled, _)| spelled == name);
         let list_type = fields[k.expect("listed above")].1;
-        let list = list_of(store, types, list_type, entries)?
+        let list = list_of(store, types, list_type, entries)
+            .map_err(ParseError::Run)?
             .ok_or_else(|| ParseError::TypeListNotDyads(Box::new(name.into())))?;
         meta::put_type_field_word(types.type_, at, list as u64);
     }
@@ -104,6 +106,127 @@ unsafe fn check_fields(types: &Core, fields: &[(DyadPtr, DyadPtr)]) -> Result<()
     Ok(())
 }
 
+/// The type, gates included, that the body which built `ty` declares its field `name` with, read
+/// from `ty`'s `dynamic_fields`; `None` where `ty` holds no such list, as every type the seed
+/// builds itself, or no field of that name (›A type keeps its fields as `dynamic_fields` and
+/// `static_fields`, each a `vec dyad` in written order; no spelling keys them‹ [[R392]]).
+///
+/// # Safety
+/// `ty` must be a type node carrying a record.
+pub(crate) unsafe fn declared_field(types: &Core, ty: DyadPtr, name: &str) -> Option<DyadPtr> {
+    let found = declared_fields(types, ty)
+        .find(|&entry| dyad::ty(entry) == types.binding_ && Binding::spelling(entry) == name)?;
+    declared_type(types, found)
+}
+
+/// The entries of `ty`'s `dynamic_fields`, each read as the walk reaches it; none where `ty` holds
+/// no such list.
+///
+/// # Safety
+/// `ty` must be a type node carrying a record, and the walk must end before that list changes.
+unsafe fn declared_fields(types: &Core, ty: DyadPtr) -> impl Iterator<Item = DyadPtr> {
+    let (base, count) = fields_block(types, ty).unwrap_or((std::ptr::null(), 0));
+    // SAFETY: the list's block holds `size` entries while the list is unchanged, as the caller
+    // keeps it.
+    (0..count).map(move |k| unsafe { base.add(k).read() })
+}
+
+/// Where `ty`'s `dynamic_fields` keeps its entries, and its `size`.
+///
+/// # Safety
+/// `ty` must be a type node carrying a record.
+unsafe fn fields_block(types: &Core, ty: DyadPtr) -> Option<(*const DyadPtr, usize)> {
+    let (_, at) = meta::type_field("dynamic_fields")?;
+    let list = meta::type_field_word(ty, at) as usize as DyadPtr;
+    if list.is_null() {
+        return None;
+    }
+    let at = list_slots(types, dyad::ty(list))?;
+    let slots = dyad::value(list) as *const DyadPtr;
+    let word = |k: usize| {
+        let held = *slots.add(k);
+        (!held.is_null()).then(|| (dyad::value(held) as *const u64).read_unaligned())
+    };
+    let (base, count) = (word(at.ptr)? as usize as *const DyadPtr, word(at.size)? as usize);
+    (!base.is_null()).then_some((base, count))
+}
+
+/// The type, gates included, a binding among a type's `dynamic_fields` declares its field with;
+/// `None` where it declares no field.
+///
+/// # Safety
+/// `entry` must be a node from the store.
+unsafe fn declared_type(types: &Core, entry: DyadPtr) -> Option<DyadPtr> {
+    if dyad::ty(entry) != types.binding_ {
+        return None;
+    }
+    let field = Binding::read(entry).dyad;
+    super::hole::is_hole(types.unknown, field).then(|| super::hole::gated_type_in(field))
+}
+
+/// A new type a Logos `parse` stamps starts with an empty list in each field every record starts
+/// with that the seed lays out as a node and `type`'s body declares a list of `dyad`, of the type
+/// it declares, for the parse to `append` to; none where no file has written `type` yet (›A type
+/// keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written order;
+/// no spelling keys them‹ [[R392]]).
+///
+/// # Safety
+/// `ty` must be a type node carrying a record.
+pub(crate) unsafe fn give_empty_lists(
+    store: &mut Store,
+    types: &Core,
+    ty: DyadPtr,
+) -> Result<(), RunError> {
+    // `check_fields` refuses a `type` whose first fields are not the ones every record starts
+    // with, so no later entry can match.
+    let entries: Vec<DyadPtr> =
+        declared_fields(types, types.type_).take(meta::TYPE_FIELDS.len()).collect();
+    for entry in entries {
+        let Some(declared) = declared_type(types, entry) else { continue };
+        let Some((meta::TypeField::Node, at)) = meta::type_field(&Binding::spelling(entry)) else {
+            continue;
+        };
+        if let Some(list) = list_of(store, types, super::gate::under(declared), &[])? {
+            meta::put_type_field_word(ty, at, list as u64);
+        }
+    }
+    Ok(())
+}
+
+/// Where a list of `dyad` as identities/vec.logos builds one keeps its `ptr`, `size` and
+/// `capacity` among the fields of a list type, and the type of `ptr`.
+struct ListSlots {
+    ptr: usize,
+    size: usize,
+    capacity: usize,
+    ptr_type: DyadPtr,
+}
+
+/// `list_type`'s `ListSlots`; `None` where it is no list of `dyad`.
+///
+/// # Safety
+/// `list_type` must be a type node from the store.
+unsafe fn list_slots(types: &Core, list_type: DyadPtr) -> Option<ListSlots> {
+    if !meta::is_record_type(list_type) {
+        return None;
+    }
+    let fields: Vec<(String, DyadPtr)> = super::copy::fields(list_type)
+        .map(|(binding, ty)| (Binding::spelling(binding), ty))
+        .collect();
+    let slot = |name: &str| fields.iter().position(|(spelled, _)| spelled == name);
+    let (ptr, size, capacity) = (slot("ptr")?, slot("size")?, slot("capacity")?);
+    let ptr_type = fields[ptr].1;
+    let addresses = meta::kind_of(ptr_type) == Some(super::numtype::ADDR_TAG)
+        && super::numtype::pointee_of(ptr_type) == types.dyad_;
+    let u64_ty = types.numtypes[super::numtype::NumType::U64 as usize];
+    (addresses && fields[size].1 == u64_ty && fields[capacity].1 == u64_ty).then_some(ListSlots {
+        ptr,
+        size,
+        capacity,
+        ptr_type,
+    })
+}
+
 /// A new value of `list_type`, a list of `dyad` as identities/vec.logos builds one, holding
 /// `entries`: its `ptr` a block of their addresses, its `size` and `capacity` their count; `None`
 /// where `list_type` is no such list (›A type keeps its fields as `dynamic_fields` and
@@ -116,37 +239,23 @@ unsafe fn list_of(
     types: &Core,
     list_type: DyadPtr,
     entries: &[DyadPtr],
-) -> Result<Option<DyadPtr>, ParseError> {
-    if !meta::is_record_type(list_type) {
-        return Ok(None);
-    }
-    let fields: Vec<(String, DyadPtr)> = super::copy::fields(list_type)
-        .map(|(binding, ty)| (Binding::spelling(binding), ty))
-        .collect();
-    let slot = |name: &str| fields.iter().position(|(spelled, _)| spelled == name);
-    let (Some(ptr), Some(size), Some(capacity)) = (slot("ptr"), slot("size"), slot("capacity"))
-    else {
+) -> Result<Option<DyadPtr>, RunError> {
+    let Some(at) = list_slots(types, list_type) else {
         return Ok(None);
     };
-    let (ptr_type, size_type) = (fields[ptr].1, fields[size].1);
-    let addresses = meta::kind_of(ptr_type) == Some(super::numtype::ADDR_TAG)
-        && super::numtype::pointee_of(ptr_type) == types.dyad_;
-    let u64_ty = types.numtypes[super::numtype::NumType::U64 as usize];
-    if !addresses || size_type != u64_ty || fields[capacity].1 != u64_ty {
-        return Ok(None);
-    }
     let block = super::drop_model::heap_alloc(std::mem::size_of_val(entries)) as *mut DyadPtr;
     if block.is_null() {
-        return Err(ParseError::Run(crate::run::RunError::OutOfMemory));
+        return Err(RunError::OutOfMemory);
     }
     for (k, &entry) in entries.iter().enumerate() {
         block.add(k).write(entry);
     }
     let list = super::this::empty_node(store, list_type);
     let slots = dyad::value(list) as *mut DyadPtr;
-    *slots.add(ptr) = store.alloc_blob(ptr_type, &(block as u64).to_ne_bytes());
-    for at in [size, capacity] {
-        *slots.add(at) = store.alloc_blob(u64_ty, &(entries.len() as u64).to_ne_bytes());
+    *slots.add(at.ptr) = store.alloc_blob(at.ptr_type, &(block as u64).to_ne_bytes());
+    let u64_ty = types.numtypes[super::numtype::NumType::U64 as usize];
+    for slot in [at.size, at.capacity] {
+        *slots.add(slot) = store.alloc_blob(u64_ty, &(entries.len() as u64).to_ne_bytes());
     }
     Ok(Some(list))
 }

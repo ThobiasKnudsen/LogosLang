@@ -494,16 +494,25 @@ pub(crate) unsafe fn build_write(
 /// `tape[0].f` in a parse that stamps a type it gets as it runs: `f` is looked up among that
 /// type's fields when the read runs, and a type without it is the error that says so (›`x.type`
 /// reads the type word of the node a name or an expression stands for‹ [[R279]]), as is a field
-/// the gate read does not let `scope`, where the read is written, reach.
-pub(crate) fn build_named(
+/// the gate read does not let `scope`, where the read is written, reach. `declared` is the type
+/// the stamped type declares `f` with, where the stamp names one whose body does; the read gives
+/// a value of it where such a value is the node the run hands, and `@dyad` otherwise.
+///
+/// # Safety
+/// `declared` must be null or a type node from the store.
+pub(crate) unsafe fn build_named(
     store: &mut Store,
     types: &Core,
     cell: DyadPtr,
     name: &str,
     scope: DyadPtr,
+    declared: DyadPtr,
 ) -> Result<DyadPtr, RunError> {
     let name = super::string::build_text(store, types.string_, name.as_bytes());
-    let output = super::pointer::at_dyad(store, types)?;
+    let output = match place_layout(types, declared) {
+        Some((Read::Container(_), _)) => declared,
+        _ => super::pointer::at_dyad(store, types)?,
+    };
     Ok(node(store, types.this.named, types.this.named_leaf, &[cell, name, scope], output))
 }
 

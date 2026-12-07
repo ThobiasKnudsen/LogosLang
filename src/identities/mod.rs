@@ -88,7 +88,7 @@ pub mod this;
 pub(crate) mod try_mod;
 pub(crate) mod type_mint;
 #[path = "type.rs"]
-mod type_mod;
+pub(crate) mod type_mod;
 pub(crate) mod union;
 pub(crate) mod unwritten;
 mod value_type;
