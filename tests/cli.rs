@@ -23680,6 +23680,7 @@ fn a_vec_appends_and_grows_with_no_import() {
         ("v := vec i32 [1, 2], v.append(i32 3)", "`v` is not `mut`"),
         ("v := mut vec i32 [1, 2], print «{v[2]}»", "the index is at or past the vec's size"),
         ("v := vec i32 (1, 2)", "a conversion takes exactly one value"),
+        ("v := vec (i32) (1, 2)", "the list is written in square brackets, `vec (i32) [1, 2]`"),
         ("v := vec u8 [1, 300]", "an element does not fit the element type"),
     ]);
 }
