@@ -5893,6 +5893,117 @@ fn a_bracket_kept_for_a_held_line_is_built_where_the_line_runs() {
     ]);
 }
 
+/// `try` over a part of its line held for the run waits with it: whether that part gives a `T!` is
+/// known only when it runs (›A type known only when the program runs still works; what needs it is
+/// parsed when its line runs‹ [[R377]], ›Target: errors are values (`T!`), handled by `if`, passed
+/// on by `try`…‹ [[R140]]).
+#[test]
+fn a_try_over_a_part_held_for_the_run_waits_with_it() {
+    let half = "error.big := «too big», \
+                half := fn (n := i32 ?) -> i32! ( if n > 100 ( error.big «{n} is too big» ), n / 2 ), ";
+    for (g, calls, want) in [
+        ("g := fn (d := dyad ?) -> i32! ( try half(d + 1) )", &["g(i32 7)", "g(i32 300)"][..], "4 -1"),
+        ("g := fn (d := dyad ?) -> i32! ( if d > 5 ( try half(d + 1) ) else ( i32 0 ) )", &["g(i32 7)"], "4"),
+        (
+            "g := fn (d := dyad ?) -> i32! ( s := mut i32 0, for i in 0..3 ( s = s + try half(d + i) ), s )",
+            &["g(i32 7)"],
+            "11",
+        ),
+        ("g := fn (t := type ?) -> i32! ( x := try half(t 9), y := try half(t 300), x + y )", &["g(i32)"], "-1"),
+        ("g := fn (d := dyad ?) -> i32! ( x := try half(d + 1), x + 1 )", &["g(i32 7)", "g(i32 300)"], "5 -1"),
+    ] {
+        let caught: Vec<String> = calls.iter().map(|c| format!("{{{c} catch 0 - 1}}")).collect();
+        let src = format!("{half}{g}, print «{}»", caught.join(" "));
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim_end()), (Some(0), want), "{src}: stderr: {stderr}");
+        let first = want.split(' ').next().unwrap_or(want);
+        let src = format!(
+            "{half}{g}, c := fn () -> i32 ( {} catch 0 - 1 ), c.compile(), print «{{c()}}»",
+            calls[0]
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim_end()), (Some(0), first), "{src}: stderr: {stderr}");
+    }
+    let src = format!(
+        "{half}g := fn (d := dyad ?) -> i32! ( try half(d + 1) ), g.compile(), print «{{g(i32 7) catch 0}}»"
+    );
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}");
+    assert!(stderr.contains("stays interpreted"), "{src}: {stderr}");
+    // A value that is no `T!` is still refused: in the pass where nothing waits, and where the
+    // line that waits runs. The `try` that waits covers nothing after it.
+    let no_t = "this value is no `T!`";
+    for (src, refused) in [
+        (
+            "g := fn (d := dyad ?) -> i32! ( try d ), x := g(i32 1) catch 0 - 1, print «{x}»"
+                .to_string(),
+            no_t,
+        ),
+        (
+            "g := fn (d := dyad ?) -> i32! ( try d + 1 ), x := g(i32 1) catch 0 - 1, print «{x}»"
+                .into(),
+            no_t,
+        ),
+        (
+            format!(
+                "{half}g := fn (d := dyad ?) -> i32! ( a := ( try half(d + 1) ), \
+                 b := ( half(i32 300) + 1 ), a + b ), x := g(i32 7) catch 0 - 1, print «{{x}}»"
+            ),
+            "`+` takes numbers",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}");
+        assert!(stderr.contains(refused), "{src}: {stderr}");
+    }
+}
+
+/// An `if` whose arms would disagree, one making its value and another borrowing one, only over a
+/// value of a type known only when the program runs waits for the run, and is parsed where its line
+/// runs (›A type known only when the program runs still works; what needs it is parsed when its
+/// line runs‹ [[R377]]). Arms that disagree over types known now are still refused.
+#[test]
+fn an_if_whose_arms_differ_only_over_a_type_known_at_run_waits_for_it() {
+    for (body, want) in [
+        ("x := (if d > 0 ( d ) else ( d * 2 )) + 1, x", "4 -5"),
+        ("x := if d > 0 ( d ) else ( d * 2 ), x + 1", "4 -5"),
+        ("c := d > 0, x := (if c ( d ) else ( d * 2 )) + 1, x", "4 -5"),
+        ("x := mut i64 0, x = if d > 0 ( d ) else ( d * 2 ), x + 1", "4 -5"),
+        ("x := if d > 0 ( d ) else if d < 0 ( d * 2 ) else ( d ), x + 1", "4 -5"),
+        ("return if d > 0 ( d ) else ( d * 2 )", "3 -6"),
+        ("if d > 0 ( d ) else ( d * 2 )", "3 -6"),
+    ] {
+        let f = format!("f := fn (d := dyad ?) -> i64 ( {body} ), ");
+        let src = format!("{f}print «{{f(i64 3)}} {{f(i64 -3)}}»");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim_end()), (Some(0), want), "{src}: stderr: {stderr}");
+        let first = want.split(' ').next().unwrap_or(want);
+        let src = format!("{f}c := fn () -> i64 ( f(i64 3) ), c.compile(), print «{{c()}}»");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim_end()), (Some(0), first), "{src}: stderr: {stderr}");
+    }
+    let src = "f := fn (d := dyad ?) -> i64 ( x := (if d > 0 ( d ) else ( d * 2 )) + 1, x ), \
+               f.compile(), print «{f(i64 3)}»";
+    let (code, _, stderr) = run_line(src);
+    assert_eq!(code, Some(1), "{src}");
+    assert!(stderr.contains("stays interpreted"), "{src}: {stderr}");
+    assert_runs(&[(
+        "f := fn (d := i64 ?) -> i64 ( x := (if d > 0 ( d ) else ( d * 2 )) + 1, x ), f.compile(), \
+         print «{f(i64 3)} {f(i64 -3)}»"
+            .into(),
+        "4 -5\n",
+    )]);
+    let bag =
+        "bag := type ( n := pub mut i32 ?, free := static fn () -> void ( print «freed {n}» ) ), ";
+    assert_refused(&[(
+        &format!(
+            "{bag}f := fn (d := dyad ?) -> i64 ( b := bag (4), x := if d > 0 ( bag (5) ) else ( b ), 1 ), \
+             print «{{f(i64 3)}}»"
+        ),
+        "make a value in every arm, or borrow in every arm",
+    )]);
+}
+
 #[test]
 fn a_line_that_reads_a_dyad_name_is_parsed_where_it_is_written_up_to_the_name() {
     for (src, want) in [

@@ -525,7 +525,9 @@ impl<'a> Parser<'a> {
     /// `try` and the value to its right, inside a function that gives a `T!` or at the top level:
     /// over a `T!`, its value, the error passed on; over a value a `T!` on its right gave its value
     /// to, that value (›Target: errors are values (`T!`), handled by `if`, passed on by `try`…‹
-    /// [[R140]]).
+    /// [[R140]]). Over a part of its line held for the run, whether that gives a `T!` is known only
+    /// then, so `try` waits with it (›A type known only when the program runs still works; what
+    /// needs it is parsed when its line runs‹ [[R377]]).
     pub(crate) fn construct_try(
         &mut self,
         tape: &mut ParsingTape,
@@ -540,6 +542,13 @@ impl<'a> Parser<'a> {
         let node = match self.fallible_parts(operand) {
             Some(fallible) => self.try_over(operand, fallible, at)?,
             None if took => operand,
+            // SAFETY: `operand` is a reduced dyad from the store.
+            None if unsafe {
+                crate::identities::drop_model::hands_on_held(self.types, operand)
+            } =>
+            {
+                return Err(self.known_at_run());
+            }
             None => return Err(self.fail_at(right.start, ParseError::TryNeedsFallible)),
         };
         tape.place(node);

@@ -1606,6 +1606,24 @@ impl<'a> Parser<'a> {
         Ok(self.if_over(marks, [cond, then, els]))
     }
 
+    /// `node`, an `if` just built in a body, whose arms would disagree, one making its value and
+    /// another borrowing one, only over a value of a type known only when the program runs:
+    /// whether they agree is known only then, so the `if` waits for the run and is parsed where its
+    /// line runs (›A type known only when the program runs still works; what needs it is parsed
+    /// when its line runs‹ [[R377]]). Any other `if` is checked where its value is read.
+    pub(crate) fn if_arms_known(&self, node: DyadPtr) -> Result<(), ParseError> {
+        // SAFETY: `node` is the node `parse_if` just built over reduced dyads.
+        let waits = self.waits_here()
+            && unsafe {
+                dyad::ty(node) == self.types.if_
+                    && crate::identities::drop_model::ends_differ_at_run(self.types, node)
+            };
+        if waits {
+            return Err(self.known_at_run());
+        }
+        Ok(())
+    }
+
     /// The `if` node over a condition and its arms, read at `marks`. A held name an arm moved or
     /// freed ends on every path: an arm that did not end it frees it at its end, an else-less `if`
     /// in the arm it gains, and a condition that leaves before either arm runs frees it too
