@@ -4,6 +4,12 @@
     "vercel@claude-plugins-official": false
   },
   "disableClaudeAiConnectors": true,
+  "autoCompactWindow": 200000,
+  "modelSettings": {
+    "claude-opus-5-5": { "effortLevel": "xhigh", "autoCompactWindow": 200000 },
+    "claude-fable-5-2": { "effortLevel": "high", "autoCompactWindow": 200000 },
+    "claude-sonnet-5-5": { "autoCompactWindow": 200000 }
+  },
   "skillOverrides": {
     "cloudflare": "off",
     "cloudflare-email-service": "off",
