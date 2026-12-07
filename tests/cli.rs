@@ -23997,6 +23997,74 @@ fn a_bracket_a_parse_takes_off_the_tape_runs_only_where_its_node_keeps_it() {
     ]);
 }
 
+/// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+/// none‹ [[R381]]: a type body's line is a `static` member when the value it reads carries
+/// `static`, whatever word wrote it, inside a bracket, after `offset N` or in a type a name holds,
+/// and a field of every node otherwise; a parameter or a union's member carrying it is refused.
+#[test]
+fn a_type_body_line_is_static_by_what_its_value_carries() {
+    let counter = "t := type ( a := pub i32 ?, n := pub (static mut i32 0), \
+                   bump := static pub fn () -> i32 ( n = n + 1, n ) )";
+    assert_runs(&[
+        ("t := type ( n := pub (static i32 0) ), print «{t.n} {t.size_bytes}»".into(), "0 0\n"),
+        (
+            "t := type ( a := pub i32 ?, n := pub (static i32 0) ), v := t (3), \
+             print «{v.a} {t.n} {t.size_bytes}»"
+                .into(),
+            "3 0 4\n",
+        ),
+        ("t := type ( n := mut (static i32 0) ), print «{t.size_bytes}»".into(), "0\n"),
+        ("t := type ( n := offset 1 static pub i32 ), print «{t.size_bytes}»".into(), "0\n"),
+        (
+            "st := type static pub i32, t := type ( k := st 7 ), print «{t.k} {t.size_bytes}»"
+                .into(),
+            "7 0\n",
+        ),
+        (
+            "t := type ( n := static pub offset 1 i32 0 ), print «{t.n} {t.size_bytes}»".into(),
+            "0 0\n",
+        ),
+        (format!("{counter}, free (t.bump()), print «{{t.bump()}} {{t.size_bytes}}»"), "2 4\n"),
+        (
+            format!(
+                "{counter}, f := fn () -> i32 ( t.bump() ), f.compile(), free (f()), \
+                 print «{{f()}}»"
+            ),
+            "2\n",
+        ),
+        ("t := type ( b := pub square_brackets ? ), print «{t.size_bytes}»".into(), "8\n"),
+        // `.type` sees through `static`, so a type read off a member makes a field.
+        (
+            "s := type ( m := static pub i32 4 ), t := type ( k := pub s.m.type 7 ), v := t (3), \
+             print «{v.k} {t.size_bytes}»"
+                .into(),
+            "3 4\n",
+        ),
+        (
+            "s := type ( m := static pub i32 4 ), t := type ( k := pub s.m.type 7 ), \
+             f := fn () -> i32 ( v := t (3), v.k ), f.compile(), print «{f()}»"
+                .into(),
+            "3\n",
+        ),
+    ]);
+    assert_refused(&[
+        (
+            "f := fn (a := mut (static i32 ?)) -> i32 ( a ), 0",
+            "`static` makes one place for a type or a function",
+        ),
+        ("u := union ( a := mut (static i32 ?), b := f64 ? ), 0", "a union has no `static` member"),
+        (
+            "t := type ( b := pub (static square_brackets ?) ), 0",
+            "declarations of non-numeric types are not in the seed yet",
+        ),
+        // A hole names a field's type on the field's own line, not in a body its value opens.
+        (
+            "t := type ( bump := static pub fn () -> i32 ( b := square_brackets ?, 0 ) ), 0",
+            "declarations of non-numeric types are not in the seed yet",
+        ),
+    ]);
+}
+
 // `vec`, identities/vec.logos, carried at start.
 
 /// `vec T` grows: `append` writes the cell past `size` into a `vec i32` whose elements are read
