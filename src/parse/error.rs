@@ -378,8 +378,8 @@ pub enum ParseError {
     /// As [`Self::ExitKeepsBlock`], for an exit written earlier in a loop than the move, which
     /// leaves after it on the next pass.
     LoopExitKeepsBlock(Box<String>),
-    /// Such a move written in a `defer`, which runs after the lines below it, the write that gives
-    /// the block up among them.
+    /// Such a move written in a `defer` that does not give the block up itself; carries the field's
+    /// spelling.
     BlockMoveInDefer(Box<String>),
     /// `move` or `free` of a field path under a holder whose type fills its own `free`, which
     /// frees the field with the rest: the path, then that holder, each spelled.

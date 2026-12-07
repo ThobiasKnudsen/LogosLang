@@ -1709,19 +1709,27 @@ impl<'a> Parser<'a> {
     }
 
     /// A move at `at` out of the block `field` holds, which the `static` function being read must
-    /// give up after it by writing `field` ([`Self::note_receiver_write`]); a `defer` of that
-    /// function runs after the write, so it is refused there.
-    pub(crate) fn note_block_move(&mut self, field: DyadPtr, at: usize) -> Result<(), ParseError> {
-        if self.cx.deferring.last() == Some(&self.cx.frames.len()) {
-            // SAFETY: a field whose block is moved out of is a binding dyad from the store.
-            let spelled = unsafe { Binding::spelling(field) };
-            return Err(self.fail_at(at, ParseError::BlockMoveInDefer(Box::new(spelled))));
-        }
+    /// give up after it by writing `field` ([`Self::note_receiver_write`]).
+    pub(crate) fn note_block_move(&mut self, field: DyadPtr, at: usize) {
         let open = self.cx.scopes.open.clone();
         if let Some(def) = self.cx.definitions.last_mut() {
             def.moved_out.push((field, at, open));
         }
-        Ok(())
+    }
+
+    /// A `defer` whose body was read since `from`. It runs as its scope ends, which the move
+    /// checks do not place among the lines around it, so a move in it that it does not give up
+    /// itself is refused at the move.
+    pub(super) fn check_defer_gives_up_blocks(&mut self, from: usize) -> Result<(), ParseError> {
+        let Some(def) = self.cx.definitions.last() else {
+            return Ok(());
+        };
+        let Some(&(field, at, _)) = def.moved_out.iter().find(|&&(_, at, _)| at >= from) else {
+            return Ok(());
+        };
+        // SAFETY: a moved-out field is a field's binding dyad from the store.
+        let spelled = unsafe { Binding::spelling(field) };
+        Err(self.fail_at(at, ParseError::BlockMoveInDefer(Box::new(spelled))))
     }
 
     /// The `static` function just read ends with a move out of a block it kept: refused at the

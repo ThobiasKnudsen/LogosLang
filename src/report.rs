@@ -645,9 +645,9 @@ pub fn parse_message(e: &ParseError) -> String {
              the loop after the move"
         ),
         ParseError::BlockMoveInDefer(field) => format!(
-            "a `defer` runs as its scope ends, after the lines written below it, so it does not \
-             move an element out of the block `{field}` holds, which a type's own code does only \
-             to give that whole block up right after"
+            "this moves an element out of the block `{field}` holds inside a `defer`, which runs \
+             as its scope ends: write `{field} = …` after it in the same `defer`, since a write \
+             outside the `defer` does not count as giving the block up there yet"
         ),
         ParseError::EndUnderFree(spelled) => {
             let (path, holder) = &**spelled;

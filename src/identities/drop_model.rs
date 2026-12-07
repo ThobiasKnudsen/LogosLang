@@ -172,7 +172,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             return Err(ParseError::MoveOfUnownedPath);
         }
         if let (Some(field), Some(at)) = (block, at) {
-            p.note_block_move(field, at)?;
+            p.note_block_move(field, at);
         }
         // SAFETY: as above.
         let node = unsafe { build_move(p.store(), types, place) }.map_err(ParseError::Run)?;
@@ -3156,6 +3156,11 @@ mod tests {
                 looped,
             ),
             ("i32", format!("defer ( x := move ptr@, print «{{x}}» ), {fresh}, 0"), deferred),
+            (
+                "i32",
+                format!("if true ( defer ( x := move ptr@, print «{{x}}» ), 0 ), {fresh}, 0"),
+                deferred,
+            ),
         ] {
             let refused = refused(Box::new("ptr".into()));
             assert_eq!(parse_err(&format!("{}0", boxed(out, &take))), refused, "{take}");
@@ -3173,6 +3178,14 @@ mod tests {
             let src = format!("{}{filled}b.take() * 10 + b.ptr@", boxed("i32", &take));
             assert_eq!(run(&src), (70, 0), "{take}");
         }
+        // A `defer` that gives the block up itself runs after the tail is read, here from 7 to 8.
+        let take = "defer ( y := move ptr@, ptr = (alloc 1 of mut i32 (y + 1)).value ), ptr@";
+        let src = format!("{}{filled}b.take() * 10 + b.ptr@", boxed("i32", take));
+        assert_eq!(run(&src), (78, 0), "{take}");
+        // A type written in a `defer` checks its own functions' moves as anywhere else.
+        let written = boxed("i32", &format!("x := move ptr@, {fresh}, x"));
+        let typed = format!("defer ( {} ), 1", written.trim_end_matches(", "));
+        assert_eq!(run(&typed), (1, 0));
     }
 
     /// A `dyad` cell holds a node and owns nothing, so what moves out of it is that node, which

@@ -1499,7 +1499,7 @@ impl<'a> Parser<'a> {
     /// an optional early exit from the enclosing function‹ [[R207]]), as a raise and a `try` are,
     /// whose error nobody there receives.
     pub(crate) fn parse_deferred(&mut self) -> Result<DyadPtr, ParseError> {
-        let from = self.returns_len();
+        let (start, from) = (self.cx.pos, self.returns_len());
         self.cx.deferring.push(self.cx.frames.len());
         let body = self.parse_expression_cell();
         self.cx.deferring.pop();
@@ -1507,6 +1507,7 @@ impl<'a> Parser<'a> {
         if let Some(at) = self.returns_from(from).first().map(|r| r.at) {
             return Err(self.fail_at(at, ParseError::ReturnInDefer));
         }
+        self.check_defer_gives_up_blocks(start)?;
         let value = body.value(self.types);
         // SAFETY: `value` is what the reduced dyad just parsed gives.
         if unsafe { flow::of(self.types, value) }.gives {
