@@ -143,8 +143,8 @@ pub enum RunError {
     InlineOutsideMacro,
     /// A line that waits for the run failed to parse when it ran; the rendered parse error.
     WaitFailed(Box<String>),
-    /// A line that waited for the run, a line of its own in a function, gave a value, which would
-    /// pass out of its block; the rendered line; stand-in for #697.
+    /// A line that waited for the run, where nothing lands its value, gave one, which would pass
+    /// out of its block or is refused there; the rendered line and why; stand-in for #697.
     HeldValueThrown(Box<String>),
     /// A value the pass ran early, with an end of its own, read again after something took it.
     StoodTaken,

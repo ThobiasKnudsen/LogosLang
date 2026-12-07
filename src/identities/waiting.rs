@@ -136,10 +136,11 @@ pub(crate) unsafe fn line_parts<'a>(
     (*ops, line as usize as *mut HeldLine, *ops.add(2), frames, *ops.add(INTO))
 }
 
-/// `node` run as a line of its scope where nothing lands its value: what it gives would end its
-/// block and pass out (›A scope's value is what it evaluates to, and `return` is an optional early
-/// exit from the enclosing function‹ [[R207]]), which a line parsed at run cannot do, so in a
-/// function the run stops rather than drop it; stand-in for #697.
+/// `node` run as a line of its scope where nothing lands its value: what it gives ends its block
+/// and passes out, or is refused where a scope it reaches gives none (›A scope's value is what it
+/// evaluates to, and `return` is an optional early exit from the enclosing function‹ [[R207]]),
+/// neither of which a line parsed at run can do, so the run stops rather than drop the value;
+/// stand-in for #697.
 ///
 /// # Safety
 /// `node` must be a node from [`build_line`] that nothing landed.
@@ -148,13 +149,16 @@ pub(crate) unsafe fn run_unlanded(
     node: DyadPtr,
 ) -> Result<Option<i64>, RunError> {
     let built = rt.parse_waiting(node)?;
-    let given = rt.run_line(built)?;
-    let (text, _, _, frames, _) = line_parts(node);
-    if given.is_none() || frames.is_empty() {
+    if rt.run_line(built)?.is_none() {
         return Ok(None);
     }
+    let (text, line, ..) = line_parts(node);
     let text = std::str::from_utf8(super::string::text(text)).expect("copied from the source text");
-    let at = crate::report::render("held line", text, 0, "this line gave a value");
+    let why = (*line).value_refused().unwrap_or(
+        "this line gave a value, which ends its block and passes out of it, and a line parsed \
+         only when it runs cannot pass a value out yet",
+    );
+    let at = crate::report::render("held line", text, 0, why);
     Err(RunError::HeldValueThrown(Box::new(at)))
 }
 

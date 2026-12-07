@@ -41,6 +41,8 @@ pub(super) struct Kept {
 /// declares its name with, which lays out a new node of `T`. With them, each identity whose record
 /// was written after the line was held, first by the first write, beside a node of that record as
 /// it stood where the line was held, or null where it had none, which its parse dispatches by.
+/// Last, why a value the line gives there is refused, where a scope a value passing out of it
+/// reaches gives none.
 #[derive(Default)]
 pub(crate) struct HeldLine {
     cells: ParsingTape,
@@ -50,6 +52,14 @@ pub(crate) struct HeldLine {
     run_fields: Option<(DyadPtr, Vec<DyadPtr>, DyadPtr)>,
     lays_out: bool,
     as_held: Vec<(DyadPtr, DyadPtr)>,
+    refused: Option<String>,
+}
+
+impl HeldLine {
+    /// Why a value the line gives is refused where it stands, as the parse words it.
+    pub(crate) fn value_refused(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
 }
 
 /// The parse where the outermost constructor on a segment's tape in a body starts
@@ -104,7 +114,8 @@ impl Carry for Kept {
 
 impl Carry for HeldLine {
     fn carry(&self, out: &mut Out) {
-        let HeldLine { cells, cut, kept, definitions, run_fields, lays_out, as_held } = self;
+        let HeldLine { cells, cut, kept, definitions, run_fields, lays_out, as_held, refused } =
+            self;
         cells.carry(out);
         cut.carry(out);
         kept.carry(out);
@@ -112,6 +123,7 @@ impl Carry for HeldLine {
         run_fields.carry(out);
         lays_out.carry(out);
         as_held.carry(out);
+        refused.carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
@@ -121,6 +133,7 @@ impl Carry for HeldLine {
         let definitions = Carry::uncarry(inp);
         let run_fields = Carry::uncarry(inp);
         let lays_out = Carry::uncarry(inp);
+        let as_held = Carry::uncarry(inp);
         HeldLine {
             cells,
             cut,
@@ -128,7 +141,8 @@ impl Carry for HeldLine {
             definitions,
             run_fields,
             lays_out,
-            as_held: Carry::uncarry(inp),
+            as_held,
+            refused: Carry::uncarry(inp),
         }
     }
 }
@@ -938,6 +952,7 @@ impl<'a> Parser<'a> {
             run_fields: self.cx.run_fields.clone(),
             lays_out,
             as_held: self.held_view().to_vec(),
+            refused: self.value_refused_here(),
         };
         let line = self.rt.store.keep_line(line);
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
@@ -1321,7 +1336,7 @@ impl<'a> Parser<'a> {
         // no capture and a name declared in the line is laid out in the program frame.
         let depth = open_fns.len();
         let frames = open_fns.iter().map(|&f| OpenFn::reopened(f)).collect();
-        let cx = Context {
+        let mut cx = Context {
             pos: line.cut,
             frames,
             held_depth: depth,
@@ -1334,6 +1349,7 @@ impl<'a> Parser<'a> {
             origin,
             ..Context::nested(&self.cx, text, nested)
         };
+        cx.held_open = into.is_null().then_some(cx.open.len());
         let lays_out = line.lays_out;
         let g = self.enter(cx);
         // A type with nothing after it is the place `T ?` makes of it.

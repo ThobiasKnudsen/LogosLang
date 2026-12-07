@@ -166,6 +166,9 @@ struct Context<'a> {
     /// The held line being parsed, whose record of identities as they stood where it was held
     /// the dispatch reads ([`Parser::as_held`]); null outside one.
     held_line: *const waiting::HeldLine,
+    /// Where a held line nothing lands is parsed, the index among the open scopes of the block its
+    /// lines stand in, whose value is the line's own.
+    held_open: Option<usize>,
     /// While a held `type (…)` is built at its run, its held node: the place the body is written
     /// in, one for every build of it. Null for a body built where it is read.
     held: DyadPtr,
@@ -275,6 +278,7 @@ impl<'a> Context<'a> {
             kept: None,
             held_depth: 0,
             held_line: std::ptr::null(),
+            held_open: None,
             held: std::ptr::null_mut(),
             place_key: mint_key::PlaceKey::None,
             recording: None,

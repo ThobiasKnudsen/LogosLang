@@ -6095,32 +6095,48 @@ fn an_if_first_in_its_block_starts_its_line() {
 }
 
 /// A line held for the run that stands where nothing lands its value stops the run when it gives
-/// one in a function: that value ends its block and passes out (›A scope's value is what it
-/// evaluates to, and `return` is an optional early exit from the enclosing function‹ [[R207]]),
-/// which such a line cannot do yet, so it is not dropped; stand-in for #697.
+/// one, in a function and at the top level alike: that value ends its block and passes out (›A
+/// scope's value is what it evaluates to, and `return` is an optional early exit from the
+/// enclosing function‹ [[R207]]), which such a line cannot do yet, or is refused where a scope it
+/// reaches gives none, so it is not dropped; stand-in for #697.
 #[test]
 fn a_held_line_that_gives_a_value_where_nothing_lands_it_stops_the_run() {
     let stops = "cannot pass a value out yet";
+    let stopped = |src: &str, printed: &str, why: &str| {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), printed), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("held line") && stderr.contains(why), "{src}: {stderr}");
+    };
+    let gives = |src: &str, want: &str| {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.trim_end()), (Some(0), want), "{src}: stderr: {stderr}");
+    };
     for (body, over_i64) in [
-        ("if k ( (if d > 0 ( d ) else ( d * 2 )) + 1 ), 7", "4"),
-        ("for i in 0..2 ( if k ( (if d > i ( d ) else ( d * 2 )) + 1 ) ), 7", "4"),
-        ("if k ( x := if d > 0 ( d ) else ( d * 2 ), x + 1 ), 7", "4"),
-        ("x := if d > 0 ( d ) else ( d * 2 ), if k ( x + 1 ), 7", "4"),
-        ("if k ( d * 2 + 1 ), 7", "7"),
+        ("if k ( (if d > 0 ( d ) else ( d * 2 )) + 1 ), 7", "5"),
+        ("for i in 0..2 ( if k ( (if d > i ( d ) else ( d * 2 )) + 1 ) ), 7", "5"),
+        ("if k ( x := if d > 0 ( d ) else ( d * 2 ), x + 1 ), 7", "5"),
+        ("x := if d > 0 ( d ) else ( d * 2 ), if k ( x + 1 ), 7", "5"),
+        ("if k ( d * 2 + 1 ), 7", "9"),
     ] {
         let f = |ty: &str| format!("f := fn (d := {ty} ?, k := bool ?) -> i64 ( {body} ), ");
         for call in [
-            "print «{f(i64 3, true)}»",
-            "c := fn () -> i64 ( f(i64 3, true) ), c.compile(), print «{c()}»",
+            "print «{f(i64 4, true)}»",
+            "c := fn () -> i64 ( f(i64 4, true) ), c.compile(), print «{c()}»",
         ] {
-            let src = format!("{}print «{{f(i64 3, false)}}», {call}", f("dyad"));
-            let (code, stdout, stderr) = run_line(&src);
-            assert_eq!((code, stdout.as_str()), (Some(1), "7\n"), "{src}: stderr: {stderr}");
-            assert!(stderr.contains(stops), "{src}: {stderr}");
+            stopped(&format!("{}print «{{f(i64 4, false)}}», {call}", f("dyad")), "7\n", stops);
         }
-        let src = format!("{}print «{{f(i64 3, true)}}»", f("i64"));
-        let (code, stdout, stderr) = run_line(&src);
-        assert_eq!((code, stdout.trim_end()), (Some(0), over_i64), "{src}: stderr: {stderr}");
+        gives(&format!("{}print «{{f(i64 4, true)}}»", f("i64")), over_i64);
+    }
+    for (line, over_i64) in [
+        ("if k ( (if d > 0 ( d ) else ( d * 2 )) + 1 )", "4"),
+        ("for i in 0..2 ( if k ( (if d > 0 ( d ) else ( d * 2 )) + 1 ) )", "4"),
+        ("i := mut i64 0, while i < 2 ( i = i + 1, if k ( (if d > 0 ( d ) else ( d * 2 )) + 1 ) )", "4"),
+        ("for i in 0..2 ( x := if d > i ( d ) else ( d * 2 ), if k ( x + 1 ) )", "4"),
+        ("for i in 0..2 ( if k ( d * 2 + 2 ) )", "8"),
+    ] {
+        let src = |d: &str| format!("k := true, d := {d}, {line}, print «after»");
+        stopped(&src("dyad (i64 3)"), "", stops);
+        gives(&src("i64 3"), over_i64);
     }
     let half = "error.big := «too big», \
                 half := fn (n := i32 ?) -> i32! ( if n > 100 ( error.big «{n} is too big» ), n / 2 ), ";
@@ -6128,9 +6144,42 @@ fn a_held_line_that_gives_a_value_where_nothing_lands_it_stops_the_run() {
         "{half}g := fn (d := dyad ?, k := bool ?) -> i32! ( if k ( try half(d + 1) ), i32 7 ), \
          print «{{g(i32 7, false) catch 0 - 1}}», print «{{g(i32 7, true) catch 0 - 1}}»"
     );
-    let (code, stdout, stderr) = run_line(&src);
-    assert_eq!((code, stdout.as_str()), (Some(1), "7\n"), "{src}: stderr: {stderr}");
-    assert!(stderr.contains(stops), "{src}: {stderr}");
+    stopped(&src, "7\n", stops);
+    let src =
+        |d: &str| format!("{half}k := true, d := {d}, if k ( try half(d + 1) ), print «after»");
+    stopped(&src("dyad (i32 7)"), "", stops);
+    gives(&src("i32 7"), "4");
+    // Where a scope the value reaches gives none, the run stops with the refusal the line gets
+    // where it is written over a type known there.
+    let void = "the lines of a `-> void` or `-> void!` function give none";
+    let kept = "a `{ … }` gives the scope itself";
+    for (src, why) in [
+        ("f := fn (d := dyad ?) -> void ( d * 2 + 1, print «after» ), f(i64 3), print «end»", void),
+        (
+            "f := fn (d := dyad ?) -> void ( if d > 0 ( d * 2 ), print «after» ), f(i64 3), print «end»",
+            void,
+        ),
+        (
+            "f := fn (d := dyad ?, k := bool ?) -> void ( for i in 0..2 ( if k ( d * 2 ) ), print «after» ), \
+             f(i64 3, true), print «end»",
+            void,
+        ),
+        (
+            "f := fn (d := dyad ?, k := bool ?) -> i64 ( x := { for i in 0..2 ( if k ( d * 2 ) ) }, 7 ), \
+             print «{f(i64 3, true)}»",
+            kept,
+        ),
+    ] {
+        stopped(src, "", why);
+        assert_refused(&[(&src.replace("dyad ?", "i64 ?"), why)]);
+    }
+    stopped(
+        "ch := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( \
+         if tape[1].size_bytes > 0 ( tape[1].size_bytes ), tape.remove(0) ) ), c := ch i32, print «ok»",
+        "",
+        void,
+    );
     // A held line that gives nothing goes on, and one a reader lands gives its value there.
     assert_runs(&[
         (

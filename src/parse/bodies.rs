@@ -1648,6 +1648,28 @@ impl<'a> Parser<'a> {
         (open.passes_out && !open.cell) || self.line_follows()
     }
 
+    /// Why a value a line of the innermost scope gives is refused there, as a line that gives
+    /// one is refused where it is written: the refusal of the first scope out from here that a
+    /// value passing out reaches and that gives none, a `-> void` body or a `{ … }`. Where a held
+    /// line nothing lands is parsed, a value reaching its own block is the line's, refused where
+    /// the line stands.
+    pub(super) fn value_refused_here(&self) -> Option<String> {
+        for (at, open) in self.cx.open.iter().enumerate().rev() {
+            if let Some(e) = &open.gives_none {
+                return Some(crate::report::parse_message(e));
+            }
+            if self.cx.held_open == Some(at) {
+                // SAFETY: a held line lives as long as the store.
+                let line = unsafe { self.cx.held_line.as_ref() };
+                return line.and_then(|line| line.value_refused()).map(str::to_owned);
+            }
+            if !open.passes_out {
+                return None;
+            }
+        }
+        None
+    }
+
     /// Whether another line of the block being read follows the cursor: a `,` with neither a
     /// closer nor the end of the text after it.
     fn line_follows(&mut self) -> bool {
