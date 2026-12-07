@@ -6094,6 +6094,54 @@ fn an_if_first_in_its_block_starts_its_line() {
     }
 }
 
+/// A line held for the run that stands where nothing lands its value stops the run when it gives
+/// one in a function: that value ends its block and passes out (›A scope's value is what it
+/// evaluates to, and `return` is an optional early exit from the enclosing function‹ [[R207]]),
+/// which such a line cannot do yet, so it is not dropped; stand-in for #697.
+#[test]
+fn a_held_line_that_gives_a_value_where_nothing_lands_it_stops_the_run() {
+    let stops = "cannot pass a value out yet";
+    for (body, over_i64) in [
+        ("if k ( (if d > 0 ( d ) else ( d * 2 )) + 1 ), 7", "4"),
+        ("for i in 0..2 ( if k ( (if d > i ( d ) else ( d * 2 )) + 1 ) ), 7", "4"),
+        ("if k ( x := if d > 0 ( d ) else ( d * 2 ), x + 1 ), 7", "4"),
+        ("x := if d > 0 ( d ) else ( d * 2 ), if k ( x + 1 ), 7", "4"),
+        ("if k ( d * 2 + 1 ), 7", "7"),
+    ] {
+        let f = |ty: &str| format!("f := fn (d := {ty} ?, k := bool ?) -> i64 ( {body} ), ");
+        for call in [
+            "print «{f(i64 3, true)}»",
+            "c := fn () -> i64 ( f(i64 3, true) ), c.compile(), print «{c()}»",
+        ] {
+            let src = format!("{}print «{{f(i64 3, false)}}», {call}", f("dyad"));
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(1), "7\n"), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(stops), "{src}: {stderr}");
+        }
+        let src = format!("{}print «{{f(i64 3, true)}}»", f("i64"));
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim_end()), (Some(0), over_i64), "{src}: stderr: {stderr}");
+    }
+    let half = "error.big := «too big», \
+                half := fn (n := i32 ?) -> i32! ( if n > 100 ( error.big «{n} is too big» ), n / 2 ), ";
+    let src = format!(
+        "{half}g := fn (d := dyad ?, k := bool ?) -> i32! ( if k ( try half(d + 1) ), i32 7 ), \
+         print «{{g(i32 7, false) catch 0 - 1}}», print «{{g(i32 7, true) catch 0 - 1}}»"
+    );
+    let (code, stdout, stderr) = run_line(&src);
+    assert_eq!((code, stdout.as_str()), (Some(1), "7\n"), "{src}: stderr: {stderr}");
+    assert!(stderr.contains(stops), "{src}: {stderr}");
+    // A held line that gives nothing goes on, and one a reader lands gives its value there.
+    assert_runs(&[
+        (
+            "f := fn (d := dyad ?, k := bool ?) -> i64 ( if k ( print «{d}» ), 7 ), print «{f(i64 3, true)}»"
+                .into(),
+            "3\n7\n",
+        ),
+        ("f := fn (d := dyad ?) -> i64 ( x := ( y := d + 1, y * 2 ), x ), print «{f(i64 3)}»".into(), "8\n"),
+    ]);
+}
+
 #[test]
 fn a_line_that_reads_a_dyad_name_is_parsed_where_it_is_written_up_to_the_name() {
     for (src, want) in [

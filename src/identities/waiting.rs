@@ -136,6 +136,28 @@ pub(crate) unsafe fn line_parts<'a>(
     (*ops, line as usize as *mut HeldLine, *ops.add(2), frames, *ops.add(INTO))
 }
 
+/// `node` run as a line of its scope where nothing lands its value: what it gives would end its
+/// block and pass out (›A scope's value is what it evaluates to, and `return` is an optional early
+/// exit from the enclosing function‹ [[R207]]), which a line parsed at run cannot do, so in a
+/// function the run stops rather than drop it; stand-in for #697.
+///
+/// # Safety
+/// `node` must be a node from [`build_line`] that nothing landed.
+pub(crate) unsafe fn run_unlanded(
+    rt: &mut Runtime,
+    node: DyadPtr,
+) -> Result<Option<i64>, RunError> {
+    let built = rt.parse_waiting(node)?;
+    let given = rt.run_line(built)?;
+    let (text, _, _, frames, _) = line_parts(node);
+    if given.is_none() || frames.is_empty() {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(super::string::text(text)).expect("copied from the source text");
+    let at = crate::report::render("held line", text, 0, "this line gave a value");
+    Err(RunError::HeldValueThrown(Box::new(at)))
+}
+
 fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `build_line`, whose op slot holds this leaf.
     unsafe {
