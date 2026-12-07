@@ -527,7 +527,8 @@ impl<'a> Parser<'a> {
     /// to, that value (›Target: errors are values (`T!`), handled by `if`, passed on by `try`…‹
     /// [[R140]]). Over a part of its line held for the run, whether that gives a `T!` is known only
     /// then, so `try` waits with it (›A type known only when the program runs still works; what
-    /// needs it is parsed when its line runs‹ [[R377]]).
+    /// needs it is parsed when its line runs‹ [[R377]]), where something receives its error: that
+    /// is known here, and the held line is built outside the `defer` or function it stands in.
     pub(crate) fn construct_try(
         &mut self,
         tape: &mut ParsingTape,
@@ -547,6 +548,7 @@ impl<'a> Parser<'a> {
                 crate::identities::drop_model::hands_on_held(self.types, operand)
             } =>
             {
+                self.try_receiver(at)?;
                 return Err(self.known_at_run());
             }
             None => return Err(self.fail_at(right.start, ParseError::TryNeedsFallible)),
@@ -616,12 +618,7 @@ impl<'a> Parser<'a> {
         fallible: [DyadPtr; 3],
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
-        let receiver = match self.receiver() {
-            Receiver::Caller { output, err } => Some((output, err)),
-            Receiver::CommandLine => None,
-            Receiver::Nobody => return Err(self.fail_at(at, ParseError::TryOutsideFallible)),
-            Receiver::Deferred => return Err(self.fail_at(at, ParseError::ErrorInDefer)),
-        };
+        let receiver = self.try_receiver(at)?;
         let types = self.types;
         let kept = self.line_keeps(operand);
         // SAFETY: `operand` gives `fallible`, whose members are `value` and `err`, and the
@@ -636,6 +633,17 @@ impl<'a> Parser<'a> {
             unsafe { self.note_return(ret, at) }?;
         }
         Ok(node)
+    }
+
+    /// The `T!` and its `err` member that receive the error a `try` at `at` passes on, `None` at
+    /// the top level; refused where nothing receives one.
+    fn try_receiver(&mut self, at: usize) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
+        match self.receiver() {
+            Receiver::Caller { output, err } => Ok(Some((output, err))),
+            Receiver::CommandLine => Ok(None),
+            Receiver::Nobody => Err(self.fail_at(at, ParseError::TryOutsideFallible)),
+            Receiver::Deferred => Err(self.fail_at(at, ParseError::ErrorInDefer)),
+        }
     }
 
     /// Whether `operand` is a value its line makes and holds, which runs once and is read again
