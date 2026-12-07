@@ -66,9 +66,13 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> HereIds {
 }
 
 /// `[scope, op, output_type]`, `scope` the scope open at the appearance.
-pub(crate) fn build_here(store: &mut Store, types: &Core, scope: DyadPtr) -> DyadPtr {
-    let output = at_dyad(store, types);
-    store.alloc_words(types.here.here, &[scope, types.here.here_leaf, output])
+pub(crate) fn build_here(
+    store: &mut Store,
+    types: &Core,
+    scope: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let output = at_dyad(store, types)?;
+    Ok(store.alloc_words(types.here.here, &[scope, types.here.here_leaf, output]))
 }
 
 /// `caller` alone is no value; only `caller.scope` is.
@@ -76,16 +80,20 @@ pub(crate) fn build_caller(store: &mut Store, types: &Core) -> DyadPtr {
     store.alloc_words(types.here.caller, &[types.here.caller_leaf, types.void_])
 }
 
-pub(crate) fn build_caller_scope(store: &mut Store, types: &Core) -> DyadPtr {
-    let output = at_dyad(store, types);
-    store.alloc_words(types.here.caller_scope, &[types.here.caller_scope_leaf, output])
+pub(crate) fn build_caller_scope(store: &mut Store, types: &Core) -> Result<DyadPtr, RunError> {
+    let output = at_dyad(store, types)?;
+    Ok(store.alloc_words(types.here.caller_scope, &[types.here.caller_scope_leaf, output]))
 }
 
 /// `[scope, op, output_type]`, `scope` what stands left of the `.`, read for its address
 /// when the node runs.
-pub(crate) fn build_back(store: &mut Store, types: &Core, of: DyadPtr) -> DyadPtr {
-    let output = at_dyad(store, types);
-    store.alloc_words(types.here.back, &[of, types.here.back_leaf, output])
+pub(crate) fn build_back(
+    store: &mut Store,
+    types: &Core,
+    of: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let output = at_dyad(store, types)?;
+    Ok(store.alloc_words(types.here.back, &[of, types.here.back_leaf, output]))
 }
 
 /// # Safety

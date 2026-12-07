@@ -754,6 +754,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: `gate` is a gate word.
                 let joined =
                     unsafe { crate::identities::gate::joined(self.rt.store, types, gates, gate) };
+                let joined = joined.map_err(ParseError::Run)?;
                 gates = joined.ok_or_else(|| self.fail_at(from, ParseError::DoubleGate))?;
             }
             kept.retain(|c| c.start >= after);

@@ -10,6 +10,8 @@
 
 use super::{array, meta};
 use crate::dyad::DyadPtr;
+use crate::parse::ParseError;
+use crate::run::RunError;
 use crate::store::Store;
 use crate::Core;
 
@@ -29,8 +31,9 @@ pub(crate) struct Made {
 }
 
 /// A built-in operation's chooser: what its mint for the field types `key` gives back and runs,
-/// or `None` where the operation has no mint for them.
-pub(crate) type ChooseFn = unsafe fn(&mut Store, &Core, &[DyadPtr]) -> Option<Made>;
+/// or `None` where the operation has no mint for them; the run error of a mint it asks for.
+pub(crate) type ChooseFn =
+    unsafe fn(&mut Store, &Core, &[DyadPtr]) -> Result<Option<Made>, RunError>;
 
 /// A node of the built-in operation `origin`, its fields `words` in the order of `origin`'s roles,
 /// typed by `origin`'s mint for the field types `key`: the one way a built-in operation's node is
@@ -45,11 +48,10 @@ pub(crate) unsafe fn node(
     origin: DyadPtr,
     key: &[DyadPtr],
     words: &[DyadPtr],
-) -> Result<DyadPtr, crate::parse::ParseError> {
+) -> Result<DyadPtr, ParseError> {
     debug_assert_eq!(meta::arity_of(origin), words.len(), "a mint's node holds its fields alone");
-    let mint =
-        of(store, types, origin, key).ok_or(crate::parse::ParseError::UnsupportedOperands)?;
-    Ok(store.alloc_words(mint, words))
+    let mint = of(store, types, origin, key).map_err(ParseError::Run)?;
+    Ok(store.alloc_words(mint.ok_or(ParseError::UnsupportedOperands)?, words))
 }
 
 /// As [`node`], for an operation whose chooser makes a mint for every key of `key`'s length.
@@ -65,9 +67,11 @@ pub(crate) unsafe fn node_of_any(
     origin: DyadPtr,
     key: &[DyadPtr],
     words: &[DyadPtr],
-) -> DyadPtr {
-    node(store, types, origin, key, words)
-        .expect("the operation's chooser makes a mint for every key of this length")
+) -> Result<DyadPtr, RunError> {
+    node(store, types, origin, key, words).map_err(|e| match e {
+        ParseError::Run(e) => e,
+        _ => panic!("the operation's chooser makes a mint for every key of this length"),
+    })
 }
 
 /// `origin`'s mint for the field types `key`, made by its chooser the first time and kept by
@@ -81,13 +85,17 @@ pub(crate) unsafe fn of(
     types: &Core,
     origin: DyadPtr,
     key: &[DyadPtr],
-) -> Option<DyadPtr> {
-    let chooser = meta::chooser(origin)?;
+) -> Result<Option<DyadPtr>, RunError> {
+    let Some(chooser) = meta::chooser(origin) else {
+        return Ok(None);
+    };
     super::type_mint::mint_of(store, types, origin, key, |store| {
-        let made = chooser(store, types, key)?;
+        let Some(made) = chooser(store, types, key)? else {
+            return Ok(None);
+        };
         let key = array::build(store, types.array_, key);
         let record = meta::mint_record(store, origin, made.output_type, made.op, key);
-        Some(store.alloc_head(types.type_, record))
+        Ok(Some(store.alloc_head(types.type_, record)))
     })
 }
 

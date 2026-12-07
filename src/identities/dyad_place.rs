@@ -156,7 +156,7 @@ pub(crate) unsafe fn land(
                 build_new_node(store, types, value, from)
             }
             Holder::Owner => {
-                let copy = super::copy::taken(store, types, value);
+                let copy = super::copy::taken(store, types, value).map_err(ParseError::Run)?;
                 build_new_node(store, types, copy, from)
             }
             _ => node_of(store, types, value, from, types.dyad_),
@@ -186,7 +186,7 @@ pub(crate) unsafe fn build_of_type(
     }
     let landed = super::land(store, types, value, ty)?;
     // The node ends what it holds, so it holds a copy of a value it would only borrow.
-    let landed = super::copy::taken(store, types, landed);
+    let landed = super::copy::taken(store, types, landed).map_err(ParseError::Run)?;
     Ok(build_new_node(store, types, landed, ty))
 }
 
@@ -544,7 +544,7 @@ unsafe fn read_held(
         }
         _ => {
             let node = stable(rt.store(), &*types, held);
-            let node = super::pointer::reached(rt.store(), &*types, node);
+            let node = super::pointer::reached(rt.store(), &*types, node)?;
             let landed = super::land_read(rt.store(), &*types, node, into, lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;
             match carry {

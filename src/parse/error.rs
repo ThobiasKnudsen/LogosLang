@@ -18,6 +18,15 @@ pub enum ParseError {
     /// A line of a `type (…)` body that neither fills a slot, declares a
     /// field or member, nor is prose.
     TypeBodyLine,
+    /// `macro` anywhere but as a whole line of a type body, the one place the seed builds it.
+    MacroOutsideTypeBody,
+    /// A `macro` read a name that holds no value where the pass runs it.
+    MacroReadsUnmade,
+    /// `inline` with no `macro` around it, whose place would take its code.
+    InlineOutsideMacro,
+    /// The code a `macro` placed in a type body failed as lines of the body; the rendered error,
+    /// placed in that code.
+    PlacedCodeFailed(Box<String>),
     /// `static` on a parameter or a union's member, which each value holds.
     StaticMisplaced,
     /// `pub` on a parameter, which only its function reads.

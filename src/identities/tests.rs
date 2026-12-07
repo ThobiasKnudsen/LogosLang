@@ -72,7 +72,8 @@ unsafe fn arithmetic_mint(
     scopes.push(core.root_scope);
     let arithmetic = scopes.resolve(trie, "arithmetic").expect("the root names the maker").identity;
     let which = instruction::member(core, core.rational, step).expect("`rational_number`'s member");
-    type_mint::mint_of(store, core, arithmetic, &[which, t, t], |_| None)
+    type_mint::mint_of(store, core, arithmetic, &[which, t, t], |_| Ok(None))
+        .expect("`type_mint` walks the key")
         .expect("the operation made its mint for `t`")
 }
 
@@ -97,8 +98,8 @@ fn place(store: &mut Store, core: &Core, ty: DyadPtr, bytes: &[u8]) -> (DyadPtr,
     // SAFETY: `binding` was just built into the store; `ty` is a type node.
     unsafe {
         Binding::lay_out(binding, ty, core.root_scope, offset);
-        let gates = crate::identities::gate::of_words(store, core, &[core.mut_]);
-        crate::identities::gate::add_to_name(store, core, binding, gates);
+        let gates = crate::identities::gate::of_words(store, core, &[core.mut_]).expect("minted");
+        crate::identities::gate::add_to_name(store, core, binding, gates).expect("minted");
     }
     (binding, at)
 }
@@ -1212,8 +1213,8 @@ fn a_result_type_a_relation_marks_is_laid_out_as_the_type_it_marks() {
     let (mut store, _trie, core) = new_core();
     // SAFETY: `mut` is a gate word and `i32` a type node, both from this core's store.
     unsafe {
-        let mut_ = gate::of_words(&mut store, &core, &[core.mut_]);
-        let marked = gate::gated(&mut store, &core, mut_, core.i32_);
+        let mut_ = gate::of_words(&mut store, &core, &[core.mut_]).expect("minted");
+        let marked = gate::gated(&mut store, &core, mut_, core.i32_).expect("minted");
         assert_eq!(read::type_under(&core, marked), Some(core.i32_));
         assert_eq!(read::place_layout(&core, marked), read::place_layout(&core, core.i32_));
         assert_eq!(read::carry_of(&core, marked), read::carry_of(&core, core.i32_));
@@ -3577,7 +3578,7 @@ fn a_parse_is_ranked_by_what_it_takes_from_its_right() {
         let apply = meta::prec::APPLY;
         assert_eq!(meta::parse_rank_of(q), apply);
         assert_eq!(meta::parse_rank_of(chooser), meta::parse_rank_of(core.fn_type));
-        assert!(meta::parse_rank_of(chooser) > apply);
+        assert_eq!(meta::parse_rank_of(chooser), meta::prec::ONE_RANK);
     }
 }
 
@@ -4269,12 +4270,12 @@ fn a_members_gates_are_one_gate_node_in_its_type_however_they_are_written() {
         assert_eq!(set_of(word_of_name(&core, u)), [core.offset]);
         // Gating a gated type gives the node of the joined set over the type under it.
         use crate::identities::gate::{gated, of_words, over};
-        let mut_ = of_words(&mut store, &core, &[core.mut_]);
-        let mut_i32 = over(&mut store, &core, mut_, core.i32_);
-        let again = gated(&mut store, &core, mut_, mut_i32);
+        let mut_ = of_words(&mut store, &core, &[core.mut_]).expect("minted");
+        let mut_i32 = over(&mut store, &core, mut_, core.i32_).expect("minted");
+        let again = gated(&mut store, &core, mut_, mut_i32).expect("minted");
         assert_eq!(again, mut_i32);
-        let pub_ = of_words(&mut store, &core, &[core.pub_]);
-        let both = gated(&mut store, &core, pub_, mut_i32);
+        let pub_ = of_words(&mut store, &core, &[core.pub_]).expect("minted");
+        let both = gated(&mut store, &core, pub_, mut_i32).expect("minted");
         assert_eq!(under(both), core.i32_);
         assert_eq!(set_of(both).len(), 2);
     }
@@ -4764,7 +4765,9 @@ fn a_pointer_lands_where_it_drops_a_gate_and_never_where_it_gains_one() {
 /// ›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a
 /// pointer gates the pointer itself‹ [[R382]]: «A read-only pointer to a writable value is a
 /// conversion of the pointer's type, `s := @i32 &a`»; a conversion gains no gate, and `==` tells
-/// `@ mut i32` from `@i32`.
+/// `@ mut i32` from `@i32`, while `.type` sees through the marks under the pointer (›`.` reads a
+/// value's fields and its type with every mark seen through; `:` follows the graph one step at a
+/// time‹ [[R279]]).
 #[test]
 fn a_written_pointer_conversion_drops_a_gate_and_never_gains_one() {
     let a = "a := mut i32 5, ";
@@ -4784,8 +4787,8 @@ fn a_written_pointer_conversion_drops_a_gate_and_never_gains_one() {
     assert_eq!(script_parse_err("b := i32 5, p := @ mut i32 &b"), ParseError::TypeMismatch);
     assert_eq!(script_parse_err("x := f64 2.5, p := @i32 &x"), ParseError::TypeMismatch);
     let q = "q := mut &a, if ";
-    assert_eq!(run_script(&format!("{a}{q}(q.type == (@ mut i32)) (1) else (0)")), 1);
-    assert_eq!(run_script(&format!("{a}{q}(q.type == (@i32)) (1) else (0)")), 0);
+    assert_eq!(run_script(&format!("{a}{q}(q.type == (@ mut i32)) (1) else (0)")), 0);
+    assert_eq!(run_script(&format!("{a}{q}(q.type == (@i32)) (1) else (0)")), 1);
     assert_eq!(run_script("if ((@ mut i32) == (@i32)) (1) else (0)"), 0);
 }
 

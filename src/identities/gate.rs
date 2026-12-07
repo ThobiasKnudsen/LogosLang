@@ -111,8 +111,8 @@ unsafe fn marked_late(rt: &mut Runtime, byte: u64, t: DyadPtr) -> Result<i64, Ru
         return Err(RunError::Parse(Box::new(ParseError::DoubleGate)));
     }
     let types: *const Core = rt.types();
-    let gates = offset(rt.store(), &*types, byte);
-    Ok(gated(rt.store(), &*types, gates, t) as i64)
+    let gates = offset(rt.store(), &*types, byte)?;
+    Ok(gated(rt.store(), &*types, gates, t)? as i64)
 }
 
 fn lower_late(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
@@ -152,35 +152,37 @@ impl Gates {
 /// # Safety
 /// Each of `words` must be an attribute word's identity from the store, and none `offset`, which
 /// [`offset`] gives with its byte.
-///
-/// # Panics
-/// As [`node_over`].
-pub(crate) unsafe fn of_words(store: &mut Store, types: &Core, words: &[DyadPtr]) -> Gates {
+pub(crate) unsafe fn of_words(
+    store: &mut Store,
+    types: &Core,
+    words: &[DyadPtr],
+) -> Result<Gates, RunError> {
     debug_assert!(!words.contains(&types.offset), "`offset` is given with its byte");
-    let instances: Vec<DyadPtr> = words.iter().map(|&w| instance_of(store, types, w)).collect();
+    let instances =
+        words.iter().map(|&w| instance_of(store, types, w)).collect::<Result<_, _>>()?;
     carried(store, types, instances)
 }
 
 /// The attribute `offset` alone, holding the byte `byte`.
-///
-/// # Panics
-/// As [`node_over`].
-pub(crate) fn offset(store: &mut Store, types: &Core, byte: u64) -> Gates {
-    let at = offset_instance(store, types, byte);
+pub(crate) fn offset(store: &mut Store, types: &Core, byte: u64) -> Result<Gates, RunError> {
+    let at = offset_instance(store, types, byte)?;
     // SAFETY: `at` is an `offset` instance of `byte`.
     unsafe { carried(store, types, vec![at]) }
 }
 
 /// The one instance of `offset` holding the byte `byte`, made once per byte and kept by
 /// `type_mint`, as each other word's one instance is.
-///
-/// # Panics
-/// Where `type_mint`'s own functions fail: a defect of the seed.
-pub(crate) fn offset_instance(store: &mut Store, types: &Core, byte: u64) -> DyadPtr {
-    let make = |store: &mut Store| Some(store.alloc_blob(types.offset, &byte.to_ne_bytes()));
+pub(crate) fn offset_instance(
+    store: &mut Store,
+    types: &Core,
+    byte: u64,
+) -> Result<DyadPtr, RunError> {
+    let make = |store: &mut Store| Ok(Some(store.alloc_blob(types.offset, &byte.to_ne_bytes())));
     // SAFETY: `types.offset` is the attribute word's identity, the former of its instances.
-    unsafe { type_mint::mint_of_parts(store, types, types.offset, &[KeyPart::Word(byte)], make) }
-        .expect("an `offset` instance is made")
+    let made = unsafe {
+        type_mint::mint_of_parts(store, types, types.offset, &[KeyPart::Word(byte)], make)
+    }?;
+    Ok(made.expect("an `offset` instance is made"))
 }
 
 /// Every attribute word with its spelling.
@@ -201,12 +203,10 @@ pub(super) fn word(cx: &mut Cx, name: &str) -> DyadPtr {
 ///
 /// # Safety
 /// `word` must be an attribute word's identity from the store.
-///
-/// # Panics
-/// As [`node_over`].
-unsafe fn instance_of(store: &mut Store, types: &Core, word: DyadPtr) -> DyadPtr {
-    let make = |store: &mut Store| Some(store.alloc_leaf(word));
-    type_mint::mint_of(store, types, word, &[], make).expect("an attribute's instance is made")
+unsafe fn instance_of(store: &mut Store, types: &Core, word: DyadPtr) -> Result<DyadPtr, RunError> {
+    let make = |store: &mut Store| Ok(Some(store.alloc_leaf(word)));
+    let made = type_mint::mint_of(store, types, word, &[], make)?;
+    Ok(made.expect("an attribute's instance is made"))
 }
 
 /// The attributes of `p`, one pointer to an instance each, in the one order a set of them is
@@ -436,13 +436,10 @@ pub(crate) unsafe fn value_parts(p: DyadPtr) -> Option<(DyadPtr, Gates)> {
 ///
 /// # Errors
 /// `DoubleGate` where one of `gates` is among the attributes already, `TypeKnownOnlyAtRun` where
-/// the type the value gives is known only when the program runs.
+/// the type the value gives is known only when the program runs, and the run error of a mint.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
-///
-/// # Panics
-/// As [`node_over`].
 pub(crate) unsafe fn give(
     store: &mut Store,
     types: &Core,
@@ -477,15 +474,15 @@ pub(crate) unsafe fn give(
     if words_of(gates).iter().any(|g| had.contains(g)) {
         return Err(ParseError::DoubleGate);
     }
-    let gates = union(store, types, own, gates);
+    let gates = union(store, types, own, gates).map_err(ParseError::Run)?;
     if is_type {
-        return Ok(over(store, types, gates, under));
+        return over(store, types, gates, under).map_err(ParseError::Run);
     }
     let t = super::read::output_type(types, under);
     if t.is_null() {
         return Err(ParseError::TypeKnownOnlyAtRun);
     }
-    let marked = over(store, types, gates, t);
+    let marked = over(store, types, gates, t).map_err(ParseError::Run)?;
     Ok(store.alloc_head(marked, under as *mut u8))
 }
 
@@ -554,14 +551,15 @@ unsafe fn ordered(mut instances: Vec<DyadPtr>) -> Vec<DyadPtr> {
 ///
 /// # Safety
 /// As [`ordered`].
-///
-/// # Panics
-/// As [`node_over`].
-unsafe fn carried(store: &mut Store, types: &Core, instances: Vec<DyadPtr>) -> Gates {
+unsafe fn carried(
+    store: &mut Store,
+    types: &Core,
+    instances: Vec<DyadPtr>,
+) -> Result<Gates, RunError> {
     if instances.is_empty() {
-        return Gates::NONE;
+        return Ok(Gates::NONE);
     }
-    Gates { node: node_over(store, types, std::ptr::null_mut(), &ordered(instances)) }
+    Ok(Gates { node: node_over(store, types, std::ptr::null_mut(), &ordered(instances))? })
 }
 
 /// The relation node over `x` holding `instances`, made once per type, set of attribute words and
@@ -570,10 +568,12 @@ unsafe fn carried(store: &mut Store, types: &Core, instances: Vec<DyadPtr>) -> G
 /// # Safety
 /// `x` must be null or a dyad from the store that is no relation node; `instances` some
 /// attributes' instances, in the order [`ordered`] gives.
-///
-/// # Panics
-/// Where `type_mint`'s own functions fail: a defect of the seed.
-unsafe fn node_over(store: &mut Store, types: &Core, x: DyadPtr, instances: &[DyadPtr]) -> DyadPtr {
+unsafe fn node_over(
+    store: &mut Store,
+    types: &Core,
+    x: DyadPtr,
+    instances: &[DyadPtr],
+) -> Result<DyadPtr, RunError> {
     debug_assert!(!is_node(x), "relation nodes never nest");
     let relation = types.relation;
     let byte = instances.iter().find(|&&a| dyad::ty(a) == types.offset).map(|&a| byte_in(a));
@@ -582,8 +582,9 @@ unsafe fn node_over(store: &mut Store, types: &Core, x: DyadPtr, instances: &[Dy
         .map(KeyPart::Node)
         .chain(byte.map(KeyPart::Word))
         .collect();
-    let make = |store: &mut Store| Some(made(store, relation, x, instances));
-    type_mint::mint_of_parts(store, types, relation, &key, make).expect("a relation node is made")
+    let make = |store: &mut Store| Ok(Some(made(store, relation, x, instances)));
+    let node = type_mint::mint_of_parts(store, types, relation, &key, make)?;
+    Ok(node.expect("a relation node is made"))
 }
 
 /// A new relation node of type `relation` over `x`, its array holding `instances`: a set of
@@ -608,10 +609,12 @@ unsafe fn made(store: &mut Store, relation: DyadPtr, x: DyadPtr, instances: &[Dy
 ///
 /// # Safety
 /// `gates` must be some attribute; `x` null or a dyad from the store that is no relation node.
-///
-/// # Panics
-/// As [`node_over`].
-pub(crate) unsafe fn over(store: &mut Store, types: &Core, gates: Gates, x: DyadPtr) -> DyadPtr {
+pub(crate) unsafe fn over(
+    store: &mut Store,
+    types: &Core,
+    gates: Gates,
+    x: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     node_over(store, types, x, attributes(gates.node))
 }
 
@@ -632,15 +635,17 @@ pub(super) unsafe fn over_node(store: &mut Store, gates: Gates, x: DyadPtr) -> D
 ///
 /// # Safety
 /// `t` must be a type node from the store.
-///
-/// # Panics
-/// As [`node_over`].
-pub(crate) unsafe fn gated(store: &mut Store, types: &Core, gates: Gates, t: DyadPtr) -> DyadPtr {
+pub(crate) unsafe fn gated(
+    store: &mut Store,
+    types: &Core,
+    gates: Gates,
+    t: DyadPtr,
+) -> Result<DyadPtr, RunError> {
     if gates.is_none() {
-        return t;
+        return Ok(t);
     }
     let (t, own) = parts(t);
-    let gates = union(store, types, own, gates);
+    let gates = union(store, types, own, gates)?;
     over(store, types, gates, t)
 }
 
@@ -649,12 +654,14 @@ pub(crate) unsafe fn gated(store: &mut Store, types: &Core, gates: Gates, t: Dya
 ///
 /// # Safety
 /// `a` and `b` must come from this store.
-///
-/// # Panics
-/// As [`node_over`].
-pub(crate) unsafe fn union(store: &mut Store, types: &Core, a: Gates, b: Gates) -> Gates {
+pub(crate) unsafe fn union(
+    store: &mut Store,
+    types: &Core,
+    a: Gates,
+    b: Gates,
+) -> Result<Gates, RunError> {
     if a.is_none() || b.is_none() {
-        return if a.is_none() { b } else { a };
+        return Ok(if a.is_none() { b } else { a });
     }
     let instances = attributes(a.node).iter().chain(attributes(b.node)).copied().collect();
     carried(store, types, instances)
@@ -664,15 +671,12 @@ pub(crate) unsafe fn union(store: &mut Store, types: &Core, a: Gates, b: Gates) 
 ///
 /// # Safety
 /// As [`union`]; `word` an attribute word's identity.
-///
-/// # Panics
-/// As [`node_over`].
 pub(crate) unsafe fn without(
     store: &mut Store,
     types: &Core,
     gates: Gates,
     word: DyadPtr,
-) -> Gates {
+) -> Result<Gates, RunError> {
     let instances = attributes(gates.node).iter().copied().filter(|&a| dyad::ty(a) != word);
     carried(store, types, instances.collect())
 }
@@ -682,20 +686,17 @@ pub(crate) unsafe fn without(
 ///
 /// # Safety
 /// `t` must be a dyad from the store; each of `words` an attribute word's identity.
-///
-/// # Panics
-/// As [`node_over`].
 pub(crate) unsafe fn stripped(
     store: &mut Store,
     types: &Core,
     t: DyadPtr,
     words: &[DyadPtr],
-) -> DyadPtr {
+) -> Result<DyadPtr, RunError> {
     if !words.iter().any(|&word| has(t, word)) {
-        return t;
+        return Ok(t);
     }
     let (under, gates) = parts(t);
-    let gates = words.iter().fold(gates, |gates, &word| without(store, types, gates, word));
+    let gates = words.iter().try_fold(gates, |gates, &word| without(store, types, gates, word))?;
     gated(store, types, gates, under)
 }
 
@@ -705,8 +706,10 @@ pub(crate) unsafe fn stripped(
 /// As [`of_words`]; `relation` must be the type [`register`] gave.
 pub(super) unsafe fn early_gates(store: &mut Store, relation: DyadPtr, words: &[DyadPtr]) -> Gates {
     let instances = words.iter().map(|&word| {
-        let make = |store: &mut Store| Some(store.alloc_leaf(word));
-        type_mint::early(store, word, &[], make).expect("an attribute's instance is made")
+        let make = |store: &mut Store| Ok(Some(store.alloc_leaf(word)));
+        type_mint::early(store, word, &[], make)
+            .expect("making an attribute's instance cannot fail")
+            .expect("an attribute's instance is made")
     });
     let instances = ordered(instances.collect());
     Gates { node: early_node(store, relation, std::ptr::null_mut(), &instances) }
@@ -734,8 +737,10 @@ unsafe fn early_node(
         .chain(instances.iter().map(|&a| dyad::ty(a)))
         .map(KeyPart::Node)
         .collect();
-    let make = |store: &mut Store| Some(made(store, relation, x, instances));
-    type_mint::early(store, relation, &key, make).expect("a relation node is made")
+    let make = |store: &mut Store| Ok(Some(made(store, relation, x, instances)));
+    type_mint::early(store, relation, &key, make)
+        .expect("making a relation node cannot fail")
+        .expect("a relation node is made")
 }
 
 /// The word of the name `binding` its relation node stands in: the declared type a field's `?`
@@ -764,23 +769,26 @@ pub(crate) unsafe fn name_has(types: &Core, binding: DyadPtr, word: DyadPtr) -> 
 ///
 /// # Safety
 /// As [`name_has`].
-///
-/// # Panics
-/// As [`node_over`].
-pub(crate) unsafe fn add_to_name(store: &mut Store, types: &Core, binding: DyadPtr, gates: Gates) {
+pub(crate) unsafe fn add_to_name(
+    store: &mut Store,
+    types: &Core,
+    binding: DyadPtr,
+    gates: Gates,
+) -> Result<(), RunError> {
     if gates.is_none() {
-        return;
+        return Ok(());
     }
     let word = Binding::gated(binding);
     if hole::is_hole(types.unknown, word) {
-        hole::set_type(word, gated(store, types, gates, hole::gated_type_in(word)));
+        hole::set_type(word, gated(store, types, gates, hole::gated_type_in(word))?);
     } else if Binding::read(binding).is_storage() {
-        Binding::set_dyad(binding, gated(store, types, gates, word));
+        Binding::set_dyad(binding, gated(store, types, gates, word)?);
     } else {
         let (under, own) = parts(word);
-        let gates = union(store, types, own, gates);
+        let gates = union(store, types, own, gates)?;
         Binding::set_dyad(binding, made(store, types.relation, under, attributes(gates.node)));
     }
+    Ok(())
 }
 
 /// Whether `binding`'s attributes grant a read from the scope `from`: with no `pub` it is read
@@ -815,20 +823,17 @@ pub(crate) unsafe fn within(from: DyadPtr, own: DyadPtr) -> bool {
 ///
 /// # Safety
 /// As [`union`]; `word` an attribute word's identity.
-///
-/// # Panics
-/// As [`node_over`].
 pub(crate) unsafe fn joined(
     store: &mut Store,
     types: &Core,
     gates: Gates,
     word: DyadPtr,
-) -> Option<Gates> {
+) -> Result<Option<Gates>, RunError> {
     if has(gates.node, word) {
-        return None;
+        return Ok(None);
     }
-    let added = of_words(store, types, &[word]);
-    Some(union(store, types, gates, added))
+    let added = of_words(store, types, &[word])?;
+    union(store, types, gates, added).map(Some)
 }
 
 /// The words of the attributes `gates` carries, `offset` among them where it is one.
@@ -857,7 +862,7 @@ fn construct(
     let word_at = tape.at(0).map(|word| word.start);
     let types = p.types();
     // SAFETY: `id` is an attribute word.
-    let gates = unsafe { of_words(p.store(), types, &[id]) };
+    let gates = unsafe { of_words(p.store(), types, &[id]) }.map_err(ParseError::Run)?;
     mark(p, tape, gates, word_at)
 }
 
