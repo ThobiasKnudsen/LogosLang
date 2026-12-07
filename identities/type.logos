@@ -9,8 +9,8 @@ error.field_not_declaration := «a line of a type body declares nothing»,
 error.offset_not_read := «a field that gives its own byte, `offset N`, is not read yet»,
 
 type = type (
-    static_fields := pub mut array dyad,
-    dynamic_fields := pub mut array dyad,
+    static_fields := pub mut vec dyad,
+    dynamic_fields := pub mut vec dyad,
     size_bytes := pub u64,
     origin := pub type,
 

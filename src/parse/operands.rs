@@ -1491,10 +1491,12 @@ impl<'a> Parser<'a> {
     /// (`read::place_node`), never an `addr`, a value no name holds, or a hole. A bare
     /// name or a path `name.field` comes back with the `Ended` the caller hands to
     /// `mark_dead`; a name from outside a loop or `fn` body is refused, and so is one the run
-    /// starts with.
+    /// starts with. `moves` is `move`'s operand, which may be a cell of the block a type's own
+    /// code holds ([`Self::own_block_field`]).
     pub(crate) fn place_operand_cell(
         &mut self,
         tape: &mut ParsingTape,
+        moves: bool,
     ) -> Result<Taken, ParseError> {
         self.take_held(tape, 1)?;
         let Some(&cell) = tape.at(1) else {
@@ -1523,7 +1525,7 @@ impl<'a> Parser<'a> {
                 }
                 .map_err(ParseError::Run)?
                 {
-                    Some(place) => Taken::Place(place, self.ended_path(place, &cell)?),
+                    Some(place) => Taken::Place(place, self.ended_path(place, &cell, moves)?),
                     None => Taken::Value(value, cell.start),
                 }
             }
@@ -1599,8 +1601,14 @@ impl<'a> Parser<'a> {
     /// or `parse` body works on. A field the parse cannot follow back to a name that holds it
     /// is refused where `cell`, the operand's, stands: through a pointer, an element, a value
     /// no name holds or a borrow, or of a `static` function's own value. A cell that holds a value
-    /// with an end is refused where something it is reached through only borrows it.
-    fn ended_path(&mut self, place: DyadPtr, cell: &Cell) -> Result<Option<Ended>, ParseError> {
+    /// with an end is refused where something it is reached through only borrows it, but for a
+    /// move, `moves`, out of the block a type's own code holds.
+    fn ended_path(
+        &mut self,
+        place: DyadPtr,
+        cell: &Cell,
+        moves: bool,
+    ) -> Result<Option<Ended>, ParseError> {
         use crate::identities::drop_model::{
             cell_teardown, freeing_holder, is_owning_place, path_borrows,
         };
@@ -1618,9 +1626,12 @@ impl<'a> Parser<'a> {
             FieldPath::NoField if !cell.target.0.is_null() => (cell.target.0, vec![cell.target.1]),
             FieldPath::NoField => {
                 // Judged as written: a call's place lies in its callee, reached through a parameter.
-                // SAFETY: the cell's dyad is a reduced dyad from the store.
-                if owns && unsafe { self.reached_through_borrow(cell.value(self.types)) } {
-                    return Err(self.fail_at(at, ParseError::EndThroughBorrow));
+                let own_block = moves && self.own_block_field(place).is_some();
+                if owns && !own_block {
+                    // SAFETY: the cell's dyad is a reduced dyad from the store.
+                    if unsafe { self.reached_through_borrow(cell.value(self.types)) } {
+                        return Err(self.fail_at(at, ParseError::EndThroughBorrow));
+                    }
                 }
                 return Ok(None);
             }
@@ -1650,6 +1661,130 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(Some(Ended { binding, path }))
+    }
+
+    /// The field whose block `place` is a cell of, `(ptr + k)@` or `ptr@`, where `ptr` is a field
+    /// declared `own @T` of the value the `static` function being read is about: the block only
+    /// that type's own code moves out of (›Growing an array moves the bytes, as Rust does: the old
+    /// block is freed without running the elements' `free`‹ [[R398]]). `None` for any other place.
+    pub(crate) fn own_block_field(&self, place: DyadPtr) -> Option<DyadPtr> {
+        use crate::identities::{binary::step_base, drop_model::is_owning_place, pointer, this};
+        let def = self.about_value().filter(|d| !d.in_parse && !d.in_free)?;
+        let types = self.types;
+        // SAFETY: `place` is a reduced dyad from the store, and so is a dereference's pointer.
+        unsafe {
+            if dyad::ty(place) != types.deref_ || !pointer::field_of(place).is_null() {
+                return None;
+            }
+            let base = step_base(types, pointer::deref_parts(place).0);
+            let (into, field) = this::field_step(types, base)?;
+            let owned = into == def.this_param && !field.is_null() && is_owning_place(types, base);
+            owned.then_some(field)
+        }
+    }
+
+    /// Whether `place` is `(ptr + size)@`, the cell just past the last element of the block of
+    /// [`Self::own_block_field`], where `size` is the value's own field of that spelling: a write
+    /// there fills it for the first time (›`vec T` is the growing array, a type of its own beside
+    /// `array`, which never grows; the two merge into one definition once `macro` and `inline`
+    /// are built‹ [[R401]]).
+    pub(crate) fn is_slot_past_size(&self, place: DyadPtr) -> bool {
+        use crate::identities::{binary::step_parts, pointer, this};
+        let (Some(def), Some(_)) = (self.about_value(), self.own_block_field(place)) else {
+            return false;
+        };
+        let types = self.types;
+        // SAFETY: `place` is a dereference of the store, its pointer and the step's parts too.
+        unsafe {
+            let Some((base, k)) = step_parts(types, pointer::deref_parts(place).0) else {
+                return false;
+            };
+            let direct =
+                this::field_step(types, base).is_some_and(|(into, _)| into == def.this_param);
+            direct
+                && this::field_step(types, k).is_some_and(|(into, field)| {
+                    into == def.this_param && !field.is_null() && Binding::spelling(field) == "size"
+                })
+        }
+    }
+
+    /// A move at `at` out of the block `field` holds, which the `static` function being read must
+    /// give up after it by writing `field` ([`Self::note_receiver_write`]).
+    pub(crate) fn note_block_move(&mut self, field: DyadPtr, at: usize) {
+        let open = self.cx.scopes.open.clone();
+        if let Some(def) = self.cx.definitions.last_mut() {
+            def.moved_out.push((field, at, open));
+        }
+    }
+
+    /// A `defer` whose body was read since `from`. It runs as its scope ends, which the move
+    /// checks do not place among the lines around it, so a move in it that it does not give up
+    /// itself is refused at the move.
+    pub(super) fn check_defer_gives_up_blocks(&mut self, from: usize) -> Result<(), ParseError> {
+        let Some(def) = self.cx.definitions.last() else {
+            return Ok(());
+        };
+        let Some(&(field, at, _)) = def.moved_out.iter().find(|&&(_, at, _)| at >= from) else {
+            return Ok(());
+        };
+        // SAFETY: a moved-out field is a field's binding dyad from the store.
+        let spelled = unsafe { Binding::spelling(field) };
+        Err(self.fail_at(at, ParseError::BlockMoveInDefer(Box::new(spelled))))
+    }
+
+    /// The `static` function just read ends with a move out of a block it kept: refused at the
+    /// move.
+    pub(super) fn check_blocks_given_up(&mut self) -> Result<(), ParseError> {
+        let Some(def) = self.cx.definitions.last_mut() else {
+            return Ok(());
+        };
+        let Some((field, at, _)) = def.moved_out.drain(..).next() else {
+            return Ok(());
+        };
+        // SAFETY: a moved-out field is a field's binding dyad from the store.
+        let spelled = unsafe { Binding::spelling(field) };
+        Err(self.fail_at(at, ParseError::BlockKeptAfterMove(Box::new(spelled))))
+    }
+
+    /// A `return` at `at` that leaves the `static` function being read, not a function written
+    /// inside it, while a move out of a block it holds still waits for the write that gives the
+    /// block up: refused there.
+    pub(super) fn check_exit_gives_up_blocks(&mut self, at: usize) -> Result<(), ParseError> {
+        match self.block_move_waiting(0) {
+            Some(field) => Err(self.fail_at(at, ParseError::ExitKeepsBlock(Box::new(field)))),
+            None => Ok(()),
+        }
+    }
+
+    /// A loop read since `from`, during which the function's exits from the `exits`th on were
+    /// written: a move in it that still waits for the write giving its block up is followed on
+    /// the next pass by each of those exits, so the first is refused, as one written after the
+    /// move is.
+    pub(super) fn check_exits_on_next_pass(
+        &mut self,
+        (from, exits): (usize, usize),
+    ) -> Result<(), ParseError> {
+        let frame = self.cx.frames.last();
+        let Some(exit) = frame.and_then(|f| f.returns.get(exits..)?.first()).map(|r| r.at) else {
+            return Ok(());
+        };
+        match self.block_move_waiting(from) {
+            Some(field) => Err(self.fail_at(exit, ParseError::LoopExitKeepsBlock(Box::new(field)))),
+            None => Ok(()),
+        }
+    }
+
+    /// The spelling of the field whose block a move written at `from` or after left waiting for
+    /// the write that gives it up, while the function being read is the `static` one that moved.
+    fn block_move_waiting(&self, from: usize) -> Option<String> {
+        let def = self.cx.definitions.last()?;
+        let &(field, _, _) = def.moved_out.iter().find(|&&(_, at, _)| at >= from)?;
+        if def.this_param.is_null() {
+            return None;
+        }
+        let frame = self.cx.frames.last()?.frame;
+        // SAFETY: the receiver is a binding dyad from the store, and so is a moved-out field.
+        unsafe { (frame == Binding::read(def.this_param).frame).then(|| Binding::spelling(field)) }
     }
 
     /// Whether `place` is reached through something that only borrows it

@@ -369,6 +369,18 @@ pub enum ParseError {
     /// `&` made, a copy of an owner or a parameter without `own`, or a name that borrows the node
     /// whose pointer reaches it.
     EndThroughBorrow,
+    /// A `static` function moves an element out of the block its value's field, spelled here,
+    /// holds, and does not then give the block up by writing that field.
+    BlockKeptAfterMove(Box<String>),
+    /// A `return`, a raise or a `try` written after such a move leaves that `static` function
+    /// before the write that gives the block up; carries the field's spelling.
+    ExitKeepsBlock(Box<String>),
+    /// As [`Self::ExitKeepsBlock`], for an exit written earlier in a loop than the move, which
+    /// leaves after it on the next pass.
+    LoopExitKeepsBlock(Box<String>),
+    /// Such a move written in a `defer` that does not give the block up itself; carries the field's
+    /// spelling.
+    BlockMoveInDefer(Box<String>),
     /// `move` or `free` of a field path under a holder whose type fills its own `free`, which
     /// frees the field with the rest: the path, then that holder, each spelled.
     EndUnderFree(Box<(String, String)>),
@@ -474,7 +486,7 @@ pub enum ParseError {
     /// The fields `type = type ( … )` declares first differ from those every record starts
     /// with.
     TypeFieldsDiffer(Box<FieldsDiffer>),
-    /// A list field of `type = type ( … )` that is no `array dyad`; carries the field's name.
+    /// A list field of `type = type ( … )` that is no `vec dyad`; carries the field's name.
     TypeListNotDyads(Box<String>),
     /// A parse writes a node into one of the fields every record starts with; carries the field's
     /// name.
