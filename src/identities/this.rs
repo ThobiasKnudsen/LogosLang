@@ -466,11 +466,10 @@ pub(crate) unsafe fn build_write(
         // places the node itself.
         let read = (!fill).then(|| super::dyad_place::read_through(store, types, value, ty, false));
         let value = read.flatten().unwrap_or(value);
-        // An `if` whose arms give two types gives a value in each, which lands on its own.
-        let arms_differ =
-            super::read::value_type(types, value) == Err(crate::parse::ParseError::ArmsDiffer);
-        let yields_value = matches!(super::operand_of(types, value), super::Operand::Literal)
-            || arms_differ
+        let yields_value = !fill
+            || matches!(super::operand_of(types, value), super::Operand::Literal)
+            // An `if` whose arms give two types gives a value in each, which lands on its own.
+            || super::read::value_type(types, value) == Err(crate::parse::ParseError::ArmsDiffer)
             || match place_layout(types, super::read::output_type(types, value)) {
                 Some((Read::Scalar(_) | Read::Rational | Read::Aggregate | Read::Behind(_), _)) => {
                     true
