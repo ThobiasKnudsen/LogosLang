@@ -24477,11 +24477,14 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
     ]);
 }
 
-/// A parse writes a line of the bracket it takes, `tape[1].dyads[k].rhs = …`: the line holds what
-/// was written, while a copy of it taken before keeps its old right side; a node a path reached
-/// outside a parse, and a line of a bracket a node's run was handed, are no lines a parse takes,
-/// and stay unwritable (›Reading a path runs nothing‹ [[R273]], ›Fields start writable by the
-/// type's own code‹ [[R126]]).
+/// A parse writes a line of the bracket it takes, `tape[1].dyads[k].rhs = …`, a built-in's line or
+/// one a Logos `parse` built: the line holds what was written, while a copy of it taken before
+/// keeps its old right side, and a field declared with a type takes the operand landed in it (›A
+/// field is filled at run, per evaluation; its type decides how the operand is used‹ [[R193]]).
+/// What a line runs is no field to write; a node a path reached outside
+/// a parse, and a line of a bracket a node's run was handed, are no lines a parse takes, and stay
+/// unwritable (›Reading a path runs nothing‹ [[R273]], ›Fields start writable by the type's own
+/// code‹ [[R126]]).
 #[test]
 fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let parse = |body: &str| {
@@ -24497,9 +24500,34 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let each = "at := mut u64 0, for k in 0..tape[1].dyads.size ( f := dyad tape[1].dyads[k], \
                 tape[1].dyads[k].rhs = offset at f.rhs, at = at + 4 ), \
                 print «{(dyad tape[1].dyads[0]).rhs is offset 0} {(dyad tape[1].dyads[1]).rhs is offset 4}»";
-    assert_runs(&[(parse(once), "true false i32\nok\n"), (parse(each), "true true\nok\n")]);
+    let hand_on = |body: &str, after: &str| {
+        format!(
+            "wl := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {body}, \
+             tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), {after}"
+        )
+    };
+    let sum = "print «{(dyad tape[1].dyads[1]).rhs}», tape[1].dyads[1].rhs = i32 40";
+    let add = "x := wl ( a := mut i32 2, a + 1 ), print «{x}»";
+    assert_runs(&[
+        (parse(once), "true false i32\nok\n"),
+        (parse(each), "true true\nok\n"),
+        (hand_on(sum, add), "1\n42\n"),
+        (hand_on("tape[1].dyads[1].rhs = 40", add), "42\n"),
+        (
+            hand_on(
+                sum,
+                "f := fn () -> i32 ( wl ( a := mut i32 2, a + 1 ) ), f.compile(), print «{f()}»",
+            ),
+            "1\n42\n",
+        ),
+    ]);
     let unassignable = "error: this is not an assignable place";
+    let op = hand_on("tape[1].dyads[0].op = i32", "x := wl ( print «hi», i32 1 ), print «{x}»");
+    let wide = hand_on("tape[1].dyads[1].rhs = i64 40", add);
     assert_refused(&[
+        (op.as_str(), unassignable),
+        (wide.as_str(), "error: these types do not match"),
         ("x := i32 2, b := x + 3, b:start.rhs = i32 4, print «{b}»", unassignable),
         ("x := i32 2, b := mut x + 3, b:start.rhs = i32 4, print «{b}»", unassignable),
         (

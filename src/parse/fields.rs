@@ -571,9 +571,47 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Field `name` of a node, as [`Parser::path_operand`] yields it: an
-    /// operator node's operand by its role, a run type's field in declaration
-    /// order. `None` when the node's type defines no such field.
+    /// The slot of a node's field `name` and the type the field is declared with: an operator
+    /// node's by its role, its type null, a run type's in declaration order. `None` when the
+    /// node's type defines no such field.
+    ///
+    /// # Safety
+    /// `node` must be a node from the store.
+    unsafe fn node_slot(
+        &mut self,
+        node: DyadPtr,
+        name: &str,
+    ) -> Result<Option<(usize, DyadPtr)>, ParseError> {
+        use crate::identities::{array, meta};
+        let ty = dyad::ty(node);
+        if self.types.is_storage(node) {
+            return Ok(None);
+        }
+        Ok(match meta::kind_of(ty) {
+            Some(meta::TUPLE_TAG | meta::LIST_TAG) => {
+                role_index(ty, name).map(|i| (i, std::ptr::null_mut()))
+            }
+            // The fields are the first words of every node a Logos-written `parse` built.
+            Some(meta::RECORD_TAG)
+                if !meta::run_body_of(ty).is_null() || self.is_logos_ctor(ty) =>
+            {
+                let mut fields = ScopeStack::new();
+                fields.push(meta::record_scope_of(ty));
+                let items = array::items(meta::record_fields_of(ty));
+                let found = fields
+                    .resolve(self.trie, name)
+                    .ok()
+                    .and_then(|r| Some((items.iter().position(|&f| f == r.identity)?, r.binding)));
+                if let Some((_, binding)) = found {
+                    self.read_gate(binding)?;
+                }
+                found.map(|(i, _)| (i, self.types.type_of(items[i])))
+            }
+            _ => None,
+        })
+    }
+
+    /// Field `name` of a node, as [`Parser::path_operand`] yields it.
     ///
     /// # Safety
     /// `node` must be a node from the store.
@@ -582,64 +620,42 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
         name: &str,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{array, meta};
-        let ty = dyad::ty(node);
-        let value = dyad::value(node);
-        if self.types.is_storage(node) {
-            return Ok(None);
-        }
-        let slot = match meta::kind_of(ty) {
-            Some(meta::TUPLE_TAG | meta::LIST_TAG) => role_index(ty, name),
-            // The fields are the first words of every node a Logos-written `parse` built.
-            Some(meta::RECORD_TAG)
-                if !meta::run_body_of(ty).is_null() || self.is_logos_ctor(ty) =>
-            {
-                let mut fields = ScopeStack::new();
-                fields.push(meta::record_scope_of(ty));
-                let found = fields.resolve(self.trie, name).ok().and_then(|r| {
-                    let items = array::items(meta::record_fields_of(ty));
-                    Some((items.iter().position(|&f| f == r.identity)?, r.binding))
-                });
-                if let Some((_, binding)) = found {
-                    self.read_gate(binding)?;
-                }
-                found.map(|(i, _)| i)
-            }
-            _ => None,
-        };
-        let Some(i) = slot else {
+        let Some((i, _)) = self.node_slot(node, name)? else {
             return Ok(None);
         };
-        let field = *(value as *const DyadPtr).add(i);
+        let field = *(dyad::value(node) as *const DyadPtr).add(i);
         if field.is_null() {
             return Err(ParseError::BadReflectRead);
         }
         Ok(Some(self.path_operand(field)))
     }
 
-    /// `node.name = …`: the slot of `node`'s operand by its role `name`, written when the line
-    /// runs (›Reading a path runs nothing‹ [[R273]]). `None` where `node` has no such role.
+    /// `node.name = …`: the slot of `node`'s field `name`, written when the line runs (›Reading a
+    /// path runs nothing‹ [[R273]]) as the parse fills its own node's field, the operand landed in
+    /// the field's declared type (›A field is filled at run, per evaluation; its type decides how
+    /// the operand is used‹ [[R193]]). `None` where `node` has no such field, and for the slots
+    /// holding what the node runs and the type it gives, which are no operand.
     ///
     /// # Safety
     /// `node` must be a node from the store.
-    unsafe fn role_place(
+    unsafe fn line_place(
         &mut self,
         node: DyadPtr,
         name: &str,
     ) -> Result<Option<DyadPtr>, ParseError> {
         use crate::identities::{meta, numtype::NumType, this};
         let ty = dyad::ty(node);
-        if !matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG)) {
-            return Ok(None);
-        }
-        let Some(i) = role_index(ty, name) else {
+        let Some((i, declared)) = self.node_slot(node, name)? else {
             return Ok(None);
         };
+        if [meta::op_slot_of(ty), meta::output_slot_of(ty)].contains(&Some(i)) {
+            return Ok(None);
+        }
         let types = self.types;
         let at = self.rt.store.alloc_head(types.dyad_, node.cast());
         let k = self.scalar_value(NumType::U64, i as i64);
-        let none = std::ptr::null_mut();
-        let place = this::build_field_read(self.rt.store, types, at, k, none, none, none, ty);
+        let (none, fill) = (std::ptr::null_mut(), types.this.fill);
+        let place = this::build_field_read(self.rt.store, types, at, k, declared, none, fill, ty);
         place.map(Some).map_err(ParseError::Run)
     }
 
@@ -1036,7 +1052,7 @@ impl<'a> Parser<'a> {
             // path runs nothing‹ [[R273]]); a scope's link up is read off its address.
             if reached.is_some() {
                 if writes_line {
-                    if let Some(place) = self.role_place(lhs, name)? {
+                    if let Some(place) = self.line_place(lhs, name)? {
                         return Ok((place, 0));
                     }
                 }

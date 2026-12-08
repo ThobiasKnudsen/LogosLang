@@ -475,7 +475,7 @@ pub(crate) unsafe fn is_cell_read(types: &Core, node: DyadPtr) -> bool {
     dyad::ty(node) == types.tape.slot || dyad::ty(node) == types.tape.cell_value
 }
 
-/// A line of a tape cell, `tape[k].dyads[i]`, which the parse may write by role (›Fields start
+/// A line of a tape cell, `tape[k].dyads[i]`, whose fields the parse may write (›Fields start
 /// writable by the type's own code‹ [[R126]]); not `b.dyads[i]` of a bracket a call was handed,
 /// which has no cell.
 ///
