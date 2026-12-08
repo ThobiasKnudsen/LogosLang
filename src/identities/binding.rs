@@ -479,7 +479,8 @@ thread_local! {
     pub(crate) static LINES_FOLLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The `:=` line that declares the name `name`; `None` for any other dyad.
+/// The `:=` line that declares the name `name`, its origin's for a copy an import made; `None`
+/// for any other dyad.
 ///
 /// # Safety
 /// `name` must be null or a dyad from the store.
@@ -489,10 +490,12 @@ pub(crate) unsafe fn declaring_line(types: &Core, name: DyadPtr) -> Option<DyadP
     }
     #[cfg(test)]
     LINES_FOLLOWED.with(|n| n.set(n.get() + 1));
-    let start = Binding::read(name).start;
+    // A copy's own `start` is where the import entered it.
+    let origin = Binding::origin_of(name);
+    let start = Binding::read(origin).start;
     let own = !start.is_null()
         && dyad::ty(start) == types.declare_
-        && super::declare::binding_of(start) == name;
+        && super::declare::binding_of(start) == origin;
     own.then_some(start)
 }
 

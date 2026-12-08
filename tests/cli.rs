@@ -24962,6 +24962,57 @@ fn a_static_name_bound_to_a_reached_node_runs_nothing() {
     ]);
 }
 
+/// A name bound to a node a path reached and imported with `pub` reads the node as it does in its
+/// own file: an alias, `==`, a `dyad ?` place and a read run nothing, a `mut` and a `static` name
+/// alike (›Reading a path runs nothing‹ [[R273]]), on both tiers.
+#[test]
+fn an_imported_name_bound_to_a_reached_node_runs_nothing() {
+    let lib = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("imported_bound_node.logos");
+    std::fs::write(
+        &lib,
+        "c := mut pub i32 0,\n\
+         inc := pub fn () -> i32 (\n    c = c + 1,\n    c\n),\n\
+         x := mut pub i32 2,\n\
+         b := pub x + 3,\n\
+         d := pub inc() + 0,\n\
+         n := pub b:start.rhs,\n\
+         k := pub d:start.rhs,\n\
+         p := mut pub b:start.rhs,\n\
+         s := static pub d:start.rhs\n",
+    )
+    .unwrap();
+    let lib = format!("import file «{}»", lib.display());
+    assert_runs(&[
+        (format!("{lib}, j := k, print «{{c}}»"), "1\n"),
+        (format!("{lib}, print «{{k == k}} {{c}}»"), "true 1\n"),
+        (format!("{lib}, e := mut dyad ?, e = k, print «{{c}}»"), "1\n"),
+        (format!("{lib}, t := s, print «{{s == s}} {{c}}»"), "true 1\n"),
+        (format!("{lib}, m := n, print «{{m.lhs}} {{n.lhs}}»"), "2 2\n"),
+        (
+            format!(
+                "{lib}, m := n, q := p, x = 10, \
+                 print «{{m + 1}} {{n + 1}} {{q + 1}} {{p + 1}} {{c}}»"
+            ),
+            "14 14 14 14 1\n",
+        ),
+        (format!("{lib}, e := mut dyad ?, e = p, print «{{e.lhs}} {{c}}»"), "2 1\n"),
+        (
+            format!(
+                "{lib}, f := fn () -> i32 ( j := k, h := k == k, e := mut dyad ?, e = k, c ), \
+                 print «{{f()}}», f.compile(), print «{{f()}}»"
+            ),
+            "1\n1\n",
+        ),
+        (
+            format!(
+                "{lib}, f := fn () -> i32 ( m := n, m + 1 ), x = 10, \
+                 print «{{f()}}», f.compile(), print «{{f()}}»"
+            ),
+            "14\n14\n",
+        ),
+    ]);
+}
+
 /// A `dyad ?` place written with a node a path reached, by `=` or as an argument, takes a new copy
 /// of the node, as `dyad (v)` does: its fields read the node, and a number is refused where one is
 /// needed (›Reading a path runs nothing‹ [[R273]], ›A `dyad ?` place is transparent: a placeholder
