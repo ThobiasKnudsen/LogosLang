@@ -24451,9 +24451,10 @@ fn equality_with_the_unknown_takes_a_dyad_place_and_a_reached_node_as_they_stand
 /// `mut` or `offset`, and `.type` sees through them. A name declared from such an `rhs`, or marked
 /// over it, is a copy and takes none of them (›A type's attributes are one relation node, its type:
 /// `x := mut i32 5`; the binding holds none‹ [[R381]]), but a name marked over a node reached by
-/// path still stands for that node, `.` reads the operands of a marked `rhs` through its marks
-/// (›`.` reads a value's fields and its type with every mark seen through; `:` follows the graph
-/// one step at a time‹ [[R279]]), and a type a parse stamps keeps a field whose default is marked.
+/// path still stands for that node, `.` reads the operands and lines of a marked `rhs` through its
+/// marks, by path, through a `dyad` place or parameter and through a view of it (›`.` reads a
+/// value's fields and its type with every mark seen through; `:` follows the graph one step at a
+/// time‹ [[R279]]), and a type a parse stamps keeps a field whose default is marked.
 /// A read through a `dyad` name is parsed when it runs, so only the reads by path and of a name
 /// over a reached node compile.
 #[test]
@@ -24484,6 +24485,13 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
                    tape.is_constructed[0] = true, tape.remove(1) ) ), \
                    y := i32 2, x := mk ( s := static pub i32 (y + 1) ), print «ok»";
     let reads = "f := fn () -> i32 ( b:start.rhs.lhs )";
+    let lines = "f := fn () -> void ( g := static ( a := i32 1, a ), \
+                 print «{g:start.rhs.dyads[0].lhs:name} {g:start.rhs.dyads.size}» )";
+    let held = "a := mut dyad ?, a = b:start.rhs, \
+                print «{a.lhs} {a.rhs} {a.type == b:start.rhs.type}»";
+    let parameter = "g := fn (d := dyad ?) -> void ( print «{d.lhs} {d.rhs}» )";
+    let viewed =
+        "r := b:start.rhs:dyad, print «{r.rhs} {b:start.rhs:dyad.type == b:start.rhs.type}»";
     assert_runs(&[
         (
             parse(
@@ -24521,6 +24529,11 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
         (format!("{}, print «{{b:start.rhs.lhs}}»", marked("static")), "2\n"),
         (format!("{}, {reads}, f()", marked("pub")), "2\n"),
         (format!("{}, {reads}, f.compile(), f()", marked("pub")), "2\n"),
+        (format!("{lines}, f()"), "a 2\n"),
+        (format!("{lines}, f.compile(), f()"), "a 2\n"),
+        (format!("{}, {held}", marked("pub")), "2 3 true\n"),
+        (format!("{parameter}, {}, g(b:start.rhs)", marked("static")), "2 3\n"),
+        (format!("{}, {viewed}", marked("mut")), "3 true\n"),
         (operand.into(), "2\nok\n"),
         (
             format!(
