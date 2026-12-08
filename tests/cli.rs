@@ -13513,8 +13513,9 @@ fn a_scope_is_read_by_path_and_reading_runs_nothing() {
           m := mut g:start.rhs\n\
           m.dyads\n",
     );
-    assert_eq!(stderr.matches("this read does not fit the node's type").count(), 2, "{stderr}");
-    assert!(stderr.contains("this value's type has no field `dyads`"), "{stderr}");
+    // A `mut` name holds the node in a `dyad`, whose read at run has no `dyads`, as
+    // `d := dyad g:start.rhs` has none.
+    assert_eq!(stderr.matches("this read does not fit the node's type").count(), 3, "{stderr}");
 }
 
 #[test]
