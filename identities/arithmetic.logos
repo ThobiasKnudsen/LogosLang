@@ -17,7 +17,7 @@ error.operands := «an arithmetic operation has no result for these operands»,
 arithmetic := pub type (
     # `t`'s own instruction of the kind `which` names over `rational_number`. A parameter holding
     # `fn (t := type ?) -> type ( t.mul )` would name it: stand-in for #474.
-    instruction := static fn (t := type ?, which := type ?) -> type (
+    instruction := static fn (t := type, which := type) -> type (
         if which == rational_number.add (t.add)
         else if which == rational_number.sub (t.sub)
         else if which == rational_number.mul (t.mul)
@@ -26,12 +26,12 @@ arithmetic := pub type (
     ),
 
     # The operation spelled `spelling`, whose mints run the instruction `step_named` names.
-    operation := pub static fn (spelling := string ?, step_named := type ?, rank := u64 ?) -> type (
+    operation := pub static fn (spelling := string ?, step_named := type, rank := u64 ?) -> type (
         type (
             spelled := static spelling,
             step_of := static type step_named,
 
-            mint := pub static fn (l := type ?, r := type ?) -> type (
+            mint := pub static fn (l := type, r := type) -> type (
                 place := type_mint.step(type_mint.step(type_mint.step(type_mint.step(0, arithmetic), step_of), l), r),
                 made := mut type type_mint.kept(place),
                 if made != ? return made,
