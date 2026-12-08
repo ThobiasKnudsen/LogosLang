@@ -65,7 +65,7 @@ pub unsafe fn set_ty(p: DyadPtr, t: DyadPtr) {
 /// value yet equals only itself.
 ///
 /// # Safety
-/// `l` and `r` must each be null or a type node from the store.
+/// `l` and `r` must each be null or a dyad from the store, a node a `dyad` holds as much as a type.
 pub unsafe fn types_read_the_same(l: DyadPtr, r: DyadPtr) -> bool {
     let (l, r) = (super::gate::under(l), super::gate::under(r));
     l == r

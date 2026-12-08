@@ -214,10 +214,11 @@ fn type_cmp_run<const EQUAL: bool>(rt: &mut Runtime, node: DyadPtr) -> Result<i6
     }
 }
 
-/// Whether the types at `l` and `r` read the same, for compiled code.
+/// [`crate::dyad::types_read_the_same`] for compiled code.
 ///
 /// # Safety
-/// Called only by compiled code, with its context and two values of type `type`.
+/// Called only by compiled code, with its context and `l` and `r` as
+/// [`crate::dyad::types_read_the_same`] takes them.
 pub(crate) unsafe extern "C" fn compiled_types_read_the_same(
     _ctx: *mut crate::run::Context,
     l: DyadPtr,
