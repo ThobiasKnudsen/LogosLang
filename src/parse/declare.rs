@@ -1551,16 +1551,19 @@ impl<'a> Parser<'a> {
         let written =
             unsafe { crate::identities::gate::words_of(gates) }.contains(&self.types.mut_);
         // A node the right side stands for as a node, whose reading would run, is what the name
-        // denotes, and the declaration runs nothing: it holds the node in a `dyad` (›Reading a
-        // path runs nothing‹ [[R273]]).
+        // denotes, read as the right side reads, and the declaration runs nothing: it holds the
+        // node in a `dyad` (›Reading a path runs nothing‹ [[R273]]).
         let bound = (!typed_at_run && !cell.hole && !value.is_null())
             // SAFETY: `value` is a reduced dyad from the store.
             .then(|| unsafe { self.read_as_node(&cell, value) })
             .flatten();
         let declared = match bound {
             Some(node) => {
-                // SAFETY: `binding` is the binding just declared.
-                unsafe { Binding::set_dyad(binding, node) };
+                // SAFETY: `binding` is the binding just declared; `value` a dyad from the store.
+                unsafe {
+                    let read = crate::identities::gate::value_under(self.types.through(value));
+                    Binding::set_dyad(binding, read);
+                }
                 self.node_view(node)
             }
             // SAFETY: `binding` is the binding just declared; `value` a reduced dyad from the store.

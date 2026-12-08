@@ -24634,6 +24634,21 @@ fn a_node_reached_by_path_is_the_node_itself() {
             ),
             "27 true\n4\n",
         ),
+        (
+            format!(
+                "{sum}, c := x + 3, d := b:start, \
+                 print «{{b:start == b:start}} {{b:start != b:start}} {{b:start == c:start}} \
+                 {{d == b:start}} {{d is pub}} {{d.rhs.lhs}}»"
+            ),
+            "true false false true false 2\n",
+        ),
+        (format!("{sum}, print «{{b:start}} {{b:start:dyad}}»"), "dyad dyad\n"),
+        (
+            "g := ( a := i32 1, a ), s := g:start.rhs.dyads[0], \
+             print «{s == g:start.rhs.dyads[0]}»"
+                .into(),
+            "true\n",
+        ),
     ];
     let twice = |head: &str, f: &str| {
         format!("{head}, f := {f}, print «{{f()}}», f.compile(), print «{{f()}}»")
@@ -24646,6 +24661,22 @@ fn a_node_reached_by_path_is_the_node_itself() {
         ("x := i32 2", "fn () -> i32 ( b := x + 3, n := b:start.rhs, m := n, m.rhs )", "3\n3\n"),
         ("x := i32 2", "fn () -> i32 ( b := x + 3, d := b:start, d.rhs.lhs )", "2\n2\n"),
         ("x := i32 2, b := x + 3, d := b:start", "fn () -> i32 ( d.rhs.lhs )", "2\n2\n"),
+        ("x := i32 2", "fn () -> bool ( b := x + 3, d := b:start, d == b:start )", "true\ntrue\n"),
+        (
+            "x := i32 2, b := x + 3, c := x + 3",
+            "fn () -> bool ( b:start == b:start and b:start != c:start )",
+            "true\ntrue\n",
+        ),
+        (
+            "x := i32 2",
+            "fn () -> i32 ( b := x + 3, d := b:start, print «{d is pub}», d.rhs.lhs )",
+            "false\n2\nfalse\n2\n",
+        ),
+        (
+            "g := ( a := i32 1, a )",
+            "fn () -> bool ( s := g:start.rhs.dyads[0], s == g:start.rhs.dyads[0] )",
+            "true\ntrue\n",
+        ),
         (
             "x := i32 2",
             "fn () -> bool ( b := x + 3, n := b:start.rhs, n:start == ? )",

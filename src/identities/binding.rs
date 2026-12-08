@@ -428,16 +428,16 @@ impl Binding {
 }
 
 /// A binding read as a value yields what the dyad it names yields, and a binding laid out
-/// in a frame is the storage itself, so it stands; a node a path reached is that node
-/// (›Reading a path runs nothing‹ [[R273]]); anything else passes unchanged. `:` is the one
-/// read that does not hop.
+/// in a frame is the storage itself, so it stands; a node a path reached yields what reading
+/// that node gives (›Reading a path runs nothing‹ [[R273]]); anything else passes unchanged.
+/// `:` is the one read that does not hop.
 ///
 /// # Safety
 /// `p` must be null or a valid dyad from the store.
 pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
-    use super::dyad_place::path_reached;
-    if let Some(node) = path_reached(types, p) {
-        return through(types, node);
+    use super::dyad_place::reached_read;
+    if let Some(read) = reached_read(types, p) {
+        return through(types, read);
     }
     if p.is_null() || dyad::ty(p) != types.binding_ {
         return p;
@@ -446,7 +446,7 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
     if b.storage(types).is_some() {
         p
     } else {
-        path_reached(types, b.dyad).unwrap_or(b.dyad)
+        reached_read(types, b.dyad).unwrap_or(b.dyad)
     }
 }
 

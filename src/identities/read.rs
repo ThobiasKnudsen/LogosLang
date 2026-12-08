@@ -176,24 +176,11 @@ pub unsafe fn output_type(types: &Core, node: DyadPtr) -> DyadPtr {
 }
 
 /// [`output_type`] as the node holds it, a gate node where one was written: a value a gate word
-/// gave has its type word, `mut i32` for `mut i32 5`. A node a path reached is held, never run,
-/// so where reading it through gives nothing it is the node, a `dyad` (›Reading a path runs
-/// nothing‹ [[R273]]).
+/// gave has its type word, `mut i32` for `mut i32 5`.
 ///
 /// # Safety
 /// As [`output_type`].
 pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
-    match read_given_type(types, node) {
-        t if t == types.void_ && super::dyad_place::node_stood_for(types, node).is_some() => {
-            types.dyad_
-        }
-        t => t,
-    }
-}
-
-/// # Safety
-/// As [`output_type`].
-unsafe fn read_given_type(types: &Core, node: DyadPtr) -> DyadPtr {
     use crate::parse::FN_OUTPUT;
     let node = crate::binding::through(types, node);
     if super::gate::is_value(node) {

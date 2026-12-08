@@ -46,8 +46,9 @@ pub struct DyadPlaceIds {
     /// gives, as a `dyad`.
     pub copy: DyadPtr,
     pub copy_leaf: DyadPtr,
-    /// `[node]`: the node a path reached, standing where the path is written; every read sees
-    /// through it to `node`, and a `dyad ?` place takes a copy of `node` ([`land`]).
+    /// `[node, read]`: the node a path reached, standing where the path is written; every read
+    /// sees through it to `read`, what reading `node` gives ([`build_reached`]), and a `dyad ?`
+    /// place takes a copy of `node` ([`land`]).
     pub reached: DyadPtr,
 }
 
@@ -95,8 +96,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
     let copy = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(copy, lower_copy);
     let copy_leaf = callable::mint_native(cx.store, cs.callable, run_copy, cs.seed_native);
-    let record =
-        meta::operand_record(cx, meta::TUPLE_TAG, meta::prec::INERT, Assoc::Left, &["node"]);
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        Assoc::Left,
+        &["node", "read"],
+    );
     let reached = cx.store.alloc_head(cx.type_, record);
     DyadPlaceIds {
         new_node,
@@ -111,10 +117,19 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
     }
 }
 
-/// `node`, a node a path reached, as it stands where the path is written (›Reading a path runs
-/// nothing‹ [[R273]]).
-pub(crate) fn build_reached(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
-    store.alloc_words(types.dyad_place.reached, &[node])
+/// `node`, a node a path reached, as it stands where the path is written: read, it gives the node
+/// itself, a `dyad`, where reading `node` gives nothing, and else what `node` gives, each time the
+/// line runs (›Reading a path runs nothing‹ [[R273]]).
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn build_reached(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
+    let read = if super::read::given_type(types, node) == types.void_ {
+        store.alloc_head(types.dyad_, node.cast())
+    } else {
+        node
+    };
+    store.alloc_words(types.dyad_place.reached, &[node, read])
 }
 
 /// The node a path reached that `p` stands for, where `p` is [`build_reached`]'s; `None` for any
@@ -123,8 +138,32 @@ pub(crate) fn build_reached(store: &mut Store, types: &Core, node: DyadPtr) -> D
 /// # Safety
 /// `p` must be null or a valid dyad from the store.
 pub(crate) unsafe fn path_reached(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
+    reached_slot(types, p, 0)
+}
+
+/// What reading `p` gives, where `p` is [`build_reached`]'s; `None` for any other dyad.
+///
+/// # Safety
+/// As [`path_reached`].
+pub(crate) unsafe fn reached_read(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
+    reached_slot(types, p, 1)
+}
+
+/// Whether `value`, read through, gives what reading `node`, a node a path reached, gives
+/// ([`build_reached`]): `node`, or `node` itself in a `dyad`.
+///
+/// # Safety
+/// `value` must be a valid dyad from the store.
+pub(crate) unsafe fn reads_as(types: &Core, value: DyadPtr, node: DyadPtr) -> bool {
+    let read = super::gate::value_under(types.through(value));
+    read == node || (dyad::ty(read) == types.dyad_ && dyad::head(read) as DyadPtr == node)
+}
+
+/// # Safety
+/// As [`path_reached`].
+unsafe fn reached_slot(types: &Core, p: DyadPtr, slot: usize) -> Option<DyadPtr> {
     (!p.is_null() && dyad::ty(p) == types.dyad_place.reached)
-        .then(|| *(dyad::value(p) as *const DyadPtr))
+        .then(|| *(dyad::value(p) as *const DyadPtr).add(slot))
 }
 
 /// The node `value` stands for as a node: one a path reached, or the one a name nothing writes

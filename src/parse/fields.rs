@@ -769,10 +769,12 @@ impl<'a> Parser<'a> {
             return node;
         }
         // SAFETY: a node a path reached is a dyad from the store.
-        let node = unsafe { dyad_place::path_reached(self.types, node) }.unwrap_or(node);
-        let reached = dyad_place::build_reached(self.rt.store, self.types, node);
-        self.cx.member_reached = (reached, node);
-        reached
+        let reached = unsafe {
+            let node = dyad_place::path_reached(self.types, node).unwrap_or(node);
+            (dyad_place::build_reached(self.rt.store, self.types, node), node)
+        };
+        self.cx.member_reached = reached;
+        reached.0
     }
 
     /// The node a path reached where `placed`, what a `.` or `:` read gives, is the value
@@ -796,10 +798,10 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `lhs` must be a dyad from the store.
     pub(super) unsafe fn read_as_node(&self, left: &Cell, lhs: DyadPtr) -> Option<DyadPtr> {
-        use crate::identities::{gate::value_under, read::runs_when_read};
+        use crate::identities::{dyad_place::reads_as, gate::value_under, read::runs_when_read};
         let types = self.types;
         let node = value_under(self.node_of_cell(left)?);
-        (value_under(types.through(lhs)) == node && runs_when_read(types, node)).then_some(node)
+        (reads_as(types, lhs, node) && runs_when_read(types, node)).then_some(node)
     }
 
     /// The node `cell` stands for as a node: one a path reached ([`Cell::reached`]), or the one a
@@ -2150,7 +2152,8 @@ impl<'a> Parser<'a> {
         } else if types.is_storage(lhs) {
             return Err(ParseError::NoNodeYet);
         } else {
-            Binding::read(lhs).dyad
+            crate::identities::dyad_place::node_stood_for(types, lhs)
+                .unwrap_or(Binding::read(lhs).dyad)
         };
         if node.is_null() {
             return Err(ParseError::BadReflectRead);
