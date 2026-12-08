@@ -1555,7 +1555,7 @@ impl<'a> Parser<'a> {
         // node in a `dyad` (›Reading a path runs nothing‹ [[R273]]).
         let bound = (!typed_at_run && !cell.hole && !value.is_null())
             // SAFETY: `value` is a reduced dyad from the store.
-            .then(|| unsafe { self.read_as_node(&cell, value) })
+            .then(|| unsafe { self.stands_as_node(&cell, value) })
             .flatten();
         let declared = match bound {
             Some(node) => {

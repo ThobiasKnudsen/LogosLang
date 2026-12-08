@@ -167,8 +167,8 @@ unsafe fn reached_slot(types: &Core, p: DyadPtr, slot: usize) -> Option<DyadPtr>
 }
 
 /// The node `value` stands for as a node, every mark seen through: one a path reached, or the
-/// one a name nothing writes was bound to by its `:=` ([`super::declare::bound_node`]); `None` for
-/// any other value.
+/// one a name was bound to by its `:=` ([`super::declare::bound_node`]); `None` for any other
+/// value.
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
@@ -179,6 +179,27 @@ pub(crate) unsafe fn node_stood_for(types: &Core, value: DyadPtr) -> Option<Dyad
     }
     let start = super::binding::declaring_line(types, value)?;
     super::declare::bound_node(types, start)
+}
+
+/// Whether `value` is a name whose node is read only when the program runs: a `mut` one, which an
+/// `=` may move first (›Reading a path runs nothing‹ [[R273]]).
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+pub(crate) unsafe fn node_read_at_run(types: &Core, value: DyadPtr) -> bool {
+    let name = super::gate::value_under(value);
+    !name.is_null()
+        && dyad::ty(name) == types.binding_
+        && super::gate::name_has(types, name, types.mut_)
+}
+
+/// Whether `value` is a name that stands for a node ([`node_stood_for`]) the pass may not read
+/// ([`node_read_at_run`]): nothing of that node is known before the program runs.
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+pub(crate) unsafe fn stands_for_node_at_run(types: &Core, value: DyadPtr) -> bool {
+    node_read_at_run(types, value) && node_stood_for(types, value).is_some()
 }
 
 /// A new copy of the node `value` stands for as a node ([`node_stood_for`]), as `dyad (x)` holds

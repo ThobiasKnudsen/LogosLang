@@ -13505,16 +13505,16 @@ fn a_scope_is_read_by_path_and_reading_runs_nothing() {
         "stderr: {stderr}"
     );
 
-    let (echoes, stderr) = repl(
-        "g := ( a := i32 1, a )\n\
-         g:start.rhs.dyads[2]\n\
-         k := i32 0\n\
-         g:start.rhs.dyads[k]\n\
-         m := mut g:start.rhs\n\
-         print «{m.dyads.size}»\n",
+    let (_echoes, stderr) = repl(
+        b"g := ( a := i32 1, a )\n\
+          g:start.rhs.dyads[2]\n\
+          k := i32 0\n\
+          g:start.rhs.dyads[k]\n\
+          m := mut g:start.rhs\n\
+          m.dyads\n",
     );
     assert_eq!(stderr.matches("this read does not fit the node's type").count(), 2, "{stderr}");
-    assert_eq!(echoes.last().map(String::as_str), Some("2"), "stderr: {stderr}");
+    assert!(stderr.contains("this value's type has no field `dyads`"), "{stderr}");
 }
 
 #[test]
@@ -24658,9 +24658,9 @@ fn a_node_reached_by_path_is_the_node_itself() {
         (
             "n := mut i32 0, g := ( n = n + 1, i32 4 ), s := g:start.rhs, m := mut g:start.rhs, \
              f := fn () -> bool ( m == g:start.rhs ), \
-             print «{s == m} {m.dyads.size} {f()} {n}», f.compile(), print «{f()} {n}»"
+             print «{s == m} {f()} {n}», f.compile(), print «{f()} {n}»"
                 .into(),
-            "true 2 true 1\ntrue 1\n",
+            "true true 1\ntrue 1\n",
         ),
         (
             format!(
@@ -24675,6 +24675,25 @@ fn a_node_reached_by_path_is_the_node_itself() {
                  print «{{n is pub}} {{n:start.rhs is pub}} {{n.lhs}} {{n:start.rhs == b:start.rhs}}»"
             ),
             "true true 2 true\n",
+        ),
+        (
+            "k := mut i32 0, f := fn () -> i32 ( k = k + 1, k ), b := f(), n := b:start.rhs, \
+             print «{b:start.rhs.type} {n.type} {b:start.rhs.gives} {n.gives} {k}»"
+                .into(),
+            "0 0 i32 i32 1\n",
+        ),
+        (
+            "pt := type ( a := pub i32 ?, c := pub i32 ? ), b := pt(1, 2), n := b:start.rhs, \
+             print «{b:start.rhs.type == pt} {n.type == pt} {b:start.rhs.type == n.type}»"
+                .into(),
+            "false false true\n",
+        ),
+        (
+            "k := mut i32 0, f := fn () -> void ( k = k + 1 ), b := ( f(), i32 1 ), \
+             s := b:start.rhs.dyads[0], \
+             print «{b:start.rhs.dyads[0].type} {s.type} {b:start.rhs.dyads[0].gives == void} {k}»"
+                .into(),
+            "0 0 true 1\n",
         ),
     ];
     let twice = |head: &str, f: &str| {
@@ -24734,6 +24753,24 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "fn () -> i32 ( b := ( print «s», x ) + 1, b:start.rhs.lhs )",
             "s\ns\n5\ns\ns\n5\n",
         ),
+        (
+            "k := mut i32 0, g := fn () -> i32 ( k = k + 1, k )",
+            "fn () -> i32 ( b := g(), n := b:start.rhs, \
+             print «{b:start.rhs.type} {n.type} {b:start.rhs.gives} {n.gives}», k )",
+            "0 0 i32 i32\n1\n0 0 i32 i32\n2\n",
+        ),
+        (
+            "pt := type ( a := pub i32 ?, c := pub i32 ? )",
+            "fn () -> bool ( b := pt(1, 2), n := b:start.rhs, \
+             b:start.rhs.type == n.type and n.type != pt )",
+            "true\ntrue\n",
+        ),
+        (
+            "k := mut i32 0, g := fn () -> void ( k = k + 1 )",
+            "fn () -> i32 ( b := ( g(), i32 1 ), s := b:start.rhs.dyads[0], \
+             print «{b:start.rhs.dyads[0].type} {s.type} {s.gives == void}», k )",
+            "0 0 true\n1\n0 0 true\n2\n",
+        ),
     ] {
         cases.push((twice(head, f), want));
     }
@@ -24765,6 +24802,59 @@ fn a_node_reached_by_path_is_the_node_itself() {
         cases.push((marked, "6 14\n"));
     }
     assert_runs(&cases);
+}
+
+/// A `mut` name bound to a node a path reached stands for that node, read when the program runs:
+/// `n + 1` reads it each time, and nothing of the node is read before then (›Reading a path runs
+/// nothing‹ [[R273]]), on both tiers.
+#[test]
+fn a_mut_name_bound_to_a_reached_node_is_read_only_when_the_program_runs() {
+    let sum = "x := mut i32 2, b := x + 3";
+    assert_runs(&[
+        (
+            format!("{sum}, n := mut b:start.rhs, print «{{n + 1}}», x = 10, print «{{n + 1}}»"),
+            "6\n14\n",
+        ),
+        (
+            format!(
+                "{sum}, f := fn () -> void ( n := mut b:start.rhs, print «{{n + 1}}», x = 10, \
+                 print «{{n + 1}}» ), f(), x = 2, f.compile(), f()"
+            ),
+            "6\n14\n6\n14\n",
+        ),
+        (
+            format!(
+                "{sum}, h := fn () -> i32 ( n := mut b:start.rhs, n + 1 ), print «{{h()}}», \
+                 x = 10, print «{{h()}}», h.compile(), print «{{h()}}», x = 20, print «{{h()}}»"
+            ),
+            "6\n14\n14\n24\n",
+        ),
+    ]);
+    let no_lhs = "this value's type has no field `lhs`";
+    let at_run = "which type this is is known only when the program runs";
+    assert_refused(&[
+        (
+            "x := mut i32 2, b := x + 3, n := mut b:start.rhs, print «{n.lhs} {n + 1}», x = 10, \
+             print «{n + 1}»",
+            no_lhs,
+        ),
+        (
+            "x := mut i32 2, b := x + 3, f := fn () -> void ( n := mut b:start.rhs, \
+             print «{n.lhs} {n + 1}» ), f.compile(), f()",
+            no_lhs,
+        ),
+        (
+            "x := mut i32 2, b := x + 3, n := mut b:start.rhs, print «{n.back}»",
+            "this value's type has no field `back`",
+        ),
+        ("x := mut i32 2, b := x + 3, n := mut b:start.rhs, print «{n.type}»", at_run),
+        ("x := mut i32 2, b := x + 3, n := mut b:start.rhs, print «{n:dyad.type}»", at_run),
+        (
+            "x := mut i32 2, b := x + 3, f := fn () -> void ( n := mut b:start.rhs, \
+             print «{n.type}» ), f.compile(), f()",
+            at_run,
+        ),
+    ]);
 }
 
 /// A `dyad ?` place written with a node a path reached, by `=` or as an argument, takes a new copy
