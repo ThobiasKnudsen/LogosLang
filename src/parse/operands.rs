@@ -591,6 +591,26 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             }
         }
+        // `==` and `!=` between nodes a path reached, or names bound to one, compare the nodes,
+        // so reading them runs nothing (›Reading a path runs nothing‹ [[R273]]).
+        if taker == Taker::Equality {
+            let types = self.types;
+            let nodes: Option<Vec<DyadPtr>> = cells
+                .iter()
+                .map(|cell| {
+                    // SAFETY: a node a cell stands for is a node from the store.
+                    self.node_of_cell(cell).filter(|&node| unsafe {
+                        crate::identities::read::runs_when_read(types, node)
+                    })
+                })
+                .collect();
+            if let Some(nodes) = nodes {
+                for (read, node) in read.iter_mut().zip(nodes) {
+                    *read = self.node_view(node);
+                }
+                return Ok(Some(read));
+            }
+        }
         // A side the pass ran while a later side was read stands for the value its run gave.
         for i in 0..N.saturating_sub(1) {
             if let Some(ran) =
@@ -644,49 +664,53 @@ impl<'a> Parser<'a> {
             }
             names.push(read);
         }
-        let mut gives = Vec::with_capacity(ks.len());
-        for (&name, cell) in names.iter().zip(&cells[first..]) {
+        // What each side is where it is known without reading it through: one `== ?` takes as it
+        // stands (›`?` is one value, the unknown; `key := T` declares without a value, and
+        // `key := T ?` is refused‹ [[R103]]), and nothing where a parse reads a side giving none.
+        let mut known = Vec::with_capacity(ks.len());
+        for (i, (&name, cell)) in names.iter().zip(&cells[first..]).enumerate() {
+            if let Some(stands) = facing_unknown[i].then(|| self.as_it_stands(cell)).flatten() {
+                known.push(Some(stands));
+                continue;
+            }
             // A side whose last line waits for the run gives what that line gives then, in a
             // `dyad`, as a landing does (`identities::land`).
             // SAFETY: `name` is a reduced dyad from the store.
             unsafe { crate::identities::waiting::lands_in(types, name, types.dyad_) };
             // SAFETY: as above.
-            gives.push(match unsafe { crate::identities::read::value_type(types, name) } {
-                Ok(t) => Some(t),
+            known.push(match unsafe { crate::identities::read::value_type(types, name) } {
+                Ok(t)
+                    if facing_unknown[i]
+                        // SAFETY: `t` is the type node a reduced dyad gives.
+                        && unsafe { crate::identities::hole::tolerates_unknown(types, t) } =>
+                {
+                    Some(name)
+                }
+                Ok(_) => None,
                 Err(e) if taker == Taker::Parse && crate::identities::read::gives_nothing(&e) => {
-                    None
+                    Some(types.tape.nothing)
                 }
                 Err(e) => return Err(self.fail_at(cell.start, e)),
             });
         }
         for (i, &k) in ks.iter().enumerate() {
-            let stands = match gives[i] {
-                Some(t) if facing_unknown[i] => self.as_it_stands(&cells[first + i], names[i], t),
-                _ => None,
-            };
-            read[i] = match (gives[i], stands) {
-                (None, _) => types.tape.nothing,
-                (Some(_), Some(stands)) => stands,
-                (Some(_), None) => self.read_through_value(tape, k, names[i])?,
+            read[i] = match known[i] {
+                Some(known) => known,
+                None => self.read_through_value(tape, k, names[i])?,
             };
         }
         Ok(true)
     }
 
-    /// The side `cell`, which reads as `name` giving `gives`, as `== ?` takes it, where it is not
-    /// read through: a `dyad` name the lexer read through stands as its place, a node a path
-    /// reached as that node in a `dyad`, as `x:dyad` gives it, and a side whose type's places hold
-    /// `?` as it is (›`?` is one value, the unknown; `key := T` declares without a value, and
-    /// `key := T ?` is refused‹ [[R103]], ›Reading a path runs nothing‹ [[R273]]).
-    fn as_it_stands(&mut self, cell: &Cell, name: DyadPtr, gives: DyadPtr) -> Option<DyadPtr> {
+    /// The side `cell` as `== ?` takes it, where it is not read through: a `dyad` name the lexer
+    /// read through stands as its place, and a node a path reached, or a name bound to one, as
+    /// that node in a `dyad` ([`Self::node_of_cell`]), as `x:dyad` gives it, so reading it runs
+    /// nothing (›Reading a path runs nothing‹ [[R273]]).
+    fn as_it_stands(&mut self, cell: &Cell) -> Option<DyadPtr> {
         if let Some(place) = self.name_read_through(cell) {
             return Some(place);
         }
-        if !cell.reached.is_null() {
-            return Some(self.rt.store.alloc_head(self.types.dyad_, cell.reached.cast()));
-        }
-        // SAFETY: `gives` is the type node a reduced dyad gives.
-        unsafe { crate::identities::hole::tolerates_unknown(self.types, gives) }.then_some(name)
+        self.node_of_cell(cell).map(|node| self.node_view(node))
     }
 
     /// The cell an operation takes at `k` of `tape`: a word there not built yet is started first

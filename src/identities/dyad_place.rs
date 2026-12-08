@@ -238,8 +238,9 @@ unsafe fn is_data(types: &Core, t: DyadPtr) -> bool {
     ) && carry_of(types, t).is_some()
 }
 
-/// `dyad n` over `node`, a node reached by path as its address: a new copy of that node each time
-/// the line runs (›Reading a path runs nothing‹ [[R273]]).
+/// `dyad n` over `node`, whose run gives the address of a node reached by path, as its `dyad`
+/// view does: a new copy of that node each time the line runs (›Reading a path runs nothing‹
+/// [[R273]]).
 pub(crate) fn build_copy(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
     let ids = types.dyad_place;
     store.alloc_words(ids.copy, &[node, ids.copy_leaf, types.dyad_])
@@ -538,10 +539,10 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 }
 
 /// The value of `into` `held` gives: its own where it is of `into`, else what it lands as there,
-/// read as a node reached by path is ([`super::pointer::reached`]), so a node whose reading would
-/// run code runs nothing, refused as the parse error it is where it cannot; one handed on by its
-/// bytes' address is
-/// copied into the line's scratch, so it outlives `held`, which may end first.
+/// refused as the parse error it is where it cannot. A node whose reading would run code gives
+/// none, so reading the place runs nothing (›Reading a path runs nothing‹ [[R273]]). One handed
+/// on by its bytes' address is copied into the line's scratch, so it outlives `held`, which may
+/// end first.
 ///
 /// # Safety
 /// `held` must be a live node; `into` a type node.
@@ -559,7 +560,9 @@ unsafe fn read_held(
         }
         _ => {
             let node = stable(rt.store(), &*types, held);
-            let node = super::pointer::reached(rt.store(), &*types, node)?;
+            if super::read::runs_when_read(&*types, node) {
+                return Err(RunError::Parse(Box::new(ParseError::TypeMismatch)));
+            }
             let landed = super::land_read(rt.store(), &*types, node, into, lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;
             match carry {

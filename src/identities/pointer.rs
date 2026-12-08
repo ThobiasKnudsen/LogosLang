@@ -268,28 +268,6 @@ pub(crate) fn address_value(
     Ok(store.alloc_blob(ty, &(addr as usize as u64).to_ne_bytes()))
 }
 
-/// A node reached by path, or held in a `dyad` place, as a value, which reading runs nothing
-/// (›Reading a path runs nothing‹ [[R273]]): itself where reading it runs nothing (a name, a
-/// literal, a place), else its address: stand-in for #694.
-///
-/// # Safety
-/// `node` must be a node from the store.
-pub(crate) unsafe fn reached(
-    store: &mut Store,
-    types: &Core,
-    node: DyadPtr,
-) -> Result<DyadPtr, RunError> {
-    use super::read::{read_kind, Read};
-    let ty = crate::dyad::ty(node);
-    let runs = ty != types.binding_
-        && (ty == types.scope || matches!(read_kind(types, node), Read::Executable(_)));
-    if runs {
-        address_value(store, types, types.dyad_, node)
-    } else {
-        Ok(node)
-    }
-}
-
 /// `@pointee`, one node per pointee (›Every type is minted by its contents through `type_mint`;
 /// the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
 ///
