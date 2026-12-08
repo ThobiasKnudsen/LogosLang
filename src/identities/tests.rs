@@ -4057,6 +4057,43 @@ fn a_slot_without_pub_ranks_its_parse_and_is_read_only_inside_its_type() {
 }
 
 #[test]
+fn equal_ranks_and_sides_mint_one_type() {
+    // ›Every type is minted by its contents through `type_mints`; the name that holds a
+    // `type ( … )` gives it its identity‹ [[R383]]
+    let pair = |a: &str, b: &str| {
+        format!("a := type ( x := pub i32 ?, {a} ),\nb := type ( x := pub i32 ?, {b} ),\na == b")
+    };
+    let (rank, side) = ("parse_rank := static pub", "associativity := static pub");
+    for (a, b, same) in [
+        ("60", "60", 1),
+        ("60", "61", 0),
+        ("f64 60", "f64 60", 1),
+        ("f64 60", "f64 61", 0),
+        ("60", "f64 60", 0),
+    ] {
+        let src = pair(&format!("{rank} {a}"), &format!("{rank} {b}"));
+        assert_eq!(run_script(&src), same, "{src}");
+    }
+    for (a, b, same) in [("right", "right", 1), ("right", "left", 0)] {
+        let src = pair(&format!("{side} {a}"), &format!("{side} {b}"));
+        assert_eq!(run_script(&src), same, "{src}");
+    }
+}
+
+#[test]
+fn a_bare_call_of_a_types_free_is_refused() {
+    let free = "free := static pub fn () -> void ( print «bye» )";
+    assert_eq!(
+        parse_err(&format!(
+            "r := type ( v := pub mut i32 ?, {free}, g := static pub fn () -> void ( free() ) )"
+        )),
+        ParseError::TeardownCall
+    );
+    // A `{ … }`'s entry spelled `free` is no teardown.
+    assert_eq!(run_script("s := { n := pub 4, free := pub fn () -> i32 ( n ) },\ns.free()"), 4);
+}
+
+#[test]
 fn a_parsing_tape_takes_no_pointer_of_another_type() {
     assert_eq!(parse_err("( x := u64 7, t := parsing_tape (&x) )"), ParseError::TypeMismatch);
 }

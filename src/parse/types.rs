@@ -1480,6 +1480,21 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Whether `f` is the teardown a `free` line declared: of `owner`, the type a member is read
+    /// through, or null; of a type still open here; or of the one whose `run` body is being read.
+    ///
+    /// # Safety
+    /// `f` and `owner` must be null or dyads from the store.
+    pub(super) unsafe fn is_teardown(&self, f: DyadPtr, owner: DyadPtr) -> bool {
+        use crate::identities::meta;
+        // SAFETY: `ty` is null or a dyad from the store; a record type carries the slot.
+        let declared =
+            |ty: DyadPtr| unsafe { meta::is_record_type(ty) && meta::instances_free_of(ty) == f };
+        declared(owner)
+            || self.cx.definitions.iter().any(|d| d.instances_free == f)
+            || self.cx.run_fields.as_ref().is_some_and(|&(ty, _, _)| declared(ty))
+    }
+
     /// A slot's gate words are `static`, and `pub` beside it or not, in either order.
     fn slot_gates(types: &Core, words: &[DyadPtr]) -> bool {
         words.contains(&types.static_)
@@ -1971,27 +1986,27 @@ impl<'a> Parser<'a> {
             unsafe { set_of(word_of_name(types, binding)) }.into_iter().map(KeyPart::Node)
         };
         // SAFETY: `ty` is a type node and `at` a place of it.
-        let whole =
-            |ty: DyadPtr, at: *const u8, c: &mut Contents| match unsafe { place_layout(types, ty) }
-            {
-                Some((Read::Scalar(nt), _)) => {
-                    c.shared &= !nt.is_float();
-                    // SAFETY: as above.
-                    let word = unsafe { numtype::read_scalar_nt(nt, at) };
-                    c.key.push(KeyPart::Word(word as u64));
-                }
-                // A rational is kept reduced, so equal numbers have equal parts.
-                Some((Read::Rational, _)) => {
-                    // SAFETY: as above; a rational place is sixteen bytes.
-                    let (num, den) = unsafe { crate::identities::rational::read_at(at) };
-                    c.key.push(KeyPart::Word(num as u64));
-                    c.key.push(KeyPart::Word(den as u64));
-                }
-                _ => {
-                    c.no_key();
-                    c.key.push(KeyPart::Node(ty));
-                }
-            };
+        let whole = |ty: DyadPtr, at: *const u8, c: &mut Contents, by_bits: bool| match unsafe {
+            place_layout(types, ty)
+        } {
+            Some((Read::Scalar(nt), _)) => {
+                c.shared &= by_bits || !nt.is_float();
+                // SAFETY: as above.
+                let word = unsafe { numtype::read_scalar_nt(nt, at) };
+                c.key.push(KeyPart::Word(word as u64));
+            }
+            // A rational is kept reduced, so equal numbers have equal parts.
+            Some((Read::Rational, _)) => {
+                // SAFETY: as above; a rational place is sixteen bytes.
+                let (num, den) = unsafe { crate::identities::rational::read_at(at) };
+                c.key.push(KeyPart::Word(num as u64));
+                c.key.push(KeyPart::Word(den as u64));
+            }
+            _ => {
+                c.no_key();
+                c.key.push(KeyPart::Node(ty));
+            }
+        };
         // A function's value and result typed by the type being built are the same in every build.
         let own = |ty: DyadPtr| {
             if ty == def.self_type {
@@ -2006,7 +2021,7 @@ impl<'a> Parser<'a> {
             c.key.push(KeyPart::Node(hole::gated_type_in(field)));
             let default = hole::default_in(field);
             if !default.is_null() {
-                whole(ty, dyad::value(default), &mut c);
+                whole(ty, dyad::value(default), &mut c, false);
             }
         }
         for &binding in &def.statics {
@@ -2022,8 +2037,13 @@ impl<'a> Parser<'a> {
             if types.is_storage(held) {
                 let ty = types.type_of(held);
                 c.key.push(KeyPart::Node(ty));
+                // A rank or a side is told by its bits, as `def.parse_rank` below is.
+                let rank = matches!(
+                    SlotKind::named(&Binding::spelling(binding)),
+                    Some(SlotKind::ParseRank | SlotKind::Associativity)
+                );
                 match self.rt.place_addr(held) {
-                    Some(at) => whole(ty, at, &mut c),
+                    Some(at) => whole(ty, at, &mut c, rank),
                     None => c.no_key(),
                 }
             } else if dyad::ty(held) == types.fn_type {
@@ -2045,7 +2065,7 @@ impl<'a> Parser<'a> {
                 c.key.push(KeyPart::Node(held));
             } else if dyad::ty(held) == types.rational {
                 c.key.push(KeyPart::Node(types.rational));
-                whole(types.rational, dyad::value(held), &mut c);
+                whole(types.rational, dyad::value(held), &mut c, false);
             } else if dyad::ty(held) == types.dyad_ && dyad::value(held).cast() == def.run_body {
                 // A stand-in for #602: the `run` member holds a view of its body until its
                 // `fn` is read as any other, and a `run` body is told by where it is written.

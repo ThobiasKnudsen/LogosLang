@@ -14316,6 +14316,8 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
         ("a := mut box (7, 1), b := box (8, 1), a = b, print «set»", "free\nset\nfree\nfree\n"),
         // An early `free` tears down now, and the scope end finds nothing left.
         ("a := box (7, 1), free a, print «after»", "free\nafter\n"),
+        // `a.free` reads the teardown and runs nothing.
+        ("a := box (7, 1), f := a.free, print «read»", "read\nfree\n"),
         // A copy moves out as its name's last value: the callee frees its own as it returns.
         (
             "mk := fn () -> box ( a := box (9, 1), b := a, b ), m := mk(), print «got»",
@@ -14347,6 +14349,22 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
             "only its owner can",
         ),
         ("mk := fn () -> own box ( box (9, 1) ), m := mk()", "`own` stands only before a pointer"),
+        // A call of the teardown would leave `a` alive, so the scope's end would run it again.
+        ("a := box (7, 1), a.free()", "a call of a type's `free` does not end the value yet"),
+        (
+            "f := fn () -> i32 ( a := box (7, 1), a.free(), 1 ), f.compile(), f()",
+            "a call of a type's `free` does not end the value yet",
+        ),
+        ("boxed.free()", "a call of a type's `free` does not end the value yet"),
+        (
+            "m := type ( lhs := pub i32 ?, output_type := static pub type i32, \
+             free := static pub fn () -> void ( print «bye» ), \
+             run := static pub fn () -> output_type ( free(), lhs ) ), \
+             q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) \
+             -> void! ( tape[0].type = m, tape[0].lhs = tape[1], tape.is_constructed[0] = true, \
+             tape.remove(1) ) ), x := i32 3, q x",
+            "a call of a type's `free` does not end the value yet",
+        ),
     ] {
         let (code, _, stderr) = run_line(&format!("{BOX}, {tail}"));
         assert_eq!(code, Some(1), "{tail}: stderr: {stderr}");

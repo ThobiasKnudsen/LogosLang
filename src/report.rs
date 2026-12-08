@@ -539,6 +539,11 @@ pub fn parse_message(e: &ParseError) -> String {
              `free := static fn () -> void ( … )`"
                 .into()
         }
+        ParseError::TeardownCall => {
+            "a call of a type's `free` does not end the value yet, so its teardown would run again \
+             where the value's scope ends: write `free x`, which ends `x`"
+                .into()
+        }
         ParseError::NoSuchField(name) => {
             format!("no field `{name}` is declared above in the type body")
         }

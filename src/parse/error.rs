@@ -49,6 +49,9 @@ pub enum ParseError {
     StaticFnNeedsValue { name: Box<String>, member: bool },
     /// `free = …`: `free` frees a value, and is no place to write.
     FreeIsNoPlace,
+    /// A call of a type's `free`, which does not end the value it frees.
+    /// stand-in for #384.
+    TeardownCall,
     /// `t.x` where `x` is a place per node, not stored with the type.
     PerNodeThroughType(String),
     /// A binding in a type body inserted a teardown, which no scope exit runs.

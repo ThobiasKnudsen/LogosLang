@@ -258,6 +258,9 @@ impl<'a> Parser<'a> {
         if !self.takes_this(f) {
             return Ok(args);
         }
+        if self.is_teardown(f, std::ptr::null_mut()) {
+            return Err(ParseError::TeardownCall);
+        }
         if let Some(receiver) = self.open_scope_receiver(f, cell)? {
             let mut with = vec![receiver];
             with.extend(args);
@@ -363,13 +366,16 @@ impl<'a> Parser<'a> {
     /// `static` function that works on a value takes the one the read reached first, meeting the
     /// gates a write through `left` meets, or with none passes [`Parser::on_no_value`]; any other
     /// function takes the arguments alone. `None` when `m` holds no function. A call for a type
-    /// runs where it is built, so what stands on `tape` before the read runs first.
+    /// runs where it is built, so what stands on `tape` before the read runs first. `owner` is
+    /// the type `m` is read through, or null in the body of the type being defined.
     ///
     /// # Safety
-    /// `member` and the arguments must be reduced dyads from the store.
+    /// `member` and the arguments must be reduced dyads from the store, `owner` null or one.
+    #[allow(clippy::too_many_arguments)]
     unsafe fn call_member(
         &mut self,
         tape: &mut ParsingTape,
+        owner: DyadPtr,
         member: DyadPtr,
         name: &str,
         left: &Cell,
@@ -380,6 +386,9 @@ impl<'a> Parser<'a> {
         let f = types.through(member);
         if f.is_null() || dyad::ty(f) != types.fn_type {
             return Ok(None);
+        }
+        if self.is_teardown(f, owner) {
+            return Err(ParseError::TeardownCall);
         }
         let mut with = Vec::with_capacity(args.len() + 1);
         if self.takes_this(f) {
@@ -735,7 +744,7 @@ impl<'a> Parser<'a> {
         if let Some(args) = call {
             let receiver =
                 if this::is_plain(types, t) { Receiver::Value(lhs) } else { Receiver::Node(lhs) };
-            if let Some(call) = self.call_member(tape, member, name, &left, receiver, args)? {
+            if let Some(call) = self.call_member(tape, t, member, name, &left, receiver, args)? {
                 return Ok(Some((call, 1)));
             }
         }
@@ -925,7 +934,9 @@ impl<'a> Parser<'a> {
                 let member = self.this_field(name, nstart)?;
                 if let Some(args) = call {
                     let receiver = Receiver::Node(node);
-                    let called = self.call_member(tape, member, name, &left, receiver, args)?;
+                    let owner = std::ptr::null_mut();
+                    let called =
+                        self.call_member(tape, owner, member, name, &left, receiver, args)?;
                     if let Some(call) = called {
                         return Ok((call, 1));
                     }
@@ -1071,7 +1082,8 @@ impl<'a> Parser<'a> {
                         }
                         if let Some(member) = self.static_member_read(t, name)? {
                             let none = Receiver::Nothing;
-                            let called = self.call_member(tape, member, name, &left, none, args)?;
+                            let called =
+                                self.call_member(tape, t, member, name, &left, none, args)?;
                             if let Some(call) = called {
                                 return Ok((call, 1));
                             }
@@ -2571,7 +2583,7 @@ impl<'a> Parser<'a> {
         };
         if let Some(args) = call {
             let receiver = Receiver::Value(lhs);
-            if let Some(call) = self.call_member(tape, member, name, left, receiver, args)? {
+            if let Some(call) = self.call_member(tape, logos, member, name, left, receiver, args)? {
                 return Ok(Some((call, 1)));
             }
         }
