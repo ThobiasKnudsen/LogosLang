@@ -27,10 +27,12 @@ pub(super) struct DeclaredRead {
     notes: (usize, usize),
 }
 
-/// What `:=` makes of a right side ([`Parser::settle_declared`]): the cell, the value that lands
-/// without its attributes, and those attributes, the one read of what the declaration is.
+/// What `:=` makes of a right side ([`Parser::settle_declared`]): the cell, the right side with
+/// its attributes on it, the value that lands without them, and those attributes, the one read of
+/// what the declaration is.
 pub(super) struct Settled {
     cell: Cell,
+    rhs: DyadPtr,
     value: DyadPtr,
     gates: Gates,
     typed_at_run: bool,
@@ -910,11 +912,12 @@ impl<'a> Parser<'a> {
         }
         let origin = Binding::origin_of(binding);
         let key = Binding::read(binding).key(&Binding::spelling(binding));
-        let outer = |r: DyadPtr| {
-            Binding::origin_of(r) == origin
-                && self.cx.scopes.position(Binding::read(r).scope).is_some_and(|at| at < depth)
-        };
-        !self.trie.bindings_for_key(&key).is_some_and(|copies| copies.iter().any(|&r| outer(r)))
+        !self.trie.bindings_for_key(&key).is_some_and(|copies| {
+            self.cx.scopes.open[..depth]
+                .iter()
+                .flat_map(|&s| copies.in_scope(s))
+                .any(|&r| Binding::origin_of(r) == origin)
+        })
     }
 
     /// A sibling write of the place the field bindings `fields` reach from the name `name`: each
@@ -1479,18 +1482,18 @@ impl<'a> Parser<'a> {
             },
         };
         let held_gates = if typed_at_run { written } else { Gates::NONE };
+        let copied = !value.reached.is_null();
         let cell = if typed_at_run { held } else { self.declared_value(value)? };
+        let rhs = cell.value(self.types);
         // SAFETY: a parsed cell holds a reduced dyad from the store.
         let (value, gates) = unsafe {
-            crate::identities::gate::declared_parts(
-                self.rt.store,
-                self.types,
-                cell.value(self.types),
-                cell.type_value,
-            )
+            crate::identities::gate::declared_parts(self.rt.store, self.types, rhs, cell.type_value)
         }
-        .unwrap_or((cell.value(self.types), held_gates));
-        Ok(Settled { cell, value, gates, typed_at_run, unwritten })
+        .unwrap_or((rhs, held_gates));
+        // A value a path reached is a copy, as a name read is: its marks were written in another
+        // declaration, so the name takes none of them.
+        let gates = if copied { Gates::NONE } else { gates };
+        Ok(Settled { cell, rhs, value, gates, typed_at_run, unwritten })
     }
 
     /// The right side of a parameter or a union's member declaring `binding`, read from the cursor
@@ -1502,11 +1505,11 @@ impl<'a> Parser<'a> {
         let cell = self.parse_expression_cell().and_then(|c| self.declared_value(c));
         self.cx.scopes.end_building();
         let cell = cell?;
+        let rhs = cell.value(self.types);
         // SAFETY: a parsed cell holds a reduced dyad from the store.
         let (value, gates) =
-            unsafe { crate::identities::gate::value_parts(cell.value(self.types)) }
-                .unwrap_or((cell.value(self.types), Gates::NONE));
-        Ok(Settled { cell, value, gates, typed_at_run: false, unwritten: false })
+            unsafe { crate::identities::gate::value_parts(rhs) }.unwrap_or((rhs, Gates::NONE));
+        Ok(Settled { cell, rhs, value, gates, typed_at_run: false, unwritten: false })
     }
 
     /// A `static` member's `T ?` is a place of its own, so its type must lay one out, where a
@@ -1540,7 +1543,7 @@ impl<'a> Parser<'a> {
         settled: Settled,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
-        let Settled { cell, value, gates, typed_at_run, unwritten } = settled;
+        let Settled { cell, rhs, value, gates, typed_at_run, unwritten } = settled;
         if self.is_bare_unknown(&cell) {
             return Err(self.untyped(at, false));
         }
@@ -1586,7 +1589,9 @@ impl<'a> Parser<'a> {
                 Binding::set_unread(binding, true);
             }
         }
-        let rhs = bound.unwrap_or(value);
+        // The node's `rhs` is the right side as written, its attributes on it (›A `:=` node's
+        // fields are `lhs` and `rhs`‹ [[R274]]), or the node it binds the name to.
+        let rhs = bound.unwrap_or(rhs);
         Ok(crate::identities::declare::build(self.rt.store, self.types, binding, rhs, declared))
     }
 

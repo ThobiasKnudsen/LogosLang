@@ -512,6 +512,14 @@ pub(crate) unsafe fn value_parts(p: DyadPtr) -> Option<(DyadPtr, Gates)> {
     is_value(p).then(|| (dyad::head(p) as DyadPtr, parts(dyad::ty(p)).1))
 }
 
+/// The value an attribute word gave `p` over; `p` itself for any other node.
+///
+/// # Safety
+/// As [`is_value`].
+pub(crate) unsafe fn value_under(p: DyadPtr) -> DyadPtr {
+    value_parts(p).map_or(p, |(value, _)| value)
+}
+
 /// `value` with `gates` among the attributes of its type (›A gate word reads the nearest value to
 /// its right and gives it with its type gated‹ [[R102]]): a type standing as itself gives the
 /// attributed type, `mut i32`; a value the attribute words gave has its one relation node grow;
@@ -1079,6 +1087,10 @@ pub(crate) fn mark(
     }
     // The type gated is that of the node a `dyad` gives.
     let inner = p.read_for_its_type(tape, 1, inner)?;
+    // Over a node a path reached, the word marks the node itself, read each time the line runs,
+    // and the value it gives carries the marks written here (›Reading a path runs nothing‹
+    // [[R273]]).
+    value.reached = std::ptr::null_mut();
     tape.remove(1);
     // SAFETY: `inner` is a reduced dyad, and `byte` null or one giving a `u64`.
     let gated = unsafe { give_marks(p.store(), types, gates, byte, inner, right.type_value) };

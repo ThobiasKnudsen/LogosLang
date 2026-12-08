@@ -425,8 +425,8 @@ pub(crate) unsafe fn made_type(types: &Core, value: DyadPtr) -> Option<DyadPtr> 
 }
 
 /// Whether the node `value` gives, and so its type, is known only when the program runs: a
-/// `dyad` place or call the pass has not read through. A hole gives no node, and `dyad (v)`
-/// gives one of the type `v` gives.
+/// `dyad` place or call the pass has not read through. A hole gives no node, `dyad (v)` gives one
+/// of the type `v` gives, and a value that stands for a node ([`node_stood_for`]) gives that one.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -434,6 +434,7 @@ pub(crate) unsafe fn known_only_at_run(types: &Core, value: DyadPtr) -> bool {
     super::read::output_type(types, value) == types.dyad_
         && !types.is_hole(types.through(value))
         && made_type(types, value).is_none()
+        && node_stood_for(types, value).is_none()
 }
 
 /// What `value` gives where a value is read from it, when it gives a `dyad` no name holds: the

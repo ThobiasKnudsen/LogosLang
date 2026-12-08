@@ -788,16 +788,18 @@ impl<'a> Parser<'a> {
     }
 
     /// The node `.` and `:` read `lhs`, read off `left`, as: the node `left` stands for as a node
-    /// ([`Self::node_of_cell`]) where `lhs` gives it and reading it would run (›Reading a path runs
-    /// nothing‹ [[R273]]); `None` for any other operand.
+    /// ([`Self::node_of_cell`]), every mark seen through, where `lhs` gives it and reading it would
+    /// run (›Reading a path runs nothing‹ [[R273]], ›`.` reads a value's fields and its type with
+    /// every mark seen through; `:` follows the graph one step at a time‹ [[R279]]); `None` for any
+    /// other operand.
     ///
     /// # Safety
     /// `lhs` must be a dyad from the store.
     pub(super) unsafe fn read_as_node(&self, left: &Cell, lhs: DyadPtr) -> Option<DyadPtr> {
+        use crate::identities::{gate::value_under, read::runs_when_read};
         let types = self.types;
-        self.node_of_cell(left).filter(|&node| {
-            types.through(lhs) == node && crate::identities::read::runs_when_read(types, node)
-        })
+        let node = value_under(self.node_of_cell(left)?);
+        (value_under(types.through(lhs)) == node && runs_when_read(types, node)).then_some(node)
     }
 
     /// The node `cell` stands for as a node: one a path reached ([`Cell::reached`]), or the one a
@@ -883,8 +885,9 @@ impl<'a> Parser<'a> {
                     return Ok((self.type_read(lhs, which)?, 0));
                 }
                 // A value a gate word gave stands with its relation node for its type word, which
-                // reducing it to its operand hops: `(mut i32 5).type` is `i32`, as `x.type` is.
-                let node = left.read_node(self.types);
+                // reducing it to its operand hops: `(mut i32 5).type` is `i32`, as `x.type` is; a
+                // node read as a node is the one `.` reads.
+                let node = reached.unwrap_or_else(|| left.read_node(self.types));
                 // SAFETY: a cell holds null or a dyad from the store.
                 let t = if left.constructed && unsafe { crate::identities::gate::is_value(node) } {
                     dyad::ty(node)
@@ -2195,7 +2198,7 @@ impl<'a> Parser<'a> {
         self.address_value(self.types.dyad_, node)
     }
 
-    /// The node an `@dyad` value stands for when the parse knows it: an
+    /// The node an `@dyad` value stands for when the parse knows it, every mark seen through: an
     /// address no `=` writes, or a name `root` no `=` can move, followed through
     /// its declaring line to the right side as written (DESIGN ›The dyad's read
     /// surface‹: a binding gets you a dyad or a node).
@@ -2210,7 +2213,8 @@ impl<'a> Parser<'a> {
             if let Some(node) = declare::bound_node(types, start) {
                 return Some(node);
             }
-            let rhs = declare::rhs_of(start);
+            // The right side as written carries the marks its attribute words gave.
+            let rhs = crate::identities::gate::value_under(declare::rhs_of(start));
             let next = if dyad::ty(rhs) == types.binding_ { rhs } else { std::ptr::null_mut() };
             return self.known_node(types.through(rhs), next);
         }
@@ -2222,7 +2226,9 @@ impl<'a> Parser<'a> {
             return None;
         }
         let node = *(stored as *const DyadPtr);
-        (!node.is_null()).then_some(node)
+        // ›`.` reads a value's fields and its type with every mark seen through; `:` follows the
+        // graph one step at a time‹ [[R279]]
+        (!node.is_null()).then(|| crate::identities::gate::value_under(node))
     }
 
     /// `.type`, read on every value (›`.` reads a value's fields and its type with every mark seen

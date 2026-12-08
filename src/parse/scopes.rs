@@ -170,13 +170,20 @@ pub(crate) enum Taken {
     Hole(usize),
 }
 
-/// The open scopes with an O(1) membership set: a cache over the parent link
+#[cfg(test)]
+thread_local! {
+    /// How many times a lookup on this thread asked which open scopes declare a spelling.
+    pub(crate) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The open scopes, with where each stands found in O(1): a cache over the parent link
 /// every scope node carries (DESIGN ›Meta-navigation‹). Resolution counts a spelling's live
 /// declarations innermost first.
 #[derive(Debug)]
 pub struct ScopeStack {
     pub(super) open: Vec<DyadPtr>,
-    set: HashSet<DyadPtr>,
+    /// Where each scope of `open` stands in it.
+    at: HashMap<DyadPtr, usize>,
     /// The REPL's undo log: a failed line rolls its declarations and dead
     /// marks back, so a typo never burns a name for the session.
     journal: Vec<Journal>,
@@ -212,7 +219,7 @@ impl ScopeStack {
     pub fn new() -> Self {
         ScopeStack {
             open: Vec::new(),
-            set: HashSet::new(),
+            at: HashMap::new(),
             journal: Vec::new(),
             pending: Vec::new(),
             barriers: Vec::new(),
@@ -268,8 +275,9 @@ impl ScopeStack {
     }
 
     pub fn push(&mut self, scope: DyadPtr) {
+        let fresh = self.at.insert(scope, self.open.len()).is_none();
+        debug_assert!(fresh, "a scope is open once: resolution counts it as one level");
         self.open.push(scope);
-        self.set.insert(scope);
     }
 
     /// Open a section under the innermost open scope: its parent link is that
@@ -285,7 +293,7 @@ impl ScopeStack {
     /// dropped.
     pub fn pop(&mut self) -> Option<DyadPtr> {
         let s = self.open.pop()?;
-        self.set.remove(&s);
+        self.at.remove(&s);
         self.read_outward.remove(&s);
         // SAFETY: every pending binding is a binding dyad from the store.
         self.pending.retain(|p| unsafe { Binding::read(p.binding).scope } != s);
@@ -316,7 +324,7 @@ impl ScopeStack {
     }
 
     pub fn position(&self, scope: DyadPtr) -> Option<usize> {
-        self.open.iter().position(|&s| s == scope)
+        self.at.get(&scope).copied()
     }
 
     pub fn current(&self) -> Option<DyadPtr> {
@@ -324,7 +332,25 @@ impl ScopeStack {
     }
 
     pub fn is_open(&self, scope: DyadPtr) -> bool {
-        self.set.contains(&scope)
+        self.at.contains_key(&scope)
+    }
+
+    /// The open scopes that declare `declared`'s spelling, innermost first and at most `want` of
+    /// them, each as the bindings it declared. Of the scopes that declare the spelling and the
+    /// scopes open here, the fewer are walked (›Reading a program takes time in step with its
+    /// size; no walk runs once per path‹ [[R170]]).
+    fn levels<'t>(&self, declared: Declarations<'t>, want: usize) -> Vec<&'t [DyadPtr]> {
+        #[cfg(test)]
+        LOOKUPS.with(|n| n.set(n.get() + 1));
+        if declared.scope_count() < self.open.len() {
+            let mut open: Vec<(usize, &[DyadPtr])> =
+                declared.by_scope().filter_map(|(s, b)| Some((self.position(s)?, b))).collect();
+            open.sort_unstable_by_key(|&(at, _)| std::cmp::Reverse(at));
+            open.into_iter().take(want).map(|(_, b)| b).collect()
+        } else {
+            let declaring = self.open.iter().rev().map(|&s| declared.in_scope(s));
+            declaring.filter(|b| !b.is_empty()).take(want).collect()
+        }
     }
 
     pub fn depth(&self) -> usize {
@@ -477,14 +503,12 @@ impl ScopeStack {
             // levels are the open scopes that declare the spelling, innermost first, and `skip`
             // passes over as many. Two live in one scope are the spelling's two identities, and
             // what stands left of it picks one.
-            let open = || m.bindings.iter().copied().filter(|&r| self.is_open(fields(r).scope));
-            let mut levels: Vec<usize> =
-                open().filter_map(|r| self.position(fields(r).scope)).collect();
-            levels.sort_unstable_by(|a, b| b.cmp(a));
-            levels.dedup();
+            let levels = self.levels(m.bindings, skip + 1);
             let level = levels.get(skip).copied();
-            let twins: Vec<DyadPtr> = open()
-                .filter(|&r| level.is_some() && self.position(fields(r).scope) == level)
+            let twins: Vec<DyadPtr> = level
+                .unwrap_or_default()
+                .iter()
+                .copied()
                 .filter(|&r| !fields(r).is_dead())
                 .collect();
             let binding = match twins[..] {
@@ -606,7 +630,7 @@ impl ScopeStack {
         let key = unsafe { Binding::read(binding) }.key(name);
         // SAFETY: as above.
         unsafe { Binding::set_scope(binding, scope) };
-        trie.insert(&key, binding);
+        trie.insert(&key, scope, binding);
         self.journal.push(Journal::Declared { name: key, scope });
         self.pending.push(Pending { binding, endpoint: Endpoint::Start });
     }
@@ -631,7 +655,7 @@ impl ScopeStack {
         debug_assert!(removed.is_ok(), "`move_into` moves a binding its scope has entered");
         // SAFETY: as above.
         unsafe { Binding::set_scope(binding, scope) };
-        trie.insert(&key, binding);
+        trie.insert(&key, scope, binding);
         self.journal.push(Journal::Declared { name: key, scope });
     }
 
@@ -696,11 +720,9 @@ impl ScopeStack {
         }
         // SAFETY: as above.
         let key = unsafe { Binding::read(binding) }.key(name);
-        // SAFETY: every pointer the trie stores is a binding dyad from the store.
-        let scope_of = |r: DyadPtr| unsafe { Binding::read(r) }.scope;
         let declared = trie
             .bindings_for_key(&key)
-            .is_some_and(|b| b.iter().any(|&r| siblings.contains(&scope_of(r))));
+            .is_some_and(|d| siblings.iter().any(|&s| !d.in_scope(s).is_empty()));
         (read.first != at || read.elsewhere) && !declared
     }
 
@@ -721,14 +743,16 @@ impl ScopeStack {
     ) -> Result<Option<DyadPtr>, ResolveError> {
         // SAFETY: `binding` and every pointer the trie stores are binding dyads from the store.
         let fields = |r: DyadPtr| unsafe { Binding::read(r) };
-        let here = |r: DyadPtr| {
-            let f = fields(r);
-            scopes.contains(&f.scope) && self.is_open(f.scope) && !f.is_dead()
+        let here = |declared: Declarations<'_>| {
+            scopes
+                .iter()
+                .filter(|&&s| self.is_open(s))
+                .flat_map(|&s| declared.in_scope(s))
+                .copied()
+                .find(|&r| !fields(r).is_dead())
         };
         let rec = fields(binding);
-        let keyed = trie
-            .bindings_for_key(&rec.key(name))
-            .and_then(|bindings| bindings.iter().copied().find(|&r| here(r)));
+        let keyed = trie.bindings_for_key(&rec.key(name)).and_then(here);
         if keyed.is_some() || rec.pattern {
             return Ok(keyed);
         }
@@ -738,8 +762,7 @@ impl ScopeStack {
             .filter(|m| {
                 m.matched == name.len() && !crate::identities::fresh::is_fresh_key(m.regex_key)
             })
-            .flat_map(|m| m.bindings.iter().copied())
-            .find(|&r| here(r)))
+            .find_map(|m| here(m.bindings)))
     }
 
     /// `node` is the provisional `end` until `settle_item` replaces it with

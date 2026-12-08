@@ -1048,6 +1048,45 @@ fn type_logos_finds_append_on_the_lists_of_the_type_it_stamps() {
     }
 }
 
+/// type.logos asks a field line's `rhs` for the attributes written in it (›A `:=` node's fields
+/// are `lhs` and `rhs`‹ [[R274]]): a `static` field goes to `static_fields`, as the seed's own
+/// layout of the type confirms, a `mut` one among them makes the type unshared, and an `offset`
+/// one reaches the line that refuses it, whose raise the type gives; a field whose default is
+/// marked stays a field. A branch nothing else shows is routed to a size the layout refuses.
+#[test]
+fn type_logos_reads_the_attributes_a_field_line_carries() {
+    let fixed = "pt := type ( s := static pub i32 7, a := pub i32 ? ), pt.size_bytes";
+    let written = "pt := type ( s := static pub mut i32 7, a := pub i32 ? ), pt.size_bytes";
+    let plain = "pt := type ( a := pub mut i32 ?, b := pub u8 ? ), pt.size_bytes";
+    let defaulted = "pt := type ( a := pub i32 5, b := pub u8 ? ), v := pt (3, 4), v.a + i32 v.b";
+    let offset = "pt := type ( o := offset 4 pub i32 ? ), pt.size_bytes";
+    let refused = |writes: u64, gives: u64| {
+        Err(format!(
+            "this type is refused: its parse writes {writes} into `size_bytes`, where the seed's \
+             layout of its fields gives {gives}"
+        ))
+    };
+    let got = after_start_file(type_logos_with(&[]), &[fixed, written, plain, defaulted]);
+    assert_eq!(got, Ok(vec![Ok(4), Ok(4), Ok(8), Ok(7)]));
+    let unshared = ("if f.rhs is mut ( shared = false )", "if f.rhs is mut ( end = 96 )");
+    let got = after_start_file(type_logos_with(&[unshared]), &[fixed, written]);
+    assert_eq!(got, Ok(vec![Ok(4), refused(96, 4)]));
+    let not_read = (
+        "error.offset_not_read «a field that gives its own byte is not read yet: {f}»",
+        "start = 96",
+    );
+    let got = after_start_file(type_logos_with(&[not_read]), &[offset, plain]);
+    assert_eq!(got, Ok(vec![refused(100, 8), Ok(8)]));
+    let raised =
+        "this identity's constructor failed while parsing: error.offset_not_read: a field \
+                  that gives its own byte is not read yet: ";
+    let got = after_start_file(type_logos_with(&[]), &[offset]);
+    assert!(
+        matches!(&got, Ok(v) if matches!(&v[..], [Err(e)] if e.starts_with(raised))),
+        "{got:?}"
+    );
+}
+
 #[test]
 fn every_new_name_says_its_type() {
     for src in [
@@ -3312,6 +3351,56 @@ fn a_long_line_in_a_body_asks_each_cell_its_type_a_bounded_number_of_times() {
             assert!(asked <= 8 * terms, "{terms} terms: {asked} answers");
         }
         assert_eq!(run_in_pass(&format!("{}, f(i64 1)", line(400))), 401);
+    });
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// a lookup asks the scopes open where it reads, or the scopes that declare its spelling where
+/// those are fewer, so neither the closed sibling scopes that declared the spelling before nor
+/// the open scopes of a deep nest add to it. How many lookups a nest takes is not counted here.
+#[test]
+fn a_lookup_walks_a_bounded_number_of_scopes() {
+    fn each(n: usize, one: impl Fn(usize) -> String) -> Vec<String> {
+        (0..n).map(one).collect()
+    }
+    type Program = fn(usize) -> String;
+    let shapes: [(&str, Program); 4] = [
+        ("nested", |n| {
+            let opens = each(n, |i| format!("( y{i} := c + 1, "));
+            format!("c := i32 1, {}y := c{}", opens.concat(), " )".repeat(n))
+        }),
+        ("brackets", |n| each(n, |i| format!("( x := i32 {i}, y := x + 1 )")).join(", ")),
+        ("arms", |n| {
+            let arms = each(n, |i| format!("if c == {i} ( x := i32 {i}, y := x + 1 )"));
+            format!("c := i32 0, {} else ( x := i32 0 )", arms.join(" else "))
+        }),
+        ("types", |n| {
+            each(n, |i| format!("t{i} := type ( a := pub i32 ?, b := pub u8 ? )")).join(", ")
+        }),
+    ];
+    on_work_stack(move || {
+        let counts = || {
+            let walked = crate::regex_trie::WALKED.with(|w| w.get());
+            (walked, crate::parse::LOOKUPS.with(|l| l.get()))
+        };
+        let walked: Vec<(&str, usize, usize, usize)> = shapes
+            .into_iter()
+            .flat_map(|(shape, program)| [100, 800].map(|n| (shape, program, n)))
+            .map(|(shape, program, n)| {
+                let src = format!("{}, 0", program(n));
+                let (mut store, mut trie, core) = new_core();
+                let mut scopes = ScopeStack::new();
+                scopes.push(core.root_scope);
+                let before = counts();
+                Parser::new(&src, &mut store, &mut trie, &core, scopes).parse_sequence().unwrap();
+                let after = counts();
+                (shape, n, after.0 - before.0, after.1 - before.1)
+            })
+            .collect();
+        assert!(
+            walked.iter().all(|&(_, _, w, lookups)| w <= 3 * lookups),
+            "(shape, n, walked, lookups): {walked:?}"
+        );
     });
 }
 
