@@ -13,7 +13,7 @@ use super::meta;
 use super::numtype::{self, NumType, ADDR_TAG, COMMENT_TAG, VOID_TAG};
 use crate::dyad;
 use crate::dyad::DyadPtr;
-use crate::run::RunError;
+use crate::run::{RunError, Runtime};
 use crate::store::Store;
 use crate::Core;
 
@@ -289,32 +289,94 @@ pub(crate) unsafe fn own_type(types: &Core, node: DyadPtr) -> DyadPtr {
     }
 }
 
-/// `t` as `.type` gives it, with every mark seen through: its own relation node and those under
-/// a pointer, so `@ mut i32` is `@i32`, on every tier and inside a parse (›`.` reads a value's
-/// fields and its type with every mark seen through; `:` follows the graph one step at a time‹
-/// [[R279]]). A node that reads the type when the program runs is handed back as it is; the
-/// error is the one the pointer type's mint fails with.
+/// `t` as `.type` gives it, with every mark seen through: its own relation node and those in the
+/// type it is made over, so `@ mut i32` is `@i32` and `array mut i32` is `array i32`, on every tier
+/// and inside a parse (›`.` reads a value's fields and its type with every mark seen through; `:`
+/// follows the graph one step at a time‹ [[R279]]): where seeing through changes what `t` is made
+/// over, the type is the one `t`'s former makes over what is seen. A node that reads the type when
+/// the program runs is handed back as it is; the error is the one the former fails with.
 ///
 /// # Safety
 /// `t` must be null or a dyad from the store.
-pub(crate) unsafe fn seen_through(
-    store: &mut Store,
-    types: &Core,
-    t: DyadPtr,
-) -> Result<DyadPtr, RunError> {
+pub(crate) unsafe fn seen_through(rt: &mut Runtime, t: DyadPtr) -> Result<DyadPtr, RunError> {
     let t = super::gate::under(t);
-    if read_kind(types, t) != Read::Identity || !numtype::is_pointer_type(t) {
+    let Some((former, over)) = made_over(rt, t)? else {
+        return Ok(t);
+    };
+    let seen = seen_through(rt, over)?;
+    if seen == over {
         return Ok(t);
     }
-    let pointee = numtype::gated_pointee_of(t);
-    let bare = seen_through(store, types, pointee)?;
-    if bare == pointee {
-        Ok(t)
-    } else if meta::destructor_of(t).is_null() {
-        super::pointer::make_pointer_type(store, types, bare)
-    } else {
-        super::pointer::make_owning_pointer_type(store, types, bare)
+    former.make(rt, seen)
+}
+
+/// A former of types that are each made over one other type.
+#[derive(Clone, Copy)]
+enum Former {
+    Pointer,
+    OwningPointer,
+    /// identities/array.logos's `array`.
+    Array,
+}
+
+impl Former {
+    /// The type this former makes over `over`: an array type is the mint `type_mint` keeps, else
+    /// the one `array`'s own `parse` makes, run through the parser running the pass.
+    ///
+    /// # Safety
+    /// `over` must be a type node from the store.
+    unsafe fn make(self, rt: &mut Runtime, over: DyadPtr) -> Result<DyadPtr, RunError> {
+        let types: *const Core = rt.types();
+        let types = &*types;
+        match self {
+            Former::Pointer => super::pointer::make_pointer_type(rt.store(), types, over),
+            Former::OwningPointer => {
+                super::pointer::make_owning_pointer_type(rt.store(), types, over)
+            }
+            Former::Array => {
+                let key = [super::type_mint::KeyPart::Node(over)];
+                match super::type_mint::find(rt.store(), types, types.array, &key)?.1 {
+                    Some(kept) => Ok(kept),
+                    None => Ok(rt.construct_on_pass(types.array, over)? as DyadPtr),
+                }
+            }
+        }
     }
+}
+
+/// The former that made `t` and the one type it made it over; `None` for a type made over none,
+/// or a node that is no type. A pointer type says both itself; an array type is the mint
+/// `type_mint` keeps under `array` and the type its `static element_type` holds: stand-in for #549.
+///
+/// # Safety
+/// `t` must be null or a dyad from the store.
+unsafe fn made_over(rt: &mut Runtime, t: DyadPtr) -> Result<Option<(Former, DyadPtr)>, RunError> {
+    let types: *const Core = rt.types();
+    let types = &*types;
+    if read_kind(types, t) != Read::Identity {
+        return Ok(None);
+    }
+    if numtype::is_pointer_type(t) {
+        let owns = !meta::destructor_of(t).is_null();
+        let former = if owns { Former::OwningPointer } else { Former::Pointer };
+        return Ok(Some((former, numtype::gated_pointee_of(t))));
+    }
+    let body = if meta::is_record_type(t) { meta::record_body_of(t) } else { std::ptr::null_mut() };
+    if types.array.is_null() || body.is_null() {
+        return Ok(None);
+    }
+    let Some(trie) = rt.index() else {
+        return Ok(None);
+    };
+    let mut members = crate::parse::ScopeStack::new();
+    members.push(body);
+    let Ok(held) = members.resolve(trie, "element_type") else {
+        return Ok(None);
+    };
+    let element = types.through(held.identity);
+    let key = [super::type_mint::KeyPart::Node(element)];
+    let (_, kept) = super::type_mint::find(rt.store(), types, types.array, &key)?;
+    Ok((kept == Some(t)).then_some((Former::Array, element)))
 }
 
 /// The operation `node` is, read as its node, reached through the copy that carries its record

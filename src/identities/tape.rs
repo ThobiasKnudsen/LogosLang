@@ -1108,7 +1108,7 @@ pub(crate) fn run_line_type(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunE
         let ty = match which {
             TypeRead::Own => {
                 let own = super::read::own_type(&*types, line);
-                super::read::seen_through(rt.store(), &*types, own)?
+                super::read::seen_through(rt, own)?
             }
             TypeRead::Gives => {
                 super::read::gives(&*types, line).map_err(|e| RunError::Parse(Box::new(e)))?

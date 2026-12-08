@@ -75,14 +75,14 @@ const FILE: &carried::File = &carried::ERROR;
 const OUT_OF_MEMORY: &str = "error.out_of_memory";
 const NO_WHOLE_NUMBER: &str = "error.no_whole_number";
 
-/// Reads identities/error.logos, after the array it is built from: the error value's type, its
-/// element's, the function that makes the value of one raise, and the categories the seed raises,
-/// of an `alloc` that gets no memory and of a float with no whole number, which the root is given.
+/// Reads identities/error.logos, once the start has read the array it is built from: the error
+/// value's type, its element's, the function that makes the value of one raise, and the categories
+/// the seed raises, of an `alloc` that gets no memory and of a float with no whole number, which
+/// the root is given.
 ///
 /// # Panics
 /// Where a file the seed was built with does not parse or run: a defect of the seed.
 pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> ErrorIds {
-    carried::read(store, trie, core, &carried::ARRAY);
     let section = carried::read(store, trie, core, FILE);
     let core = &*core;
     let ty = |name| {

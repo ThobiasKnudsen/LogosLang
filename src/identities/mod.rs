@@ -217,6 +217,9 @@ pub struct Core {
     pub tape: tape::TapeIds,
     pub hashmap: hashmap::HashmapIds,
     pub type_mint: type_mint::Members,
+    /// identities/array.logos's `array`, which makes every array type; null until the start reads
+    /// that file. Not `array_`, the seed's own list of nodes.
+    pub array: DyadPtr,
     /// The section each file the seed carries was read into, whose names live for the run.
     pub carried: carried::Sections,
     /// The operations written in Logos, each with the native version whose name it took.
@@ -655,6 +658,7 @@ impl Core {
             tape,
             hashmap,
             type_mint: type_mint::Members::unread(),
+            array: std::ptr::null_mut(),
             carried: carried::unread(),
             written: written::unread(),
             instructions,
@@ -709,6 +713,8 @@ impl Core {
         core.error = error::native(store, &core);
         core.type_mint = type_mint::load(store, trie, &mut core);
         type_mint::keep_early(store, &core);
+        let array = carried::read(store, trie, &mut core, &carried::ARRAY);
+        core.array = carried::name_in(trie, array, &carried::ARRAY, "array").identity;
         core.error = error::load(store, trie, &mut core);
         carried::read(store, trie, &mut core, &carried::VEC);
         membership::load(store, trie, &mut core);

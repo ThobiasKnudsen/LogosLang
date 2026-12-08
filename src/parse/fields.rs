@@ -910,7 +910,9 @@ impl<'a> Parser<'a> {
                 } else {
                     self.type_read(lhs, reached, which)?
                 };
-                let seen = crate::identities::read::seen_through(self.rt.store, self.types, t);
+                // SAFETY: `t` is null or a type word from the store.
+                let seen =
+                    self.hosted(|rt| unsafe { crate::identities::read::seen_through(rt, t) });
                 return Ok((seen.map_err(ParseError::Run)?, 0));
             }
             // A name whose node only the run reads has none of its fields here (›Reading a path
