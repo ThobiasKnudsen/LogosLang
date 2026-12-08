@@ -1267,64 +1267,28 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `callee` must be a resolved dyad from the store.
     unsafe fn takes_its_node(&self, callee: DyadPtr, i: usize) -> bool {
-        self.argument_place(callee, i).is_some_and(|(ty, holder)| {
-            crate::identities::dyad_place::takes_the_node(self.types, ty, holder)
-        })
-    }
-
-    /// The type of the place argument `i` of a call of `callee`, as written, lands in, with who
-    /// holds what it takes: a field of a record type, or a parameter of a function, after the
-    /// receiver a call hands a `static` function that works on a value. `None` where the call has
-    /// no such place.
-    ///
-    /// # Safety
-    /// `callee` must be a resolved dyad from the store.
-    unsafe fn argument_place(
-        &self,
-        callee: DyadPtr,
-        i: usize,
-    ) -> Option<(DyadPtr, crate::identities::dyad_place::Holder)> {
-        use crate::identities::dyad_place::Holder;
+        use crate::identities::dyad_place::{takes_the_node, Holder};
         use crate::identities::{array, hole, meta, param_holder};
         let types = self.types;
         if let Some(ty) = self.identity_head(callee).filter(|&t| meta::is_record_type(t)) {
             let fields = array::items(meta::record_fields_of(ty));
-            return fields.get(i).map(|&f| (hole::type_in(f), Holder::Nobody));
+            return fields
+                .get(i)
+                .is_some_and(|&f| takes_the_node(types, hole::type_in(f), Holder::Nobody));
         }
         let f = types.through(callee);
         if f.is_null() || dyad::ty(f) != types.fn_type {
-            return None;
+            return false;
         }
         let input = *(dyad::value(f) as *const DyadPtr).add(super::FN_INPUT);
         if !meta::is_record_type(input) {
-            return None;
+            return false;
         }
         let at = i + usize::from(self.takes_this(f));
         let params = array::items(meta::record_fields_of(input));
-        params.get(at).map(|&p| (hole::type_in(p), param_holder(types, f, at)))
-    }
-
-    /// `line`, the next line of the argument list open at the top, as the place it lands in takes
-    /// it, where the call knows that place before it reads the list ([`Self::reached_into`]).
-    pub(super) fn land_argument(&mut self, line: &mut Cell) {
-        let open = self.cx.open.last().expect("a line is read inside an open scope");
-        let (Some(Some(callee)), Some(scope)) = (open.arguments, open.scope) else {
-            return;
-        };
-        // SAFETY: an argument list's scope is the block `open_scope` minted, whose lines are
-        // reduced dyads from the store, and its callee a resolved dyad.
-        unsafe {
-            let lines = crate::identities::scope::exprs_of(scope).unwrap_or(&[]);
-            let i = lines.iter().filter(|&&e| self.is_value_line(e)).count();
-            let Some((ty, _)) = self.argument_place(callee, i) else {
-                return;
-            };
-            let value = line.value(self.types);
-            let landed = self.reached_into(ty, line, value);
-            if landed != value {
-                line.over(landed);
-            }
-        }
+        params
+            .get(at)
+            .is_some_and(|&p| takes_the_node(types, hole::type_in(p), param_holder(types, f, at)))
     }
 
     /// Line `line` of the bracket or quote open at `depth`, a part of the line being parsed, runs

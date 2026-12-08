@@ -760,11 +760,19 @@ impl<'a> Parser<'a> {
         Ok(Some((member, 0)))
     }
 
-    /// A node reached by path, which is the node itself (›Reading a path runs nothing‹ [[R273]]),
-    /// noted for the cell the read places ([`Self::reached_by`]).
+    /// A node reached by path, which is the node itself, every read seeing through to it, and of
+    /// which a `dyad ?` place takes a copy (›Reading a path runs nothing‹ [[R273]]), noted for the
+    /// cell the read places ([`Self::reached_by`]).
     pub(super) fn path_operand(&mut self, node: DyadPtr) -> DyadPtr {
-        self.cx.member_reached = (node, node);
-        node
+        use crate::identities::dyad_place;
+        if node.is_null() {
+            return node;
+        }
+        // SAFETY: a node a path reached is a dyad from the store.
+        let node = unsafe { dyad_place::path_reached(self.types, node) }.unwrap_or(node);
+        let reached = dyad_place::build_reached(self.rt.store, self.types, node);
+        self.cx.member_reached = (reached, node);
+        reached
     }
 
     /// The node a path reached where `placed`, what a `.` or `:` read gives, is the value
@@ -792,70 +800,16 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// The new copy of the node `cell` stands for as a node ([`Self::node_of_cell`]), where `value`,
-    /// read off it, gives that node: what a `dyad` place takes of it, as `dyad (v)` holds it
-    /// (›Reading a path runs nothing‹ [[R273]]). `None` for any other value.
-    pub(crate) fn reached_copy(&mut self, cell: &Cell, value: DyadPtr) -> Option<DyadPtr> {
-        let types = self.types;
-        let node = (!value.is_null())
-            .then(|| self.node_of_cell(cell))
-            .flatten()
-            // SAFETY: `value` is a reduced dyad from the store.
-            .filter(|&node| unsafe { types.through(value) == node })?;
-        let view = self.node_view(node);
-        Some(crate::identities::dyad_place::build_copy(self.rt.store, types, view))
-    }
-
-    /// `value`, read off `cell`, as a place of `ty` takes it: a `dyad ?` place a node a path
-    /// reached as its copy ([`Self::reached_copy`]), and any other place `value` as it is.
-    ///
-    /// # Safety
-    /// `ty` must be null or a dyad from the store, and `value` a reduced dyad from the store.
-    pub(crate) unsafe fn reached_into(
-        &mut self,
-        ty: DyadPtr,
-        cell: &Cell,
-        value: DyadPtr,
-    ) -> DyadPtr {
-        if !crate::identities::dyad_place::is_dyad_place(self.types, ty) {
-            return value;
-        }
-        self.reached_copy(cell, value).unwrap_or(value)
-    }
-
     /// The node `cell` stands for as a node: one a path reached ([`Cell::reached`]), or the one a
-    /// name nothing writes was bound to by its `:=` ([`crate::identities::declare::bound_node`]).
+    /// name nothing writes was bound to by its `:=`
+    /// ([`crate::identities::dyad_place::node_stood_for`]).
     pub(super) fn node_of_cell(&self, cell: &Cell) -> Option<DyadPtr> {
         if !cell.reached.is_null() {
             return Some(cell.reached);
         }
         // A name read stands on the tape as its binding, a built cell's too.
-        // SAFETY: a cell's node is null or a dyad from the store, and a declaring line a declare
-        // node.
-        unsafe {
-            let start = self.declaring_line(cell.node())?;
-            crate::identities::declare::bound_node(self.types, start)
-        }
-    }
-
-    /// The `:=` line that declares `name`, where no `=` writes the name, so the parse knows what
-    /// it holds; `None` for any other dyad.
-    ///
-    /// # Safety
-    /// `name` must be null or a dyad from the store.
-    unsafe fn declaring_line(&self, name: DyadPtr) -> Option<DyadPtr> {
-        let types = self.types;
-        if name.is_null()
-            || dyad::ty(name) != types.binding_
-            || crate::identities::gate::name_has(types, name, types.mut_)
-        {
-            return None;
-        }
-        let start = Binding::read(name).start;
-        let own = !start.is_null()
-            && dyad::ty(start) == types.declare_
-            && crate::identities::declare::binding_of(start) == name;
-        own.then_some(start)
+        // SAFETY: a cell's node is null or a dyad from the store.
+        unsafe { crate::identities::dyad_place::node_stood_for(self.types, cell.node()) }
     }
 
     /// # Safety
@@ -2252,7 +2206,7 @@ impl<'a> Parser<'a> {
         use crate::identities::{declare, read};
         let types = self.types;
         if !root.is_null() {
-            let start = self.declaring_line(root)?;
+            let start = crate::identities::binding::declaring_line(types, root)?;
             if let Some(node) = declare::bound_node(types, start) {
                 return Some(node);
             }

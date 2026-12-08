@@ -24736,3 +24736,101 @@ fn a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
         ),
     ]);
 }
+
+/// Every door into a `dyad ?` place takes a node a path reached as a copy of it, and nothing runs:
+/// a `static` function's argument, a `-> dyad` result and an `if` arm written with `=` as much as
+/// `=` and a plain argument; a reached name is copied as `dyad (x)` copies it, holding its value
+/// (›Reading a path runs nothing‹ [[R273]], ›A `dyad ?` place is transparent: a placeholder for a
+/// new node of any type‹ [[R293]]).
+#[test]
+fn every_door_into_a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
+    let runs = "n := mut i32 0, g := ( n = n + 1, i32 4 )";
+    let scope_of =
+        "t := type ( v := i32 ?, k := static pub fn (a := dyad ?) -> bool ( a.type == scope ) )";
+    let sum = "x := i32 2, c := x + 4";
+    let rhs_of = "t := type ( v := i32 ?, k := static pub fn (a := dyad ?) -> i32 ( a.rhs ) )";
+    let name = "x := i32 3, b := x + 2";
+    assert_runs(&[
+        (format!("{runs}, {scope_of}, print «{{t.k(g:start.rhs)}} {{n}}»"), "true 1\n"),
+        (
+            format!(
+                "{runs}, {scope_of}, h := fn () -> bool ( t.k(g:start.rhs) ), \
+                 print «{{h()}} {{n}}», h.compile(), print «{{h()}} {{n}}»"
+            ),
+            "true 1\ntrue 1\n",
+        ),
+        (
+            format!(
+                "{runs}, f := fn () -> dyad ( g:start.rhs ), print «{{f().type == scope}} {{n}}»"
+            ),
+            "true 1\n",
+        ),
+        (
+            format!(
+                "{runs}, f := fn () -> dyad ( return g:start.rhs ), \
+                 print «{{f().type == scope}} {{n}}»"
+            ),
+            "true 1\n",
+        ),
+        (
+            format!(
+                "{runs}, f := fn () -> dyad ( g:start.rhs ), f.compile(), \
+                 print «{{f().type == scope}} {{n}}»"
+            ),
+            "true 1\n",
+        ),
+        (
+            format!(
+                "{runs}, x := i32 2, d := mut dyad ?, \
+                 d = if x == 2 (g:start.rhs) else (g:start.rhs), \
+                 print «{{d.type == scope}} {{n}}»"
+            ),
+            "true 1\n",
+        ),
+        (format!("{sum}, {rhs_of}, print «{{t.k(c:start.rhs)}}»"), "4\n"),
+        (
+            format!(
+                "{sum}, {rhs_of}, h := fn () -> i32 ( t.k(c:start.rhs) ), \
+                 print «{{h()}}», h.compile(), print «{{h()}}»"
+            ),
+            "4\n4\n",
+        ),
+        (
+            format!("{name}, f := fn (a := dyad ?) -> void ( print «{{a}}» ), f(b:start.rhs.lhs)"),
+            "3\n",
+        ),
+        (
+            format!(
+                "f := fn (a := dyad ?) -> void ( print «{{a}}» ), f.compile(), {name}, \
+                 f(b:start.rhs.lhs)"
+            ),
+            "3\n",
+        ),
+        (format!("{name}, f := fn () -> dyad ( b:start.rhs.lhs ), print «{{f()}}»"), "3\n"),
+        (
+            format!("{name}, f := fn () -> dyad ( b:start.rhs.lhs ), f.compile(), print «{{f()}}»"),
+            "3\n",
+        ),
+        (
+            format!(
+                "f := fn () -> void ( {name}, d := dyad (b:start.rhs.lhs), print «{{d}}» ), \
+                 f(), f.compile(), f()"
+            ),
+            "3\n3\n",
+        ),
+    ]);
+    assert_refused(&[
+        (
+            "x := i32 2, c := x + 4, \
+             t := type ( v := i32 ?, k := static pub fn (a := dyad ?) -> i32 ( a + 1 ) ), \
+             print «{t.k(c:start.rhs)}»",
+            "`+` takes numbers, and this type is none",
+        ),
+        (
+            "n := mut i32 0, g := ( n = n + 1, i32 4 ), h := fn () -> bool ( x := i32 2, \
+             d := mut dyad ?, d = if x == 2 (g:start.rhs) else (g:start.rhs), d.type == scope ), \
+             h.compile(), print «{h()} {n}»",
+            "compiled code cannot parse",
+        ),
+    ]);
+}

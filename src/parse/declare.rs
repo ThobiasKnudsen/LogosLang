@@ -1930,7 +1930,8 @@ impl<'a> Parser<'a> {
             return Ok(Constructed::Placed);
         }
         // A node reached by path is the node itself, so `dyad` holds a new copy of it, as it does
-        // of a name bound to one ([`Self::reached_copy`]), and so is a line of the tape a parse
+        // of a name bound to one, as a `dyad ?` place takes it
+        // ([`crate::identities::dyad_place::reached_copy`]), and so is a line of the tape a parse
         // runs on, which the read reaches when it runs.
         // SAFETY: `value` is a reduced dyad from the store.
         let on_tape = || unsafe {
@@ -1939,7 +1940,10 @@ impl<'a> Parser<'a> {
                 Some(crate::identities::tape::NodeRead::Node { .. })
             )
         };
-        let copy = match self.reached_copy(&operand, value) {
+        // SAFETY: as above.
+        let copy = match unsafe {
+            crate::identities::dyad_place::reached_copy(self.rt.store, types, value)
+        }? {
             Some(copy) => Some(copy),
             None if on_tape() => {
                 Some(crate::identities::dyad_place::build_copy(self.rt.store, types, value))

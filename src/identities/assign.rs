@@ -170,14 +170,9 @@ fn write_into(
     p.check_write(place)?;
     p.write_waits(place)?;
     let target = place.value(types);
-    let cell = p.parse_expression_cell()?;
-    let as_value = cell.as_value;
-    // SAFETY: `target` is the reduced dyad of the cell to the left, `cell` the right side just
-    // parsed.
-    let value = unsafe {
-        let into = super::read::output_type(types, target);
-        p.reached_into(into, &cell, cell.value(types))
-    };
+    let value = p.parse_expression_cell()?;
+    let as_value = value.as_value;
+    let value = value.value(types);
     // A right side that ends in a line held for the run gives a `dyad`, as a landing does.
     // SAFETY: `value` is a reduced dyad just parsed.
     unsafe { super::waiting::lands_in(types, value, types.dyad_) };

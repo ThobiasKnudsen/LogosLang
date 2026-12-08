@@ -428,12 +428,17 @@ impl Binding {
 }
 
 /// A binding read as a value yields what the dyad it names yields, and a binding laid out
-/// in a frame is the storage itself, so it stands; anything else passes unchanged. `:` is
-/// the one read that does not hop.
+/// in a frame is the storage itself, so it stands; a node a path reached is that node
+/// (›Reading a path runs nothing‹ [[R273]]); anything else passes unchanged. `:` is the one
+/// read that does not hop.
 ///
 /// # Safety
 /// `p` must be null or a valid dyad from the store.
 pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
+    use super::dyad_place::path_reached;
+    if let Some(node) = path_reached(types, p) {
+        return through(types, node);
+    }
     if p.is_null() || dyad::ty(p) != types.binding_ {
         return p;
     }
@@ -441,8 +446,27 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
     if b.storage(types).is_some() {
         p
     } else {
-        b.dyad
+        path_reached(types, b.dyad).unwrap_or(b.dyad)
     }
+}
+
+/// The `:=` line that declares `name`, where no `=` writes the name, so what it holds is known
+/// before the program runs; `None` for any other dyad.
+///
+/// # Safety
+/// `name` must be null or a dyad from the store.
+pub(crate) unsafe fn declaring_line(types: &Core, name: DyadPtr) -> Option<DyadPtr> {
+    if name.is_null()
+        || dyad::ty(name) != types.binding_
+        || super::gate::name_has(types, name, types.mut_)
+    {
+        return None;
+    }
+    let start = Binding::read(name).start;
+    let own = !start.is_null()
+        && dyad::ty(start) == types.declare_
+        && super::declare::binding_of(start) == name;
+    own.then_some(start)
 }
 
 /// Whether `p` is a name whose line gives its type when it runs, so a write into it converts

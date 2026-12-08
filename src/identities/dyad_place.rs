@@ -46,6 +46,9 @@ pub struct DyadPlaceIds {
     /// gives, as a `dyad`.
     pub copy: DyadPtr,
     pub copy_leaf: DyadPtr,
+    /// `[node]`: the node a path reached, standing where the path is written; every read sees
+    /// through it to `node`, and a `dyad ?` place takes a copy of `node` ([`land`]).
+    pub reached: DyadPtr,
 }
 
 /// No spelling: the landing in a `dyad ?` place builds the new node, a read of a `dyad` value
@@ -92,7 +95,74 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
     let copy = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(copy, lower_copy);
     let copy_leaf = callable::mint_native(cx.store, cs.callable, run_copy, cs.seed_native);
-    DyadPlaceIds { new_node, new_node_leaf, read, read_leaf, reach, reach_leaf, copy, copy_leaf }
+    let record =
+        meta::operand_record(cx, meta::TUPLE_TAG, meta::prec::INERT, Assoc::Left, &["node"]);
+    let reached = cx.store.alloc_head(cx.type_, record);
+    DyadPlaceIds {
+        new_node,
+        new_node_leaf,
+        read,
+        read_leaf,
+        reach,
+        reach_leaf,
+        copy,
+        copy_leaf,
+        reached,
+    }
+}
+
+/// `node`, a node a path reached, as it stands where the path is written (›Reading a path runs
+/// nothing‹ [[R273]]).
+pub(crate) fn build_reached(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
+    store.alloc_words(types.dyad_place.reached, &[node])
+}
+
+/// The node a path reached that `p` stands for, where `p` is [`build_reached`]'s; `None` for any
+/// other dyad.
+///
+/// # Safety
+/// `p` must be null or a valid dyad from the store.
+pub(crate) unsafe fn path_reached(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
+    (!p.is_null() && dyad::ty(p) == types.dyad_place.reached)
+        .then(|| *(dyad::value(p) as *const DyadPtr))
+}
+
+/// The node `value` stands for as a node: one a path reached, or the one a name nothing writes
+/// was bound to by its `:=` ([`super::declare::bound_node`]); `None` for any other value.
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+pub(crate) unsafe fn node_stood_for(types: &Core, value: DyadPtr) -> Option<DyadPtr> {
+    let value = super::gate::value_parts(value).map_or(value, |(value, _)| value);
+    if let Some(node) = path_reached(types, value) {
+        return Some(node);
+    }
+    let start = super::binding::declaring_line(types, value)?;
+    super::declare::bound_node(types, start)
+}
+
+/// A new copy of the node `value` stands for as a node ([`node_stood_for`]), as `dyad (x)` holds
+/// it, each time the line runs: what a `dyad ?` place takes of it (›Reading a path runs nothing‹
+/// [[R273]]); a name of a place is copied as `dyad (x)` copies it, a new node of its type holding
+/// its value. `None` for any other value.
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+pub(crate) unsafe fn reached_copy(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+) -> Result<Option<DyadPtr>, ParseError> {
+    let Some(node) = node_stood_for(types, value) else {
+        return Ok(None);
+    };
+    // `through` stops only at a name laid out in a frame.
+    if dyad::ty(types.through(node)) == types.binding_ {
+        let ty = super::read::value_type(types, node)?;
+        return build_of_type(store, types, ty, node).map(Some);
+    }
+    let view = store.alloc_head(types.dyad_, node.cast());
+    Ok(Some(build_copy(store, types, view)))
 }
 
 /// Who ends what a `dyad ?` place takes (›Holding is decided at the binding site, parameters
@@ -120,19 +190,11 @@ pub(crate) enum Holder {
 /// # Safety
 /// `ty` must be null or a valid dyad from the store.
 pub(crate) unsafe fn takes_the_node(types: &Core, ty: DyadPtr, holder: Holder) -> bool {
-    holder == Holder::Nobody && is_dyad_place(types, ty)
+    holder == Holder::Nobody && super::read::type_under(types, ty) == Some(types.dyad_)
 }
 
-/// Whether a place of `ty` is a `dyad ?` place, which takes a node of any type (›A `dyad ?`
-/// place is transparent: a placeholder for a new node of any type‹ [[R293]]).
-///
-/// # Safety
-/// `ty` must be null or a valid dyad from the store.
-pub(crate) unsafe fn is_dyad_place(types: &Core, ty: DyadPtr) -> bool {
-    super::read::type_under(types, ty) == Some(types.dyad_)
-}
-
-/// `value` landed in a `dyad ?` place: any node the store holds as it is; where `holder` ends
+/// `value` landed in a `dyad ?` place: a node a path reached, or a name bound to one, as a new
+/// copy of it ([`reached_copy`]); any other node the store holds as it is; where `holder` ends
 /// what the place takes, a value whose type moves whole in a new node of that type, one a name
 /// holds borrowed there by a call or copied by an owner, and what another `dyad ?` place holds
 /// borrowed by a call or copied by an owner, unless it moves out of where it was made.
@@ -145,6 +207,9 @@ pub(crate) unsafe fn land(
     value: DyadPtr,
     holder: Holder,
 ) -> Result<DyadPtr, ParseError> {
+    if let Some(copy) = reached_copy(store, types, value)? {
+        return Ok(copy);
+    }
     if types.is_hole(types.through(value)) {
         return Ok(value);
     }

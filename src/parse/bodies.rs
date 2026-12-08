@@ -2541,7 +2541,6 @@ impl<'a> Parser<'a> {
             };
             if !prose {
                 self.check_line_runs(&mut line, held)?;
-                self.land_argument(&mut line);
             }
             // SAFETY: `line` is the line `next_cell` just returned.
             unsafe { self.close_line(line.value(self.types)) };

@@ -220,14 +220,12 @@ impl Cell {
     }
 
     /// The node the cell's expression stands for, as `.` and `:` read it: a bracket written here
-    /// stands for what its value is read from, any other cell for its node (›Reading a path runs
-    /// nothing‹ [[R273]]).
+    /// stands for what its value is read from, a path for the node it reached, any other cell for
+    /// its node (›Reading a path runs nothing‹ [[R273]]).
     pub fn read_node(&self, types: &Core) -> DyadPtr {
-        if self.is_bracket() {
-            self.value(types)
-        } else {
-            self.dyad
-        }
+        let node = if self.is_bracket() { self.value(types) } else { self.dyad };
+        // SAFETY: a cell's dyad is null or a dyad from the store.
+        unsafe { crate::identities::dyad_place::path_reached(types, node) }.unwrap_or(node)
     }
 
     /// The value's binding read through to its dyad, or a node itself.
