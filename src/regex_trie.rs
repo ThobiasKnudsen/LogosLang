@@ -7,6 +7,7 @@
 //! Values are binding dyads the store owns; resolution policy is the parser's.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use regex_automata::meta::{self, Regex};
 use regex_automata::util::syntax;
@@ -31,27 +32,137 @@ pub enum RegexTrieError {
     BadPattern(String),
 }
 
+/// How many scopes a spelling scans for one before it keeps an index of them.
+const SCAN: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    /// How many scopes the lookups on this thread asked a spelling for, and bindings they got.
+    pub(crate) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One scope's `bindings` asked for, counted in [`WALKED`] under test.
+fn walked(bindings: &[DyadPtr]) {
+    #[cfg(test)]
+    WALKED.with(|n| n.set(n.get() + 1 + bindings.len()));
+    #[cfg(not(test))]
+    let _ = bindings;
+}
+
 /// A spelling whose path ends at a node, under the key it was inserted with;
 /// every alternation path of one `insert` holds the same binding pointers.
 #[derive(Debug)]
 struct Spelling {
     key: String,
-    bindings: Vec<DyadPtr>,
+    /// Each scope that declares the spelling, with the bindings it declared in the order entered:
+    /// a lookup asks the scopes open where it reads, never every scope that ever declared it
+    /// (›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]).
+    scopes: Vec<(DyadPtr, Vec<DyadPtr>)>,
+    /// Where each scope of `scopes` stands in it; empty while they are few enough to scan.
+    at: HashMap<DyadPtr, usize>,
 }
 
-/// One spelling's match. `bindings` is its full candidate list, one per
-/// declaring scope; the parser picks the one live in the open scopes.
+impl Spelling {
+    fn new(key: String, scopes: Vec<(DyadPtr, Vec<DyadPtr>)>) -> Self {
+        let mut spelling = Spelling { key, scopes, at: HashMap::new() };
+        spelling.index();
+        spelling
+    }
+
+    fn index(&mut self) {
+        if self.at.is_empty() && self.scopes.len() > SCAN {
+            self.at = self.scopes.iter().enumerate().map(|(i, &(scope, _))| (scope, i)).collect();
+        }
+    }
+
+    fn find(&self, scope: DyadPtr) -> Option<usize> {
+        if self.at.is_empty() {
+            self.scopes.iter().position(|&(s, _)| s == scope)
+        } else {
+            self.at.get(&scope).copied()
+        }
+    }
+
+    fn in_scope(&self, scope: DyadPtr) -> &[DyadPtr] {
+        let bindings = self.find(scope).map_or(&[][..], |i| &self.scopes[i].1);
+        walked(bindings);
+        bindings
+    }
+
+    fn push(&mut self, scope: DyadPtr, binding: DyadPtr) {
+        match self.find(scope) {
+            Some(i) => self.scopes[i].1.push(binding),
+            None => {
+                if !self.at.is_empty() {
+                    self.at.insert(scope, self.scopes.len());
+                }
+                self.scopes.push((scope, vec![binding]));
+                self.index();
+            }
+        }
+    }
+
+    /// `binding` taken out of `scope`'s bindings; true once the spelling holds none.
+    fn remove(&mut self, scope: DyadPtr, binding: DyadPtr) -> bool {
+        if let Some(i) = self.find(scope) {
+            let bindings = &mut self.scopes[i].1;
+            bindings.retain(|&r| r != binding);
+            if bindings.is_empty() {
+                self.scopes.swap_remove(i);
+                if !self.at.is_empty() {
+                    self.at.remove(&scope);
+                    if let Some(&(moved, _)) = self.scopes.get(i) {
+                        self.at.insert(moved, i);
+                    }
+                }
+            }
+        }
+        self.scopes.is_empty()
+    }
+}
+
+/// One spelling's bindings, by the scope that declares each.
+#[derive(Debug, Clone, Copy)]
+pub struct Declarations<'a>(&'a Spelling);
+
+impl<'a> Declarations<'a> {
+    /// The bindings `scope` declares, in the order entered.
+    pub fn in_scope(self, scope: DyadPtr) -> &'a [DyadPtr] {
+        self.0.in_scope(scope)
+    }
+
+    /// How many scopes declare the spelling.
+    pub fn scope_count(self) -> usize {
+        self.0.scopes.len()
+    }
+
+    /// Each scope that declares the spelling, with the bindings it declared, in no set order.
+    pub fn by_scope(self) -> impl Iterator<Item = (DyadPtr, &'a [DyadPtr])> {
+        self.0.scopes.iter().map(|(scope, bindings)| {
+            walked(bindings);
+            (*scope, &bindings[..])
+        })
+    }
+
+    /// Every binding, scope by scope.
+    #[cfg(test)]
+    pub fn all(self) -> Vec<DyadPtr> {
+        self.0.scopes.iter().flat_map(|(_, bindings)| bindings.iter().copied()).collect()
+    }
+}
+
+/// One spelling's match: the parser picks among its bindings the one the open scopes hold.
 #[derive(Debug)]
 pub struct MatchResult<'a> {
     /// Bytes consumed from the start of the input.
     pub matched: usize,
     pub regex_key: &'a str,
-    pub bindings: &'a [DyadPtr],
+    pub bindings: Declarations<'a>,
 }
 
 impl<'a> MatchResult<'a> {
     fn of(matched: usize, spelling: &'a Spelling) -> Self {
-        MatchResult { matched, regex_key: &spelling.key, bindings: &spelling.bindings }
+        MatchResult { matched, regex_key: &spelling.key, bindings: Declarations(spelling) }
     }
 }
 
@@ -127,9 +238,9 @@ impl Carry for RegexTrie {
         set.carry(out);
         children.carry(out);
         out.usize(spellings.len());
-        for Spelling { key, bindings } in spellings {
+        for Spelling { key, scopes, at: _ } in spellings {
             key.carry(out);
-            bindings.carry(out);
+            scopes.carry(out);
         }
         out.usize(regexes.len());
         for RegexEntry { node, pattern, matcher: _ } in regexes {
@@ -148,7 +259,7 @@ impl Carry for RegexTrie {
         let spellings = (0..n)
             .map(|_| {
                 let key = Carry::uncarry(inp);
-                Spelling { key, bindings: Carry::uncarry(inp) }
+                Spelling::new(key, Carry::uncarry(inp))
             })
             .collect();
         let n = inp.usize();
@@ -276,65 +387,44 @@ impl RegexTrie {
         Some(current)
     }
 
-    /// Every binding declared in `scope`, wherever its key lies in the index.
-    pub fn bindings_in(&self, scope: DyadPtr) -> Vec<DyadPtr> {
-        let mut out = Vec::new();
-        self.collect_in(scope, &mut out);
-        out
-    }
-
-    fn collect_in(&self, scope: DyadPtr, out: &mut Vec<DyadPtr>) {
-        for spelling in &self.spellings {
-            // SAFETY: every pointer the trie stores is a binding dyad from the store.
-            out.extend(
-                spelling.bindings.iter().filter(|&&b| unsafe { Binding::read(b).scope } == scope),
-            );
-        }
-        for child in self.children.iter().flatten() {
-            child.collect_in(scope, out);
-        }
-        for entry in &self.regexes {
-            entry.node.collect_in(scope, out);
-        }
-    }
-
     /// The bindings under exactly `key` as inserted: a declaration-time question,
     /// unlike [`get`](Self::get), which asks what a text lexes as.
-    pub fn bindings_for_key(&self, key: &str) -> Option<&[DyadPtr]> {
+    pub fn bindings_for_key(&self, key: &str) -> Option<Declarations<'_>> {
         let path = regex_splitting(key).into_iter().next()?;
         let node = self.locate(&path).filter(|n| n.check_eow())?;
-        Some(&node.spelling(key)?.bindings)
+        node.spelling(key).map(Declarations)
     }
 
-    /// Appends: a spelling carries one binding per scope it is declared in. The
+    /// Appends `binding` to the ones `scope` declares, the scope its record names. The
     /// no-shadowing rule is the parser's; the trie only stores.
-    pub fn insert(&mut self, key: &str, binding: DyadPtr) {
+    pub fn insert(&mut self, key: &str, scope: DyadPtr, binding: DyadPtr) {
         debug_assert!(!key.is_empty());
-
         if is_pure_literal(key) {
-            return self.insert_literal_fast(key, binding);
+            return self.insert_literal_fast(key, scope, binding);
         }
 
         for path in &regex_splitting(key) {
             let leaf = Self::walk_create(self, path);
             leaf.ensure_eow();
-            leaf.push_binding(key, binding);
+            leaf.push_binding(key, scope, binding);
         }
     }
 
-    fn insert_literal_fast(&mut self, s: &str, binding: DyadPtr) {
+    fn insert_literal_fast(&mut self, s: &str, scope: DyadPtr, binding: DyadPtr) {
         let mut current = self;
         for &c in s.as_bytes() {
             current = current.lit_child_or_create(c);
         }
         current.ensure_eow();
-        current.push_binding(s, binding);
+        current.push_binding(s, scope, binding);
     }
 
-    fn push_binding(&mut self, key: &str, binding: DyadPtr) {
+    fn push_binding(&mut self, key: &str, scope: DyadPtr, binding: DyadPtr) {
         match self.spellings.iter_mut().find(|s| s.key == key) {
-            Some(s) => s.bindings.push(binding),
-            None => self.spellings.push(Spelling { key: key.to_string(), bindings: vec![binding] }),
+            Some(s) => s.push(scope, binding),
+            None => {
+                self.spellings.push(Spelling::new(key.to_string(), vec![(scope, vec![binding])]))
+            }
         }
     }
 
@@ -415,7 +505,7 @@ impl RegexTrie {
                 .locate(path)
                 .filter(|n| n.check_eow())
                 .and_then(|n| n.spelling(regex_key))
-                .and_then(|s| s.bindings.iter().copied().find(|&r| is_live_in(r, scope)));
+                .and_then(|s| s.in_scope(scope).iter().copied().find(|&r| is_live(r)));
             match (live, held) {
                 (Some(r), None) => held = Some(r),
                 (Some(r), Some(h)) if r == h => {}
@@ -426,7 +516,7 @@ impl RegexTrie {
 
         for path in &paths {
             let steps = flatten(path);
-            Self::prune_remove(self, &steps, 0, regex_key, binding);
+            Self::prune_remove(self, &steps, 0, regex_key, scope, binding);
         }
 
         // SAFETY: every stored pointer is a binding dyad.
@@ -439,12 +529,12 @@ impl RegexTrie {
         steps: &[Step],
         i: usize,
         key: &str,
+        scope: DyadPtr,
         binding: DyadPtr,
     ) -> bool {
         if i == steps.len() {
             if let Some(at) = node.spellings.iter().position(|s| s.key == key) {
-                node.spellings[at].bindings.retain(|&r| r != binding);
-                if node.spellings[at].bindings.is_empty() {
+                if node.spellings[at].remove(scope, binding) {
                     node.spellings.remove(at);
                 }
             }
@@ -465,7 +555,7 @@ impl RegexTrie {
                     return false;
                 }
                 let child_empty = match &mut node.children[idx as usize] {
-                    Some(child) => Self::prune_remove(child, steps, i + 1, key, binding),
+                    Some(child) => Self::prune_remove(child, steps, i + 1, key, scope, binding),
                     None => return false,
                 };
                 if child_empty {
@@ -475,8 +565,8 @@ impl RegexTrie {
             }
             Step::Regex(p) => match node.regexes.iter().position(|e| &e.pattern == p) {
                 Some(ri) => {
-                    let child_empty =
-                        Self::prune_remove(&mut node.regexes[ri].node, steps, i + 1, key, binding);
+                    let child = &mut node.regexes[ri].node;
+                    let child_empty = Self::prune_remove(child, steps, i + 1, key, scope, binding);
                     if child_empty {
                         node.regexes.remove(ri);
                     }
@@ -597,10 +687,9 @@ enum Step {
     Regex(String),
 }
 
-fn is_live_in(binding: DyadPtr, scope: DyadPtr) -> bool {
+fn is_live(binding: DyadPtr) -> bool {
     // SAFETY: every pointer the trie stores is a binding dyad from the store.
-    let fields = unsafe { Binding::read(binding) };
-    fields.scope == scope && !fields.is_dead()
+    !unsafe { Binding::read(binding) }.is_dead()
 }
 
 fn flatten(path: &[Segment]) -> Vec<Step> {
@@ -640,26 +729,31 @@ mod tests {
         unsafe { Binding::read(binding) }
     }
 
+    /// `binding` inserted under `key` in the scope its record names.
+    fn insert(t: &mut RegexTrie, key: &str, binding: DyadPtr) {
+        t.insert(key, f(binding).scope, binding);
+    }
+
     #[test]
     fn literal_longest_match() {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (colon, colon_eq, eq, plus) = (dummy(1), dummy(2), dummy(3), dummy(4));
-        t.insert(":", rec(colon, root));
-        t.insert(":=", rec(colon_eq, root));
-        t.insert("=", rec(eq, root));
-        t.insert(r"\+", rec(plus, root));
+        insert(&mut t, ":", rec(colon, root));
+        insert(&mut t, ":=", rec(colon_eq, root));
+        insert(&mut t, "=", rec(eq, root));
+        insert(&mut t, r"\+", rec(plus, root));
 
         let m = t.get(":=").unwrap();
         assert_eq!(m.matched, 2);
         assert_eq!(m.regex_key, ":=");
-        assert_eq!(f(m.bindings[0]).dyad, colon_eq);
+        assert_eq!(f(m.bindings.all()[0]).dyad, colon_eq);
 
         let m = t.get(":x").unwrap();
         assert_eq!(m.matched, 1);
-        assert_eq!(f(m.bindings[0]).dyad, colon);
+        assert_eq!(f(m.bindings.all()[0]).dyad, colon);
 
-        assert_eq!(f(t.get("=").unwrap().bindings[0]).dyad, eq);
+        assert_eq!(f(t.get("=").unwrap().bindings.all()[0]).dyad, eq);
     }
 
     #[test]
@@ -667,10 +761,10 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let num = dummy(1);
-        t.insert("[0-9]+", rec(num, root));
+        insert(&mut t, "[0-9]+", rec(num, root));
         let m = t.get("123abc").unwrap();
         assert_eq!(m.matched, 3);
-        assert_eq!(f(m.bindings[0]).dyad, num);
+        assert_eq!(f(m.bindings.all()[0]).dyad, num);
     }
 
     #[test]
@@ -678,18 +772,18 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (kw, ident) = (dummy(1), dummy(2));
-        t.insert("if", rec(kw, root));
-        t.insert("[a-z]+", rec(ident, root));
+        insert(&mut t, "if", rec(kw, root));
+        insert(&mut t, "[a-z]+", rec(ident, root));
 
-        assert_eq!(f(t.get("if").unwrap().bindings[0]).dyad, kw);
-        assert_eq!(f(t.get("foo").unwrap().bindings[0]).dyad, ident);
+        assert_eq!(f(t.get("if").unwrap().bindings.all()[0]).dyad, kw);
+        assert_eq!(f(t.get("foo").unwrap().bindings.all()[0]).dyad, ident);
     }
 
     #[test]
     fn unknown_input_is_not_found() {
         let root = dummy(100);
         let mut t = RegexTrie::new();
-        t.insert("foo", rec(dummy(1), root));
+        insert(&mut t, "foo", rec(dummy(1), root));
         assert!(matches!(t.get("bar"), Err(RegexTrieError::NodeNotFound)));
     }
 
@@ -698,12 +792,12 @@ mod tests {
         let (outer, inner) = (dummy(100), dummy(101));
         let mut t = RegexTrie::new();
         let (id_outer, id_inner) = (dummy(1), dummy(2));
-        t.insert("x", rec(id_outer, outer));
-        t.insert("x", rec(id_inner, inner));
+        insert(&mut t, "x", rec(id_outer, outer));
+        insert(&mut t, "x", rec(id_inner, inner));
 
         let m = t.get("x").unwrap();
-        assert_eq!(m.bindings.len(), 2);
-        let ids: Vec<_> = m.bindings.iter().map(|&c| f(c).dyad).collect();
+        assert_eq!(m.bindings.all().len(), 2);
+        let ids: Vec<_> = m.bindings.all().into_iter().map(|c| f(c).dyad).collect();
         assert!(ids.contains(&id_outer) && ids.contains(&id_inner));
     }
 
@@ -712,13 +806,13 @@ mod tests {
         // Declarations extend the lexer mid-parse.
         let root = dummy(100);
         let mut t = RegexTrie::new();
-        t.insert("=", rec(dummy(1), root));
+        insert(&mut t, "=", rec(dummy(1), root));
         assert!(t.get("widget").is_err());
         let widget = dummy(42);
-        t.insert("widget", rec(widget, root));
+        insert(&mut t, "widget", rec(widget, root));
         let m = t.get("widget = 1").unwrap();
         assert_eq!(m.matched, 6);
-        assert_eq!(f(m.bindings[0]).dyad, widget);
+        assert_eq!(f(m.bindings.all()[0]).dyad, widget);
     }
 
     #[test]
@@ -726,10 +820,10 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let d = dummy(7);
-        t.insert("ab|cd", rec(d, root));
+        insert(&mut t, "ab|cd", rec(d, root));
         assert_eq!(t.get("ab").unwrap().matched, 2);
-        assert_eq!(f(t.get("ab").unwrap().bindings[0]).dyad, d);
-        assert_eq!(f(t.get("cd").unwrap().bindings[0]).dyad, d);
+        assert_eq!(f(t.get("ab").unwrap().bindings.all()[0]).dyad, d);
+        assert_eq!(f(t.get("cd").unwrap().bindings.all()[0]).dyad, d);
 
         assert_eq!(t.remove("ab|cd", root).unwrap(), d);
         assert!(t.get("ab").is_err());
@@ -741,13 +835,13 @@ mod tests {
         let (outer, inner) = (dummy(100), dummy(101));
         let mut t = RegexTrie::new();
         let (id_outer, id_inner) = (dummy(1), dummy(2));
-        t.insert("x", rec(id_outer, outer));
-        t.insert("x", rec(id_inner, inner));
+        insert(&mut t, "x", rec(id_outer, outer));
+        insert(&mut t, "x", rec(id_inner, inner));
 
         assert_eq!(t.remove("x", inner).unwrap(), id_inner);
         let m = t.get("x").unwrap();
-        assert_eq!(m.bindings.len(), 1);
-        assert_eq!(f(m.bindings[0]).dyad, id_outer);
+        assert_eq!(m.bindings.all().len(), 1);
+        assert_eq!(f(m.bindings.all()[0]).dyad, id_outer);
     }
 
     #[test]
@@ -755,12 +849,12 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (d, ender) = (dummy(7), dummy(8));
-        t.insert("ab|cd", rec(d, root));
-        let via_ab = t.get("ab").unwrap().bindings[0];
-        let via_cd = t.get("cd").unwrap().bindings[0];
+        insert(&mut t, "ab|cd", rec(d, root));
+        let via_ab = t.get("ab").unwrap().bindings.all()[0];
+        let via_cd = t.get("cd").unwrap().bindings.all()[0];
         assert_eq!(via_ab, via_cd, "one binding dyad, two paths");
         unsafe { Binding::set_end(via_ab, ender) };
-        assert_eq!(f(t.get("cd").unwrap().bindings[0]).end, ender);
+        assert_eq!(f(t.get("cd").unwrap().bindings.all()[0]).end, ender);
     }
 
     #[test]
@@ -770,16 +864,16 @@ mod tests {
         let mut t = RegexTrie::new();
         let (old, new, ender) = (dummy(1), dummy(2), dummy(9));
         let old_rec = rec(old, root);
-        t.insert("x", old_rec);
+        insert(&mut t, "x", old_rec);
         unsafe { Binding::set_end(old_rec, ender) };
-        t.insert("x", rec(new, root));
-        assert_eq!(t.get("x").unwrap().bindings.len(), 2);
+        insert(&mut t, "x", rec(new, root));
+        assert_eq!(t.get("x").unwrap().bindings.all().len(), 2);
 
         assert_eq!(t.remove("x", root).unwrap(), new);
         let m = t.get("x").unwrap();
-        assert_eq!(m.bindings.len(), 1);
-        assert_eq!(f(m.bindings[0]).dyad, old);
-        assert!(f(m.bindings[0]).is_dead());
+        assert_eq!(m.bindings.all().len(), 1);
+        assert_eq!(f(m.bindings.all()[0]).dyad, old);
+        assert!(f(m.bindings.all()[0]).is_dead());
         assert_eq!(t.remove("x", root), Err(RegexTrieError::NodeNotFound));
     }
 
@@ -788,11 +882,11 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (foo, foobar) = (dummy(1), dummy(2));
-        t.insert("foo", rec(foo, root));
-        t.insert("foobar", rec(foobar, root));
+        insert(&mut t, "foo", rec(foo, root));
+        insert(&mut t, "foobar", rec(foobar, root));
         assert_eq!(t.remove("foo", root).unwrap(), foo);
         assert!(t.get("foo").is_err());
-        assert_eq!(f(t.get("foobar").unwrap().bindings[0]).dyad, foobar);
+        assert_eq!(f(t.get("foobar").unwrap().bindings.all()[0]).dyad, foobar);
     }
 
     #[test]
@@ -800,7 +894,7 @@ mod tests {
         let root = dummy(100);
         let other = dummy(101);
         let mut t = RegexTrie::new();
-        t.insert("foo", rec(dummy(1), root));
+        insert(&mut t, "foo", rec(dummy(1), root));
         assert_eq!(t.remove("bar", root), Err(RegexTrieError::NodeNotFound));
         assert_eq!(t.remove("foo", other), Err(RegexTrieError::NodeNotFound));
     }
@@ -810,16 +904,16 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (lit_a, ident) = (dummy(1), dummy(2));
-        t.insert("a", rec(lit_a, root));
-        t.insert("[a-z]+", rec(ident, root));
+        insert(&mut t, "a", rec(lit_a, root));
+        insert(&mut t, "[a-z]+", rec(ident, root));
 
         let mut ms = t.get_all_matches("abc").unwrap();
         ms.sort_by_key(|m| m.matched);
         assert_eq!(ms.len(), 2);
         assert_eq!(ms[0].matched, 1);
-        assert_eq!(f(ms[0].bindings[0]).dyad, lit_a);
+        assert_eq!(f(ms[0].bindings.all()[0]).dyad, lit_a);
         assert_eq!(ms[1].matched, 3);
-        assert_eq!(f(ms[1].bindings[0]).dyad, ident);
+        assert_eq!(f(ms[1].bindings.all()[0]).dyad, ident);
     }
 
     #[test]
@@ -828,15 +922,15 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (kw, ident) = (dummy(1), dummy(2));
-        t.insert("if", rec(kw, root));
-        t.insert("[a-z]+", rec(ident, root));
+        insert(&mut t, "if", rec(kw, root));
+        insert(&mut t, "[a-z]+", rec(ident, root));
 
         let m = t.get("if").unwrap();
         assert_eq!(m.matched, 2);
-        assert_eq!(f(m.bindings[0]).dyad, kw);
+        assert_eq!(f(m.bindings.all()[0]).dyad, kw);
         let m = t.get("iffy").unwrap();
         assert_eq!(m.matched, 4);
-        assert_eq!(f(m.bindings[0]).dyad, ident);
+        assert_eq!(f(m.bindings.all()[0]).dyad, ident);
     }
 
     #[test]
@@ -844,11 +938,11 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (short, long) = (dummy(1), dummy(2));
-        t.insert("[a-z]", rec(short, root));
-        t.insert("[a-z]+", rec(long, root));
+        insert(&mut t, "[a-z]", rec(short, root));
+        insert(&mut t, "[a-z]+", rec(long, root));
         let m = t.get("abc").unwrap();
         assert_eq!(m.matched, 3);
-        assert_eq!(f(m.bindings[0]).dyad, long);
+        assert_eq!(f(m.bindings.all()[0]).dyad, long);
     }
 
     #[test]
@@ -856,18 +950,18 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (ing, tens) = (dummy(1), dummy(2));
-        t.insert("[a-z]+ing", rec(ing, root));
-        t.insert("[0-9]+0", rec(tens, root));
+        insert(&mut t, "[a-z]+ing", rec(ing, root));
+        insert(&mut t, "[0-9]+0", rec(tens, root));
 
         let m = t.get("running").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (7, ing));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (7, ing));
         let m = t.get("ring").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (4, ing));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (4, ing));
         assert!(matches!(t.get("ing"), Err(RegexTrieError::NodeNotFound)));
         let m = t.get("100").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, tens));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, tens));
 
-        assert_eq!(t.bindings_for_key("[a-z]+ing").map(<[_]>::len), Some(1));
+        assert_eq!(t.bindings_for_key("[a-z]+ing").map(|d| d.all().len()), Some(1));
         assert_eq!(t.remove("[a-z]+ing", root).unwrap(), ing);
         assert!(t.get("running").is_err());
     }
@@ -877,18 +971,18 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (a_b, xy, alnum) = (dummy(1), dummy(2), dummy(3));
-        t.insert("a[0-9]+b", rec(a_b, root));
-        t.insert("x+y", rec(xy, root));
-        t.insert("[a-z]+[0-9]", rec(alnum, root));
+        insert(&mut t, "a[0-9]+b", rec(a_b, root));
+        insert(&mut t, "x+y", rec(xy, root));
+        insert(&mut t, "[a-z]+[0-9]", rec(alnum, root));
 
         let m = t.get("a12b").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (4, a_b));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (4, a_b));
         let m = t.get("xxy").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, xy));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, xy));
         let m = t.get("ab1").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, alnum));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, alnum));
         let m = t.get("a12c").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (2, alnum));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (2, alnum));
     }
 
     #[test]
@@ -896,17 +990,17 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (abc, kx) = (dummy(1), dummy(2));
-        t.insert("a*(ab)?c", rec(abc, root));
-        t.insert("[0-9]+(?:[0-9]k)?x", rec(kx, root));
+        insert(&mut t, "a*(ab)?c", rec(abc, root));
+        insert(&mut t, "[0-9]+(?:[0-9]k)?x", rec(kx, root));
 
         let m = t.get("aabc").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (4, abc));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (4, abc));
         let m = t.get("ac").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (2, abc));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (2, abc));
         let m = t.get("12kx").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (4, kx));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (4, kx));
         let m = t.get("12x").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, kx));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, kx));
         assert!(matches!(t.get("1kx"), Err(RegexTrieError::NodeNotFound)));
     }
 
@@ -915,18 +1009,18 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (bound, inside, wide, dash) = (dummy(1), dummy(2), dummy(3), dummy(4));
-        t.insert("q\\b[0-9]+", rec(bound, root));
-        t.insert("r\\B[0-9]+", rec(inside, root));
-        t.insert("ü\\B[0-9]+", rec(wide, root));
-        t.insert("s-\\b[0-9]+", rec(dash, root));
+        insert(&mut t, "q\\b[0-9]+", rec(bound, root));
+        insert(&mut t, "r\\B[0-9]+", rec(inside, root));
+        insert(&mut t, "ü\\B[0-9]+", rec(wide, root));
+        insert(&mut t, "s-\\b[0-9]+", rec(dash, root));
 
         assert!(matches!(t.get("q1"), Err(RegexTrieError::NodeNotFound)));
         let m = t.get("r1").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (2, inside));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (2, inside));
         let m = t.get("ü1").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, wide));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, wide));
         let m = t.get("s-1").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, dash));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, dash));
     }
 
     #[test]
@@ -934,19 +1028,19 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (start, word, end, never) = (dummy(1), dummy(2), dummy(3), dummy(4));
-        t.insert("^ab", rec(start, root));
-        t.insert("\\bfoo", rec(word, root));
-        t.insert("bar\\b", rec(end, root));
-        t.insert("c\\bd", rec(never, root));
+        insert(&mut t, "^ab", rec(start, root));
+        insert(&mut t, "\\bfoo", rec(word, root));
+        insert(&mut t, "bar\\b", rec(end, root));
+        insert(&mut t, "c\\bd", rec(never, root));
 
         let m = t.get("ab").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (2, start));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (2, start));
         let m = t.get("foo").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, word));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, word));
         let m = t.get("bar").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, end));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, end));
         let m = t.get("bar+").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, end));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, end));
         assert!(matches!(t.get("barn"), Err(RegexTrieError::NodeNotFound)));
         assert!(matches!(t.get("cd"), Err(RegexTrieError::NodeNotFound)));
     }
@@ -956,17 +1050,17 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (digits_x, tail) = (dummy(1), dummy(2));
-        t.insert("(?:[0-9]*)x", rec(digits_x, root));
-        t.insert("cd(?:y*)", rec(tail, root));
+        insert(&mut t, "(?:[0-9]*)x", rec(digits_x, root));
+        insert(&mut t, "cd(?:y*)", rec(tail, root));
 
         let m = t.get("x").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (1, digits_x));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (1, digits_x));
         let m = t.get("12x").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (3, digits_x));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (3, digits_x));
         let m = t.get("cd").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (2, tail));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (2, tail));
         let m = t.get("cdyy").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (4, tail));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (4, tail));
     }
 
     #[test]
@@ -974,10 +1068,10 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let digits = dummy(1);
-        t.insert("[0-9]*", rec(digits, root));
+        insert(&mut t, "[0-9]*", rec(digits, root));
 
         let m = t.get("12").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (2, digits));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (2, digits));
         assert!(matches!(t.get("x"), Err(RegexTrieError::NodeNotFound)));
         assert!(t.get_all_matches("x").unwrap().is_empty());
         let ends: Vec<usize> = t.get_all_matches("12").unwrap().iter().map(|m| m.matched).collect();
@@ -992,7 +1086,7 @@ mod tests {
         // Lookaround is unsupported by the `regex` crate.
         let root = dummy(100);
         let mut t = RegexTrie::new();
-        t.insert("(?=foo)", rec(dummy(1), root));
+        insert(&mut t, "(?=foo)", rec(dummy(1), root));
         match t.get("foobar") {
             Err(RegexTrieError::BadPattern(_)) => {}
             other => panic!("expected BadPattern, got {other:?}"),
@@ -1001,16 +1095,41 @@ mod tests {
 
     #[test]
     fn records_for_key_answers_by_the_key_as_inserted() {
+        let (root, inner) = (dummy(100), dummy(101));
         let mut t = RegexTrie::new();
-        let d = |n: usize| n as DyadPtr;
-        t.insert("ab", d(1));
-        t.insert("a[0-9]", d(2));
-        t.insert("a[0-9]", d(3));
-        assert_eq!(t.bindings_for_key("ab"), Some(&[d(1)][..]));
-        assert_eq!(t.bindings_for_key("a[0-9]"), Some(&[d(2), d(3)][..]));
-        assert_eq!(t.bindings_for_key("a"), None);
-        assert_eq!(t.bindings_for_key("a[0-9]x"), None);
-        assert_eq!(t.bindings_for_key("[0-9]"), None);
+        let (one, two, three) = (rec(dummy(1), root), rec(dummy(2), root), rec(dummy(3), inner));
+        insert(&mut t, "ab", one);
+        insert(&mut t, "a[0-9]", two);
+        insert(&mut t, "a[0-9]", three);
+        let all = |key: &str| t.bindings_for_key(key).map(Declarations::all);
+        assert_eq!(all("ab"), Some(vec![one]));
+        assert_eq!(all("a[0-9]"), Some(vec![two, three]));
+        assert_eq!(all("a"), None);
+        assert_eq!(all("a[0-9]x"), None);
+        assert_eq!(all("[0-9]"), None);
+        let declared = t.bindings_for_key("a[0-9]").unwrap();
+        assert_eq!((declared.in_scope(root), declared.in_scope(inner)), (&[two][..], &[three][..]));
+        assert!(declared.in_scope(dummy(102)).is_empty());
+    }
+
+    /// A spelling many scopes declare finds each scope's bindings by the scope, and keeps doing
+    /// so as scopes leave it.
+    #[test]
+    fn a_spelling_finds_the_bindings_of_one_scope_among_many() {
+        let scopes: Vec<DyadPtr> = (0..3 * SCAN).map(|i| dummy(100 + i)).collect();
+        let mut t = RegexTrie::new();
+        let recs: Vec<DyadPtr> = scopes.iter().map(|&s| rec(dummy(1), s)).collect();
+        for &r in &recs {
+            insert(&mut t, "x", r);
+        }
+        for (i, &s) in scopes.iter().enumerate().step_by(2) {
+            assert_eq!(t.remove("x", s).unwrap(), f(recs[i]).dyad);
+        }
+        let declared = t.bindings_for_key("x").unwrap();
+        for (i, &s) in scopes.iter().enumerate() {
+            let kept: &[DyadPtr] = if i % 2 == 0 { &[] } else { &recs[i..=i] };
+            assert_eq!(declared.in_scope(s), kept, "scope {i}");
+        }
     }
 
     #[test]
@@ -1019,21 +1138,21 @@ mod tests {
         let mut t = RegexTrie::new();
         let (xab, aby) = (dummy(1), dummy(2));
         let (xab_rec, aby_rec) = (rec(xab, root), rec(aby, root));
-        t.insert("x|ab", xab_rec);
-        t.insert("ab|y", aby_rec);
+        insert(&mut t, "x|ab", xab_rec);
+        insert(&mut t, "ab|y", aby_rec);
 
         let mut keys: Vec<&str> =
             t.get_all_matches("ab").unwrap().iter().map(|m| m.regex_key).collect();
         keys.sort_unstable();
         assert_eq!(keys, ["ab|y", "x|ab"]);
-        assert_eq!(t.bindings_for_key("x|ab"), Some(&[xab_rec][..]));
-        assert_eq!(t.bindings_for_key("ab|y"), Some(&[aby_rec][..]));
+        assert_eq!(t.bindings_for_key("x|ab").map(Declarations::all), Some(vec![xab_rec]));
+        assert_eq!(t.bindings_for_key("ab|y").map(Declarations::all), Some(vec![aby_rec]));
 
         assert_eq!(t.remove("ab|y", root).unwrap(), aby);
         assert!(t.get("y").is_err());
-        assert_eq!(t.bindings_for_key("ab|y"), None);
+        assert!(t.bindings_for_key("ab|y").is_none());
         let m = t.get("ab").unwrap();
-        assert_eq!((m.regex_key, f(m.bindings[0]).dyad), ("x|ab", xab));
+        assert_eq!((m.regex_key, f(m.bindings.all()[0]).dyad), ("x|ab", xab));
         assert_eq!(t.remove("x|ab", root).unwrap(), xab);
         assert!(t.get("ab").is_err());
     }
@@ -1043,12 +1162,12 @@ mod tests {
         let root = dummy(100);
         let mut t = RegexTrie::new();
         let (a, b) = (dummy(1), dummy(2));
-        t.insert("a*", rec(a, root));
-        t.insert("b*", rec(b, root));
+        insert(&mut t, "a*", rec(a, root));
+        insert(&mut t, "b*", rec(b, root));
 
         assert_eq!(t.remove("b*", root).unwrap(), b);
         assert!(t.get("bb").is_err());
         let m = t.get("aa").unwrap();
-        assert_eq!((m.matched, f(m.bindings[0]).dyad), (2, a));
+        assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (2, a));
     }
 }

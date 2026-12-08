@@ -3315,6 +3315,56 @@ fn a_long_line_in_a_body_asks_each_cell_its_type_a_bounded_number_of_times() {
     });
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// a lookup asks the scopes open where it reads, or the scopes that declare its spelling where
+/// those are fewer, so neither the closed sibling scopes that declared the spelling before nor
+/// the open scopes of a deep nest add to it. How many lookups a nest takes is not counted here.
+#[test]
+fn a_lookup_walks_a_bounded_number_of_scopes() {
+    fn each(n: usize, one: impl Fn(usize) -> String) -> Vec<String> {
+        (0..n).map(one).collect()
+    }
+    type Program = fn(usize) -> String;
+    let shapes: [(&str, Program); 4] = [
+        ("nested", |n| {
+            let opens = each(n, |i| format!("( y{i} := c + 1, "));
+            format!("c := i32 1, {}y := c{}", opens.concat(), " )".repeat(n))
+        }),
+        ("brackets", |n| each(n, |i| format!("( x := i32 {i}, y := x + 1 )")).join(", ")),
+        ("arms", |n| {
+            let arms = each(n, |i| format!("if c == {i} ( x := i32 {i}, y := x + 1 )"));
+            format!("c := i32 0, {} else ( x := i32 0 )", arms.join(" else "))
+        }),
+        ("types", |n| {
+            each(n, |i| format!("t{i} := type ( a := pub i32 ?, b := pub u8 ? )")).join(", ")
+        }),
+    ];
+    on_work_stack(move || {
+        let counts = || {
+            let walked = crate::regex_trie::WALKED.with(|w| w.get());
+            (walked, crate::parse::LOOKUPS.with(|l| l.get()))
+        };
+        let walked: Vec<(&str, usize, usize, usize)> = shapes
+            .into_iter()
+            .flat_map(|(shape, program)| [100, 800].map(|n| (shape, program, n)))
+            .map(|(shape, program, n)| {
+                let src = format!("{}, 0", program(n));
+                let (mut store, mut trie, core) = new_core();
+                let mut scopes = ScopeStack::new();
+                scopes.push(core.root_scope);
+                let before = counts();
+                Parser::new(&src, &mut store, &mut trie, &core, scopes).parse_sequence().unwrap();
+                let after = counts();
+                (shape, n, after.0 - before.0, after.1 - before.1)
+            })
+            .collect();
+        assert!(
+            walked.iter().all(|&(_, _, w, lookups)| w <= 3 * lookups),
+            "(shape, n, walked, lookups): {walked:?}"
+        );
+    });
+}
+
 #[test]
 fn the_unknown_is_one_value_a_type_or_dyad_place_holds() {
     assert_eq!(run_script("a := mut type ?, a = ?, a == ?"), 1);

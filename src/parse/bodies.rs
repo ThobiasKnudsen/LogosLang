@@ -900,34 +900,30 @@ impl<'a> Parser<'a> {
         spec: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         let types = self.types;
-        let field_scope = crate::identities::meta::record_scope_of(ty);
         let fields =
             crate::identities::array::items(crate::identities::meta::record_fields_of(ty)).to_vec();
+        let field_bindings =
+            crate::identities::array::items(crate::identities::meta::record_field_bindings_of(ty));
         // The parameters are the fields alone, in order, each under its field's name: a
         // node's operands are its fields, and its call passes exactly those.
-        let names: HashMap<DyadPtr, String> = self
-            .trie
-            .bindings_in(field_scope)
-            .into_iter()
-            .map(|b| (Binding::read(b).dyad, Binding::spelling(b)))
-            .collect();
+        let names: Vec<String> = field_bindings.iter().map(|&b| Binding::spelling(b)).collect();
         let output_field = self.output_field(ty);
         let mut params: Vec<(Option<&str>, DyadPtr)> = Vec::with_capacity(fields.len());
         let mut output_name = None;
-        for (i, &field) in fields.iter().enumerate() {
-            let name = names.get(&field).map(String::as_str);
+        for (i, &field_type) in key[..fields.len()].iter().enumerate() {
+            let name = names.get(i).map(String::as_str);
             let ty = if output_field == Some(i) {
                 // The field names the type this node's run gives, so `output_type 1` reads
                 // `i32 1`; its parameter place goes unnamed.
                 output_name = name;
                 params.push((None, types.type_));
                 continue;
-            } else if key[i] == types.scope || key[i] == types.square_brackets {
+            } else if field_type == types.scope || field_type == types.square_brackets {
                 // A bracket parameter, typeless: the bracket the node's field holds, read by
                 // its lines.
                 std::ptr::null_mut()
             } else {
-                key[i]
+                field_type
             };
             params.push((name, ty));
         }
@@ -953,8 +949,6 @@ impl<'a> Parser<'a> {
         declared?;
         // The body was lexed where it is written, among the fields: a cell bound to a field now
         // names the parameter that stands for it.
-        let field_bindings =
-            crate::identities::array::items(crate::identities::meta::record_field_bindings_of(ty));
         if let Some(feed) = self.cx.feed.as_mut() {
             for cell in &mut feed.cells {
                 if let Some(i) = field_bindings.iter().position(|&f| f == cell.value(self.types)) {

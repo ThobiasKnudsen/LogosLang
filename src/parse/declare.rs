@@ -910,11 +910,12 @@ impl<'a> Parser<'a> {
         }
         let origin = Binding::origin_of(binding);
         let key = Binding::read(binding).key(&Binding::spelling(binding));
-        let outer = |r: DyadPtr| {
-            Binding::origin_of(r) == origin
-                && self.cx.scopes.position(Binding::read(r).scope).is_some_and(|at| at < depth)
-        };
-        !self.trie.bindings_for_key(&key).is_some_and(|copies| copies.iter().any(|&r| outer(r)))
+        !self.trie.bindings_for_key(&key).is_some_and(|copies| {
+            self.cx.scopes.open[..depth]
+                .iter()
+                .flat_map(|&s| copies.in_scope(s))
+                .any(|&r| Binding::origin_of(r) == origin)
+        })
     }
 
     /// A sibling write of the place the field bindings `fields` reach from the name `name`: each

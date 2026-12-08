@@ -920,10 +920,10 @@ impl<'a> Parser<'a> {
             let same = unsafe {
                 let origin = Binding::origin_of(*exported);
                 let key = Binding::read(*exported).key(name);
-                let held = self.trie.bindings_for_key(&key).is_some_and(|bindings| {
-                    bindings.iter().any(|&r| {
-                        here.contains(&Binding::read(r).scope) && Binding::origin_of(r) == origin
-                    })
+                let held = self.trie.bindings_for_key(&key).is_some_and(|declared| {
+                    here.iter()
+                        .flat_map(|&s| declared.in_scope(s))
+                        .any(|&r| Binding::origin_of(r) == origin)
                 });
                 let names = |r: DyadPtr| Binding::read(r).names(r);
                 let identity = names(*exported);
