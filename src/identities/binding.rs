@@ -89,7 +89,6 @@ pub struct Binding {
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bound {
-    /// No node.
     Nothing,
     /// The node its line holds in a `dyad` ([`super::declare::bound_node`]).
     Node,

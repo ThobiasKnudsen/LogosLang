@@ -1140,6 +1140,12 @@ impl<'a> Parser<'a> {
             return Ok(Constructed::Decline);
         }
         let node = tape.at(0).expect("the declaration was just placed").value(self.types);
+        // A name bound to a reached node holds the node, so its line runs nothing, `static` as
+        // any other (›Reading a path runs nothing‹ [[R273]]).
+        // SAFETY: `node` is the declare node just built.
+        if unsafe { crate::identities::declare::bound_node(self.types, node) }.is_some() {
+            return Ok(Constructed::Placed);
+        }
         self.drain()?;
         let plan = self.take_made_since(&before);
         let depth = self.cx.open.len() - 1;

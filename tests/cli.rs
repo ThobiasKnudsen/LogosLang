@@ -24896,6 +24896,72 @@ fn a_mut_name_bound_to_a_reached_node_is_read_only_when_the_program_runs() {
     ]);
 }
 
+/// A `static` name bound to a node a path reached holds the node as an unmarked one does: its line
+/// runs nothing, and an alias, `==`, a `dyad ?` place and a read of it each read the node
+/// (›Reading a path runs nothing‹ [[R273]]), on both tiers. A `static` line over a call still runs
+/// it once.
+#[test]
+fn a_static_name_bound_to_a_reached_node_runs_nothing() {
+    let counter = "c := mut i32 0, inc := fn () -> i32 ( c = c + 1, c ), b := inc() + 0";
+    let sum = "x := mut i32 2, b := x + 3";
+    assert_runs(&[
+        (format!("{counter}, n := static b:start.rhs, print «{{c}}»"), "1\n"),
+        (format!("{counter}, n := static b:start.rhs, m := n, print «{{c}}»"), "1\n"),
+        (format!("{counter}, n := static mut b:start.rhs, m := n, print «{{c}}»"), "1\n"),
+        (format!("{counter}, n := static pub b:start.rhs, m := n, print «{{c}}»"), "1\n"),
+        (
+            format!("{counter}, for i in 0..3 ( n := static b:start.rhs, m := n ), print «{{c}}»"),
+            "1\n",
+        ),
+        (
+            format!("{counter}, n := static b:start.rhs, print «{{n == b:start.rhs}} {{c}}»"),
+            "true 1\n",
+        ),
+        (
+            format!(
+                "{counter}, n := static b:start.rhs, d := mut dyad ?, d = n, \
+                 print «{{c}} {{d.rhs}}»"
+            ),
+            "1 0\n",
+        ),
+        (
+            format!(
+                "{counter}, f := fn () -> i32 ( n := static b:start.rhs, m := n, c ), \
+                 print «{{f()}}», f.compile(), print «{{f()}}»"
+            ),
+            "1\n1\n",
+        ),
+        (
+            "n := mut i32 0, g := ( a := i32 1, b := a + 1, n = n + 1, b ), \
+             s := static g:start.rhs, t := s, print «{n}»"
+                .to_string(),
+            "1\n",
+        ),
+        (
+            format!(
+                "{sum}, n := static b:start.rhs, m := n, print «{{m.lhs}}», x = 10, \
+                 print «{{m + 1}} {{n + 1}}»"
+            ),
+            "2\n14 14\n",
+        ),
+        (
+            format!(
+                "{sum}, f := fn () -> i32 ( n := static b:start.rhs, m := n, m + 1 ), x = 10, \
+                 print «{{f()}}», f.compile(), print «{{f()}}»"
+            ),
+            "14\n14\n",
+        ),
+        (format!("{sum}, n := static mut b:start.rhs, x = 10, print «{{n + 1}}»"), "14\n"),
+        (
+            format!(
+                "{counter}, f := fn () -> i32 ( k := static inc(), k ), \
+                 print «{{f()}} {{f()}} {{c}}», f.compile(), print «{{f()}} {{c}}»"
+            ),
+            "2 2 2\n2 2\n",
+        ),
+    ]);
+}
+
 /// A `dyad ?` place written with a node a path reached, by `=` or as an argument, takes a new copy
 /// of the node, as `dyad (v)` does: its fields read the node, and a number is refused where one is
 /// needed (›Reading a path runs nothing‹ [[R273]], ›A `dyad ?` place is transparent: a placeholder

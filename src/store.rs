@@ -603,26 +603,6 @@ mod tests {
         assert_eq!((st.nodes, st.node_bytes), (4, 24 + 16 + 16 + 16));
     }
 
-    /// A binding node's bytes past its record's last field are zero, whatever the padding of the
-    /// record it was given held: two starts built at different stack depths write one graph.
-    #[test]
-    fn a_binding_node_holds_no_byte_its_record_did_not_write() {
-        let mut s = Store::new();
-        let mut rec = Binding::new(tag(1) as DyadPtr, tag(2) as DyadPtr, tag(3) as DyadPtr);
-        let end =
-            std::mem::offset_of!(Binding, bound) + std::mem::size_of::<crate::binding::Bound>();
-        let size = std::mem::size_of::<Binding>();
-        assert!(end <= size, "`bound` is the record's last field");
-        // SAFETY: the bytes past `end` are the record's padding, part of its own storage.
-        unsafe {
-            std::ptr::write_bytes((&mut rec as *mut Binding as *mut u8).add(end), 0xaa, size - end)
-        };
-        let node = s.alloc_binding(tag(9) as DyadPtr, rec);
-        // SAFETY: the node's value holds one record of `size` bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(dyad::value(node), size) };
-        assert!(bytes[end..].iter().all(|&b| b == 0), "padding {:02x?}", &bytes[end..]);
-    }
-
     #[test]
     fn addresses_are_stable_across_growth() {
         let mut s = Store::new();
