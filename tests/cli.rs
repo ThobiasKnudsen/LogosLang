@@ -24450,8 +24450,10 @@ fn equality_with_the_unknown_takes_a_dyad_place_and_a_reached_node_as_they_stand
 /// written, its attributes on it, so a parse asks a field line's `rhs` whether it is `static`,
 /// `mut` or `offset`, and `.type` sees through them. A name declared from such an `rhs`, or marked
 /// over it, is a copy and takes none of them (›A type's attributes are one relation node, its type:
-/// `x := mut i32 5`; the binding holds none‹ [[R381]]). A read through a `dyad` name is parsed when
-/// it runs, so only the read of `x:start.rhs` compiles.
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]), but a name marked over a node reached by
+/// path still stands for that node, and a type a parse stamps keeps a field whose default is
+/// marked. A read through a `dyad` name is parsed when it runs, so only the read of `x:start.rhs`
+/// and of a name over a reached node compile.
 #[test]
 fn a_declarations_rhs_carries_the_attributes_written_in_it() {
     let parse = |line: &str| {
@@ -24470,6 +24472,8 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
              {compile}print «{{f()}}»"
         )
     };
+    let x = "x := i32 2, b := x + 3";
+    let named = "f := fn () -> i32 ( d := b:start, e := pub d, e.rhs.lhs )";
     assert_runs(&[
         (
             parse(
@@ -24491,6 +24495,18 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
         (
             "x := pub i32 5, n := mut x:start.rhs, print «{n is pub} {n is mut}»".into(),
             "false true\n",
+        ),
+        (format!("{x}, d := b:start, e := pub d, print «{{e.rhs.lhs}}»"), "2\n"),
+        (format!("{x}, n := b:start.rhs, e := pub n, print «{{e.lhs}}»"), "2\n"),
+        (format!("{x}, {named}, f()"), "2\n"),
+        (format!("{x}, {named}, f.compile(), f()"), "2\n"),
+        (
+            format!(
+                "{}, t := mk ( a := pub i32 5, b := pub u8 ? ), v := t (3, 4), \
+                 print «{{t.size_bytes}} {{v.a}} {{v.b}}»",
+                stamper("type")
+            ),
+            "8 3 4\n",
         ),
     ]);
     assert_refused(&[("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`")]);

@@ -2099,7 +2099,8 @@ impl<'a> Parser<'a> {
             {
                 return None;
             }
-            let rhs = declare::rhs_of(start);
+            // The right side as written carries the marks its attribute words gave.
+            let rhs = crate::identities::gate::value_under(declare::rhs_of(start));
             let next = if dyad::ty(rhs) == types.binding_ { rhs } else { std::ptr::null_mut() };
             return self.known_node(types.through(rhs), next);
         }
