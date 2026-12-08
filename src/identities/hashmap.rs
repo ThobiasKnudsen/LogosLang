@@ -34,9 +34,6 @@ pub struct HashmapIds {
     /// `hashmap K -> V { … }`: `[op, map type, key, value, …, null]`, a new map of those entries.
     pub entries: DyadPtr,
     pub entries_leaf: DyadPtr,
-    /// What `m == ?` and `m != ?` run, under `==`'s and `!=`'s mints.
-    pub eq_unknown_leaf: DyadPtr,
-    pub ne_unknown_leaf: DyadPtr,
     /// The eight bytes of the empty map and of the unknown one, which a value copies out.
     empty_bytes: *mut u8,
     unknown_bytes: *mut u8,
@@ -71,10 +68,6 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
     );
     let entries = cx.store.alloc_head(cx.type_, record);
     let entries_leaf = callable::mint_native(cx.store, cs.callable, run_entries, cs.seed_native);
-    let eq_unknown_leaf =
-        callable::mint_native(cx.store, cs.callable, run_eq_unknown, cs.seed_native);
-    let ne_unknown_leaf =
-        callable::mint_native(cx.store, cs.callable, run_ne_unknown, cs.seed_native);
     let empty_bytes = cx.store.alloc_bytes(&0usize.to_ne_bytes());
     let unknown_bytes = cx.store.alloc_bytes(&(cx.unknown as usize).to_ne_bytes());
     HashmapIds {
@@ -87,8 +80,6 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
         fresh_leaf,
         entries,
         entries_leaf,
-        eq_unknown_leaf,
-        ne_unknown_leaf,
         empty_bytes,
         unknown_bytes,
     }
@@ -296,50 +287,6 @@ pub(crate) unsafe fn build_put(
     Ok(store.alloc_words(types.hashmap.put, &put))
 }
 
-/// `m == ?` or `m != ?` when one side gives a map and the other is `?`, a map's places holding
-/// `?` (›A declared hashmap is the empty map: `m := hashmap K -> V`‹ [[R17]]): a node of `op`'s
-/// mint for the two sides' types; else `None`.
-///
-/// # Safety
-/// `op` must be `==` or `!=`; `lhs` and `rhs` reduced dyads from the store.
-pub(crate) unsafe fn build_unknown_compare(
-    store: &mut Store,
-    types: &Core,
-    op: DyadPtr,
-    lhs: DyadPtr,
-    rhs: DyadPtr,
-) -> Result<Option<DyadPtr>, ParseError> {
-    let output_type = |n: DyadPtr| super::read::output_type(types, n);
-    let key = [output_type(lhs), output_type(rhs)];
-    match key.map(|t| is_hashmap(types, t)) {
-        [true, false] if types.through(rhs) == types.unknown => {}
-        [false, true] if types.through(lhs) == types.unknown => {}
-        _ => return Ok(None),
-    }
-    super::mint::node(store, types, op, &key, &[lhs, rhs]).map(Some)
-}
-
-/// What `m == ?` (`equal`) or `m != ?` runs over the field types `l` and `r`, a map's type and
-/// the type `?` gives, either way round; `None` for any other pair.
-///
-/// # Safety
-/// `l` and `r` must be type nodes from the store, or null.
-pub(crate) unsafe fn unknown_compare_leaf(
-    types: &Core,
-    equal: bool,
-    l: DyadPtr,
-    r: DyadPtr,
-) -> Option<DyadPtr> {
-    let unknown = super::read::output_type(types, types.unknown);
-    let map_and_unknown = |m: DyadPtr, u: DyadPtr| is_hashmap(types, m) && u == unknown;
-    let ids = &types.hashmap;
-    (map_and_unknown(l, r) || map_and_unknown(r, l)).then_some(if equal {
-        ids.eq_unknown_leaf
-    } else {
-        ids.ne_unknown_leaf
-    })
-}
-
 /// The eight bytes a map kept as another map's value lives in, holding a copy of `table`, a
 /// table of the map type `map_ty`.
 ///
@@ -488,26 +435,13 @@ fn run_entries(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-fn run_eq_unknown(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    is_unknown(rt, node).map(i64::from)
-}
-
-fn run_ne_unknown(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    is_unknown(rt, node).map(|unknown| i64::from(!unknown))
-}
-
-/// Whether the map a compare node reads holds `?`.
-fn is_unknown(rt: &mut Runtime, node: DyadPtr) -> Result<bool, RunError> {
-    // SAFETY: `node` is a compare node `build_unknown_compare` built, `[lhs, rhs]` under a mint
-    // for the sides' types, one side a map whose value is the address of its eight bytes.
-    unsafe {
-        let sides = dyad::value(node) as *const DyadPtr;
-        let lhs_is_map = super::mint::key_of(dyad::ty(node))
-            .is_some_and(|key| key.first().is_some_and(|&t| is_hashmap(rt.types(), t)));
-        let map = if lhs_is_map { *sides } else { *sides.add(1) };
-        let addr = super::by_copy::record_addr(rt, map)?;
-        Ok(holds_unknown(rt.types(), std::ptr::read_unaligned(addr as *const *mut Table)))
-    }
+/// Whether the map `map` gives holds `?`.
+///
+/// # Safety
+/// `map` must be a node from the store that gives a map, as the address of its eight bytes.
+pub(crate) unsafe fn is_unknown(rt: &mut Runtime, map: DyadPtr) -> Result<bool, RunError> {
+    let addr = super::by_copy::record_addr(rt, map)?;
+    Ok(holds_unknown(rt.types(), std::ptr::read_unaligned(addr as *const *mut Table)))
 }
 
 /// The operands run first, so the table is read after anything they write. A map value is

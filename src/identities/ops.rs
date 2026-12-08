@@ -31,6 +31,8 @@ pub struct OpLeaves {
     pub(crate) rational_neg: DyadPtr,
     /// `!=` and `==` of two types, which compare by reading.
     pub(crate) type_cmp: [DyadPtr; 2],
+    /// `!=` and `==` of a value whose places hold `?` and a type, `?` among them.
+    pub(crate) unknown_cmp: [DyadPtr; 2],
     /// `[NumType]`: the `=` of a word at that width.
     pub(crate) store: [DyadPtr; 10],
     /// The `=` of a value that is its bytes.
@@ -111,6 +113,20 @@ impl OpLeaves {
             return None;
         }
         self.type_cmp.iter().position(|&l| l == leaf).map(|i| i == 1)
+    }
+
+    /// The leaf of `==` over a value whose places hold `?` and a type, or of `!=`.
+    pub(crate) fn unknown_cmp_leaf(&self, equal: bool) -> DyadPtr {
+        self.unknown_cmp[usize::from(equal)]
+    }
+
+    /// Whether `leaf` is `==` over a value whose places hold `?` and a type, `false` for `!=`;
+    /// `None` for any other leaf.
+    pub(crate) fn unknown_cmp_of(&self, leaf: DyadPtr) -> Option<bool> {
+        if leaf.is_null() {
+            return None;
+        }
+        self.unknown_cmp.iter().position(|&l| l == leaf).map(|i| i == 1)
     }
 
     /// What the compiler refuses: every step over rational values.
@@ -198,10 +214,11 @@ fn type_cmp_run<const EQUAL: bool>(rt: &mut Runtime, node: DyadPtr) -> Result<i6
     }
 }
 
-/// Whether the types at `l` and `r` read the same, for compiled code.
+/// [`crate::dyad::types_read_the_same`] for compiled code.
 ///
 /// # Safety
-/// Called only by compiled code, with its context and two values of type `type`.
+/// Called only by compiled code, with its context and `l` and `r` as
+/// [`crate::dyad::types_read_the_same`] takes them.
 pub(crate) unsafe extern "C" fn compiled_types_read_the_same(
     _ctx: *mut crate::run::Context,
     l: DyadPtr,
@@ -352,6 +369,9 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> OpLeaves {
     let store_bytes = callable::mint_native(cx.store, cs.callable, store_bytes_run, cs.seed_native);
     let type_cmp = [type_cmp_run::<false> as RunFn, type_cmp_run::<true>]
         .map(|run| callable::mint_native(cx.store, cs.callable, run, cs.seed_native));
+    let unknown_cmp =
+        [super::hole::unknown_cmp_run::<false> as RunFn, super::hole::unknown_cmp_run::<true>]
+            .map(|run| callable::mint_native(cx.store, cs.callable, run, cs.seed_native));
     let logic =
         LOGIC_SHIMS.map(|run| callable::mint_native(cx.store, cs.callable, run, cs.seed_native));
     // The single-native leaves are minted by their own registrations.
@@ -363,6 +383,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> OpLeaves {
         rational_cmp,
         rational_neg,
         type_cmp,
+        unknown_cmp,
         store,
         store_bytes,
         logic,

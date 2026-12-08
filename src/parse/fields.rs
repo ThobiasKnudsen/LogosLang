@@ -718,13 +718,28 @@ impl<'a> Parser<'a> {
         Ok(Some((member, 0)))
     }
 
-    /// A node reached by path, as a value ([`crate::identities::pointer::reached`]).
+    /// A node reached by path, as a value ([`crate::identities::pointer::reached`]), noted for the
+    /// cell the read places ([`Self::reached_by`]).
     ///
     /// # Safety
     /// `node` must be a node from the store.
     pub(super) unsafe fn path_operand(&mut self, node: DyadPtr) -> Result<DyadPtr, ParseError> {
-        crate::identities::pointer::reached(self.rt.store, self.types, node)
-            .map_err(ParseError::Run)
+        let value = crate::identities::pointer::reached(self.rt.store, self.types, node)
+            .map_err(ParseError::Run)?;
+        self.cx.member_reached = (value, node);
+        Ok(value)
+    }
+
+    /// The node a path reached where `placed`, what a `.` or `:` read gives, is the value
+    /// [`Self::path_operand`] gave for it, else null ([`Cell::reached`]); the note is spent.
+    fn reached_by(&mut self, placed: DyadPtr) -> DyadPtr {
+        let none = (std::ptr::null_mut(), std::ptr::null_mut());
+        let (value, node) = std::mem::replace(&mut self.cx.member_reached, none);
+        if value == placed {
+            node
+        } else {
+            std::ptr::null_mut()
+        }
     }
 
     /// # Safety
@@ -1261,6 +1276,7 @@ impl<'a> Parser<'a> {
             }
         };
         let member = Member { start: nstart, len: nlen, index, key, call, writes };
+        self.cx.member_reached = (std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };
         // A member the gate read refuses, or one still building its value, is refused where its
@@ -1275,6 +1291,7 @@ impl<'a> Parser<'a> {
         let path = std::mem::take(&mut self.cx.member_path);
         let type_value = std::mem::take(&mut self.cx.member_type_value);
         let (node, consumed) = access?;
+        let reached_node = self.reached_by(node);
         if writes {
             // SAFETY: `node` is the place just built.
             unsafe { crate::identities::union::select_along(self.types, node) };
@@ -1292,6 +1309,7 @@ impl<'a> Parser<'a> {
         let cell = tape.at_mut(0).expect("placed above");
         cell.path = path;
         cell.type_value = type_value;
+        cell.reached = reached_node;
         if plain && !through {
             cell.target = reached;
             cell.root = path_root;
@@ -1905,11 +1923,14 @@ impl<'a> Parser<'a> {
         let dotted = self
             .cell_at(tape, 2)?
             .is_some_and(|c| !c.constructed && self.cell_identity(&c) == self.types.dot_);
+        self.cx.member_reached = (std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: `lhs` is a dyad off the tape.
         let node = unsafe { self.binding_read_each(lhs, nstart, nlen, dotted)? };
+        let reached = self.reached_by(node);
         tape.remove(1);
         tape.remove(-1);
         tape.place(node);
+        tape.at_mut(0).expect("placed above").reached = reached;
         Ok(Constructed::Placed)
     }
 

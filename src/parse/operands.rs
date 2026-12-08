@@ -53,6 +53,10 @@ impl Beside {
 enum Taker {
     /// A built-in operation, which refuses it where it stands, saying why.
     Operation,
+    /// `==` or `!=`, an operation that takes a side compared with `?` as it stands where that
+    /// side's places hold `?` (›`?` is one value, the unknown; `key := T ?` declares without a
+    /// value‹ [[R103]]), not read through.
+    Equality,
     /// A parse written in Logos, handed it to decide itself (›A `tape[k]` read past the lexed
     /// frontier lexes on demand for every constructor‹ [[R231]]): a spelling no live name has as
     /// its `unknown_name` node, a side that gives nothing as the tape's `void` node.
@@ -511,6 +515,14 @@ impl<'a> Parser<'a> {
         Ok(self.operands(tape, [-1, 1], Taker::Operation)?.map(|[lhs, rhs]| (lhs, rhs)))
     }
 
+    /// [`Self::binary_operands`] as `==` and `!=` read them ([`Taker::Equality`]).
+    pub(crate) fn equality_operands(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
+        Ok(self.operands(tape, [-1, 1], Taker::Equality)?.map(|[lhs, rhs]| (lhs, rhs)))
+    }
+
     /// `node`, an infix built over `sides`, what [`Self::binary_operands`] read of the cells at -1
     /// and 1 of `tape`, takes their place. Where it is the group of the two and the pass ran
     /// either, it stands for the group of what each stands for ([`Cell::ran`]), which an attribute
@@ -566,10 +578,16 @@ impl<'a> Parser<'a> {
         taker: Taker,
     ) -> Result<Option<[DyadPtr; N]>, ParseError> {
         let together = if self.in_pass_order() { N.max(1) } else { 1 };
+        // Known before any side is read, since in a body the other side is not built yet.
+        let facing_unknown: [bool; N] = std::array::from_fn(|i| {
+            taker == Taker::Equality
+                && ks.iter().enumerate().any(|(j, &k)| j != i && self.is_unknown_at(tape, k))
+        });
         let mut cells = Vec::with_capacity(N);
         let mut read = [std::ptr::null_mut(); N];
-        for (sides, out) in ks.chunks(together).zip(read.chunks_mut(together)) {
-            if !self.read_sides(tape, sides, taker, &mut cells, out)? {
+        let sides = ks.chunks(together).zip(facing_unknown.chunks(together));
+        for ((sides, facing_unknown), out) in sides.zip(read.chunks_mut(together)) {
+            if !self.read_sides(tape, sides, facing_unknown, taker, &mut cells, out)? {
                 return Ok(None);
             }
         }
@@ -584,12 +602,25 @@ impl<'a> Parser<'a> {
         Ok(Some(read))
     }
 
+    /// Whether the cell at `k` of `tape` is `?` alone, built or still to be built.
+    fn is_unknown_at(&self, tape: &ParsingTape, k: isize) -> bool {
+        tape.in_reach(k).is_some_and(|cell| {
+            if cell.constructed {
+                self.is_bare_unknown(cell)
+            } else {
+                self.cell_identity(cell) == self.types.unknown
+            }
+        })
+    }
+
     /// The sides at `ks` of `tape`, read as [`Self::operands`] reads them, into `read`, their cells
-    /// added to `cells`; `false` when a side is structurally missing.
+    /// added to `cells`; a side `facing_unknown` marks whose places hold `?` stands as it is
+    /// ([`Taker::Equality`]). `false` when a side is structurally missing.
     fn read_sides(
         &mut self,
         tape: &mut ParsingTape,
         ks: &[isize],
+        facing_unknown: &[bool],
         taker: Taker,
         cells: &mut Vec<Cell>,
         read: &mut [DyadPtr],
@@ -621,21 +652,41 @@ impl<'a> Parser<'a> {
             unsafe { crate::identities::waiting::lands_in(types, name, types.dyad_) };
             // SAFETY: as above.
             gives.push(match unsafe { crate::identities::read::value_type(types, name) } {
-                Ok(_) => true,
+                Ok(t) => Some(t),
                 Err(e) if taker == Taker::Parse && crate::identities::read::gives_nothing(&e) => {
-                    false
+                    None
                 }
                 Err(e) => return Err(self.fail_at(cell.start, e)),
             });
         }
         for (i, &k) in ks.iter().enumerate() {
-            read[i] = if gives[i] {
-                self.read_through_value(tape, k, names[i])?
-            } else {
-                types.tape.nothing
+            let stands = match gives[i] {
+                Some(t) if facing_unknown[i] => self.as_it_stands(&cells[first + i], names[i], t),
+                _ => None,
+            };
+            read[i] = match (gives[i], stands) {
+                (None, _) => types.tape.nothing,
+                (Some(_), Some(stands)) => stands,
+                (Some(_), None) => self.read_through_value(tape, k, names[i])?,
             };
         }
         Ok(true)
+    }
+
+    /// The side `cell`, which reads as `name` giving `gives`, as `== ?` takes it, where it is not
+    /// read through: a `dyad` name the lexer read through stands as its place, a node a path
+    /// reached as that node in a `dyad`, as `x:dyad` gives it, and a side whose type's places hold
+    /// `?` as it is (›`?` is one value, the unknown; `key := T` declares without a value, and
+    /// `key := T ?` is refused‹ [[R103]], ›Reading a path runs nothing‹ [[R273]]).
+    fn as_it_stands(&mut self, cell: &Cell, name: DyadPtr, gives: DyadPtr) -> Option<DyadPtr> {
+        if let Some(place) = self.name_read_through(cell) {
+            return Some(place);
+        }
+        if !cell.reached.is_null() {
+            return Some(self.rt.store.alloc_head(self.types.dyad_, cell.reached.cast()));
+        }
+        // SAFETY: `gives` is the type node a reduced dyad gives.
+        unsafe { crate::identities::hole::tolerates_unknown(self.types, gives) }.then_some(name)
     }
 
     /// The cell an operation takes at `k` of `tape`: a word there not built yet is started first

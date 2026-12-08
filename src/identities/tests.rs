@@ -984,15 +984,12 @@ fn a_stamped_type_gets_lists_only_in_the_node_fields_every_record_starts_with() 
     assert_eq!(after_start_file(type_written_by(""), &[size_written.leak()]), Ok(vec![Ok(4)]));
 }
 
-/// identities/type.logos with the lines the seed cannot read yet taken out, the unnamed field of
-/// `entry` and the write of a line's `rhs`; then `edits`.
+/// identities/type.logos with the line the seed cannot read yet taken out, the write of a line's
+/// `rhs`; then `edits`.
 fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
     let mut source =
         std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
-    let unread = [
-        ("entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),", "entry := dyad f.lhs,"),
-        (",\n                        tape[1].dyads[k].rhs = offset at f.rhs", ""),
-    ];
+    let unread = [(",\n                        tape[1].dyads[k].rhs = offset at f.rhs", "")];
     for &(from, to) in unread.iter().chain(edits) {
         assert!(source.contains(from), "identities/type.logos no longer holds {from:?}");
         source = source.replace(from, to);
@@ -6404,13 +6401,8 @@ fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs(
         let stop = format!("held line:{place}: error: this is not an assignable place");
         assert!(refused.contains(&stop), "{byte}: {refused}");
     }
-    // Its line 34, `f.lhs == ?`, is not read yet.
-    let unread = "entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),";
-    let source = type_logos().source;
-    assert!(source.contains(unread) && source.contains("tape[1].dyads[k].rhs = offset at f.rhs"));
-    let source = source.replace(unread, "entry := dyad f.lhs,");
-    let file = carried::File { path: "identities/type.logos", source: source.leak() };
-    let gives = after_start_file(file, &[program]).unwrap();
+    assert!(type_logos().source.contains("tape[1].dyads[k].rhs = offset at f.rhs"));
+    let gives = after_start_file(type_logos(), &[program]).unwrap();
     let refused = gives[0].as_ref().unwrap_err();
     let stop = "held line:13:21: error: this is not an assignable place";
     assert!(refused.contains(stop), "{refused}");

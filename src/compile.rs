@@ -1042,16 +1042,18 @@ impl<'a> Lowerer<'a, '_> {
         // The width is in the mint: the parse chose its leaf for the resolved operand
         // types, so they are not classified a second time here.
         let leaf = mint::operation_of(dyad::ty(node)).unwrap_or(std::ptr::null_mut());
-        if let Some(equal) = self.types.ops.type_cmp_of(leaf) {
-            let l = self.lower(lhs)?;
-            let r = self.lower(rhs)?;
+        let unknown_cmp = self.types.ops.unknown_cmp_of(leaf);
+        if let Some(equal) = self.types.ops.type_cmp_of(leaf).or(unknown_cmp) {
+            let mut sides = [self.lower(lhs)?, self.lower(rhs)?];
+            if unknown_cmp.is_some() {
+                self.stand_for_unknown(node, &mut sides)?;
+            }
             let entry = crate::identities::ops::compiled_types_read_the_same as *const () as usize;
-            let same = self.call_seed(entry, &[l, r])?;
+            let same = self.call_seed(entry, &sides)?;
             let zero = self.builder.ins().iconst(types::I64, 0);
             let cc = if equal { IntCC::NotEqual } else { IntCC::Equal };
             return Ok(self.icmp(cc, same, zero));
         }
-        // A map's compare against `?` is interpreted only.
         let Some(logos) = self.types.ops.cmp_nt_of(leaf) else {
             return Err(CompileError::NotLowerable(node));
         };
@@ -1083,6 +1085,30 @@ impl<'a> Lowerer<'a, '_> {
             };
             Ok(self.icmp(cc, l, r))
         }
+    }
+
+    /// Of `sides`, the two lowered sides of `node`, the one whose places hold `?` made what the
+    /// interpreter's leaf reads it as: a `dyad`'s node, `?` where it holds none. A map's compare
+    /// is interpreted only.
+    ///
+    /// # Safety
+    /// `node` must be a node of a comparison's mint whose leaf is `ops.unknown_cmp`.
+    unsafe fn stand_for_unknown(
+        &mut self,
+        node: DyadPtr,
+        sides: &mut [Value; 2],
+    ) -> Result<(), CompileError> {
+        use crate::identities::{hashmap, hole};
+        let key = mint::key_of(dyad::ty(node)).unwrap_or_default();
+        let at = hole::compared_with_unknown(self.types, key)
+            .filter(|&at| !hashmap::is_hashmap(self.types, key[at]))
+            .ok_or(CompileError::NotLowerable(node))?;
+        let held = sides[at];
+        let none = self.builder.ins().iconst(types::I64, 0);
+        let unknown = self.builder.ins().iconst(types::I64, self.types.unknown as i64);
+        let is_none = self.builder.ins().icmp(IntCC::Equal, held, none);
+        sides[at] = self.builder.ins().select(is_none, unknown, held);
+        Ok(())
     }
 
     /// Cast `v` from `from` to `to` as the interpreter's `apply_cast` does.
