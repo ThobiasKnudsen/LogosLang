@@ -614,14 +614,14 @@ fn type_written_by(more: &str) -> carried::File {
     let source = format!(
         "type = type (\n    static_fields := pub vec dyad,\n    dynamic_fields := pub vec dyad,\n    \
          size_bytes := pub u64,\n    origin := pub type,\n{more}\n    free := static fn () -> void ( \
-         free static_fields, free dynamic_fields )\n)"
+         .free static_fields, .free dynamic_fields )\n)"
     );
     carried::File { path: "start.logos", source: source.leak() }
 }
 
 /// A file the start reads writes the node Rust made for `type` in place: the Rust `type` builds
 /// the right side, and `type` then holds the lists its body gives, its fields and its `static`
-/// members, seen through every type built before, and the slots the body declares (›A dependency
+/// members, its slots among them, seen through every type built before (›A dependency
 /// cycle among core identities is broken with native versions first‹ [[R16]], ›`=` sits beside
 /// `:=`, and returns nothing‹ [[R277]]). A program may not write it (›Sections, the arche, and
 /// effect identities: kernel access is a position, not a mode‹ [[R88]]).
@@ -648,7 +648,7 @@ fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
     let root = p.parse_sequence().unwrap();
     let mut rt = p.into_runtime();
     // SAFETY: `root` is the sequence just parsed.
-    assert_eq!(unsafe { rt.run(root) }.unwrap(), 414);
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 434);
     assert_eq!(
         script_parse_err("type = type ( x := pub i32 ? ), 1"),
         ParseError::NotMutable(Box::new("type".into()))
@@ -793,9 +793,9 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
     let swapped = "type = type (\n    dynamic_fields := pub vec dyad,\n    static_fields := pub \
                    vec dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
-                   static fn () -> void ( free static_fields, free dynamic_fields )\n)";
+                   static fn () -> void ( .free static_fields, .free dynamic_fields )\n)";
     let short = "type = type ( static_fields := pub vec dyad, free := static fn () -> void ( \
-                 free static_fields ) )";
+                 .free static_fields ) )";
     for (source, want) in [
         (
             swapped,
@@ -819,14 +819,14 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
 }
 
 /// identities/type.logos, read as the start reads a file, writes `type` in place, whose two lists
-/// are `vec dyad`s, as full as their room: its four fields, and no `static` member but its slots
+/// are `vec dyad`s, as full as their room: its four fields, and its four slots as `static` members
 /// (›A type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written
 /// order; no spelling keys them‹ [[R392]]).
 #[test]
 fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
     let src = "d := type.dynamic_fields, s := i32.type.static_fields, \
                d.size * 1000 + d.capacity * 100 + s.size * 10 + s.capacity";
-    assert_eq!(after_start_file(type_logos(), &[src]), Ok(vec![Ok(4400)]));
+    assert_eq!(after_start_file(type_logos(), &[src]), Ok(vec![Ok(4444)]));
 }
 
 /// identities/type.logos, read as the start reads a file, raises from its `parse` the categories

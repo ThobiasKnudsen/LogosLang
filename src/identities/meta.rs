@@ -79,8 +79,9 @@ pub(crate) const CONVENTION_TAG: u8 = 21;
 /// lives inline in a node.
 pub(crate) const ARRAY_TAG: u8 = 22;
 /// A record type node's record: payload `[scope: @dyad][fields: @dyad][body: @dyad][free: @dyad]
-/// [bracket builder: @dyad][field bindings: @dyad]`, 48 bytes, locked at definition; `body` is
-/// null where the type has none, `free` where its body fills none.
+/// [bracket builder: @dyad][field bindings: @dyad][instruction: @dyad]`, 56 bytes, locked at
+/// definition but for the instruction; `body` is null where the type has none, `free` where its
+/// body fills none.
 pub(crate) const RECORD_TAG: u8 = 23;
 /// Values are dyad views: the value IS the viewed node's address.
 pub(crate) const DYAD_TAG: u8 = 24;
@@ -513,7 +514,6 @@ fn record_blob(
     blob.extend_from_slice(&0usize.to_ne_bytes());
     blob.extend_from_slice(&(bindings as usize).to_ne_bytes());
     blob.extend_from_slice(&0usize.to_ne_bytes());
-    blob.extend_from_slice(&0usize.to_ne_bytes());
     blob
 }
 
@@ -537,30 +537,9 @@ pub(crate) fn formed_record(
 }
 
 /// Where a record type's payload ends.
-const RECORD_END: usize = CLOSED_SLOTS_OFF + 8;
+const RECORD_END: usize = INSTRUCTION_OFF + 8;
 
 const INSTRUCTION_OFF: usize = FIELD_BINDINGS_OFF + 8;
-
-const CLOSED_SLOTS_OFF: usize = INSTRUCTION_OFF + 8;
-
-/// The slots the body of the record type `id` declared without `pub`, one bit per slot, which a
-/// read through `.` from outside the type does not reach; none for a type with no record payload.
-///
-/// # Safety
-/// `id` must carry a record.
-pub(crate) unsafe fn closed_slots_of(id: DyadPtr) -> u8 {
-    if is_record_type(id) {
-        *dyad::head(id).add(CLOSED_SLOTS_OFF)
-    } else {
-        0
-    }
-}
-
-/// # Safety
-/// As `record_scope_of`.
-pub(crate) unsafe fn close_slots(id: DyadPtr, slots: u8) {
-    *dyad::head(id).add(CLOSED_SLOTS_OFF) = slots;
-}
 
 /// The machine instruction a mint's run names, kept on the mint once its run is built, which its
 /// nodes run in place of the run (›Which machine operation an operator is (`+` over `i32` →

@@ -1371,7 +1371,7 @@ fn a_type_body_fills_its_slots_and_declares_its_members() {
         "t := type (parse_rank := static pub (*.parse_rank + 1), associativity := static pub right)\n\
           print «{t.parse_rank}»\nprint «{t.associativity == right}»\nright.type == direction\n",
     );
-    assert_eq!(echoes, ["71.0", "true", "true"], "stderr: {stderr}");
+    assert_eq!(echoes, ["71", "true", "true"], "stderr: {stderr}");
     let (echoes, stderr) = repl(
         "g := type (y := pub static 3, z := pub static (y + 3))\nprint «{g.y}»\nprint «{g.z}»\ng.parse_rank\n",
     );
@@ -4717,7 +4717,7 @@ fn prose_may_stand_before_a_field_a_member_or_a_slot() {
                y := pub static i32 2,\n\
                # a slot\n\
                parse_rank := static pub 5\n\
-               ), q := t (4), q.x + t.y + try i32 lossy (t.parse_rank)";
+               ), q := t (4), q.x + t.y + t.parse_rank";
     let (code, stdout, stderr) = run_line(src);
     assert_eq!((code, stdout.as_str()), (Some(0), "11\n"), "stderr: {stderr}");
 }
@@ -4732,7 +4732,7 @@ fn a_slot_is_read_from_outside_its_type_only_where_it_is_pub() {
             "f := fn () -> f64 ( t.parse_rank ), f.compile(), print «{f()}»",
             Err("1:78: error: `parse_rank` is not `pub`"),
         ),
-        ("static pub", "print «{t.parse_rank}»", Ok("60.0\n")),
+        ("static pub", "print «{t.parse_rank}»", Ok("60\n")),
         (
             "static pub",
             "f := fn () -> f64 ( t.parse_rank ), f.compile(), print «{f()}»",
@@ -4758,10 +4758,10 @@ fn a_type_body_refuses_what_is_not_its_own() {
         (b"g := type (static)\n", "it stands right of `:=`"),
         (b"f := fn (a := static i32 ?) -> void ( a )\n", "never on a parameter"),
         // A slot is a member of the type that declares it, a name nowhere else.
-        (b"parse_rank = 3\n", "unknown name `parse_rank`"),
+        (b"parse_rank = 3\n", "`parse_rank` is not in scope here"),
         (b"t := type (share y := 3)\n", "unknown name `share`"),
         (b"d := i32 5\nfree = 3\n", "is no place to write"),
-        (b"t := type (parse := static pub fn (tape := parsing_tape) -> void! ( parse_rank = 3 ))\n", "unknown name `parse_rank`"),
+        (b"t := type (parse := static pub fn (tape := parsing_tape) -> void! ( parse_rank = 3 ))\n", "`parse_rank` is not in scope here"),
         (b"t := type (static parse := static pub fn (tape := parsing_tape) -> void! ( 1 ))\n", "it stands right of `:=`"),
         (b"t := type (parse)\n", "a type body line"),
         (b"x := 1\nt := type (x = 5)\n", "a type body line"),
@@ -7793,7 +7793,7 @@ fn a_type_body_in_a_function_is_built_per_call_and_minted_by_its_contents() {
     );
     assert_eq!(
         echoes,
-        ["true", "true", "false", "true", "true", "false", "true", "3.0"],
+        ["true", "true", "false", "true", "true", "false", "true", "3"],
         "stderr: {stderr}"
     );
     assert!(stderr.is_empty(), "stderr: {stderr}");
@@ -8469,7 +8469,7 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
             "2",
         ),
         // A slot is one place per type already, so its fill takes no gate word.
-        ("t := type ( parse_rank := static pub 50.0, v := pub i32 ? ), t.parse_rank", "50.0"),
+        ("t := type ( parse_rank := static pub 50.0, v := pub i32 ? ), t.parse_rank", "50"),
         // `x.type` sees through every gate (›`.` reads a value's fields and its type with every
         // mark seen through; `:` follows the graph one step at a time‹ [[R279]]), so a name
         // declared of it is written where its own declaration writes `mut`.
@@ -12834,7 +12834,7 @@ fn catch_makes_its_value_in_every_arm_or_borrows_it_in_every_arm() {
                error.no := «no», \
                mk := fn (k := i32 ?) -> bag! ( if k > 5 ( error.no «big» ), bag(k) )";
     let boxed = "box := type ( p := pub mut own @i32 ?, \
-                 free := static pub fn () -> void ( print «free {p@}», free p ) ), \
+                 free := static pub fn () -> void ( print «free {p@}», .free p ) ), \
                  error.no := «no», \
                  mk := fn (k := i32 ?) -> box! ( if k > 5 ( error.no «big» ), \
                  x := mut box ?, a := try alloc 1 of i32 k, x.p = move a, x )";
@@ -14253,7 +14253,7 @@ fn a_free_body_fills_the_values_free() {
 const BOX: &str = "boxed := type ( \
     p := pub mut own @ mut i32 ?, \
     size := pub mut u64 0, \
-    free := static pub fn () -> void ( print «free», free p ), \
+    free := static pub fn () -> void ( print «free», .free p ), \
     parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) \
 ), \
 box := type ( \
@@ -14451,7 +14451,7 @@ fn a_call_holds_a_value_passed_straight_and_frees_it_as_it_returns() {
     }
     // Nothing holds it yet: a record's field and a parameter `=` may write over.
     for tail in [
-        "holder := type ( b := box ?, free := static pub fn () -> void ( free b ) ), h := holder(box (1, 2))",
+        "holder := type ( b := box ?, free := static pub fn () -> void ( .free b ) ), h := holder(box (1, 2))",
         "f := fn (q := mut box ?) -> i32 ( 1 ), f(box (1, 2))",
     ] {
         let (code, _, stderr) = run_line(&format!("{BOX}, {tail}"));
@@ -14989,7 +14989,7 @@ fn a_plain_record_moves_by_its_bytes() {
     for (holder, expect) in [
         ("h := type ( b := pub mut bag ?, z := i32 ? )", "the field `b` owns what it holds"),
         (
-            "h := type ( b := pub mut bag ?, free := static pub fn () -> void ( free b ) )",
+            "h := type ( b := pub mut bag ?, free := static pub fn () -> void ( .free b ) )",
             "declares its own `free`",
         ),
     ] {
@@ -15024,7 +15024,7 @@ fn a_type_frees_the_records_its_fields_hold() {
             "the fields `p`, `b` own what they hold",
         ),
         (
-            "h := type ( b := mut bag ?, free := static pub fn () -> void ( free b ) ), k := type ( c := h ? ), 1",
+            "h := type ( b := mut bag ?, free := static pub fn () -> void ( .free b ) ), k := type ( c := h ? ), 1",
             "the field `c` owns what it holds",
         ),
         ("f := fn () -> i32 ( h := type ( b := bag ? ), 1 ), f()", "the field `b` owns"),
@@ -15038,7 +15038,7 @@ fn a_type_frees_the_records_its_fields_hold() {
         "m := type ( k := i32 ? ), h := type ( b := m ?, z := pub i32 ? ), v := h(m(1), 2), v.z",
     );
     assert_eq!((code, stdout.as_str()), (Some(0), "2\n"), "stderr: {stderr}");
-    let h = "h := type ( b := pub mut bag ?, z := i32 ?, free := static pub fn () -> void ( print «h», free b ) )";
+    let h = "h := type ( b := pub mut bag ?, z := i32 ?, free := static pub fn () -> void ( print «h», .free b ) )";
     let body = "a := bag(1), v := mut h(a, 2), v.b = bag(3), v.b.n = 7, print «end»";
     for (tail, printed) in [
         ("a := bag(1), v := h(a, 2), print «end»".to_string(), "end\nh\nfreed 1\nfreed 1\n"),
@@ -16235,7 +16235,7 @@ fn a_result_whose_type_fills_free_hands_on_what_it_makes_and_a_copy_of_what_it_b
 
 #[test]
 fn a_plain_record_s_owning_field_keeps_its_pointer_in_its_own_bytes() {
-    let r = "r := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( free p ), \
+    let r = "r := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( .free p ), \
              set := pub static fn () -> i32! ( a := try alloc 1 of i32 5, p = move a, 1 ) ), x := mut r ?";
     for (tail, printed) in [
         ("free (try x.set()), 2", "2"),
@@ -16607,7 +16607,7 @@ const HOLDER: &str = "import file «./identities/array.logos», t := type array 
         items := pub mut t ?, \
         count := pub static fn () -> u64 ( items.size ), \
         second := pub static fn () -> i32 ( items[1] ), \
-        free := static pub fn () -> void ( free items ), \
+        free := static pub fn () -> void ( .free items ), \
         parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
     holder := type ( \
         output_type := type ?, \
@@ -16657,7 +16657,7 @@ fn bag_line(tail: &str) -> String {
          bagged := type ( \
              items := pub mut t ?, \
              b := pub mut boxed ?, \
-             free := static pub fn () -> void ( print «bag», free items, free b ), \
+             free := static pub fn () -> void ( print «bag», .free items, .free b ), \
              parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
          bag := type ( \
              output_type := type ?, \
@@ -16706,12 +16706,12 @@ fn a_field_under_a_type_that_fills_free_is_refused_where_it_is_written() {
         ("l := array bagged [bag (), bag ()], free l[0].b, 1", unfollowed),
         ("f := fn (q := bagged ?) -> i32 ( y := move q.b, 1 ), 1", unfollowed),
         (
-            "r := type ( p := mut own @i32 ?, free := static pub fn () -> void ( free p ), \
-             s := static fn () -> i32 ( free p, 2 ) )",
+            "r := type ( p := mut own @i32 ?, free := static pub fn () -> void ( .free p ), \
+             s := static fn () -> i32 ( .free p, 2 ) )",
             unfollowed,
         ),
         (
-            "r := type ( p := mut own @i32 ?, free := static pub fn () -> void ( free p ), \
+            "r := type ( p := mut own @i32 ?, free := static pub fn () -> void ( .free p ), \
              s := static fn () -> i32 ( a := move p, 2 ) )",
             unfollowed,
         ),
@@ -16822,7 +16822,7 @@ fn an_owning_field_is_freed_once_by_the_owner_s_free() {
         ("nd := type ( n := mut own i32 ? )", "`own` stands only before a pointer"),
         ("f := fn (p := own t ?) -> i32 ( 1 )", "`own` stands only before a pointer"),
         (
-            "nd := type ( items := mut own t ?, free := static pub fn () -> void ( free items ) )",
+            "nd := type ( items := mut own t ?, free := static pub fn () -> void ( .free items ) )",
             "`own` stands only",
         ),
         ("a := mut own t ?, 1", "`own` stands only before a pointer"),
@@ -17144,7 +17144,7 @@ fn a_member_function_called_through_a_node_reads_that_node() {
 fn a_value_left_unwritten_is_filled_one_field_at_a_time() {
     let pt = "pt := type ( x := pub mut i32 ?, y := pub mut i32 ? )";
     let bx =
-        "bx := type ( p := pub mut own @i32 ?, size := pub mut u64 0, free := static pub fn () -> void ( free p ), \
+        "bx := type ( p := pub mut own @i32 ?, size := pub mut u64 0, free := static pub fn () -> void ( .free p ), \
               parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) )";
     for (src, want) in [
         (
@@ -17455,7 +17455,7 @@ fn a_spelling_meets_only_the_names_of_its_own_scope() {
         (
             "t := type ( a := i32 ?, u := pub static type ( b := i32 ?, parse_rank := static pub 60 ), \
              parse_rank := static pub 61 ), print «{t.parse_rank} {t.u.parse_rank}»",
-            "61.0 60.0\n",
+            "61 60\n",
         ),
         (
             "t := type ( a := pub i32 ?, k := pub static fn () -> type ( type ( b := i32 ? ) ) ), v := t (5), \
@@ -17705,7 +17705,7 @@ fn a_leading_dot_stands_where_no_value_does_after_a_word_that_reads_ahead() {
         ("x := mut i32 0, ( x := i32 5, while .x < 3 ( .x = .x + 1 ), print «{.x}» )", "3"),
         ("a := try alloc 1 of i32 7, ( a := i32 1, b := move .a, print «{b@}» )", "7"),
         ("x := i32 1, ( x := i32 2, y := static .x, print «{y}» )", "1"),
-        ("print «{*.parse_rank} {+.parse_rank}»", "70.0 60.0"),
+        ("print «{*.parse_rank} {+.parse_rank}»", "70 60"),
         ("pt := type ( a := pub i32 ? ), m := pt (4), a := i32 9, ( a := i32 1, print «{m.a} {m . a}» )", "4 4"),
     ]);
     assert_refused(&[
@@ -20247,7 +20247,7 @@ fn a_bool_hole_is_a_bool_place_on_both_tiers() {
 
 #[test]
 fn free_and_move_read_the_type_a_dereference_gives_back() {
-    let r = "r := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( free p ) )";
+    let r = "r := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( .free p ) )";
     let q = "q := try alloc 1 of mut own @i32 ?, a := try alloc 1 of i32 5, q@ = move a";
     let x = "x := mut r ?, a := try alloc 1 of i32 5, x.p = move a";
     let src = format!("{q}, free q@, q@@");
@@ -24316,7 +24316,7 @@ fn a_field_takes_a_block_of_dyad_cells_as_it_takes_a_block_of_numbers() {
     let owner = |cell: &str| {
         format!(
             "b := type ( ptr := pub mut own @ mut {cell} ?, \
-             free := static pub fn () -> void ( free ptr ), \
+             free := static pub fn () -> void ( .free ptr ), \
              g := pub static fn () -> void ( p := (alloc 1 of mut {cell} ?).value, ptr = move p ) ), "
         )
     };
