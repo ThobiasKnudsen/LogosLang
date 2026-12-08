@@ -1051,8 +1051,8 @@ fn type_logos_finds_append_on_the_lists_of_the_type_it_stamps() {
 /// type.logos asks a field line's `rhs` for the attributes written in it (›A `:=` node's fields
 /// are `lhs` and `rhs`‹ [[R274]]): a `static` field goes to `static_fields`, as the seed's own
 /// layout of the type confirms, a `mut` one among them makes the type unshared, and an `offset`
-/// one reaches the line that refuses it; a field whose default is marked stays a field. A branch
-/// nothing else shows is routed to a size the layout refuses.
+/// one reaches the line that refuses it, whose raise the type gives; a field whose default is
+/// marked stays a field. A branch nothing else shows is routed to a size the layout refuses.
 #[test]
 fn type_logos_reads_the_attributes_a_field_line_carries() {
     let fixed = "pt := type ( s := static pub i32 7, a := pub i32 ? ), pt.size_bytes";
@@ -1077,6 +1077,14 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     );
     let got = after_start_file(type_logos_with(&[not_read]), &[offset, plain]);
     assert_eq!(got, Ok(vec![refused(100, 8), Ok(8)]));
+    let raised =
+        "this identity's constructor failed while parsing: error.offset_not_read: a field \
+                  that gives its own byte is not read yet: ";
+    let got = after_start_file(type_logos_with(&[]), &[offset]);
+    assert!(
+        matches!(&got, Ok(v) if matches!(&v[..], [Err(e)] if e.starts_with(raised))),
+        "{got:?}"
+    );
 }
 
 #[test]
