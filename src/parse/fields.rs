@@ -792,6 +792,37 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The new copy of the node `cell` stands for as a node ([`Self::node_of_cell`]), where `value`,
+    /// read off it, gives that node: what a `dyad` place takes of it, as `dyad (v)` holds it
+    /// (›Reading a path runs nothing‹ [[R273]]). `None` for any other value.
+    pub(crate) fn reached_copy(&mut self, cell: &Cell, value: DyadPtr) -> Option<DyadPtr> {
+        let types = self.types;
+        let node = (!value.is_null())
+            .then(|| self.node_of_cell(cell))
+            .flatten()
+            // SAFETY: `value` is a reduced dyad from the store.
+            .filter(|&node| unsafe { types.through(value) == node })?;
+        let view = self.node_view(node);
+        Some(crate::identities::dyad_place::build_copy(self.rt.store, types, view))
+    }
+
+    /// `value`, read off `cell`, as a place of `ty` takes it: a `dyad ?` place a node a path
+    /// reached as its copy ([`Self::reached_copy`]), and any other place `value` as it is.
+    ///
+    /// # Safety
+    /// `ty` must be null or a dyad from the store, and `value` a reduced dyad from the store.
+    pub(crate) unsafe fn reached_into(
+        &mut self,
+        ty: DyadPtr,
+        cell: &Cell,
+        value: DyadPtr,
+    ) -> DyadPtr {
+        if !crate::identities::dyad_place::is_dyad_place(self.types, ty) {
+            return value;
+        }
+        self.reached_copy(cell, value).unwrap_or(value)
+    }
+
     /// The node `cell` stands for as a node: one a path reached ([`Cell::reached`]), or the one a
     /// name nothing writes was bound to by its `:=` ([`crate::identities::declare::bound_node`]).
     pub(super) fn node_of_cell(&self, cell: &Cell) -> Option<DyadPtr> {

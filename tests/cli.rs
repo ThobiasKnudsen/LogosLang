@@ -24685,3 +24685,54 @@ fn a_node_reached_by_path_is_the_node_itself() {
     ));
     assert_runs(&cases);
 }
+
+/// A `dyad ?` place written with a node a path reached, by `=` or as an argument, takes a new copy
+/// of the node, as `dyad (v)` does: its fields read the node, and a number is refused where one is
+/// needed (›Reading a path runs nothing‹ [[R273]], ›A `dyad ?` place is transparent: a placeholder
+/// for a new node of any type‹ [[R293]]), on both tiers.
+#[test]
+fn a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
+    let sum = "x := i32 2, b := x + 3, c := x + 4";
+    let f = "f := fn (a := dyad ?) -> i32 ( a.rhs )";
+    assert_runs(&[
+        (format!("{sum}, n := mut dyad ?, n = c:start.rhs, print «{{n.rhs}}»"), "4\n"),
+        (
+            format!("{sum}, n := mut dyad ?, n = c:start.rhs, n = b:start.rhs, print «{{n.rhs}}»"),
+            "3\n",
+        ),
+        (format!("{sum}, n := mut dyad ?, n = b:start, print «{{n.rhs.rhs}}»"), "3\n"),
+        (format!("{sum}, {f}, print «{{f(c:start.rhs)}}»"), "4\n"),
+        (
+            format!("{sum}, g := fn (a := dyad ?) -> i32 ( a.rhs.rhs ), print «{{g(b:start)}}»"),
+            "3\n",
+        ),
+        (
+            format!(
+                "{sum}, g := fn (a := mut dyad ?) -> i32 ( a.rhs ), print «{{g(c:start.rhs)}}»"
+            ),
+            "4\n",
+        ),
+        (
+            format!(
+                "{sum}, {f}, g := fn () -> i32 ( f(c:start.rhs) ), \
+                 print «{{g()}}», g.compile(), print «{{g()}}»"
+            ),
+            "4\n4\n",
+        ),
+        (
+            format!(
+                "{sum}, {f}, g := fn () -> i32 ( n := mut dyad ?, n = c:start.rhs, f(n) ), \
+                 print «{{g()}}», g.compile(), print «{{g()}}»"
+            ),
+            "4\n4\n",
+        ),
+    ]);
+    let takes_numbers = "`+` takes numbers, and this type is none";
+    assert_refused(&[
+        ("x := i32 2, c := x + 4, n := mut dyad ?, n = c:start.rhs, print «{n + 1}»", takes_numbers),
+        (
+            "x := i32 2, c := x + 4, f := fn (a := dyad ?) -> i32 ( a + 1 ), print «{f(c:start.rhs)}»",
+            takes_numbers,
+        ),
+    ]);
+}

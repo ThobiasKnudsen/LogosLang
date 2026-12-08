@@ -1929,28 +1929,26 @@ impl<'a> Parser<'a> {
             tape.place_as_value(value);
             return Ok(Constructed::Placed);
         }
-        // A node reached by path is the node itself, so `dyad` holds a new copy of it (›Reading a
-        // path runs nothing‹ [[R273]]), as it does of a name bound to one, and so is a line of the
-        // tape a parse runs on, which the read reaches when it runs.
+        // A node reached by path is the node itself, so `dyad` holds a new copy of it, as it does
+        // of a name bound to one ([`Self::reached_copy`]), and so is a line of the tape a parse
+        // runs on, which the read reaches when it runs.
         // SAFETY: `value` is a reduced dyad from the store.
-        let known = (!value.is_null())
-            .then(|| self.node_of_cell(&operand))
-            .flatten()
-            .filter(|&node| unsafe { types.through(value) == node });
-        let reached = known.is_some()
-            // SAFETY: `value` is a reduced dyad from the store.
-            || unsafe {
-                matches!(
-                    crate::identities::tape::node_read(types, value, || false),
-                    Some(crate::identities::tape::NodeRead::Node { .. })
-                )
-            };
-        if reached {
-            // The copy runs what it is handed to the node's address: a node the parse knows, in a
-            // `dyad`, gives it as `x:dyad` does.
-            let node = known.map_or(value, |node| self.node_view(node));
+        let on_tape = || unsafe {
+            matches!(
+                crate::identities::tape::node_read(types, value, || false),
+                Some(crate::identities::tape::NodeRead::Node { .. })
+            )
+        };
+        let copy = match self.reached_copy(&operand, value) {
+            Some(copy) => Some(copy),
+            None if on_tape() => {
+                Some(crate::identities::dyad_place::build_copy(self.rt.store, types, value))
+            }
+            None => None,
+        };
+        if let Some(copy) = copy {
             tape.remove(1);
-            tape.place(crate::identities::dyad_place::build_copy(self.rt.store, types, node));
+            tape.place(copy);
             return Ok(Constructed::Placed);
         }
         // The node is made of the type of the node a `dyad` gives, so where that is known only at

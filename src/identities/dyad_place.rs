@@ -120,7 +120,16 @@ pub(crate) enum Holder {
 /// # Safety
 /// `ty` must be null or a valid dyad from the store.
 pub(crate) unsafe fn takes_the_node(types: &Core, ty: DyadPtr, holder: Holder) -> bool {
-    holder == Holder::Nobody && super::read::type_under(types, ty) == Some(types.dyad_)
+    holder == Holder::Nobody && is_dyad_place(types, ty)
+}
+
+/// Whether a place of `ty` is a `dyad ?` place, which takes a node of any type (›A `dyad ?`
+/// place is transparent: a placeholder for a new node of any type‹ [[R293]]).
+///
+/// # Safety
+/// `ty` must be null or a valid dyad from the store.
+pub(crate) unsafe fn is_dyad_place(types: &Core, ty: DyadPtr) -> bool {
+    super::read::type_under(types, ty) == Some(types.dyad_)
 }
 
 /// `value` landed in a `dyad ?` place: any node the store holds as it is; where `holder` ends
