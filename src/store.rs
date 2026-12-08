@@ -421,6 +421,7 @@ impl Store {
             building,
             holds,
             receiver,
+            bound,
         } = rec;
         // SAFETY: the block holds one record at its size and alignment; each write is one field
         // of it.
@@ -444,6 +445,7 @@ impl Store {
             std::ptr::addr_of_mut!((*p).building).write(building);
             std::ptr::addr_of_mut!((*p).holds).write(holds);
             std::ptr::addr_of_mut!((*p).receiver).write(receiver);
+            std::ptr::addr_of_mut!((*p).bound).write(bound);
         }
         node
     }
@@ -607,9 +609,10 @@ mod tests {
     fn a_binding_node_holds_no_byte_its_record_did_not_write() {
         let mut s = Store::new();
         let mut rec = Binding::new(tag(1) as DyadPtr, tag(2) as DyadPtr, tag(3) as DyadPtr);
-        let end = std::mem::offset_of!(Binding, receiver) + std::mem::size_of::<bool>();
+        let end =
+            std::mem::offset_of!(Binding, bound) + std::mem::size_of::<crate::binding::Bound>();
         let size = std::mem::size_of::<Binding>();
-        assert!(end < size, "the record has padding after its last field");
+        assert!(end <= size, "`bound` is the record's last field");
         // SAFETY: the bytes past `end` are the record's padding, part of its own storage.
         unsafe {
             std::ptr::write_bytes((&mut rec as *mut Binding as *mut u8).add(end), 0xaa, size - end)

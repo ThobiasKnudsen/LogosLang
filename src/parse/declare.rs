@@ -1569,6 +1569,18 @@ impl<'a> Parser<'a> {
             // SAFETY: `binding` is the binding just declared; `value` a reduced dyad from the store.
             None => unsafe { self.land_at_binding(binding, value, cell.hole, written) }?,
         };
+        // SAFETY: `binding` is the binding just declared; `rhs` a reduced dyad from the store.
+        unsafe {
+            use crate::identities::binding::Bound;
+            let kept = match bound {
+                None => Bound::Nothing,
+                Some(_) if crate::identities::dyad_place::node_read_at_run(self.types, rhs) => {
+                    Bound::NodeReadAtRun
+                }
+                Some(_) => Bound::Node,
+            };
+            Binding::set_bound(binding, kept);
+        }
         let member = self
             .cx
             .definitions

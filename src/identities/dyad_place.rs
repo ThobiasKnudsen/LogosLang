@@ -182,19 +182,18 @@ pub(crate) unsafe fn node_stood_for(types: &Core, value: DyadPtr) -> Option<Dyad
 }
 
 /// Whether `value` is a name whose node is read only when the program runs: a `mut` one, which an
-/// `=` may move first, or one whose `:=` took its node from such a name (›Reading a path runs
-/// nothing‹ [[R273]]).
+/// `=` may move first, or one whose `:=` took its node from such a name, as its landing kept it
+/// (›Reading a path runs nothing‹ [[R273]]).
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
 pub(crate) unsafe fn node_read_at_run(types: &Core, value: DyadPtr) -> bool {
+    use super::binding::{Binding, Bound};
     let name = super::gate::value_under(value);
-    if name.is_null() || dyad::ty(name) != types.binding_ {
-        return false;
-    }
-    super::gate::name_has(types, name, types.mut_)
-        || super::binding::declaring_line(types, name)
-            .is_some_and(|start| node_read_at_run(types, super::declare::rhs_of(start)))
+    !name.is_null()
+        && dyad::ty(name) == types.binding_
+        && (super::gate::name_has(types, name, types.mut_)
+            || Binding::read(name).bound == Bound::NodeReadAtRun)
 }
 
 /// Whether `value` is a name that stands for a node ([`node_stood_for`]) the pass may not read
@@ -879,4 +878,52 @@ unsafe extern "C" fn compiled_release(ctx: *mut crate::run::Context, word: i64) 
         release(rt, word);
         Ok(0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parse::{Parser, ScopeStack};
+    use crate::regex_trie::RegexTrie;
+    use crate::store::Store;
+    use crate::Core;
+
+    /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+    /// an alias of a name bound to a reached node reads what its name's line kept, so a chain of
+    /// aliases follows a bounded number of `:=` lines for each line, `mut` at its head or not.
+    #[test]
+    fn a_chain_of_aliases_follows_a_bounded_number_of_lines() {
+        fn chain(head: &str, n: usize) -> String {
+            let aliases: Vec<String> = (2..=n).map(|k| format!("m{k} := m{}", k - 1)).collect();
+            format!(
+                "x := mut i32 2, b := x + 3, n := {head}b:start.rhs, m1 := n, {}, m{n} + 1",
+                aliases.join(", ")
+            )
+        }
+        let thread = std::thread::Builder::new().name("aliases".to_owned());
+        let followed = crate::stack::on_work_stack(thread, || {
+            let lines = || super::super::binding::LINES_FOLLOWED.with(|l| l.get());
+            ["mut ", ""]
+                .into_iter()
+                .flat_map(|head| [100, 800].map(|n| (head, n)))
+                .map(|(head, n)| {
+                    let src = chain(head, n);
+                    let mut store = Store::new();
+                    let mut trie = RegexTrie::new();
+                    let core = Core::build(&mut store, &mut trie);
+                    let mut scopes = ScopeStack::new();
+                    scopes.push(core.root_scope);
+                    let before = lines();
+                    Parser::new(&src, &mut store, &mut trie, &core, scopes)
+                        .parse_sequence()
+                        .unwrap();
+                    (head, n, lines() - before)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        assert!(
+            followed.iter().all(|&(_, n, lines)| lines <= 2 * n),
+            "(head, n, lines followed): {followed:?}"
+        );
+    }
 }

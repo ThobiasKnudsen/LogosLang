@@ -79,6 +79,23 @@ pub struct Binding {
     /// The unnamed value a type's function works on: a `static` function's, a `{ … }` entry's
     /// and a `free`'s first parameter, which a call hands where it stands.
     pub receiver: bool,
+    /// What its `:=` bound the name to without running it, kept where the line lands.
+    pub bound: Bound,
+}
+
+/// What a name's `:=` bound it to without running it (›Reading a path runs nothing‹ [[R273]]),
+/// kept so that a later line naming it reads the answer in one step (›Reading a program takes time
+/// in step with its size; no walk runs once per path‹ [[R170]]).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    /// No node.
+    Nothing,
+    /// The node its line holds in a `dyad` ([`super::declare::bound_node`]).
+    Node,
+    /// That node, taken from a name whose node is read only when the program runs
+    /// ([`super::dyad_place::node_read_at_run`]).
+    NodeReadAtRun,
 }
 
 /// Where a storage binding's bytes lie, with the offset into it.
@@ -112,6 +129,7 @@ impl Binding {
             building: false,
             holds: false,
             receiver: false,
+            bound: Bound::Nothing,
         }
     }
 
@@ -376,6 +394,12 @@ impl Binding {
         (*Self::shared(dyad)).holds = true;
     }
 
+    /// # Safety
+    /// As `Binding::read`.
+    pub unsafe fn set_bound(dyad: DyadPtr, bound: Bound) {
+        (*Self::shared(dyad)).bound = bound;
+    }
+
     /// The binding of the path under the name that ends at `field`, null while no `move` or
     /// `free` reached it.
     ///
@@ -450,6 +474,12 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times a name's `:=` line was looked up on this thread.
+    pub(crate) static LINES_FOLLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The `:=` line that declares the name `name`; `None` for any other dyad.
 ///
 /// # Safety
@@ -458,6 +488,8 @@ pub(crate) unsafe fn declaring_line(types: &Core, name: DyadPtr) -> Option<DyadP
     if name.is_null() || dyad::ty(name) != types.binding_ {
         return None;
     }
+    #[cfg(test)]
+    LINES_FOLLOWED.with(|n| n.set(n.get() + 1));
     let start = Binding::read(name).start;
     let own = !start.is_null()
         && dyad::ty(start) == types.declare_
