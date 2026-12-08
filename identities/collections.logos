@@ -5,7 +5,7 @@
 
 number := pub type (
     check := static type (
-        t := pub type ?,
+        t := pub type,
         output_type := static type bool,
         run := static fn () -> output_type (
             t == (i8 or i16 or i32 or i64 or u8 or u16 or u32 or u64 or f32 or f64 or rational_number)
@@ -27,9 +27,9 @@ number := pub type (
 # Every type with `@` on its front, read under its gates. Logos cannot ask a type what it was made
 # from yet, so the seed gives `made_by_at` a machine-code body in place of this one: stand-in for #549.
 pointer := pub type (
-    made_by_at := static fn (t := type ?) -> bool ( false ),
+    made_by_at := static fn (t := type) -> bool ( false ),
     check := static type (
-        t := pub type ?,
+        t := pub type,
         output_type := static type bool,
         run := static fn () -> output_type ( made_by_at(t) )
     ),

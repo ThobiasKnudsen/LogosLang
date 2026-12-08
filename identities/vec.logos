@@ -11,10 +11,10 @@ error.element_type := «an element does not fit its vec's element type»,
 
 vec := pub type (
     # The parse asks through a call, so the branch it guards is built where it is written: stand-in for #456.
-    bytes_of := static fn (t := type ?) -> u64 ( t.size_bytes ),
+    bytes_of := static fn (t := type) -> u64 ( t.size_bytes ),
 
     elements := square_brackets ?,
-    output_type := type ?,
+    output_type := type,
 
     run := static pub fn () -> output_type (
         v := mut output_type ?,
