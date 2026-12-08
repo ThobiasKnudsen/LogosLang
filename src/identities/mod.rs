@@ -739,8 +739,7 @@ impl Core {
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub unsafe fn through(&self, p: DyadPtr) -> DyadPtr {
-        let p = gate::value_parts(p).map_or(p, |(value, _)| value);
-        binding::through(self, p)
+        binding::through(self, gate::value_under(p))
     }
 
     /// The frame a storage node's bytes lie in, with its offset: a binding laid out in
@@ -1273,7 +1272,7 @@ unsafe fn land_leaf(
     }
     // Landed, the value is the place's type's, so a gate a gate word gave it has had its say:
     // `f64 lossy (x)` of an `f64` is a plain `f64`.
-    Ok(gate::value_parts(value).map_or(value, |(value, _)| value))
+    Ok(gate::value_under(value))
 }
 
 /// # Safety

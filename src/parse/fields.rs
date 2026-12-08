@@ -2078,7 +2078,7 @@ impl<'a> Parser<'a> {
         self.address_value(self.types.dyad_, node)
     }
 
-    /// The node an `@dyad` value stands for when the parse knows it: an
+    /// The node an `@dyad` value stands for when the parse knows it, every mark seen through: an
     /// address no `=` writes, or a name `root` no `=` can move, followed through
     /// its declaring line to the right side as written (DESIGN ›The dyad's read
     /// surface‹: a binding gets you a dyad or a node).
@@ -2099,7 +2099,8 @@ impl<'a> Parser<'a> {
             {
                 return None;
             }
-            let rhs = declare::rhs_of(start);
+            // The right side as written carries the marks its attribute words gave.
+            let rhs = crate::identities::gate::value_under(declare::rhs_of(start));
             let next = if dyad::ty(rhs) == types.binding_ { rhs } else { std::ptr::null_mut() };
             return self.known_node(types.through(rhs), next);
         }
@@ -2111,7 +2112,9 @@ impl<'a> Parser<'a> {
             return None;
         }
         let node = *(stored as *const DyadPtr);
-        (!node.is_null()).then_some(node)
+        // ›`.` reads a value's fields and its type with every mark seen through; `:` follows the
+        // graph one step at a time‹ [[R279]]
+        (!node.is_null()).then(|| crate::identities::gate::value_under(node))
     }
 
     /// `.type`, read on every value (›`.` reads a value's fields and its type with every mark seen

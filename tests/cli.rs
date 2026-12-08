@@ -24529,3 +24529,104 @@ fn equality_with_the_unknown_takes_a_dyad_place_and_a_reached_node_as_they_stand
         ("f := fn () -> bool ( x := i32 2, x != ? ), f.compile(), f()", cannot),
     ]);
 }
+
+/// ›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]: a declaration's `rhs` is the right side as
+/// written, its attributes on it, so a parse asks a field line's `rhs` whether it is `static`,
+/// `mut` or `offset`, and `.type` sees through them. A name declared from such an `rhs`, or marked
+/// over it, is a copy and takes none of them (›A type's attributes are one relation node, its type:
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]), but a name marked over a node reached by
+/// path still stands for that node, `.` reads the operands and lines of a marked `rhs` through its
+/// marks, by path, through a `dyad` place or parameter and through a view of it (›`.` reads a
+/// value's fields and its type with every mark seen through; `:` follows the graph one step at a
+/// time‹ [[R279]]), and a type a parse stamps keeps a field whose default is marked.
+/// A read through a `dyad` name is parsed when it runs, so only the reads by path and of a name
+/// over a reached node compile.
+#[test]
+fn a_declarations_rhs_carries_the_attributes_written_in_it() {
+    let parse = |line: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             f := dyad tape[1].dyads[0], g := dyad tape[1].dyads[1], h := dyad tape[1].dyads[2], \
+             {line}, tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             x := mk ( s := static pub i32 7, m := pub mut u8 ?, o := offset 4 pub i32 ? ), \
+             print «ok»"
+        )
+    };
+    let asks = |compile: &str| {
+        format!(
+            "f := fn () -> bool ( x := static pub i32 7, x:start.rhs is static ), \
+             {compile}print «{{f()}}»"
+        )
+    };
+    let x = "x := i32 2, b := x + 3";
+    let named = "f := fn () -> i32 ( d := b:start, e := pub d, e.rhs.lhs )";
+    let marked = |word: &str| format!("x := i32 2, b := {word} (x + 3)");
+    let operand = "mk := type ( parse_rank := static pub fn.parse_rank, \
+                   associativity := static pub right, \
+                   parse := static pub fn (tape := parsing_tape) -> void! ( \
+                   f := dyad tape[1].dyads[0], print «{f.rhs.lhs}», \
+                   tape.is_constructed[0] = true, tape.remove(1) ) ), \
+                   y := i32 2, x := mk ( s := static pub i32 (y + 1) ), print «ok»";
+    let reads = "f := fn () -> i32 ( b:start.rhs.lhs )";
+    let lines = "f := fn () -> void ( g := static ( a := i32 1, a ), \
+                 print «{g:start.rhs.dyads[0].lhs:name} {g:start.rhs.dyads.size}» )";
+    let held = "a := mut dyad ?, a = b:start.rhs, \
+                print «{a.lhs} {a.rhs} {a.type == b:start.rhs.type}»";
+    let parameter = "g := fn (d := dyad ?) -> void ( print «{d.lhs} {d.rhs}» )";
+    let viewed =
+        "r := b:start.rhs:dyad, print «{r.rhs} {b:start.rhs:dyad.type == b:start.rhs.type}»";
+    assert_runs(&[
+        (
+            parse(
+                "print «{f.rhs.type} {g.rhs.type} {f.rhs is static} {g.rhs is mut} \
+                 {h.rhs is offset} {g.rhs is static} {f.rhs is mut} {g.rhs is offset}»",
+            ),
+            "i32 u8 true true true false false false\nok\n",
+        ),
+        (parse("n := f.rhs, print «{n is static} {f.rhs is static}»"), "false true\nok\n"),
+        (asks(""), "true\n"),
+        (asks("f.compile(), "), "true\n"),
+        (
+            "x := static pub i32 7, n := x:start.rhs, \
+             print «{n is static} {n is pub} {x:start.rhs is pub}»"
+                .into(),
+            "false false true\n",
+        ),
+        ("x := mut i32 5, n := mut x:start.rhs, n = 6, print «{n} {x}»".into(), "6 5\n"),
+        (
+            "x := pub i32 5, n := mut x:start.rhs, print «{n is pub} {n is mut}»".into(),
+            "false true\n",
+        ),
+        (format!("{x}, d := b:start, e := pub d, print «{{e.rhs.lhs}}»"), "2\n"),
+        (format!("{x}, n := b:start.rhs, e := pub n, print «{{e.lhs}}»"), "2\n"),
+        (format!("{x}, {named}, f()"), "2\n"),
+        (format!("{x}, {named}, f.compile(), f()"), "2\n"),
+        (
+            format!(
+                "{}, print «{{b:start.rhs.lhs}} {{b:start.rhs.rhs}} {{b:start.rhs.output_type}}»",
+                marked("pub")
+            ),
+            "2 3 i32\n",
+        ),
+        (format!("{}, print «{{b:start.rhs.lhs}}»", marked("mut")), "2\n"),
+        (format!("{}, print «{{b:start.rhs.lhs}}»", marked("static")), "2\n"),
+        (format!("{}, {reads}, f()", marked("pub")), "2\n"),
+        (format!("{}, {reads}, f.compile(), f()", marked("pub")), "2\n"),
+        (format!("{lines}, f()"), "a 2\n"),
+        (format!("{lines}, f.compile(), f()"), "a 2\n"),
+        (format!("{}, {held}", marked("pub")), "2 3 true\n"),
+        (format!("{parameter}, {}, g(b:start.rhs)", marked("static")), "2 3\n"),
+        (format!("{}, {viewed}", marked("mut")), "3 true\n"),
+        (operand.into(), "2\nok\n"),
+        (
+            format!(
+                "{}, t := mk ( a := pub i32 5, b := pub u8 ? ), v := t (3, 4), \
+                 print «{{t.size_bytes}} {{v.a}} {{v.b}}»",
+                stamper("type")
+            ),
+            "8 3 4\n",
+        ),
+    ]);
+    assert_refused(&[("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`")]);
+}
