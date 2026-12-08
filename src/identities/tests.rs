@@ -846,6 +846,24 @@ fn type_logos_read_as_a_start_file_raises_its_own_categories() {
     );
 }
 
+/// identities/type.logos, read as the start reads a file, leaves `type` standing alone where the
+/// word to its right is not built yet, an operator: `type == i32` compares `type` itself, and
+/// identities/array.logos's mint, whose `type` stands before `and`, builds its arrays (›Every
+/// identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]).
+#[test]
+fn type_logos_stands_alone_where_its_right_side_is_not_built() {
+    let programs = [
+        "type == i32",
+        "x := i32 5, x.type.type == type",
+        "a := array i32 [1, 2, 3], a[1]",
+        "f := fn () -> bool ( type == i32 ), f.compile(), f()",
+        "f := fn () -> bool ( x := i32 5, x.type.type == type ), f.compile(), f()",
+        "f := fn () -> i32 ( a := array i32 [1, 2, 3], a[1] ), f.compile(), f()",
+    ];
+    let gives = [Ok(0), Ok(1), Ok(2), Ok(0), Ok(1), Ok(2)];
+    assert_eq!(after_start_file(type_logos(), &programs), Ok(gives.to_vec()));
+}
+
 /// A file a test reads after the start is a file section as one the start reads is, so the `parse`
 /// its `type` body declares reads the names the file declares beside it, a category, a function
 /// and a value, when a program's `type …` runs it (›Importing is dropping the text there, wrapped
@@ -989,7 +1007,7 @@ fn a_stamped_type_gets_lists_only_in_the_node_fields_every_record_starts_with() 
 fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
     let mut source =
         std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
-    let unread = [(",\n                        tape[1].dyads[k].rhs = offset at f.rhs", "")];
+    let unread = [(",\n                            tape[1].dyads[k].rhs = offset at f.rhs", "")];
     for &(from, to) in unread.iter().chain(edits) {
         assert!(source.contains(from), "identities/type.logos no longer holds {from:?}");
         source = source.replace(from, to);
@@ -6435,6 +6453,6 @@ fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs(
     assert!(type_logos().source.contains("tape[1].dyads[k].rhs = offset at f.rhs"));
     let gives = after_start_file(type_logos(), &[program]).unwrap();
     let refused = gives[0].as_ref().unwrap_err();
-    let stop = "held line:13:21: error: this is not an assignable place";
+    let stop = "held line:13:25: error: this is not an assignable place";
     assert!(refused.contains(stop), "{refused}");
 }
