@@ -1332,7 +1332,11 @@ impl<'a> Parser<'a> {
             }?;
             Ok(node)
         });
-        self.rt.stack_release(mark);
+        // A run that did not complete keeps its scratch, as a line's does: a raise's leave holds
+        // its error there until the call it leaves takes it.
+        if ran.is_ok() {
+            self.rt.stack_release(mark);
+        }
         placed.extend(self.rt.close_inline(outer));
         self.cx.placed = Some(placed);
         let node = ran.map_err(|e| match e {

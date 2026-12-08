@@ -11747,6 +11747,90 @@ fn a_raise_inside_a_function_that_gives_t_bang_fills_err_and_leaves() {
     assert!(stderr.contains("run error: error.too_big: 300 does not fit"), "stderr: {stderr}");
 }
 
+/// A line held for the run is a line of its function, so a raise in it fills `err` and leaves the
+/// function, from the line's own text and from a `macro` of a type it builds; the function stays
+/// interpreted, and a caller compiled calls it as written (›Target: errors are values (`T!`),
+/// handled by `if`, passed on by `try`…‹ [[R140]], ›A type known only when the program runs
+/// still works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_raise_in_a_line_held_for_the_run_fills_err_and_leaves_the_function() {
+    let bad = "error.bad := «bad»";
+    let held =
+        "g := fn (d := dyad) -> void! ( if d.type == i64 ( if d == 1 ( error.bad «refused» ), \
+                print «{d + 1}» ) )";
+    for src in [
+        format!("{bad}, {held}, a := mut dyad ?, a = i64 1, try g(a), print «end»"),
+        format!(
+            "{bad}, {held}, f := fn () -> void! ( a := mut dyad ?, a = i64 1, try g(a), \
+             print «end» ), f.compile(), try f()"
+        ),
+    ] {
+        let refused = "<command line>: run error: error.bad: refused\n";
+        assert_eq!(run_line(&src), (Some(1), String::new(), refused.into()), "{src}");
+    }
+    let src = format!("{bad}, {held}, a := mut dyad ?, a = i64 2, try g(a), print «end»");
+    assert_eq!(line(&src), "3\nend", "{src}");
+    let (code, _, stderr) = run_line(&format!("{bad}, {held}, g.compile()"));
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains("compile() failed: a line of this function is parsed only when it runs"),
+        "{stderr}"
+    );
+    let gives =
+        "g := fn (d := dyad) -> i64! ( if d.type == i64 ( if d == 1 ( error.bad «refused {d}» \
+                 ), print «{d + 1}» ), 7 )";
+    for (body, want) in [
+        (
+            "a := mut dyad ?, a = i64 1, r := g(a), print «{r holds err} {r.err[0].message}», \
+             a = i64 2, s := g(a), print «{s holds value} {s.value}»",
+            "true refused 1\n3\ntrue 7",
+        ),
+        (
+            "f := fn () -> void ( for k in 1..3 ( a := mut dyad ?, a = i64 k, r := g(a), \
+             print «{r holds err} {r holds value}» ) ), f.compile(), f()",
+            "true false\n3\nfalse true",
+        ),
+    ] {
+        let src = format!("{bad}, {gives}, {body}");
+        assert_eq!(line(&src), want, "{src}");
+    }
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) )";
+    let in_macro = "g := fn (d := dyad) -> i64! ( b := bag(4), if d.type == i64 ( c := bag(5), \
+                    t := type ( x := pub i64 ?, macro if d == 1 ( error.bad «m {d} is refused by \
+                    the macro» ) ), v := t(d), print «{v.x}» ), 7 )";
+    let src = format!(
+        "{bad}, {bag}, {in_macro}, a := mut dyad ?, a = i64 1, r := g(a), \
+         print «{{r holds err}} {{r.err[0].message}}»"
+    );
+    assert_eq!(line(&src), "freed 5\nfreed 4\ntrue m 1 is refused by the macro", "{src}");
+}
+
+/// A line held for the run ends as the same line written where its type is known does: a raise
+/// in it ends what the function holds, `defer` first, and a fault in it stops the run with the
+/// fault's own reason (›A checked error is a fault: the task that hit it is cancelled‹ [[R141]]).
+#[test]
+fn a_line_held_for_the_run_leaves_and_faults_as_the_same_line_unheld() {
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) )";
+    for (param, test, call) in [
+        ("dyad", "d.type == i64", "a := mut dyad ?, a = i64 1, r := g(a)"),
+        ("i64", "true", "g.compile(), r := g(1)"),
+    ] {
+        let src = format!(
+            "error.bad := «bad», {bag}, g := fn (d := {param}) -> i64! ( b := bag(4), if {test} ( \
+             c := bag(5), defer print «bye», if d == 1 ( error.bad «refused» ), \
+             print «{{d + 1}}» ), 7 ), {call}, print «{{r holds err}}»"
+        );
+        assert_eq!(line(&src), "bye\nfreed 5\nfreed 4\ntrue", "{src}");
+        let src = format!(
+            "g := fn (d := {param}) -> void ( if {test} ( if d == 1 ( abort «stop {{d}}» ), \
+             print «{{d + 1}}» ) ), {}",
+            call.replace("r := ", "")
+        );
+        let stop = "<command line>: run error: stop 1\n";
+        assert_eq!(run_line(&src), (Some(1), String::new(), stop.into()), "{src}");
+    }
+}
+
 /// R140: «`try f()` inside a `!` function hands the callee's error to the enclosing function's
 /// caller»; R144: «Every `try` that passes the error up adds its own element with its own
 /// location», holding the category of the element below it, no message and no value. Over a value
