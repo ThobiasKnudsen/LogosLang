@@ -11750,9 +11750,8 @@ fn a_raise_inside_a_function_that_gives_t_bang_fills_err_and_leaves() {
 /// A line held for the run is a line of its function, so a raise in it fills `err` and leaves the
 /// function, from the line's own text and from a `macro` of a type it builds; the function stays
 /// interpreted, and a caller compiled calls it as written (›Target: errors are values (`T!`),
-/// handled by `if`, passed on by `try` (handled by `match` until 9 October 2026)‹ [[R140]], ›A
-/// type known only when the program runs still works; what needs it is parsed when its line
-/// runs‹ [[R377]]).
+/// handled by `if`, passed on by `try`…‹ [[R140]], ›A type known only when the program runs
+/// still works; what needs it is parsed when its line runs‹ [[R377]]).
 #[test]
 fn a_raise_in_a_line_held_for_the_run_fills_err_and_leaves_the_function() {
     let bad = "error.bad := «bad»";
