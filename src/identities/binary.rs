@@ -11,7 +11,7 @@ use cranelift_codegen::ir::Value;
 
 use super::numtype::{self, ArithOp, CmpOp, LogicOp, NumType};
 use super::read::Read;
-use super::{bool_mod, group, is_numtype_node, meta, mint, rational, resolve_binary, Cx};
+use super::{bool_mod, group, hole, is_numtype_node, meta, mint, rational, resolve_binary, Cx};
 use crate::compile::{CompileError, LowerFn, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -118,8 +118,11 @@ const NE: u8 = CmpOp::Ne as u8;
 fn shims(family: Family) -> (ConstructFn, LowerFn, mint::ChooseFn) {
     macro_rules! entry {
         ($family:ident, $op:ident) => {
+            entry!($family, $op, binary_operands)
+        };
+        ($family:ident, $op:ident, $operands:ident) => {
             (
-                super::infix_construct!(build::<$family, $op>),
+                super::infix_construct!(build::<$family, $op>, $operands),
                 lower::<$family, $op> as LowerFn,
                 choose::<$family, $op> as mint::ChooseFn,
             )
@@ -135,8 +138,8 @@ fn shims(family: Family) -> (ConstructFn, LowerFn, mint::ChooseFn) {
         Family::Cmp(CmpOp::Gt) => entry!(CMP, GT),
         Family::Cmp(CmpOp::Le) => entry!(CMP, LE),
         Family::Cmp(CmpOp::Ge) => entry!(CMP, GE),
-        Family::Cmp(CmpOp::Eq) => entry!(CMP, EQ),
-        Family::Cmp(CmpOp::Ne) => entry!(CMP, NE),
+        Family::Cmp(CmpOp::Eq) => entry!(CMP, EQ, equality_operands),
+        Family::Cmp(CmpOp::Ne) => entry!(CMP, NE, equality_operands),
         Family::Logic(LogicOp::And) => entry!(LOGIC, AND),
         Family::Logic(LogicOp::Or) => entry!(LOGIC, OR),
         Family::Logic(LogicOp::Xor) => entry!(LOGIC, XOR),
@@ -189,9 +192,7 @@ unsafe fn build_op(
         }
         Family::Cmp(c) => {
             if matches!(c, CmpOp::Eq | CmpOp::Ne) {
-                if let Some(node) =
-                    super::hashmap::build_unknown_compare(store, types, op, lhs, rhs)?
-                {
+                if let Some(node) = build_unknown_compare(store, types, op, lhs, rhs)? {
                     return Ok(node);
                 }
             }
@@ -323,8 +324,9 @@ unsafe fn choose_arith(
 }
 
 /// What `c`'s mint over the field types `key` runs, giving a `bool`: a comparison of two values
-/// of one number type or of two run-time rationals; and for `==` and `!=`, of a map and `?`, of
-/// two types by reading, of a type and a one-node piece of tape by the identity that node names
+/// of one number type or of two run-time rationals; and for `==` and `!=`, of a value whose
+/// places hold `?` (a map, a `dyad`) and a type, `?` among them, of two types by reading, of a
+/// type and a one-node piece of tape by the identity that node names
 /// (›What `lex` returns: a `parsing_tape` fragment‹ [[R242]]), of two values of one other machine
 /// type (a `bool`), of two values read as the address of a node (a dyad, text) and of two
 /// pointers; stand-in for #462.
@@ -337,13 +339,8 @@ unsafe fn choose_compare(types: &Core, c: CmpOp, key: &[DyadPtr]) -> Option<mint
     };
     let equality = matches!(c, CmpOp::Eq | CmpOp::Ne);
     let addressed = |t: DyadPtr| matches!(super::read::place_kind(types, t), Read::Container(_));
-    let unknown = if equality {
-        super::hashmap::unknown_compare_leaf(types, matches!(c, CmpOp::Eq), l, r)
-    } else {
-        None
-    };
-    let op = if let Some(leaf) = unknown {
-        leaf
+    let op = if equality && hole::compared_with_unknown(types, key).is_some() {
+        types.ops.unknown_cmp_leaf(matches!(c, CmpOp::Eq))
     } else if l == types.rational && r == types.rational {
         types.ops.rational_cmp_leaf(c)
     } else if let Some(nt) = one_number_type(types, l, r) {
@@ -496,6 +493,31 @@ unsafe fn rational_operands(types: &Core, lhs: DyadPtr, rhs: DyadPtr) -> Result<
         return Err(ParseError::TypeMismatch);
     }
     Ok(true)
+}
+
+/// `x == ?` or `x != ?`, `?` on either side, where `x` is a side [`hole::compared_with_unknown`]
+/// finds: a node of `op`'s mint for the two sides' types, which reads `x` as it stands; else
+/// `None`.
+///
+/// # Safety
+/// `lhs`/`rhs` must be reduced dyads from the store.
+unsafe fn build_unknown_compare(
+    store: &mut Store,
+    types: &Core,
+    op: DyadPtr,
+    lhs: DyadPtr,
+    rhs: DyadPtr,
+) -> Result<Option<DyadPtr>, ParseError> {
+    let key = [super::read::output_type(types, lhs), super::read::output_type(types, rhs)];
+    let unknown = match hole::compared_with_unknown(types, &key) {
+        Some(0) => rhs,
+        Some(_) => lhs,
+        None => return Ok(None),
+    };
+    if types.through(unknown) != types.unknown {
+        return Ok(None);
+    }
+    mint::node(store, types, op, &key, &[lhs, rhs]).map(Some)
 }
 
 /// Two identities compare by reading at parse, as two types do at run; two values that read as

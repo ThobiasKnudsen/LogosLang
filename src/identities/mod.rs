@@ -912,16 +912,19 @@ impl Cx<'_> {
 }
 
 /// The one infix constructor over a file's `build` fn: the two operands flanking the
-/// cursor. With none (an extender that opened fresh) it declines, and the operator
-/// shifts as a pending token.
+/// cursor, read by the parser's `$operands`, `binary_operands` where none is named. With none
+/// (an extender that opened fresh) it declines, and the operator shifts as a pending token.
 macro_rules! infix_construct {
-    ($build:path) => {{
+    ($build:path) => {
+        $crate::identities::infix_construct!($build, binary_operands)
+    };
+    ($build:path, $operands:ident) => {{
         fn construct(
             p: &mut crate::parse::Parser,
             id: crate::dyad::DyadPtr,
             tape: &mut crate::parse::ParsingTape,
         ) -> Result<crate::parse::Constructed, crate::parse::ParseError> {
-            let Some((lhs, rhs)) = p.binary_operands(tape)? else {
+            let Some((lhs, rhs)) = p.$operands(tape)? else {
                 return Ok(crate::parse::Constructed::Decline);
             };
             let types = p.types();

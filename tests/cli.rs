@@ -24394,3 +24394,54 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
         (&function("7", "f.compile(), "), interpreted),
     ]);
 }
+
+/// `== ?` and `!= ?` take a `dyad` place and a node a path reached as they stand, asking whether
+/// the place or the node is `?` itself, while every other operation reads a `dyad` through; a
+/// number still refuses `?` (›`?` is one value, the unknown; `key := T` declares without a value,
+/// and `key := T ?` is refused‹ [[R103]], ›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn equality_with_the_unknown_takes_a_dyad_place_and_a_reached_node_as_they_stand() {
+    let parse = |line: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             f := dyad tape[1].dyads[0], {line}, tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             x := mk ( a := pub i32 ), print «ok»"
+        )
+    };
+    let path = |compile: &str| {
+        format!(
+            "x := i32 2, b := x + 3, \
+             f := fn () -> bool ( b:start == ? or b:start.rhs.lhs == ? ), \
+             g := fn () -> bool ( b:start.rhs.lhs != ? ), {compile}print «{{f()}} {{g()}}»"
+        )
+    };
+    let parameter = |compile: &str| {
+        format!("f := fn (d := dyad ?) -> bool ( d == ? ), {compile}print «{{f(?)}} {{f(i32 2)}}»")
+    };
+    assert_runs(&[
+        (
+            "d := mut dyad ?, d = i32 5, print «{d == ?} {d != ?} {d == 5} {d + 1}»".into(),
+            "false true true 6\n",
+        ),
+        ("d := mut dyad ?, d = ?, print «{d == ?} {d != ?}»".into(), "true false\n"),
+        (parse("print «{f.lhs == ?} {f.lhs != ?} {f.rhs == ?}»"), "false true false\nok\n"),
+        (
+            parse("entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs), print «{entry.type}»"),
+            "i32\nok\n",
+        ),
+        (
+            "x := i32 2, b := x + 3, print «{b:start == ?} {b:start.rhs.lhs != ?}»".into(),
+            "false true\n",
+        ),
+        (path(""), "false true\n"),
+        (path("f.compile(), g.compile(), "), "false true\n"),
+        (parameter(""), "true false\n"),
+        (parameter("f.compile(), "), "true false\n"),
+    ]);
+    let cannot = "this operator cannot compute over these operands";
+    assert_refused(&[
+        ("x := i32 2, print «{x == ?}»", cannot),
+        ("f := fn () -> bool ( x := i32 2, x != ? ), f.compile(), f()", cannot),
+    ]);
+}
