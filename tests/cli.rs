@@ -24677,6 +24677,13 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "true true 2 true\n",
         ),
         (
+            format!(
+                "{sum}, n := pub b:start.rhs, m := pub n, k := m, print «{{m:start.rhs is pub}} \
+                 {{m.lhs}} {{k.lhs}} {{m == b:start.rhs}} {{k:start.rhs == b:start.rhs}} {{k + 1}}»"
+            ),
+            "true 2 2 true true 6\n",
+        ),
+        (
             "k := mut i32 0, f := fn () -> i32 ( k = k + 1, k ), b := f(), n := b:start.rhs, \
              print «{b:start.rhs.type} {n.type} {b:start.rhs.gives} {n.gives} {k}»"
                 .into(),
@@ -24829,10 +24836,42 @@ fn a_mut_name_bound_to_a_reached_node_is_read_only_when_the_program_runs() {
             ),
             "6\n14\n14\n24\n",
         ),
+        (
+            format!(
+                "{sum}, c := x + 3, n := mut b:start.rhs, m := n, d := mut dyad ?, d = m, \
+                 print «{{m + 1}} {{m == b:start.rhs}} {{m == c:start.rhs}} {{d.lhs}} \
+                 {{m:start.rhs == b:start.rhs}}», x = 10, print «{{m + 1}}»"
+            ),
+            "6 true false 2 true\n14\n",
+        ),
+        (
+            format!(
+                "{sum}, h := fn () -> i32 ( n := mut b:start.rhs, m := n, m + 1 ), print «{{h()}}», \
+                 x = 10, print «{{h()}}», h.compile(), print «{{h()}}»"
+            ),
+            "6\n14\n14\n",
+        ),
     ]);
     let no_lhs = "this value's type has no field `lhs`";
     let at_run = "which type this is is known only when the program runs";
+    let no_node = "this name has no node yet";
+    let alias = "x := mut i32 2, b := x + 3, n := mut b:start.rhs, m := n";
     assert_refused(&[
+        (&format!("{alias}, print «{{m.lhs}}»"), no_lhs),
+        (&format!("{alias}, k := m, print «{{k.lhs}}»"), no_lhs),
+        (&format!("{alias}, print «{{m.type}}»"), at_run),
+        (&format!("{alias}, print «{{m:dyad}}»"), no_node),
+        (
+            "x := mut i32 2, b := x + 3, f := fn () -> i32 ( n := mut b:start.rhs, m := n, m.lhs ), \
+             f.compile(), print «{f()}»",
+            no_lhs,
+        ),
+        ("x := mut i32 2, b := x + 3, n := mut b:start.rhs, d := n:dyad, print «{d.lhs}»", no_node),
+        (
+            "x := mut i32 2, b := x + 3, n := mut b:start.rhs, \
+             f := fn (a := dyad ?) -> i32 ( a.lhs ), print «{f(n:dyad)}»",
+            no_node,
+        ),
         (
             "x := mut i32 2, b := x + 3, n := mut b:start.rhs, print «{n.lhs} {n + 1}», x = 10, \
              print «{n + 1}»",

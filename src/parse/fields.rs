@@ -2164,7 +2164,8 @@ impl<'a> Parser<'a> {
     /// a name or an expression stands for‹ [[R279]]), or a node reached by path itself (›A
     /// constructed node answers `:` from the path it was reached by‹ [[R320]]). Read by `.`, a
     /// name's view holds its binding, which [`Parser::view_member`] reads; handed on whole, a name
-    /// gives the node it denotes, and one whose bytes lie in a frame has none yet.
+    /// gives the node it denotes, and one whose bytes lie in a frame, or whose node only the run
+    /// reads, has none yet.
     ///
     /// # Safety
     /// `lhs` must be a binding dyad or a node from the store.
@@ -2172,7 +2173,9 @@ impl<'a> Parser<'a> {
         let types = self.types;
         let node = if dyad::ty(lhs) != types.binding_ || dotted {
             lhs
-        } else if types.is_storage(lhs) {
+        } else if types.is_storage(lhs)
+            || crate::identities::dyad_place::stands_for_node_at_run(types, lhs)
+        {
             return Err(ParseError::NoNodeYet);
         } else {
             crate::identities::dyad_place::node_stood_for(types, lhs)

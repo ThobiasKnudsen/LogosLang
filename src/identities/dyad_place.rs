@@ -182,15 +182,19 @@ pub(crate) unsafe fn node_stood_for(types: &Core, value: DyadPtr) -> Option<Dyad
 }
 
 /// Whether `value` is a name whose node is read only when the program runs: a `mut` one, which an
-/// `=` may move first (›Reading a path runs nothing‹ [[R273]]).
+/// `=` may move first, or one whose `:=` took its node from such a name (›Reading a path runs
+/// nothing‹ [[R273]]).
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
 pub(crate) unsafe fn node_read_at_run(types: &Core, value: DyadPtr) -> bool {
     let name = super::gate::value_under(value);
-    !name.is_null()
-        && dyad::ty(name) == types.binding_
-        && super::gate::name_has(types, name, types.mut_)
+    if name.is_null() || dyad::ty(name) != types.binding_ {
+        return false;
+    }
+    super::gate::name_has(types, name, types.mut_)
+        || super::binding::declaring_line(types, name)
+            .is_some_and(|start| node_read_at_run(types, super::declare::rhs_of(start)))
 }
 
 /// Whether `value` is a name that stands for a node ([`node_stood_for`]) the pass may not read

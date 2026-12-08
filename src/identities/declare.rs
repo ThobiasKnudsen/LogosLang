@@ -78,19 +78,22 @@ pub(crate) unsafe fn set_declared(node: DyadPtr, declared: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(DECL_DECLARED) = declared;
 }
 
-/// The node the declaration `node` binds its name to without running it, its right side under
-/// the marks written there, where what it runs is that node in a `dyad` (›Reading a path runs
-/// nothing‹ [[R273]]); `None` for any other declaration.
+/// The node the declaration `node` binds its name to without running it, where what it runs is
+/// that node in a `dyad` (›Reading a path runs nothing‹ [[R273]]): its right side under the marks
+/// written there, or the node a name written there stands for; `None` for any other declaration.
 ///
 /// # Safety
 /// `node` must be a declare node as [`build`] lays it out.
 pub(crate) unsafe fn bound_node(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    let (declared, rhs) = (declared_of(node), super::gate::value_under(rhs_of(node)));
-    let bound = !declared.is_null()
-        && dyad::ty(declared) == types.dyad_
-        && !rhs.is_null()
-        && dyad::head(declared) as DyadPtr == rhs;
-    bound.then_some(rhs)
+    let declared = declared_of(node);
+    if declared.is_null() || dyad::ty(declared) != types.dyad_ {
+        return None;
+    }
+    let held = dyad::head(declared) as DyadPtr;
+    let rhs = super::gate::value_under(rhs_of(node));
+    let bound = !held.is_null()
+        && (rhs == held || super::dyad_place::node_stood_for(types, rhs) == Some(held));
+    bound.then_some(held)
 }
 
 /// Whether a declaration has nothing to run: the storage a hole laid out, `x := T ?`, which

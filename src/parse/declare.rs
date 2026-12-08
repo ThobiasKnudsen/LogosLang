@@ -1593,11 +1593,14 @@ impl<'a> Parser<'a> {
             }
         }
         // The node's `rhs` is the right side as written, its attributes on it (›A `:=` node's
-        // fields are `lhs` and `rhs`‹ [[R274]]), over the node it binds the name to where it binds
-        // one.
+        // fields are `lhs` and `rhs`‹ [[R274]]), the node a path reached in place of the path; a
+        // name written there stays, so what is known of its node follows the name.
         // SAFETY: `rhs` is a reduced dyad from the store.
         let marks = unsafe { crate::identities::gate::is_value(rhs).then(|| dyad::ty(rhs)) };
-        let rhs = match (bound, marks) {
+        // SAFETY: as above.
+        let named =
+            unsafe { dyad::ty(crate::identities::gate::value_under(rhs)) } == self.types.binding_;
+        let rhs = match (bound.filter(|_| !named), marks) {
             (Some(node), Some(marks)) => self.rt.store.alloc_head(marks, node.cast()),
             (Some(node), None) => node,
             (None, _) => rhs,
