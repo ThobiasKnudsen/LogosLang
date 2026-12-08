@@ -1376,13 +1376,16 @@ impl<'a> Parser<'a> {
             }
             crate::identities::commit_fn_body(self.rt.store, types, line, into)
         });
-        built.map_err(|e| {
-            crate::run::RunError::WaitFailed(Box::new(crate::report::render(
+        built.map_err(|e| match e {
+            // A part the parse ran first gives what the line's own run gives: a fault, or the
+            // leave of a raise or `return` on its way to the call it leaves.
+            ParseError::Run(e) => e,
+            e => crate::run::RunError::WaitFailed(Box::new(crate::report::render(
                 "held line",
                 text,
                 built_pos,
                 &crate::report::parse_message(&e),
-            )))
+            ))),
         })
     }
 
