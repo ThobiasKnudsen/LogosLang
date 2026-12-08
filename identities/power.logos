@@ -23,7 +23,7 @@ error.not_real := «a power is no real number»,
 error.needs_float := «a power needs a float result»,
 
 ^ := pub type (
-    get_mint := pub static fn (l := type ?, r := type ?) -> type (
+    get_mint := pub static fn (l := type, r := type) -> type (
         place := type_mint.step(type_mint.step(type_mint.step(0, ^), l), r),
         mint := mut type type_mint.kept(place),
         if mint != ? return mint,
