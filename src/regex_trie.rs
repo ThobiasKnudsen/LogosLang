@@ -229,8 +229,7 @@ impl Default for RegexTrie {
 impl Carry for RegexTrie {
     fn carry(&self, out: &mut Out) {
         let RegexTrie { present: _, children, spellings, regexes } = self;
-        let set: Vec<(u8, u32)> = self.bytes().zip(0..).collect();
-        set.carry(out);
+        self.bytes().collect::<Vec<u8>>().carry(out);
         children.carry(out);
         out.usize(spellings.len());
         for Spelling { key, scopes, at: _ } in spellings {
@@ -246,13 +245,8 @@ impl Carry for RegexTrie {
 
     fn uncarry(inp: &mut In) -> Self {
         let mut present = [0; 4];
-        for (byte, slot) in Vec::<(u8, u32)>::uncarry(inp) {
+        for byte in Vec::<u8>::uncarry(inp) {
             let (word, bit) = bit(byte);
-            debug_assert_eq!(
-                place(&present, byte),
-                slot as usize,
-                "slots are carried in byte order"
-            );
             present[word] |= bit;
         }
         let children = Carry::uncarry(inp);
