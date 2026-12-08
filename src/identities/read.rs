@@ -336,6 +336,17 @@ pub(crate) unsafe fn operator_node(types: &Core, node: DyadPtr) -> Option<DyadPt
     operator.then_some(node)
 }
 
+/// Whether reading `node` as a value would run code: a block, or an operator, a declaration or a
+/// call, as against a name, a literal or a place (›Reading a path runs nothing‹ [[R273]]).
+///
+/// # Safety
+/// `node` must be a node from the store.
+pub(crate) unsafe fn runs_when_read(types: &Core, node: DyadPtr) -> bool {
+    let ty = dyad::ty(node);
+    ty != types.binding_
+        && (ty == types.scope || matches!(read_kind(types, node), Read::Executable(_)))
+}
+
 /// Whether a node gives a value where giving none is allowed, at the echo: a node that gives
 /// nothing gives none, and a value refused anywhere, as an `if` whose arms give two types, is
 /// refused here. DESIGN ›A value is shown as the text its type's `print` slot gives

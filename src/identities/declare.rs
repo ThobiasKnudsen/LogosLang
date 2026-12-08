@@ -78,6 +78,23 @@ pub(crate) unsafe fn set_declared(node: DyadPtr, declared: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(DECL_DECLARED) = declared;
 }
 
+/// The node the declaration `node` binds its name to without running it, where what it runs is
+/// that node in a `dyad` (›Reading a path runs nothing‹ [[R273]]), as its landing kept it
+/// ([`super::binding::Binding::bound`]); `None` for any other declaration.
+///
+/// # Safety
+/// `node` must be a declare node as [`build`] lays it out.
+pub(crate) unsafe fn bound_node(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    use super::binding::{Binding, Bound};
+    let (name, declared) = (binding_of(node), declared_of(node));
+    let bound = !name.is_null()
+        && dyad::ty(name) == types.binding_
+        && Binding::read(name).bound != Bound::Nothing
+        && !declared.is_null()
+        && dyad::ty(declared) == types.dyad_;
+    bound.then(|| dyad::head(declared) as DyadPtr).filter(|held| !held.is_null())
+}
+
 /// Whether a declaration has nothing to run: the storage a hole laid out, `x := T ?`, which
 /// nothing initializes, or a node with no run, which is data and was built whole at parse.
 ///

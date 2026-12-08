@@ -438,13 +438,16 @@ impl<'a> Parser<'a> {
         Ok(Some(unsafe { crate::identities::dyad_place::stable(self.rt.store, types, held) }))
     }
 
-    /// [`Self::held_now`] as one value: a node whose reading would run code stands as a node
-    /// reached by path does, so reading the place runs nothing (›Reading a path runs nothing‹
-    /// [[R273]]); `.` and `[` reach the node itself through the place ([`Self::through_place`]).
+    /// [`Self::held_now`] as one value: a node whose reading would run code is the node itself, in
+    /// a `dyad` ([`Self::node_view`]), so reading the place runs nothing (›Reading a path runs
+    /// nothing‹ [[R273]]).
     pub(super) fn held_value(&mut self, place: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
-        let held = self.held_now(place)?;
+        let Some(held) = self.held_now(place)? else { return Ok(None) };
         // SAFETY: `held` is a live node from the store.
-        held.map(|node| unsafe { self.path_operand(node) }).transpose()
+        if unsafe { crate::identities::read::runs_when_read(self.types, held) } {
+            return Ok(Some(self.node_view(held)));
+        }
+        Ok(Some(held))
     }
 
     /// A slot of the call a held `type (…)` is being built in, which is live: a name of the

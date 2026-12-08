@@ -24530,6 +24530,683 @@ fn equality_with_the_unknown_takes_a_dyad_place_and_a_reached_node_as_they_stand
     ]);
 }
 
+/// A node reached by path is the node itself: `:=` binds a name to it and runs nothing, `.`, `:`,
+/// `==` and `!=` read it as the node, an attribute word over it marks the node, read each time the
+/// line runs, and every other reader takes it as an operand, evaluated as its field's type says
+/// (›Reading a path runs nothing‹ [[R273]], ›A field is filled at run, per evaluation; its type
+/// decides how the operand is used‹ [[R193]]), on both tiers.
+#[test]
+fn a_node_reached_by_path_is_the_node_itself() {
+    let sum = "x := i32 2, b := x + 3";
+    let side = "x := i32 5, b := ( print «s», x ) + 1";
+    let q = "q := type ( lhs := pub i32 ?, output_type := pub static type i32, \
+             run := static pub fn () -> output_type ( lhs ), parse_rank := static pub 60, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, \
+             tape[0].lhs = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )";
+    let qp = "x := i32 9, p := &x, qp := type ( v := pub @i32 ?, \
+              output_type := pub static type i32, run := static pub fn () -> output_type ( v@ ), \
+              parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
+              tape[0].type = qp, tape[0].v = tape[1], tape.is_constructed[0] = true, \
+              tape.remove(1) ) ), y := qp (p)";
+    let block = "n := mut i32 0, g := ( a := i32 1, b := a + 1, n = n + 1, b ), \
+                 h := ( c := i32 1, c + 1 ), s := g:start.rhs, t := s";
+    let power = std::fs::read_to_string("identities/power.logos").unwrap();
+    let power =
+        power.trim_end().rsplit_once('\n').unwrap().0.replace("file «", "file «identities/");
+    let mut cases = vec![
+        (format!("{block}, u := t, print «{{u.dyads[3]:name}} {{n}}»"), "b 1\n"),
+        (
+            format!("{block}, print «{{s == g:start.rhs}} {{t == s}} {{s != t}} {{n}}»"),
+            "true true false 1\n",
+        ),
+        (
+            format!("{block}, print «{{s == h:start.rhs}} {{s != h:start.rhs}} {{n}}»"),
+            "false true 1\n",
+        ),
+        (format!("{block}, print «{{s == 2}} {{n}}»"), "true 2\n"),
+        (
+            format!(
+                "{block}, f := fn () -> bool ( t == g:start.rhs ), \
+                 k := fn () -> bool ( g:start.rhs != h:start.rhs ), print «{{f()}} {{k()}} {{n}}», \
+                 f.compile(), k.compile(), print «{{f()}} {{k()}} {{n}}»"
+            ),
+            "true true 1\ntrue true 1\n",
+        ),
+        (
+            format!(
+                "{sum}, n := b:start.rhs, \
+                 print «{{n.type == @dyad}} {{n.type == (x + 3).type}} {{n}}»"
+            ),
+            "false true 5\n",
+        ),
+        (format!("{sum}, n := b:start.rhs, print «{{n.lhs}} {{n.type}}»"), "2 type\n"),
+        (
+            "x := i32 2, b := (x + 3), n := b:start.rhs, \
+             print «{n.type == @dyad} {n.type == scope}»"
+                .into(),
+            "false false\n",
+        ),
+        (format!("{sum}, c := b:start.rhs + 1, print «{{c}}»"), "6\n"),
+        (format!("{sum}, c := b:start.rhs, print «{{c == ?}}»"), "false\n"),
+        (
+            format!("{sum}, n := b:start.rhs, print «{{n == n}} {{n != ?}} {{n.rhs}}»"),
+            "true true 3\n",
+        ),
+        (
+            format!(
+                "{sum}, n := b:start.rhs, s := b:start, \
+                 print «{{s.type == b:start.type}} {{n:start == ?}}»"
+            ),
+            "true false\n",
+        ),
+        (format!("{sum}, n := b:start.rhs, k := n.lhs, print «{{k}}»"), "2\n"),
+        (
+            format!(
+                "{sum}, n := b:start.rhs, d := dyad n, \
+                 print «{{d == d}} {{d.lhs}} {{d.type == n.type}}»"
+            ),
+            "true 2 true\n",
+        ),
+        (format!("{side}, n := b:start.rhs, print «done»"), "s\ndone\n"),
+        (format!("{side}, n := b:start.rhs, print «{{n}}»"), "s\ns\n6\n"),
+        (format!("{side}, print «{{b:start.rhs.lhs}}»"), "s\ns\n5\n"),
+        (format!("{qp}, print «{{y}} {{y:start.rhs.v@}}»"), "9 9\n"),
+        (
+            format!("{q}, x := i32 3, y := q (x), z := y:start.rhs.lhs + 1, print «{{z}} {{y:start.rhs.lhs}}»"),
+            "4 3\n",
+        ),
+        (
+            format!("{q}, x := i32 3, y := q ( print «s», x ), z := y:start.rhs.lhs + 1, print «{{z}}»"),
+            "s\ns\n4\n",
+        ),
+        (
+            format!(
+                "{q}, x := i32 3, y := q (x), print «{{y}} {{y:start.rhs.lhs.type == scope}} \
+                 {{y:start.rhs.lhs.dyads[0] + 1}}»"
+            ),
+            "3 true 4\n",
+        ),
+        (
+            format!(
+                "{power} x := i32 3, b := (x) ^ 3, print «{{b}} {{b:start.rhs.lhs.type == scope}}», \
+                 c := b:start.rhs.lhs + 1, print «{{c}}»"
+            ),
+            "27 true\n4\n",
+        ),
+        (
+            format!(
+                "{sum}, c := x + 3, d := b:start, \
+                 print «{{b:start == b:start}} {{b:start != b:start}} {{b:start == c:start}} \
+                 {{d == b:start}} {{d is pub}} {{d.rhs.lhs}}»"
+            ),
+            "true false false true false 2\n",
+        ),
+        (format!("{sum}, print «{{b:start}} {{b:start:dyad}}»"), "dyad dyad\n"),
+        (
+            "g := ( a := i32 1, a ), s := g:start.rhs.dyads[0], \
+             print «{s == g:start.rhs.dyads[0]}»"
+                .into(),
+            "true\n",
+        ),
+        (
+            format!(
+                "{sum}, c := x + 3, n := mut b:start.rhs, s := b:start.rhs, \
+                 print «{{n == c:start.rhs}} {{s == c:start.rhs}} {{n == b:start.rhs}}»"
+            ),
+            "false false true\n",
+        ),
+        (
+            "n := mut i32 0, g := ( n = n + 1, i32 4 ), s := g:start.rhs, m := mut g:start.rhs, \
+             f := fn () -> bool ( m == g:start.rhs ), \
+             print «{s == m} {f()} {n}», f.compile(), print «{f()} {n}»"
+                .into(),
+            "true true 1\ntrue 1\n",
+        ),
+        (
+            format!(
+                "{sum}, n := mut b:start.rhs, d := mut dyad ?, d = n, \
+                 f := fn (a := dyad ?) -> i32 ( a.lhs ), print «{{d.lhs}} {{f(n)}}»"
+            ),
+            "2 2\n",
+        ),
+        (
+            format!(
+                "{sum}, n := pub b:start.rhs, \
+                 print «{{n is pub}} {{n:start.rhs is pub}} {{n.lhs}} {{n:start.rhs == b:start.rhs}}»"
+            ),
+            "true true 2 true\n",
+        ),
+        (
+            format!(
+                "{sum}, n := pub b:start.rhs, m := pub n, k := m, print «{{m:start.rhs is pub}} \
+                 {{m.lhs}} {{k.lhs}} {{m == b:start.rhs}} {{k:start.rhs == b:start.rhs}} {{k + 1}}»"
+            ),
+            "true 2 2 true true 6\n",
+        ),
+        (
+            "k := mut i32 0, f := fn () -> i32 ( k = k + 1, k ), b := f(), n := b:start.rhs, \
+             print «{b:start.rhs.type} {n.type} {b:start.rhs.gives} {n.gives} {k}»"
+                .into(),
+            "0 0 i32 i32 1\n",
+        ),
+        (
+            "pt := type ( a := pub i32 ?, c := pub i32 ? ), b := pt(1, 2), n := b:start.rhs, \
+             print «{b:start.rhs.type == pt} {n.type == pt} {b:start.rhs.type == n.type}»"
+                .into(),
+            "false false true\n",
+        ),
+        (
+            "k := mut i32 0, f := fn () -> void ( k = k + 1 ), b := ( f(), i32 1 ), \
+             s := b:start.rhs.dyads[0], \
+             print «{b:start.rhs.dyads[0].type} {s.type} {b:start.rhs.dyads[0].gives == void} {k}»"
+                .into(),
+            "0 0 true 1\n",
+        ),
+    ];
+    let twice = |head: &str, f: &str| {
+        format!("{head}, f := {f}, print «{{f()}}», f.compile(), print «{{f()}}»")
+    };
+    for (head, f, want) in [
+        ("x := i32 2", "fn () -> i32 ( b := x + 3, n := b:start.rhs, n.lhs )", "2\n2\n"),
+        ("x := i32 2", "fn () -> i32 ( b := x + 3, c := b:start.rhs + 1, c )", "6\n6\n"),
+        ("x := i32 2", "fn () -> i32 ( b := x + 3, n := b:start.rhs, n + 1 )", "6\n6\n"),
+        ("x := i32 2", "fn () -> bool ( b := x + 3, n := b:start.rhs, n == ? )", "false\nfalse\n"),
+        ("x := i32 2", "fn () -> i32 ( b := x + 3, n := b:start.rhs, m := n, m.rhs )", "3\n3\n"),
+        ("x := i32 2", "fn () -> i32 ( b := x + 3, d := b:start, d.rhs.lhs )", "2\n2\n"),
+        ("x := i32 2, b := x + 3, d := b:start", "fn () -> i32 ( d.rhs.lhs )", "2\n2\n"),
+        ("x := i32 2", "fn () -> bool ( b := x + 3, d := b:start, d == b:start )", "true\ntrue\n"),
+        (
+            "x := i32 2, b := x + 3, c := x + 3",
+            "fn () -> bool ( b:start == b:start and b:start != c:start )",
+            "true\ntrue\n",
+        ),
+        (
+            "x := i32 2",
+            "fn () -> i32 ( b := x + 3, d := b:start, print «{d is pub}», d.rhs.lhs )",
+            "false\n2\nfalse\n2\n",
+        ),
+        (
+            "g := ( a := i32 1, a )",
+            "fn () -> bool ( s := g:start.rhs.dyads[0], s == g:start.rhs.dyads[0] )",
+            "true\ntrue\n",
+        ),
+        (
+            "x := i32 2",
+            "fn () -> bool ( b := x + 3, n := b:start.rhs, n:start == ? )",
+            "false\nfalse\n",
+        ),
+        (
+            "x := i32 2, b := x + 3, c := x + 3",
+            "fn () -> bool ( n := mut b:start.rhs, n == c:start.rhs or n != b:start.rhs )",
+            "false\nfalse\n",
+        ),
+        (
+            "x := i32 2, b := x + 3",
+            "fn () -> i32 ( n := mut b:start.rhs, g := fn (a := dyad ?) -> i32 ( a.lhs ), g(n) )",
+            "2\n2\n",
+        ),
+        (
+            "x := i32 2, b := x + 3",
+            "fn () -> bool ( n := pub b:start.rhs, n:start.rhs is pub )",
+            "true\ntrue\n",
+        ),
+        (
+            "x := i32 5",
+            "fn () -> i32 ( b := ( print «s», x ) + 1, n := b:start.rhs, 0 )",
+            "s\n0\ns\n0\n",
+        ),
+        (
+            "x := i32 5",
+            "fn () -> i32 ( b := ( print «s», x ) + 1, b:start.rhs.lhs )",
+            "s\ns\n5\ns\ns\n5\n",
+        ),
+        (
+            "k := mut i32 0, g := fn () -> i32 ( k = k + 1, k )",
+            "fn () -> i32 ( b := g(), n := b:start.rhs, \
+             print «{b:start.rhs.type} {n.type} {b:start.rhs.gives} {n.gives}», k )",
+            "0 0 i32 i32\n1\n0 0 i32 i32\n2\n",
+        ),
+        (
+            "pt := type ( a := pub i32 ?, c := pub i32 ? )",
+            "fn () -> bool ( b := pt(1, 2), n := b:start.rhs, \
+             b:start.rhs.type == n.type and n.type != pt )",
+            "true\ntrue\n",
+        ),
+        (
+            "k := mut i32 0, g := fn () -> void ( k = k + 1 )",
+            "fn () -> i32 ( b := ( g(), i32 1 ), s := b:start.rhs.dyads[0], \
+             print «{b:start.rhs.dyads[0].type} {s.type} {s.gives == void}», k )",
+            "0 0 true\n1\n0 0 true\n2\n",
+        ),
+    ] {
+        cases.push((twice(head, f), want));
+    }
+    for (body, want) in [("c := b:start.rhs.lhs + 1, c", "6\n6\n"), ("b:start.rhs.lhs", "5\n5\n")] {
+        cases.push((
+            format!(
+                "{q}, f := fn (x := i32 ?) -> i32 ( b := q (x), {body} ), print «{{f(5)}}», \
+                 f.compile(), print «{{f(5)}}»"
+            ),
+            want,
+        ));
+    }
+    cases.push((
+        format!(
+            "{power} g := fn (x := i32 ?) -> i32 ( b := (x) ^ 3, b:start.rhs.lhs ), \
+             print «{{g(5)}}», g.compile(), print «{{g(5)}}»"
+        ),
+        "5\n5\n",
+    ));
+    for word in ["mut", "pub"] {
+        let marked = format!(
+            "x := mut i32 2, b := x + 3, n := {word} b:start.rhs, a := n + 1, x = 10, \
+             print «{{a}} {{n + 1}}»"
+        );
+        cases.push((
+            format!("f := fn () -> void ( {marked} ), f(), f.compile(), f()"),
+            "6 14\n6 14\n",
+        ));
+        cases.push((marked, "6 14\n"));
+    }
+    assert_runs(&cases);
+}
+
+/// A `mut` name bound to a node a path reached stands for that node, read when the program runs:
+/// `n + 1` reads it each time, and nothing of the node is read before then (›Reading a path runs
+/// nothing‹ [[R273]]), on both tiers.
+#[test]
+fn a_mut_name_bound_to_a_reached_node_is_read_only_when_the_program_runs() {
+    let sum = "x := mut i32 2, b := x + 3";
+    assert_runs(&[
+        (
+            format!("{sum}, n := mut b:start.rhs, print «{{n + 1}}», x = 10, print «{{n + 1}}»"),
+            "6\n14\n",
+        ),
+        (
+            format!(
+                "{sum}, f := fn () -> void ( n := mut b:start.rhs, print «{{n + 1}}», x = 10, \
+                 print «{{n + 1}}» ), f(), x = 2, f.compile(), f()"
+            ),
+            "6\n14\n6\n14\n",
+        ),
+        (
+            format!(
+                "{sum}, h := fn () -> i32 ( n := mut b:start.rhs, n + 1 ), print «{{h()}}», \
+                 x = 10, print «{{h()}}», h.compile(), print «{{h()}}», x = 20, print «{{h()}}»"
+            ),
+            "6\n14\n14\n24\n",
+        ),
+        (
+            format!(
+                "{sum}, c := x + 3, n := mut b:start.rhs, m := n, d := mut dyad ?, d = m, \
+                 print «{{m + 1}} {{m == b:start.rhs}} {{m == c:start.rhs}} {{d.lhs}} \
+                 {{m:start.rhs == b:start.rhs}}», x = 10, print «{{m + 1}}»"
+            ),
+            "6 true false 2 true\n14\n",
+        ),
+        (
+            format!(
+                "{sum}, h := fn () -> i32 ( n := mut b:start.rhs, m := n, m + 1 ), print «{{h()}}», \
+                 x = 10, print «{{h()}}», h.compile(), print «{{h()}}»"
+            ),
+            "6\n14\n14\n",
+        ),
+    ]);
+    let no_lhs = "this value's type has no field `lhs`";
+    let at_run = "which type this is is known only when the program runs";
+    let no_node = "this name has no node yet";
+    let alias = "x := mut i32 2, b := x + 3, n := mut b:start.rhs, m := n";
+    assert_refused(&[
+        (&format!("{alias}, print «{{m.lhs}}»"), no_lhs),
+        (&format!("{alias}, k := m, print «{{k.lhs}}»"), no_lhs),
+        (&format!("{alias}, print «{{m.type}}»"), at_run),
+        (&format!("{alias}, print «{{m:dyad}}»"), no_node),
+        (
+            "x := mut i32 2, b := x + 3, f := fn () -> i32 ( n := mut b:start.rhs, m := n, m.lhs ), \
+             f.compile(), print «{f()}»",
+            no_lhs,
+        ),
+        ("x := mut i32 2, b := x + 3, n := mut b:start.rhs, d := n:dyad, print «{d.lhs}»", no_node),
+        (
+            "x := mut i32 2, b := x + 3, n := mut b:start.rhs, \
+             f := fn (a := dyad ?) -> i32 ( a.lhs ), print «{f(n:dyad)}»",
+            no_node,
+        ),
+        (
+            "x := mut i32 2, b := x + 3, n := mut b:start.rhs, print «{n.lhs} {n + 1}», x = 10, \
+             print «{n + 1}»",
+            no_lhs,
+        ),
+        (
+            "x := mut i32 2, b := x + 3, f := fn () -> void ( n := mut b:start.rhs, \
+             print «{n.lhs} {n + 1}» ), f.compile(), f()",
+            no_lhs,
+        ),
+        (
+            "x := mut i32 2, b := x + 3, n := mut b:start.rhs, print «{n.back}»",
+            "this value's type has no field `back`",
+        ),
+        ("x := mut i32 2, b := x + 3, n := mut b:start.rhs, print «{n.type}»", at_run),
+        ("x := mut i32 2, b := x + 3, n := mut b:start.rhs, print «{n:dyad.type}»", at_run),
+        (
+            "x := mut i32 2, b := x + 3, f := fn () -> void ( n := mut b:start.rhs, \
+             print «{n.type}» ), f.compile(), f()",
+            at_run,
+        ),
+    ]);
+}
+
+/// A `static` name bound to a node a path reached holds the node as an unmarked one does: its line
+/// runs nothing, and an alias, `==`, a `dyad ?` place and a read of it each read the node
+/// (›Reading a path runs nothing‹ [[R273]]), on both tiers. A `static` line over a call still runs
+/// it once.
+#[test]
+fn a_static_name_bound_to_a_reached_node_runs_nothing() {
+    let counter = "c := mut i32 0, inc := fn () -> i32 ( c = c + 1, c ), b := inc() + 0";
+    let sum = "x := mut i32 2, b := x + 3";
+    assert_runs(&[
+        (format!("{counter}, n := static b:start.rhs, print «{{c}}»"), "1\n"),
+        (format!("{counter}, n := static b:start.rhs, m := n, print «{{c}}»"), "1\n"),
+        (format!("{counter}, n := static mut b:start.rhs, m := n, print «{{c}}»"), "1\n"),
+        (format!("{counter}, n := static pub b:start.rhs, m := n, print «{{c}}»"), "1\n"),
+        (
+            format!("{counter}, for i in 0..3 ( n := static b:start.rhs, m := n ), print «{{c}}»"),
+            "1\n",
+        ),
+        (
+            format!("{counter}, n := static b:start.rhs, print «{{n == b:start.rhs}} {{c}}»"),
+            "true 1\n",
+        ),
+        (
+            format!(
+                "{counter}, n := static b:start.rhs, d := mut dyad ?, d = n, \
+                 print «{{c}} {{d.rhs}}»"
+            ),
+            "1 0\n",
+        ),
+        (
+            format!(
+                "{counter}, f := fn () -> i32 ( n := static b:start.rhs, m := n, c ), \
+                 print «{{f()}}», f.compile(), print «{{f()}}»"
+            ),
+            "1\n1\n",
+        ),
+        (
+            "n := mut i32 0, g := ( a := i32 1, b := a + 1, n = n + 1, b ), \
+             s := static g:start.rhs, t := s, print «{n}»"
+                .to_string(),
+            "1\n",
+        ),
+        (
+            format!(
+                "{sum}, n := static b:start.rhs, m := n, print «{{m.lhs}}», x = 10, \
+                 print «{{m + 1}} {{n + 1}}»"
+            ),
+            "2\n14 14\n",
+        ),
+        (
+            format!(
+                "{sum}, f := fn () -> i32 ( n := static b:start.rhs, m := n, m + 1 ), x = 10, \
+                 print «{{f()}}», f.compile(), print «{{f()}}»"
+            ),
+            "14\n14\n",
+        ),
+        (format!("{sum}, n := static mut b:start.rhs, x = 10, print «{{n + 1}}»"), "14\n"),
+        (
+            format!(
+                "{counter}, f := fn () -> i32 ( k := static inc(), k ), \
+                 print «{{f()}} {{f()}} {{c}}», f.compile(), print «{{f()}} {{c}}»"
+            ),
+            "2 2 2\n2 2\n",
+        ),
+    ]);
+}
+
+/// A name bound to a node a path reached and imported with `pub` reads the node as it does in its
+/// own file: an alias, `==`, a `dyad ?` place and a read run nothing, a `mut` and a `static` name
+/// alike (›Reading a path runs nothing‹ [[R273]]), on both tiers.
+#[test]
+fn an_imported_name_bound_to_a_reached_node_runs_nothing() {
+    let lib = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("imported_bound_node.logos");
+    std::fs::write(
+        &lib,
+        "c := mut pub i32 0,\n\
+         inc := pub fn () -> i32 (\n    c = c + 1,\n    c\n),\n\
+         x := mut pub i32 2,\n\
+         b := pub x + 3,\n\
+         d := pub inc() + 0,\n\
+         n := pub b:start.rhs,\n\
+         k := pub d:start.rhs,\n\
+         p := mut pub b:start.rhs,\n\
+         s := static pub d:start.rhs\n",
+    )
+    .unwrap();
+    let lib = format!("import file «{}»", lib.display());
+    assert_runs(&[
+        (format!("{lib}, j := k, print «{{c}}»"), "1\n"),
+        (format!("{lib}, print «{{k == k}} {{c}}»"), "true 1\n"),
+        (format!("{lib}, e := mut dyad ?, e = k, print «{{c}}»"), "1\n"),
+        (format!("{lib}, t := s, print «{{s == s}} {{c}}»"), "true 1\n"),
+        (format!("{lib}, m := n, print «{{m.lhs}} {{n.lhs}}»"), "2 2\n"),
+        (
+            format!(
+                "{lib}, m := n, q := p, x = 10, \
+                 print «{{m + 1}} {{n + 1}} {{q + 1}} {{p + 1}} {{c}}»"
+            ),
+            "14 14 14 14 1\n",
+        ),
+        (format!("{lib}, e := mut dyad ?, e = p, print «{{e.lhs}} {{c}}»"), "2 1\n"),
+        (
+            format!(
+                "{lib}, f := fn () -> i32 ( j := k, h := k == k, e := mut dyad ?, e = k, c ), \
+                 print «{{f()}}», f.compile(), print «{{f()}}»"
+            ),
+            "1\n1\n",
+        ),
+        (
+            format!(
+                "{lib}, f := fn () -> i32 ( m := n, m + 1 ), x = 10, \
+                 print «{{f()}}», f.compile(), print «{{f()}}»"
+            ),
+            "14\n14\n",
+        ),
+    ]);
+}
+
+/// A `dyad ?` place written with a node a path reached, by `=` or as an argument, takes a new copy
+/// of the node, as `dyad (v)` does: its fields read the node, and a number is refused where one is
+/// needed (›Reading a path runs nothing‹ [[R273]], ›A `dyad ?` place is transparent: a placeholder
+/// for a new node of any type‹ [[R293]]), on both tiers.
+#[test]
+fn a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
+    let sum = "x := i32 2, b := x + 3, c := x + 4";
+    let f = "f := fn (a := dyad ?) -> i32 ( a.rhs )";
+    assert_runs(&[
+        (format!("{sum}, n := mut dyad ?, n = c:start.rhs, print «{{n.rhs}}»"), "4\n"),
+        (
+            format!("{sum}, n := mut dyad ?, n = c:start.rhs, n = b:start.rhs, print «{{n.rhs}}»"),
+            "3\n",
+        ),
+        (format!("{sum}, n := mut dyad ?, n = b:start, print «{{n.rhs.rhs}}»"), "3\n"),
+        (format!("{sum}, {f}, print «{{f(c:start.rhs)}}»"), "4\n"),
+        (
+            format!("{sum}, g := fn (a := dyad ?) -> i32 ( a.rhs.rhs ), print «{{g(b:start)}}»"),
+            "3\n",
+        ),
+        (
+            format!(
+                "{sum}, g := fn (a := mut dyad ?) -> i32 ( a.rhs ), print «{{g(c:start.rhs)}}»"
+            ),
+            "4\n",
+        ),
+        (
+            format!(
+                "{sum}, {f}, g := fn () -> i32 ( f(c:start.rhs) ), \
+                 print «{{g()}}», g.compile(), print «{{g()}}»"
+            ),
+            "4\n4\n",
+        ),
+        (
+            format!(
+                "{sum}, {f}, g := fn () -> i32 ( n := mut dyad ?, n = c:start.rhs, f(n) ), \
+                 print «{{g()}}», g.compile(), print «{{g()}}»"
+            ),
+            "4\n4\n",
+        ),
+    ]);
+    let takes_numbers = "`+` takes numbers, and this type is none";
+    assert_refused(&[
+        ("x := i32 2, c := x + 4, n := mut dyad ?, n = c:start.rhs, print «{n + 1}»", takes_numbers),
+        (
+            "x := i32 2, c := x + 4, f := fn (a := dyad ?) -> i32 ( a + 1 ), print «{f(c:start.rhs)}»",
+            takes_numbers,
+        ),
+    ]);
+}
+
+/// Every door into a `dyad ?` place takes a node a path reached as a copy of it, and nothing runs:
+/// a `static` function's argument, a `-> dyad` result and an `if` arm written with `=` as much as
+/// `=` and a plain argument; a reached name is copied as `dyad (x)` copies it, holding its value
+/// (›Reading a path runs nothing‹ [[R273]], ›A `dyad ?` place is transparent: a placeholder for a
+/// new node of any type‹ [[R293]]).
+#[test]
+fn every_door_into_a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
+    let runs = "n := mut i32 0, g := ( n = n + 1, i32 4 )";
+    let scope_of =
+        "t := type ( v := i32 ?, k := static pub fn (a := dyad ?) -> bool ( a.type == scope ) )";
+    let sum = "x := i32 2, c := x + 4";
+    let rhs_of = "t := type ( v := i32 ?, k := static pub fn (a := dyad ?) -> i32 ( a.rhs ) )";
+    let name = "x := i32 3, b := x + 2";
+    assert_runs(&[
+        (format!("{runs}, {scope_of}, print «{{t.k(g:start.rhs)}} {{n}}»"), "true 1\n"),
+        (
+            format!(
+                "{runs}, {scope_of}, h := fn () -> bool ( t.k(g:start.rhs) ), \
+                 print «{{h()}} {{n}}», h.compile(), print «{{h()}} {{n}}»"
+            ),
+            "true 1\ntrue 1\n",
+        ),
+        (
+            format!(
+                "{runs}, f := fn () -> dyad ( g:start.rhs ), print «{{f().type == scope}} {{n}}»"
+            ),
+            "true 1\n",
+        ),
+        (
+            format!(
+                "{runs}, f := fn () -> dyad ( return g:start.rhs ), \
+                 print «{{f().type == scope}} {{n}}»"
+            ),
+            "true 1\n",
+        ),
+        (
+            format!(
+                "{runs}, f := fn () -> dyad ( g:start.rhs ), f.compile(), \
+                 print «{{f().type == scope}} {{n}}»"
+            ),
+            "true 1\n",
+        ),
+        (
+            format!(
+                "{runs}, x := i32 2, d := mut dyad ?, \
+                 d = if x == 2 (g:start.rhs) else (g:start.rhs), \
+                 print «{{d.type == scope}} {{n}}»"
+            ),
+            "true 1\n",
+        ),
+        (format!("{sum}, {rhs_of}, print «{{t.k(c:start.rhs)}}»"), "4\n"),
+        (
+            format!(
+                "{sum}, {rhs_of}, h := fn () -> i32 ( t.k(c:start.rhs) ), \
+                 print «{{h()}}», h.compile(), print «{{h()}}»"
+            ),
+            "4\n4\n",
+        ),
+        (
+            format!("{name}, f := fn (a := dyad ?) -> void ( print «{{a}}» ), f(b:start.rhs.lhs)"),
+            "3\n",
+        ),
+        (
+            format!(
+                "f := fn (a := dyad ?) -> void ( print «{{a}}» ), f.compile(), {name}, \
+                 f(b:start.rhs.lhs)"
+            ),
+            "3\n",
+        ),
+        (format!("{name}, f := fn () -> dyad ( b:start.rhs.lhs ), print «{{f()}}»"), "3\n"),
+        (
+            format!("{name}, f := fn () -> dyad ( b:start.rhs.lhs ), f.compile(), print «{{f()}}»"),
+            "3\n",
+        ),
+        (
+            format!(
+                "f := fn () -> void ( {name}, d := dyad (b:start.rhs.lhs), print «{{d}}» ), \
+                 f(), f.compile(), f()"
+            ),
+            "3\n3\n",
+        ),
+    ]);
+    assert_refused(&[
+        (
+            "x := i32 2, c := x + 4, \
+             t := type ( v := i32 ?, k := static pub fn (a := dyad ?) -> i32 ( a + 1 ) ), \
+             print «{t.k(c:start.rhs)}»",
+            "`+` takes numbers, and this type is none",
+        ),
+        (
+            "n := mut i32 0, g := ( n = n + 1, i32 4 ), h := fn () -> bool ( x := i32 2, \
+             d := mut dyad ?, d = if x == 2 (g:start.rhs) else (g:start.rhs), d.type == scope ), \
+             h.compile(), print «{h()} {n}»",
+            "compiled code cannot parse",
+        ),
+    ]);
+}
+
+/// `.` and `:dyad` read a node a path reached, and a name or a `dyad ?` place bound to one, with
+/// every mark on the node seen through, and the name takes none of them (›`.` reads a value's
+/// fields and its type with every mark seen through; `:` follows the graph one step at a time‹
+/// [[R279]]), on both tiers.
+#[test]
+fn a_marked_node_reached_by_path_is_read_through_its_marks() {
+    let mut cases = Vec::new();
+    for word in ["pub", "mut", "static"] {
+        let lines = format!(
+            "g := {word} ( a := i32 1, a ), \
+             print «{{g:start.rhs.dyads[0].lhs:name}} {{g:start.rhs.dyads.size}}»"
+        );
+        let sum = format!("x := i32 2, b := {word} (x + 3)");
+        cases
+            .push((format!("f := fn () -> void ( {lines} ), f(), f.compile(), f()"), "a 2\na 2\n"));
+        cases.push((lines, "a 2\n"));
+        cases.push((
+            format!(
+                "{sum}, r := b:start.rhs:dyad, \
+                 print «{{r.rhs}} {{b:start.rhs:dyad.type == b:start.rhs.type}}»"
+            ),
+            "3 true\n",
+        ));
+        cases.push((
+            format!(
+                "{sum}, a := mut dyad ?, a = b:start.rhs, \
+                 print «{{a.lhs}} {{a.rhs}} {{a.type == b:start.rhs.type}}»"
+            ),
+            "2 3 true\n",
+        ));
+        cases.push((
+            format!("{sum}, n := b:start.rhs, print «{{n.lhs}} {{n is {word}}}»"),
+            "2 false\n",
+        ));
+        cases.push((
+            format!(
+                "{sum}, f := fn () -> i32 ( n := b:start.rhs, n.lhs ), \
+                 print «{{f()}}», f.compile(), print «{{f()}}»"
+            ),
+            "2\n2\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
 /// ›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]: a declaration's `rhs` is the right side as
 /// written, its attributes on it, so a parse asks a field line's `rhs` whether it is `static`,
 /// `mut` or `offset`, and `.type` sees through them. A name declared from such an `rhs`, or marked

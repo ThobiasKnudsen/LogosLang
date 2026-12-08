@@ -1140,6 +1140,12 @@ impl<'a> Parser<'a> {
             return Ok(Constructed::Decline);
         }
         let node = tape.at(0).expect("the declaration was just placed").value(self.types);
+        // A name bound to a reached node holds the node, so its line runs nothing, `static` as
+        // any other (›Reading a path runs nothing‹ [[R273]]).
+        // SAFETY: `node` is the declare node just built.
+        if unsafe { crate::identities::declare::bound_node(self.types, node) }.is_some() {
+            return Ok(Constructed::Placed);
+        }
         self.drain()?;
         let plan = self.take_made_since(&before);
         let depth = self.cx.open.len() - 1;
@@ -1550,8 +1556,37 @@ impl<'a> Parser<'a> {
         // SAFETY: `gates` came from this store.
         let written =
             unsafe { crate::identities::gate::words_of(gates) }.contains(&self.types.mut_);
-        // SAFETY: `binding` is the binding just declared; `value` a reduced dyad from the store.
-        let declared = unsafe { self.land_at_binding(binding, value, cell.hole, written) }?;
+        // A node the right side stands for as a node, whose reading would run, is what the name
+        // denotes, read as the right side reads, and the declaration runs nothing: it holds the
+        // node in a `dyad` (›Reading a path runs nothing‹ [[R273]]).
+        let bound = (!typed_at_run && !cell.hole && !value.is_null())
+            // SAFETY: `value` is a reduced dyad from the store.
+            .then(|| unsafe { self.stands_as_node(&cell, value) })
+            .flatten();
+        let declared = match bound {
+            Some(node) => {
+                // SAFETY: `binding` is the binding just declared; `value` a dyad from the store.
+                unsafe {
+                    let read = crate::identities::gate::value_under(self.types.through(value));
+                    Binding::set_dyad(binding, read);
+                }
+                self.node_view(node)
+            }
+            // SAFETY: `binding` is the binding just declared; `value` a reduced dyad from the store.
+            None => unsafe { self.land_at_binding(binding, value, cell.hole, written) }?,
+        };
+        // SAFETY: `binding` is the binding just declared; `rhs` a reduced dyad from the store.
+        unsafe {
+            use crate::identities::binding::Bound;
+            let kept = match bound {
+                None => Bound::Nothing,
+                Some(_) if crate::identities::dyad_place::node_read_at_run(self.types, rhs) => {
+                    Bound::NodeReadAtRun
+                }
+                Some(_) => Bound::Node,
+            };
+            Binding::set_bound(binding, kept);
+        }
         let member = self
             .cx
             .definitions
@@ -1576,7 +1611,18 @@ impl<'a> Parser<'a> {
             }
         }
         // The node's `rhs` is the right side as written, its attributes on it (›A `:=` node's
-        // fields are `lhs` and `rhs`‹ [[R274]]).
+        // fields are `lhs` and `rhs`‹ [[R274]]), the node a path reached in place of the path; a
+        // name written there stays, so what is known of its node follows the name.
+        // SAFETY: `rhs` is a reduced dyad from the store.
+        let marks = unsafe { crate::identities::gate::is_value(rhs).then(|| dyad::ty(rhs)) };
+        // SAFETY: as above.
+        let named =
+            unsafe { dyad::ty(crate::identities::gate::value_under(rhs)) } == self.types.binding_;
+        let rhs = match (bound.filter(|_| !named), marks) {
+            (Some(node), Some(marks)) => self.rt.store.alloc_head(marks, node.cast()),
+            (Some(node), None) => node,
+            (None, _) => rhs,
+        };
         Ok(crate::identities::declare::build(self.rt.store, self.types, binding, rhs, declared))
     }
 
@@ -1919,21 +1965,30 @@ impl<'a> Parser<'a> {
             tape.place_as_value(value);
             return Ok(Constructed::Placed);
         }
-        // A node reached by path is the node itself, so `dyad` holds a new copy of it (›Reading a
-        // path runs nothing‹ [[R273]]); the seed gives such a node as its address, `@dyad`, or as
-        // a read of a line of the tape a parse runs on: stand-in for #694.
+        // A node reached by path is the node itself, so `dyad` holds a new copy of it, as it does
+        // of a name bound to one, as a `dyad ?` place takes it
+        // ([`crate::identities::dyad_place::reached_copy`]), and so is a line of the tape a parse
+        // runs on, which the read reaches when it runs.
         // SAFETY: `value` is a reduced dyad from the store.
-        let reached = unsafe {
-            let root = if dyad::ty(value) == types.binding_ { value } else { std::ptr::null_mut() };
-            self.known_node(value, root).is_some()
-                || matches!(
-                    crate::identities::tape::node_read(types, value, || false),
-                    Some(crate::identities::tape::NodeRead::Node { .. })
-                )
+        let on_tape = || unsafe {
+            matches!(
+                crate::identities::tape::node_read(types, value, || false),
+                Some(crate::identities::tape::NodeRead::Node { .. })
+            )
         };
-        if reached {
+        // SAFETY: as above.
+        let copy = match unsafe {
+            crate::identities::dyad_place::reached_copy(self.rt.store, types, value)
+        }? {
+            Some(copy) => Some(copy),
+            None if on_tape() => {
+                Some(crate::identities::dyad_place::build_copy(self.rt.store, types, value))
+            }
+            None => None,
+        };
+        if let Some(copy) = copy {
             tape.remove(1);
-            tape.place(crate::identities::dyad_place::build_copy(self.rt.store, types, value));
+            tape.place(copy);
             return Ok(Constructed::Placed);
         }
         // The node is made of the type of the node a `dyad` gives, so where that is known only at

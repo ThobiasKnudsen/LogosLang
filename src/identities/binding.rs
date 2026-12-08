@@ -79,6 +79,22 @@ pub struct Binding {
     /// The unnamed value a type's function works on: a `static` function's, a `{ … }` entry's
     /// and a `free`'s first parameter, which a call hands where it stands.
     pub receiver: bool,
+    /// What its `:=` bound the name to without running it, kept where the line lands.
+    pub bound: Bound,
+}
+
+/// What a name's `:=` bound it to without running it (›Reading a path runs nothing‹ [[R273]]),
+/// kept so that a later line naming it reads the answer in one step (›Reading a program takes time
+/// in step with its size; no walk runs once per path‹ [[R170]]).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bound {
+    Nothing,
+    /// The node its line holds in a `dyad` ([`super::declare::bound_node`]).
+    Node,
+    /// That node, taken from a name whose node is read only when the program runs
+    /// ([`super::dyad_place::node_read_at_run`]).
+    NodeReadAtRun,
 }
 
 /// Where a storage binding's bytes lie, with the offset into it.
@@ -112,6 +128,7 @@ impl Binding {
             building: false,
             holds: false,
             receiver: false,
+            bound: Bound::Nothing,
         }
     }
 
@@ -376,6 +393,12 @@ impl Binding {
         (*Self::shared(dyad)).holds = true;
     }
 
+    /// # Safety
+    /// As `Binding::read`.
+    pub unsafe fn set_bound(dyad: DyadPtr, bound: Bound) {
+        (*Self::shared(dyad)).bound = bound;
+    }
+
     /// The binding of the path under the name that ends at `field`, null while no `move` or
     /// `free` reached it.
     ///
@@ -428,12 +451,17 @@ impl Binding {
 }
 
 /// A binding read as a value yields what the dyad it names yields, and a binding laid out
-/// in a frame is the storage itself, so it stands; anything else passes unchanged. `:` is
-/// the one read that does not hop.
+/// in a frame is the storage itself, so it stands; a node a path reached yields what reading
+/// that node gives (›Reading a path runs nothing‹ [[R273]]); anything else passes unchanged.
+/// `:` is the one read that does not hop.
 ///
 /// # Safety
 /// `p` must be null or a valid dyad from the store.
 pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
+    use super::dyad_place::reached_read;
+    if let Some(read) = reached_read(types, p) {
+        return through(types, read);
+    }
     if p.is_null() || dyad::ty(p) != types.binding_ {
         return p;
     }
@@ -441,8 +469,34 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
     if b.storage(types).is_some() {
         p
     } else {
-        b.dyad
+        reached_read(types, b.dyad).unwrap_or(b.dyad)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a name's `:=` line was looked up on this thread.
+    pub(crate) static LINES_FOLLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The `:=` line that declares the name `name`, its origin's for a copy an import made; `None`
+/// for any other dyad.
+///
+/// # Safety
+/// `name` must be null or a dyad from the store.
+pub(crate) unsafe fn declaring_line(types: &Core, name: DyadPtr) -> Option<DyadPtr> {
+    if name.is_null() || dyad::ty(name) != types.binding_ {
+        return None;
+    }
+    #[cfg(test)]
+    LINES_FOLLOWED.with(|n| n.set(n.get() + 1));
+    // A copy's own `start` is where the import entered it.
+    let origin = Binding::origin_of(name);
+    let start = Binding::read(origin).start;
+    let own = !start.is_null()
+        && dyad::ty(start) == types.declare_
+        && super::declare::binding_of(start) == origin;
+    own.then_some(start)
 }
 
 /// Whether `p` is a name whose line gives its type when it runs, so a write into it converts

@@ -46,6 +46,10 @@ pub struct DyadPlaceIds {
     /// gives, as a `dyad`.
     pub copy: DyadPtr,
     pub copy_leaf: DyadPtr,
+    /// `[node, read]`: the node a path reached, standing where the path is written; every read
+    /// sees through it to `read`, what reading `node` gives ([`build_reached`]), and a `dyad ?`
+    /// place takes a copy of `node` ([`land`]).
+    pub reached: DyadPtr,
 }
 
 /// No spelling: the landing in a `dyad ?` place builds the new node, a read of a `dyad` value
@@ -92,7 +96,137 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
     let copy = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(copy, lower_copy);
     let copy_leaf = callable::mint_native(cx.store, cs.callable, run_copy, cs.seed_native);
-    DyadPlaceIds { new_node, new_node_leaf, read, read_leaf, reach, reach_leaf, copy, copy_leaf }
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        Assoc::Left,
+        &["node", "read"],
+    );
+    let reached = cx.store.alloc_head(cx.type_, record);
+    DyadPlaceIds {
+        new_node,
+        new_node_leaf,
+        read,
+        read_leaf,
+        reach,
+        reach_leaf,
+        copy,
+        copy_leaf,
+        reached,
+    }
+}
+
+/// `node`, a node a path reached, as it stands where the path is written: read, it gives the node
+/// itself, a `dyad`, where reading `node` gives nothing, and else what `node` gives, each time the
+/// line runs (›Reading a path runs nothing‹ [[R273]]).
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn build_reached(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
+    let read = if super::read::given_type(types, node) == types.void_ {
+        store.alloc_head(types.dyad_, node.cast())
+    } else {
+        node
+    };
+    store.alloc_words(types.dyad_place.reached, &[node, read])
+}
+
+/// The node a path reached that `p` stands for, where `p` is [`build_reached`]'s; `None` for any
+/// other dyad.
+///
+/// # Safety
+/// `p` must be null or a valid dyad from the store.
+pub(crate) unsafe fn path_reached(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
+    reached_slot(types, p, 0)
+}
+
+/// What reading `p` gives, where `p` is [`build_reached`]'s; `None` for any other dyad.
+///
+/// # Safety
+/// As [`path_reached`].
+pub(crate) unsafe fn reached_read(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
+    reached_slot(types, p, 1)
+}
+
+/// Whether `value`, read through, gives what reading `node`, a node a path reached, gives
+/// ([`build_reached`]): `node`, or `node` itself in a `dyad`.
+///
+/// # Safety
+/// `value` must be a valid dyad from the store.
+pub(crate) unsafe fn reads_as(types: &Core, value: DyadPtr, node: DyadPtr) -> bool {
+    let read = super::gate::value_under(types.through(value));
+    read == node || (dyad::ty(read) == types.dyad_ && dyad::head(read) as DyadPtr == node)
+}
+
+/// # Safety
+/// As [`path_reached`].
+unsafe fn reached_slot(types: &Core, p: DyadPtr, slot: usize) -> Option<DyadPtr> {
+    (!p.is_null() && dyad::ty(p) == types.dyad_place.reached)
+        .then(|| *(dyad::value(p) as *const DyadPtr).add(slot))
+}
+
+/// The node `value` stands for as a node, every mark seen through: one a path reached, or the
+/// one a name was bound to by its `:=` ([`super::declare::bound_node`]); `None` for any other
+/// value.
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+pub(crate) unsafe fn node_stood_for(types: &Core, value: DyadPtr) -> Option<DyadPtr> {
+    let value = super::gate::value_under(value);
+    if let Some(node) = path_reached(types, value) {
+        return Some(super::gate::value_under(node));
+    }
+    let start = super::binding::declaring_line(types, value)?;
+    super::declare::bound_node(types, start)
+}
+
+/// Whether `value` is a name whose node is read only when the program runs: a `mut` one, which an
+/// `=` may move first, or one whose `:=` took its node from such a name, as its landing kept it
+/// (›Reading a path runs nothing‹ [[R273]]).
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+pub(crate) unsafe fn node_read_at_run(types: &Core, value: DyadPtr) -> bool {
+    use super::binding::{Binding, Bound};
+    let name = super::gate::value_under(value);
+    !name.is_null()
+        && dyad::ty(name) == types.binding_
+        && (super::gate::name_has(types, name, types.mut_)
+            || Binding::read(name).bound == Bound::NodeReadAtRun)
+}
+
+/// Whether `value` is a name that stands for a node ([`node_stood_for`]) the pass may not read
+/// ([`node_read_at_run`]): nothing of that node is known before the program runs.
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+pub(crate) unsafe fn stands_for_node_at_run(types: &Core, value: DyadPtr) -> bool {
+    node_read_at_run(types, value) && node_stood_for(types, value).is_some()
+}
+
+/// A new copy of the node `value` stands for as a node ([`node_stood_for`]), as `dyad (x)` holds
+/// it, each time the line runs: what a `dyad ?` place takes of it (›Reading a path runs nothing‹
+/// [[R273]]); a name of a place is copied as `dyad (x)` copies it, a new node of its type holding
+/// its value. `None` for any other value.
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+pub(crate) unsafe fn reached_copy(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+) -> Result<Option<DyadPtr>, ParseError> {
+    let Some(node) = node_stood_for(types, value) else {
+        return Ok(None);
+    };
+    // `through` stops only at a name laid out in a frame.
+    if dyad::ty(types.through(node)) == types.binding_ {
+        let ty = super::read::value_type(types, node)?;
+        return build_of_type(store, types, ty, node).map(Some);
+    }
+    let view = store.alloc_head(types.dyad_, node.cast());
+    Ok(Some(build_copy(store, types, view)))
 }
 
 /// Who ends what a `dyad ?` place takes (›Holding is decided at the binding site, parameters
@@ -123,7 +257,8 @@ pub(crate) unsafe fn takes_the_node(types: &Core, ty: DyadPtr, holder: Holder) -
     holder == Holder::Nobody && super::read::type_under(types, ty) == Some(types.dyad_)
 }
 
-/// `value` landed in a `dyad ?` place: any node the store holds as it is; where `holder` ends
+/// `value` landed in a `dyad ?` place: a node a path reached, or a name bound to one, as a new
+/// copy of it ([`reached_copy`]); any other node the store holds as it is; where `holder` ends
 /// what the place takes, a value whose type moves whole in a new node of that type, one a name
 /// holds borrowed there by a call or copied by an owner, and what another `dyad ?` place holds
 /// borrowed by a call or copied by an owner, unless it moves out of where it was made.
@@ -136,6 +271,9 @@ pub(crate) unsafe fn land(
     value: DyadPtr,
     holder: Holder,
 ) -> Result<DyadPtr, ParseError> {
+    if let Some(copy) = reached_copy(store, types, value)? {
+        return Ok(copy);
+    }
     if types.is_hole(types.through(value)) {
         return Ok(value);
     }
@@ -238,8 +376,9 @@ unsafe fn is_data(types: &Core, t: DyadPtr) -> bool {
     ) && carry_of(types, t).is_some()
 }
 
-/// `dyad n` over `node`, a node reached by path as its address: a new copy of that node each time
-/// the line runs (›Reading a path runs nothing‹ [[R273]]).
+/// `dyad n` over `node`, whose run gives the address of a node reached by path, as its `dyad`
+/// view does: a new copy of that node each time the line runs (›Reading a path runs nothing‹
+/// [[R273]]).
 pub(crate) fn build_copy(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
     let ids = types.dyad_place;
     store.alloc_words(ids.copy, &[node, ids.copy_leaf, types.dyad_])
@@ -350,8 +489,8 @@ pub(crate) unsafe fn made_type(types: &Core, value: DyadPtr) -> Option<DyadPtr> 
 }
 
 /// Whether the node `value` gives, and so its type, is known only when the program runs: a
-/// `dyad` place or call the pass has not read through. A hole gives no node, and `dyad (v)`
-/// gives one of the type `v` gives.
+/// `dyad` place or call the pass has not read through. A hole gives no node, `dyad (v)` gives one
+/// of the type `v` gives, and a value that stands for a node ([`node_stood_for`]) gives that one.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -359,6 +498,7 @@ pub(crate) unsafe fn known_only_at_run(types: &Core, value: DyadPtr) -> bool {
     super::read::output_type(types, value) == types.dyad_
         && !types.is_hole(types.through(value))
         && made_type(types, value).is_none()
+        && node_stood_for(types, value).is_none()
 }
 
 /// What `value` gives where a value is read from it, when it gives a `dyad` no name holds: the
@@ -538,10 +678,10 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 }
 
 /// The value of `into` `held` gives: its own where it is of `into`, else what it lands as there,
-/// read as a node reached by path is ([`super::pointer::reached`]), so a node whose reading would
-/// run code runs nothing, refused as the parse error it is where it cannot; one handed on by its
-/// bytes' address is
-/// copied into the line's scratch, so it outlives `held`, which may end first.
+/// refused as the parse error it is where it cannot. A node whose reading would run code gives
+/// none, so reading the place runs nothing (›Reading a path runs nothing‹ [[R273]]). One handed
+/// on by its bytes' address is copied into the line's scratch, so it outlives `held`, which may
+/// end first.
 ///
 /// # Safety
 /// `held` must be a live node; `into` a type node.
@@ -559,7 +699,9 @@ unsafe fn read_held(
         }
         _ => {
             let node = stable(rt.store(), &*types, held);
-            let node = super::pointer::reached(rt.store(), &*types, node)?;
+            if super::read::runs_when_read(&*types, node) {
+                return Err(RunError::Parse(Box::new(ParseError::TypeMismatch)));
+            }
             let landed = super::land_read(rt.store(), &*types, node, into, lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;
             match carry {
@@ -736,4 +878,52 @@ unsafe extern "C" fn compiled_release(ctx: *mut crate::run::Context, word: i64) 
         release(rt, word);
         Ok(0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parse::{Parser, ScopeStack};
+    use crate::regex_trie::RegexTrie;
+    use crate::store::Store;
+    use crate::Core;
+
+    /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+    /// an alias of a name bound to a reached node reads what its name's line kept, so a chain of
+    /// aliases follows a bounded number of `:=` lines for each line, `mut` at its head or not.
+    #[test]
+    fn a_chain_of_aliases_follows_a_bounded_number_of_lines() {
+        fn chain(head: &str, n: usize) -> String {
+            let aliases: Vec<String> = (2..=n).map(|k| format!("m{k} := m{}", k - 1)).collect();
+            format!(
+                "x := mut i32 2, b := x + 3, n := {head}b:start.rhs, m1 := n, {}, m{n} + 1",
+                aliases.join(", ")
+            )
+        }
+        let thread = std::thread::Builder::new().name("aliases".to_owned());
+        let followed = crate::stack::on_work_stack(thread, || {
+            let lines = || super::super::binding::LINES_FOLLOWED.with(|l| l.get());
+            ["mut ", ""]
+                .into_iter()
+                .flat_map(|head| [100, 800].map(|n| (head, n)))
+                .map(|(head, n)| {
+                    let src = chain(head, n);
+                    let mut store = Store::new();
+                    let mut trie = RegexTrie::new();
+                    let core = Core::build(&mut store, &mut trie);
+                    let mut scopes = ScopeStack::new();
+                    scopes.push(core.root_scope);
+                    let before = lines();
+                    Parser::new(&src, &mut store, &mut trie, &core, scopes)
+                        .parse_sequence()
+                        .unwrap();
+                    (head, n, lines() - before)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        assert!(
+            followed.iter().all(|&(_, n, lines)| lines <= 2 * n),
+            "(head, n, lines followed): {followed:?}"
+        );
+    }
 }

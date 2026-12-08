@@ -1087,16 +1087,10 @@ pub(crate) fn mark(
     }
     // The type gated is that of the node a `dyad` gives.
     let inner = p.read_for_its_type(tape, 1, inner)?;
-    // A value a path reached is read as a copy, as a name is, so the marks it carries stay behind
-    // and the value given is a new one (›A type's attributes are one relation node, its type: `x :=
-    // mut i32 5`; the binding holds none‹ [[R381]]).
-    let inner = if right.reached.is_null() {
-        inner
-    } else {
-        value.reached = std::ptr::null_mut();
-        // SAFETY: `inner` is a reduced dyad from the store.
-        unsafe { value_under(inner) }
-    };
+    // Over a node a path reached, the word marks the node itself, read each time the line runs,
+    // and the value it gives carries the marks written here (›Reading a path runs nothing‹
+    // [[R273]]).
+    value.reached = std::ptr::null_mut();
     tape.remove(1);
     // SAFETY: `inner` is a reduced dyad, and `byte` null or one giving a `u64`.
     let gated = unsafe { give_marks(p.store(), types, gates, byte, inner, right.type_value) };
