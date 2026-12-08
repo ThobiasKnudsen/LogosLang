@@ -24445,3 +24445,53 @@ fn equality_with_the_unknown_takes_a_dyad_place_and_a_reached_node_as_they_stand
         ("f := fn () -> bool ( x := i32 2, x != ? ), f.compile(), f()", cannot),
     ]);
 }
+
+/// ›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]: a declaration's `rhs` is the right side as
+/// written, its attributes on it, so a parse asks a field line's `rhs` whether it is `static`,
+/// `mut` or `offset`, and `.type` sees through them. A name declared from such an `rhs`, or marked
+/// over it, is a copy and takes none of them (›A type's attributes are one relation node, its type:
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]). A read through a `dyad` name is parsed when
+/// it runs, so only the read of `x:start.rhs` compiles.
+#[test]
+fn a_declarations_rhs_carries_the_attributes_written_in_it() {
+    let parse = |line: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             f := dyad tape[1].dyads[0], g := dyad tape[1].dyads[1], h := dyad tape[1].dyads[2], \
+             {line}, tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             x := mk ( s := static pub i32 7, m := pub mut u8 ?, o := offset 4 pub i32 ? ), \
+             print «ok»"
+        )
+    };
+    let asks = |compile: &str| {
+        format!(
+            "f := fn () -> bool ( x := static pub i32 7, x:start.rhs is static ), \
+             {compile}print «{{f()}}»"
+        )
+    };
+    assert_runs(&[
+        (
+            parse(
+                "print «{f.rhs.type} {g.rhs.type} {f.rhs is static} {g.rhs is mut} \
+                 {h.rhs is offset} {g.rhs is static} {f.rhs is mut} {g.rhs is offset}»",
+            ),
+            "i32 u8 true true true false false false\nok\n",
+        ),
+        (parse("n := f.rhs, print «{n is static} {f.rhs is static}»"), "false true\nok\n"),
+        (asks(""), "true\n"),
+        (asks("f.compile(), "), "true\n"),
+        (
+            "x := static pub i32 7, n := x:start.rhs, \
+             print «{n is static} {n is pub} {x:start.rhs is pub}»"
+                .into(),
+            "false false true\n",
+        ),
+        ("x := mut i32 5, n := mut x:start.rhs, n = 6, print «{n} {x}»".into(), "6 5\n"),
+        (
+            "x := pub i32 5, n := mut x:start.rhs, print «{n is pub} {n is mut}»".into(),
+            "false true\n",
+        ),
+    ]);
+    assert_refused(&[("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`")]);
+}

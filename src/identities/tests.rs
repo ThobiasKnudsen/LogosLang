@@ -1030,6 +1030,36 @@ fn type_logos_finds_append_on_the_lists_of_the_type_it_stamps() {
     }
 }
 
+/// type.logos asks a field line's `rhs` for the attributes written in it (›A `:=` node's fields
+/// are `lhs` and `rhs`‹ [[R274]]): a `static` field goes to `static_fields`, as the seed's own
+/// layout of the type confirms, a `mut` one among them makes the type unshared, and an `offset`
+/// one reaches the line that refuses it. A branch nothing else shows is routed to a size the
+/// layout refuses.
+#[test]
+fn type_logos_reads_the_attributes_a_field_line_carries() {
+    let fixed = "pt := type ( s := static pub i32 7, a := pub i32 ? ), pt.size_bytes";
+    let written = "pt := type ( s := static pub mut i32 7, a := pub i32 ? ), pt.size_bytes";
+    let plain = "pt := type ( a := pub mut i32 ?, b := pub u8 ? ), pt.size_bytes";
+    let offset = "pt := type ( o := offset 4 pub i32 ? ), pt.size_bytes";
+    let refused = |writes: u64, gives: u64| {
+        Err(format!(
+            "this type is refused: its parse writes {writes} into `size_bytes`, where the seed's \
+             layout of its fields gives {gives}"
+        ))
+    };
+    let got = after_start_file(type_logos_with(&[]), &[fixed, written, plain]);
+    assert_eq!(got, Ok(vec![Ok(4), Ok(4), Ok(8)]));
+    let unshared = ("if f.rhs is mut ( shared = false )", "if f.rhs is mut ( end = 96 )");
+    let got = after_start_file(type_logos_with(&[unshared]), &[fixed, written]);
+    assert_eq!(got, Ok(vec![Ok(4), refused(96, 4)]));
+    let not_read = (
+        "error.offset_not_read «a field that gives its own byte is not read yet: {f}»",
+        "start = 96",
+    );
+    let got = after_start_file(type_logos_with(&[not_read]), &[offset, plain]);
+    assert_eq!(got, Ok(vec![refused(100, 8), Ok(8)]));
+}
+
 #[test]
 fn every_new_name_says_its_type() {
     for src in [
