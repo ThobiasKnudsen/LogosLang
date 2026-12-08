@@ -1593,8 +1593,15 @@ impl<'a> Parser<'a> {
             }
         }
         // The node's `rhs` is the right side as written, its attributes on it (›A `:=` node's
-        // fields are `lhs` and `rhs`‹ [[R274]]), or the node it binds the name to.
-        let rhs = bound.unwrap_or(rhs);
+        // fields are `lhs` and `rhs`‹ [[R274]]), over the node it binds the name to where it binds
+        // one.
+        // SAFETY: `rhs` is a reduced dyad from the store.
+        let marks = unsafe { crate::identities::gate::is_value(rhs).then(|| dyad::ty(rhs)) };
+        let rhs = match (bound, marks) {
+            (Some(node), Some(marks)) => self.rt.store.alloc_head(marks, node.cast()),
+            (Some(node), None) => node,
+            (None, _) => rhs,
+        };
         Ok(crate::identities::declare::build(self.rt.store, self.types, binding, rhs, declared))
     }
 

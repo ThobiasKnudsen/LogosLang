@@ -450,16 +450,12 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
     }
 }
 
-/// The `:=` line that declares `name`, where no `=` writes the name, so what it holds is known
-/// before the program runs; `None` for any other dyad.
+/// The `:=` line that declares the name `name`; `None` for any other dyad.
 ///
 /// # Safety
 /// `name` must be null or a dyad from the store.
 pub(crate) unsafe fn declaring_line(types: &Core, name: DyadPtr) -> Option<DyadPtr> {
-    if name.is_null()
-        || dyad::ty(name) != types.binding_
-        || super::gate::name_has(types, name, types.mut_)
-    {
+    if name.is_null() || dyad::ty(name) != types.binding_ {
         return None;
     }
     let start = Binding::read(name).start;

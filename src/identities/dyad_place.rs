@@ -166,15 +166,16 @@ unsafe fn reached_slot(types: &Core, p: DyadPtr, slot: usize) -> Option<DyadPtr>
         .then(|| *(dyad::value(p) as *const DyadPtr).add(slot))
 }
 
-/// The node `value` stands for as a node: one a path reached, or the one a name nothing writes
-/// was bound to by its `:=` ([`super::declare::bound_node`]); `None` for any other value.
+/// The node `value` stands for as a node, every mark seen through: one a path reached, or the
+/// one a name nothing writes was bound to by its `:=` ([`super::declare::bound_node`]); `None` for
+/// any other value.
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
 pub(crate) unsafe fn node_stood_for(types: &Core, value: DyadPtr) -> Option<DyadPtr> {
-    let value = super::gate::value_parts(value).map_or(value, |(value, _)| value);
+    let value = super::gate::value_under(value);
     if let Some(node) = path_reached(types, value) {
-        return Some(node);
+        return Some(super::gate::value_under(node));
     }
     let start = super::binding::declaring_line(types, value)?;
     super::declare::bound_node(types, start)

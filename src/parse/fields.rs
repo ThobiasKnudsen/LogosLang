@@ -790,26 +790,26 @@ impl<'a> Parser<'a> {
     }
 
     /// The node `.` and `:` read `lhs`, read off `left`, as: the node `left` stands for as a node
-    /// ([`Self::node_of_cell`]), every mark seen through, where `lhs` gives it and reading it would
-    /// run (›Reading a path runs nothing‹ [[R273]], ›`.` reads a value's fields and its type with
-    /// every mark seen through; `:` follows the graph one step at a time‹ [[R279]]); `None` for any
-    /// other operand.
+    /// ([`Self::node_of_cell`]), where `lhs` gives it and reading it would run (›Reading a path
+    /// runs nothing‹ [[R273]]); `None` for any other operand.
     ///
     /// # Safety
     /// `lhs` must be a dyad from the store.
     pub(super) unsafe fn read_as_node(&self, left: &Cell, lhs: DyadPtr) -> Option<DyadPtr> {
-        use crate::identities::{dyad_place::reads_as, gate::value_under, read::runs_when_read};
+        use crate::identities::{dyad_place::reads_as, read::runs_when_read};
         let types = self.types;
-        let node = value_under(self.node_of_cell(left)?);
+        let node = self.node_of_cell(left)?;
         (reads_as(types, lhs, node) && runs_when_read(types, node)).then_some(node)
     }
 
-    /// The node `cell` stands for as a node: one a path reached ([`Cell::reached`]), or the one a
-    /// name nothing writes was bound to by its `:=`
-    /// ([`crate::identities::dyad_place::node_stood_for`]).
+    /// The node `cell` stands for as a node, every mark seen through (›`.` reads a value's fields
+    /// and its type with every mark seen through; `:` follows the graph one step at a time‹
+    /// [[R279]]): one a path reached ([`Cell::reached`]), or the one a name nothing writes was
+    /// bound to by its `:=` ([`crate::identities::dyad_place::node_stood_for`]).
     pub(super) fn node_of_cell(&self, cell: &Cell) -> Option<DyadPtr> {
         if !cell.reached.is_null() {
-            return Some(cell.reached);
+            // SAFETY: a cell's reached node is a dyad from the store.
+            return Some(unsafe { crate::identities::gate::value_under(cell.reached) });
         }
         // A name read stands on the tape as its binding, a built cell's too.
         // SAFETY: a cell's node is null or a dyad from the store.
@@ -2215,6 +2215,9 @@ impl<'a> Parser<'a> {
             let start = crate::identities::binding::declaring_line(types, root)?;
             if let Some(node) = declare::bound_node(types, start) {
                 return Some(node);
+            }
+            if crate::identities::gate::name_has(types, root, types.mut_) {
+                return None;
             }
             // The right side as written carries the marks its attribute words gave.
             let rhs = crate::identities::gate::value_under(declare::rhs_of(start));

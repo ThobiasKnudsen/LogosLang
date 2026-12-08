@@ -13505,17 +13505,16 @@ fn a_scope_is_read_by_path_and_reading_runs_nothing() {
         "stderr: {stderr}"
     );
 
-    let (_echoes, stderr) = repl(
-        b"g := ( a := i32 1, a )\n\
-          g:start.rhs.dyads[2]\n\
-          k := i32 0\n\
-          g:start.rhs.dyads[k]\n\
-          m := mut g:start.rhs\n\
-          m.dyads\n",
+    let (echoes, stderr) = repl(
+        "g := ( a := i32 1, a )\n\
+         g:start.rhs.dyads[2]\n\
+         k := i32 0\n\
+         g:start.rhs.dyads[k]\n\
+         m := mut g:start.rhs\n\
+         print «{m.dyads.size}»\n",
     );
-    // A `mut` name holds the node in a `dyad`, whose read at run has no `dyads`, as
-    // `d := dyad g:start.rhs` has none.
-    assert_eq!(stderr.matches("this read does not fit the node's type").count(), 3, "{stderr}");
+    assert_eq!(stderr.matches("this read does not fit the node's type").count(), 2, "{stderr}");
+    assert_eq!(echoes.last().map(String::as_str), Some("2"), "stderr: {stderr}");
 }
 
 #[test]
@@ -24649,6 +24648,34 @@ fn a_node_reached_by_path_is_the_node_itself() {
                 .into(),
             "true\n",
         ),
+        (
+            format!(
+                "{sum}, c := x + 3, n := mut b:start.rhs, s := b:start.rhs, \
+                 print «{{n == c:start.rhs}} {{s == c:start.rhs}} {{n == b:start.rhs}}»"
+            ),
+            "false false true\n",
+        ),
+        (
+            "n := mut i32 0, g := ( n = n + 1, i32 4 ), s := g:start.rhs, m := mut g:start.rhs, \
+             f := fn () -> bool ( m == g:start.rhs ), \
+             print «{s == m} {m.dyads.size} {f()} {n}», f.compile(), print «{f()} {n}»"
+                .into(),
+            "true 2 true 1\ntrue 1\n",
+        ),
+        (
+            format!(
+                "{sum}, n := mut b:start.rhs, d := mut dyad ?, d = n, \
+                 f := fn (a := dyad ?) -> i32 ( a.lhs ), print «{{d.lhs}} {{f(n)}}»"
+            ),
+            "2 2\n",
+        ),
+        (
+            format!(
+                "{sum}, n := pub b:start.rhs, \
+                 print «{{n is pub}} {{n:start.rhs is pub}} {{n.lhs}} {{n:start.rhs == b:start.rhs}}»"
+            ),
+            "true true 2 true\n",
+        ),
     ];
     let twice = |head: &str, f: &str| {
         format!("{head}, f := {f}, print «{{f()}}», f.compile(), print «{{f()}}»")
@@ -24681,6 +24708,21 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "x := i32 2",
             "fn () -> bool ( b := x + 3, n := b:start.rhs, n:start == ? )",
             "false\nfalse\n",
+        ),
+        (
+            "x := i32 2, b := x + 3, c := x + 3",
+            "fn () -> bool ( n := mut b:start.rhs, n == c:start.rhs or n != b:start.rhs )",
+            "false\nfalse\n",
+        ),
+        (
+            "x := i32 2, b := x + 3",
+            "fn () -> i32 ( n := mut b:start.rhs, g := fn (a := dyad ?) -> i32 ( a.lhs ), g(n) )",
+            "2\n2\n",
+        ),
+        (
+            "x := i32 2, b := x + 3",
+            "fn () -> bool ( n := pub b:start.rhs, n:start.rhs is pub )",
+            "true\ntrue\n",
         ),
         (
             "x := i32 5",
