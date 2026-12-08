@@ -619,7 +619,10 @@ impl<'a> Parser<'a> {
         name: &str,
         call: Option<Vec<DyadPtr>>,
     ) -> Result<Option<(DyadPtr, usize)>, ParseError> {
-        use crate::identities::{mint, read};
+        use crate::identities::{gate, mint, read};
+        // ›`.` reads a value's fields and its type with every mark seen through; `:` follows the
+        // graph one step at a time‹ [[R279]]
+        let node = gate::value_under(node);
         if let Some(field) = self.node_field(node, name)? {
             return Ok(Some((field, 0)));
         }
