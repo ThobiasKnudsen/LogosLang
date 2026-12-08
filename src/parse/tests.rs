@@ -886,8 +886,8 @@ fn a_dead_name_resolves_as_dead_and_may_be_redeclared() {
     assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, dyad(2));
     // The dead entry is still indexed: its range is what reflection reads.
     let m = trie.get("a").unwrap();
-    assert_eq!(m.bindings.len(), 2);
-    assert!(m.bindings.iter().any(|&c| f(c).dyad == dyad(1) && f(c).end == dyad(50)));
+    assert_eq!(m.bindings.in_scope(scope).len(), 2);
+    assert!(m.bindings.all().into_iter().any(|c| f(c).dyad == dyad(1) && f(c).end == dyad(50)));
 }
 
 #[test]
@@ -905,7 +905,7 @@ fn rollback_restores_a_dead_mark() {
     scopes.rollback(&mut trie, &[]);
 
     assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, dyad(1));
-    assert_eq!(trie.get("a").unwrap().bindings.len(), 1);
+    assert_eq!(trie.get("a").unwrap().bindings.all().len(), 1);
 }
 
 #[test]
@@ -930,13 +930,13 @@ fn two_spellings_of_equal_rank_matching_the_same_length_are_a_tie() {
     let mut scopes = ScopeStack::new();
     let sc = dyad(9);
     scopes.push(sc);
-    trie.insert("a[0-9]", rec_in(dyad(1), sc));
-    trie.insert("[a-z]1", rec_in(dyad(2), sc));
+    trie.insert("a[0-9]", sc, rec_in(dyad(1), sc));
+    trie.insert("[a-z]1", sc, rec_in(dyad(2), sc));
     assert_eq!(scopes.resolve(&trie, "a1"), Err(ResolveError::Tied));
     assert_eq!(scopes.resolve(&trie, "a2").unwrap().identity, dyad(1));
     assert_eq!(scopes.resolve(&trie, "b1").unwrap().identity, dyad(2));
     // A longer match at equal rank wins, as `:=` wins over `:`.
-    trie.insert("a1x", rec_in(dyad(3), sc));
+    trie.insert("a1x", sc, rec_in(dyad(3), sc));
     assert_eq!(scopes.resolve(&trie, "a1x").unwrap().identity, dyad(3));
 }
 
@@ -948,7 +948,7 @@ fn settle_patches_start_and_end_to_the_body_item() {
     scopes.push(scope);
     let a1 = rec(dyad(1));
     unsafe { scopes.declare(&mut trie, "a", a1) }.unwrap();
-    let a = |trie: &RegexTrie| f(trie.get("a").unwrap().bindings[0]);
+    let a = |trie: &RegexTrie| f(trie.get("a").unwrap().bindings.all()[0]);
     assert!(a(&trie).start.is_null());
 
     unsafe { scopes.settle_item(scope, dyad(10)) };
@@ -966,7 +966,7 @@ fn settle_patches_start_and_end_to_the_body_item() {
     unsafe { scopes.declare(&mut trie, "b", b_rec) }.unwrap();
     unsafe { scopes.rebind(b_rec, dyad(4)) };
     unsafe { scopes.settle_item(scope, dyad(12)) };
-    let b = f(trie.get("b").unwrap().bindings[0]);
+    let b = f(trie.get("b").unwrap().bindings.all()[0]);
     assert_eq!((b.dyad, b.start), (dyad(4), dyad(12)));
 }
 
@@ -1004,8 +1004,8 @@ fn truncating_past_a_body_drops_its_barrier() {
 fn two_live_bindings_resolve_to_the_innermost_scope() {
     let mut trie = RegexTrie::new();
     let (a, b) = (dyad(100), dyad(101));
-    trie.insert("z", rec_in(dyad(1), a));
-    trie.insert("z", rec_in(dyad(2), b));
+    trie.insert("z", a, rec_in(dyad(1), a));
+    trie.insert("z", b, rec_in(dyad(2), b));
 
     let mut scopes = ScopeStack::new();
     scopes.push(a);

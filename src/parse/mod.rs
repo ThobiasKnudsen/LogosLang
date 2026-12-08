@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use crate::binding::Binding;
 use crate::dyad::DyadPtr;
-use crate::regex_trie::{RegexTrie, RegexTrieError};
+use crate::regex_trie::{Declarations, RegexTrie, RegexTrieError};
 use crate::store::Store;
 use crate::Core;
 

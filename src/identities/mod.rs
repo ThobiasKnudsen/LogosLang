@@ -906,7 +906,7 @@ impl Cx<'_> {
         let name = string::build_text(self.store, self.string_, spelling.as_bytes());
         let rec = Binding { pattern, ..Binding::new(id, scope, name) };
         let binding = Binding::alloc(self.store, self.binding_, rec);
-        self.trie.insert(&rec.key(spelling), binding);
+        self.trie.insert(&rec.key(spelling), scope, binding);
         binding
     }
 }
