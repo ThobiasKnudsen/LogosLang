@@ -5952,9 +5952,14 @@ fn a_tape_line_no_check_narrowed_lands_by_the_type_of_its_place() {
                 if e.contains("this is read as `@u64`, but it holds no literal or constant")),
         "p@ of @u64"
     );
-    // A `dyad` place holds the line itself, which the parse body's line refuses where it is read.
-    let q = tape_line_q("p := try alloc 1 of mut dyad ?, p@ = tape[1].dyads[0], tape[0].v = 1");
-    assert_eq!(script_parse_err(&format!("{q}, 7")), ParseError::DyadTakesNode);
+    // A `dyad` place takes a new copy of the line (›Reading a path runs nothing‹ [[R273]]): its
+    // right side reads the line's, and a later write of the tape's own line leaves it as it was.
+    let q = tape_line_q(
+        "p := try alloc 1 of mut dyad ?, p@ = tape[1].dyads[0], tape[1].dyads[0].rhs = i64 ?, \
+         if p@.rhs.type == u8 ( tape[0].v = 1 ) else ( tape[0].v = 2 )",
+    );
+    let src = format!("{q}, x := q [a := u8 4], y := q [a := i32 4], x.v * 10 + y.v");
+    assert_eq!(run_script(&src), 12, "p@ of dyad");
 }
 
 #[test]
