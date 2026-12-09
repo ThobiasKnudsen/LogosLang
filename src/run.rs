@@ -1183,9 +1183,9 @@ impl<'a> Runtime<'a> {
             return Err(e);
         }
         self.activations.push(Activation::new(base, frame_record(f)));
-        let mut result = match self.run(body) {
+        let mut result = match self.run_line(body) {
             Err(RunError::Return(v)) => Ok(v),
-            other => other,
+            other => other.map(|given| given.unwrap_or(0)),
         };
         // The body handed back its record's address in this frame, which is still live.
         if let (Some(width), Ok(src)) = (by_copy::result_width(self.types, f), &result) {
