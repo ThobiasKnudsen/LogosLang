@@ -4077,12 +4077,19 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
         "t := type (parse := static pub fn (tape := parsing_tape) -> void ( tape.recenter(0) ))",
         "t := type (parse := static pub fn (t := parsing_tape) -> void! ( t.recenter(0) ))",
         "t := type (parse := pub fn (tape := parsing_tape) -> void! ( tape.recenter(0) ))",
-        "t := type (free := static pub fn (x := i32 ?) -> void ( 0 ))",
-        "t := type (free := static pub fn () -> void! ( 0 ))",
+        "t := type (free := static pub fn (x := i32 ?) -> void ( print «x» ))",
+        "t := type (free := static pub fn () -> void! ( print «x» ))",
         "t := type (parse_rank := pub 60)",
         "t := type (associativity := right)",
     ] {
         assert!(matches!(parse_err(wrong), ParseError::SlotForm(_)), "{wrong}");
+    }
+    // A slot's `fn` is read as any member's, so a body that fails is refused before its form.
+    for wrong in [
+        "t := type (free := static pub fn (x := i32 ?) -> void ( 0 ))",
+        "t := type (free := static pub fn () -> void! ( 0 ))",
+    ] {
+        assert_eq!(parse_err(wrong), ParseError::VoidBodyGives, "{wrong}");
     }
     assert_eq!(
         parse_err("t := type (parse_rank := static pub *.parse_rank + 1)"),
@@ -4203,6 +4210,21 @@ fn a_bare_call_of_a_types_free_is_refused() {
     );
     // A `{ … }`'s entry spelled `free` is no teardown.
     assert_eq!(run_script("s := { n := pub 4, free := pub fn () -> i32 ( n ) },\ns.free()"), 4);
+}
+
+#[test]
+fn a_slots_fn_gated_in_brackets_is_read_as_any_members() {
+    // ›Every type declares its own slots as `static` fields; `type`'s parse checks the mandatory
+    // ones‹ [[R219]]
+    let sq = "sq := type ( a := pub i32 ?, output_type := static type i32, \
+              run := static pub (fn () -> output_type ( a * a )), \
+              parse_rank := static (+.parse_rank + 1), \
+              parse := static (fn (tape := parsing_tape) -> void! ( tape[0].type = sq, \
+              tape[0].a = tape[1], tape.remove(1), tape.is_constructed[0] = true )) ),\n\
+              f := fn () -> i32 ( sq 3 + 1 ),\n";
+    for tail in ["", "f.compile(), "] {
+        assert_eq!(run_script(&format!("{sq}{tail}f()")), 10, "{tail:?}");
+    }
 }
 
 #[test]

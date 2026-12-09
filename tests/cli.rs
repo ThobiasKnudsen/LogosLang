@@ -4092,13 +4092,13 @@ fn a_static_member_is_read_through_a_node_and_through_the_type() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(expect), "{read}: stderr: {stderr}");
     }
-    // The run its values share is one place, read through the type.
+    // The run its values share is one place, read through the type as any `fn` is.
     let sq = "sq := type ( a := i32 ?, output_type := static type i32, run := static pub fn () -> output_type ( a * a ), \
               parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = sq, tape[0].a = tape[1], \
               tape.is_constructed[0] = true, tape.remove(1) ) )";
     let out = logos().args([&format!("{sq}, r := sq.run, sq.run")]).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "dyad");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
 }
 
 #[test]
@@ -12323,11 +12323,12 @@ fn the_result_place_is_written_and_read_before_the_function_leaves() {
 /// an arm filling nothing for the lines after it, as for every name (R105), and a `return` or
 /// `move` in an arm ending the name on every path, the result place as any other, though the arm
 /// always leaves (R66, R70, rule 2). `return` is no result place outside a function, in a
-/// `defer`, in a value made once, in a `-> void` function or in a type's `parse` or `free` body,
-/// and no caller writes a member of a `T!` (R379); `return.tag` is read only, as a named union's
-/// `tag` is. A body that writes `return` has no line that gives it its value, before the write or
-/// after it, in a loop or an arm (R207). A field written through `return.value` leaves the
-/// member's other fields unwritten until each is written (R105).
+/// `defer`, in a value made once or in a `-> void` function; a type's `parse` and `free` bodies
+/// read it as any function of their arrow does, and no caller writes a member of a `T!` (R379);
+/// `return.tag` is read only, as a named union's `tag` is. A body that writes `return` has no line
+/// that gives it its value, before the write or after it, in a loop or an arm (R207). A field
+/// written through `return.value` leaves the member's other fields unwritten until each is
+/// written (R105).
 #[test]
 fn the_result_place_is_refused_where_it_cannot_be_read_or_written() {
     let unwritten = "error: the result is read before it is written: write it first among the \
@@ -12337,8 +12338,8 @@ fn the_result_place_is_refused_where_it_cannot_be_read_or_written() {
                  line of it gives a value";
     let q = "q := type ( v := pub mut i32 ?, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = \
              true ) )";
-    let slot = "error: `return` is read and written as the result only in a `fn` body or a type's \
-                `run` body, not in its `parse` or `free` body";
+    let void = "error: a `-> void` function gives no value, so `return` has no result here to \
+                read, write or leave with";
     let pt = "pt := type ( x := pub mut i32 ?, y := pub mut i32 ? )";
     for (src, want) in [
         (
@@ -12412,17 +12413,15 @@ fn the_result_place_is_refused_where_it_cannot_be_read_or_written() {
         ),
         (
             "f := fn () -> void ( return ), 0".to_string(),
-            "1:22: error: a `-> void` function gives no value, so `return` has no result here to \
-             read, write or leave with"
-                .to_string(),
+            format!("1:22: {void}"),
         ),
         (
             "q := type ( v := i32 ?, parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( return.value = 1, \
              tape.is_constructed[0] = true ) ), 0"
                 .to_string(),
-            format!("1:111: {slot}"),
+            "1:127: error: this is not an assignable place".to_string(),
         ),
-        ("k := type ( a := i32 ?, free := static pub fn () -> void ( return = 1 ) ), 0".to_string(), format!("1:60: {slot}")),
+        ("k := type ( a := i32 ?, free := static pub fn () -> void ( return = 1 ) ), 0".to_string(), format!("1:60: {void}")),
         (
             format!("{pt}, f := fn () -> pt! ( return.value.x = 1, return ), 0"),
             format!("1:96: {unwritten}"),

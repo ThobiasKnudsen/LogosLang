@@ -224,11 +224,6 @@ pub fn parse_message(e: &ParseError) -> String {
              or leave with"
                 .into()
         }
-        ParseError::ResultPlaceInSlot => {
-            "`return` is read and written as the result only in a `fn` body or a type's `run` \
-             body, not in its `parse` or `free` body"
-                .into()
-        }
         ParseError::ResultPlaceOfNode => {
             "`return` is read and written as the result only of a type whose values are not nodes \
              its `parse` builds, so far; leave with `return X` or the last line instead"
