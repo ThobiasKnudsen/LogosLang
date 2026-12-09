@@ -2376,7 +2376,8 @@ impl<'a> Parser<'a> {
         let mut words = [std::ptr::null_mut(); FN_SLOTS];
         words[FN_INPUT] = input;
         words[FN_OUTPUT] = output;
-        // The body, held as text, works on the value, so a call reaches `run` only through one.
+        // The body, held as text, is not known to use no field, so a call reaches `run` only
+        // through a value; stand-in for #219.
         words[FN_RECEIVER] = self.rt.store.alloc_blob(u64_ty, &RECEIVER_READS.to_ne_bytes());
         let node = self.rt.store.alloc_words(fn_type, &words);
         // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
