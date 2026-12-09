@@ -1072,7 +1072,7 @@ impl<'a> Runtime<'a> {
     }
 
     /// The core handles, for a native's run to ask the reading rule as `run` does.
-    pub(crate) fn types(&self) -> &crate::Core {
+    pub(crate) fn types(&self) -> &'a crate::Core {
         self.types
     }
 
