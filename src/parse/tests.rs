@@ -55,6 +55,11 @@ fn dyad(tag: usize) -> DyadPtr {
     }) as DyadPtr
 }
 
+/// A scope node of no type, minted in `store` and opened on `scopes` as a parse opens one.
+fn open(scopes: &mut ScopeStack, store: &mut Store) -> DyadPtr {
+    scopes.open_new(store, std::ptr::null_mut())
+}
+
 fn dyad_cells(tags: &[usize]) -> Vec<Cell> {
     tags.iter().map(|&t| unsafe { Cell::built(dyad(t)) }).collect()
 }
@@ -240,7 +245,7 @@ fn an_import_of_each_carried_file_gives_the_section_the_start_read_it_into() {
             crate::identities::carried::section_of(&core, &text).expect("a carried file's text");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
-        scopes.push_section(&mut store, core.scope);
+        scopes.open_new(&mut store, core.scope);
         let source = format!("import file «./{path}»");
         let mut p = Parser::new(&source, &mut store, &mut trie, &core, scopes);
         p.read_lines(LinesEnd::TextEnd).unwrap_or_else(|e| panic!("{path}: {e:?}"));
@@ -754,9 +759,9 @@ fn the_tape_affordances_are_reachable_from_logos() {
 
 #[test]
 fn resolves_a_name_declared_in_an_open_scope() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    scopes.push(dyad(100));
+    open(&mut scopes, &mut store);
     let id = dyad(1);
     unsafe { scopes.declare(&mut trie, "a", rec(id)) }.unwrap();
     assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, id);
@@ -764,15 +769,14 @@ fn resolves_a_name_declared_in_an_open_scope() {
 
 #[test]
 fn same_name_in_sibling_scopes_resolves_the_open_one() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    let (outer, inner) = (dyad(100), dyad(101));
 
-    scopes.push(outer);
+    let outer = open(&mut scopes, &mut store);
     unsafe { scopes.declare(&mut trie, "x", rec(dyad(1))) }.unwrap();
     scopes.pop();
 
-    scopes.push(inner);
+    open(&mut scopes, &mut store);
     unsafe { scopes.declare(&mut trie, "x", rec(dyad(2))) }.unwrap();
     assert_eq!(scopes.resolve(&trie, "x").unwrap().identity, dyad(2));
 
@@ -783,9 +787,9 @@ fn same_name_in_sibling_scopes_resolves_the_open_one() {
 
 #[test]
 fn out_of_scope_is_distinct_from_unknown() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    scopes.push(dyad(100));
+    open(&mut scopes, &mut store);
     unsafe { scopes.declare(&mut trie, "y", rec(dyad(1))) }.unwrap();
     scopes.pop();
 
@@ -795,17 +799,16 @@ fn out_of_scope_is_distinct_from_unknown() {
 
 #[test]
 fn a_spelling_is_declared_again_only_in_another_scope() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    let (outer, inner) = (dyad(100), dyad(101));
 
-    scopes.push(outer);
+    open(&mut scopes, &mut store);
     unsafe { scopes.declare(&mut trie, "a", rec(dyad(1))) }.unwrap();
     assert_eq!(
         unsafe { scopes.declare(&mut trie, "a", rec(dyad(2))) },
         Err(ResolveError::Redeclared("a".into()))
     );
-    scopes.push(inner);
+    open(&mut scopes, &mut store);
     unsafe { scopes.declare(&mut trie, "a", rec(dyad(3))) }.unwrap();
     assert_eq!(scopes.resolve(&trie, "a").unwrap().identity, dyad(3));
     assert_eq!(scopes.resolve_written(&trie, ".a").unwrap().identity, dyad(1));
@@ -817,9 +820,9 @@ fn a_spelling_is_declared_again_only_in_another_scope() {
 
 #[test]
 fn a_spelling_is_redeclared_only_by_one_that_matches_it_whole() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    scopes.push(dyad(100));
+    open(&mut scopes, &mut store);
     unsafe { scopes.declare(&mut trie, "@", rec(dyad(1))) }.unwrap();
     unsafe { scopes.declare(&mut trie, "@!", rec(dyad(2))) }.unwrap();
     assert_eq!(scopes.resolve(&trie, "@!").unwrap().identity, dyad(2));
@@ -831,9 +834,9 @@ fn a_spelling_is_redeclared_only_by_one_that_matches_it_whole() {
 
 #[test]
 fn rollback_undoes_journalled_declarations() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    scopes.push(dyad(100));
+    open(&mut scopes, &mut store);
     unsafe { scopes.declare(&mut trie, "keep", rec(dyad(1))) }.unwrap();
     scopes.commit();
     unsafe { scopes.declare(&mut trie, "gone", rec(dyad(2))) }.unwrap();
@@ -847,9 +850,9 @@ fn rollback_undoes_journalled_declarations() {
 
 #[test]
 fn rebind_points_a_spelling_at_the_original_identity() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    scopes.push(dyad(100));
+    open(&mut scopes, &mut store);
     let alias = rec(dyad(1));
     unsafe { scopes.declare(&mut trie, "alias", alias) }.unwrap();
     unsafe { scopes.rebind(alias, dyad(2)) };
@@ -861,22 +864,22 @@ fn rebind_points_a_spelling_at_the_original_identity() {
 
 #[test]
 fn truncate_restores_a_known_depth() {
+    let mut store = Store::new();
     let mut scopes = ScopeStack::new();
-    scopes.push(dyad(100));
-    scopes.push(dyad(101));
-    scopes.push(dyad(102));
+    let outer = open(&mut scopes, &mut store);
+    let middle = open(&mut scopes, &mut store);
+    open(&mut scopes, &mut store);
     scopes.truncate(1);
     assert_eq!(scopes.depth(), 1);
-    assert_eq!(scopes.current(), Some(dyad(100)));
-    assert!(!scopes.is_open(dyad(101)));
+    assert_eq!(scopes.current(), Some(outer));
+    assert!(!unsafe { scopes.is_open(middle) });
 }
 
 #[test]
 fn a_dead_name_resolves_as_dead_and_may_be_redeclared() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    let scope = dyad(100);
-    scopes.push(scope);
+    let scope = open(&mut scopes, &mut store);
     let a1 = rec(dyad(1));
     unsafe { scopes.declare(&mut trie, "a", a1) }.unwrap();
     unsafe { scopes.mark_dead(a1, dyad(50)) };
@@ -892,10 +895,9 @@ fn a_dead_name_resolves_as_dead_and_may_be_redeclared() {
 
 #[test]
 fn rollback_restores_a_dead_mark() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    let scope = dyad(100);
-    scopes.push(scope);
+    open(&mut scopes, &mut store);
     let a1 = rec(dyad(1));
     unsafe { scopes.declare(&mut trie, "a", a1) }.unwrap();
     scopes.commit();
@@ -910,9 +912,9 @@ fn rollback_restores_a_dead_mark() {
 
 #[test]
 fn rollback_keeps_the_dead_mark_of_a_name_the_line_s_run_freed() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    scopes.push(dyad(100));
+    open(&mut scopes, &mut store);
     let a1 = rec(dyad(1));
     unsafe { scopes.declare(&mut trie, "a", a1) }.unwrap();
     scopes.commit();
@@ -926,10 +928,9 @@ fn rollback_keeps_the_dead_mark_of_a_name_the_line_s_run_freed() {
 #[test]
 fn two_spellings_of_equal_rank_matching_the_same_length_are_a_tie() {
     // Two patterns entered as the core enters its own (raw keys).
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    let sc = dyad(9);
-    scopes.push(sc);
+    let sc = open(&mut scopes, &mut store);
     trie.insert("a[0-9]", sc, rec_in(dyad(1), sc));
     trie.insert("[a-z]1", sc, rec_in(dyad(2), sc));
     assert_eq!(scopes.resolve(&trie, "a1"), Err(ResolveError::Tied));
@@ -942,10 +943,9 @@ fn two_spellings_of_equal_rank_matching_the_same_length_are_a_tie() {
 
 #[test]
 fn settle_patches_start_and_end_to_the_body_item() {
-    let mut trie = RegexTrie::new();
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
-    let scope = dyad(100);
-    scopes.push(scope);
+    let scope = open(&mut scopes, &mut store);
     let a1 = rec(dyad(1));
     unsafe { scopes.declare(&mut trie, "a", a1) }.unwrap();
     let a = |trie: &RegexTrie| f(trie.get("a").unwrap().bindings.all()[0]);
@@ -972,44 +972,43 @@ fn settle_patches_start_and_end_to_the_body_item() {
 
 #[test]
 fn a_barrier_between_a_name_and_the_current_scope_is_detected() {
+    let mut store = Store::new();
     let mut scopes = ScopeStack::new();
-    let (outer, body, inner) = (dyad(100), dyad(101), dyad(102));
-    scopes.push(outer);
+    let outer = open(&mut scopes, &mut store);
     scopes.push_barrier();
-    scopes.push(body);
-    scopes.push(inner);
-    assert!(scopes.crosses_barrier(outer));
-    assert!(!scopes.crosses_barrier(body));
-    assert!(!scopes.crosses_barrier(inner));
+    let body = open(&mut scopes, &mut store);
+    let inner = open(&mut scopes, &mut store);
+    let crosses = |scopes: &ScopeStack, s| unsafe { scopes.crosses_barrier(s) };
+    assert!(crosses(&scopes, outer));
+    assert!(!crosses(&scopes, body));
+    assert!(!crosses(&scopes, inner));
     scopes.pop();
     scopes.pop();
     scopes.pop_barrier();
-    assert!(!scopes.crosses_barrier(outer));
+    assert!(!crosses(&scopes, outer));
 }
 
 #[test]
 fn truncating_past_a_body_drops_its_barrier() {
     // Or every later top-level `move`/`free` is refused for the rest of the session.
+    let mut store = Store::new();
     let mut scopes = ScopeStack::new();
-    let (outer, body) = (dyad(100), dyad(101));
-    scopes.push(outer);
+    let outer = open(&mut scopes, &mut store);
     scopes.push_barrier();
-    scopes.push(body);
-    assert!(scopes.crosses_barrier(outer));
+    open(&mut scopes, &mut store);
+    assert!(unsafe { scopes.crosses_barrier(outer) });
     scopes.truncate(1);
-    assert!(!scopes.crosses_barrier(outer), "the closed body's barrier is gone");
+    assert!(!unsafe { scopes.crosses_barrier(outer) }, "the closed body's barrier is gone");
 }
 
 #[test]
 fn two_live_bindings_resolve_to_the_innermost_scope() {
-    let mut trie = RegexTrie::new();
-    let (a, b) = (dyad(100), dyad(101));
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
+    let mut scopes = ScopeStack::new();
+    let a = open(&mut scopes, &mut store);
+    let b = open(&mut scopes, &mut store);
     trie.insert("z", a, rec_in(dyad(1), a));
     trie.insert("z", b, rec_in(dyad(2), b));
-
-    let mut scopes = ScopeStack::new();
-    scopes.push(a);
-    scopes.push(b);
     assert_eq!(scopes.resolve(&trie, "z").map(|r| r.identity), Ok(dyad(2)));
     scopes.pop();
     assert_eq!(scopes.resolve(&trie, "z").map(|r| r.identity), Ok(dyad(1)));

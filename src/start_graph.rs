@@ -718,7 +718,7 @@ mod tests {
         let core = &*core;
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
-        scopes.push_section(store, core.scope);
+        scopes.open_new(store, core.scope);
         let mut p = Parser::new(src, store, trie, core, scopes).with_lower(&core.lower);
         p.read_lines(LinesEnd::TextEnd).expect("the program parses");
         let (node, bits) = p.finish().expect("the program runs").expect("it gives a value");

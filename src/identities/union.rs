@@ -210,7 +210,7 @@ pub(crate) unsafe fn end_filled(
         lines.push(filled);
         return scope::with_exprs(store, types, body, &lines);
     }
-    let sequence = scope::mint(store, types.scope, parent);
+    let sequence = scope::mint(store, types.scope, parent, scope::depth_of(parent) + 1);
     for line in [body, filled] {
         scope::push_item(store, types.array_, sequence, line);
     }

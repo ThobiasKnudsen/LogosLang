@@ -96,7 +96,7 @@ fn read_at(
 ) -> Result<DyadPtr, String> {
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
-    let section = scopes.push_section(store, core.scope);
+    let section = scopes.open_new(store, core.scope);
     core.carried[at] = section;
     let core = &*core;
     let mut p = Parser::new(file.source, store, trie, core, scopes).reading_start();

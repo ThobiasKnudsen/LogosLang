@@ -1660,7 +1660,9 @@ impl<'a> Parser<'a> {
                 self.cx.pos = cell.start;
                 return Err(ParseError::EndsPrimordialName(Box::new(cell.spelling().into())));
             }
-            if self.ends_outer_name(scope, binding) {
+            // SAFETY: a resolved scope, and a lexed binding's, is the scope node from the store
+            // that declares the name.
+            if unsafe { self.ends_outer_name(scope, binding) } {
                 self.cx.pos = cell.start;
                 return Err(ParseError::MoveOfOuterName);
             }
@@ -1994,8 +1996,12 @@ impl<'a> Parser<'a> {
     /// outside the loop or function body around it, so the next pass or call would find it dead:
     /// a name of a scope opened before that body, or a file's name, whose place the file keeps
     /// for the run however an `import` in the body set it there: stand-in for #692.
-    pub(super) fn ends_outer_name(&self, scope: DyadPtr, binding: DyadPtr) -> bool {
-        if self.cx.scopes.crosses_barrier(scope) {
+    ///
+    /// # Safety
+    /// `scope` must be null or a scope node from the store.
+    pub(super) unsafe fn ends_outer_name(&self, scope: DyadPtr, binding: DyadPtr) -> bool {
+        // SAFETY: the caller's contract.
+        if unsafe { self.cx.scopes.crosses_barrier(scope) } {
             return true;
         }
         self.imports.is_file_name(self.types, binding) && self.cx.scopes.in_barrier()
@@ -2039,7 +2045,8 @@ impl<'a> Parser<'a> {
         let depth = if self.imports.is_file_name(self.types, binding) {
             0
         } else {
-            self.cx.scopes.position(scope).unwrap_or(0)
+            // SAFETY: as above; a binding's scope is null or a scope node from the store.
+            unsafe { self.cx.scopes.position(scope) }.unwrap_or(0)
         };
         for frame in &mut self.cx.frames {
             if depth < frame.below && !frame.outer.contains(&binding) {
@@ -2203,9 +2210,11 @@ impl<'a> Parser<'a> {
                             .is_some()
             };
             // A file's name is live wherever its copy was set: stand-in for #692.
+            // SAFETY: as above.
+            let open = |scopes: &ScopeStack| unsafe { scopes.is_open(fields.scope) };
             if !is_static
-                && !self.cx.scopes.is_open(fields.scope)
-                && !self.outer.iter().any(|c| c.scopes.is_open(fields.scope))
+                && !open(&self.cx.scopes)
+                && !self.outer.iter().any(|c| open(&c.scopes))
                 && !self.imports.is_file_name(self.types, binding)
             {
                 return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));

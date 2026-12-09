@@ -176,14 +176,14 @@ thread_local! {
     pub(crate) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The open scopes, with where each stands found in O(1): a cache over the parent link
-/// every scope node carries (DESIGN ›Meta-navigation‹). Resolution counts a spelling's live
-/// declarations innermost first.
+/// The open scopes: a cache over the parent link every scope node carries, each scope standing at
+/// its own depth (›A scope node links only to its enclosing scope, spelled `back`‹ [[R315]]).
+/// Resolution counts a spelling's live declarations innermost first.
 #[derive(Debug)]
 pub struct ScopeStack {
+    /// Scope nodes from the store, the outermost first, each at the index its depth slot holds,
+    /// or null where a scope of the chain is left out ([`Self::push_hole`]).
     pub(super) open: Vec<DyadPtr>,
-    /// Where each scope of `open` stands in it.
-    at: HashMap<DyadPtr, usize>,
     /// The REPL's undo log: a failed line rolls its declarations and dead
     /// marks back, so a typo never burns a name for the session.
     journal: Vec<Journal>,
@@ -219,7 +219,6 @@ impl ScopeStack {
     pub fn new() -> Self {
         ScopeStack {
             open: Vec::new(),
-            at: HashMap::new(),
             journal: Vec::new(),
             pending: Vec::new(),
             barriers: Vec::new(),
@@ -274,26 +273,35 @@ impl ScopeStack {
         }
     }
 
+    /// Opens `scope`, whose parent is the innermost open scope, or the scope a hole on top stands
+    /// for, or none on an empty stack: the scopes of a parent chain, outermost first, stand each
+    /// at its depth. A stack of one or two scopes that only resolves, such as a type's members,
+    /// is searched outward and needs no chain ([`Self::levels`]).
     pub fn push(&mut self, scope: DyadPtr) {
-        let fresh = self.at.insert(scope, self.open.len()).is_none();
-        debug_assert!(fresh, "a scope is open once: resolution counts it as one level");
         self.open.push(scope);
     }
 
-    /// Open a section under the innermost open scope: its parent link is that
-    /// scope, so a walk up from a body constructed inside it reaches the root.
-    pub fn push_section(&mut self, store: &mut Store, scope_ty: DyadPtr) -> DyadPtr {
-        let parent = *self.open.last().expect("a section opens under an open scope");
-        let section = crate::identities::scope::mint(store, scope_ty, parent);
-        self.push(section);
-        section
+    /// Stands for a scope of the chain that is not opened: a type's field scope, between its body
+    /// and the scopes around, whose names a run body's parameters stand for.
+    pub fn push_hole(&mut self) {
+        self.open.push(std::ptr::null_mut());
+    }
+
+    /// Mints a scope inside the innermost open one, or an outermost one on an empty stack, and
+    /// opens it: its parent link is that scope, so a walk up from a body constructed inside it
+    /// reaches the root.
+    pub fn open_new(&mut self, store: &mut Store, scope_ty: DyadPtr) -> DyadPtr {
+        let parent = self.current().unwrap_or(std::ptr::null_mut());
+        debug_assert!(!parent.is_null() || self.open.is_empty(), "a scope opens on a hole");
+        let scope = crate::identities::scope::mint(store, scope_ty, parent, self.open.len());
+        self.push(scope);
+        scope
     }
 
     /// Endpoints still pending for the scope can no longer settle and are
     /// dropped.
     pub fn pop(&mut self) -> Option<DyadPtr> {
         let s = self.open.pop()?;
-        self.at.remove(&s);
         self.read_outward.remove(&s);
         // SAFETY: every pending binding is a binding dyad from the store.
         self.pending.retain(|p| unsafe { Binding::read(p.binding).scope } != s);
@@ -311,8 +319,12 @@ impl ScopeStack {
 
     /// A barrier began after `scope` was pushed, so `move`/`free` of a name
     /// from it is refused here.
-    pub fn crosses_barrier(&self, scope: DyadPtr) -> bool {
-        let Some(idx) = self.position(scope) else {
+    ///
+    /// # Safety
+    /// As [`Self::position`].
+    pub unsafe fn crosses_barrier(&self, scope: DyadPtr) -> bool {
+        // SAFETY: the caller's contract.
+        let Some(idx) = (unsafe { self.position(scope) }) else {
             return false;
         };
         self.barriers.iter().any(|&b| b > idx)
@@ -323,30 +335,43 @@ impl ScopeStack {
         !self.barriers.is_empty()
     }
 
-    pub fn position(&self, scope: DyadPtr) -> Option<usize> {
-        self.at.get(&scope).copied()
+    /// Where `scope` stands in `open`, its depth, when it is open.
+    ///
+    /// # Safety
+    /// `scope` must be null or a scope node from the store.
+    pub unsafe fn position(&self, scope: DyadPtr) -> Option<usize> {
+        if scope.is_null() {
+            return None;
+        }
+        // SAFETY: a scope node from the store (the caller's contract).
+        let depth = unsafe { crate::identities::scope::depth_of(scope) };
+        (self.open.get(depth) == Some(&scope)).then_some(depth)
     }
 
     pub fn current(&self) -> Option<DyadPtr> {
         self.open.last().copied()
     }
 
-    pub fn is_open(&self, scope: DyadPtr) -> bool {
-        self.at.contains_key(&scope)
+    /// # Safety
+    /// As [`Self::position`].
+    pub unsafe fn is_open(&self, scope: DyadPtr) -> bool {
+        // SAFETY: the caller's contract.
+        unsafe { self.position(scope) }.is_some()
     }
 
     /// The open scopes that declare `declared`'s spelling, innermost first and at most `want` of
     /// them, each as the bindings it declared. Where at least half the open scopes could declare
     /// it, the walk goes out from the innermost open scope and stops at the nearest declarations
     /// it needs; else the scopes that declare it are asked which of them are open. Either way a
-    /// lookup visits at most twice the fewer of the two (›Reading a program takes time in step
-    /// with its size; no walk runs once per path‹ [[R170]]).
+    /// lookup visits at most twice the fewer of the two.
     fn levels<'t>(&self, declared: Declarations<'t>, want: usize) -> Vec<&'t [DyadPtr]> {
         #[cfg(test)]
         LOOKUPS.with(|n| n.set(n.get() + 1));
         if 2 * declared.scope_count() < self.open.len() {
+            // SAFETY: the trie keys each binding by the scope node from the store that declares it.
+            let at = |s| unsafe { self.position(s) };
             let mut open: Vec<(usize, &[DyadPtr])> =
-                declared.by_scope().filter_map(|(s, b)| Some((self.position(s)?, b))).collect();
+                declared.by_scope().filter_map(|(s, b)| Some((at(s)?, b))).collect();
             open.sort_unstable_by_key(|&(at, _)| std::cmp::Reverse(at));
             open.into_iter().take(want).map(|(_, b)| b).collect()
         } else {
@@ -629,8 +654,13 @@ impl ScopeStack {
     ///
     /// # Safety
     /// `binding` must be a binding dyad from the store, built for this name; this writes its
-    /// `scope`.
+    /// `scope`. `scope` must be a scope node from the store.
     unsafe fn enter(&mut self, trie: &mut RegexTrie, name: &str, binding: DyadPtr, scope: DyadPtr) {
+        debug_assert!(
+            // SAFETY: the caller's contract.
+            unsafe { self.position(scope) }.is_some(),
+            "a name is declared into an open scope, which stands at its depth"
+        );
         // SAFETY: the caller's contract.
         let key = unsafe { Binding::read(binding) }.key(name);
         // SAFETY: as above.
@@ -672,8 +702,8 @@ impl ScopeStack {
     /// # Safety
     /// `binding` must be a binding dyad from the store.
     pub unsafe fn note_read(&mut self, written: &str, binding: DyadPtr, at: usize) {
-        // SAFETY: the caller hands a binding dyad from the store.
-        let Some(from) = self.position(unsafe { Binding::read(binding) }.scope) else { return };
+        // SAFETY: the caller hands a binding dyad from the store, which names its scope's node.
+        let Some(from) = (unsafe { self.position(Binding::read(binding).scope) }) else { return };
         let spelling = written.trim_start_matches('.');
         let record = if spelling.len() == written.len() {
             // SAFETY: as above.
@@ -681,7 +711,7 @@ impl ScopeStack {
         } else {
             std::ptr::null_mut()
         };
-        for &inside in &self.open[from + 1..] {
+        for &inside in self.open[from + 1..].iter().filter(|s| !s.is_null()) {
             let reads = self.read_outward.entry(inside).or_default();
             match reads.get_mut(spelling) {
                 Some(read) => {
@@ -738,7 +768,7 @@ impl ScopeStack {
     /// since deciding it here needs automaton intersection.
     ///
     /// # Safety
-    /// `binding` must be a binding dyad from the store.
+    /// `binding` must be a binding dyad from the store, and each of `scopes` a scope node from it.
     pub unsafe fn live_in(
         &self,
         trie: &RegexTrie,
@@ -751,7 +781,8 @@ impl ScopeStack {
         let here = |declared: Declarations<'_>| {
             scopes
                 .iter()
-                .filter(|&&s| self.is_open(s))
+                // SAFETY: the caller's contract.
+                .filter(|&&s| unsafe { self.is_open(s) })
                 .flat_map(|&s| declared.in_scope(s))
                 .copied()
                 .find(|&r| !fields(r).is_dead())
@@ -807,8 +838,8 @@ impl ScopeStack {
                 continue;
             };
             // A file's name outlives the scope its copy stands in: stand-in for #692.
-            // SAFETY: the caller's contract.
-            if !self.is_open(unsafe { Binding::read(binding).scope }) && !file_name(binding) {
+            // SAFETY: the caller's contract; a binding names its scope's node.
+            if !unsafe { self.is_open(Binding::read(binding).scope) } && !file_name(binding) {
                 continue;
             }
             // SAFETY: as above.

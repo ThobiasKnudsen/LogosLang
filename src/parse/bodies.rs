@@ -836,7 +836,7 @@ impl<'a> Parser<'a> {
         let tape = &*crate::identities::run_body::cells_of(held);
         let (cells, origin) = (tape.held_cells(), tape.written_at());
         // The type's own scope over what encloses its fields', whose names the run's parameters
-        // are.
+        // are: a hole stands where the fields' scope does.
         let mut chain = vec![crate::identities::meta::record_body_of(ty)];
         let mut scope =
             crate::identities::scope::parent_of(crate::identities::meta::record_scope_of(ty));
@@ -845,9 +845,11 @@ impl<'a> Parser<'a> {
             scope = crate::identities::scope::parent_of(scope);
         }
         let mut nested = ScopeStack::new();
-        for &scope in chain.iter().rev() {
+        for &scope in chain[1..].iter().rev() {
             nested.push(scope);
         }
+        nested.push_hole();
+        nested.push(chain[0]);
         let base_depth = nested.depth();
         let spec = self.rt.store.alloc_words(types.fn_type, &[std::ptr::null_mut(); FN_SLOTS]);
         crate::identities::run_body::insert(self.rt.store, types, held, key, spec);
@@ -2200,12 +2202,10 @@ impl<'a> Parser<'a> {
 
         // SAFETY: `logos` is a numtype node from resolve_loop_parts.
         let width = unsafe { crate::identities::numtype::of_type_node(logos) }.bytes();
-        let parent = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
-        let scope = crate::identities::scope::mint(self.rt.store, types.scope, parent);
         // A repeated body: a name declared outside may not be moved or freed
         // inside; the loop variable, declared in the scope pushed next, is inside.
         self.cx.scopes.push_barrier();
-        self.cx.scopes.push(scope);
+        self.cx.scopes.open_new(self.rt.store, types.scope);
         // Parse-time rebinding is off inside a repeated body, the counter's name included.
         self.cx.runtime_depth += 1;
         // A named counter is a name of the enclosing frame; a nameless one is the run's own.
@@ -2485,10 +2485,7 @@ impl<'a> Parser<'a> {
     /// and push it; the link is set before anything inside is parsed, so a
     /// constructor running inside walks up over settled structure.
     pub(super) fn open_scope(&mut self) -> DyadPtr {
-        let parent = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
-        let scope = crate::identities::scope::mint(self.rt.store, self.types.scope, parent);
-        self.cx.scopes.push(scope);
-        scope
+        self.cx.scopes.open_new(self.rt.store, self.types.scope)
     }
 
     /// One expression is returned as itself; several become a sequence node
@@ -2783,8 +2780,8 @@ impl<'a> Parser<'a> {
         let Some(holder) = held else {
             return Ok(());
         };
-        // SAFETY: `place` is a binding an open scope holds.
-        if self.ends_outer_name(unsafe { Binding::read(place) }.scope, place) {
+        // SAFETY: `place` is a binding an open scope holds, a scope node from the store.
+        if unsafe { self.ends_outer_name(Binding::read(place).scope, place) } {
             return Err(ParseError::MoveOfOuterName);
         }
         // SAFETY: as above.
