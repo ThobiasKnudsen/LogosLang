@@ -19,6 +19,9 @@ struct Member {
     call: Option<Vec<DyadPtr>>,
     /// The member read is the left side of `=`.
     writes: bool,
+    /// The member read is the left side of `=` over a line of a bracket the parse takes, which
+    /// the parse may write (›Fields start writable by the type's own code‹ [[R126]]).
+    writes_line: bool,
 }
 
 /// What a `static` function called after a member read works on.
@@ -55,6 +58,16 @@ unsafe fn has_address(types: &crate::Core, p: DyadPtr) -> bool {
 unsafe fn behind(types: &crate::Core, t: DyadPtr) -> bool {
     use crate::identities::read::{place_layout, Read};
     matches!(place_layout(types, t), Some((Read::Behind(_), _)))
+}
+
+/// The index of the operand an operator node of type `ty` holds by its role `name`.
+///
+/// # Safety
+/// `ty` must be an operator type node, its record a tuple's or a list's.
+unsafe fn role_index(ty: DyadPtr, name: &str) -> Option<usize> {
+    use crate::identities::meta;
+    (0..meta::arity_of(ty))
+        .find(|&i| crate::reflect::text_of(meta::role_of(ty, i)) == name.as_bytes())
 }
 
 impl<'a> Parser<'a> {
@@ -558,9 +571,47 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Field `name` of a node, as [`Parser::path_operand`] yields it: an
-    /// operator node's operand by its role, a run type's field in declaration
-    /// order. `None` when the node's type defines no such field.
+    /// The slot of a node's field `name` and the type the field is declared with: an operator
+    /// node's by its role, its type null, a run type's in declaration order. `None` when the
+    /// node's type defines no such field.
+    ///
+    /// # Safety
+    /// `node` must be a node from the store.
+    unsafe fn node_slot(
+        &mut self,
+        node: DyadPtr,
+        name: &str,
+    ) -> Result<Option<(usize, DyadPtr)>, ParseError> {
+        use crate::identities::{array, meta};
+        let ty = dyad::ty(node);
+        if self.types.is_storage(node) {
+            return Ok(None);
+        }
+        Ok(match meta::kind_of(ty) {
+            Some(meta::TUPLE_TAG | meta::LIST_TAG) => {
+                role_index(ty, name).map(|i| (i, std::ptr::null_mut()))
+            }
+            // The fields are the first words of every node a Logos-written `parse` built.
+            Some(meta::RECORD_TAG)
+                if !meta::run_body_of(ty).is_null() || self.is_logos_ctor(ty) =>
+            {
+                let mut fields = ScopeStack::new();
+                fields.push(meta::record_scope_of(ty));
+                let items = array::items(meta::record_fields_of(ty));
+                let found = fields
+                    .resolve(self.trie, name)
+                    .ok()
+                    .and_then(|r| Some((items.iter().position(|&f| f == r.identity)?, r.binding)));
+                if let Some((_, binding)) = found {
+                    self.read_gate(binding)?;
+                }
+                found.map(|(i, _)| (i, self.types.type_of(items[i])))
+            }
+            _ => None,
+        })
+    }
+
+    /// Field `name` of a node, as [`Parser::path_operand`] yields it.
     ///
     /// # Safety
     /// `node` must be a node from the store.
@@ -569,40 +620,65 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
         name: &str,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{array, meta};
-        let ty = dyad::ty(node);
-        let value = dyad::value(node);
-        if self.types.is_storage(node) {
-            return Ok(None);
-        }
-        let slot = match meta::kind_of(ty) {
-            Some(meta::TUPLE_TAG | meta::LIST_TAG) => (0..meta::arity_of(ty))
-                .find(|&i| crate::reflect::text_of(meta::role_of(ty, i)) == name.as_bytes()),
-            // The fields are the first words of every node a Logos-written `parse` built.
-            Some(meta::RECORD_TAG)
-                if !meta::run_body_of(ty).is_null() || self.is_logos_ctor(ty) =>
-            {
-                let mut fields = ScopeStack::new();
-                fields.push(meta::record_scope_of(ty));
-                let found = fields.resolve(self.trie, name).ok().and_then(|r| {
-                    let items = array::items(meta::record_fields_of(ty));
-                    Some((items.iter().position(|&f| f == r.identity)?, r.binding))
-                });
-                if let Some((_, binding)) = found {
-                    self.read_gate(binding)?;
-                }
-                found.map(|(i, _)| i)
-            }
-            _ => None,
-        };
-        let Some(i) = slot else {
+        let Some((i, _)) = self.node_slot(node, name)? else {
             return Ok(None);
         };
-        let field = *(value as *const DyadPtr).add(i);
+        let field = *(dyad::value(node) as *const DyadPtr).add(i);
         if field.is_null() {
             return Err(ParseError::BadReflectRead);
         }
         Ok(Some(self.path_operand(field)))
+    }
+
+    /// `node.name = …`: the slot of `node`'s field `name`, written when the line runs (›Reading a
+    /// path runs nothing‹ [[R273]]) as the parse fills its own node's field, the operand landed in
+    /// the field's declared type (›A field is filled at run, per evaluation; its type decides how
+    /// the operand is used‹ [[R193]]), a built-in line's in the type of the operand it holds now,
+    /// but a `:=` line's. The read names no field's binding, which marks it as a line's side
+    /// ([`this::is_line_side`]). `None` where `node` has no such field; a built-in line's slots
+    /// but `lhs` and `rhs` are refused, a `:=` or `=` line's but `rhs`, a side holding the free
+    /// of the value its `=` displaces (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), and
+    /// a side whose type is not known, but a `:=` line's right side.
+    ///
+    /// # Safety
+    /// `node` must be a node from the store.
+    unsafe fn line_place(
+        &mut self,
+        node: DyadPtr,
+        name: &str,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::{meta, mint, numtype::NumType, read, this};
+        let ty = dyad::ty(node);
+        let Some((i, declared)) = self.node_slot(node, name)? else {
+            return Ok(None);
+        };
+        // A built-in line's roles mix its fields with the seed's own slots and its op was chosen
+        // for the types of the operands it was built over; the `lhs` of a `:=` or `=` line is
+        // where it writes, and a `:=` line's `rhs` the right side as written, which then never
+        // runs; the side that frees what `=` displaces and a side of no known type are not
+        // written: stand-in for #815.
+        let types = self.types;
+        let built_in = matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG));
+        let declaration = ty == types.declare_;
+        let writer = declaration || mint::origin(ty) == types.assign;
+        let written = if writer { name == "rhs" } else { matches!(name, "lhs" | "rhs") };
+        if built_in && !written {
+            return Err(ParseError::BadAssignTarget);
+        }
+        let held = *(dyad::value(node) as *const DyadPtr).add(i);
+        if !held.is_null() && dyad::ty(held) == types.displace_ {
+            return Err(ParseError::LineSideFrees);
+        }
+        let declared =
+            if built_in && !declaration { read::output_type(types, held) } else { declared };
+        if declared.is_null() && !declaration {
+            return Err(ParseError::LineSideUnchecked);
+        }
+        let at = self.rt.store.alloc_head(types.dyad_, node.cast());
+        let k = self.scalar_value(NumType::U64, i as i64);
+        let (none, fill) = (std::ptr::null_mut(), types.this.fill);
+        let place = this::build_field_read(self.rt.store, types, at, k, declared, none, fill, ty);
+        place.map(Some).map_err(ParseError::Run)
     }
 
     /// `node.name`, the member written at `member`, where the parse knows `node` as a node: a
@@ -870,7 +946,7 @@ impl<'a> Parser<'a> {
         left: Cell,
         member: Member,
     ) -> Result<(DyadPtr, usize), ParseError> {
-        let Member { start: nstart, len: nlen, index, key, call, writes } = member;
+        let Member { start: nstart, len: nlen, index, key, call, writes, writes_line } = member;
         let unit_call = matches!(call, Some(ref a) if a.is_empty());
         // A call that ends in a dereference hands nothing back to a path that goes on through
         // it, so its line holds nothing for it (›`a[k]` is an application, exactly as `a(k)`‹
@@ -997,6 +1073,11 @@ impl<'a> Parser<'a> {
             // A node a path reached is read as the node, before what it is or gives (›Reading a
             // path runs nothing‹ [[R273]]); a scope's link up is read off its address.
             if reached.is_some() {
+                if writes_line {
+                    if let Some(place) = self.line_place(lhs, name)? {
+                        return Ok((place, 0));
+                    }
+                }
                 let keyed = key.is_some();
                 let read = self.known_member(
                     tape,
@@ -1383,9 +1464,10 @@ impl<'a> Parser<'a> {
         // SAFETY: the value read through is a reduced dyad off the tape or a node.
         let read = read.and_then(|read| unsafe {
             let held = self.held_tape_node(tape, read, &source[nstart..nstart + nlen])?;
-            Ok(held.map_or((read, read != lhs), |held| (held, true)))
+            let line = held.is_some() && crate::identities::tape::is_cell_line(self.types, read);
+            Ok(held.map_or((read, read != lhs, false), |held| (held, true, line)))
         });
-        let (lhs, through) = match read {
+        let (lhs, through, line) = match read {
             Ok(read) => read,
             Err(e) => {
                 self.cx.member_root = std::ptr::null_mut();
@@ -1397,7 +1479,8 @@ impl<'a> Parser<'a> {
         if through {
             left.reached = self.reached_by(lhs);
         }
-        let member = Member { start: nstart, len: nlen, index, key, call, writes };
+        let writes_line = writes && line;
+        let member = Member { start: nstart, len: nlen, index, key, call, writes, writes_line };
         self.cx.member_reached = (std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };

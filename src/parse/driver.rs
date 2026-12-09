@@ -1567,9 +1567,11 @@ impl<'a> Parser<'a> {
             unsafe { crate::identities::meta::record_size_of(output) as usize }
         });
         let mut given = vec![0u64; width.div_ceil(8)];
+        let (own, own_start) = (tape.handle_at(0), tape.at(0).map(|c| c.start));
         // Inside the call, `caller.scope` reads the pass's position.
         let outer = self.rt.enter_constructor(tape);
         let outer_fresh = self.rt.set_fresh_this(fresh);
+        let outer_written = self.rt.swap_written_lines(Vec::new());
         self.tape_hosts
             .push(super::Handed { outer: self.outer.len(), frames: self.rt.frame_depth() });
         // SAFETY: `call` was just built into the store; the tape and the store are reached only
@@ -1581,13 +1583,14 @@ impl<'a> Parser<'a> {
             }
         };
         self.tape_hosts.pop();
+        let written = self.rt.swap_written_lines(outer_written);
         self.rt.restore_fresh_this(outer_fresh);
         self.rt.leave_constructor(outer);
         // The tape lives for the call alone: once it returns, the handle names none, so the
         // store keeps no address of the parser's stack.
         // SAFETY: `handle` is the `u64` node just built, its value eight bytes.
         unsafe { std::ptr::write_unaligned(crate::dyad::value(handle) as *mut u64, 0) };
-        match out {
+        let constructed = match out {
             // SAFETY: `given` holds the `void!` the call gave.
             Ok(_) if fallible.is_some() => unsafe {
                 self.read_given(output, given.as_ptr().cast())
@@ -1596,7 +1599,36 @@ impl<'a> Parser<'a> {
             // A cell lexed on demand failed to parse: its own error, where it stands.
             Err(crate::run::RunError::Parse(e)) => Err(*e),
             Err(e) => Err(ParseError::ConstructorFailed(Box::new(crate::report::run_message(&e)))),
+        };
+        // SAFETY: the tape's cells hold dyads from the store.
+        if constructed.is_ok() && unsafe { self.wrote_untaken(tape, own, &written) } {
+            self.cx.pos = own_start.unwrap_or(self.cx.pos);
+            return Err(ParseError::LineOfUntakenBracket);
         }
+        constructed
+    }
+
+    /// Whether a line in `written` is a line of a bracket still on the tape, but in the parse's
+    /// own cell `own`: a bracket the parse wrote into and did not take (›Fields start writable by
+    /// the type's own code‹ [[R126]]).
+    ///
+    /// # Safety
+    /// The tape's cells must hold null or dyads from the store.
+    unsafe fn wrote_untaken(
+        &self,
+        tape: &ParsingTape,
+        own: Option<usize>,
+        written: &[DyadPtr],
+    ) -> bool {
+        let types = self.types;
+        !written.is_empty()
+            && tape.iter().filter(|&(n, _)| Some(n) != own).any(|(_, c)| {
+                let node = if c.node().is_null() { c.node() } else { self.rt.through(c.node()) };
+                let bracket = !node.is_null()
+                    && (dyad::ty(node) == types.scope || dyad::ty(node) == types.square_brackets);
+                let lines = if bracket { crate::identities::scope::exprs_of(node) } else { None };
+                lines.is_some_and(|lines| lines.iter().any(|l| written.contains(l)))
+            })
     }
 
     /// The `void!` a `parse` gave at `at`: its error, the diagnostic the driver records, shown as

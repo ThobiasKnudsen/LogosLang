@@ -201,6 +201,13 @@ pub enum ParseError {
     /// An assignment target that is not a typed numeric variable: a comptime
     /// binding has no machine storage to write.
     BadAssignTarget,
+    /// A parse writes the side of an `=` line that also frees the value the `=` displaces.
+    LineSideFrees,
+    /// A parse writes a line's side where the side's type, or the written value's, is known only
+    /// when the parse runs.
+    LineSideUnchecked,
+    /// A parse wrote a line of a bracket still on the tape when it ended.
+    LineOfUntakenBracket,
     /// The target is a bare literal: `x := 5` binds the name to the number
     /// itself, so there is no storage for `x = 6` to write (DESIGN ›Numeric
     /// literals are uncommitted‹).

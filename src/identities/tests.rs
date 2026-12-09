@@ -1002,13 +1002,11 @@ fn a_stamped_type_gets_lists_only_in_the_node_fields_every_record_starts_with() 
     assert_eq!(after_start_file(type_written_by(""), &[size_written.leak()]), Ok(vec![Ok(4)]));
 }
 
-/// identities/type.logos with the line the seed cannot read yet taken out, the write of a line's
-/// `rhs`; then `edits`.
+/// identities/type.logos with `edits`.
 fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
     let mut source =
         std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
-    let unread = [(",\n                            tape[1].dyads[k].rhs = offset at f.rhs", "")];
-    for &(from, to) in unread.iter().chain(edits) {
+    for &(from, to) in edits {
         assert!(source.contains(from), "identities/type.logos no longer holds {from:?}");
         source = source.replace(from, to);
     }
@@ -6549,14 +6547,14 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
     }
 }
 
-/// A start file's `type` parse that gives each field its byte as identities/type.logos does,
-/// `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` a `mut` local: `offset` takes the byte
-/// the line holds when it runs, as it takes `4`, and the line stops at the write into the field's
-/// line after it, which is not read yet; identities/type.logos stops there too (›Inside a type
-/// body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+/// A start file's `type` parse gives each field its byte as identities/type.logos does,
+/// `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` a `mut` local: the write lands in the
+/// field's line, which the parse reads back before it writes `size_bytes`, and so does
+/// identities/type.logos's (›Inside a type body, a field's byte is its `offset N` relation:
+/// `a := offset 1 mut i32`‹ [[R385]], ›Reading a path runs nothing‹ [[R273]]).
 #[test]
-fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs() {
-    let written = |byte: &str| {
+fn a_start_file_s_type_parse_writes_each_field_s_byte_into_its_line() {
+    let written = |byte: &str, read: &str| {
         type_written_by(&format!(
             "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
@@ -6564,22 +6562,26 @@ fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs(
              at := mut u64 0,\n            for k in 0..tape[1].dyads.size (\n                \
              f := dyad tape[1].dyads[k],\n                \
              tape[1].dyads[k].rhs = offset {byte} f.rhs,\n                at = at + 4\n            ),\n            \
-             tape[0].size_bytes = at\n        ),\n        \
+             if (dyad tape[1].dyads[1]).rhs is offset {read} (\n                \
+             tape[0].size_bytes = at\n            ) else (\n                \
+             tape[0].size_bytes = at + 1\n            )\n        ),\n        \
              tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),"
         ))
     };
-    let program = "pt := type ( a := pub i32 ?, b := pub i32 ? ), pt.size_bytes";
-    for (byte, place) in [("at", "1:39"), ("4", "1:38")] {
-        let gives = after_start_file(written(byte), &[program]).unwrap();
-        let refused = gives[0].as_ref().unwrap_err();
-        let stop = format!("held line:{place}: error: this is not an assignable place");
-        assert!(refused.contains(&stop), "{byte}: {refused}");
+    let declared = "pt := type ( a := pub i32 ?, b := pub i32 ? ), ";
+    let programs = [format!("{declared}pt.size_bytes"), format!("{declared}v := pt (3, 4), v.b")];
+    let programs = programs.map(|p| &*p.leak());
+    let unread = "this type is refused: its parse writes 9 into `size_bytes`, where the seed's \
+                  layout of its fields gives 8";
+    for (byte, read, gives) in [
+        ("at", "4", Ok(vec![Ok(8), Ok(4)])),
+        ("4", "4", Ok(vec![Ok(8), Ok(4)])),
+        ("at", "0", Ok(vec![Err(unread.to_string()), Err(unread.to_string())])),
+    ] {
+        assert_eq!(after_start_file(written(byte, read), &programs), gives, "{byte} {read}");
     }
     assert!(type_logos().source.contains("tape[1].dyads[k].rhs = offset at f.rhs"));
-    let gives = after_start_file(type_logos(), &[program]).unwrap();
-    let refused = gives[0].as_ref().unwrap_err();
-    let stop = "held line:13:25: error: this is not an assignable place";
-    assert!(refused.contains(stop), "{refused}");
+    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(8), Ok(4)]));
 }
 
 /// ›An `if` body needs no brackets‹ [[R265]]; ›A call stays a call in a condition, and `while`

@@ -20,7 +20,8 @@ use crate::Core;
 
 const DECL_LHS: usize = 0;
 const DECL_RHS: usize = 1;
-/// The declared binding, construction initializer or snapshot the run executes.
+/// The declared binding, construction initializer or snapshot the run executes; null once a parse
+/// wrote `rhs`.
 const DECL_DECLARED: usize = 2;
 
 /// The trie longest-matches `:=` over the binding read `:`. The spelling and the nodes it builds
@@ -78,6 +79,18 @@ pub(crate) unsafe fn set_declared(node: DyadPtr, declared: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(DECL_DECLARED) = declared;
 }
 
+/// Empties `declared` of the line whose slot `k`, at `slot`, a parse just wrote, where that slot
+/// is `rhs`, so what the seed made of the old right side no longer runs in its place:
+/// stand-in for #815.
+///
+/// # Safety
+/// `slot` must be slot `k` of a declare node as [`build`] lays it out.
+pub(crate) unsafe fn note_written(slot: *mut DyadPtr, k: usize) {
+    if k == DECL_RHS {
+        *slot.sub(k).add(DECL_DECLARED) = std::ptr::null_mut();
+    }
+}
+
 /// The node the declaration `node` binds its name to without running it, where what it runs is
 /// that node in a `dyad` (›Reading a path runs nothing‹ [[R273]]), as its landing kept it
 /// ([`super::binding::Binding::bound`]); `None` for any other declaration.
@@ -106,9 +119,12 @@ unsafe fn runs_nothing(types: &Core, declared: DyadPtr) -> bool {
 }
 
 fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: `node` is a valid declare node; its declared slot is a valid dyad.
+    // SAFETY: `node` is a valid declare node; its declared slot is null or a valid dyad.
     unsafe {
         let declared = declared_of(node);
+        if declared.is_null() {
+            return Err(RunError::WrittenDeclaration);
+        }
         if !runs_nothing(rt.types(), declared) {
             rt.run(declared)?;
         }
@@ -120,6 +136,9 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run`].
     unsafe {
         let declared = declared_of(node);
+        if declared.is_null() {
+            return Err(CompileError::WrittenDeclaration);
+        }
         if !runs_nothing(lw.types(), declared) {
             lw.lower(declared)?;
         }
