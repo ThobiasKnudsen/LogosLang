@@ -12,6 +12,9 @@ use crate::store::Store;
 use super::{Core, Cx};
 use crate::dyad;
 
+/// The rank a declared spelling has until one is written on it.
+pub const DEFAULT_LEX_RANK: f64 = 0.0;
+
 /// One per name, never per identity: `x := type i32` binds a second name to i32's own
 /// dyad, so `x := pub type i32` gates what `x` points at through a gate node of its own,
 /// never i32 itself.
@@ -114,7 +117,7 @@ impl Binding {
             start: std::ptr::null_mut(),
             end: std::ptr::null_mut(),
             name,
-            lex_rank: 0.0,
+            lex_rank: DEFAULT_LEX_RANK,
             frame: std::ptr::null_mut(),
             offset: 0,
             unwritten: std::ptr::null_mut(),
@@ -331,17 +334,21 @@ impl Binding {
     }
 
     /// # Safety
-    /// As `Binding::read`.
+    /// As [`Binding::replace_end`].
     pub unsafe fn set_end(dyad: DyadPtr, item: DyadPtr) {
-        (*Self::shared(dyad)).end = item;
+        Self::replace_end(dyad, item);
     }
 
     /// # Safety
-    /// As `Binding::read`.
+    /// As `Binding::read`; the binding's `name` must be null or a string node.
     pub unsafe fn replace_end(dyad: DyadPtr, item: DyadPtr) -> DyadPtr {
         let f = Self::shared(dyad);
         let prev = (*f).end;
         (*f).end = item;
+        // A dead name gives way to a shorter one where text is cut.
+        if prev.is_null() != item.is_null() && !(*f).name.is_null() {
+            crate::regex_trie::spelling_changed(super::string::text((*f).name));
+        }
         prev
     }
 
@@ -349,6 +356,7 @@ impl Binding {
     /// As `Binding::read`.
     pub unsafe fn set_lex_rank(dyad: DyadPtr, rank: f64) {
         (*Self::shared(dyad)).lex_rank = rank;
+        crate::regex_trie::cuts_changed();
     }
 
     /// # Safety

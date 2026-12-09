@@ -20,6 +20,35 @@ pub struct Extent {
 
 pub type ExtentFn = fn(&str) -> Result<Extent, ResolveError>;
 
+#[cfg(test)]
+thread_local! {
+    /// How many tokens [`Parser::skip_bracket`] stepped over on this thread.
+    pub(crate) static PAIRING_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Each bracket of a text walked to its closer, by where its interior starts and its opener:
+/// where the closer starts and ends, kept while what cuts the text stays as it was (›Reading a
+/// program takes time in step with its size; no walk runs once per path‹ [[R170]]).
+#[derive(Default)]
+pub(crate) struct Pairs {
+    kept: HashMap<(usize, DyadPtr), (usize, usize)>,
+    /// The [`crate::regex_trie::cut_changes`] `kept` was walked under.
+    under: Option<u64>,
+}
+
+impl Pairs {
+    /// The closer kept for the bracket `opener` whose interior starts at `from`, if it was walked
+    /// under the cuts that stand now.
+    fn get(&mut self, from: usize, opener: DyadPtr) -> Option<(usize, usize)> {
+        let now = crate::regex_trie::cut_changes();
+        if now.is_none() || self.under != now {
+            self.kept.clear();
+            self.under = now;
+        }
+        self.kept.get(&(from, opener)).copied()
+    }
+}
+
 /// The one door every lexer takes to the token at the start of `text`: the selection
 /// rule's winner, its extent the trie's match unless its record says it reads its own
 /// (DESIGN ›Unknown spellings are two pattern identities‹), with the scopes such a token
@@ -868,23 +897,39 @@ impl<'a> Parser<'a> {
     /// by nothing: token by token through the one door, a quote or a `#` comment being one
     /// token and an inner bracket read the same way. Gives where the closer stood.
     pub(super) fn skip_bracket(&mut self, opener: DyadPtr) -> Result<usize, ParseError> {
+        // Past the whitespace, so a walk's own nested brackets are kept under the key their
+        // readers look up.
+        self.skip_whitespace();
+        let from = self.cx.pos;
+        // A cut source, a quote's interior, may end before a closer found in the whole text.
+        if let Some((closer, end)) = self.cx.pairs.get(from, opener) {
+            if end <= self.cx.source.len() {
+                self.cx.pos = end;
+                return Ok(closer);
+            }
+        }
         self.check_stack()?;
-        loop {
+        let closer = loop {
             self.skip_whitespace();
             let at = self.cx.pos;
             if at >= self.cx.source.len() {
                 return Err(ParseError::UnclosedBracket);
             }
             let r = self.token_at(at, true)?;
+            #[cfg(test)]
+            PAIRING_STEPS.with(|n| n.set(n.get() + 1));
             let id = r.identity;
             if self.is_closer(id) {
-                return self.take_closer(opener).map(|()| at);
+                self.take_closer(opener)?;
+                break at;
             }
             self.cx.pos += r.matched;
             if self.closer_of(id).is_some() {
                 self.skip_bracket(id)?;
             }
-        }
+        };
+        self.cx.pairs.kept.insert((from, opener), (closer, self.cx.pos));
+        Ok(closer)
     }
 
     /// After a `( … )` held unbuilt, the `-> T ( … )` that continues it, read past and built by
