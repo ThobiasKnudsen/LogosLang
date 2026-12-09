@@ -1943,7 +1943,8 @@ unsafe fn build_pass(
                 lines: Vec::new(),
                 targets: Vec::new(),
             };
-            lw.lower(root)?
+            // SAFETY: `root` is a valid dyad tree from the store, as [`compile_body`] requires.
+            lw.lower_as_value(|lw| unsafe { lw.lower_given(root) })?
         };
         // The body's value widens back to the container, or is a record's address,
         // copied into the caller's slot; a `-> void` body ran for effect and returns unit.

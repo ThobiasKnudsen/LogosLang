@@ -23698,30 +23698,6 @@ fn a_value_run_early_keeps_its_marks() {
     assert_runs(&cases);
 }
 
-/// A group of place reads before many points on its line runs first once, and no later point runs
-/// it or walks it again, so the points cost what they cost without the group (›Reading a program
-/// takes time in step with its size; no walk runs once per path‹ [[R170]], ›The pass runs only as
-/// far as it must, in order, and never twice‹ [[R288]]).
-#[test]
-fn many_points_after_a_group_walk_it_once() {
-    let group = vec!["x"; 300].join(" or ");
-    let line = |points: usize| {
-        let points = " and i32 is number".repeat(points);
-        format!("x := mut i32 1, y := ({group}) == 1{points} and true, y")
-    };
-    let fastest = |program: &str| {
-        let runs = (0..3).map(|_| {
-            let start = std::time::Instant::now();
-            let (code, stdout, stderr) = run_line(program);
-            assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "stderr: {stderr}");
-            start.elapsed()
-        });
-        runs.min().expect("three runs")
-    };
-    let (none, many) = (fastest(&line(0)), fastest(&line(80)));
-    assert!(many < none * 2, "80 points took {many:?}, against {none:?} with none");
-}
-
 /// A value the pass ran early stands for what its run gave and runs nothing again, so a later
 /// point on its line reads it where it stands: a name with marks, run in a bracket at a parse
 /// written in Logos, read by the `+` after the bracket, in a function on both tiers (›The pass
@@ -25378,6 +25354,61 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
         ),
     ]);
     assert_refused(&[("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`")]);
+}
+
+/// A body of one line gives the function its value as a body of many does (›A scope's value is
+/// what it evaluates to, and `return` is an optional early exit from the enclosing function‹
+/// [[R207]]), on both tiers: one that always leaves compiles whatever the result's type, and one
+/// that gives a value gives the same value compiled.
+#[test]
+fn a_one_line_body_gives_the_function_its_value_on_both_tiers() {
+    let tiers = |f: &str, read: &str| {
+        ["", "f.compile(), "].map(|compile| {
+            format!(
+                "r := type ( a := pub i64 ?, b := pub i64 ? ), error.bad := «bad», \
+                 f := {f}, {compile}{read}"
+            )
+        })
+    };
+    let aborted = (Some(1), String::new(), "<command line>: run error: x\n".to_string());
+    for out in [
+        "f64", "i64", "u64", "f32", "i32", "u8", "bool", "dyad", "type", "string", "r", "void",
+        "f64!", "i32!",
+    ] {
+        let read = if out.ends_with('!') { "e := f(), print «{e holds err}»" } else { "f()" };
+        for src in tiers(&format!("fn () -> {out} ( abort «x» )"), read) {
+            assert_eq!(run_line(&src), aborted, "{src}");
+        }
+    }
+    let raised = "e := f(), print «{e holds err} {e.err[0].message}»";
+    for (f, read, out) in [
+        ("fn () -> f64! ( error.bad «x» )", raised, "true x"),
+        ("fn () -> i32! ( error.bad «x» )", raised, "true x"),
+        ("fn () -> i64 ( 7 )", "print «{f()}»", "7"),
+        ("fn () -> u64 ( 7 )", "print «{f()}»", "7"),
+        ("fn () -> f64 ( 1.5 )", "print «{f()}»", "1.5"),
+        ("fn () -> f32 ( 2.5 )", "print «{f()}»", "2.5"),
+        ("fn () -> i8 ( -3 )", "print «{f()}»", "-3"),
+        ("fn () -> u8 ( 7 )", "print «{f()}»", "7"),
+        ("fn () -> u16 ( 300 )", "print «{f()}»", "300"),
+        ("fn (n := u8 ?) -> u8 ( n + 1 )", "print «{f(4)}»", "5"),
+        ("fn () -> bool ( 1 < 2 )", "print «{f()}»", "true"),
+        ("fn (n := i32 ?) -> bool ( n == 3 )", "print «{f(3)}»", "true"),
+        ("fn () -> string ( «hi» )", "print «{f()}»", "hi"),
+        ("fn () -> r ( r (1, 2) )", "v := f(), print «{v.a} {v.b}»", "1 2"),
+    ] {
+        for src in tiers(f, read) {
+            assert_prints(&[(&src, out)]);
+        }
+    }
+    // A line held for the run is never compiled; a value it gives in a `-> void` body is refused
+    // when it runs, whether it is the body's one line or its last.
+    let refused =
+        "this line gives a value, and the lines of a `-> void` or `-> void!` function give none";
+    assert_refused(&[
+        ("f := fn (d := dyad ?) -> void ( d + 1 ), f(i64 3), print «ok»", refused),
+        ("f := fn (d := dyad ?) -> void ( print «a», d + 1 ), f(i64 3), print «ok»", refused),
+    ]);
 }
 
 /// ›A call is a use of every outer name the callee's body reads‹ [[R71]]: a value's end calls its

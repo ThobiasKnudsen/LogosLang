@@ -7,6 +7,12 @@
 use super::*;
 use crate::dyad;
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Parser::standing`] read a group's members on this thread.
+    pub(crate) static GROUP_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What a point where the parse needs a value finds before it in its line, once the pass has
 /// tried to run it first.
 pub(super) enum Before {
@@ -1174,6 +1180,8 @@ impl<'a> Parser<'a> {
             if let Some(&kept) = self.group_standing.borrow().get(&(node, taken)) {
                 return kept;
             }
+            #[cfg(test)]
+            GROUP_WALKS.with(|n| n.set(n.get() + 1));
             // SAFETY: a group's members are reduced dyads from the store.
             let cells = [a, b].map(|m| unsafe { Cell::built(m) });
             let members = cells.map(|c| self.standing(&c, None, None, taken));
