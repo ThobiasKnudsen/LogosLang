@@ -1746,6 +1746,24 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
     }
 }
 
+/// The `free` bodies an end by `teardown` runs, as [`end_of_type`] runs them: none for a block,
+/// and none for a `dyad`, whose node's type is known only at run.
+///
+/// # Safety
+/// `teardown` must be an answer of [`teardown_of_type`] or [`teardown_of`].
+pub(crate) unsafe fn frees_run(types: &Core, teardown: Teardown) -> Vec<DyadPtr> {
+    match teardown {
+        Teardown::Node(free) => vec![free],
+        Teardown::Behind(t) => vec![meta::instances_free_of(t)],
+        Teardown::Parts(t) => kept_parts(types, t, None)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|(_, part)| frees_run(types, teardown_of_type(types, part)))
+            .collect(),
+        Teardown::Nothing | Teardown::Block(_) | Teardown::Dyad => Vec::new(),
+    }
+}
+
 /// Whether the value `node` hands on is made there (`Some(true)`) or borrowed (`Some(false)`),
 /// the same on every path that hands one on: an `if` whose arms make a value in one and borrow
 /// one in another is refused, since who owns it would show only when it runs. `None` where no

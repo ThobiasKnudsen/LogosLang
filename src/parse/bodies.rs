@@ -1981,10 +1981,11 @@ impl<'a> Parser<'a> {
         let was = self.cx.else_ends.replace(self.cx.open.len() + 1);
         let body = self.parse_sequence();
         self.cx.else_ends = was;
+        let body = body?;
         if self.cx.pos == start {
             return Err(ParseError::Empty);
         }
-        body
+        Ok(body)
     }
 
     /// An untaken branch: a bracket is dropped unlexed; a bare one is parsed
@@ -3146,7 +3147,7 @@ impl<'a> Parser<'a> {
     /// holds the value to its end unless something takes it, and `handed` are the values its
     /// last line made that it handed on as its own.
     fn hand_on_block(&mut self, value: DyadPtr, handed: Vec<DyadPtr>) {
-        self.note_made(value);
+        self.hold_made(value);
         self.cx.handed_tail = Some((value, handed));
     }
 
@@ -3230,10 +3231,33 @@ impl<'a> Parser<'a> {
         self.cx.open[depth].lines += 1;
     }
 
-    /// `value` was just made: the line being parsed holds it to its end unless something takes
-    /// it (›Holding is decided at the binding site, parameters included‹ [[R61]]), and what it
-    /// wraps and hands on is held through it alone.
-    pub(super) fn note_made(&mut self, value: DyadPtr) {
+    /// `value` was just made, and the line being parsed holds it ([`Self::hold_made`]). Its end
+    /// calls the `free` of its type, so making it uses every outer name that `free` reads (›A call
+    /// is a use of every outer name the callee's body reads‹ [[R71]]).
+    pub(super) fn note_made(&mut self, value: DyadPtr) -> Result<(), ParseError> {
+        use crate::identities::drop_model::{frees_run, teardown_of};
+        if value.is_null() || self.cx.dropping > 0 {
+            return Ok(());
+        }
+        let types = self.types;
+        // SAFETY: `value` is a reduced dyad from the store.
+        let node = unsafe { types.through(value) };
+        // A value the line holds already, as one a block hands on, was checked where it was made.
+        if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
+            // SAFETY: as above, and the teardown is `value`'s own.
+            for free in unsafe { frees_run(types, teardown_of(types, value)) } {
+                // SAFETY: a type's `free` slot holds null or a function node from the store.
+                unsafe { self.check_call_reads(free) }?;
+            }
+        }
+        self.hold_made(value);
+        Ok(())
+    }
+
+    /// The line being parsed holds `value` to its end unless something takes it (›Holding is
+    /// decided at the binding site, parameters included‹ [[R61]]), and what it wraps and hands on
+    /// is held through it alone.
+    fn hold_made(&mut self, value: DyadPtr) {
         use crate::identities::drop_model::{handed_through, teardown_of, Teardown};
         if value.is_null() || self.cx.dropping > 0 {
             return;

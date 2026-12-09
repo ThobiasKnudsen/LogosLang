@@ -902,7 +902,10 @@ impl<'a> Parser<'a> {
             if !same && !reparsed && !had_turn && !cell.bracket && self.wakes(value, gave) {
                 tape.set_constructed(0, false);
             }
-            self.note_made(value);
+            if let Err(e) = self.note_made(value) {
+                self.cx.pos = cell.start;
+                return Err(e);
+            }
             self.note_runs(&cell);
             if !gates.is_none() {
                 let built = self.gate_built(gates, value, cell.type_value, cell.start)?;

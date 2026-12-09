@@ -36,6 +36,8 @@ pub use error::*;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
 pub(crate) use operands::TapeRead;
+#[cfg(test)]
+pub(crate) use operands::GROUP_WALKS;
 pub use quotes::*;
 pub use scopes::*;
 pub use tape::*;

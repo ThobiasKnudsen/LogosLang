@@ -704,7 +704,7 @@ impl<'a> Parser<'a> {
                     if unsafe {
                         crate::identities::waiting::lands_in(self.types, part, self.types.dyad_)
                     } {
-                        self.note_made(part);
+                        self.note_made(part).map_err(|e| self.fail_at(inner.start, e))?;
                     }
                     // SAFETY: as above.
                     if let Err(e) = unsafe { crate::identities::read::value_type(self.types, part) }
