@@ -1941,17 +1941,16 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
     }
-    for src in [
-        format!("{t}, print «{{t:start.rhs:attributes[5]}}»"),
-        format!("{held}, print «{{a[2]}}»"),
+    let unfit = "does not fit the node's type";
+    for (src, message) in [
+        (format!("{t}, print «{{t:start.rhs:attributes[5]}}»"), unfit),
+        (format!("{held}, print «{{a[2]}}»"), unfit),
         // An index known only at run: every read of such an array folds at parse.
-        format!("{held}, k := u64 0, print «{{a[k]}}»"),
-        format!("{held}, print «{{a[0].byte}}»"),
+        (format!("{held}, k := u64 0, print «{{a[k]}}»"), unfit),
+        (format!("{held}, print «{{a[0].byte}}»"), "no field `byte`"),
     ] {
         let (code, _, stderr) = run_line(&src);
-        let refused =
-            stderr.contains("does not fit the node's type") || stderr.contains("no field `byte`");
-        assert!(code != Some(0) && refused, "{src}: stderr: {stderr}");
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
     }
 }
 
