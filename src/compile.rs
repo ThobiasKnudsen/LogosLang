@@ -107,6 +107,8 @@ pub enum CompileError {
     TooDeep,
     /// A body that may reach a `?` written in place of code; where that `?` is written.
     Unwritten(Box<String>),
+    /// A `:=` line whose right side a parse wrote.
+    WrittenDeclaration,
 }
 
 /// One thing being lowered that ends values when a `return` or a fault leaves through it, read

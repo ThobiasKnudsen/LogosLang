@@ -633,8 +633,8 @@ impl<'a> Parser<'a> {
     /// `node.name = …`: the slot of `node`'s field `name`, written when the line runs (›Reading a
     /// path runs nothing‹ [[R273]]) as the parse fills its own node's field, the operand landed in
     /// the field's declared type (›A field is filled at run, per evaluation; its type decides how
-    /// the operand is used‹ [[R193]]). `None` where `node` has no such field, and for the slots
-    /// holding what the node runs and the type it gives, which are no operand.
+    /// the operand is used‹ [[R193]]). `None` where `node` has no such field; a built-in line's
+    /// slots but `lhs` and `rhs` are refused, and a `:=` line's but `rhs`.
     ///
     /// # Safety
     /// `node` must be a node from the store.
@@ -648,10 +648,15 @@ impl<'a> Parser<'a> {
         let Some((i, declared)) = self.node_slot(node, name)? else {
             return Ok(None);
         };
-        if [meta::op_slot_of(ty), meta::output_slot_of(ty)].contains(&Some(i)) {
-            return Ok(None);
-        }
+        // A built-in line's roles mix its fields with the seed's own slots, and a `:=` line's
+        // `lhs` is its binding: stand-in for #815.
         let types = self.types;
+        let built_in = matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG));
+        let written =
+            if ty == types.declare_ { name == "rhs" } else { matches!(name, "lhs" | "rhs") };
+        if built_in && !written {
+            return Err(ParseError::BadAssignTarget);
+        }
         let at = self.rt.store.alloc_head(types.dyad_, node.cast());
         let k = self.scalar_value(NumType::U64, i as i64);
         let (none, fill) = (std::ptr::null_mut(), types.this.fill);

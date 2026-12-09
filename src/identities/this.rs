@@ -434,11 +434,12 @@ pub(crate) unsafe fn field_path(
     FieldPath::From(at, fields)
 }
 
-/// The parse's own node keeps the node placing makes of the right side, landed in the field's
-/// type when it gives a value (›A field is filled at run, per evaluation; its type decides how
-/// the operand is used‹ [[R193]]). Elsewhere a number or pointer field takes the value the right
-/// side yields, molded to the field's type, a node-valued field the node it yields, and any
-/// other field the node placing makes of it.
+/// A field a parse fills keeps the node placing makes of the right side, landed in the field's
+/// type unless that node's type is known only when the parse runs (›A field is filled at run, per
+/// evaluation; its type decides how the operand is used‹ [[R193]]), so a value of a type the
+/// field cannot hold is refused here. Elsewhere a number or pointer field takes the value the
+/// right side yields, molded to the field's type, a node-valued field the node it yields, and
+/// any other field the node placing makes of it.
 ///
 /// # Safety
 /// `read` must be a node `is_field_read` accepts; `value` a reduced dyad.
@@ -466,18 +467,11 @@ pub(crate) unsafe fn build_write(
         // places the node itself.
         let read = (!fill).then(|| super::dyad_place::read_through(store, types, value, ty, false));
         let value = read.flatten().unwrap_or(value);
-        let yields_value = !fill
-            || matches!(super::operand_of(types, value), super::Operand::Literal)
-            // An `if` whose arms give two types gives a value in each, which lands on its own.
-            || super::read::value_type(types, value) == Err(crate::parse::ParseError::ArmsDiffer)
-            || match place_layout(types, super::read::output_type(types, value)) {
-                Some((Read::Scalar(_) | Read::Rational | Read::Aggregate | Read::Behind(_), _)) => {
-                    true
-                }
-                Some((Read::Pointer(p), _)) => p != types.dyad_,
-                _ => false,
-            };
-        if yields_value {
+        let given = super::read::output_type(types, value);
+        let at_run = given.is_null()
+            || given == types.dyad_
+            || matches!(place_layout(types, given), Some((Read::Pointer(p), _)) if p == types.dyad_);
+        if !fill || !at_run {
             let value = super::land(store, types, value, ty)?;
             if fill {
                 return write(store, value);
@@ -1310,8 +1304,12 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let value = rt.run(*ops.add(2))? as DyadPtr;
-        let (slot, _) = slot_of(rt, ops, *ops.add(3), *ops.add(4))?;
+        let owner = *ops.add(3);
+        let (slot, k) = slot_of(rt, ops, owner, *ops.add(4))?;
         slot.write_unaligned(value);
+        if owner == rt.types().declare_ {
+            super::declare::note_written(slot, k);
+        }
         Ok(0)
     }
 }
