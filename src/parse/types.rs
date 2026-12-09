@@ -16,14 +16,13 @@ use crate::start_graph::{Carry, In, Out};
 #[derive(Clone)]
 pub(super) struct OpenType {
     pub(super) scope: DyadPtr,
-    /// Where the `run` line starts, and whether its arrow is `-> output_type`.
-    run_arrow: (usize, bool),
+    /// The `parse`, `run` and `free` lines read so far, checked against their slots at the close.
+    slot_lines: Vec<SlotLine>,
     parse_rank: f64,
     /// From a `lex_rank = …` line; written onto the declaration's binding at
     /// the close.
     lex_rank: Option<f64>,
     assoc: Assoc,
-    ctor: DyadPtr,
     /// From the `run` line: the body lexed once into its cells; a node of the type constructs it
     /// per field-type set.
     run_body: DyadPtr,
@@ -54,8 +53,6 @@ pub(super) struct OpenType {
     /// The fields' scope and the fields declared so far: what a body written
     /// below them reaches by name.
     pub(super) block: (DyadPtr, Vec<DyadPtr>),
-    /// From the `free` line: the `fn` over the value an owner's teardown runs.
-    instances_free: DyadPtr,
     /// The type node being defined, its record written at the close: what its name means in its parse.
     pub(super) self_type: DyadPtr,
     /// The `static` members declared so far, in written order.
@@ -66,11 +63,10 @@ impl Carry for OpenType {
     fn carry(&self, out: &mut Out) {
         let OpenType {
             scope,
-            run_arrow,
+            slot_lines,
             parse_rank,
             lex_rank,
             assoc,
-            ctor,
             run_body,
             this_param,
             in_parse,
@@ -82,37 +78,35 @@ impl Carry for OpenType {
             wrote_receiver,
             moved_out,
             block,
-            instances_free,
             self_type,
             statics,
         } = self;
-        (*scope, *run_arrow).carry(out);
+        (*scope, *run_body, *this_param).carry(out);
+        slot_lines.carry(out);
         (*parse_rank, *lex_rank, *assoc).carry(out);
-        (*ctor, *run_body, *this_param).carry(out);
         (*in_parse, *in_free, *tape_param).carry(out);
         (*stamps_at_run, *read_receiver, *wrote_receiver).carry(out);
         moved_out.carry(out);
         block.carry(out);
-        (*instances_free, *self_type, *stamped).carry(out);
+        (*self_type, *stamped).carry(out);
         statics.carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
-        let (scope, run_arrow) = Carry::uncarry(inp);
+        let (scope, run_body, this_param) = Carry::uncarry(inp);
+        let slot_lines = Carry::uncarry(inp);
         let (parse_rank, lex_rank, assoc) = Carry::uncarry(inp);
-        let (ctor, run_body, this_param) = Carry::uncarry(inp);
         let (in_parse, in_free, tape_param) = Carry::uncarry(inp);
         let (stamps_at_run, read_receiver, wrote_receiver) = Carry::uncarry(inp);
         let moved_out = Carry::uncarry(inp);
         let block = Carry::uncarry(inp);
-        let (instances_free, self_type, stamped) = Carry::uncarry(inp);
+        let (self_type, stamped) = Carry::uncarry(inp);
         OpenType {
             scope,
-            run_arrow,
+            slot_lines,
             parse_rank,
             lex_rank,
             assoc,
-            ctor,
             run_body,
             this_param,
             in_parse,
@@ -124,10 +118,32 @@ impl Carry for OpenType {
             wrote_receiver,
             moved_out,
             block,
-            instances_free,
             self_type,
             statics: Carry::uncarry(inp),
         }
+    }
+}
+
+/// A `parse`, `run` or `free` line of a type body: its member's binding, where its name stands,
+/// the `fn` read as its value for the slot (null where none was), and for `run` whether its arrow
+/// is `output_type`.
+#[derive(Clone, Copy)]
+struct SlotLine {
+    binding: DyadPtr,
+    at: usize,
+    built: DyadPtr,
+    output_type: bool,
+}
+
+impl Carry for SlotLine {
+    fn carry(&self, out: &mut Out) {
+        let SlotLine { binding, at, built, output_type } = *self;
+        ((binding, built), at, output_type).carry(out);
+    }
+
+    fn uncarry(inp: &mut In) -> Self {
+        let ((binding, built), at, output_type) = Carry::uncarry(inp);
+        SlotLine { binding, at, built, output_type }
     }
 }
 
@@ -159,11 +175,10 @@ impl OpenType {
         let none = std::ptr::null_mut();
         OpenType {
             scope,
-            run_arrow: (0, false),
+            slot_lines: Vec::new(),
             parse_rank: crate::identities::meta::prec::APPLY,
             lex_rank: None,
             assoc: Assoc::Left,
-            ctor: none,
             run_body: none,
             this_param: none,
             in_parse: false,
@@ -175,7 +190,6 @@ impl OpenType {
             wrote_receiver: false,
             moved_out: Vec::new(),
             block: (scope, fields),
-            instances_free: none,
             self_type: ty,
             statics: Vec::new(),
         }
@@ -1069,19 +1083,23 @@ impl<'a> Parser<'a> {
                 self.cx.pos = start;
                 return Err(ParseError::LexRankDeclared);
             }
-            if let Some(kind) = SlotKind::named(name).filter(|_| relaxed) {
+            let slot = SlotKind::named(name).filter(|_| relaxed);
+            if let Some(kind) = slot {
                 if assigns {
                     return Err(self.slot_filled(kind, start));
                 }
-                if !self.consume_token(self.types.declare_) {
+                if !matches!(self.peek_token(), Some((id, _)) if id == self.types.declare_) {
                     self.cx.pos = start;
                     return Err(ParseError::TypeBodyLine);
                 }
-                self.slot_member(kind, name, scope, start)?;
-                if !self.consume_separator() {
-                    break;
+                if matches!(kind, SlotKind::ParseRank | SlotKind::Associativity) {
+                    self.consume_token(self.types.declare_);
+                    self.slot_member(kind, name, scope, start)?;
+                    if !self.consume_separator() {
+                        break;
+                    }
+                    continue;
                 }
-                continue;
             }
             if !self.consume_token(self.types.declare_) {
                 // A bare field name stands alone on its line; `x = 5` in a type body is refused
@@ -1118,6 +1136,9 @@ impl<'a> Parser<'a> {
                 self.enter_binding(name, binding, start)?;
             } else {
                 self.declare_member(scope, name, binding, start)?;
+            }
+            if let Some(kind) = slot {
+                self.slot_line(kind, binding, start)?;
             }
             let outer = std::mem::replace(&mut self.cx.field_hole, relaxed);
             let settled =
@@ -1393,11 +1414,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The slot `kind` a type body declares as its `static` member `name` on the line whose name
-    /// stands at `start`, read from after its `:=`, entered among the fields of `scope` as any
-    /// member is (›Every type declares its own slots as `static` fields; `type`'s parse checks the
-    /// mandatory ones‹ [[R219]]). A rank or a side is a value gated `static` whole; a body slot is
-    /// a `static fn` whose parameters and arrow are the slot's own. Either takes `pub` where a
+    /// The rank or side slot `kind` a type body declares as its `static` member `name` on the
+    /// line whose name stands at `start`, read from after its `:=`, entered among the fields of
+    /// `scope` as any member is (›Every type declares its own slots as `static` fields; `type`'s
+    /// parse checks the mandatory ones‹ [[R219]]): a value gated `static` whole, and `pub` where a
     /// read through `.` from outside the type must reach it.
     fn slot_member(
         &mut self,
@@ -1409,119 +1429,78 @@ impl<'a> Parser<'a> {
         let binding = self.mint_binding(std::ptr::null_mut(), scope, name.as_bytes());
         self.declare_member(scope, name, binding, start)?;
         let types = self.types;
-        let (words, after) = self.gates_ahead();
-        if !Self::slot_gates(types, &words) {
+        if !Self::slot_gates(types, &self.gates_ahead().0) {
             return Err(self.fail_at(start, ParseError::SlotForm(kind)));
         }
-        match kind {
-            SlotKind::ParseRank | SlotKind::Associativity => {
-                let outer = std::mem::replace(&mut self.cx.field_hole, true);
-                let settled = self.read_body_line(binding);
-                self.cx.field_hole = outer;
-                let mut settled = settled?;
-                let (_, value, gates) = settled.parts();
-                // SAFETY: `gates` came from this store.
-                if !Self::slot_gates(types, &unsafe { crate::identities::gate::words_of(gates) }) {
-                    return Err(self.fail_at(start, ParseError::SlotNotWhole(kind)));
-                }
-                // The member holds the node the type's rank or side is read from.
-                let value = if kind == SlotKind::ParseRank {
-                    let (value, rank) = self.rank_value(value)?;
-                    self.cx.definitions.last_mut().expect("read above").parse_rank = rank;
-                    value
-                } else {
-                    let (value, assoc) = self.direction_value(value)?;
-                    self.cx.definitions.last_mut().expect("read above").assoc = assoc;
-                    value
-                };
-                settled = settled.landed(value);
-                self.static_member(name, binding, settled, start)
-            }
-            SlotKind::Parse | SlotKind::Run | SlotKind::Free => {
-                self.cx.pos = after;
-                let gives_output = self
-                    .slot_signature(kind)
-                    .ok_or_else(|| self.fail_at(start, ParseError::SlotForm(kind)))?;
-                if kind == SlotKind::Run {
-                    let def = self.cx.definitions.last_mut().expect("read above");
-                    def.run_arrow = (start, gives_output);
-                }
-                let built = self.slot_body(kind, binding)?;
-                self.slot_body_member(name, binding, built, &words)
-            }
+        let outer = std::mem::replace(&mut self.cx.field_hole, true);
+        let settled = self.read_body_line(binding);
+        self.cx.field_hole = outer;
+        let mut settled = settled?;
+        let (_, value, gates) = settled.parts();
+        // SAFETY: `gates` came from this store.
+        if !Self::slot_gates(types, &unsafe { crate::identities::gate::words_of(gates) }) {
+            return Err(self.fail_at(start, ParseError::SlotNotWhole(kind)));
         }
+        // The member holds the node the type's rank or side is read from.
+        let value = if kind == SlotKind::ParseRank {
+            let (value, rank) = self.rank_value(value)?;
+            self.cx.definitions.last_mut().expect("read above").parse_rank = rank;
+            value
+        } else {
+            let (value, assoc) = self.direction_value(value)?;
+            self.cx.definitions.last_mut().expect("read above").assoc = assoc;
+            value
+        };
+        settled = settled.landed(value);
+        self.static_member(name, binding, settled, start)
     }
 
-    /// The `static` member `name`, `binding`, of a `parse`, `run` or `free` slot holds `built`,
-    /// what its body built, gated by its written `words`; its line runs nothing. It is a
-    /// stand-in for #602: until the slot's `fn` is read as any other, its body is built by
-    /// [`Self::slot_body`].
-    fn slot_body_member(
+    /// The `parse`, `run` or `free` line declaring `binding`, its name at `start`, its value
+    /// next: gated `static`, it is read as any member is, and checked against its slot at the
+    /// body's close.
+    fn slot_line(
         &mut self,
-        name: &str,
+        kind: SlotKind,
         binding: DyadPtr,
-        built: DyadPtr,
-        words: &[DyadPtr],
+        start: usize,
     ) -> Result<(), ParseError> {
-        let body = self.cx.definitions.last().expect("a member is declared in a type body").scope;
-        // SAFETY: `binding` was entered among the fields under `name`, its siblings checked; each
-        // of `words` is a gate word's identity, and `built` a node from the store.
-        let gates = unsafe {
-            self.cx.scopes.move_into(self.trie, name, binding, body);
-            Binding::set_dyad(binding, built);
-            crate::identities::gate::of_words(self.rt.store, self.types, words)
+        if !Self::slot_gates(self.types, &self.gates_ahead().0) {
+            return Err(self.fail_at(start, ParseError::SlotForm(kind)));
         }
-        .map_err(ParseError::Run)?;
-        self.gate_name(binding, gates)?;
-        let node =
-            crate::identities::declare::build(self.rt.store, self.types, binding, built, built);
-        self.cx.definitions.last_mut().expect("read above").statics.push(binding);
-        // SAFETY: `binding` is the binding just declared; the pending bindings were minted by this
-        // parser's declares.
-        unsafe {
-            self.hear_static(binding);
-            self.cx.scopes.settle_item(body, node);
-        }
-        self.settle_body_prose();
+        let line = SlotLine { binding, at: start, built: std::ptr::null_mut(), output_type: false };
+        self.cx
+            .definitions
+            .last_mut()
+            .expect("a slot is declared in a type body")
+            .slot_lines
+            .push(line);
         Ok(())
+    }
+
+    /// The slot whose line declares `binding`, a member `fn` about to be read in the type body
+    /// open last: its body is read as that slot's (›Every type declares its own slots as `static`
+    /// fields; `type`'s parse checks the mandatory ones‹ [[R219]]).
+    pub(super) fn slot_read(&self, binding: DyadPtr) -> Option<SlotKind> {
+        let line = self.cx.definitions.last()?.slot_lines.last()?;
+        // SAFETY: a slot line's binding is a binding dyad from the store.
+        (line.binding == binding && line.built.is_null())
+            .then(|| SlotKind::named(&unsafe { Binding::spelling(binding) }))
+            .flatten()
+    }
+
+    /// The `fn` read for the slot line open last is `built`; for `run`, `output_type` says whether
+    /// its arrow is `output_type`.
+    pub(super) fn slot_built(&mut self, built: DyadPtr, output_type: bool) {
+        let def = self.cx.definitions.last_mut().expect("a slot is declared in a type body");
+        let line = def.slot_lines.last_mut().expect("the slot's line was read");
+        line.built = built;
+        line.output_type = output_type;
     }
 
     /// A slot's gate words are `static`, and `pub` beside it or not, in either order.
     fn slot_gates(types: &Core, words: &[DyadPtr]) -> bool {
         words.contains(&types.static_)
             && words.iter().all(|&word| word == types.static_ || word == types.pub_)
-    }
-
-    /// A body slot's `fn`, its parameters and its arrow, as the slot is declared:
-    /// `fn (tape := parsing_tape) -> void!` for `parse`, `fn () -> void` for `free`, and for `run`
-    /// `fn () -> output_type` or `fn () -> void`. Gives whether the arrow is `output_type`; `None`
-    /// for any other signature.
-    fn slot_signature(&mut self, kind: SlotKind) -> Option<bool> {
-        let params: &[&str] = match kind {
-            SlotKind::Parse => &["fn", "(", "tape", ":=", "parsing_tape", ")", "->"],
-            _ => &["fn", "(", ")", "->"],
-        };
-        if !params.iter().all(|word| self.take_word(word)) {
-            return None;
-        }
-        match kind {
-            SlotKind::Parse => self.take_word("void!").then_some(false),
-            SlotKind::Run if self.take_word("output_type") => Some(true),
-            _ => self.take_word("void").then_some(false),
-        }
-    }
-
-    /// `word` written at the cursor, after whitespace, and ending there: consumed when it is.
-    fn take_word(&mut self, word: &str) -> bool {
-        self.skip_whitespace();
-        let rest = &self.cx.source[self.cx.pos..];
-        let ends = |c: char| c.is_alphanumeric() || matches!(c, '_' | '!' | '.');
-        let joins = word.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '!');
-        let taken = rest.strip_prefix(word).is_some_and(|after| !joins || !after.starts_with(ends));
-        if taken {
-            self.cx.pos += word.len();
-        }
-        taken
     }
 
     /// The side the `direction` value `value` holds, read as the value runs, once, so a name or a
@@ -1692,11 +1671,10 @@ impl<'a> Parser<'a> {
         let scope = self.open_scope();
         self.cx.definitions.push(OpenType {
             scope,
-            run_arrow: (0, false),
+            slot_lines: Vec::new(),
             parse_rank: crate::identities::meta::prec::APPLY,
             lex_rank: None,
             assoc: Assoc::Left,
-            ctor: std::ptr::null_mut(),
             run_body: std::ptr::null_mut(),
             this_param: std::ptr::null_mut(),
             in_parse: false,
@@ -1708,7 +1686,6 @@ impl<'a> Parser<'a> {
             wrote_receiver: false,
             moved_out: Vec::new(),
             block: (field_scope, Vec::new()),
-            instances_free: std::ptr::null_mut(),
             self_type,
             statics: Vec::new(),
         });
@@ -1779,23 +1756,24 @@ impl<'a> Parser<'a> {
             // SAFETY: `binding` is a binding dyad `:=` minted before driving its value, live for the whole drive.
             unsafe { Binding::set_lex_rank(binding, rank) };
         }
-        if !def.ctor.is_null() {
-            // SAFETY: `node` was just built; nothing has read its slot.
-            unsafe { crate::identities::meta::install_constructor(node, def.ctor) };
-        }
-        if !def.run_body.is_null() {
-            // SAFETY: `node` was just given its record layout.
-            let gives_output = unsafe {
-                self.output_field(node).is_some() || self.declared_output_type(node).is_some()
-            };
-            let (run_at, arrow_gives_output) = def.run_arrow;
-            if gives_output != arrow_gives_output {
-                return Err(self.fail_at(run_at, ParseError::RunArrow(gives_output)));
+        let mut instances_free = std::ptr::null_mut();
+        for &line in &def.slot_lines {
+            // SAFETY: `node` was just given its record layout; a slot line's binding is a binding
+            // dyad of the body, its `fn` built by `parse_fn`.
+            let kind = unsafe { self.check_slot(node, line) }?;
+            match kind {
+                // SAFETY: `node` was just built; nothing has read its slot.
+                SlotKind::Parse => unsafe {
+                    crate::identities::meta::install_constructor(node, line.built)
+                },
+                // SAFETY: `node` was just built; `def.run_body` is the body the `run` line held.
+                SlotKind::Run => unsafe {
+                    crate::identities::meta::install_run_body(node, def.run_body)
+                },
+                _ => instances_free = line.built,
             }
-            // SAFETY: `node` was just built; `def.run_body` is the `lex` node the `run` line built.
-            unsafe { crate::identities::meta::install_run_body(node, def.run_body) };
         }
-        if def.instances_free.is_null() {
+        if instances_free.is_null() {
             // SAFETY: `node` was just given its record layout; each field's binding is a binding dyad.
             let unfreed: Vec<String> = unsafe {
                 crate::identities::copy::owning_fields(self.types, node)
@@ -1806,8 +1784,8 @@ impl<'a> Parser<'a> {
                 return Err(ParseError::FieldsNeedFree(unfreed));
             }
         } else {
-            // SAFETY: `node` was just built with a record layout; the free is the fill's fn.
-            unsafe { crate::identities::meta::install_instances_free(node, def.instances_free) };
+            // SAFETY: `node` was just built with a record layout; the free is the `free` line's fn.
+            unsafe { crate::identities::meta::install_instances_free(node, instances_free) };
         }
         // `type_mint` itself is built before it keeps anything.
         if !keys || !self.types.type_mint.is_read() {
@@ -1967,14 +1945,7 @@ impl<'a> Parser<'a> {
         use crate::identities::read::{place_layout, Read};
         use crate::identities::{hole, numtype};
         let types = self.types;
-        let mut c = Contents {
-            key: Vec::new(),
-            exact: true,
-            shared: true,
-            written_here: !def.ctor.is_null()
-                || !def.run_body.is_null()
-                || !def.instances_free.is_null(),
-        };
+        let mut c = Contents { key: Vec::new(), exact: true, shared: true, written_here: false };
         let gates = |binding: DyadPtr| {
             use crate::identities::gate::{set_of, word_of_name};
             // SAFETY: `binding` is a binding dyad of the body.
@@ -2061,10 +2032,6 @@ impl<'a> Parser<'a> {
             } else if dyad::ty(held) == types.rational {
                 c.key.push(KeyPart::Node(types.rational));
                 whole(types.rational, dyad::value(held), &mut c, false);
-            } else if dyad::ty(held) == types.dyad_ && dyad::value(held).cast() == def.run_body {
-                // A stand-in for #602: the `run` member holds a view of its body until its
-                // `fn` is read as any other, and a `run` body is told by where it is written.
-                c.key.push(KeyPart::Node(types.dyad_));
             } else {
                 c.no_key();
                 c.key.push(KeyPart::Node(dyad::ty(held)));
@@ -2396,109 +2363,161 @@ impl<'a> Parser<'a> {
         Ok((stood, f64::from_bits(bits as u64)))
     }
 
-    /// The body of a `parse`, `run` or `free` slot at the cursor, after its signature: `parse`
-    /// over its `tape` and the node `tape[0]` reaches, `run` held as its lexed tape and constructed
-    /// per field-type set (DESIGN ›Deferral is authored‹), `free` over the value it ends. Gives the
-    /// `fn` built, or for `run`, whose body is no function until a node's field types construct
-    /// it, a `dyad` view of the held body. `binding`, the slot's member, holds the `fn` before its
-    /// body is read, as a `static fn` member's does.
-    fn slot_body(&mut self, kind: SlotKind, binding: DyadPtr) -> Result<DyadPtr, ParseError> {
+    /// Whether the arrow at the cursor, a `run` line's, is `output_type`, which the seed reads
+    /// itself (›Every type declares its own slots as `static` fields; `type`'s parse checks the
+    /// mandatory ones‹ [[R219]]): consumed when it is.
+    pub(super) fn arrow_is_output_type(&mut self) -> bool {
+        let at = self.cx.pos;
+        let source = self.cx.source;
+        if self
+            .lex_spelling()
+            .is_some_and(|(start, len)| &source[start..start + len] == "output_type")
+        {
+            return true;
+        }
+        self.cx.pos = at;
+        false
+    }
+
+    /// The `fn` of a `run` line, over its parameters `input` and giving `output`, held by
+    /// `binding`: its body at the cursor is held as text, lexed once and built once per set of
+    /// what a node's fields supply, so the `fn` itself has no body.
+    ///
+    /// # Safety
+    /// `input` must be a record node and `binding` a binding dyad from the store.
+    pub(super) unsafe fn run_member(
+        &mut self,
+        fn_type: DyadPtr,
+        input: DyadPtr,
+        output: DyadPtr,
+        output_type: bool,
+        binding: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        let mut words = [std::ptr::null_mut(); FN_SLOTS];
+        words[FN_INPUT] = input;
+        words[FN_OUTPUT] = output;
+        let node = self.rt.store.alloc_words(fn_type, &words);
+        // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
+        unsafe { self.cx.scopes.publish(binding, node) };
+        self.hold_run_body()?;
+        self.slot_built(node, output_type);
+        Ok(node)
+    }
+
+    /// The `run` body at the cursor, with its brackets, copied into the store, which outlives the
+    /// source, and lexed once, now, against the scopes open here: the type's held run body.
+    fn hold_run_body(&mut self) -> Result<(), ParseError> {
         let types = self.types;
-        match kind {
-            SlotKind::Parse => {
-                let at = self.cx.pos;
-                // It gives `void!`, so a `try` or a raise in it hands the driver its error
-                // (›Target: a constructor returns `void!`, so a user's syntax error is a
-                // recoverable value‹ [[R142]]).
-                let output = self.fallible_of(types.void_, at)?;
-                // `tape`, centred on the appearance, and unnamed, the node `tape[0]`
-                // reaches: fresh when the type itself appeared, the value when a value did.
-                let (input, params) = self.hidden_param_record(
-                    &[(Some("tape"), types.tape.parsing_tape), (None, types.dyad_)],
-                    at,
-                )?;
-                let def = self.cx.definitions.last_mut().expect("checked above");
-                def.this_param = params[1];
-                def.tape_param = params[0];
+        let (start, len) = self.body_text_extent()?;
+        let source = self.cx.source;
+        let text = crate::identities::string::build_text(
+            self.rt.store,
+            types.string_,
+            &source.as_bytes()[start - 1..start + len + 1],
+        );
+        // SAFETY: `text` is the string node just built; its bytes live for the store.
+        let held = unsafe { crate::identities::string::text(text) };
+        let held = std::str::from_utf8(held).expect("copied from the source text");
+        let mut fragment =
+            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
+                .map_err(ParseError::Resolve)?;
+        fragment.origin = Some(self.origin_at(start - 1));
+        let cells = self.rt.store.keep_tape(fragment);
+        let body = crate::identities::run_body::build(self.rt.store, types, text, cells);
+        self.cx.definitions.last_mut().expect("a `run` line is read in a type body").run_body =
+            body;
+        Ok(())
+    }
+
+    /// Before the body of a member `fn` of `fn_type` over `params`, the receiver first, read as
+    /// the slot `slot`'s: a parse reads its `tape` and the node `tape[0]` reaches, a free the
+    /// value an owner's teardown hands in. Gives the node a free's `fn` is built on, naming the
+    /// type it tears down; null for any other.
+    pub(super) fn slot_opens(
+        &mut self,
+        fn_type: DyadPtr,
+        slot: Option<SlotKind>,
+        params: &[DyadPtr],
+    ) -> DyadPtr {
+        let def = self.cx.definitions.last_mut().expect("a member `fn` is read in a type body");
+        match slot {
+            Some(SlotKind::Parse) => {
+                def.tape_param = params.get(1).copied().unwrap_or(std::ptr::null_mut());
                 def.in_parse = true;
-                // SAFETY: `input` was just built, `params` its bindings; `binding` is the member's.
-                let f = unsafe {
-                    self.fn_over_body(
-                        types.fn_type,
-                        input,
-                        &params,
-                        output,
-                        None,
-                        std::ptr::null_mut(),
-                        binding,
-                    )
-                };
-                let def = self.cx.definitions.last_mut().expect("checked above");
-                def.this_param = std::ptr::null_mut();
-                def.in_parse = false;
-                def.stamps_at_run = false;
-                def.stamped = std::ptr::null_mut();
-                def.ctor = f?;
-                Ok(def.ctor)
+                std::ptr::null_mut()
+            }
+            Some(SlotKind::Free) => {
+                def.in_free = true;
+                let mut words = [std::ptr::null_mut(); FN_SLOTS];
+                words[FN_TEARDOWN] = def.self_type;
+                self.rt.store.alloc_words(fn_type, &words)
+            }
+            _ => std::ptr::null_mut(),
+        }
+    }
+
+    /// After the body [`Self::slot_opens`] opened: `f` is what it built.
+    pub(super) fn slot_closes(&mut self, slot: Option<SlotKind>, f: &Result<DyadPtr, ParseError>) {
+        if slot.is_none() {
+            return;
+        }
+        let def = self.cx.definitions.last_mut().expect("a member `fn` is read in a type body");
+        def.in_parse = false;
+        def.in_free = false;
+        def.tape_param = std::ptr::null_mut();
+        def.stamps_at_run = false;
+        def.stamped = std::ptr::null_mut();
+        if let Ok(&f) = f.as_ref() {
+            self.slot_built(f, false);
+        }
+    }
+
+    /// The slot `line` declares, its value checked as `type`'s parse checks each slot's
+    /// parameters and arrow (›Every type declares its own slots as `static` fields; `type`'s parse
+    /// checks the mandatory ones‹ [[R219]]): a `fn` read as the slot's, taking the value and, for
+    /// `parse`, `tape := parsing_tape`, and giving `void!` for `parse`, `void` for `free`, and for
+    /// `run` `output_type` where `node` has one and `void` where it has none.
+    ///
+    /// # Safety
+    /// `node` must be the type being closed, given its record layout, and `line` one of its body's
+    /// slot lines.
+    unsafe fn check_slot(&mut self, node: DyadPtr, line: SlotLine) -> Result<SlotKind, ParseError> {
+        use crate::identities::{array, hole, meta};
+        let types = self.types;
+        let kind = SlotKind::named(&Binding::spelling(line.binding))
+            .expect("a slot line is named for its slot");
+        let held = types.through(Binding::read(line.binding).names(line.binding));
+        if line.built.is_null() || held != line.built {
+            return Err(self.fail_at(line.at, ParseError::SlotForm(kind)));
+        }
+        let parts = dyad::value(held) as *const DyadPtr;
+        let (input, output) = (*parts.add(FN_INPUT), *parts.add(FN_OUTPUT));
+        let fields = array::items(meta::record_fields_of(input));
+        let names = array::items(meta::record_field_bindings_of(input));
+        let fits = match kind {
+            SlotKind::Parse => {
+                fields.len() == 2
+                    && Binding::spelling(names[1]) == "tape"
+                    && hole::gated_type_in(fields[1]) == types.tape.parsing_tape
+                    && crate::identities::union::void_value_of(types, output).is_some()
             }
             SlotKind::Run => {
-                // The body with its brackets is copied into the store (a
-                // source may not outlive the type, the store does) and lexed
-                // once, now, against the scopes open here (DESIGN ›Deferral is authored‹).
-                let (start, len) = self.body_text_extent()?;
-                let source = self.cx.source;
-                let text = crate::identities::string::build_text(
-                    self.rt.store,
-                    types.string_,
-                    &source.as_bytes()[start - 1..start + len + 1],
-                );
-                // SAFETY: `text` is the string node just built; its bytes live for the store.
-                let held = unsafe { crate::identities::string::text(text) };
-                let held = std::str::from_utf8(held).expect("copied from the source text");
-                let mut fragment =
-                    lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
-                        .map_err(ParseError::Resolve)?;
-                fragment.origin = Some(self.origin_at(start - 1));
-                let cells = self.rt.store.keep_tape(fragment);
-                let body = crate::identities::run_body::build(self.rt.store, types, text, cells);
-                self.cx.definitions.last_mut().expect("checked above").run_body = body;
-                Ok(self.rt.store.alloc_head(types.dyad_, body.cast()))
+                fields.len() == 1
+                    && output == if line.output_type { types.dyad_ } else { types.void_ }
             }
-            SlotKind::Free => {
-                // One unnamed parameter: the value an owner's teardown hands in.
-                let at = self.cx.pos;
-                let (input, params) = self.hidden_param_record(&[(None, types.dyad_)], at)?;
-                // SAFETY: `params[0]` was minted by `hidden_param_record` just above.
-                unsafe { Binding::set_receiver(params[0]) };
-                let def = self.cx.definitions.last_mut().expect("checked above");
-                def.this_param = params[0];
-                def.in_free = true;
-                let mut words = [std::ptr::null_mut(); super::FN_SLOTS];
-                words[super::FN_TEARDOWN] = def.self_type;
-                let spec = self.rt.store.alloc_words(types.fn_type, &words);
-                // SAFETY: `input` was just built, `params` its bindings; `spec` holds `FN_SLOTS`
-                // words, and `binding` is the member's.
-                let f = unsafe {
-                    self.fn_over_body(
-                        types.fn_type,
-                        input,
-                        &params,
-                        types.void_,
-                        None,
-                        spec,
-                        binding,
-                    )
-                };
-                let def = self.cx.definitions.last_mut().expect("checked above");
-                def.this_param = std::ptr::null_mut();
-                def.in_free = false;
-                def.instances_free = f?;
-                Ok(def.instances_free)
-            }
-            SlotKind::ParseRank | SlotKind::Associativity => {
-                unreachable!("a rank and a side are values, read by `slot_member`")
+            _ => fields.len() == 1 && output == types.void_,
+        };
+        if !fits {
+            return Err(self.fail_at(line.at, ParseError::SlotForm(kind)));
+        }
+        if kind == SlotKind::Run {
+            let gives_output =
+                self.output_field(node).is_some() || self.declared_output_type(node).is_some();
+            if gives_output != line.output_type {
+                return Err(self.fail_at(line.at, ParseError::RunArrow(gives_output)));
             }
         }
+        Ok(kind)
     }
 
     /// A parameter record no text spelled: each name declared in its own scope, which the body

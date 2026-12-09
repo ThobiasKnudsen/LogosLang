@@ -30,8 +30,6 @@ pub(super) struct OpenFn {
     /// The result place, `return` read as a name: a binding laid out in the frame the first
     /// time the body reads it, null until then.
     pub(super) result: DyadPtr,
-    /// The body is a type's `parse` or `free` slot, which has no result place.
-    pub(super) slot_body: bool,
     /// Where the first of the body's lines that gives the body its value starts.
     pub(super) gives_at: Option<usize>,
     /// The function's `FN_EFFECT` bits.
@@ -55,7 +53,6 @@ impl OpenFn {
             open_below: 0,
             returns: Vec::new(),
             result: std::ptr::null_mut(),
-            slot_body: false,
             gives_at: None,
             effect: 0,
             statics: Vec::new(),
@@ -1075,11 +1072,16 @@ impl<'a> Parser<'a> {
             || !binding.is_null()
                 && self.cx.member_fn_depth == Some(self.cx.frames.len())
                 && self.cx.definitions.last().is_some_and(|d| d.this_param.is_null());
+        let slot = if member { self.slot_read(binding) } else { None };
         let (input, params) = self.parse_record_taking(member.then_some(self.types.dyad_))?;
         self.expect_arrow()?;
         self.skip_whitespace();
         let start = self.cx.pos;
-        let output = {
+        let output_type = slot == Some(SlotKind::Run) && self.arrow_is_output_type();
+        let output = if output_type {
+            // stand-in for #853: the run member is typed by no member yet.
+            self.types.dyad_
+        } else {
             let was = std::mem::replace(&mut self.cx.result_type, true);
             let items = self.drive_until_open(RightSide::ReturnType);
             self.cx.result_type = was;
@@ -1112,6 +1114,10 @@ impl<'a> Parser<'a> {
                 )
             };
         }
+        if slot == Some(SlotKind::Run) {
+            // SAFETY: as above.
+            return unsafe { self.run_member(fn_type, input, output, output_type, binding) };
+        }
         // The value is the first parameter, the unnamed receiver.
         let this = params[0];
         let in_kept = kept.is_some();
@@ -1121,18 +1127,12 @@ impl<'a> Parser<'a> {
         def.read_receiver = false;
         def.wrote_receiver = false;
         def.moved_out.clear();
-        // SAFETY: as above.
+        let spec = self.slot_opens(fn_type, slot, &params);
+        // SAFETY: as above; `spec` is null or a `fn` node of `FN_SLOTS` words.
         let f = unsafe {
-            self.fn_over_body(
-                fn_type,
-                input,
-                &params,
-                output,
-                Some(result),
-                std::ptr::null_mut(),
-                binding,
-            )
+            self.fn_over_body(fn_type, input, &params, output, Some(result), spec, binding)
         };
+        self.slot_closes(slot, &f);
         let def = self.cx.definitions.last_mut().expect("still open");
         def.this_param = std::ptr::null_mut();
         let receiver = (u64::from(def.read_receiver) * RECEIVER_READS)
@@ -1182,7 +1182,7 @@ impl<'a> Parser<'a> {
         self.cx.open.iter().rev().find(|o| o.scope == Some(scope))?.kept.as_ref()
     }
 
-    /// The half of `parse_fn` after the signature, shared with a slot body read bare: the
+    /// The half of `parse_fn` after the signature, shared with a `run` body built for a set: the
     /// frame opened on the `fn` node, the parameters laid out in it on their bindings, the
     /// body parsed deferred with the parameter scope reopened. The node is `spec`, a run
     /// body's node minted for its set, or fresh; its signature is on it, and `binding`
@@ -1222,10 +1222,6 @@ impl<'a> Parser<'a> {
             // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
             unsafe { self.cx.scopes.publish(binding, node) };
         }
-        // A type's `run` body is a function for `return`, its result place the node's value
-        // (›A scope's value is what it evaluates to, and `return` is an optional early exit from
-        // the enclosing function‹ [[R207]]); its `parse` and `free` bodies have none.
-        let run_body = self.cx.run_fields.as_ref().is_some_and(|r| r.2 == node);
         // A call frame is an instance of its function, so a parameter resolves
         // to a frame slot as a local does (DESIGN ›Resolution is one rule‹). The
         // barrier begins at the current depth, so a lesser depth is outside the function.
@@ -1237,7 +1233,6 @@ impl<'a> Parser<'a> {
             open_below: self.cx.open.len(),
             returns: Vec::new(),
             result: std::ptr::null_mut(),
-            slot_body: result.is_none() && !run_body,
             gives_at: None,
             effect: 0,
             statics: Vec::new(),

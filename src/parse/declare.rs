@@ -1231,9 +1231,6 @@ impl<'a> Parser<'a> {
         }
         let types = self.types;
         let frame = self.cx.frames.last_mut().expect("a caller is a function's");
-        if frame.slot_body {
-            return Err(self.fail_at(at, ParseError::ResultPlaceInSlot));
-        }
         // SAFETY: an open frame is a `fn` node, its signature written before its body parses.
         let output = unsafe { *(dyad::value(frame.frame) as *const DyadPtr).add(super::FN_OUTPUT) };
         if output == types.void_ {

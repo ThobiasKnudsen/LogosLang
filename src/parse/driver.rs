@@ -1552,8 +1552,8 @@ impl<'a> Parser<'a> {
     /// node its call builds, if any; what of the line runs before the call keeps the line's own.
     ///
     /// # Safety
-    /// `f` must be a `fn` node over the hidden `tape`/node record and `this`
-    /// a node from the store; the tape's cells must hold dyads from the store.
+    /// `f` must be a `parse` slot's `fn`, over its node and its `tape`, and `this` a node from the
+    /// store; the tape's cells must hold dyads from the store.
     unsafe fn run_logos_body(
         &mut self,
         f: DyadPtr,
@@ -1578,7 +1578,7 @@ impl<'a> Parser<'a> {
         );
         let this_arg =
             self.scalar_value(crate::identities::numtype::NumType::U64, this as usize as i64);
-        let call = build_call(self.rt.store, f, &[handle, this_arg]);
+        let call = build_call(self.rt.store, f, &[this_arg, handle]);
         // A `parse` gives `void!`, whose value lands in `given` (›Target: a constructor returns
         // `void!`, so a user's syntax error is a recoverable value‹ [[R142]]).
         // SAFETY: `f` is a `fn` node, its signature written.
