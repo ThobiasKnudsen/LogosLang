@@ -523,18 +523,18 @@ impl<'a> Parser<'a> {
         use crate::identities::{array, gate, numtype::NumType, scope};
         let types = self.types;
         let ty = dyad::ty(node);
-        // An element of `dyads` is a line, read as itself; one of `attributes` is the pointer to
+        // An element of `dyads` is a line of the scope; one of `attributes` is the pointer to
         // an attribute's instance (›A type's attributes are one relation node, its type: `x :=
         // mut i32 5`; the binding holds none‹ [[R381]]), read where the type the node marks has
         // no member of that spelling.
-        let (arr, pointers) = if ty == types.scope && name == "dyads" {
-            (scope::dyads(self.rt.store, types.array_, node), false)
+        let (arr, lines_of) = if ty == types.scope && name == "dyads" {
+            (scope::dyads(self.rt.store, types.array_, node), Some(node))
         } else if name == "attributes"
             && gate::is_node(node)
             && matches!(self.static_member_of(gate::under(node), name), Ok(None))
             && !self.per_node_field_of(gate::under(node), name)
         {
-            (array::build(self.rt.store, types.array_, gate::attributes(node)), true)
+            (array::build(self.rt.store, types.array_, gate::attributes(node)), None)
         } else if ty == types.array_ && name == "size" {
             let size = array::items(node).len() as i64;
             return Ok(Some((self.scalar_value(NumType::U64, size), 0)));
@@ -548,15 +548,53 @@ impl<'a> Parser<'a> {
             return Err(ParseError::BadReflectRead);
         }
         match index {
-            Some(k) => {
-                let item = *array::items(arr).get(k).ok_or(ParseError::BadReflectRead)?;
-                let item = if pointers { self.reach(item)? } else { self.path_item(item, node) };
-                Ok(Some((item, 1)))
-            }
+            Some(k) => Ok(Some((self.known_element(arr, k, lines_of)?, 1))),
             // An index known only at run: every read here folds at parse.
             None if bracket => Err(ParseError::BadReflectRead),
             None => Ok(Some((self.reach(arr)?, 0))),
         }
+    }
+
+    /// Element `k` of `arr`, an array of nodes the parse knows, however it was reached: a line of
+    /// the scope `lines_of`, reached as an item of it, else the node itself.
+    ///
+    /// # Safety
+    /// `arr` must be an `array` node from the store, and `lines_of` none or the scope it lists.
+    unsafe fn known_element(
+        &mut self,
+        arr: DyadPtr,
+        k: usize,
+        lines_of: Option<DyadPtr>,
+    ) -> Result<DyadPtr, ParseError> {
+        let item =
+            *crate::identities::array::items(arr).get(k).ok_or(ParseError::BadReflectRead)?;
+        match lines_of {
+            Some(scope) => Ok(self.path_item(item, scope)),
+            None => self.reach(item),
+        }
+    }
+
+    /// `value[key]` where `value`, or the name `root`, stands for an array of nodes the parse
+    /// knows, however it was reached (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]):
+    /// the element at a literal index. `None` where `value` stands for no such array.
+    ///
+    /// # Safety
+    /// `value` must be a reduced dyad from the store, `root` null or a binding dyad, and `key`
+    /// null or a node from the store.
+    unsafe fn known_array_element(
+        &mut self,
+        value: DyadPtr,
+        root: DyadPtr,
+        key: DyadPtr,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        let known = self.known_node(value, root);
+        let Some(arr) = known.filter(|&node| dyad::ty(node) == self.types.array_) else {
+            return Ok(None);
+        };
+        // An index known only at run: every read of such an array folds at parse.
+        let k = Some(key).filter(|k| !k.is_null()).and_then(|k| self.literal_index(k));
+        let k = k.ok_or(ParseError::BadReflectRead)?;
+        self.known_element(arr, k, None).map(Some)
     }
 
     /// The slot of a node's field `name` and the type the field is declared with: an operator
@@ -1644,8 +1682,12 @@ impl<'a> Parser<'a> {
     /// The comptime index a `[…]` cell carries when its interior is a
     /// non-negative literal: what the reflection reads fold at parse.
     fn index_at(&self, tape: &ParsingTape, offset: isize) -> Option<usize> {
-        let key = self.index_node_at(tape, offset)?;
-        // SAFETY: the interior is a node from the store.
+        self.literal_index(self.index_node_at(tape, offset)?)
+    }
+
+    /// `key` as an index when it is a non-negative literal.
+    fn literal_index(&self, key: DyadPtr) -> Option<usize> {
+        // SAFETY: an index is a node from the store.
         unsafe {
             if dyad::ty(key) != self.types.rational {
                 return None;
@@ -1715,6 +1757,13 @@ impl<'a> Parser<'a> {
                 }?;
                 // SAFETY: `slot` is the slot node just built.
                 let node = unsafe { self.narrowed_read(slot) };
+                tape.remove(-1);
+                tape.place(node);
+                return Ok(Constructed::Placed);
+            }
+            // SAFETY: `lhs` is a reduced dyad off the tape.
+            if let Some(node) = unsafe { self.known_array_element(lhs, left.binding(types), key) }?
+            {
                 tape.remove(-1);
                 tape.place(node);
                 return Ok(Constructed::Placed);
@@ -2145,10 +2194,22 @@ impl<'a> Parser<'a> {
         // SAFETY: `lhs` is a dyad off the tape, or the node a path reached.
         let node = unsafe { self.binding_read_each(lhs, from, nstart, nlen, dotted)? };
         let reached = self.reached_by(node, from);
+        // The `[k]` after the member was left a list, as after `.`'s member: an array the step
+        // gave is read by it.
+        let element = match self.index_node_at(tape, 2) {
+            // SAFETY: `node` is the dyad the step gave, and `key` a node from the store.
+            Some(key) => unsafe { self.known_array_element(node, std::ptr::null_mut(), key)? },
+            None => None,
+        };
+        if element.is_some() {
+            tape.remove(2);
+        }
         tape.remove(1);
         tape.remove(-1);
-        tape.place(node);
-        tape.at_mut(0).expect("placed above").reached = reached;
+        tape.place(element.unwrap_or(node));
+        if element.is_none() {
+            tape.at_mut(0).expect("placed above").reached = reached;
+        }
         Ok(Constructed::Placed)
     }
 
