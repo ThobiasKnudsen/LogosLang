@@ -7299,6 +7299,52 @@ fn a_colon_steps_one_edge_from_a_node_reached_by_path_on_both_tiers() {
     }
 }
 
+// ›A constructed node answers `:` from the path it was reached by‹ [[R320]]
+#[test]
+fn a_node_reached_by_path_answers_scope_start_and_end_from_the_path_on_both_tiers() {
+    let plus = "x := i32 5, b := x + 1";
+    let block = "b := ( k := i32 1, k + 2 )";
+    let lines = "b:start.rhs.dyads";
+    for (src, want) in [
+        (format!("{plus}, b:start.rhs:start == b:start"), "true"),
+        (format!("{plus}, b:start.rhs:end == b:start"), "true"),
+        (format!("{plus}, b:start.rhs:scope == b:scope"), "true"),
+        (format!("{plus}, b:start:scope == b:scope"), "true"),
+        (format!("{plus}, b:start.rhs.rhs:start:start == b:start"), "true"),
+        (format!("{plus}, b:start.rhs:type:start == b:start"), "true"),
+        // A name reached by path answers from its own binding.
+        (format!("{plus}, b:start.rhs.lhs:start == x:start"), "true"),
+        (format!("{plus}, a := b:start.rhs, a:start == b:start"), "false"),
+        // A line of a block is the item its nodes answer, the block its scope.
+        (format!("{block}, {lines}[1].rhs:start == {lines}[1]"), "true"),
+        (format!("{block}, {lines}[1].rhs:start == b:start"), "false"),
+        (format!("{block}, {lines}[0]:scope == {lines}[1]:scope"), "true"),
+        (format!("{block}, {lines}[1]:scope == b:scope"), "false"),
+        ("b := ( k := i32 1, k:start.rhs:scope == k:scope ), b".into(), "true"),
+        (
+            format!(
+                "f := fn () -> void ( {plus}, \
+                 print «{{b:start.rhs:start == b:start}} {{b:start.rhs:scope == b:scope}}» ), \
+                 f.compile(), f()"
+            ),
+            "true true",
+        ),
+        (
+            format!(
+                "f := fn () -> void ( {block}, \
+                 print «{{{lines}[1].rhs:start == {lines}[1]}} {{{lines}[1]:scope == b:scope}}» ), \
+                 f.compile(), f()"
+            ),
+            "true false",
+        ),
+        // A node no path reached: the scope open at the read, and no item yet.
+        ("x := i32 1, s := (x + x):scope, print «{s == x:scope} {(x + x):start}»".into(), "true 0"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: {stderr}");
+    }
+}
+
 #[test]
 fn a_dot_on_an_if_or_a_statement_reads_its_node_and_uses_no_value_on_both_tiers() {
     let two = "(if c (i32 1) else (i64 2))";

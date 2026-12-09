@@ -8,6 +8,30 @@ use super::*;
 use crate::dyad;
 use crate::start_graph::{Carry, In, Out};
 
+/// A node a path reached (›Reading a path runs nothing‹ [[R273]]), with the last scope item the
+/// path went through and that item's scope, which answer the node's `:start`, `:end` and `:scope`
+/// (›A constructed node answers `:` from the path it was reached by‹ [[R320]]); `item` and
+/// `scope` are null where the path went through no item, and every field is null where no path
+/// reached the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reached {
+    pub node: DyadPtr,
+    pub scope: DyadPtr,
+    pub item: DyadPtr,
+}
+
+impl Reached {
+    pub const NONE: Reached = Reached {
+        node: std::ptr::null_mut(),
+        scope: std::ptr::null_mut(),
+        item: std::ptr::null_mut(),
+    };
+
+    pub fn is_null(&self) -> bool {
+        self.node.is_null()
+    }
+}
+
 /// One cell of the tape: a dyad pointer (a binding, or a node: the built one, or for a fresh
 /// spelling an `unknown_name` holding it) plus the tape's own two facts, the flag and the
 /// lexed spelling (DESIGN ›The scope's constructor is the driver‹).
@@ -51,9 +75,8 @@ pub struct Cell {
     /// its line as a value too, as the stamp's new node of `type` is one, where `tape[k] = type X`
     /// hands back the type.
     pub as_value: bool,
-    /// The node a path reached, which the cell's value stands for (›Reading a path runs nothing‹
-    /// [[R273]]); null for a cell no path reached.
-    pub reached: DyadPtr,
+    /// The node a path reached, which the cell's value stands for.
+    pub reached: Reached,
     /// The node the cell's expression stands for where the pass ran it and the value it gave
     /// stands in its place; null where nothing ran. What a read of the expression as a path reads
     /// (›Reading a path runs nothing‹ [[R273]]).
@@ -61,14 +84,14 @@ pub struct Cell {
 }
 
 impl Cell {
-    const NO_FACTS: (DyadPtr, (DyadPtr, DyadPtr), DyadPtr, bool, bool, bool, DyadPtr) = (
+    const NO_FACTS: (DyadPtr, (DyadPtr, DyadPtr), DyadPtr, bool, bool, bool, Reached) = (
         std::ptr::null_mut(),
         (std::ptr::null_mut(), std::ptr::null_mut()),
         std::ptr::null_mut(),
         false,
         false,
         false,
-        std::ptr::null_mut(),
+        Reached::NONE,
     );
 
     fn facts_from(&mut self, from: &Cell) {
@@ -957,7 +980,8 @@ impl Carry for Cell {
         (path, target.0, target.1).carry(out);
         root.carry(out);
         (hole, type_value, as_value).carry(out);
-        (reached, ran).carry(out);
+        (reached.node, reached.scope, reached.item).carry(out);
+        ran.carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
@@ -971,7 +995,9 @@ impl Carry for Cell {
         let (path, t0, t1) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
         let root = DyadPtr::uncarry(inp);
         let (hole, type_value, as_value) = <(bool, bool, bool)>::uncarry(inp);
-        let (reached, ran) = <(DyadPtr, DyadPtr)>::uncarry(inp);
+        let (node, scope, item) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
+        let reached = Reached { node, scope, item };
+        let ran = DyadPtr::uncarry(inp);
         Cell {
             dyad,
             constructed,
