@@ -25307,3 +25307,50 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
     ]);
     assert_refused(&[("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`")]);
 }
+
+/// A body of one line gives the function its value as a body of many does (›A scope's value is
+/// what it evaluates to, and `return` is an optional early exit from the enclosing function‹
+/// [[R207]]), on both tiers: one that always leaves compiles whatever the result's type, and one
+/// that gives a value gives the same value compiled.
+#[test]
+fn a_one_line_body_gives_the_function_its_value_on_both_tiers() {
+    let tiers = |f: &str, read: &str| {
+        ["", "f.compile(), "].map(|compile| {
+            format!(
+                "r := type ( a := pub i64 ?, b := pub i64 ? ), error.bad := «bad», \
+                 f := {f}, {compile}{read}"
+            )
+        })
+    };
+    let aborted = (Some(1), String::new(), "<command line>: run error: x\n".to_string());
+    for out in [
+        "f64", "i64", "u64", "f32", "i32", "u8", "bool", "dyad", "type", "string", "r", "void",
+        "f64!", "i32!",
+    ] {
+        let read = if out.ends_with('!') { "e := f(), print «{e holds err}»" } else { "f()" };
+        for src in tiers(&format!("fn () -> {out} ( abort «x» )"), read) {
+            assert_eq!(run_line(&src), aborted, "{src}");
+        }
+    }
+    let raised = "e := f(), print «{e holds err} {e.err[0].message}»";
+    for (f, read, out) in [
+        ("fn () -> f64! ( error.bad «x» )", raised, "true x"),
+        ("fn () -> i32! ( error.bad «x» )", raised, "true x"),
+        ("fn () -> i64 ( 7 )", "print «{f()}»", "7"),
+        ("fn () -> u64 ( 7 )", "print «{f()}»", "7"),
+        ("fn () -> f64 ( 1.5 )", "print «{f()}»", "1.5"),
+        ("fn () -> f32 ( 2.5 )", "print «{f()}»", "2.5"),
+        ("fn () -> i8 ( -3 )", "print «{f()}»", "-3"),
+        ("fn () -> u8 ( 7 )", "print «{f()}»", "7"),
+        ("fn () -> u16 ( 300 )", "print «{f()}»", "300"),
+        ("fn (n := u8 ?) -> u8 ( n + 1 )", "print «{f(4)}»", "5"),
+        ("fn () -> bool ( 1 < 2 )", "print «{f()}»", "true"),
+        ("fn (n := i32 ?) -> bool ( n == 3 )", "print «{f(3)}»", "true"),
+        ("fn () -> string ( «hi» )", "print «{f()}»", "hi"),
+        ("fn () -> r ( r (1, 2) )", "v := f(), print «{v.a} {v.b}»", "1 2"),
+    ] {
+        for src in tiers(f, read) {
+            assert_prints(&[(&src, out)]);
+        }
+    }
+}

@@ -1179,7 +1179,7 @@ fn jit_matches_the_interpreter() {
     unsafe { scopes.declare(&mut trie, "a", a) }.unwrap();
 
     let root = {
-        let mut p = Parser::new("a = a + 1", &mut store, &mut trie, &core, scopes);
+        let mut p = Parser::new("( a = a + 1, a )", &mut store, &mut trie, &core, scopes);
         p.parse_expression().unwrap()
     };
 

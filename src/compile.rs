@@ -1943,7 +1943,9 @@ unsafe fn build_pass(
                 lines: Vec::new(),
                 targets: Vec::new(),
             };
-            lw.lower(root)?
+            lw.open_target();
+            lw.lower_given(root)?;
+            lw.close_target()
         };
         // The body's value widens back to the container, or is a record's address,
         // copied into the caller's slot; a `-> void` body ran for effect and returns unit.
