@@ -57,7 +57,8 @@ fn dyad(tag: usize) -> DyadPtr {
 
 /// A scope node of no type, minted in `store` and opened on `scopes` as a parse opens one.
 fn open(scopes: &mut ScopeStack, store: &mut Store) -> DyadPtr {
-    scopes.open_new(store, std::ptr::null_mut())
+    // SAFETY: these tests open only minted scopes and the root.
+    unsafe { scopes.open_new(store, std::ptr::null_mut()) }
 }
 
 fn dyad_cells(tags: &[usize]) -> Vec<Cell> {
@@ -245,7 +246,8 @@ fn an_import_of_each_carried_file_gives_the_section_the_start_read_it_into() {
             crate::identities::carried::section_of(&core, &text).expect("a carried file's text");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
-        scopes.open_new(&mut store, core.scope);
+        // SAFETY: the root scope is a scope node from the store.
+        unsafe { scopes.open_new(&mut store, core.scope) };
         let source = format!("import file «./{path}»");
         let mut p = Parser::new(&source, &mut store, &mut trie, &core, scopes);
         p.read_lines(LinesEnd::TextEnd).unwrap_or_else(|e| panic!("{path}: {e:?}"));
@@ -971,34 +973,37 @@ fn settle_patches_start_and_end_to_the_body_item() {
 }
 
 #[test]
-fn a_barrier_between_a_name_and_the_current_scope_is_detected() {
+fn a_fence_between_a_name_and_the_current_scope_is_detected() {
     let mut store = Store::new();
     let mut scopes = ScopeStack::new();
     let outer = open(&mut scopes, &mut store);
-    scopes.push_barrier();
-    let body = open(&mut scopes, &mut store);
+    let body = scopes.open_fenced(&mut store, std::ptr::null_mut());
     let inner = open(&mut scopes, &mut store);
-    let crosses = |scopes: &ScopeStack, s| unsafe { scopes.crosses_barrier(s) };
+    // SAFETY: every scope on the stack was minted above.
+    let crosses = |scopes: &ScopeStack, s| unsafe { scopes.crosses_fence(s) };
+    let fenced = |scopes: &ScopeStack| unsafe { scopes.in_fence() };
     assert!(crosses(&scopes, outer));
     assert!(!crosses(&scopes, body));
     assert!(!crosses(&scopes, inner));
+    assert!(fenced(&scopes));
     scopes.pop();
     scopes.pop();
-    scopes.pop_barrier();
     assert!(!crosses(&scopes, outer));
+    assert!(!fenced(&scopes));
 }
 
 #[test]
-fn truncating_past_a_body_drops_its_barrier() {
+fn truncating_past_a_body_ends_its_fence() {
     // Or every later top-level `move`/`free` is refused for the rest of the session.
     let mut store = Store::new();
     let mut scopes = ScopeStack::new();
     let outer = open(&mut scopes, &mut store);
-    scopes.push_barrier();
-    open(&mut scopes, &mut store);
-    assert!(unsafe { scopes.crosses_barrier(outer) });
+    scopes.open_fenced(&mut store, std::ptr::null_mut());
+    // SAFETY: every scope on the stack was minted above.
+    assert!(unsafe { scopes.crosses_fence(outer) });
     scopes.truncate(1);
-    assert!(!unsafe { scopes.crosses_barrier(outer) }, "the closed body's barrier is gone");
+    // SAFETY: as above.
+    assert!(!unsafe { scopes.crosses_fence(outer) }, "the closed body's fence is gone");
 }
 
 #[test]

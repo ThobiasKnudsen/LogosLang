@@ -971,7 +971,7 @@ impl<'a> Parser<'a> {
         leading: Option<DyadPtr>,
     ) -> Result<(DyadPtr, DyadPtr, Vec<DyadPtr>), ParseError> {
         self.expect_open()?;
-        let scope = self.open_scope();
+        let scope = self.open_fenced_scope();
 
         let mut fields = Vec::new();
         let mut bindings = Vec::new();
@@ -2472,7 +2472,7 @@ impl<'a> Parser<'a> {
         params: &[(Option<&str>, DyadPtr)],
         at: usize,
     ) -> Result<(DyadPtr, Vec<DyadPtr>), ParseError> {
-        let scope = self.open_scope();
+        let scope = self.open_fenced_scope();
         let mut fields = Vec::with_capacity(params.len());
         let mut bindings = Vec::with_capacity(params.len());
         let mut declared = Ok(());

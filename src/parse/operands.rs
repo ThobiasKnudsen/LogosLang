@@ -2000,11 +2000,12 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `scope` must be null or a scope node from the store.
     pub(super) unsafe fn ends_outer_name(&self, scope: DyadPtr, binding: DyadPtr) -> bool {
-        // SAFETY: the caller's contract.
-        if unsafe { self.cx.scopes.crosses_barrier(scope) } {
-            return true;
+        // SAFETY: the caller's contract; the parser opens only scope nodes from the store, and
+        // its hole is never the innermost.
+        unsafe {
+            self.cx.scopes.crosses_fence(scope)
+                || self.imports.is_file_name(self.types, binding) && self.cx.scopes.in_fence()
         }
-        self.imports.is_file_name(self.types, binding) && self.cx.scopes.in_barrier()
     }
 
     /// A value made once (`static`) runs at parse, where a name of the
@@ -2032,7 +2033,7 @@ impl<'a> Parser<'a> {
         self.note_frames_read(binding);
     }
 
-    /// For every open function whose barrier the binding's scope lies below,
+    /// For every open function whose parameter scope the binding's scope lies below,
     /// the read is of an outer name and the binding joins its `FN_OUTER` list
     /// once; a scope on no stack (a section's), and a file's name, lie below every function.
     fn note_frames_read(&mut self, binding: DyadPtr) {

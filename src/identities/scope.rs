@@ -3,7 +3,7 @@
 
 //! `scope`: the type of a scope node, the parser's membership marker and, for
 //! a block, the sequence node itself: `[exprs, op, parent, exit, held, flow, kept_as, as_line,
-//! depth]`, the parent link and the depth read off it set at [`mint`], the expressions (the
+//! depth, fence]`, the parent link and the numbers read off it set at [`mint`], the expressions (the
 //! `dyads` field) pushed as each line completes, the op set at [`fill`] when the block closes,
 //! and the exit, what the scope's end runs, and what its lines' ends free, set when it closes.
 //! DESIGN ›Meta-navigation walks the graph; the scope stack is the graph's own spine‹
@@ -63,7 +63,7 @@ unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunEr
 }
 
 /// The slots of a scope node's value, `[exprs, op, parent, exit, held, flow, kept_as, as_line,
-/// depth]`.
+/// depth, fence]`.
 const EXPRS: usize = 0;
 const OP: usize = 1;
 const PARENT: usize = 2;
@@ -86,17 +86,28 @@ const AS_LINE: usize = 7;
 /// plus one, 0 with no parent (›A scope node links only to its enclosing scope, spelled `back`‹
 /// [[R315]]).
 const DEPTH: usize = 8;
-pub(crate) const SLOTS: usize = DEPTH + 1;
+/// A word, never an address: the depth of the nearest scope at or around this one whose lines
+/// run again or later, a loop's or a function's, 0 where none does, since the outermost runs once.
+const FENCE: usize = 9;
+pub(crate) const SLOTS: usize = FENCE + 1;
 
 /// The block's membership key while it parses, and the sequence node once
 /// [`fill`] gives it its expressions; `parent` is null at the arche. A scope that
 /// holds names alone (the root, a type's member scope) is minted with no parent.
-/// `depth` is `parent`'s plus one, 0 with no parent.
-pub(crate) fn mint(store: &mut Store, scope_ty: DyadPtr, parent: DyadPtr, depth: usize) -> DyadPtr {
+/// `depth` is `parent`'s plus one, 0 with no parent; `fence` is `depth` for a scope whose lines
+/// run again or later, else `parent`'s, 0 with no parent.
+pub(crate) fn mint(
+    store: &mut Store,
+    scope_ty: DyadPtr,
+    parent: DyadPtr,
+    depth: usize,
+    fence: usize,
+) -> DyadPtr {
     let none = std::ptr::null_mut();
     let mut slots = [none; SLOTS];
     slots[PARENT] = parent;
     slots[DEPTH] = std::ptr::without_provenance_mut(depth);
+    slots[FENCE] = std::ptr::without_provenance_mut(fence);
     store.alloc_words(scope_ty, &slots)
 }
 
@@ -106,6 +117,15 @@ pub(crate) fn mint(store: &mut Store, scope_ty: DyadPtr, parent: DyadPtr, depth:
 /// `node` must be a scope node from the store.
 pub(crate) unsafe fn depth_of(node: DyadPtr) -> usize {
     (*(dyad::value(node) as *const DyadPtr).add(DEPTH)).addr()
+}
+
+/// The depth of the nearest scope at or around `node` whose lines run again or later, 0 where
+/// none does, set at [`mint`].
+///
+/// # Safety
+/// `node` must be a scope node from the store.
+pub(crate) unsafe fn fence_of(node: DyadPtr) -> usize {
+    (*(dyad::value(node) as *const DyadPtr).add(FENCE)).addr()
 }
 
 /// The record the block `node` is kept as a value of, when it is a `{ … }`'s; null otherwise.
@@ -284,7 +304,7 @@ pub(crate) unsafe fn with_exprs(
     let lines = array::build(store, types.array_, exprs);
     let mut words = [std::ptr::null_mut(); SLOTS];
     words[EXPRS] = lines;
-    for k in [OP, PARENT, EXIT, HELD, DEPTH] {
+    for k in [OP, PARENT, EXIT, HELD, DEPTH, FENCE] {
         words[k] = *slots.add(k);
     }
     store.alloc_words(dyad::ty(node), &words)

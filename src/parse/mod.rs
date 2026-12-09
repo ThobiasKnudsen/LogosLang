@@ -223,6 +223,8 @@ struct Context<'a> {
     dropping: usize,
     /// What the construct around the block about to open does with its value.
     next_block: bodies::BlockValue,
+    /// The block about to open runs again on each pass, a `while`'s condition or body.
+    next_fenced: bool,
     /// The construct around the block about to open starts its line, so the block's value is
     /// the line's, unless a reader to its right takes it.
     next_passes_out: bool,
@@ -303,6 +305,7 @@ impl<'a> Context<'a> {
             ended_log: Vec::new(),
             dropping: 0,
             next_block: bodies::BlockValue::Used,
+            next_fenced: false,
             next_passes_out: false,
             line_tape: std::ptr::null(),
             tail_values: None,

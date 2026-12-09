@@ -115,7 +115,8 @@ fn run_line(source: &str) -> ExitCode {
     scopes.push(engine.core.root_scope);
     // The command line is its own section: its declarations sit above the
     // root, out of an imported file's view.
-    scopes.open_new(&mut engine.store, engine.core.scope);
+    // SAFETY: the root scope is a scope node from the store.
+    unsafe { scopes.open_new(&mut engine.store, engine.core.scope) };
 
     let types = &engine.core;
     // The compiler rides along so `f.compile()` works in the one pass.
@@ -253,7 +254,8 @@ fn repl() -> ExitCode {
     let mut scopes = ScopeStack::new();
     scopes.push(engine.core.root_scope);
     // The session is its own section, like the command line.
-    scopes.open_new(&mut engine.store, engine.core.scope);
+    // SAFETY: the root scope is a scope node from the store.
+    unsafe { scopes.open_new(&mut engine.store, engine.core.scope) };
 
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();

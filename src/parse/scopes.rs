@@ -188,9 +188,6 @@ pub struct ScopeStack {
     /// marks back, so a typo never burns a name for the session.
     journal: Vec<Journal>,
     pending: Vec<Pending>,
-    /// Stack depths where a body that runs again or later begins; `move`/`free`
-    /// of a name declared below one is refused (DESIGN ›Memory and concurrency‹).
-    barriers: Vec<usize>,
     /// Per open scope, the uses inside it of each spelling read further out: stand-in for #356.
     read_outward: HashMap<DyadPtr, HashMap<String, OutwardRead>>,
     /// The declarations this parse is building the values of, innermost last; each binding says
@@ -221,7 +218,6 @@ impl ScopeStack {
             open: Vec::new(),
             journal: Vec::new(),
             pending: Vec::new(),
-            barriers: Vec::new(),
             read_outward: HashMap::new(),
             building: Vec::new(),
         }
@@ -290,10 +286,28 @@ impl ScopeStack {
     /// Mints a scope inside the innermost open one, or an outermost one on an empty stack, and
     /// opens it: its parent link is that scope, so a walk up from a body constructed inside it
     /// reaches the root.
-    pub fn open_new(&mut self, store: &mut Store, scope_ty: DyadPtr) -> DyadPtr {
+    ///
+    /// # Safety
+    /// The innermost open scope, if any, must be a scope node from the store.
+    pub unsafe fn open_new(&mut self, store: &mut Store, scope_ty: DyadPtr) -> DyadPtr {
+        // SAFETY: the caller's contract.
+        let fence = unsafe { self.fence() };
+        self.open_minted(store, scope_ty, fence)
+    }
+
+    /// As [`Self::open_new`], for a scope whose lines run again or later, a loop's or a
+    /// function's: its fence is its own depth, so a `move` or `free` inside it of a name from
+    /// further out is refused ([`Self::crosses_fence`]).
+    pub fn open_fenced(&mut self, store: &mut Store, scope_ty: DyadPtr) -> DyadPtr {
+        debug_assert!(!self.open.is_empty(), "the outermost scope runs once");
+        self.open_minted(store, scope_ty, self.open.len())
+    }
+
+    fn open_minted(&mut self, store: &mut Store, scope_ty: DyadPtr, fence: usize) -> DyadPtr {
         let parent = self.current().unwrap_or(std::ptr::null_mut());
         debug_assert!(!parent.is_null() || self.open.is_empty(), "a scope opens on a hole");
-        let scope = crate::identities::scope::mint(store, scope_ty, parent, self.open.len());
+        let depth = self.open.len();
+        let scope = crate::identities::scope::mint(store, scope_ty, parent, depth, fence);
         self.push(scope);
         scope
     }
@@ -308,31 +322,35 @@ impl ScopeStack {
         Some(s)
     }
 
-    /// A body that runs again or later begins with the next scope pushed.
-    pub fn push_barrier(&mut self) {
-        self.barriers.push(self.open.len());
-    }
-
-    pub fn pop_barrier(&mut self) {
-        self.barriers.pop();
-    }
-
-    /// A barrier began after `scope` was pushed, so `move`/`free` of a name
-    /// from it is refused here.
+    /// The innermost open scope's fence, 0 on an empty stack.
     ///
     /// # Safety
-    /// As [`Self::position`].
-    pub unsafe fn crosses_barrier(&self, scope: DyadPtr) -> bool {
-        // SAFETY: the caller's contract.
-        let Some(idx) = (unsafe { self.position(scope) }) else {
-            return false;
-        };
-        self.barriers.iter().any(|&b| b > idx)
+    /// The innermost open scope, if any, must be a scope node from the store.
+    unsafe fn fence(&self) -> usize {
+        self.current().map_or(0, |s| {
+            debug_assert!(!s.is_null(), "a hole is never the innermost scope");
+            // SAFETY: the caller's contract.
+            unsafe { crate::identities::scope::fence_of(s) }
+        })
     }
 
-    /// Whether a body that runs again or later encloses the position.
-    pub fn in_barrier(&self) -> bool {
-        !self.barriers.is_empty()
+    /// Whether `scope` is open further out than the nearest scope around here whose lines run
+    /// again or later, so a `move` or `free` here of a name it holds is refused.
+    ///
+    /// # Safety
+    /// As [`Self::position`], and as [`Self::open_new`].
+    pub unsafe fn crosses_fence(&self, scope: DyadPtr) -> bool {
+        // SAFETY: the caller's contract.
+        unsafe { self.position(scope).is_some_and(|depth| depth < self.fence()) }
+    }
+
+    /// Whether a scope around here runs again or later.
+    ///
+    /// # Safety
+    /// As [`Self::open_new`].
+    pub unsafe fn in_fence(&self) -> bool {
+        // SAFETY: the caller's contract.
+        unsafe { self.fence() > 0 }
     }
 
     /// Where `scope` stands in `open`, its depth, when it is open.
@@ -384,15 +402,11 @@ impl ScopeStack {
         self.open.len()
     }
 
-    /// The REPL's recovery after an error skipped the balancing pops. The
-    /// barriers of the bodies closed this way go too, or they would refuse
-    /// `move`/`free` for the rest of the session.
+    /// The REPL's recovery after an error skipped the balancing pops.
     pub fn truncate(&mut self, depth: usize) {
         while self.open.len() > depth {
             self.pop();
         }
-        // A barrier lives exactly while the body scope it was pushed for is open.
-        self.barriers.retain(|&b| b < depth);
     }
 
     /// A kept line: the undo log goes, and an endpoint still pending is

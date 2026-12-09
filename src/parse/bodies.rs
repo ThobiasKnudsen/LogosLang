@@ -17,7 +17,7 @@ pub(super) struct OpenFn {
     pub(super) frame: DyadPtr,
     /// Bytes claimed so far by parameters and frame-relative locals.
     pub(super) size: usize,
-    /// The scope depth the function's barrier begins at: a name declared
+    /// The depth of the function's parameter scope, its fence: a name declared
     /// below it is from outside the function.
     pub(super) below: usize,
     /// The bindings of the outer names the body has read so far, first-read
@@ -1216,7 +1216,7 @@ impl<'a> Parser<'a> {
         let run_body = self.cx.run_fields.as_ref().is_some_and(|r| r.2 == node);
         // A call frame is an instance of its function, so a parameter resolves
         // to a frame slot as a local does (DESIGN ›Resolution is one rule‹). The
-        // barrier begins at the current depth, so a lesser depth is outside the function.
+        // parameter scope opens at the current depth, so a lesser depth is outside the function.
         self.cx.frames.push(OpenFn {
             frame: node,
             size: 0,
@@ -1250,9 +1250,8 @@ impl<'a> Parser<'a> {
         // off inside.
         // SAFETY: `input` is the record just built; its record stores its scope.
         let scope = unsafe { crate::identities::meta::record_scope_of(input) };
-        // Names declared outside the body may not be moved or freed inside;
-        // the parameters, in the scope pushed next, may (DESIGN ›A function's surface‹).
-        self.cx.scopes.push_barrier();
+        // Names declared outside the body may not be moved or freed inside; the parameters, in
+        // this scope, whose fence is its own depth, may (DESIGN ›A function's surface‹).
         self.cx.scopes.push(scope);
         self.cx.runtime_depth += 1;
         // The body's value lands in the type the result's relations mark; the node keeps them for
@@ -1269,7 +1268,6 @@ impl<'a> Parser<'a> {
         let body = self.body_as(value);
         self.cx.runtime_depth -= 1;
         self.cx.scopes.pop();
-        self.cx.scopes.pop_barrier();
         let OpenFn {
             size: frame_size,
             outer,
@@ -2074,12 +2072,7 @@ impl<'a> Parser<'a> {
     /// evaluates to, and `return` is an optional early exit from the enclosing function‹
     /// [[R207]]); a `return` in it leaves the enclosing function.
     pub fn parse_while(&mut self, while_id: DyadPtr, alone: bool) -> Result<DyadPtr, ParseError> {
-        // The condition runs every pass too, so a name declared outside may not be moved or
-        // freed in it either.
-        self.cx.scopes.push_barrier();
-        let body = self.parse_while_parts(alone);
-        self.cx.scopes.pop_barrier();
-        let (cond, body) = body?;
+        let (cond, body) = self.parse_while_parts(alone)?;
         Ok(self.rt.store.alloc_words(while_id, &[cond, body, self.types.ops.while_]))
     }
 
@@ -2095,7 +2088,11 @@ impl<'a> Parser<'a> {
             let made = self.cx.open.last().map(|o| o.made.clone());
             let was = std::mem::replace(&mut self.cx.each_pass, true);
             let was_read = std::mem::replace(&mut self.cx.each_pass_read, false);
+            // The condition runs every pass as the body does, so a name declared outside may not
+            // be moved or freed in it either.
+            self.cx.next_fenced = true;
             let cond = self.parse_condition();
+            self.cx.next_fenced = false;
             self.cx.each_pass = was;
             let read = std::mem::replace(&mut self.cx.each_pass_read, was_read);
             let cond = cond?;
@@ -2114,7 +2111,9 @@ impl<'a> Parser<'a> {
         };
         // A repeated body: parse-time rebinding is off inside.
         self.cx.runtime_depth += 1;
+        self.cx.next_fenced = true;
         let body = self.loop_body(alone, repeats);
+        self.cx.next_fenced = false;
         self.cx.runtime_depth -= 1;
         Ok((cond, body?))
     }
@@ -2203,9 +2202,8 @@ impl<'a> Parser<'a> {
         // SAFETY: `logos` is a numtype node from resolve_loop_parts.
         let width = unsafe { crate::identities::numtype::of_type_node(logos) }.bytes();
         // A repeated body: a name declared outside may not be moved or freed
-        // inside; the loop variable, declared in the scope pushed next, is inside.
-        self.cx.scopes.push_barrier();
-        self.cx.scopes.open_new(self.rt.store, types.scope);
+        // inside; the loop variable, declared in the scope opened next, is inside.
+        self.open_fenced_scope();
         // Parse-time rebinding is off inside a repeated body, the counter's name included.
         self.cx.runtime_depth += 1;
         // A named counter is a name of the enclosing frame; a nameless one is the run's own.
@@ -2226,7 +2224,6 @@ impl<'a> Parser<'a> {
         };
         self.cx.runtime_depth -= 1;
         self.cx.scopes.pop();
-        self.cx.scopes.pop_barrier();
         let body = body?;
 
         let ops = [var, start, end, step, body, types.ops.for_];
@@ -2485,7 +2482,15 @@ impl<'a> Parser<'a> {
     /// and push it; the link is set before anything inside is parsed, so a
     /// constructor running inside walks up over settled structure.
     pub(super) fn open_scope(&mut self) -> DyadPtr {
-        self.cx.scopes.open_new(self.rt.store, self.types.scope)
+        // SAFETY: the parser opens only scope nodes from the store, and its hole is never the
+        // innermost.
+        unsafe { self.cx.scopes.open_new(self.rt.store, self.types.scope) }
+    }
+
+    /// As [`Self::open_scope`], for a scope whose lines run again or later: a function's
+    /// parameter scope, which its body reopens, or a loop's.
+    pub(super) fn open_fenced_scope(&mut self) -> DyadPtr {
+        self.cx.scopes.open_fenced(self.rt.store, self.types.scope)
     }
 
     /// One expression is returned as itself; several become a sequence node
@@ -2876,7 +2881,11 @@ impl<'a> Parser<'a> {
     ) -> Result<(DyadPtr, Cell), ParseError> {
         self.check_stack()?;
         let value = std::mem::take(&mut self.cx.next_block);
-        let scope = self.open_scope();
+        let scope = if std::mem::take(&mut self.cx.next_fenced) {
+            self.open_fenced_scope()
+        } else {
+            self.open_scope()
+        };
         let narrowed = self.cx.narrow_next.take().into_iter().collect();
         let gives_none = match (value, lines) {
             (_, Lines::Kept) => Some(ParseError::KeptScopeGives),

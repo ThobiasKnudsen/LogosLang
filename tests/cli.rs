@@ -10210,6 +10210,24 @@ fn an_imported_name_one_importer_ended_is_dead_for_every_importer() {
 }
 
 #[test]
+fn a_type_body_in_a_loop_or_fn_body_may_not_move_a_name_from_outside_it() {
+    // The type is built again on each pass or call, so the next would find the name dead.
+    for src in [
+        "s := string «a», for i in 0..2 ( m := type ( k := static pub string ( move s ) ), print «{m.k}» )",
+        "s := string «a», f := fn () -> void ( m := type ( k := static pub string ( move s ) ) ), f()",
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("declared outside this loop or function body"), "{src}: {stderr}");
+    }
+    // A name the loop body declares is new on each pass.
+    assert_eq!(
+        line("for i in 0..2 ( s := string «a», m := type ( k := static pub string ( move s ) ), print «{m.k}» )"),
+        "a\na"
+    );
+}
+
+#[test]
 fn an_imported_pub_spelling_is_keyed_and_ranked_as_the_file_declared_it() {
     let lib = "import file «./tests/fixtures/pub_spellings.logos»";
     assert_eq!(line(&format!("{lib}, (5k).type == type")), "true");

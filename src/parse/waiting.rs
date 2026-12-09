@@ -92,6 +92,7 @@ struct Flags {
     member_fn_depth: Option<usize>,
     next_passes_out: bool,
     next_block: super::bodies::BlockValue,
+    next_fenced: bool,
     narrow_next: Option<(CellKey, DyadPtr)>,
     last_write: super::LastWrite,
     held: DyadPtr,
@@ -561,6 +562,7 @@ impl<'a> Parser<'a> {
                 member_fn_depth: cx.member_fn_depth,
                 next_passes_out: cx.next_passes_out,
                 next_block: cx.next_block,
+                next_fenced: cx.next_fenced,
                 narrow_next: cx.narrow_next,
                 last_write: cx.last_write,
                 held: cx.held,
@@ -626,6 +628,7 @@ impl<'a> Parser<'a> {
         cx.member_fn_depth = f.member_fn_depth;
         cx.next_passes_out = f.next_passes_out;
         cx.next_block = f.next_block;
+        cx.next_fenced = f.next_fenced;
         cx.narrow_next = f.narrow_next;
         cx.last_write = f.last_write;
         cx.held = f.held;
