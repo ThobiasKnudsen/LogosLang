@@ -1967,10 +1967,11 @@ impl<'a> Parser<'a> {
         let was = self.cx.else_ends.replace(self.cx.open.len() + 1);
         let body = self.parse_sequence();
         self.cx.else_ends = was;
+        let body = body?;
         if self.cx.pos == start {
             return Err(ParseError::Empty);
         }
-        body
+        Ok(body)
     }
 
     /// An untaken branch: a bracket is dropped unlexed; a bare one is parsed
