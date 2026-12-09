@@ -62,13 +62,12 @@ pub struct OpLeaves {
     pub(crate) free_: DyadPtr,
     /// A `free` over a name that holds its value: the teardown its scope's end would run.
     pub(crate) held_free_: DyadPtr,
-    /// A `free` over a cell or field holding a node: the node's instances' `free` run on it.
+    /// A `free` over a cell or field holding a node or a record's address: the slot emptied, then
+    /// the end of what it held.
     pub(crate) instance_free_: DyadPtr,
     /// A `free` over an owning field: the block the field holds, freed.
     pub(crate) field_free_: DyadPtr,
-    /// A `free` over a value no name holds: it runs, then its type's `free` over the node.
-    pub(crate) value_free_: DyadPtr,
-    /// A `free` over a value no name holds that owns a block: it runs, the block is freed.
+    /// A `free` over a value no name holds: it runs, then it ends as the line's end would end it.
     pub(crate) value_release_: DyadPtr,
     /// A no-op; a scope's end runs the inner.
     pub(crate) defer_: DyadPtr,
@@ -406,7 +405,6 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> OpLeaves {
         held_free_: std::ptr::null_mut(),
         instance_free_: std::ptr::null_mut(),
         field_free_: std::ptr::null_mut(),
-        value_free_: std::ptr::null_mut(),
         value_release_: std::ptr::null_mut(),
         teardown_: std::ptr::null_mut(),
         move_: std::ptr::null_mut(),
