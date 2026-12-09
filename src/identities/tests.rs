@@ -6514,3 +6514,56 @@ fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs(
     let stop = "held line:13:25: error: this is not an assignable place";
     assert!(refused.contains(stop), "{refused}");
 }
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// a bracket is paired with its closer once, so the brackets nested in a held one are not walked
+/// again each time a bracket around them is read.
+#[test]
+fn a_bracket_nested_in_held_ones_is_paired_once() {
+    type Program = fn(usize) -> String;
+    let nests: [(&str, Program); 4] = [
+        ("type", |n| {
+            let s = (0..n).fold("b := pub mut i32 ?".to_owned(), |s, _| {
+                format!("k := pub static type ( {s} )")
+            });
+            format!("x := type ( {s} ), 1")
+        }),
+        ("union", |n| {
+            let s = (0..n).fold("a := mut i32".to_owned(), |s, _| {
+                format!("a := mut union ( {s}, b := mut f64 )")
+            });
+            format!("x := type union ( {s}, b := mut f64 ), v := mut x ?, v.b = 1.5, 1")
+        }),
+        ("plain", |n| format!("x := {}i32 1{}, x", "( ".repeat(n), " )".repeat(n))),
+        ("fn", |n| {
+            let s = (1..=n)
+                .rev()
+                .fold("1".to_owned(), |s, k| format!("g{k} := fn () -> i32 ( {s} ), g{k}()"));
+            format!("g0 := fn () -> i32 ( {s} ), g0()")
+        }),
+    ];
+    on_work_stack(move || {
+        let steps = || crate::parse::PAIRING_STEPS.with(|n| n.get());
+        // The start files' brackets add the same steps at every depth, so the depths' difference is
+        // what the nest walked.
+        let grown: Vec<(&str, usize, usize)> = nests
+            .into_iter()
+            .map(|(nest, program)| {
+                let [shallow, deep] = [50, 400].map(|n| {
+                    let src = program(n);
+                    let before = steps();
+                    assert_eq!(run_in_pass(&src), 1, "{nest} {n}");
+                    (src.len(), steps() - before)
+                });
+                (nest, deep.0 - shallow.0, deep.1 - shallow.1)
+            })
+            .collect();
+        assert!(
+            grown.iter().all(|&(_, bytes, steps)| steps <= bytes),
+            "(nest, bytes added, steps added): {grown:?}"
+        );
+        let fns = nests[3].1(400);
+        let compiled = format!("{}, g0.compile(), g0()", fns.trim_end_matches(", g0()"));
+        assert_eq!(run_in_pass(&compiled), 1);
+    });
+}

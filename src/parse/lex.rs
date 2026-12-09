@@ -20,6 +20,12 @@ pub struct Extent {
 
 pub type ExtentFn = fn(&str) -> Result<Extent, ResolveError>;
 
+#[cfg(test)]
+thread_local! {
+    /// How many tokens [`Parser::skip_bracket`] stepped over on this thread.
+    pub(crate) static PAIRING_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The one door every lexer takes to the token at the start of `text`: the selection
 /// rule's winner, its extent the trie's match unless its record says it reads its own
 /// (DESIGN ›Unknown spellings are two pattern identities‹), with the scopes such a token
@@ -868,23 +874,36 @@ impl<'a> Parser<'a> {
     /// by nothing: token by token through the one door, a quote or a `#` comment being one
     /// token and an inner bracket read the same way. Gives where the closer stood.
     pub(super) fn skip_bracket(&mut self, opener: DyadPtr) -> Result<usize, ParseError> {
+        let from = self.cx.pos;
+        // A cut source, a quote's interior, may end before a closer found in the whole text.
+        if let Some(&(closer, end)) = self.cx.pairs.get(&(from, opener)) {
+            if end <= self.cx.source.len() {
+                self.cx.pos = end;
+                return Ok(closer);
+            }
+        }
         self.check_stack()?;
-        loop {
+        let closer = loop {
             self.skip_whitespace();
             let at = self.cx.pos;
             if at >= self.cx.source.len() {
                 return Err(ParseError::UnclosedBracket);
             }
             let r = self.token_at(at, true)?;
+            #[cfg(test)]
+            PAIRING_STEPS.with(|n| n.set(n.get() + 1));
             let id = r.identity;
             if self.is_closer(id) {
-                return self.take_closer(opener).map(|()| at);
+                self.take_closer(opener)?;
+                break at;
             }
             self.cx.pos += r.matched;
             if self.closer_of(id).is_some() {
                 self.skip_bracket(id)?;
             }
-        }
+        };
+        self.cx.pairs.insert((from, opener), (closer, self.cx.pos));
+        Ok(closer)
     }
 
     /// After a `( … )` held unbuilt, the `-> T ( … )` that continues it, read past and built by
