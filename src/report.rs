@@ -194,6 +194,11 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::NonBoolOperands => "these operands must be bools".into(),
         ParseError::TypeMismatch => {
             "these types do not match: a value converts only into a type known to hold every value \
+             of it"
+                .into()
+        }
+        ParseError::NumberMayLose => {
+            "these types do not match: a value converts only into a type known to hold every value \
              of it; a number that may lose part of itself converts into a number type with `lossy`, \
              as `i32 lossy (x)`"
                 .into()

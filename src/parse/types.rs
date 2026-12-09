@@ -1421,15 +1421,17 @@ impl<'a> Parser<'a> {
                 if !Self::slot_gates(types, &unsafe { crate::identities::gate::words_of(gates) }) {
                     return Err(self.fail_at(start, ParseError::SlotNotWhole(kind)));
                 }
-                if kind == SlotKind::ParseRank {
-                    // The member holds the node the type's rank is read from.
+                // The member holds the node the type's rank or side is read from.
+                let value = if kind == SlotKind::ParseRank {
                     let (value, rank) = self.rank_value(value)?;
                     self.cx.definitions.last_mut().expect("read above").parse_rank = rank;
-                    settled = settled.landed(value);
+                    value
                 } else {
-                    let assoc = self.direction_value(value)?;
+                    let (value, assoc) = self.direction_value(value)?;
                     self.cx.definitions.last_mut().expect("read above").assoc = assoc;
-                }
+                    value
+                };
+                settled = settled.landed(value);
                 self.static_member(name, binding, settled, start)
             }
             SlotKind::Parse | SlotKind::Run | SlotKind::Free => {
@@ -1519,10 +1521,12 @@ impl<'a> Parser<'a> {
         taken
     }
 
-    /// The side the `direction` value `value` holds, read as the value runs, so a name or a member
-    /// that holds `right` gives it too (›Associativity's values are `left` and `right`, the values
-    /// of the type `direction`‹ [[R216]]).
-    fn direction_value(&mut self, value: DyadPtr) -> Result<Assoc, ParseError> {
+    /// The side the `direction` value `value` holds, read as the value runs, once, so a name or a
+    /// member that holds `right` gives it too (›Associativity's values are `left` and `right`, the
+    /// values of the type `direction`‹ [[R216]]), with that side's own value, which stands in
+    /// `value`'s place (›The pass runs only as far as it must, in order, and never twice‹
+    /// [[R288]]).
+    fn direction_value(&mut self, value: DyadPtr) -> Result<(DyadPtr, Assoc), ParseError> {
         let types = self.types;
         // SAFETY: `value` is a reduced dyad from the store.
         if unsafe { crate::identities::read::output_type(types, value) } != types.direction {
@@ -1532,8 +1536,11 @@ impl<'a> Parser<'a> {
         // SAFETY: as above.
         let bits = unsafe { self.run_on_pass(value) }.map_err(|_| ParseError::BadAssociativity)?;
         // SAFETY: `left` and `right` are the shared values of `direction`.
-        unsafe { crate::identities::direction::side(types, bits) }
-            .ok_or(ParseError::BadAssociativity)
+        match unsafe { crate::identities::direction::side(types, bits) } {
+            Some(Assoc::Left) => Ok((types.left_, Assoc::Left)),
+            Some(Assoc::Right) => Ok((types.right_, Assoc::Right)),
+            None => Err(ParseError::BadAssociativity),
+        }
     }
 
     /// `lex_rank = …`, read from its name: the rank of the name the type body is the value of,
@@ -2365,24 +2372,25 @@ impl<'a> Parser<'a> {
     }
 
     /// A rank is one `f64` (›`parse_rank` is one `f64` on one shared axis, and may be relative‹
-    /// [[R171]]): `value` landed in `f64` as in any `f64` place, and the number it gives, a
-    /// constant read without running, an expression run now, after everything parsed before it
-    /// (a rank may read a variable). One that cannot run now is `NonComptimeRank`.
+    /// [[R171]]): `value` landed in `f64` as in any `f64` place, and the number it gives. A
+    /// constant gives it without running. An expression runs now, once, after everything parsed
+    /// before it (a rank may read a variable), and a node holding the number stands in its place
+    /// (›The pass runs only as far as it must, in order, and never twice‹ [[R288]]); one that
+    /// cannot run now is `NonComptimeRank`.
     fn rank_value(&mut self, value: DyadPtr) -> Result<(DyadPtr, f64), ParseError> {
         let types = self.types;
         let f64_ = types.numtypes[crate::identities::NumType::F64 as usize];
         // SAFETY: `value` is a reduced dyad from the store, `f64_` a number type node.
         let value = unsafe { crate::identities::land(self.rt.store, types, value, f64_) }?;
         // SAFETY: as above, `value` now landed.
-        let bits = match unsafe { crate::identities::tape::constant_value(types, value, f64_) } {
-            Ok(bits) => bits,
-            Err(_) => {
-                self.drain()?;
-                // SAFETY: `value` is a reduced dyad from the store.
-                unsafe { self.run_on_pass(value) }.map_err(|_| ParseError::NonComptimeRank)?
-            }
-        };
-        Ok((value, f64::from_bits(bits as u64)))
+        if let Ok(bits) = unsafe { crate::identities::tape::constant_value(types, value, f64_) } {
+            return Ok((value, f64::from_bits(bits as u64)));
+        }
+        self.drain()?;
+        // SAFETY: `value` is a reduced dyad from the store.
+        let bits = unsafe { self.run_on_pass(value) }.map_err(|_| ParseError::NonComptimeRank)?;
+        let stood = self.rt.store.alloc_blob(f64_, &bits.to_ne_bytes());
+        Ok((stood, f64::from_bits(bits as u64)))
     }
 
     /// The body of a `parse`, `run` or `free` slot at the cursor, after its signature: `parse`

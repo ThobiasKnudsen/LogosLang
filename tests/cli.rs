@@ -4788,6 +4788,50 @@ fn a_rank_is_one_f64_whatever_its_line_writes() {
             "1:58: error: this literal has no exact value",
         ),
         ("r := type (lex_rank = u64 3), 1", "1:28: error: these types do not match"),
+        // Only a number is told of `lossy`.
+        ("t := type ( x := pub i32 ?, parse_rank := static pub u64 60 ), 1", "with `lossy`"),
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub «a» ), 1",
+            "1:58: error: these types do not match: a value converts only into a type known to \
+             hold every value of it\n",
+        ),
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub true ), 1",
+            "1:59: error: these types do not match: a value converts only into a type known to \
+             hold every value of it\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_rank_or_side_that_runs_runs_once() {
+    assert_prints(&[
+        (
+            "g := fn () -> f64 ( print «ran», 60 ), \
+             t := type ( x := pub i32 ?, parse_rank := static pub (g()) ), \
+             print «{t.parse_rank}»",
+            "ran\n60.0",
+        ),
+        (
+            "c := mut f64 60, g := fn () -> f64 ( c = c + 10, c ), \
+             t := type ( x := pub i32 ?, parse_rank := static pub (g()) ), \
+             print «{t.parse_rank} {c}»",
+            "70.0 70.0",
+        ),
+        (
+            "h := fn () -> direction ( print «side», right ), \
+             t := type ( x := pub i32 ?, associativity := static pub (h()) ), \
+             print «made»",
+            "side\nmade",
+        ),
+        (
+            "g := fn () -> f64 ( print «ran», 60 ), \
+             f := fn () -> f64 ( \
+                 t := type ( x := pub i32 ?, parse_rank := static pub (g()) ), \
+                 t.parse_rank \
+             ), print «{f()}»",
+            "ran\n60.0",
+        ),
     ]);
 }
 

@@ -2190,7 +2190,7 @@ fn every_arm_of_an_if_whose_value_is_used_gives_one_type() {
         ("x := if c (i32 1) else (i64 2)", ParseError::ArmsDiffer),
         ("x := if c (i32 1) else (0)", ParseError::ArmsDiffer),
         ("x := (if c (i32 1) else (i64 2)) + 1", ParseError::ArmsDiffer),
-        ("x := i32 (if c (i32 1) else (i64 2))", ParseError::TypeMismatch),
+        ("x := i32 (if c (i32 1) else (i64 2))", ParseError::NumberMayLose),
         ("x := if c (i32 1) else if c (i32 2) else (i64 3)", ParseError::ArmsDiffer),
         ("x := if c (i32 1) else if c (2) else (3)", ParseError::ArmsDiffer),
         ("x := if c (return 1) else (i32 2)", ParseError::ArmGivesNothing),
@@ -2518,7 +2518,7 @@ fn for_loop_endpoints_resolve_a_common_type() {
         &core,
         s,
     );
-    assert_eq!(p.parse_expression(), Err(ParseError::TypeMismatch));
+    assert_eq!(p.parse_expression(), Err(ParseError::NumberMayLose));
     diff_typed_call(
         "fn (a := i32 ?, b := i64 ?) -> i64 ( s := mut i64 0, for i in a..b ( s = s + i ), s )",
         "f(1, 4)",
@@ -4220,7 +4220,7 @@ fn an_argument_must_be_the_parameters_logos() {
     assert_eq!(parse_err_after(defs, "f(i32)"), ParseError::TypeMismatch);
     assert_eq!(parse_err_after(defs, "f(g)"), ParseError::TypeMismatch);
     assert_eq!(parse_err_after(defs, "f(«s»)"), ParseError::TypeMismatch);
-    assert_eq!(parse_err_after(defs, "f(x)"), ParseError::TypeMismatch);
+    assert_eq!(parse_err_after(defs, "f(x)"), ParseError::NumberMayLose);
 
     assert_eq!(run_script("f := fn (a := i32 ?) -> i32 ( a ), f(7)"), 7);
     assert_eq!(run_script("f := fn (a := i32 ?) -> i32 ( a ), f(3 + 4)"), 7);
@@ -5116,7 +5116,7 @@ fn parse_err_after(defs: &[&str], src: &str) -> ParseError {
 #[test]
 fn assignment_converts_only_into_a_type_that_holds_the_value() {
     let defs = &["a := mut i64 1", "b := mut i32 2"];
-    assert_eq!(parse_err_after(defs, "b = a"), ParseError::TypeMismatch);
+    assert_eq!(parse_err_after(defs, "b = a"), ParseError::NumberMayLose);
     assert_eq!(run_script("a := mut i64 1, b := mut i32 -2, a = b, a"), -2);
 }
 
@@ -5126,7 +5126,7 @@ fn assignment_rejects_pointer_type_mismatches() {
     assert_eq!(parse_err_after(defs, "p = &y"), ParseError::TypeMismatch);
     assert_eq!(parse_err_after(defs, "p = b"), ParseError::TypeMismatch);
     assert_eq!(parse_err_after(defs, "b = p"), ParseError::TypeMismatch);
-    assert_eq!(parse_err_after(defs, "p@ = y"), ParseError::TypeMismatch);
+    assert_eq!(parse_err_after(defs, "p@ = y"), ParseError::NumberMayLose);
 }
 
 /// ›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a
@@ -5507,9 +5507,10 @@ fn lossy_rounds_a_fraction_once_to_the_nearest_float_on_both_tiers() {
 
 #[test]
 fn a_written_conversion_is_checked_as_an_unwritten_one() {
-    for src in ["i32 (i64 4)", "i32 (f64 2.5)", "f32 (i32 1)", "i64 (f64 2.0)", "i32 (true)"] {
-        assert_eq!(parse_err(src), ParseError::TypeMismatch, "{src}");
+    for src in ["i32 (i64 4)", "i32 (f64 2.5)", "f32 (i32 1)", "i64 (f64 2.0)"] {
+        assert_eq!(parse_err(src), ParseError::NumberMayLose, "{src}");
     }
+    assert_eq!(parse_err("i32 (true)"), ParseError::TypeMismatch);
     for src in ["i32 (2.5)", "f64 0.1", "f64 (1/3)", "f32 16777217", "u8 (300)"] {
         assert_eq!(parse_err(src), ParseError::UncomputableLiteral, "{src}");
     }
@@ -5530,7 +5531,7 @@ fn lossy_gates_a_value_once_and_converts_only_numbers() {
     assert_eq!(script_parse_err("i32 lossy (1, 2)"), ParseError::LineAfterValue);
     assert_eq!(script_parse_err("x := lossy (1, 2), 0"), ParseError::LineAfterValue);
     let copied = "y := lossy (f64 2.5), z := y, i32 z";
-    assert_eq!(script_parse_err(copied), ParseError::TypeMismatch);
+    assert_eq!(script_parse_err(copied), ParseError::NumberMayLose);
 }
 
 #[test]
@@ -5549,7 +5550,7 @@ fn number_types_take_the_value_to_their_right_rightmost_first_on_both_tiers() {
     assert_eq!(run_script("i32 lossy rational_number 5"), 5);
     assert_eq!(run_script("i32 lossy rational_number rational_number 5"), 5);
     for src in ["i32 i64 5", "i32 f64 2.5", "f64 rational_number 5"] {
-        assert_eq!(script_parse_err(src), ParseError::TypeMismatch, "{src}");
+        assert_eq!(script_parse_err(src), ParseError::NumberMayLose, "{src}");
     }
 }
 
@@ -5585,14 +5586,10 @@ fn a_number_type_takes_the_name_to_its_right() {
     assert_eq!(run_script("m := i32 3, y := mut i32 0, y = i32 m, y"), 3);
     assert_eq!(run_script("r := 3, i32 r"), 3);
     assert_eq!(run_script("r := rational_number 1/3, i32 lossy r"), 0);
-    for src in [
-        "m := i64 3, i32 m",
-        "m := f64 3, i32 m",
-        "m := i32 3, rational_number m",
-        "r := rational_number 6, i32 r",
-        "m := i32 3, i32 true",
-        "i32 «5»",
-    ] {
+    for src in ["m := i64 3, i32 m", "m := f64 3, i32 m", "r := rational_number 6, i32 r"] {
+        assert_eq!(script_parse_err(src), ParseError::NumberMayLose, "{src}");
+    }
+    for src in ["m := i32 3, rational_number m", "m := i32 3, i32 true", "i32 «5»"] {
         assert_eq!(script_parse_err(src), ParseError::TypeMismatch, "{src}");
     }
 }
@@ -5740,7 +5737,7 @@ fn operands_meet_in_the_type_the_other_lies_inside() {
         let mut s = ScopeStack::new();
         s.push(core.root_scope);
         let mut p = Parser::new(src, &mut store, &mut trie, &core, s);
-        assert_eq!(p.parse_expression(), Err(crate::parse::ParseError::TypeMismatch), "{src}");
+        assert_eq!(p.parse_expression(), Err(crate::parse::ParseError::NumberMayLose), "{src}");
     }
 }
 

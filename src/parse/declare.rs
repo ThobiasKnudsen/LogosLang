@@ -46,7 +46,8 @@ impl Settled {
         (self.cell, self.value, self.gates)
     }
 
-    /// The same declaration over `value`, what its value became landing in the place's own type.
+    /// This declaration with its value replaced by `value`, what it became on landing in the
+    /// place's type.
     pub(super) fn landed(self, value: DyadPtr) -> Self {
         Self { value, ..self }
     }

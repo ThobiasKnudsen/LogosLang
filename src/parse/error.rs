@@ -178,6 +178,8 @@ pub enum ParseError {
     NonBoolOperands,
     /// A value lands in a type that is not its own and is not known to hold every value of it.
     TypeMismatch,
+    /// A [`ParseError::TypeMismatch`] of a number into a number type, which `lossy` converts.
+    NumberMayLose,
     /// A number literal had no exact value in the type it was committed to.
     UncomputableLiteral,
     /// Arithmetic on plain numbers with no value: a division by zero, or past an `i64` fraction.
