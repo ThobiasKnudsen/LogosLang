@@ -58,7 +58,7 @@ fn keep_eatable_literals(path: &mut [Segment]) {
 /// Whether `chunk` run alone can end elsewhere than where `literal` needs it
 /// to: a leaf matches the literal's first char, or a lazy repetition, an
 /// alternation or a second repetition of varying length can stop it early.
-/// A chunk the parser rejects is kept whole; the trie reports it at lookup.
+/// A chunk the parser rejects is kept whole; the trie refuses it at insert.
 fn may_eat(chunk: &str, literal: &str) -> bool {
     let Some(first) = literal.chars().next() else {
         return false;
@@ -196,7 +196,7 @@ fn paths_of(hir: &Hir) -> Vec<Vec<Segment>> {
 
 /// The paths the trie inserts for `pattern`; a pure literal is one one-segment
 /// path. A pattern the parser rejects, or one that matches only nothing, is one
-/// chunk: the trie reports the first at lookup, and the second never lexes.
+/// chunk: the trie refuses the first at insert, and the second never lexes.
 pub fn regex_splitting(pattern: &str) -> Vec<Vec<Segment>> {
     if is_pure_literal(pattern) {
         return vec![vec![Segment::lit(pattern)]];
