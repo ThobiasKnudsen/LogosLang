@@ -25307,3 +25307,52 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
     ]);
     assert_refused(&[("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`")]);
 }
+
+/// ›A call is a use of every outer name the callee's body reads‹ [[R71]]: a value's end calls its
+/// type's `free` (›A value's teardown runs where its life ends; the ending identity reads the
+/// type's `free` slot‹ [[R57]]), so making the value uses every outer name that `free` reads,
+/// inside a block, through a parameter's end and through a `free` that makes a value too, on both
+/// tiers. A value a block hands on is checked where it was made, inside the block.
+#[test]
+fn making_a_value_uses_every_outer_name_its_free_reads() {
+    let pt = "n := i32 1, pt := type ( x := i32, free := static fn () -> void ( print «pt {n}» ) )";
+    let g = "g := fn () -> i32 ( p := pt(1), 0 )";
+    let c = "c := fn (v := pt ?) -> i32 ( 0 ), p := pt(1)";
+    let qt = "qt := type ( x := i32, free := static fn () -> void ( p := pt(2) ) )";
+    let unwritten = "pt := type ( x := i32, free := static fn () -> void ( ? ) )";
+    let refused = [
+        (format!("{pt}, free n, p := pt(1), print «made»"), "1:100: error: `n` is dead here"),
+        (format!("{pt}, {g}, free n, print «{{g()}}»"), "1:140: error: `n` is dead here"),
+        (
+            format!("{pt}, {g}, free n, g.compile(), print «{{g()}}»"),
+            "1:153: error: `n` is dead here",
+        ),
+        (
+            format!("{pt}, free n, m := {{ a := pt(1) }}, print «made»"),
+            "1:107: error: `n` is dead here",
+        ),
+        (format!("{pt}, free n, x := ( pt(1) ), print «made»"), "1:102: error: `n` is dead here"),
+        (format!("{pt}, {qt}, free n, q := qt(1), print «made»"), "1:170: error: `n` is dead here"),
+        (format!("{pt}, {c}, free n, print «{{c(move p)}}»"), "1:151: error: `n` is dead here"),
+        (
+            format!("{pt}, {c}, free n, c.compile(), print «{{c(move p)}}»"),
+            "1:164: error: `n` is dead here",
+        ),
+        (
+            format!("{unwritten}, p := pt(1), print «made»"),
+            "1:67: error: this may reach the `?` at 1:55",
+        ),
+    ];
+    let refused: Vec<(&str, &str)> = refused.iter().map(|(src, e)| (src.as_str(), *e)).collect();
+    assert_refused(&refused);
+    assert_runs(&[
+        (format!("{pt}, p := pt(1), print «made»"), "made\npt 1\n"),
+        (format!("{pt}, {g}, print «{{g()}}»"), "pt 1\n0\n"),
+        (format!("{pt}, {g}, g.compile(), print «{{g()}}»"), "pt 1\n0\n"),
+        (format!("{pt}, {c}, print «{{c(move p)}}»"), "pt 1\n0\n"),
+        (format!("{pt}, {c}, c.compile(), print «{{c(move p)}}»"), "pt 1\n0\n"),
+        (format!("{pt}, m := {{ a := pt(1) }}, print «made»"), "made\npt 1\n"),
+        (format!("x := ( {pt}, p := pt(1), i32 0 ), print «made {{x}}»"), "pt 1\nmade 0\n"),
+        (format!("m := {{ {pt}, a := pt(1) }}, print «made»"), "made\npt 1\n"),
+    ]);
+}
