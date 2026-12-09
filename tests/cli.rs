@@ -23698,30 +23698,6 @@ fn a_value_run_early_keeps_its_marks() {
     assert_runs(&cases);
 }
 
-/// A group of place reads before many points on its line runs first once, and no later point runs
-/// it or walks it again, so the points cost what they cost without the group (›Reading a program
-/// takes time in step with its size; no walk runs once per path‹ [[R170]], ›The pass runs only as
-/// far as it must, in order, and never twice‹ [[R288]]).
-#[test]
-fn many_points_after_a_group_walk_it_once() {
-    let group = vec!["x"; 300].join(" or ");
-    let line = |points: usize| {
-        let points = " and i32 is number".repeat(points);
-        format!("x := mut i32 1, y := ({group}) == 1{points} and true, y")
-    };
-    let fastest = |program: &str| {
-        let runs = (0..3).map(|_| {
-            let start = std::time::Instant::now();
-            let (code, stdout, stderr) = run_line(program);
-            assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "stderr: {stderr}");
-            start.elapsed()
-        });
-        runs.min().expect("three runs")
-    };
-    let (none, many) = (fastest(&line(0)), fastest(&line(80)));
-    assert!(many < none * 2, "80 points took {many:?}, against {none:?} with none");
-}
-
 /// A value the pass ran early stands for what its run gave and runs nothing again, so a later
 /// point on its line reads it where it stands: a name with marks, run in a bracket at a parse
 /// written in Logos, read by the `+` after the bracket, in a function on both tiers (›The pass

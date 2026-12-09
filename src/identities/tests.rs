@@ -3354,6 +3354,25 @@ fn a_long_line_in_a_body_asks_each_cell_its_type_a_bounded_number_of_times() {
     });
 }
 
+/// A group of place reads before many points on its line runs first once, and no later point runs
+/// it or walks it again, so its members are read a number of times bounded by its size, not by
+/// the points after it (›Reading a program takes time in step with its size; no walk runs once
+/// per path‹ [[R170]], ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn many_points_after_a_group_walk_it_once() {
+    let members = 300;
+    let group = vec!["x"; members].join(" or ");
+    let points = " and i32 is number".repeat(80);
+    let src = format!("x := mut i32 1, y := ({group}) == 1{points} and true, y");
+    on_work_stack(move || {
+        let walked = || crate::parse::GROUP_WALKS.with(|n| n.get());
+        let before = walked();
+        assert_eq!(run_in_pass(&src), 1);
+        let walks = walked() - before;
+        assert!(walks <= 2 * members, "80 points read the group's members {walks} times");
+    });
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
 /// a lookup asks the scopes open where it reads, or the scopes that declare its spelling where
 /// those are fewer, so neither the closed sibling scopes that declared the spelling before nor
