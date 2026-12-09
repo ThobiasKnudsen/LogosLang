@@ -3505,10 +3505,13 @@ mod tests {
             (2, 0),
             "an array no name takes ends after its line has read it"
         );
-        assert_eq!(
-            run("mk := fn () -> (own @i32)! ( try alloc 1 of i32 7 ),\nfree (try mk()),\n1"),
-            (1, 0)
-        );
+        let mk = "mk := fn () -> (own @i32)! ( try alloc 1 of i32 7 ),\n";
+        for tail in [
+            "free (try mk()),\n1",
+            "g := fn () -> i32! ( free (try mk()), 1 ),\ng.compile(),\ntry g()",
+        ] {
+            assert_eq!(run(&format!("{mk}{tail}")), (1, 0), "{tail}");
+        }
         assert!(matches!(
             try_run("n := i32 0 - 1,\nfree (try alloc n of i32 1),\n1"),
             Err(RunError::BadCount(-1))
@@ -3529,7 +3532,11 @@ mod tests {
             (3, 0)
         );
         assert_eq!(free_log(), vec![3], "freed once, by its owner");
-        for tail in ["b := bag (),\nfree (bag ()),\n1", "free (bag ()),\n1"] {
+        for tail in [
+            "b := bag (),\nfree (bag ()),\n1",
+            "free (bag ()),\n1",
+            "g := fn () -> i32 ( free (bag ()), 1 ),\ng.compile(),\ng()",
+        ] {
             assert_eq!(run(&format!("{BAG}{tail}")), (1, 0), "{tail}");
         }
     }
