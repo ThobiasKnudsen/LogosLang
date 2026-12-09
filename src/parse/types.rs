@@ -1480,21 +1480,6 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Whether `f` is the teardown a `free` line declared: of `owner`, the type a member is read
-    /// through, or null; of a type still open here; or of the one whose `run` body is being read.
-    ///
-    /// # Safety
-    /// `f` and `owner` must be null or dyads from the store.
-    pub(super) unsafe fn is_teardown(&self, f: DyadPtr, owner: DyadPtr) -> bool {
-        use crate::identities::meta;
-        // SAFETY: `ty` is null or a dyad from the store; a record type carries the slot.
-        let declared =
-            |ty: DyadPtr| unsafe { meta::is_record_type(ty) && meta::instances_free_of(ty) == f };
-        declared(owner)
-            || self.cx.definitions.iter().any(|d| d.instances_free == f)
-            || self.cx.run_fields.as_ref().is_some_and(|&(ty, _, _)| declared(ty))
-    }
-
     /// A slot's gate words are `static`, and `pub` beside it or not, in either order.
     fn slot_gates(types: &Core, words: &[DyadPtr]) -> bool {
         words.contains(&types.static_)
@@ -2497,8 +2482,13 @@ impl<'a> Parser<'a> {
                 let def = self.cx.definitions.last_mut().expect("checked above");
                 def.this_param = std::ptr::null_mut();
                 def.in_free = false;
-                def.instances_free = f?;
-                Ok(def.instances_free)
+                let f = f?;
+                // SAFETY: `f` is the node `fn_over_body` just built over its `FN_SLOTS` words.
+                unsafe {
+                    *(dyad::value(f) as *mut DyadPtr).add(super::FN_TEARDOWN) = def.self_type
+                };
+                def.instances_free = f;
+                Ok(f)
             }
             SlotKind::ParseRank | SlotKind::Associativity => {
                 unreachable!("a rank and a side are values, read by `slot_member`")

@@ -14356,6 +14356,12 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
             "a call of a type's `free` does not end the value yet",
         ),
         ("boxed.free()", "a call of a type's `free` does not end the value yet"),
+        ("a := box (7, 1), f := a.free, f()", "a call of a type's `free` does not end the value yet"),
+        (
+            "a := box (7, 1), f := a.free, g := fn () -> i32 ( f(), 1 ), g.compile(), g()",
+            "a call of a type's `free` does not end the value yet",
+        ),
+        ("f := boxed.free, f()", "a call of a type's `free` does not end the value yet"),
         (
             "m := type ( lhs := pub i32 ?, output_type := static pub type i32, \
              free := static pub fn () -> void ( print «bye» ), \
@@ -14363,7 +14369,7 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
              q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) \
              -> void! ( tape[0].type = m, tape[0].lhs = tape[1], tape.is_constructed[0] = true, \
              tape.remove(1) ) ), x := i32 3, q x",
-            "a call of a type's `free` does not end the value yet",
+            "or `.free x` inside a type that declares `free`",
         ),
     ] {
         let (code, _, stderr) = run_line(&format!("{BOX}, {tail}"));
