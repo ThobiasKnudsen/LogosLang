@@ -4078,6 +4078,8 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
         "t := type (free := static pub fn () -> void! ( print «x» ))",
         "t := type (parse_rank := pub 60)",
         "t := type (associativity := right)",
+        "t := type (a := i32 ?, output_type := static type i32, \
+         run := static pub fn () -> output_type! ( a ))",
     ] {
         assert!(matches!(parse_err(wrong), ParseError::SlotForm(_)), "{wrong}");
     }
@@ -4107,6 +4109,17 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
         ),
         ParseError::RunArrow(true)
     );
+    // `run` works on a value of its type, so a call through the type has none to give it.
+    for (call, name, member) in [("t.run()", "run", true), ("r := t.run, r()", "r", false)] {
+        assert_eq!(
+            parse_err(&format!(
+                "( t := type (a := pub i32 ?, run := static pub fn () -> void ( print «{{a}}» )),\n\
+                 {call} )"
+            )),
+            ParseError::StaticFnNeedsValue { name: Box::new(name.into()), member },
+            "{call}"
+        );
+    }
     assert_eq!(parse_err("free = 5"), ParseError::FreeIsNoPlace);
     // ›Slot words are known only inside a type body‹ [[R220]]: `b = 3` whatever `b` names.
     for written in [

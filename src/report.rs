@@ -580,7 +580,7 @@ pub fn parse_message(e: &ParseError) -> String {
                 "by the member that holds it".to_string()
             };
             format!(
-                "`{name}` works on a value of its type: call it through one, {through}, or bare in that type's `run`, `free` or `static` functions; any other call has no value, so it takes only a function that uses no field"
+                "`{name}` works on a value of its type: call it through one, {through}, or bare in that type's `run`, `free` or `static` functions; any other call has no value, so it takes only a function known to use no field"
             )
         }
         ParseError::FlagTakesBool => {
