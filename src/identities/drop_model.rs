@@ -21,6 +21,7 @@ use crate::dyad::DyadPtr;
 use crate::parse::{Assoc, ParseError, Taken};
 use crate::run::{RunError, Runtime};
 use crate::store::Store;
+use std::ops::RangeInclusive;
 
 /// `alloc` is `[count, init]` under its mint for `[count's type, pointee]`; `init` is null in
 /// the byte form and for `T ?`.
@@ -1238,20 +1239,33 @@ impl ExitItem {
         self.end.is_none_or(|end| end > self.from)
     }
 
-    /// Whether the end of a scope whose line `failed` faulted runs it: held there, or made or
-    /// ended by that line, which may have stopped before or after the `&`, `free` or `move`; the
-    /// place says which, NULL until the value lands and once one ran (DESIGN ›`free` and `move`
-    /// end a name; no drop flag‹ [[R60]]).
+    /// The lines whose fault runs it at the scope's end, `None` for none: those it is held at,
+    /// and for a value held by address also the line that made it and the one that ended it,
+    /// which may have stopped before or after the `&`, `free` or `move`; the place says which,
+    /// NULL until the value lands and once one ran (›`free` and `move` end a name; no drop
+    /// flag‹ [[R60]]). A range open at its end reaches `usize::MAX`.
     ///
     /// # Safety
-    /// `what` must be a `defer` node or a place from the store; a place made by line `failed`
-    /// holds 0 until it is written, as a frame starts zeroed and an end leaves 0.
+    /// `what` must be a `defer` node or a place from the store; a place made by a line that
+    /// faulted holds 0 until it is written, as a frame starts zeroed and an end leaves 0.
+    pub(crate) unsafe fn failing_lines(&self, types: &Core) -> Option<RangeInclusive<usize>> {
+        if dyad::ty(self.what) != types.defer_ && holds_by_address(types, types.type_of(self.what))
+        {
+            let first = self.from.saturating_sub(1);
+            return Some(first..=self.end.map_or(usize::MAX, |end| end.max(first)));
+        }
+        match self.end {
+            None => Some(self.from..=usize::MAX),
+            Some(end) => (end > self.from).then(|| self.from..=end - 1),
+        }
+    }
+
+    /// Whether the end of a scope whose line `failed` faulted runs it.
+    ///
+    /// # Safety
+    /// As [`Self::failing_lines`].
     pub(crate) unsafe fn held_at_fault(&self, types: &Core, failed: usize) -> bool {
-        let touched = self.from == failed + 1 || self.from <= failed && self.end == Some(failed);
-        self.held_at(failed)
-            || touched
-                && dyad::ty(self.what) != types.defer_
-                && holds_by_address(types, types.type_of(self.what))
+        self.failing_lines(types).is_some_and(|lines| lines.contains(&failed))
     }
 
     /// The item run at a scope's end.

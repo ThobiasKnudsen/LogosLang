@@ -7732,6 +7732,64 @@ fn a_fault_return_or_value_deep_in_an_else_if_chain_frees_alike_on_both_tiers() 
     }
 }
 
+/// A fault at any line of a compiled body frees what that line leaves open, once each, as the
+/// interpreter does: names freed in nested arms, a name written again, a name declared again
+/// after `free`, a loop, a `defer`, an `if` giving a value and a `return`
+/// (›A checked error is a fault: the task that hit it is cancelled‹ [[R141]]).
+#[test]
+fn a_fault_at_any_line_of_a_compiled_body_frees_what_that_line_leaves_open() {
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static pub fn () -> void ( print «freed {n}» ) ), \
+               h := fn () -> void ( abort «x» ), \
+               g := fn (k := i32 ?) -> void ( if k == 0 ( abort «x» ) ), ";
+    let run = |src: String| {
+        let out = logos().arg(&src).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let nested = "f := fn (k := i32 ?) -> i32 ( a := bag(1), b := bag(2), \
+                  if k < 2 ( d := bag(5), if k == 0 ( free a, h() ) else ( free b, h() ) ) \
+                  else ( e := bag(6), if k == 2 ( free a, h() ) else ( free b, h() ) ), k ), ";
+    for (k, stdout) in [
+        (0, "freed 1\nfreed 2\nfreed 5\n"),
+        (1, "freed 2\nfreed 1\nfreed 5\n"),
+        (2, "freed 1\nfreed 2\nfreed 6\n"),
+        (3, "freed 2\nfreed 1\nfreed 6\n"),
+    ] {
+        for compile in ["", "f.compile(), "] {
+            let got = run(format!("{bag}{nested}{compile}f({k})"));
+            assert_eq!(got, (Some(1), stdout.to_string()), "{compile}f({k})");
+        }
+    }
+    let bodies = [
+        "a := bag(1), b := bag(2), \
+         if k < 2 ( d := bag(5), if k == 0 ( free a, h() ) else ( free b, h() ) ) \
+         else ( free a, free b ), k",
+        "a := mut bag(1), g(k - 1), a = bag(2), g(k - 2), if k > 3 ( a = bag(3), g(k - 4) ), \
+         g(k - 3), g(k - 5), 0",
+        "a := bag(1), g(k - 1), free a, a := bag(2), g(k - 2), 0",
+        "i := mut i32 0, while i < 3 ( b := bag(i), g(k - i), i = i + 1 ), i",
+        "a := bag(1), b := bag(2), defer print «bye», c := bag(3), g(k - 1), free b, g(k - 2), \
+         d := bag(4), g(k - 3), 0",
+        "a := bag(1), x := if k > 3 ( free a, i32 7 ) else ( g(k - 1), i32 8 ), g(k - 2), x",
+        "a := bag(1), if k == 2 ( return k ), b := bag(2), if k == 1 ( free a, return 9 ), \
+         g(k - 3), 0",
+    ];
+    for body in bodies {
+        for k in 0..7 {
+            let f = format!("f := fn (k := i32 ?) -> i32 ( {body} ), ");
+            let interpreted = run(format!("{bag}{f}f({k})"));
+            let freed: Vec<&str> =
+                interpreted.1.lines().filter(|l| l.starts_with("freed")).collect();
+            assert!(
+                freed.iter().all(|l| freed.iter().filter(|m| *m == l).count() == 1),
+                "f({k}) frees each bag once: {body}: {}",
+                interpreted.1
+            );
+            assert_eq!(run(format!("{bag}{f}f.compile(), f({k})")), interpreted, "f({k}): {body}");
+        }
+    }
+}
+
 #[test]
 fn the_repl_binds_a_name_to_a_type() {
     let (echoes, stderr) =
