@@ -320,6 +320,7 @@ struct Reading<'a> {
     origin: crate::report::Origin,
     named_to: crate::report::Mark,
     reading_placed: bool,
+    pairs: HashMap<(usize, DyadPtr), (usize, usize)>,
 }
 
 impl<'a> Reading<'a> {
@@ -335,6 +336,7 @@ impl<'a> Reading<'a> {
             origin,
             named_to: crate::report::Mark::START,
             reading_placed: true,
+            pairs: HashMap::new(),
         }
     }
 
@@ -348,6 +350,7 @@ impl<'a> Reading<'a> {
         std::mem::swap(&mut self.origin, &mut cx.origin);
         self.named_to = cx.named_to.replace(self.named_to);
         std::mem::swap(&mut self.reading_placed, &mut cx.reading_placed);
+        std::mem::swap(&mut self.pairs, &mut cx.pairs);
     }
 }
 

@@ -6567,3 +6567,17 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
         assert_eq!(run_in_pass(&compiled), 1);
     });
 }
+
+/// The pairs kept for a text are that text's own: code a `macro` places is read in its own text,
+/// so its brackets never take the closer of a bracket of the program that starts at the same byte.
+/// The outer name's length moves the outer bracket over the bytes of the placed ones.
+#[test]
+fn code_a_macro_places_pairs_its_own_brackets() {
+    for k in 1..=24 {
+        let src = format!(
+            "v{} := ( 1 ), t := type ( a := pub u8 ?, macro if true ( inline «f := pub static fn (x := u8 ?) -> u8 ( x )» ) ), t.f(3)",
+            "x".repeat(k)
+        );
+        assert_eq!(run_in_pass(&src), 3, "{src}");
+    }
+}
