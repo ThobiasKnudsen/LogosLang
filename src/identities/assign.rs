@@ -75,7 +75,7 @@ fn read_place(
     let Some(mut target) = p.side_at(tape, -1)? else {
         return Err(ParseError::MissingOperand);
     };
-    target.set_node(p.as_operand(target)?);
+    target.set_node(p.as_use(target)?);
     target.constructed = true;
     tape.remove(-1);
     // The place is reached when the `=` runs, after its right side.

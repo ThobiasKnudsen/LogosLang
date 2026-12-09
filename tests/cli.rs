@@ -7383,6 +7383,28 @@ fn a_colon_steps_one_edge_from_a_node_reached_by_path_on_both_tiers() {
     }
 }
 
+// ›`:` reads a name's binding, `.` reads a thing's own fields‹ [[R283]]
+#[test]
+fn a_colon_reads_a_dyad_name_s_binding_on_both_tiers() {
+    let plus = "x := i32 5, b := x + 1";
+    for (body, want) in [
+        (format!("{plus}, a := dyad (b:start.rhs), print «{{a:type}} {{a:name}}»"), "binding a"),
+        (format!("{plus}, a := dyad b:start.rhs, print «{{a:type}} {{a:name}}»"), "binding a"),
+        (format!("{plus}, a := mut dyad ?, a = b:start.rhs, print «{{a:name}}»"), "a"),
+        ("d := mut dyad ?, d = i64 5, print «{d:type} {d:name}»".to_string(), "binding d"),
+    ] {
+        for src in [body.clone(), format!("f := fn () -> void ( {body} ), f.compile(), f()")] {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: {stderr}");
+        }
+    }
+    // `.` and an operator still read the node the name holds (›A `dyad ?` place is transparent: a
+    // placeholder for a new node of any type‹ [[R293]]).
+    let src = "d := mut dyad ?, d = i64 5, print «{d:type} {d.type} {d + 1}»";
+    let (code, stdout, stderr) = run_line(src);
+    assert_eq!((code, stdout.trim()), (Some(0), "binding i64 6"), "{src}: {stderr}");
+}
+
 // ›A constructed node answers `:` from the path it was reached by‹ [[R320]]
 #[test]
 fn a_node_reached_by_path_answers_scope_start_and_end_from_the_path_on_both_tiers() {

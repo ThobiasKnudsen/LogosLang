@@ -350,10 +350,39 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A cell as a constructor's operand: a reduced dyad passes; a resolved token yields the
-    /// name's binding (›The dyad's read surface: two fields, and the type answers the rest‹
-    /// [[R278]]); a fresh-name token re-resolves its span for the precise error.
+    /// A cell as a constructor's operand: [`Self::as_use`], a `dyad` name read for the node it
+    /// holds where the pass runs its line ([`Self::held_read`]).
     pub(crate) fn as_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
+        let operand = self.as_use(cell)?;
+        Ok(self.held_read(cell)?.unwrap_or(operand))
+    }
+
+    /// What a read of the `dyad` name `cell` spells gives where the pass runs its line, the node
+    /// it holds ([`Self::held_value`]), as a read of its value goes through it (›A `dyad ?` place
+    /// is transparent: a placeholder for a new node of any type‹ [[R293]]); `None` for any other
+    /// cell, and where the pass does not run the line.
+    fn held_read(&mut self, cell: Cell) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::read::{read_kind, Read};
+        if cell.constructed {
+            return Ok(None);
+        }
+        let place = cell.identity(self.types);
+        // SAFETY: a lexed cell's identity is a resolved dyad from the store.
+        if unsafe { read_kind(self.types, place) } != Read::Container(self.types.dyad_) {
+            return Ok(None);
+        }
+        let held = self.held_value(place)?;
+        if held.is_some() {
+            self.cx.each_pass_read |= self.cx.each_pass;
+        }
+        Ok(held)
+    }
+
+    /// A cell as a use of what it spells, as `:`, `.`, `&` and an `=`'s target read it: a reduced
+    /// dyad passes; a resolved token yields the name's binding (›The dyad's read surface: two
+    /// fields, and the type answers the rest‹ [[R278]]); a fresh-name token re-resolves its span
+    /// for the precise error.
+    pub(crate) fn as_use(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         match cell {
             c if c.constructed => Ok(c.value(self.types)),
             c => {
@@ -417,15 +446,14 @@ impl<'a> Parser<'a> {
     /// ([`Cell::read_node`]), not the value it gives, so a block a parse left stays that block.
     pub(crate) fn read_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         if !cell.constructed {
-            return self.as_operand(cell);
+            return self.as_use(cell);
         }
         Ok(cell.read_node(self.types))
     }
 
     /// `value` where `=` or a call lands it: a box the pass has filled with a type stands for that
     /// type, as `?` reads it (›A `type ?` place is a box, written any number of times‹ [[R291]]);
-    /// a box holding any other node was read through where it was lexed, and any other value
-    /// stands as it is.
+    /// a box holding any other node, and any other value, stands as it is.
     pub(crate) fn held_type_or(&self, value: DyadPtr) -> DyadPtr {
         // SAFETY: `value` is a reduced dyad from the store.
         let place = unsafe { self.types.through(value) };
@@ -708,15 +736,17 @@ impl<'a> Parser<'a> {
         Ok(true)
     }
 
-    /// The side `cell` as `== ?` takes it, where it is not read through: a `dyad` name the lexer
-    /// read through stands as its place, and a node a path reached, or a name bound to one, as
-    /// that node in a `dyad` ([`Self::node_of_cell`]), as `x:dyad` gives it, so reading it runs
-    /// nothing (›Reading a path runs nothing‹ [[R273]]).
+    /// The side `cell` as `== ?` takes it, where it is not read through: a `dyad` name stands as
+    /// its place, and a node a path reached, or a name bound to one, as that node in a `dyad`
+    /// ([`Self::node_of_cell`]), as `x:dyad` gives it, so reading it runs nothing (›Reading a path
+    /// runs nothing‹ [[R273]]).
     fn as_it_stands(&mut self, cell: &Cell) -> Option<DyadPtr> {
-        if let Some(place) = self.name_read_through(cell) {
-            return Some(place);
-        }
-        self.node_of_cell(cell).map(|node| self.node_view(node))
+        // SAFETY: a cell's binding is null or a dyad from the store, and so is what it names.
+        let place = unsafe {
+            let place = self.types.through(cell.binding(self.types));
+            self.is_dyad_place(place).then_some(place)
+        };
+        place.or_else(|| self.node_of_cell(cell).map(|node| self.node_view(node)))
     }
 
     /// The cell an operation takes at `k` of `tape`: a word there not built yet is started first
@@ -816,18 +846,19 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
-    /// `operand`, the cell at `k` of `tape`, read through when it gives a `dyad` no name holds,
+    /// `operand`, the cell at `k` of `tape`, read through when it gives a `dyad`,
     /// where its own type is read, as an infix's operand and by `.type`: the node it gives stands
     /// in its place (›A `dyad ?` place is transparent: a placeholder for a new node of any
     /// type‹ [[R293]]). Where that node's type is known where the operand is written, it is read
     /// at that type each time the line runs (`dyad_place::read_through`, which every landing in a
-    /// typed place reads it by too). An entry of a `{ … }` a field path reaches is read as a
-    /// `dyad` name is where the lexer meets it ([`Self::held_now`]). Any other node whose node's
-    /// type is known only at run, a call or a bracket, runs now, where the pass has reached its
-    /// line (the top level, or a body's line parsed when it runs), after what stands before it
-    /// ([`Self::run_before`]), and its cell stands for the node it gave, as a `dyad` name read
-    /// there does. In a body, the read of either waits for the run ([`Self::known_at_run`]), and
-    /// a `while` condition holding a call waits as a whole (`hold_condition`).
+    /// typed place reads it by too). A `dyad` name, and an entry of a `{ … }` a field path
+    /// reaches, is read for the node it holds once what stands before it has run
+    /// ([`Self::held_now`]). Any other node whose node's type is known only at run, a call or a
+    /// bracket, runs now, where the pass has reached its line (the top level, or a body's line
+    /// parsed when it runs), after what stands before it ([`Self::run_before`]), and its cell
+    /// stands for the node it gave, as a `dyad` name read there does. In a body, the read of
+    /// either waits for the run ([`Self::known_at_run`]), and a `while` condition holding a call
+    /// waits as a whole (`hold_condition`).
     pub(crate) fn read_through_value(
         &mut self,
         tape: &mut ParsingTape,
@@ -1026,11 +1057,17 @@ impl<'a> Parser<'a> {
         let depth = self.cx.open.len() - 1;
         for (handle, from, _, what) in standing {
             let cell = *tape.cell_of(handle);
-            let node = self.as_operand(cell)?;
-            let plan = self.line_made();
-            // SAFETY: a standing cell holds a node this parser built into its store, or names a
-            // binding the resolver found.
-            let value = unsafe { self.run_early(depth, from, node, &plan)? };
+            let node = self.as_use(cell)?;
+            // A `dyad` name's read gives the node it holds, which is no run of it.
+            let value = match self.held_read(cell)? {
+                Some(held) => held,
+                None => {
+                    let plan = self.line_made();
+                    // SAFETY: a standing cell holds a node this parser built into its store, or
+                    // names a binding the resolver found.
+                    unsafe { self.run_early(depth, from, node, &plan)? }
+                }
+            };
             if what == Standing::Runs {
                 self.note_made(value).map_err(|e| self.fail_at(cell.start, e))?;
             }
