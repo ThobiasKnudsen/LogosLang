@@ -2978,7 +2978,13 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
                  tape[0].v = tape[-1], print «{tape[0].v.type == i32} {tape[0].v.gives == i32}», \
                  tape.remove(-1), tape.is_constructed[0] = true ) ), x := i32 3, y := (x + 2) q, 0";
     cases.push((field.to_owned(), "false true\n0\n"));
-    let made = "m := type ( lhs := pub i32 ?, output_type := pub static type i32, \
+    let ranked = "wl := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+                  parse := static pub fn (tape := parsing_tape) -> void! ( \
+                  print «{tape[1].dyads[1].type == tape[1].dyads[1].gives} {tape[1].dyads[1].gives}», \
+                  tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+                  q := i32 1, x := wl ( a := i32 2, q:lex_rank = 1, a + 1 ), print «{x}»";
+    cases.push((ranked.to_owned(), "false void\n3\n"));
+    let made ="m := type ( lhs := pub i32 ?, output_type := pub static type i32, \
                 run := static pub fn () -> output_type ( lhs ) ), q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = m, \
                 tape[0].lhs = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
                 p := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) -> void! ( print «{tape[-1].type == m} \
@@ -10671,6 +10677,12 @@ fn dyad_over_a_node_reached_by_path_holds_a_copy_of_the_node() {
         ),
         (format!("{x}, f := fn () -> i32 ( d := dyad b:start.rhs, d.lhs ), f()"), "2\n"),
         (format!("{x}, f := fn () -> i32 ( d := dyad b:start.rhs, 7 ), f.compile(), f()"), "7\n"),
+        (
+            "q := i32 1, g := ( a := i32 1, q:lex_rank = 3, a ), h := dyad g:start.rhs.dyads[1], \
+             print «{h.rhs}»"
+                .to_owned(),
+            "3.0\n",
+        ),
     ]);
 }
 

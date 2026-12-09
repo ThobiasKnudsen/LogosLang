@@ -6872,9 +6872,9 @@ fn a_symbol_cuts_the_brackets_below_it_in_its_bracket() {
 }
 
 /// ›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]: below a written rank, a
-/// plain word declared in a bracket, or a rank written as a line runs, cuts the text below it
-/// though a bracket around both was paired before. Each row on a thread of its own, which no row
-/// before it has met a rank on.
+/// plain word declared in a bracket, or a rank written as a line runs, interpreted or compiled,
+/// cuts the text below it though a bracket around both was paired before. Each row on a thread of
+/// its own, which no row before it has met a rank on.
 #[test]
 fn a_written_rank_cuts_the_brackets_paired_before_it() {
     let ranked = "lex «q)» := type (lex_rank = -0.5), lex «p(» := type (lex_rank = -0.5)";
@@ -6888,6 +6888,11 @@ fn a_written_rank_cuts_the_brackets_paired_before_it() {
         ),
         format!(
             "lex «q)» := type, lex «p(» := type, {words}, q:lex_rank = 1, p:lex_rank = 1, \
+             w := ( a := i32 ( q) + p( ), a ), w"
+        ),
+        format!(
+            "lex «q)» := type, lex «p(» := type, {words}, \
+             g := fn () -> void ( q:lex_rank = 1, p:lex_rank = 1 ), g.compile(), g(), \
              w := ( a := i32 ( q) + p( ), a ), w"
         ),
     ];
