@@ -4088,7 +4088,8 @@ fn equal_ranks_and_sides_mint_one_type() {
         ("60", "61", 0),
         ("f64 60", "f64 60", 1),
         ("f64 60", "f64 61", 0),
-        ("60", "f64 60", 0),
+        ("60", "f64 60", 1),
+        ("i32 60", "60", 1),
     ] {
         let src = pair(&format!("{rank} {a}"), &format!("{rank} {b}"));
         assert_eq!(run_script(&src), same, "{src}");

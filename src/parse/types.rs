@@ -1415,16 +1415,17 @@ impl<'a> Parser<'a> {
                 let outer = std::mem::replace(&mut self.cx.field_hole, true);
                 let settled = self.read_body_line(binding);
                 self.cx.field_hole = outer;
-                let settled = settled?;
+                let mut settled = settled?;
                 let (_, value, gates) = settled.parts();
                 // SAFETY: `gates` came from this store.
                 if !Self::slot_gates(types, &unsafe { crate::identities::gate::words_of(gates) }) {
                     return Err(self.fail_at(start, ParseError::SlotNotWhole(kind)));
                 }
                 if kind == SlotKind::ParseRank {
-                    // SAFETY: `value` is a reduced dyad from the store.
-                    let rank = self.rank_value(value, unsafe { types.through(value) })?;
+                    // The member holds the node the type's rank is read from.
+                    let (value, rank) = self.rank_value(value)?;
                     self.cx.definitions.last_mut().expect("read above").parse_rank = rank;
+                    settled = settled.landed(value);
                 } else {
                     let assoc = self.direction_value(value)?;
                     self.cx.definitions.last_mut().expect("read above").assoc = assoc;
@@ -1540,8 +1541,7 @@ impl<'a> Parser<'a> {
     fn lex_rank_line(&mut self) -> Result<(), ParseError> {
         self.consume_token(self.types.assign);
         let value = self.parse_expression()?;
-        // SAFETY: `value` is a reduced dyad from the store.
-        let rank = self.rank_value(value, unsafe { self.types.through(value) })?;
+        let (_, rank) = self.rank_value(value)?;
         self.cx.definitions.last_mut().expect("read in a type body").lex_rank = Some(rank);
         Ok(())
     }
@@ -2364,31 +2364,25 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A literal molds to f64 without running; a concrete expression runs
-    /// now, after everything parsed before it (a rank may read a variable).
-    /// Anything else is `NonComptimeRank`.
-    fn rank_value(&mut self, value: DyadPtr, read: DyadPtr) -> Result<f64, ParseError> {
-        use crate::identities::numtype::NumType;
-        // SAFETY: `value` is a reduced dyad from the store.
-        let nt = match unsafe { crate::identities::operand_of(self.types, value) } {
-            crate::identities::Operand::Literal => None,
-            crate::identities::Operand::Concrete(nt) => Some(nt),
-            _ => return Err(ParseError::NonComptimeRank),
-        };
-        let bits = match nt {
-            None => crate::identities::rational::mold_to(read, NumType::F64)
-                .ok_or(ParseError::UncomputableLiteral)?,
-            Some(_) => {
+    /// A rank is one `f64` (›`parse_rank` is one `f64` on one shared axis, and may be relative‹
+    /// [[R171]]): `value` landed in `f64` as in any `f64` place, and the number it gives, a
+    /// constant read without running, an expression run now, after everything parsed before it
+    /// (a rank may read a variable). One that cannot run now is `NonComptimeRank`.
+    fn rank_value(&mut self, value: DyadPtr) -> Result<(DyadPtr, f64), ParseError> {
+        let types = self.types;
+        let f64_ = types.numtypes[crate::identities::NumType::F64 as usize];
+        // SAFETY: `value` is a reduced dyad from the store, `f64_` a number type node.
+        let value = unsafe { crate::identities::land(self.rt.store, types, value, f64_) }?;
+        // SAFETY: as above, `value` now landed.
+        let bits = match unsafe { crate::identities::tape::constant_value(types, value, f64_) } {
+            Ok(bits) => bits,
+            Err(_) => {
                 self.drain()?;
                 // SAFETY: `value` is a reduced dyad from the store.
                 unsafe { self.run_on_pass(value) }.map_err(|_| ParseError::NonComptimeRank)?
             }
         };
-        Ok(match nt {
-            None | Some(NumType::F64) => f64::from_bits(bits as u64),
-            Some(NumType::F32) => f64::from(f32::from_bits(bits as u32)),
-            Some(_) => bits as f64,
-        })
+        Ok((value, f64::from_bits(bits as u64)))
     }
 
     /// The body of a `parse`, `run` or `free` slot at the cursor, after its signature: `parse`

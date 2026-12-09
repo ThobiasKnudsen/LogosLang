@@ -46,6 +46,11 @@ impl Settled {
         (self.cell, self.value, self.gates)
     }
 
+    /// The same declaration over `value`, what its value became landing in the place's own type.
+    pub(super) fn landed(self, value: DyadPtr) -> Self {
+        Self { value, ..self }
+    }
+
     /// Whether the declaration is `static`, as the attributes its value carries say, whatever
     /// word wrote them (›A type's attributes are one relation node, its type: `x := mut i32 5`;
     /// the binding holds none‹ [[R381]]).

@@ -4717,7 +4717,7 @@ fn prose_may_stand_before_a_field_a_member_or_a_slot() {
                y := pub static i32 2,\n\
                # a slot\n\
                parse_rank := static pub 5\n\
-               ), q := t (4), q.x + t.y + t.parse_rank";
+               ), q := t (4), q.x + t.y + try i32 lossy (t.parse_rank)";
     let (code, stdout, stderr) = run_line(src);
     assert_eq!((code, stdout.as_str()), (Some(0), "11\n"), "stderr: {stderr}");
 }
@@ -4732,7 +4732,7 @@ fn a_slot_is_read_from_outside_its_type_only_where_it_is_pub() {
             "f := fn () -> f64 ( t.parse_rank ), f.compile(), print «{f()}»",
             Err("1:78: error: `parse_rank` is not `pub`"),
         ),
-        ("static pub", "print «{t.parse_rank}»", Ok("60\n")),
+        ("static pub", "print «{t.parse_rank}»", Ok("60.0\n")),
         (
             "static pub",
             "f := fn () -> f64 ( t.parse_rank ), f.compile(), print «{f()}»",
@@ -4749,6 +4749,46 @@ fn a_slot_is_read_from_outside_its_type_only_where_it_is_pub() {
             }
         }
     }
+}
+
+/// ›`parse_rank` is one `f64` on one shared axis, and may be relative‹ [[R171]]
+#[test]
+fn a_rank_is_one_f64_whatever_its_line_writes() {
+    assert_prints(&[
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub (*.parse_rank - 0.5) ), \
+             print «{t.parse_rank}»",
+            "69.5",
+        ),
+        ("print «{*.parse_rank < fn.parse_rank}»", "true"),
+        ("print «{*.parse_rank.type} {fn.parse_rank.type}»", "f64 f64"),
+        (
+            "a := type ( x := pub i32 ?, parse_rank := static pub 60 ), \
+             b := type ( x := pub i32 ?, parse_rank := static pub f64 60 ), print «{a == b}»",
+            "true",
+        ),
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub i32 60 ), \
+             print «{t.parse_rank} {t.parse_rank.type}»",
+            "60.0 f64",
+        ),
+        ("r := type (lex_rank = i32 3), print «{r:lex_rank}»", "3.0"),
+    ]);
+    assert_both_tiers(&[
+        ("f := fn () -> f64 ( *.parse_rank - 0.5 ), f()", "69.5"),
+        ("f := fn () -> bool ( *.parse_rank < fn.parse_rank ), f()", "true"),
+    ]);
+    assert_refused(&[
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub u64 60 ), 1",
+            "1:61: error: these types do not match",
+        ),
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub 0.1 ), 1",
+            "1:58: error: this literal has no exact value",
+        ),
+        ("r := type (lex_rank = u64 3), 1", "1:28: error: these types do not match"),
+    ]);
 }
 
 #[test]
@@ -7865,7 +7905,7 @@ fn a_type_body_in_a_function_is_built_per_call_and_minted_by_its_contents() {
     );
     assert_eq!(
         echoes,
-        ["true", "true", "false", "true", "true", "false", "true", "3"],
+        ["true", "true", "false", "true", "true", "false", "true", "3.0"],
         "stderr: {stderr}"
     );
     assert!(stderr.is_empty(), "stderr: {stderr}");
@@ -8541,7 +8581,7 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
             "2",
         ),
         // A slot is one place per type already, so its fill takes no gate word.
-        ("t := type ( parse_rank := static pub 50.0, v := pub i32 ? ), t.parse_rank", "50"),
+        ("t := type ( parse_rank := static pub 50.0, v := pub i32 ? ), t.parse_rank", "50.0"),
         // `x.type` sees through every gate (›`.` reads a value's fields and its type with every
         // mark seen through; `:` follows the graph one step at a time‹ [[R279]]), so a name
         // declared of it is written where its own declaration writes `mut`.
@@ -17555,7 +17595,7 @@ fn a_spelling_meets_only_the_names_of_its_own_scope() {
         (
             "t := type ( a := i32 ?, u := pub static type ( b := i32 ?, parse_rank := static pub 60 ), \
              parse_rank := static pub 61 ), print «{t.parse_rank} {t.u.parse_rank}»",
-            "61 60\n",
+            "61.0 60.0\n",
         ),
         (
             "t := type ( a := pub i32 ?, k := pub static fn () -> type ( type ( b := i32 ? ) ) ), v := t (5), \
