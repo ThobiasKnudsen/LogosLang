@@ -6660,6 +6660,33 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
     });
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// symbol declared in a bracket drops only the pairs whose walk lexed a token it could cut, so a
+/// nest that declares one before each inner bracket is still walked once, also where a spelling
+/// of a written rank is met at each level and loses (›Every spelling has a `lex_rank`; rank
+/// first, then length‹ [[R253]]). Each row on a thread of its own.
+#[test]
+fn a_symbol_declared_in_a_bracket_keeps_the_pairs_it_cannot_cut() {
+    let nest = |n: usize| {
+        (1..=n).rev().fold("i32 1".to_owned(), |s, k| format!("( lex «+{k}» := i32 1, {s} )"))
+    };
+    // `lex «+k» := i32 1,` and the inner bracket's opener and closer.
+    let tokens = 8;
+    let rows = ["", "lex «1,» := type (lex_rank = -0.5), "];
+    for above in rows {
+        let [shallow, deep] = [50, 400].map(|n| {
+            let src = format!("{above}x := {}, x", nest(n));
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                crate::parse::PAIRING_STEPS.with(|n| n.get())
+            })
+        });
+        assert!(deep - shallow <= tokens * (400 - 50), "{above:?}: {shallow} then {deep} steps");
+    }
+    let src = format!("{}f := fn () -> i32 ( x := {}, x ), f.compile(), f()", rows[1], nest(50));
+    assert_eq!(on_work_stack(move || run_in_pass(&src)), 1);
+}
+
 /// The pairs kept for a text are that text's own: code a `macro` places is read in its own text,
 /// so its brackets never take the closer of a bracket of the program that starts at the same byte.
 /// The outer name's length moves the outer bracket over the bytes of the placed ones.

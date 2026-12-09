@@ -7,6 +7,7 @@
 use std::ops::Range;
 
 use super::*;
+use crate::regex_trie::Bytes;
 
 /// The `{…}` scopes a token opened, each the byte range of an interior.
 pub type Opened = Vec<Range<usize>>;
@@ -26,26 +27,31 @@ thread_local! {
     pub(crate) static PAIRING_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Each bracket of a text walked to its closer, by where its interior starts and its opener:
-/// where the closer starts and ends, kept while what cuts the text stays as it was (›Reading a
-/// program takes time in step with its size; no walk runs once per path‹ [[R170]]).
+/// Each bracket of a text walked to its closer, by where its interior starts and its opener,
+/// kept while what cuts the text where its walk lexed stays as it was (›Reading a program takes
+/// time in step with its size; no walk runs once per path‹ [[R170]]).
 #[derive(Default)]
 pub(crate) struct Pairs {
-    kept: HashMap<(usize, DyadPtr), (usize, usize)>,
-    /// The [`crate::regex_trie::cut_changes`] `kept` was walked under.
-    under: Option<u64>,
+    kept: HashMap<(usize, DyadPtr), Pair>,
+}
+
+#[derive(Clone, Copy)]
+struct Pair {
+    closer: usize,
+    end: usize,
+    /// The [`crate::regex_trie::cut_changes`] the walk ran under.
+    walked: u64,
+    /// The first byte of each token the walk lexed, its inner brackets' included.
+    met: Bytes,
 }
 
 impl Pairs {
-    /// The closer kept for the bracket `opener` whose interior starts at `from`, if it was walked
-    /// under the cuts that stand now.
-    fn get(&mut self, from: usize, opener: DyadPtr) -> Option<(usize, usize)> {
-        let now = crate::regex_trie::cut_changes();
-        if now.is_none() || self.under != now {
-            self.kept.clear();
-            self.under = now;
-        }
-        self.kept.get(&(from, opener)).copied()
+    /// The pair kept for the bracket `opener` whose interior starts at `from`, if its walk would
+    /// still read the same.
+    fn get(&self, from: usize, opener: DyadPtr) -> Option<Pair> {
+        crate::regex_trie::cut_changes()?;
+        let pair = *self.kept.get(&(from, opener))?;
+        crate::regex_trie::stands(pair.walked, pair.met).then_some(pair)
     }
 }
 
@@ -897,23 +903,36 @@ impl<'a> Parser<'a> {
     /// by nothing: token by token through the one door, a quote or a `#` comment being one
     /// token and an inner bracket read the same way. Gives where the closer stood.
     pub(super) fn skip_bracket(&mut self, opener: DyadPtr) -> Result<usize, ParseError> {
+        self.walk_bracket(opener).map(|(closer, _)| closer)
+    }
+
+    /// [`Parser::skip_bracket`], with the first byte of each token it lexed.
+    fn walk_bracket(&mut self, opener: DyadPtr) -> Result<(usize, Bytes), ParseError> {
         // Past the whitespace, so a walk's own nested brackets are kept under the key their
         // readers look up.
         self.skip_whitespace();
         let from = self.cx.pos;
         // A cut source, a quote's interior, may end before a closer found in the whole text.
-        if let Some((closer, end)) = self.cx.pairs.get(from, opener) {
-            if end <= self.cx.source.len() {
-                self.cx.pos = end;
-                return Ok(closer);
+        if let Some(pair) = self.cx.pairs.get(from, opener) {
+            if pair.end <= self.cx.source.len() {
+                self.cx.pos = pair.end;
+                return Ok((pair.closer, pair.met));
             }
         }
         self.check_stack()?;
+        let walked = crate::regex_trie::cut_changes();
+        let mut met = Bytes::default();
         let closer = loop {
             self.skip_whitespace();
             let at = self.cx.pos;
-            if at >= self.cx.source.len() {
+            let bytes = self.cx.source.as_bytes();
+            let Some(&first) = bytes.get(at) else {
                 return Err(ParseError::UnclosedBracket);
+            };
+            met.insert(first);
+            // A leading dot may be read past, and the spelling after it looked up.
+            if let Some(&next) = bytes.get(at + 1).filter(|_| first == b'.') {
+                met.insert(next);
             }
             let r = self.token_at(at, true)?;
             #[cfg(test)]
@@ -925,11 +944,14 @@ impl<'a> Parser<'a> {
             }
             self.cx.pos += r.matched;
             if self.closer_of(id).is_some() {
-                self.skip_bracket(id)?;
+                met.union(self.walk_bracket(id)?.1);
             }
         };
-        self.cx.pairs.kept.insert((from, opener), (closer, self.cx.pos));
-        Ok(closer)
+        if let (Some(walked), Some(_)) = (walked, crate::regex_trie::cut_changes()) {
+            let pair = Pair { closer, end: self.cx.pos, walked, met };
+            self.cx.pairs.kept.insert((from, opener), pair);
+        }
+        Ok((closer, met))
     }
 
     /// After a `( … )` held unbuilt, the `-> T ( … )` that continues it, read past and built by
