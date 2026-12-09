@@ -483,6 +483,8 @@ pub struct Runtime<'a> {
     /// block, the line's index there and the `?` it was written as: code not written yet until
     /// a reader takes the bracket's lines as data, which makes each the value `?` again.
     unwritten_lines: Vec<(DyadPtr, usize, DyadPtr)>,
+    /// The lines of tape cells whose sides the running parse wrote.
+    written_lines: Vec<DyadPtr>,
     /// Set while an `alloc` that got no memory makes its error, whose hop needs memory too: an
     /// `alloc` that gets none then stops the run.
     refusing_alloc: bool,
@@ -572,6 +574,7 @@ impl<'a> Runtime<'a> {
             stood: Vec::new(),
             unread_lines: Vec::new(),
             unwritten_lines: Vec::new(),
+            written_lines: Vec::new(),
             refusing_alloc: false,
             inlined: None,
             ctx: Context::new(),
@@ -629,6 +632,17 @@ impl<'a> Runtime<'a> {
         let before = self.unwritten_lines.len();
         self.unwritten_lines.retain(|&(s, a, _)| (s, a) != (scope, at));
         self.unwritten_lines.len() != before
+    }
+
+    /// The running parse wrote a side of `line`, a line of a tape cell.
+    pub(crate) fn note_line_written(&mut self, line: DyadPtr) {
+        self.written_lines.push(line);
+    }
+
+    /// The lines noted since the last swap, replaced by `outer`: a parse starts with none and,
+    /// once it ends, gives back the notes of the parse it ran inside.
+    pub(crate) fn swap_written_lines(&mut self, outer: Vec<DyadPtr>) -> Vec<DyadPtr> {
+        std::mem::replace(&mut self.written_lines, outer)
     }
 
     /// Whether no reader took the lines of `bracket`, held back by [`Self::hold_back_lines`];

@@ -247,6 +247,18 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::StatementAsValue => "this gives nothing, and a value is needed here".into(),
         ParseError::BadAssignTarget => "this is not an assignable place".into(),
+        ParseError::LineSideFrees => {
+            "this side also frees the value its `=` displaces, and a parse cannot write it yet"
+                .into()
+        }
+        ParseError::LineSideUnchecked => {
+            "a parse cannot write this side yet: its type, or the written value's, is known only \
+             when the parse runs, so the write cannot be checked"
+                .into()
+        }
+        ParseError::LineOfUntakenBracket => {
+            "this parse wrote a line of a bracket it did not take".into()
+        }
         ParseError::AssignToLiteral(lit) => format!(
             "`{lit}` is a literal with no storage: `x := {lit}` names the number \
              itself, so `=` has nothing to write into. Declare a type, as in \

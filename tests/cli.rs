@@ -24537,9 +24537,13 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
 /// where it writes (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]); a `:=` line whose right side
 /// was written refuses to run, on both tiers, where a line that ran as the program was parsed
 /// keeps what it gave (›The pass runs only as far as it must, in order, and never twice‹ [[R288]]).
-/// A node a path reached outside a parse, and a line of a bracket a node's run was handed, are no
-/// lines a parse takes, and stay unwritable (›Reading a path runs nothing‹ [[R273]], ›Fields start
-/// writable by the type's own code‹ [[R126]]).
+/// A side that also frees what its `=` displaces is not written (›`=` sits beside `:=`, and
+/// returns nothing‹ [[R277]]), nor one whose type or the written value's is known only at run. A
+/// node a path reached outside a parse, and a line of a bracket a node's run was handed, are no
+/// lines a parse takes, and stay unwritable (›Reading a path runs nothing‹ [[R273]]), and a parse
+/// that wrote a line of a bracket it leaves on the tape is refused as it ends, its own cell's
+/// bracket written after `tape[0] = tape[1]` aside (›Fields start writable by the type's own
+/// code‹ [[R126]]).
 #[test]
 fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let parse = |body: &str| {
@@ -24589,6 +24593,60 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (hand_on("tape[1].dyads[1].rhs = 40", add), "42\n"),
         (hand_on("tape[1].dyads[1].lhs = i32 10", add), "11\n"),
         (hand_on(sum, compiled), "1\n42\n"),
+        (hand_on("tape[0] = tape[1], tape[0].dyads[1].rhs = i32 40", in_fn), "42\n"),
+    ]);
+    let bag = |compile: &str| {
+        hand_on(
+            "tape[1].dyads[1].rhs = bag(40)",
+            &format!(
+                "bag := type ( n := pub mut i32 ?, \
+                 free := static pub fn () -> void ( print «freed {{n}}» ) ), \
+                 f := fn () -> i32 ( wl ( b := mut bag(1), b = bag(2), b.n ) ), \
+                 {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let frees = "this side also frees the value its `=` displaces";
+    let node_side = "tape[1].dyads[1].rhs = tape[1].dyads[0]";
+    let unchecked = "a parse cannot write this side yet";
+    let string = |compile: &str| {
+        hand_on(
+            "tape[1].dyads[1].rhs = i32 5",
+            &format!(
+                "f := fn () -> bool ( wl ( s := «abc», s == «abc» ) ), {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let beside = |compile: &str| {
+        hand_on(
+            "tape[3].dyads[1].rhs = i32 40",
+            &format!(
+                "f := fn () -> i32 ( wl ( a := i32 1, a ) + ( b := mut i32 2, b + 1 ) ), \
+                 {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let after = |compile: &str| {
+        hand_on(
+            "tape[2].dyads[0].rhs = i32 9",
+            &format!(
+                "f := fn () -> i32 ( wl ( a := mut i32 2, a + 1 ) ( b := i32 3 ) ), \
+                 {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let untaken = "this parse wrote a line of a bracket it did not take";
+    assert_refused(&[
+        (bag("").as_str(), frees),
+        (bag("f.compile(), ").as_str(), frees),
+        (hand_on(node_side, in_fn).as_str(), unchecked),
+        (hand_on(node_side, compiled).as_str(), unchecked),
+        (string("").as_str(), "error: these types do not match"),
+        (string("f.compile(), ").as_str(), "error: these types do not match"),
+        (beside("").as_str(), untaken),
+        (beside("f.compile(), ").as_str(), untaken),
+        (after("").as_str(), untaken),
+        (after("f.compile(), ").as_str(), untaken),
     ]);
     let unassignable = "error: this is not an assignable place";
     let op = hand_on("tape[1].dyads[0].op = i32", "x := wl ( print «hi», i32 1 ), print «{x}»");
