@@ -770,8 +770,12 @@ impl<'a> Parser<'a> {
             self.take_held(tape, -1)
         };
         let start = if held.is_ok() && outermost { self.ctor_start(tape) } else { None };
+        let at = tape.at(0).map(|c| c.start);
+        let outer = self.rt.store.swap_copies(Some(Vec::new()));
         let built =
             held.and_then(|()| self.construct_cell(construct, id, parts, logos, tape, discovery));
+        let copies = self.rt.store.swap_copies(outer).unwrap_or_default();
+        let built = built.and_then(|()| self.check_copies(copies, at));
         tape.segment.running -= 1;
         match (built, start) {
             (Err(e @ ParseError::WaitsForRun(_)), Some(start)) => {
@@ -784,6 +788,20 @@ impl<'a> Parser<'a> {
                 built
             }
         }
+    }
+
+    /// Each of `copies`, built while the constructor of the cell at `at` ran, is made there
+    /// ([`Self::check_end_reads`]).
+    fn check_copies(&mut self, copies: Vec<DyadPtr>, at: Option<usize>) -> Result<(), ParseError> {
+        for copy in copies {
+            if let Err(e) = self.check_end_reads(copy) {
+                if let Some(at) = at {
+                    self.cx.pos = at;
+                }
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     /// The constructor of the cell at the center of `tape`, run, and the driver's rule read off

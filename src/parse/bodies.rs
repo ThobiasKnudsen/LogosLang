@@ -3204,31 +3204,40 @@ impl<'a> Parser<'a> {
         self.cx.open[depth].lines += 1;
     }
 
-    /// `value` was just made, and the line being parsed holds it ([`Self::hold_made`]). Its end
-    /// calls the `free` bodies the end's walk gives, so making it uses every outer name they read
-    /// (›A call is a use of every outer name the callee's body reads‹ [[R71]]). What a `dyad`
-    /// holds is known only at run, so its end checks nothing here.
+    /// `value` was just made ([`Self::check_end_reads`]), and the line being parsed holds it
+    /// ([`Self::hold_made`]).
     pub(super) fn note_made(&mut self, value: DyadPtr) -> Result<(), ParseError> {
+        if value.is_null() || self.cx.dropping > 0 {
+            return Ok(());
+        }
+        // SAFETY: `value` is a reduced dyad from the store.
+        let node = unsafe { self.types.through(value) };
+        // A value the line holds already, as one a block hands on, was checked where it was made.
+        if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
+            self.check_end_reads(value)?;
+        }
+        self.hold_made(value);
+        Ok(())
+    }
+
+    /// `value` was just made, a copy too. Its end calls the `free` bodies the end's walk gives, so
+    /// making it uses every outer name they read (›A call is a use of every outer name the callee's
+    /// body reads‹ [[R71]]). What a `dyad` holds is known only at run, so its end checks nothing
+    /// here.
+    pub(super) fn check_end_reads(&mut self, value: DyadPtr) -> Result<(), ParseError> {
         use crate::identities::drop_model::{teardown_of, walk_end, AtParse, EndStep};
         if value.is_null() || self.cx.dropping > 0 {
             return Ok(());
         }
         let types = self.types;
-        // SAFETY: `value` is a reduced dyad from the store.
-        let node = unsafe { types.through(value) };
-        // A value the line holds already, as one a block hands on, was checked where it was made.
-        if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
-            // SAFETY: as above, the teardown is `value`'s own, and a type's `free` slot holds null
-            // or a function node from the store.
-            unsafe {
-                walk_end(types, teardown_of(types, value), AtParse, &mut |step, _| match step {
-                    EndStep::Free(free) => self.check_call_reads(free),
-                    EndStep::Block | EndStep::Dyad => Ok(()),
-                })
-            }?;
+        // SAFETY: `value` is a reduced dyad from the store, the teardown is its own, and a type's
+        // `free` slot holds null or a function node from the store.
+        unsafe {
+            walk_end(types, teardown_of(types, value), AtParse, &mut |step, _| match step {
+                EndStep::Free(free) => self.check_call_reads(free),
+                EndStep::Block | EndStep::Dyad => Ok(()),
+            })
         }
-        self.hold_made(value);
-        Ok(())
     }
 
     /// The line being parsed holds `value` to its end unless something takes it (›Holding is
@@ -3667,6 +3676,7 @@ impl<'a> Parser<'a> {
     /// line's item holds is held no longer; returns the top scope.
     pub fn hand_exit(&mut self) -> DyadPtr {
         use crate::identities::scope;
+        debug_assert!(!self.rt.store.copies_open(), "each constructor puts back the list it found");
         self.end_earlier_holds();
         let top = self.cx.scopes.current().expect("the top scope is open");
         // A line that gave the program its value ended it: the lines after never ran, so what

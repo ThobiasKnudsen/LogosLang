@@ -158,7 +158,8 @@ pub(crate) unsafe fn fields<'a>(ty: DyadPtr) -> impl Iterator<Item = (DyadPtr, D
 
 /// What a place that holds its value takes of `value`: `value` itself when it is made or moved
 /// there, or owns no memory; otherwise its copy, which the place owns (›A filled `static free`
-/// is the value's teardown; one name owns each value‹ [[R65]]).
+/// is the value's teardown; one name owns each value‹ [[R65]]), noted in the store's open list
+/// of copies for the parse to check where it is made.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -171,7 +172,9 @@ pub(crate) unsafe fn taken(
     if owned(types, ty).is_none() || teardown_of(types, value) != Teardown::Nothing {
         return Ok(value);
     }
-    super::mint::node_of_any(store, types, types.copy_, &[ty], &[value])
+    let copy = super::mint::node_of_any(store, types, types.copy_, &[ty], &[value])?;
+    store.note_copy(copy);
+    Ok(copy)
 }
 
 /// The value a `copy` node copies; `None` for any other node.

@@ -25744,3 +25744,80 @@ fn making_a_value_uses_every_outer_name_its_free_reads() {
         ),
     ]);
 }
+
+/// A copy is a value made (›A filled `free` is the value's teardown; one name owns each value‹
+/// [[R65]]), so making it uses every outer name its end's `free` bodies read (›A call is a use of
+/// every outer name the callee's body reads‹ [[R71]]), whichever line makes it: `:=` of a `{ … }`,
+/// of a union and of a record, and `=` into an owner. Each is refused at the copy once `n` is
+/// freed, and runs while `n` lives.
+#[test]
+fn a_copy_uses_every_outer_name_its_free_reads() {
+    let pt =
+        "n := i32 1, pt := type ( x := pub i32, free := static fn () -> void ( print «pt {n}» ) )";
+    let u = "u := type union ( a := mut pt, b := mut i32 ), v := mut u ?, v.a = pt(1)";
+    let m = "m := { a := pt(1) }";
+    let refused = [
+        (format!("{pt}, {m}, free n, m2 := m, print «made»"), "1:123: error: `n` is dead here"),
+        (format!("{pt}, {u}, free n, w := v, print «made»"), "1:175: error: `n` is dead here"),
+        (
+            format!("{pt}, p := pt(1), free n, q := p, print «made»"),
+            "1:113: error: `n` is dead here",
+        ),
+        (
+            format!("{pt}, {m}, m2 := mut {{ a := pt(2) }}, free n, m2 = m, print «made»"),
+            "1:149: error: `n` is dead here",
+        ),
+    ];
+    let refused: Vec<(&str, &str)> = refused.iter().map(|(src, e)| (src.as_str(), *e)).collect();
+    assert_refused(&refused);
+    assert_runs(&[
+        (format!("{pt}, {m}, m2 := m, print «made»"), "made\npt 1\npt 1\n"),
+        (format!("{pt}, {u}, w := v, print «made»"), "made\npt 1\npt 1\n"),
+        (format!("{pt}, p := pt(1), q := p, print «made»"), "made\npt 1\npt 1\n"),
+        (
+            format!("{pt}, {m}, m2 := mut {{ a := pt(2) }}, m2 = m, print «made»"),
+            "pt 1\nmade\npt 1\npt 1\n",
+        ),
+    ]);
+}
+
+/// A function whose body makes a copy reads the names that copy's `free` bodies read (›A call is
+/// a use of every outer name the callee's body reads‹ [[R71]]), so a call after `free n` is
+/// refused at the call, interpreted and compiled alike.
+#[test]
+fn a_function_whose_body_copies_reads_what_the_copys_free_reads() {
+    let pt =
+        "n := i32 1, pt := type ( x := pub i32, free := static fn () -> void ( print «pt {n}» ) )";
+    let g = "m := { a := pt(1) }, g := fn () -> i32 ( m2 := m, 1 )";
+    assert_refused(&[
+        (
+            format!("{pt}, {g}, print «{{g()}}», free n, print «{{g()}}»").as_str(),
+            "1:177: error: `n` is dead here",
+        ),
+        (
+            format!("{pt}, {g}, g.compile(), print «{{g()}}», free n, print «{{g()}}»").as_str(),
+            "1:190: error: `n` is dead here",
+        ),
+    ]);
+    assert_runs(&[
+        (format!("{pt}, {g}, print «{{g()}}»"), "pt 1\n1\npt 1\n"),
+        (format!("{pt}, {g}, g.compile(), print «{{g()}}»"), "pt 1\n1\npt 1\n"),
+    ]);
+}
+
+/// A result line that waits for the run (›A type known only when the program runs still works;
+/// what needs it is parsed when its line runs‹ [[R377]]) makes its copy when the call runs, where
+/// no constructor checks it. The call's value is made where it is called, so the call is refused
+/// once a name the result's `free` reads is dead (›A call is a use of every outer name the
+/// callee's body reads‹ [[R71]]). Such a function stays interpreted, so there is no compiled tier.
+#[test]
+fn a_held_result_line_that_copies_is_checked_at_the_call() {
+    let pt =
+        "n := i32 1, pt := type ( x := pub i32, free := static fn () -> void ( print «pt {n}» ) )";
+    let f = "m := { a := pub pt(1) }, f := fn (d := dyad ?) -> pt ( d.a )";
+    assert_refused(&[(
+        format!("{pt}, {f}, free n, q := f(m), print «made»").as_str(),
+        "1:166: error: `n` is dead here",
+    )]);
+    assert_runs(&[(format!("{pt}, {f}, q := f(m), print «made»"), "made\npt 1\npt 1\n")]);
+}
