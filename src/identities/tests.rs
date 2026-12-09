@@ -1179,7 +1179,7 @@ fn jit_matches_the_interpreter() {
     unsafe { scopes.declare(&mut trie, "a", a) }.unwrap();
 
     let root = {
-        let mut p = Parser::new("a = a + 1", &mut store, &mut trie, &core, scopes);
+        let mut p = Parser::new("( a = a + 1, a )", &mut store, &mut trie, &core, scopes);
         p.parse_expression().unwrap()
     };
 
@@ -3351,6 +3351,25 @@ fn a_long_line_in_a_body_asks_each_cell_its_type_a_bounded_number_of_times() {
             assert!(asked <= 8 * terms, "{terms} terms: {asked} answers");
         }
         assert_eq!(run_in_pass(&format!("{}, f(i64 1)", line(400))), 401);
+    });
+}
+
+/// A group of place reads before many points on its line runs first once, and no later point runs
+/// it or walks it again, so its members are read a number of times bounded by its size, not by
+/// the points after it (›Reading a program takes time in step with its size; no walk runs once
+/// per path‹ [[R170]], ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn many_points_after_a_group_walk_it_once() {
+    let members = 300;
+    let group = vec!["x"; members].join(" or ");
+    let points = " and i32 is number".repeat(80);
+    let src = format!("x := mut i32 1, y := ({group}) == 1{points} and true, y");
+    on_work_stack(move || {
+        let walked = || crate::parse::GROUP_WALKS.with(|n| n.get());
+        let before = walked();
+        assert_eq!(run_in_pass(&src), 1);
+        let walks = walked() - before;
+        assert!(walks <= 2 * members, "80 points read the group's members {walks} times");
     });
 }
 
@@ -6518,4 +6537,27 @@ fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs(
     let refused = gives[0].as_ref().unwrap_err();
     let stop = "held line:13:25: error: this is not an assignable place";
     assert!(refused.contains(stop), "{refused}");
+}
+
+/// ›An `if` body needs no brackets‹ [[R265]]; ›A call stays a call in a condition, and `while`
+/// reads as `if`‹ [[R266]].
+#[test]
+fn a_bare_arm_refused_at_its_first_word_gives_the_refusal_its_bracket_gives() {
+    let raises = "error.empty := «e», f := fn (x := mut i32 ?) -> i32! ( ";
+    let leaves = "box := type ( ptr := pub mut own @ mut i32 ?, \
+        free := static pub fn () -> void ( free ptr ), \
+        take := pub static fn (c := bool ?) -> i32 ( x := move ptr@, ";
+    let arms = [
+        (raises, "if x == 0 ", "error.nope «a»", ", x ), 0"),
+        (raises, "if x == 0 ( 1 ) else ", "error.nope «a»", " ), 0"),
+        (raises, "while x == 0 ", "error.nope «a»", ", x ), 0"),
+        (raises, "if true ", "error.nope «a»", ", x ), 0"),
+        (leaves, "if c ", "return x", ", ptr = (alloc 1 of mut i32 0).value, x ) ), 0"),
+    ];
+    for (head, control, arm, tail) in arms {
+        let bare = script_parse_err(&format!("{head}{control}{arm}{tail}"));
+        let bracketed = script_parse_err(&format!("{head}{control}( {arm} ){tail}"));
+        assert_ne!(bare, ParseError::Empty, "{control}{arm}");
+        assert_eq!(bare, bracketed, "{control}{arm}");
+    }
 }
