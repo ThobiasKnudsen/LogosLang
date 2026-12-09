@@ -200,7 +200,10 @@ const OWN_OFF: usize = NODE_VALUE_OFF + 1;
 const HANDS_ON_OFF: usize = OWN_OFF + 1;
 const HANDS_ON_LINES_OFF: usize = HANDS_ON_OFF + 1;
 const PLACE_OFF: usize = HANDS_ON_LINES_OFF + 1;
-pub(crate) const PAYLOAD_OFF: usize = PLACE_OFF + WORD;
+/// How many words a node of the type holds after its type word: its named slots, then any the
+/// seed keeps there itself.
+const NODE_WORDS_OFF: usize = PLACE_OFF + WORD;
+pub(crate) const PAYLOAD_OFF: usize = NODE_WORDS_OFF + WORD;
 
 /// The `size_bytes` and `align_bytes` of a type the seed holds no value of, a parse-only lexeme.
 pub(crate) const NO_SIZE: u64 = u64::MAX;
@@ -352,6 +355,7 @@ fn roles_record(cx: &mut Cx, kind: u8, parse_rank: f64, assoc: Assoc, roles: &[&
     let mut blob = header(kind, assoc, parse_rank).to_vec();
     let slot_of = |name: &str| roles.iter().position(|&r| r == name).map_or(NO_SLOT, |i| i as u8);
     blob[OWN_OFF] = slot_of("own");
+    blob[NODE_WORDS_OFF..PAYLOAD_OFF].copy_from_slice(&(roles.len() as u64).to_ne_bytes());
     blob.extend_from_slice(&[roles.len() as u8, slot_of("op"), slot_of("output_type")]);
     for role in roles {
         let name = string::build_text(cx.store, cx.string_, role.as_bytes());
@@ -1092,6 +1096,25 @@ pub(crate) unsafe fn keep_rank(id: DyadPtr, parse_rank: f64, assoc: Assoc) {
 /// `id` must carry an operand record (a `TUPLE_TAG` or `LIST_TAG` kind) or a token's.
 pub(crate) unsafe fn arity_of(id: DyadPtr) -> usize {
     *dyad::head(id).add(PAYLOAD_OFF) as usize
+}
+
+/// The words a node of `id` holds after its type word (›`dyad v` makes a new node holding `v`
+/// each time its line runs‹ [[R371]]): as many as it names roles, unless its registration says
+/// more.
+///
+/// # Safety
+/// As `arity_of`.
+pub(crate) unsafe fn node_words_of(id: DyadPtr) -> usize {
+    std::ptr::read_unaligned(dyad::head(id).add(NODE_WORDS_OFF) as *const u64) as usize
+}
+
+/// Writes that a node of `id` holds `words` words, its named slots then the seed's own.
+///
+/// # Safety
+/// As `arity_of`, `words` at least `arity_of(id)`, no node of `id` laid out yet.
+pub(crate) unsafe fn keep_node_words(id: DyadPtr, words: usize) {
+    debug_assert!(words >= arity_of(id), "a node holds at least the slots its record names");
+    std::ptr::write_unaligned(dyad::head(id).add(NODE_WORDS_OFF) as *mut u64, words as u64);
 }
 
 /// # Safety

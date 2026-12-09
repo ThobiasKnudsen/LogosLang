@@ -370,6 +370,7 @@ impl Core {
         unsafe {
             dyad::set_head(scope_, record);
             meta::install_hands_on(scope_, &[], &["exprs"]);
+            meta::keep_node_words(scope_, scope::SLOTS);
         }
         let assign = assign::register(&mut cx);
         // No spelling: the parser builds conversions from the `T(value)` call surface.
