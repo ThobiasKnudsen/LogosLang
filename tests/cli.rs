@@ -1265,7 +1265,7 @@ fn a_carried_files_pub_names_are_ambient_and_reading_it_again_gives_the_starts_s
     assert_eq!(line(&format!("{collections}, @i32 is pointer")), "true");
     let arithmetic = "import file «./identities/arithmetic.logos»";
     assert_eq!(line(&format!("{arithmetic}, x := i32 3, y := i32 4, x + y * 2")), "11");
-    let maker = "^^ := type arithmetic.operation(«^^», rational_number.mul, u64 70)";
+    let maker = "^^ := type arithmetic.operation(«^^», rational_number.mul, 70)";
     assert_eq!(line(&format!("{maker}, x := i32 3, x ^^ 4")), "12");
     // A name its file does not write `pub` stays the file's.
     let (code, _, stderr) = run_line("hops");
@@ -1371,7 +1371,7 @@ fn a_type_body_fills_its_slots_and_declares_its_members() {
         "t := type (parse_rank := static pub (*.parse_rank + 1), associativity := static pub right)\n\
           print «{t.parse_rank}»\nprint «{t.associativity == right}»\nright.type == direction\n",
     );
-    assert_eq!(echoes, ["71", "true", "true"], "stderr: {stderr}");
+    assert_eq!(echoes, ["71.0", "true", "true"], "stderr: {stderr}");
     let (echoes, stderr) = repl(
         "g := type (y := pub static 3, z := pub static (y + 3))\nprint «{g.y}»\nprint «{g.z}»\ng.parse_rank\n",
     );
@@ -17805,7 +17805,7 @@ fn a_leading_dot_stands_where_no_value_does_after_a_word_that_reads_ahead() {
         ("x := mut i32 0, ( x := i32 5, while .x < 3 ( .x = .x + 1 ), print «{.x}» )", "3"),
         ("a := try alloc 1 of i32 7, ( a := i32 1, b := move .a, print «{b@}» )", "7"),
         ("x := i32 1, ( x := i32 2, y := static .x, print «{y}» )", "1"),
-        ("print «{*.parse_rank} {+.parse_rank}»", "70 60"),
+        ("print «{*.parse_rank} {+.parse_rank}»", "70.0 60.0"),
         ("pt := type ( a := pub i32 ? ), m := pt (4), a := i32 9, ( a := i32 1, print «{m.a} {m . a}» )", "4 4"),
     ]);
     assert_refused(&[
