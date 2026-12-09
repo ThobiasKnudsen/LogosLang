@@ -62,12 +62,17 @@ pub fn cuts_changed() {
     CUT_CHANGES.set(CUT_CHANGES.get() + 1);
 }
 
+/// A byte of a plain word: a match never ends between two of them.
+pub fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
 /// A spelling entered the trie, left it, ended or came back, given as written or as its key, which
 /// is a plain word exactly when the spelling is: a symbol or a pattern changes where text is cut,
 /// a plain word does not (›Every name of a scope is seen from anywhere in it; written order counts
 /// in four cases only‹ [[R372]]).
 pub fn spelling_changed(spelling: &[u8]) {
-    if !spelling.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_') {
+    if !spelling.iter().copied().all(is_word_byte) {
         cuts_changed();
     }
 }

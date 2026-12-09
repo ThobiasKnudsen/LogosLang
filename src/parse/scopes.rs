@@ -483,7 +483,7 @@ impl ScopeStack {
         }
         let matches = trie.get_all_matches(text).map_err(ResolveError::Index)?;
         let bytes = text.as_bytes();
-        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let word = crate::regex_trie::is_word_byte;
         // SAFETY: every pointer the trie stores is a binding dyad from the store.
         let fields = |r: DyadPtr| unsafe { Binding::read(r) };
         // One candidate per binding, at its longest match: an optional tail
