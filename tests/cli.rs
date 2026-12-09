@@ -24485,8 +24485,8 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
 /// value of a type the field cannot hold refused at the write on both tiers, the parse's own
 /// node's field too (›A type's `parse` decides what converts into it; unwritten, a value converts
 /// only into a type that holds it exactly‹ [[R155]]). Of a built-in line only `lhs` and `rhs` are
-/// written, never what it runs or the seed's own slots, and of a `:=` line only `rhs`, never its
-/// binding (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]); a `:=` line whose right side
+/// written, never what it runs or the seed's own slots, and of a `:=` or `=` line only `rhs`, never
+/// where it writes (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]); a `:=` line whose right side
 /// was written refuses to run, on both tiers, where a line that ran as the program was parsed
 /// keeps what it gave (›The pass runs only as far as it must, in order, and never twice‹ [[R288]]).
 /// A node a path reached outside a parse, and a line of a bracket a node's run was handed, are no
@@ -24539,6 +24539,7 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (parse(each), "true true\nok\n"),
         (hand_on(sum, add), "1\n42\n"),
         (hand_on("tape[1].dyads[1].rhs = 40", add), "42\n"),
+        (hand_on("tape[1].dyads[1].lhs = i32 10", add), "11\n"),
         (hand_on(sum, compiled), "1\n42\n"),
     ]);
     let unassignable = "error: this is not an assignable place";
@@ -24552,12 +24553,15 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let text_compiled = hand_on(text, compiled);
     let mismatch = "error: these types do not match";
     let binding = hand_on("tape[1].dyads[0].lhs = i32 7", in_fn);
+    let place = "tape[1].dyads[1].lhs = i32 7";
     let declaration = "tape[1].dyads[0].rhs = i32 40";
     let written = "a parse wrote this declaration's right side";
     assert_refused(&[
         (op.as_str(), unassignable),
         (ends.as_str(), unassignable),
         (binding.as_str(), unassignable),
+        (hand_on(place, &assigned("")).as_str(), unassignable),
+        (hand_on(place, &assigned("f.compile(), ")).as_str(), unassignable),
         (hand_on(declaration, in_fn).as_str(), written),
         (hand_on(declaration, compiled).as_str(), written),
         (wide.as_str(), mismatch),

@@ -635,7 +635,7 @@ impl<'a> Parser<'a> {
     /// the field's declared type (›A field is filled at run, per evaluation; its type decides how
     /// the operand is used‹ [[R193]]), a built-in line's in the type of the operand it holds now,
     /// but a `:=` line's. `None` where `node` has no such field; a built-in line's slots but `lhs`
-    /// and `rhs` are refused, and a `:=` line's but `rhs`.
+    /// and `rhs` are refused, and a `:=` or `=` line's but `rhs`.
     ///
     /// # Safety
     /// `node` must be a node from the store.
@@ -644,18 +644,19 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
         name: &str,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{meta, numtype::NumType, read, this};
+        use crate::identities::{meta, mint, numtype::NumType, read, this};
         let ty = dyad::ty(node);
         let Some((i, declared)) = self.node_slot(node, name)? else {
             return Ok(None);
         };
         // A built-in line's roles mix its fields with the seed's own slots and its op was chosen
-        // for the types of the operands it was built over; a `:=` line's `lhs` is its binding and
-        // its `rhs` the right side as written: stand-in for #815.
+        // for the types of the operands it was built over; the `lhs` of a `:=` or `=` line is
+        // where it writes, and a `:=` line's `rhs` the right side as written: stand-in for #815.
         let types = self.types;
         let built_in = matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         let declaration = ty == types.declare_;
-        let written = if declaration { name == "rhs" } else { matches!(name, "lhs" | "rhs") };
+        let writer = declaration || mint::origin(ty) == types.assign;
+        let written = if writer { name == "rhs" } else { matches!(name, "lhs" | "rhs") };
         if built_in && !written {
             return Err(ParseError::BadAssignTarget);
         }
