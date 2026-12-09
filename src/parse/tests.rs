@@ -933,13 +933,13 @@ fn two_spellings_of_equal_rank_matching_the_same_length_are_a_tie() {
     let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
     let sc = open(&mut scopes, &mut store);
-    trie.insert("a[0-9]", sc, rec_in(dyad(1), sc));
-    trie.insert("[a-z]1", sc, rec_in(dyad(2), sc));
+    trie.insert("a[0-9]", sc, rec_in(dyad(1), sc)).unwrap();
+    trie.insert("[a-z]1", sc, rec_in(dyad(2), sc)).unwrap();
     assert_eq!(scopes.resolve(&trie, "a1"), Err(ResolveError::Tied));
     assert_eq!(scopes.resolve(&trie, "a2").unwrap().identity, dyad(1));
     assert_eq!(scopes.resolve(&trie, "b1").unwrap().identity, dyad(2));
     // A longer match at equal rank wins, as `:=` wins over `:`.
-    trie.insert("a1x", sc, rec_in(dyad(3), sc));
+    trie.insert("a1x", sc, rec_in(dyad(3), sc)).unwrap();
     assert_eq!(scopes.resolve(&trie, "a1x").unwrap().identity, dyad(3));
 }
 
@@ -1012,8 +1012,8 @@ fn two_live_bindings_resolve_to_the_innermost_scope() {
     let mut scopes = ScopeStack::new();
     let a = open(&mut scopes, &mut store);
     let b = open(&mut scopes, &mut store);
-    trie.insert("z", a, rec_in(dyad(1), a));
-    trie.insert("z", b, rec_in(dyad(2), b));
+    trie.insert("z", a, rec_in(dyad(1), a)).unwrap();
+    trie.insert("z", b, rec_in(dyad(2), b)).unwrap();
     assert_eq!(scopes.resolve(&trie, "z").map(|r| r.identity), Ok(dyad(2)));
     scopes.pop();
     assert_eq!(scopes.resolve(&trie, "z").map(|r| r.identity), Ok(dyad(1)));

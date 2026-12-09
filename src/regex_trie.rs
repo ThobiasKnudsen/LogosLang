@@ -7,6 +7,7 @@
 //! Values are binding dyads the store owns; resolution policy is the parser's.
 
 use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use regex_automata::meta::{self, Regex};
@@ -311,34 +312,20 @@ impl<'a> MatchResult<'a> {
     }
 }
 
+/// A regex branch, its matcher compiled when the branch is made, so a lookup only reads it.
 struct RegexEntry {
     node: Box<RegexTrie>,
     pattern: String,
-    /// Compiled on first use so a bad pattern surfaces at lookup rather than
-    /// at insert.
-    matcher: RefCell<Option<Regex>>,
+    matcher: Regex,
 }
 
 impl RegexEntry {
-    fn new(pattern: &str) -> Self {
-        RegexEntry {
-            node: Box::new(RegexTrie::new()),
-            pattern: pattern.to_string(),
-            matcher: RefCell::new(None),
-        }
-    }
-
     /// Length of this branch's match starting at `pos`, which may be empty
     /// (`\b`, `x*`). The bytes before `pos` stay in view, so a `\b` at the
     /// chunk's start reads the char before it, as it does in the whole pattern.
-    fn match_len(&self, hay: &[u8], pos: usize) -> Result<Option<usize>, RegexTrieError> {
-        let mut slot = self.matcher.borrow_mut();
-        let re = match &mut *slot {
-            Some(re) => re,
-            None => slot.insert(compile(&self.pattern)?),
-        };
+    fn match_len(&self, hay: &[u8], pos: usize) -> Option<usize> {
         let input = Input::new(hay).range(pos..).anchored(Anchored::Yes);
-        Ok(re.search(&input).map(|m| m.end() - pos))
+        self.matcher.search(&input).map(|m| m.end() - pos)
     }
 }
 
@@ -373,8 +360,7 @@ impl Default for RegexTrie {
     }
 }
 
-/// A branch's regex is not carried: it compiles on its first use, as it does after a start built
-/// from source.
+/// A branch's regex is not carried: it compiles as the branch is read back.
 impl Carry for RegexTrie {
     fn carry(&self, out: &mut Out) {
         let RegexTrie { present: _, below: _, children, spellings, regexes } = self;
@@ -409,7 +395,10 @@ impl Carry for RegexTrie {
         node.regexes = (0..n)
             .map(|_| {
                 let node = Carry::uncarry(inp);
-                RegexEntry { node, pattern: Carry::uncarry(inp), matcher: RefCell::new(None) }
+                let pattern: String = Carry::uncarry(inp);
+                let matcher = compile(&pattern)
+                    .expect("a carried branch's pattern compiled when it was made");
+                RegexEntry { node, pattern, matcher }
             })
             .collect();
         node
@@ -555,11 +544,20 @@ impl RegexTrie {
         self.children[at].as_deref_mut().expect("only the EOW slot holds no child")
     }
 
-    fn regex_child_or_create(&mut self, pattern: &str) -> &mut RegexTrie {
+    /// `matchers` holds each chunk of the key being inserted, compiled.
+    fn regex_child_or_create(
+        &mut self,
+        pattern: &str,
+        matchers: &HashMap<&str, Regex>,
+    ) -> &mut RegexTrie {
         if let Some(i) = self.regexes.iter().position(|e| e.pattern == pattern) {
             return &mut self.regexes[i].node;
         }
-        self.regexes.push(RegexEntry::new(pattern));
+        self.regexes.push(RegexEntry {
+            node: Box::new(RegexTrie::new()),
+            pattern: pattern.to_string(),
+            matcher: matchers[pattern].clone(),
+        });
         let last = self.regexes.len() - 1;
         &mut self.regexes[last].node
     }
@@ -570,7 +568,11 @@ impl RegexTrie {
         }
     }
 
-    fn walk_create<'a>(node: &'a mut RegexTrie, path: &[Segment]) -> &'a mut RegexTrie {
+    fn walk_create<'a>(
+        node: &'a mut RegexTrie,
+        path: &[Segment],
+        matchers: &HashMap<&str, Regex>,
+    ) -> &'a mut RegexTrie {
         let mut current = node;
         for seg in path {
             if seg.is_lit {
@@ -578,7 +580,7 @@ impl RegexTrie {
                     current = current.lit_child_or_create(c);
                 }
             } else {
-                current = current.regex_child_or_create(&seg.str);
+                current = current.regex_child_or_create(&seg.str, matchers);
             }
         }
         current
@@ -608,20 +610,34 @@ impl RegexTrie {
     }
 
     /// Appends `binding` to the ones `scope` declares, the scope its record names. The
-    /// no-shadowing rule is the parser's; the trie only stores.
-    pub fn insert(&mut self, key: &str, scope: DyadPtr, binding: DyadPtr) {
+    /// no-shadowing rule is the parser's; the trie only stores. Every chunk of the key compiles
+    /// before anything is stored, so a chunk that does not leaves the trie as it was.
+    pub fn insert(
+        &mut self,
+        key: &str,
+        scope: DyadPtr,
+        binding: DyadPtr,
+    ) -> Result<(), RegexTrieError> {
         debug_assert!(!key.is_empty());
         if is_pure_literal(key) {
             spelling_changed(key.as_bytes(), first_bytes(key.as_bytes(), false));
-            return self.insert_literal_fast(key, scope, binding);
+            self.insert_literal_fast(key, scope, binding);
+            return Ok(());
         }
         let paths = regex_splitting(key);
+        let mut matchers = HashMap::new();
+        for seg in paths.iter().flatten().filter(|seg| !seg.is_lit) {
+            if let Entry::Vacant(slot) = matchers.entry(seg.str.as_str()) {
+                slot.insert(compile(&seg.str)?);
+            }
+        }
         spelling_changed(key.as_bytes(), first_of(&paths));
         for path in &paths {
-            let leaf = Self::walk_create(self, path);
+            let leaf = Self::walk_create(self, path, &matchers);
             leaf.ensure_eow();
             leaf.push_binding(key, scope, binding);
         }
+        Ok(())
     }
 
     fn insert_literal_fast(&mut self, s: &str, scope: DyadPtr, binding: DyadPtr) {
@@ -647,24 +663,19 @@ impl RegexTrie {
     /// several spellings ending at that node, the first inserted.
     pub fn get(&self, string: &str) -> Result<MatchResult<'_>, RegexTrieError> {
         debug_assert!(!string.is_empty());
-        match self.longest(string.as_bytes(), 0)? {
-            Some((matched, spelling)) => Ok(MatchResult::of(matched, spelling)),
-            None => Err(RegexTrieError::NodeNotFound),
-        }
+        self.longest(string.as_bytes(), 0)
+            .map(|(matched, spelling)| MatchResult::of(matched, spelling))
+            .ok_or(RegexTrieError::NodeNotFound)
     }
 
     /// The literal child first, then each regex branch in insertion order; a
     /// candidate replaces the best only when strictly longer, so the literal
     /// path and earlier-declared regexes win ties.
-    fn longest<'s>(
-        &'s self,
-        hay: &[u8],
-        pos: usize,
-    ) -> Result<Option<(usize, &'s Spelling)>, RegexTrieError> {
+    fn longest<'s>(&'s self, hay: &[u8], pos: usize) -> Option<(usize, &'s Spelling)> {
         let mut best = self.ends_at(pos).first().map(|spelling| (pos, spelling));
         if let Some(&c) = hay.get(pos).filter(|&&c| c != 0) {
             if let Some(child) = self.lit_child(c) {
-                if let Some(cand) = child.longest(hay, pos + 1)? {
+                if let Some(cand) = child.longest(hay, pos + 1) {
                     if best.is_none_or(|(n, _)| cand.0 > n) {
                         best = Some(cand);
                     }
@@ -672,19 +683,19 @@ impl RegexTrie {
             }
         }
         for entry in &self.regexes {
-            if let Some(len) = entry.match_len(hay, pos)? {
-                if let Some(cand) = entry.node.longest(hay, pos + len)? {
+            if let Some(len) = entry.match_len(hay, pos) {
+                if let Some(cand) = entry.node.longest(hay, pos + len) {
                     if best.is_none_or(|(n, _)| cand.0 > n) {
                         best = Some(cand);
                     }
                 }
             }
         }
-        Ok(best)
+        best
     }
 
     /// Every match at the start of `string`, one per spelling, for ambiguity inspection.
-    pub fn get_all_matches(&self, string: &str) -> Result<Vec<MatchResult<'_>>, RegexTrieError> {
+    pub fn get_all_matches(&self, string: &str) -> Vec<MatchResult<'_>> {
         let bytes = string.as_bytes();
         let mut out: Vec<MatchResult<'_>> = Vec::new();
         let mut stack: Vec<(&RegexTrie, usize)> = Vec::new();
@@ -700,13 +711,13 @@ impl RegexTrie {
                 .and_then(|&c| current.lit_child(c))
                 .map(|child| (child, pos + 1));
             for entry in &current.regexes {
-                if let Some(len) = entry.match_len(bytes, pos)? {
+                if let Some(len) = entry.match_len(bytes, pos) {
                     stack.extend(next.take());
                     stack.push((&entry.node, pos + len));
                 }
             }
         }
-        Ok(out)
+        out
     }
 
     /// Remove the live binding declared in `scope` for `regex_key` and return
@@ -917,7 +928,7 @@ mod tests {
 
     /// `binding` inserted under `key` in the scope its record names.
     fn insert(t: &mut RegexTrie, key: &str, binding: DyadPtr) {
-        t.insert(key, f(binding).scope, binding);
+        t.insert(key, f(binding).scope, binding).unwrap();
     }
 
     #[test]
@@ -1093,7 +1104,7 @@ mod tests {
         insert(&mut t, "a", rec(lit_a, root));
         insert(&mut t, "[a-z]+", rec(ident, root));
 
-        let mut ms = t.get_all_matches("abc").unwrap();
+        let mut ms = t.get_all_matches("abc");
         ms.sort_by_key(|m| m.matched);
         assert_eq!(ms.len(), 2);
         assert_eq!(ms[0].matched, 1);
@@ -1116,7 +1127,6 @@ mod tests {
 
         let found: Vec<_> = t
             .get_all_matches("abc")
-            .unwrap()
             .iter()
             .map(|m| (m.matched, f(m.bindings.all()[0]).dyad))
             .collect();
@@ -1280,8 +1290,8 @@ mod tests {
         let m = t.get("12").unwrap();
         assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (2, digits));
         assert!(matches!(t.get("x"), Err(RegexTrieError::NodeNotFound)));
-        assert!(t.get_all_matches("x").unwrap().is_empty());
-        let ends: Vec<usize> = t.get_all_matches("12").unwrap().iter().map(|m| m.matched).collect();
+        assert!(t.get_all_matches("x").is_empty());
+        let ends: Vec<usize> = t.get_all_matches("12").iter().map(|m| m.matched).collect();
         assert_eq!(ends, [2]);
 
         assert_eq!(t.remove("[0-9]*", root).unwrap(), digits);
@@ -1289,15 +1299,21 @@ mod tests {
     }
 
     #[test]
-    fn bad_pattern_surfaces_error() {
+    fn a_bad_pattern_is_refused_at_insert_and_stores_nothing() {
         // Lookaround is unsupported by the `regex` crate.
         let root = dummy(100);
         let mut t = RegexTrie::new();
-        insert(&mut t, "(?=foo)", rec(dummy(1), root));
-        match t.get("foobar") {
-            Err(RegexTrieError::BadPattern(_)) => {}
-            other => panic!("expected BadPattern, got {other:?}"),
-        }
+        let bad = rec(dummy(1), root);
+        assert!(matches!(t.insert("ab(?=foo)", root, bad), Err(RegexTrieError::BadPattern(_))));
+        assert!(t.bindings_for_key("ab(?=foo)").is_none());
+        assert!(!t.has_children());
+        assert!(matches!(t.get("abfoo"), Err(RegexTrieError::NodeNotFound)));
+        // The whole parses, so `x` is a path of its own, while `\w{5000}` passes the engine's size
+        // limit: neither path is stored.
+        let big = r"x|\w{5000}";
+        assert!(matches!(t.insert(big, root, bad), Err(RegexTrieError::BadPattern(_))));
+        assert!(!t.has_children());
+        assert!(matches!(t.get("x"), Err(RegexTrieError::NodeNotFound)));
     }
 
     #[test]
@@ -1348,8 +1364,7 @@ mod tests {
         insert(&mut t, "x|ab", xab_rec);
         insert(&mut t, "ab|y", aby_rec);
 
-        let mut keys: Vec<&str> =
-            t.get_all_matches("ab").unwrap().iter().map(|m| m.regex_key).collect();
+        let mut keys: Vec<&str> = t.get_all_matches("ab").iter().map(|m| m.regex_key).collect();
         keys.sort_unstable();
         assert_eq!(keys, ["ab|y", "x|ab"]);
         assert_eq!(t.bindings_for_key("x|ab").map(Declarations::all), Some(vec![xab_rec]));
