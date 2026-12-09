@@ -320,7 +320,7 @@ struct Reading<'a> {
     origin: crate::report::Origin,
     named_to: crate::report::Mark,
     reading_placed: bool,
-    pairs: HashMap<(usize, DyadPtr), (usize, usize)>,
+    pairs: Pairs,
 }
 
 impl<'a> Reading<'a> {
@@ -336,7 +336,7 @@ impl<'a> Reading<'a> {
             origin,
             named_to: crate::report::Mark::START,
             reading_placed: true,
-            pairs: HashMap::new(),
+            pairs: Pairs::default(),
         }
     }
 

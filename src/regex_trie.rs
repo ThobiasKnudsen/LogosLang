@@ -47,6 +47,31 @@ fn walked(bindings: &[DyadPtr]) {
     let _ = bindings;
 }
 
+thread_local! {
+    static CUT_CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times what cuts text has changed on this thread, the one every parse is on
+/// ([`crate::stack::on_work_stack`]): an answer about where text is cut stands while this stays.
+pub fn cut_changes() -> u64 {
+    CUT_CHANGES.get()
+}
+
+/// What cuts text changed.
+pub fn cuts_changed() {
+    CUT_CHANGES.set(CUT_CHANGES.get() + 1);
+}
+
+/// A spelling entered the trie, left it, ended or came back, given as written or as its key, which
+/// is a plain word exactly when the spelling is: a symbol or a pattern changes where text is cut,
+/// a plain word does not (›Every name of a scope is seen from anywhere in it; written order counts
+/// in four cases only‹ [[R372]]).
+pub fn spelling_changed(spelling: &[u8]) {
+    if !spelling.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_') {
+        cuts_changed();
+    }
+}
+
 /// A spelling whose path ends at a node, under the key it was inserted with;
 /// every alternation path of one `insert` holds the same binding pointers.
 #[derive(Debug)]
@@ -464,6 +489,7 @@ impl RegexTrie {
     /// no-shadowing rule is the parser's; the trie only stores.
     pub fn insert(&mut self, key: &str, scope: DyadPtr, binding: DyadPtr) {
         debug_assert!(!key.is_empty());
+        spelling_changed(key.as_bytes());
         if is_pure_literal(key) {
             return self.insert_literal_fast(key, scope, binding);
         }
@@ -582,6 +608,7 @@ impl RegexTrie {
             }
         }
         let binding = held.ok_or(RegexTrieError::NodeNotFound)?;
+        spelling_changed(regex_key.as_bytes());
 
         for path in &paths {
             let steps = flatten(path);

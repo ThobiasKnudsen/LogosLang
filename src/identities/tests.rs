@@ -6544,21 +6544,22 @@ fn a_bare_arm_refused_at_its_first_word_gives_the_refusal_its_bracket_gives() {
 #[test]
 fn a_bracket_nested_in_held_ones_is_paired_once() {
     type Program = fn(usize) -> String;
-    let nests: [(&str, Program); 4] = [
-        ("type", |n| {
+    // Each nest with the tokens one level of it adds.
+    let nests: [(&str, usize, Program); 4] = [
+        ("type", 7, |n| {
             let s = (0..n).fold("b := pub mut i32 ?".to_owned(), |s, _| {
                 format!("k := pub static type ( {s} )")
             });
             format!("x := type ( {s} ), 1")
         }),
-        ("union", |n| {
+        ("union", 11, |n| {
             let s = (0..n).fold("a := mut i32".to_owned(), |s, _| {
                 format!("a := mut union ( {s}, b := mut f64 )")
             });
             format!("x := type union ( {s}, b := mut f64 ), v := mut x ?, v.b = 1.5, 1")
         }),
-        ("plain", |n| format!("x := {}i32 1{}, x", "( ".repeat(n), " )".repeat(n))),
-        ("fn", |n| {
+        ("plain", 2, |n| format!("x := {}i32 1{}, x", "( ".repeat(n), " )".repeat(n))),
+        ("fn", 13, |n| {
             let s = (1..=n)
                 .rev()
                 .fold("1".to_owned(), |s, k| format!("g{k} := fn () -> i32 ( {s} ), g{k}()"));
@@ -6568,24 +6569,23 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
     on_work_stack(move || {
         let steps = || crate::parse::PAIRING_STEPS.with(|n| n.get());
         // The start files' brackets add the same steps at every depth, so the depths' difference is
-        // what the nest walked.
+        // what the nest walked: its tokens stepped over once.
         let grown: Vec<(&str, usize, usize)> = nests
             .into_iter()
-            .map(|(nest, program)| {
+            .map(|(nest, tokens, program)| {
                 let [shallow, deep] = [50, 400].map(|n| {
-                    let src = program(n);
                     let before = steps();
-                    assert_eq!(run_in_pass(&src), 1, "{nest} {n}");
-                    (src.len(), steps() - before)
+                    assert_eq!(run_in_pass(&program(n)), 1, "{nest} {n}");
+                    steps() - before
                 });
-                (nest, deep.0 - shallow.0, deep.1 - shallow.1)
+                (nest, tokens * (400 - 50), deep - shallow)
             })
             .collect();
         assert!(
-            grown.iter().all(|&(_, bytes, steps)| steps <= bytes),
-            "(nest, bytes added, steps added): {grown:?}"
+            grown.iter().all(|&(_, tokens, steps)| steps <= tokens),
+            "(nest, tokens added, steps added): {grown:?}"
         );
-        let fns = nests[3].1(400);
+        let fns = nests[3].2(400);
         let compiled = format!("{}, g0.compile(), g0()", fns.trim_end_matches(", g0()"));
         assert_eq!(run_in_pass(&compiled), 1);
     });
@@ -6603,4 +6603,29 @@ fn code_a_macro_places_pairs_its_own_brackets() {
         );
         assert_eq!(run_in_pass(&src), 3, "{src}");
     }
+}
+
+/// ›Every name of a scope is seen from anywhere in it; written order counts in four cases only‹
+/// [[R372]]: a symbol cuts the text below its declaration though a bracket around both was paired
+/// before it was declared, and cuts it no more once it is moved.
+#[test]
+fn a_symbol_cuts_the_brackets_below_it_in_its_bracket() {
+    let symbols = "lex «q)» := i32 7, lex «(r» := i32 5";
+    let moved = "q := i32 1, r := i32 2, \
+        w := ( b := move (r, a := move q), z := i32 ( q) + (r ), z ), w";
+    let rows = [
+        ("f := fn () -> i32 ( q) + (r ), f()", 12),
+        ("f := fn () -> i32 ( q) + (r ), f.compile(), f()", 12),
+        ("y := i32 ( if false ( q) + (r ) else ( 3 ) ), y", 3),
+        ("f := fn () -> i32 ( if false ( q) + (r ) else ( 3 ) ), f.compile(), f()", 3),
+        ("t := type ( v := static pub i32 ( q) + (r ) ), t.v", 12),
+    ];
+    for (lines, value) in rows {
+        for src in [format!("x := ( {symbols}, {lines} ), x"), format!("{symbols}, {lines}")] {
+            assert_eq!(run_in_pass(&src), value, "{src}");
+        }
+    }
+    // In a block alone: the test's top level is the start's scope, whose names no `move` ends.
+    let src = format!("x := ( {symbols}, {moved} ), x");
+    assert_eq!(run_in_pass(&src), 3, "{src}");
 }

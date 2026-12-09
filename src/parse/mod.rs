@@ -245,10 +245,8 @@ struct Context<'a> {
     origin: crate::report::Origin,
     /// The furthest place in `source` named so far, which the next is counted on from.
     named_to: std::cell::Cell<crate::report::Mark>,
-    /// Each bracket of `source` walked to its closer, by where its interior starts and its
-    /// opener: where the closer starts and ends (›Reading a program takes time in step with its
-    /// size; no walk runs once per path‹ [[R170]]).
-    pairs: HashMap<(usize, DyadPtr), (usize, usize)>,
+    /// The brackets of `source` walked so far.
+    pairs: Pairs,
 }
 
 impl<'a> Context<'a> {
@@ -315,7 +313,7 @@ impl<'a> Context<'a> {
             held_unknown: Vec::new(),
             origin: crate::report::Origin::start(None),
             named_to: std::cell::Cell::new(crate::report::Mark::START),
-            pairs: HashMap::new(),
+            pairs: Pairs::default(),
         }
     }
 
