@@ -115,9 +115,8 @@ pub enum CompileError {
 /// from the list its run frees by as the interpreter unwinds it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Unwind<'a> {
-    /// A scope at its line `line`: those of `items`, its exit items, held there, and once that
-    /// line `failed`, those it ended and may not have reached.
-    Scope { items: &'a [DyadPtr], line: usize, failed: bool },
+    /// The scope `id` of [`Lowerer::scopes`] at its line `line`.
+    Scope { id: usize, line: usize },
     /// An `if` arm's or condition's ends.
     Ends(&'a [DyadPtr]),
     /// An argument a call holds, passed as `this`; `first` marks the call's first, from which
@@ -129,27 +128,17 @@ enum Unwind<'a> {
     Line { id: usize, count: usize },
 }
 
-impl<'a> Unwind<'a> {
-    /// The entry as a fault leaves it: a scope failed at its line.
-    fn at_fault(self) -> Unwind<'a> {
-        match self {
-            Unwind::Scope { items, line, .. } => Unwind::Scope { items, line, failed: true },
-            other => other,
-        }
-    }
-}
-
-/// What a `return` or a fault lowered now leaves through, outermost first. Each state of it that
-/// a fault leaves is numbered once, by the number of what lies outside its innermost entry and
-/// that entry, so a step that can fault finds its exit without reading all that is open
-/// (›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]).
+/// What a `return` or a fault lowered now leaves through, outermost first. Each state of it is
+/// numbered once, by the number of what lies outside its innermost entry and that entry, so a
+/// step that can fault finds its exit without reading all that is open (›Reading a program
+/// takes time in step with its size; no walk runs once per path‹ [[R170]]).
 #[derive(Default)]
 struct Open<'a> {
     entries: Vec<Unwind<'a>>,
-    /// The number of `entries[..=j]` as a fault leaves it, for each `j` below its length.
+    /// The number of `entries[..=j]`, for each `j` below its length.
     states: Vec<usize>,
     /// Each state's number by the number of what lies outside its innermost entry and that
-    /// entry as a fault leaves it; 0 is nothing open.
+    /// entry; 0 is nothing open.
     numbers: HashMap<(usize, Unwind<'a>), usize>,
 }
 
@@ -157,6 +146,70 @@ struct Open<'a> {
 thread_local! {
     /// How many open entries finding a fault exit read on this thread.
     pub(crate) static EXIT_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The most entries open where a fault exit was found on this thread.
+    pub(crate) static MOST_OPEN_AT_EXIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many instructions the bodies compiled on this thread hold.
+    pub(crate) static INSTS_COMPILED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A scope lowered, by its [`Unwind::Scope`] id: its exit items, and what a fault leaving it
+/// reads, which its pads and relays are filled from once its lines are lowered.
+struct ScopeExits<'a> {
+    items: &'a [DyadPtr],
+    /// Where its entry stands in [`Lowerer::unwind`] while it is open.
+    at: usize,
+    /// Each item a fault may run, by its index in `items`.
+    faulting: Vec<Option<AtFault>>,
+    /// The items whose value a relay may read before their variable, by their first faulting
+    /// line, last first.
+    unsettled: Vec<(usize, usize)>,
+    /// The places its items kept in registers took over in [`Lowerer::owners`], with who held
+    /// them before.
+    owned: Vec<(usize, Option<(usize, usize)>)>,
+    /// Each line a fault leaves the scope at, with the block that fault enters, its pad.
+    pads: Vec<(usize, Block)>,
+}
+
+/// An exit item as a fault leaving its scope runs it: at the scope's lines `lo..=hi`.
+struct AtFault {
+    lo: usize,
+    hi: usize,
+    /// The lowest `lo` of it and every item after it, which a fault runs before it.
+    reach: usize,
+    /// For a name kept in a register: its variable and frame offset.
+    var: Option<(Variable, usize)>,
+    /// Its variable's value once the line after `lo` started.
+    settled: Option<Value>,
+    /// The scope's lines that wrote its variable while a fault could still leave the scope.
+    writes: Vec<usize>,
+}
+
+/// What a relay hands an item kept in a register for its teardown, in place of its variable,
+/// which Cranelift would carry down every relay from every pad.
+enum Settled {
+    /// The value its variable held once the line after its first faulting line started.
+    At(Value),
+    /// That value, unless its last faulting line `line` wrote it and faulted: the value that
+    /// line's pad stored at `off`.
+    Unless { value: Value, line: usize, off: usize },
+}
+
+impl AtFault {
+    /// What a relay hands it, `None` where its variable must be read: a line a fault reaching
+    /// its relay left at may have written it before that line. `lines` are the pads' lines, in
+    /// order.
+    fn settled(&self, lines: &[usize]) -> Option<Settled> {
+        let ((_, off), value) = (self.var?, self.settled?);
+        let below = lines.partition_point(|&l| l <= self.hi);
+        let top = lines[..below].last().copied().filter(|&l| l > self.lo)?;
+        if self.writes.iter().any(|&w| self.lo < w && w < top) {
+            return None;
+        }
+        if self.writes.contains(&top) {
+            return Some(Settled::Unless { value, line: top, off });
+        }
+        Some(Settled::At(value))
+    }
 }
 
 /// What was open from `at` on, with its states' numbers, for [`Open::restore`].
@@ -189,27 +242,20 @@ impl<'a> Open<'a> {
     }
 
     fn set(&mut self, at: usize, entry: Unwind<'a>) {
-        if entry.at_fault() != self.entries[at].at_fault() {
+        if entry != self.entries[at] {
             self.states.truncate(at);
         }
         self.entries[at] = entry;
     }
 
-    /// Every scope from `at` on failed at its line, which leaves each state's number as it was.
-    fn fail_from(&mut self, at: usize) {
-        for entry in &mut self.entries[at..] {
-            *entry = entry.at_fault();
-        }
-    }
-
-    /// The number of what is open, as a fault leaves it.
+    /// The number of what is open.
     fn state(&mut self) -> usize {
         for at in self.states.len()..self.entries.len() {
             #[cfg(test)]
             EXIT_ENTRIES_READ.with(|n| n.set(n.get() + 1));
             let outside = at.checked_sub(1).map_or(0, |o| self.states[o]);
             let next = self.numbers.len() + 1;
-            let key = (outside, self.entries[at].at_fault());
+            let key = (outside, self.entries[at]);
             self.states.push(*self.numbers.entry(key).or_insert(next));
         }
         self.states.last().copied().unwrap_or(0)
@@ -268,6 +314,11 @@ pub struct Lowerer<'a, 'f> {
     unwind: Open<'a>,
     /// The fault exit made for each state of what is open, by its number.
     exits: HashMap<usize, Block>,
+    /// Each scope lowered so far, by its [`Unwind::Scope`] id.
+    scopes: Vec<ScopeExits<'a>>,
+    /// Each frame place kept in a register that an open scope holds, by its offset: the
+    /// scope's id and the place's index among its exit items.
+    owners: HashMap<usize, (usize, usize)>,
     /// The `held` slot of each scope being lowered, innermost last: the nodes whose values a
     /// line holds to its end.
     plans: Vec<&'a [DyadPtr]>,
@@ -530,6 +581,7 @@ impl<'a> Lowerer<'a, '_> {
             if let Some(&(var, vct)) = self.promoted.get(&off) {
                 debug_assert_eq!(vct, ct, "a promoted place is used at one type");
                 self.builder.def_var(var, v);
+                self.note_write(off);
                 return Ok(());
             }
             if let Some(stats) = self.collect.as_deref_mut() {
@@ -539,6 +591,30 @@ impl<'a> Lowerer<'a, '_> {
         let addr = self.place_addr_raw(node)?;
         self.store_at(ct, addr, 0, v);
         Ok(())
+    }
+
+    /// The place at `off`, kept in a register, was written: at the line of the open scope that
+    /// holds it, which a fault leaving the scope after it reads.
+    fn note_write(&mut self, off: usize) {
+        if let Some(&(id, k)) = self.owners.get(&off) {
+            self.written(id, k);
+        }
+    }
+
+    /// The item `k` of the scope `id` may be written at the line the scope stands at.
+    fn written(&mut self, id: usize, k: usize) {
+        let s = &mut self.scopes[id];
+        let Some(&Unwind::Scope { id: open, line }) = self.unwind.get(s.at) else {
+            return;
+        };
+        if open != id {
+            return;
+        }
+        if let Some(Some(f)) = s.faulting.get_mut(k) {
+            if f.writes.last() != Some(&line) {
+                f.writes.push(line);
+            }
+        }
     }
 
     /// Lower the scope `node`'s `lines` as a value, as its run does: the value is the one the
@@ -572,9 +648,8 @@ impl<'a> Lowerer<'a, '_> {
     ) -> Result<bool, CompileError> {
         use crate::identities::flow;
         let at = self.unwind.len();
-        let items = crate::identities::scope::exit_items(node);
-        let open = |line| Unwind::Scope { items, line, failed: false };
-        self.unwind.push(open(0));
+        let id = self.open_scope(crate::identities::scope::exit_items(node), at);
+        self.unwind.push(Unwind::Scope { id, line: 0 });
         let plan = crate::identities::scope::held_of(node);
         let zero = self.builder.ins().iconst(types::I64, 0);
         for &made in plan {
@@ -589,7 +664,8 @@ impl<'a> Lowerer<'a, '_> {
             if flow::is_prose(self.types, expr) {
                 continue;
             }
-            self.unwind.set(at, open(line));
+            self.unwind.set(at, Unwind::Scope { id, line });
+            self.settle(id, line);
             lowered = true;
             let flow = flow::of(self.types, expr);
             if flow.gives {
@@ -607,12 +683,272 @@ impl<'a> Lowerer<'a, '_> {
             self.unwind.truncate(at);
             Ok(())
         } else {
-            self.unwind.set(at, open(lines.len()));
+            self.unwind.set(at, Unwind::Scope { id, line: lines.len() });
             self.end_to(at)
         };
+        let filled = ended.and_then(|()| self.fill_pads(id));
         self.plans.pop();
-        ended?;
+        self.close_scope(id);
+        filled?;
         Ok(lowered)
+    }
+
+    /// The record of a scope whose exit items are `items` and whose entry stands at `at`, by
+    /// its id: each item's faulting lines, and the places kept in registers it holds.
+    ///
+    /// # Safety
+    /// `items` must be exit item nodes.
+    unsafe fn open_scope(&mut self, items: &'a [DyadPtr], at: usize) -> usize {
+        use crate::identities::drop_model;
+        let id = self.scopes.len();
+        let mut faulting: Vec<Option<AtFault>> = Vec::with_capacity(items.len());
+        let mut owned = Vec::new();
+        for (k, &node) in items.iter().enumerate() {
+            let item = drop_model::exit_item_of(node);
+            let Some(lines) = item.failing_lines(self.types) else {
+                faulting.push(None);
+                continue;
+            };
+            let var = if dyad::ty(item.what) == self.types.defer_ {
+                None
+            } else {
+                let place = self.through(item.what);
+                let off = self.frame_offset(place);
+                off.and_then(|off| self.promoted.get(&off).map(|&(var, _)| (var, off)))
+            };
+            if let Some((_, off)) = var {
+                let before = self.owners.insert(off, (id, k));
+                match before {
+                    // Writes from here on are this item's, so the earlier one reads its variable.
+                    Some((outer, j)) if outer == id => {
+                        if let Some(Some(f)) = faulting.get_mut(j) {
+                            f.var = None;
+                        }
+                    }
+                    // The scope holding it outside writes it at its line through this one.
+                    Some((outer, j)) => self.written(outer, j),
+                    None => {}
+                }
+                owned.push((off, before));
+            }
+            let (lo, hi) = (*lines.start(), *lines.end());
+            faulting.push(Some(AtFault {
+                lo,
+                hi,
+                reach: lo,
+                var,
+                settled: None,
+                writes: Vec::new(),
+            }));
+        }
+        // A relay reads the value an item's variable settled at only where every item after it
+        // is made after it, and no `defer` after it may write it first.
+        let mut reach = usize::MAX;
+        let mut defer_after = false;
+        let mut unsettled = Vec::new();
+        for (k, f) in faulting.iter_mut().enumerate().rev() {
+            let Some(f) = f else { continue };
+            reach = reach.min(f.lo);
+            f.reach = reach;
+            if f.var.is_some() && reach == f.lo && !defer_after {
+                unsettled.push((f.lo, k));
+            }
+            defer_after |= dyad::ty(drop_model::exit_item_of(items[k]).what) == self.types.defer_;
+        }
+        unsettled.sort_unstable_by(|a, b| b.cmp(a));
+        self.scopes.push(ScopeExits { items, at, faulting, unsettled, owned, pads: Vec::new() });
+        id
+    }
+
+    /// The scope `id` reaches its line `line`: each item whose first faulting line lies before
+    /// it has settled at the value a relay may read.
+    fn settle(&mut self, id: usize, line: usize) {
+        let s = &mut self.scopes[id];
+        while let Some(&(lo, k)) = s.unsettled.last() {
+            if lo >= line {
+                break;
+            }
+            s.unsettled.pop();
+            if let Some(Some(f)) = s.faulting.get_mut(k) {
+                f.settled = f.var.map(|(var, _)| self.builder.use_var(var));
+            }
+        }
+    }
+
+    /// The scope `id` is lowered: the places it holds go back to the scopes that held them.
+    fn close_scope(&mut self, id: usize) {
+        let s = &mut self.scopes[id];
+        s.faulting = Vec::new();
+        s.unsettled = Vec::new();
+        for (off, before) in std::mem::take(&mut s.owned).into_iter().rev() {
+            match before {
+                Some(owner) => self.owners.insert(off, owner),
+                None => self.owners.remove(&off),
+            };
+        }
+    }
+
+    /// Fills the pads of the scope `id`, whose lines are lowered and whose entry is closed. A
+    /// fault at a line enters its pad, which ends the items first held there, then hands the
+    /// line down a chain of relays from the last line, each ending the items it is the first
+    /// below all items after them to reach, if held at that line, so items end last first as
+    /// `scope::run_exit_after_fault` ends them, through one exit per scope (›Reading a program
+    /// takes time in step with its size; no walk runs once per path‹ [[R170]]).
+    ///
+    /// # Safety
+    /// The scope's items must be exit item nodes.
+    unsafe fn fill_pads(&mut self, id: usize) -> Result<(), CompileError> {
+        use crate::identities::drop_model;
+        let mut pads = std::mem::take(&mut self.scopes[id].pads);
+        if pads.is_empty() {
+            return Ok(());
+        }
+        pads.sort_unstable_by_key(|&(line, _)| line);
+        let lines: Vec<usize> = pads.iter().map(|&(line, _)| line).collect();
+        let last = lines[lines.len() - 1];
+        let items = self.scopes[id].items;
+        let faulting = std::mem::take(&mut self.scopes[id].faulting);
+        let mut at_pad: Vec<Vec<usize>> = vec![Vec::new(); pads.len()];
+        let mut stores: Vec<Vec<(Variable, usize)>> = vec![Vec::new(); pads.len()];
+        let mut at_relay: Vec<Vec<(usize, Option<Settled>)>> = Vec::new();
+        at_relay.resize_with(pads.len(), Vec::new);
+        for (k, f) in faulting.iter().enumerate().rev() {
+            let Some(f) = f else { continue };
+            if f.reach == f.lo {
+                if let Ok(p) = lines.binary_search(&f.lo) {
+                    at_pad[p].push(k);
+                }
+            }
+            let r = lines.partition_point(|&l| l <= f.reach);
+            if r == lines.len() || lines[r] > f.hi {
+                continue;
+            }
+            let settled = f.settled(&lines);
+            if let (Some(Settled::Unless { line, off, .. }), Some((var, _))) = (&settled, f.var) {
+                if let Ok(p) = lines.binary_search(line) {
+                    stores[p].push((var, *off));
+                }
+            }
+            at_relay[r].push((k, settled));
+        }
+        let cont = self.builder.create_block();
+        self.builder.ins().jump(cont, &[]);
+        let first = self.builder.func.dfg.num_blocks();
+        // A pad or relay goes on to the nearest relay at or below it that ends something.
+        let mut relays: Vec<Option<Block>> = Vec::with_capacity(pads.len());
+        let mut down: Vec<Option<usize>> = Vec::with_capacity(pads.len());
+        for (r, ends) in at_relay.iter().enumerate() {
+            let relay = (!ends.is_empty()).then(|| self.builder.create_block());
+            if let Some(relay) = relay {
+                self.builder.append_block_param(relay, types::I64);
+            }
+            let to = if relay.is_some() { Some(r) } else { r.checked_sub(1).and_then(|b| down[b]) };
+            relays.push(relay);
+            down.push(to);
+        }
+        let seen = self.faults_seen;
+        let filled = (|| -> Result<(), CompileError> {
+            for p in (0..pads.len()).rev() {
+                let (line, pad) = pads[p];
+                self.builder.seal_block(pad);
+                self.builder.set_cold_block(pad);
+                self.builder.switch_to_block(pad);
+                for &(var, off) in &stores[p] {
+                    let slot = self.frame_slot.ok_or(CompileError::NoActivation)?;
+                    let v = self.builder.use_var(var);
+                    self.builder.ins().stack_store(v, slot, off as i32);
+                }
+                self.faults_seen = self.faults_now();
+                for &k in &at_pad[p] {
+                    drop_model::exit_item_of(items[k]).lower(self)?;
+                }
+                let on = down[p].and_then(|r| relays[r]);
+                let on =
+                    on.map(|relay| (relay, self.builder.ins().iconst(types::I64, line as i64)));
+                self.relay_on(on)?;
+                let Some(relay) = relays[p] else { continue };
+                self.builder.seal_block(relay);
+                self.builder.switch_to_block(relay);
+                let failed = self.builder.block_params(relay)[0];
+                self.faults_seen = self.faults_now();
+                for (k, settled) in &at_relay[p] {
+                    let Some(f) = &faulting[*k] else {
+                        return Err(CompileError::Internal("a relay ends an item no fault runs"));
+                    };
+                    // Every fault reaching this relay left at its line or after, at most `last`.
+                    let mut held = None;
+                    if f.hi < last {
+                        let ult = IntCC::UnsignedLessThanOrEqual;
+                        held = Some(self.builder.ins().icmp_imm(ult, failed, f.hi as i64));
+                    }
+                    if f.lo > line {
+                        let uge = IntCC::UnsignedGreaterThanOrEqual;
+                        let from = self.builder.ins().icmp_imm(uge, failed, f.lo as i64);
+                        held = Some(held.map_or(from, |h| self.builder.ins().band(h, from)));
+                    }
+                    let join = held.map(|held| {
+                        let (ends, join) =
+                            (self.builder.create_block(), self.builder.create_block());
+                        self.builder.ins().brif(held, ends, &[], join, &[]);
+                        self.builder.seal_block(ends);
+                        self.builder.switch_to_block(ends);
+                        join
+                    });
+                    if let (Some(settled), Some((var, _))) = (settled, f.var) {
+                        let v = match *settled {
+                            Settled::At(value) => value,
+                            Settled::Unless { value, line, off } => {
+                                let slot = self.frame_slot.ok_or(CompileError::NoActivation)?;
+                                let ty = self.builder.func.dfg.value_type(value);
+                                let stored = self.builder.ins().stack_load(ty, slot, off as i32);
+                                let at =
+                                    self.builder.ins().icmp_imm(IntCC::Equal, failed, line as i64);
+                                self.builder.ins().select(at, stored, value)
+                            }
+                        };
+                        self.builder.def_var(var, v);
+                    }
+                    drop_model::exit_item_of(items[*k]).lower(self)?;
+                    if let Some(join) = join {
+                        self.builder.ins().jump(join, &[]);
+                        self.builder.seal_block(join);
+                        self.builder.switch_to_block(join);
+                    }
+                }
+                let below = p.checked_sub(1).and_then(|b| down[b]).and_then(|r| relays[r]);
+                self.relay_on(below.map(|relay| (relay, failed)))?;
+            }
+            Ok(())
+        })();
+        self.faults_seen = seen;
+        filled?;
+        // Every block made since is on a fault's way out, emitted after the code that runs.
+        for block in first..self.builder.func.dfg.num_blocks() {
+            self.builder.set_cold_block(Block::from_u32(block as u32));
+        }
+        self.builder.switch_to_block(cont);
+        self.builder.seal_block(cont);
+        Ok(())
+    }
+
+    /// The run's fault count, read now.
+    fn faults_now(&mut self) -> Value {
+        let faults_at = std::mem::offset_of!(crate::run::Context, faults) as i64;
+        self.load_at(types::I64, self.ctx, faults_at)
+    }
+
+    /// A pad or relay goes on to the relay `on` gives, with the line that faulted, or with none
+    /// left to the exit of what lies outside its scope.
+    fn relay_on(&mut self, on: Option<(Block, Value)>) -> Result<(), CompileError> {
+        match on {
+            Some((relay, failed)) => {
+                self.builder.ins().jump(relay, &[failed.into()]);
+                Ok(())
+            }
+            None => self.fault_exit(&|b, exit| {
+                b.ins().jump(exit, &[]);
+            }),
+        }
     }
 
     /// A target for the values lowered from here on to pass out to, until
@@ -674,13 +1010,8 @@ impl<'a> Lowerer<'a, '_> {
         let (at, done) = (target.at, target.done);
         let open = self.unwind.keep(at);
         // Each scope the value passes out of ends after the line that gave it, which completed.
-        for j in at..self.unwind.len() {
-            if let Unwind::Scope { items, line, failed } = self.unwind[j] {
-                self.unwind.set(j, Unwind::Scope { items, line: line + 1, failed });
-            }
-        }
         // SAFETY: what is open was opened by the lowering of scopes, arms, calls and lines.
-        let left = unsafe { self.end_to(at) };
+        let left = unsafe { self.end_open(at, 1) };
         self.unwind.restore(open);
         left?;
         self.builder.ins().jump(done, &[value.into()]);
@@ -714,30 +1045,34 @@ impl<'a> Lowerer<'a, '_> {
         self.end_to(at)
     }
 
-    /// Ends what is open above `at`, innermost first: its own end, or a `return` or fault
-    /// leaving it, as `scope::run_exit`, `scope::run_exit_after_fault` and the interpreter's
-    /// unwinding do. Each is closed before its teardowns are lowered, so a fault among them
-    /// leaves what lies outside it, skipping the rest of that end; a call's held arguments close
+    /// Ends what is open above `at`, innermost first: its own end, or a `return` leaving it, as
+    /// `scope::run_exit` and the interpreter's unwinding do, or a fault leaving what is not a
+    /// scope. Each is closed before its teardowns are lowered, so a fault among them leaves
+    /// what lies outside it, skipping the rest of that end; a call's held arguments close
     /// together, so a fault in one's `free` skips the rest, as `drop_model::end_held_args` does,
     /// and a line's values together, as `drop_model::end_line` does.
     ///
     /// # Safety
     /// Every open scope's items must be exit item nodes and every end a held place.
     unsafe fn end_to(&mut self, at: usize) -> Result<(), CompileError> {
+        self.end_open(at, 0)
+    }
+
+    /// [`Self::end_to`], each scope ended `past` lines after the line it stands at.
+    ///
+    /// # Safety
+    /// As [`Self::end_to`].
+    unsafe fn end_open(&mut self, at: usize, past: usize) -> Result<(), CompileError> {
         use crate::identities::drop_model;
         while self.unwind.len() > at {
             let k = self.unwind.len() - 1;
             match self.unwind[k] {
-                Unwind::Scope { items, line, failed } => {
+                Unwind::Scope { id, line } => {
                     self.unwind.truncate(k);
+                    let items = self.scopes[id].items;
                     for &item in items.iter().rev() {
                         let item = drop_model::exit_item_of(item);
-                        let runs = if failed {
-                            item.held_at_fault(self.types, line)
-                        } else {
-                            item.held_at(line)
-                        };
-                        if runs {
+                        if item.held_at(line + past) {
                             item.lower(self)?;
                         }
                     }
@@ -788,8 +1123,7 @@ impl<'a> Lowerer<'a, '_> {
     /// and an end it stops in skipped (DESIGN ›A checked error is a fault: the task that hit it
     /// is cancelled‹ [[R141]]).
     fn leave_at_fault(&mut self) -> Result<(), CompileError> {
-        let faults_at = std::mem::offset_of!(crate::run::Context, faults) as i64;
-        let now = self.load_at(types::I64, self.ctx, faults_at);
+        let now = self.faults_now();
         let faulted = self.builder.ins().icmp(IntCC::NotEqual, now, self.faults_seen);
         let on = self.builder.create_block();
         self.fault_exit(&|b, exit| {
@@ -800,16 +1134,19 @@ impl<'a> Lowerer<'a, '_> {
         Ok(())
     }
 
-    /// Ends the block with `branch` into the fault exit of what is open, made and filled the
-    /// first time: one exit per state of what is open, every scope failed at its line, shared by
-    /// every step that faults there and by the exits inside it, so each thing open is ended once
-    /// on the way out, not once per step. The exit ends the innermost thing open through
-    /// [`Self::end_to`], a fault there going straight to the exit of what lies outside it, then
-    /// goes on to that exit; the exit with nothing open returns.
+    /// Ends the block with `branch` into the fault exit of what is open, made the first time:
+    /// one exit per state of what is open, shared by every step that faults there and by the
+    /// exits inside it, so each thing open is ended once on the way out, not once per step. A
+    /// scope's exit is the pad of its line, which [`Self::fill_pads`] fills once its lines are
+    /// lowered. Any other exit ends the innermost thing open through [`Self::end_to`], a fault
+    /// there going straight to the exit of what lies outside it, then goes on to that exit;
+    /// the exit with nothing open returns.
     fn fault_exit(
         &mut self,
         branch: &dyn Fn(&mut FunctionBuilder, Block),
     ) -> Result<(), CompileError> {
+        #[cfg(test)]
+        MOST_OPEN_AT_EXIT.with(|n| n.set(n.get().max(self.unwind.len())));
         let state = self.unwind.state();
         if let Some(&exit) = self.exits.get(&state) {
             branch(self.builder, exit);
@@ -818,18 +1155,20 @@ impl<'a> Lowerer<'a, '_> {
         let exit = self.builder.create_block();
         self.exits.insert(state, exit);
         branch(self.builder, exit);
+        if let Some(&Unwind::Scope { id, line }) = self.unwind.last() {
+            self.scopes[id].pads.push((line, exit));
+            return Ok(());
+        }
         self.builder.switch_to_block(exit);
         if self.unwind.is_empty() {
             let zero = self.builder.ins().iconst(types::I64, 0);
             self.builder.ins().return_(&[zero]);
             return Ok(());
         }
-        let faults_at = std::mem::offset_of!(crate::run::Context, faults) as i64;
-        let now = self.load_at(types::I64, self.ctx, faults_at);
+        let now = self.faults_now();
         let seen = std::mem::replace(&mut self.faults_seen, now);
         let innermost = self.innermost(0);
         let open = self.unwind.keep(innermost);
-        self.unwind.fail_from(innermost);
         // SAFETY: what is open was opened by the lowering of exit items and held places.
         let left = unsafe { self.end_to(innermost) }.and_then(|()| {
             self.fault_exit(&|b, exit| {
@@ -2039,6 +2378,8 @@ unsafe fn build_pass(
                 faults_seen,
                 unwind: Open::default(),
                 exits: HashMap::new(),
+                scopes: Vec::new(),
+                owners: HashMap::new(),
                 plans: Vec::new(),
                 planned: HashMap::new(),
                 lines: Vec::new(),
@@ -2067,6 +2408,11 @@ unsafe fn build_pass(
         unsafe { module.free_memory() };
         return Ok(None);
     }
+    #[cfg(test)]
+    INSTS_COMPILED.with(|n| {
+        let layout = &ctx.func.layout;
+        n.set(n.get() + layout.blocks().map(|b| layout.block_insts(b).count()).sum::<usize>());
+    });
     module.define_function(func_id, &mut ctx).map_err(cl)?;
     module.clear_context(&mut ctx);
     module.finalize_definitions().map_err(cl)?;

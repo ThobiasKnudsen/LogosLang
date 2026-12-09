@@ -3436,7 +3436,8 @@ fn a_call_deep_in_a_compiled_else_if_chain_finds_its_fault_exit_in_bounded_work(
         (0..n).map(|i| format!("if k == {i} ( {} ) else ", arm(i))).collect()
     }
     fn calls(n: usize) -> String {
-        format!("f := fn (k := i32 ?) -> i32 ( {}( 0 ) )", chain(n, |_| "h(k)".into()))
+        // Two lines, since an arm of one line lowers as that line and opens no scope.
+        format!("f := fn (k := i32 ?) -> i32 ( {}( 0 ) )", chain(n, |_| "x := h(k), x".into()))
     }
     fn ends(n: usize) -> String {
         let names: String = (0..n).map(|i| format!("a{i} := bag({i}), ")).collect();
@@ -3444,7 +3445,7 @@ fn a_call_deep_in_a_compiled_else_if_chain_finds_its_fault_exit_in_bounded_work(
         format!("f := fn (k := i32 ?) -> i32 ( {names}{arms}( v(k) ), k + 1 )")
     }
     on_work_stack(|| {
-        let reads_per_arm = |program: fn(usize) -> String, n: usize| {
+        let reads = |program: fn(usize) -> String, n: usize| {
             let src = format!(
                 "h := fn (k := i32 ?) -> i32 ( k + 1 ), v := fn (k := i32 ?) -> void ( x := k ), \
                  bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( n = 0 ) ), \
@@ -3452,20 +3453,53 @@ fn a_call_deep_in_a_compiled_else_if_chain_finds_its_fault_exit_in_bounded_work(
                 program(n)
             );
             let read = || crate::compile::EXIT_ENTRIES_READ.with(|r| r.get());
+            crate::compile::MOST_OPEN_AT_EXIT.with(|m| m.set(0));
             let before = read();
             assert_eq!(run_in_pass(&src), 2, "{n} arms");
-            (read() - before) / n
+            (read() - before, crate::compile::MOST_OPEN_AT_EXIT.with(|m| m.get()))
         };
         // The `ends` chain stays short: parsing it takes time worse than quadratic in its arms.
         for (shape, program, short, long) in
             [("calls", calls as fn(_) -> _, 50, 400), ("ends", ends, 20, 60)]
         {
-            let (at_short, at_long) = (reads_per_arm(program, short), reads_per_arm(program, long));
+            let (read_short, open_short) = reads(program, short);
+            let (read_long, open_long) = reads(program, long);
+            let (at_short, at_long) = (read_short / short, read_long / long);
             assert!(
-                at_long <= at_short + 2,
-                "{shape}: {at_short} reads per arm at {short} arms, {at_long} at {long}"
+                read_short > 0 && at_long <= at_short + 2,
+                "{shape}: {read_short} reads at {short} arms, {read_long} at {long}"
             );
+            // Arms that free nothing leave nothing open for the arms inside them.
+            if shape == "calls" {
+                assert_eq!(open_short, open_long, "calls: entries open at {short} and {long} arms");
+            }
         }
+    });
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// a compiled body whose every line makes a bag and then calls what may fault holds
+/// instructions in step with its lines, not with its lines times the bags open at each.
+#[test]
+fn a_compiled_body_of_many_faulting_lines_holds_instructions_in_step_with_its_lines() {
+    on_work_stack(|| {
+        let per_line = |n: usize| {
+            let lines: String = (0..n).map(|i| format!("b{i} := bag({i}), v(k), ")).collect();
+            let src = format!(
+                "v := fn (k := i32 ?) -> void ( x := k ), \
+                 bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( n = 0 ) ), \
+                 f := fn (k := i32 ?) -> i32 ( {lines}k + 1 ), f.compile(), f(1)"
+            );
+            let compiled = || crate::compile::INSTS_COMPILED.with(|c| c.get());
+            let before = compiled();
+            assert_eq!(run_in_pass(&src), 2, "{n} lines");
+            (compiled() - before) / n
+        };
+        let (at_short, at_long) = (per_line(50), per_line(200));
+        assert!(
+            at_short > 0 && at_long <= at_short + 2,
+            "{at_short} instructions per line at 50 lines, {at_long} at 200"
+        );
     });
 }
 
