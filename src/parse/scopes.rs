@@ -336,13 +336,15 @@ impl ScopeStack {
     }
 
     /// The open scopes that declare `declared`'s spelling, innermost first and at most `want` of
-    /// them, each as the bindings it declared. Of the scopes that declare the spelling and the
-    /// scopes open here, the fewer are walked (›Reading a program takes time in step with its
-    /// size; no walk runs once per path‹ [[R170]]).
+    /// them, each as the bindings it declared. Where at least half the open scopes could declare
+    /// it, the walk goes out from the innermost open scope and stops at the nearest declarations
+    /// it needs; else the scopes that declare it are asked which of them are open. Either way a
+    /// lookup visits at most twice the fewer of the two (›Reading a program takes time in step
+    /// with its size; no walk runs once per path‹ [[R170]]).
     fn levels<'t>(&self, declared: Declarations<'t>, want: usize) -> Vec<&'t [DyadPtr]> {
         #[cfg(test)]
         LOOKUPS.with(|n| n.set(n.get() + 1));
-        if declared.scope_count() < self.open.len() {
+        if 2 * declared.scope_count() < self.open.len() {
             let mut open: Vec<(usize, &[DyadPtr])> =
                 declared.by_scope().filter_map(|(s, b)| Some((self.position(s)?, b))).collect();
             open.sort_unstable_by_key(|&(at, _)| std::cmp::Reverse(at));
