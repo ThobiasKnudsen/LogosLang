@@ -10358,6 +10358,36 @@ fn a_type_body_in_a_loop_or_fn_body_may_not_move_a_name_from_outside_it() {
 }
 
 #[test]
+fn a_held_while_condition_may_not_move_a_name_from_outside_the_loop() {
+    // A condition that reads a call giving a `dyad` is held, and parsed again on each pass.
+    for src in [
+        "g := fn () -> dyad ( i32 1 ), s := string «a», i := mut i32 0, \
+         while (t := move s, print «[{t}]», g() + i < 3) ( i = i + 1 ), print «done {i}»",
+        "g := fn (x := string ?) -> dyad ( i32 1 ), s := string «a», i := mut i32 0, \
+         while g(move s) + i < 3 ( i = i + 1 ), print «done {i}»",
+    ] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("declared outside this loop or function body"), "{src}: {stderr}");
+    }
+    // A name the condition declares is new on each pass; an outer name it only reads stays live.
+    assert_eq!(
+        line(
+            "g := fn () -> dyad ( i32 1 ), i := mut i32 0, \
+             while (t := string «x», u := move t, print «[{u}]», g() + i < 3) ( i = i + 1 ), print «done {i}»"
+        ),
+        "[x]\n[x]\n[x]\ndone 2"
+    );
+    assert_eq!(
+        line(
+            "g := fn () -> dyad ( i32 1 ), s := string «a», i := mut i32 0, \
+             while (print «[{s}]», g() + i < 3) ( i = i + 1 ), t := move s, print «done {i} {t}»"
+        ),
+        "[a]\n[a]\n[a]\ndone 2 a"
+    );
+}
+
+#[test]
 fn an_imported_pub_spelling_is_keyed_and_ranked_as_the_file_declared_it() {
     let lib = "import file «./tests/fixtures/pub_spellings.logos»";
     assert_eq!(line(&format!("{lib}, (5k).type == type")), "true");

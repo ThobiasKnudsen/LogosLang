@@ -1296,11 +1296,16 @@ impl<'a> Parser<'a> {
 
     /// The `while` condition begun at `start` and ended at the cursor, which read a `dyad` name:
     /// the name stood for the node it held when the condition was parsed, so the condition is held
-    /// as written and parsed again each time it runs, its value landing in `bool`.
+    /// as written and parsed again each time it runs, its value landing in `bool`. It is held in a
+    /// fenced scope of its own, run each pass (›A call stays a call in a condition, and `while`
+    /// reads as `if`‹ [[R266]]), which its parse at run reopens.
     pub(super) fn hold_condition(&mut self, start: usize) -> Result<DyadPtr, ParseError> {
         let at = self.cx.pos;
         let end = start + self.cx.source[start..at].trim_end().len();
-        let held = self.hold_text(start, end, start, Kept::default(), None, false)?;
+        self.open_fenced_scope();
+        let held = self.hold_text(start, end, start, Kept::default(), None, false);
+        self.cx.scopes.pop();
+        let held = held?;
         self.cx.pos = at;
         let node = held.value(self.types);
         // SAFETY: `held` holds the line `hold_text` just built, which has not run.
