@@ -4122,12 +4122,24 @@ fn a_slot_without_pub_ranks_its_parse_and_is_read_only_inside_its_type() {
 }
 
 #[test]
-fn equal_ranks_and_sides_mint_one_type() {
+fn equal_static_values_mint_one_type() {
     // ›Every type is minted by its contents through `type_mints`; the name that holds a
     // `type ( … )` gives it its identity‹ [[R383]]
     let pair = |a: &str, b: &str| {
         format!("a := type ( x := pub i32 ?, {a} ),\nb := type ( x := pub i32 ?, {b} ),\na == b")
     };
+    // A rational is compared as the number it is, and a writable static never merges.
+    for (a, b, same) in [
+        ("60", "60", 1),
+        ("60", "61", 0),
+        ("(1/3)", "(2/6)", 1),
+        ("(1/3)", "(1/4)", 0),
+        ("rational_number 60", "rational_number 60", 1),
+        ("mut 60", "mut 60", 0),
+    ] {
+        let src = pair(&format!("k := static pub {a}"), &format!("k := static pub {b}"));
+        assert_eq!(run_script(&src), same, "{src}");
+    }
     let (rank, side) = ("parse_rank := static pub", "associativity := static pub");
     for (a, b, same) in [
         ("60", "60", 1),
