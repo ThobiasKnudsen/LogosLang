@@ -3375,10 +3375,10 @@ fn many_points_after_a_group_walk_it_once() {
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
 /// a lookup asks the scopes open where it reads, or the scopes that declare its spelling where
-/// those are fewer, and stops at the nearest declaration it needs, so neither the closed sibling
-/// scopes that declared the spelling before, nor the open scopes of a deep nest, nor the outer
-/// declarations of a spelling every level declares add to it. How many lookups a nest takes is
-/// not counted here.
+/// those are fewer than half the open scopes, and stops at the nearest declaration it needs, so
+/// neither the closed sibling scopes that declared the spelling before, nor the open scopes of a
+/// deep nest, nor the outer declarations of a spelling every level declares add to it. How many
+/// lookups a nest takes is not counted here.
 #[test]
 fn a_lookup_walks_a_bounded_number_of_scopes() {
     fn each(n: usize, one: impl Fn(usize) -> String) -> Vec<String> {
