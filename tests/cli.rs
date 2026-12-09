@@ -25384,7 +25384,8 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
 /// type's `free` (›A value's teardown runs where its life ends; the ending identity reads the
 /// type's `free` slot‹ [[R57]]), so making the value uses every outer name that `free` reads,
 /// inside a block, through a parameter's end and through a `free` that makes a value too, on both
-/// tiers. A value a block hands on is checked where it was made, inside the block.
+/// tiers. A value a block hands on is checked where it was made, inside the block. A union counts
+/// every member it may hold, in the order its end would run them, last first.
 #[test]
 fn making_a_value_uses_every_outer_name_its_free_reads() {
     let pt = "n := i32 1, pt := type ( x := i32, free := static fn () -> void ( print «pt {n}» ) )";
@@ -25392,6 +25393,11 @@ fn making_a_value_uses_every_outer_name_its_free_reads() {
     let c = "c := fn (v := pt ?) -> i32 ( 0 ), p := pt(1)";
     let qt = "qt := type ( x := i32, free := static fn () -> void ( p := pt(2) ) )";
     let unwritten = "pt := type ( x := i32, free := static fn () -> void ( ? ) )";
+    let st = "m := i32 2, st := type ( x := i32, free := static fn () -> void ( print «st {m}» ) )";
+    let u = "u := type union ( a := mut pt, b := mut i32 )";
+    let u2 = "u := type union ( a := mut pt, c := mut st, b := mut i32 )";
+    let mk = "mk := fn () -> u ( r := mut u ?, r.b = 3, r )";
+    let mka = "mk := fn () -> u ( r := mut u ?, r.a = pt(4), r )";
     let refused = [
         (format!("{pt}, free n, p := pt(1), print «made»"), "1:100: error: `n` is dead here"),
         (format!("{pt}, {g}, free n, print «{{g()}}»"), "1:140: error: `n` is dead here"),
@@ -25414,6 +25420,21 @@ fn making_a_value_uses_every_outer_name_its_free_reads() {
             format!("{unwritten}, p := pt(1), print «made»"),
             "1:67: error: this may reach the `?` at 1:55",
         ),
+        (
+            format!("{pt}, {u}, {mk}, free n, v := mk(), print «made {{v.b}}»"),
+            "1:194: error: `n` is dead here",
+        ),
+        (
+            format!("{pt}, {st}, {u2}, {mk}, free n, free m, v := mk(), print «made {{v.b}}»"),
+            "1:301: error: `m` is dead here",
+        ),
+        (
+            format!(
+                "{pt}, {st}, {u2}, {mk}, mk.compile(), free n, free m, v := mk(), \
+                 print «made {{v.b}}»"
+            ),
+            "1:315: error: `m` is dead here",
+        ),
     ];
     let refused: Vec<(&str, &str)> = refused.iter().map(|(src, e)| (src.as_str(), *e)).collect();
     assert_refused(&refused);
@@ -25426,5 +25447,16 @@ fn making_a_value_uses_every_outer_name_its_free_reads() {
         (format!("{pt}, m := {{ a := pt(1) }}, print «made»"), "made\npt 1\n"),
         (format!("x := ( {pt}, p := pt(1), i32 0 ), print «made {{x}}»"), "pt 1\nmade 0\n"),
         (format!("m := {{ {pt}, a := pt(1) }}, print «made»"), "made\npt 1\n"),
+        (
+            format!("{pt}, {u}, {mka}, x := ( v := mk(), print «in», i32 0 ), print «out {{x}}»"),
+            "in\npt 1\nout 0\n",
+        ),
+        (
+            format!(
+                "{pt}, {u}, {mka}, mk.compile(), x := ( v := mk(), print «in», i32 0 ), \
+                 print «out {{x}}»"
+            ),
+            "in\npt 1\nout 0\n",
+        ),
     ]);
 }

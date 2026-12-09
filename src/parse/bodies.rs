@@ -3218,10 +3218,11 @@ impl<'a> Parser<'a> {
     }
 
     /// `value` was just made, and the line being parsed holds it ([`Self::hold_made`]). Its end
-    /// calls the `free` of its type, so making it uses every outer name that `free` reads (›A call
-    /// is a use of every outer name the callee's body reads‹ [[R71]]).
+    /// calls the `free` bodies the end's walk gives, so making it uses every outer name they read
+    /// (›A call is a use of every outer name the callee's body reads‹ [[R71]]). What a `dyad`
+    /// holds is known only at run, so its end checks nothing here.
     pub(super) fn note_made(&mut self, value: DyadPtr) -> Result<(), ParseError> {
-        use crate::identities::drop_model::{frees_run, teardown_of};
+        use crate::identities::drop_model::{teardown_of, walk_end, AtParse, EndStep};
         if value.is_null() || self.cx.dropping > 0 {
             return Ok(());
         }
@@ -3230,11 +3231,14 @@ impl<'a> Parser<'a> {
         let node = unsafe { types.through(value) };
         // A value the line holds already, as one a block hands on, was checked where it was made.
         if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
-            // SAFETY: as above, and the teardown is `value`'s own.
-            for free in unsafe { frees_run(types, teardown_of(types, value)) } {
-                // SAFETY: a type's `free` slot holds null or a function node from the store.
-                unsafe { self.check_call_reads(free) }?;
-            }
+            // SAFETY: as above, the teardown is `value`'s own, and a type's `free` slot holds null
+            // or a function node from the store.
+            unsafe {
+                walk_end(types, teardown_of(types, value), AtParse, &mut |step, _| match step {
+                    EndStep::Free(free) => self.check_call_reads(free),
+                    EndStep::Block | EndStep::Dyad => Ok(()),
+                })
+            }?;
         }
         self.hold_made(value);
         Ok(())
