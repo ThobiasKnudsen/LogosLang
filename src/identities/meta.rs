@@ -36,6 +36,9 @@
 //! hands on lines    u8    the slots whose lines it hands on the last of, one bit each
 //! placing           word  a `seed-place` callable leaf saying what a parse's placed right side
 //!                         makes of a node of this type, or 0 for a node placed operand by operand
+//! node words        u64   the words a node of a TUPLE, LIST or TOKEN record holds after its type
+//!                         word, before a list's tail: its arity, or more where its registration
+//!                         says so; 0 for any other kind
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
@@ -200,8 +203,7 @@ const OWN_OFF: usize = NODE_VALUE_OFF + 1;
 const HANDS_ON_OFF: usize = OWN_OFF + 1;
 const HANDS_ON_LINES_OFF: usize = HANDS_ON_OFF + 1;
 const PLACE_OFF: usize = HANDS_ON_LINES_OFF + 1;
-/// How many words a node of the type holds after its type word: its named slots, then any the
-/// seed keeps there itself.
+/// The `node words` of the layout above.
 const NODE_WORDS_OFF: usize = PLACE_OFF + WORD;
 pub(crate) const PAYLOAD_OFF: usize = NODE_WORDS_OFF + WORD;
 
