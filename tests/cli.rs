@@ -25353,4 +25353,12 @@ fn a_one_line_body_gives_the_function_its_value_on_both_tiers() {
             assert_prints(&[(&src, out)]);
         }
     }
+    // A line held for the run is never compiled; a value it gives in a `-> void` body is refused
+    // when it runs, whether it is the body's one line or its last.
+    let refused =
+        "this line gives a value, and the lines of a `-> void` or `-> void!` function give none";
+    assert_refused(&[
+        ("f := fn (d := dyad ?) -> void ( d + 1 ), f(i64 3), print «ok»", refused),
+        ("f := fn (d := dyad ?) -> void ( print «a», d + 1 ), f(i64 3), print «ok»", refused),
+    ]);
 }
