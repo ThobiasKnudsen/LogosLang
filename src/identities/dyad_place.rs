@@ -863,13 +863,6 @@ unsafe extern "C" fn compiled_copy(ctx: *mut crate::run::Context, held: DyadPtr)
 }
 
 /// # Safety
-/// Called only by compiled code, with its context and `word` what a `dyad ?` place held.
-pub(crate) unsafe extern "C" fn compiled_end(ctx: *mut crate::run::Context, word: i64) -> i64 {
-    // SAFETY: the caller's contract.
-    crate::run::interpret_step(ctx, |rt| unsafe { end(rt, word).map(|()| 0) })
-}
-
-/// # Safety
 /// Called only by compiled code, with its context and `word` a node a `dyad ?` place made, its
 /// value moved out.
 unsafe extern "C" fn compiled_release(ctx: *mut crate::run::Context, word: i64) -> i64 {

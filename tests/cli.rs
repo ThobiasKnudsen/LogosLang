@@ -17134,6 +17134,34 @@ fn free_of_a_value_runs_it_and_frees_what_it_made() {
     assert!(stderr.contains("the type of `b` declares its own `free`"), "stderr: {stderr}");
 }
 
+/// ›A value's teardown runs where its life ends; the ending identity reads the type's `free`
+/// slot‹ [[R57]]: `free` of a value no name holds ends it as its line's end would, on both tiers:
+/// a block is freed alone, a `dyad`'s node with the value it holds, and a borrow not at all.
+#[test]
+fn free_of_a_value_ends_it_as_its_line_s_end_would_on_both_tiers() {
+    let block = "mk := fn () -> (own @bag)! ( try alloc 1 of bag (4) ), \
+                 g := fn () -> i32! ( free (try mk()), 1 )";
+    let dyad = "f := fn () -> i32 ( free (dyad bag (5)), print «in», i32 0 )";
+    let word = "mk := fn () -> (own @i32)! ( try alloc 1 of i32 5 ), \
+                g := fn () -> i32! ( free (try mk()), 1 )";
+    let borrowed = "f := fn () -> i32 ( c := i32 1, p := bag(3), \
+                    free (if c == 1 (p) else (p)), print «after», i32 0 )";
+    for (tail, printed) in [
+        // The block's own `free` runs nothing for the record its cell holds.
+        (format!("{block}, g.compile(), try g()"), "1\n"),
+        (format!("{block}, try g()"), "1\n"),
+        (format!("{dyad}, f.compile(), f()"), "freed 5\nin\n0\n"),
+        (format!("{dyad}, f()"), "freed 5\nin\n0\n"),
+        (format!("{word}, g.compile(), try g()"), "1\n"),
+        (format!("{word}, try g()"), "1\n"),
+        (format!("{borrowed}, f.compile(), f()"), "after\nfreed 3\n0\n"),
+        (format!("{borrowed}, f()"), "after\nfreed 3\n0\n"),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{RECORD}, {tail}"));
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
+    }
+}
+
 #[test]
 fn free_and_move_refuse_what_they_cannot_take_where_it_stands() {
     // Each error stands at the operand it refuses.
