@@ -205,10 +205,11 @@ pub(crate) unsafe fn stands_for_node_at_run(types: &Core, value: DyadPtr) -> boo
     node_read_at_run(types, value) && node_stood_for(types, value).is_some()
 }
 
-/// A new copy of the node `value` stands for as a node ([`node_stood_for`]), as `dyad (x)` holds
-/// it, each time the line runs: what a `dyad ?` place takes of it (›Reading a path runs nothing‹
-/// [[R273]]); a name of a place is copied as `dyad (x)` copies it, a new node of its type holding
-/// its value. `None` for any other value.
+/// A new copy of the node `value` stands for as a node ([`node_stood_for`]), or of the node a read
+/// of the tape a parse runs on reaches, as `dyad (x)` holds it, each time the line runs: what a
+/// `dyad ?` place takes of it (›Reading a path runs nothing‹ [[R273]]); a name of a place is
+/// copied as `dyad (x)` copies it, a new node of its type holding its value. `None` for any other
+/// value.
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
@@ -218,7 +219,12 @@ pub(crate) unsafe fn reached_copy(
     value: DyadPtr,
 ) -> Result<Option<DyadPtr>, ParseError> {
     let Some(node) = node_stood_for(types, value) else {
-        return Ok(None);
+        let on_tape = !value.is_null()
+            && matches!(
+                super::tape::node_read(types, value, || false),
+                Some(super::tape::NodeRead::Node { .. })
+            );
+        return Ok(on_tape.then(|| build_copy(store, types, value)));
     };
     // `through` stops only at a name laid out in a frame.
     if dyad::ty(types.through(node)) == types.binding_ {
@@ -257,8 +263,8 @@ pub(crate) unsafe fn takes_the_node(types: &Core, ty: DyadPtr, holder: Holder) -
     holder == Holder::Nobody && super::read::type_under(types, ty) == Some(types.dyad_)
 }
 
-/// `value` landed in a `dyad ?` place: a node a path reached, or a name bound to one, as a new
-/// copy of it ([`reached_copy`]); any other node the store holds as it is; where `holder` ends
+/// `value` landed in a `dyad ?` place: a node a path reached, a name bound to one, or a read of the
+/// tape a parse runs on, as a new copy of it ([`reached_copy`]); any other node the store holds as it is; where `holder` ends
 /// what the place takes, a value whose type moves whole in a new node of that type, one a name
 /// holds borrowed there by a call or copied by an owner, and what another `dyad ?` place holds
 /// borrowed by a call or copied by an owner, unless it moves out of where it was made.

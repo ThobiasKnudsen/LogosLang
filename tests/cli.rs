@@ -25337,6 +25337,35 @@ fn a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
     ]);
 }
 
+/// A line of the tape a parse runs on, written into a `dyad ?` place by `=` or as an argument,
+/// takes a new copy of the line, as `dyad tape[1].dyads[0]` holds it: its fields read the line,
+/// and a later write of the tape's own line leaves the copy as it was (›Reading a path runs
+/// nothing‹ [[R273]]). A parse runs while the program is parsed, so on one tier.
+#[test]
+fn a_dyad_place_takes_a_copy_of_a_line_of_the_tape() {
+    let mk = |body: &str| {
+        let parse = format!("{body}, tape.is_constructed[0] = true, tape.remove(1)");
+        format!("{}, x := mk ( a := pub i32 ?, b := pub u8 ? ), 0", word("mk", &parse))
+    };
+    assert_runs(&[
+        (
+            mk("f := dyad tape[1].dyads[0], d := mut dyad ?, d = tape[1].dyads[0], \
+                e := mut dyad ?, e = f, \
+                print «{d.rhs.type} {e.rhs.type} {d.type == lex «:=»} {d.type == type}»"),
+            "i32 i32 true false\n0\n",
+        ),
+        (
+            mk("g := fn (q := dyad ?) -> void ( print «{q.rhs.type}» ), g(tape[1].dyads[1])"),
+            "u8\n0\n",
+        ),
+        (
+            mk("d := mut dyad ?, d = tape[1].dyads[0], tape[1].dyads[0].rhs = i64 ?, \
+                print «{d.rhs.type} {tape[1].dyads[0].rhs.type}»"),
+            "i32 i64\n0\n",
+        ),
+    ]);
+}
+
 /// Every door into a `dyad ?` place takes a node a path reached as a copy of it, and nothing runs:
 /// a `static` function's argument, a `-> dyad` result and an `if` arm written with `=` as much as
 /// `=` and a plain argument; a reached name is copied as `dyad (x)` copies it, holding its value
