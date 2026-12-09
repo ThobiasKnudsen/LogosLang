@@ -1090,7 +1090,7 @@ pub(crate) fn mark(
     // Over a node a path reached, the word marks the node itself, read each time the line runs,
     // and the value it gives carries the marks written here (›Reading a path runs nothing‹
     // [[R273]]).
-    value.reached = std::ptr::null_mut();
+    value.reached = crate::parse::Reached::NONE;
     tape.remove(1);
     // SAFETY: `inner` is a reduced dyad, and `byte` null or one giving a `u64`.
     let gated = unsafe { give_marks(p.store(), types, gates, byte, inner, right.type_value) };

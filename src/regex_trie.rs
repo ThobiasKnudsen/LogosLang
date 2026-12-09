@@ -47,28 +47,116 @@ fn walked(bindings: &[DyadPtr]) {
     let _ = bindings;
 }
 
+/// A set of bytes, one bit each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bytes([u64; 4]);
+
+impl Bytes {
+    pub const ALL: Bytes = Bytes([u64::MAX; 4]);
+    const NONE: Bytes = Bytes([0; 4]);
+
+    pub fn of(b: u8) -> Bytes {
+        let mut set = Bytes::NONE;
+        set.insert(b);
+        set
+    }
+
+    pub fn insert(&mut self, b: u8) {
+        self.0[usize::from(b >> 6)] |= 1 << (b & 63);
+    }
+
+    pub fn union(&mut self, other: Bytes) {
+        for (word, more) in self.0.iter_mut().zip(other.0) {
+            *word |= more;
+        }
+    }
+
+    fn contains(&self, b: u8) -> bool {
+        self.0[usize::from(b >> 6)] & (1 << (b & 63)) != 0
+    }
+
+    fn meets(&self, other: Bytes) -> bool {
+        self.0.iter().zip(other.0).any(|(word, more)| word & more != 0)
+    }
+
+    fn iter(self) -> impl Iterator<Item = u8> {
+        (0u8..4).flat_map(move |i| {
+            let mut word = self.0[usize::from(i)];
+            std::iter::from_fn(move || {
+                let b = word.trailing_zeros();
+                word &= word.wrapping_sub(1);
+                (b < 64).then(|| i * 64 + b as u8)
+            })
+        })
+    }
+}
+
+/// What cuts text on this thread, the one every parse is on ([`crate::stack::on_work_stack`]).
+struct Cuts {
+    /// How many times a cut may have changed.
+    changes: u64,
+    /// For each byte, `changes` when a spelling that may start with it last changed.
+    changed: [u64; 256],
+    /// The bytes a spelling ranked off its default may start with.
+    ranked: Bytes,
+    /// A rank was written with nothing told which spelling's.
+    blind: bool,
+}
+
 thread_local! {
-    static CUT_CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static RANKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CUTS: RefCell<Cuts> = const {
+        RefCell::new(Cuts { changes: 0, changed: [0; 256], ranked: Bytes::NONE, blind: false })
+    };
 }
 
-/// How many times what cuts text has changed on this thread, the one every parse is on
-/// ([`crate::stack::on_work_stack`]): an answer about where text is cut stands while this stays.
-/// `None` once [`ranks_written`]: from then on no answer stands.
+/// The stamp an answer about where text is cut is walked under, to ask [`stands`] with; `None`
+/// once [`ranks_written`], from when no answer stands.
 pub fn cut_changes() -> Option<u64> {
-    (!RANKED.get()).then(|| CUT_CHANGES.get())
+    CUTS.with_borrow(|c| (!c.blind).then_some(c.changes))
 }
 
-pub fn cuts_changed() {
-    CUT_CHANGES.set(CUT_CHANGES.get() + 1);
+/// Whether an answer walked under `walked`, whose walk lexed a token at a start beginning with
+/// each of `met`, still stands: no spelling that may start with one of them changed since. A
+/// spelling is a candidate only at a start it may begin with, so no other changes the cut there.
+pub fn stands(walked: u64, met: Bytes) -> bool {
+    CUTS.with_borrow(|c| {
+        !c.blind && (c.changes == walked || met.iter().all(|b| c.changed[usize::from(b)] <= walked))
+    })
 }
 
-/// A cut met a rank that is not its spelling's default, or a rank is written when a line runs.
-/// Rank comes before length (›Every spelling has a `lex_rank`; rank first, then length‹
-/// [[R253]]), so from then on a plain word may move a cut as it is declared or ends, and a rank
-/// written at the run moves one with nothing told.
+fn cut_changed(c: &mut Cuts, first: Bytes) {
+    c.changes += 1;
+    for b in first.iter() {
+        c.changed[usize::from(b)] = c.changes;
+    }
+}
+
+/// A rank is written when a line runs, which tells nobody which spelling it moves, or a cut met a
+/// rank off its default that nothing marked: from then on no answer stands.
 pub fn ranks_written() {
-    RANKED.set(true);
+    CUTS.with_borrow_mut(|c| c.blind = true);
+}
+
+/// A cut met a spelling ranked off its default, starting with `first`.
+pub fn ranked_met(first: u8) {
+    CUTS.with_borrow_mut(|c| {
+        if !c.ranked.contains(first) {
+            c.blind = true;
+        }
+    });
+}
+
+/// The rank of the spelling that may start with each of `first` was written; `off_default` when
+/// it is not its default, and the spelling no fresh one. Rank comes before length (›Every
+/// spelling has a `lex_rank`; rank first, then length‹ [[R253]]), so from then on a plain word
+/// starting where it may moves a cut as it is declared or ends.
+pub fn rank_changed(first: Bytes, off_default: bool) {
+    CUTS.with_borrow_mut(|c| {
+        if off_default {
+            c.ranked.union(first);
+        }
+        cut_changed(c, first);
+    });
 }
 
 /// A byte of a plain word: a match never ends between two of them.
@@ -76,14 +164,39 @@ pub fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// A spelling entered the trie, left it, ended or came back, given as written or as its key, which
-/// is a plain word exactly when the spelling is: a symbol or a pattern changes where text is cut,
-/// a plain word does not while every rank is its default (›Every name of a scope is seen from
-/// anywhere in it; written order counts in four cases only‹ [[R372]], [`ranks_written`]).
-pub fn spelling_changed(spelling: &[u8]) {
-    if !spelling.iter().copied().all(is_word_byte) {
-        cuts_changed();
+/// The bytes a match of a spelling, written `spelling`, may start with.
+pub fn first_bytes(spelling: &[u8], pattern: bool) -> Bytes {
+    match (pattern, std::str::from_utf8(spelling)) {
+        (true, Ok(key)) => first_of(&regex_splitting(key)),
+        (true, Err(_)) => Bytes::ALL,
+        (false, _) => spelling.first().map_or(Bytes::ALL, |&b| Bytes::of(b)),
     }
+}
+
+/// The bytes a match along one of `paths` starts with: a path a regex leads may start anywhere.
+fn first_of(paths: &[Vec<Segment>]) -> Bytes {
+    let mut first = Bytes::NONE;
+    for path in paths {
+        match path.first().map(|seg| (seg.is_lit, seg.str.as_bytes().first())) {
+            Some((true, Some(&b))) => first.insert(b),
+            _ => return Bytes::ALL,
+        }
+    }
+    first
+}
+
+/// A spelling that may start with each of `first`, written `spelling` or keyed so, which is a
+/// plain word exactly when the spelling is, entered the trie, left it, ended or came back: a
+/// symbol or a pattern changes where text is cut, a plain word only where a spelling ranked off
+/// its default may start too (›Every name of a scope is seen from anywhere in it; written order
+/// counts in four cases only‹ [[R372]], [`rank_changed`]).
+pub fn spelling_changed(spelling: &[u8], first: Bytes) {
+    let plain = spelling.iter().copied().all(is_word_byte);
+    CUTS.with_borrow_mut(|c| {
+        if !plain || c.ranked.meets(first) {
+            cut_changed(c, first);
+        }
+    });
 }
 
 /// A spelling whose path ends at a node, under the key it was inserted with;
@@ -503,12 +616,13 @@ impl RegexTrie {
     /// no-shadowing rule is the parser's; the trie only stores.
     pub fn insert(&mut self, key: &str, scope: DyadPtr, binding: DyadPtr) {
         debug_assert!(!key.is_empty());
-        spelling_changed(key.as_bytes());
         if is_pure_literal(key) {
+            spelling_changed(key.as_bytes(), first_bytes(key.as_bytes(), false));
             return self.insert_literal_fast(key, scope, binding);
         }
-
-        for path in &regex_splitting(key) {
+        let paths = regex_splitting(key);
+        spelling_changed(key.as_bytes(), first_of(&paths));
+        for path in &paths {
             let leaf = Self::walk_create(self, path);
             leaf.ensure_eow();
             leaf.push_binding(key, scope, binding);
@@ -622,7 +736,7 @@ impl RegexTrie {
             }
         }
         let binding = held.ok_or(RegexTrieError::NodeNotFound)?;
-        spelling_changed(regex_key.as_bytes());
+        spelling_changed(regex_key.as_bytes(), first_of(&paths));
 
         for path in &paths {
             let steps = flatten(path);

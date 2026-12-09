@@ -58,8 +58,8 @@ array := pub type (
                         size_bytes := pub static fn () -> u64 (size * element_type.size_bytes),
 
                         free := static pub fn () -> void (
-                            for i in 0..size ( free (ptr + i)@ ),
-                            free ptr
+                            for i in 0..size ( .free (ptr + i)@ ),
+                            .free ptr
                         ),
 
                         at := pub static fn (index := u64 ?) -> element_type (

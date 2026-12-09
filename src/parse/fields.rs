@@ -97,24 +97,6 @@ impl<'a> Parser<'a> {
         Err(ParseError::NotPub(Box::new(Binding::spelling(binding))))
     }
 
-    /// The gate read of the slot `kind` of the type `logos`, read through `.`: one its body
-    /// declared without `pub` is read only from inside the type, as a member is (›Fields are read
-    /// with a dot outside their type, and bare inside it‹ [[R234]]).
-    ///
-    /// # Safety
-    /// `logos` must be a type identity node from the store.
-    unsafe fn slot_read_gate(&self, logos: DyadPtr, kind: SlotKind) -> Result<(), ParseError> {
-        use crate::identities::meta;
-        if meta::closed_slots_of(logos) & kind.bit() == 0 {
-            return Ok(());
-        }
-        let from = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
-        if crate::identities::gate::within(from, meta::record_body_of(logos)) {
-            return Ok(());
-        }
-        Err(ParseError::NotPub(Box::new(kind.spelling().to_string())))
-    }
-
     /// The innermost open definition with a value its body is about: a parse's node, a `free`'s
     /// or a `static` function's value.
     fn value_def(&self) -> Option<&OpenType> {
@@ -289,6 +271,9 @@ impl<'a> Parser<'a> {
         if !self.takes_this(f) {
             return Ok(args);
         }
+        if is_teardown(self.types, f) {
+            return Err(ParseError::TeardownUse);
+        }
         if let Some(receiver) = self.open_scope_receiver(f, cell)? {
             let mut with = vec![receiver];
             with.extend(args);
@@ -411,6 +396,9 @@ impl<'a> Parser<'a> {
         let f = types.through(member);
         if f.is_null() || dyad::ty(f) != types.fn_type {
             return Ok(None);
+        }
+        if is_teardown(types, f) {
+            return Err(ParseError::TeardownUse);
         }
         let mut with = Vec::with_capacity(args.len() + 1);
         if self.takes_this(f) {
@@ -562,7 +550,7 @@ impl<'a> Parser<'a> {
         match index {
             Some(k) => {
                 let item = *array::items(arr).get(k).ok_or(ParseError::BadReflectRead)?;
-                let item = if pointers { self.reach(item)? } else { self.path_operand(item) };
+                let item = if pointers { self.reach(item)? } else { self.path_item(item, node) };
                 Ok(Some((item, 1)))
             }
             // An index known only at run: every read here folds at parse.
@@ -840,28 +828,46 @@ impl<'a> Parser<'a> {
     /// which a `dyad ?` place takes a copy (›Reading a path runs nothing‹ [[R273]]), noted for the
     /// cell the read places ([`Self::reached_by`]).
     pub(super) fn path_operand(&mut self, node: DyadPtr) -> DyadPtr {
+        self.reached_in(node, None)
+    }
+
+    /// `item`, an item of `scope`, reached by path ([`Self::path_operand`]) as the item a path
+    /// went through last.
+    pub(super) fn path_item(&mut self, item: DyadPtr, scope: DyadPtr) -> DyadPtr {
+        self.reached_in(item, Some(scope))
+    }
+
+    fn reached_in(&mut self, node: DyadPtr, scope: Option<DyadPtr>) -> DyadPtr {
         use crate::identities::dyad_place;
         if node.is_null() {
             return node;
         }
         // SAFETY: a node a path reached is a dyad from the store.
-        let reached = unsafe {
+        let (value, node) = unsafe {
             let node = dyad_place::path_reached(self.types, node).unwrap_or(node);
             (dyad_place::build_reached(self.rt.store, self.types, node), node)
         };
-        self.cx.member_reached = reached;
-        reached.0
+        let reached = match scope {
+            Some(scope) => Reached { node, scope, item: node },
+            None => Reached { node, ..Reached::NONE },
+        };
+        self.cx.member_reached = (value, reached);
+        value
     }
 
     /// The node a path reached where `placed`, what a `.` or `:` read gives, is the value
-    /// [`Self::path_operand`] gave for it, else null ([`Cell::reached`]); the note is spent.
-    fn reached_by(&mut self, placed: DyadPtr) -> DyadPtr {
-        let none = (std::ptr::null_mut(), std::ptr::null_mut());
-        let (value, node) = std::mem::replace(&mut self.cx.member_reached, none);
-        if value == placed {
-            node
+    /// [`Self::path_operand`] gave for it, else none ([`Cell::reached`]); a step that went
+    /// through no item keeps the item `from`, what the read stepped from, went through. The note
+    /// is spent.
+    fn reached_by(&mut self, placed: DyadPtr, from: Reached) -> Reached {
+        let none = (std::ptr::null_mut(), Reached::NONE);
+        let (value, reached) = std::mem::replace(&mut self.cx.member_reached, none);
+        if value != placed {
+            Reached::NONE
+        } else if reached.item.is_null() {
+            Reached { scope: from.scope, item: from.item, ..reached }
         } else {
-            std::ptr::null_mut()
+            reached
         }
     }
 
@@ -899,7 +905,7 @@ impl<'a> Parser<'a> {
     pub(super) fn node_of_cell(&self, cell: &Cell) -> Option<DyadPtr> {
         if !cell.reached.is_null() {
             // SAFETY: a cell's reached node is a dyad from the store.
-            return Some(unsafe { crate::identities::gate::value_under(cell.reached) });
+            return Some(unsafe { crate::identities::gate::value_under(cell.reached.node) });
         }
         // A name read stands on the tape as its binding, a built cell's too.
         // SAFETY: a cell's node is null or a dyad from the store.
@@ -1477,11 +1483,11 @@ impl<'a> Parser<'a> {
         // The node the tape holds is read as a node a path reached ([`Self::held_tape_node`]).
         let mut left = left;
         if through {
-            left.reached = self.reached_by(lhs);
+            left.reached = self.reached_by(lhs, left.reached);
         }
         let writes_line = writes && line;
         let member = Member { start: nstart, len: nlen, index, key, call, writes, writes_line };
-        self.cx.member_reached = (std::ptr::null_mut(), std::ptr::null_mut());
+        self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };
         // A member the gate read refuses, or one still building its value, is refused where its
@@ -1496,7 +1502,7 @@ impl<'a> Parser<'a> {
         let path = std::mem::take(&mut self.cx.member_path);
         let type_value = std::mem::take(&mut self.cx.member_type_value);
         let (node, consumed) = access?;
-        let reached_node = self.reached_by(node);
+        let reached_node = self.reached_by(node, left.reached);
         if writes {
             // SAFETY: `node` is the place just built.
             unsafe { crate::identities::union::select_along(self.types, node) };
@@ -2131,14 +2137,14 @@ impl<'a> Parser<'a> {
         let dotted = self
             .cell_at(tape, 2)?
             .is_some_and(|c| !c.constructed && self.cell_identity(&c) == self.types.dot_);
-        self.cx.member_reached = (std::ptr::null_mut(), std::ptr::null_mut());
+        self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.
-        let by_path = !left.reached.is_null();
-        let lhs = if by_path { left.reached } else { lhs };
+        let from = left.reached;
+        let lhs = if from.is_null() { lhs } else { from.node };
         // SAFETY: `lhs` is a dyad off the tape, or the node a path reached.
-        let node = unsafe { self.binding_read_each(lhs, by_path, nstart, nlen, dotted)? };
-        let reached = self.reached_by(node);
+        let node = unsafe { self.binding_read_each(lhs, from, nstart, nlen, dotted)? };
+        let reached = self.reached_by(node, from);
         tape.remove(1);
         tape.remove(-1);
         tape.place(node);
@@ -2147,28 +2153,29 @@ impl<'a> Parser<'a> {
     }
 
     /// A group's read is each member's; a name reads its own binding, never what it holds.
-    /// `by_path`: `lhs` is a node a path reached; `dotted`: a `.` follows the member.
+    /// `from`: how a path reached `lhs`, none where no path did; `dotted`: a `.` follows the
+    /// member.
     ///
     /// # Safety
     /// `lhs` must be a valid dyad from the store.
     unsafe fn binding_read_each(
         &mut self,
         lhs: DyadPtr,
-        by_path: bool,
+        from: Reached,
         nstart: usize,
         nlen: usize,
         dotted: bool,
     ) -> Result<DyadPtr, ParseError> {
-        let group = if dyad::ty(lhs) == self.types.binding_ || by_path {
+        let group = if dyad::ty(lhs) == self.types.binding_ || !from.is_null() {
             None
         } else {
             crate::identities::group::members(self.types, lhs)
         };
         let Some((connective, a, b)) = group else {
-            return self.binding_read(lhs, by_path, nstart, nlen, dotted);
+            return self.binding_read(lhs, from, nstart, nlen, dotted);
         };
-        let a = self.binding_read_each(a, false, nstart, nlen, dotted)?;
-        let b = self.binding_read_each(b, false, nstart, nlen, dotted)?;
+        let a = self.binding_read_each(a, Reached::NONE, nstart, nlen, dotted)?;
+        let b = self.binding_read_each(b, Reached::NONE, nstart, nlen, dotted)?;
         crate::identities::group::join(self.rt.store, self.types, connective, a, b)
     }
 
@@ -2182,7 +2189,7 @@ impl<'a> Parser<'a> {
     unsafe fn binding_read(
         &mut self,
         lhs: DyadPtr,
-        by_path: bool,
+        from: Reached,
         nstart: usize,
         nlen: usize,
         dotted: bool,
@@ -2190,16 +2197,16 @@ impl<'a> Parser<'a> {
         let types = self.types;
         let source = self.cx.source;
         let name = &source[nstart..nstart + nlen];
-        // A name answers from its own binding; a node reached by path from itself.
         let named = dyad::ty(lhs) == types.binding_;
         let reached = if named {
             None
-        } else if by_path {
-            Some(lhs)
+        } else if !from.is_null() {
+            Some(from)
         } else {
-            self.known_node(lhs, std::ptr::null_mut())
+            let known = self.known_node(lhs, std::ptr::null_mut());
+            known.map(|node| Reached { node, ..Reached::NONE })
         };
-        let lhs = reached.unwrap_or(lhs);
+        let lhs = reached.map_or(lhs, |r| r.node);
         if crate::identities::tape::is_cell_read(types, lhs) {
             // `t[k]:name`: the spelling of the binding the cell holds.
             if name == "name" {
@@ -2213,16 +2220,16 @@ impl<'a> Parser<'a> {
             return Ok(self.path_operand(dyad::ty(lhs)));
         }
         if dyad::ty(lhs) != types.binding_ {
-            return self.node_step(lhs, reached.is_some(), nstart, nlen, dotted);
+            return self.node_step(lhs, reached, nstart, nlen, dotted);
         }
         if name == "dyad" {
             return self.dyad_read(lhs, dotted);
         }
         // `b:start`: the declaring line, once it is complete, is a node
         // like any other (DESIGN ›The dyad's read surface‹).
-        let start = Binding::read(lhs).start;
-        if name == "start" && !start.is_null() {
-            return Ok(self.path_operand(start));
+        let binding = Binding::read(lhs);
+        if name == "start" && !binding.start.is_null() {
+            return Ok(self.path_item(binding.start, binding.scope));
         }
         // The binding is a value of type `binding` laid out in the store's arena, the
         // program frame: its field is a place read through two bindings, as `p.x` is.
@@ -2236,15 +2243,17 @@ impl<'a> Parser<'a> {
     /// value's fields and its type with every mark seen through; `:` follows the graph one step at
     /// a time‹ [[R279]]), its `:type` read by [`Self::binding_read`]. A node a path reached
     /// (`reached`) answers `:attributes`, a relation node's array of attributes, and `:dyad`, a view
-    /// of the node under its marks;
-    /// every value answers `:scope`, `:start` and `:end`; a node has no `:name` and no other step.
+    /// of the node under its marks. Every value answers `:scope`, `:start` and `:end`: from the
+    /// last scope item its path went through, that item's scope and the item itself
+    /// (›A constructed node answers `:` from the path it was reached by‹ [[R320]]), else the scope
+    /// open here and null. A node has no `:name` and no other step.
     ///
     /// # Safety
     /// `node` must be a valid dyad from the store.
     unsafe fn node_step(
         &mut self,
         node: DyadPtr,
-        reached: bool,
+        reached: Option<Reached>,
         nstart: usize,
         nlen: usize,
         dotted: bool,
@@ -2252,17 +2261,21 @@ impl<'a> Parser<'a> {
         use crate::identities::{array, gate};
         let types = self.types;
         let source = self.cx.source;
+        let within = reached.unwrap_or(Reached::NONE);
         let value = match &source[nstart..nstart + nlen] {
-            "attributes" if reached && gate::is_node(node) => {
+            "attributes" if reached.is_some() && gate::is_node(node) => {
                 let attributes = array::build(self.rt.store, types.array_, gate::attributes(node));
                 return self.reach(attributes);
             }
             // stand-in for R320
-            "dyad" if reached => return self.dyad_read(gate::value_under(node), dotted),
-            // stand-in for R320
+            "dyad" if reached.is_some() => return self.dyad_read(gate::value_under(node), dotted),
+            "scope" if !within.scope.is_null() => within.scope,
             "scope" => self.cx.scopes.current().unwrap_or(std::ptr::null_mut()),
+            "start" | "end" if !within.item.is_null() => {
+                return Ok(self.path_item(within.item, within.scope));
+            }
             "start" | "end" => std::ptr::null_mut(),
-            _ if reached => return Err(self.fail_at(nstart, ParseError::BadReflectRead)),
+            _ if reached.is_some() => return Err(self.fail_at(nstart, ParseError::BadReflectRead)),
             _ => {
                 // Not a field of a binding: the same error a binding read gives.
                 self.resolve_field(types.binding_, nstart, nlen)?;
@@ -2506,11 +2519,12 @@ impl<'a> Parser<'a> {
             return Err(ParseError::BadReflectRead);
         }
         let operand_kind = matches!(meta::kind_of(logos), Some(meta::TUPLE_TAG | meta::LIST_TAG));
-        if let Some(kind) = SlotKind::named(name) {
-            self.slot_read_gate(logos, kind)?;
-        }
         if let Some((holds, at)) = meta::type_field(name) {
             return self.type_field_value(logos, holds, at);
+        }
+        // A member the type's body declares, its slots among them, is read as it is written.
+        if let Some(member) = self.static_member_read(logos, name)? {
+            return Ok(member);
         }
         match name {
             "arity" if operand_kind => {
@@ -2569,13 +2583,10 @@ impl<'a> Parser<'a> {
                 if let Some(step) = instruction::member(self.types, logos, name) {
                     return Ok(step);
                 }
-                match self.static_member_read(logos, name)? {
-                    Some(member) => Ok(member),
-                    None if self.per_node_field_of(logos, name) => {
-                        Err(ParseError::PerNodeThroughType(name.to_string()))
-                    }
-                    None => Err(ParseError::BadReflectRead),
+                if self.per_node_field_of(logos, name) {
+                    return Err(ParseError::PerNodeThroughType(name.to_string()));
                 }
+                Err(ParseError::BadReflectRead)
             }
         }
     }

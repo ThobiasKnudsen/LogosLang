@@ -614,14 +614,14 @@ fn type_written_by(more: &str) -> carried::File {
     let source = format!(
         "type = type (\n    static_fields := pub vec dyad,\n    dynamic_fields := pub vec dyad,\n    \
          size_bytes := pub u64,\n    origin := pub type,\n{more}\n    free := static fn () -> void ( \
-         free static_fields, free dynamic_fields )\n)"
+         .free static_fields, .free dynamic_fields )\n)"
     );
     carried::File { path: "start.logos", source: source.leak() }
 }
 
 /// A file the start reads writes the node Rust made for `type` in place: the Rust `type` builds
 /// the right side, and `type` then holds the lists its body gives, its fields and its `static`
-/// members, seen through every type built before, and the slots the body declares (›A dependency
+/// members, its slots among them, seen through every type built before (›A dependency
 /// cycle among core identities is broken with native versions first‹ [[R16]], ›`=` sits beside
 /// `:=`, and returns nothing‹ [[R277]]). A program may not write it (›Sections, the arche, and
 /// effect identities: kernel access is a position, not a mode‹ [[R88]]).
@@ -648,7 +648,7 @@ fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
     let root = p.parse_sequence().unwrap();
     let mut rt = p.into_runtime();
     // SAFETY: `root` is the sequence just parsed.
-    assert_eq!(unsafe { rt.run(root) }.unwrap(), 414);
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 434);
     assert_eq!(
         script_parse_err("type = type ( x := pub i32 ? ), 1"),
         ParseError::NotMutable(Box::new("type".into()))
@@ -793,9 +793,9 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
     let swapped = "type = type (\n    dynamic_fields := pub vec dyad,\n    static_fields := pub \
                    vec dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
-                   static fn () -> void ( free static_fields, free dynamic_fields )\n)";
+                   static fn () -> void ( .free static_fields, .free dynamic_fields )\n)";
     let short = "type = type ( static_fields := pub vec dyad, free := static fn () -> void ( \
-                 free static_fields ) )";
+                 .free static_fields ) )";
     for (source, want) in [
         (
             swapped,
@@ -819,14 +819,14 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
 }
 
 /// identities/type.logos, read as the start reads a file, writes `type` in place, whose two lists
-/// are `vec dyad`s, as full as their room: its four fields, and no `static` member but its slots
+/// are `vec dyad`s, as full as their room: its four fields, and its four slots as `static` members
 /// (›A type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written
 /// order; no spelling keys them‹ [[R392]]).
 #[test]
 fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
     let src = "d := type.dynamic_fields, s := i32.type.static_fields, \
                d.size * 1000 + d.capacity * 100 + s.size * 10 + s.capacity";
-    assert_eq!(after_start_file(type_logos(), &[src]), Ok(vec![Ok(4400)]));
+    assert_eq!(after_start_file(type_logos(), &[src]), Ok(vec![Ok(4444)]));
 }
 
 /// identities/type.logos, read as the start reads a file, raises from its `parse` the categories
@@ -2188,7 +2188,7 @@ fn every_arm_of_an_if_whose_value_is_used_gives_one_type() {
         ("x := if c (i32 1) else (i64 2)", ParseError::ArmsDiffer),
         ("x := if c (i32 1) else (0)", ParseError::ArmsDiffer),
         ("x := (if c (i32 1) else (i64 2)) + 1", ParseError::ArmsDiffer),
-        ("x := i32 (if c (i32 1) else (i64 2))", ParseError::TypeMismatch),
+        ("x := i32 (if c (i32 1) else (i64 2))", ParseError::NumberMayLose),
         ("x := if c (i32 1) else if c (i32 2) else (i64 3)", ParseError::ArmsDiffer),
         ("x := if c (i32 1) else if c (2) else (3)", ParseError::ArmsDiffer),
         ("x := if c (return 1) else (i32 2)", ParseError::ArmGivesNothing),
@@ -2516,7 +2516,7 @@ fn for_loop_endpoints_resolve_a_common_type() {
         &core,
         s,
     );
-    assert_eq!(p.parse_expression(), Err(ParseError::TypeMismatch));
+    assert_eq!(p.parse_expression(), Err(ParseError::NumberMayLose));
     diff_typed_call(
         "fn (a := i32 ?, b := i64 ?) -> i64 ( s := mut i64 0, for i in a..b ( s = s + i ), s )",
         "f(1, 4)",
@@ -4119,6 +4119,71 @@ fn a_slot_without_pub_ranks_its_parse_and_is_read_only_inside_its_type() {
 }
 
 #[test]
+fn equal_static_values_mint_one_type() {
+    // ›Every type is minted by its contents through `type_mints`; the name that holds a
+    // `type ( … )` gives it its identity‹ [[R383]]
+    let pair = |a: &str, b: &str| {
+        format!("a := type ( x := pub i32 ?, {a} ),\nb := type ( x := pub i32 ?, {b} ),\na == b")
+    };
+    // A rational is compared as the number it is, and a writable static never merges.
+    for (a, b, same) in [
+        ("60", "60", 1),
+        ("60", "61", 0),
+        ("(1/3)", "(2/6)", 1),
+        ("(1/3)", "(1/4)", 0),
+        ("rational_number 60", "rational_number 60", 1),
+        ("mut 60", "mut 60", 0),
+    ] {
+        let src = pair(&format!("k := static pub {a}"), &format!("k := static pub {b}"));
+        assert_eq!(run_script(&src), same, "{src}");
+    }
+    let (rank, side) = ("parse_rank := static pub", "associativity := static pub");
+    for (a, b, same) in [
+        ("60", "60", 1),
+        ("60", "61", 0),
+        ("f64 60", "f64 60", 1),
+        ("f64 60", "f64 61", 0),
+        ("60", "f64 60", 1),
+        ("i32 60", "60", 1),
+    ] {
+        let src = pair(&format!("{rank} {a}"), &format!("{rank} {b}"));
+        assert_eq!(run_script(&src), same, "{src}");
+    }
+    for (a, b, same) in [("right", "right", 1), ("right", "left", 0)] {
+        let src = pair(&format!("{side} {a}"), &format!("{side} {b}"));
+        assert_eq!(run_script(&src), same, "{src}");
+    }
+}
+
+#[test]
+fn a_bare_call_of_a_types_free_is_refused() {
+    let free = "free := static pub fn () -> void ( print «bye» )";
+    assert_eq!(
+        parse_err(&format!(
+            "r := type ( v := pub mut i32 ?, {free}, g := static pub fn () -> void ( free() ) )"
+        )),
+        ParseError::TeardownUse
+    );
+    // A `{ … }`'s entry spelled `free` is no teardown.
+    assert_eq!(run_script("s := { n := pub 4, free := pub fn () -> i32 ( n ) },\ns.free()"), 4);
+}
+
+#[test]
+fn a_slot_body_reads_its_own_name_as_the_fn_it_builds() {
+    for (slot, tail) in [
+        (
+            "free := static pub fn () -> void ( g := free, print «bye» )",
+            "y := mut r ?,\ny.v = 3,\n1",
+        ),
+        ("free := static pub fn () -> void ( print «{free}» )", "1"),
+        ("parse := static pub fn (tape := parsing_tape) -> void! ( g := parse )", "1"),
+    ] {
+        let src = format!("r := type ( v := pub mut i32 ?, {slot} ),\n{tail}");
+        assert_eq!(run_script(&src), 1, "{src}");
+    }
+}
+
+#[test]
 fn a_parsing_tape_takes_no_pointer_of_another_type() {
     assert_eq!(parse_err("( x := u64 7, t := parsing_tape (&x) )"), ParseError::TypeMismatch);
 }
@@ -4210,7 +4275,7 @@ fn an_argument_must_be_the_parameters_logos() {
     assert_eq!(parse_err_after(defs, "f(i32)"), ParseError::TypeMismatch);
     assert_eq!(parse_err_after(defs, "f(g)"), ParseError::TypeMismatch);
     assert_eq!(parse_err_after(defs, "f(«s»)"), ParseError::TypeMismatch);
-    assert_eq!(parse_err_after(defs, "f(x)"), ParseError::TypeMismatch);
+    assert_eq!(parse_err_after(defs, "f(x)"), ParseError::NumberMayLose);
 
     assert_eq!(run_script("f := fn (a := i32 ?) -> i32 ( a ), f(7)"), 7);
     assert_eq!(run_script("f := fn (a := i32 ?) -> i32 ( a ), f(3 + 4)"), 7);
@@ -5106,7 +5171,7 @@ fn parse_err_after(defs: &[&str], src: &str) -> ParseError {
 #[test]
 fn assignment_converts_only_into_a_type_that_holds_the_value() {
     let defs = &["a := mut i64 1", "b := mut i32 2"];
-    assert_eq!(parse_err_after(defs, "b = a"), ParseError::TypeMismatch);
+    assert_eq!(parse_err_after(defs, "b = a"), ParseError::NumberMayLose);
     assert_eq!(run_script("a := mut i64 1, b := mut i32 -2, a = b, a"), -2);
 }
 
@@ -5116,7 +5181,7 @@ fn assignment_rejects_pointer_type_mismatches() {
     assert_eq!(parse_err_after(defs, "p = &y"), ParseError::TypeMismatch);
     assert_eq!(parse_err_after(defs, "p = b"), ParseError::TypeMismatch);
     assert_eq!(parse_err_after(defs, "b = p"), ParseError::TypeMismatch);
-    assert_eq!(parse_err_after(defs, "p@ = y"), ParseError::TypeMismatch);
+    assert_eq!(parse_err_after(defs, "p@ = y"), ParseError::NumberMayLose);
 }
 
 /// ›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a
@@ -5497,9 +5562,10 @@ fn lossy_rounds_a_fraction_once_to_the_nearest_float_on_both_tiers() {
 
 #[test]
 fn a_written_conversion_is_checked_as_an_unwritten_one() {
-    for src in ["i32 (i64 4)", "i32 (f64 2.5)", "f32 (i32 1)", "i64 (f64 2.0)", "i32 (true)"] {
-        assert_eq!(parse_err(src), ParseError::TypeMismatch, "{src}");
+    for src in ["i32 (i64 4)", "i32 (f64 2.5)", "f32 (i32 1)", "i64 (f64 2.0)"] {
+        assert_eq!(parse_err(src), ParseError::NumberMayLose, "{src}");
     }
+    assert_eq!(parse_err("i32 (true)"), ParseError::TypeMismatch);
     for src in ["i32 (2.5)", "f64 0.1", "f64 (1/3)", "f32 16777217", "u8 (300)"] {
         assert_eq!(parse_err(src), ParseError::UncomputableLiteral, "{src}");
     }
@@ -5520,7 +5586,7 @@ fn lossy_gates_a_value_once_and_converts_only_numbers() {
     assert_eq!(script_parse_err("i32 lossy (1, 2)"), ParseError::LineAfterValue);
     assert_eq!(script_parse_err("x := lossy (1, 2), 0"), ParseError::LineAfterValue);
     let copied = "y := lossy (f64 2.5), z := y, i32 z";
-    assert_eq!(script_parse_err(copied), ParseError::TypeMismatch);
+    assert_eq!(script_parse_err(copied), ParseError::NumberMayLose);
 }
 
 #[test]
@@ -5539,7 +5605,7 @@ fn number_types_take_the_value_to_their_right_rightmost_first_on_both_tiers() {
     assert_eq!(run_script("i32 lossy rational_number 5"), 5);
     assert_eq!(run_script("i32 lossy rational_number rational_number 5"), 5);
     for src in ["i32 i64 5", "i32 f64 2.5", "f64 rational_number 5"] {
-        assert_eq!(script_parse_err(src), ParseError::TypeMismatch, "{src}");
+        assert_eq!(script_parse_err(src), ParseError::NumberMayLose, "{src}");
     }
 }
 
@@ -5575,14 +5641,10 @@ fn a_number_type_takes_the_name_to_its_right() {
     assert_eq!(run_script("m := i32 3, y := mut i32 0, y = i32 m, y"), 3);
     assert_eq!(run_script("r := 3, i32 r"), 3);
     assert_eq!(run_script("r := rational_number 1/3, i32 lossy r"), 0);
-    for src in [
-        "m := i64 3, i32 m",
-        "m := f64 3, i32 m",
-        "m := i32 3, rational_number m",
-        "r := rational_number 6, i32 r",
-        "m := i32 3, i32 true",
-        "i32 «5»",
-    ] {
+    for src in ["m := i64 3, i32 m", "m := f64 3, i32 m", "r := rational_number 6, i32 r"] {
+        assert_eq!(script_parse_err(src), ParseError::NumberMayLose, "{src}");
+    }
+    for src in ["m := i32 3, rational_number m", "m := i32 3, i32 true", "i32 «5»"] {
         assert_eq!(script_parse_err(src), ParseError::TypeMismatch, "{src}");
     }
 }
@@ -5730,7 +5792,7 @@ fn operands_meet_in_the_type_the_other_lies_inside() {
         let mut s = ScopeStack::new();
         s.push(core.root_scope);
         let mut p = Parser::new(src, &mut store, &mut trie, &core, s);
-        assert_eq!(p.parse_expression(), Err(crate::parse::ParseError::TypeMismatch), "{src}");
+        assert_eq!(p.parse_expression(), Err(crate::parse::ParseError::NumberMayLose), "{src}");
     }
 }
 
@@ -5887,9 +5949,14 @@ fn a_tape_line_no_check_narrowed_lands_by_the_type_of_its_place() {
                 if e.contains("this is read as `@u64`, but it holds no literal or constant")),
         "p@ of @u64"
     );
-    // A `dyad` place holds the line itself, which the parse body's line refuses where it is read.
-    let q = tape_line_q("p := try alloc 1 of mut dyad ?, p@ = tape[1].dyads[0], tape[0].v = 1");
-    assert_eq!(script_parse_err(&format!("{q}, 7")), ParseError::DyadTakesNode);
+    // A `dyad` place takes a new copy of the line (›Reading a path runs nothing‹ [[R273]]): its
+    // right side reads the line's, and a later write of the tape's own line leaves it as it was.
+    let q = tape_line_q(
+        "p := try alloc 1 of mut dyad ?, p@ = tape[1].dyads[0], tape[1].dyads[0].rhs = i64 ?, \
+         if p@.rhs.type == u8 ( tape[0].v = 1 ) else ( tape[0].v = 2 )",
+    );
+    let src = format!("{q}, x := q [a := u8 4], y := q [a := i32 4], x.v * 10 + y.v");
+    assert_eq!(run_script(&src), 12, "p@ of dyad");
 }
 
 #[test]
@@ -6655,6 +6722,33 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
         let compiled = format!("{}, g0.compile(), g0()", fns.trim_end_matches(", g0()"));
         assert_eq!(run_in_pass(&compiled), 1);
     });
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// symbol declared in a bracket drops only the pairs whose walk lexed a token it could cut, so a
+/// nest that declares one before each inner bracket is still walked once, also where a spelling
+/// of a written rank is met at each level and loses (›Every spelling has a `lex_rank`; rank
+/// first, then length‹ [[R253]]). Each row on a thread of its own.
+#[test]
+fn a_symbol_declared_in_a_bracket_keeps_the_pairs_it_cannot_cut() {
+    let nest = |n: usize| {
+        (1..=n).rev().fold("i32 1".to_owned(), |s, k| format!("( lex «+{k}» := i32 1, {s} )"))
+    };
+    // `lex «+k» := i32 1,` and the inner bracket's opener and closer.
+    let tokens = 8;
+    let rows = ["", "lex «1,» := type (lex_rank = -0.5), "];
+    for above in rows {
+        let [shallow, deep] = [50, 400].map(|n| {
+            let src = format!("{above}x := {}, x", nest(n));
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                crate::parse::PAIRING_STEPS.with(|n| n.get())
+            })
+        });
+        assert!(deep - shallow <= tokens * (400 - 50), "{above:?}: {shallow} then {deep} steps");
+    }
+    let src = format!("{}f := fn () -> i32 ( x := {}, x ), f.compile(), f()", rows[1], nest(50));
+    assert_eq!(on_work_stack(move || run_in_pass(&src)), 1);
 }
 
 /// The pairs kept for a text are that text's own: code a `macro` places is read in its own text,

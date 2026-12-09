@@ -46,6 +46,12 @@ impl Settled {
         (self.cell, self.value, self.gates)
     }
 
+    /// This declaration with its value replaced by `value`, what it became on landing in the
+    /// place's type.
+    pub(super) fn landed(self, value: DyadPtr) -> Self {
+        Self { value, ..self }
+    }
+
     /// Whether the declaration is `static`, as the attributes its value carries say, whatever
     /// word wrote them (›A type's attributes are one relation node, its type: `x := mut i32 5`;
     /// the binding holds none‹ [[R381]]).
@@ -1966,27 +1972,11 @@ impl<'a> Parser<'a> {
             tape.place_as_value(value);
             return Ok(Constructed::Placed);
         }
-        // A node reached by path is the node itself, so `dyad` holds a new copy of it, as it does
-        // of a name bound to one, as a `dyad ?` place takes it
-        // ([`crate::identities::dyad_place::reached_copy`]), and so is a line of the tape a parse
-        // runs on, which the read reaches when it runs.
+        // A node reached by path is the node itself, so `dyad` holds a new copy of it, as a `dyad ?`
+        // place takes it.
         // SAFETY: `value` is a reduced dyad from the store.
-        let on_tape = || unsafe {
-            matches!(
-                crate::identities::tape::node_read(types, value, || false),
-                Some(crate::identities::tape::NodeRead::Node { .. })
-            )
-        };
-        // SAFETY: as above.
-        let copy = match unsafe {
-            crate::identities::dyad_place::reached_copy(self.rt.store, types, value)
-        }? {
-            Some(copy) => Some(copy),
-            None if on_tape() => {
-                Some(crate::identities::dyad_place::build_copy(self.rt.store, types, value))
-            }
-            None => None,
-        };
+        let copy =
+            unsafe { crate::identities::dyad_place::reached_copy(self.rt.store, types, value) }?;
         if let Some(copy) = copy {
             tape.remove(1);
             tape.place(copy);

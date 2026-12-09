@@ -98,9 +98,10 @@ struct Context<'a> {
     /// Whether the node the member read under construction gives is a type held as a value
     /// ([`Cell::type_value`]), which `.` writes onto the cell it places.
     member_type_value: bool,
-    /// The last value `path_operand` gave and the node it stands for, or nulls: what `.` and `:`
-    /// write onto the cell they place where they place that value ([`Cell::reached`]).
-    member_reached: (DyadPtr, DyadPtr),
+    /// The last value `path_operand` gave and the node it stands for, with the item it went
+    /// through, or nulls: what `.` and `:` write onto the cell they place where they place that
+    /// value ([`Cell::reached`]).
+    member_reached: (DyadPtr, Reached),
     /// The type and field parameters of the run body being constructed, and the `fn` node whose
     /// frame they lie in.
     run_fields: Option<(DyadPtr, Vec<DyadPtr>, DyadPtr)>,
@@ -185,9 +186,8 @@ struct Context<'a> {
     /// key found.
     #[cfg(test)]
     built_contents: Vec<crate::identities::type_mint::KeyPart>,
-    /// The slots the type body built last declares, one bit each, and its `static` members'
-    /// bindings in written order.
-    built_slots: u8,
+    /// The bindings of the `static` members the type body built last declares, its slots among
+    /// them, in written order.
     built_statics: Vec<DyadPtr>,
     /// A cell the branch about to open is checked against a type, with that type.
     narrow_next: Option<(CellKey, DyadPtr)>,
@@ -260,7 +260,7 @@ impl<'a> Context<'a> {
             member_root: std::ptr::null_mut(),
             member_path: Vec::new(),
             member_type_value: false,
-            member_reached: (std::ptr::null_mut(), std::ptr::null_mut()),
+            member_reached: (std::ptr::null_mut(), Reached::NONE),
             run_fields: None,
             frames: Vec::new(),
             deferring: Vec::new(),
@@ -291,7 +291,6 @@ impl<'a> Context<'a> {
             recording: None,
             #[cfg(test)]
             built_contents: Vec::new(),
-            built_slots: 0,
             built_statics: Vec::new(),
             narrow_next: None,
             name_next: None,

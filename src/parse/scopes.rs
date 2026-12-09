@@ -593,7 +593,7 @@ impl ScopeStack {
             // Off its binding: a second name for one identity ranks on its own.
             let rank = f.lex_rank;
             if !fresh && rank != crate::binding::DEFAULT_LEX_RANK {
-                crate::regex_trie::ranks_written();
+                crate::regex_trie::ranked_met(bytes[0]);
             }
             let better = match &best {
                 None => true,

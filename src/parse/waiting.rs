@@ -83,7 +83,7 @@ struct Flags {
     member_root: DyadPtr,
     member_path: Vec<DyadPtr>,
     member_type_value: bool,
-    member_reached: (DyadPtr, DyadPtr),
+    member_reached: (DyadPtr, Reached),
     field_hole: bool,
     result_type: bool,
     each_pass: bool,

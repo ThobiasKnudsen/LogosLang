@@ -1265,7 +1265,7 @@ fn a_carried_files_pub_names_are_ambient_and_reading_it_again_gives_the_starts_s
     assert_eq!(line(&format!("{collections}, @i32 is pointer")), "true");
     let arithmetic = "import file «./identities/arithmetic.logos»";
     assert_eq!(line(&format!("{arithmetic}, x := i32 3, y := i32 4, x + y * 2")), "11");
-    let maker = "^^ := type arithmetic.operation(«^^», rational_number.mul, u64 70)";
+    let maker = "^^ := type arithmetic.operation(«^^», rational_number.mul, 70)";
     assert_eq!(line(&format!("{maker}, x := i32 3, x ^^ 4")), "12");
     // A name its file does not write `pub` stays the file's.
     let (code, _, stderr) = run_line("hops");
@@ -4751,6 +4751,90 @@ fn a_slot_is_read_from_outside_its_type_only_where_it_is_pub() {
     }
 }
 
+/// ›`parse_rank` is one `f64` on one shared axis, and may be relative‹ [[R171]]
+#[test]
+fn a_rank_is_one_f64_whatever_its_line_writes() {
+    assert_prints(&[
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub (*.parse_rank - 0.5) ), \
+             print «{t.parse_rank}»",
+            "69.5",
+        ),
+        ("print «{*.parse_rank < fn.parse_rank}»", "true"),
+        ("print «{*.parse_rank.type} {fn.parse_rank.type}»", "f64 f64"),
+        (
+            "a := type ( x := pub i32 ?, parse_rank := static pub 60 ), \
+             b := type ( x := pub i32 ?, parse_rank := static pub f64 60 ), print «{a == b}»",
+            "true",
+        ),
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub i32 60 ), \
+             print «{t.parse_rank} {t.parse_rank.type}»",
+            "60.0 f64",
+        ),
+        ("r := type (lex_rank = i32 3), print «{r:lex_rank}»", "3.0"),
+    ]);
+    assert_both_tiers(&[
+        ("f := fn () -> f64 ( *.parse_rank - 0.5 ), f()", "69.5"),
+        ("f := fn () -> bool ( *.parse_rank < fn.parse_rank ), f()", "true"),
+    ]);
+    assert_refused(&[
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub u64 60 ), 1",
+            "1:61: error: these types do not match",
+        ),
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub 0.1 ), 1",
+            "1:58: error: this literal has no exact value",
+        ),
+        ("r := type (lex_rank = u64 3), 1", "1:28: error: these types do not match"),
+        // Only a number is told of `lossy`.
+        ("t := type ( x := pub i32 ?, parse_rank := static pub u64 60 ), 1", "with `lossy`"),
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub «a» ), 1",
+            "1:58: error: these types do not match: a value converts only into a type known to \
+             hold every value of it\n",
+        ),
+        (
+            "t := type ( x := pub i32 ?, parse_rank := static pub true ), 1",
+            "1:59: error: these types do not match: a value converts only into a type known to \
+             hold every value of it\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_rank_or_side_that_runs_runs_once() {
+    assert_prints(&[
+        (
+            "g := fn () -> f64 ( print «ran», 60 ), \
+             t := type ( x := pub i32 ?, parse_rank := static pub (g()) ), \
+             print «{t.parse_rank}»",
+            "ran\n60.0",
+        ),
+        (
+            "c := mut f64 60, g := fn () -> f64 ( c = c + 10, c ), \
+             t := type ( x := pub i32 ?, parse_rank := static pub (g()) ), \
+             print «{t.parse_rank} {c}»",
+            "70.0 70.0",
+        ),
+        (
+            "h := fn () -> direction ( print «side», right ), \
+             t := type ( x := pub i32 ?, associativity := static pub (h()) ), \
+             print «made»",
+            "side\nmade",
+        ),
+        (
+            "g := fn () -> f64 ( print «ran», 60 ), \
+             f := fn () -> f64 ( \
+                 t := type ( x := pub i32 ?, parse_rank := static pub (g()) ), \
+                 t.parse_rank \
+             ), print «{f()}»",
+            "ran\n60.0",
+        ),
+    ]);
+}
+
 #[test]
 fn a_type_body_refuses_what_is_not_its_own() {
     for (src, expect) in [
@@ -4758,10 +4842,10 @@ fn a_type_body_refuses_what_is_not_its_own() {
         (b"g := type (static)\n", "it stands right of `:=`"),
         (b"f := fn (a := static i32 ?) -> void ( a )\n", "never on a parameter"),
         // A slot is a member of the type that declares it, a name nowhere else.
-        (b"parse_rank = 3\n", "unknown name `parse_rank`"),
+        (b"parse_rank = 3\n", "`parse_rank` is not in scope here"),
         (b"t := type (share y := 3)\n", "unknown name `share`"),
         (b"d := i32 5\nfree = 3\n", "is no place to write"),
-        (b"t := type (parse := static pub fn (tape := parsing_tape) -> void! ( parse_rank = 3 ))\n", "unknown name `parse_rank`"),
+        (b"t := type (parse := static pub fn (tape := parsing_tape) -> void! ( parse_rank = 3 ))\n", "`parse_rank` is not in scope here"),
         (b"t := type (static parse := static pub fn (tape := parsing_tape) -> void! ( 1 ))\n", "it stands right of `:=`"),
         (b"t := type (parse)\n", "a type body line"),
         (b"x := 1\nt := type (x = 5)\n", "a type body line"),
@@ -7296,6 +7380,52 @@ fn a_colon_steps_one_edge_from_a_node_reached_by_path_on_both_tiers() {
         let (code, _, stderr) = run_line(&src);
         assert_eq!(code, Some(1), "{src}: {stderr}");
         assert!(stderr.contains("does not fit the node's type"), "{src}: {stderr}");
+    }
+}
+
+// ›A constructed node answers `:` from the path it was reached by‹ [[R320]]
+#[test]
+fn a_node_reached_by_path_answers_scope_start_and_end_from_the_path_on_both_tiers() {
+    let plus = "x := i32 5, b := x + 1";
+    let block = "b := ( k := i32 1, k + 2 )";
+    let lines = "b:start.rhs.dyads";
+    for (src, want) in [
+        (format!("{plus}, b:start.rhs:start == b:start"), "true"),
+        (format!("{plus}, b:start.rhs:end == b:start"), "true"),
+        (format!("{plus}, b:start.rhs:scope == b:scope"), "true"),
+        (format!("{plus}, b:start:scope == b:scope"), "true"),
+        (format!("{plus}, b:start.rhs.rhs:start:start == b:start"), "true"),
+        (format!("{plus}, b:start.rhs:type:start == b:start"), "true"),
+        // A name reached by path answers from its own binding.
+        (format!("{plus}, b:start.rhs.lhs:start == x:start"), "true"),
+        (format!("{plus}, a := b:start.rhs, a:start == b:start"), "false"),
+        // A line of a block is the item its nodes answer, the block its scope.
+        (format!("{block}, {lines}[1].rhs:start == {lines}[1]"), "true"),
+        (format!("{block}, {lines}[1].rhs:start == b:start"), "false"),
+        (format!("{block}, {lines}[0]:scope == {lines}[1]:scope"), "true"),
+        (format!("{block}, {lines}[1]:scope == b:scope"), "false"),
+        ("b := ( k := i32 1, k:start.rhs:scope == k:scope ), b".into(), "true"),
+        (
+            format!(
+                "f := fn () -> void ( {plus}, \
+                 print «{{b:start.rhs:start == b:start}} {{b:start.rhs:scope == b:scope}}» ), \
+                 f.compile(), f()"
+            ),
+            "true true",
+        ),
+        (
+            format!(
+                "f := fn () -> void ( {block}, \
+                 print «{{{lines}[1].rhs:start == {lines}[1]}} {{{lines}[1]:scope == b:scope}}» ), \
+                 f.compile(), f()"
+            ),
+            "true false",
+        ),
+        // A node no path reached: the scope open at the read, and no item yet.
+        ("x := i32 1, s := (x + x):scope, print «{s == x:scope} {(x + x):start}»".into(), "true 0"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: {stderr}");
     }
 }
 
@@ -12968,7 +13098,7 @@ fn catch_makes_its_value_in_every_arm_or_borrows_it_in_every_arm() {
                error.no := «no», \
                mk := fn (k := i32 ?) -> bag! ( if k > 5 ( error.no «big» ), bag(k) )";
     let boxed = "box := type ( p := pub mut own @i32 ?, \
-                 free := static pub fn () -> void ( print «free {p@}», free p ) ), \
+                 free := static pub fn () -> void ( print «free {p@}», .free p ) ), \
                  error.no := «no», \
                  mk := fn (k := i32 ?) -> box! ( if k > 5 ( error.no «big» ), \
                  x := mut box ?, a := try alloc 1 of i32 k, x.p = move a, x )";
@@ -14387,7 +14517,7 @@ fn a_free_body_fills_the_values_free() {
 const BOX: &str = "boxed := type ( \
     p := pub mut own @ mut i32 ?, \
     size := pub mut u64 0, \
-    free := static pub fn () -> void ( print «free», free p ), \
+    free := static pub fn () -> void ( print «free», .free p ), \
     parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) \
 ), \
 box := type ( \
@@ -14450,6 +14580,8 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
         ("a := mut box (7, 1), b := box (8, 1), a = b, print «set»", "free\nset\nfree\nfree\n"),
         // An early `free` tears down now, and the scope end finds nothing left.
         ("a := box (7, 1), free a, print «after»", "free\nafter\n"),
+        // `a.free` reads the teardown and runs nothing.
+        ("a := box (7, 1), f := a.free, print «read»", "read\nfree\n"),
         // A copy moves out as its name's last value: the callee frees its own as it returns.
         (
             "mk := fn () -> box ( a := box (9, 1), b := a, b ), m := mk(), print «got»",
@@ -14474,6 +14606,7 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
         assert!(stdout.starts_with(printed), "{tail}: stdout: {stdout}");
         assert_eq!(stdout.matches("free").count(), printed.matches("free").count(), "{tail}");
     }
+    let teardown = "here `free` is the type's own `free`, which does not end a value";
     for (tail, expect) in [
         ("a := box (7, 1), free a, a", "`a` is dead here"),
         (
@@ -14481,6 +14614,31 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
             "only its owner can",
         ),
         ("mk := fn () -> own box ( box (9, 1) ), m := mk()", "`own` stands only before a pointer"),
+        // A call of the teardown would leave `a` alive, so the scope's end would run it again.
+        ("a := box (7, 1), a.free()", teardown),
+        (
+            "f := fn () -> i32 ( a := box (7, 1), a.free(), 1 ), f.compile(), f()",
+            teardown,
+        ),
+        ("boxed.free()", teardown),
+        ("a := box (7, 1), f := a.free, f()", teardown),
+        (
+            "a := box (7, 1), f := a.free, g := fn () -> i32 ( f(), 1 ), g.compile(), g()",
+            teardown,
+        ),
+        ("f := boxed.free, f()", teardown),
+        // Inside a type that declares `free`, a bare `free` is that member, the teardown itself.
+        ("h := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( free p ) )", teardown),
+        ("h := type ( v := pub i32 ?, free := static pub fn () -> void ( free() ) )", teardown),
+        (
+            "m := type ( lhs := pub i32 ?, output_type := static pub type i32, \
+             free := static pub fn () -> void ( print «bye» ), \
+             run := static pub fn () -> output_type ( free(), lhs ) ), \
+             q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) \
+             -> void! ( tape[0].type = m, tape[0].lhs = tape[1], tape.is_constructed[0] = true, \
+             tape.remove(1) ) ), x := i32 3, q x",
+            "or `.free x` inside a type that declares `free`",
+        ),
     ] {
         let (code, _, stderr) = run_line(&format!("{BOX}, {tail}"));
         assert_eq!(code, Some(1), "{tail}: stderr: {stderr}");
@@ -14585,7 +14743,7 @@ fn a_call_holds_a_value_passed_straight_and_frees_it_as_it_returns() {
     }
     // Nothing holds it yet: a record's field and a parameter `=` may write over.
     for tail in [
-        "holder := type ( b := box ?, free := static pub fn () -> void ( free b ) ), h := holder(box (1, 2))",
+        "holder := type ( b := box ?, free := static pub fn () -> void ( .free b ) ), h := holder(box (1, 2))",
         "f := fn (q := mut box ?) -> i32 ( 1 ), f(box (1, 2))",
     ] {
         let (code, _, stderr) = run_line(&format!("{BOX}, {tail}"));
@@ -15123,7 +15281,7 @@ fn a_plain_record_moves_by_its_bytes() {
     for (holder, expect) in [
         ("h := type ( b := pub mut bag ?, z := i32 ? )", "the field `b` owns what it holds"),
         (
-            "h := type ( b := pub mut bag ?, free := static pub fn () -> void ( free b ) )",
+            "h := type ( b := pub mut bag ?, free := static pub fn () -> void ( .free b ) )",
             "declares its own `free`",
         ),
     ] {
@@ -15158,7 +15316,7 @@ fn a_type_frees_the_records_its_fields_hold() {
             "the fields `p`, `b` own what they hold",
         ),
         (
-            "h := type ( b := mut bag ?, free := static pub fn () -> void ( free b ) ), k := type ( c := h ? ), 1",
+            "h := type ( b := mut bag ?, free := static pub fn () -> void ( .free b ) ), k := type ( c := h ? ), 1",
             "the field `c` owns what it holds",
         ),
         ("f := fn () -> i32 ( h := type ( b := bag ? ), 1 ), f()", "the field `b` owns"),
@@ -15172,7 +15330,7 @@ fn a_type_frees_the_records_its_fields_hold() {
         "m := type ( k := i32 ? ), h := type ( b := m ?, z := pub i32 ? ), v := h(m(1), 2), v.z",
     );
     assert_eq!((code, stdout.as_str()), (Some(0), "2\n"), "stderr: {stderr}");
-    let h = "h := type ( b := pub mut bag ?, z := i32 ?, free := static pub fn () -> void ( print «h», free b ) )";
+    let h = "h := type ( b := pub mut bag ?, z := i32 ?, free := static pub fn () -> void ( print «h», .free b ) )";
     let body = "a := bag(1), v := mut h(a, 2), v.b = bag(3), v.b.n = 7, print «end»";
     for (tail, printed) in [
         ("a := bag(1), v := h(a, 2), print «end»".to_string(), "end\nh\nfreed 1\nfreed 1\n"),
@@ -16369,7 +16527,7 @@ fn a_result_whose_type_fills_free_hands_on_what_it_makes_and_a_copy_of_what_it_b
 
 #[test]
 fn a_plain_record_s_owning_field_keeps_its_pointer_in_its_own_bytes() {
-    let r = "r := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( free p ), \
+    let r = "r := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( .free p ), \
              set := pub static fn () -> i32! ( a := try alloc 1 of i32 5, p = move a, 1 ) ), x := mut r ?";
     for (tail, printed) in [
         ("free (try x.set()), 2", "2"),
@@ -16741,7 +16899,7 @@ const HOLDER: &str = "import file «./identities/array.logos», t := type array 
         items := pub mut t ?, \
         count := pub static fn () -> u64 ( items.size ), \
         second := pub static fn () -> i32 ( items[1] ), \
-        free := static pub fn () -> void ( free items ), \
+        free := static pub fn () -> void ( .free items ), \
         parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
     holder := type ( \
         output_type := type ?, \
@@ -16791,7 +16949,7 @@ fn bag_line(tail: &str) -> String {
          bagged := type ( \
              items := pub mut t ?, \
              b := pub mut boxed ?, \
-             free := static pub fn () -> void ( print «bag», free items, free b ), \
+             free := static pub fn () -> void ( print «bag», .free items, .free b ), \
              parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
          bag := type ( \
              output_type := type ?, \
@@ -16840,12 +16998,12 @@ fn a_field_under_a_type_that_fills_free_is_refused_where_it_is_written() {
         ("l := array bagged [bag (), bag ()], free l[0].b, 1", unfollowed),
         ("f := fn (q := bagged ?) -> i32 ( y := move q.b, 1 ), 1", unfollowed),
         (
-            "r := type ( p := mut own @i32 ?, free := static pub fn () -> void ( free p ), \
-             s := static fn () -> i32 ( free p, 2 ) )",
+            "r := type ( p := mut own @i32 ?, free := static pub fn () -> void ( .free p ), \
+             s := static fn () -> i32 ( .free p, 2 ) )",
             unfollowed,
         ),
         (
-            "r := type ( p := mut own @i32 ?, free := static pub fn () -> void ( free p ), \
+            "r := type ( p := mut own @i32 ?, free := static pub fn () -> void ( .free p ), \
              s := static fn () -> i32 ( a := move p, 2 ) )",
             unfollowed,
         ),
@@ -16956,7 +17114,7 @@ fn an_owning_field_is_freed_once_by_the_owner_s_free() {
         ("nd := type ( n := mut own i32 ? )", "`own` stands only before a pointer"),
         ("f := fn (p := own t ?) -> i32 ( 1 )", "`own` stands only before a pointer"),
         (
-            "nd := type ( items := mut own t ?, free := static pub fn () -> void ( free items ) )",
+            "nd := type ( items := mut own t ?, free := static pub fn () -> void ( .free items ) )",
             "`own` stands only",
         ),
         ("a := mut own t ?, 1", "`own` stands only before a pointer"),
@@ -17306,7 +17464,7 @@ fn a_member_function_called_through_a_node_reads_that_node() {
 fn a_value_left_unwritten_is_filled_one_field_at_a_time() {
     let pt = "pt := type ( x := pub mut i32 ?, y := pub mut i32 ? )";
     let bx =
-        "bx := type ( p := pub mut own @i32 ?, size := pub mut u64 0, free := static pub fn () -> void ( free p ), \
+        "bx := type ( p := pub mut own @i32 ?, size := pub mut u64 0, free := static pub fn () -> void ( .free p ), \
               parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) )";
     for (src, want) in [
         (
@@ -20409,7 +20567,7 @@ fn a_bool_hole_is_a_bool_place_on_both_tiers() {
 
 #[test]
 fn free_and_move_read_the_type_a_dereference_gives_back() {
-    let r = "r := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( free p ) )";
+    let r = "r := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( .free p ) )";
     let q = "q := try alloc 1 of mut own @i32 ?, a := try alloc 1 of i32 5, q@ = move a";
     let x = "x := mut r ?, a := try alloc 1 of i32 5, x.p = move a";
     let src = format!("{q}, free q@, q@@");
@@ -24454,7 +24612,7 @@ fn a_field_takes_a_block_of_dyad_cells_as_it_takes_a_block_of_numbers() {
     let owner = |cell: &str| {
         format!(
             "b := type ( ptr := pub mut own @ mut {cell} ?, \
-             free := static pub fn () -> void ( free ptr ), \
+             free := static pub fn () -> void ( .free ptr ), \
              g := pub static fn () -> void ( p := (alloc 1 of mut {cell} ?).value, ptr = move p ) ), "
         )
     };
@@ -25379,6 +25537,35 @@ fn a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
         (
             "x := i32 2, c := x + 4, f := fn (a := dyad ?) -> i32 ( a + 1 ), print «{f(c:start.rhs)}»",
             takes_numbers,
+        ),
+    ]);
+}
+
+/// A line of the tape a parse runs on, written into a `dyad ?` place by `=` or as an argument,
+/// takes a new copy of the line, as `dyad tape[1].dyads[0]` holds it: its fields read the line,
+/// and a later write of the tape's own line leaves the copy as it was (›Reading a path runs
+/// nothing‹ [[R273]]). A parse runs while the program is parsed, so on one tier.
+#[test]
+fn a_dyad_place_takes_a_copy_of_a_line_of_the_tape() {
+    let mk = |body: &str| {
+        let parse = format!("{body}, tape.is_constructed[0] = true, tape.remove(1)");
+        format!("{}, x := mk ( a := pub i32 ?, b := pub u8 ? ), 0", word("mk", &parse))
+    };
+    assert_runs(&[
+        (
+            mk("f := dyad tape[1].dyads[0], d := mut dyad ?, d = tape[1].dyads[0], \
+                e := mut dyad ?, e = f, \
+                print «{d.rhs.type} {e.rhs.type} {d.type == lex «:=»} {d.type == type}»"),
+            "i32 i32 true false\n0\n",
+        ),
+        (
+            mk("g := fn (q := dyad ?) -> void ( print «{q.rhs.type}» ), g(tape[1].dyads[1])"),
+            "u8\n0\n",
+        ),
+        (
+            mk("d := mut dyad ?, d = tape[1].dyads[0], tape[1].dyads[0].rhs = i64 ?, \
+                print «{d.rhs.type} {tape[1].dyads[0].rhs.type}»"),
+            "i32 i64\n0\n",
         ),
     ]);
 }
