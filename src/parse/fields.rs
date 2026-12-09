@@ -1651,23 +1651,25 @@ impl<'a> Parser<'a> {
 
     /// What `[` reads an element of, `lhs` in the cell `left` at `tape[-1]`: the node a `dyad`
     /// place holds, reached through the place ([`Self::through_place`]), where `left` is a `dyad`
-    /// name the lexer read through or `lhs` an entry of a `{ … }` a field path reaches; any other
-    /// value as it is.
+    /// name or `lhs` an entry of a `{ … }` a field path reaches; any other value as it is.
     fn element_owner(
         &mut self,
         tape: &mut ParsingTape,
         left: &Cell,
         lhs: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
-        // SAFETY: `lhs` is a reduced dyad off the tape, and what it is read through to a node.
+        // SAFETY: `lhs` is a reduced dyad off the tape, a cell's binding null or a dyad from the
+        // store, and what a place is read through to a node.
         unsafe {
-            let (place, held) = if self.is_dyad_place(lhs) {
-                (lhs, self.read_through_value(tape, -1, lhs)?)
-            } else if let Some(place) = self.name_read_through(left) {
-                (place, lhs)
+            let named = self.types.through(left.binding(self.types));
+            let place = if self.is_dyad_place(lhs) {
+                lhs
+            } else if self.is_dyad_place(named) {
+                named
             } else {
                 return Ok(lhs);
             };
+            let held = self.read_through_value(tape, -1, place)?;
             Ok(self.held_node(place, held)?.map_or(lhs, |held| self.through_place(place, held)))
         }
     }
@@ -1906,13 +1908,7 @@ impl<'a> Parser<'a> {
         let Some(cell) = self.side_at(tape, 1)? else {
             return Err(ParseError::BadAddressOf);
         };
-        // `&` reads no box: a `dyad` name the lexer read through to the node it holds is met as
-        // its place again (›Pointer types are prefix `@T`; dereference is postfix `x@`; `&x` is
-        // address-of‹ [[R162]]).
-        let operand = match self.name_read_through(&cell) {
-            Some(place) => place,
-            None => self.as_operand(cell)?,
-        };
+        let operand = self.as_use(cell)?;
         // SAFETY: `operand` is a dyad from the store.
         let (named, node) =
             unsafe { (dyad::ty(operand) == self.types.binding_, self.types.through(operand)) };

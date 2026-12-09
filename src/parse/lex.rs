@@ -342,7 +342,9 @@ impl<'a> Parser<'a> {
     /// honest only if everything parsed before it has run; so its cell is the point the pass runs
     /// to. A box, `type ?` or `dyad ?`, is read for the identity it holds, so the part of its own
     /// line before it runs first too (›The pass runs only as far as it must, in order, and never
-    /// twice‹ [[R288]]).
+    /// twice‹ [[R288]]). A `dyad` name keeps its binding: a reader of its value reads it through
+    /// ([`Self::as_operand`]), and `:` reads the binding (›`:` reads a name's binding, `.` reads a
+    /// thing's own fields‹ [[R283]]).
     pub(super) fn read_where_lexed(
         &mut self,
         tape: &mut ParsingTape,
@@ -365,12 +367,7 @@ impl<'a> Parser<'a> {
         } else if matches!(kind, Read::Container(t) if !t.is_null()) {
             self.drain()?;
         }
-        if dyad_box {
-            if let Some(held) = self.read_through(id)? {
-                self.cx.each_pass_read |= self.cx.each_pass;
-                cell.set_node(held);
-            }
-        } else if self.is_live_call_slot(id) {
+        if !dyad_box && self.is_live_call_slot(id) {
             // The running call's slot is that call's value (DESIGN ›A type is a comptime
             // value‹): a use of it in the held body is the type it holds.
             let held = self.settled_type(id);
@@ -396,35 +393,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// What a read of `id`, a `dyad` name, stands for once the pass has run everything before
-    /// it ([`Self::held_now`]); a name `=` writes keeps its place, and so does one `.` reads a
-    /// member of, which reads it through the place.
-    fn read_through(&mut self, id: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
-        let types = self.types;
-        if matches!(self.peek_token(), Some((t, _)) if t == types.assign || t == types.dot_) {
-            return Ok(None);
-        }
-        self.held_value(id)
-    }
-
-    /// The place of the `dyad` name `cell` spells, where the lexer read it through to the node it
-    /// holds ([`Self::read_through`]), so the cell holds that node and no binding; `None` for any
-    /// other cell.
-    pub(super) fn name_read_through(&self, cell: &Cell) -> Option<DyadPtr> {
-        let types = self.types;
-        if cell.constructed || cell.is_fresh(types) || !cell.binding(types).is_null() {
-            return None;
-        }
-        let named = self.cx.scopes.resolve_written(self.trie, cell.spelling()).ok()?;
-        if named.matched != cell.len || named.binding.is_null() {
-            return None;
-        }
-        // SAFETY: a resolved name's binding is a dyad from the store.
-        let place = unsafe { types.through(named.binding) };
-        // SAFETY: `place` is the dyad the binding names, or the binding itself.
-        (place != cell.node() && unsafe { self.is_dyad_place(place) }).then_some(place)
-    }
-
     /// Whether `place` is a `dyad` place the pass reads where it runs its line: a name, or an
     /// entry of a `{ … }` reached by a field path from a name or from the value a body is about,
     /// so that reading it runs nothing but the read.
@@ -437,7 +405,8 @@ impl<'a> Parser<'a> {
         if types.is_storage(place) {
             return read::read_kind(types, place) == read::Read::Container(types.dyad_);
         }
-        this::is_field_read(types, place)
+        !place.is_null()
+            && this::is_field_read(types, place)
             && read::output_type(types, place) == types.dyad_
             && this::reached_by_name(types, place)
     }
