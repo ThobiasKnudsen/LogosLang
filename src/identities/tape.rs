@@ -475,6 +475,16 @@ pub(crate) unsafe fn is_cell_read(types: &Core, node: DyadPtr) -> bool {
     dyad::ty(node) == types.tape.slot || dyad::ty(node) == types.tape.cell_value
 }
 
+/// A line of a tape cell, `tape[k].dyads[i]`, whose fields the parse may write (›Fields start
+/// writable by the type's own code‹ [[R126]]); not `b.dyads[i]` of a bracket a call was handed,
+/// which has no cell.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn is_cell_line(types: &Core, node: DyadPtr) -> bool {
+    dyad::ty(node) == types.tape.cell_dyad_at && !read_parts(types, node).1.is_null()
+}
+
 /// A read a `.` may follow: of a node the tape holds, or of a type that node is or gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NodeRead {

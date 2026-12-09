@@ -800,32 +800,22 @@ unsafe fn end_value(rt: &mut Runtime, node: DyadPtr, this: i64) -> Result<(), Ru
     end_of_type(rt, ty, this)
 }
 
-/// Ends a value of `ty` given as `this`, as [`end_value`] does for the value a node gave, by what
-/// [`teardown_of_type`] says ends it.
+/// Ends a value of `ty` given as `this`, as [`end_value`] does for the value a node gave: takes
+/// each step [`walk_end`] gives for what [`teardown_of_type`] says ends it.
 ///
 /// # Safety
 /// `this` must be a live value of `ty`, or 0.
 pub(crate) unsafe fn end_of_type(rt: &mut Runtime, ty: DyadPtr, this: i64) -> Result<(), RunError> {
-    if this == 0 {
-        return Ok(());
-    }
-    match teardown_of_type(rt.types(), ty) {
-        Teardown::Nothing => Ok(()),
-        Teardown::Dyad => super::dyad_place::end(rt, this),
-        Teardown::Block(_) => {
+    let types = rt.types();
+    walk_end(types, teardown_of_type(types, ty), this, &mut |step, this| match step {
+        EndStep::Free(free) => rt.apply_values(free, &[this]).map(|_| ()),
+        EndStep::Block => {
             heap_free(this as u64 as *mut u8);
             rt.note_free();
             Ok(())
         }
-        Teardown::Node(free) => rt.apply_values(free, &[this]).map(|_| ()),
-        Teardown::Behind(t) => {
-            let ran = rt.apply_values(meta::instances_free_of(t), &[this]);
-            heap_free(this as u64 as *mut u8);
-            rt.note_free();
-            ran.map(|_| ())
-        }
-        Teardown::Parts(t) => end_parts(rt, t, this),
-    }
+        EndStep::Dyad => super::dyad_place::end(rt, this),
+    })
 }
 
 /// A new block for a record of `t` kept behind its pointer, its bytes zeroed: the value `t (…)`
@@ -841,31 +831,6 @@ pub(crate) unsafe fn new_behind(rt: &mut Runtime, t: DyadPtr) -> Result<*mut u8,
     }
     rt.note_alloc();
     Ok(block)
-}
-
-/// Ends the parts of the value of `t` whose bytes are at `this` ([`kept_parts`]): each with an
-/// end, last first, one kept in its bytes by its address and any other by the word it holds, so
-/// one a `move` or `free` emptied ends nothing. One that faults skips the rest.
-///
-/// # Safety
-/// `this` must be the address of a live value of `t`, a record type [`kept_parts`] answers.
-unsafe fn end_parts(rt: &mut Runtime, t: DyadPtr, this: i64) -> Result<(), RunError> {
-    let parts = kept_parts(rt.types(), t, Some(this as *const u8)).unwrap_or_default();
-    for (binding, ty) in parts.into_iter().rev() {
-        if teardown_of_type(rt.types(), ty) == Teardown::Nothing {
-            continue;
-        }
-        let at = (this as *mut u8).add(super::instance::field_byte(binding));
-        let value = if super::this::in_bytes(rt.types(), ty) {
-            at as i64
-        } else {
-            let held = std::ptr::read_unaligned(at as *const i64);
-            std::ptr::write_unaligned(at as *mut i64, 0);
-            held
-        };
-        end_of_type(rt, ty, value)?;
-    }
-    Ok(())
 }
 
 /// # Safety
@@ -1746,21 +1711,111 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
     }
 }
 
-/// The `free` bodies an end by `teardown` runs, as [`end_of_type`] runs them: none for a block,
-/// and none for a `dyad`, whose node's type is known only at run.
+/// One step an end takes over a value, as [`walk_end`] gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndStep {
+    /// This `free` body runs over the value.
+    Free(DyadPtr),
+    /// The block the value's word points to is freed.
+    Block,
+    /// The node a `dyad ?` place made ends: the value it holds by that value's type, known only
+    /// at run, then the node itself.
+    Dyad,
+}
+
+/// What an end is walked over: at the run the value, its word or its bytes' address; at the
+/// parse nothing ([`AtParse`]), so a union counts every member it may hold.
+pub(crate) trait EndAt: Copy {
+    /// Whether it is NULL, which ends nothing.
+    fn is_null(self) -> bool;
+    /// Its bytes' address, where a union's tag is read.
+    fn bytes(self) -> Option<*const u8>;
+    /// Its part kept at `binding`, a value of `ty`: its bytes' address where it is kept in them,
+    /// else the word it holds, the place NULL from here, so one a `move` or `free` emptied ends
+    /// nothing.
+    ///
+    /// # Safety
+    /// `self` must be the address of a live value of a record type whose field `binding` is.
+    unsafe fn part(self, types: &Core, binding: DyadPtr, ty: DyadPtr) -> Self;
+}
+
+impl EndAt for i64 {
+    fn is_null(self) -> bool {
+        self == 0
+    }
+
+    fn bytes(self) -> Option<*const u8> {
+        Some(self as *const u8)
+    }
+
+    unsafe fn part(self, types: &Core, binding: DyadPtr, ty: DyadPtr) -> Self {
+        let at = (self as *mut u8).add(super::instance::field_byte(binding));
+        if super::this::in_bytes(types, ty) {
+            return at as i64;
+        }
+        let held = std::ptr::read_unaligned(at as *const i64);
+        std::ptr::write_unaligned(at as *mut i64, 0);
+        held
+    }
+}
+
+/// The parse's [`EndAt`]: a value it knows only by its type.
+#[derive(Clone, Copy)]
+pub(crate) struct AtParse;
+
+impl EndAt for AtParse {
+    fn is_null(self) -> bool {
+        false
+    }
+
+    fn bytes(self) -> Option<*const u8> {
+        None
+    }
+
+    unsafe fn part(self, _: &Core, _: DyadPtr, _: DyadPtr) -> Self {
+        AtParse
+    }
+}
+
+/// The steps an end by `teardown` takes over `this`, in order: the one walk that both the run's
+/// end ([`end_of_type`]) and the parse's check of what a made value's end runs read. A record
+/// behind its pointer runs its `free`, then its block is freed even where the `free` faulted; the
+/// parts a value keeps in its bytes ([`kept_parts`]) end last first, as a scope's end ends its
+/// names (›A value's teardown runs where its life ends; the ending identity reads the type's
+/// `free` slot‹ [[R57]]). A step that faults skips the rest.
 ///
 /// # Safety
-/// `teardown` must be an answer of [`teardown_of_type`] or [`teardown_of`].
-pub(crate) unsafe fn frees_run(types: &Core, teardown: Teardown) -> Vec<DyadPtr> {
+/// `teardown` must be an answer of [`teardown_of_type`] or [`teardown_of`], and `this` NULL or a
+/// live value of a type with that answer.
+pub(crate) unsafe fn walk_end<A: EndAt, E>(
+    types: &Core,
+    teardown: Teardown,
+    this: A,
+    step: &mut impl FnMut(EndStep, A) -> Result<(), E>,
+) -> Result<(), E> {
+    if this.is_null() {
+        return Ok(());
+    }
     match teardown {
-        Teardown::Node(free) => vec![free],
-        Teardown::Behind(t) => vec![meta::instances_free_of(t)],
-        Teardown::Parts(t) => kept_parts(types, t, None)
-            .unwrap_or_default()
-            .into_iter()
-            .flat_map(|(_, part)| frees_run(types, teardown_of_type(types, part)))
-            .collect(),
-        Teardown::Nothing | Teardown::Block(_) | Teardown::Dyad => Vec::new(),
+        Teardown::Nothing => Ok(()),
+        Teardown::Node(free) => step(EndStep::Free(free), this),
+        Teardown::Behind(t) => {
+            let ran = step(EndStep::Free(meta::instances_free_of(t)), this);
+            let freed = step(EndStep::Block, this);
+            ran.and(freed)
+        }
+        Teardown::Block(_) => step(EndStep::Block, this),
+        Teardown::Dyad => step(EndStep::Dyad, this),
+        Teardown::Parts(t) => {
+            let parts = kept_parts(types, t, this.bytes()).unwrap_or_default();
+            for (binding, ty) in parts.into_iter().rev() {
+                let teardown = teardown_of_type(types, ty);
+                if teardown != Teardown::Nothing {
+                    walk_end(types, teardown, this.part(types, binding, ty), step)?;
+                }
+            }
+            Ok(())
+        }
     }
 }
 

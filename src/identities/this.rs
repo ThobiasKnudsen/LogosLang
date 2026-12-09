@@ -305,6 +305,27 @@ pub(crate) unsafe fn is_fill(types: &Core, read: DyadPtr) -> bool {
     *ops.add(if dyad::ty(read) == types.this.slot { 3 } else { 4 }) == types.this.fill
 }
 
+/// Whether the read is of a line's side, which a parse fills naming no field's binding; its
+/// operand is run as it stands, with no landing at run.
+///
+/// # Safety
+/// `read` must be a node `is_field_read` accepts.
+pub(crate) unsafe fn is_line_side(types: &Core, read: DyadPtr) -> bool {
+    is_fill(types, read) && field_binding_of(types, read).is_null()
+}
+
+/// Whether what `value` gives has a type known only when the parse runs: none, a node, or a
+/// pointer to one.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+unsafe fn given_at_run(types: &Core, value: DyadPtr) -> bool {
+    let given = super::read::output_type(types, value);
+    given.is_null()
+        || given == types.dyad_
+        || matches!(place_layout(types, given), Some((Read::Pointer(p), _)) if p == types.dyad_)
+}
+
 /// The field's declared type, for a read of a number or pointer field.
 ///
 /// # Safety
@@ -434,11 +455,13 @@ pub(crate) unsafe fn field_path(
     FieldPath::From(at, fields)
 }
 
-/// The parse's own node keeps the node placing makes of the right side, landed in the field's
-/// type when it gives a value (›A field is filled at run, per evaluation; its type decides how
-/// the operand is used‹ [[R193]]). Elsewhere a number or pointer field takes the value the right
-/// side yields, molded to the field's type, a node-valued field the node it yields, and any
-/// other field the node placing makes of it.
+/// A field a parse fills keeps the node placing makes of the right side, landed in the field's
+/// type unless that node's type is known only when the parse runs (›A field is filled at run, per
+/// evaluation; its type decides how the operand is used‹ [[R193]]), so a value of a type the
+/// field cannot hold is refused here. A line's side, which nothing lands at run, refuses such a
+/// node, but a `dyad` side and a `:=` line's right side. Elsewhere a number or pointer field
+/// takes the value the right side yields, molded to the field's type, a node-valued field the
+/// node it yields, and any other field the node placing makes of it.
 ///
 /// # Safety
 /// `read` must be a node `is_field_read` accepts; `value` a reduced dyad.
@@ -448,10 +471,12 @@ pub(crate) unsafe fn build_write(
     read: DyadPtr,
     value: DyadPtr,
 ) -> Result<DyadPtr, crate::parse::ParseError> {
+    use crate::parse::ParseError;
     let ops = dyad::value(read) as *const DyadPtr;
     let (this, k, owner) = (*ops, *ops.add(1), owner_of(types, read));
     let binding = field_binding_of(types, read);
     let fill = is_fill(types, read);
+    let line = is_line_side(types, read);
     let write = |store: &mut Store, value: DyadPtr| {
         let value = if fill { super::place::build(store, types, value)? } else { value };
         Ok(act(store, types.this.write, types.this.write_leaf, &[this, k, value, owner, binding]))
@@ -466,24 +491,25 @@ pub(crate) unsafe fn build_write(
         // places the node itself.
         let read = (!fill).then(|| super::dyad_place::read_through(store, types, value, ty, false));
         let value = read.flatten().unwrap_or(value);
-        let yields_value = !fill
-            || matches!(super::operand_of(types, value), super::Operand::Literal)
-            // An `if` whose arms give two types gives a value in each, which lands on its own.
-            || super::read::value_type(types, value) == Err(crate::parse::ParseError::ArmsDiffer)
-            || match place_layout(types, super::read::output_type(types, value)) {
-                Some((Read::Scalar(_) | Read::Rational | Read::Aggregate | Read::Behind(_), _)) => {
-                    true
-                }
-                Some((Read::Pointer(p), _)) => p != types.dyad_,
-                _ => false,
-            };
-        if yields_value {
+        if !fill || !given_at_run(types, value) {
             let value = super::land(store, types, value, ty)?;
             if fill {
                 return write(store, value);
             }
             let ops = [this, k, value, ty, owner, binding];
             return Ok(act(store, types.this.store, types.this.store_leaf, &ops));
+        }
+        if line {
+            return Err(ParseError::LineSideUnchecked);
+        }
+    } else if line && owner != types.declare_ {
+        let ty = super::read::output_type(types, read);
+        if ty != types.dyad_ {
+            if given_at_run(types, value) {
+                return Err(ParseError::LineSideUnchecked);
+            }
+            let value = super::land(store, types, value, ty)?;
+            return write(store, value);
         }
     }
     super::read::value_type(types, value)?;
@@ -1304,14 +1330,25 @@ unsafe extern "C" fn compiled_held_block(
 }
 
 /// The value written is the right side's node, the operand as graph, never a number read out of
-/// it, run before the field is reached, as [`run_store`] runs it.
+/// it, run before the field is reached, as [`run_store`] runs it. A write naming no field's
+/// binding is of a line's side, and the parse running notes the line.
 fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: as `run_slot`; the value operand is a reduced dyad.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let value = rt.run(*ops.add(2))? as DyadPtr;
-        let (slot, _) = slot_of(rt, ops, *ops.add(3), *ops.add(4))?;
+        let (owner, binding) = (*ops.add(3), *ops.add(4));
+        let (slot, k) = if binding.is_null() {
+            let line = receiver(rt, *ops, owner)?;
+            rt.note_line_written(line);
+            slot_at(rt, line, ops, owner, binding)?
+        } else {
+            slot_of(rt, ops, owner, binding)?
+        };
         slot.write_unaligned(value);
+        if owner == rt.types().declare_ {
+            super::declare::note_written(slot, k);
+        }
         Ok(0)
     }
 }

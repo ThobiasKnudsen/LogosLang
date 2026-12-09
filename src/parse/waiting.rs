@@ -95,7 +95,6 @@ struct Flags {
     narrow_next: Option<(CellKey, DyadPtr)>,
     last_write: super::LastWrite,
     held: DyadPtr,
-    handed_tail: Option<(DyadPtr, Vec<DyadPtr>)>,
     cuts: Vec<usize>,
     cuts_end: usize,
 }
@@ -565,7 +564,6 @@ impl<'a> Parser<'a> {
                 narrow_next: cx.narrow_next,
                 last_write: cx.last_write,
                 held: cx.held,
-                handed_tail: cx.handed_tail.clone(),
                 cuts: cx.cuts.clone(),
                 cuts_end: cx.cuts_end,
             },
@@ -631,7 +629,6 @@ impl<'a> Parser<'a> {
         cx.narrow_next = f.narrow_next;
         cx.last_write = f.last_write;
         cx.held = f.held;
-        cx.handed_tail = f.handed_tail.take();
         cx.cuts = std::mem::take(&mut f.cuts);
         cx.cuts_end = f.cuts_end;
         true

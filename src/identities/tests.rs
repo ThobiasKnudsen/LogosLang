@@ -1002,13 +1002,11 @@ fn a_stamped_type_gets_lists_only_in_the_node_fields_every_record_starts_with() 
     assert_eq!(after_start_file(type_written_by(""), &[size_written.leak()]), Ok(vec![Ok(4)]));
 }
 
-/// identities/type.logos with the line the seed cannot read yet taken out, the write of a line's
-/// `rhs`; then `edits`.
+/// identities/type.logos with `edits`.
 fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
     let mut source =
         std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
-    let unread = [(",\n                            tape[1].dyads[k].rhs = offset at f.rhs", "")];
-    for &(from, to) in unread.iter().chain(edits) {
+    for &(from, to) in edits {
         assert!(source.contains(from), "identities/type.logos no longer holds {from:?}");
         source = source.replace(from, to);
     }
@@ -3375,18 +3373,23 @@ fn many_points_after_a_group_walk_it_once() {
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
 /// a lookup asks the scopes open where it reads, or the scopes that declare its spelling where
-/// those are fewer, so neither the closed sibling scopes that declared the spelling before nor
-/// the open scopes of a deep nest add to it. How many lookups a nest takes is not counted here.
+/// those are fewer than half the open scopes, and stops at the nearest declaration it needs, so
+/// neither the closed sibling scopes that declared the spelling before, nor the open scopes of a
+/// deep nest, nor the outer declarations of a spelling every level declares add to it. How many
+/// lookups a nest takes is not counted here.
 #[test]
 fn a_lookup_walks_a_bounded_number_of_scopes() {
     fn each(n: usize, one: impl Fn(usize) -> String) -> Vec<String> {
         (0..n).map(one).collect()
     }
     type Program = fn(usize) -> String;
-    let shapes: [(&str, Program); 4] = [
+    let shapes: [(&str, Program); 5] = [
         ("nested", |n| {
             let opens = each(n, |i| format!("( y{i} := c + 1, "));
             format!("c := i32 1, {}y := c{}", opens.concat(), " )".repeat(n))
+        }),
+        ("shadowed", |n| {
+            format!("c := i32 1, {}z := y{}", "( y := c + 1, ".repeat(n), " )".repeat(n))
         }),
         ("brackets", |n| each(n, |i| format!("( x := i32 {i}, y := x + 1 )")).join(", ")),
         ("arms", |n| {
@@ -3420,6 +3423,49 @@ fn a_lookup_walks_a_bounded_number_of_scopes() {
             walked.iter().all(|&(_, _, w, lookups)| w <= 3 * lookups),
             "(shape, n, walked, lookups): {walked:?}"
         );
+    });
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// a call in any arm of a compiled `else if` chain finds its fault exit by reading what was
+/// opened since the last call, not all the arms open around it, whether those arms free
+/// nothing or each frees a name.
+#[test]
+fn a_call_deep_in_a_compiled_else_if_chain_finds_its_fault_exit_in_bounded_work() {
+    fn chain(n: usize, arm: impl Fn(usize) -> String) -> String {
+        (0..n).map(|i| format!("if k == {i} ( {} ) else ", arm(i))).collect()
+    }
+    fn calls(n: usize) -> String {
+        format!("f := fn (k := i32 ?) -> i32 ( {}( 0 ) )", chain(n, |_| "h(k)".into()))
+    }
+    fn ends(n: usize) -> String {
+        let names: String = (0..n).map(|i| format!("a{i} := bag({i}), ")).collect();
+        let arms = chain(n, |i| format!("free a{i}, v(k)"));
+        format!("f := fn (k := i32 ?) -> i32 ( {names}{arms}( v(k) ), k + 1 )")
+    }
+    on_work_stack(|| {
+        let reads_per_arm = |program: fn(usize) -> String, n: usize| {
+            let src = format!(
+                "h := fn (k := i32 ?) -> i32 ( k + 1 ), v := fn (k := i32 ?) -> void ( x := k ), \
+                 bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( n = 0 ) ), \
+                 {}, f.compile(), f(1)",
+                program(n)
+            );
+            let read = || crate::compile::EXIT_ENTRIES_READ.with(|r| r.get());
+            let before = read();
+            assert_eq!(run_in_pass(&src), 2, "{n} arms");
+            (read() - before) / n
+        };
+        // The `ends` chain stays short: parsing it takes time worse than quadratic in its arms.
+        for (shape, program, short, long) in
+            [("calls", calls as fn(_) -> _, 50, 400), ("ends", ends, 20, 60)]
+        {
+            let (at_short, at_long) = (reads_per_arm(program, short), reads_per_arm(program, long));
+            assert!(
+                at_long <= at_short + 2,
+                "{shape}: {at_short} reads per arm at {short} arms, {at_long} at {long}"
+            );
+        }
     });
 }
 
@@ -6551,14 +6597,14 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
     }
 }
 
-/// A start file's `type` parse that gives each field its byte as identities/type.logos does,
-/// `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` a `mut` local: `offset` takes the byte
-/// the line holds when it runs, as it takes `4`, and the line stops at the write into the field's
-/// line after it, which is not read yet; identities/type.logos stops there too (›Inside a type
-/// body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+/// A start file's `type` parse gives each field its byte as identities/type.logos does,
+/// `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` a `mut` local: the write lands in the
+/// field's line, which the parse reads back before it writes `size_bytes`, and so does
+/// identities/type.logos's (›Inside a type body, a field's byte is its `offset N` relation:
+/// `a := offset 1 mut i32`‹ [[R385]], ›Reading a path runs nothing‹ [[R273]]).
 #[test]
-fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs() {
-    let written = |byte: &str| {
+fn a_start_file_s_type_parse_writes_each_field_s_byte_into_its_line() {
+    let written = |byte: &str, read: &str| {
         type_written_by(&format!(
             "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
@@ -6566,22 +6612,26 @@ fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs(
              at := mut u64 0,\n            for k in 0..tape[1].dyads.size (\n                \
              f := dyad tape[1].dyads[k],\n                \
              tape[1].dyads[k].rhs = offset {byte} f.rhs,\n                at = at + 4\n            ),\n            \
-             tape[0].size_bytes = at\n        ),\n        \
+             if (dyad tape[1].dyads[1]).rhs is offset {read} (\n                \
+             tape[0].size_bytes = at\n            ) else (\n                \
+             tape[0].size_bytes = at + 1\n            )\n        ),\n        \
              tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),"
         ))
     };
-    let program = "pt := type ( a := pub i32 ?, b := pub i32 ? ), pt.size_bytes";
-    for (byte, place) in [("at", "1:39"), ("4", "1:38")] {
-        let gives = after_start_file(written(byte), &[program]).unwrap();
-        let refused = gives[0].as_ref().unwrap_err();
-        let stop = format!("held line:{place}: error: this is not an assignable place");
-        assert!(refused.contains(&stop), "{byte}: {refused}");
+    let declared = "pt := type ( a := pub i32 ?, b := pub i32 ? ), ";
+    let programs = [format!("{declared}pt.size_bytes"), format!("{declared}v := pt (3, 4), v.b")];
+    let programs = programs.map(|p| &*p.leak());
+    let unread = "this type is refused: its parse writes 9 into `size_bytes`, where the seed's \
+                  layout of its fields gives 8";
+    for (byte, read, gives) in [
+        ("at", "4", Ok(vec![Ok(8), Ok(4)])),
+        ("4", "4", Ok(vec![Ok(8), Ok(4)])),
+        ("at", "0", Ok(vec![Err(unread.to_string()), Err(unread.to_string())])),
+    ] {
+        assert_eq!(after_start_file(written(byte, read), &programs), gives, "{byte} {read}");
     }
     assert!(type_logos().source.contains("tape[1].dyads[k].rhs = offset at f.rhs"));
-    let gives = after_start_file(type_logos(), &[program]).unwrap();
-    let refused = gives[0].as_ref().unwrap_err();
-    let stop = "held line:13:25: error: this is not an assignable place";
-    assert!(refused.contains(stop), "{refused}");
+    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(8), Ok(4)]));
 }
 
 /// ›An `if` body needs no brackets‹ [[R265]]; ›A call stays a call in a condition, and `while`
