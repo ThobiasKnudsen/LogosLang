@@ -1092,7 +1092,6 @@ fn lower_free(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         let ty = unsafe { super::read::output_type(core, place) };
         // SAFETY: as above.
         if !matches!(unsafe { teardown_of_type(core, ty) }, Teardown::Behind(_)) {
-            // Any other end of a cell or an owning field, a node's among them: stand-in for #164.
             return Err(CompileError::NotLowerable(node));
         }
         let t = lw.node_addr(ty);
@@ -1401,7 +1400,7 @@ unsafe fn take_held(rt: &mut Runtime, place: DyadPtr, ty: DyadPtr) -> Result<i64
 }
 
 /// [`end_held`] compiled: the value the place holds ends by its type, as [`end_of_type`] ends it;
-/// an owning pointer name's block keeps the function interpreted.
+/// an owning pointer name's block keeps the function interpreted: stand-in for #164.
 ///
 /// # Safety
 /// As `end_held`.

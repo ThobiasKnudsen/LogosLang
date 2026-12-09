@@ -97,6 +97,9 @@ pub struct Store {
     /// Every callable leaf minted over native code, whose entry a start graph writes as an offset
     /// into the binary.
     natives: Vec<DyadPtr>,
+    /// The `copy` nodes built while a constructor runs, for the parse to check where they are
+    /// made; `None` while none runs.
+    copies: Option<Vec<DyadPtr>>,
 }
 
 /// A store's parts besides its arena, as a start graph carries them (›The seed carries its start
@@ -195,6 +198,7 @@ impl Store {
             tapes: Vec::new(),
             lines: Vec::new(),
             natives: Vec::new(),
+            copies: None,
         }
     }
 
@@ -294,6 +298,22 @@ impl Store {
         self.tapes = tapes;
         self.lines = lines;
         self.natives = parts.natives;
+    }
+
+    /// Opens `copies` as the list the copies built from here on join, or none, giving back the
+    /// list open before.
+    pub(crate) fn swap_copies(&mut self, copies: Option<Vec<DyadPtr>>) -> Option<Vec<DyadPtr>> {
+        std::mem::replace(&mut self.copies, copies)
+    }
+
+    pub(crate) fn copies_open(&self) -> bool {
+        self.copies.is_some()
+    }
+
+    pub(crate) fn note_copy(&mut self, copy: DyadPtr) {
+        if let Some(copies) = &mut self.copies {
+            copies.push(copy);
+        }
     }
 
     pub(crate) fn take_frame_chunk(&mut self) -> Option<Box<[u8]>> {

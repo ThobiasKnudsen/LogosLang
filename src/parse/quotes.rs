@@ -890,8 +890,13 @@ impl<'a> Parser<'a> {
     /// failure the message is returned with `offset` at the stuck point.
     fn run_imported(&mut self, section: DyadPtr) -> Result<Vec<(String, DyadPtr)>, String> {
         let message = |e: ParseError| crate::report::parse_message(&e);
-        self.read_lines(LinesEnd::TextEnd).map_err(message)?;
-        self.drain().map_err(message)?;
+        // The file's pass is a program's: a copy its cells build is checked by their constructors,
+        // and one its lines make as they run, none.
+        let outer = self.rt.store.swap_copies(None);
+        let read = self.read_lines(LinesEnd::TextEnd).and_then(|_| self.drain());
+        let left = self.rt.store.swap_copies(outer);
+        debug_assert!(left.is_none(), "each constructor puts back the list of copies it found");
+        read.map_err(message)?;
         // SAFETY: `section` is the file's scope node, its lines read above.
         Ok(unsafe { declared_names(self.types, section) })
     }
