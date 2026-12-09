@@ -1545,7 +1545,6 @@ impl<'a> Parser<'a> {
         let mut ended_by_then = Vec::new();
         self.cx.next_passes_out = alone;
         let then = self.parse_branch();
-        self.cx.handed_tail = None;
         let (log_then, returns_else) = (self.cx.ended_log.len(), self.returns_len());
         self.cx.narrow_next = None;
         // `else if …` is sugar: the `if` right after `else` becomes the
@@ -1835,7 +1834,6 @@ impl<'a> Parser<'a> {
         self.cx.name_next = named;
         let arm = self.parse_branch();
         self.cx.name_next = None;
-        self.cx.handed_tail = None;
         self.cx.runtime_depth -= 1;
         let marks = ArmMarks {
             depth,
@@ -2003,7 +2001,6 @@ impl<'a> Parser<'a> {
         if truth {
             self.cx.next_passes_out = alone;
             let then = self.parse_branch()?;
-            self.cx.handed_tail = None;
             if self.consume_else() {
                 self.skip_else_tail(if_type)?;
                 return Ok(then);
@@ -2983,7 +2980,6 @@ impl<'a> Parser<'a> {
             !crate::identities::numtype::is_comment_type(dyad::ty(e)) && dyad::ty(e) != defer_
         };
         let values = exprs.iter().filter(|&&e| is_value(e)).count();
-        let mut handed = Vec::new();
         if values > 0 {
             let types = self.types;
             // An argument list's or a `[…]`'s last item that is a place it holds moves out to
@@ -3022,7 +3018,6 @@ impl<'a> Parser<'a> {
             if value != BlockValue::Thrown && value != BlockValue::Void && own {
                 // SAFETY: `scope` is the block just read, its lines reduced dyads.
                 let path = unsafe { crate::identities::drop_model::handed_through(types, scope) };
-                handed = closed.held.iter().copied().filter(|m| path.contains(m)).collect();
                 closed.held.retain(|m| !path.contains(m));
             }
         }
@@ -3046,7 +3041,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `exprs` are reduced dyads from the store.
             let line = line.unwrap_or_else(|| unsafe { Cell::built(exprs[0]) });
             if used {
-                self.hand_on_block(line.value(self.types), handed);
+                self.hold_made(line.value(self.types));
             }
             if !cell {
                 return Ok((scope, line));
@@ -3065,7 +3060,7 @@ impl<'a> Parser<'a> {
             Cell::built(scope)
         };
         if used {
-            self.hand_on_block(scope, handed);
+            self.hold_made(scope);
         }
         Ok((scope, cell))
     }
@@ -3127,14 +3122,6 @@ impl<'a> Parser<'a> {
         )?;
         self.close_line(value);
         Ok((Cell::built(value), self.cx.pos))
-    }
-
-    /// A block closed whose value is `value`, its last line's or itself: the line it stands in
-    /// holds the value to its end unless something takes it, and `handed` are the values its
-    /// last line made that it handed on as its own.
-    fn hand_on_block(&mut self, value: DyadPtr, handed: Vec<DyadPtr>) {
-        self.hold_made(value);
-        self.cx.handed_tail = Some((value, handed));
     }
 
     /// A line of the innermost scope is complete: the names it declared or ended settle on

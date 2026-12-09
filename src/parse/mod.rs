@@ -229,9 +229,6 @@ struct Context<'a> {
     /// The tape the innermost scope's line being read is built on, compared by address only: a
     /// reader's right side is built on a tape of its own.
     line_tape: *const tape::ParsingTape,
-    /// The block that closed last, with the values its last line made that it handed on as its
-    /// own value.
-    handed_tail: Option<(DyadPtr, Vec<DyadPtr>)>,
     /// Where the runtime's values of the line that gave the program its value begin, kept to
     /// their line's end until its echo has read them.
     tail_values: Option<usize>,
@@ -306,7 +303,6 @@ impl<'a> Context<'a> {
             next_block: bodies::BlockValue::Used,
             next_passes_out: false,
             line_tape: std::ptr::null(),
-            handed_tail: None,
             tail_values: None,
             program_value: None,
             held_back: Vec::new(),
