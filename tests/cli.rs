@@ -7126,14 +7126,22 @@ fn a_quote_shows_a_name_read_through_a_path() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("no a"), "{out:?}");
 }
 
+// ›`.` reads a value's fields and its type with every mark seen through; `:` follows the graph
+// one step at a time‹ [[R279]]
 #[test]
-fn a_binding_has_no_field_type() {
-    let (echoes, stderr) = repl(b"x := i32 5\nx:type\n");
-    assert!(echoes.is_empty() && stderr.contains("`type` is not in scope"), "stderr: {stderr}");
-    let (code, _, stderr) =
-        run_line("f := fn (x := i32 ?) -> bool ( x:type == i32 ), f.compile(), f(1)");
-    assert_eq!(code, Some(1), "stderr: {stderr}");
-    assert!(stderr.contains("`type` is not in scope"), "stderr: {stderr}");
+fn a_name_s_colon_type_is_its_binding_s_type_on_both_tiers() {
+    let marked = "x := mut pub i32 5";
+    for (src, want) in [
+        (format!("{marked}, print «{{x:type}} {{x.type}}»"), "binding i32"),
+        (format!("{marked}, x:type == binding"), "true"),
+        (format!("{marked}, print «{{x:type:type}}»"), "type"),
+        (format!("{marked}, f := fn () -> bool ( x:type == binding ), f.compile(), f()"), "true"),
+        ("f := fn (x := i32 ?) -> bool ( x:type == binding ), f(1)".into(), "true"),
+        ("f := fn (x := i32 ?) -> bool ( x:type == binding ), f.compile(), f(1)".into(), "true"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: {stderr}");
+    }
 }
 
 #[test]
@@ -7225,6 +7233,70 @@ fn a_name_s_dyad_reads_its_type_and_its_bytes_address_on_both_tiers() {
     }
     let (echoes, stderr) = repl(b"x := i32 5\nx:dyad\n");
     assert!(echoes.is_empty() && stderr.contains("has no node yet"), "stderr: {stderr}");
+}
+
+// ›`.` reads a value's fields and its type with every mark seen through; `:` follows the graph
+// one step at a time‹ [[R279]]
+#[test]
+fn a_colon_steps_one_edge_from_a_node_reached_by_path_on_both_tiers() {
+    let marked = "x := mut pub i32 5";
+    let plus = "x := i32 5, b := x + 1";
+    for (src, want) in [
+        // The right side as written is `5` under the relation node `pub mut i32`: `:type` is that
+        // node, `.type` sees through it.
+        (format!("{marked}, print «{{x:start.rhs:type}}»"), "pub mut i32"),
+        (format!("{marked}, print «{{x:start.rhs.type}}»"), "i32"),
+        (format!("{marked}, x:start.rhs:type:type == relation"), "true"),
+        (format!("{marked}, x:start.rhs:type:attributes.size"), "2"),
+        (format!("{marked}, x:start.rhs:type == i32"), "true"),
+        (
+            format!(
+                "{marked}, f := fn () -> bool ( x:start.rhs:type:type == relation ), \
+                 f.compile(), f()"
+            ),
+            "true",
+        ),
+        (
+            format!(
+                "{marked}, f := fn () -> u64 ( x:start.rhs:type:attributes.size ), f.compile(), f()"
+            ),
+            "2",
+        ),
+        // An operator node's type word is its operator's mint, the one `.type` reads.
+        (format!("{plus}, b:start.rhs:type == b:start.rhs.type"), "true"),
+        (format!("{plus}, b:start:type == b:start.type"), "true"),
+        (
+            format!(
+                "{plus}, f := fn () -> bool ( b:start.rhs:type == b:start.rhs.type ), \
+                 f.compile(), f()"
+            ),
+            "true",
+        ),
+        ("b := i32 1 + i32 2, b:start.rhs:type == i32".into(), "true"),
+        // A type held as a value is the relation node itself.
+        ("t := type mut pub i32, t:start.rhs:type == relation".into(), "true"),
+        (
+            "t := type mut pub i32, print «{t:start.rhs:attributes.size} {t.attributes.size}»"
+                .into(),
+            "2 2",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: {stderr}");
+    }
+    // ›`x:name` is the name's spelling, held by the binding‹ [[R285]]
+    for src in [
+        format!("{plus}, b:start.rhs:name"),
+        format!("{plus}, b:start.rhs:attributes"),
+        format!("{plus}, b:start.rhs:lhs"),
+        format!(
+            "{plus}, f := fn () -> bool ( b:start.rhs:name == b:start.rhs:name ), f.compile(), f()"
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("does not fit the node's type"), "{src}: {stderr}");
+    }
 }
 
 #[test]
