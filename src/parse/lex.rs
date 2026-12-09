@@ -33,7 +33,7 @@ thread_local! {
 pub(crate) struct Pairs {
     kept: HashMap<(usize, DyadPtr), (usize, usize)>,
     /// The [`crate::regex_trie::cut_changes`] `kept` was walked under.
-    under: u64,
+    under: Option<u64>,
 }
 
 impl Pairs {
@@ -41,7 +41,7 @@ impl Pairs {
     /// under the cuts that stand now.
     fn get(&mut self, from: usize, opener: DyadPtr) -> Option<(usize, usize)> {
         let now = crate::regex_trie::cut_changes();
-        if self.under != now {
+        if now.is_none() || self.under != now {
             self.kept.clear();
             self.under = now;
         }

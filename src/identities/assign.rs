@@ -277,7 +277,12 @@ pub(super) fn build_store(
     // SAFETY: `lhs_d` is a reduced dyad from the store.
     let place = unsafe { place_of(types, lhs_d) };
     // SAFETY: as above.
-    if place.is_none() && !unsafe { is_lex_rank_field(types, lhs_d) } {
+    let ranks = unsafe { is_lex_rank_field(types, lhs_d) };
+    if ranks {
+        // The rank lands when the line runs, moving cuts with nothing told.
+        crate::regex_trie::ranks_written();
+    }
+    if place.is_none() && !ranks {
         return Err(if lhs_ty == types.rational {
             // SAFETY: as above; a node of `rational_number` holds its fraction's bytes.
             let spelled = unsafe { super::rational::spell(lhs_d) };

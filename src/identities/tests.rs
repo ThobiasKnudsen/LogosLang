@@ -6648,3 +6648,29 @@ fn a_symbol_cuts_the_brackets_below_it_in_its_bracket() {
     let src = format!("x := ( {symbols}, {moved} ), x");
     assert_eq!(run_in_pass(&src), 3, "{src}");
 }
+
+/// ›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]: below a written rank, a
+/// plain word declared in a bracket, or a rank written as a line runs, cuts the text below it
+/// though a bracket around both was paired before. Each row on a thread of its own, which no row
+/// before it has met a rank on.
+#[test]
+fn a_written_rank_cuts_the_brackets_paired_before_it() {
+    let ranked = "lex «q)» := type (lex_rank = -0.5), lex «p(» := type (lex_rank = -0.5)";
+    let words = "q := i32 1, p := fn () -> i32 ( 2 )";
+    let rows = [
+        format!("{ranked}, w := ( {words}, a := i32 ( q) + p( ), a ), w"),
+        format!("{ranked}, f := fn () -> i32 ( {words}, ( q) + p( ) ), f()"),
+        format!("{ranked}, f := fn () -> i32 ( {words}, ( q) + p( ) ), f.compile(), f()"),
+        format!(
+            "{ranked}, w := ( {words}, y := i32 ( if true ( ( q) + p( ) ) else ( 0 ) ), y ), w"
+        ),
+        format!(
+            "lex «q)» := type, lex «p(» := type, {words}, q:lex_rank = 1, p:lex_rank = 1, \
+             w := ( a := i32 ( q) + p( ), a ), w"
+        ),
+    ];
+    for src in rows {
+        let value = on_work_stack(move || run_in_pass(&src));
+        assert_eq!(value, 3);
+    }
+}

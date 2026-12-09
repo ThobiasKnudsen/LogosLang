@@ -551,6 +551,9 @@ impl ScopeStack {
             let f = fields(binding);
             // Off its binding: a second name for one identity ranks on its own.
             let rank = f.lex_rank;
+            if !fresh && rank != crate::binding::DEFAULT_LEX_RANK {
+                crate::regex_trie::ranks_written();
+            }
             let better = match &best {
                 None => true,
                 Some((r, n, _, _)) => rank > *r || (rank == *r && matched > *n),

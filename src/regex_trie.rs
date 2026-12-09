@@ -49,17 +49,26 @@ fn walked(bindings: &[DyadPtr]) {
 
 thread_local! {
     static CUT_CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static RANKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// How many times what cuts text has changed on this thread, the one every parse is on
 /// ([`crate::stack::on_work_stack`]): an answer about where text is cut stands while this stays.
-pub fn cut_changes() -> u64 {
-    CUT_CHANGES.get()
+/// `None` once [`ranks_written`]: from then on no answer stands.
+pub fn cut_changes() -> Option<u64> {
+    (!RANKED.get()).then(|| CUT_CHANGES.get())
 }
 
-/// What cuts text changed.
 pub fn cuts_changed() {
     CUT_CHANGES.set(CUT_CHANGES.get() + 1);
+}
+
+/// A cut met a rank that is not its spelling's default, or a rank is written when a line runs.
+/// Rank comes before length (›Every spelling has a `lex_rank`; rank first, then length‹
+/// [[R253]]), so from then on a plain word may move a cut as it is declared or ends, and a rank
+/// written at the run moves one with nothing told.
+pub fn ranks_written() {
+    RANKED.set(true);
 }
 
 /// A byte of a plain word: a match never ends between two of them.
@@ -69,8 +78,8 @@ pub fn is_word_byte(b: u8) -> bool {
 
 /// A spelling entered the trie, left it, ended or came back, given as written or as its key, which
 /// is a plain word exactly when the spelling is: a symbol or a pattern changes where text is cut,
-/// a plain word does not (›Every name of a scope is seen from anywhere in it; written order counts
-/// in four cases only‹ [[R372]]).
+/// a plain word does not while every rank is its default (›Every name of a scope is seen from
+/// anywhere in it; written order counts in four cases only‹ [[R372]], [`ranks_written`]).
 pub fn spelling_changed(spelling: &[u8]) {
     if !spelling.iter().copied().all(is_word_byte) {
         cuts_changed();
