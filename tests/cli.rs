@@ -24481,7 +24481,8 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
 /// one a Logos `parse` built: the line holds what was written, while a copy of it taken before
 /// keeps its old right side, and a field declared with a type takes the operand landed in it (›A
 /// field is filled at run, per evaluation; its type decides how the operand is used‹ [[R193]]),
-/// a value of a type the field cannot hold refused at the write on both tiers, the parse's own
+/// a built-in line's side in the type of the operand it holds, an `=` or `==` line's too, and a
+/// value of a type the field cannot hold refused at the write on both tiers, the parse's own
 /// node's field too (›A type's `parse` decides what converts into it; unwritten, a value converts
 /// only into a type that holds it exactly‹ [[R155]]). Of a built-in line only `lhs` and `rhs` are
 /// written, never what it runs or the seed's own slots, and of a `:=` line only `rhs`, never its
@@ -24519,15 +24520,14 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let compiled = "f := fn () -> i32 ( wl ( a := mut i32 2, a + 1 ) ), f.compile(), print «{f()}»";
     let ran = "tape[1].dyads[1].rhs = i32 40";
     let five = "a := mut i32 2, a = i32 5, a + 1";
+    let assigned =
+        |compile: &str| format!("f := fn () -> i32 ( wl ( {five} ) ), {compile}print «{{f()}}»");
+    let literal = "tape[1].dyads[1].rhs = 40";
     assert_runs(&[
         (hand_on(ran, &format!("x := wl ( {five} ), print «{{x}}»")), "6\n"),
-        (
-            hand_on(
-                ran,
-                &format!("f := fn () -> i32 ( wl ( {five} ) ), f.compile(), print «{{f()}}»"),
-            ),
-            "41\n",
-        ),
+        (hand_on(ran, &assigned("f.compile(), ")), "41\n"),
+        (hand_on(literal, &assigned("")), "41\n"),
+        (hand_on(literal, &assigned("f.compile(), ")), "41\n"),
         (
             hand_on(
                 "tape[1].dyads[0].rhs = i32 40, print «{(dyad tape[1].dyads[0]).rhs}»",
@@ -24563,6 +24563,17 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (wide.as_str(), mismatch),
         (hand_on(text, add).as_str(), mismatch),
         (text_compiled.as_str(), mismatch),
+        (hand_on(text, &assigned("")).as_str(), mismatch),
+        (hand_on(text, &assigned("f.compile(), ")).as_str(), mismatch),
+        (hand_on("tape[1].dyads[1].rhs = i64 40", &assigned("f.compile(), ")).as_str(), mismatch),
+        (
+            hand_on(
+                text,
+                "f := fn () -> bool ( wl ( a := mut i32 2, a == 2 ) ), f.compile(), print «{f()}»",
+            )
+            .as_str(),
+            mismatch,
+        ),
         (
             "fx := type ( v := pub i32 ?, output_type := pub static type i32, \
              run := static pub fn () -> output_type ( v + 1 ), parse_rank := static pub 60, \
