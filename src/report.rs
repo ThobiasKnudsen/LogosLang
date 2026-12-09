@@ -194,6 +194,11 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::NonBoolOperands => "these operands must be bools".into(),
         ParseError::TypeMismatch => {
             "these types do not match: a value converts only into a type known to hold every value \
+             of it"
+                .into()
+        }
+        ParseError::NumberMayLose => {
+            "these types do not match: a value converts only into a type known to hold every value \
              of it; a number that may lose part of itself converts into a number type with `lossy`, \
              as `i32 lossy (x)`"
                 .into()
@@ -549,6 +554,12 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::FreeIsNoPlace => {
             "`free` frees a value, `free x`, and is no place to write; a type declares its own as \
              `free := static fn () -> void ( … )`"
+                .into()
+        }
+        ParseError::TeardownUse => {
+            "here `free` is the type's own `free`, which does not end a value, so its teardown \
+             would run again where the value's scope ends: write `free x`, which ends `x`, or \
+             `.free x` inside a type that declares `free`"
                 .into()
         }
         ParseError::NoSuchField(name) => {

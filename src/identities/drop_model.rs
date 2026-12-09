@@ -2882,7 +2882,7 @@ mod tests {
             ("f := fn () -> r ( r(2) ),\nx := f(),\nx.n".into(), 2),
             ("d := dyad (r(1)),\ne := d,\n1".into(), 1),
             (
-                "h := type ( b := mut r ?, free := static pub fn () -> void ( free b ) ),\na := r(1),\nv := h(a),\n1"
+                "h := type ( b := mut r ?, free := static pub fn () -> void ( .free b ) ),\na := r(1),\nv := h(a),\n1"
                     .into(),
                 1,
             ),
@@ -2908,7 +2908,7 @@ mod tests {
 
     /// `x`, a record with two owning fields, `p` holding 5 and `q` 6.
     const PAIR: &str = "r := type ( p := pub mut own @i32 ?, q := pub mut own @i32 ?, \
-        free := static pub fn () -> void ( free p, free q ), s := static fn () -> i32 ( 2 ) ),\n\
+        free := static pub fn () -> void ( .free p, .free q ), s := static fn () -> i32 ( 2 ) ),\n\
         x := mut r ?,\na := try alloc 1 of i32 5,\nx.p = move a,\nb := try alloc 1 of i32 6,\nx.q = move b,\n";
 
     #[test]
@@ -2968,7 +2968,7 @@ mod tests {
     const BAG: &str = "import file «./identities/array.logos», t := type array i32, \
         bagged := type ( \
             items := pub mut t ?, \
-            free := static pub fn () -> void ( free items ), \
+            free := static pub fn () -> void ( .free items ), \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
         bag := type ( \
             output_type := type ?, \
@@ -3027,8 +3027,8 @@ mod tests {
         }
         // The count sees the array: a free that leaves the field alone leaks its one block.
         let forgetful = BAG.replace(
-            "free := static pub fn () -> void ( free items )",
-            "free := static pub fn () -> void ( free (0) )",
+            "free := static pub fn () -> void ( .free items )",
+            "free := static pub fn () -> void ( .free (0) )",
         );
         assert_eq!(run(&format!("{forgetful}b := bag (), 1")), (1, 1));
     }
@@ -3040,7 +3040,7 @@ mod tests {
             ptr := pub mut own @element_type ?, \
             size := pub mut u64 0, \
             capacity := pub mut u64 0, \
-            free := static pub fn () -> void ( for i in 0..size ( free (ptr + i)@ ), free ptr ), \
+            free := static pub fn () -> void ( for i in 0..size ( .free (ptr + i)@ ), .free ptr ), \
             at := pub static fn (k := u64 ?) -> element_type ( (ptr + k)@ ), \
             append := pub static fn (x := element_type ?) -> void ( \
                 if size == capacity ( \
@@ -3111,7 +3111,7 @@ mod tests {
         // Each `cell` owns a block holding its `k`, which its `free` ends through a name, so the
         // log sees it; the copy `append` takes of `c` holds a block of its own.
         let cells = "cell := type ( held := pub mut own @ mut i32 ?, \
-                     free := static pub fn () -> void ( p := move held, free p ) ), ";
+                     free := static pub fn () -> void ( p := move held, .free p ) ), ";
         let row = ROW
             .replace("element_type := pub static type i32", "element_type := pub static type cell");
         let summed = "f := fn (n := i32 ?) -> i32 ( v := mut row ?, for k in 0..n ( \
@@ -3133,7 +3133,7 @@ mod tests {
         let boxed = |take: &str| {
             format!(
                 "box := type ( ptr := pub mut own @ mut i32 ?, \
-                 free := static pub fn () -> void ( free ptr ), take := pub static fn () -> i32 ( {take} ) ), "
+                 free := static pub fn () -> void ( .free ptr ), take := pub static fn () -> i32 ( {take} ) ), "
             )
         };
         let fresh = "ptr = (alloc 1 of mut i32 0).value";
@@ -3181,7 +3181,7 @@ mod tests {
             format!(
                 "error.empty := «nothing to take», \
                  box := type ( ptr := pub mut own @ mut i32 ?, \
-                 free := static pub fn () -> void ( free ptr ), \
+                 free := static pub fn () -> void ( .free ptr ), \
                  take := pub static fn () -> {out} ( {take} ) ), "
             )
         };
@@ -3303,7 +3303,7 @@ mod tests {
     /// A plain record whose type fills `free`, kept behind its pointer, with a field of a node
     /// type and no word before it.
     const HELD: &str = "import file «./identities/array.logos», t := type array i32, \
-        held := type ( z := pub mut i32 ?, items := pub mut t ?, free := static pub fn () -> void ( free items ) ),\n";
+        held := type ( z := pub mut i32 ?, items := pub mut t ?, free := static pub fn () -> void ( .free items ) ),\n";
 
     #[test]
     fn a_field_whose_type_fills_free_owns_the_node_written_into_it() {
@@ -3330,8 +3330,8 @@ mod tests {
         }
         // The count sees the array: a free that leaves the field alone leaks its one block.
         let forgetful = HELD.replace(
-            "free := static pub fn () -> void ( free items )",
-            "free := static pub fn () -> void ( free (0) )",
+            "free := static pub fn () -> void ( .free items )",
+            "free := static pub fn () -> void ( .free (0) )",
         );
         assert_eq!(run(&format!("{forgetful}h := mut held ?, h.items = array i32 [1], 1")), (1, 1));
         // A function writing such a field stays interpreted: stand-in for #164.

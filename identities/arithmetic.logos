@@ -26,7 +26,7 @@ arithmetic := pub type (
     ),
 
     # The operation spelled `spelling`, whose mints run the instruction `step_named` names.
-    operation := pub static fn (spelling := string ?, step_named := type, rank := u64 ?) -> type (
+    operation := pub static fn (spelling := string ?, step_named := type, rank := f64 ?) -> type (
         type (
             spelled := static spelling,
             step_of := static type step_named,
@@ -86,7 +86,7 @@ arithmetic := pub type (
 ),
 
 # Subtraction stays the seed's own, beside negation, which `-` also spells: stand-in for #500.
-+ := pub type arithmetic.operation(«+», rational_number.add, u64 60),
-* := pub type arithmetic.operation(«*», rational_number.mul, u64 70),
-/ := pub type arithmetic.operation(«/», rational_number.div, u64 70),
-% := pub type arithmetic.operation(«%», rational_number.rem, u64 70),
++ := pub type arithmetic.operation(«+», rational_number.add, 60),
+* := pub type arithmetic.operation(«*», rational_number.mul, 70),
+/ := pub type arithmetic.operation(«/», rational_number.div, 70),
+% := pub type arithmetic.operation(«%», rational_number.rem, 70),

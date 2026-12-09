@@ -1025,7 +1025,7 @@ unsafe fn joint(types: &Core, a: NumType, b: NumType) -> Result<NumType, ParseEr
     } else if subset::includes(types, node(b), node(a)) == Some(true) {
         Ok(a)
     } else {
-        Err(ParseError::TypeMismatch)
+        Err(ParseError::NumberMayLose)
     }
 }
 
@@ -1243,6 +1243,9 @@ unsafe fn land_leaf(
                 }
                 return convert::build_convert(store, types, value, from, ty)
                     .map_err(ParseError::Run);
+            }
+            if from != ty && number && is_numtype_node(types, ty) {
+                return Err(ParseError::NumberMayLose);
             }
             from == ty
         }

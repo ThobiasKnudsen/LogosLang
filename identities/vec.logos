@@ -55,8 +55,8 @@ vec := pub type (
                         capacity := pub mut u64 0,
 
                         free := static pub fn () -> void (
-                            for i in 0..size ( free (ptr + i)@ ),
-                            free ptr
+                            for i in 0..size ( .free (ptr + i)@ ),
+                            .free ptr
                         ),
 
                         at := pub static fn (index := u64 ?) -> element_type (

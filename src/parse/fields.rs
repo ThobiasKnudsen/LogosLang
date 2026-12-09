@@ -97,24 +97,6 @@ impl<'a> Parser<'a> {
         Err(ParseError::NotPub(Box::new(Binding::spelling(binding))))
     }
 
-    /// The gate read of the slot `kind` of the type `logos`, read through `.`: one its body
-    /// declared without `pub` is read only from inside the type, as a member is (›Fields are read
-    /// with a dot outside their type, and bare inside it‹ [[R234]]).
-    ///
-    /// # Safety
-    /// `logos` must be a type identity node from the store.
-    unsafe fn slot_read_gate(&self, logos: DyadPtr, kind: SlotKind) -> Result<(), ParseError> {
-        use crate::identities::meta;
-        if meta::closed_slots_of(logos) & kind.bit() == 0 {
-            return Ok(());
-        }
-        let from = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
-        if crate::identities::gate::within(from, meta::record_body_of(logos)) {
-            return Ok(());
-        }
-        Err(ParseError::NotPub(Box::new(kind.spelling().to_string())))
-    }
-
     /// The innermost open definition with a value its body is about: a parse's node, a `free`'s
     /// or a `static` function's value.
     fn value_def(&self) -> Option<&OpenType> {
@@ -289,6 +271,9 @@ impl<'a> Parser<'a> {
         if !self.takes_this(f) {
             return Ok(args);
         }
+        if is_teardown(self.types, f) {
+            return Err(ParseError::TeardownUse);
+        }
         if let Some(receiver) = self.open_scope_receiver(f, cell)? {
             let mut with = vec![receiver];
             with.extend(args);
@@ -411,6 +396,9 @@ impl<'a> Parser<'a> {
         let f = types.through(member);
         if f.is_null() || dyad::ty(f) != types.fn_type {
             return Ok(None);
+        }
+        if is_teardown(types, f) {
+            return Err(ParseError::TeardownUse);
         }
         let mut with = Vec::with_capacity(args.len() + 1);
         if self.takes_this(f) {
@@ -2506,11 +2494,12 @@ impl<'a> Parser<'a> {
             return Err(ParseError::BadReflectRead);
         }
         let operand_kind = matches!(meta::kind_of(logos), Some(meta::TUPLE_TAG | meta::LIST_TAG));
-        if let Some(kind) = SlotKind::named(name) {
-            self.slot_read_gate(logos, kind)?;
-        }
         if let Some((holds, at)) = meta::type_field(name) {
             return self.type_field_value(logos, holds, at);
+        }
+        // A member the type's body declares, its slots among them, is read as it is written.
+        if let Some(member) = self.static_member_read(logos, name)? {
+            return Ok(member);
         }
         match name {
             "arity" if operand_kind => {
@@ -2569,13 +2558,10 @@ impl<'a> Parser<'a> {
                 if let Some(step) = instruction::member(self.types, logos, name) {
                     return Ok(step);
                 }
-                match self.static_member_read(logos, name)? {
-                    Some(member) => Ok(member),
-                    None if self.per_node_field_of(logos, name) => {
-                        Err(ParseError::PerNodeThroughType(name.to_string()))
-                    }
-                    None => Err(ParseError::BadReflectRead),
+                if self.per_node_field_of(logos, name) {
+                    return Err(ParseError::PerNodeThroughType(name.to_string()));
                 }
+                Err(ParseError::BadReflectRead)
             }
         }
     }

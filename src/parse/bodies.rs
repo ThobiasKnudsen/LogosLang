@@ -481,7 +481,11 @@ pub const FN_STATICS: usize = 8;
 /// seed's own slot, as [`FN_EFFECT`] is.
 pub const FN_UNKNOWN: usize = 9;
 
-pub const FN_SLOTS: usize = FN_UNKNOWN + 1;
+/// The type whose `free` line built the function, the node the line was read in; null for any
+/// other function. The seed's own slot, as [`FN_EFFECT`] is.
+pub const FN_TEARDOWN: usize = 10;
+
+pub const FN_SLOTS: usize = FN_TEARDOWN + 1;
 
 /// The fields a program reads, in slot order.
 pub const FN_FIELDS: [&str; FN_EFFECT] =
@@ -685,6 +689,16 @@ pub(crate) unsafe fn fn_unknown(types: &Core, f: DyadPtr) -> DyadPtr {
         return std::ptr::null_mut();
     }
     *(dyad::value(f) as *const DyadPtr).add(FN_UNKNOWN)
+}
+
+/// Whether `f` is a function a type's `free` line built ([`FN_TEARDOWN`]).
+///
+/// # Safety
+/// `f` must be a resolved dyad from the store.
+pub(crate) unsafe fn is_teardown(types: &Core, f: DyadPtr) -> bool {
+    !f.is_null()
+        && dyad::ty(f) == types.fn_type
+        && !(*(dyad::value(f) as *const DyadPtr).add(FN_TEARDOWN)).is_null()
 }
 
 /// The [`FN_RECEIVER`] bits; `0` for anything but a built function node.
@@ -1177,7 +1191,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `input` must be a record node and `params` its fields' bindings in order; `spec`
-    /// null or a `fn` node minted with `FN_SLOTS` null words that nothing has filled;
+    /// null or a `fn` node minted with `FN_SLOTS` words, null but for [`FN_TEARDOWN`];
     /// `binding` null or a binding dyad from the store.
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn fn_over_body(

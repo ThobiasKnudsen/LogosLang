@@ -185,9 +185,8 @@ struct Context<'a> {
     /// key found.
     #[cfg(test)]
     built_contents: Vec<crate::identities::type_mint::KeyPart>,
-    /// The slots the type body built last declares, one bit each, and its `static` members'
-    /// bindings in written order.
-    built_slots: u8,
+    /// The bindings of the `static` members the type body built last declares, its slots among
+    /// them, in written order.
     built_statics: Vec<DyadPtr>,
     /// A cell the branch about to open is checked against a type, with that type.
     narrow_next: Option<(CellKey, DyadPtr)>,
@@ -289,7 +288,6 @@ impl<'a> Context<'a> {
             recording: None,
             #[cfg(test)]
             built_contents: Vec::new(),
-            built_slots: 0,
             built_statics: Vec::new(),
             narrow_next: None,
             name_next: None,

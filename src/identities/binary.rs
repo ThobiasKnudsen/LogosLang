@@ -489,8 +489,13 @@ unsafe fn rational_operands(types: &Core, lhs: DyadPtr, rhs: DyadPtr) -> Result<
         rational::is_rational_value(types, n)
             || matches!(super::operand_of(types, n), super::Operand::Literal)
     };
-    if !fits(lhs) || !fits(rhs) {
-        return Err(ParseError::TypeMismatch);
+    for side in [lhs, rhs] {
+        if !fits(side) {
+            return Err(match super::operand_of(types, side) {
+                super::Operand::Concrete(_) => ParseError::NumberMayLose,
+                _ => ParseError::TypeMismatch,
+            });
+        }
     }
     Ok(true)
 }
