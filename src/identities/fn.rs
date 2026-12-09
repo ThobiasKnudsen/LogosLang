@@ -72,6 +72,7 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     // SAFETY: `fn_type` was allocated by [`register`] and nothing has read its value slot.
     unsafe {
         dyad::set_head(cx.fn_type, record);
+        meta::keep_node_words(cx.fn_type, crate::parse::FN_SLOTS);
     }
 
     let sides = &["lhs", "rhs"];
