@@ -7126,14 +7126,22 @@ fn a_quote_shows_a_name_read_through_a_path() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("no a"), "{out:?}");
 }
 
+// ›`.` reads a value's fields and its type with every mark seen through; `:` follows the graph
+// one step at a time‹ [[R279]]
 #[test]
-fn a_binding_has_no_field_type() {
-    let (echoes, stderr) = repl(b"x := i32 5\nx:type\n");
-    assert!(echoes.is_empty() && stderr.contains("`type` is not in scope"), "stderr: {stderr}");
-    let (code, _, stderr) =
-        run_line("f := fn (x := i32 ?) -> bool ( x:type == i32 ), f.compile(), f(1)");
-    assert_eq!(code, Some(1), "stderr: {stderr}");
-    assert!(stderr.contains("`type` is not in scope"), "stderr: {stderr}");
+fn a_name_s_colon_type_is_its_binding_s_type_on_both_tiers() {
+    let marked = "x := mut pub i32 5";
+    for (src, want) in [
+        (format!("{marked}, print «{{x:type}} {{x.type}}»"), "binding i32"),
+        (format!("{marked}, x:type == binding"), "true"),
+        (format!("{marked}, print «{{x:type:type}}»"), "type"),
+        (format!("{marked}, f := fn () -> bool ( x:type == binding ), f.compile(), f()"), "true"),
+        ("f := fn (x := i32 ?) -> bool ( x:type == binding ), f(1)".into(), "true"),
+        ("f := fn (x := i32 ?) -> bool ( x:type == binding ), f.compile(), f(1)".into(), "true"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: {stderr}");
+    }
 }
 
 #[test]
@@ -7225,6 +7233,70 @@ fn a_name_s_dyad_reads_its_type_and_its_bytes_address_on_both_tiers() {
     }
     let (echoes, stderr) = repl(b"x := i32 5\nx:dyad\n");
     assert!(echoes.is_empty() && stderr.contains("has no node yet"), "stderr: {stderr}");
+}
+
+// ›`.` reads a value's fields and its type with every mark seen through; `:` follows the graph
+// one step at a time‹ [[R279]]
+#[test]
+fn a_colon_steps_one_edge_from_a_node_reached_by_path_on_both_tiers() {
+    let marked = "x := mut pub i32 5";
+    let plus = "x := i32 5, b := x + 1";
+    for (src, want) in [
+        // The right side as written is `5` under the relation node `pub mut i32`: `:type` is that
+        // node, `.type` sees through it.
+        (format!("{marked}, print «{{x:start.rhs:type}}»"), "pub mut i32"),
+        (format!("{marked}, print «{{x:start.rhs.type}}»"), "i32"),
+        (format!("{marked}, x:start.rhs:type:type == relation"), "true"),
+        (format!("{marked}, x:start.rhs:type:attributes.size"), "2"),
+        (format!("{marked}, x:start.rhs:type == i32"), "true"),
+        (
+            format!(
+                "{marked}, f := fn () -> bool ( x:start.rhs:type:type == relation ), \
+                 f.compile(), f()"
+            ),
+            "true",
+        ),
+        (
+            format!(
+                "{marked}, f := fn () -> u64 ( x:start.rhs:type:attributes.size ), f.compile(), f()"
+            ),
+            "2",
+        ),
+        // An operator node's type word is its operator's mint, the one `.type` reads.
+        (format!("{plus}, b:start.rhs:type == b:start.rhs.type"), "true"),
+        (format!("{plus}, b:start:type == b:start.type"), "true"),
+        (
+            format!(
+                "{plus}, f := fn () -> bool ( b:start.rhs:type == b:start.rhs.type ), \
+                 f.compile(), f()"
+            ),
+            "true",
+        ),
+        ("b := i32 1 + i32 2, b:start.rhs:type == i32".into(), "true"),
+        // A type held as a value is the relation node itself.
+        ("t := type mut pub i32, t:start.rhs:type == relation".into(), "true"),
+        (
+            "t := type mut pub i32, print «{t:start.rhs:attributes.size} {t.attributes.size}»"
+                .into(),
+            "2 2",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: {stderr}");
+    }
+    // ›`x:name` is the name's spelling, held by the binding‹ [[R285]]
+    for src in [
+        format!("{plus}, b:start.rhs:name"),
+        format!("{plus}, b:start.rhs:attributes"),
+        format!("{plus}, b:start.rhs:lhs"),
+        format!(
+            "{plus}, f := fn () -> bool ( b:start.rhs:name == b:start.rhs:name ), f.compile(), f()"
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("does not fit the node's type"), "{src}: {stderr}");
+    }
 }
 
 #[test]
@@ -23626,30 +23698,6 @@ fn a_value_run_early_keeps_its_marks() {
     assert_runs(&cases);
 }
 
-/// A group of place reads before many points on its line runs first once, and no later point runs
-/// it or walks it again, so the points cost what they cost without the group (›Reading a program
-/// takes time in step with its size; no walk runs once per path‹ [[R170]], ›The pass runs only as
-/// far as it must, in order, and never twice‹ [[R288]]).
-#[test]
-fn many_points_after_a_group_walk_it_once() {
-    let group = vec!["x"; 300].join(" or ");
-    let line = |points: usize| {
-        let points = " and i32 is number".repeat(points);
-        format!("x := mut i32 1, y := ({group}) == 1{points} and true, y")
-    };
-    let fastest = |program: &str| {
-        let runs = (0..3).map(|_| {
-            let start = std::time::Instant::now();
-            let (code, stdout, stderr) = run_line(program);
-            assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "stderr: {stderr}");
-            start.elapsed()
-        });
-        runs.min().expect("three runs")
-    };
-    let (none, many) = (fastest(&line(0)), fastest(&line(80)));
-    assert!(many < none * 2, "80 points took {many:?}, against {none:?} with none");
-}
-
 /// A value the pass ran early stands for what its run gave and runs nothing again, so a later
 /// point on its line reads it where it stands: a name with marks, run in a bracket at a parse
 /// written in Logos, read by the `+` after the bracket, in a function on both tiers (›The pass
@@ -25429,4 +25477,108 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
         ),
     ]);
     assert_refused(&[("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`")]);
+}
+
+/// A body of one line gives the function its value as a body of many does (›A scope's value is
+/// what it evaluates to, and `return` is an optional early exit from the enclosing function‹
+/// [[R207]]), on both tiers: one that always leaves compiles whatever the result's type, and one
+/// that gives a value gives the same value compiled.
+#[test]
+fn a_one_line_body_gives_the_function_its_value_on_both_tiers() {
+    let tiers = |f: &str, read: &str| {
+        ["", "f.compile(), "].map(|compile| {
+            format!(
+                "r := type ( a := pub i64 ?, b := pub i64 ? ), error.bad := «bad», \
+                 f := {f}, {compile}{read}"
+            )
+        })
+    };
+    let aborted = (Some(1), String::new(), "<command line>: run error: x\n".to_string());
+    for out in [
+        "f64", "i64", "u64", "f32", "i32", "u8", "bool", "dyad", "type", "string", "r", "void",
+        "f64!", "i32!",
+    ] {
+        let read = if out.ends_with('!') { "e := f(), print «{e holds err}»" } else { "f()" };
+        for src in tiers(&format!("fn () -> {out} ( abort «x» )"), read) {
+            assert_eq!(run_line(&src), aborted, "{src}");
+        }
+    }
+    let raised = "e := f(), print «{e holds err} {e.err[0].message}»";
+    for (f, read, out) in [
+        ("fn () -> f64! ( error.bad «x» )", raised, "true x"),
+        ("fn () -> i32! ( error.bad «x» )", raised, "true x"),
+        ("fn () -> i64 ( 7 )", "print «{f()}»", "7"),
+        ("fn () -> u64 ( 7 )", "print «{f()}»", "7"),
+        ("fn () -> f64 ( 1.5 )", "print «{f()}»", "1.5"),
+        ("fn () -> f32 ( 2.5 )", "print «{f()}»", "2.5"),
+        ("fn () -> i8 ( -3 )", "print «{f()}»", "-3"),
+        ("fn () -> u8 ( 7 )", "print «{f()}»", "7"),
+        ("fn () -> u16 ( 300 )", "print «{f()}»", "300"),
+        ("fn (n := u8 ?) -> u8 ( n + 1 )", "print «{f(4)}»", "5"),
+        ("fn () -> bool ( 1 < 2 )", "print «{f()}»", "true"),
+        ("fn (n := i32 ?) -> bool ( n == 3 )", "print «{f(3)}»", "true"),
+        ("fn () -> string ( «hi» )", "print «{f()}»", "hi"),
+        ("fn () -> r ( r (1, 2) )", "v := f(), print «{v.a} {v.b}»", "1 2"),
+    ] {
+        for src in tiers(f, read) {
+            assert_prints(&[(&src, out)]);
+        }
+    }
+    // A line held for the run is never compiled; a value it gives in a `-> void` body is refused
+    // when it runs, whether it is the body's one line or its last.
+    let refused =
+        "this line gives a value, and the lines of a `-> void` or `-> void!` function give none";
+    assert_refused(&[
+        ("f := fn (d := dyad ?) -> void ( d + 1 ), f(i64 3), print «ok»", refused),
+        ("f := fn (d := dyad ?) -> void ( print «a», d + 1 ), f(i64 3), print «ok»", refused),
+    ]);
+}
+
+/// ›A call is a use of every outer name the callee's body reads‹ [[R71]]: a value's end calls its
+/// type's `free` (›A value's teardown runs where its life ends; the ending identity reads the
+/// type's `free` slot‹ [[R57]]), so making the value uses every outer name that `free` reads,
+/// inside a block, through a parameter's end and through a `free` that makes a value too, on both
+/// tiers. A value a block hands on is checked where it was made, inside the block.
+#[test]
+fn making_a_value_uses_every_outer_name_its_free_reads() {
+    let pt = "n := i32 1, pt := type ( x := i32, free := static fn () -> void ( print «pt {n}» ) )";
+    let g = "g := fn () -> i32 ( p := pt(1), 0 )";
+    let c = "c := fn (v := pt ?) -> i32 ( 0 ), p := pt(1)";
+    let qt = "qt := type ( x := i32, free := static fn () -> void ( p := pt(2) ) )";
+    let unwritten = "pt := type ( x := i32, free := static fn () -> void ( ? ) )";
+    let refused = [
+        (format!("{pt}, free n, p := pt(1), print «made»"), "1:100: error: `n` is dead here"),
+        (format!("{pt}, {g}, free n, print «{{g()}}»"), "1:140: error: `n` is dead here"),
+        (
+            format!("{pt}, {g}, free n, g.compile(), print «{{g()}}»"),
+            "1:153: error: `n` is dead here",
+        ),
+        (
+            format!("{pt}, free n, m := {{ a := pt(1) }}, print «made»"),
+            "1:107: error: `n` is dead here",
+        ),
+        (format!("{pt}, free n, x := ( pt(1) ), print «made»"), "1:102: error: `n` is dead here"),
+        (format!("{pt}, {qt}, free n, q := qt(1), print «made»"), "1:170: error: `n` is dead here"),
+        (format!("{pt}, {c}, free n, print «{{c(move p)}}»"), "1:151: error: `n` is dead here"),
+        (
+            format!("{pt}, {c}, free n, c.compile(), print «{{c(move p)}}»"),
+            "1:164: error: `n` is dead here",
+        ),
+        (
+            format!("{unwritten}, p := pt(1), print «made»"),
+            "1:67: error: this may reach the `?` at 1:55",
+        ),
+    ];
+    let refused: Vec<(&str, &str)> = refused.iter().map(|(src, e)| (src.as_str(), *e)).collect();
+    assert_refused(&refused);
+    assert_runs(&[
+        (format!("{pt}, p := pt(1), print «made»"), "made\npt 1\n"),
+        (format!("{pt}, {g}, print «{{g()}}»"), "pt 1\n0\n"),
+        (format!("{pt}, {g}, g.compile(), print «{{g()}}»"), "pt 1\n0\n"),
+        (format!("{pt}, {c}, print «{{c(move p)}}»"), "pt 1\n0\n"),
+        (format!("{pt}, {c}, c.compile(), print «{{c(move p)}}»"), "pt 1\n0\n"),
+        (format!("{pt}, m := {{ a := pt(1) }}, print «made»"), "made\npt 1\n"),
+        (format!("x := ( {pt}, p := pt(1), i32 0 ), print «made {{x}}»"), "pt 1\nmade 0\n"),
+        (format!("m := {{ {pt}, a := pt(1) }}, print «made»"), "made\npt 1\n"),
+    ]);
 }

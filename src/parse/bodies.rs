@@ -1545,7 +1545,6 @@ impl<'a> Parser<'a> {
         let mut ended_by_then = Vec::new();
         self.cx.next_passes_out = alone;
         let then = self.parse_branch();
-        self.cx.handed_tail = None;
         let (log_then, returns_else) = (self.cx.ended_log.len(), self.returns_len());
         self.cx.narrow_next = None;
         // `else if …` is sugar: the `if` right after `else` becomes the
@@ -1835,7 +1834,6 @@ impl<'a> Parser<'a> {
         self.cx.name_next = named;
         let arm = self.parse_branch();
         self.cx.name_next = None;
-        self.cx.handed_tail = None;
         self.cx.runtime_depth -= 1;
         let marks = ArmMarks {
             depth,
@@ -1967,10 +1965,11 @@ impl<'a> Parser<'a> {
         let was = self.cx.else_ends.replace(self.cx.open.len() + 1);
         let body = self.parse_sequence();
         self.cx.else_ends = was;
+        let body = body?;
         if self.cx.pos == start {
             return Err(ParseError::Empty);
         }
-        body
+        Ok(body)
     }
 
     /// An untaken branch: a bracket is dropped unlexed; a bare one is parsed
@@ -2002,7 +2001,6 @@ impl<'a> Parser<'a> {
         if truth {
             self.cx.next_passes_out = alone;
             let then = self.parse_branch()?;
-            self.cx.handed_tail = None;
             if self.consume_else() {
                 self.skip_else_tail(if_type)?;
                 return Ok(then);
@@ -2982,7 +2980,6 @@ impl<'a> Parser<'a> {
             !crate::identities::numtype::is_comment_type(dyad::ty(e)) && dyad::ty(e) != defer_
         };
         let values = exprs.iter().filter(|&&e| is_value(e)).count();
-        let mut handed = Vec::new();
         if values > 0 {
             let types = self.types;
             // An argument list's or a `[…]`'s last item that is a place it holds moves out to
@@ -3021,7 +3018,6 @@ impl<'a> Parser<'a> {
             if value != BlockValue::Thrown && value != BlockValue::Void && own {
                 // SAFETY: `scope` is the block just read, its lines reduced dyads.
                 let path = unsafe { crate::identities::drop_model::handed_through(types, scope) };
-                handed = closed.held.iter().copied().filter(|m| path.contains(m)).collect();
                 closed.held.retain(|m| !path.contains(m));
             }
         }
@@ -3045,7 +3041,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `exprs` are reduced dyads from the store.
             let line = line.unwrap_or_else(|| unsafe { Cell::built(exprs[0]) });
             if used {
-                self.hand_on_block(line.value(self.types), handed);
+                self.hold_made(line.value(self.types));
             }
             if !cell {
                 return Ok((scope, line));
@@ -3064,7 +3060,7 @@ impl<'a> Parser<'a> {
             Cell::built(scope)
         };
         if used {
-            self.hand_on_block(scope, handed);
+            self.hold_made(scope);
         }
         Ok((scope, cell))
     }
@@ -3126,14 +3122,6 @@ impl<'a> Parser<'a> {
         )?;
         self.close_line(value);
         Ok((Cell::built(value), self.cx.pos))
-    }
-
-    /// A block closed whose value is `value`, its last line's or itself: the line it stands in
-    /// holds the value to its end unless something takes it, and `handed` are the values its
-    /// last line made that it handed on as its own.
-    fn hand_on_block(&mut self, value: DyadPtr, handed: Vec<DyadPtr>) {
-        self.note_made(value);
-        self.cx.handed_tail = Some((value, handed));
     }
 
     /// A line of the innermost scope is complete: the names it declared or ended settle on
@@ -3216,10 +3204,33 @@ impl<'a> Parser<'a> {
         self.cx.open[depth].lines += 1;
     }
 
-    /// `value` was just made: the line being parsed holds it to its end unless something takes
-    /// it (›Holding is decided at the binding site, parameters included‹ [[R61]]), and what it
-    /// wraps and hands on is held through it alone.
-    pub(super) fn note_made(&mut self, value: DyadPtr) {
+    /// `value` was just made, and the line being parsed holds it ([`Self::hold_made`]). Its end
+    /// calls the `free` of its type, so making it uses every outer name that `free` reads (›A call
+    /// is a use of every outer name the callee's body reads‹ [[R71]]).
+    pub(super) fn note_made(&mut self, value: DyadPtr) -> Result<(), ParseError> {
+        use crate::identities::drop_model::{frees_run, teardown_of};
+        if value.is_null() || self.cx.dropping > 0 {
+            return Ok(());
+        }
+        let types = self.types;
+        // SAFETY: `value` is a reduced dyad from the store.
+        let node = unsafe { types.through(value) };
+        // A value the line holds already, as one a block hands on, was checked where it was made.
+        if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
+            // SAFETY: as above, and the teardown is `value`'s own.
+            for free in unsafe { frees_run(types, teardown_of(types, value)) } {
+                // SAFETY: a type's `free` slot holds null or a function node from the store.
+                unsafe { self.check_call_reads(free) }?;
+            }
+        }
+        self.hold_made(value);
+        Ok(())
+    }
+
+    /// The line being parsed holds `value` to its end unless something takes it (›Holding is
+    /// decided at the binding site, parameters included‹ [[R61]]), and what it wraps and hands on
+    /// is held through it alone.
+    fn hold_made(&mut self, value: DyadPtr) {
         use crate::identities::drop_model::{handed_through, teardown_of, Teardown};
         if value.is_null() || self.cx.dropping > 0 {
             return;

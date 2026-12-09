@@ -2123,15 +2123,12 @@ impl<'a> Parser<'a> {
             .cell_at(tape, 2)?
             .is_some_and(|c| !c.constructed && self.cell_identity(&c) == self.types.dot_);
         self.cx.member_reached = (std::ptr::null_mut(), std::ptr::null_mut());
-        // A name answers from its own binding, never from the node it stands for.
-        let by_path = (!left.reached.is_null()).then_some(left);
-        // SAFETY: `lhs` is a dyad off the tape.
-        let node = unsafe {
-            match by_path.and_then(|left| self.read_as_node(&left, lhs)) {
-                Some(node) => self.binding_read_each(node, true, nstart, nlen, dotted)?,
-                None => self.binding_read_each(lhs, false, nstart, nlen, dotted)?,
-            }
-        };
+        // A name answers from its own binding, never from the node it stands for; a node a path
+        // reached answers from itself as it is, its marks unseen.
+        let by_path = !left.reached.is_null();
+        let lhs = if by_path { left.reached } else { lhs };
+        // SAFETY: `lhs` is a dyad off the tape, or the node a path reached.
+        let node = unsafe { self.binding_read_each(lhs, by_path, nstart, nlen, dotted)? };
         let reached = self.reached_by(node);
         tape.remove(1);
         tape.remove(-1);
@@ -2166,9 +2163,10 @@ impl<'a> Parser<'a> {
         crate::identities::group::join(self.rt.store, self.types, connective, a, b)
     }
 
-    /// On a binding, `start` is the declaring line once it is complete, `dyad` the node the name
-    /// stands for, and any other field the instance-field read in `binding`'s own scope; on a
-    /// constructed node the path answers (DESIGN ›Meta-navigation‹), `start`/`end` null.
+    /// One `:` step. A name's binding and a node a path reached answer `:type`; on a binding,
+    /// `start` is the declaring line once it is complete, `dyad` the node the name stands for, and
+    /// any other field the instance-field read in `binding`'s own scope; any other value takes its
+    /// step from [`Self::node_step`].
     ///
     /// # Safety
     /// `lhs` must be a valid dyad from the store.
@@ -2200,31 +2198,62 @@ impl<'a> Parser<'a> {
             }
             return Err(ParseError::ExpectedField);
         }
-        if name == "dyad" && (named || reached.is_some()) {
+        // `:type` is the type word as it stands, a binding's `binding`, reached in turn so the
+        // steps chain.
+        if name == "type" && (named || reached.is_some()) {
+            return Ok(self.path_operand(dyad::ty(lhs)));
+        }
+        if dyad::ty(lhs) != types.binding_ {
+            return self.node_step(lhs, reached.is_some(), nstart, nlen, dotted);
+        }
+        if name == "dyad" {
             return self.dyad_read(lhs, dotted);
         }
-        if dyad::ty(lhs) == types.binding_ {
-            // `b:start`: the declaring line, once it is complete, is a node
-            // like any other (DESIGN ›The dyad's read surface‹).
-            let start = Binding::read(lhs).start;
-            if name == "start" && !start.is_null() {
-                return Ok(self.path_operand(start));
-            }
-            // The binding is a value of type `binding` laid out in the store's arena, the
-            // program frame: its field is a place read through two bindings, as `p.x` is.
-            let (_, _, field_binding) = self.resolve_field(types.binding_, nstart, nlen)?;
-            let at = crate::identities::instance::field_byte(field_binding);
-            let record = self.binding_record_place(lhs, at);
-            return Ok(crate::identities::instance::build_field(
-                self.rt.store,
-                types,
-                record,
-                field_binding,
-            ));
+        // `b:start`: the declaring line, once it is complete, is a node
+        // like any other (DESIGN ›The dyad's read surface‹).
+        let start = Binding::read(lhs).start;
+        if name == "start" && !start.is_null() {
+            return Ok(self.path_operand(start));
         }
-        let value = match name {
+        // The binding is a value of type `binding` laid out in the store's arena, the
+        // program frame: its field is a place read through two bindings, as `p.x` is.
+        let (_, _, field_binding) = self.resolve_field(types.binding_, nstart, nlen)?;
+        let at = crate::identities::instance::field_byte(field_binding);
+        let record = self.binding_record_place(lhs, at);
+        Ok(crate::identities::instance::build_field(self.rt.store, types, record, field_binding))
+    }
+
+    /// One `:` step from a value that is no binding, the graph followed as it is (›`.` reads a
+    /// value's fields and its type with every mark seen through; `:` follows the graph one step at
+    /// a time‹ [[R279]]), its `:type` read by [`Self::binding_read`]. A node a path reached
+    /// (`reached`) answers `:attributes`, a relation node's array of attributes, and `:dyad`, a view
+    /// of the node under its marks;
+    /// every value answers `:scope`, `:start` and `:end`; a node has no `:name` and no other step.
+    ///
+    /// # Safety
+    /// `node` must be a valid dyad from the store.
+    unsafe fn node_step(
+        &mut self,
+        node: DyadPtr,
+        reached: bool,
+        nstart: usize,
+        nlen: usize,
+        dotted: bool,
+    ) -> Result<DyadPtr, ParseError> {
+        use crate::identities::{array, gate};
+        let types = self.types;
+        let source = self.cx.source;
+        let value = match &source[nstart..nstart + nlen] {
+            "attributes" if reached && gate::is_node(node) => {
+                let attributes = array::build(self.rt.store, types.array_, gate::attributes(node));
+                return self.reach(attributes);
+            }
+            // stand-in for R320
+            "dyad" if reached => return self.dyad_read(gate::value_under(node), dotted),
+            // stand-in for R320
             "scope" => self.cx.scopes.current().unwrap_or(std::ptr::null_mut()),
             "start" | "end" => std::ptr::null_mut(),
+            _ if reached => return Err(self.fail_at(nstart, ParseError::BadReflectRead)),
             _ => {
                 // Not a field of a binding: the same error a binding read gives.
                 self.resolve_field(types.binding_, nstart, nlen)?;

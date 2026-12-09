@@ -19,10 +19,8 @@ use crate::dyad::DyadPtr;
 use crate::regex_splitting::{is_pure_literal, regex_splitting, Segment};
 use crate::start_graph::{Carry, In, Out};
 
-/// `child_indices` sentinel: no child for this byte.
-const NONE: u32 = u32::MAX;
 /// The byte reserved as the end-of-word marker; its child slot holds `None`.
-const EOW: usize = 0;
+const EOW: u8 = 0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegexTrieError {
@@ -208,10 +206,13 @@ fn compile(pattern: &str) -> Result<Regex, RegexTrieError> {
         .map_err(|err| RegexTrieError::BadPattern(format!("{pattern}: {err}")))
 }
 
-/// A node: `child_indices` maps a byte to a slot in `children`; byte 0 is the
-/// EOW sentinel.
+/// A node: `present` holds one bit per byte that has a slot, `below` how many of its bits are set
+/// in the words before each word, and `children` those slots in byte order, so a byte's slot
+/// stands after one slot per set bit below it. Byte 0 is the EOW sentinel, and its slot alone
+/// holds `None`.
 pub struct RegexTrie {
-    child_indices: [u32; 256],
+    present: [u64; 4],
+    below: [u8; 4],
     children: Vec<Option<Box<RegexTrie>>>,
     /// The paths of several spellings can end at one node (`x|ab` and `ab|y`
     /// at `ab`), so each is kept, and found, under its own key.
@@ -229,13 +230,8 @@ impl Default for RegexTrie {
 /// from source.
 impl Carry for RegexTrie {
     fn carry(&self, out: &mut Out) {
-        let RegexTrie { child_indices, children, spellings, regexes } = self;
-        let set: Vec<(u8, u32)> = (0..=u8::MAX)
-            .zip(child_indices)
-            .filter(|&(_, &slot)| slot != NONE)
-            .map(|(byte, &slot)| (byte, slot))
-            .collect();
-        set.carry(out);
+        let RegexTrie { present: _, below: _, children, spellings, regexes } = self;
+        self.bytes().collect::<Vec<u8>>().carry(out);
         children.carry(out);
         out.usize(spellings.len());
         for Spelling { key, scopes, at: _ } in spellings {
@@ -250,51 +246,141 @@ impl Carry for RegexTrie {
     }
 
     fn uncarry(inp: &mut In) -> Self {
-        let mut child_indices = [NONE; 256];
-        for (byte, slot) in Vec::<(u8, u32)>::uncarry(inp) {
-            child_indices[byte as usize] = slot;
+        let mut node = RegexTrie::new();
+        for byte in Vec::<u8>::uncarry(inp) {
+            node.mark(byte);
         }
-        let children = Carry::uncarry(inp);
+        node.children = Carry::uncarry(inp);
         let n = inp.usize();
-        let spellings = (0..n)
+        node.spellings = (0..n)
             .map(|_| {
                 let key = Carry::uncarry(inp);
                 Spelling::new(key, Carry::uncarry(inp))
             })
             .collect();
         let n = inp.usize();
-        let regexes = (0..n)
+        node.regexes = (0..n)
             .map(|_| {
                 let node = Carry::uncarry(inp);
                 RegexEntry { node, pattern: Carry::uncarry(inp), matcher: RefCell::new(None) }
             })
             .collect();
-        RegexTrie { child_indices, children, spellings, regexes }
+        node
     }
+}
+
+/// The word of a node's `present` that holds byte `c`'s bit, and that bit.
+fn bit(c: u8) -> (usize, u64) {
+    (usize::from(c >> 6), 1 << (c & 63))
 }
 
 impl RegexTrie {
     pub fn new() -> Self {
         RegexTrie {
-            child_indices: [NONE; 256],
+            present: [0; 4],
+            below: [0; 4],
             children: Vec::new(),
             spellings: Vec::new(),
             regexes: Vec::new(),
         }
     }
 
-    fn lit_child(&self, c: u8) -> Option<&RegexTrie> {
-        let idx = self.child_indices[c as usize];
-        if idx == NONE {
+    fn has(&self, c: u8) -> bool {
+        let (word, bit) = bit(c);
+        self.present[word] & bit != 0
+    }
+
+    /// Each byte that has a slot, in byte order, so the n-th stands at slot n.
+    fn bytes(&self) -> impl Iterator<Item = u8> + '_ {
+        (0u8..).zip(self.present).flat_map(|(word, mut bits)| {
+            std::iter::from_fn(move || {
+                (bits != 0).then(|| {
+                    let low = bits.trailing_zeros() as u8;
+                    bits &= bits - 1;
+                    word * 64 + low
+                })
+            })
+        })
+    }
+
+    /// Each literal child with its byte, in byte order; the EOW slot holds none.
+    fn lit_children(&self) -> impl Iterator<Item = (u8, &RegexTrie)> {
+        self.bytes().zip(&self.children).filter_map(|(c, slot)| Some((c, slot.as_deref()?)))
+    }
+
+    /// Where byte `c`'s slot stands, or would stand, among the slots: the count of set bits below
+    /// its bit.
+    fn place(&self, c: u8) -> usize {
+        let (word, bit) = bit(c);
+        usize::from(self.below[word]) + (self.present[word] & (bit - 1)).count_ones() as usize
+    }
+
+    /// Where byte `c`, which has a slot, has it.
+    fn at(&self, c: u8) -> usize {
+        // Each byte of a long name but its last walks a node of one slot.
+        if self.children.len() == 1 {
+            0
+        } else {
+            self.place(c)
+        }
+    }
+
+    /// Byte `c`'s slot, if it has one.
+    fn slot(&self, c: u8) -> Option<&Option<Box<RegexTrie>>> {
+        if !self.has(c) {
             return None;
         }
-        self.children[idx as usize].as_deref()
+        // As `at`, without a bounds check on the walk.
+        Some(match &self.children[..] {
+            [only] => only,
+            all => &all[self.place(c)],
+        })
+    }
+
+    fn lit_child(&self, c: u8) -> Option<&RegexTrie> {
+        self.slot(c)?.as_deref()
+    }
+
+    fn lit_child_mut(&mut self, c: u8) -> Option<&mut RegexTrie> {
+        if !self.has(c) {
+            return None;
+        }
+        let at = self.at(c);
+        self.children[at].as_deref_mut()
+    }
+
+    /// Sets byte `c`'s bit, which was clear.
+    fn mark(&mut self, c: u8) {
+        let (word, bit) = bit(c);
+        self.present[word] |= bit;
+        for n in &mut self.below[word + 1..] {
+            *n += 1;
+        }
+    }
+
+    /// Gives byte `c`, which has no slot, one holding `child`; where it stands.
+    fn open(&mut self, c: u8, child: Option<Box<RegexTrie>>) -> usize {
+        let at = self.place(c);
+        self.mark(c);
+        self.children.insert(at, child);
+        at
+    }
+
+    /// Takes byte `c`'s slot away, the slots after it closing up.
+    fn close(&mut self, c: u8) {
+        if self.has(c) {
+            self.children.remove(self.at(c));
+            let (word, bit) = bit(c);
+            self.present[word] &= !bit;
+            for n in &mut self.below[word + 1..] {
+                *n -= 1;
+            }
+        }
     }
 
     /// End-of-word: the byte-0 slot exists and is null.
     fn check_eow(&self) -> bool {
-        let idx = self.child_indices[EOW];
-        idx != NONE && self.children[idx as usize].is_none()
+        matches!(self.slot(EOW), Some(None))
     }
 
     /// The spellings a match of `matched` bytes ends at. A spelling is never
@@ -312,26 +398,14 @@ impl RegexTrie {
 
     /// Any literal child other than EOW, or any regex branch.
     fn has_children(&self) -> bool {
-        for key in 1..256usize {
-            let idx = self.child_indices[key];
-            if idx != NONE && self.children[idx as usize].is_some() {
-                return true;
-            }
-        }
-        !self.regexes.is_empty()
+        self.lit_children().next().is_some() || !self.regexes.is_empty()
     }
 
     fn lit_child_or_create(&mut self, c: u8) -> &mut RegexTrie {
-        debug_assert!(c != 0, "byte 0 is reserved for the EOW sentinel");
-        let slot = self.child_indices[c as usize];
-        if slot == NONE {
-            let new_idx = self.children.len() as u32;
-            self.children.push(Some(Box::new(RegexTrie::new())));
-            self.child_indices[c as usize] = new_idx;
-            self.children[new_idx as usize].as_mut().unwrap()
-        } else {
-            self.children[slot as usize].as_mut().unwrap()
-        }
+        debug_assert!(c != EOW, "byte 0 is reserved for the EOW sentinel");
+        let at =
+            if self.has(c) { self.at(c) } else { self.open(c, Some(Box::new(RegexTrie::new()))) };
+        self.children[at].as_deref_mut().expect("only the EOW slot holds no child")
     }
 
     fn regex_child_or_create(&mut self, pattern: &str) -> &mut RegexTrie {
@@ -344,10 +418,8 @@ impl RegexTrie {
     }
 
     fn ensure_eow(&mut self) {
-        if self.child_indices[EOW] == NONE {
-            let new_idx = self.children.len() as u32;
-            self.children.push(None);
-            self.child_indices[EOW] = new_idx;
+        if !self.has(EOW) {
+            self.open(EOW, None);
         }
     }
 
@@ -370,14 +442,7 @@ impl RegexTrie {
         for seg in path {
             if seg.is_lit {
                 for &c in seg.str.as_bytes() {
-                    if c == 0 {
-                        return None;
-                    }
-                    let idx = current.child_indices[c as usize];
-                    if idx == NONE {
-                        return None;
-                    }
-                    current = current.children[idx as usize].as_ref()?;
+                    current = current.lit_child(c)?;
                 }
             } else {
                 let i = current.regexes.iter().position(|e| e.pattern == seg.str)?;
@@ -473,17 +538,21 @@ impl RegexTrie {
     pub fn get_all_matches(&self, string: &str) -> Result<Vec<MatchResult<'_>>, RegexTrieError> {
         let bytes = string.as_bytes();
         let mut out: Vec<MatchResult<'_>> = Vec::new();
-        let mut stack: Vec<(&RegexTrie, usize)> = vec![(self, 0)];
+        let mut stack: Vec<(&RegexTrie, usize)> = Vec::new();
+        let mut next = Some((self, 0));
 
-        while let Some((current, pos)) = stack.pop() {
+        // The literal child is walked next, unless a regex branch matched: then it waits on the
+        // stack below the branches.
+        while let Some((current, pos)) = next.take().or_else(|| stack.pop()) {
             out.extend(current.ends_at(pos).iter().map(|spelling| MatchResult::of(pos, spelling)));
-            if let Some(&c) = bytes.get(pos).filter(|&&c| c != 0) {
-                if let Some(child) = current.lit_child(c) {
-                    stack.push((child, pos + 1));
-                }
-            }
+            next = bytes
+                .get(pos)
+                .filter(|&&c| c != 0)
+                .and_then(|&c| current.lit_child(c))
+                .map(|child| (child, pos + 1));
             for entry in &current.regexes {
                 if let Some(len) = entry.match_len(bytes, pos)? {
+                    stack.extend(next.take());
                     stack.push((&entry.node, pos + len));
                 }
             }
@@ -539,28 +608,19 @@ impl RegexTrie {
                 }
             }
             if node.spellings.is_empty() {
-                let eow = node.child_indices[EOW];
-                if eow != NONE {
-                    node.child_indices[EOW] = NONE;
-                    node.children[eow as usize] = None;
-                }
+                node.close(EOW);
             }
             return !node.has_children() && node.spellings.is_empty() && !node.check_eow();
         }
 
         match &steps[i] {
             Step::Lit(c) => {
-                let idx = node.child_indices[*c as usize];
-                if idx == NONE {
-                    return false;
-                }
-                let child_empty = match &mut node.children[idx as usize] {
+                let child_empty = match node.lit_child_mut(*c) {
                     Some(child) => Self::prune_remove(child, steps, i + 1, key, scope, binding),
                     None => return false,
                 };
                 if child_empty {
-                    node.child_indices[*c as usize] = NONE;
-                    node.children[idx as usize] = None;
+                    node.close(*c);
                 }
             }
             Step::Regex(p) => match node.regexes.iter().position(|e| &e.pattern == p) {
@@ -589,28 +649,15 @@ impl RegexTrie {
         let mut label = String::new();
         let mut curr = self;
         loop {
-            let mut only: Option<u8> = None;
-            let mut count = 0;
-            for key in 1..256usize {
-                let idx = curr.child_indices[key];
-                if idx != NONE && curr.children[idx as usize].is_some() {
-                    count += 1;
-                    only = Some(key as u8);
-                    if count > 1 {
-                        break;
-                    }
-                }
-            }
-            if count != 1 || !curr.regexes.is_empty() {
+            let mut lits = curr.lit_children();
+            let (Some((c, child)), None) = (lits.next(), lits.next()) else {
+                break;
+            };
+            if !curr.regexes.is_empty() {
                 break;
             }
-            let c = only.unwrap();
             label.push(c as char);
-            let idx = curr.child_indices[c as usize];
-            match &curr.children[idx as usize] {
-                Some(child) => curr = child,
-                None => break,
-            }
+            curr = child;
         }
         (label, curr)
     }
@@ -657,26 +704,15 @@ impl RegexTrie {
             }
         }
 
-        let mut keys: Vec<u8> = Vec::new();
-        for key in 1..256usize {
-            let idx = self.child_indices[key];
-            if idx != NONE && self.children[idx as usize].is_some() {
-                keys.push(key as u8);
-            }
-        }
-        keys.sort_unstable();
-        for c in keys {
-            let idx = self.child_indices[c as usize];
-            if let Some(child) = &self.children[idx as usize] {
-                let (lbl, target) = child.literal_chain();
-                Self::indent(indent + 1, out);
-                out.push_str(&format!("{}{} (lit)", c as char, lbl));
-                if target.check_eow() && !target.has_children() {
-                    out.push_str(" (EOW)\n");
-                } else {
-                    out.push('\n');
-                    target.dump_rec(indent + 2, out);
-                }
+        for (c, child) in self.lit_children() {
+            let (lbl, target) = child.literal_chain();
+            Self::indent(indent + 1, out);
+            out.push_str(&format!("{}{} (lit)", c as char, lbl));
+            if target.check_eow() && !target.has_children() {
+                out.push_str(" (EOW)\n");
+            } else {
+                out.push('\n');
+                target.dump_rec(indent + 2, out);
             }
         }
     }
@@ -914,6 +950,27 @@ mod tests {
         assert_eq!(f(ms[0].bindings.all()[0]).dyad, lit_a);
         assert_eq!(ms[1].matched, 3);
         assert_eq!(f(ms[1].bindings.all()[0]).dyad, ident);
+    }
+
+    /// At each node, the regex branches matched last are walked first, and the literal child
+    /// after them all.
+    #[test]
+    fn get_all_matches_walks_the_branches_before_the_literal_child() {
+        let root = dummy(100);
+        let mut t = RegexTrie::new();
+        let (a, ab, a_rx, ident) = (dummy(1), dummy(2), dummy(3), dummy(4));
+        insert(&mut t, "a", rec(a, root));
+        insert(&mut t, "ab", rec(ab, root));
+        insert(&mut t, "a[b-z]", rec(a_rx, root));
+        insert(&mut t, "[a-z]+", rec(ident, root));
+
+        let found: Vec<_> = t
+            .get_all_matches("abc")
+            .unwrap()
+            .iter()
+            .map(|m| (m.matched, f(m.bindings.all()[0]).dyad))
+            .collect();
+        assert_eq!(found, [(3, ident), (1, a), (2, a_rx), (2, ab)]);
     }
 
     #[test]
@@ -1169,5 +1226,62 @@ mod tests {
         assert!(t.get("bb").is_err());
         let m = t.get("aa").unwrap();
         assert_eq!((m.matched, f(m.bindings.all()[0]).dyad), (2, a));
+    }
+
+    /// The bytes on either side of each word's edge of `present`, and the EOW byte.
+    const EDGES: [u8; 9] = [0, 1, 63, 64, 127, 128, 191, 192, 255];
+
+    /// Every byte of `node` finds the child made for it, at the place of its rank among the
+    /// bytes it has, and every other byte finds none.
+    fn finds_each_child(node: &RegexTrie, made: &[(u8, *const RegexTrie)]) {
+        let held: Vec<u8> = made.iter().map(|&(c, _)| c).collect();
+        for (rank, &(c, child)) in made.iter().enumerate() {
+            assert_eq!(node.place(c), rank, "byte {c}");
+            let found = node.lit_child(c).map(|n| n as *const RegexTrie);
+            assert_eq!(found, (c != EOW).then_some(child), "byte {c}");
+        }
+        for c in (0..=u8::MAX).filter(|c| !held.contains(c)) {
+            assert!(node.lit_child(c).is_none(), "byte {c}");
+        }
+        assert_eq!(node.check_eow(), held.contains(&EOW));
+        let lits: Vec<u8> = node.lit_children().map(|(c, _)| c).collect();
+        assert_eq!(lits, held.iter().copied().filter(|&c| c != EOW).collect::<Vec<_>>());
+        assert_eq!(node.bytes().collect::<Vec<_>>(), held);
+    }
+
+    /// A node's children stand in byte order behind its bitmap, whatever order they come in, and
+    /// a byte's place is the count of set bits below it, across each word's edge, after each
+    /// child is added and after each is taken away.
+    #[test]
+    fn a_node_finds_each_child_by_the_bits_below_its_byte() {
+        let mut node = RegexTrie::new();
+        let mut made: Vec<(u8, *const RegexTrie)> = Vec::new();
+        for c in [128, 0, 192, 255, 1, 64, 191, 127, 63] {
+            let child: *const RegexTrie = match c {
+                EOW => {
+                    node.ensure_eow();
+                    std::ptr::null()
+                }
+                _ => node.lit_child_or_create(c),
+            };
+            made.insert(made.partition_point(|&(m, _)| m < c), (c, child));
+            assert_eq!(node.children.len(), made.len());
+            finds_each_child(&node, &made);
+        }
+        assert_eq!(made.iter().map(|&(c, _)| c).collect::<Vec<_>>(), EDGES);
+        assert!(
+            std::ptr::eq(node.lit_child_or_create(64), made[3].1),
+            "a made byte makes none anew"
+        );
+        assert_eq!(node.children.len(), EDGES.len());
+
+        for c in [64, 0, 192, 255, 1, 127, 191, 63, 128] {
+            node.close(c);
+            made.retain(|&(m, _)| m != c);
+            assert_eq!(node.children.len(), made.len());
+            finds_each_child(&node, &made);
+        }
+        assert_eq!((node.present, node.below), ([0; 4], [0; 4]));
+        assert!(!node.has_children() && !node.check_eow());
     }
 }
