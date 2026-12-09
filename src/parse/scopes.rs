@@ -522,7 +522,7 @@ impl ScopeStack {
         if text.is_empty() {
             return Err(ResolveError::Unknown(String::new()));
         }
-        let matches = trie.get_all_matches(text).map_err(ResolveError::Index)?;
+        let matches = trie.get_all_matches(text);
         let bytes = text.as_bytes();
         let word = crate::regex_trie::is_word_byte;
         // SAFETY: every pointer the trie stores is a binding dyad from the store.
@@ -659,17 +659,23 @@ impl ScopeStack {
             if self.live_in(trie, name, binding, siblings)?.is_some() {
                 return Err(ResolveError::Redeclared(name.to_string()));
             }
-            self.enter(trie, name, binding, scope);
+            self.enter(trie, name, binding, scope)
         }
-        Ok(())
     }
 
-    /// `binding` entered under `name` in `scope`, the checks passed.
+    /// `binding` entered under `name` in `scope`, the checks passed; refused, nothing entered,
+    /// where a chunk of its pattern does not compile.
     ///
     /// # Safety
     /// `binding` must be a binding dyad from the store, built for this name; this writes its
     /// `scope`. `scope` must be a scope node from the store.
-    unsafe fn enter(&mut self, trie: &mut RegexTrie, name: &str, binding: DyadPtr, scope: DyadPtr) {
+    unsafe fn enter(
+        &mut self,
+        trie: &mut RegexTrie,
+        name: &str,
+        binding: DyadPtr,
+        scope: DyadPtr,
+    ) -> Result<(), ResolveError> {
         debug_assert!(
             // SAFETY: the caller's contract.
             unsafe { self.position(scope) }.is_some(),
@@ -677,11 +683,12 @@ impl ScopeStack {
         );
         // SAFETY: the caller's contract.
         let key = unsafe { Binding::read(binding) }.key(name);
+        trie.insert(&key, scope, binding).map_err(ResolveError::Index)?;
         // SAFETY: as above.
         unsafe { Binding::set_scope(binding, scope) };
-        trie.insert(&key, scope, binding);
         self.journal.push(Journal::Declared { name: key, scope });
         self.pending.push(Pending { binding, endpoint: Endpoint::Start });
+        Ok(())
     }
 
     /// `binding`, entered under `name` in the scope its record names, is entered in `scope`
@@ -704,7 +711,7 @@ impl ScopeStack {
         debug_assert!(removed.is_ok(), "`move_into` moves a binding its scope has entered");
         // SAFETY: as above.
         unsafe { Binding::set_scope(binding, scope) };
-        trie.insert(&key, scope, binding);
+        trie.insert(&key, scope, binding).expect("the key compiled when it was entered");
         self.journal.push(Journal::Declared { name: key, scope });
     }
 
@@ -808,7 +815,7 @@ impl ScopeStack {
         if keyed.is_some() || rec.pattern {
             return Ok(keyed);
         }
-        let matches = trie.get_all_matches(name).map_err(ResolveError::Index)?;
+        let matches = trie.get_all_matches(name);
         Ok(matches
             .iter()
             .filter(|m| {
