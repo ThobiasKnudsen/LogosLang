@@ -219,7 +219,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
 /// first‹ [[R16]]). No program reaches a value of it: only the driver reads one, which it ends
 /// as error.logos's `hops`.
 pub(super) fn native(store: &mut Store, core: &Core) -> ErrorIds {
-    let scope = super::scope::mint(store, core.scope, std::ptr::null_mut());
+    let scope = super::scope::mint(store, core.scope, std::ptr::null_mut(), 0, 0);
     let none = super::array::build(store, core.array_, &[]);
     let extent = super::array::STATIC_EXTENT;
     let (rank, assoc, parse) = (meta::prec::APPLY, crate::parse::Assoc::Left, core.derived_parse);

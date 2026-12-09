@@ -2844,6 +2844,27 @@ mod tests {
         );
         // A range runs once, before the first pass.
         assert_eq!(run("a := try alloc 1 of i32 7,\nc := mut i32 0,\nfor i in 0..(free a, i32 3) ( c = c + 1 ),\nc"), (3, 0));
+        // A body with no bracket is a scope as a bracketed one is, and a bracket inside either
+        // runs every pass as the body does.
+        for src in [
+            "a := try alloc 1 of i32 7,\nc := mut bool false,\nwhile c b := move a",
+            "a := try alloc 1 of i32 7,\nfor i in 0..2 b := move a",
+            "a := try alloc 1 of i32 7,\nc := mut bool false,\nwhile (b := move a, c) ()",
+            "a := try alloc 1 of i32 7,\nfor i in 0..2 ( ( b := move a ) )",
+            "a := try alloc 1 of i32 7,\nf := fn () -> i32 ( for i in 0..2 ( b := move a ), 1 )",
+        ] {
+            assert_eq!(parse_err(src), ParseError::MoveOfOuterName, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_runs_once_may_move_an_outer_name() {
+        // An `if` arm runs at most once; a name declared in a loop body is the body's own.
+        assert_eq!(
+            run("a := try alloc 1 of i32 7,\nc := mut bool true,\nif c ( b := move a ),\n1"),
+            (1, 0)
+        );
+        assert_eq!(run("for i in 0..2 ( a := try alloc 1 of i32 7, b := move a ),\n1"), (1, 0));
     }
 
     #[test]

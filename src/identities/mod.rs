@@ -286,7 +286,7 @@ impl Core {
         // Foundations first; everything below references them.
         let type_ = type_mod::register_root(store);
         let scope_ = scope::register(store, type_);
-        let root_scope = scope::mint(store, scope_, std::ptr::null_mut());
+        let root_scope = scope::mint(store, scope_, std::ptr::null_mut(), 0, 0);
         // `binding` and `string` are minted before the first declaration, which needs
         // both; their own definitions are filled in below.
         let binding_ = store.alloc_leaf(type_);

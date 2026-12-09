@@ -114,7 +114,7 @@ pub(super) fn register(
     void_ty: DyadPtr,
     pub_gates: super::gate::Gates,
 ) -> TapeIds {
-    let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut());
+    let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut(), 0, 0);
     // SAFETY: `void_ty` is the type node `Core::build` minted.
     let at_void = unsafe { super::pointer::early_pointer_type(cx, void_ty) };
     let cells = super::hole::build(cx.store, cx.unknown, at_void, std::ptr::null_mut());

@@ -550,7 +550,7 @@ pub(super) fn register_type(
     pub_gates: super::gate::Gates,
 ) {
     let binding_ = cx.binding_;
-    let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut());
+    let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut(), 0, 0);
     let mut fields = Vec::with_capacity(8);
     let mut bindings = Vec::with_capacity(8);
     // SAFETY: `dyad_ty` is the type node `Core::build` minted.

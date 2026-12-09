@@ -591,8 +591,9 @@ impl<'a> Parser<'a> {
     pub(super) fn resolve_fresh(&self, spelling: &str) -> Result<Resolved, ResolveError> {
         let r = self.cx.scopes.resolve_written(self.trie, spelling)?;
         let Some(feed) = &self.cx.feed else { return Ok(r) };
-        let own =
-            |r: &Resolved| self.cx.scopes.position(r.scope).is_some_and(|p| p >= feed.base_depth);
+        // SAFETY: a resolved binding's scope is the scope node from the store that declares it.
+        let at = |r: &Resolved| unsafe { self.cx.scopes.position(r.scope) };
+        let own = |r: &Resolved| at(r).is_some_and(|p| p >= feed.base_depth);
         let name = spelling.trim_start_matches('.');
         let moved = name.len() < spelling.len()
             && self.cx.scopes.declared(self.trie, name).is_ok_and(|r| own(&r));

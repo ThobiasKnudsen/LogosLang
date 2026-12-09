@@ -92,6 +92,7 @@ struct Flags {
     member_fn_depth: Option<usize>,
     next_passes_out: bool,
     next_block: super::bodies::BlockValue,
+    next_fenced: bool,
     narrow_next: Option<(CellKey, DyadPtr)>,
     last_write: super::LastWrite,
     held: DyadPtr,
@@ -561,6 +562,7 @@ impl<'a> Parser<'a> {
                 member_fn_depth: cx.member_fn_depth,
                 next_passes_out: cx.next_passes_out,
                 next_block: cx.next_block,
+                next_fenced: cx.next_fenced,
                 narrow_next: cx.narrow_next,
                 last_write: cx.last_write,
                 held: cx.held,
@@ -626,6 +628,7 @@ impl<'a> Parser<'a> {
         cx.member_fn_depth = f.member_fn_depth;
         cx.next_passes_out = f.next_passes_out;
         cx.next_block = f.next_block;
+        cx.next_fenced = f.next_fenced;
         cx.narrow_next = f.narrow_next;
         cx.last_write = f.last_write;
         cx.held = f.held;
@@ -1293,11 +1296,16 @@ impl<'a> Parser<'a> {
 
     /// The `while` condition begun at `start` and ended at the cursor, which read a `dyad` name:
     /// the name stood for the node it held when the condition was parsed, so the condition is held
-    /// as written and parsed again each time it runs, its value landing in `bool`.
+    /// as written and parsed again each time it runs, its value landing in `bool`. It is held in a
+    /// fenced scope of its own, run each pass (›A call stays a call in a condition, and `while`
+    /// reads as `if`‹ [[R266]]), which its parse at run reopens.
     pub(super) fn hold_condition(&mut self, start: usize) -> Result<DyadPtr, ParseError> {
         let at = self.cx.pos;
         let end = start + self.cx.source[start..at].trim_end().len();
-        let held = self.hold_text(start, end, start, Kept::default(), None, false)?;
+        self.open_fenced_scope();
+        let held = self.hold_text(start, end, start, Kept::default(), None, false);
+        self.cx.scopes.pop();
+        let held = held?;
         self.cx.pos = at;
         let node = held.value(self.types);
         // SAFETY: `held` holds the line `hold_text` just built, which has not run.

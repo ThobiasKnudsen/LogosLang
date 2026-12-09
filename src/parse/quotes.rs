@@ -831,7 +831,8 @@ impl<'a> Parser<'a> {
         let root = *self.cx.scopes.open.first().expect("an import site has an open root scope");
         let mut nested = ScopeStack::new();
         nested.push(root);
-        let section = nested.push_section(self.rt.store, self.types.scope);
+        // SAFETY: the root scope is a scope node from the store.
+        let section = unsafe { nested.open_new(self.rt.store, self.types.scope) };
         self.imports.sections.insert(section);
 
         let dir: PathBuf = canon.parent().map(Into::into).unwrap_or_else(|| PathBuf::from("."));

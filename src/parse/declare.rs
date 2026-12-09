@@ -907,7 +907,7 @@ impl<'a> Parser<'a> {
     /// scope that holds a copy of it fills it: stand-in for #692.
     ///
     /// # Safety
-    /// `binding` must be a binding dyad from the store.
+    /// `binding` must be a binding dyad from the store, and `scope` null or a scope node from it.
     unsafe fn fills_from(&self, binding: DyadPtr, scope: DyadPtr) -> bool {
         if Binding::read(binding).scope != scope {
             return false;
@@ -921,6 +921,7 @@ impl<'a> Parser<'a> {
         !self.trie.bindings_for_key(&key).is_some_and(|copies| {
             self.cx.scopes.open[..depth]
                 .iter()
+                .filter(|s| !s.is_null())
                 .flat_map(|&s| copies.in_scope(s))
                 .any(|&r| Binding::origin_of(r) == origin)
         })

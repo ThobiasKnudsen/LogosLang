@@ -219,7 +219,7 @@ unsafe fn mint(
 ) -> Result<DyadPtr, RunError> {
     let former = types.hashmap.hashmap;
     let made = |store: &mut Store| {
-        let scope = super::scope::mint(store, types.scope, std::ptr::null_mut());
+        let scope = super::scope::mint(store, types.scope, std::ptr::null_mut(), 0, 0);
         let none = array::build(store, types.array_, &[]);
         // The scope is its body too, so a map moves whole by its eight bytes, as a value of a
         // type with a body does: into a name, and into another map. Those bytes are one pointer,
