@@ -1905,6 +1905,55 @@ fn a_relation_node_s_attributes_are_read_from_logos() {
     }
 }
 
+/// `[k]` reads an array of nodes the parse knows however it was reached: after `:attributes` or
+/// through a name holding it (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]). A line read
+/// through a name is reached as itself, so it answers `:start` with no item (›A constructed node
+/// answers `:` from the path it was reached by‹ [[R320]]).
+#[test]
+fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
+    let t = "t := type offset 4 pub i32";
+    let held = "t := type offset 4 pub i32, a := t:start.rhs:attributes";
+    let block = "b := ( k := i32 1, k + 2 ), d := b:start.rhs.dyads";
+    for (src, printed) in [
+        (
+            format!(
+                "{held}, print «{{a[1] == t:start.rhs:attributes[1]}} \
+                 {{t:start.rhs:attributes[0] == t:start.rhs:attributes[1]}} {{a[0] == a[1]}}»"
+            ),
+            "true false false\n",
+        ),
+        (format!("{held}, print «{{a[1].byte}} {{t:start.rhs:attributes[1].byte}}»"), "4 4\n"),
+        (format!("{t}, print «{{(t:start.rhs:attributes)[1].byte}}»"), "4\n"),
+        (
+            format!("{held}, f := fn () -> u64 ( a[1].byte ), f.compile(), print «{{f()}}»"),
+            "4\n",
+        ),
+        (
+            format!("{t}, f := fn () -> u64 ( t:start.rhs:attributes[1].byte ), f.compile(), print «{{f()}}»"),
+            "4\n",
+        ),
+        (format!("{block}, print «{{d[1].lhs:name}} {{d[1]:start}} {{b:start.rhs.dyads[1]:start}}»"), "k 0 3\n"),
+        (
+            format!("{block}, f := fn () -> void ( print «{{d[1]:start}} {{b:start.rhs.dyads[1]:start}}» ), f.compile(), f()"),
+            "0 3\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    let unfit = "does not fit the node's type";
+    for (src, message) in [
+        (format!("{t}, print «{{t:start.rhs:attributes[5]}}»"), unfit),
+        (format!("{held}, print «{{a[2]}}»"), unfit),
+        // An index known only at run: every read of such an array folds at parse.
+        (format!("{held}, k := u64 0, print «{{a[k]}}»"), unfit),
+        (format!("{held}, print «{{a[0].byte}}»"), "no field `byte`"),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+}
+
 /// A parse that takes a type to its right by `tape[1].gives == type` takes a marked type as the type
 /// it marks (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding
 /// holds none‹ [[R381]]): `wrap (mut i32)` holds an `i32` its value can write. The bracket reaches
