@@ -7617,6 +7617,50 @@ fn an_else_if_chain_selects_the_matching_arm() {
 }
 
 #[test]
+fn a_fault_return_or_value_deep_in_an_else_if_chain_frees_alike_on_both_tiers() {
+    let bag = "bag := type ( n := pub mut i32 ?, \
+               free := static pub fn () -> void ( print «freed {n}» ) ), \
+               g := fn () -> void ( abort «x» ), \
+               c := fn (k := i32 ?) -> bool ( if k == 3 ( abort «c» ), false ), ";
+    let run = |src: String| {
+        let out = logos().arg(&src).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let f = "f := fn (k := i32 ?) -> i32 ( a := bag(1), b := bag(2), \
+             if k == 0 ( free a, print «zero» ) else if k == 1 ( free b, g() ) \
+             else if k == 2 ( g() ) else if c(k) ( free a ) \
+             else if k == 4 ( free b, return 5 ) else if k == 5 ( free a, 6 ) \
+             else ( print «other» ), k ), ";
+    for (k, code, stdout) in [
+        (0, 0, "freed 1\nzero\nfreed 2\n0\n"),
+        (1, 1, "freed 2\nfreed 1\n"),
+        (2, 1, "freed 2\nfreed 1\n"),
+        (3, 1, "freed 2\nfreed 1\n"),
+        (4, 0, "freed 2\nfreed 1\n5\n"),
+        (5, 0, "freed 1\nfreed 2\n6\n"),
+        (6, 0, "other\nfreed 1\nfreed 2\n6\n"),
+    ] {
+        for compile in ["", "f.compile(), "] {
+            let got = run(format!("{bag}{f}{compile}f({k})"));
+            assert_eq!(got, (Some(code), stdout.to_string()), "{compile}f({k})");
+        }
+    }
+    let names: String = (0..16).map(|i| format!("a{i} := bag({i}), ")).collect();
+    let arm = |i| if i == 12 { "g()".to_string() } else { format!("free a{i}") };
+    let arms: String = (0..16).map(|i| format!("if k == {i} ( {} ) else ", arm(i))).collect();
+    let deep = format!("f := fn (k := i32 ?) -> i32 ( {names}{arms}( print «none» ), k ), ");
+    for (k, code) in [(12, 1), (20, 0)] {
+        let interpreted = run(format!("{bag}{deep}f({k})"));
+        assert_eq!(interpreted.0, Some(code), "f({k}): {}", interpreted.1);
+        for i in 0..16 {
+            let freed = interpreted.1.lines().filter(|l| *l == format!("freed {i}")).count();
+            assert_eq!(freed, 1, "f({k}) frees a{i} once: {}", interpreted.1);
+        }
+        assert_eq!(run(format!("{bag}{deep}f.compile(), f({k})")), interpreted, "f({k})");
+    }
+}
+
+#[test]
 fn the_repl_binds_a_name_to_a_type() {
     let (echoes, stderr) =
         repl("t := type i32\nx := t 7\nprint «{t(9)}»\nf := fn (v := t ?) -> t ( v + v )\nprint «{t}»\nf(x)\n");

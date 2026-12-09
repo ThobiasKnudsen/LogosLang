@@ -127,6 +127,108 @@ enum Unwind<'a> {
     Line { id: usize, count: usize },
 }
 
+impl<'a> Unwind<'a> {
+    /// The entry as a fault leaves it: a scope failed at its line.
+    fn at_fault(self) -> Unwind<'a> {
+        match self {
+            Unwind::Scope { items, line, .. } => Unwind::Scope { items, line, failed: true },
+            other => other,
+        }
+    }
+}
+
+/// What a `return` or a fault lowered now leaves through, outermost first. Each state of it that
+/// a fault leaves is numbered once, by the number of what lies outside its innermost entry and
+/// that entry, so a step that can fault finds its exit without reading all that is open
+/// (›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]).
+#[derive(Default)]
+struct Open<'a> {
+    entries: Vec<Unwind<'a>>,
+    /// The number of `entries[..=j]` as a fault leaves it, for each `j` below its length.
+    states: Vec<usize>,
+    /// Each state's number by the number of what lies outside its innermost entry and that
+    /// entry as a fault leaves it; 0 is nothing open.
+    numbers: HashMap<(usize, Unwind<'a>), usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many open entries finding a fault exit read on this thread.
+    pub(crate) static EXIT_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What was open from `at` on, with its states' numbers, for [`Open::restore`].
+struct Kept<'a> {
+    at: usize,
+    entries: Vec<Unwind<'a>>,
+    states: Vec<usize>,
+}
+
+impl<'a> std::ops::Deref for Open<'a> {
+    type Target = [Unwind<'a>];
+    fn deref(&self) -> &[Unwind<'a>] {
+        &self.entries
+    }
+}
+
+impl<'a> Open<'a> {
+    fn push(&mut self, entry: Unwind<'a>) {
+        self.entries.push(entry);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.entries.truncate(len);
+        self.states.truncate(len);
+    }
+
+    fn split_off(&mut self, at: usize) -> Vec<Unwind<'a>> {
+        self.states.truncate(at);
+        self.entries.split_off(at)
+    }
+
+    fn set(&mut self, at: usize, entry: Unwind<'a>) {
+        if entry.at_fault() != self.entries[at].at_fault() {
+            self.states.truncate(at);
+        }
+        self.entries[at] = entry;
+    }
+
+    /// Every scope from `at` on failed at its line, which leaves each state's number as it was.
+    fn fail_from(&mut self, at: usize) {
+        for entry in &mut self.entries[at..] {
+            *entry = entry.at_fault();
+        }
+    }
+
+    /// The number of what is open, as a fault leaves it.
+    fn state(&mut self) -> usize {
+        for at in self.states.len()..self.entries.len() {
+            #[cfg(test)]
+            EXIT_ENTRIES_READ.with(|n| n.set(n.get() + 1));
+            let outside = at.checked_sub(1).map_or(0, |o| self.states[o]);
+            let next = self.numbers.len() + 1;
+            let key = (outside, self.entries[at].at_fault());
+            self.states.push(*self.numbers.entry(key).or_insert(next));
+        }
+        self.states.last().copied().unwrap_or(0)
+    }
+
+    fn keep(&self, at: usize) -> Kept<'a> {
+        let states = self.states.get(at..).unwrap_or_default().to_vec();
+        Kept { at, entries: self.entries[at..].to_vec(), states }
+    }
+
+    /// What was open from `kept.at` on is open again, as it was when kept. What lies below
+    /// `kept.at` must be as it was when kept, since the kept numbers count it.
+    fn restore(&mut self, kept: Kept<'a>) {
+        self.truncate(kept.at);
+        self.entries.extend(kept.entries);
+        if self.states.len() == kept.at {
+            self.states.extend(kept.states);
+        }
+    }
+}
+
 /// The lowering context: a Cranelift function under construction, the rule
 /// table, and the host pointer type. The builder is not exposed; rules use the
 /// typed helpers below.
@@ -161,10 +263,9 @@ pub struct Lowerer<'a, 'f> {
     ctx: Value,
     /// The run's fault count as this code last read it, at entry or at the fault it is leaving.
     faults_seen: Value,
-    /// What a `return` or a fault lowered now leaves through, outermost first.
-    unwind: Vec<Unwind<'a>>,
-    /// The fault exit made for each state of what is open, every scope failed at its line.
-    exits: HashMap<Vec<Unwind<'a>>, Block>,
+    unwind: Open<'a>,
+    /// The fault exit made for each state of what is open, by its number.
+    exits: HashMap<usize, Block>,
     /// The `held` slot of each scope being lowered, innermost last: the nodes whose values a
     /// line holds to its end.
     plans: Vec<&'a [DyadPtr]>,
@@ -234,16 +335,16 @@ impl<'a> Lowerer<'a, '_> {
         if self.builder.func.dfg.value_type(value) != types::I64 {
             return Err(CompileError::NotLowerable(node));
         }
-        let line = self.unwind.iter_mut().rev().find_map(|u| match u {
-            Unwind::Line { id, count } => Some((*id, count)),
+        let line = self.unwind.iter().enumerate().rev().find_map(|(at, u)| match *u {
+            Unwind::Line { id, .. } => Some((at, id)),
             _ => None,
         });
-        let Some((id, count)) = line else {
+        let Some((at, id)) = line else {
             return Err(CompileError::Internal("a planned value is made outside every line"));
         };
         self.builder.def_var(var, value);
         self.lines[id].push(node);
-        *count = self.lines[id].len();
+        self.unwind.set(at, Unwind::Line { id, count: self.lines[id].len() });
         Ok(())
     }
 
@@ -486,7 +587,7 @@ impl<'a> Lowerer<'a, '_> {
             if flow::is_prose(self.types, expr) {
                 continue;
             }
-            self.unwind[at] = open(line);
+            self.unwind.set(at, open(line));
             lowered = true;
             let flow = flow::of(self.types, expr);
             if flow.gives {
@@ -504,7 +605,7 @@ impl<'a> Lowerer<'a, '_> {
             self.unwind.truncate(at);
             Ok(())
         } else {
-            self.unwind[at] = open(lines.len());
+            self.unwind.set(at, open(lines.len()));
             self.end_to(at)
         };
         self.plans.pop();
@@ -569,16 +670,16 @@ impl<'a> Lowerer<'a, '_> {
             Some(_) => {}
         }
         let (at, done) = (target.at, target.done);
-        let open = self.unwind.clone();
+        let open = self.unwind.keep(at);
         // Each scope the value passes out of ends after the line that gave it, which completed.
-        for u in &mut self.unwind[at..] {
-            if let Unwind::Scope { line, .. } = u {
-                *line += 1;
+        for j in at..self.unwind.len() {
+            if let Unwind::Scope { items, line, failed } = self.unwind[j] {
+                self.unwind.set(j, Unwind::Scope { items, line: line + 1, failed });
             }
         }
         // SAFETY: what is open was opened by the lowering of scopes, arms, calls and lines.
         let left = unsafe { self.end_to(at) };
-        self.unwind = open;
+        self.unwind.restore(open);
         left?;
         self.builder.ins().jump(done, &[value.into()]);
         let after = self.builder.create_block();
@@ -688,16 +789,8 @@ impl<'a> Lowerer<'a, '_> {
         let faults_at = std::mem::offset_of!(crate::run::Context, faults) as i64;
         let now = self.load_at(types::I64, self.ctx, faults_at);
         let faulted = self.builder.ins().icmp(IntCC::NotEqual, now, self.faults_seen);
-        let open = self
-            .unwind
-            .iter()
-            .map(|&u| match u {
-                Unwind::Scope { items, line, .. } => Unwind::Scope { items, line, failed: true },
-                held_or_ends => held_or_ends,
-            })
-            .collect();
         let on = self.builder.create_block();
-        self.fault_exit(open, &|b, exit| {
+        self.fault_exit(&|b, exit| {
             b.ins().brif(faulted, exit, &[], on, &[]);
         })?;
         self.builder.seal_block(on);
@@ -705,42 +798,44 @@ impl<'a> Lowerer<'a, '_> {
         Ok(())
     }
 
-    /// Ends the block with `branch` into the fault exit of `open`, made and filled the first
-    /// time: one exit per state of what is open, shared by every step that faults there and by
-    /// the exits inside it, so each thing open is ended once on the way out, not once per step.
-    /// The exit ends the innermost thing open through [`Self::end_to`], a fault there going
-    /// straight to the exit of what lies outside it, then goes on to that exit; the exit with
-    /// nothing open returns.
+    /// Ends the block with `branch` into the fault exit of what is open, made and filled the
+    /// first time: one exit per state of what is open, every scope failed at its line, shared by
+    /// every step that faults there and by the exits inside it, so each thing open is ended once
+    /// on the way out, not once per step. The exit ends the innermost thing open through
+    /// [`Self::end_to`], a fault there going straight to the exit of what lies outside it, then
+    /// goes on to that exit; the exit with nothing open returns.
     fn fault_exit(
         &mut self,
-        open: Vec<Unwind<'a>>,
         branch: &dyn Fn(&mut FunctionBuilder, Block),
     ) -> Result<(), CompileError> {
-        if let Some(&exit) = self.exits.get(&open) {
+        let state = self.unwind.state();
+        if let Some(&exit) = self.exits.get(&state) {
             branch(self.builder, exit);
             return Ok(());
         }
         let exit = self.builder.create_block();
-        self.exits.insert(open.clone(), exit);
+        self.exits.insert(state, exit);
         branch(self.builder, exit);
         self.builder.switch_to_block(exit);
-        if open.is_empty() {
+        if self.unwind.is_empty() {
             let zero = self.builder.ins().iconst(types::I64, 0);
             self.builder.ins().return_(&[zero]);
             return Ok(());
         }
         let faults_at = std::mem::offset_of!(crate::run::Context, faults) as i64;
         let now = self.load_at(types::I64, self.ctx, faults_at);
-        let outer = (std::mem::replace(&mut self.unwind, open), self.faults_seen);
-        self.faults_seen = now;
+        let seen = std::mem::replace(&mut self.faults_seen, now);
+        let innermost = self.innermost(0);
+        let open = self.unwind.keep(innermost);
+        self.unwind.fail_from(innermost);
         // SAFETY: what is open was opened by the lowering of exit items and held places.
-        let left = unsafe { self.end_to(self.innermost(0)) }.and_then(|()| {
-            let outside = self.unwind.clone();
-            self.fault_exit(outside, &|b, exit| {
+        let left = unsafe { self.end_to(innermost) }.and_then(|()| {
+            self.fault_exit(&|b, exit| {
                 b.ins().jump(exit, &[]);
             })
         });
-        (self.unwind, self.faults_seen) = outer;
+        self.unwind.restore(open);
+        self.faults_seen = seen;
         left
     }
 
@@ -1233,7 +1328,9 @@ impl<'a> Lowerer<'a, '_> {
         ends: &'a [DyadPtr],
     ) -> Result<Value, CompileError> {
         let at = self.unwind.len();
-        self.unwind.push(Unwind::Ends(ends));
+        if !ends.is_empty() {
+            self.unwind.push(Unwind::Ends(ends));
+        }
         let c = self.lower(cond)?;
         self.unwind.truncate(at);
         Ok(c)
@@ -1246,7 +1343,9 @@ impl<'a> Lowerer<'a, '_> {
     /// `arm` must be null or a valid dyad from the store, `ends` held places.
     unsafe fn lower_arm(&mut self, arm: DyadPtr, ends: &'a [DyadPtr]) -> Result<(), CompileError> {
         let at = self.unwind.len();
-        self.unwind.push(Unwind::Ends(ends));
+        if !ends.is_empty() {
+            self.unwind.push(Unwind::Ends(ends));
+        }
         self.lower_given(arm)?;
         self.end_to(at)
     }
@@ -1432,9 +1531,9 @@ impl<'a> Lowerer<'a, '_> {
             crate::identities::drop_model::lower_end_held(self, place)?;
         }
         // The lowering after the jump still stands inside everything the `return` left.
-        let open = self.unwind.clone();
+        let open = self.unwind.keep(0);
         let left = self.end_to(0);
-        self.unwind = open;
+        self.unwind.restore(open);
         left?;
         let ret64 = match (self.ret_dest, self.ret) {
             (Some((dest, width)), _) => {
@@ -1936,7 +2035,7 @@ unsafe fn build_pass(
                 ret_dest,
                 ctx: run_ctx,
                 faults_seen,
-                unwind: Vec::new(),
+                unwind: Open::default(),
                 exits: HashMap::new(),
                 plans: Vec::new(),
                 planned: HashMap::new(),
@@ -1960,7 +2059,6 @@ unsafe fn build_pass(
         builder.seal_all_blocks();
         builder.finalize();
     }
-
     if !finish {
         // SAFETY: nothing was defined in this module, so no code points into it.
         unsafe { module.free_memory() };

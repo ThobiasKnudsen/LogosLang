@@ -3404,6 +3404,49 @@ fn a_lookup_walks_a_bounded_number_of_scopes() {
     });
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// a call in any arm of a compiled `else if` chain finds its fault exit by reading what was
+/// opened since the last call, not all the arms open around it, whether those arms free
+/// nothing or each frees a name.
+#[test]
+fn a_call_deep_in_a_compiled_else_if_chain_finds_its_fault_exit_in_bounded_work() {
+    fn chain(n: usize, arm: impl Fn(usize) -> String) -> String {
+        (0..n).map(|i| format!("if k == {i} ( {} ) else ", arm(i))).collect()
+    }
+    fn calls(n: usize) -> String {
+        format!("f := fn (k := i32 ?) -> i32 ( {}( 0 ) )", chain(n, |_| "h(k)".into()))
+    }
+    fn ends(n: usize) -> String {
+        let names: String = (0..n).map(|i| format!("a{i} := bag({i}), ")).collect();
+        let arms = chain(n, |i| format!("free a{i}, v(k)"));
+        format!("f := fn (k := i32 ?) -> i32 ( {names}{arms}( v(k) ), k + 1 )")
+    }
+    on_work_stack(|| {
+        let reads_per_arm = |program: fn(usize) -> String, n: usize| {
+            let src = format!(
+                "h := fn (k := i32 ?) -> i32 ( k + 1 ), v := fn (k := i32 ?) -> void ( x := k ), \
+                 bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( n = 0 ) ), \
+                 {}, f.compile(), f(1)",
+                program(n)
+            );
+            let read = || crate::compile::EXIT_ENTRIES_READ.with(|r| r.get());
+            let before = read();
+            assert_eq!(run_in_pass(&src), 2, "{n} arms");
+            (read() - before) / n
+        };
+        // The `ends` chain stays short: parsing it takes time worse than quadratic in its arms.
+        for (shape, program, short, long) in
+            [("calls", calls as fn(_) -> _, 50, 400), ("ends", ends, 20, 60)]
+        {
+            let (at_short, at_long) = (reads_per_arm(program, short), reads_per_arm(program, long));
+            assert!(
+                at_long <= at_short + 2,
+                "{shape}: {at_short} reads per arm at {short} arms, {at_long} at {long}"
+            );
+        }
+    });
+}
+
 #[test]
 fn the_unknown_is_one_value_a_type_or_dyad_place_holds() {
     assert_eq!(run_script("a := mut type ?, a = ?, a == ?"), 1);
