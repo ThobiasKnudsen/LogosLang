@@ -725,7 +725,9 @@ impl ScopeStack {
         } else {
             std::ptr::null_mut()
         };
-        for &inside in self.open[from + 1..].iter().filter(|s| !s.is_null()) {
+        // A hole notes reads as a scope does, unchecked on this hot walk: nothing is declared
+        // into it, so nothing asks, and its pop drops them.
+        for &inside in &self.open[from + 1..] {
             let reads = self.read_outward.entry(inside).or_default();
             match reads.get_mut(spelling) {
                 Some(read) => {
