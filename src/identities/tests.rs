@@ -6514,3 +6514,26 @@ fn a_start_file_s_type_parse_takes_offset_at_a_byte_its_line_holds_when_it_runs(
     let stop = "held line:13:25: error: this is not an assignable place";
     assert!(refused.contains(stop), "{refused}");
 }
+
+/// ›An `if` body needs no brackets‹ [[R265]]; ›A call stays a call in a condition, and `while`
+/// reads as `if`‹ [[R266]].
+#[test]
+fn a_bare_arm_refused_at_its_first_word_gives_the_refusal_its_bracket_gives() {
+    let raises = "error.empty := «e», f := fn (x := mut i32 ?) -> i32! ( ";
+    let leaves = "box := type ( ptr := pub mut own @ mut i32 ?, \
+        free := static pub fn () -> void ( free ptr ), \
+        take := pub static fn (c := bool ?) -> i32 ( x := move ptr@, ";
+    let arms = [
+        (raises, "if x == 0 ", "error.nope «a»", ", x ), 0"),
+        (raises, "if x == 0 ( 1 ) else ", "error.nope «a»", " ), 0"),
+        (raises, "while x == 0 ", "error.nope «a»", ", x ), 0"),
+        (raises, "if true ", "error.nope «a»", ", x ), 0"),
+        (leaves, "if c ", "return x", ", ptr = (alloc 1 of mut i32 0).value, x ) ), 0"),
+    ];
+    for (head, control, arm, tail) in arms {
+        let bare = script_parse_err(&format!("{head}{control}{arm}{tail}"));
+        let bracketed = script_parse_err(&format!("{head}{control}( {arm} ){tail}"));
+        assert_ne!(bare, ParseError::Empty, "{control}{arm}");
+        assert_eq!(bare, bracketed, "{control}{arm}");
+    }
+}

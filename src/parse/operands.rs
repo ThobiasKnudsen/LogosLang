@@ -1026,7 +1026,7 @@ impl<'a> Parser<'a> {
             // binding the resolver found.
             let value = unsafe { self.run_early(depth, from, node, &plan)? };
             if what == Standing::Runs {
-                self.note_made(value);
+                self.note_made(value).map_err(|e| self.fail_at(cell.start, e))?;
             }
             tape.stand_as_ran(self.types, handle, value);
             // A cell that has not had its turn keeps it where what it now stands for wakes, as a
