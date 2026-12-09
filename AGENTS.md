@@ -48,5 +48,6 @@ Never tag speculatively "to see if CI passes". There is no undo.
 
 # Branches in this repo
 - `dev` is the working branch and the base of every issue branch; `main` is protected and takes a PR (Release rules, step 5).
+- An issue branch reaches `dev` through a pull request too, reviewed before it merges (›A pull request is checked before it merges …‹ [[R396]]): its worker opens it with `shoal pr open` before marking ready. Reason: four workers marked ready with no PR on 9 December 2026, since this section gave a PR only to `main`.
 - `git branch -r | grep -v 'origin/dev$\|origin/main$'` must list only branches with unmerged work.
 - Work is tracked in GitHub issues. What the orchestrator made until 16 November 2026 (its questions, answers, PWS graph and solve drafts) is under the tag `orchestrator-archive`: `git show orchestrator-archive:.agents/orchestrator/README.md`. Reason (Thobias, 16 November 2026): "Archive it, work from issues".
