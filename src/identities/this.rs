@@ -461,7 +461,10 @@ pub(crate) unsafe fn field_path(
 /// field cannot hold is refused here. A line's side, which nothing lands at run, refuses such a
 /// node, but a `dyad` side and a `:=` line's right side. Elsewhere a number or pointer field
 /// takes the value the right side yields, molded to the field's type, a node-valued field the
-/// node it yields, and any other field the node placing makes of it.
+/// node it yields, a field that holds a node the right side landed in its type, as a field of a
+/// type known in the pass takes it (›A type known only when the program runs still works; what
+/// needs it is parsed when its line runs‹ [[R377]]), and any other field the node placing makes
+/// of it.
 ///
 /// # Safety
 /// `read` must be a node `is_field_read` accepts; `value` a reduced dyad.
@@ -508,6 +511,12 @@ pub(crate) unsafe fn build_write(
             if given_at_run(types, value) {
                 return Err(ParseError::LineSideUnchecked);
             }
+            let value = super::land(store, types, value, ty)?;
+            return write(store, value);
+        }
+    } else if !fill {
+        let ty = super::read::output_type(types, read);
+        if holds_node(types, ty) {
             let value = super::land(store, types, value, ty)?;
             return write(store, value);
         }

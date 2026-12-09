@@ -25713,6 +25713,93 @@ fn a_dyad_place_takes_a_copy_of_a_line_of_the_tape() {
     ]);
 }
 
+/// A field of a type known only when the program runs, one a body declares, takes what `=` writes
+/// as a field of a type known in the pass takes it (›A type known only when the program runs still
+/// works; what needs it is parsed when its line runs‹ [[R377]]): a line of the tape or a node a
+/// path reached lands in a `dyad ?` field as a copy (›Reading a path runs nothing‹ [[R273]]), and a
+/// type or text lands in its own field; so does what a type's own function writes into its field.
+/// Such a function stays interpreted, so on one tier.
+#[test]
+fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the_pass() {
+    let mk = |body: &str| {
+        let parse = format!("{body}, tape.is_constructed[0] = true, tape.remove(1)");
+        format!("{}, x := mk ( a := pub i32 ?, b := pub u8 ? ), 0", word("mk", &parse))
+    };
+    assert_runs(&[(
+        mk("r := type ( v := pub mut dyad ? ), w := mut r (?), w.v = tape[1].dyads[0], \
+            tape[1].dyads[0].rhs = i64 ?, print «{w.v.rhs.type} {tape[1].dyads[0].rhs.type}»"),
+        "i32 i64\n0\n",
+    )]);
+    let x = "x := i32 2, c := x + 4";
+    for (field, arg, body, want) in [
+        ("v := pub mut dyad ?", "?", "w.v = c:start.rhs, print «{w.v.rhs}»", "4"),
+        (
+            "v := pub mut dyad ?",
+            "?",
+            "w.v = x:start, print «{w.v.rhs} {w.v.type == x:start.type}»",
+            "2 true",
+        ),
+        ("v := pub mut dyad ?", "?", "w.v = i32, print «{w.v}»", "i32"),
+        ("t := pub mut type ?", "?", "w.t = u8, print «{w.t}»", "u8"),
+        ("s := pub mut string ?", "«a»", "w.s = «hi», print «{w.s}»", "hi"),
+    ] {
+        let r = format!("r := type ( {field} ), w := mut r ({arg}), {body}");
+        assert_runs(&[
+            (format!("{x}, {r}"), &format!("{want}\n")),
+            (
+                format!("{x}, f := fn () -> i32 ( {r}, 0 ), print «{{f()}}»"),
+                &format!("{want}\n0\n"),
+            ),
+        ]);
+    }
+    let own = |field: &str, arg: &str, write: &str, read: &str| {
+        format!(
+            "{x}, t := type ( {field}, set := static pub fn () -> i32 ( {write}, 0 ) ), \
+             w := mut t ({arg}), free (w.set()), print «{{{read}}}»"
+        )
+    };
+    assert_runs(&[
+        (own("k := pub mut type ?", "i32", "k = u8", "w.k"), "u8\n"),
+        (own("v := pub mut dyad ?", "x:start", "v = c:start.rhs", "w.v.rhs"), "4\n"),
+    ]);
+}
+
+/// What a field of a type known in the pass refuses, a field of a type known only when the
+/// program runs refuses when its line runs: a value that is no node in a `dyad ?` field, which
+/// takes only a node yet (›A `dyad ?` place is transparent: a placeholder for a new node of any
+/// type‹ [[R293]]), a number in a `type ?` field and a number in a `string ?` field.
+#[test]
+fn a_field_of_a_type_known_only_at_run_refuses_what_one_known_in_the_pass_refuses() {
+    let x = "x := i32 2";
+    let node_only = "a field, a cell and a `mut` parameter take only a node yet";
+    for (field, arg, body, want) in [
+        ("v := pub mut dyad ?", "?", "w.v = x + 4", node_only),
+        ("v := pub mut dyad ?", "?", "n := dyad (x), w.v = n", node_only),
+        (
+            "t := pub mut type ?",
+            "?",
+            "w.t = x + 4",
+            "the declared or assigned type must be a type value",
+        ),
+        ("s := pub mut string ?", "«a»", "w.s = x + 4", "these types do not match"),
+    ] {
+        let r = format!("r := type ( {field} ), w := mut r ({arg}), {body}");
+        let held = format!("{x}, f := fn () -> i32 ( {r}, 0 ), print «{{f()}}»");
+        for (src, also) in
+            [(format!("{x}, {r}"), want), (held, "is parsed then, and here it failed")]
+        {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(want) && stderr.contains(also), "{src}: stderr: {stderr}");
+        }
+    }
+    assert_refused(&[(
+        "x := i32 2, t := type ( v := pub mut dyad ?, set := static pub fn () -> i32 ( v = x + 4, \
+         0 ) ), w := mut t (x:start), free (w.set())",
+        node_only,
+    )]);
+}
+
 /// Every door into a `dyad ?` place takes a node a path reached as a copy of it, and nothing runs:
 /// a `static` function's argument, a `-> dyad` result and an `if` arm written with `=` as much as
 /// `=` and a plain argument; a reached name is copied as `dyad (x)` copies it, holding its value
