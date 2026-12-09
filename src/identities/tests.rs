@@ -6807,6 +6807,31 @@ fn a_symbol_declared_in_a_bracket_keeps_the_pairs_it_cannot_cut() {
     assert_eq!(on_work_stack(move || run_in_pass(&src)), 1);
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// rank written as a line runs, interpreted or compiled, tells the reader which spelling moved, so
+/// a nest below it is still walked once. Each depth on a thread of its own.
+#[test]
+fn a_rank_written_as_a_line_runs_keeps_the_pairs_it_cannot_cut() {
+    let nest = |n: usize| format!("{}i32 1{}", "( ".repeat(n), " )".repeat(n));
+    // The inner bracket's opener and closer.
+    let tokens = 2;
+    let rows = [
+        "",
+        "q := i32 2, q:lex_rank = 1, ",
+        "f := fn () -> i32 ( q := i32 2, q:lex_rank = 1, q ), f.compile(), y := f(), ",
+    ];
+    for above in rows {
+        let [shallow, deep] = [50, 400].map(|n| {
+            let src = format!("{above}x := {}, x", nest(n));
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                crate::parse::PAIRING_STEPS.with(|n| n.get())
+            })
+        });
+        assert!(deep - shallow <= tokens * (400 - 50), "{above:?}: {shallow} then {deep} steps");
+    }
+}
+
 /// The pairs kept for a text are that text's own: code a `macro` places is read in its own text,
 /// so its brackets never take the closer of a bracket of the program that starts at the same byte.
 /// The outer name's length moves the outer bracket over the bytes of the placed ones.

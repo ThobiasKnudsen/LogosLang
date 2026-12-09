@@ -116,6 +116,8 @@ pub struct Core {
     pub direction: DyadPtr,
     pub void_: DyadPtr,
     pub assign: DyadPtr,
+    /// `[lhs, rhs, op]`: `=` over `x:lex_rank`, setting the rank on `x`.
+    pub rank_write: DyadPtr,
     /// The scalar numeric conversion `T(value)`; it has no spelling of its own.
     pub convert: DyadPtr,
     /// The written conversion of a float into an integer type, read as the `T!` it gives.
@@ -371,7 +373,7 @@ impl Core {
             dyad::set_head(scope_, record);
             meta::install_hands_on(scope_, &[], &["exprs"]);
         }
-        let assign = assign::register(&mut cx);
+        let (assign, rank_write) = assign::register(&mut cx);
         // No spelling: the parser builds conversions from the `T(value)` call surface.
         let (convert, convert_leaf) = convert::register(&mut cx, &callables);
         op_leaves.convert_ = convert_leaf;
@@ -589,6 +591,7 @@ impl Core {
             direction,
             void_: void,
             assign,
+            rank_write,
             convert,
             checked_convert,
             checked_convert_leaf,

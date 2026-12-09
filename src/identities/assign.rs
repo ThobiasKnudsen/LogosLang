@@ -22,8 +22,9 @@ use crate::parse::{Assoc, ParseError};
 use crate::run::{RunError, Runtime};
 use crate::store::Store;
 
-/// The run natives are the per-width store leaves ([`crate::identities::ops`]).
-pub(super) fn register(cx: &mut Cx) -> DyadPtr {
+/// `=`, whose run natives are the per-width store leaves ([`crate::identities::ops`]), and the
+/// node `=` builds over `x:lex_rank`, `[lhs, rhs, op]`, run by [`run_rank_write`].
+pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
     let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
@@ -36,7 +37,16 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
     cx.metas.insert(id, construct);
     cx.lower.insert(id, lower);
     cx.choosers.insert(id, choose);
-    id
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        Assoc::Left,
+        &["lhs", "rhs", "op"],
+    );
+    let rank_write = cx.store.alloc_head(cx.type_, record);
+    cx.lower.insert(rank_write, lower_rank_write);
+    (id, rank_write)
 }
 
 /// What `=`'s mint over the field type `key`, the type of the place it writes, gives back,
@@ -275,14 +285,13 @@ pub(super) fn build_store(
     // SAFETY: `through` hands back its argument, the dyad a binding names, or the storage.
     let lhs_ty = unsafe { dyad::ty(lhs_d) };
     // SAFETY: `lhs_d` is a reduced dyad from the store.
-    let place = unsafe { place_of(types, lhs_d) };
-    // SAFETY: as above.
-    let ranks = unsafe { is_lex_rank_field(types, lhs_d) };
-    if ranks {
-        // The rank lands when the line runs, moving cuts with nothing told.
-        crate::regex_trie::ranks_written();
+    if unsafe { is_lex_rank_field(types, lhs_d) } {
+        // SAFETY: as above.
+        return unsafe { build_rank_write(store, types, lhs_d, rhs) };
     }
-    if place.is_none() && !ranks {
+    // SAFETY: as above.
+    let place = unsafe { place_of(types, lhs_d) };
+    if place.is_none() {
         return Err(if lhs_ty == types.rational {
             // SAFETY: as above; a node of `rational_number` holds its fraction's bytes.
             let spelled = unsafe { super::rational::spell(lhs_d) };
@@ -375,6 +384,70 @@ pub(super) fn build_store(
     // SAFETY: `op` is `=`, an operand record of two roles; `place_type` is the type node `carry`
     // was read from.
     unsafe { mint::node(store, types, op, &[place_type], &[written, rhs]) }
+}
+
+/// `x:lex_rank = rhs`, `rhs` landed in the rank's type: a node whose run sets the rank on `x`
+/// as every rank is set ([`Binding::set_lex_rank`]), which tells the reader which spelling moved.
+///
+/// # Safety
+/// `lhs` must be an `x:lex_rank` read and `rhs` a reduced dyad, both from the store.
+///
+/// [`Binding::set_lex_rank`]: crate::binding::Binding::set_lex_rank
+unsafe fn build_rank_write(
+    store: &mut Store,
+    types: &Core,
+    lhs: DyadPtr,
+    rhs: DyadPtr,
+) -> Result<DyadPtr, ParseError> {
+    if types.binding_read_of(lhs).is_none() {
+        return Err(ParseError::BadAssignTarget);
+    }
+    let rhs = super::land(store, types, rhs, super::read::output_type(types, lhs))?;
+    Ok(store.alloc_words(types.rank_write, &[lhs, rhs, types.ops.rank_write]))
+}
+
+/// The run of the node [`build_rank_write`] built.
+pub(super) fn run_rank_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is what `build_rank_write` built: its right side runs to an `f64`.
+    unsafe {
+        let (lhs, rhs) = operands(node);
+        let rank = rt.run(rhs)?;
+        set_rank(rt.types(), lhs, rank)
+    }
+}
+
+/// Sets the rank `rank`, an `f64`'s bits, on the name the `x:lex_rank` read `lhs` reads.
+///
+/// # Safety
+/// `lhs` must be the left side of a node [`build_rank_write`] built.
+unsafe fn set_rank(types: &Core, lhs: DyadPtr, rank: i64) -> Result<i64, RunError> {
+    let named =
+        types.binding_read_of(lhs).ok_or(RunError::Parse(Box::new(ParseError::BadAssignTarget)))?;
+    crate::binding::Binding::set_lex_rank(named, f64::from_bits(rank as u64));
+    Ok(0)
+}
+
+fn lower_rank_write(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as `run_rank_write`.
+    unsafe {
+        let (lhs, rhs) = operands(node);
+        let rank = lw.lower(rhs)?;
+        let rank = lw.container(rhs, rank);
+        let lhs = lw.node_addr(lhs);
+        lw.call_seed(compiled_rank_write as *const () as usize, &[lhs, rank])
+    }
+}
+
+/// # Safety
+/// Called only by compiled code, with its context, `lhs` the left side of a node
+/// [`build_rank_write`] built and `rank` an `f64`'s bits.
+unsafe extern "C" fn compiled_rank_write(
+    ctx: *mut crate::run::Context,
+    lhs: i64,
+    rank: i64,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    crate::run::interpret_step(ctx, |rt| unsafe { set_rank(rt.types(), lhs as usize as _, rank) })
 }
 
 /// What `value` hands a place of `carry`: the word it runs to, or the address of its bytes.

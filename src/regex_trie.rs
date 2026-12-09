@@ -99,7 +99,7 @@ struct Cuts {
     changed: [u64; 256],
     /// The bytes a spelling ranked off its default may start with.
     ranked: Bytes,
-    /// A rank was written with nothing told which spelling's.
+    /// A cut met a spelling ranked off its default that no write marked ([`ranked_met`]).
     blind: bool,
 }
 
@@ -110,7 +110,7 @@ thread_local! {
 }
 
 /// The stamp an answer about where text is cut is walked under, to ask [`stands`] with; `None`
-/// once [`ranks_written`], from when no answer stands.
+/// once [`ranked_met`] met a rank no write marked, from when no answer stands.
 pub fn cut_changes() -> Option<u64> {
     CUTS.with_borrow(|c| (!c.blind).then_some(c.changes))
 }
@@ -131,13 +131,8 @@ fn cut_changed(c: &mut Cuts, first: Bytes) {
     }
 }
 
-/// A rank is written when a line runs, which tells nobody which spelling it moves, or a cut met a
-/// rank off its default that nothing marked: from then on no answer stands.
-pub fn ranks_written() {
-    CUTS.with_borrow_mut(|c| c.blind = true);
-}
-
-/// A cut met a spelling ranked off its default, starting with `first`.
+/// A cut met a spelling ranked off its default, starting with `first`; where no write marked
+/// `first` ([`rank_changed`]), from then on no answer stands.
 pub fn ranked_met(first: u8) {
     CUTS.with_borrow_mut(|c| {
         if !c.ranked.contains(first) {
