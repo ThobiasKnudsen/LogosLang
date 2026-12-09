@@ -14342,6 +14342,7 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
         assert!(stdout.starts_with(printed), "{tail}: stdout: {stdout}");
         assert_eq!(stdout.matches("free").count(), printed.matches("free").count(), "{tail}");
     }
+    let teardown = "here `free` is the type's own `free`, which does not end a value";
     for (tail, expect) in [
         ("a := box (7, 1), free a, a", "`a` is dead here"),
         (
@@ -14350,18 +14351,21 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
         ),
         ("mk := fn () -> own box ( box (9, 1) ), m := mk()", "`own` stands only before a pointer"),
         // A call of the teardown would leave `a` alive, so the scope's end would run it again.
-        ("a := box (7, 1), a.free()", "a call of a type's `free` does not end the value yet"),
+        ("a := box (7, 1), a.free()", teardown),
         (
             "f := fn () -> i32 ( a := box (7, 1), a.free(), 1 ), f.compile(), f()",
-            "a call of a type's `free` does not end the value yet",
+            teardown,
         ),
-        ("boxed.free()", "a call of a type's `free` does not end the value yet"),
-        ("a := box (7, 1), f := a.free, f()", "a call of a type's `free` does not end the value yet"),
+        ("boxed.free()", teardown),
+        ("a := box (7, 1), f := a.free, f()", teardown),
         (
             "a := box (7, 1), f := a.free, g := fn () -> i32 ( f(), 1 ), g.compile(), g()",
-            "a call of a type's `free` does not end the value yet",
+            teardown,
         ),
-        ("f := boxed.free, f()", "a call of a type's `free` does not end the value yet"),
+        ("f := boxed.free, f()", teardown),
+        // Inside a type that declares `free`, a bare `free` is that member, the teardown itself.
+        ("h := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( free p ) )", teardown),
+        ("h := type ( v := pub i32 ?, free := static pub fn () -> void ( free() ) )", teardown),
         (
             "m := type ( lhs := pub i32 ?, output_type := static pub type i32, \
              free := static pub fn () -> void ( print «bye» ), \

@@ -1440,7 +1440,7 @@ impl<'a> Parser<'a> {
                     let def = self.cx.definitions.last_mut().expect("read above");
                     def.run_arrow = (start, gives_output);
                 }
-                let built = self.slot_body(kind)?;
+                let built = self.slot_body(kind, binding)?;
                 self.slot_body_member(name, binding, built, &words)
             }
         }
@@ -2395,8 +2395,9 @@ impl<'a> Parser<'a> {
     /// over its `tape` and the node `tape[0]` reaches, `run` held as its lexed tape and constructed
     /// per field-type set (DESIGN ›Deferral is authored‹), `free` over the value it ends. Gives the
     /// `fn` built, or for `run`, whose body is no function until a node's field types construct
-    /// it, a `dyad` view of the held body.
-    fn slot_body(&mut self, kind: SlotKind) -> Result<DyadPtr, ParseError> {
+    /// it, a `dyad` view of the held body. `binding`, the slot's member, holds the `fn` before its
+    /// body is read, as a `static fn` member's does.
+    fn slot_body(&mut self, kind: SlotKind, binding: DyadPtr) -> Result<DyadPtr, ParseError> {
         let types = self.types;
         match kind {
             SlotKind::Parse => {
@@ -2415,7 +2416,7 @@ impl<'a> Parser<'a> {
                 def.this_param = params[1];
                 def.tape_param = params[0];
                 def.in_parse = true;
-                // SAFETY: `input` was just built, `params` its bindings; no declaration is published to.
+                // SAFETY: `input` was just built, `params` its bindings; `binding` is the member's.
                 let f = unsafe {
                     self.fn_over_body(
                         types.fn_type,
@@ -2424,7 +2425,7 @@ impl<'a> Parser<'a> {
                         output,
                         None,
                         std::ptr::null_mut(),
-                        std::ptr::null_mut(),
+                        binding,
                     )
                 };
                 let def = self.cx.definitions.last_mut().expect("checked above");
@@ -2467,7 +2468,11 @@ impl<'a> Parser<'a> {
                 let def = self.cx.definitions.last_mut().expect("checked above");
                 def.this_param = params[0];
                 def.in_free = true;
-                // SAFETY: `input` was just built, `params` its bindings; no declaration is published to.
+                let mut words = [std::ptr::null_mut(); super::FN_SLOTS];
+                words[super::FN_TEARDOWN] = def.self_type;
+                let spec = self.rt.store.alloc_words(types.fn_type, &words);
+                // SAFETY: `input` was just built, `params` its bindings; `spec` holds `FN_SLOTS`
+                // words, and `binding` is the member's.
                 let f = unsafe {
                     self.fn_over_body(
                         types.fn_type,
@@ -2475,20 +2480,15 @@ impl<'a> Parser<'a> {
                         &params,
                         types.void_,
                         None,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
+                        spec,
+                        binding,
                     )
                 };
                 let def = self.cx.definitions.last_mut().expect("checked above");
                 def.this_param = std::ptr::null_mut();
                 def.in_free = false;
-                let f = f?;
-                // SAFETY: `f` is the node `fn_over_body` just built over its `FN_SLOTS` words.
-                unsafe {
-                    *(dyad::value(f) as *mut DyadPtr).add(super::FN_TEARDOWN) = def.self_type
-                };
-                def.instances_free = f;
-                Ok(f)
+                def.instances_free = f?;
+                Ok(def.instances_free)
             }
             SlotKind::ParseRank | SlotKind::Associativity => {
                 unreachable!("a rank and a side are values, read by `slot_member`")

@@ -1191,7 +1191,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `input` must be a record node and `params` its fields' bindings in order; `spec`
-    /// null or a `fn` node minted with `FN_SLOTS` null words that nothing has filled;
+    /// null or a `fn` node minted with `FN_SLOTS` words, null but for [`FN_TEARDOWN`];
     /// `binding` null or a binding dyad from the store.
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn fn_over_body(

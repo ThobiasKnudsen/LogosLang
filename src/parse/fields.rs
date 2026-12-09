@@ -259,7 +259,7 @@ impl<'a> Parser<'a> {
             return Ok(args);
         }
         if is_teardown(self.types, f) {
-            return Err(ParseError::TeardownCall);
+            return Err(ParseError::TeardownUse);
         }
         if let Some(receiver) = self.open_scope_receiver(f, cell)? {
             let mut with = vec![receiver];
@@ -385,7 +385,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         if is_teardown(types, f) {
-            return Err(ParseError::TeardownCall);
+            return Err(ParseError::TeardownUse);
         }
         let mut with = Vec::with_capacity(args.len() + 1);
         if self.takes_this(f) {

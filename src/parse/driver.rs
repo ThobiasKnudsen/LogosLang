@@ -594,8 +594,13 @@ impl<'a> Parser<'a> {
     }
 
     /// Usually `Trailing`; where the first leftover names a type only running gives, the real
-    /// reason is that it could not say which type it is, so `a 5` never juxtaposed.
+    /// reason is that it could not say which type it is, so `a 5` never juxtaposed; where it is a
+    /// type's `free`, the operand after it was meant for the word that ends a value.
     pub(super) fn leftover_error(&mut self, first: DyadPtr) -> ParseError {
+        // SAFETY: `first` is a cell's value, null or a dyad from the store.
+        if unsafe { super::is_teardown(self.types, self.types.through(first)) } {
+            return ParseError::TeardownUse;
+        }
         match self.type_known_now(first) {
             Err(e) if e.type_given_by_running() => e,
             _ => ParseError::Trailing,

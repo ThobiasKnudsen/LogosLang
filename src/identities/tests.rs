@@ -4087,10 +4087,25 @@ fn a_bare_call_of_a_types_free_is_refused() {
         parse_err(&format!(
             "r := type ( v := pub mut i32 ?, {free}, g := static pub fn () -> void ( free() ) )"
         )),
-        ParseError::TeardownCall
+        ParseError::TeardownUse
     );
     // A `{ … }`'s entry spelled `free` is no teardown.
     assert_eq!(run_script("s := { n := pub 4, free := pub fn () -> i32 ( n ) },\ns.free()"), 4);
+}
+
+#[test]
+fn a_slot_body_reads_its_own_name_as_the_fn_it_builds() {
+    for (slot, tail) in [
+        (
+            "free := static pub fn () -> void ( g := free, print «bye» )",
+            "y := mut r ?,\ny.v = 3,\n1",
+        ),
+        ("free := static pub fn () -> void ( print «{free}» )", "1"),
+        ("parse := static pub fn (tape := parsing_tape) -> void! ( g := parse )", "1"),
+    ] {
+        let src = format!("r := type ( v := pub mut i32 ?, {slot} ),\n{tail}");
+        assert_eq!(run_script(&src), 1, "{src}");
+    }
 }
 
 #[test]
