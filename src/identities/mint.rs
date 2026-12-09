@@ -49,7 +49,10 @@ pub(crate) unsafe fn node(
     key: &[DyadPtr],
     words: &[DyadPtr],
 ) -> Result<DyadPtr, ParseError> {
-    debug_assert_eq!(meta::arity_of(origin), words.len(), "a mint's node holds its fields alone");
+    debug_assert!(
+        meta::arity_of(origin) == words.len() && meta::node_words_of(origin) == words.len(),
+        "a mint's node holds its fields alone"
+    );
     let mint = of(store, types, origin, key).map_err(ParseError::Run)?;
     Ok(store.alloc_words(mint.ok_or(ParseError::UnsupportedOperands)?, words))
 }

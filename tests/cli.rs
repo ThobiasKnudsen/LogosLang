@@ -10705,6 +10705,62 @@ fn reading_a_dyad_that_holds_a_reached_node_runs_nothing() {
     }
 }
 
+/// ›`dyad v` makes a new node holding `v` each time its line runs‹ [[R371]], laid out from its
+/// type, which gives its size: two `dyad tape[1]` of one scope, `fn` or `[ … ]` cell each hold a
+/// whole copy, so both read after both are made read their own words.
+#[test]
+fn two_dyads_of_one_cell_each_hold_the_whole_node() {
+    let mk = |body: &str, operand: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
+             right, parse := static pub fn (tape := parsing_tape) -> void! ( {body}, \
+             tape.is_constructed[0] = true, tape.remove(1) ) ), x := mk {operand}, 0"
+        )
+    };
+    let fields = "( a := pub i32 ?, b := pub u8 ? )";
+    assert_runs(&[
+        (
+            mk(
+                "f := dyad tape[1], g := dyad tape[1], print «{f.type == scope}», \
+                 print «{g.type == scope}»",
+                fields,
+            ),
+            "true\ntrue\n0\n",
+        ),
+        (
+            mk(
+                "f := dyad tape[1], d := mut dyad ?, d = tape[1], \
+                 print «{f.type == scope} {d.type == scope}»",
+                fields,
+            ),
+            "true true\n0\n",
+        ),
+        (
+            mk(
+                "d := mut dyad ?, d = tape[1], e := mut dyad ?, e = tape[1], \
+                 print «{d.type == scope} {e.type == scope}»",
+                fields,
+            ),
+            "true true\n0\n",
+        ),
+        (
+            mk(
+                "f := dyad tape[1], g := dyad tape[1], print «{f.type == g.type}»",
+                "fn () -> i32 ( 1 )",
+            ),
+            "true\n0\n",
+        ),
+        (
+            mk(
+                "f := dyad tape[1], g := dyad tape[1], \
+                 print «{f.type == square_brackets} {g.type == square_brackets}»",
+                "[ 1, 2 ]",
+            ),
+            "true true\n0\n",
+        ),
+    ]);
+}
+
 #[test]
 fn print_writes_its_quote_each_time_it_runs_and_is_a_statement() {
     let out = logos()

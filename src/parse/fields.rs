@@ -1734,7 +1734,9 @@ impl<'a> Parser<'a> {
             unsafe { crate::identities::scope::dyads(self.rt.store, self.types.array_, scope) };
         // A list standing as a value gives back itself.
         let sq = self.types.square_brackets;
-        let node = self.rt.store.alloc_words(sq, &[dyads, std::ptr::null_mut(), sq]);
+        let mut words = [std::ptr::null_mut(); crate::identities::scope::SLOTS];
+        words[..3].copy_from_slice(&[dyads, std::ptr::null_mut(), sq]);
+        let node = self.rt.store.alloc_words(sq, &words);
         tape.place(node);
         Ok(Constructed::Placed)
     }

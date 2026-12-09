@@ -434,7 +434,7 @@ unsafe fn copy_node(store: &mut Store, node: DyadPtr) -> Option<DyadPtr> {
     if meta::kind_of(origin) != Some(meta::TUPLE_TAG) {
         return None;
     }
-    let len = meta::arity_of(origin);
+    let len = meta::node_words_of(origin);
     let slots = std::slice::from_raw_parts(dyad::value(node) as *const DyadPtr, len).to_vec();
     Some(store.alloc_words(ty, &slots))
 }
