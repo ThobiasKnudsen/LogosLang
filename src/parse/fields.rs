@@ -663,7 +663,7 @@ impl<'a> Parser<'a> {
     /// but a `:=` line's. The read names no field's binding, which marks it as a line's side
     /// ([`this::is_line_side`]). `None` where `node` has no such field; refused are the `lhs` of a
     /// `:=`, `=` or rank-write line, a side holding the free of the value its `=` displaces
-    /// (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), a side of an `if` that ends a held
+    /// (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), a side of a line that ended a held
     /// name and a `return`'s value, whose line frees on its way out what it was read to free
     /// (›`move` and `free` are static: the parse marks the name dead‹ [[R70]]), and a side whose
     /// type is not known, but a `:=` line's right side.
@@ -675,7 +675,7 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
         name: &str,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{if_mod, meta, mint, numtype::NumType, read, this};
+        use crate::identities::{meta, mint, numtype::NumType, read, this};
         let ty = dyad::ty(node);
         let Some((i, declared)) = self.node_slot(node, name)? else {
             return Ok(None);
@@ -690,7 +690,7 @@ impl<'a> Parser<'a> {
         if built_in && writer && name == "lhs" {
             return Err(ParseError::LineTargetWritten);
         }
-        if ty == types.return_ || (ty == types.if_ && !if_mod::ends_no_held_name(node)) {
+        if ty == types.return_ || self.ended_held.contains(&node) {
             return Err(ParseError::LineSideEnds);
         }
         let held = *(dyad::value(node) as *const DyadPtr).add(i);

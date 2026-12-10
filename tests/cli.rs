@@ -25057,7 +25057,7 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
 /// `condition` among them, and read and written by name its seed's own slots are not (›A built-in
 /// node's slots are its type's fields or the seed's own, and a read or a write by name reaches only
 /// the fields‹ [[R405]]); of a `:=` or `=` line, never where it writes (›A `:=` node's fields are
-/// `lhs` and `rhs`‹ [[R274]]); of an `if` that ends a held name, and a `return`'s value, not while
+/// `lhs` and `rhs`‹ [[R274]]); of a line that ended a held name, and a `return`'s value, not while
 /// what the line frees on its way out stays what it was read to free (›`move` and `free` are
 /// static: the parse marks the name dead‹ [[R70]]). A `:=` line runs the right side written into
 /// it, on both tiers, refused at the write where that value would not land in the name's type,
@@ -25275,6 +25275,17 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         );
         format!("{bag_type}{}", hand_on("tape[1].dyads[1].value = bag(9)", &after))
     };
+    let moved = |write: &str, body: &str, compile: &str| {
+        let after = format!(
+            "keep := fn (k := bag) -> i32 ( k.n ), f := fn () -> i32 ( {body} ), \
+             {compile}print «{{f()}}»"
+        );
+        format!("{bag_type}{}", hand_on(write, &after))
+    };
+    let into_line = "tape[1].dyads[1].rhs = bag(9)";
+    let moved_rhs = "wl ( b := mut bag(1), x := move b, x.n )";
+    let moved_outer = "b := mut bag(1), wl ( x := move b, x.n )";
+    let moved_by_call = "wl ( b := mut bag(1), x := keep(move b), x )";
     let ends_old = "error: a parse cannot write this side yet: what the line frees on its way out \
                     was decided for the sides it was read with";
     assert_refused(&[
@@ -25294,6 +25305,12 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (hole("f.compile(), ").as_str(), valueless),
         (moved_arm("").as_str(), ends_old),
         (moved_arm("f.compile(), ").as_str(), ends_old),
+        (moved(into_line, moved_rhs, "").as_str(), ends_old),
+        (moved(into_line, moved_rhs, "f.compile(), ").as_str(), ends_old),
+        (moved("tape[1].dyads[0].rhs = bag(9)", moved_outer, "").as_str(), ends_old),
+        (moved("tape[1].dyads[0].rhs = bag(9)", moved_outer, "f.compile(), ").as_str(), ends_old),
+        (moved("tape[1].dyads[1].rhs = i32 9", moved_by_call, "").as_str(), ends_old),
+        (moved("tape[1].dyads[1].rhs = i32 9", moved_by_call, "f.compile(), ").as_str(), ends_old),
         (returned("").as_str(), ends_old),
         (returned("f.compile(), ").as_str(), ends_old),
         (value("").as_str(), ends_old),

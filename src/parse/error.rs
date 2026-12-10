@@ -217,7 +217,7 @@ pub enum ParseError {
     WrittenRhsValueless,
     /// A parse writes the side of an `=` line that also frees the value the `=` displaces.
     LineSideFrees,
-    /// A parse writes a side of an `if` that ends a held name, or a `return`'s value: what the
+    /// A parse writes a side of a line that ended a held name, or a `return`'s value: what the
     /// line frees on its way out was decided for the sides it was read with.
     LineSideEnds,
     /// A parse writes a line's side where the side's type, or the written value's, is known only
