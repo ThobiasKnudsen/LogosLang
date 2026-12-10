@@ -25,12 +25,13 @@ pub struct RanIds {
 
 /// No spelling: the pass builds one where it ran a value early.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> RanIds {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
         &["word", "op", "output_type", "own"],
+        &["word"],
     );
     let node = cx.store.alloc_head(cx.type_, record);
     let leaf = callable::mint_native(cx.store, cs.callable, run_ran, cs.seed_native);

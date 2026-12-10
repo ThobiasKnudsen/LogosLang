@@ -24,12 +24,13 @@ pub struct UnwrittenIds {
 }
 
 pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> UnwrittenIds {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["unknown", "place", "op", "output_type"],
+        &["unknown", "place"],
     );
     let unwritten = cx.store.alloc_head(cx.type_, record);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);

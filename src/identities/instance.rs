@@ -57,12 +57,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
 
     // A field of a record's storage: read through two bindings, the record's and the field's,
     // its address the record's plus the field's offset; no leaf, since it is storage, not a step.
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["record", "field", "op"],
+        &["record", "field"],
     );
     let field = cx.store.alloc_head(cx.type_, record);
     cx.placings.insert(field, super::place::by_frame);
