@@ -119,36 +119,39 @@ pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> 
 
 /// At the rank `lex` and `print` have: a word that reads its own right side at discovery.
 pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::IMPORT,
         crate::parse::Assoc::Left,
         &["parts", "op", "output_type", "category"],
+        &["category"],
     );
     let error = cx.store.alloc_head(cx.type_, record);
     cx.declare("error", error);
     cx.metas.insert(error, |p, _id, tape| p.construct_error(tape));
     cx.lower.insert(error, lower);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["parts", "op", "output_type", "category"],
+        &["category"],
     );
     let raised = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `raised` carries the record just built.
     unsafe { meta::mark_own(raised) };
     cx.lower.insert(raised, lower_raised);
     let raised_leaf = callable::mint_native(cx.store, cs.callable, run_raised, cs.seed_native);
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["source", "op", "output_type", "location"],
+        &["location"],
     );
     let passing = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `passing` carries the record just built.
@@ -164,12 +167,13 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
     );
     let handed = cx.store.alloc_head(cx.type_, record);
     let handed_leaf = callable::mint_native(cx.store, cs.callable, run_handed, cs.seed_native);
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["given", "refused", "op", "output_type"],
+        &["refused"],
     );
     let refusable = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `refusable` carries the record just built.

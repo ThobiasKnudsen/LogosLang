@@ -33,12 +33,13 @@ pub struct ByCopyIds {
 
 /// Neither has a spelling: the parser builds them around calls and tails of record type.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ByCopyIds {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
         &["target", "call", "type", "op", "output_type"],
+        &["target", "type"],
     );
     let result = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `result` carries the record built above, which names `call`.

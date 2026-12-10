@@ -55,12 +55,13 @@ pub struct DyadPlaceIds {
 /// No spelling: the landing in a `dyad ?` place builds the new node, a read of a `dyad` value
 /// the read.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
         &["value", "from", "borrows", "op", "output_type"],
+        &["from", "borrows"],
     );
     let new_node = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `new_node` carries the record built above.
@@ -78,12 +79,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
     let read = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(read, lower_read);
     let read_leaf = callable::mint_native(cx.store, cs.callable, run_read, cs.seed_native);
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
         &["place", "type", "op", "output_type"],
+        &["type"],
     );
     let reach = cx.store.alloc_head(cx.type_, record);
     let reach_leaf = callable::mint_native(cx.store, cs.callable, run_reach, cs.seed_native);
@@ -97,12 +99,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
     let copy = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(copy, lower_copy);
     let copy_leaf = callable::mint_native(cx.store, cs.callable, run_copy, cs.seed_native);
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
         &["node", "read"],
+        &["read"],
     );
     let reached = cx.store.alloc_head(cx.type_, record);
     DyadPlaceIds {

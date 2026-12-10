@@ -70,12 +70,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
     cx.declare("union", union);
     cx.metas.insert(union, |p, _id, tape| p.construct_union(tape));
 
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["base", "union", "tag", "access", "op", "output_type"],
+        &["union", "tag", "access"],
     );
     let member = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(member, lower_member);
@@ -89,12 +90,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
     let holds = cx.store.alloc_head(cx.type_, record);
     cx.declare("holds", holds);
     cx.metas.insert(holds, |p, _id, tape| p.construct_holds(tape));
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["base", "union", "tag", "op", "output_type"],
+        &["union", "tag"],
     );
     let asks = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(asks, lower_holds);
@@ -106,12 +108,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
     cx.declare("!", fallible);
     cx.metas.insert(fallible, |p, _id, tape| p.construct_fallible(tape));
 
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["value", "union", "tag", "op", "output_type"],
+        &["union", "tag"],
     );
     let fill = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `fill` carries the record just built, whose roles name `value`.
