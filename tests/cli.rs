@@ -5224,6 +5224,32 @@ fn a_constructor_reads_a_square_bracket_cell_by_its_dyads() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "two\nnot two\n3\n");
 }
 
+/// A `[ … ]` a call takes is built again where the call runs, and keeps its `output_type`: the
+/// inner `[7]` gives `square_brackets` to the type's `run` as it does to its `parse` (›A built-in
+/// node's slots are its type's fields or the seed's own, and a read or a write by name reaches
+/// only the fields‹ [[R405]]), its lines taken as they stand or copied, on both tiers.
+#[test]
+fn a_square_bracket_built_where_its_call_runs_keeps_its_output_type() {
+    let pk = "pk := type ( elements := square_brackets ?, output_type := type ?, \
+              run := static pub fn () -> output_type ( print «{elements.dyads[0].gives == square_brackets}», 0 ), \
+              associativity := static pub left, \
+              parse := static pub fn (tape := parsing_tape) -> void! ( \
+              print «{tape[1].dyads[0].gives == square_brackets}», tape[0].type = pk, \
+              tape[0].elements = tape[1], tape[0].output_type = i64, tape.remove(1), \
+              tape.is_constructed[0] = true ) )";
+    let mut cases = Vec::new();
+    for list in ["[ [7], 8 ]", "[ [s], s ]"] {
+        cases.push((format!("{pk}, s := string «a», x := pk {list}, 0"), "true\ntrue\n0\n"));
+        cases.push((
+            format!(
+                "{pk}, f := fn () -> i64 ( s := string «a», pk {list} ), f.compile(), print «{{f()}}»"
+            ),
+            "true\ntrue\n0\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
 #[test]
 fn a_logos_constructor_at_discovery_lexes_the_tape_on_demand() {
     // At discovery the read lexes `i32` and it arrives unbuilt; at the boundary the loop built it first.
