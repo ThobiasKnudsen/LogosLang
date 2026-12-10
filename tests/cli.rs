@@ -25059,7 +25059,8 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
 /// by name reaches only the fields‹ [[R405]]); of a `:=` or `=` line, never where it writes (›A `:=`
 /// node's fields are `lhs` and `rhs`‹ [[R274]]). A `:=` line runs the right side written into it, on
 /// both tiers, refused at the write where that value would not land in the name's type, where the
-/// name holds no value of its own, or where it changes what the name's scope frees, while a line
+/// name holds no value of its own, where it changes what the name's scope frees, or where it is a
+/// hole or a type other than the one the line declares, while a line
 /// that ran as the program was parsed keeps what it gave (›The pass runs only as far as it must, in
 /// order, and never twice‹ [[R288]]).
 /// A side that also frees what its `=` displaces is not written (›`=` sits beside `:=`, and
@@ -25249,6 +25250,16 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
                       changes what the name's scope frees";
     let boolean = hand_on("tape[1].dyads[0].rhs = true", in_fn);
     let node = "d := mut dyad (i32 1), print «{d + 1}», i32 0";
+    let hole = |compile: &str| {
+        hand_on(
+            "tape[1].dyads[0].rhs = i32 ?",
+            &format!(
+                "f := fn () -> i32 ( wl ( a := mut i32 2, a = 3, a ) ), {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let valueless = "error: a parse cannot write this declaration's right side: a written hole or \
+                     type is taken only where the line already declares that one";
     assert_refused(&[
         (op.as_str(), "error: this value's type has no field `op`"),
         (ends.as_str(), no_then_ends),
@@ -25262,6 +25273,8 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (binding.as_str(), target),
         (hand_on(place, &assigned("")).as_str(), target),
         (hand_on(place, &assigned("f.compile(), ")).as_str(), target),
+        (hole("").as_str(), valueless),
+        (hole("f.compile(), ").as_str(), valueless),
         (boolean.as_str(), mismatch),
         (rhs_of("t := type i32, t 1", "").as_str(), no_own),
         (rhs_of("t := type i32, t 1", "f.compile(), ").as_str(), no_own),
@@ -25913,7 +25926,7 @@ fn a_dyad_place_takes_a_copy_of_a_line_of_the_tape() {
             "u8\n0\n",
         ),
         (
-            mk("d := mut dyad ?, d = tape[1].dyads[0], tape[1].dyads[0].rhs = i16 ?, \
+            mk("d := mut dyad ?, d = tape[1].dyads[0], tape[1].dyads[0].rhs = i16 5, \
                 print «{d.rhs.type} {tape[1].dyads[0].rhs.type}»"),
             "i32 i16\n0\n",
         ),

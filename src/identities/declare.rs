@@ -82,7 +82,7 @@ pub(crate) unsafe fn set_declared(node: DyadPtr, declared: DyadPtr) {
 /// Builds what the line runs from the `value` a parse is about to write into its slot `k`, at
 /// `slot`, where that slot is `rhs`: the value lands in the name's own bytes, checked as the
 /// line's own right side was. A type or a hole of the type the old right side gave, which holds
-/// no value as it did not, leaves the line as it was.
+/// no value as it did not, leaves the line as it was; any other type or hole is refused.
 ///
 /// # Safety
 /// `slot` must be slot `k` of a declare node as [`build`] lays it out; `value` a reduced dyad.
@@ -100,8 +100,12 @@ pub(crate) unsafe fn rewrite(
     }
     let words = slot.sub(k);
     let (name, was) = (*words.add(DECL_LHS), *words.add(DECL_DECLARED));
-    if valueless_type(types, value).is_some_and(|t| Some(t) == valueless_type(types, *slot)) {
-        return Ok(());
+    if let Some(ty) = valueless_type(types, value) {
+        // The name's reads were checked against what its line gave it: stand-in for #885.
+        if valueless_type(types, *slot) == Some(ty) {
+            return Ok(());
+        }
+        return Err(refused(ParseError::WrittenRhsValueless));
     }
     let own = dyad::ty(name) == types.binding_ && types.frame_of(name).is_some();
     if !own || was != name && types.is_storage(was) {

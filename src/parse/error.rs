@@ -212,10 +212,13 @@ pub enum ParseError {
     /// A parse writes into the right side of a `:=` line a value its name's scope frees where it
     /// did not before, or no longer frees where it did.
     WrittenRhsChangesHolding,
+    /// A parse writes into the right side of a `:=` line a hole or a type other than the one the
+    /// line declares.
+    WrittenRhsValueless,
     /// A parse writes the side of an `=` line that also frees the value the `=` displaces.
     LineSideFrees,
     /// A parse writes a line's side where the side's type, or the written value's, is known only
-    /// when the parse runs.
+    /// when the parse runs: stand-in for #885.
     LineSideUnchecked,
     /// A parse wrote a line of a bracket still on the tape when it ended.
     LineOfUntakenBracket,

@@ -257,6 +257,11 @@ pub fn parse_message(e: &ParseError) -> String {
              the name's scope frees"
                 .into()
         }
+        ParseError::WrittenRhsValueless => {
+            "a parse cannot write this declaration's right side: a written hole or type is taken \
+             only where the line already declares that one"
+                .into()
+        }
         ParseError::LineSideFrees => {
             "this side also frees the value its `=` displaces, and a parse cannot write it yet"
                 .into()
