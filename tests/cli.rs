@@ -3285,8 +3285,8 @@ fn a_declaration_lines_type_is_the_declaration_identity() {
             ),
             "true false true\n",
         ),
-        (format!("{lines}, print «{{b:start.type.arity}} {{b:start.type.roles[0]}}»"), "4 lhs\n"),
-        (":=.arity".to_owned(), "4\n"),
+        (format!("{lines}, print «{{b:start.type.arity}} {{b:start.type.roles[0]}}»"), "2 lhs\n"),
+        (":=.arity".to_owned(), "2\n"),
     ];
     for compile in ["", "f.compile(), "] {
         cases.push((
@@ -3307,6 +3307,53 @@ fn a_declaration_lines_type_is_the_declaration_identity() {
         "a := i32 1, a:start.type := 5",
         "1:20: error: `.` cannot stand left of `:=`",
     )]);
+}
+
+/// DESIGN ›A built-in node's slots are its type's fields or the seed's own, and a read or a write
+/// by name reaches only the fields‹: a parse reads an `if` line's `condition` and a `not` line's
+/// `output_type`, while `then_ends`, `op` and a `:=` line's `declared` read as a name the type
+/// lacks, and `.type.arity` and `.type.roles[i]` count and name the fields alone, on both tiers.
+#[test]
+fn a_parse_reads_a_built_in_lines_fields_and_never_the_seeds_own_slots() {
+    let wl = |read: &str, after: &str| {
+        format!(
+            "wl := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( print «{read}», \
+             tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), {after}"
+        )
+    };
+    let ifs = |compile: &str| {
+        format!(
+            "f := fn () -> void ( wl ( n := i32 1, if n > 0 ( print «yes» ) ) ), \
+             {compile}f(), print «done»"
+        )
+    };
+    let fields = wl(
+        "{(dyad tape[1].dyads[1]).condition} {(dyad tape[1].dyads[1]).type.arity} \
+         {(dyad tape[1].dyads[1]).type.roles[2]} {(dyad tape[1].dyads[0]).type.arity}",
+        &ifs(""),
+    );
+    let output = wl(
+        "{(dyad tape[1].dyads[1]).output_type} {(dyad tape[1].dyads[1]).type.arity}",
+        "f := fn () -> bool ( wl ( n := i32 1, not (n > 0) ) ), f()",
+    );
+    assert_both_tiers(&[(&fields, "dyad 3 else 2\nyes\ndone"), (&output, "bool 2\nfalse")]);
+    let mut lacks = Vec::new();
+    for read in [
+        "{(dyad tape[1].dyads[1]).then_ends}",
+        "{(dyad tape[1].dyads[1]).op}",
+        "{(dyad tape[1].dyads[0]).declared}",
+        "{(dyad tape[1].dyads[1]).type.roles[3]}",
+    ] {
+        for compile in ["", "f.compile(), "] {
+            lacks.push(wl(read, &ifs(compile)));
+        }
+    }
+    let lacks: Vec<_> = lacks
+        .iter()
+        .map(|src| (src.as_str(), "error: this read does not fit the node's type"))
+        .collect();
+    assert_refused(&lacks);
 }
 
 /// Only the `:=` written there declares: a name, a member, a call or a line's `.type` that holds
@@ -25125,8 +25172,8 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let declaration = "tape[1].dyads[0].rhs = i32 40";
     let written = "a parse wrote this declaration's right side";
     assert_refused(&[
-        (op.as_str(), unassignable),
-        (ends.as_str(), unassignable),
+        (op.as_str(), "error: this value's type has no field `op`"),
+        (ends.as_str(), "error: this value's type has no field `then_ends`"),
         (binding.as_str(), unassignable),
         (hand_on(place, &assigned("")).as_str(), unassignable),
         (hand_on(place, &assigned("f.compile(), ")).as_str(), unassignable),

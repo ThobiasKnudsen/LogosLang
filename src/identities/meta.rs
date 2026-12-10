@@ -42,7 +42,8 @@
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
-//!                                 none), then arity × `dyad@` role-name strings; a token's
+//!                                 none), u64 the slots that are the seed's own, one bit
+//!                                 each, then arity × `dyad@` role-name strings; a token's
 //!                                 roles name the sides it stands between, never a slot
 //!              RECORD            see `RECORD_TAG`
 //!              RELATION          see `RELATION_TAG`
@@ -341,24 +342,55 @@ pub(crate) fn operand_record(
     assoc: Assoc,
     roles: &[&str],
 ) -> *mut u8 {
+    operand_record_with_seed_slots(cx, kind, parse_rank, assoc, roles, &[])
+}
+
+/// As [`operand_record`], with `seed_slots` the roles that are the seed's own beside `op` and
+/// `own` (›A built-in node's slots are its type's fields or the seed's own, and a read or a write
+/// by name reaches only the fields‹ [[R405]]).
+pub(crate) fn operand_record_with_seed_slots(
+    cx: &mut Cx,
+    kind: u8,
+    parse_rank: f64,
+    assoc: Assoc,
+    roles: &[&str],
+    seed_slots: &[&str],
+) -> *mut u8 {
     debug_assert!(matches!(kind, TUPLE_TAG | LIST_TAG), "operand records carry operand kinds");
-    roles_record(cx, kind, parse_rank, assoc, roles)
+    roles_record(cx, kind, parse_rank, assoc, roles, seed_slots)
 }
 
 /// A parse-only token's record, `sides` the sides it stands between, `lhs` first where it
 /// continues what stands to its left (`..`, `.`), none where it starts what follows it
 /// (`«`, `(`, a gate word).
 pub(crate) fn token_record(cx: &mut Cx, parse_rank: f64, assoc: Assoc, sides: &[&str]) -> *mut u8 {
-    roles_record(cx, TOKEN_TAG, parse_rank, assoc, sides)
+    roles_record(cx, TOKEN_TAG, parse_rank, assoc, sides, &[])
 }
 
-fn roles_record(cx: &mut Cx, kind: u8, parse_rank: f64, assoc: Assoc, roles: &[&str]) -> *mut u8 {
+fn roles_record(
+    cx: &mut Cx,
+    kind: u8,
+    parse_rank: f64,
+    assoc: Assoc,
+    roles: &[&str],
+    seed_slots: &[&str],
+) -> *mut u8 {
     debug_assert!(!cx.string_.is_null(), "role names need the string logos registered");
+    debug_assert!(roles.len() <= 64, "one bit per slot");
+    debug_assert!(seed_slots.iter().all(|s| roles.contains(s)), "the seed's own are among roles");
     let mut blob = header(kind, assoc, parse_rank).to_vec();
     let slot_of = |name: &str| roles.iter().position(|&r| r == name).map_or(NO_SLOT, |i| i as u8);
+    let seed = seed_slots
+        .iter()
+        .copied()
+        .chain(["op", "own"])
+        .map(slot_of)
+        .filter(|&slot| slot != NO_SLOT)
+        .fold(0u64, |bits, slot| bits | 1 << slot);
     blob[OWN_OFF] = slot_of("own");
     blob[NODE_WORDS_OFF..PAYLOAD_OFF].copy_from_slice(&(roles.len() as u64).to_ne_bytes());
     blob.extend_from_slice(&[roles.len() as u8, slot_of("op"), slot_of("output_type")]);
+    blob.extend_from_slice(&seed.to_ne_bytes());
     for role in roles {
         let name = string::build_text(cx.store, cx.string_, role.as_bytes());
         blob.extend_from_slice(&(name as usize).to_ne_bytes());
@@ -388,6 +420,7 @@ pub(crate) unsafe fn mint_record(
         .copy_from_slice(std::slice::from_raw_parts(dyad::head(origin).add(OWN_OFF), shared.len()));
     let arity = arity_of(origin);
     blob.extend_from_slice(&[arity as u8, NO_SLOT, NO_SLOT]);
+    blob.extend_from_slice(&seed_slots_of(origin).to_ne_bytes());
     for i in 0..arity {
         blob.extend_from_slice(&(role_of(origin, i) as usize).to_ne_bytes());
     }
@@ -1036,7 +1069,8 @@ const NO_SLOT: u8 = u8::MAX;
 const EVERY_NODE: u8 = u8::MAX - 1;
 const OP_SLOT_OFF: usize = PAYLOAD_OFF + 1;
 const OUTPUT_SLOT_OFF: usize = PAYLOAD_OFF + 2;
-const ROLES_OFF: usize = PAYLOAD_OFF + 3;
+const SEED_SLOTS_OFF: usize = PAYLOAD_OFF + 3;
+const ROLES_OFF: usize = SEED_SLOTS_OFF + 8;
 
 /// The slot named `op`, where a resolved node stores its callable leaf; `None` for kinds
 /// without fixed slots and for a record that names none.
@@ -1094,10 +1128,29 @@ pub(crate) unsafe fn keep_rank(id: DyadPtr, parse_rank: f64, assoc: Assoc) {
     *v.add(ASSOC_OFF) = matches!(assoc, Assoc::Right).into();
 }
 
+/// The slots a node of `id` names, the seed's own among them.
+///
 /// # Safety
 /// `id` must carry an operand record (a `TUPLE_TAG` or `LIST_TAG` kind) or a token's.
 pub(crate) unsafe fn arity_of(id: DyadPtr) -> usize {
     *dyad::head(id).add(PAYLOAD_OFF) as usize
+}
+
+/// # Safety
+/// As `arity_of`.
+unsafe fn seed_slots_of(id: DyadPtr) -> u64 {
+    std::ptr::read_unaligned(dyad::head(id).add(SEED_SLOTS_OFF) as *const u64)
+}
+
+/// The slots of a node of `id` that are its type's fields, in slot order: every named slot but
+/// the seed's own (›A built-in node's slots are its type's fields or the seed's own, and a read
+/// or a write by name reaches only the fields‹ [[R405]]).
+///
+/// # Safety
+/// As `arity_of`.
+pub(crate) unsafe fn field_slots(id: DyadPtr) -> impl Iterator<Item = usize> {
+    let seed = seed_slots_of(id);
+    (0..arity_of(id)).filter(move |&i| (seed >> i) & 1 == 0)
 }
 
 /// The words a node of `id` holds after its type word (›`dyad v` makes a new node holding `v`
