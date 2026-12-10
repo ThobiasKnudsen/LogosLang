@@ -22,6 +22,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
         meta::prec::NOT,
         Assoc::Right,
         &["operand", "op", "output_type"],
+        &["operand"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare("not", id);

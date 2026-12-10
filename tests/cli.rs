@@ -3442,6 +3442,62 @@ fn a_node_the_seed_builds_shows_only_the_fields_the_program_wrote() {
     assert_refused(&refused);
 }
 
+/// ›A built-in node's slots are its type's fields or the seed's own, and a read or a write by
+/// name reaches only the fields‹ [[R405]]: a slot its type's registration does not name is the
+/// seed's own, so a checked conversion's `from`, `try`'s `check` and `value` and `free`'s
+/// `pointee` read and write as names the type lacks, and `.type.arity` leaves them out, on both
+/// tiers.
+#[test]
+fn a_slot_its_registration_does_not_name_is_the_seeds_own() {
+    let tried = |read: &str, compile: &str| {
+        format!(
+            "f := fn () -> i32! ( y := f64 2.5, n := i32 lossy (y), q := try n, print «{read}», q ), \
+             {compile}f() catch 0"
+        )
+    };
+    let wl = |parse: &str, compile: &str| {
+        format!(
+            "wl := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {parse}, \
+             tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             f := fn () -> void ( wl ( c := i32 1, free c ) ), {compile}f()"
+        )
+    };
+    let shown = tried(
+        "{n:start.rhs.type.arity} {n:start.rhs.type.roles[1]} \
+         {q:start.rhs.type.arity} {q:start.rhs.type.roles[1]} {q}",
+        "",
+    );
+    let freed = wl(
+        "print «{(dyad tape[1].dyads[1]).type.arity} {(dyad tape[1].dyads[1]).type.roles[0]}»",
+        "",
+    );
+    assert_both_tiers(&[(&shown, "2 output_type 2 output_type 2\n2"), (&freed, "1 place")]);
+    let mut refused = Vec::new();
+    for compile in ["", "f.compile(), "] {
+        for (read, slot) in [
+            ("n:start.rhs.from", "from"),
+            ("q:start.rhs.check", "check"),
+            ("q:start.rhs.value", "value"),
+        ] {
+            refused.push((
+                tried(&format!("{{{read}}}"), compile),
+                format!("error: this value's type has no field `{slot}`"),
+            ));
+        }
+        refused.push((
+            wl("print «{(dyad tape[1].dyads[1]).pointee}»", compile),
+            "error: this read does not fit the node's type".to_string(),
+        ));
+        refused.push((
+            wl("tape[1].dyads[1].pointee = i32 7", compile),
+            "error: this value's type has no field `pointee`".to_string(),
+        ));
+    }
+    let refused: Vec<_> = refused.iter().map(|(src, e)| (src.as_str(), e.as_str())).collect();
+    assert_refused(&refused);
+}
+
 /// Only the `:=` written there declares: a name, a member, a call or a line's `.type` that holds
 /// `:=` stands as that value (›A tape node is a pointer to the binding the trie resolved‹
 /// [[R246]]). It compares from either side, is passed, returned, held again, freed and moved,

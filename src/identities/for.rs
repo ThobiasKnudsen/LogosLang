@@ -26,6 +26,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
         meta::prec::READER,
         Assoc::Left,
         &["variable", "start", "end", "step", "body", "op"],
+        &["variable", "start", "end", "step", "body"],
     );
     let for_ = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `for_` carries the record built above, which names the body.

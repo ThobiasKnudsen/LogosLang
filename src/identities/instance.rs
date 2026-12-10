@@ -41,13 +41,13 @@ pub(super) struct InstanceIds {
 /// `construct` and `field` have no spelling: the parser builds the one from a record-typed
 /// callee and the other from `p.x` over a record's storage.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
-    let record = meta::operand_record_with_seed_slots(
+    let record = meta::operand_record(
         cx,
         meta::LIST_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["target", "type", "op", "output_type"],
-        &["target", "type"],
+        &[],
     );
     let construct = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `construct` carries the record built above.
@@ -57,13 +57,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
 
     // A field of a record's storage: read through two bindings, the record's and the field's,
     // its address the record's plus the field's offset; no leaf, since it is storage, not a step.
-    let record = meta::operand_record_with_seed_slots(
+    let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["record", "field", "op"],
-        &["field"],
+        &["record"],
     );
     let field = cx.store.alloc_head(cx.type_, record);
     cx.placings.insert(field, super::place::by_frame);
@@ -91,6 +91,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["dyads", "op", "output_type"],
+        &["dyads"],
     );
     let square_brackets = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `square_brackets` carries the operand record just made, and no node of it exists.

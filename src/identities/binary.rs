@@ -71,7 +71,8 @@ pub(super) fn register_all(cx: &mut Cx) -> BinaryIds {
 }
 
 fn register(cx: &mut Cx, spelling: &str, rank: f64, assoc: Assoc, family: Family) -> DyadPtr {
-    let record = meta::operand_record(cx, meta::TUPLE_TAG, rank, assoc, &["lhs", "rhs"]);
+    let roles = &["lhs", "rhs"];
+    let record = meta::operand_record(cx, meta::TUPLE_TAG, rank, assoc, roles, roles);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare(spelling, id);
     let (construct, lower, choose) = shims(family);
@@ -85,8 +86,9 @@ fn register(cx: &mut Cx, spelling: &str, rank: f64, assoc: Assoc, family: Family
 /// what stands left of it, taking the value to its right (›`-` negates where a space stands
 /// before it and none after, or no value stands to its left; any other `-` subtracts‹ [[R157]]).
 fn register_negate(cx: &mut Cx) -> DyadPtr {
+    let roles = &["operand"];
     let record =
-        meta::operand_record(cx, meta::TUPLE_TAG, meta::prec::NEGATE, Assoc::Right, &["operand"]);
+        meta::operand_record(cx, meta::TUPLE_TAG, meta::prec::NEGATE, Assoc::Right, roles, roles);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare("-", id);
     cx.metas.insert(id, construct_negate);

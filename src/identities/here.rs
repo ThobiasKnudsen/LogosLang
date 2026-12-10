@@ -34,24 +34,30 @@ pub struct HereIds {
 /// `here` and `caller` at a literal's rank, nullary words constructed at
 /// discovery; `caller.scope` and `.back` inert, since no spelling reaches them.
 pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> HereIds {
-    let word = |cx: &mut Cx, rank: f64, roles: &[&str]| {
+    let word = |cx: &mut Cx, rank: f64, roles: &[&str], fields: &[&str]| {
         let roles: Vec<&str> = roles.iter().copied().chain(["output_type"]).collect();
-        let record =
-            meta::operand_record(cx, meta::TUPLE_TAG, rank, crate::parse::Assoc::Left, &roles);
+        let record = meta::operand_record(
+            cx,
+            meta::TUPLE_TAG,
+            rank,
+            crate::parse::Assoc::Left,
+            &roles,
+            fields,
+        );
         cx.store.alloc_head(cx.type_, record)
     };
-    let here = word(cx, meta::prec::LITERAL, &["scope", "op"]);
+    let here = word(cx, meta::prec::LITERAL, &["scope", "op"], &["scope"]);
     cx.declare("here", here);
     cx.metas.insert(here, |p, _id, tape| p.construct_here(tape));
     let here_leaf = callable::mint_native(cx.store, cs.callable, run_here, cs.seed_native);
-    let caller = word(cx, meta::prec::LITERAL, &["op"]);
+    let caller = word(cx, meta::prec::LITERAL, &["op"], &[]);
     cx.declare("caller", caller);
     cx.metas.insert(caller, |p, _id, tape| p.construct_caller(tape));
     let caller_leaf = callable::mint_native(cx.store, cs.callable, run_caller, cs.seed_native);
-    let caller_scope = word(cx, meta::prec::INERT, &["op"]);
+    let caller_scope = word(cx, meta::prec::INERT, &["op"], &[]);
     let caller_scope_leaf =
         callable::mint_native(cx.store, cs.callable, run_caller_scope, cs.seed_native);
-    let back = word(cx, meta::prec::INERT, &["scope", "op"]);
+    let back = word(cx, meta::prec::INERT, &["scope", "op"], &["scope"]);
     let back_leaf = callable::mint_native(cx.store, cs.callable, run_back, cs.seed_native);
     HereIds {
         here,

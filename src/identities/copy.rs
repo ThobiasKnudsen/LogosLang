@@ -24,8 +24,9 @@ use crate::Core;
 /// `copy` is `[value]` under its mint for the type of the value it copies, which it gives. It
 /// has no spelling: the parse builds it where a value lands in a place that holds it.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
+    let roles = &["value"];
     let record =
-        meta::operand_record(cx, meta::TUPLE_TAG, meta::prec::INERT, Assoc::Left, &["value"]);
+        meta::operand_record(cx, meta::TUPLE_TAG, meta::prec::INERT, Assoc::Left, roles, roles);
     let copy = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `copy` carries the record built above.
     unsafe { meta::mark_own(copy) };
