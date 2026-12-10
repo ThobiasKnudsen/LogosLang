@@ -26,14 +26,21 @@ pub type ExtentFn = fn(&str) -> Result<Extent, ResolveError>;
 thread_local! {
     /// How many tokens [`Parser::skip_bracket`] lexed on this thread, walking or lexing again.
     pub(crate) static PAIRING_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many entries of [`Pairs::index`] reading changed spellings visited on this thread,
+    /// looking a lead up or keying the entries again.
+    pub(crate) static CUT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How much of the text at a start [`Pairs`] orders its starts by; a longer spelling is compared
-/// past it.
-const LEAD: usize = 16;
+#[cfg(test)]
+fn visited(entries: usize) {
+    CUT_VISITS.with(|n| n.set(n.get() + entries));
+}
 
-/// An entry of [`Pairs::index`]: the text from where a spelling is looked up, that place, and
-/// the cut and start of the token it is looked up for.
+/// How much of the text at a start [`Pairs`] orders its starts by until a longer lead is read.
+const WIDTH: usize = 16;
+
+/// An entry of [`Pairs::index`]: the text from where a spelling is looked up, as much of it as
+/// the index's width, that place, and the cut and start of the token it is looked up for.
 type Lead<'a> = (&'a [u8], usize, usize, usize);
 
 /// Each bracket of a text walked to its closer, with the start of every token its walk lexed, so
@@ -51,8 +58,10 @@ pub(crate) struct Pairs<'a> {
     kept: HashMap<(usize, usize, DyadPtr), Pair>,
     /// By cut and start.
     starts: BTreeMap<(usize, usize), Start>,
-    /// Every start of `starts` but those of `unindexed`.
+    /// Every start of `starts` but those of `unindexed` and `moved`, keyed at `width`.
     index: BTreeSet<Lead<'a>>,
+    /// More than the longest lead read, so a key holds a lead and the byte after it.
+    width: usize,
     /// The starts kept since the last change was read, indexed once one is.
     unindexed: Vec<(usize, usize)>,
     /// The starts a change read may cut otherwise, lexed again before a pair over them is given.
@@ -81,6 +90,7 @@ impl<'a> Pairs<'a> {
             kept: HashMap::new(),
             starts: BTreeMap::new(),
             index: BTreeSet::new(),
+            width: WIDTH,
             unindexed: Vec::new(),
             moved: BTreeSet::new(),
         }
@@ -104,11 +114,15 @@ impl<'a> Pairs<'a> {
 
     fn remove(&mut self, cut: usize, at: usize) -> Option<Start> {
         let start = self.starts.remove(&(cut, at))?;
-        for lead in leads(self.text, cut, at) {
-            self.index.remove(&lead);
-        }
+        self.unindex(cut, at);
         self.moved.remove(&(cut, at));
         Some(start)
+    }
+
+    fn unindex(&mut self, cut: usize, at: usize) {
+        for lead in leads(self.text, cut, at, self.width) {
+            self.index.remove(&lead);
+        }
     }
 
     /// Marks each start a change since the last read may cut otherwise; `false` when no answer
@@ -122,16 +136,15 @@ impl<'a> Pairs<'a> {
         }
         for (cut, at) in std::mem::take(&mut self.unindexed) {
             if self.starts.contains_key(&(cut, at)) {
-                self.index.extend(leads(self.text, cut, at));
+                self.index.extend(leads(self.text, cut, at, self.width));
             }
         }
-        let (text, index, moved) = (self.text, &self.index, &mut self.moved);
         let mut anywhere = false;
         let held = crate::regex_trie::changes_since(self.read, |change| {
             if change.lead.is_empty() {
                 anywhere = true;
             } else if !anywhere {
-                moved.extend(cut_by(text, index, change));
+                self.mark(change);
             }
         });
         self.read = now;
@@ -140,36 +153,70 @@ impl<'a> Pairs<'a> {
         }
         true
     }
+
+    /// Moves each start `change` may cut otherwise out of the index into `moved`, so a later
+    /// change visits it again only once it is lexed again.
+    fn mark(&mut self, change: &Change) {
+        let need = change.lead.len() + 1;
+        if need > self.width {
+            self.width = need.next_power_of_two();
+            let old = std::mem::take(&mut self.index);
+            #[cfg(test)]
+            visited(old.len());
+            for (_, from, cut, at) in old {
+                if from == at {
+                    self.index.extend(leads(self.text, cut, at, self.width));
+                }
+            }
+        }
+        for (cut, at) in cut_by(&self.index, change) {
+            self.unindex(cut, at);
+            self.moved.insert((cut, at));
+        }
+    }
 }
 
-/// The index's entries for the start `at` of `text`: a spelling is looked up there, and past a
-/// dot that leads it, which the lookup may read past.
-fn leads(text: &[u8], cut: usize, at: usize) -> impl Iterator<Item = Lead<'_>> {
+/// The index's entries for the start `at` of `text`, keyed by `width` bytes: a spelling is looked
+/// up there, and past a dot that leads it, which the lookup may read past.
+fn leads(text: &[u8], cut: usize, at: usize, width: usize) -> impl Iterator<Item = Lead<'_>> {
     let dotted = text.get(at) == Some(&b'.');
     [Some(at), dotted.then_some(at + 1)].into_iter().flatten().map(move |from| {
         let from = from.min(text.len());
-        (&text[from..(from + LEAD).min(text.len())], from, cut, at)
+        (&text[from..(from + width).min(text.len())], from, cut, at)
     })
 }
 
-/// The starts of `index` where `change` may cut `text` otherwise: its lead begins the text the
-/// lookup reads there, and a match of the lead alone ends between no two word characters.
-fn cut_by<'i>(
-    text: &'i [u8],
-    index: &'i BTreeSet<Lead>,
-    change: &'i Change,
-) -> impl Iterator<Item = (usize, usize)> + 'i {
+/// The starts of `index`, keyed by more than `change`'s lead, where it may cut the text otherwise:
+/// its lead begins the text the lookup reads there, and a match of the lead alone ends between no
+/// two word characters. Each run of keys whose next byte goes on with such a word is stepped over.
+fn cut_by(index: &BTreeSet<Lead>, change: &Change) -> Vec<(usize, usize)> {
+    use crate::regex_trie::{cuts_word, is_word_byte};
     let lead = &*change.lead;
-    let probe = &lead[..lead.len().min(LEAD)];
-    index
-        .range((probe, 0, 0, 0)..)
-        .take_while(move |entry| entry.0.starts_with(probe))
-        .filter(move |&&(_, from, ..)| {
-            let rest = &text[from..];
-            rest.starts_with(lead)
-                && !(change.whole && crate::regex_trie::cuts_word(rest, lead.len()))
-        })
-        .map(|&(.., cut, at)| (cut, at))
+    let mut from = lead.to_vec();
+    let mut cut = Vec::new();
+    loop {
+        let mut run = None;
+        for &(key, _, c, at) in index.range((&*from, 0, 0, 0)..) {
+            #[cfg(test)]
+            visited(1);
+            if !key.starts_with(lead) {
+                break;
+            }
+            if change.whole && cuts_word(key, lead.len()) {
+                run = Some(key[lead.len()]);
+                break;
+            }
+            cut.push((c, at));
+        }
+        let Some(mut past) = run else {
+            return cut;
+        };
+        while is_word_byte(past) {
+            past += 1;
+        }
+        from.truncate(lead.len());
+        from.push(past);
+    }
 }
 
 /// The one door every lexer takes to the token at the start of `text`: the selection
@@ -1074,13 +1121,13 @@ impl<'a> Parser<'a> {
         let Ok(now) = self.start_at(at) else {
             return false;
         };
+        self.cx.pairs.add(cut, at, now);
         if now == was {
             return true;
         }
         if was.bracket.is_some() || now.bracket.is_some() {
             return false;
         }
-        self.cx.pairs.add(cut, at, now);
         let source = self.cx.source;
         let bytes = source.as_bytes();
         let past_space =

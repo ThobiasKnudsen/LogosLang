@@ -6861,6 +6861,112 @@ fn a_token_lexed_again_shorter_keeps_the_brackets_around_it() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// name declared in each of many brackets, under a spelling ranked off its default that starts as
+/// the name does (›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]), visits the
+/// kept starts it may cut, not every start that shares its first bytes. Each run on a thread of
+/// its own.
+#[test]
+fn a_name_declared_in_each_bracket_visits_only_the_starts_it_may_cut() {
+    struct Row {
+        name: &'static str,
+        /// The first byte of the spelling ranked off its default.
+        first: char,
+        bracket: fn(usize) -> String,
+        /// What follows the brackets.
+        after: String,
+        /// The starts one bracket keeps, each visited again whenever the keys widen.
+        starts: usize,
+        /// The longest name, which the keys widen to hold.
+        longest: usize,
+        /// The starts of names in one bracket, each marked when first met and again once lexed
+        /// again.
+        named: usize,
+        /// The names one bracket declares, each a change that visits, besides the starts it
+        /// marks, the first key of each run of word bytes it steps over and the key that ends it.
+        changes: usize,
+    }
+    let same: fn(usize) -> String = |_| "( xval := i32 1, y := xval + 1 ), ".into();
+    let rows = [
+        Row {
+            name: "names sharing their first 20 bytes",
+            first: 'c',
+            bracket: |i| {
+                format!("( configuration_value_{i} := i32 1, y := configuration_value_{i} + 1 ), ")
+            },
+            after: String::new(),
+            starts: 11,
+            longest: "configuration_value_400".len(),
+            named: 2,
+            changes: 1,
+        },
+        Row {
+            name: "the same name",
+            first: 'x',
+            bracket: same,
+            after: String::new(),
+            starts: 11,
+            longest: 4,
+            named: 2,
+            changes: 1,
+        },
+        Row {
+            name: "a name that begins another",
+            first: 'a',
+            bracket: |_| "( a1 := i32 1, a12 := i32 2, y := a12 + a1 ), ".into(),
+            after: String::new(),
+            starts: 15,
+            longest: 3,
+            named: 4,
+            changes: 2,
+        },
+        Row {
+            name: "the same name, then names each a byte longer, up to 160",
+            first: 'x',
+            bracket: same,
+            after: (17..=160).map(|len| format!("( {} := i32 1 ), ", "x".repeat(len))).collect(),
+            starts: 11,
+            longest: 160,
+            named: 2,
+            changes: 1,
+        },
+    ];
+    // The keys start 16 bytes wide and at least double whenever a longer lead comes: at most
+    // log₂ of the longest name over 16 times.
+    let widenings =
+        |longest: usize| (longest + 1).div_ceil(16).next_power_of_two().ilog2() as usize;
+    type Place = (&'static str, fn(&str) -> String);
+    let places: [Place; 2] = [
+        ("at the top", |brackets| format!("{brackets}( 1 )")),
+        ("in a compiled fn's body", |brackets| {
+            format!("f := fn () -> i32 ( {brackets}( 1 ) ), f.compile(), f()")
+        }),
+    ];
+    let mut grown = Vec::new();
+    for row in &rows {
+        let each = row.starts * widenings(row.longest) + 2 * row.named + 5 * row.changes;
+        for (place, program) in places {
+            let [shallow, deep] = [50, 400].map(|n| {
+                let brackets: String = (1..=n).map(row.bracket).collect();
+                let src = format!(
+                    "lex «{}+» := type (lex_rank = -0.5), {}",
+                    row.first,
+                    program(&format!("{brackets}{}", row.after))
+                );
+                on_work_stack(move || {
+                    assert_eq!(run_in_pass(&src), 1, "{src}");
+                    crate::parse::CUT_VISITS.with(|n| n.get())
+                })
+            });
+            grown.push((row.name, place, deep - shallow, each * (400 - 50)));
+        }
+    }
+    assert!(
+        grown.iter().all(|&(.., visited, bound)| visited <= bound),
+        "(row, place, visits added, bound): {grown:#?}"
+    );
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
 /// rank written as a line runs, interpreted or compiled, tells the reader which spelling moved, so
 /// a nest below it is still walked once. Each depth on a thread of its own.
 #[test]
