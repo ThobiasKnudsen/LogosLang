@@ -23,12 +23,13 @@ pub struct HeldTypeIds {
 }
 
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HeldTypeIds {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["text", "cells", "scope", "frames", "name", "op", "output_type"],
+        &["text", "cells", "scope", "frames", "name"],
     );
     let held_type = cx.store.alloc_head(cx.type_, record);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);

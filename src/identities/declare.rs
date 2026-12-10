@@ -30,12 +30,13 @@ const DECL_DECLARED: usize = 2;
 /// `rhs` (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]). Returns `(declare identity, leaf,
 /// the binding of the spelling)`.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPtr) {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::DECLARE,
         Assoc::Left,
         &["lhs", "rhs", "declared", "op"],
+        &["declared"],
     );
     let declare = cx.store.alloc_head(cx.type_, record);
     let spelling = cx.declare(":=", declare);
