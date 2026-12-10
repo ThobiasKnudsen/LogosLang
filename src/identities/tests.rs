@@ -6838,13 +6838,26 @@ fn a_symbol_declared_in_a_bracket_lexes_again_only_the_tokens_it_cuts() {
     }
 }
 
-/// ›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]: a rank written in a bracket
-/// walked before makes `q` win over `q+`, so each `q+` there is lexed again shorter, and the walk
-/// reads on from inside it.
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// rank written in a bracket walked before makes `q` win over `q+` (›Every spelling has a
+/// `lex_rank`; rank first, then length‹ [[R253]]), so the `q+` deep in a nest there is lexed again
+/// shorter, and the nest is still walked once.
 #[test]
-fn a_token_lexed_again_shorter_is_read_on_from_inside_it() {
-    let src = "lex «q+» := type, q := i32 1, w := ( q:lex_rank = 1, v := ( a := i32 ( q+2 ), b := i32 ( q+3 ), a + b ), v ), w";
-    assert_eq!(run_in_pass(src), 7);
+fn a_token_lexed_again_shorter_keeps_the_brackets_around_it() {
+    let nest = |n: usize| format!("{}i32 ( q+2 ){}", "( ".repeat(n), " )".repeat(n));
+    // The inner bracket's opener and closer.
+    let tokens = 2;
+    let [shallow, deep] = [50, 400].map(|n| {
+        let src = format!(
+            "lex «q+» := type, q := i32 1, w := ( q:lex_rank = 1, x := {}, x ), w",
+            nest(n)
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 3, "{src}");
+            crate::parse::PAIRING_STEPS.with(|n| n.get())
+        })
+    });
+    assert!(deep - shallow <= tokens * (400 - 50), "{shallow} then {deep} steps");
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
