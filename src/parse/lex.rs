@@ -51,7 +51,10 @@ pub(crate) struct Pairs<'a> {
     kept: HashMap<(usize, usize, DyadPtr), Pair>,
     /// By cut and start.
     starts: BTreeMap<(usize, usize), Start>,
+    /// Every start of `starts` but those of `unindexed`.
     index: BTreeSet<Lead<'a>>,
+    /// The starts kept since the last change was read, indexed once one is.
+    unindexed: Vec<(usize, usize)>,
     /// The starts a change read may cut otherwise, lexed again before a pair over them is given.
     moved: BTreeSet<(usize, usize)>,
 }
@@ -78,6 +81,7 @@ impl<'a> Pairs<'a> {
             kept: HashMap::new(),
             starts: BTreeMap::new(),
             index: BTreeSet::new(),
+            unindexed: Vec::new(),
             moved: BTreeSet::new(),
         }
     }
@@ -86,6 +90,7 @@ impl<'a> Pairs<'a> {
         self.kept.clear();
         self.starts.clear();
         self.index.clear();
+        self.unindexed.clear();
         self.moved.clear();
         self.dropped += 1;
     }
@@ -93,7 +98,7 @@ impl<'a> Pairs<'a> {
     /// Keeps the start `at` as lexed now, so no change read before moves it.
     fn add(&mut self, cut: usize, at: usize, start: Start) {
         self.starts.insert((cut, at), start);
-        self.index.extend(leads(self.text, cut, at));
+        self.unindexed.push((cut, at));
         self.moved.remove(&(cut, at));
     }
 
@@ -114,6 +119,11 @@ impl<'a> Pairs<'a> {
         };
         if now == self.read {
             return true;
+        }
+        for (cut, at) in std::mem::take(&mut self.unindexed) {
+            if self.starts.contains_key(&(cut, at)) {
+                self.index.extend(leads(self.text, cut, at));
+            }
         }
         let (text, index, moved) = (self.text, &self.index, &mut self.moved);
         let mut anywhere = false;
