@@ -252,21 +252,23 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     });
     let defer_leaf = callable::mint_native(cx.store, cs.callable, run_defer_noop, cs.seed_native);
 
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
         &["what", "from", "end", "op"],
+        &["from", "end"],
     );
     let exit_item = cx.store.alloc_head(cx.type_, record);
 
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
         &["value", "free", "op", "output_type"],
+        &["free"],
     );
     let displace_ = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(displace_, lower_displace);
