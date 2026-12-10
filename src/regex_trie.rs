@@ -90,15 +90,15 @@ thread_local! {
     };
 }
 
-/// The stamp an answer about where text is cut is walked under, to ask [`stands`] with; `None`
-/// once [`ranked_met`] met a rank no write marked, from when no answer stands.
+/// The stamp an answer about where text is cut is walked under, to ask [`changes_since`] with;
+/// `None` once [`ranked_met`] met a rank no write marked, from when no answer stands.
 pub fn cut_changes() -> Option<u64> {
     CUTS.with_borrow(|c| (!c.blind).then_some(c.changes))
 }
 
-/// Whether answers walked under `walked` may still stand: every change since is still held, and
-/// `each` is told them, oldest first, to find the answers each one moves.
-pub fn stands(walked: u64, each: impl FnMut(&Change)) -> bool {
+/// Tells `each` every change since the stamp `walked`, oldest first; `false`, telling it none,
+/// when the log no longer holds them all or no answer stands.
+pub fn changes_since(walked: u64, each: impl FnMut(&Change)) -> bool {
     CUTS.with_borrow(|c| {
         let since = c.changes - walked;
         let held = !c.blind && since <= c.log.len() as u64;

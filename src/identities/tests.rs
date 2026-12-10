@@ -6838,6 +6838,15 @@ fn a_symbol_declared_in_a_bracket_lexes_again_only_the_tokens_it_cuts() {
     }
 }
 
+/// ›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]: a rank written in a bracket
+/// walked before makes `q` win over `q+`, so each `q+` there is lexed again shorter, and the walk
+/// reads on from inside it.
+#[test]
+fn a_token_lexed_again_shorter_is_read_on_from_inside_it() {
+    let src = "lex «q+» := type, q := i32 1, w := ( q:lex_rank = 1, v := ( a := i32 ( q+2 ), b := i32 ( q+3 ), a + b ), v ), w";
+    assert_eq!(run_in_pass(src), 7);
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
 /// rank written as a line runs, interpreted or compiled, tells the reader which spelling moved, so
 /// a nest below it is still walked once. Each depth on a thread of its own.

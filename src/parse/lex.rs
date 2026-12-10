@@ -127,7 +127,7 @@ impl<'a> Pairs<'a> {
         }
         let (text, index, moved) = (self.text, &self.index, &mut self.moved);
         let mut anywhere = false;
-        let held = crate::regex_trie::stands(self.read, |change| {
+        let held = crate::regex_trie::changes_since(self.read, |change| {
             if change.lead.is_empty() {
                 anywhere = true;
             } else if !anywhere {
