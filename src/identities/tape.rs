@@ -1499,9 +1499,7 @@ unsafe fn owned_lines(
     if taken == lines {
         return Ok(bracket);
     }
-    let mut slots = [std::ptr::null_mut(); super::scope::SLOTS];
-    slots[0] = super::array::build(store, types.array_, &taken);
-    Ok(store.alloc_words(dyad::ty(bracket), &slots))
+    Ok(super::scope::holding(store, types, bracket, &taken))
 }
 
 /// The operand a node's address gives a placed node: for a type's own fresh node, a copy
@@ -1686,9 +1684,7 @@ unsafe fn bracket_holding(
             None => line,
         });
     }
-    let mut slots = [std::ptr::null_mut(); super::scope::SLOTS];
-    slots[0] = super::array::build(store, types.array_, &values);
-    store.alloc_words(dyad::ty(bracket), &slots)
+    super::scope::holding(store, types, bracket, &values)
 }
 
 fn run_cell_dyad_at(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
