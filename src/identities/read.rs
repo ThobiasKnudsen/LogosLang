@@ -330,9 +330,12 @@ pub(crate) unsafe fn operator_node(types: &Core, node: DyadPtr) -> Option<DyadPt
     let node = super::by_copy::carried(types, node);
     let ty = super::mint::origin(dyad::ty(node));
     let kind = if ty.is_null() { None } else { meta::kind_of(ty) };
+    // A rank write is an `=` line whose node type has neither: stand-in for #874.
     let operator = kind.is_some()
         && matches!(read_kind(types, node), Read::Executable(_))
-        && (kind == Some(meta::RECORD_TAG) || !meta::constructor_of(ty).is_null());
+        && (kind == Some(meta::RECORD_TAG)
+            || !meta::constructor_of(ty).is_null()
+            || ty == types.rank_write);
     operator.then_some(node)
 }
 

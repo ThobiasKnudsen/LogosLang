@@ -686,7 +686,7 @@ impl<'a> Parser<'a> {
         let types = self.types;
         let built_in = matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         let declaration = ty == types.declare_;
-        let writer = declaration || mint::origin(ty) == types.assign;
+        let writer = declaration || mint::origin(ty) == types.assign || ty == types.rank_write;
         let written = if writer { name == "rhs" } else { matches!(name, "lhs" | "rhs") };
         if built_in && !written {
             return Err(ParseError::BadAssignTarget);
