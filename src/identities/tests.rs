@@ -6873,31 +6873,62 @@ fn a_symbol_cuts_the_brackets_below_it_in_its_bracket() {
 
 /// ›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]: below a written rank, a
 /// plain word declared in a bracket, or a rank written as a line runs, interpreted or compiled,
-/// cuts the text below it though a bracket around both was paired before. Each row on a thread of
-/// its own, which no row before it has met a rank on.
+/// cuts the text below it though a bracket around both was paired before. A rank written back to
+/// its default cuts a bracket paired while it stood off it, where no walk meets a rank off its
+/// default to drop the pairs: the write on each tier tells the reader, the rank having gone up on
+/// the other. Every rank the reader meets was marked by its write, so it never stops keeping
+/// pairs. Each row on a thread of its own, which no row before it has met a rank on.
 #[test]
 fn a_written_rank_cuts_the_brackets_paired_before_it() {
     let ranked = "lex «q)» := type (lex_rank = -0.5), lex «p(» := type (lex_rank = -0.5)";
     let words = "q := i32 1, p := fn () -> i32 ( 2 )";
+    let symbols = "lex «q)» := i32 7, lex «p(» := i32 5";
+    let (up, back) = ("q:lex_rank = 1, p:lex_rank = 1", "q:lex_rank = 0, p:lex_rank = 0");
     let rows = [
-        format!("{ranked}, w := ( {words}, a := i32 ( q) + p( ), a ), w"),
-        format!("{ranked}, f := fn () -> i32 ( {words}, ( q) + p( ) ), f()"),
-        format!("{ranked}, f := fn () -> i32 ( {words}, ( q) + p( ) ), f.compile(), f()"),
-        format!(
-            "{ranked}, w := ( {words}, y := i32 ( if true ( ( q) + p( ) ) else ( 0 ) ), y ), w"
+        (format!("{ranked}, w := ( {words}, a := i32 ( q) + p( ), a ), w"), 3),
+        (format!("{ranked}, f := fn () -> i32 ( {words}, ( q) + p( ) ), f()"), 3),
+        (format!("{ranked}, f := fn () -> i32 ( {words}, ( q) + p( ) ), f.compile(), f()"), 3),
+        (
+            format!(
+                "{ranked}, w := ( {words}, y := i32 ( if true ( ( q) + p( ) ) else ( 0 ) ), y ), w"
+            ),
+            3,
         ),
-        format!(
-            "lex «q)» := type, lex «p(» := type, {words}, q:lex_rank = 1, p:lex_rank = 1, \
-             w := ( a := i32 ( q) + p( ), a ), w"
+        (
+            format!(
+                "lex «q)» := type, lex «p(» := type, {words}, {up}, \
+                 w := ( a := i32 ( q) + p( ), a ), w"
+            ),
+            3,
         ),
-        format!(
-            "lex «q)» := type, lex «p(» := type, {words}, \
-             g := fn () -> void ( q:lex_rank = 1, p:lex_rank = 1 ), g.compile(), g(), \
-             w := ( a := i32 ( q) + p( ), a ), w"
+        (
+            format!(
+                "lex «q)» := type, lex «p(» := type, {words}, \
+                 g := fn () -> void ( {up} ), g.compile(), g(), \
+                 w := ( a := i32 ( q) + p( ), a ), w"
+            ),
+            3,
+        ),
+        (
+            format!(
+                "{symbols}, {words}, {up}, g := fn () -> void ( {back} ), g.compile(), \
+                 w := ( g(), v := ( a := i32 ( q) + p( ), a ), v ), w"
+            ),
+            12,
+        ),
+        (
+            format!(
+                "{symbols}, {words}, f := fn () -> void ( {up} ), f.compile(), f(), \
+                 w := ( {back}, v := ( a := i32 ( q) + p( ), a ), v ), w"
+            ),
+            12,
         ),
     ];
-    for src in rows {
-        let value = on_work_stack(move || run_in_pass(&src));
-        assert_eq!(value, 3);
+    for (src, value) in rows {
+        let shown = src.clone();
+        let (gave, kept) =
+            on_work_stack(move || (run_in_pass(&src), crate::regex_trie::cut_changes().is_some()));
+        assert_eq!(gave, value, "{shown}");
+        assert!(kept, "{shown}: the reader met a rank no write marked");
     }
 }
