@@ -32,6 +32,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> CatchIds {
         meta::prec::READER,
         crate::parse::Assoc::Left,
         &["lhs", "choice", "op", "output_type"],
+        &["lhs", "choice"],
     );
     let catch = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `catch` carries the record just built, whose roles name `choice`.

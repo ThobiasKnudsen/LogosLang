@@ -31,6 +31,7 @@ pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
         meta::prec::DECLARE,
         Assoc::Right,
         &["lhs", "rhs"],
+        &["lhs", "rhs"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare("=", id);
@@ -43,6 +44,7 @@ pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
         meta::prec::INERT,
         Assoc::Left,
         &["lhs", "rhs", "op"],
+        &["lhs", "rhs"],
     );
     let rank_write = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(rank_write, lower_rank_write);

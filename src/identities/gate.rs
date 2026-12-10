@@ -65,13 +65,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
     let record = meta::record(cx.store, meta::RELATION_TAG, meta::prec::INERT);
     let relation = cx.store.alloc_head(cx.type_, record);
     cx.declare("relation", relation);
-    let roles = &["value", "asked", "op", "output_type"];
     let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
-        roles,
+        &["value", "asked", "op", "output_type"],
+        &["value", "asked"],
     );
     let asks = cx.store.alloc_head(cx.type_, record);
     let asks_leaf = callable::mint_native(cx.store, cs.callable, run_asks, cs.seed_native);
@@ -81,6 +81,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["byte", "gates", "marked", "op", "output_type"],
+        &["byte", "gates", "marked"],
     );
     let marks_at_run = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(marks_at_run, lower_marks);

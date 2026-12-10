@@ -135,34 +135,34 @@ pub(super) fn register(
     let parsing_tape = cx.store.alloc_head(cx.type_, layout);
     cx.declare("parsing_tape", parsing_tape);
 
-    let op = |cx: &mut Cx, roles: &[&str], run: crate::run::RunFn| {
+    let node = |cx: &mut Cx, fields: &[&str], seed: &[&str], run: crate::run::RunFn| {
+        let roles: Vec<&str> = fields.iter().chain(seed).copied().collect();
         let record = meta::operand_record(
             cx,
             meta::TUPLE_TAG,
             meta::prec::INERT,
             crate::parse::Assoc::Left,
-            roles,
+            &roles,
+            fields,
         );
         let id = cx.store.alloc_head(cx.type_, record);
         let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
         (id, leaf)
     };
-    let read = |cx: &mut Cx, roles: &[&str], run: crate::run::RunFn| {
-        let roles: Vec<&str> = roles.iter().copied().chain(["op", "output_type"]).collect();
-        op(cx, &roles, run)
-    };
+    let op = |cx: &mut Cx, fields: &[&str], run| node(cx, fields, &["op"], run);
+    let read = |cx: &mut Cx, fields: &[&str], run| node(cx, fields, &["op", "output_type"], run);
     let (slot, slot_leaf) = read(cx, &["tape", "k"], run_slot);
-    let (write, write_leaf) = op(cx, &["tape", "k", "cell", "op"], run_write);
+    let (write, write_leaf) = op(cx, &["tape", "k", "cell"], run_write);
     let write_value_leaf =
         callable::mint_native(cx.store, cs.callable, run_write_value, cs.seed_native);
-    let (stamp, stamp_leaf) = op(cx, &["tape", "k", "type", "op"], run_stamp);
+    let (stamp, stamp_leaf) = op(cx, &["tape", "k", "type"], run_stamp);
     let (is_constructed, is_constructed_leaf) = read(cx, &["tape", "k"], run_is_constructed);
-    let (flag_write, flag_write_leaf) = op(cx, &["tape", "k", "flag", "op"], run_flag_write);
+    let (flag_write, flag_write_leaf) = op(cx, &["tape", "k", "flag"], run_flag_write);
     let (spelling, spelling_leaf) = read(cx, &["tape", "k"], run_spelling);
-    let (insert, insert_leaf) = op(cx, &["tape", "k", "cells", "op"], run_insert);
-    let (remove, remove_leaf) = op(cx, &["tape", "k", "op"], run_remove);
-    let (recenter, recenter_leaf) = op(cx, &["tape", "k", "op"], run_recenter);
-    let (construct, construct_leaf) = op(cx, &["tape", "k", "to", "op"], run_construct);
+    let (insert, insert_leaf) = op(cx, &["tape", "k", "cells"], run_insert);
+    let (remove, remove_leaf) = op(cx, &["tape", "k"], run_remove);
+    let (recenter, recenter_leaf) = op(cx, &["tape", "k"], run_recenter);
+    let (construct, construct_leaf) = op(cx, &["tape", "k", "to"], run_construct);
     let (slot_name, slot_name_leaf) = read(cx, &["tape", "k"], run_slot_name);
     let (cell_type, cell_type_leaf) = read(cx, &["tape", "k", "i"], run_line_type);
     let (cell_gives, cell_gives_leaf) = read(cx, &["tape", "k", "i"], run_line_type);

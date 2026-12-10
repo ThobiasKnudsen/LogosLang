@@ -29,6 +29,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> LexIds {
         meta::prec::IMPORT,
         crate::parse::Assoc::Left,
         &["text", "op", "output_type"],
+        &["text"],
     );
     let lex = cx.store.alloc_head(cx.type_, record);
     cx.declare("lex", lex);

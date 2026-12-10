@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Code not written yet, a line that is `?` alone (›`undefined`, `?`, `@void` and `native`‹
-//! [[R135]]). The node `[unknown, place, op, output_type]` keeps the `?`, where it is written and
-//! the type of the place its value lands in, `void` until one takes it. Running it ends the run
-//! there; it has no spelling of its own, and a function that may reach one is never built.
+//! [[R135]]). The node `[unknown, place, op, output_type]` holds the seed's one `unknown`, the
+//! position it is written at as text, and the type of the place its value lands in, `void` until
+//! one takes it. Running it ends the run there; it has no spelling of its own, and a function that
+//! may reach one is never built.
 
 use super::callable::{self, Callables};
 use super::{meta, string, Cx};
@@ -24,13 +25,13 @@ pub struct UnwrittenIds {
 }
 
 pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> UnwrittenIds {
-    let record = meta::operand_record_with_seed_slots(
+    let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["unknown", "place", "op", "output_type"],
-        &["unknown", "place"],
+        &[],
     );
     let unwritten = cx.store.alloc_head(cx.type_, record);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);

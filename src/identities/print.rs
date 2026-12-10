@@ -33,6 +33,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> PrintIds {
         meta::prec::IMPORT,
         crate::parse::Assoc::Left,
         &["parts", "op"],
+        &["parts"],
     );
     let print = cx.store.alloc_head(cx.type_, record);
     cx.declare("print", print);

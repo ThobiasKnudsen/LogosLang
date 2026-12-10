@@ -22,6 +22,7 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
         meta::prec::IMPORT,
         Assoc::Left,
         &["path", "bytes"],
+        &["path", "bytes"],
     );
     let file = cx.store.alloc_head(cx.type_, record);
     cx.declare("file", file);

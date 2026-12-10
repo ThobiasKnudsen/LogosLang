@@ -29,6 +29,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> AbortIds {
         meta::prec::IMPORT,
         crate::parse::Assoc::Left,
         &["parts", "op", "output_type"],
+        &["parts"],
     );
     let abort = cx.store.alloc_head(cx.type_, record);
     cx.declare("abort", abort);

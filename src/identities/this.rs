@@ -75,14 +75,14 @@ pub struct ThisIds {
 /// Neither has a spelling: `.` builds the read right of a parse's `tape[0]`, a bare field in a
 /// `free` or `static` function builds it too, and `=` the write over it.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
-    let op = |cx: &mut Cx, roles: &[&str], seed_slots: &[&str], run: crate::run::RunFn| {
-        let record = meta::operand_record_with_seed_slots(
+    let op = |cx: &mut Cx, roles: &[&str], fields: &[&str], run: crate::run::RunFn| {
+        let record = meta::operand_record(
             cx,
             meta::TUPLE_TAG,
             meta::prec::INERT,
             crate::parse::Assoc::Left,
             roles,
-            seed_slots,
+            fields,
         );
         let id = cx.store.alloc_head(cx.type_, record);
         let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
@@ -91,20 +91,16 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
     let (slot, slot_leaf) = op(
         cx,
         &["value", "k", "binding", "fill", "owner", "op", "output_type"],
-        &["k", "binding", "fill", "owner"],
+        &["value"],
         run_slot,
     );
     cx.lower.insert(slot, lower_slot);
-    let (write, write_leaf) = op(
-        cx,
-        &["value", "k", "v", "owner", "binding", "op"],
-        &["k", "owner", "binding"],
-        run_write,
-    );
+    let (write, write_leaf) =
+        op(cx, &["value", "k", "v", "owner", "binding", "op"], &["value", "v"], run_write);
     let (load, load_leaf) = op(
         cx,
         &["value", "k", "type", "binding", "fill", "owner", "op", "output_type"],
-        &["k", "type", "binding", "fill", "owner"],
+        &["value"],
         run_load,
     );
     cx.lower.insert(load, lower_load);
@@ -112,28 +108,25 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
         let record = meta::token_record(cx, meta::prec::INERT, crate::parse::Assoc::Left, &[]);
         cx.store.alloc_head(cx.type_, record)
     };
-    let (store, store_leaf) = op(
-        cx,
-        &["value", "k", "v", "type", "owner", "binding", "op"],
-        &["k", "type", "owner", "binding"],
-        run_store,
-    );
+    let (store, store_leaf) =
+        op(cx, &["value", "k", "v", "type", "owner", "binding", "op"], &["value", "v"], run_store);
     cx.lower.insert(store, lower_store);
-    let (copy, copy_leaf) = op(cx, &["this", "op", "output_type"], &[], run_copy);
+    let (copy, copy_leaf) = op(cx, &["this", "op", "output_type"], &["this"], run_copy);
     // SAFETY: `copy` carries the record `op` built.
     unsafe { meta::mark_own(copy) };
     cx.lower.insert(copy, lower_copy);
-    let (pack, pack_leaf) = op(cx, &["type", "places", "op", "output_type"], &[], run_pack);
+    let (pack, pack_leaf) =
+        op(cx, &["type", "places", "op", "output_type"], &["type", "places"], run_pack);
     cx.lower.insert(pack, lower_pack);
     let (field_type, field_type_leaf) =
-        op(cx, &["read", "op", "output_type"], &[], super::tape::run_line_type);
+        op(cx, &["read", "op", "output_type"], &["read"], super::tape::run_line_type);
     let (field_gives, field_gives_leaf) =
-        op(cx, &["read", "op", "output_type"], &[], super::tape::run_line_type);
+        op(cx, &["read", "op", "output_type"], &["read"], super::tape::run_line_type);
     let (named, named_leaf) =
-        op(cx, &["cell", "name", "scope", "op", "output_type"], &["scope"], run_named);
+        op(cx, &["cell", "name", "scope", "op", "output_type"], &["cell", "name"], run_named);
     let (named_write, named_write_leaf) =
-        op(cx, &["cell", "name", "scope", "v", "op"], &["scope"], run_named_write);
-    let (block, block_leaf) = op(cx, &["place", "op", "output_type"], &[], run_block);
+        op(cx, &["cell", "name", "scope", "v", "op"], &["cell", "name", "v"], run_named_write);
+    let (block, block_leaf) = op(cx, &["place", "op", "output_type"], &["place"], run_block);
     cx.lower.insert(block, lower_block);
     cx.placings.insert(slot, place_field);
     cx.placings.insert(load, place_field);

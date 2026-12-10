@@ -18,6 +18,7 @@ pub(crate) fn register(cx: &mut Cx) -> DyadPtr {
         meta::prec::READER,
         crate::parse::Assoc::Right,
         &["expr", "op"],
+        &["expr"],
     );
     let word = cx.store.alloc_head(cx.type_, record);
     cx.declare("macro", word);

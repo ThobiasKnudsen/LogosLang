@@ -23,6 +23,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
         meta::prec::READER,
         Assoc::Left,
         &["condition", "body", "op"],
+        &["condition", "body"],
     );
     let while_ = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `while_` carries the record built above, which names the body.
