@@ -25218,15 +25218,17 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
 /// only into a type that holds it exactly‹ [[R155]]). A built-in line's fields are written, `if`'s
 /// `condition` among them, and read and written by name its seed's own slots are not (›A built-in
 /// node's slots are its type's fields or the seed's own, and a read or a write by name reaches only
-/// the fields‹ [[R405]]); of a `:=` or `=` line, never where it writes (›A `:=` node's fields are
-/// `lhs` and `rhs`‹ [[R274]]); of a line that ended a held name, and a `return`'s value, not while
-/// what the line frees on its way out stays what it was read to free (›`move` and `free` are
-/// static: the parse marks the name dead‹ [[R70]]). A `:=` line runs the right side written into
-/// it, on both tiers, refused at the write where that value would not land in the name's type,
-/// where the name holds no value of its own, where it changes what the name's scope frees, or
-/// where it is a hole or a type other than the one the line declares, while a line that ran as
-/// the program was parsed keeps what it gave (›The pass runs only as far as it must, in order,
-/// and never twice‹ [[R288]]).
+/// the fields‹ [[R405]]); never the slot where its line takes a place, where a `:=` or `=` line
+/// writes (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]), what `for` counts in, what `&`
+/// points at, what `free` or `move` ends; of a line that ended a held name, and a `return`'s
+/// value, not while what the line frees on its way out stays what it was read to free (›`move`
+/// and `free` are static: the parse marks the name dead‹ [[R70]]). A `:=` line runs the right
+/// side written into it, on both tiers, refused at the write where that value would not land in
+/// the name's type, where the name holds no value of its own, where it changes what the name's
+/// scope frees, or where it is a hole or a type other than the one the line declares, while a
+/// line that ran as the program was parsed keeps what it gave, and a `static` line's value, made
+/// once where it is defined, is not written (›The pass runs only as far as it must, in order, and
+/// never twice‹ [[R288]]).
 /// A side that also frees what its `=` displaces is not written (›`=` sits beside `:=`, and
 /// returns nothing‹ [[R277]]), nor one whose type or the written value's is known only at run. A
 /// node a path reached outside a parse, and a line of a bracket a node's run was handed, are no
@@ -25396,7 +25398,7 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let text = "tape[1].dyads[1].rhs = «hi»";
     let text_compiled = hand_on(text, compiled);
     let mismatch = "error: these types do not match";
-    let target = "error: a parse cannot write where this line writes";
+    let target = "error: a parse cannot write this side: its line takes a place there";
     let binding = hand_on("tape[1].dyads[0].lhs = i32 7", in_fn);
     let place = "tape[1].dyads[1].lhs = i32 7";
     let rhs_of = |body: &str, compile: &str| {
@@ -25450,6 +25452,36 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let moved_by_call = "wl ( b := mut bag(1), x := keep(move b), x )";
     let ends_old = "error: a parse cannot write this side yet: what the line frees on its way out \
                     was decided for the sides it was read with";
+    let counted = |compile: &str| {
+        hand_on(
+            "tape[1].dyads[0].variable = i32 1",
+            &format!(
+                "f := fn () -> i32 ( wl ( for k in 0..3 ( print «k {{k}}» ), i32 0 ) ), \
+                 {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let ended_place = |ty: &str, body: &str, shown: &str, compile: &str| {
+        let after = format!(
+            "f := fn () -> {ty} ( wl ( b := mut bag(1), {body} ) ), {compile}print «{{{shown}}}»"
+        );
+        format!("{bag_type}{}", hand_on("tape[1].dyads[1].place = bag(9)", &after))
+    };
+    let pointed = hand_on(
+        "tape[1].dyads[1].place = i32 5",
+        "f := fn () -> i32 ( wl ( x := mut i32 1, &x, x ) ), print «{f()}»",
+    );
+    let made_once = |body: &str, compile: &str| {
+        hand_on(
+            "tape[1].dyads[0].rhs = i32 9",
+            &format!("f := fn () -> i32 ( wl ( {body} ) ), {compile}print «{{f()}}»"),
+        )
+    };
+    let made = "error: a parse cannot write this declaration's right side yet: a `static` value \
+                is made once, where its line is defined";
+    let counter = "a := static mut i32 1, a = a + 1, a";
+    let plain = "a := mut i32 1, a = a + 1, a";
+    assert_runs(&[(made_once(plain, ""), "10\n"), (made_once(plain, "f.compile(), "), "10\n")]);
     assert_refused(&[
         (op.as_str(), "error: this value's type has no field `op`"),
         (ends.as_str(), no_then_ends),
@@ -25463,6 +25495,16 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (binding.as_str(), target),
         (hand_on(place, &assigned("")).as_str(), target),
         (hand_on(place, &assigned("f.compile(), ")).as_str(), target),
+        (counted("").as_str(), target),
+        (counted("f.compile(), ").as_str(), target),
+        (ended_place("bag", "b", "f().n", "").as_str(), target),
+        (ended_place("bag", "b", "f().n", "f.compile(), ").as_str(), target),
+        (ended_place("i32", "free b, i32 0", "f()", "").as_str(), target),
+        (ended_place("i32", "free b, i32 0", "f()", "f.compile(), ").as_str(), target),
+        (pointed.as_str(), target),
+        (made_once(counter, "").as_str(), made),
+        (made_once(counter, "f.compile(), ").as_str(), made),
+        (made_once("a := static mut i32 ?, a = 1, a", "").as_str(), made),
         (hole("").as_str(), valueless),
         (hole("f.compile(), ").as_str(), valueless),
         (moved_arm("").as_str(), ends_old),
@@ -26149,8 +26191,8 @@ fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the
     };
     assert_runs(&[(
         mk("r := type ( v := pub mut dyad ? ), w := mut r (?), w.v = tape[1].dyads[0], \
-            tape[1].dyads[0].rhs = i64 ?, print «{w.v.rhs.type} {tape[1].dyads[0].rhs.type}»"),
-        "i32 i64\n0\n",
+            tape[1].dyads[0].rhs = i16 5, print «{w.v.rhs.type} {tape[1].dyads[0].rhs.type}»"),
+        "i32 i16\n0\n",
     )]);
     let x = "x := i32 2, c := x + 4";
     for (field, arg, body, want) in [

@@ -38,6 +38,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
         &["lhs", "rhs"],
     );
     let declare = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `declare` carries the record built above, which names `lhs`.
+    unsafe { meta::install_place_slot(declare, "lhs") };
     let spelling = cx.declare(":=", declare);
     cx.metas.insert(declare, |p, _id, tape| p.construct_decl(tape));
     cx.lower.insert(declare, lower);
@@ -82,7 +84,8 @@ pub(crate) unsafe fn set_declared(node: DyadPtr, declared: DyadPtr) {
 /// Builds what the line runs from the `value` a parse is about to write into its slot `k`, at
 /// `slot`, where that slot is `rhs`: the value lands in the name's own bytes, checked as the
 /// line's own right side was. A type or a hole of the type the old right side gave, which holds
-/// no value as it did not, leaves the line as it was; any other type or hole is refused.
+/// no value as it did not, leaves the line as it was; any other type or hole is refused, and so is
+/// any value written into a `static` line.
 ///
 /// # Safety
 /// `slot` must be slot `k` of a declare node as [`build`] lays it out; `value` a reduced dyad.
@@ -110,6 +113,11 @@ pub(crate) unsafe fn rewrite(
     let own = dyad::ty(name) == types.binding_ && types.frame_of(name).is_some();
     if !own || was != name && types.is_storage(was) {
         return Err(refused(ParseError::WrittenRhsNoOwnValue));
+    }
+    // A `static` line's value was made once where it is defined, and the line runs nothing:
+    // stand-in for #885.
+    if super::gate::name_has(types, name, types.static_) {
+        return Err(refused(ParseError::WrittenRhsMadeOnce));
     }
     let value = super::copy::taken(store, types, value)?;
     let declared = super::build_init(store, types, name, value).map_err(refused)?;

@@ -186,10 +186,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     cx.lower.insert(move_, lower_move);
     cx.choosers.insert(move_, choose_move);
     let move_leaf = callable::mint_native(cx.store, cs.callable, run_move, cs.seed_native);
-    // SAFETY: both carry the records `keyword` built.
+    // SAFETY: both carry the records `keyword` built, `move`'s naming `place`.
     unsafe {
         meta::mark_own(alloc_);
         meta::mark_own(move_);
+        meta::install_place_slot(move_, "place");
     }
 
     // A place: a name that holds its value, an owning field or an owning cell gets its
@@ -244,6 +245,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         },
     );
     cx.lower.insert(free_, lower_free);
+    // SAFETY: `free_` carries the record `keyword` built, which names `place`.
+    unsafe { meta::install_place_slot(free_, "place") };
     let free_leaf = callable::mint_native(cx.store, cs.callable, run_free, cs.seed_native);
 
     // Its run native is a no-op: a scope's end runs the inner, never the defer node.

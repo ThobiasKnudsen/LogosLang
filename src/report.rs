@@ -247,7 +247,9 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::StatementAsValue => "this gives nothing, and a value is needed here".into(),
         ParseError::BadAssignTarget => "this is not an assignable place".into(),
-        ParseError::LineTargetWritten => "a parse cannot write where this line writes".into(),
+        ParseError::LineTargetWritten => {
+            "a parse cannot write this side: its line takes a place there".into()
+        }
         ParseError::WrittenRhsNoOwnValue => {
             "a parse cannot write this declaration's right side: its name holds no value of its own"
                 .into()
@@ -260,6 +262,11 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::WrittenRhsValueless => {
             "a parse cannot write this declaration's right side: a written hole or type is taken \
              only where the line already declares that one"
+                .into()
+        }
+        ParseError::WrittenRhsMadeOnce => {
+            "a parse cannot write this declaration's right side yet: a `static` value is made \
+             once, where its line is defined"
                 .into()
         }
         ParseError::LineSideFrees => {

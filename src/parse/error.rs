@@ -204,7 +204,8 @@ pub enum ParseError {
     /// An assignment target that is not a typed numeric variable: a comptime
     /// binding has no machine storage to write.
     BadAssignTarget,
-    /// A parse writes the `lhs` of a `:=`, `=` or rank-write line.
+    /// A parse writes the slot where its line takes a place: what a `:=` or `=` line writes, what
+    /// `for` counts in, what `&` points at, what `free` and `move` end.
     LineTargetWritten,
     /// A parse writes a value into the right side of a `:=` line whose name holds no bytes of its
     /// own: a type's name, a node's name, a second name of another name's bytes.
@@ -215,6 +216,9 @@ pub enum ParseError {
     /// A parse writes into the right side of a `:=` line a hole or a type other than the one the
     /// line declares.
     WrittenRhsValueless,
+    /// A parse writes into the right side of a `static` line, whose value was made once where the
+    /// line is defined.
+    WrittenRhsMadeOnce,
     /// A parse writes the side of an `=` line that also frees the value the `=` displaces.
     LineSideFrees,
     /// A parse writes a side of a line that ended a held name, or a `return`'s value: what the

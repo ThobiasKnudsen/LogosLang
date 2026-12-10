@@ -34,6 +34,7 @@
 //! hands on          u8    the slots whose node a node of this type hands on as its value, one
 //!                         bit each
 //! hands on lines    u8    the slots whose lines it hands on the last of, one bit each
+//! place slot        u8    the slot where a node of this type takes a place, `NO_SLOT` for none
 //! placing           word  a `seed-place` callable leaf saying what a parse's placed right side
 //!                         makes of a node of this type, or 0 for a node placed operand by operand
 //! node words        u64   the words a node of a TUPLE, LIST or TOKEN record holds after its type
@@ -203,7 +204,8 @@ const NODE_VALUE_OFF: usize = ALIGN_OFF + 8;
 const OWN_OFF: usize = NODE_VALUE_OFF + 1;
 const HANDS_ON_OFF: usize = OWN_OFF + 1;
 const HANDS_ON_LINES_OFF: usize = HANDS_ON_OFF + 1;
-const PLACE_OFF: usize = HANDS_ON_LINES_OFF + 1;
+const PLACE_SLOT_OFF: usize = HANDS_ON_LINES_OFF + 1;
+const PLACE_OFF: usize = PLACE_SLOT_OFF + 1;
 /// The `node words` of the layout above.
 const NODE_WORDS_OFF: usize = PLACE_OFF + WORD;
 pub(crate) const PAYLOAD_OFF: usize = NODE_WORDS_OFF + WORD;
@@ -405,7 +407,7 @@ pub(crate) unsafe fn mint_record(
     debug_assert_eq!(kind, TUPLE_TAG, "a built-in's mint's nodes are fixed operand runs");
     let mut blob = header(kind, Assoc::Left, prec::INERT).to_vec();
     put_origin(&mut blob, origin);
-    // Its nodes carry the `own` mark, hand on, and are placed as the origin's are.
+    // Its nodes carry the `own` mark, hand on, take a place and are placed as the origin's are.
     let shared = OWN_OFF..PAYLOAD_OFF;
     blob[shared.clone()]
         .copy_from_slice(std::slice::from_raw_parts(dyad::head(origin).add(OWN_OFF), shared.len()));
@@ -739,6 +741,7 @@ fn header(kind: u8, assoc: Assoc, parse_rank: f64) -> [u8; PAYLOAD_OFF] {
     };
     h[PREC_OFF..CTOR_OFF].copy_from_slice(&parse_rank.to_ne_bytes());
     h[OWN_OFF] = NO_SLOT;
+    h[PLACE_SLOT_OFF] = NO_SLOT;
     put_extent(&mut h, native_extent(kind));
     // The two lists, the origin and the slots from CTOR_OFF on stay zero until their writers
     // fill them.
@@ -1054,6 +1057,34 @@ pub(crate) unsafe fn hands_on_of(id: DyadPtr) -> (u8, u8) {
         return (0, 0);
     }
     (*dyad::head(id).add(HANDS_ON_OFF), *dyad::head(id).add(HANDS_ON_LINES_OFF))
+}
+
+/// Says in which slot a node of `id` takes a place, the one its run reaches through the place's
+/// address: what `:=` and `=` write, what `for` counts in, what `&` points at, what `free` and
+/// `move` end.
+///
+/// # Safety
+/// `id` must carry an operand record whose roles name `role`.
+pub(crate) unsafe fn install_place_slot(id: DyadPtr, role: &str) {
+    let slot = (0..arity_of(id))
+        .find(|&i| crate::reflect::text_of(role_of(id, i)) == role.as_bytes())
+        .expect("the record names the role that takes the place");
+    *dyad::head(id).add(PLACE_SLOT_OFF) = slot as u8;
+}
+
+/// The slot where a node of `id` takes a place ([`install_place_slot`]); `None` where it takes
+/// none. Safe on any node, as `kind_of` is.
+///
+/// # Safety
+/// `id` must be null or a valid dyad from the store.
+pub(crate) unsafe fn place_slot_of(id: DyadPtr) -> Option<usize> {
+    if id.is_null() || kind_of(id).is_none() {
+        return None;
+    }
+    match *dyad::head(id).add(PLACE_SLOT_OFF) {
+        NO_SLOT => None,
+        slot => Some(slot as usize),
+    }
 }
 
 const NO_SLOT: u8 = u8::MAX;
