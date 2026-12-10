@@ -1008,7 +1008,9 @@ impl<'a> Parser<'a> {
                 return Err(ParseError::UnclosedBracket);
             }
             let start = self.start_at(at)?;
-            chain.push((at, start));
+            if walked.0.is_some() {
+                chain.push((at, start));
+            }
             let Some(id) = start.bracket else {
                 self.cx.pos += start.len;
                 continue;
