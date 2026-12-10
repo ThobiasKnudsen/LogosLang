@@ -1163,7 +1163,7 @@ pub(crate) unsafe fn node_words_of(id: DyadPtr) -> usize {
     std::ptr::read_unaligned(dyad::head(id).add(NODE_WORDS_OFF) as *const u64) as usize
 }
 
-/// Writes that a node of `id` holds `words` words, its named slots then the seed's own.
+/// Writes that a node of `id` holds `words` words, its named slots then words no role names.
 ///
 /// # Safety
 /// As `arity_of`, `words` at least `arity_of(id)`, no node of `id` laid out yet.

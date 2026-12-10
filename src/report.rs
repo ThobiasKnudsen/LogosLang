@@ -247,6 +247,16 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::StatementAsValue => "this gives nothing, and a value is needed here".into(),
         ParseError::BadAssignTarget => "this is not an assignable place".into(),
+        ParseError::LineTargetWritten => "a parse cannot write where this line writes".into(),
+        ParseError::WrittenRhsNoOwnValue => {
+            "a parse cannot write this declaration's right side: its name holds no value of its own"
+                .into()
+        }
+        ParseError::WrittenRhsChangesHolding => {
+            "a parse cannot write this declaration's right side: the written value changes what \
+             the name's scope frees"
+                .into()
+        }
         ParseError::LineSideFrees => {
             "this side also frees the value its `=` displaces, and a parse cannot write it yet"
                 .into()
@@ -985,7 +995,6 @@ pub fn run_message(e: &RunError) -> String {
         RunError::Unwritten(place) => {
             format!("the `?` at {place} is reached, and the code there is not written yet")
         }
-        RunError::WrittenDeclaration => WRITTEN_DECLARATION.into(),
         RunError::Raised(raised) => format!("{}: {}", raised.0, raised.1),
         RunError::NoTape => "there is no tape behind this receiver".into(),
         RunError::OffTape => "this index is off the tape".into(),
@@ -1166,12 +1175,8 @@ pub fn compile_message(e: &CompileError) -> String {
             "this function may reach the `?` at {place}, which stands in place of code not \
              written yet, so it cannot be built until that code is written"
         ),
-        CompileError::WrittenDeclaration => WRITTEN_DECLARATION.into(),
     }
 }
-
-const WRITTEN_DECLARATION: &str =
-    "a parse wrote this declaration's right side; it runs once #815 lands";
 
 #[cfg(test)]
 mod tests {

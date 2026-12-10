@@ -1335,6 +1335,17 @@ pub(crate) unsafe fn holds_by_address(types: &Core, ty: DyadPtr) -> bool {
             || meta::is_record_type(ty) && !super::this::in_bytes(types, ty))
 }
 
+/// Whether the binding site made the name an owner: of a block, its place an owning
+/// pointer's, of a node, or of what its `dyad ?` place holds.
+///
+/// # Safety
+/// `binding` must be a binding dyad from the store.
+pub(crate) unsafe fn name_holds(types: &Core, binding: DyadPtr) -> bool {
+    is_owning_place(types, binding)
+        || crate::binding::Binding::read(binding).holds
+        || holds_dyad(types, binding)
+}
+
 /// Whether the name holds the node its `dyad ?` place holds: every `dyad` name but a
 /// parameter, which the call holds (›Holding is decided at the binding site, parameters
 /// included‹ [[R61]]).

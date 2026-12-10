@@ -1345,10 +1345,11 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         } else {
             slot_of(rt, ops, owner, binding)?
         };
-        slot.write_unaligned(value);
-        if owner == rt.types().declare_ {
-            super::declare::note_written(slot, k);
+        let types = rt.types();
+        if owner == types.declare_ {
+            super::declare::rewrite(rt.store(), types, slot, k, value)?;
         }
+        slot.write_unaligned(value);
         Ok(0)
     }
 }
