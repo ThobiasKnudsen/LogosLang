@@ -31,12 +31,13 @@ const IF_CONDITION_ENDS: usize = 5;
 
 /// Returns `(identity, leaf, else token)`.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPtr) {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::READER,
         Assoc::Left,
         &["condition", "then", "else", "then_ends", "else_ends", "condition_ends", "op"],
+        &["then_ends", "else_ends", "condition_ends"],
     );
     let if_ = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `if_` carries the record built above, which names both arms.

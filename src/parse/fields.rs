@@ -60,13 +60,13 @@ unsafe fn behind(types: &crate::Core, t: DyadPtr) -> bool {
     matches!(place_layout(types, t), Some((Read::Behind(_), _)))
 }
 
-/// The index of the operand an operator node of type `ty` holds by its role `name`.
+/// The slot of an operator node of type `ty`'s field `name`, never one of the seed's own.
 ///
 /// # Safety
 /// `ty` must be an operator type node, its record a tuple's or a list's.
 unsafe fn role_index(ty: DyadPtr, name: &str) -> Option<usize> {
     use crate::identities::meta;
-    (0..meta::arity_of(ty))
+    meta::field_slots(ty)
         .find(|&i| crate::reflect::text_of(meta::role_of(ty, i)) == name.as_bytes())
 }
 
@@ -678,15 +678,14 @@ impl<'a> Parser<'a> {
         let Some((i, declared)) = self.node_slot(node, name)? else {
             return Ok(None);
         };
-        // A built-in line's roles mix its fields with the seed's own slots and its op was chosen
-        // for the types of the operands it was built over; the `lhs` of a `:=` or `=` line is
-        // where it writes, and a `:=` line's `rhs` the right side as written, which then never
-        // runs; the side that frees what `=` displaces and a side of no known type are not
-        // written: stand-in for #815.
+        // A built-in line's op was chosen for the types of the operands it was built over; the
+        // `lhs` of a `:=` or `=` line is where it writes, and a `:=` line's `rhs` the right side
+        // as written, which then never runs; the side that frees what `=` displaces and a side of
+        // no known type are not written: stand-in for #815.
         let types = self.types;
         let built_in = matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         let declaration = ty == types.declare_;
-        let writer = declaration || mint::origin(ty) == types.assign;
+        let writer = declaration || mint::origin(ty) == types.assign || ty == types.rank_write;
         let written = if writer { name == "rhs" } else { matches!(name, "lhs" | "rhs") };
         if built_in && !written {
             return Err(ParseError::BadAssignTarget);
@@ -2587,14 +2586,12 @@ impl<'a> Parser<'a> {
         }
         match name {
             "arity" if operand_kind => {
-                Ok(self.scalar_value(NumType::I64, meta::arity_of(logos) as i64))
+                Ok(self.scalar_value(NumType::I64, meta::field_slots(logos).count() as i64))
             }
             "roles" if operand_kind => {
                 let i = index.ok_or(ParseError::ExpectedIndexBracket)?;
-                if i >= meta::arity_of(logos) {
-                    return Err(ParseError::BadReflectRead);
-                }
-                Ok(meta::role_of(logos, i))
+                let slot = meta::field_slots(logos).nth(i).ok_or(ParseError::BadReflectRead)?;
+                Ok(meta::role_of(logos, slot))
             }
             "parse_rank" => {
                 Ok(self.scalar_value(NumType::F64, meta::parse_rank_of(logos).to_bits() as i64))

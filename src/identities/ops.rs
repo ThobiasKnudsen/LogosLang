@@ -37,6 +37,8 @@ pub struct OpLeaves {
     pub(crate) store: [DyadPtr; 10],
     /// The `=` of a value that is its bytes.
     pub(crate) store_bytes: DyadPtr,
+    /// The `=` of a name's `lex_rank`.
+    pub(crate) rank_write: DyadPtr,
     /// `[LogicOp]`, over two `bool`s.
     pub(crate) logic: [DyadPtr; 4],
     pub(crate) convert_: DyadPtr,
@@ -366,6 +368,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> OpLeaves {
     let rational_neg =
         callable::mint_native(cx.store, cs.callable, super::rational::NEG_RUN, cs.seed_native);
     let store_bytes = callable::mint_native(cx.store, cs.callable, store_bytes_run, cs.seed_native);
+    let rank_write =
+        callable::mint_native(cx.store, cs.callable, super::assign::run_rank_write, cs.seed_native);
     let type_cmp = [type_cmp_run::<false> as RunFn, type_cmp_run::<true>]
         .map(|run| callable::mint_native(cx.store, cs.callable, run, cs.seed_native));
     let unknown_cmp =
@@ -385,6 +389,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> OpLeaves {
         unknown_cmp,
         store,
         store_bytes,
+        rank_write,
         logic,
         convert_: std::ptr::null_mut(),
         if_: std::ptr::null_mut(),
