@@ -25833,9 +25833,47 @@ fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the
         (own("k := pub mut type ?", "i32", "k = u8", "w.k"), "u8\n"),
         (own("v := pub mut dyad ?", "x:start", "v = c:start.rhs", "w.v.rhs"), "4\n"),
     ]);
-    // A held line writes a `dyad` name into a `dyad ?` field as its twin in the same body does,
-    // with `r` declared before the function: stand-in for #882.
+    // A held line writes a `dyad` name into a `dyad ?` field as the node the pass read it as, one
+    // the store holds, so writing the name again frees nothing the field holds: stand-in for #882.
     let r = "r := type ( v := pub mut dyad ? )";
+    let held = |top: &str, body: &str| {
+        format!("{top}f := fn () -> i32 ( {body}, 0 ), print «{{f()}}»").replace('R', r)
+    };
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed \
+               {n}» ) ), ";
+    assert_runs(&[
+        (
+            held(
+                "x := i32 2, ",
+                "n := mut dyad (x), R, w := mut r (?), w.v = n, n = dyad (i32 5), \
+                 y := mut dyad (i32 77), print «{w.v} {n} {y}»",
+            ),
+            "2 5 77\n0\n",
+        ),
+        (
+            held(
+                "x := i32 2, ",
+                "n := mut dyad (x), R, w := mut r (?), w.v = n, n = dyad (i32 5), \
+                 print «{w.v} {n}»",
+            ),
+            "2 5\n0\n",
+        ),
+        (
+            held(
+                "x := mut dyad (i32 2), ",
+                "R, w := mut r (?), w.v = x, x = dyad (i32 5), print «{w.v} {x}»",
+            ),
+            "2 5\n0\n",
+        ),
+        (
+            held(
+                bag,
+                "R, w := mut r (?), n := mut dyad ?, n = bag (1), w.v = n, n = bag (2), \
+                 print «after», print «{w.v.n}»",
+            ),
+            "freed 1\nafter\n1\nfreed 2\n0\n",
+        ),
+    ]);
     for (top, body) in [
         ("", "n := dyad (x), R, w := mut r (?), w.v = n"),
         ("", "R, w := mut r (?), n := dyad (x), w.v = n"),

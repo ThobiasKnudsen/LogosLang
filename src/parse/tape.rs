@@ -81,9 +81,9 @@ pub struct Cell {
     /// stands in its place; null where nothing ran. What a read of the expression as a path reads
     /// (›Reading a path runs nothing‹ [[R273]]).
     pub ran: DyadPtr,
-    /// The `dyad` name whose node the pass put in the cell's place where it runs its line, its
-    /// binding; null for any other cell.
-    pub dyad_name: DyadPtr,
+    /// Whether the cell is a `dyad` name whose node the pass put in its place where it runs its
+    /// line.
+    pub held_name: bool,
 }
 
 impl Cell {
@@ -106,7 +106,7 @@ impl Cell {
         self.as_value = from.as_value;
         self.reached = from.reached;
         self.ran = from.ran;
-        self.dyad_name = from.dyad_name;
+        self.held_name = from.held_name;
     }
 
     /// The cell placed over `dyad`, its facts cleared; placed over the node it already holds, as a
@@ -114,10 +114,10 @@ impl Cell {
     /// ([`Cell::ran`]).
     pub(super) fn over(&mut self, dyad: DyadPtr) {
         let (path, target, root, hole, type_value, as_value, reached) = Self::NO_FACTS;
-        let (ran, dyad_name) = if dyad == self.dyad {
-            (self.ran, self.dyad_name)
+        let (ran, held_name) = if dyad == self.dyad {
+            (self.ran, self.held_name)
         } else {
-            (std::ptr::null_mut(), std::ptr::null_mut())
+            (std::ptr::null_mut(), false)
         };
         self.dyad = dyad;
         self.constructed = true;
@@ -131,7 +131,7 @@ impl Cell {
         self.as_value = as_value;
         self.reached = reached;
         self.ran = ran;
-        self.dyad_name = dyad_name;
+        self.held_name = held_name;
     }
 
     /// The node the cell's expression stands for, read as a path: the node the pass ran where it
@@ -177,7 +177,7 @@ impl Cell {
             as_value,
             reached,
             ran: std::ptr::null_mut(),
-            dyad_name: std::ptr::null_mut(),
+            held_name: false,
         }
     }
 
@@ -201,7 +201,7 @@ impl Cell {
             as_value,
             reached,
             ran: std::ptr::null_mut(),
-            dyad_name: std::ptr::null_mut(),
+            held_name: false,
         }
     }
 
@@ -505,7 +505,7 @@ impl ParsingTape {
         c.bracket = false;
         c.type_value = type_value;
         c.ran = std::ptr::null_mut();
-        c.dyad_name = std::ptr::null_mut();
+        c.held_name = false;
         self.edits += 1;
         true
     }
@@ -982,7 +982,7 @@ impl Carry for Cell {
             as_value,
             reached,
             ran,
-            dyad_name,
+            held_name,
         } = *self;
         dyad.carry(out);
         constructed.carry(out);
@@ -994,7 +994,7 @@ impl Carry for Cell {
         root.carry(out);
         (hole, type_value, as_value).carry(out);
         (reached.node, reached.scope, reached.item).carry(out);
-        (ran, dyad_name).carry(out);
+        (ran, held_name).carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
@@ -1010,7 +1010,7 @@ impl Carry for Cell {
         let (hole, type_value, as_value) = <(bool, bool, bool)>::uncarry(inp);
         let (node, scope, item) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
         let reached = Reached { node, scope, item };
-        let (ran, dyad_name) = <(DyadPtr, DyadPtr)>::uncarry(inp);
+        let (ran, held_name) = <(DyadPtr, bool)>::uncarry(inp);
         Cell {
             dyad,
             constructed,
@@ -1027,7 +1027,7 @@ impl Carry for Cell {
             as_value,
             reached,
             ran,
-            dyad_name,
+            held_name,
         }
     }
 }

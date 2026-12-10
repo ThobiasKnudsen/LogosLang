@@ -174,17 +174,20 @@ fn write_into(
     let as_value = value.as_value;
     // SAFETY: `target` is the reduced dyad of the cell to the left.
     let into_cell = unsafe { dyad::ty(target) } == types.tape.cell_type;
-    // In a held line, a `dyad` place is given the `dyad` name the pass read through, as the line's
-    // twin in the pass gives it: stand-in for #882.
-    // SAFETY: `target` is the reduced dyad of the cell to the left.
-    let value = if !value.dyad_name.is_null()
+    let held_name = value.held_name;
+    let value = value.value(types);
+    // In a held line, a `dyad` place is given the node the pass read a `dyad` name as, one the
+    // store holds, as a node: stand-in for #882.
+    // SAFETY: `target` is the reduced dyad of the cell to the left; `value` a reduced dyad.
+    let value = if held_name
         && p.in_held_line()
         && !into_cell
         && unsafe { super::read::output_type(types, target) } == types.dyad_
+        && unsafe { super::read::output_type(types, value) } != types.dyad_
     {
-        value.dyad_name
+        p.store().alloc_head(types.dyad_, value.cast())
     } else {
-        value.value(types)
+        value
     };
     // A right side that ends in a line held for the run gives a `dyad`, as a landing does.
     // SAFETY: `value` is a reduced dyad just parsed.
