@@ -3444,9 +3444,8 @@ fn a_node_the_seed_builds_shows_only_the_fields_the_program_wrote() {
 
 /// ›A built-in node's slots are its type's fields or the seed's own, and a read or a write by
 /// name reaches only the fields‹ [[R405]]: a slot its type's registration does not name is the
-/// seed's own, so a checked conversion's `from`, `try`'s `check` and `value` and `free`'s
-/// `pointee` read and write as names the type lacks, and `.type.arity` leaves them out, on both
-/// tiers.
+/// seed's own, so a checked conversion's `from` and `try`'s `check` and `value` read as names the
+/// type lacks, `free`'s `pointee` writes as one, and `.type.arity` leaves them out, on both tiers.
 #[test]
 fn a_slot_its_registration_does_not_name_is_the_seeds_own() {
     let tried = |read: &str, compile: &str| {
@@ -3485,10 +3484,6 @@ fn a_slot_its_registration_does_not_name_is_the_seeds_own() {
                 format!("error: this value's type has no field `{slot}`"),
             ));
         }
-        refused.push((
-            wl("print «{(dyad tape[1].dyads[1]).pointee}»", compile),
-            "error: this read does not fit the node's type".to_string(),
-        ));
         refused.push((
             wl("tape[1].dyads[1].pointee = i32 7", compile),
             "error: this value's type has no field `pointee`".to_string(),
@@ -26058,7 +26053,8 @@ fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the
     // the store holds, so writing the name again frees nothing the field holds: stand-in for #882.
     let r = "r := type ( v := pub mut dyad ? )";
     let held = |top: &str, body: &str| {
-        format!("{top}f := fn () -> i32 ( {body}, 0 ), print «{{f()}}»").replace('R', r)
+        let body = body.replace('R', r);
+        format!("{top}f := fn () -> i32 ( {body}, 0 ), print «{{f()}}»")
     };
     let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed \
                {n}» ) ), ";

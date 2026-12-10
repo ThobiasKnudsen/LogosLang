@@ -135,8 +135,8 @@ pub(super) fn register(
     let parsing_tape = cx.store.alloc_head(cx.type_, layout);
     cx.declare("parsing_tape", parsing_tape);
 
-    let node = |cx: &mut Cx, fields: &[&str], seed: &[&str], run: crate::run::RunFn| {
-        let roles: Vec<&str> = fields.iter().chain(seed).copied().collect();
+    let node = |cx: &mut Cx, fields: &[&str], trailing: &[&str], run: crate::run::RunFn| {
+        let roles: Vec<&str> = fields.iter().chain(trailing).copied().collect();
         let record = meta::operand_record(
             cx,
             meta::TUPLE_TAG,
