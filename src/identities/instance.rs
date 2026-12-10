@@ -63,7 +63,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["record", "field", "op"],
-        &["record", "field"],
+        &["field"],
     );
     let field = cx.store.alloc_head(cx.type_, record);
     cx.placings.insert(field, super::place::by_frame);
