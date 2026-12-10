@@ -67,12 +67,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
     unsafe { meta::mark_own(new_node) };
     cx.lower.insert(new_node, lower_new_node);
     let new_node_leaf = callable::mint_native(cx.store, cs.callable, run_new_node, cs.seed_native);
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
         &["value", "into", "ends", "lossy", "op", "output_type"],
+        &["ends", "lossy"],
     );
     let read = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(read, lower_read);

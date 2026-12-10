@@ -25,12 +25,13 @@ const ENDS: usize = 1;
 
 /// Returns `(identity, leaf)`.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::RETURN,
         Assoc::Right,
         &["value", "ends", "op"],
+        &["ends"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare("return", id);

@@ -21,12 +21,13 @@ pub struct RunBodyIds {
 
 /// No spelling, and nothing runs it: its op slot stays null, so a read of it is data.
 pub(super) fn register(cx: &mut Cx) -> RunBodyIds {
-    let record = meta::operand_record(
+    let record = meta::operand_record_with_seed_slots(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["text", "cells", "specs", "op"],
+        &["text", "cells", "specs"],
     );
     let run_body = cx.store.alloc_head(cx.type_, record);
     RunBodyIds { run_body }
