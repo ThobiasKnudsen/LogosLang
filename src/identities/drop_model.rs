@@ -70,7 +70,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     let of_ = cx.store.alloc_head(cx.type_, record);
     cx.declare("of", of_);
 
-    let alloc_ = keyword(cx, "alloc", meta::prec::ONE_RANK, &["count", "init"], |p, _id, tape| {
+    let roles = &["count", "init"];
+    let alloc_ = keyword(cx, "alloc", meta::prec::ONE_RANK, roles, roles, |p, _id, tape| {
         let of_ = p.types().of_;
         if p.marker_right(tape, of_) {
             return Err(ParseError::MissingOperand);
@@ -139,7 +140,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         Ok(crate::parse::Constructed::Placed)
     });
 
-    let move_ = keyword(cx, "move", meta::prec::ENDS, &["place"], |p, _id, tape| {
+    let move_ = keyword(cx, "move", meta::prec::ENDS, &["place"], &["place"], |p, _id, tape| {
         let at = tape.at(1).map(|cell| cell.start);
         let (place, ended) = match p.place_operand_cell(tape, true)? {
             Taken::Place(place, ended) => (place, ended),
@@ -195,8 +196,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     // teardown, and a name, field path or cell whose type fills no `free` the inert `free`. A
     // value no name holds runs, then ends as the line's end would end it. `free = …`
     // never reaches here: `=` constructs first and refuses the lone `free`.
-    let free_ =
-        keyword(cx, "free", meta::prec::ONE_RANK, &["place", "pointee", "op"], |p, _id, tape| {
+    let free_ = keyword(
+        cx,
+        "free",
+        meta::prec::ONE_RANK,
+        &["place", "pointee", "op"],
+        &["place"],
+        |p, _id, tape| {
             let at = tape.at(1).map(|cell| cell.start);
             let (place, ended) = match p.place_operand_cell(tape, false)? {
                 Taken::Place(place, ended) => (place, ended),
@@ -235,21 +241,23 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
                 p.mark_dead(ended, node);
             }
             Ok(crate::parse::Constructed::Placed)
-        });
+        },
+    );
     cx.lower.insert(free_, lower_free);
     let free_leaf = callable::mint_native(cx.store, cs.callable, run_free, cs.seed_native);
 
     // Its run native is a no-op: a scope's end runs the inner, never the defer node.
-    let defer_ = keyword(cx, "defer", meta::prec::READER, &["inner", "op"], |p, _id, tape| {
-        if !p.finds_right_side(tape) {
-            return Ok(crate::parse::Constructed::Decline);
-        }
-        let inner = p.parse_deferred()?;
-        let types = p.types();
-        let node = build_defer(p.store(), types, inner);
-        tape.place(node);
-        Ok(crate::parse::Constructed::Placed)
-    });
+    let defer_ =
+        keyword(cx, "defer", meta::prec::READER, &["inner", "op"], &["inner"], |p, _id, tape| {
+            if !p.finds_right_side(tape) {
+                return Ok(crate::parse::Constructed::Decline);
+            }
+            let inner = p.parse_deferred()?;
+            let types = p.types();
+            let node = build_defer(p.store(), types, inner);
+            tape.place(node);
+            Ok(crate::parse::Constructed::Placed)
+        });
     let defer_leaf = callable::mint_native(cx.store, cs.callable, run_defer_noop, cs.seed_native);
 
     let record = meta::operand_record(
@@ -258,6 +266,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         meta::prec::INERT,
         Assoc::Left,
         &["what", "from", "end", "op"],
+        &["what"],
     );
     let exit_item = cx.store.alloc_head(cx.type_, record);
 
@@ -267,6 +276,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         meta::prec::INERT,
         Assoc::Left,
         &["value", "free", "op", "output_type"],
+        &["value"],
     );
     let displace_ = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(displace_, lower_displace);
@@ -278,6 +288,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         meta::prec::INERT,
         Assoc::Left,
         &["value", "op", "output_type"],
+        &["value"],
     );
     let hold_ = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(hold_, lower_hold);
@@ -321,9 +332,10 @@ pub(super) fn keyword(
     spelling: &str,
     parse_rank: f64,
     roles: &[&str],
+    fields: &[&str],
     construct: crate::parse::ConstructFn,
 ) -> DyadPtr {
-    let record = meta::operand_record(cx, meta::TUPLE_TAG, parse_rank, Assoc::Right, roles);
+    let record = meta::operand_record(cx, meta::TUPLE_TAG, parse_rank, Assoc::Right, roles, fields);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare(spelling, id);
     cx.metas.insert(id, construct);

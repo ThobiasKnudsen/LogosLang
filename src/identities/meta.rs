@@ -335,36 +335,27 @@ fn of_nodes(store: &mut Store, mut blob: [u8; PAYLOAD_OFF]) -> *mut u8 {
     store.alloc_bytes(&blob)
 }
 
+/// A built-in type's record: `roles` its slots in order, `fields` the ones its type defines.
+/// `output_type` is a field and every other slot the seed's own, `op` and `own` among them
+/// (›A built-in node's slots are its type's fields or the seed's own, and a read or a write by
+/// name reaches only the fields‹ [[R405]]).
 pub(crate) fn operand_record(
     cx: &mut Cx,
     kind: u8,
     parse_rank: f64,
     assoc: Assoc,
     roles: &[&str],
-) -> *mut u8 {
-    operand_record_with_seed_slots(cx, kind, parse_rank, assoc, roles, &[])
-}
-
-/// As [`operand_record`], with `seed_slots` the roles that are the seed's own beside `op` and
-/// `own` (›A built-in node's slots are its type's fields or the seed's own, and a read or a write
-/// by name reaches only the fields‹ [[R405]]).
-pub(crate) fn operand_record_with_seed_slots(
-    cx: &mut Cx,
-    kind: u8,
-    parse_rank: f64,
-    assoc: Assoc,
-    roles: &[&str],
-    seed_slots: &[&str],
+    fields: &[&str],
 ) -> *mut u8 {
     debug_assert!(matches!(kind, TUPLE_TAG | LIST_TAG), "operand records carry operand kinds");
-    roles_record(cx, kind, parse_rank, assoc, roles, seed_slots)
+    roles_record(cx, kind, parse_rank, assoc, roles, fields)
 }
 
 /// A parse-only token's record, `sides` the sides it stands between, `lhs` first where it
 /// continues what stands to its left (`..`, `.`), none where it starts what follows it
 /// (`«`, `(`, a gate word).
 pub(crate) fn token_record(cx: &mut Cx, parse_rank: f64, assoc: Assoc, sides: &[&str]) -> *mut u8 {
-    roles_record(cx, TOKEN_TAG, parse_rank, assoc, sides, &[])
+    roles_record(cx, TOKEN_TAG, parse_rank, assoc, sides, sides)
 }
 
 fn roles_record(
@@ -373,19 +364,19 @@ fn roles_record(
     parse_rank: f64,
     assoc: Assoc,
     roles: &[&str],
-    seed_slots: &[&str],
+    fields: &[&str],
 ) -> *mut u8 {
     debug_assert!(!cx.string_.is_null(), "role names need the string logos registered");
     debug_assert!(roles.len() <= 64, "one bit per slot");
-    debug_assert!(seed_slots.iter().all(|s| roles.contains(s)), "the seed's own are among roles");
+    debug_assert!(fields.iter().all(|f| roles.contains(f)), "the fields are among roles");
+    debug_assert!(
+        !fields.iter().any(|&f| matches!(f, "op" | "own")),
+        "`op` and `own` are the seed's"
+    );
     let mut blob = header(kind, assoc, parse_rank).to_vec();
     let slot_of = |name: &str| roles.iter().position(|&r| r == name).map_or(NO_SLOT, |i| i as u8);
-    let seed = seed_slots
-        .iter()
-        .copied()
-        .chain(["op", "own"])
-        .map(slot_of)
-        .filter(|&slot| slot != NO_SLOT)
+    let seed = (0..roles.len())
+        .filter(|&slot| roles[slot] != "output_type" && !fields.contains(&roles[slot]))
         .fold(0u64, |bits, slot| bits | 1 << slot);
     blob[OWN_OFF] = slot_of("own");
     blob[NODE_WORDS_OFF..PAYLOAD_OFF].copy_from_slice(&(roles.len() as u64).to_ne_bytes());

@@ -76,6 +76,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["base", "union", "tag", "access", "op", "output_type"],
+        &["base"],
     );
     let member = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(member, lower_member);
@@ -95,6 +96,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["base", "union", "tag", "op", "output_type"],
+        &["base"],
     );
     let asks = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(asks, lower_holds);
@@ -112,6 +114,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["value", "union", "tag", "op", "output_type"],
+        &["value"],
     );
     let fill = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `fill` carries the record just built, whose roles name `value`.
@@ -128,6 +131,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["expr", "op", "output_type"],
+        &["expr"],
     );
     let take = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `take` carries the record just built.

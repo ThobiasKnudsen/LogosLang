@@ -75,46 +75,58 @@ pub struct ThisIds {
 /// Neither has a spelling: `.` builds the read right of a parse's `tape[0]`, a bare field in a
 /// `free` or `static` function builds it too, and `=` the write over it.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
-    let op = |cx: &mut Cx, roles: &[&str], run: crate::run::RunFn| {
+    let op = |cx: &mut Cx, roles: &[&str], fields: &[&str], run: crate::run::RunFn| {
         let record = meta::operand_record(
             cx,
             meta::TUPLE_TAG,
             meta::prec::INERT,
             crate::parse::Assoc::Left,
             roles,
+            fields,
         );
         let id = cx.store.alloc_head(cx.type_, record);
         let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
         (id, leaf)
     };
-    let (slot, slot_leaf) =
-        op(cx, &["value", "k", "binding", "fill", "owner", "op", "output_type"], run_slot);
+    let (slot, slot_leaf) = op(
+        cx,
+        &["value", "k", "binding", "fill", "owner", "op", "output_type"],
+        &["value"],
+        run_slot,
+    );
     cx.lower.insert(slot, lower_slot);
-    let (write, write_leaf) = op(cx, &["value", "k", "v", "owner", "binding", "op"], run_write);
-    let (load, load_leaf) =
-        op(cx, &["value", "k", "type", "binding", "fill", "owner", "op", "output_type"], run_load);
+    let (write, write_leaf) =
+        op(cx, &["value", "k", "v", "owner", "binding", "op"], &["value", "v"], run_write);
+    let (load, load_leaf) = op(
+        cx,
+        &["value", "k", "type", "binding", "fill", "owner", "op", "output_type"],
+        &["value"],
+        run_load,
+    );
     cx.lower.insert(load, lower_load);
     let fill = {
         let record = meta::token_record(cx, meta::prec::INERT, crate::parse::Assoc::Left, &[]);
         cx.store.alloc_head(cx.type_, record)
     };
     let (store, store_leaf) =
-        op(cx, &["value", "k", "v", "type", "owner", "binding", "op"], run_store);
+        op(cx, &["value", "k", "v", "type", "owner", "binding", "op"], &["value", "v"], run_store);
     cx.lower.insert(store, lower_store);
-    let (copy, copy_leaf) = op(cx, &["this", "op", "output_type"], run_copy);
+    let (copy, copy_leaf) = op(cx, &["this", "op", "output_type"], &["this"], run_copy);
     // SAFETY: `copy` carries the record `op` built.
     unsafe { meta::mark_own(copy) };
     cx.lower.insert(copy, lower_copy);
-    let (pack, pack_leaf) = op(cx, &["type", "places", "op", "output_type"], run_pack);
+    let (pack, pack_leaf) =
+        op(cx, &["type", "places", "op", "output_type"], &["type", "places"], run_pack);
     cx.lower.insert(pack, lower_pack);
     let (field_type, field_type_leaf) =
-        op(cx, &["read", "op", "output_type"], super::tape::run_line_type);
+        op(cx, &["read", "op", "output_type"], &["read"], super::tape::run_line_type);
     let (field_gives, field_gives_leaf) =
-        op(cx, &["read", "op", "output_type"], super::tape::run_line_type);
-    let (named, named_leaf) = op(cx, &["cell", "name", "scope", "op", "output_type"], run_named);
+        op(cx, &["read", "op", "output_type"], &["read"], super::tape::run_line_type);
+    let (named, named_leaf) =
+        op(cx, &["cell", "name", "scope", "op", "output_type"], &["cell", "name"], run_named);
     let (named_write, named_write_leaf) =
-        op(cx, &["cell", "name", "scope", "v", "op"], run_named_write);
-    let (block, block_leaf) = op(cx, &["place", "op", "output_type"], run_block);
+        op(cx, &["cell", "name", "scope", "v", "op"], &["cell", "name", "v"], run_named_write);
+    let (block, block_leaf) = op(cx, &["place", "op", "output_type"], &["place"], run_block);
     cx.lower.insert(block, lower_block);
     cx.placings.insert(slot, place_field);
     cx.placings.insert(load, place_field);
@@ -461,7 +473,10 @@ pub(crate) unsafe fn field_path(
 /// field cannot hold is refused here. A line's side, which nothing lands at run, refuses such a
 /// node, but a `dyad` side and a `:=` line's right side. Elsewhere a number or pointer field
 /// takes the value the right side yields, molded to the field's type, a node-valued field the
-/// node it yields, and any other field the node placing makes of it.
+/// node it yields, a field that holds a node the right side landed in its type, as a field of a
+/// type known in the pass takes it (›A type known only when the program runs still works; what
+/// needs it is parsed when its line runs‹ [[R377]]), and any other field the node placing makes
+/// of it.
 ///
 /// # Safety
 /// `read` must be a node `is_field_read` accepts; `value` a reduced dyad.
@@ -481,11 +496,27 @@ pub(crate) unsafe fn build_write(
         let value = if fill { super::place::build(store, types, value)? } else { value };
         Ok(act(store, types.this.write, types.this.write_leaf, &[this, k, value, owner, binding]))
     };
-    if let Some(ty) = load_type(types, read) {
-        if meta::is_node_valued(ty, types.fn_type) {
-            let value = super::land(store, types, value, ty)?;
-            return write(store, value);
+    let known = load_type(types, read);
+    let lands_in = match known {
+        Some(ty) => meta::is_node_valued(ty, types.fn_type).then_some(ty),
+        None if line && owner != types.declare_ => {
+            let ty = super::read::output_type(types, read);
+            if ty != types.dyad_ && given_at_run(types, value) {
+                return Err(ParseError::LineSideUnchecked);
+            }
+            (ty != types.dyad_).then_some(ty)
         }
+        None if !fill => {
+            let ty = super::read::output_type(types, read);
+            holds_node(types, ty).then_some(ty)
+        }
+        None => None,
+    };
+    if let Some(ty) = lands_in {
+        let value = super::land(store, types, value, ty)?;
+        return write(store, value);
+    }
+    if let Some(ty) = known {
         // A `dyad` is read through at the field's type, as a landing reads it (›A `dyad ?`
         // place is transparent: a placeholder for a new node of any type‹ [[R293]]); a fill
         // places the node itself.
@@ -501,15 +532,6 @@ pub(crate) unsafe fn build_write(
         }
         if line {
             return Err(ParseError::LineSideUnchecked);
-        }
-    } else if line && owner != types.declare_ {
-        let ty = super::read::output_type(types, read);
-        if ty != types.dyad_ {
-            if given_at_run(types, value) {
-                return Err(ParseError::LineSideUnchecked);
-            }
-            let value = super::land(store, types, value, ty)?;
-            return write(store, value);
         }
     }
     super::read::value_type(types, value)?;

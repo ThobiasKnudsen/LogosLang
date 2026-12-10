@@ -29,13 +29,13 @@ pub struct WaitingIds {
 }
 
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> WaitingIds {
-    let record = meta::operand_record_with_seed_slots(
+    let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
         &["text", "cells", "scope", "frames", "into", "op", "output_type", "own"],
-        &["text", "cells", "scope", "frames", "into"],
+        &[],
     );
     let line = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(line, lower_line);

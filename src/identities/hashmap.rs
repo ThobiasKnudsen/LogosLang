@@ -44,27 +44,30 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
     let hashmap = cx.store.alloc_head(cx.type_, record);
     cx.declare("hashmap", hashmap);
     cx.metas.insert(hashmap, |p, _id, tape| construct(p, tape));
-    let op = |cx: &mut Cx, roles: &[&str], run: crate::run::RunFn| {
+    let op = |cx: &mut Cx, roles: &[&str], fields: &[&str], run: crate::run::RunFn| {
         let record = meta::operand_record(
             cx,
             meta::TUPLE_TAG,
             meta::prec::INERT,
             crate::parse::Assoc::Left,
             roles,
+            fields,
         );
         let id = cx.store.alloc_head(cx.type_, record);
         let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
         (id, leaf)
     };
-    let (get, get_leaf) = op(cx, &["map", "key", "op", "output_type"], run_get);
-    let (put, put_leaf) = op(cx, &["map", "key", "value", "type", "op"], run_put);
-    let (fresh, fresh_leaf) = op(cx, &["op", "output_type"], run_fresh);
+    let (get, get_leaf) = op(cx, &["map", "key", "op", "output_type"], &["map", "key"], run_get);
+    let (put, put_leaf) =
+        op(cx, &["map", "key", "value", "type", "op"], &["map", "key", "value"], run_put);
+    let (fresh, fresh_leaf) = op(cx, &["op", "output_type"], &[], run_fresh);
     let record = meta::operand_record(
         cx,
         meta::LIST_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["op", "output_type"],
+        &[],
     );
     let entries = cx.store.alloc_head(cx.type_, record);
     let entries_leaf = callable::mint_native(cx.store, cs.callable, run_entries, cs.seed_native);

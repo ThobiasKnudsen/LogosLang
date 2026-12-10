@@ -125,6 +125,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
         meta::prec::IMPORT,
         crate::parse::Assoc::Left,
         &["parts", "op", "output_type", "category"],
+        &["parts"],
     );
     let error = cx.store.alloc_head(cx.type_, record);
     cx.declare("error", error);
@@ -137,6 +138,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["parts", "op", "output_type", "category"],
+        &["parts"],
     );
     let raised = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `raised` carries the record just built.
@@ -149,6 +151,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["source", "op", "output_type", "location"],
+        &["source"],
     );
     let passing = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `passing` carries the record just built.
@@ -161,6 +164,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["source", "op", "output_type"],
+        &["source"],
     );
     let handed = cx.store.alloc_head(cx.type_, record);
     let handed_leaf = callable::mint_native(cx.store, cs.callable, run_handed, cs.seed_native);
@@ -170,6 +174,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["given", "refused", "op", "output_type"],
+        &["given"],
     );
     let refusable = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `refusable` carries the record just built.
@@ -182,6 +187,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["op", "output_type"],
+        &[],
     );
     let refused = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `refused` carries the record just built.

@@ -28,6 +28,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> InlineIds {
         meta::prec::IMPORT,
         crate::parse::Assoc::Left,
         &["parts", "op"],
+        &["parts"],
     );
     let inline = cx.store.alloc_head(cx.type_, record);
     cx.declare("inline", inline);

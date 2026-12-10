@@ -31,6 +31,7 @@ pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
         meta::prec::DECLARE,
         Assoc::Right,
         &["lhs", "rhs"],
+        &["lhs", "rhs"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare("=", id);
@@ -43,6 +44,7 @@ pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
         meta::prec::INERT,
         Assoc::Left,
         &["lhs", "rhs", "op"],
+        &["lhs", "rhs"],
     );
     let rank_write = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(rank_write, lower_rank_write);
@@ -182,15 +184,29 @@ fn write_into(
     let target = place.value(types);
     let value = p.parse_expression_cell()?;
     let as_value = value.as_value;
+    // SAFETY: `target` is the reduced dyad of the cell to the left.
+    let into_cell = unsafe { dyad::ty(target) } == types.tape.cell_type;
+    let held_name = value.held_name;
     let value = value.value(types);
+    // In a held line, a `dyad` place is given the node the pass read a `dyad` name as, one the
+    // store holds, as a node: stand-in for #882.
+    // SAFETY: `target` is the reduced dyad of the cell to the left; `value` a reduced dyad.
+    let value = if held_name
+        && p.in_held_line()
+        && !into_cell
+        && unsafe { super::read::output_type(types, target) } == types.dyad_
+        && unsafe { super::read::output_type(types, value) } != types.dyad_
+    {
+        p.store().alloc_head(types.dyad_, value.cast())
+    } else {
+        value
+    };
     // A right side that ends in a line held for the run gives a `dyad`, as a landing does.
     // SAFETY: `value` is a reduced dyad just parsed.
     unsafe { super::waiting::lands_in(types, value, types.dyad_) };
     let value = p.held_type_or(value);
     // SAFETY: `target` and `value` are reduced dyads from the store.
     let value = unsafe { p.land_in_run_type(target, value) }?;
-    // SAFETY: `target` is the reduced dyad of the cell to the left.
-    let into_cell = unsafe { dyad::ty(target) } == types.tape.cell_type;
     let value = if into_cell {
         value
     } else {

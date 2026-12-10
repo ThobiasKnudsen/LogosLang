@@ -63,10 +63,13 @@ unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunEr
 }
 
 /// The slots of a scope node's value, `[exprs, op, parent, exit, held, flow, kept_as, as_line,
-/// depth, fence]`.
+/// depth, fence]`. A `square_brackets` node holds as many, laid out alike but for slot 2.
 const EXPRS: usize = 0;
 const OP: usize = 1;
-const PARENT: usize = 2;
+/// The slot each bracket kind's record gives its own meaning: a scope's [`PARENT`], a
+/// `square_brackets` node's `output_type` field.
+const BY_KIND: usize = 2;
+const PARENT: usize = BY_KIND;
 /// Null, or an `array` of exit items (`drop_model::exit_item`) in line order.
 const EXIT: usize = 3;
 /// Null, or an `array` of the nodes whose values the scope's lines made and nothing took: the
@@ -300,11 +303,38 @@ pub(crate) unsafe fn with_exprs(
     node: DyadPtr,
     exprs: &[DyadPtr],
 ) -> DyadPtr {
+    rebuilt(store, types, node, exprs, &[OP, PARENT, EXIT, HELD, DEPTH, FENCE])
+}
+
+/// A bracket of `bracket`'s kind holding `lines`: it keeps its slot 2 as its kind's record names
+/// it and a scope's depth and fence, and nothing its own lines made or that runs them.
+///
+/// # Safety
+/// `bracket` must be a scope or `square_brackets` node from the store; `lines` dyads from it.
+pub(crate) unsafe fn holding(
+    store: &mut Store,
+    types: &Core,
+    bracket: DyadPtr,
+    lines: &[DyadPtr],
+) -> DyadPtr {
+    rebuilt(store, types, bracket, lines, &[BY_KIND, DEPTH, FENCE])
+}
+
+/// A node of `node`'s kind holding `lines`, with `node`'s slots `kept`.
+///
+/// # Safety
+/// As [`holding`]; `kept` slots below [`SLOTS`].
+unsafe fn rebuilt(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+    lines: &[DyadPtr],
+    kept: &[usize],
+) -> DyadPtr {
     let slots = dyad::value(node) as *const DyadPtr;
-    let lines = array::build(store, types.array_, exprs);
     let mut words = [std::ptr::null_mut(); SLOTS];
-    words[EXPRS] = lines;
-    for k in [OP, PARENT, EXIT, HELD, DEPTH, FENCE] {
+    words[EXPRS] = array::build(store, types.array_, lines);
+    for &k in kept {
         words[k] = *slots.add(k);
     }
     store.alloc_words(dyad::ty(node), &words)
