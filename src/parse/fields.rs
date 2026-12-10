@@ -663,8 +663,10 @@ impl<'a> Parser<'a> {
     /// but a `:=` line's. The read names no field's binding, which marks it as a line's side
     /// ([`this::is_line_side`]). `None` where `node` has no such field; refused are the `lhs` of a
     /// `:=`, `=` or rank-write line, a side holding the free of the value its `=` displaces
-    /// (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), and a side whose type is not known,
-    /// but a `:=` line's right side.
+    /// (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), a side of an `if` that ends a held
+    /// name and a `return`'s value, whose line frees on its way out what it was read to free
+    /// (›`move` and `free` are static: the parse marks the name dead‹ [[R70]]), and a side whose
+    /// type is not known, but a `:=` line's right side.
     ///
     /// # Safety
     /// `node` must be a node from the store.
@@ -673,19 +675,23 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
         name: &str,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{meta, mint, numtype::NumType, read, this};
+        use crate::identities::{if_mod, meta, mint, numtype::NumType, read, this};
         let ty = dyad::ty(node);
         let Some((i, declared)) = self.node_slot(node, name)? else {
             return Ok(None);
         };
-        // Where a writing line writes, the side that frees what `=` displaces and a side of no
-        // known type are not written: stand-in for #885.
+        // Where a writing line writes, the side that frees what `=` displaces, a side whose line
+        // frees on its way out what the old side left it, and a side of no known type are not
+        // written: stand-in for #885.
         let types = self.types;
         let built_in = matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         let declaration = ty == types.declare_;
         let writer = declaration || mint::origin(ty) == types.assign || ty == types.rank_write;
         if built_in && writer && name == "lhs" {
             return Err(ParseError::LineTargetWritten);
+        }
+        if ty == types.return_ || (ty == types.if_ && !if_mod::ends_no_held_name(node)) {
+            return Err(ParseError::LineSideEnds);
         }
         let held = *(dyad::value(node) as *const DyadPtr).add(i);
         if !held.is_null() && dyad::ty(held) == types.displace_ {

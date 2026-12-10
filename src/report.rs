@@ -266,6 +266,11 @@ pub fn parse_message(e: &ParseError) -> String {
             "this side also frees the value its `=` displaces, and a parse cannot write it yet"
                 .into()
         }
+        ParseError::LineSideEnds => {
+            "a parse cannot write this side yet: what the line frees on its way out was decided \
+             for the sides it was read with"
+                .into()
+        }
         ParseError::LineSideUnchecked => {
             "a parse cannot write this side yet: its type, or the written value's, is known only \
              when the parse runs, so the write cannot be checked"

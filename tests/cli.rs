@@ -25054,15 +25054,17 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
 /// value of a type the field cannot hold refused at the write on both tiers, the parse's own
 /// node's field too (›A type's `parse` decides what converts into it; unwritten, a value converts
 /// only into a type that holds it exactly‹ [[R155]]). A built-in line's fields are written, `if`'s
-/// `condition` and `return`'s `value` among them, and read and written by name its seed's own slots
-/// are not (›A built-in node's slots are its type's fields or the seed's own, and a read or a write
-/// by name reaches only the fields‹ [[R405]]); of a `:=` or `=` line, never where it writes (›A `:=`
-/// node's fields are `lhs` and `rhs`‹ [[R274]]). A `:=` line runs the right side written into it, on
-/// both tiers, refused at the write where that value would not land in the name's type, where the
-/// name holds no value of its own, where it changes what the name's scope frees, or where it is a
-/// hole or a type other than the one the line declares, while a line
-/// that ran as the program was parsed keeps what it gave (›The pass runs only as far as it must, in
-/// order, and never twice‹ [[R288]]).
+/// `condition` among them, and read and written by name its seed's own slots are not (›A built-in
+/// node's slots are its type's fields or the seed's own, and a read or a write by name reaches only
+/// the fields‹ [[R405]]); of a `:=` or `=` line, never where it writes (›A `:=` node's fields are
+/// `lhs` and `rhs`‹ [[R274]]); of an `if` that ends a held name, and a `return`'s value, not while
+/// what the line frees on its way out stays what it was read to free (›`move` and `free` are
+/// static: the parse marks the name dead‹ [[R70]]). A `:=` line runs the right side written into
+/// it, on both tiers, refused at the write where that value would not land in the name's type,
+/// where the name holds no value of its own, where it changes what the name's scope frees, or
+/// where it is a hole or a type other than the one the line declares, while a line that ran as
+/// the program was parsed keeps what it gave (›The pass runs only as far as it must, in order,
+/// and never twice‹ [[R288]]).
 /// A side that also frees what its `=` displaces is not written (›`=` sits beside `:=`, and
 /// returns nothing‹ [[R277]]), nor one whose type or the written value's is known only at run. A
 /// node a path reached outside a parse, and a line of a bracket a node's run was handed, are no
@@ -25132,8 +25134,6 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     assert_runs(&[
         (condition(""), "0\n"),
         (condition("f.compile(), "), "0\n"),
-        (value(""), "41\n"),
-        (value("f.compile(), "), "41\n"),
         (hand_on(declaration, in_fn), "41\n"),
         (hand_on(declaration, compiled), "41\n"),
         (held(""), "freed 40\n40\n"),
@@ -25260,6 +25260,23 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     };
     let valueless = "error: a parse cannot write this declaration's right side: a written hole or \
                      type is taken only where the line already declares that one";
+    let bag_type = "bag := type ( n := pub mut i32 ?, \
+                    free := static pub fn () -> void ( print «freed {n}» ) ), ";
+    let moved_arm = |compile: &str| {
+        let after = format!(
+            "f := fn () -> i32 ( wl ( b := mut bag(1), n := i32 1, \
+             if n > 0 ( x := move b, i32 1 ) else ( i32 2 ) ) ), {compile}print «{{f()}}»"
+        );
+        format!("{bag_type}{}", hand_on("tape[1].dyads[2].then = i32 5", &after))
+    };
+    let returned = |compile: &str| {
+        let after = format!(
+            "f := fn () -> bag ( wl ( b := mut bag(1), return b ) ), {compile}print «{{f().n}}»"
+        );
+        format!("{bag_type}{}", hand_on("tape[1].dyads[1].value = bag(9)", &after))
+    };
+    let ends_old = "error: a parse cannot write this side yet: what the line frees on its way out \
+                    was decided for the sides it was read with";
     assert_refused(&[
         (op.as_str(), "error: this value's type has no field `op`"),
         (ends.as_str(), no_then_ends),
@@ -25275,6 +25292,12 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (hand_on(place, &assigned("f.compile(), ")).as_str(), target),
         (hole("").as_str(), valueless),
         (hole("f.compile(), ").as_str(), valueless),
+        (moved_arm("").as_str(), ends_old),
+        (moved_arm("f.compile(), ").as_str(), ends_old),
+        (returned("").as_str(), ends_old),
+        (returned("f.compile(), ").as_str(), ends_old),
+        (value("").as_str(), ends_old),
+        (value("f.compile(), ").as_str(), ends_old),
         (boolean.as_str(), mismatch),
         (rhs_of("t := type i32, t 1", "").as_str(), no_own),
         (rhs_of("t := type i32, t 1", "f.compile(), ").as_str(), no_own),

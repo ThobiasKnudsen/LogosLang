@@ -112,6 +112,15 @@ pub(crate) unsafe fn arm_ends<'a>(node: DyadPtr) -> (&'a [DyadPtr], &'a [DyadPtr
     (ends_at(node, IF_THEN_ENDS), ends_at(node, IF_ELSE_ENDS))
 }
 
+/// Whether the `if` ends no name a scope outside it holds: its `condition_ends` lists every one
+/// any part of it ends.
+///
+/// # Safety
+/// As [`ends_at`].
+pub(crate) unsafe fn ends_no_held_name(node: DyadPtr) -> bool {
+    ends_at(node, IF_CONDITION_ENDS).is_empty()
+}
+
 /// # Safety
 /// `node` must be an `if` node [`build`] made, not yet run; the ends held places.
 pub(crate) unsafe fn set_ends(
