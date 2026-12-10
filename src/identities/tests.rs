@@ -6794,30 +6794,48 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
-/// symbol declared in a bracket drops only the pairs whose walk lexed a token it could cut, so a
-/// nest that declares one before each inner bracket is still walked once, also where a spelling
-/// of a written rank is met at each level and loses (›Every spelling has a `lex_rank`; rank
-/// first, then length‹ [[R253]]). Each row on a thread of its own.
+/// nest that declares a spelling before each inner bracket, met deeper in or not, is walked once.
 #[test]
-fn a_symbol_declared_in_a_bracket_keeps_the_pairs_it_cannot_cut() {
-    let nest = |n: usize| {
-        (1..=n).rev().fold("i32 1".to_owned(), |s, k| format!("( lex «+{k}» := i32 1, {s} )"))
-    };
-    // `lex «+k» := i32 1,` and the inner bracket's opener and closer.
-    let tokens = 8;
-    let rows = ["", "lex «1,» := type (lex_rank = -0.5), "];
-    for above in rows {
-        let [shallow, deep] = [50, 400].map(|n| {
-            let src = format!("{above}x := {}, x", nest(n));
-            on_work_stack(move || {
-                assert_eq!(run_in_pass(&src), 1, "{src}");
-                crate::parse::PAIRING_STEPS.with(|n| n.get())
-            })
-        });
-        assert!(deep - shallow <= tokens * (400 - 50), "{above:?}: {shallow} then {deep} steps");
+fn a_symbol_declared_in_a_bracket_lexes_again_only_the_tokens_it_cuts() {
+    fn nest(n: usize, each: &str, inner: String) -> String {
+        let s = (1..=n).rev().fold(inner, |s, k| format!("( lex «+{k}» := i32 1, {each}{s} )"));
+        format!("x := {s}, x")
     }
-    let src = format!("{}f := fn () -> i32 ( x := {}, x ), f.compile(), f()", rows[1], nest(50));
-    assert_eq!(on_work_stack(move || run_in_pass(&src)), 1);
+    type Program = fn(usize) -> (String, i64);
+    // Each nest with the steps one level of it adds: 8 tokens for `lex «+k» := i32 1,` and the
+    // inner bracket's opener and closer; the tokens it writes besides, a `+k` among them walked
+    // as `+` and `k` before it is declared; and one for each token a level's spelling cuts
+    // otherwise, lexed again.
+    let nests: [(&str, usize, Program); 4] = [
+        ("plain", 8, |n| (nest(n, "", "i32 1".into()), 1)),
+        ("a `+` at each level", 15, |n| (nest(n, "a := i32 1 + 1, ", "i32 1".into()), 1)),
+        ("a `+1` at each level", 14, |n| (nest(n, "a := +1, ", "i32 1".into()), 1)),
+        ("each `+k` innermost", 12, |n| {
+            let line = (2..=n).fold("+1".to_owned(), |s, k| format!("{s} + +{k}"));
+            (nest(n, "", line), n as i64)
+        }),
+    ];
+    // A spelling of a written rank, met at each level, where it loses (›Every spelling has a
+    // `lex_rank`; rank first, then length‹ [[R253]]).
+    let rows = ["", "lex «1,» := type (lex_rank = -0.5), "];
+    for (name, tokens, program) in nests {
+        for above in rows {
+            // Each run on a thread of its own, which counts its steps alone.
+            let [shallow, deep] = [50, 400].map(|n| {
+                let (src, value) = program(n);
+                let src = format!("{above}{src}");
+                on_work_stack(move || {
+                    assert_eq!(run_in_pass(&src), value, "{src}");
+                    crate::parse::PAIRING_STEPS.with(|n| n.get())
+                })
+            });
+            let grown = deep - shallow;
+            assert!(grown <= tokens * (400 - 50), "{name}, {above:?}: {shallow} then {deep} steps");
+        }
+        let (src, value) = program(50);
+        let src = format!("{}f := fn () -> i32 ( {src} ), f.compile(), f()", rows[1]);
+        assert_eq!(on_work_stack(move || run_in_pass(&src)), value, "{name}, compiled");
+    }
 }
 
 /// The pairs kept for a text are that text's own: code a `macro` places is read in its own text,

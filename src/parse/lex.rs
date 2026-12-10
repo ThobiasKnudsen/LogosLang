@@ -4,10 +4,11 @@
 //! Lexing: one token at a time from the source or a held body's feed, and the token
 //! cursor the constructors read with.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use super::*;
-use crate::regex_trie::Bytes;
+use crate::regex_trie::Change;
 
 /// The `{…}` scopes a token opened, each the byte range of an interior.
 pub type Opened = Vec<Range<usize>>;
@@ -23,36 +24,142 @@ pub type ExtentFn = fn(&str) -> Result<Extent, ResolveError>;
 
 #[cfg(test)]
 thread_local! {
-    /// How many tokens [`Parser::skip_bracket`] stepped over on this thread.
+    /// How many tokens [`Parser::skip_bracket`] lexed on this thread, walking or lexing again.
     pub(crate) static PAIRING_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Each bracket of a text walked to its closer, by where its interior starts and its opener,
-/// kept while what cuts the text where its walk lexed stays as it was (›Reading a program takes
-/// time in step with its size; no walk runs once per path‹ [[R170]]).
-#[derive(Default)]
-pub(crate) struct Pairs {
-    kept: HashMap<(usize, DyadPtr), Pair>,
+/// How much of the text at a start [`Pairs`] orders its starts by; a longer spelling is compared
+/// past it.
+const LEAD: usize = 16;
+
+/// An entry of [`Pairs::index`]: the text from where a spelling is looked up, that place, and
+/// the cut and start of the token it is looked up for.
+type Lead<'a> = (&'a [u8], usize, usize, usize);
+
+/// Each bracket of a text walked to its closer, with the start of every token its walk lexed, so
+/// a changed spelling lexes again only the starts it may cut otherwise (›Reading a program takes
+/// time in step with its size; no walk runs once per path‹ [[R170]]). Each is kept under its cut:
+/// the length of the source read, which a quote's `{…}` cuts short.
+pub(crate) struct Pairs<'a> {
+    /// The whole text, every source read of which is a prefix.
+    text: &'a [u8],
+    /// The [`crate::regex_trie::cut_changes`] read so far.
+    read: u64,
+    /// How many times everything kept was dropped.
+    dropped: u64,
+    /// By cut, where the interior starts, and opener.
+    kept: HashMap<(usize, usize, DyadPtr), Pair>,
+    /// By cut and start.
+    starts: BTreeMap<(usize, usize), Start>,
+    index: BTreeSet<Lead<'a>>,
+    /// The starts a change read may cut otherwise, lexed again before a pair over them is given.
+    moved: BTreeSet<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
 struct Pair {
     closer: usize,
     end: usize,
-    /// The [`crate::regex_trie::cut_changes`] the walk ran under.
-    walked: u64,
-    /// The first byte of each token the walk lexed, its inner brackets' included.
-    met: Bytes,
 }
 
-impl Pairs {
-    /// The pair kept for the bracket `opener` whose interior starts at `from`, if its walk would
-    /// still read the same.
-    fn get(&self, from: usize, opener: DyadPtr) -> Option<Pair> {
-        crate::regex_trie::cut_changes()?;
-        let pair = *self.kept.get(&(from, opener))?;
-        crate::regex_trie::stands(pair.walked, pair.met).then_some(pair)
+/// A token a walk lexed: its length, and its identity when it opens or closes a bracket.
+#[derive(Clone, Copy, PartialEq)]
+struct Start {
+    len: usize,
+    bracket: Option<DyadPtr>,
+}
+
+impl<'a> Pairs<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Pairs {
+            text: text.as_bytes(),
+            read: crate::regex_trie::cut_changes().unwrap_or(0),
+            dropped: 0,
+            kept: HashMap::new(),
+            starts: BTreeMap::new(),
+            index: BTreeSet::new(),
+            moved: BTreeSet::new(),
+        }
     }
+
+    fn drop_all(&mut self) {
+        self.kept.clear();
+        self.starts.clear();
+        self.index.clear();
+        self.moved.clear();
+        self.dropped += 1;
+    }
+
+    /// Keeps the start `at` as lexed now, so no change read before moves it.
+    fn add(&mut self, cut: usize, at: usize, start: Start) {
+        self.starts.insert((cut, at), start);
+        self.index.extend(leads(self.text, cut, at));
+        self.moved.remove(&(cut, at));
+    }
+
+    fn remove(&mut self, cut: usize, at: usize) -> Option<Start> {
+        let start = self.starts.remove(&(cut, at))?;
+        for lead in leads(self.text, cut, at) {
+            self.index.remove(&lead);
+        }
+        self.moved.remove(&(cut, at));
+        Some(start)
+    }
+
+    /// Marks each start a change since the last read may cut otherwise; `false` when no answer
+    /// stands.
+    fn read_changes(&mut self) -> bool {
+        let Some(now) = crate::regex_trie::cut_changes() else {
+            return false;
+        };
+        if now == self.read {
+            return true;
+        }
+        let (text, index, moved) = (self.text, &self.index, &mut self.moved);
+        let mut anywhere = false;
+        let held = crate::regex_trie::stands(self.read, |change| {
+            if change.lead.is_empty() {
+                anywhere = true;
+            } else if !anywhere {
+                moved.extend(cut_by(text, index, change));
+            }
+        });
+        self.read = now;
+        if !held || anywhere {
+            self.drop_all();
+        }
+        true
+    }
+}
+
+/// The index's entries for the start `at` of `text`: a spelling is looked up there, and past a
+/// dot that leads it, which the lookup may read past.
+fn leads(text: &[u8], cut: usize, at: usize) -> impl Iterator<Item = Lead<'_>> {
+    let dotted = text.get(at) == Some(&b'.');
+    [Some(at), dotted.then_some(at + 1)].into_iter().flatten().map(move |from| {
+        let from = from.min(text.len());
+        (&text[from..(from + LEAD).min(text.len())], from, cut, at)
+    })
+}
+
+/// The starts of `index` where `change` may cut `text` otherwise: its lead begins the text the
+/// lookup reads there, and a match of the lead alone ends between no two word characters.
+fn cut_by<'i>(
+    text: &'i [u8],
+    index: &'i BTreeSet<Lead>,
+    change: &'i Change,
+) -> impl Iterator<Item = (usize, usize)> + 'i {
+    let lead = &*change.lead;
+    let probe = &lead[..lead.len().min(LEAD)];
+    index
+        .range((probe, 0, 0, 0)..)
+        .take_while(move |entry| entry.0.starts_with(probe))
+        .filter(move |&&(_, from, ..)| {
+            let rest = &text[from..];
+            rest.starts_with(lead)
+                && !(change.whole && crate::regex_trie::cuts_word(rest, lead.len()))
+        })
+        .map(|&(.., cut, at)| (cut, at))
 }
 
 /// The one door every lexer takes to the token at the start of `text`: the selection
@@ -873,55 +980,128 @@ impl<'a> Parser<'a> {
     /// by nothing: token by token through the one door, a quote or a `#` comment being one
     /// token and an inner bracket read the same way. Gives where the closer stood.
     pub(super) fn skip_bracket(&mut self, opener: DyadPtr) -> Result<usize, ParseError> {
-        self.walk_bracket(opener).map(|(closer, _)| closer)
-    }
-
-    /// [`Parser::skip_bracket`], with the first byte of each token it lexed.
-    fn walk_bracket(&mut self, opener: DyadPtr) -> Result<(usize, Bytes), ParseError> {
         // Past the whitespace, so a walk's own nested brackets are kept under the key their
         // readers look up.
         self.skip_whitespace();
         let from = self.cx.pos;
-        // A cut source, a quote's interior, may end before a closer found in the whole text.
-        if let Some(pair) = self.cx.pairs.get(from, opener) {
-            if pair.end <= self.cx.source.len() {
-                self.cx.pos = pair.end;
-                return Ok((pair.closer, pair.met));
-            }
+        if let Some(pair) = self.kept_pair(from, opener) {
+            self.cx.pos = pair.end;
+            return Ok(pair.closer);
         }
         self.check_stack()?;
-        let walked = crate::regex_trie::cut_changes();
-        let mut met = Bytes::default();
+        let walked = (crate::regex_trie::cut_changes(), self.cx.pairs.dropped);
+        let mut chain = Vec::new();
         let closer = loop {
             self.skip_whitespace();
             let at = self.cx.pos;
-            let bytes = self.cx.source.as_bytes();
-            let Some(&first) = bytes.get(at) else {
+            if at >= self.cx.source.len() {
                 return Err(ParseError::UnclosedBracket);
-            };
-            met.insert(first);
-            // A leading dot may be read past, and the spelling after it looked up.
-            if let Some(&next) = bytes.get(at + 1).filter(|_| first == b'.') {
-                met.insert(next);
             }
-            let r = self.token_at(at, true)?;
-            #[cfg(test)]
-            PAIRING_STEPS.with(|n| n.set(n.get() + 1));
-            let id = r.identity;
+            let start = self.start_at(at)?;
+            chain.push((at, start));
+            let Some(id) = start.bracket else {
+                self.cx.pos += start.len;
+                continue;
+            };
             if self.is_closer(id) {
                 self.take_closer(opener)?;
                 break at;
             }
-            self.cx.pos += r.matched;
-            if self.closer_of(id).is_some() {
-                met.union(self.walk_bracket(id)?.1);
-            }
+            self.cx.pos += start.len;
+            self.skip_bracket(id)?;
         };
-        if let (Some(walked), Some(_)) = (walked, crate::regex_trie::cut_changes()) {
-            let pair = Pair { closer, end: self.cx.pos, walked, met };
-            self.cx.pairs.kept.insert((from, opener), pair);
+        if walked.0.is_some() && walked == (crate::regex_trie::cut_changes(), self.cx.pairs.dropped)
+        {
+            let cut = self.cx.source.len();
+            let pairs = &mut self.cx.pairs;
+            for (at, start) in chain {
+                pairs.add(cut, at, start);
+            }
+            pairs.kept.insert((cut, from, opener), Pair { closer, end: self.cx.pos });
         }
-        Ok((closer, met))
+        Ok(closer)
+    }
+
+    /// The token at `at` as a walk keeps it.
+    fn start_at(&mut self, at: usize) -> Result<Start, ParseError> {
+        let r = self.token_at(at, true)?;
+        #[cfg(test)]
+        PAIRING_STEPS.with(|n| n.set(n.get() + 1));
+        let id = r.identity;
+        let bracket = (self.is_closer(id) || self.closer_of(id).is_some()).then_some(id);
+        Ok(Start { len: r.matched, bracket })
+    }
+
+    /// The pair kept for the bracket `opener` whose interior starts at `from`, each start in it a
+    /// change may cut otherwise lexed again first.
+    fn kept_pair(&mut self, from: usize, opener: DyadPtr) -> Option<Pair> {
+        if !self.cx.pairs.read_changes() {
+            return None;
+        }
+        let cut = self.cx.source.len();
+        let pair = *self.cx.pairs.kept.get(&(cut, from, opener))?;
+        let pos = self.cx.pos;
+        while let Some(&(_, at)) = self.cx.pairs.moved.range((cut, from)..(cut, pair.end)).next() {
+            if !self.lex_again(cut, at) {
+                // A token that failed to lex may have moved the position to report it at.
+                self.cx.pos = pos;
+                self.cx.pairs.drop_all();
+                return None;
+            }
+        }
+        Some(pair)
+    }
+
+    /// Lexes the start `at` again, and the text after it until a start lexed before: `false` when
+    /// a bracket's token is no longer what it was, which moves the pairs.
+    fn lex_again(&mut self, cut: usize, at: usize) -> bool {
+        self.cx.pairs.moved.remove(&(cut, at));
+        let Some(&was) = self.cx.pairs.starts.get(&(cut, at)) else {
+            return true;
+        };
+        let Ok(now) = self.start_at(at) else {
+            return false;
+        };
+        if now == was {
+            return true;
+        }
+        if was.bracket.is_some() || now.bracket.is_some() {
+            return false;
+        }
+        self.cx.pairs.add(cut, at, now);
+        let source = self.cx.source;
+        let bytes = source.as_bytes();
+        let past_space =
+            |at: usize| at + bytes[at..].iter().take_while(|b| b.is_ascii_whitespace()).count();
+        let (mut last, mut next) = (at, past_space(at + now.len));
+        loop {
+            let passed: Vec<usize> = self
+                .cx
+                .pairs
+                .starts
+                .range((cut, last + 1)..(cut, next))
+                .map(|(&(_, p), _)| p)
+                .collect();
+            for p in passed {
+                if self.cx.pairs.remove(cut, p).is_some_and(|s| s.bracket.is_some()) {
+                    return false;
+                }
+            }
+            if self.cx.pairs.starts.contains_key(&(cut, next)) {
+                return true;
+            }
+            if next >= bytes.len() {
+                return false;
+            }
+            let Ok(start) = self.start_at(next) else {
+                return false;
+            };
+            if start.bracket.is_some() {
+                return false;
+            }
+            self.cx.pairs.add(cut, next, start);
+            (last, next) = (next, past_space(next + start.len));
+        }
     }
 
     /// After a `( … )` held unbuilt, the `-> T ( … )` that continues it, read past and built by

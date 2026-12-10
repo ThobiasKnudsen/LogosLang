@@ -247,7 +247,7 @@ struct Context<'a> {
     /// The furthest place in `source` named so far, which the next is counted on from.
     named_to: std::cell::Cell<crate::report::Mark>,
     /// The brackets of `source` walked so far.
-    pairs: Pairs,
+    pairs: Pairs<'a>,
 }
 
 impl<'a> Context<'a> {
@@ -313,7 +313,7 @@ impl<'a> Context<'a> {
             held_unknown: Vec::new(),
             origin: crate::report::Origin::start(None),
             named_to: std::cell::Cell::new(crate::report::Mark::START),
-            pairs: Pairs::default(),
+            pairs: Pairs::new(source),
         }
     }
 
