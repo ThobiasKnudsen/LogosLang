@@ -128,6 +128,16 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
         op(cx, &["cell", "name", "scope", "v", "op"], &["cell", "name", "v"], run_named_write);
     let (block, block_leaf) = op(cx, &["place", "op", "output_type"], &["place"], run_block);
     cx.lower.insert(block, lower_block);
+    // SAFETY: each carries the record `op` built above, whose roles name the role given.
+    unsafe {
+        meta::install_place_slot(slot, "value");
+        meta::install_place_slot(write, "value");
+        meta::install_place_slot(load, "value");
+        meta::install_place_slot(store, "value");
+        meta::install_place_slot(named, "cell");
+        meta::install_place_slot(named_write, "cell");
+        meta::install_place_slot(block, "place");
+    }
     cx.placings.insert(slot, place_field);
     cx.placings.insert(load, place_field);
     cx.placings.insert(named, place_named);

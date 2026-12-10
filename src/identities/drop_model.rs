@@ -272,6 +272,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         &["what"],
     );
     let exit_item = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `exit_item` carries the record just built, whose roles name `what`.
+    unsafe { meta::install_place_slot(exit_item, "what") };
 
     let record = meta::operand_record(
         cx,

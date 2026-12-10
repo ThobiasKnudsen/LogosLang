@@ -25220,7 +25220,8 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
 /// node's slots are its type's fields or the seed's own, and a read or a write by name reaches only
 /// the fields‹ [[R405]]); never the slot where its line takes a place, where a `:=` or `=` line
 /// writes (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]), what `for` counts in, what `&`
-/// points at, what `free` or `move` ends; of a line that ended a held name, and a `return`'s
+/// points at, what `free` or `move` ends, the record or map whose field or entry a line reads or
+/// writes; of a line that ended a held name, and a `return`'s
 /// value, not while what the line frees on its way out stays what it was read to free (›`move`
 /// and `free` are static: the parse marks the name dead‹ [[R70]]). A `:=` line runs the right
 /// side written into it, on both tiers, refused at the write where that value would not land in
@@ -25481,7 +25482,28 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
                 is made once, where its line is defined";
     let counter = "a := static mut i32 1, a = a + 1, a";
     let plain = "a := mut i32 1, a = a + 1, a";
-    assert_runs(&[(made_once(plain, ""), "10\n"), (made_once(plain, "f.compile(), "), "10\n")]);
+    let field_line = |write: &str, body: &str, compile: &str| {
+        let after = format!(
+            "f := fn () -> i32 ( wl ( b := mut bag(1), {body}b.n ) ), \
+             {compile}print «{{f()}} {{f()}}»"
+        );
+        format!("{bag_type}{}", hand_on(write, &after))
+    };
+    let receiver = "tape[1].dyads[1].value = bag(9)";
+    let written_v = "tape[1].dyads[1].v = i32 7";
+    let map_line = |k: usize| {
+        hand_on(
+            &format!("tape[1].dyads[{k}].map = hashmap i32 -> i64"),
+            "f := fn () -> i64 ( wl ( m := mut hashmap i32 -> i64, m[3] = 40, m[3] ) ), \
+             print «{f()}»",
+        )
+    };
+    assert_runs(&[
+        (made_once(plain, ""), "10\n"),
+        (made_once(plain, "f.compile(), "), "10\n"),
+        (field_line(written_v, "b.n = i32 5, ", ""), "freed 7\nfreed 7\n7 7\n"),
+        (field_line(written_v, "b.n = i32 5, ", "f.compile(), "), "freed 7\nfreed 7\n7 7\n"),
+    ]);
     assert_refused(&[
         (op.as_str(), "error: this value's type has no field `op`"),
         (ends.as_str(), no_then_ends),
@@ -25502,6 +25524,11 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (ended_place("i32", "free b, i32 0", "f()", "").as_str(), target),
         (ended_place("i32", "free b, i32 0", "f()", "f.compile(), ").as_str(), target),
         (pointed.as_str(), target),
+        (field_line(receiver, "b.n = i32 5, ", "").as_str(), target),
+        (field_line(receiver, "", "").as_str(), target),
+        (field_line(receiver, "", "f.compile(), ").as_str(), target),
+        (map_line(1).as_str(), target),
+        (map_line(2).as_str(), target),
         (made_once(counter, "").as_str(), made),
         (made_once(counter, "f.compile(), ").as_str(), made),
         (made_once("a := static mut i32 ?, a = 1, a", "").as_str(), made),

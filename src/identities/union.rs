@@ -79,6 +79,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
         &["base"],
     );
     let member = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `member` carries the record just built, whose roles name `base`.
+    unsafe { meta::install_place_slot(member, "base") };
     cx.lower.insert(member, lower_member);
     let leaf = callable::mint_native(cx.store, cs.callable, run_member, cs.seed_native);
 
@@ -99,6 +101,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> UnionIds {
         &["base"],
     );
     let asks = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `asks` carries the record just built, whose roles name `base`.
+    unsafe { meta::install_place_slot(asks, "base") };
     cx.lower.insert(asks, lower_holds);
     let asks_leaf = callable::mint_native(cx.store, cs.callable, run_holds, cs.seed_native);
 

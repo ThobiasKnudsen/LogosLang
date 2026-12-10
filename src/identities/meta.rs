@@ -1061,7 +1061,7 @@ pub(crate) unsafe fn hands_on_of(id: DyadPtr) -> (u8, u8) {
 
 /// Says in which slot a node of `id` takes a place, the one its run reaches through the place's
 /// address: what `:=` and `=` write, what `for` counts in, what `&` points at, what `free` and
-/// `move` end.
+/// `move` end, the record, map or union whose field, entry or member a node reads or writes.
 ///
 /// # Safety
 /// `id` must carry an operand record whose roles name `role`.

@@ -66,6 +66,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
         &["record"],
     );
     let field = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `field` carries the record just built, whose roles name `record`.
+    unsafe { meta::install_place_slot(field, "record") };
     cx.placings.insert(field, super::place::by_frame);
 
     let sides = &["lhs", "rhs"];
