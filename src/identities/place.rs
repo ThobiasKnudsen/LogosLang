@@ -31,6 +31,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> PlaceIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["value", "op", "output_type"],
+        &["value"],
     );
     let place = cx.store.alloc_head(cx.type_, record);
     let place_leaf = callable::mint_native(cx.store, cs.callable, run_place, cs.seed_native);

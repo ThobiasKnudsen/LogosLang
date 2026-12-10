@@ -26,8 +26,9 @@ use crate::store::Store;
 /// No spelling: a conversion is built from the `logos(value)` surface.
 /// Returns `(identity, leaf)`.
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
+    let roles = &["operand"];
     let record =
-        meta::operand_record(cx, meta::TUPLE_TAG, meta::prec::INERT, Assoc::Left, &["operand"]);
+        meta::operand_record(cx, meta::TUPLE_TAG, meta::prec::INERT, Assoc::Left, roles, roles);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(id, lower);
     cx.choosers.insert(id, choose);
@@ -58,7 +59,14 @@ unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunEr
 /// Returns `(identity, leaf)`.
 pub(super) fn register_checked(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
     let roles = ["operand", "op", "output_type", "from"];
-    let record = meta::operand_record(cx, meta::TUPLE_TAG, meta::prec::INERT, Assoc::Left, &roles);
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        Assoc::Left,
+        &roles,
+        &["operand"],
+    );
     let id = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `id` carries the record just built.
     unsafe { meta::mark_own(id) };

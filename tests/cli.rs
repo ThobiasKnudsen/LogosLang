@@ -3362,6 +3362,142 @@ fn a_parse_reads_a_built_in_lines_fields_and_never_the_seeds_own_slots() {
     assert_refused(&lacks);
 }
 
+/// ›A built-in node's slots are its type's fields or the seed's own, and a read or a write by
+/// name reaches only the fields‹ [[R405]], for the nodes the seed builds with no spelling of
+/// their own: `&x`'s, a read through a pointer, a construct, a union's member read and `holds`.
+/// `.type.arity` and `.type.roles[i]` count and name what the program wrote, and the slots the
+/// seed resolved (`held`, `offset`, `target`, `tag`) read and write as names the type lacks, on
+/// both tiers.
+#[test]
+fn a_node_the_seed_builds_shows_only_the_fields_the_program_wrote() {
+    let pt = "pt := type ( x := pub i32, y := pub i32 )";
+    let pointer = "x := mut i32 1, p := &x, q := p@";
+    let union = format!("{NUM}, v := mut num ?, v.i = 5, h := v holds i, w := v.i");
+    let in_f = |setup: &str, body: &str, compile: &str| {
+        format!("f := fn () -> void ( {setup}, print «{body}» ), {compile}f()")
+    };
+    let shown = [
+        (
+            in_f(
+                pointer,
+                "{p:start.rhs.type.arity} {p:start.rhs.type.roles[0]} \
+                 {q:start.rhs.type.arity} {q:start.rhs.type.roles[1]} {q}",
+                "",
+            ),
+            "1 place 2 output_type 1",
+        ),
+        (
+            format!(
+                "{pt}, {}",
+                in_f(
+                    "p := pt ( 1, 2 )",
+                    "{p:start.rhs.type.arity} {p:start.rhs.type.roles[0]} {p.y}",
+                    ""
+                )
+            ),
+            "1 output_type 2",
+        ),
+        (
+            in_f(
+                &union,
+                "{h:start.rhs.type.arity} {h:start.rhs.type.roles[0]} \
+                 {w:start.rhs.pointer.type.arity} {h} {w}",
+                "",
+            ),
+            "2 base 2 true 5",
+        ),
+    ];
+    let shown: Vec<_> = shown.iter().map(|(src, out)| (src.as_str(), *out)).collect();
+    assert_both_tiers(&shown);
+    let wl = |parse: &str, compile: &str| {
+        format!(
+            "wl := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {parse}, \
+             tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             f := fn () -> void ( wl ( x := mut i32 1, &x, print «yes» ) ), {compile}f()"
+        )
+    };
+    let typed = format!("{pt}, ");
+    let mut refused = Vec::new();
+    for compile in ["", "f.compile(), "] {
+        for (before, setup, read, slot) in [
+            ("", pointer, "p:start.rhs.held", "held"),
+            ("", pointer, "q:start.rhs.offset", "offset"),
+            (typed.as_str(), "p := pt ( 1, 2 )", "p:start.rhs.target", "target"),
+            ("", union.as_str(), "h:start.rhs.tag", "tag"),
+        ] {
+            let src = format!("{before}{}", in_f(setup, &format!("{{{read}}}"), compile));
+            refused.push((src, format!("error: this value's type has no field `{slot}`")));
+        }
+        refused.push((
+            wl("print «{(dyad tape[1].dyads[1]).held}»", compile),
+            "error: this read does not fit the node's type".to_string(),
+        ));
+        refused.push((
+            wl("tape[1].dyads[1].held = i32 7", compile),
+            "error: this value's type has no field `held`".to_string(),
+        ));
+    }
+    let refused: Vec<_> = refused.iter().map(|(src, e)| (src.as_str(), e.as_str())).collect();
+    assert_refused(&refused);
+}
+
+/// ›A built-in node's slots are its type's fields or the seed's own, and a read or a write by
+/// name reaches only the fields‹ [[R405]]: a slot its type's registration does not name is the
+/// seed's own, so a checked conversion's `from`, `try`'s `check` and `value` and `free`'s
+/// `pointee` read and write as names the type lacks, and `.type.arity` leaves them out, on both
+/// tiers.
+#[test]
+fn a_slot_its_registration_does_not_name_is_the_seeds_own() {
+    let tried = |read: &str, compile: &str| {
+        format!(
+            "f := fn () -> i32! ( y := f64 2.5, n := i32 lossy (y), q := try n, print «{read}», q ), \
+             {compile}f() catch 0"
+        )
+    };
+    let wl = |parse: &str, compile: &str| {
+        format!(
+            "wl := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {parse}, \
+             tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             f := fn () -> void ( wl ( c := i32 1, free c ) ), {compile}f()"
+        )
+    };
+    let shown = tried(
+        "{n:start.rhs.type.arity} {n:start.rhs.type.roles[1]} \
+         {q:start.rhs.type.arity} {q:start.rhs.type.roles[1]} {q}",
+        "",
+    );
+    let freed = wl(
+        "print «{(dyad tape[1].dyads[1]).type.arity} {(dyad tape[1].dyads[1]).type.roles[0]}»",
+        "",
+    );
+    assert_both_tiers(&[(&shown, "2 output_type 2 output_type 2\n2"), (&freed, "1 place")]);
+    let mut refused = Vec::new();
+    for compile in ["", "f.compile(), "] {
+        for (read, slot) in [
+            ("n:start.rhs.from", "from"),
+            ("q:start.rhs.check", "check"),
+            ("q:start.rhs.value", "value"),
+        ] {
+            refused.push((
+                tried(&format!("{{{read}}}"), compile),
+                format!("error: this value's type has no field `{slot}`"),
+            ));
+        }
+        refused.push((
+            wl("print «{(dyad tape[1].dyads[1]).pointee}»", compile),
+            "error: this read does not fit the node's type".to_string(),
+        ));
+        refused.push((
+            wl("tape[1].dyads[1].pointee = i32 7", compile),
+            "error: this value's type has no field `pointee`".to_string(),
+        ));
+    }
+    let refused: Vec<_> = refused.iter().map(|(src, e)| (src.as_str(), e.as_str())).collect();
+    assert_refused(&refused);
+}
+
 /// Only the `:=` written there declares: a name, a member, a call or a line's `.type` that holds
 /// `:=` stands as that value (›A tape node is a pointer to the binding the trie resolved‹
 /// [[R246]]). It compares from either side, is passed, returned, held again, freed and moved,
@@ -5275,6 +5411,32 @@ fn a_constructor_reads_a_square_bracket_cell_by_its_dyads() {
     let out = logos().args([&src]).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "two\nnot two\n3\n");
+}
+
+/// A `[ … ]` a call takes is built again where the call runs, and keeps its `output_type`: the
+/// inner `[7]` gives `square_brackets` to the type's `run` as it does to its `parse` (›A built-in
+/// node's slots are its type's fields or the seed's own, and a read or a write by name reaches
+/// only the fields‹ [[R405]]), its lines taken as they stand or copied, on both tiers.
+#[test]
+fn a_square_bracket_built_where_its_call_runs_keeps_its_output_type() {
+    let pk = "pk := type ( elements := square_brackets ?, output_type := type ?, \
+              run := static pub fn () -> output_type ( print «{elements.dyads[0].gives == square_brackets}», 0 ), \
+              associativity := static pub left, \
+              parse := static pub fn (tape := parsing_tape) -> void! ( \
+              print «{tape[1].dyads[0].gives == square_brackets}», tape[0].type = pk, \
+              tape[0].elements = tape[1], tape[0].output_type = i64, tape.remove(1), \
+              tape.is_constructed[0] = true ) )";
+    let mut cases = Vec::new();
+    for list in ["[ [7], 8 ]", "[ [s], s ]"] {
+        cases.push((format!("{pk}, s := string «a», x := pk {list}, 0"), "true\ntrue\n0\n"));
+        cases.push((
+            format!(
+                "{pk}, f := fn () -> i64 ( s := string «a», pk {list} ), f.compile(), print «{{f()}}»"
+            ),
+            "true\ntrue\n0\n",
+        ));
+    }
+    assert_runs(&cases);
 }
 
 #[test]
@@ -25969,6 +26131,157 @@ fn a_dyad_place_takes_a_copy_of_a_line_of_the_tape() {
             mk("d := mut dyad ?, d = tape[1].dyads[0], tape[1].dyads[0].rhs = i16 5, \
                 print «{d.rhs.type} {tape[1].dyads[0].rhs.type}»"),
             "i32 i16\n0\n",
+        ),
+    ]);
+}
+
+/// A field of a type known only when the program runs, one a body declares, takes what `=` writes
+/// as a field of a type known in the pass takes it (›A type known only when the program runs still
+/// works; what needs it is parsed when its line runs‹ [[R377]]): a line of the tape or a node a
+/// path reached lands in a `dyad ?` field as a copy (›Reading a path runs nothing‹ [[R273]]), and a
+/// type or text lands in its own field; so does what a type's own function writes into its field.
+/// Such a function stays interpreted, so on one tier.
+#[test]
+fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the_pass() {
+    let mk = |body: &str| {
+        let parse = format!("{body}, tape.is_constructed[0] = true, tape.remove(1)");
+        format!("{}, x := mk ( a := pub i32 ?, b := pub u8 ? ), 0", word("mk", &parse))
+    };
+    assert_runs(&[(
+        mk("r := type ( v := pub mut dyad ? ), w := mut r (?), w.v = tape[1].dyads[0], \
+            tape[1].dyads[0].rhs = i64 ?, print «{w.v.rhs.type} {tape[1].dyads[0].rhs.type}»"),
+        "i32 i64\n0\n",
+    )]);
+    let x = "x := i32 2, c := x + 4";
+    for (field, arg, body, want) in [
+        ("v := pub mut dyad ?", "?", "w.v = c:start.rhs, print «{w.v.rhs}»", "4"),
+        (
+            "v := pub mut dyad ?",
+            "?",
+            "w.v = x:start, print «{w.v.rhs} {w.v.type == x:start.type}»",
+            "2 true",
+        ),
+        ("v := pub mut dyad ?", "?", "w.v = i32, print «{w.v}»", "i32"),
+        ("t := pub mut type ?", "?", "w.t = u8, print «{w.t}»", "u8"),
+        ("s := pub mut string ?", "«a»", "w.s = «hi», print «{w.s}»", "hi"),
+    ] {
+        let r = format!("r := type ( {field} ), w := mut r ({arg}), {body}");
+        assert_runs(&[
+            (format!("{x}, {r}"), &format!("{want}\n")),
+            (
+                format!("{x}, f := fn () -> i32 ( {r}, 0 ), print «{{f()}}»"),
+                &format!("{want}\n0\n"),
+            ),
+        ]);
+    }
+    let own = |field: &str, arg: &str, write: &str, read: &str| {
+        format!(
+            "{x}, t := type ( {field}, set := static pub fn () -> i32 ( {write}, 0 ) ), \
+             w := mut t ({arg}), free (w.set()), print «{{{read}}}»"
+        )
+    };
+    assert_runs(&[
+        (own("k := pub mut type ?", "i32", "k = u8", "w.k"), "u8\n"),
+        (own("v := pub mut dyad ?", "x:start", "v = c:start.rhs", "w.v.rhs"), "4\n"),
+    ]);
+    // A held line writes a `dyad` name into a `dyad ?` field as the node the pass read it as, one
+    // the store holds, so writing the name again frees nothing the field holds: stand-in for #882.
+    let r = "r := type ( v := pub mut dyad ? )";
+    let held = |top: &str, body: &str| {
+        format!("{top}f := fn () -> i32 ( {body}, 0 ), print «{{f()}}»").replace('R', r)
+    };
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed \
+               {n}» ) ), ";
+    assert_runs(&[
+        (
+            held(
+                "x := i32 2, ",
+                "n := mut dyad (x), R, w := mut r (?), w.v = n, n = dyad (i32 5), \
+                 y := mut dyad (i32 77), print «{w.v} {n} {y}»",
+            ),
+            "2 5 77\n0\n",
+        ),
+        (
+            held(
+                "x := i32 2, ",
+                "n := mut dyad (x), R, w := mut r (?), w.v = n, n = dyad (i32 5), \
+                 print «{w.v} {n}»",
+            ),
+            "2 5\n0\n",
+        ),
+        (
+            held(
+                "x := mut dyad (i32 2), ",
+                "R, w := mut r (?), w.v = x, x = dyad (i32 5), print «{w.v} {x}»",
+            ),
+            "2 5\n0\n",
+        ),
+        (
+            held(
+                bag,
+                "R, w := mut r (?), n := mut dyad ?, n = bag (1), w.v = n, n = bag (2), \
+                 print «after», print «{w.v.n}»",
+            ),
+            "freed 1\nafter\n1\nfreed 2\n0\n",
+        ),
+    ]);
+    for (top, body) in [
+        ("", "n := dyad (x), R, w := mut r (?), w.v = n"),
+        ("", "R, w := mut r (?), n := dyad (x), w.v = n"),
+        ("", "n := mut dyad (x), R, w := mut r (?), w.v = n"),
+        ("n := dyad (x), ", "R, w := mut r (?), w.v = n"),
+    ] {
+        let f = |top: String, body: String| {
+            format!(
+                "x := i32 2, {top}f := fn () -> i32 ( {body}, print «{{w.v}}», 0 ), \
+                 print «{{f()}}»"
+            )
+        };
+        assert_runs(&[
+            (f(top.to_string(), body.replace('R', r)), "2\n0\n"),
+            (f(format!("{top}{r}, "), body.replace("R, ", "")), "2\n0\n"),
+        ]);
+    }
+}
+
+/// What a field of a type known in the pass refuses, a field of a type known only when the
+/// program runs refuses when its line runs: a value that is no node in a `dyad ?` field, which
+/// takes only a node yet (›A `dyad ?` place is transparent: a placeholder for a new node of any
+/// type‹ [[R293]]), a number in a `type ?` field and a number in a `string ?` field.
+#[test]
+fn a_field_of_a_type_known_only_at_run_refuses_what_one_known_in_the_pass_refuses() {
+    let x = "x := i32 2";
+    let node_only = "a field, a cell and a `mut` parameter take only a node yet";
+    for (field, arg, body, want) in [
+        ("v := pub mut dyad ?", "?", "w.v = x + 4", node_only),
+        (
+            "t := pub mut type ?",
+            "?",
+            "w.t = x + 4",
+            "the declared or assigned type must be a type value",
+        ),
+        ("s := pub mut string ?", "«a»", "w.s = x + 4", "these types do not match"),
+    ] {
+        let r = format!("r := type ( {field} ), w := mut r ({arg}), {body}");
+        let held = format!("{x}, f := fn () -> i32 ( {r}, 0 ), print «{{f()}}»");
+        for (src, also) in
+            [(format!("{x}, {r}"), want), (held, "is parsed then, and here it failed")]
+        {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(want) && stderr.contains(also), "{src}: stderr: {stderr}");
+        }
+    }
+    assert_refused(&[
+        (
+            "x := i32 2, t := type ( v := pub mut dyad ?, set := static pub fn () -> i32 ( v = \
+             x + 4, 0 ) ), w := mut t (x:start), free (w.set())",
+            node_only,
+        ),
+        // The top level reads a `dyad` name as the node it holds: stand-in for #882.
+        (
+            "x := i32 2, r := type ( v := pub mut dyad ? ), w := mut r (?), n := dyad (x), w.v = n",
+            node_only,
         ),
     ]);
 }

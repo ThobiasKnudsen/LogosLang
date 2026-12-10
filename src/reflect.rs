@@ -614,6 +614,28 @@ mod tests {
         }
     }
 
+    /// ›A built-in node's slots are its type's fields or the seed's own, and a read or a write by
+    /// name reaches only the fields‹ [[R405]]: a slot its registration does not name, here one the
+    /// seed resolved, is the seed's own, and `output_type` is a field.
+    #[test]
+    fn a_slot_a_registration_does_not_name_is_the_seeds_own() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+
+        // SAFETY: the handles are identities with records; roles are string nodes.
+        unsafe {
+            let fields = |id| {
+                meta::field_slots(id).map(|i| text_of(meta::role_of(id, i))).collect::<Vec<_>>()
+            };
+            assert_eq!(fields(core.checked_convert), [&b"operand"[..], b"output_type"]);
+            assert_eq!(fields(core.try_.try_), [&b"operand"[..], b"output_type"]);
+            assert_eq!(fields(core.free_), [&b"place"[..]]);
+            assert_eq!(fields(core.hashmap.put), [&b"map"[..], b"key", b"value"]);
+            assert_eq!(fields(core.assign), [&b"lhs"[..], b"rhs"]);
+        }
+    }
+
     #[test]
     fn describe_reads_a_program_from_the_graph_alone() {
         let (_store, core, roots) = parse_all(&[

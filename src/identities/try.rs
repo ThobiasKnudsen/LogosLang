@@ -34,9 +34,11 @@ pub struct TryIds {
 /// [[R259]]).
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> TryIds {
     let roles = &["operand", "check", "value", "op", "output_type"];
-    let try_ = super::drop_model::keyword(cx, "try", meta::prec::RETURN, roles, |p, _id, tape| {
-        p.construct_try(tape)
-    });
+    let fields = &["operand"];
+    let try_ =
+        super::drop_model::keyword(cx, "try", meta::prec::RETURN, roles, fields, |p, _id, tape| {
+            p.construct_try(tape)
+        });
     // SAFETY: `try_` carries the record `keyword` built, whose roles name `value`.
     unsafe { meta::install_hands_on(try_, &["value"], &[]) };
     cx.lower.insert(try_, lower);
@@ -47,6 +49,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> TryIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["node", "op", "output_type"],
+        &["node"],
     );
     let kept = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(kept, lower_kept);

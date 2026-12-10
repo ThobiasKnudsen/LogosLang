@@ -39,6 +39,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ByCopyIds {
         meta::prec::INERT,
         Assoc::Left,
         &["target", "call", "type", "op", "output_type"],
+        &["call"],
     );
     let result = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `result` carries the record built above, which names `call`.
@@ -51,6 +52,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ByCopyIds {
         meta::prec::INERT,
         Assoc::Left,
         &["expr", "op", "output_type"],
+        &["expr"],
     );
     let out = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `out` carries the record built above, which names `expr`.

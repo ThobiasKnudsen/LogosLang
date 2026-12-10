@@ -31,6 +31,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> RanIds {
         meta::prec::INERT,
         Assoc::Left,
         &["word", "op", "output_type", "own"],
+        &[],
     );
     let node = cx.store.alloc_head(cx.type_, record);
     let leaf = callable::mint_native(cx.store, cs.callable, run_ran, cs.seed_native);

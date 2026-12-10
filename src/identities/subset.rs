@@ -24,6 +24,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
         meta::prec::COMPARE,
         Assoc::Left,
         &["lhs", "rhs", "op", "output_type"],
+        &["lhs", "rhs"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare("⊆", id);

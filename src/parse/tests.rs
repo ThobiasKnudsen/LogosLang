@@ -279,6 +279,28 @@ fn a_scope_carries_its_enclosing_scope() {
 }
 
 #[test]
+fn a_scope_built_again_holding_other_lines_keeps_its_enclosing_scope() {
+    let mut store = crate::store::Store::new();
+    let mut trie = crate::regex_trie::RegexTrie::new();
+    let core = crate::identities::Core::build(&mut store, &mut trie);
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let mut p = Parser::new("(a := 1, (c := 3, 4))", &mut store, &mut trie, &core, scopes);
+    let outer = p.parse_expression().unwrap();
+    // SAFETY: the nodes were just parsed into the store.
+    unsafe {
+        use crate::identities::scope::{depth_of, exprs_of, fence_of, holding, parent_of};
+        let inner = exprs_of(outer).expect("a sequence")[1];
+        let lines = [exprs_of(inner).expect("a sequence")[1]];
+        let held = holding(&mut store, &core, inner, &lines);
+        assert_eq!(dyad::ty(held), core.scope);
+        assert_eq!(exprs_of(held), Some(&lines[..]));
+        assert_eq!(parent_of(held), outer);
+        assert_eq!((depth_of(held), fence_of(held)), (depth_of(inner), fence_of(inner)));
+    }
+}
+
+#[test]
 fn a_bracket_is_held_until_a_word_takes_it() {
     let mut store = crate::store::Store::new();
     let mut trie = crate::regex_trie::RegexTrie::new();

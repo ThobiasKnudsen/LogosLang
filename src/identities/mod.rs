@@ -366,6 +366,7 @@ impl Core {
             meta::prec::READER,
             Assoc::Left,
             &["exprs", "op"],
+            &["exprs"],
         );
         // SAFETY: `scope_` was minted above and nothing has read its value yet; the record names
         // `exprs`.

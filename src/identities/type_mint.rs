@@ -61,6 +61,7 @@ pub(super) fn register(cx: &mut super::Cx, cs: &super::callable::Callables) -> (
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["at", "body", "op", "output_type"],
+        &["at", "body"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
     let leaf =

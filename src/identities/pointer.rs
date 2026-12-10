@@ -68,6 +68,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> PointerIds {
         meta::prec::INERT,
         Assoc::Left,
         &["pointer", "pointee", "offset", "field", "op", "output_type"],
+        &["pointer"],
     );
     let deref = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(deref, lower_deref);
@@ -144,7 +145,7 @@ unsafe fn convert_to(
 }
 
 fn address_record(cx: &mut Cx, parse_rank: f64, assoc: Assoc) -> *mut u8 {
-    meta::operand_record(cx, meta::TUPLE_TAG, parse_rank, assoc, &["place", "held"])
+    meta::operand_record(cx, meta::TUPLE_TAG, parse_rank, assoc, &["place", "held"], &["place"])
 }
 
 /// `[place, held]` under `addr`'s mint. The address resolves at run/lower time, so a

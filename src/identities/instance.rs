@@ -47,6 +47,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["target", "type", "op", "output_type"],
+        &[],
     );
     let construct = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `construct` carries the record built above.
@@ -62,6 +63,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["record", "field", "op"],
+        &["record"],
     );
     let field = cx.store.alloc_head(cx.type_, record);
     cx.placings.insert(field, super::place::by_frame);
@@ -89,6 +91,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
         meta::prec::INERT,
         crate::parse::Assoc::Left,
         &["dyads", "op", "output_type"],
+        &["dyads"],
     );
     let square_brackets = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `square_brackets` carries the operand record just made, and no node of it exists.

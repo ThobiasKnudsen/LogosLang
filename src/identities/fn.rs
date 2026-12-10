@@ -68,6 +68,7 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
         meta::prec::ONE_RANK,
         Assoc::Right,
         &crate::parse::FN_FIELDS,
+        &crate::parse::FN_FIELDS,
     );
     // SAFETY: `fn_type` was allocated by [`register`] and nothing has read its value slot.
     unsafe {
@@ -92,6 +93,7 @@ pub(super) fn register_compile(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr
         meta::prec::INERT,
         Assoc::Left,
         &["function", "code", "op"],
+        &["function"],
     );
     let compile_ = cx.store.alloc_head(cx.type_, record);
     let leaf = callable::mint_native(cx.store, cs.callable, compile_run, cs.seed_native);
