@@ -1402,6 +1402,11 @@ impl<'a> Parser<'a> {
         unsafe { self.cx.held_line.as_ref() }.map_or(&[], |line| &line.as_held)
     }
 
+    /// Whether a held line is being parsed, at its run.
+    pub(crate) fn in_held_line(&self) -> bool {
+        !self.cx.held_line.is_null()
+    }
+
     /// What the dispatch reads `id`'s slots from: in a held line, its record as it stood where
     /// the line was held, null where it had none, since the line is parsed as the pass parsed it
     /// there (›A type known only when the program runs still works; what needs it is parsed when

@@ -516,9 +516,14 @@ impl<'a> Parser<'a> {
         for cell in cells {
             // The cell leaves the tape as the operand it reduces to, its facts with it.
             let mut reduced = cell;
-            let operand = self.as_operand(cell)?;
+            let (operand, name) = self.as_operand_named(cell)?;
             match self.under_try(operand, cell.start)? {
-                read if read == operand => reduced.set_node(operand),
+                read if read == operand => {
+                    reduced.set_node(operand);
+                    if !name.is_null() {
+                        reduced.dyad_name = name;
+                    }
+                }
                 read => reduced.over(read),
             }
             reduced.constructed = true;

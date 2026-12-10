@@ -172,15 +172,26 @@ fn write_into(
     let target = place.value(types);
     let value = p.parse_expression_cell()?;
     let as_value = value.as_value;
-    let value = value.value(types);
+    // SAFETY: `target` is the reduced dyad of the cell to the left.
+    let into_cell = unsafe { dyad::ty(target) } == types.tape.cell_type;
+    // In a held line, a `dyad` place is given the `dyad` name the pass read through, as the line's
+    // twin in the pass gives it: stand-in for #882.
+    // SAFETY: `target` is the reduced dyad of the cell to the left.
+    let value = if !value.dyad_name.is_null()
+        && p.in_held_line()
+        && !into_cell
+        && unsafe { super::read::output_type(types, target) } == types.dyad_
+    {
+        value.dyad_name
+    } else {
+        value.value(types)
+    };
     // A right side that ends in a line held for the run gives a `dyad`, as a landing does.
     // SAFETY: `value` is a reduced dyad just parsed.
     unsafe { super::waiting::lands_in(types, value, types.dyad_) };
     let value = p.held_type_or(value);
     // SAFETY: `target` and `value` are reduced dyads from the store.
     let value = unsafe { p.land_in_run_type(target, value) }?;
-    // SAFETY: `target` is the reduced dyad of the cell to the left.
-    let into_cell = unsafe { dyad::ty(target) } == types.tape.cell_type;
     let value = if into_cell {
         value
     } else {

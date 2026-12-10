@@ -25833,6 +25833,26 @@ fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the
         (own("k := pub mut type ?", "i32", "k = u8", "w.k"), "u8\n"),
         (own("v := pub mut dyad ?", "x:start", "v = c:start.rhs", "w.v.rhs"), "4\n"),
     ]);
+    // A held line writes a `dyad` name into a `dyad ?` field as its twin in the same body does,
+    // with `r` declared before the function: stand-in for #882.
+    let r = "r := type ( v := pub mut dyad ? )";
+    for (top, body) in [
+        ("", "n := dyad (x), R, w := mut r (?), w.v = n"),
+        ("", "R, w := mut r (?), n := dyad (x), w.v = n"),
+        ("", "n := mut dyad (x), R, w := mut r (?), w.v = n"),
+        ("n := dyad (x), ", "R, w := mut r (?), w.v = n"),
+    ] {
+        let f = |top: String, body: String| {
+            format!(
+                "x := i32 2, {top}f := fn () -> i32 ( {body}, print «{{w.v}}», 0 ), \
+                 print «{{f()}}»"
+            )
+        };
+        assert_runs(&[
+            (f(top.to_string(), body.replace('R', r)), "2\n0\n"),
+            (f(format!("{top}{r}, "), body.replace("R, ", "")), "2\n0\n"),
+        ]);
+    }
 }
 
 /// What a field of a type known in the pass refuses, a field of a type known only when the
@@ -25845,7 +25865,6 @@ fn a_field_of_a_type_known_only_at_run_refuses_what_one_known_in_the_pass_refuse
     let node_only = "a field, a cell and a `mut` parameter take only a node yet";
     for (field, arg, body, want) in [
         ("v := pub mut dyad ?", "?", "w.v = x + 4", node_only),
-        ("v := pub mut dyad ?", "?", "n := dyad (x), w.v = n", node_only),
         (
             "t := pub mut type ?",
             "?",
@@ -25864,11 +25883,18 @@ fn a_field_of_a_type_known_only_at_run_refuses_what_one_known_in_the_pass_refuse
             assert!(stderr.contains(want) && stderr.contains(also), "{src}: stderr: {stderr}");
         }
     }
-    assert_refused(&[(
-        "x := i32 2, t := type ( v := pub mut dyad ?, set := static pub fn () -> i32 ( v = x + 4, \
-         0 ) ), w := mut t (x:start), free (w.set())",
-        node_only,
-    )]);
+    assert_refused(&[
+        (
+            "x := i32 2, t := type ( v := pub mut dyad ?, set := static pub fn () -> i32 ( v = \
+             x + 4, 0 ) ), w := mut t (x:start), free (w.set())",
+            node_only,
+        ),
+        // The top level reads a `dyad` name as the node it holds: stand-in for #882.
+        (
+            "x := i32 2, r := type ( v := pub mut dyad ? ), w := mut r (?), n := dyad (x), w.v = n",
+            node_only,
+        ),
+    ]);
 }
 
 /// Every door into a `dyad ?` place takes a node a path reached as a copy of it, and nothing runs:

@@ -484,11 +484,27 @@ pub(crate) unsafe fn build_write(
         let value = if fill { super::place::build(store, types, value)? } else { value };
         Ok(act(store, types.this.write, types.this.write_leaf, &[this, k, value, owner, binding]))
     };
-    if let Some(ty) = load_type(types, read) {
-        if meta::is_node_valued(ty, types.fn_type) {
-            let value = super::land(store, types, value, ty)?;
-            return write(store, value);
+    let known = load_type(types, read);
+    let lands_in = match known {
+        Some(ty) => meta::is_node_valued(ty, types.fn_type).then_some(ty),
+        None if line && owner != types.declare_ => {
+            let ty = super::read::output_type(types, read);
+            if ty != types.dyad_ && given_at_run(types, value) {
+                return Err(ParseError::LineSideUnchecked);
+            }
+            (ty != types.dyad_).then_some(ty)
         }
+        None if !fill => {
+            let ty = super::read::output_type(types, read);
+            holds_node(types, ty).then_some(ty)
+        }
+        None => None,
+    };
+    if let Some(ty) = lands_in {
+        let value = super::land(store, types, value, ty)?;
+        return write(store, value);
+    }
+    if let Some(ty) = known {
         // A `dyad` is read through at the field's type, as a landing reads it (›A `dyad ?`
         // place is transparent: a placeholder for a new node of any type‹ [[R293]]); a fill
         // places the node itself.
@@ -504,21 +520,6 @@ pub(crate) unsafe fn build_write(
         }
         if line {
             return Err(ParseError::LineSideUnchecked);
-        }
-    } else if line && owner != types.declare_ {
-        let ty = super::read::output_type(types, read);
-        if ty != types.dyad_ {
-            if given_at_run(types, value) {
-                return Err(ParseError::LineSideUnchecked);
-            }
-            let value = super::land(store, types, value, ty)?;
-            return write(store, value);
-        }
-    } else if !fill {
-        let ty = super::read::output_type(types, read);
-        if holds_node(types, ty) {
-            let value = super::land(store, types, value, ty)?;
-            return write(store, value);
         }
     }
     super::read::value_type(types, value)?;
