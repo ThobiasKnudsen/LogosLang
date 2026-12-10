@@ -480,7 +480,10 @@ pub(crate) unsafe fn field_path(
 /// field cannot hold is refused here. A line's side, which nothing lands at run, refuses such a
 /// node, but a `dyad` side and a `:=` line's right side. Elsewhere a number or pointer field
 /// takes the value the right side yields, molded to the field's type, a node-valued field the
-/// node it yields, and any other field the node placing makes of it.
+/// node it yields, a field that holds a node the right side landed in its type, as a field of a
+/// type known in the pass takes it (›A type known only when the program runs still works; what
+/// needs it is parsed when its line runs‹ [[R377]]), and any other field the node placing makes
+/// of it.
 ///
 /// # Safety
 /// `read` must be a node `is_field_read` accepts; `value` a reduced dyad.
@@ -500,11 +503,27 @@ pub(crate) unsafe fn build_write(
         let value = if fill { super::place::build(store, types, value)? } else { value };
         Ok(act(store, types.this.write, types.this.write_leaf, &[this, k, value, owner, binding]))
     };
-    if let Some(ty) = load_type(types, read) {
-        if meta::is_node_valued(ty, types.fn_type) {
-            let value = super::land(store, types, value, ty)?;
-            return write(store, value);
+    let known = load_type(types, read);
+    let lands_in = match known {
+        Some(ty) => meta::is_node_valued(ty, types.fn_type).then_some(ty),
+        None if line && owner != types.declare_ => {
+            let ty = super::read::output_type(types, read);
+            if ty != types.dyad_ && given_at_run(types, value) {
+                return Err(ParseError::LineSideUnchecked);
+            }
+            (ty != types.dyad_).then_some(ty)
         }
+        None if !fill => {
+            let ty = super::read::output_type(types, read);
+            holds_node(types, ty).then_some(ty)
+        }
+        None => None,
+    };
+    if let Some(ty) = lands_in {
+        let value = super::land(store, types, value, ty)?;
+        return write(store, value);
+    }
+    if let Some(ty) = known {
         // A `dyad` is read through at the field's type, as a landing reads it (›A `dyad ?`
         // place is transparent: a placeholder for a new node of any type‹ [[R293]]); a fill
         // places the node itself.
@@ -520,15 +539,6 @@ pub(crate) unsafe fn build_write(
         }
         if line {
             return Err(ParseError::LineSideUnchecked);
-        }
-    } else if line && owner != types.declare_ {
-        let ty = super::read::output_type(types, read);
-        if ty != types.dyad_ {
-            if given_at_run(types, value) {
-                return Err(ParseError::LineSideUnchecked);
-            }
-            let value = super::land(store, types, value, ty)?;
-            return write(store, value);
         }
     }
     super::read::value_type(types, value)?;
