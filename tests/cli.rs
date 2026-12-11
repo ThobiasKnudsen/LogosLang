@@ -25980,6 +25980,61 @@ fn one_node_is_equal_to_itself_whichever_form_gives_it() {
     assert_runs(&cases);
 }
 
+/// A name bound to a node a path reached stands for that node, whatever its kind, a name or a
+/// literal as much as an operator: `c == ?` asks the node, as `b:start.lhs == ?` does, and `c`
+/// reads the name the node is when the line runs, as the path written in its place does
+/// (›Reading a path runs nothing‹ [[R273]]), on both tiers. Its marks are the ones its own
+/// declaration wrote, so `c` over a `mut` name is not written (›A type's attributes are one
+/// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
+#[test]
+fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
+    let sum = "x := mut i32 2, b := x + 3";
+    assert_runs(&[
+        (
+            format!(
+                "{sum}, c := b:start.lhs, print «{{c == ?}} {{b:start.lhs == ?}} {{c != ?}} {{c}}»"
+            ),
+            "false false true 5\n",
+        ),
+        (
+            format!(
+                "{sum}, g := fn () -> bool ( c := b:start.lhs, c != ? and b:start.lhs != ? ), \
+                 print «{{g()}}», g.compile(), print «{{g()}}»"
+            ),
+            "true\ntrue\n",
+        ),
+        (
+            format!(
+                "{sum}, c := b:start.rhs.lhs, x = 7, print «{{c}} {{b:start.rhs.lhs}} {{c + 1}}»"
+            ),
+            "7 7 8\n",
+        ),
+        (
+            format!(
+                "{sum}, g := fn () -> i32 ( c := b:start.rhs.lhs, x = 7, c ), print «{{g()}}», \
+                 x = 2, g.compile(), print «{{g()}}»"
+            ),
+            "7\n7\n",
+        ),
+        (format!("{sum}, c := b:start.rhs.rhs, print «{{c}} {{c + 1}} {{c == ?}}»"), "3 4 false\n"),
+        (
+            format!(
+                "{sum}, c := b:start.rhs.lhs, d := c, \
+                 print «{{c.type}} {{c is mut}} {{d is mut}} {{b:start.rhs.lhs is mut}}»"
+            ),
+            "i32 false false true\n",
+        ),
+    ]);
+    let written = format!("{sum}, c := b:start.rhs.lhs, c = 9, print «{{x}}»");
+    let compiled = format!(
+        "{sum}, g := fn () -> i32 ( c := b:start.rhs.lhs, c = 9, x ), g.compile(), print «{{g()}}»"
+    );
+    assert_refused(&[
+        (written.as_str(), "1:55: error: `c` is not `mut`"),
+        (compiled.as_str(), "1:75: error: `c` is not `mut`"),
+    ]);
+}
+
 /// A `mut` name bound to a node a path reached stands for that node, read when the program runs:
 /// `n + 1` reads it each time, and nothing of the node is read before then (›Reading a path runs
 /// nothing‹ [[R273]]), on both tiers.

@@ -390,11 +390,13 @@ pub(crate) unsafe fn of_value(types: &Core, node: DyadPtr) -> Option<Gates> {
 /// `node` must be null or a reduced dyad from the store.
 pub(crate) unsafe fn marked_type(types: &Core, node: DyadPtr) -> DyadPtr {
     use super::{numtype, pointer, this};
+    let mut bound = false;
     if !node.is_null() && dyad::ty(node) == types.binding_ {
         let word = word_of_name(types, node);
         if is_node(word) || Binding::read(node).is_storage() {
             return word;
         }
+        bound = Binding::read(node).bound != super::binding::Bound::Nothing;
     }
     let node = crate::binding::through(types, node);
     if node.is_null() {
@@ -402,7 +404,9 @@ pub(crate) unsafe fn marked_type(types: &Core, node: DyadPtr) -> DyadPtr {
     }
     let ty = dyad::ty(node);
     if ty == types.binding_ {
-        return word_of_name(types, node);
+        // A name bound to another name's node has the marks its own declaration wrote.
+        let word = word_of_name(types, node);
+        return if bound { under(word) } else { word };
     }
     if ty == types.field_ {
         return word_of_name(types, super::instance::field_parts(node).1);

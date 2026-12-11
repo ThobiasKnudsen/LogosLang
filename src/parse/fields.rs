@@ -910,30 +910,32 @@ impl<'a> Parser<'a> {
     }
 
     /// The node `lhs`, read off `left`, stands as: the node `left` stands for as a node
-    /// ([`Self::node_of_cell`]), where `lhs` gives it and reading it would run (›Reading a path
-    /// runs nothing‹ [[R273]]); `None` for any other operand.
+    /// ([`Self::node_of_cell`]), where `lhs` gives it, whatever its kind (›Reading a path runs
+    /// nothing‹ [[R273]]); `None` for any other operand.
     ///
     /// # Safety
     /// `lhs` must be a dyad from the store.
     pub(super) unsafe fn stands_as_node(&self, left: &Cell, lhs: DyadPtr) -> Option<DyadPtr> {
-        use crate::identities::{dyad_place::reads_as, read::runs_when_read};
-        let types = self.types;
         let node = self.node_of_cell(left)?;
-        (reads_as(types, lhs, node) && runs_when_read(types, node)).then_some(node)
+        crate::identities::dyad_place::reads_as(self.types, lhs, node).then_some(node)
     }
 
     /// The node `.` and `:` read `lhs` as, read off `left`: the node it stands as
-    /// ([`Self::stands_as_node`]), unless it is a name whose node is read only when the program
-    /// runs ([`crate::identities::dyad_place::node_read_at_run`]).
+    /// ([`Self::stands_as_node`]) where it is an operator, a declaration or a block, whose fields
+    /// `.` reads (›Reading a path runs nothing‹ [[R273]]). A name, literal or place is read as its
+    /// value, the binding seen through (›Three readers: `.` the value with its marks seen through,
+    /// `:` one field the thing stores, `::` one field of the name's binding‹ [[R283]]), and so is
+    /// a name whose node is read only when the program runs
+    /// ([`crate::identities::dyad_place::node_read_at_run`]).
     ///
     /// # Safety
     /// `lhs` must be a dyad from the store.
     pub(super) unsafe fn read_as_node(&self, left: &Cell, lhs: DyadPtr) -> Option<DyadPtr> {
-        use crate::identities::dyad_place::node_read_at_run;
+        use crate::identities::{dyad_place::node_read_at_run, read::runs_when_read};
         if left.reached.is_null() && node_read_at_run(self.types, left.node()) {
             return None;
         }
-        self.stands_as_node(left, lhs)
+        self.stands_as_node(left, lhs).filter(|&node| runs_when_read(self.types, node))
     }
 
     /// The node `cell` stands for as a node, every mark seen through (›`.` reads a value's fields
