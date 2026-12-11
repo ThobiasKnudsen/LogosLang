@@ -759,6 +759,12 @@ mod tests {
 
     /// What the value `src` gives shows, run over `start` as the command line runs it.
     fn shown(start: &mut Start, src: &str) -> String {
+        given(start, src).unwrap_or_else(|refused| panic!("{src}: {refused}"))
+    }
+
+    /// As [`shown`], or the report of the error that refuses `src`.
+    fn given(start: &mut Start, src: &str) -> Result<String, String> {
+        let report = |e| crate::report::parse_message(&e);
         let (store, trie, core) = start;
         let core = &*core;
         let mut scopes = ScopeStack::new();
@@ -766,12 +772,12 @@ mod tests {
         // SAFETY: the root scope is a scope node from the store.
         unsafe { scopes.open_new(store, core.scope) };
         let mut p = Parser::new(src, store, trie, core, scopes).with_lower(&core.lower);
-        p.read_lines(LinesEnd::TextEnd).expect("the program parses");
-        let (node, bits) = p.finish().expect("the program runs").expect("it gives a value");
+        p.read_lines(LinesEnd::TextEnd).map_err(report)?;
+        let (node, bits) = p.finish().map_err(report)?.expect("it gives a value");
         // SAFETY: `node` is the dyad the parser built whose value `bits` is.
         let shown = unsafe { crate::identities::display_value(core, node, bits) };
-        p.end_tail().expect("its last line ends");
-        shown.expect("its value shows")
+        p.end_tail().map_err(report)?;
+        Ok(shown.expect("its value shows"))
     }
 
     /// `start` reads `source` as a file the start reads.
@@ -882,6 +888,52 @@ mod tests {
         for (program, shows) in programs {
             assert_eq!(shown(&mut built, program), shows, "{program}");
             assert_eq!(shown(&mut loaded, program), shows, "{program}");
+        }
+    }
+
+    /// identities/type.logos read by the start and carried with it: each name that holds a
+    /// `type ( … )` holds a dyad of its own over the mint its contents share, read at the top and
+    /// in a function on both tiers, over the carried start as over the built one (›Every type is
+    /// minted by its contents through `type_mints`; the name that holds a `type ( … )` gives it
+    /// its identity‹ [[R383]]).
+    #[test]
+    fn a_carried_type_logos_gives_each_name_a_dyad_of_its_own() {
+        let source =
+            std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
+        let mut built = reading(source);
+        let image = write(&built).expect("a start that read type.logos writes its graph");
+        let mut loaded = load(&image).expect("this build reads the graph it wrote");
+        let mismatch = "these types do not match";
+        let mut rows = Vec::new();
+        for line in ["a := pub i32 ?", "a := pub i32 5", "a := i32 ?"] {
+            let defs = format!("p := type ( {line} ), q := type ( {line} )");
+            rows.push((defs.clone(), "p == q and &p != &q", Ok("true")));
+            rows.push((defs, "v := p (3), w := mut q ?, w = v, true", Err(mismatch)));
+        }
+        let fields = "r1 := type ( x := pub i32 ? ), r2 := type ( x := pub i32 ? ), \
+                      p := type ( a := pub r1 ? ), q := type ( a := pub r2 ? )";
+        let alias = "p := type ( a := pub i32 ? ), t := type p";
+        let landed = "v := p (3), w := mut t ?, w = v, &t == &p and w.a == 3";
+        let written =
+            "c1 := type ( n := static pub mut i32 0 ), c2 := type ( n := static pub mut i32 0 )";
+        rows.extend([
+            (fields.into(), "p == q", Ok("false")),
+            (alias.into(), landed, Ok("true")),
+            (written.into(), "c1.n = 1, c2.n == 0 and c1 != c2", Ok("true")),
+        ]);
+        for (defs, body, gives) in &rows {
+            let g = format!("{defs}, g := fn () -> bool ( {body} )");
+            let tiers =
+                [format!("{defs}, {body}"), format!("{g}, g()"), format!("{g}, g.compile(), g()")];
+            for program in &tiers {
+                for start in [&mut built, &mut loaded] {
+                    match (given(start, program), gives) {
+                        (Ok(shown), Ok(gives)) => assert_eq!(shown, *gives, "{program}"),
+                        (Err(refused), Err(gives)) => assert!(refused.contains(gives), "{refused}"),
+                        (got, _) => panic!("{program}: gave {got:?}, not {gives:?}"),
+                    }
+                }
+            }
         }
     }
 
