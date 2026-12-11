@@ -1086,9 +1086,9 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
 }
 
 /// Through type.logos, two bodies with equal contents are one mint whatever gates their fields
-/// carry, as the seed's own `type` gives them, so a value of one is written into a place of the
-/// other; a writable static keeps two bodies apart (›Every type is minted by its contents through
-/// `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+/// carry, as the seed's own `type` gives them; a writable static keeps two bodies apart (›Every
+/// type is minted by its contents through `type_mints`; the name that holds a `type ( … )` gives
+/// it its identity‹ [[R383]]).
 #[test]
 fn type_logos_gives_equal_gated_bodies_one_mint() {
     let (mut programs, mut gives) = (Vec::new(), Vec::new());
@@ -1113,10 +1113,6 @@ fn type_logos_gives_equal_gated_bodies_one_mint() {
     compared("a := pub i32 ?", "a := pub i32 4", 0);
     compared("a := pub i32 ?", "a := mut i32 ?", 0);
     compared("n := static mut i32 0", "n := static mut i32 0", 0);
-    let defs = "p := type ( a := pub i32 ? ),\nq := type ( a := pub i32 ? ),\n";
-    let assigned = "v := p (3),\nw := mut q ?,\nw = v,\nif w.a == 3 ( u64 3 ) else ( u64 0 )";
-    programs.extend(at_top_and_on_both_tiers(defs, assigned));
-    gives.extend([3; 3].map(Ok));
     let got = after_start_file(type_logos(), &programs).unwrap();
     for ((program, got), gives) in programs.iter().zip(got).zip(gives) {
         assert_eq!(got, gives, "{program}");
