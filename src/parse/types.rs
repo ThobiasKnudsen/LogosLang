@@ -1772,7 +1772,8 @@ impl<'a> Parser<'a> {
         if !keys || !self.types.type_mint.is_read() {
             return Ok(node);
         }
-        // SAFETY: the key's nodes are types, gates and functions of the body just built.
+        // SAFETY: the key's nodes are types, gates and functions of the body just built, and the
+        // held node it is written in.
         unsafe {
             let types = self.types;
             let (place, kept) = type_mint::find(self.rt.store, types, types.type_, &contents)
@@ -1902,7 +1903,7 @@ impl<'a> Parser<'a> {
         let mut keys = shared;
         if written_here {
             keys &= !self.cx.held.is_null();
-            key.push(KeyPart::Word(self.cx.held as u64));
+            key.push(KeyPart::Node(self.cx.held));
             key.push(KeyPart::Word(opened_at as u64));
         }
         (key, keys)

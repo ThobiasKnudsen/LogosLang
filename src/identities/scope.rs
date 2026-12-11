@@ -93,6 +93,8 @@ const DEPTH: usize = 8;
 /// run again or later, a loop's or a function's, 0 where none does, since the outermost runs once.
 const FENCE: usize = 9;
 pub(crate) const SLOTS: usize = FENCE + 1;
+/// The slots that hold a number, never an address.
+pub(crate) const NUMBERS: [usize; 4] = [FLOW, AS_LINE, DEPTH, FENCE];
 
 /// The block's membership key while it parses, and the sequence node once
 /// [`fill`] gives it its expressions; `parent` is null at the arche. A scope that

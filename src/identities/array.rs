@@ -17,7 +17,7 @@ pub(crate) const PTR: usize = 0;
 /// Byte offset of how many elements the array holds, in either form.
 pub(crate) const SIZE: usize = 8;
 /// Byte offset of how many elements the run has room for, in the growing form only.
-const CAPACITY: usize = 16;
+pub(crate) const CAPACITY: usize = 16;
 /// A static array's two words.
 pub(crate) const STATIC_EXTENT: meta::Extent = meta::Extent { size_bytes: 16, align: 8 };
 /// A growing array's three words.
