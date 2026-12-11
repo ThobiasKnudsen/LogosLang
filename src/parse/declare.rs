@@ -367,12 +367,20 @@ impl<'a> Parser<'a> {
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
         let scopes = &mut self.cx.scopes;
+        let types = self.types;
         // SAFETY: the caller hands a binding dyad from the store.
         let declared = unsafe {
             if scopes.read_above(self.trie, spelling, binding, scope, siblings, at) {
                 Err(ResolveError::ReadAbove(spelling.to_string()))
             } else {
-                scopes.declare_in(self.trie, spelling, binding, scope, siblings)
+                scopes.declare_in_with_brackets(
+                    self.trie,
+                    spelling,
+                    binding,
+                    scope,
+                    siblings,
+                    &|id| types.is_bracket(id),
+                )
             }
         };
         if let Err(e) = declared {

@@ -7125,3 +7125,104 @@ fn a_written_rank_cuts_the_brackets_paired_before_it() {
         assert!(kept, "{shown}: the reader met a rank no write marked");
     }
 }
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// spelling declared again in each bracket of a nest, of the rank and role of the one it shadows,
+/// cuts no text otherwise, so the nest is walked once: each level's starts once, and neither the
+/// reader's visits nor the changes it is told grow with the depth. Each run on a thread of its own.
+#[test]
+fn a_spelling_declared_again_in_each_bracket_as_it_cuts_walks_the_nest_once() {
+    // Each level's line, with the starts the level keeps: its tokens and its closer.
+    let rows = [("lex «%» := i32 1, a := %, ", 12), ("lex «+k» := i32 1, a := i32 1 + 1, ", 15)];
+    type Place = (&'static str, fn(&str) -> String);
+    let places: [Place; 2] = [
+        ("at the top", |nest| format!("x := {nest}, x")),
+        ("in a compiled fn's body", |nest| {
+            format!("f := fn () -> i32 ( x := {nest}, x ), f.compile(), f()")
+        }),
+    ];
+    let levels = 400 - 50;
+    for (line, starts) in rows {
+        for (place, program) in places {
+            let [shallow, deep] = [50, 400].map(|n| {
+                let src =
+                    program(&format!("{}i32 1{}", format!("( {line}").repeat(n), " )".repeat(n)));
+                on_work_stack(move || {
+                    assert_eq!(run_in_pass(&src), 1, "{src}");
+                    (
+                        crate::parse::PAIRING_STEPS.with(|n| n.get()),
+                        crate::parse::CUT_VISITS.with(|n| n.get()),
+                        crate::regex_trie::cut_changes(),
+                    )
+                })
+            });
+            let shown = format!("{line:?} {place}: {shallow:?} then {deep:?}");
+            assert!(deep.0 - shallow.0 <= starts * levels, "steps, {shown}");
+            assert!(deep.1 - shallow.1 <= levels, "visits, {shown}");
+            assert_eq!(deep.2, shallow.2, "changes, {shown}");
+        }
+    }
+}
+
+/// ›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]: a spelling declared again
+/// in a bracket cuts the text below it by its own rank where the one it shadows has another, and a
+/// rank written on it later, interpreted or compiled, cuts that text again, while outside the
+/// bracket the shadowed one cuts as before. Each row on a thread of its own.
+#[test]
+fn a_spelling_declared_again_cuts_by_its_own_rank() {
+    let symbols = "lex «%)» := i32 7, lex «$(» := i32 5";
+    let words = "lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 )";
+    let up = "%:lex_rank = 1, $:lex_rank = 1";
+    let sum = "v := ( a := i32 ( %) + $( ), a ), v";
+    let after = "y := i32 ( %) + $( ), w * 100 + y";
+    let rows = [
+        (format!("{symbols}, {words}, w := ( {words}, {sum} ), w"), 12),
+        (format!("{symbols}, {words}, {up}, w := ( {words}, {sum} ), w"), 12),
+        (format!("{symbols}, {words}, w := ( {words}, {up}, {sum} ), {after}"), 312),
+        (
+            format!(
+                "{symbols}, {words}, w := ( {words}, g := fn () -> void ( {up} ), g(), {sum} ), \
+                 {after}"
+            ),
+            312,
+        ),
+        (
+            format!(
+                "{symbols}, {words}, \
+                 w := ( {words}, g := fn () -> void ( {up} ), g.compile(), g(), {sum} ), {after}"
+            ),
+            312,
+        ),
+    ];
+    for (lines, value) in rows {
+        let src = format!("x := ( {lines} ), x");
+        let shown = src.clone();
+        assert_eq!(on_work_stack(move || run_in_pass(&src)), value, "{shown}");
+    }
+}
+
+/// A spelling declared again in a bracket for a bracket or for the comment mark, which reads an
+/// extent, tells the reader of the change whatever it shadows: the start it gives holds its role.
+#[test]
+fn a_bracket_or_extent_declared_again_is_logged() {
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let (opener, _) = core.brackets()[0];
+    assert_eq!(scopes.resolve(&trie, "(").map(|r| r.identity), Ok(opener));
+    assert_eq!(scopes.resolve(&trie, "#").map(|r| r.identity), Ok(core.hash_));
+    // SAFETY: a scope minted in `store`, opened on the root.
+    let scope = unsafe { scopes.open_new(&mut store, std::ptr::null_mut()) };
+    let bracket = |id| core.is_bracket(id);
+    let mut declared = |name: &str, id: DyadPtr| {
+        let b = test_binding(&mut store, core.binding_, id);
+        let before = crate::regex_trie::cut_changes();
+        // SAFETY: `b` was just built into the store, `scope` is open.
+        unsafe { scopes.declare_in_with_brackets(&mut trie, name, b, scope, &[], &bracket) }
+            .unwrap();
+        crate::regex_trie::cut_changes() != before
+    };
+    assert!(!declared("%", core.i32_), "a plain spelling");
+    assert!(declared("(", opener), "a bracket");
+    assert!(declared("#", core.hash_), "the comment mark");
+}

@@ -1040,3 +1040,123 @@ fn two_live_bindings_resolve_to_the_innermost_scope() {
     scopes.pop();
     assert_eq!(scopes.resolve(&trie, "z").map(|r| r.identity), Ok(dyad(1)));
 }
+
+/// Whether declaring `name` for `binding` in the innermost scope logs a change of where text is
+/// cut, with `bracket` saying which identities open or close a bracket.
+fn logs(
+    scopes: &mut ScopeStack,
+    trie: &mut RegexTrie,
+    name: &str,
+    binding: DyadPtr,
+    bracket: &dyn Fn(DyadPtr) -> bool,
+) -> bool {
+    let scope = scopes.current().unwrap();
+    let before = crate::regex_trie::cut_changes().unwrap();
+    // SAFETY: `binding` is a `rec`-built dyad, `scope` a scope these tests opened.
+    unsafe { scopes.declare_in_with_brackets(trie, name, binding, scope, &[], bracket) }.unwrap();
+    crate::regex_trie::cut_changes().unwrap() != before
+}
+
+/// As [`dyad`], with a null head word, so that a read of the identity's kind finds none.
+fn id(tag: usize) -> DyadPtr {
+    thread_local! {
+        static NODES: std::cell::RefCell<std::collections::HashMap<usize, usize>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    NODES.with(|nodes| {
+        *nodes
+            .borrow_mut()
+            .entry(tag)
+            .or_insert_with(|| Box::into_raw(Box::new([0usize, 0, tag])) as usize)
+    }) as DyadPtr
+}
+
+/// A nest of two scopes whose outer one declares `name` for `id(1)`.
+fn shadowing(name: &str) -> (Store, RegexTrie, ScopeStack) {
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
+    let mut scopes = ScopeStack::new();
+    open(&mut scopes, &mut store);
+    unsafe { scopes.declare(&mut trie, name, rec(id(1))) }.unwrap();
+    open(&mut scopes, &mut store);
+    (store, trie, scopes)
+}
+
+const NO_BRACKET: &dyn Fn(DyadPtr) -> bool = &|_| false;
+
+#[test]
+fn a_spelling_declared_again_as_it_cuts_is_not_logged() {
+    for name in ["%", "+k"] {
+        let (_store, mut trie, mut scopes) = shadowing(name);
+        assert!(!logs(&mut scopes, &mut trie, name, rec(id(2)), NO_BRACKET), "{name}");
+        assert_eq!(scopes.resolve(&trie, name).map(|r| r.identity), Ok(id(2)), "{name}");
+        scopes.pop();
+        assert_eq!(scopes.resolve(&trie, name).map(|r| r.identity), Ok(id(1)), "{name}");
+    }
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    let before = crate::regex_trie::cut_changes().unwrap();
+    unsafe { scopes.declare(&mut trie, "%", rec(id(2))) }.unwrap();
+    assert_ne!(crate::regex_trie::cut_changes().unwrap(), before, "no bracket test: logged");
+}
+
+#[test]
+fn a_spelling_a_dotted_read_may_reach_is_logged() {
+    let (_store, mut trie, mut scopes) = shadowing("q%");
+    assert!(logs(&mut scopes, &mut trie, "q%", rec(id(2)), NO_BRACKET));
+    let (_store, mut trie, mut scopes) = shadowing("_%");
+    assert!(logs(&mut scopes, &mut trie, "_%", rec(id(2)), NO_BRACKET));
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    let pattern = rec(id(2));
+    unsafe { Binding::set_pattern(pattern, true) };
+    assert!(logs(&mut scopes, &mut trie, "%", pattern, NO_BRACKET));
+}
+
+#[test]
+fn a_spelling_its_own_scope_declared_before_is_logged() {
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    let dead = rec(id(2));
+    unsafe { scopes.declare(&mut trie, "%", dead) }.unwrap();
+    unsafe { scopes.mark_dead(dead, dyad(50)) };
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(3)), NO_BRACKET));
+    assert_eq!(scopes.resolve(&trie, "%").map(|r| r.identity), Ok(id(3)));
+}
+
+#[test]
+fn a_spelling_shadowing_no_one_live_binding_is_logged() {
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
+    let mut scopes = ScopeStack::new();
+    open(&mut scopes, &mut store);
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(1)), NO_BRACKET), "nothing to shadow");
+
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
+    let mut scopes = ScopeStack::new();
+    let outer = open(&mut scopes, &mut store);
+    trie.insert("%", outer, rec_in(id(1), outer)).unwrap();
+    trie.insert("%", outer, rec_in(id(3), outer)).unwrap();
+    open(&mut scopes, &mut store);
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(2)), NO_BRACKET), "two twins");
+
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
+    let mut scopes = ScopeStack::new();
+    open(&mut scopes, &mut store);
+    let gone = rec(id(1));
+    unsafe { scopes.declare(&mut trie, "%", gone) }.unwrap();
+    unsafe { scopes.mark_dead(gone, dyad(50)) };
+    open(&mut scopes, &mut store);
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(2)), NO_BRACKET), "only a dead one");
+}
+
+#[test]
+fn a_spelling_of_another_rank_is_logged() {
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    let ranked = rec(id(2));
+    unsafe { Binding::set_lex_rank(ranked, 1.0) };
+    assert!(logs(&mut scopes, &mut trie, "%", ranked, NO_BRACKET));
+}
+
+#[test]
+fn a_spelling_that_shadows_or_is_a_bracket_is_logged() {
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(2)), &|x| x == id(1)), "shadowed");
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(2)), &|x| x == id(2)), "shadowing");
+}

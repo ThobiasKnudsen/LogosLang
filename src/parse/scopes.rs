@@ -385,15 +385,25 @@ impl ScopeStack {
     fn levels<'t>(&self, declared: Declarations<'t>, want: usize) -> Vec<&'t [DyadPtr]> {
         #[cfg(test)]
         LOOKUPS.with(|n| n.set(n.get() + 1));
-        if 2 * declared.scope_count() < self.open.len() {
+        self.levels_below(declared, want, self.open.len())
+    }
+
+    /// [`Self::levels`] among the open scopes shallower than depth `below`.
+    fn levels_below<'t>(
+        &self,
+        declared: Declarations<'t>,
+        want: usize,
+        below: usize,
+    ) -> Vec<&'t [DyadPtr]> {
+        if 2 * declared.scope_count() < below {
             // SAFETY: the trie keys each binding by the scope node from the store that declares it.
-            let at = |s| unsafe { self.position(s) };
+            let at = |s| unsafe { self.position(s) }.filter(|&at| at < below);
             let mut open: Vec<(usize, &[DyadPtr])> =
                 declared.by_scope().filter_map(|(s, b)| Some((at(s)?, b))).collect();
             open.sort_unstable_by_key(|&(at, _)| std::cmp::Reverse(at));
             open.into_iter().take(want).map(|(_, b)| b).collect()
         } else {
-            let declaring = self.open.iter().rev().map(|&s| declared.in_scope(s));
+            let declaring = self.open[..below].iter().rev().map(|&s| declared.in_scope(s));
             declaring.filter(|b| !b.is_empty()).take(want).collect()
         }
     }
@@ -653,11 +663,29 @@ impl ScopeStack {
         siblings: &[DyadPtr],
     ) -> Result<(), ResolveError> {
         // SAFETY: the caller's contract.
+        unsafe { self.declare_in_with_brackets(trie, name, binding, scope, siblings, &|_| true) }
+    }
+
+    /// [`Self::declare_in`], where `bracket` says of an identity whether its token opens or
+    /// closes a bracket: a binding that cuts every text as the one it shadows enters unlogged.
+    ///
+    /// # Safety
+    /// As [`ScopeStack::declare`].
+    pub unsafe fn declare_in_with_brackets(
+        &mut self,
+        trie: &mut RegexTrie,
+        name: &str,
+        binding: DyadPtr,
+        scope: DyadPtr,
+        siblings: &[DyadPtr],
+        bracket: &dyn Fn(DyadPtr) -> bool,
+    ) -> Result<(), ResolveError> {
+        // SAFETY: the caller's contract.
         unsafe {
             if self.live_in(trie, name, binding, siblings)?.is_some() {
                 return Err(ResolveError::Redeclared(name.to_string()));
             }
-            self.enter(trie, name, binding, scope)
+            self.enter(trie, name, binding, scope, bracket)
         }
     }
 
@@ -673,6 +701,7 @@ impl ScopeStack {
         name: &str,
         binding: DyadPtr,
         scope: DyadPtr,
+        bracket: &dyn Fn(DyadPtr) -> bool,
     ) -> Result<(), ResolveError> {
         debug_assert!(
             // SAFETY: the caller's contract.
@@ -681,12 +710,62 @@ impl ScopeStack {
         );
         // SAFETY: the caller's contract.
         let key = unsafe { Binding::read(binding) }.key(name);
-        trie.insert(&key, scope, binding).map_err(ResolveError::Index)?;
+        // SAFETY: as above.
+        let entered = if unsafe { self.cuts_alike(trie, name, &key, binding, scope, bracket) } {
+            trie.insert_cutting_alike(&key, scope, binding)
+        } else {
+            trie.insert(&key, scope, binding)
+        };
+        entered.map_err(ResolveError::Index)?;
         // SAFETY: as above.
         unsafe { Binding::set_scope(binding, scope) };
         self.journal.push(Journal::Declared { name: key, scope });
         self.pending.push(Pending { binding, endpoint: Endpoint::Start });
         Ok(())
+    }
+
+    /// Whether `binding`, about to enter under `key` in `scope`, gives every token lexed where
+    /// `scope` is open the length and bracket role the declaration it shadows gave (›Every
+    /// spelling has a `lex_rank`; rank first, then length‹ [[R253]]): no dotted read reaches the
+    /// spelling, `scope` declares it nowhere yet, the nearest open scope outward that declares it
+    /// holds one live binding, of `binding`'s rank, and neither identity opens or closes a
+    /// bracket or reads an extent.
+    ///
+    /// # Safety
+    /// As [`Self::enter`].
+    unsafe fn cuts_alike(
+        &self,
+        trie: &RegexTrie,
+        name: &str,
+        key: &str,
+        binding: DyadPtr,
+        scope: DyadPtr,
+        bracket: &dyn Fn(DyadPtr) -> bool,
+    ) -> bool {
+        // SAFETY: `binding` and every pointer the trie stores are binding dyads from the store.
+        let fields = |r: DyadPtr| unsafe { Binding::read(r) };
+        let plain = |r: DyadPtr| {
+            // SAFETY: as above; the identity a binding names is null or a dyad from the store.
+            let id = unsafe { fields(r).names(r) };
+            // SAFETY: `id` is null or a dyad from the store, as above.
+            let extent = unsafe { crate::identities::meta::extent_reader(id) };
+            id.is_null() || !bracket(id) && extent.is_none()
+        };
+        let rec = fields(binding);
+        let dotted = name.chars().next().is_none_or(|c| c.is_alphabetic() || c == '_');
+        if rec.pattern || dotted {
+            return false;
+        }
+        let Some(declared) = trie.bindings_for_key(key) else { return false };
+        // SAFETY: the caller's contract.
+        let Some(at) = (unsafe { self.position(scope) }) else { return false };
+        if !declared.in_scope(scope).is_empty() {
+            return false;
+        }
+        let Some(&level) = self.levels_below(declared, 1, at).first() else { return false };
+        let mut live = level.iter().copied().filter(|&r| !fields(r).is_dead());
+        let (Some(shadowed), None) = (live.next(), live.next()) else { return false };
+        fields(shadowed).lex_rank == rec.lex_rank && plain(shadowed) && plain(binding)
     }
 
     /// `binding`, entered under `name` in the scope its record names, is entered in `scope`
