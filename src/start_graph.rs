@@ -4,7 +4,8 @@
 //! The start graph the seed carries inside its binary: the store, the name index and the core a
 //! start builds, every address written as an offset and fixed up at load (›The seed carries its
 //! start graph inside its binary‹ [[R386]]). Which words hold an address, the one walk from the
-//! start's roots finds; every arena byte it does not reach is written as zero.
+//! start's roots finds; every byte of the arena or of a block `alloc` made that it does not reach
+//! is written as zero.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::{offset_of, size_of, MaybeUninit};
@@ -12,7 +13,7 @@ use std::ptr::NonNull;
 
 use crate::compile::{LowerFn, LowerTable};
 use crate::dyad::DyadPtr;
-use crate::identities::callable;
+use crate::identities::{callable, drop_model};
 use crate::parse::{Assoc, HeldLine, ParsingTape};
 use crate::regex_trie::RegexTrie;
 use crate::start_walk::{Entries, Reach, Walk};
@@ -20,13 +21,14 @@ use crate::store::{Rebuilt, Sides, Store};
 use crate::Core;
 
 const MAGIC: &[u8; 8] = b"logos-sg";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// What the build script hashed this build from: its sources, the files it carries, its
 /// toolchain and its settings. A graph another build wrote is never read.
 const KEY: &str = env!("LOGOS_BUILD_KEY");
 
 /// A null pointer, and the targets an address can lie in: the arena, the binary's code, and each
-/// object the store keeps outside its arena, numbered from `OBJECT` on.
+/// object outside the arena, the store's and then the blocks `alloc` made, numbered from `OBJECT`
+/// on.
 const NULL: u32 = u32::MAX;
 const ARENA: u32 = 0;
 const NATIVE: u32 = 1;
@@ -69,27 +71,33 @@ pub fn write_built() -> Result<Vec<u8>, String> {
 pub fn write(start: &Start) -> Result<Vec<u8>, String> {
     let (store, _, core) = start;
     let sides = store.sides()?;
-    let targets = Targets::of(store, &sides);
-    let whole = whole(start, &sides, &targets)?;
-    let reach = reach(start, &sides, &whole)?;
+    let mut targets = Targets::of(store, &sides);
+    let Out { buf: parts, nodes, spans, .. } = whole(start, &sides, &targets)?;
+    let reach = reach(start, &sides, &nodes, &spans)?;
+    let blocks = targets.blocks(&reach, core as *const Core as usize)?;
 
     let mut out = Out::new(&targets);
     out.buf.extend_from_slice(MAGIC);
     out.u32(VERSION);
     out.bytes(KEY.as_bytes());
 
-    let mut arena = store.arena_bytes().to_vec();
-    for (byte, &reached) in arena.iter_mut().zip(&reach.arena) {
-        if !reached {
-            *byte = 0;
-        }
-    }
+    let mut arena = reached(store.arena_bytes(), &reach.arena);
     let sites = targets.offsets(&mut arena, targets.arena, &reach.sites)?;
     out.bytes(&arena);
     sites.carry(&mut out);
     let s = &sides;
     for count in [s.nodes, s.node_bytes, s.hung, s.tables.len(), s.tapes.len(), s.lines.len()] {
         out.usize(count);
+    }
+    out.usize(blocks.len());
+    for &block in &blocks {
+        let walked = &reach.blocks[&block];
+        // SAFETY: the walk read the block's header for its length, and it outlives the start.
+        let bytes = unsafe { std::slice::from_raw_parts(block as *const u8, walked.len()) };
+        let mut bytes = reached(bytes, walked);
+        let sites = targets.offsets(&mut bytes, block, &reach.sites)?;
+        out.bytes(&bytes);
+        sites.carry(&mut out);
     }
 
     #[cfg(test)]
@@ -104,7 +112,7 @@ pub fn write(start: &Start) -> Result<Vec<u8>, String> {
     out.usize(nodes.len());
     nodes.iter().for_each(|&p| out.ptr(p as usize));
     tables(&mut out, &sides, &reach)?;
-    out.buf.extend_from_slice(&whole.buf);
+    out.buf.extend_from_slice(&parts);
 
     let mut core_bytes = core_bytes(core);
     let sites = targets.offsets(&mut core_bytes, core as *const Core as usize, &reach.sites)?;
@@ -144,12 +152,22 @@ fn whole<'a>(start: &Start, sides: &Sides, targets: &'a Targets) -> Result<Out<'
 }
 
 /// What the walk reaches from the core and from every node and text the parts carried whole hold.
-fn reach(start: &Start, sides: &Sides, whole: &Out) -> Result<Reach, String> {
+fn reach(
+    start: &Start,
+    sides: &Sides,
+    nodes: &[DyadPtr],
+    spans: &[(usize, usize)],
+) -> Result<Reach, String> {
     let mut walk = Walk::new(&start.0, &start.2, sides);
     walk.core()?;
-    whole.nodes.iter().try_for_each(|&p| walk.root(p))?;
-    whole.spans.iter().try_for_each(|&(at, len)| walk.bytes(at, len))?;
+    nodes.iter().try_for_each(|&p| walk.root(p))?;
+    spans.iter().try_for_each(|&(at, len)| walk.bytes(at, len))?;
     walk.finish()
+}
+
+/// `bytes` with each byte the walk did not reach written as zero.
+fn reached(bytes: &[u8], walked: &[bool]) -> Vec<u8> {
+    bytes.iter().zip(walked).map(|(&byte, &reached)| if reached { byte } else { 0 }).collect()
 }
 
 /// Each table: whether its keys and its values are addresses, as the walk read them off the
@@ -192,15 +210,38 @@ pub fn load(image: &[u8]) -> Option<Start> {
     let arena = inp.bytes();
     let arena_sites = Vec::<(u32, u32)>::uncarry(&mut inp);
     let [nodes, node_bytes, hung, tables, tapes, lines] = [(); 6].map(|_| inp.usize());
+    let blocks = (0..inp.usize())
+        .map(|_| (inp.bytes(), Vec::<(u32, u32)>::uncarry(&mut inp)))
+        .collect::<Vec<_>>();
 
     let mut store = Store::new();
     let mut tables: Vec<Box<HashMap<i64, i64>>> = (0..tables).map(|_| Box::default()).collect();
     let mut tapes: Vec<Box<ParsingTape>> = (0..tapes).map(|_| Box::default()).collect();
     let mut lines: Vec<Box<HeldLine>> = (0..lines).map(|_| Box::default()).collect();
+    let mut made = Vec::with_capacity(blocks.len());
+    for (bytes, _) in &blocks {
+        // SAFETY: the word that addresses the block owns it, as it owned the one `alloc` made.
+        let block = unsafe { drop_model::heap_alloc(bytes.len()) };
+        if block.is_null() {
+            // SAFETY: each was just made, and nothing holds it yet.
+            made.iter().for_each(|&b| unsafe { drop_model::heap_free(b) });
+            return None;
+        }
+        // SAFETY: the block was just made `bytes.len()` long.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), block, bytes.len()) };
+        made.push(block);
+    }
     let mut bases = vec![store.arena_base() as usize, anchor()];
     bases.extend(tables.iter().map(|t| &**t as *const HashMap<i64, i64> as usize));
     bases.extend(tapes.iter().map(|t| &**t as *const ParsingTape as usize));
     bases.extend(lines.iter().map(|l| &**l as *const HeldLine as usize));
+    bases.extend(made.iter().map(|&b| b as usize));
+    for (&block, (_, sites)) in made.iter().zip(&blocks) {
+        for &(at, target) in sites {
+            // SAFETY: each site is eight bytes inside the block just made.
+            unsafe { fix(block.add(at as usize), bases[target as usize]) };
+        }
+    }
     inp.bases = &bases;
 
     #[cfg(test)]
@@ -301,7 +342,7 @@ pub(crate) struct Targets {
     used: usize,
     anchor: usize,
     natives: HashSet<usize>,
-    /// Each object the store keeps outside its arena, by its address.
+    /// Each object outside the arena, by its address.
     objects: HashMap<usize, u32>,
 }
 
@@ -324,6 +365,36 @@ impl Targets {
                 .collect(),
             objects: objects.collect(),
         }
+    }
+
+    /// Each block the walk reached, made an object, in an order no address decides: those the core
+    /// owns, then those the arena owns, each by where its owner lies, then those each block owns,
+    /// in turn.
+    fn blocks(&mut self, reach: &Reach, core: usize) -> Result<Vec<usize>, String> {
+        let mut order: Vec<usize> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut owned = |from: usize, len: usize, order: &mut Vec<usize>| {
+            for &site in reach.sites.range(from..from + len) {
+                // SAFETY: the walk read each site's word, in a part that outlives the start.
+                let word = unsafe { std::ptr::read_unaligned(site as *const usize) };
+                if reach.blocks.contains_key(&word) && seen.insert(word) {
+                    order.push(word);
+                }
+            }
+        };
+        owned(core, size_of::<Core>(), &mut order);
+        owned(self.arena, self.used, &mut order);
+        let mut next = 0;
+        while let Some(&block) = order.get(next) {
+            owned(block, reach.blocks[&block].len(), &mut order);
+            next += 1;
+        }
+        if order.len() != reach.blocks.len() {
+            return Err("the walk reached a block no part of the start owns".into());
+        }
+        let first = OBJECT + self.objects.len() as u32;
+        self.objects.extend(order.iter().enumerate().map(|(i, &b)| (b, first + i as u32)));
+        Ok(order)
     }
 
     /// The target `addr` lies in and its offset there: a native's entry, which stays where the
@@ -786,6 +857,29 @@ mod tests {
         for (i, word) in words.iter().enumerate() {
             assert_eq!(shown(&mut loaded, &format!("w{i}")), word.to_string());
             assert_eq!(shown(&mut loaded, &format!("m[u64 {word}]")), word.to_string());
+        }
+    }
+
+    /// A `vec` the start holds: its block is carried at its capacity, and reads, compiled code
+    /// and a growth that frees it act over the carried start as over the built one.
+    #[test]
+    fn a_vec_the_start_holds_is_carried_with_its_block() {
+        let source = "v := pub mut vec u64 [1, 2, 3], v.append(4)";
+        let mut built = reading(source.into());
+        let image = write(&built).expect("a block `alloc` made is carried");
+        assert!(write(&reading(source.into())).expect("it writes again") == image);
+        let mut loaded = load(&image).expect("this build reads the graph it wrote");
+        let programs = [
+            ("v.size", "4"),
+            ("v.capacity", "6"),
+            ("v.at(0) * 1000 + v.at(1) * 100 + v.at(2) * 10 + v.at(3)", "1234"),
+            ("g := fn () -> u64 ( v.at(1) + v.at(3) ), g.compile(), g()", "6"),
+            ("v.append(5), v.append(6), v.append(7), v.capacity", "12"),
+            ("v.at(4) * 100 + v.at(5) * 10 + v.at(6)", "567"),
+        ];
+        for (program, shows) in programs {
+            assert_eq!(shown(&mut built, program), shows, "{program}");
+            assert_eq!(shown(&mut loaded, program), shows, "{program}");
         }
     }
 

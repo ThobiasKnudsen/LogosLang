@@ -6,12 +6,13 @@
 //! type places what it holds‹ [[R404]]). Where only Rust lays a step out, that layout says which
 //! of its words are addresses, marked as a stand-in for the Logos file that will describe it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::{offset_of, size_of};
 
 use crate::binding::Binding;
 use crate::compile::LowerTable;
 use crate::dyad::{self, DyadPtr};
+use crate::identities::drop_model::{self, Teardown};
 use crate::identities::numtype::{ADDR_TAG, COMMENT_TAG, STRING_TAG, VOID_TAG};
 use crate::identities::read::{self, Read};
 use crate::identities::{
@@ -34,7 +35,10 @@ pub(crate) struct Entries {
 pub(crate) struct Reach {
     /// Whether the walk reached each byte of the arena.
     pub(crate) arena: Vec<bool>,
-    /// Each word that holds an address, by its own address, in the arena or the core.
+    /// Each block `alloc` made that the walk reached, by its address, and whether it reached each
+    /// of its bytes.
+    pub(crate) blocks: BTreeMap<usize, Vec<bool>>,
+    /// Each word that holds an address, by its own address, in the arena, a block or the core.
     pub(crate) sites: BTreeSet<usize>,
     /// Each table the walk reached, by its address.
     pub(crate) tables: HashMap<usize, Entries>,
@@ -92,6 +96,14 @@ fn stray(at: usize, v: usize) -> String {
     format!("the word at {at:#x} holds {v:#x}, an address in no part of the start")
 }
 
+/// Whether a word of the pointer type `t` owns the block it addresses.
+///
+/// # Safety
+/// `t` must be a type node of the store.
+unsafe fn owns_block(types: &Core, t: DyadPtr) -> bool {
+    matches!(drop_model::teardown_of_type(types, t), Teardown::Block(_))
+}
+
 impl<'a> Walk<'a> {
     pub(crate) fn new(store: &Store, types: &'a Core, sides: &Sides) -> Self {
         let addresses = |all: &[usize]| all.iter().copied().collect::<HashSet<usize>>();
@@ -117,6 +129,7 @@ impl<'a> Walk<'a> {
             places: HashSet::new(),
             reach: Reach {
                 arena: vec![false; store.arena_bytes().len()],
+                blocks: BTreeMap::new(),
                 sites: BTreeSet::new(),
                 tables: HashMap::new(),
             },
@@ -200,6 +213,13 @@ impl<'a> Walk<'a> {
         }
         if at >= self.core && at + len <= self.core + size_of::<Core>() {
             return Ok(());
+        }
+        if let Some((&base, reached)) = self.reach.blocks.range_mut(..=at).next_back() {
+            let off = at - base;
+            if off + len <= reached.len() {
+                reached[off..off + len].fill(true);
+                return Ok(());
+            }
         }
         Err(format!("the walk reached {len} bytes at {at:#x}, in no part of the start"))
     }
@@ -305,7 +325,7 @@ impl<'a> Walk<'a> {
             meta::FRACTION_TAG => self.data(v, 2 * WORD),
             STRING_TAG => self.data(v, WORD + word(v)),
             COMMENT_TAG | meta::CONVENTION_TAG | meta::DYAD_TAG => self.node_word(v),
-            ADDR_TAG => self.pointer(v, numtype::pointee_of(t)),
+            ADDR_TAG => self.pointer(v, numtype::pointee_of(t), owns_block(types, t)),
             meta::ARRAY_TAG => self.array(v),
             meta::CALLABLE_TAG => self.callable(v),
             _ => Err(format!("the node at {at:#x} is of a kind the walk reads no layout of")),
@@ -473,20 +493,46 @@ impl<'a> Walk<'a> {
         self.node_word(v + callable::CONVENTION_OFF)
     }
 
-    /// The word at `at` addresses a `pointee`, or is null.
+    /// The word at `at` addresses a `pointee`, or is null; where `owns`, outside the arena it
+    /// addresses a block `alloc` made.
     ///
     /// # Safety
     /// `at` must be valid for eight bytes.
-    unsafe fn pointer(&mut self, at: usize, pointee: DyadPtr) -> Result<(), String> {
+    unsafe fn pointer(&mut self, at: usize, pointee: DyadPtr, owns: bool) -> Result<(), String> {
         let v = word(at);
         if v == 0 {
             return self.data(at, WORD);
         }
-        if !self.in_arena(v, 0) {
+        if self.in_arena(v, 0) {
+            self.site(at)?;
+            self.todo.push(Step::Place(pointee, v));
+            return Ok(());
+        }
+        if !owns {
             return Err(stray(at, v));
         }
         self.site(at)?;
-        self.todo.push(Step::Place(pointee, v));
+        self.block(v, pointee)
+    }
+
+    /// The block `alloc` made at `v`: its length is the one its header holds, and each cell is a
+    /// `pointee`. stand-in for identities/alloc.logos.
+    ///
+    /// # Safety
+    /// `v` must be a live block from `alloc` whose cells hold values of `pointee`.
+    unsafe fn block(&mut self, v: usize, pointee: DyadPtr) -> Result<(), String> {
+        if self.reach.blocks.contains_key(&v) {
+            return Ok(());
+        }
+        let len = drop_model::block_size(v as *mut u8);
+        let width = read::carry_of(self.types, pointee).map_or(0, |c| c.width());
+        if width == 0 || !len.is_multiple_of(width) {
+            return Err(format!("the block at {v:#x} holds cells the walk reads no layout of"));
+        }
+        self.reach.blocks.insert(v, vec![false; len]);
+        for cell in (v..v + len).step_by(width) {
+            self.todo.push(Step::Place(pointee, cell));
+        }
         Ok(())
     }
 
@@ -516,7 +562,7 @@ impl<'a> Walk<'a> {
         match read::place_layout(types, t) {
             Some((Read::Container(_), _)) => self.node_word(at),
             Some((Read::Scalar(_) | Read::Rational, n)) => self.data(at, n),
-            Some((Read::Pointer(pointee), _)) => self.pointer(at, pointee),
+            Some((Read::Pointer(pointee), _)) => self.pointer(at, pointee, owns_block(types, t)),
             Some((Read::Aggregate, _)) => {
                 for (field, byte) in instance::field_offsets(t) {
                     let ty = crate::identities::hole::type_in(field);
