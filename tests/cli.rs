@@ -2652,9 +2652,10 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
 /// found, `type_mint.named(found, tape[0])`, as the seed's own `type` gives it: two names of equal
 /// contents are equal but not one address, at the top and in a function on both tiers, and a value
 /// of a type no name holds is refused in a place of the name's, whichever is built first; where no
-/// name holds the line it is the mint (›Every type is minted by its contents through
-/// `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]); stand-in
-/// for #902.
+/// name holds the line it is the mint. The name's dyad is never the line's node, so a parse that
+/// calls it on its own word leaves that word as it was (›Every type is minted by its contents through
+/// `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]);
+/// stand-in for #902.
 #[test]
 fn a_parse_gives_the_name_that_holds_its_line_a_dyad_of_its_own() {
     let ch = word(
@@ -2664,10 +2665,18 @@ fn a_parse_gives_the_name_that_holds_its_line_a_dyad_of_its_own() {
          tape[0] = type_mint.named(type_mint.kept(k), tape[0]), tape.is_constructed[0] = true, \
          tape.remove(1)",
     );
+    let on_its_word = "ch := type ( tag := static pub i32 42, parse_rank := static pub \
+                       fn.parse_rank, associativity := static pub right, parse := static pub fn \
+                       (tape := parsing_tape) -> void! ( tape[0] = type_mint.named(i32, tape[0]), \
+                       tape.is_constructed[0] = true, tape.remove(1) ) )";
     let x = "ch ( x := pub i32 ? )";
     for (src, want) in [
         (format!("{ch}, a := {x}, b := {x}, print «{{a == b}} {{&a == &b}}»"), "true false"),
         (format!("{ch}, a := {x}, print «{{{x} == a}} {{&a == &a}}»"), "true true"),
+        (
+            format!("{on_its_word}, x := ch.tag, a := ch 5, y := ch.tag, print «{{x}} {{y}}»"),
+            "42 42",
+        ),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");

@@ -2715,7 +2715,7 @@ impl<'a> Parser<'a> {
         if t != types.type_mint.identity {
             return Ok(None);
         }
-        // Stand-in for #902.
+        // stand-in for #902.
         if name == type_mint::NAMED {
             let &[found, line] = args else { return Err(ParseError::NamedTakesLine) };
             if read::output_type(types, found) != types.type_ || dyad::ty(line) != types.tape.slot {

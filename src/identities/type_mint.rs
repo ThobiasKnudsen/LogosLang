@@ -54,9 +54,10 @@ pub(crate) const CONTENTS_KEY: &str = "contents_key";
 
 /// The member `type_mint.named(found, line)`, which the seed answers itself: what the line a Logos
 /// parse builds at `line`, a read of its tape's cell, gives where its contents are the mint
-/// `found`: for the name the line is declared into, the name's own dyad over `found`'s record, and
-/// `found` itself where no name holds the line, as the seed's own `type` gives it; stand-in for
-/// #902.
+/// `found`: for the name the line is declared into, the name's own dyad over `found`'s record,
+/// never the line's node itself, and `found` itself where no name holds the line, as the seed's
+/// own `type` gives it;
+/// stand-in for #902.
 pub(crate) const NAMED: &str = "named";
 
 /// The nodes of the members the seed answers, each `(identity, leaf)`: `contents_key`'s, `[at,
@@ -102,10 +103,9 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let operands = dyad::value(node) as *const DyadPtr;
         let found = rt.run(*operands)? as DyadPtr;
-        let read = *operands.add(1);
-        let line = super::tape::named_line(rt, read).expect("a read of a tape's cell names one")?;
-        let cell = super::tape::slot_cell_of(rt, read).expect("a read of a tape's cell")?;
-        rt.named(found, line, cell).map(|named| named as i64)
+        let cell =
+            super::tape::slot_cell_of(rt, *operands.add(1)).expect("a read of a tape's cell")?;
+        rt.named(found, cell).map(|named| named as i64)
     }
 }
 

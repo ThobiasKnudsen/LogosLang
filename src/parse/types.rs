@@ -1885,26 +1885,23 @@ impl<'a> Parser<'a> {
         Ok(named)
     }
 
-    /// What the line `line`, the node a Logos parse builds in the cell `cell`, gives where its
-    /// contents are the mint `found`, as [`Self::named_type`] gives it to the seed's own `type`:
-    /// the name that holds the line is the declaration whose right side up to the cell, after its
-    /// gate words, is the cell's word alone. A line kept as the mint itself stays the mint, and
-    /// the name gets a dyad of its own.
+    /// [`crate::identities::type_mint::NAMED`] for the line a Logos parse builds in `cell`: the
+    /// name that holds it is the declaration whose right side up to the cell, after its gate
+    /// words, is the cell's word alone. The line's node is never the name's dyad: it may be any
+    /// node the parse put in the cell.
     ///
     /// # Safety
-    /// `found` must be a type node carrying a record, and `line` a dyad from the store.
+    /// `found` must be a type node carrying a record.
     pub(super) unsafe fn named_line_type(
         &mut self,
         found: DyadPtr,
-        line: DyadPtr,
         cell: Cell,
     ) -> Result<DyadPtr, ParseError> {
         let Some((start, end)) = cell.span_in(self.cx.source) else { return Ok(found) };
         let Ok(word) = self.token_at(start, false) else { return Ok(found) };
         let former = self.stands_for(word.binding, word.identity);
         let own_name = self.name_given_to(&[former], end);
-        let node = if line == found { std::ptr::null_mut() } else { line };
-        self.named_type(own_name, found, node)
+        self.named_type(own_name, found, std::ptr::null_mut())
     }
 
     /// The contents of the `type ( … )` body just built, as its key in `type_mint` after the

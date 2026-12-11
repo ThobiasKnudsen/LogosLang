@@ -1822,20 +1822,19 @@ impl<'a> Parser<'a> {
         p.body_type(body).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
-    /// The runtime's way back into the parser running it: what a Logos parse's line `line`, held in
-    /// the tape's cell `cell`, gives where its contents are the mint `found`, read in the parse the
-    /// running constructor's tape belongs to.
+    /// The runtime's way back into the parser running it:
+    /// [`crate::identities::type_mint::NAMED`], read in the parse the running constructor's tape
+    /// belongs to.
     ///
     /// # Safety
-    /// As `mint_host`; `found` a type node carrying a record, `line` a dyad from the store.
+    /// As `mint_host`; `found` a type node carrying a record.
     unsafe fn named_host(
         parser: *mut (),
         found: DyadPtr,
-        line: DyadPtr,
         cell: Cell,
     ) -> Result<DyadPtr, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        let named = p.on_tape_host(|p| p.named_line_type(found, line, cell));
+        let named = p.on_tape_host(|p| p.named_line_type(found, cell));
         named.map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
