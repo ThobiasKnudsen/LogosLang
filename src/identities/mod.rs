@@ -736,6 +736,10 @@ impl Core {
         ]
     }
 
+    pub fn is_bracket(&self, id: DyadPtr) -> bool {
+        self.brackets().into_iter().any(|(open, close)| id == open || id == close)
+    }
+
     /// A binding yields the dyad it names, and a value an attribute word gave the value it marks,
     /// whose attributes its type alone carries (›A type's attributes are one relation node, its
     /// type: `x := mut i32 5`; the binding holds none‹ [[R381]]); anything else passes through.
