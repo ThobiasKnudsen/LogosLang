@@ -3181,7 +3181,11 @@ impl<'a> Parser<'a> {
                 r.line_closed = true;
             }
         }
-        for name in std::mem::take(&mut self.cx.open[depth].ended) {
+        let ended = std::mem::take(&mut self.cx.open[depth].ended);
+        if !ended.is_empty() {
+            self.ended_held.insert(item);
+        }
+        for name in ended {
             let open = &self.cx.open[depth];
             // SAFETY: held places and `name` are dyads from the store.
             if let Some(at) = open.exit.iter().position(|h| unsafe { self.holds(h, name) }) {

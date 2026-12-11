@@ -204,10 +204,28 @@ pub enum ParseError {
     /// An assignment target that is not a typed numeric variable: a comptime
     /// binding has no machine storage to write.
     BadAssignTarget,
+    /// A parse writes the slot where its line takes a place: what a `:=` or `=` line writes, what
+    /// `for` counts in, what `&` points at, what `free` and `move` end.
+    LineTargetWritten,
+    /// A parse writes a value into the right side of a `:=` line whose name holds no bytes of its
+    /// own: a type's name, a node's name, a second name of another name's bytes.
+    WrittenRhsNoOwnValue,
+    /// A parse writes into the right side of a `:=` line a value its name's scope frees where it
+    /// did not before, or no longer frees where it did.
+    WrittenRhsChangesHolding,
+    /// A parse writes into the right side of a `:=` line a hole or a type other than the one the
+    /// line declares.
+    WrittenRhsValueless,
+    /// A parse writes into the right side of a `static` line, whose value was made once where the
+    /// line is defined.
+    WrittenRhsMadeOnce,
     /// A parse writes the side of an `=` line that also frees the value the `=` displaces.
     LineSideFrees,
+    /// A parse writes a side of a line that ended a held name, or a `return`'s value: what the
+    /// line frees on its way out was decided for the sides it was read with.
+    LineSideEnds,
     /// A parse writes a line's side where the side's type, or the written value's, is known only
-    /// when the parse runs.
+    /// when the parse runs: stand-in for #885.
     LineSideUnchecked,
     /// A parse wrote a line of a bracket still on the tape when it ended.
     LineOfUntakenBracket,

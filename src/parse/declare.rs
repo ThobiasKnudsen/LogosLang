@@ -447,16 +447,12 @@ impl<'a> Parser<'a> {
         Binding::read(binding).holds
     }
 
-    /// Whether the binding site made the name an owner: of a block, its place an owning
-    /// pointer's, of a node, or of what its `dyad ?` place holds.
+    /// As [`crate::identities::drop_model::name_holds`].
     ///
     /// # Safety
     /// `binding` must be a binding dyad from the store.
     pub(crate) unsafe fn name_holds(&self, binding: DyadPtr) -> bool {
-        use crate::identities::drop_model::{holds_dyad, is_owning_place};
-        is_owning_place(self.types, binding)
-            || self.owns_node(binding)
-            || holds_dyad(self.types, binding)
+        crate::identities::drop_model::name_holds(self.types, binding)
     }
 
     /// The binding site of a node whose type fills the instances' `free`: the name owns it

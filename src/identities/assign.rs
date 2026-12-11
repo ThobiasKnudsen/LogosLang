@@ -34,6 +34,8 @@ pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
         &["lhs", "rhs"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `id` carries the record built above, which names `lhs`; its mints copy the slot.
+    unsafe { meta::install_place_slot(id, "lhs") };
     cx.declare("=", id);
     cx.metas.insert(id, construct);
     cx.lower.insert(id, lower);
@@ -47,6 +49,8 @@ pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
         &["lhs", "rhs"],
     );
     let rank_write = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: as above.
+    unsafe { meta::install_place_slot(rank_write, "lhs") };
     cx.lower.insert(rank_write, lower_rank_write);
     (id, rank_write)
 }

@@ -38,8 +38,6 @@ pub enum RunError {
     Aborted(Box<String>),
     /// A `?` written in place of code was reached; where it is written.
     Unwritten(Box<String>),
-    /// A `:=` line whose right side a parse wrote reached its run.
-    WrittenDeclaration,
     /// A raise ran where nothing takes its error: the category as it is declared, `error.X`,
     /// and the message.
     Raised(Box<(String, String)>),

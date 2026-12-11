@@ -3315,8 +3315,8 @@ fn a_declaration_lines_type_is_the_declaration_identity() {
     )]);
 }
 
-/// DESIGN ›A built-in node's slots are its type's fields or the seed's own, and a read or a write
-/// by name reaches only the fields‹: a parse reads an `if` line's `condition` and a `not` line's
+/// ›A built-in node's slots are its type's fields or the seed's own, and a read or a write by name
+/// reaches only the fields‹ [[R405]]: a parse reads an `if` line's `condition` and a `not` line's
 /// `output_type`, while `then_ends`, `op` and a `:=` line's `declared` read as a name the type
 /// lacks, and `.type.arity` and `.type.roles[i]` count and name the fields alone, on both tiers.
 #[test]
@@ -25210,11 +25210,21 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
 /// a built-in line's side in the type of the operand it holds, an `=` or `==` line's too, and a
 /// value of a type the field cannot hold refused at the write on both tiers, the parse's own
 /// node's field too (›A type's `parse` decides what converts into it; unwritten, a value converts
-/// only into a type that holds it exactly‹ [[R155]]). Of a built-in line only `lhs` and `rhs` are
-/// written, never what it runs or the seed's own slots, and of a `:=` or `=` line only `rhs`, never
-/// where it writes (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]); a `:=` line whose right side
-/// was written refuses to run, on both tiers, where a line that ran as the program was parsed
-/// keeps what it gave (›The pass runs only as far as it must, in order, and never twice‹ [[R288]]).
+/// only into a type that holds it exactly‹ [[R155]]). A built-in line's fields are written, `if`'s
+/// `condition` among them, and read and written by name its seed's own slots are not (›A built-in
+/// node's slots are its type's fields or the seed's own, and a read or a write by name reaches only
+/// the fields‹ [[R405]]); never the slot where its line takes a place, where a `:=` or `=` line
+/// writes (›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]), what `for` counts in, what `&`
+/// points at, what `free` or `move` ends, the record or map whose field or entry a line reads or
+/// writes; of a line that ended a held name, and a `return`'s
+/// value, not while what the line frees on its way out stays what it was read to free (›`move`
+/// and `free` are static: the parse marks the name dead‹ [[R70]]). A `:=` line runs the right
+/// side written into it, on both tiers, refused at the write where that value would not land in
+/// the name's type, where the name holds no value of its own, where it changes what the name's
+/// scope frees, or where it is a hole or a type other than the one the line declares, while a
+/// line that ran as the program was parsed keeps what it gave, and a `static` line's value, made
+/// once where it is defined, is not written (›The pass runs only as far as it must, in order, and
+/// never twice‹ [[R288]]).
 /// A side that also frees what its `=` displaces is not written (›`=` sits beside `:=`, and
 /// returns nothing‹ [[R277]]), nor one whose type or the written value's is known only at run. A
 /// node a path reached outside a parse, and a line of a bracket a node's run was handed, are no
@@ -25253,7 +25263,42 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let assigned =
         |compile: &str| format!("f := fn () -> i32 ( wl ( {five} ) ), {compile}print «{{f()}}»");
     let literal = "tape[1].dyads[1].rhs = 40";
+    let declaration = "tape[1].dyads[0].rhs = i32 40";
+    let condition = |compile: &str| {
+        hand_on(
+            "tape[1].dyads[1].condition = false",
+            &format!(
+                "f := fn () -> i32 ( wl ( n := i32 1, if n > 0 ( print «yes» ) ), i32 0 ), \
+                 {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let value = |compile: &str| {
+        hand_on(
+            "tape[1].dyads[0].value = i32 41",
+            &format!("f := fn () -> i32 ( wl ( return i32 1 ) ), {compile}print «{{f()}}»"),
+        )
+    };
+    let held = |compile: &str| {
+        format!(
+            "bag := type ( n := pub mut i32 ?, \
+             free := static pub fn () -> void ( print «freed {{n}}» ) ), {}",
+            hand_on(
+                "tape[1].dyads[0].rhs = bag(40)",
+                &format!(
+                    "f := fn () -> i32 ( wl ( b := mut bag(1), b.n ) ), {compile}print «{{f()}}»"
+                )
+            )
+        )
+    };
     assert_runs(&[
+        (condition(""), "0\n"),
+        (condition("f.compile(), "), "0\n"),
+        (hand_on(declaration, in_fn), "41\n"),
+        (hand_on(declaration, compiled), "41\n"),
+        (held(""), "freed 40\n40\n"),
+        (held("f.compile(), "), "freed 40\n40\n"),
+        (hand_on(declaration, add), "3\n"),
         (hand_on(ran, &format!("x := wl ( {five} ), print «{{x}}»")), "6\n"),
         (hand_on(ran, &assigned("f.compile(), ")), "41\n"),
         (hand_on(literal, &assigned("")), "41\n"),
@@ -25274,14 +25319,13 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (hand_on("tape[0] = tape[1], tape[0].dyads[1].rhs = i32 40", in_fn), "42\n"),
     ]);
     let bag = |compile: &str| {
-        hand_on(
-            "tape[1].dyads[1].rhs = bag(40)",
-            &format!(
-                "bag := type ( n := pub mut i32 ?, \
-                 free := static pub fn () -> void ( print «freed {{n}}» ) ), \
-                 f := fn () -> i32 ( wl ( b := mut bag(1), b = bag(2), b.n ) ), \
-                 {compile}print «{{f()}}»"
-            ),
+        let after = format!(
+            "f := fn () -> i32 ( wl ( b := mut bag(1), b = bag(2), b.n ) ), {compile}print «{{f()}}»"
+        );
+        format!(
+            "bag := type ( n := pub mut i32 ?, \
+             free := static pub fn () -> void ( print «freed {{n}}» ) ), {}",
+            hand_on("tape[1].dyads[1].rhs = bag(40)", &after)
         )
     };
     let frees = "this side also frees the value its `=` displaces";
@@ -25333,21 +25377,176 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         "tape[1].dyads[1].then_ends = i32 7",
         "wl ( n := i32 1, if n > 0 ( print «yes» ) ), print «done»",
     );
+    let seed_slot = |body: &str, compile: &str| {
+        hand_on(
+            body,
+            &format!(
+                "f := fn () -> i32 ( wl ( n := i32 1, if n > 0 ( print «yes» ) ), i32 0 ), \
+                 {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let no_then_ends = "error: this value's type has no field `then_ends`";
+    let write_ends = "tape[1].dyads[1].then_ends = i32 7";
+    let read_ends = "print «{tape[1].dyads[1].then_ends}»";
+    let read_through = "print «{(dyad tape[1].dyads[1]).then_ends}»";
+    let not_fit = "error: this read does not fit the node's type";
     let text = "tape[1].dyads[1].rhs = «hi»";
     let text_compiled = hand_on(text, compiled);
     let mismatch = "error: these types do not match";
+    let target = "error: a parse cannot write this side: its line takes a place there";
     let binding = hand_on("tape[1].dyads[0].lhs = i32 7", in_fn);
     let place = "tape[1].dyads[1].lhs = i32 7";
-    let declaration = "tape[1].dyads[0].rhs = i32 40";
-    let written = "a parse wrote this declaration's right side";
+    let rhs_of = |body: &str, compile: &str| {
+        hand_on(
+            "tape[1].dyads[0].rhs = i32 5",
+            &format!("f := fn () -> i32 ( wl ( {body} ) ), {compile}print «{{f()}}»"),
+        )
+    };
+    let no_own = "error: a parse cannot write this declaration's right side: its name holds no \
+                  value of its own";
+    let frees_else =
+        "error: a parse cannot write this declaration's right side: the written value \
+                      changes what the name's scope frees";
+    let boolean = hand_on("tape[1].dyads[0].rhs = true", in_fn);
+    let node = "d := mut dyad (i32 1), print «{d + 1}», i32 0";
+    let hole = |compile: &str| {
+        hand_on(
+            "tape[1].dyads[0].rhs = i32 ?",
+            &format!(
+                "f := fn () -> i32 ( wl ( a := mut i32 2, a = 3, a ) ), {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let valueless = "error: a parse cannot write this declaration's right side: a written hole or \
+                     type is taken only where the line already declares that one";
+    let bag_type = "bag := type ( n := pub mut i32 ?, \
+                    free := static pub fn () -> void ( print «freed {n}» ) ), ";
+    let moved_arm = |compile: &str| {
+        let after = format!(
+            "f := fn () -> i32 ( wl ( b := mut bag(1), n := i32 1, \
+             if n > 0 ( x := move b, i32 1 ) else ( i32 2 ) ) ), {compile}print «{{f()}}»"
+        );
+        format!("{bag_type}{}", hand_on("tape[1].dyads[2].then = i32 5", &after))
+    };
+    let returned = |compile: &str| {
+        let after = format!(
+            "f := fn () -> bag ( wl ( b := mut bag(1), return b ) ), {compile}print «{{f().n}}»"
+        );
+        format!("{bag_type}{}", hand_on("tape[1].dyads[1].value = bag(9)", &after))
+    };
+    let moved = |write: &str, body: &str, compile: &str| {
+        let after = format!(
+            "keep := fn (k := bag) -> i32 ( k.n ), f := fn () -> i32 ( {body} ), \
+             {compile}print «{{f()}}»"
+        );
+        format!("{bag_type}{}", hand_on(write, &after))
+    };
+    let into_line = "tape[1].dyads[1].rhs = bag(9)";
+    let moved_rhs = "wl ( b := mut bag(1), x := move b, x.n )";
+    let moved_outer = "b := mut bag(1), wl ( x := move b, x.n )";
+    let moved_by_call = "wl ( b := mut bag(1), x := keep(move b), x )";
+    let ends_old = "error: a parse cannot write this side yet: what the line frees on its way out \
+                    was decided for the sides it was read with";
+    let counted = |compile: &str| {
+        hand_on(
+            "tape[1].dyads[0].variable = i32 1",
+            &format!(
+                "f := fn () -> i32 ( wl ( for k in 0..3 ( print «k {{k}}» ), i32 0 ) ), \
+                 {compile}print «{{f()}}»"
+            ),
+        )
+    };
+    let ended_place = |ty: &str, body: &str, shown: &str, compile: &str| {
+        let after = format!(
+            "f := fn () -> {ty} ( wl ( b := mut bag(1), {body} ) ), {compile}print «{{{shown}}}»"
+        );
+        format!("{bag_type}{}", hand_on("tape[1].dyads[1].place = bag(9)", &after))
+    };
+    let pointed = hand_on(
+        "tape[1].dyads[1].place = i32 5",
+        "f := fn () -> i32 ( wl ( x := mut i32 1, &x, x ) ), print «{f()}»",
+    );
+    let made_once = |body: &str, compile: &str| {
+        hand_on(
+            "tape[1].dyads[0].rhs = i32 9",
+            &format!("f := fn () -> i32 ( wl ( {body} ) ), {compile}print «{{f()}}»"),
+        )
+    };
+    let made = "error: a parse cannot write this declaration's right side yet: a `static` value \
+                is made once, where its line is defined";
+    let counter = "a := static mut i32 1, a = a + 1, a";
+    let plain = "a := mut i32 1, a = a + 1, a";
+    let field_line = |write: &str, body: &str, compile: &str| {
+        let after = format!(
+            "f := fn () -> i32 ( wl ( b := mut bag(1), {body}b.n ) ), \
+             {compile}print «{{f()}} {{f()}}»"
+        );
+        format!("{bag_type}{}", hand_on(write, &after))
+    };
+    let receiver = "tape[1].dyads[1].value = bag(9)";
+    let written_v = "tape[1].dyads[1].v = i32 7";
+    let map_line = |k: usize| {
+        hand_on(
+            &format!("tape[1].dyads[{k}].map = hashmap i32 -> i64"),
+            "f := fn () -> i64 ( wl ( m := mut hashmap i32 -> i64, m[3] = 40, m[3] ) ), \
+             print «{f()}»",
+        )
+    };
+    assert_runs(&[
+        (made_once(plain, ""), "10\n"),
+        (made_once(plain, "f.compile(), "), "10\n"),
+        (field_line(written_v, "b.n = i32 5, ", ""), "freed 7\nfreed 7\n7 7\n"),
+        (field_line(written_v, "b.n = i32 5, ", "f.compile(), "), "freed 7\nfreed 7\n7 7\n"),
+    ]);
     assert_refused(&[
         (op.as_str(), "error: this value's type has no field `op`"),
-        (ends.as_str(), "error: this value's type has no field `then_ends`"),
-        (binding.as_str(), unassignable),
-        (hand_on(place, &assigned("")).as_str(), unassignable),
-        (hand_on(place, &assigned("f.compile(), ")).as_str(), unassignable),
-        (hand_on(declaration, in_fn).as_str(), written),
-        (hand_on(declaration, compiled).as_str(), written),
+        (ends.as_str(), no_then_ends),
+        (seed_slot(write_ends, "").as_str(), no_then_ends),
+        (seed_slot(write_ends, "f.compile(), ").as_str(), no_then_ends),
+        (seed_slot(read_ends, "").as_str(), no_then_ends),
+        (seed_slot(read_ends, "f.compile(), ").as_str(), no_then_ends),
+        (seed_slot(read_through, "").as_str(), not_fit),
+        (seed_slot(read_through, "f.compile(), ").as_str(), not_fit),
+        // stand-in for #885
+        (binding.as_str(), target),
+        (hand_on(place, &assigned("")).as_str(), target),
+        (hand_on(place, &assigned("f.compile(), ")).as_str(), target),
+        (counted("").as_str(), target),
+        (counted("f.compile(), ").as_str(), target),
+        (ended_place("bag", "b", "f().n", "").as_str(), target),
+        (ended_place("bag", "b", "f().n", "f.compile(), ").as_str(), target),
+        (ended_place("i32", "free b, i32 0", "f()", "").as_str(), target),
+        (ended_place("i32", "free b, i32 0", "f()", "f.compile(), ").as_str(), target),
+        (pointed.as_str(), target),
+        (field_line(receiver, "b.n = i32 5, ", "").as_str(), target),
+        (field_line(receiver, "", "").as_str(), target),
+        (field_line(receiver, "", "f.compile(), ").as_str(), target),
+        (map_line(1).as_str(), target),
+        (map_line(2).as_str(), target),
+        (made_once(counter, "").as_str(), made),
+        (made_once(counter, "f.compile(), ").as_str(), made),
+        (made_once("a := static mut i32 ?, a = 1, a", "").as_str(), made),
+        (hole("").as_str(), valueless),
+        (hole("f.compile(), ").as_str(), valueless),
+        (moved_arm("").as_str(), ends_old),
+        (moved_arm("f.compile(), ").as_str(), ends_old),
+        (moved(into_line, moved_rhs, "").as_str(), ends_old),
+        (moved(into_line, moved_rhs, "f.compile(), ").as_str(), ends_old),
+        (moved("tape[1].dyads[0].rhs = bag(9)", moved_outer, "").as_str(), ends_old),
+        (moved("tape[1].dyads[0].rhs = bag(9)", moved_outer, "f.compile(), ").as_str(), ends_old),
+        (moved("tape[1].dyads[1].rhs = i32 9", moved_by_call, "").as_str(), ends_old),
+        (moved("tape[1].dyads[1].rhs = i32 9", moved_by_call, "f.compile(), ").as_str(), ends_old),
+        (returned("").as_str(), ends_old),
+        (returned("f.compile(), ").as_str(), ends_old),
+        (value("").as_str(), ends_old),
+        (value("f.compile(), ").as_str(), ends_old),
+        (boolean.as_str(), mismatch),
+        (rhs_of("t := type i32, t 1", "").as_str(), no_own),
+        (rhs_of("t := type i32, t 1", "f.compile(), ").as_str(), no_own),
+        (rhs_of("g := fn () -> i32 ( i32 1 ), g()", "").as_str(), no_own),
+        (rhs_of(node, "").as_str(), frees_else),
+        (rhs_of(node, "f.compile(), ").as_str(), frees_else),
         (wide.as_str(), mismatch),
         (hand_on(text, add).as_str(), mismatch),
         (text_compiled.as_str(), mismatch),
@@ -25993,9 +26192,9 @@ fn a_dyad_place_takes_a_copy_of_a_line_of_the_tape() {
             "u8\n0\n",
         ),
         (
-            mk("d := mut dyad ?, d = tape[1].dyads[0], tape[1].dyads[0].rhs = i64 ?, \
+            mk("d := mut dyad ?, d = tape[1].dyads[0], tape[1].dyads[0].rhs = i16 5, \
                 print «{d.rhs.type} {tape[1].dyads[0].rhs.type}»"),
-            "i32 i64\n0\n",
+            "i32 i16\n0\n",
         ),
     ]);
 }
@@ -26014,8 +26213,8 @@ fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the
     };
     assert_runs(&[(
         mk("r := type ( v := pub mut dyad ? ), w := mut r (?), w.v = tape[1].dyads[0], \
-            tape[1].dyads[0].rhs = i64 ?, print «{w.v.rhs.type} {tape[1].dyads[0].rhs.type}»"),
-        "i32 i64\n0\n",
+            tape[1].dyads[0].rhs = i16 5, print «{w.v.rhs.type} {tape[1].dyads[0].rhs.type}»"),
+        "i32 i16\n0\n",
     )]);
     let x = "x := i32 2, c := x + 4";
     for (field, arg, body, want) in [

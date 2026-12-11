@@ -186,10 +186,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     cx.lower.insert(move_, lower_move);
     cx.choosers.insert(move_, choose_move);
     let move_leaf = callable::mint_native(cx.store, cs.callable, run_move, cs.seed_native);
-    // SAFETY: both carry the records `keyword` built.
+    // SAFETY: both carry the records `keyword` built, `move`'s naming `place`.
     unsafe {
         meta::mark_own(alloc_);
         meta::mark_own(move_);
+        meta::install_place_slot(move_, "place");
     }
 
     // A place: a name that holds its value, an owning field or an owning cell gets its
@@ -244,6 +245,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         },
     );
     cx.lower.insert(free_, lower_free);
+    // SAFETY: `free_` carries the record `keyword` built, which names `place`.
+    unsafe { meta::install_place_slot(free_, "place") };
     let free_leaf = callable::mint_native(cx.store, cs.callable, run_free, cs.seed_native);
 
     // Its run native is a no-op: a scope's end runs the inner, never the defer node.
@@ -269,6 +272,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         &["what"],
     );
     let exit_item = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `exit_item` carries the record just built, whose roles name `what`.
+    unsafe { meta::install_place_slot(exit_item, "what") };
 
     let record = meta::operand_record(
         cx,
@@ -1345,6 +1350,17 @@ pub(crate) unsafe fn holds_by_address(types: &Core, ty: DyadPtr) -> bool {
         && (ty == types.dyad_
             || numtype::is_pointer_type(ty) && !meta::destructor_of(ty).is_null()
             || meta::is_record_type(ty) && !super::this::in_bytes(types, ty))
+}
+
+/// Whether the binding site made the name an owner: of a block, its place an owning
+/// pointer's, of a node, or of what its `dyad ?` place holds.
+///
+/// # Safety
+/// `binding` must be a binding dyad from the store.
+pub(crate) unsafe fn name_holds(types: &Core, binding: DyadPtr) -> bool {
+    is_owning_place(types, binding)
+        || crate::binding::Binding::read(binding).holds
+        || holds_dyad(types, binding)
 }
 
 /// Whether the name holds the node its `dyad ?` place holds: every `dyad` name but a

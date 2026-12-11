@@ -60,6 +60,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
     let (get, get_leaf) = op(cx, &["map", "key", "op", "output_type"], &["map", "key"], run_get);
     let (put, put_leaf) =
         op(cx, &["map", "key", "value", "type", "op"], &["map", "key", "value"], run_put);
+    // SAFETY: both carry the record `op` built above, whose roles name `map`.
+    unsafe {
+        meta::install_place_slot(get, "map");
+        meta::install_place_slot(put, "map");
+    }
     let (fresh, fresh_leaf) = op(cx, &["op", "output_type"], &[], run_fresh);
     let record = meta::operand_record(
         cx,

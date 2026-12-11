@@ -661,10 +661,12 @@ impl<'a> Parser<'a> {
     /// the field's declared type (›A field is filled at run, per evaluation; its type decides how
     /// the operand is used‹ [[R193]]), a built-in line's in the type of the operand it holds now,
     /// but a `:=` line's. The read names no field's binding, which marks it as a line's side
-    /// ([`this::is_line_side`]). `None` where `node` has no such field; a built-in line's slots
-    /// but `lhs` and `rhs` are refused, a `:=` or `=` line's but `rhs`, a side holding the free
-    /// of the value its `=` displaces (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), and
-    /// a side whose type is not known, but a `:=` line's right side.
+    /// ([`this::is_line_side`]). `None` where `node` has no such field; refused are the slot where
+    /// the line takes a place ([`meta::place_slot_of`]), a side holding the free of the value its
+    /// `=` displaces (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), a side of a line that
+    /// ended a held name and a `return`'s value, whose line frees on its way out what it was read
+    /// to free (›`move` and `free` are static: the parse marks the name dead‹ [[R70]]), and a side
+    /// whose type is not known, but a `:=` line's right side.
     ///
     /// # Safety
     /// `node` must be a node from the store.
@@ -673,22 +675,22 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
         name: &str,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{meta, mint, numtype::NumType, read, this};
+        use crate::identities::{meta, numtype::NumType, read, this};
         let ty = dyad::ty(node);
         let Some((i, declared)) = self.node_slot(node, name)? else {
             return Ok(None);
         };
-        // A built-in line's op was chosen for the types of the operands it was built over; the
-        // `lhs` of a `:=` or `=` line is where it writes, and a `:=` line's `rhs` the right side
-        // as written, which then never runs; the side that frees what `=` displaces and a side of
-        // no known type are not written: stand-in for #815.
+        // Where a line takes a place, the side that frees what `=` displaces, a side whose line
+        // frees on its way out what the old side left it, and a side of no known type are not
+        // written: stand-in for #885.
         let types = self.types;
+        if meta::place_slot_of(ty) == Some(i) {
+            return Err(ParseError::LineTargetWritten);
+        }
         let built_in = matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         let declaration = ty == types.declare_;
-        let writer = declaration || mint::origin(ty) == types.assign || ty == types.rank_write;
-        let written = if writer { name == "rhs" } else { matches!(name, "lhs" | "rhs") };
-        if built_in && !written {
-            return Err(ParseError::BadAssignTarget);
+        if ty == types.return_ || self.ended_held.contains(&node) {
+            return Err(ParseError::LineSideEnds);
         }
         let held = *(dyad::value(node) as *const DyadPtr).add(i);
         if !held.is_null() && dyad::ty(held) == types.displace_ {
