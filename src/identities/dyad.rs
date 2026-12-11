@@ -7,6 +7,7 @@
 //! first, and its identity is its address‹.
 
 use super::{meta, Cx};
+use crate::Core;
 
 /// The block's first word; the value bytes follow it, laid out as the type says.
 #[repr(C)]
@@ -57,23 +58,50 @@ pub unsafe fn set_ty(p: DyadPtr, t: DyadPtr) {
     (*p).ty = t;
 }
 
-/// Whether two types read the same, which is what `==` of two types asks: one dyad, or two
-/// dyads whose type word and value are the same, as two names of one mint are (›Every type is
-/// minted by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
-/// identity‹ [[R383]]), each read through its top gate node only, `mut i32` as `i32` (›Gates
-/// are type nodes: `x := mut i32 5`; the record holds no gates‹ [[R381]]). A dyad that holds no
-/// value yet equals only itself.
+/// Whether two nodes read the same, which is what `==` of two nodes asks, two types among them:
+/// one dyad, or two dyads whose type word and value are the same, as two names of one mint are
+/// (›Every type is minted by its contents through `type_mints`; the name that holds a
+/// `type ( … )` gives it its identity‹ [[R383]], ›Reading a path runs nothing‹ [[R273]]), each
+/// read through its top gate node only, `mut i32` as `i32` (›A type's attributes are one relation
+/// node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
 ///
 /// # Safety
 /// `l` and `r` must each be null or a dyad from the store, a node a `dyad` holds as much as a type.
-pub unsafe fn types_read_the_same(l: DyadPtr, r: DyadPtr) -> bool {
+pub unsafe fn read_the_same(types: &Core, l: DyadPtr, r: DyadPtr) -> bool {
     let (l, r) = (super::gate::under(l), super::gate::under(r));
     l == r
         || (!l.is_null()
             && !r.is_null()
             && ty(l) == ty(r)
-            && !head(l).is_null()
-            && head(l) == head(r))
+            && value_read(types, l).is_some_and(|bytes| Some(bytes) == value_read(types, r)))
+}
+
+/// The bytes of `p`'s value that `==` reads, as its type lays them out: an operation's or a
+/// declaration's node its operand words, each node they hold by its address; a type's node the
+/// record it holds, and a `dyad`'s the node it views; any other node the bytes a place of its type
+/// takes. `None` where the value is the node's own address (a text, a `fn`), holds no node yet, or
+/// its type lays out no place, so the node equals only itself.
+///
+/// # Safety
+/// `p` must be a dyad from the store.
+unsafe fn value_read<'a>(types: &Core, p: DyadPtr) -> Option<&'a [u8]> {
+    use super::read::{place_layout, Read};
+    let origin = super::mint::origin(ty(p));
+    let len = if meta::kind_of(origin) == Some(meta::TUPLE_TAG) {
+        meta::node_words_of(origin) * std::mem::size_of::<DyadPtr>()
+    } else {
+        match place_layout(types, ty(p))? {
+            (Read::Container(t), len)
+                if matches!(meta::kind_of(t), Some(meta::TYPEREC_TAG | meta::DYAD_TAG))
+                    && !head(p).is_null() =>
+            {
+                len
+            }
+            (Read::Container(_), _) => return None,
+            (_, len) => len,
+        }
+    };
+    Some(std::slice::from_raw_parts(value(p), len))
 }
 
 /// In the one rank, as a type a program writes before a value, so `dyad mut i32 5` takes the

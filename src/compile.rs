@@ -1482,7 +1482,7 @@ impl<'a> Lowerer<'a, '_> {
             if unknown_cmp.is_some() {
                 self.stand_for_unknown(node, &mut sides)?;
             }
-            let entry = crate::identities::ops::compiled_types_read_the_same as *const () as usize;
+            let entry = crate::identities::ops::compiled_read_the_same as *const () as usize;
             let same = self.call_seed(entry, &sides)?;
             let zero = self.builder.ins().iconst(types::I64, 0);
             let cc = if equal { IntCC::NotEqual } else { IntCC::Equal };

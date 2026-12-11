@@ -327,10 +327,10 @@ unsafe fn choose_arith(
 
 /// What `c`'s mint over the field types `key` runs, giving a `bool`: a comparison of two values
 /// of one number type or of two run-time rationals; and for `==` and `!=`, of a value whose
-/// places hold `?` (a map, a `dyad`) and a type, `?` among them, of two types by reading, of a
-/// type and a one-node piece of tape by the identity that node names
+/// places hold `?` (a map, a `dyad`) and a type, `?` among them, of two types or two `dyad`s by
+/// reading, of a type and a one-node piece of tape by the identity that node names
 /// (›What `lex` returns: a `parsing_tape` fragment‹ [[R242]]), of two values of one other machine
-/// type (a `bool`), of two values read as the address of a node (a dyad, text) and of two
+/// type (a `bool`), of two values read as the address of a node (a text) and of two
 /// pointers; stand-in for #462.
 ///
 /// # Safety
@@ -349,7 +349,7 @@ unsafe fn choose_compare(types: &Core, c: CmpOp, key: &[DyadPtr]) -> Option<mint
         types.ops.cmp_leaf(c, nt)
     } else if !equality {
         return None;
-    } else if l == types.type_ && r == types.type_ {
+    } else if l == r && (l == types.type_ || l == types.dyad_) {
         types.ops.type_cmp_leaf(matches!(c, CmpOp::Eq))
     } else if let Some(piece_left) = type_and_piece(types, l, r) {
         types.tape.identity_cmp[usize::from(matches!(c, CmpOp::Eq))][usize::from(piece_left)]
@@ -546,7 +546,7 @@ fn build_identity_compare(
         let same = unsafe {
             let (l, r) = (types.through(lhs), types.through(rhs));
             let (l, r) = (super::gate::under(l), super::gate::under(r));
-            l == r || (dyad::ty(l) == types.type_ && dyad::types_read_the_same(l, r))
+            l == r || (dyad::ty(l) == types.type_ && dyad::read_the_same(types, l, r))
         };
         let truth = if matches!(c, CmpOp::Eq) { same } else { !same };
         return Ok(Some(bool_mod::literal_node(store, types.bool_, truth)));

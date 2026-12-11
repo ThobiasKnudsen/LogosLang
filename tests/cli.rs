@@ -25951,13 +25951,13 @@ fn one_node_is_equal_to_itself_whichever_form_gives_it() {
                 "{sum}, m := b:start, e := dyad m, \
                  print «{{e == m}} {{m == e}} {{e != m}} {{e == b:start}} {{e == e}}»"
             ),
-            "false false true false true\n",
+            "true true false true true\n",
         ),
         (
             format!(
                 "{sum}, g := fn () -> bool ( m := b:start, e := dyad m, e != m ), print «{{g()}}»"
             ),
-            "true\n",
+            "false\n",
         ),
     ];
     for (head, body) in [
@@ -26105,10 +26105,10 @@ fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
     ]);
 }
 
-/// ›Reading a path runs nothing‹ [[R273]]: a `3` written beside `==` is no node a path reached,
-/// so `== 3` compares the value.
+/// ›Reading a path runs nothing‹ [[R273]], ›Every type is minted by its contents through
+/// `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]].
 #[test]
-fn two_nodes_a_path_reached_are_equal_only_where_they_are_one_node() {
+fn two_nodes_a_path_reached_are_equal_where_they_read_the_same() {
     let sums = "x := i32 2, b := x + 3, e := x + 3";
     let unnamed = "{b:start.rhs.rhs == e:start.rhs.rhs} {b:start.rhs.rhs == b:start.rhs.rhs} \
                    {b:start.rhs.rhs != e:start.rhs.rhs} {b:start.rhs.rhs == 3}";
@@ -26117,22 +26117,30 @@ fn two_nodes_a_path_reached_are_equal_only_where_they_are_one_node() {
     let bound = "n := b:start.rhs, m := n, k := m";
     let reached = "{k:start.rhs == m:start.rhs} {m:start.rhs == b:start.rhs} \
                    {m:start.rhs == e:start.rhs}";
+    let others = "h := x + 4, y := i64 2, j := y + 3, s := «ab», t := «ab»";
+    let differ = "{b:start.rhs.rhs == h:start.rhs.rhs} {b:start.rhs.rhs == j:start.rhs.rhs} \
+                  {s:start.rhs == t:start.rhs} {s:start.rhs == s:start.rhs}";
     let mut cases = Vec::new();
     for (line, once, both_tiers) in [
         (
             format!("print «{unnamed}»"),
-            "false true true true\n",
-            "false true true true\nfalse true true true\n",
+            "true true false true\n",
+            "true true false true\ntrue true false true\n",
         ),
         (
             format!("{named}, print «{compared}»"),
-            "true false true false true\n",
-            "true false true false true\ntrue false true false true\n",
+            "true true false true true\n",
+            "true true false true true\ntrue true false true true\n",
         ),
         (
             format!("{bound}, print «{reached}»"),
             "true true false\n",
             "true true false\ntrue true false\n",
+        ),
+        (
+            format!("{others}, print «{differ}»"),
+            "false false false true\n",
+            "false false false true\nfalse false false true\n",
         ),
     ] {
         cases.push((format!("{sums}, {line}"), once));

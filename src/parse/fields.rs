@@ -972,7 +972,11 @@ impl<'a> Parser<'a> {
         // SAFETY: a node a cell stands for is a node from the store, `read` a reduced dyad from
         // the store and a cell's binding null or a binding dyad.
         let node = unsafe {
-            self.node_of_cell(cell).or_else(|| self.known_node(read, cell.binding(types)))
+            self.node_of_cell(cell).or_else(|| {
+                // A type behind an `@dyad` is what `&` of its name hands out: stand-in for #731.
+                self.known_node(read, cell.binding(types))
+                    .filter(|&node| !crate::identities::is_type_value(types, node))
+            })
         };
         if let Some(node) = node {
             return Some(NodeSide::Bare(node));
