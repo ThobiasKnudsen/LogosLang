@@ -300,8 +300,8 @@ pub(super) fn build_store(
         Err(ParseError::UnwrittenValue) => (false, true),
         Err(e) => return Err(e),
     };
-    // A name bound to a node has no place of its own until the run builds one: stand-in for
-    // #696.
+    // A name bound to a node has no place of its own until the run builds one:
+    // stand-in for #696.
     // SAFETY: `lhs` is a reduced dyad from the store, a binding dyad where its type says so.
     if unsafe {
         use crate::binding::{Binding, Bound};

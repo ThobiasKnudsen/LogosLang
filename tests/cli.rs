@@ -25986,8 +25986,8 @@ fn one_node_is_equal_to_itself_whichever_form_gives_it() {
 /// (›Reading a path runs nothing‹ [[R273]]), on both tiers, a `mut` name too. Its marks are the
 /// ones its own declaration wrote, so `c` over a `mut` name is not written (›A type's attributes
 /// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]), and a
-/// `mut` `n` over it writes no `x`: `n = 6` is refused until the run builds `n`'s place, stand-in
-/// for #696.
+/// `mut` `n` over it writes no `x`: `n = 6` is refused until the run builds `n`'s place,
+/// stand-in for #696.
 #[test]
 fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
     let sum = "x := mut i32 2, b := x + 3";
