@@ -774,17 +774,18 @@ mod tests {
         shown.expect("its value shows")
     }
 
+    /// `start` reads `source` as a file the start reads.
+    fn read(start: &mut Start, source: String) {
+        let (store, trie, core) = start;
+        crate::identities::carried::read_text_after_start(store, trie, core, source.leak())
+            .expect("the text reads");
+    }
+
     /// A start built from source that has then read `source` as a file the start reads.
     fn reading(source: String) -> Start {
-        let (mut store, mut trie, mut core) = build();
-        crate::identities::carried::read_text_after_start(
-            &mut store,
-            &mut trie,
-            &mut core,
-            source.leak(),
-        )
-        .expect("the text reads");
-        (store, trie, core)
+        let mut start = build();
+        read(&mut start, source);
+        start
     }
 
     const PROGRAMS: [&str; 4] = [
@@ -839,7 +840,8 @@ mod tests {
     fn a_number_or_a_text_is_carried_as_it_is_whatever_its_value() {
         static IN_THE_BINARY: u8 = 0;
         let on_the_heap = Box::new(0u8);
-        let in_the_arena = build().0.arena_base() as u64 + 8;
+        let mut start = build();
+        let in_the_arena = start.0.arena_base() as u64 + 8;
         let words = [
             u64::from_le_bytes(*b"\0below\0\0"),
             u64::from_le_bytes(*b"\0\0left\0\0"),
@@ -851,7 +853,7 @@ mod tests {
         for (i, word) in words.iter().enumerate() {
             source += &format!(", w{i} := pub u64 {word}, m[u64 {word}] = u64 {word}");
         }
-        let start = reading(source);
+        read(&mut start, source);
         let image = write(&start).expect("a number is carried as it is");
         let mut loaded = load(&image).expect("this build reads the graph it wrote");
         for (i, word) in words.iter().enumerate() {
