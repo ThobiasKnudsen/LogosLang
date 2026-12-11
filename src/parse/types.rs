@@ -2196,8 +2196,10 @@ impl<'a> Parser<'a> {
         if !crate::identities::is_type_value(types, gate::under(word)) {
             return None;
         }
-        let rhs = types.through(crate::identities::declare::rhs_of(line));
-        let declared = hole::is_hole(types.unknown, rhs) || rhs == word || rhs == gate::under(word);
+        // A Logos parse gives a field's right side under its attribute words: its gates, and its
+        // byte `offset N` once it is laid out.
+        let rhs = gate::value_under(types.through(crate::identities::declare::rhs_of(line)));
+        let declared = hole::is_hole(types.unknown, rhs) || gate::under(rhs) == gate::under(word);
         let default = if declared { std::ptr::null_mut() } else { field_default(types, rhs)? };
         Some(hole::build(self.rt.store, types.unknown, word, default))
     }
