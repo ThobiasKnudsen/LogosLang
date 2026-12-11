@@ -29,8 +29,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
         &["variable", "start", "end", "step", "body"],
     );
     let for_ = cx.store.alloc_head(cx.type_, record);
-    // SAFETY: `for_` carries the record built above, which names the body.
-    unsafe { meta::install_hands_on(for_, &["body"], &[]) };
+    // SAFETY: `for_` carries the record built above, which names the body and the variable.
+    unsafe {
+        meta::install_hands_on(for_, &["body"], &[]);
+        meta::install_place_slot(for_, "variable");
+    }
     cx.declare("for", for_);
     cx.metas.insert(for_, |p, id, tape| {
         if !p.finds_right_side(tape) {

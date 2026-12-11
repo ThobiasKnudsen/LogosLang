@@ -6021,7 +6021,7 @@ fn a_tape_line_no_check_narrowed_lands_by_the_type_of_its_place() {
     // A `dyad` place takes a new copy of the line (›Reading a path runs nothing‹ [[R273]]): its
     // right side reads the line's, and a later write of the tape's own line leaves it as it was.
     let q = tape_line_q(
-        "p := try alloc 1 of mut dyad ?, p@ = tape[1].dyads[0], tape[1].dyads[0].rhs = i64 ?, \
+        "p := try alloc 1 of mut dyad ?, p@ = tape[1].dyads[0], tape[1].dyads[0].rhs = u8 9, \
          if p@.rhs.type == u8 ( tape[0].v = 1 ) else ( tape[0].v = 2 )",
     );
     let src = format!("{q}, x := q [a := u8 4], y := q [a := i32 4], x.v * 10 + y.v");
@@ -6794,30 +6794,176 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
-/// symbol declared in a bracket drops only the pairs whose walk lexed a token it could cut, so a
-/// nest that declares one before each inner bracket is still walked once, also where a spelling
-/// of a written rank is met at each level and loses (›Every spelling has a `lex_rank`; rank
-/// first, then length‹ [[R253]]). Each row on a thread of its own.
+/// nest that declares a spelling before each inner bracket, met deeper in or not, is walked once.
 #[test]
-fn a_symbol_declared_in_a_bracket_keeps_the_pairs_it_cannot_cut() {
-    let nest = |n: usize| {
-        (1..=n).rev().fold("i32 1".to_owned(), |s, k| format!("( lex «+{k}» := i32 1, {s} )"))
-    };
-    // `lex «+k» := i32 1,` and the inner bracket's opener and closer.
-    let tokens = 8;
-    let rows = ["", "lex «1,» := type (lex_rank = -0.5), "];
-    for above in rows {
-        let [shallow, deep] = [50, 400].map(|n| {
-            let src = format!("{above}x := {}, x", nest(n));
-            on_work_stack(move || {
-                assert_eq!(run_in_pass(&src), 1, "{src}");
-                crate::parse::PAIRING_STEPS.with(|n| n.get())
-            })
-        });
-        assert!(deep - shallow <= tokens * (400 - 50), "{above:?}: {shallow} then {deep} steps");
+fn a_symbol_declared_in_a_bracket_lexes_again_only_the_tokens_it_cuts() {
+    fn nest(n: usize, each: &str, inner: String) -> String {
+        let s = (1..=n).rev().fold(inner, |s, k| format!("( lex «+{k}» := i32 1, {each}{s} )"));
+        format!("x := {s}, x")
     }
-    let src = format!("{}f := fn () -> i32 ( x := {}, x ), f.compile(), f()", rows[1], nest(50));
-    assert_eq!(on_work_stack(move || run_in_pass(&src)), 1);
+    type Program = fn(usize) -> (String, i64);
+    // Each nest with the steps one level of it adds: 8 tokens for `lex «+k» := i32 1,` and the
+    // inner bracket's opener and closer; the tokens it writes besides, a `+k` among them walked
+    // as `+` and `k` before it is declared; and one for each token a level's spelling cuts
+    // otherwise, lexed again.
+    let nests: [(&str, usize, Program); 4] = [
+        ("plain", 8, |n| (nest(n, "", "i32 1".into()), 1)),
+        ("a `+` at each level", 15, |n| (nest(n, "a := i32 1 + 1, ", "i32 1".into()), 1)),
+        ("a `+1` at each level", 14, |n| (nest(n, "a := +1, ", "i32 1".into()), 1)),
+        ("each `+k` innermost", 12, |n| {
+            let line = (2..=n).fold("+1".to_owned(), |s, k| format!("{s} + +{k}"));
+            (nest(n, "", line), n as i64)
+        }),
+    ];
+    // A spelling of a written rank, met at each level, where it loses (›Every spelling has a
+    // `lex_rank`; rank first, then length‹ [[R253]]).
+    let rows = ["", "lex «1,» := type (lex_rank = -0.5), "];
+    for (name, tokens, program) in nests {
+        for above in rows {
+            // Each run on a thread of its own, which counts its steps alone.
+            let [shallow, deep] = [50, 400].map(|n| {
+                let (src, value) = program(n);
+                let src = format!("{above}{src}");
+                on_work_stack(move || {
+                    assert_eq!(run_in_pass(&src), value, "{src}");
+                    crate::parse::PAIRING_STEPS.with(|n| n.get())
+                })
+            });
+            let grown = deep - shallow;
+            assert!(grown <= tokens * (400 - 50), "{name}, {above:?}: {shallow} then {deep} steps");
+        }
+        let (src, value) = program(50);
+        let src = format!("{}f := fn () -> i32 ( {src} ), f.compile(), f()", rows[1]);
+        assert_eq!(on_work_stack(move || run_in_pass(&src)), value, "{name}, compiled");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// rank written in a bracket walked before makes `q` win over `q+` (›Every spelling has a
+/// `lex_rank`; rank first, then length‹ [[R253]]), so the `q+` deep in a nest there is lexed again
+/// shorter, and the nest is still walked once.
+#[test]
+fn a_token_lexed_again_shorter_keeps_the_brackets_around_it() {
+    let nest = |n: usize| format!("{}i32 ( q+2 ){}", "( ".repeat(n), " )".repeat(n));
+    // The inner bracket's opener and closer.
+    let tokens = 2;
+    let [shallow, deep] = [50, 400].map(|n| {
+        let src = format!(
+            "lex «q+» := type, q := i32 1, w := ( q:lex_rank = 1, x := {}, x ), w",
+            nest(n)
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 3, "{src}");
+            crate::parse::PAIRING_STEPS.with(|n| n.get())
+        })
+    });
+    assert!(deep - shallow <= tokens * (400 - 50), "{shallow} then {deep} steps");
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// name declared in each of many brackets, under a spelling ranked off its default that starts as
+/// the name does (›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]), visits the
+/// kept starts it may cut, not every start that shares its first bytes. Each run on a thread of
+/// its own.
+#[test]
+fn a_name_declared_in_each_bracket_visits_only_the_starts_it_may_cut() {
+    struct Row {
+        name: &'static str,
+        /// The first byte of the spelling ranked off its default.
+        first: char,
+        bracket: fn(usize) -> String,
+        /// What follows the brackets.
+        after: String,
+        /// The starts one bracket keeps, each visited again whenever the keys widen.
+        starts: usize,
+        /// The longest name, which the keys widen to hold.
+        longest: usize,
+        /// The starts of names in one bracket, each marked when first met and again once lexed
+        /// again.
+        named: usize,
+        /// The names one bracket declares, each a change that visits, besides the starts it
+        /// marks, the first key of each run of word bytes it steps over and the key that ends it.
+        changes: usize,
+    }
+    let same: fn(usize) -> String = |_| "( xval := i32 1, y := xval + 1 ), ".into();
+    let rows = [
+        Row {
+            name: "names sharing their first 20 bytes",
+            first: 'c',
+            bracket: |i| {
+                format!("( configuration_value_{i} := i32 1, y := configuration_value_{i} + 1 ), ")
+            },
+            after: String::new(),
+            starts: 11,
+            longest: "configuration_value_400".len(),
+            named: 2,
+            changes: 1,
+        },
+        Row {
+            name: "the same name",
+            first: 'x',
+            bracket: same,
+            after: String::new(),
+            starts: 11,
+            longest: 4,
+            named: 2,
+            changes: 1,
+        },
+        Row {
+            name: "a name that begins another",
+            first: 'a',
+            bracket: |_| "( a1 := i32 1, a12 := i32 2, y := a12 + a1 ), ".into(),
+            after: String::new(),
+            starts: 15,
+            longest: 3,
+            named: 4,
+            changes: 2,
+        },
+        Row {
+            name: "the same name, then names each a byte longer, up to 160",
+            first: 'x',
+            bracket: same,
+            after: (17..=160).map(|len| format!("( {} := i32 1 ), ", "x".repeat(len))).collect(),
+            starts: 11,
+            longest: 160,
+            named: 2,
+            changes: 1,
+        },
+    ];
+    // The keys start 16 bytes wide and at least double whenever a longer lead comes: at most
+    // log₂ of the longest name over 16 times.
+    let widenings =
+        |longest: usize| (longest + 1).div_ceil(16).next_power_of_two().ilog2() as usize;
+    type Place = (&'static str, fn(&str) -> String);
+    let places: [Place; 2] = [
+        ("at the top", |brackets| format!("{brackets}( 1 )")),
+        ("in a compiled fn's body", |brackets| {
+            format!("f := fn () -> i32 ( {brackets}( 1 ) ), f.compile(), f()")
+        }),
+    ];
+    let mut grown = Vec::new();
+    for row in &rows {
+        let each = row.starts * widenings(row.longest) + 2 * row.named + 5 * row.changes;
+        for (place, program) in places {
+            let [shallow, deep] = [50, 400].map(|n| {
+                let brackets: String = (1..=n).map(row.bracket).collect();
+                let src = format!(
+                    "lex «{}+» := type (lex_rank = -0.5), {}",
+                    row.first,
+                    program(&format!("{brackets}{}", row.after))
+                );
+                on_work_stack(move || {
+                    assert_eq!(run_in_pass(&src), 1, "{src}");
+                    crate::parse::CUT_VISITS.with(|n| n.get())
+                })
+            });
+            grown.push((row.name, place, deep - shallow, each * (400 - 50)));
+        }
+    }
+    assert!(
+        grown.iter().all(|&(.., visited, bound)| visited <= bound),
+        "(row, place, visits added, bound): {grown:#?}"
+    );
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a

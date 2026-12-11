@@ -57,6 +57,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> PointerIds {
     // [[R301]]).
     let record = address_record(cx, meta::prec::ADDRESS, Assoc::Right);
     let amp = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `amp` carries the record `address_record` built, which names `place`.
+    unsafe { meta::install_place_slot(amp, "place") };
     cx.declare("&", amp);
     cx.metas.insert(amp, |p, _id, tape| p.construct_address_of(tape));
     cx.lower.insert(amp, lower_addr);
@@ -78,6 +80,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> PointerIds {
     // `.value` or a receiver's.
     let record = address_record(cx, meta::prec::INERT, Assoc::Left);
     let addr = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: as for `amp`.
+    unsafe { meta::install_place_slot(addr, "place") };
     cx.lower.insert(addr, lower_addr);
     cx.choosers.insert(addr, choose_address);
     let addr_leaf = callable::mint_native(cx.store, cs.callable, run_addr, cs.seed_native);

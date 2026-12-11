@@ -79,6 +79,10 @@ pub struct Parser<'a> {
     /// a later point does not walk its members again (›Reading a program takes time in step with
     /// its size; no walk runs once per path‹ [[R170]]).
     group_standing: std::cell::RefCell<HashMap<(DyadPtr, bool), Option<operands::Standing>>>,
+    /// Each line that ended a name its scope or one outside it holds, kept as it closed: a write
+    /// into one of its sides is refused, since what the line frees on its way out was decided for
+    /// the sides it was read with: stand-in for #885.
+    ended_held: HashSet<DyadPtr>,
 }
 
 /// Everything a sub-parse (a held `type (…)`, a run body, an `import`) sets aside and puts
@@ -247,7 +251,7 @@ struct Context<'a> {
     /// The furthest place in `source` named so far, which the next is counted on from.
     named_to: std::cell::Cell<crate::report::Mark>,
     /// The brackets of `source` walked so far.
-    pairs: Pairs,
+    pairs: Pairs<'a>,
 }
 
 impl<'a> Context<'a> {
@@ -313,7 +317,7 @@ impl<'a> Context<'a> {
             held_unknown: Vec::new(),
             origin: crate::report::Origin::start(None),
             named_to: std::cell::Cell::new(crate::report::Mark::START),
-            pairs: Pairs::default(),
+            pairs: Pairs::new(source),
         }
     }
 
@@ -430,6 +434,7 @@ impl<'a> Parser<'a> {
             lower: None,
             reads_start: false,
             group_standing: std::cell::RefCell::default(),
+            ended_held: HashSet::new(),
         }
     }
 

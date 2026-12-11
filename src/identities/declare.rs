@@ -13,15 +13,14 @@ use super::{meta, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
-use crate::parse::Assoc;
+use crate::parse::{Assoc, ParseError};
 use crate::run::{RunError, Runtime};
 use crate::store::Store;
 use crate::Core;
 
 const DECL_LHS: usize = 0;
 const DECL_RHS: usize = 1;
-/// The declared binding, construction initializer or snapshot the run executes; null once a parse
-/// wrote `rhs`.
+/// The declared binding, construction initializer or snapshot the run executes.
 const DECL_DECLARED: usize = 2;
 
 /// The trie longest-matches `:=` over the binding read `:`. The spelling and the nodes it builds
@@ -39,6 +38,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
         &["lhs", "rhs"],
     );
     let declare = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `declare` carries the record built above, which names `lhs`.
+    unsafe { meta::install_place_slot(declare, "lhs") };
     let spelling = cx.declare(":=", declare);
     cx.metas.insert(declare, |p, _id, tape| p.construct_decl(tape));
     cx.lower.insert(declare, lower);
@@ -80,16 +81,67 @@ pub(crate) unsafe fn set_declared(node: DyadPtr, declared: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(DECL_DECLARED) = declared;
 }
 
-/// Empties `declared` of the line whose slot `k`, at `slot`, a parse just wrote, where that slot
-/// is `rhs`, so what the seed made of the old right side no longer runs in its place:
-/// stand-in for #815.
+/// Builds what the line runs from the `value` a parse is about to write into its slot `k`, at
+/// `slot`, where that slot is `rhs`: the value lands in the name's own bytes, checked as the
+/// line's own right side was. A type or a hole of the type the old right side gave, which holds
+/// no value as it did not, leaves the line as it was; any other type or hole is refused, and so is
+/// any value written into a `static` line.
 ///
 /// # Safety
-/// `slot` must be slot `k` of a declare node as [`build`] lays it out.
-pub(crate) unsafe fn note_written(slot: *mut DyadPtr, k: usize) {
-    if k == DECL_RHS {
-        *slot.sub(k).add(DECL_DECLARED) = std::ptr::null_mut();
+/// `slot` must be slot `k` of a declare node as [`build`] lays it out; `value` a reduced dyad.
+pub(crate) unsafe fn rewrite(
+    store: &mut Store,
+    types: &Core,
+    slot: *mut DyadPtr,
+    k: usize,
+    value: DyadPtr,
+) -> Result<(), RunError> {
+    use super::drop_model::{name_holds, teardown_of, Teardown};
+    let refused = |e: ParseError| RunError::Parse(Box::new(e));
+    if k != DECL_RHS {
+        return Ok(());
     }
+    let words = slot.sub(k);
+    let (name, was) = (*words.add(DECL_LHS), *words.add(DECL_DECLARED));
+    if let Some(ty) = valueless_type(types, value) {
+        // The name's reads were checked against what its line gave it: stand-in for #885.
+        if valueless_type(types, *slot) == Some(ty) {
+            return Ok(());
+        }
+        return Err(refused(ParseError::WrittenRhsValueless));
+    }
+    let own = dyad::ty(name) == types.binding_ && types.frame_of(name).is_some();
+    if !own || was != name && types.is_storage(was) {
+        return Err(refused(ParseError::WrittenRhsNoOwnValue));
+    }
+    // A `static` line's value was made once where it is defined, and the line runs nothing:
+    // stand-in for #885.
+    if super::gate::name_has(types, name, types.static_) {
+        return Err(refused(ParseError::WrittenRhsMadeOnce));
+    }
+    let value = super::copy::taken(store, types, value)?;
+    let declared = super::build_init(store, types, name, value).map_err(refused)?;
+    if name_holds(types, name) != (teardown_of(types, value) != Teardown::Nothing) {
+        return Err(refused(ParseError::WrittenRhsChangesHolding));
+    }
+    *words.add(DECL_DECLARED) = declared;
+    Ok(())
+}
+
+/// The type a right side declares without a value, a hole's or a type's, under its gates; `None`
+/// for a value.
+///
+/// # Safety
+/// `rhs` must be null or a reduced dyad from the store.
+unsafe fn valueless_type(types: &Core, rhs: DyadPtr) -> Option<DyadPtr> {
+    if rhs.is_null() {
+        return None;
+    }
+    let under = super::gate::value_under(rhs);
+    if super::hole::is_hole(types.unknown, under) {
+        return Some(super::hole::type_in(under)).filter(|t| !t.is_null());
+    }
+    super::read::type_under(types, rhs)
 }
 
 /// The node the declaration `node` binds its name to without running it, where what it runs is
@@ -120,12 +172,9 @@ unsafe fn runs_nothing(types: &Core, declared: DyadPtr) -> bool {
 }
 
 fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: `node` is a valid declare node; its declared slot is null or a valid dyad.
+    // SAFETY: `node` is a valid declare node; its declared slot is a valid dyad.
     unsafe {
         let declared = declared_of(node);
-        if declared.is_null() {
-            return Err(RunError::WrittenDeclaration);
-        }
         if !runs_nothing(rt.types(), declared) {
             rt.run(declared)?;
         }
@@ -137,9 +186,6 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run`].
     unsafe {
         let declared = declared_of(node);
-        if declared.is_null() {
-            return Err(CompileError::WrittenDeclaration);
-        }
         if !runs_nothing(lw.types(), declared) {
             lw.lower(declared)?;
         }

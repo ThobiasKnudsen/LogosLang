@@ -524,7 +524,6 @@ impl ScopeStack {
         }
         let matches = trie.get_all_matches(text);
         let bytes = text.as_bytes();
-        let word = crate::regex_trie::is_word_byte;
         // SAFETY: every pointer the trie stores is a binding dyad from the store.
         let fields = |r: DyadPtr| unsafe { Binding::read(r) };
         // One candidate per binding, at its longest match: an optional tail
@@ -532,8 +531,7 @@ impl ScopeStack {
         let mut cands: Vec<(DyadPtr, usize, bool, bool)> = Vec::new();
         let mut why_none: Option<ResolveError> = None;
         for m in &matches {
-            let cuts_word =
-                m.matched < bytes.len() && word(bytes[m.matched - 1]) && word(bytes[m.matched]);
+            let cuts_word = crate::regex_trie::cuts_word(bytes, m.matched);
             let fresh = crate::identities::fresh::is_fresh_key(m.regex_key);
             let spans_path = left == Left::Member && bytes[..m.matched].contains(&b'.');
             if m.matched == 0 || cuts_word || spans_path || (fresh && !include_fresh) {

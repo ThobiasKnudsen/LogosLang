@@ -347,9 +347,7 @@ impl Binding {
         (*f).end = item;
         // A dead name gives way to a shorter one where text is cut.
         if prev.is_null() != item.is_null() && !(*f).name.is_null() {
-            let name = super::string::text((*f).name);
-            let first = crate::regex_trie::first_bytes(name, (*f).pattern);
-            crate::regex_trie::spelling_changed(name, first);
+            crate::regex_trie::spelling_changed(super::string::text((*f).name), (*f).pattern);
         }
         prev
     }
@@ -359,15 +357,15 @@ impl Binding {
     pub unsafe fn set_lex_rank(dyad: DyadPtr, rank: f64) {
         let f = Self::shared(dyad);
         (*f).lex_rank = rank;
-        let (first, off_default) = if (*f).name.is_null() {
-            (crate::regex_trie::Bytes::ALL, false)
+        let (name, off_default) = if (*f).name.is_null() {
+            (None, false)
         } else {
             let name = super::string::text((*f).name);
             let fresh =
                 (*f).pattern && std::str::from_utf8(name).is_ok_and(super::fresh::is_fresh_key);
-            (crate::regex_trie::first_bytes(name, (*f).pattern), rank != DEFAULT_LEX_RANK && !fresh)
+            (Some(name), rank != DEFAULT_LEX_RANK && !fresh)
         };
-        crate::regex_trie::rank_changed(first, off_default);
+        crate::regex_trie::rank_changed(name, (*f).pattern, off_default);
     }
 
     /// # Safety

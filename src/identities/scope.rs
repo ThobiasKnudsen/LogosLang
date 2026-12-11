@@ -66,8 +66,8 @@ unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunEr
 /// depth, fence]`. A `square_brackets` node holds as many, laid out alike but for slot 2.
 const EXPRS: usize = 0;
 const OP: usize = 1;
-/// The slot each bracket kind's record gives its own meaning: a scope's [`PARENT`], a
-/// `square_brackets` node's `output_type` field.
+/// Slot 2, which each bracket kind uses for its own thing: a scope's [`PARENT`], a
+/// `square_brackets` node's `output_type`.
 const BY_KIND: usize = 2;
 const PARENT: usize = BY_KIND;
 /// Null, or an `array` of exit items (`drop_model::exit_item`) in line order.
@@ -308,8 +308,8 @@ pub(crate) unsafe fn with_exprs(
     rebuilt(store, types, node, exprs, &[OP, PARENT, EXIT, HELD, DEPTH, FENCE])
 }
 
-/// A bracket of `bracket`'s kind holding `lines`: it keeps its slot 2 as its kind's record names
-/// it and a scope's depth and fence, and nothing its own lines made or that runs them.
+/// A bracket of `bracket`'s kind holding `lines`: it keeps its [`BY_KIND`] slot and a scope's
+/// depth and fence, and nothing its own lines made or that runs them.
 ///
 /// # Safety
 /// `bracket` must be a scope or `square_brackets` node from the store; `lines` dyads from it.
