@@ -37,6 +37,15 @@ enum Receiver {
     Nothing,
 }
 
+/// A side of `==` that stands for a node.
+#[derive(Clone, Copy)]
+pub(super) enum NodeSide {
+    /// The node itself, put in a `dyad` once every side is known to stand for one.
+    Bare(DyadPtr),
+    /// Already a node in a `dyad`, as a `dyad` place's held node is read.
+    Viewed(DyadPtr),
+}
+
 /// Whether what `p` gives is read whole, a scalar, a pointer, or bytes a record or a run-time
 /// rational keeps: an address of it can be handed out.
 ///
@@ -556,7 +565,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Element `k` of `arr`, an array of nodes the parse knows, however it was reached: a line of
-    /// the scope `lines_of`, reached as an item of it, else the node itself.
+    /// the scope `lines_of`, reached as an item of it, else its address ([`Self::reach`]).
     ///
     /// # Safety
     /// `arr` must be an `array` node from the store, and `lines_of` none or the scope it lists.
@@ -591,7 +600,6 @@ impl<'a> Parser<'a> {
         let Some(arr) = known.filter(|&node| dyad::ty(node) == self.types.array_) else {
             return Ok(None);
         };
-        // An index known only at run: every read of such an array folds at parse.
         let k = Some(key).filter(|k| !k.is_null()).and_then(|k| self.literal_index(k));
         let k = k.ok_or(ParseError::BadReflectRead)?;
         self.known_element(arr, k, None).map(Some)
@@ -911,44 +919,70 @@ impl<'a> Parser<'a> {
     }
 
     /// The node `lhs`, read off `left`, stands as: the node `left` stands for as a node
-    /// ([`Self::node_of_cell`]), where `lhs` gives it and reading it would run (›Reading a path
-    /// runs nothing‹ [[R273]]); `None` for any other operand.
+    /// ([`Self::node_of_cell`]), where `lhs` gives it, whatever its kind (›Reading a path runs
+    /// nothing‹ [[R273]]); `None` for any other operand.
     ///
     /// # Safety
     /// `lhs` must be a dyad from the store.
     pub(super) unsafe fn stands_as_node(&self, left: &Cell, lhs: DyadPtr) -> Option<DyadPtr> {
-        use crate::identities::{dyad_place::reads_as, read::runs_when_read};
-        let types = self.types;
         let node = self.node_of_cell(left)?;
-        (reads_as(types, lhs, node) && runs_when_read(types, node)).then_some(node)
+        crate::identities::dyad_place::reads_as(self.types, lhs, node).then_some(node)
     }
 
-    /// The node `.` and `:` read `lhs` as, read off `left`: the node it stands as
-    /// ([`Self::stands_as_node`]), unless it is a name whose node is read only when the program
-    /// runs ([`crate::identities::dyad_place::node_read_at_run`]).
+    /// The node `.` and `:` read `lhs` as, where it is an operator, a declaration or a block: a
+    /// name, literal or place is read as its value (›Three readers: `.` the value with its marks
+    /// seen through, `:` one field the thing stores, `::` one field of the name's binding‹
+    /// [[R283]]).
     ///
     /// # Safety
     /// `lhs` must be a dyad from the store.
     pub(super) unsafe fn read_as_node(&self, left: &Cell, lhs: DyadPtr) -> Option<DyadPtr> {
-        use crate::identities::dyad_place::node_read_at_run;
-        if left.reached.is_null() && node_read_at_run(self.types, left.node()) {
+        use crate::identities::{dyad_place::node_read_at_run, read::runs_when_read};
+        let name = if left.reached.is_null() { left.node() } else { left.reached.node };
+        if node_read_at_run(self.types, name) {
             return None;
         }
-        self.stands_as_node(left, lhs)
+        self.stands_as_node(left, lhs).filter(|&node| runs_when_read(self.types, node))
     }
 
     /// The node `cell` stands for as a node, every mark seen through (›`.` reads a value's fields
     /// and its type with every mark seen through; `:` follows the graph one step at a time‹
-    /// [[R279]]): one a path reached ([`Cell::reached`]), or the one a name was bound to by its
-    /// `:=` ([`crate::identities::dyad_place::node_stood_for`]).
+    /// [[R279]]).
     pub(super) fn node_of_cell(&self, cell: &Cell) -> Option<DyadPtr> {
+        use crate::identities::dyad_place::node_stood_for;
         if !cell.reached.is_null() {
+            // A name a path reached stands for the node it was bound to, as the name read does.
             // SAFETY: a cell's reached node is a dyad from the store.
-            return Some(unsafe { crate::identities::gate::value_under(cell.reached.node) });
+            return Some(unsafe {
+                let node = crate::identities::gate::value_under(cell.reached.node);
+                node_stood_for(self.types, node).unwrap_or(node)
+            });
         }
         // A name read stands on the tape as its binding, a built cell's too.
-        // SAFETY: a cell's node is null or a dyad from the store.
-        unsafe { crate::identities::dyad_place::node_stood_for(self.types, cell.node()) }
+        let read = if cell.ran.is_null() { cell.node() } else { cell.ran };
+        // SAFETY: a cell's node and the node it ran for are null or dyads from the store.
+        unsafe { node_stood_for(self.types, read) }
+    }
+
+    /// The node the side `cell`, read as `read`, stands for, in whichever form it came, for `==`
+    /// and `!=`; `None` where it stands for none.
+    pub(super) fn node_side(&mut self, cell: &Cell, read: DyadPtr) -> Option<NodeSide> {
+        use crate::identities::read::{read_kind, Read};
+        let types = self.types;
+        // SAFETY: a node a cell stands for is a node from the store, `read` a reduced dyad from
+        // the store and a cell's binding null or a binding dyad.
+        let node = unsafe {
+            self.node_of_cell(cell).or_else(|| {
+                // A type behind an `@dyad` is what `&` of its name hands out: stand-in for #731.
+                self.known_node(read, cell.binding(types))
+                    .filter(|&node| !crate::identities::is_type_value(types, node))
+            })
+        };
+        if let Some(node) = node {
+            return Some(NodeSide::Bare(node));
+        }
+        // SAFETY: as above.
+        (unsafe { read_kind(types, read) } == Read::Address).then_some(NodeSide::Viewed(read))
     }
 
     /// # Safety

@@ -104,12 +104,13 @@ impl OpLeaves {
         self.rational_cmp[op as usize]
     }
 
-    /// The leaf of `==` over two types, or of `!=`.
+    /// The leaf of `==` over two types or two nodes, or of `!=`.
     pub(crate) fn type_cmp_leaf(&self, equal: bool) -> DyadPtr {
         self.type_cmp[usize::from(equal)]
     }
 
-    /// Whether `leaf` is `==` over two types, `false` for `!=`; `None` for any other leaf.
+    /// Whether `leaf` is `==` over two types or two nodes, `false` for `!=`; `None` for any other
+    /// leaf.
     pub(crate) fn type_cmp_of(&self, leaf: DyadPtr) -> Option<bool> {
         if leaf.is_null() {
             return None;
@@ -207,26 +208,29 @@ fn logic_run<const OP: u8>(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunEr
 const LOGIC_SHIMS: [RunFn; 4] = [logic_run::<0>, logic_run::<1>, logic_run::<2>, logic_run::<3>];
 
 fn type_cmp_run<const EQUAL: bool>(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: as `arith_run`; each side gives a type, a type node's address.
+    // SAFETY: as `arith_run`; each side gives a node's address, a type's or one a `dyad` holds.
     unsafe {
         let (lhs, rhs) = operands(node);
         let l = rt.run(lhs)? as usize as DyadPtr;
         let r = rt.run(rhs)? as usize as DyadPtr;
-        Ok(i64::from(crate::dyad::types_read_the_same(l, r) == EQUAL))
+        Ok(i64::from(crate::dyad::read_the_same(rt.types(), l, r) == EQUAL))
     }
 }
 
-/// [`crate::dyad::types_read_the_same`] for compiled code.
+/// [`crate::dyad::read_the_same`] for compiled code.
 ///
 /// # Safety
 /// Called only by compiled code, with its context and `l` and `r` as
-/// [`crate::dyad::types_read_the_same`] takes them.
-pub(crate) unsafe extern "C" fn compiled_types_read_the_same(
-    _ctx: *mut crate::run::Context,
+/// [`crate::dyad::read_the_same`] takes them.
+pub(crate) unsafe extern "C" fn compiled_read_the_same(
+    ctx: *mut crate::run::Context,
     l: DyadPtr,
     r: DyadPtr,
 ) -> i64 {
-    i64::from(crate::dyad::types_read_the_same(l, r))
+    // SAFETY: the caller's contract.
+    crate::run::interpret_step(ctx, |rt| unsafe {
+        Ok(i64::from(crate::dyad::read_the_same(rt.types(), l, r)))
+    })
 }
 
 fn neg_run<const NT: u8>(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

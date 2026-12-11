@@ -965,7 +965,7 @@ fn run_identity_cmp<const EQUAL: bool, const PIECE_LEFT: bool>(
         let [cell] = cells[..] else {
             return Err(RunError::NotOneNode(cells.len()));
         };
-        Ok(i64::from(dyad::types_read_the_same(rt.through(cell.node()), ty) == EQUAL))
+        Ok(i64::from(dyad::read_the_same(rt.types(), rt.through(cell.node()), ty) == EQUAL))
     }
 }
 

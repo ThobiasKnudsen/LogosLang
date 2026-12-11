@@ -389,14 +389,25 @@ pub(crate) unsafe fn of_value(types: &Core, node: DyadPtr) -> Option<Gates> {
 /// # Safety
 /// `node` must be null or a reduced dyad from the store.
 pub(crate) unsafe fn marked_type(types: &Core, node: DyadPtr) -> DyadPtr {
-    use super::{numtype, pointer, this};
     if !node.is_null() && dyad::ty(node) == types.binding_ {
         let word = word_of_name(types, node);
         if is_node(word) || Binding::read(node).is_storage() {
             return word;
         }
+        if Binding::read(node).bound != super::binding::Bound::Nothing {
+            // A name bound to another node has the marks its own declaration wrote.
+            return under(read_marked_type(types, crate::binding::through(types, node)));
+        }
     }
-    let node = crate::binding::through(types, node);
+    read_marked_type(types, crate::binding::through(types, node))
+}
+
+/// [`marked_type`] of the node a name reads.
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+unsafe fn read_marked_type(types: &Core, node: DyadPtr) -> DyadPtr {
+    use super::{numtype, pointer, this};
     if node.is_null() {
         return node;
     }
@@ -944,7 +955,9 @@ pub(crate) unsafe fn add_to_name(
         return Ok(());
     }
     let word = Binding::gated(binding);
-    if hole::is_hole(types.unknown, word) {
+    // A hole a path reached is every name's bound to it, so such a name marks a node of its own.
+    let own_hole = Binding::read(binding).bound == super::binding::Bound::Nothing;
+    if own_hole && hole::is_hole(types.unknown, word) {
         hole::set_type(word, gated(store, types, gates, hole::gated_type_in(word))?);
     } else if Binding::read(binding).is_storage() {
         Binding::set_dyad(binding, gated(store, types, gates, word)?);

@@ -136,7 +136,7 @@ pub(super) fn unknown_cmp_run<const EQUAL: bool>(
                 }
             };
         }
-        Ok(i64::from(super::dyad::types_read_the_same(read[0], read[1]) == EQUAL))
+        Ok(i64::from(super::dyad::read_the_same(types, read[0], read[1]) == EQUAL))
     }
 }
 

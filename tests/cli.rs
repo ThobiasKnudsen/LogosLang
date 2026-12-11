@@ -1907,8 +1907,9 @@ fn a_relation_node_s_attributes_are_read_from_logos() {
 
 /// `[k]` reads an array of nodes the parse knows however it was reached: after `:attributes` or
 /// through a name holding it (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]). A line read
-/// through a name is reached as itself, so it answers `:start` with no item (›A constructed node
-/// answers `:` from the path it was reached by‹ [[R320]]).
+/// through a name is given by its address, so it answers `:start` with no item, where `.dyads[k]`
+/// reaches it as an item of its scope (›A constructed node's scope, start and end are facts of the
+/// path it was reached by‹ [[R320]]).
 #[test]
 fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
     let t = "t := type offset 4 pub i32";
@@ -1945,7 +1946,6 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
     for (src, message) in [
         (format!("{t}, print «{{t:start.rhs:attributes[5]}}»"), unfit),
         (format!("{held}, print «{{a[2]}}»"), unfit),
-        // An index known only at run: every read of such an array folds at parse.
         (format!("{held}, k := u64 0, print «{{a[k]}}»"), unfit),
         (format!("{held}, print «{{a[0].byte}}»"), "no field `byte`"),
     ] {
@@ -7726,7 +7726,7 @@ fn a_colon_reads_a_dyad_name_s_binding_on_both_tiers() {
     assert_eq!((code, stdout.trim()), (Some(0), "binding i64 6"), "{src}: {stderr}");
 }
 
-// ›A constructed node answers `:` from the path it was reached by‹ [[R320]]
+// ›A constructed node's scope, start and end are facts of the path it was reached by‹ [[R320]]
 #[test]
 fn a_node_reached_by_path_answers_scope_start_and_end_from_the_path_on_both_tiers() {
     let plus = "x := i32 5, b := x + 1";
@@ -25979,6 +25979,241 @@ fn a_node_reached_by_path_is_the_node_itself() {
     assert_runs(&cases);
 }
 
+/// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]], ›Reading a path runs nothing‹
+/// [[R273]]. The `dyad` rows run interpreted only, since compiled code reads no `dyad` name.
+#[test]
+fn one_node_is_equal_to_itself_whichever_form_gives_it() {
+    let block = "b := ( k := i32 1, k + 2 ), d := b:start.rhs.dyads";
+    let sum = "x := i32 2, b := x + 3";
+    let attributes = "t := type offset 4 pub i32, a := t:start.rhs:attributes";
+    let mut cases = vec![
+        (
+            format!(
+                "{block}, print «{{d[1] == b:start.rhs.dyads[1]}} {{b:start.rhs.dyads[1] == d[1]}} \
+                 {{d[1] != b:start.rhs.dyads[1]}} {{d[0] == b:start.rhs.dyads[1]}}»"
+            ),
+            "true true false false\n",
+        ),
+        (
+            format!(
+                "{block}, p := d[1], q := b:start.rhs.dyads[1], \
+                 print «{{p == q}} {{p == b:start.rhs.dyads[1]}} {{d[1] == q}} {{p == d[1]}}»"
+            ),
+            "true true true true\n",
+        ),
+        (
+            format!(
+                "{attributes}, print «{{t:start.rhs:attributes[1] == a[1]}} \
+                 {{a[0] != t:start.rhs:attributes[1]}}»"
+            ),
+            "true true\n",
+        ),
+        (
+            format!(
+                "{sum}, m := b:start, e := dyad m, \
+                 print «{{e == m}} {{m == e}} {{e != m}} {{e == b:start}} {{e == e}}»"
+            ),
+            "true true false true true\n",
+        ),
+        (
+            format!(
+                "{sum}, g := fn () -> bool ( m := b:start, e := dyad m, e != m ), print «{{g()}}»"
+            ),
+            "false\n",
+        ),
+    ];
+    for (head, body) in [
+        (block, "p := d[1], p == b:start.rhs.dyads[1] and b:start.rhs.dyads[1] == d[1]"),
+        (
+            "b := ( k := i32 1, k + 2 )",
+            "d := b:start.rhs.dyads, q := b:start.rhs.dyads[1], d[1] == q and q == d[1] and d[0] != q",
+        ),
+    ] {
+        cases.push((
+            format!(
+                "{head}, g := fn () -> bool ( {body} ), print «{{g()}}», g.compile(), print «{{g()}}»"
+            ),
+            "true\ntrue\n",
+        ));
+    }
+    assert_runs(&cases);
+}
+
+/// ›Reading a path runs nothing‹ [[R273]], ›A type's attributes are one relation node, its type:
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]. A `mut` name has no place to write before
+/// the run builds it: stand-in for #696.
+#[test]
+fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
+    let sum = "x := mut i32 2, b := x + 3";
+    let field = "pt := type ( a := pub mut i32 ? ), v := mut pt(1), b := v.a + 3";
+    let marks = "{c is mut} {c is pub} {b:start.rhs.lhs is mut} {b:start.rhs.lhs is pub}";
+    let hole = "x := i32 ?, c := x:start.rhs, d := mut x:start.rhs, e := pub x:start.rhs";
+    let hole_marks = "{c is mut} {c is pub} {d is mut} {d is pub} {e is mut} {e is pub} \
+                      {x:start.rhs is mut} {x:start.rhs is pub}";
+    let truth = "x := mut bool false, b := x and true";
+    let array = "a := mut array i32 [1, 2, 3], w := a";
+    let place = "p := i32 5, x := mut dyad ?, x = p:start, w := x";
+    let over = "c := w:start.rhs, d := w:start.rhs";
+    let one = "c == d and c == w:start.rhs and c.type == d.type";
+    assert_runs(&[
+        (
+            format!(
+                "{sum}, c := b:start.lhs, print «{{c == ?}} {{b:start.lhs == ?}} {{c != ?}} {{c}}»"
+            ),
+            "false false true 5\n",
+        ),
+        (
+            format!(
+                "{sum}, g := fn () -> bool ( c := b:start.lhs, c != ? and b:start.lhs != ? ), \
+                 print «{{g()}}», g.compile(), print «{{g()}}»"
+            ),
+            "true\ntrue\n",
+        ),
+        (
+            format!(
+                "{sum}, c := b:start.rhs.lhs, x = 7, print «{{c}} {{b:start.rhs.lhs}} {{c + 1}}»"
+            ),
+            "7 7 8\n",
+        ),
+        (
+            format!(
+                "{sum}, g := fn () -> i32 ( c := b:start.rhs.lhs, x = 7, c ), print «{{g()}}», \
+                 x = 2, g.compile(), print «{{g()}}»"
+            ),
+            "7\n7\n",
+        ),
+        (format!("{sum}, n := mut b:start.rhs.lhs, x = 7, print «{{n}} {{n + 1}}»"), "7 8\n"),
+        (
+            format!(
+                "{sum}, g := fn () -> i32 ( n := mut b:start.rhs.lhs, x = 7, n ), \
+                 print «{{g()}}», x = 2, g.compile(), print «{{g()}}»"
+            ),
+            "7\n7\n",
+        ),
+        (format!("{sum}, c := b:start.rhs.rhs, print «{{c}} {{c + 1}} {{c == ?}}»"), "3 4 false\n"),
+        (
+            format!(
+                "{sum}, c := b:start.rhs.lhs, d := c, \
+                 print «{{c.type}} {{c is mut}} {{d is mut}} {{b:start.rhs.lhs is mut}}»"
+            ),
+            "i32 false false true\n",
+        ),
+        (format!("{field}, c := b:start.rhs.lhs, print «{marks}»"), "false false true true\n"),
+        (
+            format!(
+                "{field}, g := fn () -> void ( c := b:start.rhs.lhs, print «{marks}» ), \
+                 g(), g.compile(), g()"
+            ),
+            "false false true true\nfalse false true true\n",
+        ),
+        (format!("{hole}, print «{hole_marks}»"), "false false true false false true false false\n"),
+        (
+            format!("g := fn () -> void ( {hole}, print «{hole_marks}» ), g(), g.compile(), g()"),
+            "false false true false false true false false\n\
+             false false true false false true false false\n",
+        ),
+        (
+            format!(
+                "{truth}, c := b:start.rhs.lhs, x = true, \
+                 print «{{c}} {{b:start.rhs.lhs}} {{c and true}}»"
+            ),
+            "true true true\n",
+        ),
+        (
+            format!(
+                "{truth}, g := fn () -> bool ( c := b:start.rhs.lhs, x = true, c ), \
+                 print «{{g()}}», x = false, g.compile(), print «{{g()}}»"
+            ),
+            "true\ntrue\n",
+        ),
+        (
+            format!(
+                "{array}, c := w:start.rhs, a[0] = 9, print «{{c[0]}} {{w:start.rhs[0]}} {{c.size}}»"
+            ),
+            "9 9 3\n",
+        ),
+        (
+            format!(
+                "g := fn () -> i32 ( {array}, c := w:start.rhs, a[0] = 9, c[0] + w:start.rhs[1] ), \
+                 print «{{g()}}», g.compile(), print «{{g()}}»"
+            ),
+            "11\n11\n",
+        ),
+        (format!("{place}, {over}, print «{{{one}}} {{c != d}}»"), "true false\n"),
+        (
+            format!(
+                "{place}, g := fn () -> bool ( {over}, {one} ), print «{{g()}}», g.compile(), \
+                 print «{{g()}}»"
+            ),
+            "true\ntrue\n",
+        ),
+    ]);
+    let written = format!("{sum}, c := b:start.rhs.lhs, c = 9, print «{{x}}»");
+    let compiled = format!(
+        "{sum}, g := fn () -> i32 ( c := b:start.rhs.lhs, c = 9, x ), g.compile(), print «{{g()}}»"
+    );
+    let moved = format!("{sum}, n := mut b:start.rhs.lhs, n = 6, print «{{n}} {{x}}»");
+    let moved_compiled = format!(
+        "{sum}, g := fn () -> i32 ( n := mut b:start.rhs.lhs, n = 6, x ), g.compile(), \
+         print «{{g()}}»"
+    );
+    let hole_written = format!("{hole}, c = 5");
+    assert_refused(&[
+        (hole_written.as_str(), "`c` is not `mut`"),
+        (written.as_str(), "1:55: error: `c` is not `mut`"),
+        (compiled.as_str(), "1:75: error: `c` is not `mut`"),
+        (moved.as_str(), "1:60: error: this is not an assignable place"),
+        (moved_compiled.as_str(), "1:80: error: this is not an assignable place"),
+    ]);
+}
+
+/// ›Reading a path runs nothing‹ [[R273]], ›Every type is minted by its contents through
+/// `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]].
+#[test]
+fn two_nodes_a_path_reached_are_equal_where_they_read_the_same() {
+    let sums = "x := i32 2, b := x + 3, e := x + 3";
+    let unnamed = "{b:start.rhs.rhs == e:start.rhs.rhs} {b:start.rhs.rhs == b:start.rhs.rhs} \
+                   {b:start.rhs.rhs != e:start.rhs.rhs} {b:start.rhs.rhs == 3}";
+    let named = "c := b:start.rhs.rhs, d := b:start.rhs.rhs, f := e:start.rhs.rhs";
+    let compared = "{c == d} {c == f} {c != f} {c == e:start.rhs.rhs} {c == 3}";
+    let bound = "n := b:start.rhs, m := n, k := m";
+    let reached = "{k:start.rhs == m:start.rhs} {m:start.rhs == b:start.rhs} \
+                   {m:start.rhs == e:start.rhs}";
+    let others = "h := x + 4, y := i64 2, j := y + 3, s := «ab», t := «ab»";
+    let differ = "{b:start.rhs.rhs == h:start.rhs.rhs} {b:start.rhs.rhs == j:start.rhs.rhs} \
+                  {s:start.rhs == t:start.rhs} {s:start.rhs == s:start.rhs}";
+    let mut cases = Vec::new();
+    for (line, once, both_tiers) in [
+        (
+            format!("print «{unnamed}»"),
+            "true true false true\n",
+            "true true false true\ntrue true false true\n",
+        ),
+        (
+            format!("{named}, print «{compared}»"),
+            "true true false true true\n",
+            "true true false true true\ntrue true false true true\n",
+        ),
+        (
+            format!("{bound}, print «{reached}»"),
+            "true true false\n",
+            "true true false\ntrue true false\n",
+        ),
+        (
+            format!("{others}, print «{differ}»"),
+            "false false false true\n",
+            "false false false true\nfalse false false true\n",
+        ),
+    ] {
+        cases.push((format!("{sums}, {line}"), once));
+        cases.push((
+            format!("{sums}, g := fn () -> void ( {line} ), g(), g.compile(), g()"),
+            both_tiers,
+        ));
+    }
+    assert_runs(&cases);
+}
+
 /// A `mut` name bound to a node a path reached stands for that node, read when the program runs:
 /// `n + 1` reads it each time, and nothing of the node is read before then (›Reading a path runs
 /// nothing‹ [[R273]]), on both tiers.
@@ -26559,12 +26794,13 @@ fn a_marked_node_reached_by_path_is_read_through_its_marks() {
 /// ›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]: a declaration's `rhs` is the right side as
 /// written, its attributes on it, so a parse asks a field line's `rhs` whether it is `static`,
 /// `mut` or `offset`, and `.type` sees through them. A name declared from such an `rhs`, or marked
-/// over it, is a copy and takes none of them (›A type's attributes are one relation node, its type:
-/// `x := mut i32 5`; the binding holds none‹ [[R381]]), but a name marked over a node reached by
-/// path still stands for that node, `.` reads the operands and lines of a marked `rhs` through its
-/// marks, by path, through a `dyad` place or parameter and through a view of it (›`.` reads a
-/// value's fields and its type with every mark seen through; `:` follows the graph one step at a
-/// time‹ [[R279]]), and a type a parse stamps keeps a field whose default is marked.
+/// over it, takes none of them (›A type's attributes are one relation node, its type:
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]) and still stands for a node a path reached,
+/// which on a `mut` one no `=` writes and no `.type` reads before the run builds its place:
+/// stand-in for #696. `.` reads the operands and lines of a marked `rhs` through its marks, by
+/// path, through a `dyad` place or parameter and through a view of it (›`.` reads a value's
+/// fields and its type with every mark seen through; `:` follows the graph one step at a time‹
+/// [[R279]]), and a type a parse stamps keeps a field whose default is marked.
 /// A read through a `dyad` name is parsed when it runs, so only the reads by path and of a name
 /// over a reached node compile.
 #[test]
@@ -26619,7 +26855,6 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
                 .into(),
             "false false true\n",
         ),
-        ("x := mut i32 5, n := mut x:start.rhs, n = 6, print «{n} {x}»".into(), "6 5\n"),
         (
             "x := pub i32 5, n := mut x:start.rhs, print «{n is pub} {n is mut}»".into(),
             "false true\n",
@@ -26654,7 +26889,22 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
             "8 3 4\n",
         ),
     ]);
-    assert_refused(&[("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`")]);
+    assert_refused(&[
+        ("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`"),
+        (
+            "x := mut i32 5, n := mut x:start.rhs, n = 6, print «{n} {x}»",
+            "1:44: error: this is not an assignable place",
+        ),
+        (
+            "x := mut i32 5, n := mut x:start.rhs, print «{n.type} {n + 1}»",
+            "1:53: error: which type this is is known only when the program runs, and this needs it now",
+        ),
+        (
+            "g := fn () -> void ( x := mut i32 5, n := mut x:start.rhs, print «{n.type} {n + 1}» ), \
+             g(), g.compile(), g()",
+            "1:74: error: which type this is is known only when the program runs, and this needs it now",
+        ),
+    ]);
 }
 
 /// A body of one line gives the function its value as a body of many does (›A scope's value is
