@@ -988,7 +988,7 @@ impl Carry for Cell {
         constructed.carry(out);
         bracket.carry(out);
         held.carry(out);
-        text.map(|t| (t.as_ptr() as *mut u8, (t.as_ptr() as *const [u8]).len())).carry(out);
+        text.carry(out);
         (start, len).carry(out);
         (path, target.0, target.1).carry(out);
         root.carry(out);
@@ -1001,9 +1001,7 @@ impl Carry for Cell {
         let dyad = DyadPtr::uncarry(inp);
         let (constructed, bracket) = (bool::uncarry(inp), bool::uncarry(inp));
         let held = Option::<usize>::uncarry(inp);
-        let text = Option::<(*mut u8, usize)>::uncarry(inp).and_then(|(at, len)| {
-            std::ptr::NonNull::new(std::ptr::slice_from_raw_parts_mut(at, len) as *mut str)
-        });
+        let text = Carry::uncarry(inp);
         let (start, len) = <(usize, usize)>::uncarry(inp);
         let (path, t0, t1) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
         let root = DyadPtr::uncarry(inp);

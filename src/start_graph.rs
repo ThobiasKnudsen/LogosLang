@@ -3,23 +3,24 @@
 
 //! The start graph the seed carries inside its binary: the store, the name index and the core a
 //! start builds, every address written as an offset and fixed up at load (›The seed carries its
-//! start graph inside its binary‹ [[R386]]). The writer builds the start twice, the second one
-//! frame deeper, and compares the two: a word that moved with its part is an address, a word both
-//! share is data, and anything else that differs is refused.
+//! start graph inside its binary‹ [[R386]]). Which words hold an address, the one walk from the
+//! start's roots finds; every arena byte it does not reach is written as zero.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::{offset_of, size_of, MaybeUninit};
+use std::ptr::NonNull;
 
 use crate::compile::{LowerFn, LowerTable};
 use crate::dyad::DyadPtr;
 use crate::identities::callable;
 use crate::parse::{Assoc, HeldLine, ParsingTape};
 use crate::regex_trie::RegexTrie;
+use crate::start_walk::{Entries, Reach, Walk};
 use crate::store::{Rebuilt, Sides, Store};
 use crate::Core;
 
 const MAGIC: &[u8; 8] = b"logos-sg";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// What the build script hashed this build from: its sources, the files it carries, its
 /// toolchain and its settings. A graph another build wrote is never read.
 const KEY: &str = env!("LOGOS_BUILD_KEY");
@@ -58,64 +59,124 @@ pub fn build() -> Start {
     (store, trie, core)
 }
 
-/// The graph this binary carries: two starts built from source, the second one frame deeper on
-/// the stack, so that an address into the stack either start keeps differs between the two and is
-/// refused.
+/// The graph this binary carries: a start built from source.
 pub fn write_built() -> Result<Vec<u8>, String> {
-    let [first, second] = built_twice(build);
-    write(&first, &second)
+    write(&build())
 }
 
-/// Two starts `build` makes, the second one frame deeper than the first.
-fn built_twice(build: impl Fn() -> Start) -> [Start; 2] {
-    let first = beneath(&build);
-    let second = beneath(|| beneath(&build));
-    [first, second]
-}
+/// The graph `start` leaves: what the walk from its roots reaches, each address it finds written
+/// as its target and its offset there.
+pub fn write(start: &Start) -> Result<Vec<u8>, String> {
+    let (store, _, core) = start;
+    let sides = store.sides()?;
+    let targets = Targets::of(store, &sides);
+    let whole = whole(start, &sides, &targets)?;
+    let reach = reach(start, &sides, &whole)?;
 
-/// `f` run in a frame of its own, kept live across the call so that no tail call drops it.
-#[inline(never)]
-fn beneath<T>(f: impl FnOnce() -> T) -> T {
-    let pad = [0u8; 256];
-    std::hint::black_box(&pad);
-    let out = f();
-    std::hint::black_box(&pad);
-    out
-}
-
-/// The graph two starts of this binary left, each built on its own: refused where they differ in
-/// anything but where their parts lie.
-pub fn write(first: &Start, second: &Start) -> Result<Vec<u8>, String> {
-    let sides = [first.0.sides()?, second.0.sides()?];
-    let places = [Places::of(&first.0, &sides[0]), Places::of(&second.0, &sides[1])];
-    let mut out = Out::new(&places[0]);
+    let mut out = Out::new(&targets);
     out.buf.extend_from_slice(MAGIC);
     out.u32(VERSION);
     out.bytes(KEY.as_bytes());
 
-    let mut arena = first.0.arena_bytes().to_vec();
-    let entries = &places[0].entries;
-    let sites = relocate("the arena", &mut arena, second.0.arena_bytes(), entries, &places)?;
+    let mut arena = store.arena_bytes().to_vec();
+    for (byte, &reached) in arena.iter_mut().zip(&reach.arena) {
+        if !reached {
+            *byte = 0;
+        }
+    }
+    let sites = targets.offsets(&mut arena, targets.arena, &reach.sites)?;
     out.bytes(&arena);
     sites.carry(&mut out);
-    let s = &sides[0];
+    let s = &sides;
     for count in [s.nodes, s.node_bytes, s.hung, s.tables.len(), s.tapes.len(), s.lines.len()] {
         out.usize(count);
     }
 
-    let parts = [sides_of(first, &sides[0], &places[0])?, sides_of(second, &sides[1], &places[1])?];
-    for ((name, a), (_, b)) in parts[0].iter().zip(&parts[1]) {
-        if a != b {
-            return Err(format!("two starts differ in {name}"));
-        }
-        out.buf.extend_from_slice(a);
-    }
+    #[cfg(test)]
+    let nodes: Vec<DyadPtr> = sides
+        .node_list
+        .iter()
+        .copied()
+        .filter(|&p| reach.arena[p as usize - targets.arena])
+        .collect();
+    #[cfg(not(test))]
+    let nodes = Vec::<DyadPtr>::new();
+    out.usize(nodes.len());
+    nodes.iter().for_each(|&p| out.ptr(p as usize));
+    tables(&mut out, &sides, &reach)?;
+    out.buf.extend_from_slice(&whole.buf);
 
-    let mut core = core_bytes(&first.2);
-    let sites = relocate("the core", &mut core, &core_bytes(&second.2), &[], &places)?;
-    out.bytes(&core);
+    let mut core_bytes = core_bytes(core);
+    let sites = targets.offsets(&mut core_bytes, core as *const Core as usize, &reach.sites)?;
+    out.bytes(&core_bytes);
     sites.carry(&mut out);
     Ok(out.buf)
+}
+
+/// The parts carried whole, each node they hold a root of the walk: the texts, the tapes, the
+/// held lines, the natives, the name index and the lowerings.
+fn whole<'a>(start: &Start, sides: &Sides, targets: &'a Targets) -> Result<Out<'a>, String> {
+    let mut out = Out::new(targets);
+    out.usize(sides.texts.len());
+    for &(text, node) in &sides.texts {
+        out.bytes(text);
+        node.carry(&mut out);
+    }
+    out.placed("the texts")?;
+    sides.tapes.iter().for_each(|tape| tape.carry(&mut out));
+    out.placed("the tapes")?;
+    sides.lines.iter().for_each(|line| line.carry(&mut out));
+    out.placed("the held lines")?;
+    sides.natives.to_vec().carry(&mut out);
+    out.placed("the natives")?;
+    start.1.carry(&mut out);
+    out.placed("the name index")?;
+    let mut lower: Vec<(DyadPtr, usize)> =
+        start.2.lower.iter().map(|(&id, &f)| (id, f as usize)).collect();
+    lower.sort_unstable_by_key(|&(id, _)| id as usize);
+    out.usize(lower.len());
+    for (id, entry) in lower {
+        id.carry(&mut out);
+        out.usize(entry.wrapping_sub(targets.anchor));
+    }
+    out.placed("the lowerings")?;
+    Ok(out)
+}
+
+/// What the walk reaches from the core and from every node and text the parts carried whole hold.
+fn reach(start: &Start, sides: &Sides, whole: &Out) -> Result<Reach, String> {
+    let mut walk = Walk::new(&start.0, &start.2, sides);
+    walk.core()?;
+    whole.nodes.iter().try_for_each(|&p| walk.root(p))?;
+    whole.spans.iter().try_for_each(|&(at, len)| walk.bytes(at, len))?;
+    walk.finish()
+}
+
+/// Each table: whether its keys and its values are addresses, as the walk read them off the
+/// types of the maps that hold it, then its entries in order. A table no map the walk reached
+/// holds is carried empty.
+fn tables(out: &mut Out, sides: &Sides, reach: &Reach) -> Result<(), String> {
+    for &table in &sides.tables {
+        let entries = reach.tables.get(&(table as *const HashMap<i64, i64> as usize)).copied();
+        let Entries { keys, values } = entries.unwrap_or_default();
+        (keys, values).carry(out);
+        let mut written = Vec::new();
+        for (&key, &value) in table.iter().filter(|_| entries.is_some()) {
+            let mut entry = Out::new(out.targets);
+            entry.word(key, keys);
+            entry.word(value, values);
+            if let Some(addr) = entry.unplaced {
+                return Err(format!(
+                    "a table holds an address no part of the start holds: {addr:#x}"
+                ));
+            }
+            written.push(entry.buf);
+        }
+        written.sort_unstable();
+        out.usize(written.len());
+        written.iter().for_each(|entry| out.buf.extend_from_slice(entry));
+    }
+    Ok(())
 }
 
 /// The start `image` holds, its addresses fixed up where this run put its parts; `None` where it
@@ -147,11 +208,12 @@ pub fn load(image: &[u8]) -> Option<Start> {
     #[cfg(not(test))]
     Vec::<DyadPtr>::uncarry(&mut inp);
     for table in &mut tables {
+        let (keys, values) = <(bool, bool)>::uncarry(&mut inp);
         let entries = inp.usize();
         table.reserve(entries);
         for _ in 0..entries {
-            let key = inp.word();
-            table.insert(key, inp.word());
+            let key = inp.word(keys);
+            table.insert(key, inp.word(values));
         }
     }
     let texts = Vec::<(Box<[u8]>, DyadPtr)>::uncarry(&mut inp);
@@ -233,197 +295,88 @@ fn core_bytes(core: &Core) -> Vec<u8> {
     bytes
 }
 
-/// The parts of a start besides its arena and its core, each written against `places`.
-fn sides_of(
-    start: &Start,
-    sides: &Sides,
-    places: &Places,
-) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
-    let mut parts = Vec::new();
-    let mut part = |name: &'static str, write: &mut dyn FnMut(&mut Out)| {
-        let mut out = Out::new(places);
-        write(&mut out);
-        match out.unplaced {
-            Some(addr) => {
-                Err(format!("{name} hold an address no part of the start holds: {addr:#x}"))
-            }
-            None => {
-                parts.push((name, out.buf));
-                Ok(())
-            }
-        }
-    };
-    #[cfg(test)]
-    part("the node list", &mut |out| sides.node_list.to_vec().carry(out))?;
-    #[cfg(not(test))]
-    part("the node list", &mut |out| Vec::<DyadPtr>::new().carry(out))?;
-    part("the tables", &mut |out| {
-        for table in &sides.tables {
-            let mut entries: Vec<(Vec<u8>, Vec<u8>)> = table
-                .iter()
-                .map(|(&key, &value)| {
-                    let mut k = Out::new(out.places);
-                    k.word(key);
-                    let mut v = Out::new(out.places);
-                    v.word(value);
-                    (k.buf, v.buf)
-                })
-                .collect();
-            entries.sort_unstable();
-            out.usize(entries.len());
-            for (key, value) in entries {
-                out.buf.extend_from_slice(&key);
-                out.buf.extend_from_slice(&value);
-            }
-        }
-    })?;
-    part("the texts", &mut |out| {
-        out.usize(sides.texts.len());
-        for &(text, node) in &sides.texts {
-            out.bytes(text);
-            node.carry(out);
-        }
-    })?;
-    part("the tapes", &mut |out| sides.tapes.iter().for_each(|tape| tape.carry(out)))?;
-    part("the held lines", &mut |out| sides.lines.iter().for_each(|line| line.carry(out)))?;
-    part("the natives", &mut |out| sides.natives.to_vec().carry(out))?;
-    part("the name index", &mut |out| start.1.carry(out))?;
-    part("the lowerings", &mut |out| {
-        let mut lower: Vec<(DyadPtr, usize)> =
-            start.2.lower.iter().map(|(&id, &f)| (id, f as usize)).collect();
-        lower.sort_unstable_by_key(|&(id, _)| id as usize);
-        out.usize(lower.len());
-        for (id, entry) in lower {
-            id.carry(out);
-            out.usize(entry.wrapping_sub(out.places.anchor));
-        }
-    })?;
-    Ok(parts)
-}
-
-/// Where one start's parts lie: what an address is read against.
-struct Places {
+/// Where one start's parts lie: what an address is written against.
+pub(crate) struct Targets {
     arena: usize,
     used: usize,
     anchor: usize,
     natives: HashSet<usize>,
-    /// The arena byte of each native's entry, in order: its callable leaf's first value word.
-    entries: Vec<usize>,
     /// Each object the store keeps outside its arena, by its address.
     objects: HashMap<usize, u32>,
 }
 
-impl Places {
-    fn of(store: &Store, sides: &Sides) -> Places {
+impl Targets {
+    fn of(store: &Store, sides: &Sides) -> Targets {
         let tables = sides.tables.iter().map(|&t| t as *const HashMap<i64, i64> as usize);
         let tapes = sides.tapes.iter().map(|&t| t as *const ParsingTape as usize);
         let lines = sides.lines.iter().map(|&l| l as *const HeldLine as usize);
         let objects =
             tables.chain(tapes).chain(lines).enumerate().map(|(i, a)| (a, OBJECT + i as u32));
-        let arena = store.arena_base() as usize;
-        // SAFETY: each is a callable leaf the store minted, in its arena.
-        let value_at = |leaf: DyadPtr| unsafe { crate::dyad::value(leaf) } as usize - arena;
-        let mut entries: Vec<usize> =
-            sides.natives.iter().map(|&leaf| value_at(leaf) + callable::ENTRY_OFF).collect();
-        entries.sort_unstable();
-        Places {
-            arena,
+        Targets {
+            arena: store.arena_base() as usize,
             used: store.arena_bytes().len(),
             anchor: anchor(),
-            // SAFETY: as above.
+            // SAFETY: each is a callable leaf the store minted.
             natives: sides
                 .natives
                 .iter()
                 .map(|&leaf| unsafe { callable::entry_of(leaf) })
                 .collect(),
-            entries,
             objects: objects.collect(),
         }
     }
 
-    /// The target `addr` lies in and its offset there, for an address that moves with its part.
-    fn moved(&self, addr: usize) -> Option<(u32, usize)> {
+    /// The target `addr` lies in and its offset there: a native's entry, which stays where the
+    /// binary put it, a byte of the arena or its end, or an object.
+    fn place(&self, addr: usize) -> Option<(u32, usize)> {
+        if self.natives.contains(&addr) {
+            return Some((NATIVE, addr.wrapping_sub(self.anchor)));
+        }
         if addr.wrapping_sub(self.arena) <= self.used {
             return Some((ARENA, addr - self.arena));
         }
         self.objects.get(&addr).map(|&target| (target, 0))
     }
 
-    /// As [`Self::moved`], and a native's entry, which stays where the binary put it.
-    fn place(&self, addr: usize) -> Option<(u32, usize)> {
-        if self.natives.contains(&addr) {
-            return Some((NATIVE, addr.wrapping_sub(self.anchor)));
-        }
-        self.moved(addr)
+    /// The sites among `sites` that lie in `part`, the bytes of the part at `base`, each
+    /// `(offset, target)`, its eight bytes in `part` rewritten as the offset into the target.
+    fn offsets(
+        &self,
+        part: &mut [u8],
+        base: usize,
+        sites: &BTreeSet<usize>,
+    ) -> Result<Vec<(u32, u32)>, String> {
+        sites
+            .range(base..base + part.len())
+            .map(|&site| {
+                let at = site - base;
+                let word = usize::from_ne_bytes(part[at..at + 8].try_into().expect("eight bytes"));
+                let (target, offset) = self.place(word).ok_or_else(|| {
+                    format!(
+                        "the word at {site:#x} holds {word:#x}, an address in no part of the start"
+                    )
+                })?;
+                part[at..at + 8].copy_from_slice(&offset.to_ne_bytes());
+                Ok((at as u32, target))
+            })
+            .collect()
     }
-}
-
-/// The sites in `a` that hold an address, each `(offset, target)`, its eight bytes in `a`
-/// rewritten as the offset into the target: a native's entry at its byte in `entries`, and any
-/// other address found by comparing `a` with `b`, the same part of another start, as a word that
-/// moved with its part. A word the two share is data, whatever its value; a byte that differs
-/// between them and lies in no site is refused: stand-in for #548.
-fn relocate(
-    part: &str,
-    a: &mut [u8],
-    b: &[u8],
-    entries: &[usize],
-    places: &[Places; 2],
-) -> Result<Vec<(u32, u32)>, String> {
-    if a.len() != b.len() {
-        return Err(format!(
-            "two starts differ in the size of {part}: {} and {}",
-            a.len(),
-            b.len()
-        ));
-    }
-    let word =
-        |bytes: &[u8], at: usize| usize::from_ne_bytes(bytes[at..at + 8].try_into().unwrap());
-    let mut sites = Vec::new();
-    let mut covered = vec![false; a.len()];
-    let mut entries = entries.iter().copied().peekable();
-    let mut at = 0;
-    while at + 8 <= a.len() {
-        let (x, y) = (word(a, at), word(b, at));
-        let site = if entries.next_if_eq(&at).is_some() {
-            (x == y).then(|| (NATIVE, x.wrapping_sub(places[0].anchor)))
-        } else if x != y {
-            match (places[0].moved(x), places[1].moved(y)) {
-                (Some(p), Some(q)) if p == q => Some(p),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let Some((target, offset)) = site else {
-            at += 1;
-            continue;
-        };
-        a[at..at + 8].copy_from_slice(&offset.to_ne_bytes());
-        covered[at..at + 8].fill(true);
-        sites.push((at as u32, target));
-        at += 8;
-    }
-    if let Some(entry) = entries.next() {
-        return Err(format!("{part} holds an address over the native entry at byte {entry:#x}"));
-    }
-    if let Some(i) = (0..b.len()).find(|&i| !covered[i] && a[i] != b[i]) {
-        return Err(format!("two starts differ in {part} at byte {i:#x}, where no address lies"));
-    }
-    Ok(sites)
 }
 
 /// A part of a start written out, each address as its target and its offset there.
 pub(crate) struct Out<'a> {
     buf: Vec<u8>,
-    places: &'a Places,
+    targets: &'a Targets,
+    /// Each node the part holds, and each run of bytes it points into: where the walk starts.
+    nodes: Vec<DyadPtr>,
+    spans: Vec<(usize, usize)>,
     /// The first address that lies in no part of the start.
     unplaced: Option<usize>,
 }
 
 impl<'a> Out<'a> {
-    fn new(places: &'a Places) -> Self {
-        Out { buf: Vec::new(), places, unplaced: None }
+    fn new(targets: &'a Targets) -> Self {
+        Out { buf: Vec::new(), targets, nodes: Vec::new(), spans: Vec::new(), unplaced: None }
     }
 
     pub(crate) fn u8(&mut self, v: u8) {
@@ -443,13 +396,12 @@ impl<'a> Out<'a> {
         self.buf.extend_from_slice(bytes);
     }
 
-    pub(crate) fn ptr<T: ?Sized>(&mut self, p: *const T) {
-        let addr = p as *const u8 as usize;
+    fn ptr(&mut self, addr: usize) {
         if addr == 0 {
             self.u32(NULL);
             return;
         }
-        let Some((target, offset)) = self.places.place(addr) else {
+        let Some((target, offset)) = self.targets.place(addr) else {
             self.unplaced.get_or_insert(addr);
             self.u32(NULL);
             return;
@@ -458,19 +410,22 @@ impl<'a> Out<'a> {
         self.usize(offset);
     }
 
-    /// A word that is an address or a number: one that lies in a part of the start is written as
-    /// an address, any other as itself.
-    pub(crate) fn word(&mut self, w: i64) {
-        match self.places.place(w as usize).filter(|_| w != 0) {
-            Some((target, offset)) => {
-                self.u8(1);
-                self.u32(target);
-                self.usize(offset);
+    /// Refused, naming `part`, once an address written so far lay in no part of the start.
+    fn placed(&self, part: &str) -> Result<(), String> {
+        match self.unplaced {
+            Some(addr) => {
+                Err(format!("{part} hold an address no part of the start holds: {addr:#x}"))
             }
-            None => {
-                self.u8(0);
-                self.usize(w as usize);
-            }
+            None => Ok(()),
+        }
+    }
+
+    /// A word of a table: an address where its map's type says so, else a number.
+    fn word(&mut self, w: i64, address: bool) {
+        if address {
+            self.ptr(w as usize);
+        } else {
+            self.usize(w as usize);
         }
     }
 }
@@ -506,20 +461,20 @@ impl<'a> In<'a> {
         self.take(n)
     }
 
-    pub(crate) fn ptr<T>(&mut self) -> *mut T {
+    fn ptr(&mut self) -> usize {
         let target = self.u32();
         if target == NULL {
-            return std::ptr::null_mut();
+            return 0;
         }
-        self.bases[target as usize].wrapping_add(self.usize()) as *mut T
+        self.bases[target as usize].wrapping_add(self.usize())
     }
 
-    pub(crate) fn word(&mut self) -> i64 {
-        if self.u8() == 0 {
-            return self.usize() as i64;
+    fn word(&mut self, address: bool) -> i64 {
+        if address {
+            self.ptr() as i64
+        } else {
+            self.usize() as i64
         }
-        let target = self.u32();
-        self.bases[target as usize].wrapping_add(self.usize()) as i64
     }
 }
 
@@ -529,13 +484,32 @@ pub(crate) trait Carry: Sized {
     fn uncarry(inp: &mut In) -> Self;
 }
 
-impl<T> Carry for *mut T {
+impl Carry for DyadPtr {
     fn carry(&self, out: &mut Out) {
-        out.ptr(*self);
+        if !self.is_null() {
+            out.nodes.push(*self);
+        }
+        out.ptr(*self as usize);
     }
 
     fn uncarry(inp: &mut In) -> Self {
-        inp.ptr()
+        inp.ptr() as DyadPtr
+    }
+}
+
+/// Text the arena holds, by where it starts and its length.
+impl Carry for NonNull<str> {
+    fn carry(&self, out: &mut Out) {
+        let (at, len) = (self.as_ptr() as *const u8 as usize, (self.as_ptr() as *const [u8]).len());
+        out.spans.push((at, len));
+        out.ptr(at);
+        out.usize(len);
+    }
+
+    fn uncarry(inp: &mut In) -> Self {
+        let at = inp.ptr() as *mut u8;
+        let text = std::ptr::slice_from_raw_parts_mut(at, inp.usize()) as *mut str;
+        NonNull::new(text).expect("a start graph's text lies in its arena")
     }
 }
 
@@ -729,6 +703,19 @@ mod tests {
         shown.expect("its value shows")
     }
 
+    /// A start built from source that has then read `source` as a file the start reads.
+    fn reading(source: String) -> Start {
+        let (mut store, mut trie, mut core) = build();
+        crate::identities::carried::read_text_after_start(
+            &mut store,
+            &mut trie,
+            &mut core,
+            source.leak(),
+        )
+        .expect("the text reads");
+        (store, trie, core)
+    }
+
     const PROGRAMS: [&str; 4] = [
         "1 + 1",
         "a := i32 7, f := fn (n := i32 ?) -> i32 ( n * a ), f.compile(), f(6)",
@@ -738,30 +725,23 @@ mod tests {
         "point := type ( x := pub i32 ?, y := pub i32 ? ), p := point(3, 4), p.x * p.y",
     ];
 
-    /// Two starts, the second one frame deeper, each built from source and then given one `u64`
-    /// node for each of the words `words` gives where that start is built.
-    fn holding(words: impl Fn() -> Vec<u64>) -> [Start; 2] {
-        built_twice(|| {
-            let mut start = build();
-            let u64_ty = start.2.numtypes[crate::identities::numtype::NumType::U64 as usize];
-            for word in words() {
-                start.0.alloc_blob(u64_ty, &word.to_ne_bytes());
-            }
-            start
-        })
-    }
-
     #[test]
     fn a_start_from_the_carried_graph_is_the_start_built_from_source() {
-        let image = write_built().expect("two starts write one graph");
+        let image = write_built().expect("a start writes its graph");
         let loaded = load(&image).expect("this build reads the graph it wrote");
-        let again = write(&loaded, &build()).expect("a carried start writes its graph");
+        let again = write(&loaded).expect("a carried start writes its graph");
         assert!(again == image, "the carried start writes the graph it was read from");
     }
 
     #[test]
+    fn two_starts_write_one_graph() {
+        let first = write_built().expect("a start writes its graph");
+        assert!(write_built().expect("a start writes its graph") == first);
+    }
+
+    #[test]
     fn a_program_runs_alike_over_the_carried_graph_and_the_built_one() {
-        let image = write_built().expect("two starts write one graph");
+        let image = write_built().expect("a start writes its graph");
         for program in PROGRAMS {
             let built = shown(&mut build(), program);
             // Two carried starts at once, each fixed up to its own arena.
@@ -774,47 +754,55 @@ mod tests {
 
     #[test]
     fn a_graph_another_build_wrote_is_not_read() {
-        let mut image = write_built().expect("two starts write one graph");
+        let mut image = write_built().expect("a start writes its graph");
         let key = MAGIC.len() + 4 + 8;
         image[key] ^= 1;
         assert!(load(&image).is_none());
         assert!(load(&[]).is_none());
     }
 
-    /// Texts between zero bytes, an address into the binary and one into the heap: each is data
-    /// where both starts hold it, whatever the memory map.
+    /// Texts between zero bytes, an address into the binary, one into the heap and one into the
+    /// arena, each a `u64` and a key and a value of a `u64 -> u64` map: each is a number, as its
+    /// holder's type says, whatever the memory map.
     #[test]
-    fn a_word_both_starts_share_is_carried_as_it_is_whatever_its_value() {
+    fn a_number_or_a_text_is_carried_as_it_is_whatever_its_value() {
         static IN_THE_BINARY: u8 = 0;
         let on_the_heap = Box::new(0u8);
-        let words = vec![
+        let in_the_arena = build().0.arena_base() as u64 + 8;
+        let words = [
             u64::from_le_bytes(*b"\0below\0\0"),
             u64::from_le_bytes(*b"\0\0left\0\0"),
             &IN_THE_BINARY as *const u8 as u64,
             &*on_the_heap as *const u8 as u64,
+            in_the_arena,
         ];
-        let [first, second] = holding(|| words.clone());
-        let image = write(&first, &second).expect("data is carried as it is");
-        let loaded = load(&image).expect("this build reads the graph it wrote");
-        let base = first.0.arena_base() as usize;
-        let planted = first.0.iter().skip(first.0.len() - words.len());
-        for (node, word) in planted.zip(&words) {
-            let at = node as usize - base + size_of::<crate::dyad::Dyad>();
-            assert_eq!(loaded.0.arena_bytes()[at..at + 8], word.to_ne_bytes(), "{word:#x}");
+        let mut source = String::from("m := pub mut hashmap u64 -> u64");
+        for (i, word) in words.iter().enumerate() {
+            source += &format!(", w{i} := pub u64 {word}, m[u64 {word}] = u64 {word}");
+        }
+        let start = reading(source);
+        let image = write(&start).expect("a number is carried as it is");
+        let mut loaded = load(&image).expect("this build reads the graph it wrote");
+        for (i, word) in words.iter().enumerate() {
+            assert_eq!(shown(&mut loaded, &format!("w{i}")), word.to_string());
+            assert_eq!(shown(&mut loaded, &format!("m[u64 {word}]")), word.to_string());
         }
     }
 
     #[test]
-    fn a_start_holding_an_address_of_the_stack_is_refused() {
-        let [first, second] = holding(|| vec![crate::stack::here() as u64]);
-        let refused = write(&first, &second).expect_err("an address of the stack is refused");
-        assert!(refused.contains("where no address lies"), "{refused}");
+    fn a_word_its_holder_types_as_an_address_of_no_part_of_the_start_is_refused() {
+        let mut start = build();
+        let last = start.2.carried.len() - 1;
+        start.2.carried[last] = crate::stack::here() as DyadPtr;
+        let refused = write(&start).expect_err("an address of the stack is refused");
+        assert!(refused.contains("an address in no part of the start"), "{refused}");
     }
 
     #[test]
-    fn a_start_a_program_ran_in_is_refused() {
+    fn a_start_holding_compiled_code_is_refused() {
         let mut ran = build();
-        shown(&mut ran, "x := i32 1, x + 1");
-        assert!(write(&ran, &build()).is_err());
+        shown(&mut ran, "f := fn (n := i32 ?) -> i32 ( n + 1 ), f.compile(), f(1)");
+        let refused = write(&ran).expect_err("compiled code is refused");
+        assert!(refused.contains("compiled code"), "{refused}");
     }
 }

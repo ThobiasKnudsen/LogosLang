@@ -35,8 +35,8 @@ pub struct HashmapIds {
     pub entries: DyadPtr,
     pub entries_leaf: DyadPtr,
     /// The eight bytes of the empty map and of the unknown one, which a value copies out.
-    empty_bytes: *mut u8,
-    unknown_bytes: *mut u8,
+    pub(crate) empty_bytes: *mut u8,
+    pub(crate) unknown_bytes: *mut u8,
 }
 
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
@@ -240,7 +240,7 @@ unsafe fn mint(
 ///
 /// # Safety
 /// `t` must be null or a dyad from the store.
-unsafe fn params_of(types: &Core, t: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
+pub(crate) unsafe fn params_of(types: &Core, t: DyadPtr) -> Option<(DyadPtr, DyadPtr)> {
     (meta::is_record_type(t) && meta::mint_of(t) == types.hashmap.hashmap)
         .then(|| (meta::minted_argument_of(t, 0), meta::minted_argument_of(t, 1)))
 }
