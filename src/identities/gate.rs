@@ -955,7 +955,9 @@ pub(crate) unsafe fn add_to_name(
         return Ok(());
     }
     let word = Binding::gated(binding);
-    if hole::is_hole(types.unknown, word) {
+    // A hole a path reached is every name's bound to it, so such a name marks a node of its own.
+    let own_hole = Binding::read(binding).bound == super::binding::Bound::Nothing;
+    if own_hole && hole::is_hole(types.unknown, word) {
         hole::set_type(word, gated(store, types, gates, hole::gated_type_in(word))?);
     } else if Binding::read(binding).is_storage() {
         Binding::set_dyad(binding, gated(store, types, gates, word)?);
