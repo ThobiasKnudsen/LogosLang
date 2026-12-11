@@ -389,24 +389,31 @@ pub(crate) unsafe fn of_value(types: &Core, node: DyadPtr) -> Option<Gates> {
 /// # Safety
 /// `node` must be null or a reduced dyad from the store.
 pub(crate) unsafe fn marked_type(types: &Core, node: DyadPtr) -> DyadPtr {
-    use super::{numtype, pointer, this};
-    let mut bound = false;
     if !node.is_null() && dyad::ty(node) == types.binding_ {
         let word = word_of_name(types, node);
         if is_node(word) || Binding::read(node).is_storage() {
             return word;
         }
-        bound = Binding::read(node).bound != super::binding::Bound::Nothing;
+        if Binding::read(node).bound != super::binding::Bound::Nothing {
+            // A name bound to another node has the marks its own declaration wrote.
+            return under(read_marked_type(types, crate::binding::through(types, node)));
+        }
     }
-    let node = crate::binding::through(types, node);
+    read_marked_type(types, crate::binding::through(types, node))
+}
+
+/// [`marked_type`] of the node a name reads.
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+unsafe fn read_marked_type(types: &Core, node: DyadPtr) -> DyadPtr {
+    use super::{numtype, pointer, this};
     if node.is_null() {
         return node;
     }
     let ty = dyad::ty(node);
     if ty == types.binding_ {
-        // A name bound to another name's node has the marks its own declaration wrote.
-        let word = word_of_name(types, node);
-        return if bound { under(word) } else { word };
+        return word_of_name(types, node);
     }
     if ty == types.field_ {
         return word_of_name(types, super::instance::field_parts(node).1);

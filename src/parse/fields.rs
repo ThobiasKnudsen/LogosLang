@@ -37,6 +37,15 @@ enum Receiver {
     Nothing,
 }
 
+/// A side of `==` that stands for a node.
+#[derive(Clone, Copy)]
+pub(super) enum NodeSide {
+    /// The node itself, put in a `dyad` once every side is known to stand for one.
+    Bare(DyadPtr),
+    /// Already a node in a `dyad`, as a `dyad` place's held node is read.
+    Viewed(DyadPtr),
+}
+
 /// Whether what `p` gives is read whole, a scalar, a pointer, or bytes a record or a run-time
 /// rational keeps: an address of it can be handed out.
 ///
@@ -920,13 +929,10 @@ impl<'a> Parser<'a> {
         crate::identities::dyad_place::reads_as(self.types, lhs, node).then_some(node)
     }
 
-    /// The node `.` and `:` read `lhs` as, read off `left`: the node it stands as
-    /// ([`Self::stands_as_node`]) where it is an operator, a declaration or a block, whose fields
-    /// `.` reads (›Reading a path runs nothing‹ [[R273]]). A name, literal or place is read as its
-    /// value, the binding seen through (›Three readers: `.` the value with its marks seen through,
-    /// `:` one field the thing stores, `::` one field of the name's binding‹ [[R283]]), and so is
-    /// a name whose node is read only when the program runs
-    /// ([`crate::identities::dyad_place::node_read_at_run`]).
+    /// The node `.` and `:` read `lhs` as, where it is an operator, a declaration or a block: a
+    /// name, literal or place is read as its value (›Three readers: `.` the value with its marks
+    /// seen through, `:` one field the thing stores, `::` one field of the name's binding‹
+    /// [[R283]]).
     ///
     /// # Safety
     /// `lhs` must be a dyad from the store.
@@ -941,9 +947,7 @@ impl<'a> Parser<'a> {
 
     /// The node `cell` stands for as a node, every mark seen through (›`.` reads a value's fields
     /// and its type with every mark seen through; `:` follows the graph one step at a time‹
-    /// [[R279]]): one a path reached ([`Cell::reached`]), or the one a name was bound to by its
-    /// `:=` ([`crate::identities::dyad_place::node_stood_for`]), the pass having run the cell or
-    /// not ([`Cell::ran`]).
+    /// [[R279]]).
     pub(super) fn node_of_cell(&self, cell: &Cell) -> Option<DyadPtr> {
         use crate::identities::dyad_place::node_stood_for;
         if !cell.reached.is_null() {
@@ -960,13 +964,9 @@ impl<'a> Parser<'a> {
         unsafe { node_stood_for(self.types, read) }
     }
 
-    /// What `==` and `!=` compare the side `cell`, read as `read`, by where it stands for a node,
-    /// whichever form it came in: the node a path reached or a name was bound to
-    /// ([`Self::node_of_cell`]), whatever its kind, or the one an `@dyad` address the parse knows
-    /// points at ([`Self::known_node`]), in a `dyad` ([`Self::node_view`]); or `read` itself where
-    /// it already is a node in a `dyad`, as a `dyad` place's held node is read. `None` for any
-    /// other side.
-    pub(super) fn node_side(&mut self, cell: &Cell, read: DyadPtr) -> Option<DyadPtr> {
+    /// The node the side `cell`, read as `read`, stands for, in whichever form it came, for `==`
+    /// and `!=`; `None` where it stands for none.
+    pub(super) fn node_side(&mut self, cell: &Cell, read: DyadPtr) -> Option<NodeSide> {
         use crate::identities::read::{read_kind, Read};
         let types = self.types;
         // SAFETY: a node a cell stands for is a node from the store, `read` a reduced dyad from
@@ -975,10 +975,10 @@ impl<'a> Parser<'a> {
             self.node_of_cell(cell).or_else(|| self.known_node(read, cell.binding(types)))
         };
         if let Some(node) = node {
-            return Some(self.node_view(node));
+            return Some(NodeSide::Bare(node));
         }
         // SAFETY: as above.
-        (unsafe { read_kind(types, read) } == Read::Address).then_some(read)
+        (unsafe { read_kind(types, read) } == Read::Address).then_some(NodeSide::Viewed(read))
     }
 
     /// # Safety

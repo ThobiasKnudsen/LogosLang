@@ -25917,11 +25917,8 @@ fn a_node_reached_by_path_is_the_node_itself() {
     assert_runs(&cases);
 }
 
-/// One node is equal to itself under `==` and `!=` whichever form gives it: an element after a
-/// name, given by its address, the line `.dyads[k]` reaches, and a name bound to either; a `dyad`
-/// holds a copy of a `:=` line, another node (›`a[k]` is an application, exactly as `a(k)`‹
-/// [[R227]], ›Reading a path runs nothing‹ [[R273]]). On both tiers, but for the `dyad` rows,
-/// since compiled code reads no `dyad` name.
+/// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]], ›Reading a path runs nothing‹
+/// [[R273]]. The `dyad` rows run interpreted only, since compiled code reads no `dyad` name.
 #[test]
 fn one_node_is_equal_to_itself_whichever_form_gives_it() {
     let block = "b := ( k := i32 1, k + 2 ), d := b:start.rhs.dyads";
@@ -25980,17 +25977,14 @@ fn one_node_is_equal_to_itself_whichever_form_gives_it() {
     assert_runs(&cases);
 }
 
-/// A name bound to a node a path reached stands for that node, whatever its kind, a name or a
-/// literal as much as an operator: `c == ?` asks the node, as `b:start.lhs == ?` does, and `c`
-/// reads the name the node is when the line runs, as the path written in its place does
-/// (›Reading a path runs nothing‹ [[R273]]), on both tiers, a `mut` name too. Its marks are the
-/// ones its own declaration wrote, so `c` over a `mut` name is not written (›A type's attributes
-/// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]), and a
-/// `mut` `n` over it writes no `x`: `n = 6` is refused until the run builds `n`'s place,
-/// stand-in for #696.
+/// ›Reading a path runs nothing‹ [[R273]], ›A type's attributes are one relation node, its type:
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]. A `mut` name has no place to write before
+/// the run builds it: stand-in for #696.
 #[test]
 fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
     let sum = "x := mut i32 2, b := x + 3";
+    let field = "pt := type ( a := pub mut i32 ? ), v := mut pt(1), b := v.a + 3";
+    let marks = "{c is mut} {c is pub} {b:start.rhs.lhs is mut} {b:start.rhs.lhs is pub}";
     assert_runs(&[
         (
             format!(
@@ -26034,6 +26028,14 @@ fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
             ),
             "i32 false false true\n",
         ),
+        (format!("{field}, c := b:start.rhs.lhs, print «{marks}»"), "false false true true\n"),
+        (
+            format!(
+                "{field}, g := fn () -> void ( c := b:start.rhs.lhs, print «{marks}» ), \
+                 g(), g.compile(), g()"
+            ),
+            "false false true true\nfalse false true true\n",
+        ),
     ]);
     let written = format!("{sum}, c := b:start.rhs.lhs, c = 9, print «{{x}}»");
     let compiled = format!(
@@ -26052,10 +26054,8 @@ fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
     ]);
 }
 
-/// Two nodes a path reached are equal under `==` only where they are one node, a literal as much
-/// as an operator: the `3`s of two lines are two nodes, and a name bound to one stands for it,
-/// written or reached by a path, while `== 3` compares the value, a `3` written there being no
-/// node a path reached (›Reading a path runs nothing‹ [[R273]]), on both tiers.
+/// ›Reading a path runs nothing‹ [[R273]]: a `3` written beside `==` is no node a path reached,
+/// so `== 3` compares the value.
 #[test]
 fn two_nodes_a_path_reached_are_equal_only_where_they_are_one_node() {
     let sums = "x := i32 2, b := x + 3, e := x + 3";
@@ -26675,11 +26675,11 @@ fn a_marked_node_reached_by_path_is_read_through_its_marks() {
 /// `mut` or `offset`, and `.type` sees through them. A name declared from such an `rhs`, or marked
 /// over it, takes none of them (›A type's attributes are one relation node, its type:
 /// `x := mut i32 5`; the binding holds none‹ [[R381]]) and still stands for a node a path reached,
-/// which no `=` on a `mut` one writes before the run builds its place: stand-in for #696. `.`
-/// reads the operands and lines of a marked `rhs` through its marks, by path, through a `dyad`
-/// place or parameter and through a view of it (›`.` reads a value's fields and its type with
-/// every mark seen through; `:` follows the graph one step at a time‹ [[R279]]), and a type a
-/// parse stamps keeps a field whose default is marked.
+/// which on a `mut` one no `=` writes and no `.type` reads before the run builds its place:
+/// stand-in for #696. `.` reads the operands and lines of a marked `rhs` through its marks, by
+/// path, through a `dyad` place or parameter and through a view of it (›`.` reads a value's
+/// fields and its type with every mark seen through; `:` follows the graph one step at a time‹
+/// [[R279]]), and a type a parse stamps keeps a field whose default is marked.
 /// A read through a `dyad` name is parsed when it runs, so only the reads by path and of a name
 /// over a reached node compile.
 #[test]
@@ -26773,6 +26773,10 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
         (
             "x := mut i32 5, n := mut x:start.rhs, n = 6, print «{n} {x}»",
             "1:44: error: this is not an assignable place",
+        ),
+        (
+            "x := mut i32 5, n := mut x:start.rhs, print «{n.type} {n + 1}»",
+            "1:53: error: which type this is is known only when the program runs, and this needs it now",
         ),
     ]);
 }

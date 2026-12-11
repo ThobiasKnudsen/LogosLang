@@ -637,10 +637,15 @@ impl<'a> Parser<'a> {
         // `==` and `!=` between sides that each stand for a node compare the nodes, so reading
         // them runs nothing (›Reading a path runs nothing‹ [[R273]]).
         if taker == Taker::Equality {
-            let nodes: Option<Vec<DyadPtr>> =
+            let nodes: Option<Vec<fields::NodeSide>> =
                 cells.iter().zip(read).map(|(cell, read)| self.node_side(cell, read)).collect();
             if let Some(nodes) = nodes {
-                read.copy_from_slice(&nodes);
+                for (side, node) in read.iter_mut().zip(nodes) {
+                    *side = match node {
+                        fields::NodeSide::Bare(node) => self.node_view(node),
+                        fields::NodeSide::Viewed(view) => view,
+                    };
+                }
                 return Ok(Some(read));
             }
         }
