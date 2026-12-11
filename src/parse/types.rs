@@ -1796,16 +1796,21 @@ impl<'a> Parser<'a> {
     /// by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
     /// identity‹ [[R383]]). The cursor stays.
     fn name_given(&mut self, formers: &[DyadPtr]) -> OwnName {
+        self.name_given_to(formers, self.cx.pos)
+    }
+
+    /// As [`Self::name_given`], over the right side up to `end` in the text read now.
+    fn name_given_to(&mut self, formers: &[DyadPtr], end: usize) -> OwnName {
         let Some((binding, at)) = self.cx.scopes.filling() else { return OwnName::NONE };
         let cursor = self.cx.pos;
         let mut named = Vec::new();
         let mut pos = at;
         while let Some(gap) =
-            self.cx.source.get(pos..cursor).and_then(|t| t.find(|c: char| !c.is_whitespace()))
+            self.cx.source.get(pos..end).and_then(|t| t.find(|c: char| !c.is_whitespace()))
         {
             pos += gap;
             match self.token_at(pos, false) {
-                Ok(r) if r.matched > 0 && pos + r.matched <= cursor => {
+                Ok(r) if r.matched > 0 && pos + r.matched <= end => {
                     named.push(self.stands_for(r.binding, r.identity));
                     pos += r.matched;
                 }
@@ -1877,6 +1882,28 @@ impl<'a> Parser<'a> {
         };
         type_mint::keep(self.rt.store, types, place, named).map_err(ParseError::Run)?;
         Ok(named)
+    }
+
+    /// What the line `line`, the node a Logos parse builds in the cell `cell`, gives where its
+    /// contents are the mint `found`, as [`Self::named_type`] gives it to the seed's own `type`:
+    /// the name that holds the line is the declaration whose right side up to the cell, after its
+    /// gate words, is the cell's word alone. A line kept as the mint itself stays the mint, and
+    /// the name gets a dyad of its own.
+    ///
+    /// # Safety
+    /// `found` must be a type node carrying a record, and `line` a dyad from the store.
+    pub(super) unsafe fn named_line_type(
+        &mut self,
+        found: DyadPtr,
+        line: DyadPtr,
+        cell: Cell,
+    ) -> Result<DyadPtr, ParseError> {
+        let Some((start, end)) = cell.span_in(self.cx.source) else { return Ok(found) };
+        let Ok(word) = self.token_at(start, false) else { return Ok(found) };
+        let former = self.stands_for(word.binding, word.identity);
+        let own_name = self.name_given_to(&[former], end);
+        let node = if line == found { std::ptr::null_mut() } else { line };
+        self.named_type(own_name, found, node)
     }
 
     /// The contents of the `type ( … )` body just built, as its key in `type_mint` after the

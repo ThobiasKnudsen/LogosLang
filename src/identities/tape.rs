@@ -1452,6 +1452,20 @@ pub(crate) unsafe fn named_line(
     None
 }
 
+/// The cell a read `tape[k]` names, as the tape holds it now; `None` for any other node.
+///
+/// # Safety
+/// `read` must be a reduced dyad from the store.
+pub(crate) unsafe fn slot_cell_of(
+    rt: &mut Runtime,
+    read: DyadPtr,
+) -> Option<Result<Cell, RunError>> {
+    if dyad::ty(read) != rt.types().tape.slot {
+        return None;
+    }
+    Some(read_cell(rt, dyad::value(read) as *const DyadPtr))
+}
+
 /// Placed, a read of a cell or line is that line itself, kept as graph for the placed node to run;
 /// inside the right side, a line a check narrowed lands in the type it was checked against.
 ///

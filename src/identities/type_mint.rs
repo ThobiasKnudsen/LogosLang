@@ -52,21 +52,37 @@ impl Members {
 /// read as the seed reads a body it builds; stand-in for #668.
 pub(crate) const CONTENTS_KEY: &str = "contents_key";
 
-/// `contents_key`'s node, `[at, body, op, output_type]`: `at` a `u64`, `body` a read of the tape
-/// node the body is. Returns `(identity, leaf)`.
-pub(super) fn register(cx: &mut super::Cx, cs: &super::callable::Callables) -> (DyadPtr, DyadPtr) {
-    let record = meta::operand_record(
-        cx,
-        meta::TUPLE_TAG,
-        meta::prec::INERT,
-        crate::parse::Assoc::Left,
-        &["at", "body", "op", "output_type"],
-        &["at", "body"],
-    );
-    let id = cx.store.alloc_head(cx.type_, record);
-    let leaf =
-        super::callable::mint_native(cx.store, cs.callable, run_contents_key, cs.seed_native);
-    (id, leaf)
+/// The member `type_mint.named(found, line)`, which the seed answers itself: what the line a Logos
+/// parse builds at `line`, a read of its tape's cell, gives where its contents are the mint
+/// `found`: for the name the line is declared into, the name's own dyad over `found`'s record, and
+/// `found` itself where no name holds the line, as the seed's own `type` gives it; stand-in for
+/// #902.
+pub(crate) const NAMED: &str = "named";
+
+/// The nodes of the members the seed answers, each `(identity, leaf)`: `contents_key`'s, `[at,
+/// body, op, output_type]`, `at` a `u64` and `body` a read of the tape node the body is; and
+/// `named`'s, `[found, line, op, output_type]`, `found` a type and `line` a read of a tape's cell.
+pub(super) fn register(
+    cx: &mut super::Cx,
+    cs: &super::callable::Callables,
+) -> [(DyadPtr, DyadPtr); 2] {
+    let mut member = |operands: [&str; 2], run: crate::run::RunFn| {
+        let record = meta::operand_record(
+            cx,
+            meta::TUPLE_TAG,
+            meta::prec::INERT,
+            crate::parse::Assoc::Left,
+            &[operands[0], operands[1], "op", "output_type"],
+            &operands,
+        );
+        let id = cx.store.alloc_head(cx.type_, record);
+        let leaf = super::callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
+        (id, leaf)
+    };
+    let nodes = [member(["at", "body"], run_contents_key), member(["found", "line"], run_named)];
+    // It reads the cell its `tape[k]` names, which a placed operand no longer names.
+    cx.placings.insert(nodes[1].0, super::place::run_now);
+    nodes
 }
 
 fn run_contents_key(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
@@ -78,6 +94,18 @@ fn run_contents_key(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let read = *operands.add(1);
         let body = super::tape::named_line(rt, read).expect("a read of a tape node names one")?;
         rt.contents_key(at, body).map(|place| place as i64)
+    }
+}
+
+fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: the parser builds the node over a type and a read of a tape's cell.
+    unsafe {
+        let operands = dyad::value(node) as *const DyadPtr;
+        let found = rt.run(*operands)? as DyadPtr;
+        let read = *operands.add(1);
+        let line = super::tape::named_line(rt, read).expect("a read of a tape's cell names one")?;
+        let cell = super::tape::slot_cell_of(rt, read).expect("a read of a tape's cell")?;
+        rt.named(found, line, cell).map(|named| named as i64)
     }
 }
 
