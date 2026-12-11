@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 
 use regex_automata::meta::{self, Regex};
 use regex_automata::util::syntax;
@@ -49,24 +50,18 @@ fn walked(bindings: &[DyadPtr]) {
 }
 
 /// A set of bytes, one bit each.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Bytes([u64; 4]);
+#[derive(Clone, Copy)]
+struct Bytes([u64; 4]);
 
 impl Bytes {
-    pub const ALL: Bytes = Bytes([u64::MAX; 4]);
+    const ALL: Bytes = Bytes([u64::MAX; 4]);
     const NONE: Bytes = Bytes([0; 4]);
 
-    pub fn of(b: u8) -> Bytes {
-        let mut set = Bytes::NONE;
-        set.insert(b);
-        set
-    }
-
-    pub fn insert(&mut self, b: u8) {
+    fn insert(&mut self, b: u8) {
         self.0[usize::from(b >> 6)] |= 1 << (b & 63);
     }
 
-    pub fn union(&mut self, other: Bytes) {
+    fn union(&mut self, other: Bytes) {
         for (word, more) in self.0.iter_mut().zip(other.0) {
             *word |= more;
         }
@@ -75,29 +70,14 @@ impl Bytes {
     fn contains(&self, b: u8) -> bool {
         self.0[usize::from(b >> 6)] & (1 << (b & 63)) != 0
     }
-
-    fn meets(&self, other: Bytes) -> bool {
-        self.0.iter().zip(other.0).any(|(word, more)| word & more != 0)
-    }
-
-    fn iter(self) -> impl Iterator<Item = u8> {
-        (0u8..4).flat_map(move |i| {
-            let mut word = self.0[usize::from(i)];
-            std::iter::from_fn(move || {
-                let b = word.trailing_zeros();
-                word &= word.wrapping_sub(1);
-                (b < 64).then(|| i * 64 + b as u8)
-            })
-        })
-    }
 }
 
 /// What cuts text on this thread, the one every parse is on ([`crate::stack::on_work_stack`]).
 struct Cuts {
     /// How many times a cut may have changed.
     changes: u64,
-    /// For each byte, `changes` when a spelling that may start with it last changed.
-    changed: [u64; 256],
+    /// The last changes, oldest first, the last of them the `changes`th.
+    log: VecDeque<Change>,
     /// The bytes a spelling ranked off its default may start with.
     ranked: Bytes,
     /// A cut met a spelling ranked off its default that no write marked ([`ranked_met`]).
@@ -106,30 +86,37 @@ struct Cuts {
 
 thread_local! {
     static CUTS: RefCell<Cuts> = const {
-        RefCell::new(Cuts { changes: 0, changed: [0; 256], ranked: Bytes::NONE, blind: false })
+        RefCell::new(Cuts { changes: 0, log: VecDeque::new(), ranked: Bytes::NONE, blind: false })
     };
 }
 
-/// The stamp an answer about where text is cut is walked under, to ask [`stands`] with; `None`
-/// once [`ranked_met`] met a rank no write marked, from when no answer stands.
+/// The stamp an answer about where text is cut is walked under, to ask [`changes_since`] with;
+/// `None` once [`ranked_met`] met a rank no write marked, from when no answer stands.
 pub fn cut_changes() -> Option<u64> {
     CUTS.with_borrow(|c| (!c.blind).then_some(c.changes))
 }
 
-/// Whether an answer walked under `walked`, whose walk lexed a token at a start beginning with
-/// each of `met`, still stands: no spelling that may start with one of them changed since. A
-/// spelling is a candidate only at a start it may begin with, so no other changes the cut there.
-pub fn stands(walked: u64, met: Bytes) -> bool {
+/// Tells `each` every change since the stamp `walked`, oldest first; `false`, telling it none,
+/// when the log no longer holds them all or no answer stands.
+pub fn changes_since(walked: u64, each: impl FnMut(&Change)) -> bool {
     CUTS.with_borrow(|c| {
-        !c.blind && (c.changes == walked || met.iter().all(|b| c.changed[usize::from(b)] <= walked))
+        let since = c.changes - walked;
+        let held = !c.blind && since <= c.log.len() as u64;
+        if held {
+            c.log.range(c.log.len() - since as usize..).for_each(each);
+        }
+        held
     })
 }
 
-fn cut_changed(c: &mut Cuts, first: Bytes) {
+fn cut_changed(c: &mut Cuts, change: Change) {
+    // A reader further behind than this walks again everything it kept.
+    const HELD: usize = 4096;
     c.changes += 1;
-    for b in first.iter() {
-        c.changed[usize::from(b)] = c.changes;
+    if c.log.len() == HELD {
+        c.log.pop_front();
     }
+    c.log.push_back(change);
 }
 
 /// A cut met a spelling ranked off its default, starting with `first`; where no write marked
@@ -142,16 +129,18 @@ pub fn ranked_met(first: u8) {
     });
 }
 
-/// The rank of the spelling that may start with each of `first` was written; `off_default` when
-/// it is not its default, and the spelling no fresh one. Rank comes before length (›Every
-/// spelling has a `lex_rank`; rank first, then length‹ [[R253]]), so from then on a plain word
-/// starting where it may moves a cut as it is declared or ends.
-pub fn rank_changed(first: Bytes, off_default: bool) {
+/// The rank of the spelling written `spelling`, a pattern when `pattern`, or of one nothing told
+/// when `None`, was written; `off_default` when it is not its default, and the spelling no fresh
+/// one. Rank comes before length (›Every spelling has a `lex_rank`; rank first, then length‹
+/// [[R253]]), so from then on a plain word starting where it may moves a cut as it is declared
+/// or ends.
+pub fn rank_changed(spelling: Option<&[u8]>, pattern: bool, off_default: bool) {
+    let changes = spelling.map_or_else(|| vec![Change::anywhere()], |s| Change::of(s, pattern));
     CUTS.with_borrow_mut(|c| {
         if off_default {
-            c.ranked.union(first);
+            c.ranked.union(Change::first(&changes));
         }
-        cut_changed(c, first);
+        changes.into_iter().for_each(|change| cut_changed(c, change));
     });
 }
 
@@ -160,37 +149,78 @@ pub fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// The bytes a match of a spelling, written `spelling`, may start with.
-pub fn first_bytes(spelling: &[u8], pattern: bool) -> Bytes {
-    match (pattern, std::str::from_utf8(spelling)) {
-        (true, Ok(key)) => first_of(&regex_splitting(key)),
-        (true, Err(_)) => Bytes::ALL,
-        (false, _) => spelling.first().map_or(Bytes::ALL, |&b| Bytes::of(b)),
-    }
+/// Whether a match of `len` bytes at the start of `text` ends between two word characters, where
+/// no declared spelling's match is a candidate (›Every spelling has a `lex_rank`; rank first,
+/// then length‹ [[R253]]).
+pub fn cuts_word(text: &[u8], len: usize) -> bool {
+    len > 0 && text.get(len).is_some_and(|&b| is_word_byte(b)) && is_word_byte(text[len - 1])
 }
 
-/// The bytes a match along one of `paths` starts with: a path a regex leads may start anywhere.
-fn first_of(paths: &[Vec<Segment>]) -> Bytes {
-    let mut first = Bytes::NONE;
-    for path in paths {
-        match path.first().map(|seg| (seg.is_lit, seg.str.as_bytes().first())) {
-            Some((true, Some(&b))) => first.insert(b),
-            _ => return Bytes::ALL,
+/// Where a changed spelling may cut text otherwise: at a start whose text begins with `lead`,
+/// with a match of `lead` alone when `whole`, and at every start when `lead` is empty.
+pub struct Change {
+    pub lead: Box<[u8]>,
+    pub whole: bool,
+}
+
+impl Change {
+    fn anywhere() -> Change {
+        Change { lead: Box::default(), whole: false }
+    }
+
+    /// One for each path of a spelling written `spelling`, a pattern when `pattern`.
+    fn of(spelling: &[u8], pattern: bool) -> Vec<Change> {
+        match (pattern, std::str::from_utf8(spelling)) {
+            (true, Ok(key)) => Change::along(&regex_splitting(key)),
+            (true, Err(_)) => vec![Change::anywhere()],
+            (false, _) => vec![Change { lead: spelling.into(), whole: true }],
         }
     }
-    first
+
+    /// One for each of `paths`: a regex after the leading literal leaves open where a match
+    /// ends, and one leading may start it anywhere.
+    fn along(paths: &[Vec<Segment>]) -> Vec<Change> {
+        let change = |path: &Vec<Segment>| {
+            let lead = match path.first() {
+                Some(seg) if seg.is_lit => seg.str.as_bytes(),
+                _ => &[],
+            };
+            Change { lead: lead.into(), whole: path.len() == 1 && !lead.is_empty() }
+        };
+        paths.iter().map(change).collect()
+    }
+
+    /// The bytes a match after one of `changes` may start with.
+    fn first(changes: &[Change]) -> Bytes {
+        let mut first = Bytes::NONE;
+        for change in changes {
+            match change.lead.first() {
+                Some(&b) => first.insert(b),
+                None => return Bytes::ALL,
+            }
+        }
+        first
+    }
 }
 
-/// A spelling that may start with each of `first`, written `spelling` or keyed so, which is a
-/// plain word exactly when the spelling is, entered the trie, left it, ended or came back: a
-/// symbol or a pattern changes where text is cut, a plain word only where a spelling ranked off
-/// its default may start too (›Every name of a scope is seen from anywhere in it; written order
-/// counts in four cases only‹ [[R372]], [`rank_changed`]).
-pub fn spelling_changed(spelling: &[u8], first: Bytes) {
+/// A spelling written `spelling`, a pattern when `pattern`, entered the trie, left it, ended or
+/// came back: a symbol or a pattern changes where text is cut, a plain word only where a
+/// spelling ranked off its default may start too (›Every name of a scope is seen from anywhere
+/// in it; written order counts in four cases only‹ [[R372]], [`rank_changed`]).
+pub fn spelling_changed(spelling: &[u8], pattern: bool) {
+    logged(spelling, || Change::of(spelling, pattern));
+}
+
+/// [`spelling_changed`] for a spelling keyed `key`, along `paths`.
+fn key_changed(key: &str, paths: &[Vec<Segment>]) {
+    logged(key.as_bytes(), || Change::along(paths));
+}
+
+fn logged(spelling: &[u8], changes: impl FnOnce() -> Vec<Change>) {
     let plain = spelling.iter().copied().all(is_word_byte);
     CUTS.with_borrow_mut(|c| {
-        if !plain || c.ranked.meets(first) {
-            cut_changed(c, first);
+        if !plain || spelling.first().is_none_or(|&b| c.ranked.contains(b)) {
+            changes().into_iter().for_each(|change| cut_changed(c, change));
         }
     });
 }
@@ -620,7 +650,7 @@ impl RegexTrie {
     ) -> Result<(), RegexTrieError> {
         debug_assert!(!key.is_empty());
         if is_pure_literal(key) {
-            spelling_changed(key.as_bytes(), first_bytes(key.as_bytes(), false));
+            spelling_changed(key.as_bytes(), false);
             self.insert_literal_fast(key, scope, binding);
             return Ok(());
         }
@@ -631,7 +661,7 @@ impl RegexTrie {
                 slot.insert(compile(&seg.str)?);
             }
         }
-        spelling_changed(key.as_bytes(), first_of(&paths));
+        key_changed(key, &paths);
         for path in &paths {
             let leaf = Self::walk_create(self, path, &matchers);
             leaf.ensure_eow();
@@ -742,7 +772,7 @@ impl RegexTrie {
             }
         }
         let binding = held.ok_or(RegexTrieError::NodeNotFound)?;
-        spelling_changed(regex_key.as_bytes(), first_of(&paths));
+        key_changed(regex_key, &paths);
 
         for path in &paths {
             let steps = flatten(path);
