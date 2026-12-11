@@ -25983,9 +25983,11 @@ fn one_node_is_equal_to_itself_whichever_form_gives_it() {
 /// A name bound to a node a path reached stands for that node, whatever its kind, a name or a
 /// literal as much as an operator: `c == ?` asks the node, as `b:start.lhs == ?` does, and `c`
 /// reads the name the node is when the line runs, as the path written in its place does
-/// (›Reading a path runs nothing‹ [[R273]]), on both tiers. Its marks are the ones its own
-/// declaration wrote, so `c` over a `mut` name is not written (›A type's attributes are one
-/// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
+/// (›Reading a path runs nothing‹ [[R273]]), on both tiers, a `mut` name too. Its marks are the
+/// ones its own declaration wrote, so `c` over a `mut` name is not written (›A type's attributes
+/// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]), and a
+/// `mut` `n` over it writes no `x`: `n = 6` is refused until the run builds `n`'s place, stand-in
+/// for #696.
 #[test]
 fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
     let sum = "x := mut i32 2, b := x + 3";
@@ -26016,6 +26018,14 @@ fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
             ),
             "7\n7\n",
         ),
+        (format!("{sum}, n := mut b:start.rhs.lhs, x = 7, print «{{n}} {{n + 1}}»"), "7 8\n"),
+        (
+            format!(
+                "{sum}, g := fn () -> i32 ( n := mut b:start.rhs.lhs, x = 7, n ), \
+                 print «{{g()}}», x = 2, g.compile(), print «{{g()}}»"
+            ),
+            "7\n7\n",
+        ),
         (format!("{sum}, c := b:start.rhs.rhs, print «{{c}} {{c + 1}} {{c == ?}}»"), "3 4 false\n"),
         (
             format!(
@@ -26029,9 +26039,16 @@ fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
     let compiled = format!(
         "{sum}, g := fn () -> i32 ( c := b:start.rhs.lhs, c = 9, x ), g.compile(), print «{{g()}}»"
     );
+    let moved = format!("{sum}, n := mut b:start.rhs.lhs, n = 6, print «{{n}} {{x}}»");
+    let moved_compiled = format!(
+        "{sum}, g := fn () -> i32 ( n := mut b:start.rhs.lhs, n = 6, x ), g.compile(), \
+         print «{{g()}}»"
+    );
     assert_refused(&[
         (written.as_str(), "1:55: error: `c` is not `mut`"),
         (compiled.as_str(), "1:75: error: `c` is not `mut`"),
+        (moved.as_str(), "1:60: error: this is not an assignable place"),
+        (moved_compiled.as_str(), "1:80: error: this is not an assignable place"),
     ]);
 }
 
@@ -26656,12 +26673,13 @@ fn a_marked_node_reached_by_path_is_read_through_its_marks() {
 /// ›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]: a declaration's `rhs` is the right side as
 /// written, its attributes on it, so a parse asks a field line's `rhs` whether it is `static`,
 /// `mut` or `offset`, and `.type` sees through them. A name declared from such an `rhs`, or marked
-/// over it, is a copy and takes none of them (›A type's attributes are one relation node, its type:
-/// `x := mut i32 5`; the binding holds none‹ [[R381]]), but a name marked over a node reached by
-/// path still stands for that node, `.` reads the operands and lines of a marked `rhs` through its
-/// marks, by path, through a `dyad` place or parameter and through a view of it (›`.` reads a
-/// value's fields and its type with every mark seen through; `:` follows the graph one step at a
-/// time‹ [[R279]]), and a type a parse stamps keeps a field whose default is marked.
+/// over it, takes none of them (›A type's attributes are one relation node, its type:
+/// `x := mut i32 5`; the binding holds none‹ [[R381]]) and still stands for a node a path reached,
+/// which no `=` on a `mut` one writes before the run builds its place: stand-in for #696. `.`
+/// reads the operands and lines of a marked `rhs` through its marks, by path, through a `dyad`
+/// place or parameter and through a view of it (›`.` reads a value's fields and its type with
+/// every mark seen through; `:` follows the graph one step at a time‹ [[R279]]), and a type a
+/// parse stamps keeps a field whose default is marked.
 /// A read through a `dyad` name is parsed when it runs, so only the reads by path and of a name
 /// over a reached node compile.
 #[test]
@@ -26716,7 +26734,6 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
                 .into(),
             "false false true\n",
         ),
-        ("x := mut i32 5, n := mut x:start.rhs, n = 6, print «{n} {x}»".into(), "6 5\n"),
         (
             "x := pub i32 5, n := mut x:start.rhs, print «{n is pub} {n is mut}»".into(),
             "false true\n",
@@ -26751,7 +26768,13 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
             "8 3 4\n",
         ),
     ]);
-    assert_refused(&[("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`")]);
+    assert_refused(&[
+        ("x := mut i32 5, n := x:start.rhs, n = 6, n", "`n` is not `mut`"),
+        (
+            "x := mut i32 5, n := mut x:start.rhs, n = 6, print «{n} {x}»",
+            "1:44: error: this is not an assignable place",
+        ),
+    ]);
 }
 
 /// A body of one line gives the function its value as a body of many does (›A scope's value is
