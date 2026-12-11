@@ -26035,6 +26035,47 @@ fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
     ]);
 }
 
+/// Two nodes a path reached are equal under `==` only where they are one node, a literal as much
+/// as an operator: the `3`s of two lines are two nodes, and a name bound to one stands for it,
+/// written or reached by a path, while `== 3` compares the value, a `3` written there being no
+/// node a path reached (›Reading a path runs nothing‹ [[R273]]), on both tiers.
+#[test]
+fn two_nodes_a_path_reached_are_equal_only_where_they_are_one_node() {
+    let sums = "x := i32 2, b := x + 3, e := x + 3";
+    let unnamed = "{b:start.rhs.rhs == e:start.rhs.rhs} {b:start.rhs.rhs == b:start.rhs.rhs} \
+                   {b:start.rhs.rhs != e:start.rhs.rhs} {b:start.rhs.rhs == 3}";
+    let named = "c := b:start.rhs.rhs, d := b:start.rhs.rhs, f := e:start.rhs.rhs";
+    let compared = "{c == d} {c == f} {c != f} {c == e:start.rhs.rhs} {c == 3}";
+    let bound = "n := b:start.rhs, m := n, k := m";
+    let reached = "{k:start.rhs == m:start.rhs} {m:start.rhs == b:start.rhs} \
+                   {m:start.rhs == e:start.rhs}";
+    let mut cases = Vec::new();
+    for (line, once, both_tiers) in [
+        (
+            format!("print «{unnamed}»"),
+            "false true true true\n",
+            "false true true true\nfalse true true true\n",
+        ),
+        (
+            format!("{named}, print «{compared}»"),
+            "true false true false true\n",
+            "true false true false true\ntrue false true false true\n",
+        ),
+        (
+            format!("{bound}, print «{reached}»"),
+            "true true false\n",
+            "true true false\ntrue true false\n",
+        ),
+    ] {
+        cases.push((format!("{sums}, {line}"), once));
+        cases.push((
+            format!("{sums}, g := fn () -> void ( {line} ), g(), g.compile(), g()"),
+            both_tiers,
+        ));
+    }
+    assert_runs(&cases);
+}
+
 /// A `mut` name bound to a node a path reached stands for that node, read when the program runs:
 /// `n + 1` reads it each time, and nothing of the node is read before then (›Reading a path runs
 /// nothing‹ [[R273]]), on both tiers.
