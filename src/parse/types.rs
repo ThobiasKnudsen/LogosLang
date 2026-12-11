@@ -1772,7 +1772,8 @@ impl<'a> Parser<'a> {
         if !keys || !self.types.type_mint.is_read() {
             return Ok(node);
         }
-        // SAFETY: the key's nodes are types, gates and functions of the body just built.
+        // SAFETY: the key's nodes are types, gates and functions of the body just built, and the
+        // held node it is written in.
         unsafe {
             let types = self.types;
             let (place, kept) = type_mint::find(self.rt.store, types, types.type_, &contents)
@@ -1902,7 +1903,7 @@ impl<'a> Parser<'a> {
         let mut keys = shared;
         if written_here {
             keys &= !self.cx.held.is_null();
-            key.push(KeyPart::Word(self.cx.held as u64));
+            key.push(KeyPart::Node(self.cx.held));
             key.push(KeyPart::Word(opened_at as u64));
         }
         (key, keys)
@@ -2196,8 +2197,10 @@ impl<'a> Parser<'a> {
         if !crate::identities::is_type_value(types, gate::under(word)) {
             return None;
         }
-        let rhs = types.through(crate::identities::declare::rhs_of(line));
-        let declared = hole::is_hole(types.unknown, rhs) || rhs == word || rhs == gate::under(word);
+        // A Logos parse gives a field's right side under its attribute words: its gates, and its
+        // byte `offset N` once it is laid out.
+        let rhs = gate::value_under(types.through(crate::identities::declare::rhs_of(line)));
+        let declared = hole::is_hole(types.unknown, rhs) || gate::under(rhs) == gate::under(word);
         let default = if declared { std::ptr::null_mut() } else { field_default(types, rhs)? };
         Some(hole::build(self.rt.store, types.unknown, word, default))
     }

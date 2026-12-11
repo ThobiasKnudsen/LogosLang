@@ -15,6 +15,7 @@ pub mod report;
 pub mod run;
 pub mod stack;
 pub mod start_graph;
+mod start_walk;
 pub mod store;
 
 pub use identities::{binding, dyad, Core};

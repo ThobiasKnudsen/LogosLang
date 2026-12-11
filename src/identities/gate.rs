@@ -43,13 +43,13 @@ const WORDS: [&str; 4] = ["pub", "mut", "static", "lossy"];
 
 /// The words of a relation node's value: the type it marks, then its attributes as the words of
 /// an array that never grows, the pointer to its elements and its size.
-const MARKED: usize = 0;
-const ATTRIBUTES: usize = 1;
+pub(crate) const MARKED: usize = 0;
+pub(crate) const ATTRIBUTES: usize = 1;
 const WORDS_OF_NODE: usize = ATTRIBUTES + 2;
 
 /// The words of an array that never grows, from its first.
-const POINTER: usize = 0;
-const SIZE: usize = 1;
+pub(crate) const POINTER: usize = 0;
+pub(crate) const SIZE: usize = 1;
 
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
     let words = WORDS.map(|spelling| {

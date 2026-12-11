@@ -86,7 +86,7 @@ pub(crate) const ARRAY_TAG: u8 = 22;
 /// A record type node's record: payload `[scope: @dyad][fields: @dyad][body: @dyad][free: @dyad]
 /// [bracket builder: @dyad][field bindings: @dyad][instruction: @dyad]`, 56 bytes, locked at
 /// definition but for the instruction; `body` is null where the type has none, `free` where its
-/// body fills none.
+/// body fills none. Then `[count: u64]` and that many `@dyad`, the arguments a mint was made for.
 pub(crate) const RECORD_TAG: u8 = 23;
 /// Values are dyad views: the value IS the viewed node's address.
 pub(crate) const DYAD_TAG: u8 = 24;
@@ -546,6 +546,7 @@ fn record_blob(
     blob.extend_from_slice(&0usize.to_ne_bytes());
     blob.extend_from_slice(&(bindings as usize).to_ne_bytes());
     blob.extend_from_slice(&0usize.to_ne_bytes());
+    blob.extend_from_slice(&0u64.to_ne_bytes());
     blob
 }
 
@@ -568,7 +569,8 @@ pub(crate) fn formed_record(
     store.alloc_bytes(&blob)
 }
 
-/// Where a record type's payload ends.
+/// Where a record type's payload ends, and the count of the arguments it was minted for begins,
+/// each a word after it.
 const RECORD_END: usize = INSTRUCTION_OFF + 8;
 
 const INSTRUCTION_OFF: usize = FIELD_BINDINGS_OFF + 8;
@@ -604,6 +606,7 @@ pub(crate) fn minted_record(
 ) -> *mut u8 {
     let mut blob = record_blob(scope, none, none, extent, scope, prec::APPLY, Assoc::Left, parse);
     put_origin(&mut blob, former);
+    blob[RECORD_END..RECORD_END + 8].copy_from_slice(&(arguments.len() as u64).to_ne_bytes());
     for &argument in arguments {
         blob.extend_from_slice(&(argument as usize).to_ne_bytes());
     }
@@ -615,8 +618,36 @@ pub(crate) fn minted_record(
 /// # Safety
 /// `id` must carry a record [`minted_record`] laid, for more than `k` arguments.
 pub(crate) unsafe fn minted_argument_of(id: DyadPtr, k: usize) -> DyadPtr {
-    let at = RECORD_END + k * std::mem::size_of::<DyadPtr>();
+    let at = RECORD_END + WORD + k * WORD;
     std::ptr::read_unaligned(dyad::head(id).add(at) as *const DyadPtr)
+}
+
+/// The bytes the record of `id` takes, and the byte of each word in it that holds a node's
+/// address: the header's, then its kind's payload's. stand-in for identities/type.logos.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn record_words(id: DyadPtr) -> (usize, Vec<usize>) {
+    let header = (0..TYPE_FIELDS.len())
+        .filter(|&k| TYPE_FIELDS[k].1 == TypeField::Node)
+        .map(type_field_offset)
+        .chain([CTOR_OFF, DTOR_OFF, RUN_BODY_OFF, EXTENT_OFF, CHOOSER_OFF, PLACE_OFF]);
+    let words = |from: usize, to: usize| (from..to).step_by(WORD);
+    let (len, payload): (usize, Vec<usize>) = match kind_in(dyad::head(id)) {
+        TUPLE_TAG | LIST_TAG | TOKEN_TAG => {
+            let shared = if mint_of(id).is_null() { 0 } else { 3 };
+            let end = ROLES_OFF + (arity_of(id) + shared) * WORD;
+            (end, words(ROLES_OFF, end).collect())
+        }
+        ADDR_TAG => (PAYLOAD_OFF + WORD, vec![PAYLOAD_OFF]),
+        RECORD_TAG => {
+            let count = std::ptr::read_unaligned(dyad::head(id).add(RECORD_END) as *const u64);
+            let end = RECORD_END + WORD + count as usize * WORD;
+            (end, words(PAYLOAD_OFF, RECORD_END).chain(words(RECORD_END + WORD, end)).collect())
+        }
+        _ => (PAYLOAD_OFF, Vec::new()),
+    };
+    (len, header.chain(payload).collect())
 }
 
 /// Where a record type's field names are declared.

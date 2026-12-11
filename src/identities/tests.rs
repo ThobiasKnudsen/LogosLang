@@ -1085,6 +1085,40 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     );
 }
 
+/// Through type.logos, two bodies with equal contents are one mint whatever gates their fields
+/// carry, as the seed's own `type` gives them; a writable static keeps two bodies apart (›Every
+/// type is minted by its contents through `type_mints`; the name that holds a `type ( … )` gives
+/// it its identity‹ [[R383]]).
+#[test]
+fn type_logos_gives_equal_gated_bodies_one_mint() {
+    let (mut programs, mut gives) = (Vec::new(), Vec::new());
+    let mut compared = |p: &str, q: &str, same: i64| {
+        let defs = format!("p := type ( {p} ),\nq := type ( {q} ),\n");
+        programs.extend(at_top_and_on_both_tiers(&defs, "if p == q ( u64 1 ) else ( u64 0 )"));
+        gives.extend([same; 3].map(Ok));
+    };
+    for line in [
+        "a := pub i32 ?",
+        "a := pub i32",
+        "a := mut i32 ?",
+        "a := pub mut i32 ?",
+        "a := i32 ?",
+        "a := pub i32 5",
+        "k := static pub i32 3",
+        "a := pub i32 ?, b := mut u8 ?",
+    ] {
+        compared(line, line, 1);
+    }
+    compared("a := pub i32 3", "a := pub i32 4", 0);
+    compared("a := pub i32 ?", "a := pub i32 4", 0);
+    compared("a := pub i32 ?", "a := mut i32 ?", 0);
+    compared("n := static mut i32 0", "n := static mut i32 0", 0);
+    let got = after_start_file(type_logos(), &programs).unwrap();
+    for ((program, got), gives) in programs.iter().zip(got).zip(gives) {
+        assert_eq!(got, gives, "{program}");
+    }
+}
+
 #[test]
 fn every_new_name_says_its_type() {
     for src in [
