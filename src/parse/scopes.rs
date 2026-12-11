@@ -99,9 +99,13 @@ fn unknown_spelling(text: &str) -> String {
 /// for Question 386.
 fn skipping_dots(text: &str, left: Left) -> usize {
     let mut chars = text.chars();
-    let dotted =
-        chars.next() == Some('.') && chars.next().is_some_and(|c| c.is_alphabetic() || c == '_');
+    let dotted = chars.next() == Some('.') && chars.next().is_some_and(a_skip_reaches);
     usize::from(left == Left::Nothing && dotted)
+}
+
+/// Whether a read that skips declarations outward reaches a spelling that starts with `first`.
+fn a_skip_reaches(first: char) -> bool {
+    first.is_alphabetic() || first == '_'
 }
 
 /// One act on the name index since the last commit, undone newest-first by
@@ -729,7 +733,9 @@ impl ScopeStack {
     /// spelling has a `lex_rank`; rank first, then length‹ [[R253]]): no dotted read reaches the
     /// spelling, `scope` declares it nowhere yet, the nearest open scope outward that declares it
     /// holds one live binding, of `binding`'s rank, and neither identity opens or closes a
-    /// bracket or reads an extent.
+    /// bracket or reads an extent. A `:=` binding enters before its value names an identity, and
+    /// is given one later unlogged, so for it this rests on no `:=` value being a bracket or an
+    /// extent reader.
     ///
     /// # Safety
     /// As [`Self::enter`].
@@ -752,8 +758,8 @@ impl ScopeStack {
             id.is_null() || !bracket(id) && extent.is_none()
         };
         let rec = fields(binding);
-        let dotted = name.chars().next().is_none_or(|c| c.is_alphabetic() || c == '_');
-        if rec.pattern || dotted {
+        let skipped = name.chars().next().is_none_or(a_skip_reaches);
+        if rec.pattern || skipped {
             return false;
         }
         let Some(declared) = trie.bindings_for_key(key) else { return false };
