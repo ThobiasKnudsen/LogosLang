@@ -1119,6 +1119,55 @@ fn type_logos_gives_equal_gated_bodies_one_mint() {
     }
 }
 
+/// Through type.logos, each name that holds a `type ( … )` holds a dyad of its own over the mint
+/// its contents share, as the seed's own `type` gives it: two such names are equal but not one
+/// address, a value of one is refused in a place of the other, and a field of one keys apart from
+/// a field of the other; an alias passes the identity through, and a writable static keeps two
+/// bodies two mints (›Every type is minted by its contents through `type_mints`; the name that
+/// holds a `type ( … )` gives it its identity‹ [[R383]]).
+#[test]
+fn type_logos_gives_each_name_a_dyad_of_its_own() {
+    let mismatch =
+        "these types do not match: a value converts only into a type known to hold every \
+                    value of it";
+    let (mut programs, mut gives) = (Vec::new(), Vec::new());
+    let mut row = |defs: &str, body: &str, gave: Result<i64, &'static str>| {
+        programs.extend(at_top_and_on_both_tiers(defs, body));
+        gives.extend([gave; 3]);
+    };
+    for line in ["a := pub i32 ?", "a := pub i32 5", "a := i32 ?"] {
+        let defs = format!("p := type ( {line} ),\nq := type ( {line} ),\n");
+        row(&defs, "if p == q ( u64 1 ) else ( u64 0 )", Ok(1));
+        row(&defs, "if &p == &q ( u64 1 ) else ( u64 0 )", Ok(0));
+    }
+    for (line, end) in
+        [("a := pub i32 ?", "if w.a == 3 ( u64 3 ) else ( u64 0 )"), ("a := i32 ?", "u64 7")]
+    {
+        let defs = format!("p := type ( {line} ),\nq := type ( {line} ),\n");
+        row(&defs, &format!("v := p (3),\nw := mut q ?,\nw = v,\n{end}"), Err(mismatch));
+    }
+    let fields = "r1 := type ( x := pub i32 ? ),\nr2 := type ( x := pub i32 ? ),\n\
+                  p := type ( a := pub r1 ? ),\nq := type ( a := pub r2 ? ),\n";
+    row(fields, "if p == q ( u64 1 ) else ( u64 0 )", Ok(0));
+    let alias = "p := type ( a := pub i32 ? ),\nt := type p,\n";
+    let landed = "v := p (3),\nw := mut t ?,\nw = v,\n\
+                  if &t == &p ( if w.a == 3 ( u64 3 ) else ( u64 1 ) ) else ( u64 0 )";
+    row(alias, landed, Ok(3));
+    let written =
+        "c1 := type ( n := static pub mut i32 0 ),\nc2 := type ( n := static pub mut i32 0 ),\n";
+    let apart = "c1.n = 1,\nif c2.n == 0 ( if c1 == c2 ( u64 1 ) else ( u64 2 ) ) else ( u64 0 )";
+    row(written, apart, Ok(2));
+    let got = after_start_file(type_logos(), &programs).unwrap();
+    let wrong: Vec<_> = (programs.iter().zip(got).zip(gives))
+        .filter(|((_, got), gives)| match gives {
+            Ok(n) => *got != Ok(*n),
+            Err(e) => !got.as_ref().is_err_and(|g| g.contains(e)),
+        })
+        .map(|((program, got), gives)| format!("{program}\n  gave {got:?}, not {gives:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 #[test]
 fn every_new_name_says_its_type() {
     for src in [

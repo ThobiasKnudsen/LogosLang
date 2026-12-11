@@ -443,6 +443,11 @@ pub fn parse_message(e: &ParseError) -> String {
              `type_mint.contents_key(type_mint.step(0, t), tape[1])`"
                 .into()
         }
+        ParseError::NamedTakesLine => {
+            "`type_mint.named` takes the mint a line's contents found and one read of a tape's \
+             cell, the line itself, as in `type_mint.named(type_mint.kept(key), tape[0])`"
+                .into()
+        }
         ParseError::WaitingLineHolds { word, declares } => {
             let why = if *declares {
                 "it would declare a name whose type is known only then"

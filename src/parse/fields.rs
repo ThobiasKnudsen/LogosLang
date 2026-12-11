@@ -1207,7 +1207,7 @@ impl<'a> Parser<'a> {
                     // node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
                     let t = crate::identities::gate::under(t);
                     if let Some(args) = call {
-                        if let Some(key) = self.contents_key_call(t, name, &args)? {
+                        if let Some(key) = self.type_mint_call(t, name, &args)? {
                             return Ok((key, 1));
                         }
                         if let Some(mint) = self.chosen_mint(t, name, &args)? {
@@ -2695,22 +2695,36 @@ impl<'a> Parser<'a> {
         mint.map(Some).ok_or(ParseError::NoMint)
     }
 
-    /// `type_mint.contents_key(at, b)`, which the seed answers itself, `at` a place in `type_mint`
-    /// and `b` a read of the node the tape holds, the body a parse is handed: the place that
-    /// body's contents reach from `at`, a `u64`. `None` where `t` is no `type_mint` or `name`
-    /// another member; stand-in for #668.
+    /// A call of a member of `type_mint` that the seed answers itself. `type_mint.contents_key(at,
+    /// b)`, `at` a place in `type_mint` and `b` a read of the node the tape holds, the body a parse
+    /// is handed: the place that body's contents reach from `at`, a `u64`; stand-in for #668.
+    /// `type_mint.named(found, line)`, `found` a type and `line` a read of a tape's cell: the type
+    /// the line gives, as [`crate::identities::type_mint::NAMED`] says. `None` where `t` is no
+    /// `type_mint` or `name` another member.
     ///
     /// # Safety
     /// As [`Self::chosen_mint`].
-    unsafe fn contents_key_call(
+    unsafe fn type_mint_call(
         &mut self,
         t: DyadPtr,
         name: &str,
         args: &[DyadPtr],
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{numtype::NumType, tape, type_mint};
+        use crate::identities::{numtype::NumType, read, tape, type_mint};
         let types = self.types;
-        if t != types.type_mint.identity || name != type_mint::CONTENTS_KEY {
+        if t != types.type_mint.identity {
+            return Ok(None);
+        }
+        // stand-in for #902.
+        if name == type_mint::NAMED {
+            let &[found, line] = args else { return Err(ParseError::NamedTakesLine) };
+            if read::output_type(types, found) != types.type_ || dyad::ty(line) != types.tape.slot {
+                return Err(ParseError::NamedTakesLine);
+            }
+            let parts = [found, line, types.ops.named_, types.type_];
+            return Ok(Some(self.rt.store.alloc_words(types.named, &parts)));
+        }
+        if name != type_mint::CONTENTS_KEY {
             return Ok(None);
         }
         let &[at, body] = args else { return Err(ParseError::ContentsKeyTakesBody) };

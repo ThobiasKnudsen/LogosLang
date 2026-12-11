@@ -541,6 +541,8 @@ pub(crate) struct Host {
     /// The new type a Logos parse's stamp `tape[0].type = type` makes over the type body it is
     /// handed, as the seed builds that body; stand-in for #602.
     pub(crate) body_type: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
+    /// [`crate::identities::type_mint::NAMED`]; stand-in for #902.
+    pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -884,6 +886,23 @@ impl<'a> Runtime<'a> {
         };
         // SAFETY: as `mint_held`.
         (host.body_type)(host.parser, body)
+    }
+
+    /// [`crate::identities::type_mint::NAMED`] for the line in the tape's cell `cell`, read by the
+    /// parser running the pass.
+    ///
+    /// # Safety
+    /// `found` must be a type node carrying a record.
+    pub(crate) unsafe fn named(
+        &mut self,
+        found: DyadPtr,
+        cell: crate::parse::Cell,
+    ) -> Result<DyadPtr, RunError> {
+        let Some(host) = self.lexer.and_then(|l| l.host) else {
+            return Err(RunError::NoParser);
+        };
+        // SAFETY: as `mint_held`.
+        (host.named)(host.parser, found, cell)
     }
 
     /// Parse `node`, a line that waits for the run, through the parser running the pass.

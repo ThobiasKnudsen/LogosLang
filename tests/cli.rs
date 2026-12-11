@@ -2648,6 +2648,68 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
     }
 }
 
+/// A Logos parse gives the name that holds its line a dyad of its own over the mint its contents
+/// found, `type_mint.named(found, tape[0])`, as the seed's own `type` gives it: two names of equal
+/// contents are equal but not one address, at the top and in a function on both tiers, and a value
+/// of a type no name holds is refused in a place of the name's, whichever is built first; where no
+/// name holds the line it is the mint. The name's dyad is never the line's node, so a parse that
+/// calls it on its own word leaves that word as it was (›Every type is minted by its contents through
+/// `type_mints`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]);
+/// stand-in for #902.
+#[test]
+fn a_parse_gives_the_name_that_holds_its_line_a_dyad_of_its_own() {
+    let ch = word(
+        "ch",
+        "tape[0].type = type, k := type_mint.contents_key(type_mint.step(0, ch), tape[1]), \
+         found := type type_mint.kept(k), if found == ? ( type_mint.keep(k, tape[0]) ), \
+         tape[0] = type_mint.named(type_mint.kept(k), tape[0]), tape.is_constructed[0] = true, \
+         tape.remove(1)",
+    );
+    let on_its_word = "ch := type ( tag := static pub i32 42, parse_rank := static pub \
+                       fn.parse_rank, associativity := static pub right, parse := static pub fn \
+                       (tape := parsing_tape) -> void! ( tape[0] = type_mint.named(i32, tape[0]), \
+                       tape.is_constructed[0] = true, tape.remove(1) ) )";
+    let x = "ch ( x := pub i32 ? )";
+    for (src, want) in [
+        (format!("{ch}, a := {x}, b := {x}, print «{{a == b}} {{&a == &b}}»"), "true false"),
+        (format!("{ch}, a := {x}, print «{{{x} == a}} {{&a == &a}}»"), "true true"),
+        (
+            format!("{on_its_word}, x := ch.tag, a := ch 5, y := ch.tag, print «{{x}} {{y}}»"),
+            "42 42",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+    for compiled in ["", "g.compile(), "] {
+        let src = format!(
+            "{ch}, g := fn () -> bool ( a := {x}, b := {x}, a == b and &a != &b ), \
+             {compiled}print «{{g()}}»"
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), "true"), "{src}: stderr: {stderr}");
+    }
+    let mismatch = "these types do not match";
+    let unnamed = format!("v := ({x}) (3)");
+    let takes =
+        "`type_mint.named` takes the mint a line's contents found and one read of a tape's cell";
+    let calls =
+        ["type_mint.named(5, tape[0])", "type_mint.named(type, 5)", "type_mint.named(tape[0])"]
+            .map(|call| {
+                word("ch", &format!("t := {call}, tape.is_constructed[0] = true, tape.remove(1)"))
+            });
+    for (src, want) in [
+        (format!("{ch}, a := {x}, {unnamed}, w := mut a ?, w = v, w.x"), mismatch),
+        (format!("{ch}, {unnamed}, a := {x}, w := mut a ?, w = v, w.x"), mismatch),
+    ]
+    .into_iter()
+    .chain(calls.map(|call| (format!("{call}, 0"), takes)))
+    {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
 /// `dyad type X` and `dyad (type X)` are X as a value, no new node, so a name holds X itself and
 /// no second type is made (›`dyad (T, v)` makes a new node of `T` holding `v` each time its line
 /// runs‹ [[R371]]).
