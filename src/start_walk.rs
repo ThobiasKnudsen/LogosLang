@@ -404,9 +404,11 @@ impl<'a> Walk<'a> {
     }
 
     /// A node of an operand record: as many node words as the record says, and a list's tail.
-    /// The scope's numbers, an `offset`'s byte and the handles of a held line, type or body are
-    /// what only Rust lays out: stand-in for identities/scope.logos, identities/held_type.logos,
-    /// identities/run_body.logos and identities/waiting.logos.
+    /// What only Rust lays out:
+    /// - the scope's numbers and an `offset`'s byte, stand-in for identities/scope.logos;
+    /// - a held type's handles, stand-in for identities/held_type.logos;
+    /// - a held body's handle, stand-in for identities/run_body.logos;
+    /// - a held line's handle, stand-in for identities/waiting.logos.
     ///
     /// # Safety
     /// `v` must be the value of a node of `t`, an operand record of `kind`.
@@ -473,8 +475,8 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// An array node's words: its run, its size and its room. stand-in for
-    /// identities/array.logos.
+    /// An array node's words: its run, its size and its room.
+    /// stand-in for identities/array.logos.
     ///
     /// # Safety
     /// `v` must be an array node's value.
@@ -485,8 +487,8 @@ impl<'a> Walk<'a> {
         self.run(v + array::PTR, room, size)
     }
 
-    /// A callable leaf: its entry, one of the binary's natives, then its convention. stand-in for
-    /// identities/fn.logos.
+    /// A callable leaf: its entry, one of the binary's natives, then its convention.
+    /// stand-in for identities/fn.logos.
     ///
     /// # Safety
     /// `v` must be a callable leaf's value.
@@ -561,6 +563,7 @@ impl<'a> Walk<'a> {
         if let Some(params) = hashmap::params_of(types, t) {
             return self.map(at, Some(params));
         }
+        // The tag, then the held member's room. stand-in for identities/union.logos.
         if union::is_union(types, t) {
             self.data(at, union::TAG_BYTES)?;
             if let Some((member, room)) = union::held_member(t, at as *const u8) {
@@ -571,7 +574,9 @@ impl<'a> Walk<'a> {
         }
         match read::place_layout(types, t) {
             Some((Read::Container(_), _)) => self.node_word(at),
-            Some((Read::Scalar(_) | Read::Rational, n)) => self.data(at, n),
+            Some((Read::Scalar(_), n)) => self.data(at, n),
+            // stand-in for identities/rational_number.logos.
+            Some((Read::Rational, n)) => self.data(at, n),
             Some((Read::Pointer(pointee), _)) => self.pointer(at, pointee, owns_block(types, t)),
             Some((Read::Aggregate, _)) => {
                 for (field, byte) in instance::field_offsets(t) {
@@ -603,8 +608,8 @@ impl<'a> Walk<'a> {
     }
 
     /// The eight bytes at `at` hold a map of the key and value types `params`: null, `?`'s
-    /// address, or one of the store's tables, each entry placed by those types. stand-in for
-    /// identities/collections.logos.
+    /// address, or one of the store's tables, each entry placed by those types.
+    /// stand-in for identities/collections.logos.
     ///
     /// # Safety
     /// `at` must be valid for eight bytes.
