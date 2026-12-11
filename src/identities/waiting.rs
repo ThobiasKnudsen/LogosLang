@@ -50,6 +50,8 @@ fn lower_line(_: &mut Lowerer, _: DyadPtr) -> Result<Value, CompileError> {
     Err(CompileError::ParsedAtRun)
 }
 
+/// The slot of a `u64` node whose value is the address of the line's [`HeldLine`].
+pub(crate) const CELLS: usize = 1;
 const INTO: usize = 4;
 const LINE_OUTPUT: usize = 6;
 const OWN: usize = 7;
@@ -131,7 +133,7 @@ pub(crate) unsafe fn line_parts<'a>(
     node: DyadPtr,
 ) -> (DyadPtr, *mut HeldLine, DyadPtr, &'a [DyadPtr], DyadPtr) {
     let ops = dyad::value(node) as *const DyadPtr;
-    let line = std::ptr::read_unaligned(dyad::value(*ops.add(1)) as *const u64);
+    let line = std::ptr::read_unaligned(dyad::value(*ops.add(CELLS)) as *const u64);
     let frames = *ops.add(3);
     let frames = if frames.is_null() { &[][..] } else { array::items(frames) };
     (*ops, line as usize as *mut HeldLine, *ops.add(2), frames, *ops.add(INTO))

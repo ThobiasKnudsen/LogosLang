@@ -15,7 +15,7 @@ use super::{meta, string, Cx};
 use crate::dyad;
 
 pub(crate) const ENTRY_OFF: usize = 0;
-const CONVENTION_OFF: usize = 8;
+pub(crate) const CONVENTION_OFF: usize = 8;
 
 pub(crate) struct Callables {
     pub callable: DyadPtr,

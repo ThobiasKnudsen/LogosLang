@@ -420,7 +420,7 @@ impl Store {
         let p = value as *mut Binding;
         // Field by field into the zeroed block, so the record's padding stays zero: a written
         // record copies padding whose bytes are whatever the stack held, and the start graph is
-        // compared and carried byte by byte.
+        // carried byte by byte.
         let Binding {
             dyad,
             scope,
