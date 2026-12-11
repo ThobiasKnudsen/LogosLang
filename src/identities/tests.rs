@@ -6954,6 +6954,16 @@ fn a_name_declared_in_each_bracket_visits_only_the_starts_it_may_cut() {
             changes: 2,
         },
         Row {
+            name: "a name, and in each bracket another it begins",
+            first: 'c',
+            bracket: |i| format!("( cfg := i32 1, cfg_{i} := i32 2, y := cfg + cfg_{i} ), "),
+            after: String::new(),
+            starts: 15,
+            longest: "cfg_400".len(),
+            named: 4,
+            changes: 2,
+        },
+        Row {
             name: "the same name, then names each a byte longer, up to 160",
             first: 'x',
             bracket: same,
