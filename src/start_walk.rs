@@ -287,6 +287,7 @@ impl<'a> Walk<'a> {
         if !self.nodes.insert(at) {
             return Ok(());
         }
+        // A node: its type's address, then its value's bytes. stand-in for identities/dyad.logos.
         self.node_word(at)?;
         let types = self.types;
         let t = dyad::ty(p);
@@ -316,15 +317,24 @@ impl<'a> Walk<'a> {
             meta::TYPEREC_TAG => self.record(p),
             meta::RELATION_TAG => self.relation(v),
             meta::RECORD_TAG if this::is_plain(types, t) => self.place(t, v),
+            // A node of a Logos-written type that runs or that `parse` builds: a node per field,
+            // then the run's tail. stand-in for identities/run_body.logos.
             meta::RECORD_TAG => {
                 let fields = array::items(meta::record_fields_of(t)).len();
                 self.node_words(v, fields + run_body::TAIL_LEN)
             }
             meta::TUPLE_TAG | meta::LIST_TAG | meta::TOKEN_TAG => self.operands(t, kind, v),
             k if k <= VOID_TAG => self.data(v, WORD),
+            // stand-in for identities/rational_number.logos.
             meta::FRACTION_TAG => self.data(v, 2 * WORD),
+            // stand-in for identities/string.logos.
             STRING_TAG => self.data(v, WORD + word(v)),
-            COMMENT_TAG | meta::CONVENTION_TAG | meta::DYAD_TAG => self.node_word(v),
+            // stand-in for identities/comment.logos.
+            COMMENT_TAG => self.node_word(v),
+            // stand-in for identities/convention.logos.
+            meta::CONVENTION_TAG => self.node_word(v),
+            // stand-in for identities/dyad.logos.
+            meta::DYAD_TAG => self.node_word(v),
             ADDR_TAG => self.pointer(v, numtype::pointee_of(t), owns_block(types, t)),
             meta::ARRAY_TAG => self.array(v),
             meta::CALLABLE_TAG => self.callable(v),
