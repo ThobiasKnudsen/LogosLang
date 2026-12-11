@@ -84,6 +84,20 @@ pub(super) fn read_after_start(
     read_at(store, trie, core, AFTER_START, file).map(|_| ())
 }
 
+/// Reads `source` after the start as [`read_after_start`] reads a file.
+///
+/// # Panics
+/// As [`read_after_start`].
+#[cfg(test)]
+pub(crate) fn read_text_after_start(
+    store: &mut Store,
+    trie: &mut RegexTrie,
+    core: &mut Core,
+    source: &'static str,
+) -> Result<(), String> {
+    read_after_start(store, trie, core, &File { path: "after_start.logos", source })
+}
+
 /// Reads `file` into a section of its own under the root, kept at `at` in the core's sections so
 /// its names live for the run, and gives the root its `pub` names, as an `import` there would;
 /// returns the section, or the report of the first error, which names the line.

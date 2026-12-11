@@ -34,7 +34,7 @@ pub(super) fn register(cx: &mut Cx) -> RunBodyIds {
 }
 
 const TEXT: usize = 0;
-const CELLS: usize = 1;
+pub(crate) const CELLS: usize = 1;
 const SPECS: usize = 2;
 
 /// `text` holds the body with its brackets; `cells` must live for the run.

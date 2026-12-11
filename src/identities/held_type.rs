@@ -61,6 +61,10 @@ pub(crate) fn build(
     store.alloc_words(types.held_type.held_type, &ops)
 }
 
+/// The slots of the `u64` nodes whose values are the addresses of the tape and of the name.
+pub(crate) const CELLS: usize = 1;
+pub(crate) const NAME: usize = 4;
+
 /// What `build` stored.
 pub(crate) struct Parts<'a> {
     pub(crate) text: DyadPtr,
@@ -78,10 +82,10 @@ pub(crate) unsafe fn parts<'a>(node: DyadPtr) -> Parts<'a> {
     let frames = *ops.add(3);
     Parts {
         text: *ops,
-        cells: word(1) as usize as *mut ParsingTape,
+        cells: word(CELLS) as usize as *mut ParsingTape,
         scope: *ops.add(2),
         frames: if frames.is_null() { &[][..] } else { super::array::items(frames) },
-        name: word(4) as usize as DyadPtr,
+        name: word(NAME) as usize as DyadPtr,
     }
 }
 
