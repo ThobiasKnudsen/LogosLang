@@ -556,7 +556,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Element `k` of `arr`, an array of nodes the parse knows, however it was reached: a line of
-    /// the scope `lines_of`, reached as an item of it, else the node itself.
+    /// the scope `lines_of`, reached as an item of it, else its address ([`Self::reach`]).
     ///
     /// # Safety
     /// `arr` must be an `array` node from the store, and `lines_of` none or the scope it lists.
@@ -591,7 +591,6 @@ impl<'a> Parser<'a> {
         let Some(arr) = known.filter(|&node| dyad::ty(node) == self.types.array_) else {
             return Ok(None);
         };
-        // An index known only at run: every read of such an array folds at parse.
         let k = Some(key).filter(|k| !k.is_null()).and_then(|k| self.literal_index(k));
         let k = k.ok_or(ParseError::BadReflectRead)?;
         self.known_element(arr, k, None).map(Some)
@@ -940,15 +939,40 @@ impl<'a> Parser<'a> {
     /// The node `cell` stands for as a node, every mark seen through (›`.` reads a value's fields
     /// and its type with every mark seen through; `:` follows the graph one step at a time‹
     /// [[R279]]): one a path reached ([`Cell::reached`]), or the one a name was bound to by its
-    /// `:=` ([`crate::identities::dyad_place::node_stood_for`]).
+    /// `:=` ([`crate::identities::dyad_place::node_stood_for`]), the pass having run the cell or
+    /// not ([`Cell::ran`]).
     pub(super) fn node_of_cell(&self, cell: &Cell) -> Option<DyadPtr> {
         if !cell.reached.is_null() {
             // SAFETY: a cell's reached node is a dyad from the store.
             return Some(unsafe { crate::identities::gate::value_under(cell.reached.node) });
         }
         // A name read stands on the tape as its binding, a built cell's too.
-        // SAFETY: a cell's node is null or a dyad from the store.
-        unsafe { crate::identities::dyad_place::node_stood_for(self.types, cell.node()) }
+        let read = if cell.ran.is_null() { cell.node() } else { cell.ran };
+        // SAFETY: a cell's node and the node it ran for are null or dyads from the store.
+        unsafe { crate::identities::dyad_place::node_stood_for(self.types, read) }
+    }
+
+    /// What `==` and `!=` compare the side `cell`, read as `read`, by where it stands for a node,
+    /// whichever form it came in: the node a path reached or a name was bound to
+    /// ([`Self::node_of_cell`]), where reading it would run, or the one an `@dyad` address the
+    /// parse knows points at ([`Self::known_node`]), in a `dyad` ([`Self::node_view`]); or `read`
+    /// itself where it already is a node in a `dyad`, as a `dyad` place's held node is read.
+    /// `None` for any other side.
+    pub(super) fn node_side(&mut self, cell: &Cell, read: DyadPtr) -> Option<DyadPtr> {
+        use crate::identities::read::{read_kind, runs_when_read, Read};
+        let types = self.types;
+        // SAFETY: a node a cell stands for is a node from the store, `read` a reduced dyad from
+        // the store and a cell's binding null or a binding dyad.
+        let node = unsafe {
+            self.node_of_cell(cell)
+                .filter(|&node| runs_when_read(types, node))
+                .or_else(|| self.known_node(read, cell.binding(types)))
+        };
+        if let Some(node) = node {
+            return Some(self.node_view(node));
+        }
+        // SAFETY: as above.
+        (unsafe { read_kind(types, read) } == Read::Address).then_some(read)
     }
 
     /// # Safety

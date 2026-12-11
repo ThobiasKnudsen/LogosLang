@@ -1907,8 +1907,9 @@ fn a_relation_node_s_attributes_are_read_from_logos() {
 
 /// `[k]` reads an array of nodes the parse knows however it was reached: after `:attributes` or
 /// through a name holding it (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]). A line read
-/// through a name is reached as itself, so it answers `:start` with no item (›A constructed node
-/// answers `:` from the path it was reached by‹ [[R320]]).
+/// through a name is given by its address, so it answers `:start` with no item, where `.dyads[k]`
+/// reaches it as an item of its scope (›A constructed node answers `:` from the path it was reached
+/// by‹ [[R320]]).
 #[test]
 fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
     let t = "t := type offset 4 pub i32";
@@ -1945,7 +1946,6 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
     for (src, message) in [
         (format!("{t}, print «{{t:start.rhs:attributes[5]}}»"), unfit),
         (format!("{held}, print «{{a[2]}}»"), unfit),
-        // An index known only at run: every read of such an array folds at parse.
         (format!("{held}, k := u64 0, print «{{a[k]}}»"), unfit),
         (format!("{held}, print «{{a[0].byte}}»"), "no field `byte`"),
     ] {
@@ -25913,6 +25913,69 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "6 14\n6 14\n",
         ));
         cases.push((marked, "6 14\n"));
+    }
+    assert_runs(&cases);
+}
+
+/// One node is equal to itself under `==` and `!=` whichever form gives it: an element after a
+/// name, given by its address, the line `.dyads[k]` reaches, and a name bound to either; a `dyad`
+/// holds a copy of a `:=` line, another node (›`a[k]` is an application, exactly as `a(k)`‹
+/// [[R227]], ›Reading a path runs nothing‹ [[R273]]). On both tiers, but for the `dyad` rows,
+/// since compiled code reads no `dyad` name.
+#[test]
+fn one_node_is_equal_to_itself_whichever_form_gives_it() {
+    let block = "b := ( k := i32 1, k + 2 ), d := b:start.rhs.dyads";
+    let sum = "x := i32 2, b := x + 3";
+    let attributes = "t := type offset 4 pub i32, a := t:start.rhs:attributes";
+    let mut cases = vec![
+        (
+            format!(
+                "{block}, print «{{d[1] == b:start.rhs.dyads[1]}} {{b:start.rhs.dyads[1] == d[1]}} \
+                 {{d[1] != b:start.rhs.dyads[1]}} {{d[0] == b:start.rhs.dyads[1]}}»"
+            ),
+            "true true false false\n",
+        ),
+        (
+            format!(
+                "{block}, p := d[1], q := b:start.rhs.dyads[1], \
+                 print «{{p == q}} {{p == b:start.rhs.dyads[1]}} {{d[1] == q}} {{p == d[1]}}»"
+            ),
+            "true true true true\n",
+        ),
+        (
+            format!(
+                "{attributes}, print «{{t:start.rhs:attributes[1] == a[1]}} \
+                 {{a[0] != t:start.rhs:attributes[1]}}»"
+            ),
+            "true true\n",
+        ),
+        (
+            format!(
+                "{sum}, m := b:start, e := dyad m, \
+                 print «{{e == m}} {{m == e}} {{e != m}} {{e == b:start}} {{e == e}}»"
+            ),
+            "false false true false true\n",
+        ),
+        (
+            format!(
+                "{sum}, g := fn () -> bool ( m := b:start, e := dyad m, e != m ), print «{{g()}}»"
+            ),
+            "true\n",
+        ),
+    ];
+    for (head, body) in [
+        (block, "p := d[1], p == b:start.rhs.dyads[1] and b:start.rhs.dyads[1] == d[1]"),
+        (
+            "b := ( k := i32 1, k + 2 )",
+            "d := b:start.rhs.dyads, q := b:start.rhs.dyads[1], d[1] == q and q == d[1] and d[0] != q",
+        ),
+    ] {
+        cases.push((
+            format!(
+                "{head}, g := fn () -> bool ( {body} ), print «{{g()}}», g.compile(), print «{{g()}}»"
+            ),
+            "true\ntrue\n",
+        ));
     }
     assert_runs(&cases);
 }

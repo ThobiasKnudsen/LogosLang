@@ -914,15 +914,16 @@ impl ParsingTape {
         self.at_mut(0).expect("placed above").facts_from(&cell);
     }
 
-    /// The cell `handle` names, which the pass ran, stands for the value its run gave: its span
-    /// and its bracket stay, it keeps the node its expression stands for ([`Cell::ran`]), and no
-    /// constructor's edit is counted.
+    /// The cell `handle` names, which the pass ran, stands for the value its run gave: its span,
+    /// its bracket and the node a path reached ([`Cell::reached`]) stay, it keeps the node its
+    /// expression stands for ([`Cell::ran`]), and no constructor's edit is counted.
     pub(crate) fn stand_as_ran(&mut self, types: &Core, handle: usize, value: DyadPtr) {
         debug_assert!(self.nodes[handle].linked, "a handle names a cell on the tape");
         let cell = &mut self.node_mut(handle).cell;
-        let (bracket, ran) = (cell.bracket, cell.path_node(types));
+        let (bracket, reached, ran) = (cell.bracket, cell.reached, cell.path_node(types));
         cell.over(value);
         cell.bracket = bracket;
+        cell.reached = reached;
         cell.ran = ran;
     }
 
