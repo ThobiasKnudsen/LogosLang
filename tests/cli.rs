@@ -766,7 +766,7 @@ fn an_import_exposes_pub_and_hides_private() {
         logos().arg("import file «tests/fixtures/lib_pub.logos», helper(1)").output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("not in scope"),
+        String::from_utf8_lossy(&out.stderr).contains("unknown name `helper`"),
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -846,7 +846,7 @@ fn an_imported_file_cannot_see_the_import_site() {
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("uses_missing.logos:2:6"), "stderr: {err}");
-    assert!(err.contains("not in scope"), "stderr: {err}");
+    assert!(err.contains("error: unknown name `x`"), "stderr: {err}");
 }
 
 #[test]
@@ -1270,7 +1270,7 @@ fn a_carried_files_pub_names_are_ambient_and_reading_it_again_gives_the_starts_s
     // A name its file does not write `pub` stays the file's.
     let (code, _, stderr) = run_line("hops");
     assert_eq!(code, Some(1), "stderr: {stderr}");
-    assert!(stderr.contains("`hops` is not in scope here"), "{stderr}");
+    assert!(stderr.contains("unknown name `hops`"), "{stderr}");
 }
 
 #[test]
@@ -5137,10 +5137,10 @@ fn a_type_body_refuses_what_is_not_its_own() {
         (b"g := type (static)\n", "it stands right of `:=`"),
         (b"f := fn (a := static i32 ?) -> void ( a )\n", "never on a parameter"),
         // A slot is a member of the type that declares it, a name nowhere else.
-        (b"parse_rank = 3\n", "`parse_rank` is not in scope here"),
+        (b"parse_rank = 3\n", "unknown name `parse_rank`"),
         (b"t := type (share y := 3)\n", "unknown name `share`"),
         (b"d := i32 5\nfree = 3\n", "is no place to write"),
-        (b"t := type (parse := static pub fn (tape := parsing_tape) -> void! ( parse_rank = 3 ))\n", "`parse_rank` is not in scope here"),
+        (b"t := type (parse := static pub fn (tape := parsing_tape) -> void! ( parse_rank = 3 ))\n", "unknown name `parse_rank`"),
         (b"t := type (static parse := static pub fn (tape := parsing_tape) -> void! ( 1 ))\n", "it stands right of `:=`"),
         (b"t := type (parse)\n", "a type body line"),
         (b"x := 1\nt := type (x = 5)\n", "a type body line"),
@@ -7628,7 +7628,7 @@ fn a_name_s_dyad_reads_its_type_and_its_bytes_address_on_both_tiers() {
     for (src, error) in [
         ("x := i32 5, d := x:dyad", "has no node yet"),
         ("f := fn (a := i32 ?) -> i32 ( d := a:dyad, a ), f.compile(), f(1)", "has no node yet"),
-        ("x := i32 5, x:value", "`value` is not in scope here"),
+        ("x := i32 5, x:value", "unknown name `value`"),
         ("f := fn (a := i32 ?) -> i32 ( a:dyad.value@ ), f.compile(), f(1)", "cannot compute"),
         ("x := i32 5, x:dyad.lhs", "does not fit"),
     ] {
@@ -9081,8 +9081,8 @@ fn the_binding_read_answers_scope_and_range_and_holds_no_gate() {
     for (line, want) in [
         ("x := pub mut i32 5, x:gate", "unknown name `gate`"),
         ("x := i32 5, (x + x):gate", "unknown name `gate`"),
-        ("x := mut i32 5, x:mut", "`mut` is not in scope here"),
-        ("x := pub i32 5, x:pub", "`pub` is not in scope here"),
+        ("x := mut i32 5, x:mut", "unknown name `mut`"),
+        ("x := pub i32 5, x:pub", "unknown name `pub`"),
     ] {
         let (code, _, stderr) = run_line(line);
         assert_eq!(code, Some(1), "{line}: stderr: {stderr}");
@@ -9311,7 +9311,7 @@ fn a_field_the_binding_has_not_is_the_same_error_as_an_undeclared_dot_field() {
     let (_e, via_binding) = repl(b"x := i32 5\nx:i32\n");
     let (_e, via_dot) = repl(b"p := type (a := i32 ?)\nq := p(1)\nq.scope\n");
     assert_eq!(message(&via_binding), message(&via_dot), "binding: {via_binding}\ndot: {via_dot}");
-    assert!(via_binding.contains("not in scope"), "stderr: {via_binding}");
+    assert!(via_binding.contains("unknown name"), "stderr: {via_binding}");
     let (_e, via_binding) = repl(b"x := i32 5\nx:nonexistent\n");
     let (_e, via_dot) = repl(b"p := type (a := i32 ?)\nq := p(1)\nq.nonexistent\n");
     assert_eq!(message(&via_binding), message(&via_dot), "binding: {via_binding}\ndot: {via_dot}");
@@ -10876,6 +10876,38 @@ fn immediate_is_an_unknown_name() {
         stderr.starts_with("<command line>:1:6: error: unknown name `immediate`"),
         "stderr: {stderr}"
     );
+}
+
+/// A name the program never declared is unknown, whatever another text declares by that
+/// spelling: a local of a carried file's `parse`, a member of a carried type, or a name of a file
+/// it imports. Out of scope is a name the program itself declared in a scope that has closed
+/// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+#[test]
+fn a_name_only_another_text_declares_is_unknown_here() {
+    for (src, name) in [
+        ("y := place + 1", "place"),
+        ("y := mint + 1", "mint"),
+        ("next", "next"),
+        ("x := i32 5, x:value", "value"),
+        ("import file «./identities/array.logos», elements", "elements"),
+        ("f := fn () -> i32 ( place ), f.compile(), f()", "place"),
+    ] {
+        let (code, _, stderr) = run_line(src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(&format!("error: unknown name `{name}`")), "{src}: {stderr}");
+    }
+    for (src, name) in [
+        ("( place := i32 1 ), place", "place"),
+        ("f := fn () -> i32 ( ( next := i32 1 ), next ), f.compile(), f()", "next"),
+        ("t := type ( mint := pub i32 ? ), mint", "mint"),
+    ] {
+        let (code, _, stderr) = run_line(src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(
+            stderr.contains(&format!("error: `{name}` is not in scope here")),
+            "{src}: {stderr}"
+        );
+    }
 }
 
 #[test]
@@ -14210,7 +14242,7 @@ fn two_files_that_name_a_category_alike_hold_two() {
     }
     let (_, _, stderr) =
         run_line("error.x := «d», pt := type ( a := pub i32 ? ), p := pt(1), p.error.x");
-    assert!(stderr.contains("`error` is not in scope here"), "stderr: {stderr}");
+    assert!(stderr.contains("unknown name `error`"), "stderr: {stderr}");
 }
 
 #[test]
@@ -21359,7 +21391,7 @@ fn a_file_imported_on_a_failed_repl_line_stays_loaded_for_the_session() {
     let line_holds = format!("c := bag(1), {held}, d := bag(2), abort «boom»");
     let (echoes, stderr) = repl(format!("{bag}\n{line_holds}\nh.n\n").as_bytes());
     assert_eq!(echoes, ["freed 2", "freed 1", "freed 9"], "stderr: {stderr}");
-    assert!(stderr.contains("`h` is not in scope here"), "stderr: {stderr}");
+    assert!(stderr.contains("unknown name `h`"), "stderr: {stderr}");
     // On the command line the run ends at the fault, and the file with it.
     let (code, stdout, _) = run_line("import file «./tests/fixtures/deferring.logos», abort «x»");
     assert_eq!((code, stdout.as_str()), (Some(1), "file ends\n"));
