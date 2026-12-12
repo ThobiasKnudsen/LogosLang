@@ -1,9 +1,9 @@
 proof := type (
     holes := array dyad []
     premises := array dyad []
-    pattern := @dyad
-    replacement := @dyad
-    derivation := @dyad
+    pattern := @dyad ?
+    replacement := @dyad ?
+    derivation := @dyad ?
     world := array @proof ()
     parse = (
         ?

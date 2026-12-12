@@ -2,8 +2,8 @@
 fn := type (
     input := type
     output_type := type
-    bcode := callable
-    frame := u64
+    bcode := callable ?
+    frame := u64 ?
     compile := pub static fn () -> void ( ? )
 
     parse_rank = …
