@@ -544,6 +544,9 @@ impl ScopeStack {
         // reports every end, an alternation holds the binding on each path.
         let mut cands: Vec<(DyadPtr, usize, bool, bool)> = Vec::new();
         let mut why_none: Option<ResolveError> = None;
+        // The matches no open scope declares, each at its length: out of scope only where the
+        // text being read wrote one of them.
+        let mut unopened: Vec<(Declarations, usize)> = Vec::new();
         for m in &matches {
             let cuts_word = crate::regex_trie::cuts_word(bytes, m.matched);
             let fresh = crate::identities::fresh::is_fresh_key(m.regex_key);
@@ -587,8 +590,8 @@ impl ScopeStack {
                     why_none = Some(ResolveError::Dead(spelling));
                 } else if !levels.is_empty() {
                     why_none = Some(ResolveError::NothingOutward(spelling));
-                } else if why_none.is_none() {
-                    why_none = Some(ResolveError::OutOfScope(spelling));
+                } else {
+                    unopened.push((m.bindings, m.matched));
                 }
                 continue;
             };
@@ -628,8 +631,27 @@ impl ScopeStack {
             }
             Some((_, matched, _, false)) => Err(ResolveError::Unbuilt(text[..matched].to_string())),
             Some((_, _, r, true)) => Ok(r),
-            None => Err(why_none.unwrap_or_else(|| ResolveError::Unknown(unknown_spelling(text)))),
+            None => Err(why_none
+                .or_else(|| self.written_here(text, &unopened))
+                .unwrap_or_else(|| ResolveError::Unknown(unknown_spelling(text)))),
         }
+    }
+
+    /// The first of `unopened` that a scope of the text being read declares, out of scope here;
+    /// none where only another text declares them, a file the seed carries or one imported, as no
+    /// name of a file reaches the text that reads it but its `pub` ones (›Importing is dropping
+    /// the text there, wrapped in its own scope‹ [[R306]]).
+    fn written_here(&self, text: &str, unopened: &[(Declarations, usize)]) -> Option<ResolveError> {
+        // Only a section the stack itself holds counts: a stack that holds only scopes inside one,
+        // such as a record's fields read after a `.`, reads no text.
+        // SAFETY: the trie keys each binding by the scope node from the store that declares it,
+        // and a section is a scope node from the store.
+        let here = |s| unsafe {
+            crate::identities::scope::section_of(s).is_some_and(|section| self.is_open(section))
+        };
+        let (_, matched) =
+            unopened.iter().find(|(declared, _)| declared.by_scope().any(|(s, _)| here(s)))?;
+        Some(ResolveError::OutOfScope(text[..*matched].to_string()))
     }
 
     /// `name` declared in the innermost open scope, refused only where a declaration of it is

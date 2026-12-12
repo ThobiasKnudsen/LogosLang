@@ -427,11 +427,12 @@ mod tests {
             let mut inner = ScopeStack::new();
             inner.push(scope);
             assert_eq!(inner.resolve(&trie, "alpha").unwrap().identity, falpha);
+            // The root alone stands in no section, so the field is no name of the text read there.
             let mut outer = ScopeStack::new();
             outer.push(core.root_scope);
             assert!(matches!(
                 outer.resolve(&trie, "alpha"),
-                Err(crate::parse::ResolveError::OutOfScope(_))
+                Err(crate::parse::ResolveError::Unknown(_))
             ));
         }
     }
