@@ -5,10 +5,10 @@
 # `error`, with no `.X` after it where a type is wanted, names `hops`.
 
 hop := type (
-    category := pub @binding ?,
-    message := pub string ?,
-    location := pub @dyad ?,
-    data := pub dyad ?
+    category := pub @binding,
+    message := pub string,
+    location := pub @dyad,
+    data := pub dyad
 ),
 hops := type array hop,
 
@@ -22,16 +22,16 @@ error.no_whole_number := «a float that is not a number (NaN) or is infinite has
 
 # The error value a raise makes, which the seed calls where the raise runs: one hop, holding the
 # category, the message and the node of the raise; no raise writes a value yet.
-one_hop := fn (category := @binding ?, message := string ?, location := @dyad ?) -> hops (
+one_hop := fn (category := @binding, message := string, location := @dyad) -> hops (
     array hop [hop(category, message, location, ?)]
 ),
 
 # The error value a `try` passes on, which the seed calls where the `try` runs: the hops it was
 # handed, then the `try`'s own, which names the category of the hop below it and writes no message
 # and no value.
-passed := fn (below := hops ?, location := @dyad ?) -> hops (
+passed := fn (below := hops, location := @dyad) -> hops (
     count := below.size + 1,
-    longer := mut hops ?,
+    longer := mut hops,
     # `ptr` owns the block and reads it only; `w`, a plain pointer into it, writes it. The block is
     # read out of the `@T!` `alloc` gives: stand-in for #159.
     p := (alloc count of mut hop ?).value,

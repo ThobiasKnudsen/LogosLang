@@ -5,13 +5,13 @@
 # declared it before its `:=`, and once declared it lexes glued to its
 # operands (`x^3`). The pinned demo itself is identities/power.logos.
 ^ := type (
-    get_mint := static fn (l := type ?) -> type (
+    get_mint := static fn (l := type) -> type (
         place := type_mint.step(type_mint.step(0, ^), l),
         mint := mut type type_mint.kept(place),
         if mint != ? return mint,
         mint = type (
-            lhs := pub l ?,
-            rhs := pub i32 ?,
+            lhs := pub l,
+            rhs := pub i32,
             output_type := static type l,
             run := static pub fn () -> output_type (
                 r := mut output_type 1,
@@ -33,6 +33,6 @@
         tape.remove(-1)
     )
 ),
-f := fn (x := i32 ?) -> i32 ( x^3 + 1 ),
+f := fn (x := i32) -> i32 ( x^3 + 1 ),
 f.compile(),
 print «{f(2) + 2 ^ 3 ^ 2 + 2 * 3 ^ 2}»      # 9 + 512 + 18
