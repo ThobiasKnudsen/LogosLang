@@ -63,7 +63,7 @@ unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunEr
 }
 
 /// The slots of a scope node's value, `[exprs, op, parent, exit, held, flow, kept_as, as_line,
-/// depth, fence]`. A `square_brackets` node holds as many, laid out alike but for slot 2.
+/// depth, fence, section]`. A `square_brackets` node holds as many, laid out alike but for slot 2.
 const EXPRS: usize = 0;
 const OP: usize = 1;
 /// Slot 2, which each bracket kind uses for its own thing: a scope's [`PARENT`], a
@@ -92,7 +92,10 @@ const DEPTH: usize = 8;
 /// A word, never an address: the depth of the nearest scope at or around this one whose lines
 /// run again or later, a loop's or a function's, 0 where none does, since the outermost runs once.
 const FENCE: usize = 9;
-pub(crate) const SLOTS: usize = FENCE + 1;
+/// Null, or the section a scope two or more inside the outermost stands in, once [`section_of`]
+/// asked for it.
+const SECTION: usize = 10;
+pub(crate) const SLOTS: usize = SECTION + 1;
 /// The slots that hold a number, never an address.
 pub(crate) const NUMBERS: [usize; 4] = [FLOW, AS_LINE, DEPTH, FENCE];
 
@@ -495,6 +498,56 @@ unsafe fn run_held_exit_items(
 /// `node` must be a scope node from the store.
 pub(crate) unsafe fn parent_of(node: DyadPtr) -> DyadPtr {
     *(dyad::value(node) as *const DyadPtr).add(PARENT)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many scopes [`section_of`] stepped through on this thread.
+    pub(crate) static SECTION_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `node` is a section: the scope of its chain just inside the outermost, each text being
+/// read in one of its own there.
+///
+/// # Safety
+/// `node` must be a scope node from the store.
+unsafe fn is_section(node: DyadPtr) -> bool {
+    let parent = parent_of(node);
+    !parent.is_null() && parent_of(parent).is_null()
+}
+
+/// The section `node` stands in. None for a scope with no parent: the root, or a member scope Rust
+/// made; a type's member scope that a program opens stands in the program's section. Each scope
+/// the walk passes keeps the answer, so no lookup steps past it again (›Reading a program takes
+/// time in step with its size; no walk runs once per path‹ [[R170]]).
+///
+/// # Safety
+/// `node` must be a scope node from the store.
+pub(crate) unsafe fn section_of(node: DyadPtr) -> Option<DyadPtr> {
+    let kept = |at: DyadPtr| (dyad::value(at) as *mut DyadPtr).add(SECTION);
+    if parent_of(node).is_null() {
+        return None;
+    }
+    let mut at = node;
+    let section = loop {
+        #[cfg(test)]
+        SECTION_STEPS.with(|n| n.set(n.get() + 1));
+        if is_section(at) {
+            break at;
+        }
+        if !(*kept(at)).is_null() {
+            break *kept(at);
+        }
+        at = parent_of(at);
+    };
+    let mut at = node;
+    while at != section && (*kept(at)).is_null() {
+        #[cfg(test)]
+        SECTION_STEPS.with(|n| n.set(n.get() + 1));
+        *kept(at) = section;
+        at = parent_of(at);
+    }
+    Some(section)
 }
 
 fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

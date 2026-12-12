@@ -3507,6 +3507,50 @@ fn a_lookup_walks_a_bounded_number_of_scopes() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// a type's fields whose names a closed bracket declares each miss, and asking whether that
+/// bracket stands in the text being read steps through each scope a bounded number of times:
+/// from 100 levels to 800, whether the open brackets or the closed ones nest, at most 3 steps a
+/// level more.
+#[test]
+fn a_miss_steps_through_each_scope_a_bounded_number_of_times() {
+    const NAMES: usize = 100;
+    let declared: String = (0..NAMES).map(|i| format!("a{i} := i32 1, ")).collect();
+    let fields: Vec<String> = (0..NAMES).map(|i| format!("a{i} := pub i32 ?")).collect();
+    let ty = format!("t := type ( {} )", fields.join(", "));
+    let programs: Vec<(&str, usize, String)> = [100, 800]
+        .into_iter()
+        .flat_map(|n| {
+            let (opens, closes) = ("( ".repeat(n), " )".repeat(n));
+            [
+                ("open", n, format!("( {declared}z := i32 1 ), {opens}{ty}{closes}, 0")),
+                ("closed", n, format!("{opens}{declared}z := i32 1{closes}, {ty}, 0")),
+            ]
+        })
+        .collect();
+    on_work_stack(move || {
+        let steps = || crate::identities::scope::SECTION_STEPS.with(|n| n.get());
+        let stepped: Vec<(&str, usize, usize)> = programs
+            .into_iter()
+            .map(|(shape, n, src)| {
+                let (mut store, mut trie, core) = new_core();
+                let mut scopes = ScopeStack::new();
+                scopes.push(core.root_scope);
+                let before = steps();
+                Parser::new(&src, &mut store, &mut trie, &core, scopes).parse_sequence().unwrap();
+                (shape, n, steps() - before)
+            })
+            .collect();
+        let at = |shape, n| stepped.iter().find(|s| (s.0, s.1) == (shape, n)).map_or(0, |s| s.2);
+        assert!(
+            ["open", "closed"].iter().all(|&shape| {
+                at(shape, 100) >= NAMES && at(shape, 800) <= at(shape, 100) + 3 * 700
+            }),
+            "(shape, n, steps): {stepped:?}"
+        );
+    });
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
 /// a call in any arm of a compiled `else if` chain finds its fault exit by reading what was
 /// opened since the last call, not all the arms open around it, whether those arms free
 /// nothing or each frees a name.
