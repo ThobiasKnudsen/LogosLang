@@ -74,7 +74,7 @@ if s > 10 (s) else (0)         # 16
 ### Records
 
 ```logos
-point := type ( x := i32, y := i32 ),
+point := type ( x := pub i32, y := pub i32 ),
 p := point (3, 4),
 p.x + p.y                      # 7
 ```
