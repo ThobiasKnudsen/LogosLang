@@ -58,6 +58,18 @@ pub(crate) trait Given {
     fn unwritten(&mut self, _slot: *mut DyadPtr) -> Result<(), ParseError> {
         Ok(())
     }
+
+    /// Told a closed block in place of its lines, where it has been read before: whether what
+    /// the block keeps serves, so the walk does not go into it.
+    fn kept(&mut self, _block: DyadPtr) -> Result<bool, ParseError> {
+        Ok(false)
+    }
+
+    /// Whether it writes over the nodes that give the value, or over what they give, so what a
+    /// block it goes into keeps no longer holds.
+    fn writes(&self) -> bool {
+        false
+    }
 }
 
 impl<F: FnMut(*mut DyadPtr) -> Result<(), ParseError>> Given for F {
@@ -95,8 +107,15 @@ fn leaves(types: &Core, ty: DyadPtr) -> bool {
     ty == types.return_ || super::error::ends_run(types, ty)
 }
 
-/// [`walk`]; with no `given`, a closed block's lines are read once and kept, never walked again
-/// (›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]).
+#[cfg(test)]
+thread_local! {
+    /// How many nodes [`flow_of`] read on this thread.
+    pub(crate) static FLOW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`walk`]; with no `given`, or one what the block keeps serves ([`Given::kept`]), a closed
+/// block's lines are read once and kept, never walked again (›Reading a program takes time in step
+/// with its size; no walk runs once per path‹ [[R170]]).
 ///
 /// # Safety
 /// As [`walk`].
@@ -105,6 +124,8 @@ unsafe fn flow_of(
     slot: *mut DyadPtr,
     mut given: Option<&mut dyn Given>,
 ) -> Result<Flow, ParseError> {
+    #[cfg(test)]
+    FLOW_VISITS.with(|n| n.set(n.get() + 1));
     let node = *slot;
     if node.is_null() || is_prose(types, node) {
         return Ok(Flow::STATEMENT);
@@ -125,8 +146,20 @@ unsafe fn flow_of(
     }
     match passing(types, node) {
         Some(Passing::Lines(lines)) => {
-            if let Some(kept) = scope::kept_flow(node).filter(|_| given.is_none()) {
-                return Ok(kept);
+            if let Some(kept) = scope::kept_flow(node) {
+                let serves = match given.as_mut() {
+                    None => true,
+                    Some(given) => given.kept(node)?,
+                };
+                if serves {
+                    return Ok(kept);
+                }
+            }
+            // Where the block's value moves out is read again once a given wrote its lines.
+            let writes = given.as_ref().is_some_and(|g| g.writes());
+            let moved = writes && scope::kept_moved(node).is_some();
+            if writes {
+                scope::forget_kept(node);
             }
             // A line after a `?` is read as after any line that goes on; the block ends as the
             // last line of its run it reaches ends.
@@ -143,6 +176,9 @@ unsafe fn flow_of(
                 }
             }
             scope::keep_flow(node, flow);
+            if moved {
+                super::drop_model::keep_moved(types, node);
+            }
             Ok(flow)
         }
         Some(Passing::Arms(then, els)) => {
@@ -365,14 +401,39 @@ pub(crate) unsafe fn dropped(types: &Core, value: DyadPtr) -> Result<(), ParseEr
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 unsafe fn given_read(types: &Core, node: DyadPtr) -> Result<(Flow, Option<ValueRead>), ParseError> {
-    let mut seen: Option<ValueRead> = None;
-    let mut differ = false;
-    let mut node = node;
-    let flow = walk(types, &mut node, &mut |slot: *mut DyadPtr| {
-        let leaf = arm_read(types, *slot)?;
-        seen = Some(match seen {
-            Some(v) if !super::same_type(v.ty, leaf.ty) => {
-                differ = true;
+    let block = dyad::ty(node) == types.scope;
+    if block {
+        if let (Some(flow), Some(kept)) = (scope::kept_flow(node), scope::kept_value(node)) {
+            return Ok((flow, kept.map(|(ty, made)| ValueRead { ty, made })));
+        }
+    }
+    let mut reads = Reads { types, of: node, seen: None, differ: false };
+    let mut at = node;
+    let flow = walk(types, &mut at, &mut reads)?;
+    if reads.differ {
+        return Err(ParseError::ArmsDiffer);
+    }
+    if block && scope::kept_flow(node).is_some() {
+        scope::keep_value(node, reads.seen.map(|v| (v.ty, v.made)));
+    }
+    Ok((flow, reads.seen))
+}
+
+/// [`given_read`] as it goes: the value the nodes read so far give together.
+struct Reads<'a> {
+    types: &'a Core,
+    /// The node read, whose lines it goes into.
+    of: DyadPtr,
+    seen: Option<ValueRead>,
+    differ: bool,
+}
+
+impl Reads<'_> {
+    fn add(&mut self, leaf: ValueRead) -> Result<(), ParseError> {
+        self.seen = Some(match self.seen {
+            // SAFETY: what a read gives is typed by a type node from the store.
+            Some(v) if !unsafe { super::same_type(v.ty, leaf.ty) } => {
+                self.differ = true;
                 v
             }
             Some(v) => {
@@ -381,11 +442,29 @@ unsafe fn given_read(types: &Core, node: DyadPtr) -> Result<(Flow, Option<ValueR
             None => leaf,
         });
         Ok(())
-    })?;
-    if differ {
-        return Err(ParseError::ArmsDiffer);
     }
-    Ok((flow, seen))
+}
+
+impl Given for Reads<'_> {
+    fn value(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
+        // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
+        let leaf = unsafe { arm_read(self.types, *slot) }?;
+        self.add(leaf)
+    }
+
+    /// A block read alone gives one value of one type, which then stands for its nodes, read in
+    /// the same order: where it does not, its nodes are read here, one at a time, as before.
+    fn kept(&mut self, block: DyadPtr) -> Result<bool, ParseError> {
+        if block == self.of {
+            return Ok(false);
+        }
+        // SAFETY: the walk hands on only a closed block from the store.
+        match unsafe { given_read(self.types, block) } {
+            Ok((_, Some(v))) => self.add(v).map(|()| true),
+            Ok((_, None)) => Ok(true),
+            Err(_) => Ok(false),
+        }
+    }
 }
 
 /// A node that gives a value as itself, or an arm of an `if` used as a value, read as a value: a
@@ -429,6 +508,9 @@ pub(crate) unsafe fn land_unwritten(types: &Core, slot: *mut DyadPtr, ty: DyadPt
             unsafe { super::unwritten::land(*slot, self.0) };
             Ok(())
         }
+        fn writes(&self) -> bool {
+            true
+        }
     }
     let _ = walk(types, slot, &mut Lands(ty));
 }
@@ -468,10 +550,18 @@ pub(crate) unsafe fn rewrite_given(
     slot: *mut DyadPtr,
     leaf: &mut dyn FnMut(DyadPtr) -> Result<DyadPtr, ParseError>,
 ) -> Result<Flow, ParseError> {
-    walk(types, slot, &mut |at: *mut DyadPtr| {
-        *at = leaf(*at)?;
-        Ok(())
-    })
+    struct Rewrites<'a>(&'a mut dyn FnMut(DyadPtr) -> Result<DyadPtr, ParseError>);
+    impl Given for Rewrites<'_> {
+        fn value(&mut self, at: *mut DyadPtr) -> Result<(), ParseError> {
+            // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
+            unsafe { *at = (self.0)(*at)? };
+            Ok(())
+        }
+        fn writes(&self) -> bool {
+            true
+        }
+    }
+    walk(types, slot, &mut Rewrites(leaf))
 }
 
 /// The first node that gives `node`'s value as itself, which the echo reads the value's type

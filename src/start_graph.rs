@@ -796,11 +796,11 @@ mod tests {
 
     const PROGRAMS: [&str; 4] = [
         "1 + 1",
-        "a := i32 7, f := fn (n := i32 ?) -> i32 ( n * a ), f.compile(), f(6)",
+        "a := i32 7, f := fn (n := i32) -> i32 ( n * a ), f.compile(), f(6)",
         "error.too_big := «a number is too big», \
-         half := fn (n := i32 ?) -> i32! ( if n > 100 ( error.too_big «{n} is too big» ), n / 2 ), \
+         half := fn (n := i32) -> i32! ( if n > 100 ( error.too_big «{n} is too big» ), n / 2 ), \
          r := half(300), «{r holds err} {r.err.size} {r.err[0].message}»",
-        "point := type ( x := pub i32 ?, y := pub i32 ? ), p := point(3, 4), p.x * p.y",
+        "point := type ( x := pub i32, y := pub i32 ), p := point(3, 4), p.x * p.y",
     ];
 
     #[test]
@@ -905,15 +905,15 @@ mod tests {
         let mut loaded = load(&image).expect("this build reads the graph it wrote");
         let mismatch = "these types do not match";
         let mut rows = Vec::new();
-        for line in ["a := pub i32 ?", "a := pub i32 5", "a := i32 ?"] {
+        for line in ["a := pub i32", "a := pub i32 5", "a := i32"] {
             let defs = format!("p := type ( {line} ), q := type ( {line} )");
             rows.push((defs.clone(), "p == q and &p != &q", Ok("true")));
-            rows.push((defs, "v := p (3), w := mut q ?, w = v, true", Err(mismatch)));
+            rows.push((defs, "v := p (3), w := mut q, w = v, true", Err(mismatch)));
         }
-        let fields = "r1 := type ( x := pub i32 ? ), r2 := type ( x := pub i32 ? ), \
-                      p := type ( a := pub r1 ? ), q := type ( a := pub r2 ? )";
-        let alias = "p := type ( a := pub i32 ? ), t := type p";
-        let landed = "v := p (3), w := mut t ?, w = v, &t == &p and w.a == 3";
+        let fields = "r1 := type ( x := pub i32 ), r2 := type ( x := pub i32 ), \
+                      p := type ( a := pub r1 ), q := type ( a := pub r2 )";
+        let alias = "p := type ( a := pub i32 ), t := type p";
+        let landed = "v := p (3), w := mut t, w = v, &t == &p and w.a == 3";
         let written =
             "c1 := type ( n := static pub mut i32 0 ), c2 := type ( n := static pub mut i32 0 )";
         rows.extend([
@@ -949,7 +949,7 @@ mod tests {
     #[test]
     fn a_start_holding_compiled_code_is_refused() {
         let mut ran = build();
-        shown(&mut ran, "f := fn (n := i32 ?) -> i32 ( n + 1 ), f.compile(), f(1)");
+        shown(&mut ran, "f := fn (n := i32) -> i32 ( n + 1 ), f.compile(), f(1)");
         let refused = write(&ran).expect_err("compiled code is refused");
         assert!(refused.contains("compiled code"), "{refused}");
     }

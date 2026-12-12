@@ -28,8 +28,8 @@ error.needs_float := «a power needs a float result»,
         mint := mut type type_mint.kept(place),
         if mint != ? return mint,
         mint = type (
-            lhs := pub l ?,
-            rhs := pub r ?,
+            lhs := pub l,
+            rhs := pub r,
             output_type := static type if (l == f64 or r == f64) (f64)
                 else if (l == f32 or r == f32) (f32)
                 else if (r == rational_number) (f64)
@@ -89,6 +89,6 @@ error.needs_float := «a power needs a float result»,
     )
 ),
 
-f := fn (x := i32 ?) -> i32 ( x ^ 3 + 1 ),
+f := fn (x := i32) -> i32 ( x ^ 3 + 1 ),
 f.compile(),
 print «{f(2)}»

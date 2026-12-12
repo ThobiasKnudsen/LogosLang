@@ -162,6 +162,7 @@ unsafe fn from_scope(
     let lines = array::items(super::scope::exprs_array(value));
     let at = lines.iter().rposition(|&l| l == line).expect("`kept_value` found the line in it");
     super::scope::set_item(value, at, map);
+    super::scope::forget_kept(value);
     Ok(Some(value))
 }
 

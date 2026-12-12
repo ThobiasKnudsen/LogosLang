@@ -11,7 +11,7 @@
 # VARIABLE the last arm fills with i32 at parse, and the program's value is a
 # type (prints i32). Currently metatype(2): prints 9.5.
 
-metatype := fn (i := i32 ?) -> type (
+metatype := fn (i := i32) -> type (
     if (i==0) (i32)
     else if (i==1) (f32)
     else if (i==2) (f64)
@@ -23,7 +23,7 @@ metatype := fn (i := i32 ?) -> type (
 metatype.compile(),
 b := type type,
 t := type metatype(2),
-a := mut t ?,
+a := mut t,
 a = if (t == i32) (9)
     else if (t == f32 or t == f64) (9.5)
     else (i32),

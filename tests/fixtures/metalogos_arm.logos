@@ -2,14 +2,14 @@
 # current argument: metalogos(3) yields `type`, so `a` is a TYPE VARIABLE, and
 # the comptime chain's last arm fills it with i32 — the program's value is a
 # type, printed by its spelling
-metalogos := fn (i := i32 ?) -> type (
+metalogos := fn (i := i32) -> type (
     if (i==0) (i32)
     else if (i==1) (f32)
     else if (i==2) (f64)
     else (type)
 ),
 t := type metalogos(3),
-a := mut t ?,
+a := mut t,
 a = if (t == i32) (9)
     else if (t == f32 or t == f64) (9.5)
     else (i32),

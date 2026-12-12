@@ -1,8 +1,8 @@
 # Copyright 2026 Thobias Melfjord Knudsen
 # SPDX-License-Identifier: Apache-2.0
 
-declare := fn (lang := &mut language ?, name := string ?) -> &mut dyad ( ? )
-assign := fn (node := &mut dyad ?, type := @dyad ?, value := @void ?) -> void ( ? )
+declare := fn (lang := &mut language, name := string) -> &mut dyad ( ? )
+assign := fn (node := &mut dyad, type := @dyad, value := @void) -> void ( ? )
 assign(declare(&mut logos, «=»), ?, ?)
 assign(declare(&mut logos, «:=»), ?, ?)
 assign(declare(&mut logos, «rational_number»), type, ?)
@@ -19,8 +19,8 @@ parsing_tape := type (
     # (ruled 14 September 2026). disposable, rebuilt from source.
     parse = ( ? )
     fields = (
-        code := string ?                              # the source not yet lexed
-        code_offset := u64 ?                          # where lexing continues
+        code := string                                # the source not yet lexed
+        code_offset := u64                            # where lexing continues
         cells := doublylinkedlist @dyad ()            # a resolved cell is the binding the trie returned (a dyad of type binding), a constructed cell its dyad: one pointer type serves both (ruled 8 September 2026)
         is_constructed := doublylinkedlist bool ()    # parallel to cells; read tape.is_constructed[k] (ruled 9 September 2026: the flag is the
                                                       # tape's own list, so the read is that list's element, never a field of the dyad)
@@ -30,19 +30,19 @@ parsing_tape := type (
                                                       # lexed from, «» for a cell nothing lexed. how := learns a fresh name (tape.spelling[-1]) and
                                                       # a literal's constructor its digits (tape.spelling[0]); the binding knows only its own
                                                       # spelling (a:name), never what was matched here
-        center := @dyad ?                             # tape[0]: the center is a node of the list (DESIGN; the seed's list ruled 9 September 2026)
-        insert := static fn (k := i64 ?, cells := parsing_tape ?) -> void ( ? )   # splice a fragment in: the macro mechanism. lex «…» returns a
+        center := @dyad                               # tape[0]: the center is a node of the list (DESIGN; the seed's list ruled 9 September 2026)
+        insert := static fn (k := i64, cells := parsing_tape) -> void ( ? )       # splice a fragment in: the macro mechanism. lex «…» returns a
                                                                                  # parsing_tape, cells with flags and spellings (ruled 14 September 2026:
                                                                                  # a bare array @dyad has no place for the text a cell was lexed from)
-        remove := static fn (k := i64 ?) -> void ( ? )                    # drop a cell before it lexes or after
+        remove := static fn (k := i64) -> void ( ? )                      # drop a cell before it lexes or after
         # tape[k]: the instance's constructor consumes the [ ] to its right (ruled 9 September 2026: [ is ( in
         # square brackets, its interior any expression); tape[k]:dyad is the cell, tape[k].type = T a fresh
         # node of type T, whose fields are filled by name, tape[k].lhs = a, tape[k].rhs = b
     )
 )
 
-here := type ?    # where this line is written: here.scope is the scope it stands in, here.scope.back the one above, null at the arche
-caller := type ?  # where it was called from: for a constructor the appearance of its identity, so caller.scope is the use site and
+here := type      # where this line is written: here.scope is the scope it stands in, here.scope.back the one above, null at the arche
+caller := type    # where it was called from: for a constructor the appearance of its identity, so caller.scope is the use site and
                   # here.scope the constructor's own body; both stand inside a constructor, the walk up being settled structure
                   # (ruled 15 September 2026, #123; a walk down stops at a section boundary, a function's scopes counting as one)
 
@@ -82,68 +82,68 @@ p5 := conjecture ( x := dyad, (x.type is number) implies x <= x ^ 2 + 1 ) proof 
     by nonneg_plus_pos == true
 )
 
-@ := type ?
--> := type ?
+@ := type
+-> := type
 
-lex «\«» := type ?
-lex «\»» := type ?
-lex «#» := type ?   # the one comment constructor: takes a «…» string or raw text to end of line; builds a reflectable, void-valued comment node
+lex «\«» := type
+lex «\»» := type
+lex «#» := type     # the one comment constructor: takes a «…» string or raw text to end of line; builds a reflectable, void-valued comment node
 
-lex «=» := type ?
-lex «:=» := type ?
+lex «=» := type
+lex «:=» := type
 
-. := type ?
+. := type
 
-+ := type ?
-- := type ?
-* := type ?
-/ := type ?
-% := type ?
-^ := type ?
-< := type ?
-> := type ?
-== := type ?
-<= := type ?
->= := type ?
-!= := type ?
-& := type ?
-mut := type ?
-( := type ?
-) := type ?
-[ := type ?
-] := type ?
++ := type
+- := type
+* := type
+/ := type
+% := type
+^ := type
+< := type
+> := type
+== := type
+<= := type
+>= := type
+!= := type
+& := type
+mut := type
+( := type
+) := type
+[ := type
+] := type
 
-string := type ?
-u8 := type ?
-u16 := type ?
-u32 := type ?
-u64 := type ?
-i8 := type ?
-i16 := type ?
-i32 := type ?
-i64 := type ?
-f32 := type ?
-f64 := type ?
-bool := type ?         # a comparison's result type; an if condition must be one
-@void := type ?
-@exec := type ?
+string := type
+u8 := type
+u16 := type
+u32 := type
+u64 := type
+i8 := type
+i16 := type
+i32 := type
+i64 := type
+f32 := type
+f64 := type
+bool := type           # a comparison's result type; an if condition must be one
+@void := type
+@exec := type
 
 callable := type (          # the complete jump info — the ONE representation of jumpable code, never a bare address
     fields = (
-        entry := @exec ?
-        convention := @dyad ?    # the declared calling-convention identity
+        entry := @exec
+        convention := @dyad      # the declared calling-convention identity
     )
 )
 
-if := type ?
-else := type ?
-for := type ?
-while := type ?
-and := type ?
-or := type ?
-xor := type ?
-implies := type ?
-not := type ?
+if := type
+else := type
+for := type
+while := type
+and := type
+or := type
+xor := type
+implies := type
+not := type
 
 
 a := mut i32 32       # mut is in a's type, one gate node over i32, and a's binding holds no gate (21 November 2026); the dyad is one block, type word first (29 September 2026), no phase
@@ -189,7 +189,7 @@ type {
               type -> {
                 type -> fn
                 value -> {
-                  input -> type (tape := parsing_tape ?)
+                  input -> type (tape := parsing_tape)
                   output_type -> void
                 }
               }
@@ -245,11 +245,11 @@ a = a + 1
 # take d -> 0 for the exact value. every range is directed (start toward bound),
 # the step signed with the direction of travel, which is what gives negative
 # bounds the right sign.
-d := dyad ?
+d := dyad
 inf := 1 / d       # an actual infinite number: / below accepts an infinitesimal divisor
 ninf := -inf       # prefix - is negation (ruled 5 September 2026)
-im := dyad ?        # the imaginary unit, for the oscillating weights
-' := type ?         # per-iteration change, postfix: inside a loop over i, e' is
+im := dyad          # the imaginary unit, for the oscillating weights
+' := type           # per-iteration change, postfix: inside a loop over i, e' is
                    # (e at i + step) - (e at i), so i' is the step itself (= d
                    # here) and g' is g(i + i') - g(i). both are actual numbers
                    # at the current i, so g'/i' is honest division and equals
@@ -384,36 +384,36 @@ for i in a..b..d (
 # df: nothing new, it is ' applied to f along a route. the sum telescopes to
 # f(end) - f(start) whatever route path takes: df integrates up globally,
 # which δQ below cannot
-f := fn (p := dyad ?) -> dyad ( ? )     # a surface: one number per position
-path := fn (t := dyad ?) -> dyad ( ? )  # a route: the position at time t
+f := fn (p := dyad) -> dyad ( ? )       # a surface: one number per position
+path := fn (t := dyad) -> dyad ( ? )    # a route: the position at time t
 for t in 0..1..d (
     += f(path(t))'
 )
 
 # ∂f/∂x: f'/x' with only x moving. the derivative loop with y frozen
-f := fn (x := dyad ?, y := dyad ?) -> dyad ( ? )  # the surface, spelled per coordinate
-x := dyad ?                                       # the coordinate that moves
-y := dyad ?                                       # the coordinate held still (y' = 0)
+f := fn (x := dyad, y := dyad) -> dyad ( ? )      # the surface, spelled per coordinate
+x := dyad                                         # the coordinate that moves
+y := dyad                                         # the coordinate held still (y' = 0)
 for i in 0..(f(x + d, y) - f(x, y))..(d*d) (
     += d
 )
 
 # ∇f: one such coefficient per axis, collected by walking the AXES. on any
 # walk f' = ∇f · step, so f' is largest along ∇f and zero perpendicular
-n := dyad ?                          # how many axes the space has
-p := dyad ?                          # the position ∇f is taken at
-e := fn (k := dyad ?) -> dyad ( ? )  # the unit step along axis k
-f := fn (p := dyad ?) -> dyad ( ? )  # the surface, over n coordinates
+n := dyad                            # how many axes the space has
+p := dyad                            # the position ∇f is taken at
+e := fn (k := dyad) -> dyad ( ? )    # the unit step along axis k
+f := fn (p := dyad) -> dyad ( ? )    # the surface, over n coordinates
 for k in 1..n (
     += [(f(p + d*e(k)) - f(p)) / d]
 )
 
 # ∇_mu: the flat partial plus a correction, because here the axes themselves
 # turn as you move. straight axes: G = 0 and only the partial remains
-mu := dyad ?                                                    # the axis stepped along
-c := dyad ?                                                     # the component being differentiated
-v := fn (k := dyad ?, p := dyad ?) -> dyad ( ? )                # a vector field: component k at position p
-G := fn (c := dyad ?, mu := dyad ?, k := dyad ?) -> dyad ( ? )  # how much of axis k tilts into direction c
+mu := dyad                                                      # the axis stepped along
+c := dyad                                                       # the component being differentiated
+v := fn (k := dyad, p := dyad) -> dyad ( ? )                    # a vector field: component k at position p
+G := fn (c := dyad, mu := dyad, k := dyad) -> dyad ( ? )        # how much of axis k tilts into direction c
                                                                 # per step along mu: the axes' own primes
 total := (v(c, p + d*e(mu)) - v(c, p)) / d
 (total += G(c, mu, k) * v(k, p)) for k in 1..n
@@ -422,10 +422,10 @@ total := (v(c, p + d*e(mu)) - v(c, p)) / d
 # function's two partials, so the total belongs to the route, not the
 # endpoints. two routes between the same points pay differently, which is
 # why heat is written δQ and never dQ
-qx := fn (x := dyad ?, y := dyad ?) -> dyad ( ? )  # payment per unit of x-movement at (x, y)
-qy := fn (x := dyad ?, y := dyad ?) -> dyad ( ? )  # payment per unit of y-movement at (x, y)
-x := fn (t := dyad ?) -> dyad ( ? )                # the chosen route,
-y := fn (t := dyad ?) -> dyad ( ? )                # coordinate by coordinate
+qx := fn (x := dyad, y := dyad) -> dyad ( ? )      # payment per unit of x-movement at (x, y)
+qy := fn (x := dyad, y := dyad) -> dyad ( ? )      # payment per unit of y-movement at (x, y)
+x := fn (t := dyad) -> dyad ( ? )                  # the chosen route,
+y := fn (t := dyad) -> dyad ( ? )                  # coordinate by coordinate
 for t in 0..1..d (
     += qx(x(t), y(t))*x(t)' + qy(x(t), y(t))*y(t)'
 )
@@ -561,10 +561,10 @@ Englogos (
 
 struct1 := type (
     fields = (
-        x := f32 ?
-        y := f32 ?
-        z := f32 ?
-        w := f32 ?
+        x := f32
+        y := f32
+        z := f32
+        w := f32
     )
 )
 
