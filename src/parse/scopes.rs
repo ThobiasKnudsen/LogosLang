@@ -677,25 +677,14 @@ impl ScopeStack {
         Some(ResolveError::OutOfScope(text[..*matched].to_string()))
     }
 
-    /// The sections the open scopes stand in, a hole standing in none.
+    /// The sections the stack itself holds open. A stack that holds only scopes inside one, such as
+    /// a record's fields read after a `.`, reads no text and holds none.
     fn open_sections(&self) -> Vec<DyadPtr> {
-        let mut sections = Vec::new();
-        let mut last: Option<(DyadPtr, Option<DyadPtr>)> = None;
-        for &scope in self.open.iter().filter(|s| !s.is_null()) {
+        let is_section = |scope: DyadPtr| {
             // SAFETY: every scope the stack holds but a hole is a scope node from the store.
-            let parent = unsafe { crate::identities::scope::parent_of(scope) };
-            let section = match last {
-                // A scope opened inside the one below it stands in that one's section, or is one.
-                Some((below, section)) if parent == below => section.or(Some(scope)),
-                // SAFETY: as above.
-                _ => unsafe { section_of(scope) },
-            };
-            last = Some((scope, section));
-            if let Some(section) = section.filter(|s| !sections.contains(s)) {
-                sections.push(section);
-            }
-        }
-        sections
+            !scope.is_null() && unsafe { section_of(scope) } == Some(scope)
+        };
+        self.open.iter().copied().filter(|&s| is_section(s)).collect()
     }
 
     /// `name` declared in the innermost open scope, refused only where a declaration of it is

@@ -9316,6 +9316,11 @@ fn a_field_the_binding_has_not_is_the_same_error_as_an_undeclared_dot_field() {
     let (_e, via_dot) = repl(b"p := type (a := i32 ?)\nq := p(1)\nq.nonexistent\n");
     assert_eq!(message(&via_binding), message(&via_dot), "binding: {via_binding}\ndot: {via_dot}");
     assert!(via_binding.contains("unknown name"), "stderr: {via_binding}");
+    // A spelling the program declares, live where it is read, is no field all the same.
+    let (_e, via_binding) = repl(b"x := i32 5\ny := i32 1\nx:y\n");
+    let (_e, via_dot) = repl(b"p := type (a := i32 ?)\nq := p(1)\ny := i32 1\nq.y\n");
+    assert_eq!(message(&via_binding), message(&via_dot), "binding: {via_binding}\ndot: {via_dot}");
+    assert!(via_dot.contains("unknown name `y`"), "stderr: {via_dot}");
 }
 
 #[test]
