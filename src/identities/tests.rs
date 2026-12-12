@@ -864,6 +864,35 @@ fn type_logos_stands_alone_where_its_right_side_is_not_built() {
     assert_eq!(after_start_file(type_logos(), &programs), Ok(gives.to_vec()));
 }
 
+/// identities/type.logos, read as the start reads a file, is handed the bracket after `type` read
+/// as `type`'s own body, not as a block (›A `tape[k]` read past the lexed frontier lexes on demand
+/// for every constructor‹ [[R231]]): a field is a place in each value, also in a function's body,
+/// and a `static` line the type's own member (›A type body describes one level‹ [[R222]]).
+#[test]
+fn type_logos_is_handed_the_bracket_after_type_read_as_a_type_body() {
+    let pair = "t := type ( a := pub i32, b := pub u8 ), v := t (4, 2)";
+    let mixed = "t := type ( k := static pub i32 9, a := pub i32 ), v := t (3)";
+    let programs = [
+        format!("{pair}, v.a"),
+        format!("{pair}, v.b"),
+        format!("{pair}, t.size_bytes"),
+        "f := fn () -> i32 ( t := type ( a := pub i32 ), v := t (4), v.a ), f()".into(),
+        format!("{mixed}, t.k"),
+        format!("{mixed}, v.a"),
+        "t := type ( a := pub i32 ? ), t.a".into(),
+        "t := type ( a := ? ), 0".into(),
+    ];
+    let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
+    let gives = after_start_file(type_logos(), &programs).unwrap();
+    assert_eq!(gives[..6], [Ok(4), Ok(2), Ok(8), Ok(4), Ok(9), Ok(3)], "{gives:?}");
+    for (given, want) in gives[6..].iter().zip([
+        "`a` is a place in each node, not stored with the type: read it through a node",
+        "a field needs a type",
+    ]) {
+        assert!(given.as_ref().is_err_and(|e| e.contains(want)), "{given:?}");
+    }
+}
+
 /// A file a test reads after the start is a file section as one the start reads is, so the `parse`
 /// its `type` body declares reads the names the file declares beside it, a category, a function
 /// and a value, when a program's `type …` runs it (›Importing is dropping the text there, wrapped

@@ -84,8 +84,8 @@ pub(crate) unsafe fn set_declared(node: DyadPtr, declared: DyadPtr) {
 /// Builds what the line runs from the `value` a parse is about to write into its slot `k`, at
 /// `slot`, where that slot is `rhs`: the value lands in the name's own bytes, checked as the
 /// line's own right side was. A type or a hole of the type the old right side gave, which holds
-/// no value as it did not, leaves the line as it was; any other type or hole is refused, and so is
-/// any value written into a `static` line.
+/// no value as it did not, leaves the line as it was, and so does a field line's own value under
+/// new marks; any other type or hole is refused, and so is any value written into a `static` line.
 ///
 /// # Safety
 /// `slot` must be slot `k` of a declare node as [`build`] lays it out; `value` a reduced dyad.
@@ -111,6 +111,14 @@ pub(crate) unsafe fn rewrite(
         return Err(refused(ParseError::WrittenRhsValueless));
     }
     let own = dyad::ty(name) == types.binding_ && types.frame_of(name).is_some();
+    // A field's value is its type's default, taken as the body was read, so its line takes that
+    // value back under the marks a parse adds (›Inside a type body, a field's byte is its `offset
+    // N` relation: `a := offset 1 mut i32` (`layout (mut i32, 1)` until 24 November 2026)‹ [[R385]]).
+    let same =
+        super::dyad_place::node_stood_for(types, value) == Some(super::gate::value_under(*slot));
+    if !own && same {
+        return Ok(());
+    }
     if !own || was != name && types.is_storage(was) {
         return Err(refused(ParseError::WrittenRhsNoOwnValue));
     }
@@ -128,8 +136,9 @@ pub(crate) unsafe fn rewrite(
     Ok(())
 }
 
-/// The type a right side declares without a value, a hole's or a type's, under its gates; `None`
-/// for a value.
+/// The type a right side declares without a value, a hole's or a type's, under its gates and
+/// through a node a path reached, as every read sees through it (›Reading a path runs nothing‹
+/// [[R273]]); `None` for a value.
 ///
 /// # Safety
 /// `rhs` must be null or a reduced dyad from the store.
@@ -138,6 +147,9 @@ unsafe fn valueless_type(types: &Core, rhs: DyadPtr) -> Option<DyadPtr> {
         return None;
     }
     let under = super::gate::value_under(rhs);
+    if let Some(node) = super::dyad_place::path_reached(types, under) {
+        return valueless_type(types, node);
+    }
     if super::hole::is_hole(types.unknown, under) {
         return Some(super::hole::type_in(under)).filter(|t| !t.is_null());
     }

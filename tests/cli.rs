@@ -2408,6 +2408,65 @@ fn a_parse_stamps_its_node_with_type_and_makes_the_type_its_body_declares() {
     }
 }
 
+/// The type a parse stamps over a block holds the block's `static` lines as its own members, and
+/// every other line is a place in each node, read through a node on both tiers (›A type body
+/// describes one level‹ [[R222]]); a record still reads a function through its value.
+#[test]
+fn a_type_a_parse_stamps_holds_only_the_static_lines_as_its_members() {
+    let mk = stamper("type");
+    let place = |name: &str| {
+        format!(
+            "`{name}` is a place in each node, not stored with the type: read it through a node"
+        )
+    };
+    for made in ["type mk", "mk"] {
+        let pair = format!("{mk}, t := {made} ( a := pub i32 ?, b := pub u8 ? )");
+        let set = format!("{mk}, t := {made} ( a := pub mut i32 ? )");
+        let valued = format!("{mk}, t := {made} ( k := pub i32 7 )");
+        let method = format!("{mk}, t := {made} ( a := pub i32 ?, f := pub fn () -> i32 ( 3 ) )");
+        for (src, want) in [
+            (format!("{pair}, print «{{t.a}}»"), place("a")),
+            (format!("{pair}, f := fn () -> i32 ( t.a ), f.compile(), f()"), place("a")),
+            (format!("{set}, t.a = 5, 0"), place("a")),
+            (format!("{set}, f := fn () -> i32 ( t.a = 5, 0 ), f.compile(), f()"), place("a")),
+            (format!("{valued}, print «{{t.k}}»"), place("k")),
+            (format!("{valued}, f := fn () -> i32 ( t.k ), f.compile(), f()"), place("k")),
+            (format!("{method}, v := t (1), print «{{v.f()}}»"), "`f` is not in scope".into()),
+            (format!("{method}, print «{{t.f()}}»"), "this read does not fit".into()),
+        ] {
+            let (code, _, stderr) = run_line(&src);
+            assert!(code != Some(0) && stderr.contains(&want), "{src}: stderr: {stderr}");
+        }
+        let members = format!(
+            "{mk}, t := {made} ( a := pub i32 ?, s := static pub i32 9, m := static pub fn () -> \
+             i32 ( 3 ) )"
+        );
+        let sum = "fn () -> i32 ( v := t (5), t.s + t.m() + v.s + v.m() + v.a )";
+        for (src, want) in [
+            (
+                format!(
+                    "{members}, v := t (5), print «{{t.s}} {{t.m()}} {{v.s}} {{v.m()}} \
+                     {{t.size_bytes}}»"
+                ),
+                "9 3 9 3 4",
+            ),
+            (format!("{members}, f := {sum}, f()"), "29"),
+            (format!("{members}, f := {sum}, f.compile(), f()"), "29"),
+        ] {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+        }
+    }
+    let record = "r := { a := pub i32 1, f := pub fn () -> i32 ( 3 ) }";
+    for (src, want) in [
+        (format!("{record}, print «{{r.f()}} {{r.a}}»"), "3 1"),
+        (format!("f := fn () -> i32 ( {record}, r.f() * 10 + r.a ), f.compile(), f()"), "31"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+}
+
 #[test]
 fn a_parse_makes_no_new_node_of_union_or_language() {
     let typed = "fn () -> bool ( t := mk 1, v := t (), v.type.type == type )";

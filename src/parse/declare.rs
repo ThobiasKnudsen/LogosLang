@@ -46,6 +46,11 @@ impl Settled {
         (self.cell, self.value, self.gates)
     }
 
+    /// The right side as written, its attributes on it.
+    pub(super) fn rhs(&self) -> DyadPtr {
+        self.rhs
+    }
+
     /// This declaration with its value replaced by `value`, what it became on landing in the
     /// place's type.
     pub(super) fn landed(self, value: DyadPtr) -> Self {
