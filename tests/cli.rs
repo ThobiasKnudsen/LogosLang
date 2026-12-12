@@ -26198,6 +26198,52 @@ fn two_names_a_path_reached_are_equal_where_they_hold_the_same() {
     assert_runs(&cases);
 }
 
+/// Two names a path reached that hold a type, a text or a `fn` read as the nodes they hold, in
+/// whichever frame they lie, and two empty places of one type read the same, on both tiers where
+/// the function compiles (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn two_names_a_path_reached_read_as_the_nodes_they_hold() {
+    let types = "p := type ( v := pub f64 ? ), q := type ( v := pub f64 ? ), \
+                 r := type ( v := pub i32 ? ), print «{p:start.lhs == q:start.lhs} \
+                 {p:start.lhs != q:start.lhs} {p:start.lhs == r:start.lhs} {p == q} {&p == &q}»";
+    let mut_types = "m := mut type ( v := pub f64 ? ), k := mut type ( v := pub f64 ? ), \
+                     print «{m:start.lhs == k:start.lhs}»";
+    let rewritten = "t := mut type i32, s := mut type i32, print «{t:start.lhs == s:start.lhs}», \
+                     t = type i64, print «{t:start.lhs == s:start.lhs}»";
+    let empty = "t := mut type, s := mut type, u := mut dyad, w := mut dyad, \
+                 print «{t:start.lhs == s:start.lhs} {t:start.lhs == ?} \
+                 {u:start.lhs == w:start.lhs}»";
+    let texts = "a := «hi», b := a, c := «hi», \
+                 print «{a:start.lhs == b:start.lhs} {a:start.lhs == c:start.lhs}»";
+    let fns = "f := fn () -> void ( ), h := fn () -> void ( ), a := f, b := f, c := h, \
+               print «{a:start.lhs == b:start.lhs} {a:start.lhs == c:start.lhs}»";
+    let interpreted = |line: &str| format!("g := fn () -> void ( {line} ), g()");
+    let compiled = |line: &str| format!("g := fn () -> void ( {line} ), g(), g.compile(), g()");
+    let mut cases = Vec::new();
+    for (line, once) in [
+        (types, "true false false true false\n"),
+        (mut_types, "true\n"),
+        (empty, "true false true\n"),
+    ] {
+        cases.push((line.to_string(), once.to_string()));
+        cases.push((interpreted(line), once.to_string()));
+    }
+    for (line, once) in
+        [(rewritten, "true\nfalse\n"), (texts, "true false\n"), (fns, "true false\n")]
+    {
+        cases.push((line.to_string(), once.to_string()));
+        cases.push((compiled(line), once.repeat(2)));
+    }
+    // The program frame's type names, compared in a function.
+    let program_types = "p := type ( v := pub f64 ? ), q := type ( v := pub f64 ? )";
+    cases.push((
+        format!("{program_types}, {}", compiled("print «{p:start.lhs == q:start.lhs} {p == q}»")),
+        "true true\n".repeat(2),
+    ));
+    let cases: Vec<(String, &str)> = cases.iter().map(|(p, o)| (p.clone(), o.as_str())).collect();
+    assert_runs(&cases);
+}
+
 /// A `mut` name bound to a node a path reached stands for that node, read when the program runs:
 /// `n + 1` reads it each time, and nothing of the node is read before then (›Reading a path runs
 /// nothing‹ [[R273]]), on both tiers.

@@ -63,9 +63,9 @@ pub unsafe fn set_ty(p: DyadPtr, t: DyadPtr) {
 /// (›Every type is minted by its contents through `type_mints`; the name that holds a
 /// `type ( … )` gives it its identity‹ [[R383]], ›Reading a path runs nothing‹ [[R273]]), each
 /// read through its top gate node only, `mut i32` as `i32` (›A type's attributes are one relation
-/// node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]). A name laid out in a frame
-/// is read by its declared type from the bytes `place` finds for it, and `place`'s error is the
-/// read's.
+/// node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]). Each side is the node
+/// [`stands_for`] gives; a name laid out in a frame that stays one is read by its declared type
+/// from the bytes `place` finds for it, and `place`'s error is the read's.
 ///
 /// # Safety
 /// `l` and `r` must each be null or a dyad from the store, a node a `dyad` holds as much as a type;
@@ -83,53 +83,100 @@ pub unsafe fn read_the_same<E>(
     if l.is_null() || r.is_null() {
         return Ok(false);
     }
-    let (l_declared, r_declared) = (types.storage_type(l), types.storage_type(r));
-    let t = read_type(l, l_declared);
-    if t != read_type(r, r_declared) {
+    let (l, l_framed) = stands_for(types, l, &place)?;
+    let (r, r_framed) = stands_for(types, r, &place)?;
+    if l == r {
+        return Ok(true);
+    }
+    if l.is_null() || r.is_null() {
         return Ok(false);
     }
-    Ok(match value_read(types, l, l_declared.is_some(), t, &place)? {
-        Some(bytes) => value_read(types, r, r_declared.is_some(), t, &place)? == Some(bytes),
+    let t = read_type(l, l_framed);
+    if t != read_type(r, r_framed) {
+        return Ok(false);
+    }
+    let layout = match l_framed.or(r_framed) {
+        Some((_, layout)) => layout,
+        None => super::read::place_layout(types, t),
+    };
+    Ok(match value_read(l, l_framed.is_some(), t, layout, &place)? {
+        Some(bytes) => value_read(r, r_framed.is_some(), t, layout, &place)? == Some(bytes),
         None => false,
     })
 }
 
-/// The type word `p`'s value is read by: a name laid out in a frame its `declared` type, read
+/// A name laid out in a frame, as `==` reads it: its [`Core::storage_type`] and the
+/// [`place_layout`](super::read::place_layout) of that type.
+type Framed = (DyadPtr, Option<(super::read::Read, usize)>);
+
+/// The node `p` stands for under `==`: a name laid out in a frame whose place holds a node, a
+/// type, a text or a `fn`, is the node it holds, read as that node is where no frame holds it, and
+/// any other such name, an empty one included, is itself, with its [`Framed`]; any other node is
+/// what [`Core::through`] gives, a name the node it names (›Reading a path runs nothing‹ [[R273]]).
+///
+/// # Safety
+/// As [`read_the_same`]; `p` must be a dyad from the store.
+unsafe fn stands_for<E>(
+    types: &Core,
+    p: DyadPtr,
+    place: &impl Fn(DyadPtr) -> Result<*const u8, E>,
+) -> Result<(DyadPtr, Option<Framed>), E> {
+    use super::read::{place_layout, Read};
+    let Some(declared) = types.storage_type(p) else {
+        return Ok((super::gate::under(types.through(p)), None));
+    };
+    let layout = place_layout(types, declared);
+    // A `dyad`'s place holds the node it views, compared by its address: stand-in for #696.
+    if let Some((Read::Container(k), _)) = layout {
+        if k != types.dyad_ {
+            let held = place(p)?.cast::<DyadPtr>().read();
+            if !held.is_null() {
+                return Ok((super::gate::under(held), None));
+            }
+        }
+    }
+    Ok((p, Some((declared, layout))))
+}
+
+/// The type word `p`'s value is read by: a name laid out in a frame its declared type, read
 /// through its top gate node; any other node its own type word.
 ///
 /// # Safety
-/// `p` must be a dyad from the store and `declared` its [`Core::storage_type`].
-unsafe fn read_type(p: DyadPtr, declared: Option<DyadPtr>) -> DyadPtr {
-    declared.map_or_else(|| ty(p), |t| super::gate::under(t))
+/// `p` must be a dyad from the store and `framed` what [`stands_for`] gave for it.
+unsafe fn read_type(p: DyadPtr, framed: Option<Framed>) -> DyadPtr {
+    framed.map_or_else(|| ty(p), |(t, _)| super::gate::under(t))
 }
 
 /// The bytes of `p`'s value that `==` reads, as its type `t` lays them out, where they lie: a name
-/// laid out in a frame where `place` finds them, any other node after its type word. An
-/// operation's or a declaration's node its operand words, each node they hold by its address; a
-/// type's node the record it holds, and a `dyad`'s the node it views; any other node the bytes a
-/// place of its type takes. `None` where the value is the node's own address (a text, a `fn`),
-/// holds no node yet, or its type lays out no place, so the node equals only itself.
+/// laid out in a frame the bytes of its place, where `place` finds them, an empty place's zero
+/// word included; any other node the bytes after its type word. An operation's or a declaration's
+/// node its operand words, each node they hold by its address; a type's node the record it holds,
+/// and a `dyad`'s the node it views; any other node the bytes a place of its type takes. `None`
+/// where the value is the node's own address (a text, a `fn`), holds no node yet, or its type lays
+/// out no place, so the node equals only itself.
 ///
 /// # Safety
 /// As [`read_the_same`]; `p` must be a dyad from the store, `framed` whether it is a name laid
-/// out in a frame, and `t` its [`read_type`].
+/// out in a frame, `t` its [`read_type`], and `layout` the
+/// [`place_layout`](super::read::place_layout) of `t`.
 unsafe fn value_read<'a, E>(
-    types: &Core,
     p: DyadPtr,
     framed: bool,
     t: DyadPtr,
+    layout: Option<(super::read::Read, usize)>,
     place: &impl Fn(DyadPtr) -> Result<*const u8, E>,
 ) -> Result<Option<&'a [u8]>, E> {
-    use super::read::{place_layout, Read};
+    use super::read::Read;
     let at = if framed { place(p)? } else { value(p).cast_const() };
     let origin = super::mint::origin(t);
     let len = if meta::kind_of(origin) == Some(meta::TUPLE_TAG) {
         meta::node_words_of(origin) * std::mem::size_of::<DyadPtr>()
     } else {
-        match place_layout(types, t) {
+        match layout {
             Some((Read::Container(k), len))
-                if matches!(meta::kind_of(k), Some(meta::TYPEREC_TAG | meta::DYAD_TAG))
-                    && !at.cast::<*const u8>().read().is_null() =>
+                if framed
+                    || (matches!(meta::kind_of(k), Some(meta::TYPEREC_TAG | meta::DYAD_TAG))
+                        && !at.cast::<*const u8>().read().is_null()) =>
             {
                 len
             }
