@@ -1,7 +1,7 @@
 
 scope := type (
     dyads := pub array dyad []
-    back := pub @scope ?       # the one it stands in, null at the arche
+    back := pub @scope         # the one it stands in, null at the arche
     parse = (
 
     )

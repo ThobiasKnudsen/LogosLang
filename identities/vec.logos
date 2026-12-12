@@ -13,11 +13,11 @@ vec := pub type (
     # The parse asks through a call, so the branch it guards is built where it is written: stand-in for #456.
     bytes_of := static fn (t := type) -> u64 ( t.size_bytes ),
 
-    elements := square_brackets ?,
+    elements := square_brackets,
     output_type := type,
 
     run := static pub fn () -> output_type (
-        v := mut output_type ?,
+        v := mut output_type,
         # `ptr` owns the block and reads it only; `w`, a plain pointer into it, writes it. The block
         # is read out of the `@T!` `alloc` gives: stand-in for #159.
         p := (alloc elements.dyads.size of mut v.element_type ?).value,
@@ -59,11 +59,11 @@ vec := pub type (
                             .free ptr
                         ),
 
-                        at := pub static fn (index := u64 ?) -> element_type (
+                        at := pub static fn (index := u64) -> element_type (
                             if index >= size error.index_out_of_range «the index is at or past the vec's size»,
                             (ptr + index)@
                         ),
-                        at_signed := static fn (index := i64 ?) -> element_type (
+                        at_signed := static fn (index := i64) -> element_type (
                             if index < 0 or u64 lossy (index) >= size
                                 error.index_out_of_range «the index is negative or at or past the vec's size»,
                             (ptr + index)@
@@ -71,7 +71,7 @@ vec := pub type (
 
                         # A full block moves its elements to one twice as big, which frees the old
                         # block without running their `free`.
-                        append := pub static fn (x := element_type ?) -> void (
+                        append := pub static fn (x := element_type) -> void (
                             if size == capacity (
                                 room := if capacity == 0 ( u64 4 ) else ( capacity * 2 ),
                                 # stand-in for #159
