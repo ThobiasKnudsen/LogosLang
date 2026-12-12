@@ -3,9 +3,10 @@
 
 //! `scope`: the type of a scope node, the parser's membership marker and, for
 //! a block, the sequence node itself: `[exprs, op, parent, exit, held, flow, kept_as, as_line,
-//! depth, fence]`, the parent link and the numbers read off it set at [`mint`], the expressions (the
-//! `dyads` field) pushed as each line completes, the op set at [`fill`] when the block closes,
-//! and the exit, what the scope's end runs, and what its lines' ends free, set when it closes.
+//! depth, fence, moved, value, kept]`, the parent link and the numbers read off it set at
+//! [`mint`], the expressions (the `dyads` field) pushed as each line completes, the op set at
+//! [`fill`] when the block closes, and the exit, what the scope's end runs, and what its lines'
+//! ends free, set when it closes.
 //! DESIGN ›Meta-navigation walks the graph; the scope stack is the graph's own spine‹
 
 use cranelift_codegen::ir::Value;
@@ -63,7 +64,8 @@ unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunEr
 }
 
 /// The slots of a scope node's value, `[exprs, op, parent, exit, held, flow, kept_as, as_line,
-/// depth, fence]`. A `square_brackets` node holds as many, laid out alike but for slot 2.
+/// depth, fence, moved, value, kept]`. A `square_brackets` node holds as many, laid out alike
+/// but for slot 2.
 const EXPRS: usize = 0;
 const OP: usize = 1;
 /// Slot 2, which each bracket kind uses for its own thing: a scope's [`PARENT`], a
@@ -92,9 +94,22 @@ const DEPTH: usize = 8;
 /// A word, never an address: the depth of the nearest scope at or around this one whose lines
 /// run again or later, a loop's or a function's, 0 where none does, since the outermost runs once.
 const FENCE: usize = 9;
-pub(crate) const SLOTS: usize = FENCE + 1;
+/// For a closed block of its own lines that keeps it ([`KEPT_MOVED`]), the node its value moves
+/// out at, null for none (`drop_model::keep_moved`).
+const MOVED: usize = 10;
+/// For a closed block whose lines' value has been read ([`KEPT_VALUE`]), the type of that value,
+/// null where no line gives one (`flow::value_read`).
+const VALUE: usize = 11;
+/// A word, never an address: [`KEPT_MOVED`] and [`KEPT_VALUE`], and above [`MADE_SHIFT`] whether
+/// the kept value is made: 0 neither made nor borrowed, 1 borrowed, 2 made. What is kept is
+/// marked here, not by the block's own address, which a copy of the node does not share.
+const KEPT: usize = 12;
+const KEPT_MOVED: usize = 1;
+const KEPT_VALUE: usize = 2;
+const MADE_SHIFT: u32 = 2;
+pub(crate) const SLOTS: usize = KEPT + 1;
 /// The slots that hold a number, never an address.
-pub(crate) const NUMBERS: [usize; 4] = [FLOW, AS_LINE, DEPTH, FENCE];
+pub(crate) const NUMBERS: [usize; 5] = [FLOW, AS_LINE, DEPTH, FENCE, KEPT];
 
 /// The block's membership key while it parses, and the sequence node once
 /// [`fill`] gives it its expressions; `parent` is null at the arche. A scope that
@@ -177,12 +192,74 @@ pub(crate) unsafe fn keep_flow(node: DyadPtr, flow: Flow) {
     *slots.add(FLOW) = std::ptr::without_provenance_mut(word);
 }
 
-/// Drops what [`keep_flow`] kept, once a line of `node` changed how it ends.
+/// The node the closed block `node`'s value moves out at, `None` for none, if it keeps that.
 ///
 /// # Safety
 /// `node` must be a scope node from the store.
-pub(crate) unsafe fn forget_flow(node: DyadPtr) {
-    *(dyad::value(node) as *mut DyadPtr).add(FLOW) = std::ptr::null_mut();
+pub(crate) unsafe fn kept_moved(node: DyadPtr) -> Option<Option<DyadPtr>> {
+    let moved = *(dyad::value(node) as *const DyadPtr).add(MOVED);
+    (kept_word(node) & KEPT_MOVED != 0).then(|| (!moved.is_null()).then_some(moved))
+}
+
+/// Keeps the node the closed block `node`'s value moves out at, so no walk reads its lines again
+/// (›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]).
+///
+/// # Safety
+/// `node` must be a closed scope node from the store, and `moved` what its value moves out at.
+pub(crate) unsafe fn keep_moved(node: DyadPtr, moved: Option<DyadPtr>) {
+    *(dyad::value(node) as *mut DyadPtr).add(MOVED) = moved.unwrap_or(std::ptr::null_mut());
+    set_kept_word(node, kept_word(node) | KEPT_MOVED);
+}
+
+/// The type of the value the closed block `node`'s lines give, and whether it is made, `None` where
+/// none gives one, if it keeps that.
+///
+/// # Safety
+/// `node` must be a scope node from the store.
+pub(crate) unsafe fn kept_value(node: DyadPtr) -> Option<Option<(DyadPtr, Option<bool>)>> {
+    let word = kept_word(node);
+    let ty = *(dyad::value(node) as *const DyadPtr).add(VALUE);
+    let made = match word >> MADE_SHIFT {
+        0 => None,
+        made => Some(made == 2),
+    };
+    (word & KEPT_VALUE != 0).then(|| (!ty.is_null()).then_some((ty, made)))
+}
+
+/// Keeps the value the closed block `node`'s lines give, so no read walks them again (›Reading a
+/// program takes time in step with its size; no walk runs once per path‹ [[R170]]).
+///
+/// # Safety
+/// `node` must be a closed scope node from the store, and `value` what its lines give.
+pub(crate) unsafe fn keep_value(node: DyadPtr, value: Option<(DyadPtr, Option<bool>)>) {
+    let (ty, made) = value.unwrap_or((std::ptr::null_mut(), None));
+    *(dyad::value(node) as *mut DyadPtr).add(VALUE) = ty;
+    let made = made.map_or(0, |m| 1 + usize::from(m));
+    set_kept_word(node, (kept_word(node) & KEPT_MOVED) | KEPT_VALUE | (made << MADE_SHIFT));
+}
+
+/// # Safety
+/// `node` must be a scope node from the store.
+unsafe fn kept_word(node: DyadPtr) -> usize {
+    (*(dyad::value(node) as *const DyadPtr).add(KEPT)).addr()
+}
+
+/// # Safety
+/// `node` must be a scope node from the store.
+unsafe fn set_kept_word(node: DyadPtr, word: usize) {
+    *(dyad::value(node) as *mut DyadPtr).add(KEPT) = std::ptr::without_provenance_mut(word);
+}
+
+/// Drops what [`keep_flow`], [`keep_moved`] and [`keep_value`] kept, once a line of `node`, or a
+/// node that gives its value, changed.
+///
+/// # Safety
+/// `node` must be a scope node from the store.
+pub(crate) unsafe fn forget_kept(node: DyadPtr) {
+    let slots = dyad::value(node) as *mut DyadPtr;
+    for slot in [FLOW, MOVED, VALUE, KEPT] {
+        *slots.add(slot) = std::ptr::null_mut();
+    }
 }
 
 /// The block closed: it runs as a sequence over its `dyads`.

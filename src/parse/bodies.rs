@@ -2981,7 +2981,7 @@ impl<'a> Parser<'a> {
                 for &item in exprs {
                     // SAFETY: the list's items are reduced dyads just parsed.
                     let path =
-                        unsafe { crate::identities::drop_model::handed_through(self.types, item) };
+                        unsafe { crate::identities::drop_model::held_through(self.types, item) };
                     closed.held.retain(|m| !path.contains(m));
                 }
             }
@@ -3032,7 +3032,7 @@ impl<'a> Parser<'a> {
             // exit from the enclosing function‹ [[R207]]).
             if value != BlockValue::Thrown && value != BlockValue::Void && own {
                 // SAFETY: `scope` is the block just read, its lines reduced dyads.
-                let path = unsafe { crate::identities::drop_model::handed_through(types, scope) };
+                let path = unsafe { crate::identities::drop_model::held_through(types, scope) };
                 closed.held.retain(|m| !path.contains(m));
             }
         }
@@ -3070,6 +3070,9 @@ impl<'a> Parser<'a> {
         // SAFETY: `scope` was minted by `open_scope` above and is unaliased.
         let cell = unsafe {
             crate::identities::scope::fill(self.types, scope);
+            if own {
+                crate::identities::drop_model::keep_moved(self.types, scope);
+            }
             crate::identities::scope::extend_exit(self.rt.store, array_, scope, &exit);
             crate::identities::scope::extend_held(self.rt.store, array_, scope, &closed.held);
             Cell::built(scope)
@@ -3263,7 +3266,7 @@ impl<'a> Parser<'a> {
     /// decided at the binding site, parameters included‹ [[R61]]), and what it wraps and hands on
     /// is held through it alone.
     fn hold_made(&mut self, value: DyadPtr) {
-        use crate::identities::drop_model::{handed_through, teardown_of, Teardown};
+        use crate::identities::drop_model::{held_through, teardown_of, Teardown};
         if value.is_null() || self.cx.dropping > 0 {
             return;
         }
@@ -3273,7 +3276,7 @@ impl<'a> Parser<'a> {
             if teardown_of(types, value) == Teardown::Nothing {
                 return;
             }
-            handed_through(types, value)
+            held_through(types, value)
         };
         let open = self.cx.open.last_mut().expect("a value is made in an open scope");
         open.made.retain(|m| !path.contains(m));
@@ -3391,7 +3394,7 @@ impl<'a> Parser<'a> {
     /// the last value of: no line's end frees it, nor anything it hands on.
     pub(crate) fn take(&mut self, value: DyadPtr) {
         // SAFETY: `value` is a reduced dyad from the store.
-        let path = unsafe { crate::identities::drop_model::handed_through(self.types, value) };
+        let path = unsafe { crate::identities::drop_model::held_through(self.types, value) };
         for open in &mut self.cx.open {
             open.made.retain(|m| !path.contains(m));
         }

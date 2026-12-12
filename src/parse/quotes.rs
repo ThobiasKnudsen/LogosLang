@@ -650,8 +650,7 @@ impl<'a> Parser<'a> {
     /// where the line holds it, rather than a place read where it is needed.
     pub(super) fn line_keeps(&self, operand: DyadPtr) -> bool {
         // SAFETY: `operand` is a reduced dyad from the store.
-        let path = unsafe { crate::identities::drop_model::handed_through(self.types, operand) };
-        self.line_made().contains(&path[0])
+        self.line_made().contains(&unsafe { self.types.through(operand) })
     }
 
     /// The `«…»` to the right of `print`, `abort` or a raise, read into its parts: text runs, and
