@@ -1496,7 +1496,7 @@ unsafe fn moves_out(types: &Core, node: DyadPtr) -> bool {
 /// # Safety
 /// As `moves_out`.
 unsafe fn moved_out(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    moved_out_via(types, node, &mut |_| {})
+    moved_out_via(types, node, Reach::Kept, &mut |_| {})
 }
 
 /// The nodes `value`'s own value passes through on its way out, `value` first: the ones a
@@ -1506,21 +1506,81 @@ unsafe fn moved_out(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
 /// As `moves_out`.
 pub(crate) unsafe fn handed_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
     let mut path = Vec::new();
-    moved_out_via(types, value, &mut |node| path.push(node));
+    moved_out_via(types, value, Reach::Every, &mut |node| path.push(node));
     path
 }
 
-/// [`moved_out`], `visit` given each node it reads on the way.
+/// [`handed_through`] as far as a line's values may still be held: a closed block that keeps
+/// where its value moves out ends it, since what its lines made is held through it alone or
+/// freed at its lines' ends from when it closed. What the parser holds, and what it takes off
+/// a line's holdings, is read through this.
+///
+/// # Safety
+/// As `moves_out`.
+pub(crate) unsafe fn held_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
+    let mut path = Vec::new();
+    moved_out_via(types, value, Reach::Kept, &mut |node| path.push(node));
+    path
+}
+
+/// The closed block `block`, of its own lines, keeps the node its value moves out at, read
+/// through what each block among its lines keeps (›Reading a program takes time in step with
+/// its size; no walk runs once per path‹ [[R170]]).
+///
+/// # Safety
+/// `block` must be a closed scope node from the store whose lines are reduced dyads.
+pub(crate) unsafe fn keep_moved(types: &Core, block: DyadPtr) {
+    super::scope::keep_moved(block, moved_out_at(types, block, Reach::Kept, &mut |_| {}));
+}
+
+/// How far a walk of what a value passes through reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Into every closed block's lines.
+    Every,
+    /// Up to a closed block that keeps where its value moves out.
+    Kept,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many nodes [`moved_out_via`] read on this thread.
+    pub(crate) static MOVED_OUT_VISITS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// [`moved_out`], `visit` given each node it reads on the way, as far as `reach`.
 ///
 /// # Safety
 /// As `moves_out`.
 unsafe fn moved_out_via(
     types: &Core,
     node: DyadPtr,
+    reach: Reach,
     visit: &mut dyn FnMut(DyadPtr),
 ) -> Option<DyadPtr> {
+    #[cfg(test)]
+    MOVED_OUT_VISITS.with(|n| n.set(n.get() + 1));
     let node = types.through(node);
     visit(node);
+    if reach == Reach::Kept && dyad::ty(node) == types.scope {
+        if let Some(moved) = super::scope::kept_moved(node) {
+            return moved;
+        }
+    }
+    moved_out_at(types, node, reach, visit)
+}
+
+/// [`moved_out_via`] at `node`, read through, its lines read even where it keeps the answer.
+///
+/// # Safety
+/// As `moves_out`.
+unsafe fn moved_out_at(
+    types: &Core,
+    node: DyadPtr,
+    reach: Reach,
+    visit: &mut dyn FnMut(DyadPtr),
+) -> Option<DyadPtr> {
     if marked_own(node) {
         return Some(node);
     }
@@ -1530,7 +1590,7 @@ unsafe fn moved_out_via(
         let mut first = None;
         let mut every = true;
         for (i, operand) in operands.into_iter().enumerate() {
-            let out = moved_out_via(types, operand, visit);
+            let out = moved_out_via(types, operand, reach, visit);
             if i == 0 {
                 first = out;
             }

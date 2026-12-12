@@ -1412,8 +1412,7 @@ impl<'a> Parser<'a> {
         use crate::identities::drop_model::end_line;
         use crate::identities::{ran, read};
         let types = self.types;
-        let own: std::collections::HashSet<DyadPtr> =
-            self.handed_through(node).into_iter().collect();
+        let own: std::collections::HashSet<DyadPtr> = self.held_through(node).into_iter().collect();
         let ends: Vec<DyadPtr> = plan.iter().copied().filter(|m| !own.contains(m)).collect();
         let mark = self.rt.line_mark();
         let before = self.cx.open[depth].stood.len();
@@ -1446,15 +1445,16 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
-    /// The nodes `node`'s own value passes through on its way out (`drop_model::handed_through`);
-    /// for a group its line built, each member's, since what it gives is what each member gives.
+    /// The nodes `node`'s own value passes through on its way out as far as a line holds them
+    /// (`drop_model::held_through`); for a group its line built, each member's, since what it
+    /// gives is what each member gives.
     ///
     /// # Safety
     /// `node` must be a reduced dyad from the store.
-    unsafe fn handed_through(&self, node: DyadPtr) -> Vec<DyadPtr> {
+    unsafe fn held_through(&self, node: DyadPtr) -> Vec<DyadPtr> {
         match self.group_built(node) {
-            Some((_, a, b)) => [a, b].into_iter().flat_map(|m| self.handed_through(m)).collect(),
-            None => crate::identities::drop_model::handed_through(self.types, node),
+            Some((_, a, b)) => [a, b].into_iter().flat_map(|m| self.held_through(m)).collect(),
+            None => crate::identities::drop_model::held_through(self.types, node),
         }
     }
 
