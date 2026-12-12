@@ -481,11 +481,11 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::TypeBodyLine => {
-            "a type body line declares a field (`x := i32 ?`), a member (`y := static 3`) or a slot (`parse_rank := static 60`), or is prose".into()
+            "a type body line declares a field (`x := i32`), a member (`y := static 3`) or a slot (`parse_rank := static 60`), or is prose".into()
         }
         ParseError::MacroOutsideTypeBody => {
             "`macro` stands only as a whole line of a type body yet, as in \
-             `macro if growing ( inline «capacity := pub mut u64 ?» )`"
+             `macro if growing ( inline «capacity := pub mut u64» )`"
                 .into()
         }
         ParseError::MacroReadsUnmade => {
@@ -870,7 +870,7 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::UnionApplied => {
             "a union holds one member, so it is not made from values in a row: declare an empty \
-             place and write the member, `v := mut num ?, v.a = …`"
+             place and write the member, `v := mut num, v.a = …`"
                 .into()
         }
         ParseError::OffsetForm => {

@@ -4,7 +4,7 @@
 # nearest f64 to exp(y) is 0 and above 710 it is inf, so k is computed only between, where
 # it is a whole number that fits an i64, the `value` of the `i64!` its conversion gives; exp(NaN)
 # is NaN.
-exp := pub fn (y := f64 ?) -> f64 (
+exp := pub fn (y := f64) -> f64 (
     if y > -746.0 and y < 710.0 (
         ln2 := f64 lossy 0.6931471805599453,
         k := (i64 lossy (y / ln2)).value,

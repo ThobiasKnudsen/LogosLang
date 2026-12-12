@@ -482,10 +482,10 @@ fn a_logos_constructor_runs_when_its_identity_appears() {
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
 
-    let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, scopes);
+    let (_, s) = go("sq := fn (a := i32) -> i32 ( a * a )", &mut store, &mut trie, types, scopes);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
+            a := i32, output_type := type, run := static pub fn () -> output_type ( sq(a) ), \
             parse_rank := static pub (*.parse_rank + 1), \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
@@ -502,8 +502,7 @@ fn a_logos_constructor_runs_when_its_identity_appears() {
     assert_eq!(v, 26, "squared binds tighter than +");
     let (v, s) = go("2 * x squared", &mut store, &mut trie, types, s);
     assert_eq!(v, 50, "and tighter than *");
-    let (_, s) =
-        go("f := fn (y := i32 ?) -> i32 ( y squared + 1 )", &mut store, &mut trie, types, s);
+    let (_, s) = go("f := fn (y := i32) -> i32 ( y squared + 1 )", &mut store, &mut trie, types, s);
     let (v, _s) = go("f(3)", &mut store, &mut trie, types, s);
     assert_eq!(v, 10, "the node a constructor built calls like any other");
 }
@@ -525,11 +524,11 @@ fn every_record_type_runs_the_constructor_its_own_slot_holds() {
     scopes.push(core.root_scope);
 
     let (_, s) =
-        go("pt := type ( a := pub i32 ?, b := pub i32 ? )", &mut store, &mut trie, types, scopes);
-    let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, s);
+        go("pt := type ( a := pub i32, b := pub i32 )", &mut store, &mut trie, types, scopes);
+    let (_, s) = go("sq := fn (a := i32) -> i32 ( a * a )", &mut store, &mut trie, types, s);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
+            a := i32, output_type := type, run := static pub fn () -> output_type ( sq(a) ), \
             parse_rank := static pub (*.parse_rank + 1), \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
@@ -576,7 +575,7 @@ fn a_function_is_called_by_the_constructor_its_signature_holds() {
     let f = {
         let mut own = ScopeStack::new();
         own.push(core.root_scope);
-        let source = "fn (x := i32 ?) -> i32 ( x + 1 )";
+        let source = "fn (x := i32) -> i32 ( x + 1 )";
         let mut p = Parser::new(source, &mut store, &mut trie, types, own);
         p.parse_expression().unwrap()
     };
@@ -588,7 +587,7 @@ fn a_function_is_called_by_the_constructor_its_signature_holds() {
         assert_eq!(meta::parse_rank_of(input), meta::prec::APPLY);
     }
 
-    let (_, s) = go("f := fn (x := i32 ?) -> i32 ( x + 1 )", &mut store, &mut trie, types, scopes);
+    let (_, s) = go("f := fn (x := i32) -> i32 ( x + 1 )", &mut store, &mut trie, types, scopes);
     let (v, s) = go("2 * f (3) + 1", &mut store, &mut trie, types, s);
     assert_eq!(v, 9, "a call ranks at application, above `*`");
     let (v, _s) = go("f (f (1))", &mut store, &mut trie, types, s);
@@ -626,13 +625,8 @@ fn a_constructor_writes_a_cell_from_logos() {
         let (v, s) = go("t[0].type", &mut store, &mut trie, types, scopes);
         assert_eq!(v as DyadPtr, core.type_, "an identity's type is the root");
 
-        let (_, s) = go(
-            "g := fn (p := i32 ?, q := i32 ?) -> i32 ( p + q )",
-            &mut store,
-            &mut trie,
-            types,
-            s,
-        );
+        let (_, s) =
+            go("g := fn (p := i32, q := i32) -> i32 ( p + q )", &mut store, &mut trie, types, s);
         let (_, s) = go("t[0] = g", &mut store, &mut trie, types, s);
         let c = *(*tape).at(0).unwrap();
         assert!(!c.constructed, "a write never sets the flag");
@@ -768,7 +762,7 @@ fn the_tape_affordances_are_reachable_from_logos() {
 
         // Through a function taking the tape as a pointer parameter.
         let (_, s) = go(
-            "g := fn (p := @parsing_tape ?) -> void ( p@.remove(0) )",
+            "g := fn (p := @parsing_tape) -> void ( p@.remove(0) )",
             &mut store,
             &mut trie,
             types,

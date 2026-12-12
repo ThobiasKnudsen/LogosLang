@@ -411,7 +411,7 @@ mod tests {
         scopes.push(core.root_scope);
         let node = {
             let mut p = Parser::new(
-                "type (alpha := i32 ?, beta := i32 ?)",
+                "type (alpha := i32, beta := i32)",
                 &mut store,
                 &mut trie,
                 &core,
@@ -439,7 +439,7 @@ mod tests {
     #[test]
     fn an_fn_value_reflects_all_its_slots() {
         // A stale fn record would hide a trailing slot from reflection.
-        let (_store, core, roots) = parse_all(&["fn (n := i32 ?) -> i32 ( x := n, x )"]);
+        let (_store, core, roots) = parse_all(&["fn (n := i32) -> i32 ( x := n, x )"]);
         // SAFETY: the root is the fn value just parsed, from the store.
         let Shape::Tuple { slots } = (unsafe { describe(&core, roots[0]) }) else {
             panic!("an fn value reads as its fixed slots");
@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn the_outer_slot_lists_exactly_the_names_read_from_outside() {
         let (_store, _core, roots) =
-            parse_all(&["n := i32 0", "fn (a := i32 ?) -> i32 ( b := a, n - b - n )"]);
+            parse_all(&["n := i32 0", "fn (a := i32) -> i32 ( b := a, n - b - n )"]);
         // SAFETY: the second root is the fn value just parsed; its list holds binding dyads.
         let mut names: Vec<String> = unsafe { crate::parse::fn_outer(roots[1]) }
             .iter()
@@ -479,9 +479,9 @@ mod tests {
             "fn () -> i32 ( n = 1, 1 )",
             "fn () -> i32 ( print «x», 1 )",
             "fn () -> i32 ( p() )",
-            "fn (a := dyad ?) -> i32 ( n = a, 1 )",
-            "fn (a := dyad ?) -> i32 ( y := mut i32 0, y = a, y )",
-            "fn (t := type ?) -> i32 ( x := t 5, 1 )",
+            "fn (a := dyad) -> i32 ( n = a, 1 )",
+            "fn (a := dyad) -> i32 ( y := mut i32 0, y = a, y )",
+            "fn (t := type) -> i32 ( x := t 5, 1 )",
         ]);
         // SAFETY: each root from the third is the fn value just parsed.
         let effects: Vec<u64> =
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn a_node_box_describes_as_a_container() {
-        let (_store, core, roots) = parse_all(&["a := type ?", "d := dyad ?", "x := i32 5"]);
+        let (_store, core, roots) = parse_all(&["a := type", "d := dyad", "x := i32 5"]);
         let types = &core;
         // SAFETY: the declare nodes were just parsed; their declared slots are the places.
         unsafe {
@@ -640,14 +640,14 @@ mod tests {
     fn describe_reads_a_program_from_the_graph_alone() {
         let (_store, core, roots) = parse_all(&[
             "x := mut i32 41",
-            "point := type (a := i32 ?, b := i64 ?)",
+            "point := type (a := i32, b := i64)",
             "pt := point(3, 4)",
             "x = x - 1",
             // A runtime condition: a comptime-known one would fold the `if` away at parse.
             "if (x < 2) ( 3 ) else ( 4 )",
             "for i in 0..10 ( x = x + 1 )",
             "( 5, # prose\n 6 )",
-            "inc := fn (p := @ mut i32 ?) -> void ( p@ = p@ + 1 )",
+            "inc := fn (p := @ mut i32) -> void ( p@ = p@ + 1 )",
         ]);
         let types = &core;
 
@@ -791,10 +791,10 @@ mod tests {
     #[test]
     fn the_whole_store_describes() {
         let (store, core, _roots) = parse_all(&[
-            "point := type (a := i32 ?, b := i64 ?)",
+            "point := type (a := i32, b := i64)",
             "pt := point(3, 4)",
             "q := &pt",
-            "f := fn (v := i64 ?) -> i64 ( if (v < 2) ( 1 ) else ( v * 2 ) )",
+            "f := fn (v := i64) -> i64 ( if (v < 2) ( 1 ) else ( v * 2 ) )",
             "y := mut i64 1",
             "y = f(21)",
             "for i in 0..10 ( y = y + 1 )",

@@ -18,7 +18,7 @@ type_mint := pub type (
     mints := static hashmap u64 -> type,
     places := static mut u64 0,
 
-    step := pub static fn (at := u64 ?, argument := type) -> u64 (
+    step := pub static fn (at := u64, argument := type) -> u64 (
         if branches[at] == ? (
             branch := hashmap type -> hashmap u64 -> u64,
             branches[at] = branch
@@ -32,7 +32,7 @@ type_mint := pub type (
         branches[at][argument][0]
     ),
 
-    step_name := pub static fn (at := u64 ?, name := string ?) -> u64 (
+    step_name := pub static fn (at := u64, name := string) -> u64 (
         if name_branches[at] == ? (
             branch := hashmap string -> hashmap u64 -> u64,
             name_branches[at] = branch
@@ -46,7 +46,7 @@ type_mint := pub type (
         name_branches[at][name][0]
     ),
 
-    step_word := pub static fn (at := u64 ?, word := u64 ?) -> u64 (
+    step_word := pub static fn (at := u64, word := u64) -> u64 (
         if word_branches[at] == ? (
             branch := hashmap u64 -> hashmap u64 -> u64,
             word_branches[at] = branch
@@ -60,8 +60,8 @@ type_mint := pub type (
         word_branches[at][word][0]
     ),
 
-    kept := pub static fn (at := u64 ?) -> type ( mints[at] ),
-    keep := pub static fn (at := u64 ?, made := type) -> void (
+    kept := pub static fn (at := u64) -> type ( mints[at] ),
+    keep := pub static fn (at := u64, made := type) -> void (
         if mints[at] != ? abort «a key's mint is made once»,
         mints[at] = made
     )
