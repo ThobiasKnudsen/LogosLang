@@ -7261,6 +7261,30 @@ fn a_nest_of_brackets_each_declaring_a_name_reads_each_bracket_once() {
     }
 }
 
+/// What a closed block keeps reads the same off a copy of its node made word for word, as
+/// `p@ = tape[1].dyads[0]` copies a bracket at run, a kept "none" included.
+#[test]
+fn what_a_block_keeps_reads_the_same_off_a_copy_of_its_node() {
+    let (mut store, _trie, core) = new_core();
+    let empty = [std::ptr::null_mut(); scope::SLOTS];
+    for (moved, value) in [(None, None), (Some(core.bool_), Some((core.i32_, Some(true))))] {
+        let block = store.alloc_words(core.scope, &empty);
+        // SAFETY: `block` is a scope node just made with all its slots; nothing reads what
+        // the kept slots point at.
+        unsafe {
+            scope::keep_moved(block, moved);
+            scope::keep_value(block, value);
+            let words =
+                std::slice::from_raw_parts(dyad::value(block) as *const DyadPtr, scope::SLOTS);
+            let copy = store.alloc_words(core.scope, words);
+            for node in [block, copy] {
+                assert_eq!(scope::kept_moved(node), Some(moved));
+                assert_eq!(scope::kept_value(node), Some(value));
+            }
+        }
+    }
+}
+
 /// ›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]: a spelling declared again
 /// in a bracket cuts the text below it by its own rank where the one it shadows has another, and a
 /// rank written on it later, interpreted or compiled, cuts that text again, while outside the
