@@ -7223,6 +7223,68 @@ fn a_spelling_declared_again_in_each_bracket_as_it_cuts_walks_the_nest_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: in a
+/// nest of brackets that each declare a name, a closed bracket keeps where its value moves out and
+/// what its lines give, so the visits of the drop walk and of the walk over its lines grow with
+/// the depth, not with its square, whether the innermost value is a number or a value with a
+/// `free`. Each run on a thread of its own.
+#[test]
+fn a_nest_of_brackets_each_declaring_a_name_reads_each_bracket_once() {
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( n = 0 ) )";
+    // The innermost value, and what the program reads of the nest's.
+    let rows = [("i32 1", "x"), ("bag(1)", "x.n")];
+    type Place = (&'static str, fn(&str, &str, &str) -> String);
+    let places: [Place; 2] = [
+        ("at the top", |bag, nest, read| format!("{bag}, x := {nest}, {read}")),
+        ("in a compiled fn's body", |bag, nest, read| {
+            format!("{bag}, f := fn () -> i32 ( x := {nest}, {read} ), f.compile(), f()")
+        }),
+    ];
+    let levels = 400 - 50;
+    for (inner, read) in rows {
+        for (place, program) in places {
+            let [shallow, deep] = [50, 400].map(|n| {
+                let nest = format!("{}{inner}{}", "( a := i32 1, ".repeat(n), " )".repeat(n));
+                let src = program(bag, &nest, read);
+                on_work_stack(move || {
+                    assert_eq!(run_in_pass(&src), 1, "{src}");
+                    (
+                        super::drop_model::MOVED_OUT_VISITS.with(|n| n.get()),
+                        super::flow::FLOW_VISITS.with(|n| n.get()),
+                    )
+                })
+            });
+            let shown = format!("{inner} {place}: {shallow:?} at 50 levels, then {deep:?} at 400");
+            assert!(deep.0 - shallow.0 <= 64 * levels, "drop walk, {shown}");
+            assert!(deep.1 - shallow.1 <= 64 * levels, "lines, {shown}");
+        }
+    }
+}
+
+/// What a closed block keeps reads the same off a copy of its node made word for word, as
+/// `p@ = tape[1].dyads[0]` copies a bracket at run, a kept "none" included.
+#[test]
+fn what_a_block_keeps_reads_the_same_off_a_copy_of_its_node() {
+    let (mut store, _trie, core) = new_core();
+    let empty = [std::ptr::null_mut(); scope::SLOTS];
+    for (moved, value) in [(None, None), (Some(core.bool_), Some((core.i32_, Some(true))))] {
+        let block = store.alloc_words(core.scope, &empty);
+        // SAFETY: `block` is a scope node just made with all its slots; nothing reads what
+        // the kept slots point at.
+        unsafe {
+            scope::keep_moved(block, moved);
+            scope::keep_value(block, value);
+            let words =
+                std::slice::from_raw_parts(dyad::value(block) as *const DyadPtr, scope::SLOTS);
+            let copy = store.alloc_words(core.scope, words);
+            for node in [block, copy] {
+                assert_eq!(scope::kept_moved(node), Some(moved));
+                assert_eq!(scope::kept_value(node), Some(value));
+            }
+        }
+    }
+}
+
 /// ›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]: a spelling declared again
 /// in a bracket cuts the text below it by its own rank where the one it shadows has another, and a
 /// rank written on it later, interpreted or compiled, cuts that text again, while outside the

@@ -614,7 +614,7 @@ impl<'a> Runtime<'a> {
             // SAFETY: `scope` is the bracket's block, which holds a line at `at`.
             unsafe {
                 crate::identities::scope::set_item(scope, at, written);
-                crate::identities::scope::forget_flow(scope);
+                crate::identities::scope::forget_kept(scope);
             }
             false
         });
