@@ -634,22 +634,17 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             }
         }
-        // `==` and `!=` between nodes a path reached, or names bound to one, compare the nodes,
-        // so reading them runs nothing (›Reading a path runs nothing‹ [[R273]]).
+        // `==` and `!=` between sides that each stand for a node compare the nodes, so reading
+        // them runs nothing (›Reading a path runs nothing‹ [[R273]]).
         if taker == Taker::Equality {
-            let types = self.types;
-            let nodes: Option<Vec<DyadPtr>> = cells
-                .iter()
-                .map(|cell| {
-                    // SAFETY: a node a cell stands for is a node from the store.
-                    self.node_of_cell(cell).filter(|&node| unsafe {
-                        crate::identities::read::runs_when_read(types, node)
-                    })
-                })
-                .collect();
+            let nodes: Option<Vec<fields::NodeSide>> =
+                cells.iter().zip(read).map(|(cell, read)| self.node_side(cell, read)).collect();
             if let Some(nodes) = nodes {
-                for (read, node) in read.iter_mut().zip(nodes) {
-                    *read = self.node_view(node);
+                for (side, node) in read.iter_mut().zip(nodes) {
+                    *side = match node {
+                        fields::NodeSide::Bare(node) => self.node_view(node),
+                        fields::NodeSide::Viewed(view) => view,
+                    };
                 }
                 return Ok(Some(read));
             }

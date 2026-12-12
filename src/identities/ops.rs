@@ -104,12 +104,13 @@ impl OpLeaves {
         self.rational_cmp[op as usize]
     }
 
-    /// The leaf of `==` over two types, or of `!=`.
+    /// The leaf of `==` over two types or two nodes, or of `!=`.
     pub(crate) fn type_cmp_leaf(&self, equal: bool) -> DyadPtr {
         self.type_cmp[usize::from(equal)]
     }
 
-    /// Whether `leaf` is `==` over two types, `false` for `!=`; `None` for any other leaf.
+    /// Whether `leaf` is `==` over two types or two nodes, `false` for `!=`; `None` for any other
+    /// leaf.
     pub(crate) fn type_cmp_of(&self, leaf: DyadPtr) -> Option<bool> {
         if leaf.is_null() {
             return None;
@@ -207,26 +208,58 @@ fn logic_run<const OP: u8>(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunEr
 const LOGIC_SHIMS: [RunFn; 4] = [logic_run::<0>, logic_run::<1>, logic_run::<2>, logic_run::<3>];
 
 fn type_cmp_run<const EQUAL: bool>(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: as `arith_run`; each side gives a type, a type node's address.
+    // SAFETY: as `arith_run`; each side gives a node's address, a type's or one a `dyad` holds.
     unsafe {
         let (lhs, rhs) = operands(node);
         let l = rt.run(lhs)? as usize as DyadPtr;
         let r = rt.run(rhs)? as usize as DyadPtr;
-        Ok(i64::from(crate::dyad::types_read_the_same(l, r) == EQUAL))
+        Ok(i64::from(read_the_same_at_run(rt, l, r)? == EQUAL))
     }
 }
 
-/// [`crate::dyad::types_read_the_same`] for compiled code.
+/// [`crate::dyad::read_the_same`] where the program runs: a name laid out in a frame is read where
+/// the runtime finds its bytes.
+///
+/// # Errors
+/// `NoActivation` for a name of a call frame that is not the innermost call's.
+///
+/// # Safety
+/// As [`crate::dyad::read_the_same`].
+pub(crate) unsafe fn read_the_same_at_run(
+    rt: &Runtime,
+    l: DyadPtr,
+    r: DyadPtr,
+) -> Result<bool, RunError> {
+    crate::dyad::read_the_same(rt.types(), l, r, |p| {
+        rt.place_addr(p).map(<*mut u8>::cast_const).ok_or(RunError::NoActivation)
+    })
+}
+
+/// [`crate::dyad::read_the_same`] for compiled code: `l_at` and `r_at` are where the bytes of the
+/// names laid out in a frame that `l` and `r` are lie, as the compiled code found them, or null
+/// for a side whose node is known only where it runs, read where the runtime finds its bytes.
 ///
 /// # Safety
 /// Called only by compiled code, with its context and `l` and `r` as
-/// [`crate::dyad::types_read_the_same`] takes them.
-pub(crate) unsafe extern "C" fn compiled_types_read_the_same(
-    _ctx: *mut crate::run::Context,
+/// [`crate::dyad::read_the_same`] takes them.
+pub(crate) unsafe extern "C" fn compiled_read_the_same(
+    ctx: *mut crate::run::Context,
     l: DyadPtr,
     r: DyadPtr,
+    l_at: *const u8,
+    r_at: *const u8,
 ) -> i64 {
-    i64::from(crate::dyad::types_read_the_same(l, r))
+    // SAFETY: the caller's contract.
+    crate::run::interpret_step(ctx, |rt| unsafe {
+        let found = [(super::gate::under(l), l_at), (super::gate::under(r), r_at)];
+        let same = crate::dyad::read_the_same(rt.types(), l, r, |p| {
+            match found.iter().find(|&&(node, at)| node == p && !at.is_null()) {
+                Some(&(_, at)) => Ok(at),
+                None => rt.place_addr(p).map(<*mut u8>::cast_const).ok_or(RunError::NoActivation),
+            }
+        })?;
+        Ok(i64::from(same))
+    })
 }
 
 fn neg_run<const NT: u8>(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

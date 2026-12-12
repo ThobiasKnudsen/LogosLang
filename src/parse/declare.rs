@@ -1564,9 +1564,9 @@ impl<'a> Parser<'a> {
         // SAFETY: `gates` came from this store.
         let written =
             unsafe { crate::identities::gate::words_of(gates) }.contains(&self.types.mut_);
-        // A node the right side stands for as a node, whose reading would run, is what the name
-        // denotes, read as the right side reads, and the declaration runs nothing: it holds the
-        // node in a `dyad` (›Reading a path runs nothing‹ [[R273]]).
+        // A node the right side stands for as a node is what the name denotes, read as the right
+        // side reads, and the declaration runs nothing: it holds the node in a `dyad` (›Reading a
+        // path runs nothing‹ [[R273]]).
         let bound = (!typed_at_run && !cell.hole && !value.is_null())
             // SAFETY: `value` is a reduced dyad from the store.
             .then(|| unsafe { self.stands_as_node(&cell, value) })
@@ -1586,11 +1586,12 @@ impl<'a> Parser<'a> {
         // SAFETY: `binding` is the binding just declared; `rhs` a reduced dyad from the store.
         unsafe {
             use crate::identities::binding::Bound;
+            // A node a path reached stays where the path found it, a `mut` name's binding too.
+            let moves = cell.reached.is_null()
+                && crate::identities::dyad_place::node_read_at_run(self.types, rhs);
             let kept = match bound {
                 None => Bound::Nothing,
-                Some(_) if crate::identities::dyad_place::node_read_at_run(self.types, rhs) => {
-                    Bound::NodeReadAtRun
-                }
+                Some(_) if moves => Bound::NodeReadAtRun,
                 Some(_) => Bound::Node,
             };
             Binding::set_bound(binding, kept);
