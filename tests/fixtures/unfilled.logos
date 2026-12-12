@@ -1,2 +1,2 @@
 # A `pub mut` name declared without a value, for an importer to fill.
-x := pub mut i32 ?
+x := pub mut i32

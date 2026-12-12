@@ -22,12 +22,12 @@ Every snippet in this section runs on today's seed. Try them with `logos '…'` 
 x := i32 5,      # declare x: a type followed by a value
 y := mut (x + 1),  # declare y: the type is read from the value; mut lets = write it
 y = 7,
-z := mut i32 ?,  # declare with no value yet: ? is a hole
+z := mut i32,    # declare with no value yet: a type with nothing after it
 z = 9,
 x + y + z        # 21
 ```
 
-`:=` declares and `=` writes a name declared `mut`. Writing `=` to a name that was never declared, or to one declared without `mut`, is an error, so a typo cannot create a variable and a name is only ever changed where its declaration says so. A name cannot be declared twice while the first is alive: there is no shadowing. `:=` copies, so after `y := x` a write to `y` leaves `x` alone. Left of `:=` stands the name, nothing else, and right of it the value with the gate words that gate it, `mut` and `pub`: `x := i32 5` reads as "x is an i32 holding 5", and `x := mut i32 ?` as "x is a writable i32 with nothing in it yet". A gate word takes the nearest value to its right, so a gated sum is written in brackets, `mut (x + 1)`. A copy takes none of them along: after `x := mut i32 5`, `y := x` is not `mut` and `y := mut x` is.
+`:=` declares and `=` writes a name declared `mut`. Writing `=` to a name that was never declared, or to one declared without `mut`, is an error, so a typo cannot create a variable and a name is only ever changed where its declaration says so. A name cannot be declared twice while the first is alive: there is no shadowing. `:=` copies, so after `y := x` a write to `y` leaves `x` alone. Left of `:=` stands the name, nothing else, and right of it the value with the gate words that gate it, `mut` and `pub`: `x := i32 5` reads as "x is an i32 holding 5", and `x := mut i32` as "x is a writable i32 with nothing in it yet". A gate word takes the nearest value to its right, so a gated sum is written in brackets, `mut (x + 1)`. A copy takes none of them along: after `x := mut i32 5`, `y := x` is not `mut` and `y := mut x` is.
 
 ### The comma
 
@@ -40,7 +40,7 @@ A plain number such as `3` is a `rational_number` until it lands in a number typ
 ### Functions and scopes
 
 ```logos
-double := fn (x := i32 ?) -> i32 ( x + x ),
+double := fn (x := i32) -> i32 ( x + x ),
 double(21)                                    # 42
 ```
 
@@ -54,7 +54,7 @@ x
 Recursion works, and so does compiling it:
 
 ```logos
-fact := fn (n := i64 ?) -> i64 ( if n <= 1 (1) else (n * fact(n - 1)) ),
+fact := fn (n := i64) -> i64 ( if n <= 1 (1) else (n * fact(n - 1)) ),
 fact.compile(),
 fact(20)                       # 2432902008176640000
 ```
@@ -74,7 +74,7 @@ if s > 10 (s) else (0)         # 16
 ### Records
 
 ```logos
-point := type ( x := i32 ?, y := i32 ? ),
+point := type ( x := i32, y := i32 ),
 p := point (3, 4),
 p.x + p.y                      # 7
 ```
@@ -86,8 +86,8 @@ p.x + p.y                      # 7
 A function can return a type. The call runs during the pass, and the result is an ordinary type value that flows through `:=` and `==`:
 
 ```logos
-pick := fn (i := i32 ?) -> type ( if (i == 0) (i32) else (f64) ),
-a := mut pick(1) ?,            # a is an f64 with no value yet
+pick := fn (i := i32) -> type ( if (i == 0) (i32) else (f64) ),
+a := mut pick(1),              # a is an f64 with no value yet
 a = 2.5,
 pick(0) == i32                 # true
 ```
@@ -119,7 +119,7 @@ b@ + inner - 98                              # 42, then b is freed at program en
 ### Compile
 
 ```logos
-sum_to := fn (n := i64 ?) -> i64 (
+sum_to := fn (n := i64) -> i64 (
     i := mut i64 0,
     s := mut i64 0,
     while i < n (
@@ -150,13 +150,13 @@ This is what the first public preview is built to show. An operator is a type th
 
 ```logos
 ^ := type (
-    get_mint := static fn (l := type ?) -> type (  # builds the mint for a base of type l
+    get_mint := static fn (l := type) -> type (    # builds the mint for a base of type l
         place := type_mint.step(type_mint.step(0, ^), l),  # the key: `^`, then the base's type
         mint := mut type type_mint.kept(place),    # `type` first holds the type, not a place of it
         if mint != ? return mint,                  # each mint is built once
         mint = type (
-            lhs := pub l ?,                        # the operands: one field per cell consumed
-            rhs := pub i32 ?,
+            lhs := pub l,                          # the operands: one field per cell consumed
+            rhs := pub i32,
             output_type := static type l,          # the result follows the base's type
             run := static pub fn () -> output_type (  # what every node computes, its fields read bare
                 r := mut output_type 1,
@@ -178,7 +178,7 @@ This is what the first public preview is built to show. An operator is a type th
         tape.remove(-1)
     )
 ),
-f := fn (x := i32 ?) -> i32 ( x ^ 3 + 1 ),
+f := fn (x := i32) -> i32 ( x ^ 3 + 1 ),
 f.compile(),
 f(2)
 ```
@@ -259,7 +259,7 @@ Stable Rust is enough. Cranelift is the one heavy dependency. The Rust toolchain
 
 Versions are named `vX.Y.Z`. **v0.1.0** is the preview, the first public milestone, built to show the language defining an operator from inside itself. **v1.0.0** is the release and the stability promise, with the standard library and verification included. The seed is the Rust program that runs at every version until self-hosting replaces it, never a version itself. The newest tag today is v0.0.4, and v0.1.0 is in progress.
 
-The docs shipped with v0.0.4 predate the vocabulary rulings of August and September 2026. Where they say *synolon*, *hyle*, or `logos` as the root type, read *dyad*, *value*, and `type`. Where they declare with `:`, read `:= T ?`.
+The docs shipped with v0.0.4 predate the vocabulary rulings of August and September 2026. Where they say *synolon*, *hyle*, or `logos` as the root type, read *dyad*, *value*, and `type`. Where they declare with `:`, read `:= T`.
 
 ### Releasing
 
