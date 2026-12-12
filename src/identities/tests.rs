@@ -4588,9 +4588,12 @@ fn the_comma_is_an_optional_readability_separator() {
 fn block_local_declarations_do_not_leak() {
     let (mut store, mut trie, core) = new_core();
 
+    // Both lines are read in one section, as a session's are.
+    let mut s = ScopeStack::new();
+    s.push(core.root_scope);
+    // SAFETY: the root scope is a scope node from the store.
+    let section = unsafe { s.open_new(&mut store, core.scope) };
     let node = {
-        let mut s = ScopeStack::new();
-        s.push(core.root_scope);
         let mut p = Parser::new("( x := i32 5, x + 1 )", &mut store, &mut trie, &core, s);
         p.parse_expression().unwrap()
     };
@@ -4603,6 +4606,7 @@ fn block_local_declarations_do_not_leak() {
 
     let mut s = ScopeStack::new();
     s.push(core.root_scope);
+    s.push(section);
     let mut p = Parser::new("x", &mut store, &mut trie, &core, s);
     assert_eq!(
         p.parse_expression(),

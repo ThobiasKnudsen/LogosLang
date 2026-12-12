@@ -814,11 +814,18 @@ fn out_of_scope_is_distinct_from_unknown() {
     let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
     open(&mut scopes, &mut store);
+    // Another text, in its own section beside this one's.
+    open(&mut scopes, &mut store);
+    unsafe { scopes.declare(&mut trie, "z", rec(dyad(2))) }.unwrap();
+    scopes.pop();
+    open(&mut scopes, &mut store);
+    open(&mut scopes, &mut store);
     unsafe { scopes.declare(&mut trie, "y", rec(dyad(1))) }.unwrap();
     scopes.pop();
 
     assert_eq!(scopes.resolve(&trie, "y"), Err(ResolveError::OutOfScope("y".into())));
     assert_eq!(scopes.resolve(&trie, "nope"), Err(ResolveError::Unknown("nope".into())));
+    assert_eq!(scopes.resolve(&trie, "z"), Err(ResolveError::Unknown("z".into())));
 }
 
 #[test]

@@ -92,6 +92,30 @@ fn unknown_spelling(text: &str) -> String {
     }
 }
 
+/// The section `scope` stands in: the scope of its chain just inside the outermost, each text being
+/// read in a scope of its own there; none for an outermost scope, the root or a type's members.
+///
+/// # Safety
+/// `scope` must be a scope node from the store.
+unsafe fn section_of(scope: DyadPtr) -> Option<DyadPtr> {
+    use crate::identities::scope::parent_of;
+    // SAFETY: a scope's parent is null or a scope node from the store.
+    unsafe {
+        let mut at = scope;
+        let mut parent = parent_of(at);
+        if parent.is_null() {
+            return None;
+        }
+        loop {
+            let up = parent_of(parent);
+            if up.is_null() {
+                return Some(at);
+            }
+            (at, parent) = (parent, up);
+        }
+    }
+}
+
 /// The leading dots of `text` that skip declarations, read where no value stands to its left: one
 /// `.` right before a name (›Name resolution: a bare name is the innermost declaration of its
 /// spelling, each leading dot skips one more outward, and a spelling is declared again only in
@@ -544,6 +568,9 @@ impl ScopeStack {
         // reports every end, an alternation holds the binding on each path.
         let mut cands: Vec<(DyadPtr, usize, bool, bool)> = Vec::new();
         let mut why_none: Option<ResolveError> = None;
+        // The matches no open scope declares, each at its length: out of scope only where the
+        // text being read wrote one of them.
+        let mut unopened: Vec<(Declarations, usize)> = Vec::new();
         for m in &matches {
             let cuts_word = crate::regex_trie::cuts_word(bytes, m.matched);
             let fresh = crate::identities::fresh::is_fresh_key(m.regex_key);
@@ -587,8 +614,8 @@ impl ScopeStack {
                     why_none = Some(ResolveError::Dead(spelling));
                 } else if !levels.is_empty() {
                     why_none = Some(ResolveError::NothingOutward(spelling));
-                } else if why_none.is_none() {
-                    why_none = Some(ResolveError::OutOfScope(spelling));
+                } else {
+                    unopened.push((m.bindings, m.matched));
                 }
                 continue;
             };
@@ -628,8 +655,36 @@ impl ScopeStack {
             }
             Some((_, matched, _, false)) => Err(ResolveError::Unbuilt(text[..matched].to_string())),
             Some((_, _, r, true)) => Ok(r),
-            None => Err(why_none.unwrap_or_else(|| ResolveError::Unknown(unknown_spelling(text)))),
+            None => Err(why_none
+                .or_else(|| self.written_here(text, &unopened))
+                .unwrap_or_else(|| ResolveError::Unknown(unknown_spelling(text)))),
         }
+    }
+
+    /// The first of `unopened` that a scope of the text being read declares, out of scope here;
+    /// none where only another text declares them, a file the seed carries or one imported, as no
+    /// name of a file reaches the text that reads it but its `pub` ones (›Importing is dropping
+    /// the text there, wrapped in its own scope‹ [[R306]]).
+    fn written_here(&self, text: &str, unopened: &[(Declarations, usize)]) -> Option<ResolveError> {
+        if unopened.is_empty() {
+            return None;
+        }
+        let open = self.open_sections();
+        // SAFETY: the trie keys each binding by the scope node from the store that declares it.
+        let here = |s| unsafe { section_of(s) }.is_some_and(|s| open.contains(&s));
+        let (_, matched) =
+            unopened.iter().find(|(declared, _)| declared.by_scope().any(|(s, _)| here(s)))?;
+        Some(ResolveError::OutOfScope(text[..*matched].to_string()))
+    }
+
+    /// The sections the stack itself holds open. A stack that holds only scopes inside one, such as
+    /// a record's fields read after a `.`, reads no text and holds none.
+    fn open_sections(&self) -> Vec<DyadPtr> {
+        let is_section = |scope: DyadPtr| {
+            // SAFETY: every scope the stack holds but a hole is a scope node from the store.
+            !scope.is_null() && unsafe { section_of(scope) } == Some(scope)
+        };
+        self.open.iter().copied().filter(|&s| is_section(s)).collect()
     }
 
     /// `name` declared in the innermost open scope, refused only where a declaration of it is
