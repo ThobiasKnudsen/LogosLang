@@ -26152,6 +26152,52 @@ fn two_nodes_a_path_reached_are_equal_where_they_read_the_same() {
     assert_runs(&cases);
 }
 
+/// Two names a path reached read the same where their declared types and the bytes they hold are
+/// the same, in whichever frame they lie, on both tiers, while `&` of them still gives two
+/// addresses (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn two_names_a_path_reached_are_equal_where_they_hold_the_same() {
+    let names = "x := i32 2, y := i32 2, b := x + 3, e := y + 3";
+    let reached = "{b:start.rhs.lhs == e:start.rhs.lhs} {b:start.rhs.lhs == y} \
+                   {e:start.rhs.lhs == y} {x == y}";
+    let bound = "c := b:start.rhs.lhs, f := e:start.rhs.lhs";
+    let unequal = "x := i32 2, y := i32 3, b := x + 3, e := y + 3";
+    let other_type = "x := i32 2, y := i64 2, b := x + 3, e := y + 3";
+    let moved = "x := mut i32 2, y := i32 3, b := x + 3, e := y + 3, \
+                 print «{b:start.rhs.lhs == e:start.rhs.lhs}», x = 3, \
+                 print «{b:start.rhs.lhs == e:start.rhs.lhs}»";
+    let records = "p := pt (1, 2), q := pt (1, 2), r := pt (1, 3), c := p, d := q, e := r, \
+                   print «{c:start.rhs == d:start.rhs} {c:start.rhs == e:start.rhs} \
+                   {c:start.rhs == c:start.rhs}»";
+    let record_type = "pt := type ( a := pub i32 ?, b := pub i32 ? )";
+    let addresses = "x := i32 2, y := i32 2, print «{&x == &y} {x == y} {&x == &x}»";
+    let in_fn = |line: &str| format!("g := fn () -> void ( {line} ), g(), g.compile(), g()");
+    let mut cases = Vec::new();
+    for (line, once) in [
+        (format!("{names}, print «{reached}»"), "true true true true\n"),
+        (
+            format!(
+                "{names}, {bound}, print «{{c == f}} {{c != f}} {{c}} {{f}} {{c.type}} {{f.type}}»"
+            ),
+            "true false 2 2 i32 i32\n",
+        ),
+        (format!("{unequal}, print «{reached}»"), "false false true false\n"),
+        (format!("{other_type}, print «{{b:start.rhs.lhs == e:start.rhs.lhs}}»"), "false\n"),
+        (moved.to_string(), "false\ntrue\n"),
+        (addresses.to_string(), "false true true\n"),
+    ] {
+        cases.push((in_fn(&line), once.repeat(2)));
+        cases.push((line, once.to_string()));
+    }
+    // The program frame's names, compared in a function.
+    let in_program = format!("{names}, {}", in_fn(&format!("print «{reached}»")));
+    cases.push((in_program, "true true true true\n".repeat(2)));
+    cases.push((format!("{record_type}, {records}"), "true false true\n".into()));
+    cases.push((format!("{record_type}, {}", in_fn(records)), "true false true\n".repeat(2)));
+    let cases: Vec<(String, &str)> = cases.iter().map(|(p, o)| (p.clone(), o.as_str())).collect();
+    assert_runs(&cases);
+}
+
 /// A `mut` name bound to a node a path reached stands for that node, read when the program runs:
 /// `n + 1` reads it each time, and nothing of the node is read before then (›Reading a path runs
 /// nothing‹ [[R273]]), on both tiers.
