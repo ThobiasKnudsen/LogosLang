@@ -6353,7 +6353,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
             format!(
                 "{same}, pick := fn () -> type ( k := static mut i32 0, k = 1 - k, \
                  if k == 1 ( i32 ) else ( f64 ) ), \
-                 mk := fn () -> type ( type ( {k}, v := pub pick() ? ) ), \
+                 mk := fn () -> type ( type ( {k}, v := pub pick() ) ), \
                  a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
                  same(a, c) * 100 + same(b, d) * 10 + same(a, b)"
             ),
@@ -6363,7 +6363,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
             format!(
                 "{same}, pick := fn () -> type ( k := static mut i32 0, k = k + 1, \
                  if k % 2 == 1 ( i32 ) else ( f64 ) ), \
-                 mk := fn () -> type ( type ( {k}, v := pub pick() ? ) ), \
+                 mk := fn () -> type ( type ( {k}, v := pub pick() ) ), \
                  a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
                  same(a, c) * 100 + same(b, d) * 10 + same(a, b)"
             ),

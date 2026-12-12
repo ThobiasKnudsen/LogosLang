@@ -589,7 +589,7 @@ fn every_reader_asks_the_binding_whether_a_name_is_still_building() {
         ),
         (
             "mk := fn () -> type ( m := type ( k := static pub i32 ( move a ) ), i32 ), @a := mut \
-             mk() ?, a = 5, print «{a}»",
+             mk(), a = 5, print «{a}»",
             "type body:1:30",
             "a",
         ),
@@ -705,9 +705,9 @@ fn every_reader_asks_the_binding_whether_a_name_is_still_building() {
         ),
         ("regex «[0-9]+k» := type ( next := pub @5k ), print «ok»".into(), "ok"),
         ("regex «[0-9]+k» := type ( v := static pub type 5k ), print «{(5k).v == 5k}»".into(), "true"),
-        ("lex «7x» := type ( next := pub @(7x) ? ), print «ok»".into(), "ok"),
+        ("lex «7x» := type ( next := pub @(7x) ), print «ok»".into(), "ok"),
         ("lex «nd» := type ( next := pub @nd ), print «ok»".into(), "ok"),
-        ("lex «@!» := type ( next := pub @(@!) ? ), print «ok»".into(), "ok"),
+        ("lex «@!» := type ( next := pub @(@!) ), print «ok»".into(), "ok"),
         (
             "c := { v := pub i32 1, k := pub fn () -> i32 ( m := type ( j := static pub i32 ( c.v + \
              1 ) ), m.j ) }, print «{c.k()}»"
@@ -8515,19 +8515,13 @@ fn what_needs_a_type_known_only_at_run_is_parsed_when_its_line_runs() {
         ("-> i64 ( pick(n) 5 ), print «{f(1)}»", "5"),
         // A place laid out when its line runs, unwritten until a write fills it, is a place of
         // that type: a write converts into it, its line waiting too.
-        ("-> i32 ( x := pick(n) ?, 1 ), print «{f(1)}»", "1"),
-        ("-> i32 ( x := mut pick(n) ?, x = 5, x ), print «{f(0)}»", "5"),
-        ("-> i64 ( x := mut pick(n) ?, x = 5, x + 1 ), print «{f(1)}»", "6"),
-        (
-            "-> bool ( x := mut pick(n) ?, x = 5, x.type == i64 ), print «{f(1)} {f(0)}»",
-            "true false",
-        ),
-        (
-            "-> bool ( x := mut pick(n) ?, x = 5, x.type == i32 ), print «{f(1)} {f(0)}»",
-            "false true",
-        ),
+        ("-> i32 ( x := pick(n), 1 ), print «{f(1)}»", "1"),
+        ("-> i32 ( x := mut pick(n), x = 5, x ), print «{f(0)}»", "5"),
+        ("-> i64 ( x := mut pick(n), x = 5, x + 1 ), print «{f(1)}»", "6"),
+        ("-> bool ( x := mut pick(n), x = 5, x.type == i64 ), print «{f(1)} {f(0)}»", "true false"),
+        ("-> bool ( x := mut pick(n), x = 5, x.type == i32 ), print «{f(1)} {f(0)}»", "false true"),
         ("-> type ( x := mut pick(n) 5, x = 7, x.type ), print «{f(1)} {f(0)}»", "i64 i32"),
-        ("-> i64 ( x := mut pick(n) ?, x = 1, for 0..3 ( x = x + 1 ), x ), print «{f(1)}»", "4"),
+        ("-> i64 ( x := mut pick(n), x = 1, for 0..3 ( x = x + 1 ), x ), print «{f(1)}»", "4"),
         (
             "-> bool ( x := mut pick(n) 1, if n > 0 ( x = 5 ) else ( x = 6 ), x.type == i64 ), \
              print «{f(1)} {f(0)}»",
@@ -8559,15 +8553,15 @@ fn what_needs_a_type_known_only_at_run_is_parsed_when_its_line_runs() {
     let (code, _, stderr) = run_line(&src);
     assert_eq!(code, Some(1), "{src}");
     assert!(stderr.contains("unknown name `nowhere`") && !stderr.contains("run error"), "{stderr}");
-    // A name laid out at run is read only after a write, as one declared `T ?` is.
-    let src = format!("{pick}, f := fn (n := i32) -> i32 ( x := pick(n) ?, x ), 0");
+    // A name laid out at run is read only after a write, as one declared without a value is.
+    let src = format!("{pick}, f := fn (n := i32) -> i32 ( x := pick(n), x ), 0");
     let (code, _, stderr) = run_line(&src);
     assert_eq!(code, Some(1), "{src}");
     assert!(stderr.contains("`x` is read before it is written"), "{stderr}");
     // A write the place's type does not hold is refused as it is into a place declared with that
     // type, when its line runs.
     for (body, call) in [
-        ("( x := mut pick(n) ?, x = f64 2.5, x.type == f64 )", "f(1)"),
+        ("( x := mut pick(n), x = f64 2.5, x.type == f64 )", "f(1)"),
         ("( x := mut pick(n) 5, x = i64 7, x.type == i64 )", "f(0)"),
     ] {
         let src = format!("{pick}, f := fn (n := i32) -> bool {body}, print «{{{call}}}»");
@@ -8580,7 +8574,7 @@ fn what_needs_a_type_known_only_at_run_is_parsed_when_its_line_runs() {
         );
     }
     // That pass checks the write's gates where it is written.
-    let src = format!("{pick}, f := fn (n := i32) -> i32 ( x := pick(n) ?, x = 5, 1 ), 0");
+    let src = format!("{pick}, f := fn (n := i32) -> i32 ( x := pick(n), x = 5, 1 ), 0");
     let (code, _, stderr) = run_line(&src);
     assert_eq!(code, Some(1), "{src}");
     assert!(stderr.contains("`x` is not `mut`") && !stderr.contains("run error"), "{stderr}");
@@ -8592,7 +8586,7 @@ fn what_needs_a_type_known_only_at_run_is_parsed_when_its_line_runs() {
     assert_eq!(code, Some(1));
     assert!(stderr.contains("a place is laid out then only for a type"), "{stderr}");
     // Compiled code cannot parse, so a function holding such a line stays interpreted.
-    for body in ["( u := type pick(n), x := u 5, 1 )", "( pick(n) 5 )", "( x := pick(n) ?, 1 )"] {
+    for body in ["( u := type pick(n), x := u 5, 1 )", "( pick(n) 5 )", "( x := pick(n), 1 )"] {
         let src = format!("{pick}, f := fn (n := i32) -> i32 {body}, f.compile(), f(1)");
         let (code, _, stderr) = run_line(&src);
         assert_eq!(code, Some(1), "{src}");
@@ -8873,7 +8867,7 @@ fn a_logos_declaration_declares_a_place_of_that_type() {
 fn a_dependent_typed_declaration_takes_a_computed_type() {
     let (echoes, stderr) = repl(
         "metalogos := fn (i := i32) -> type (if (i==0)(i32) else (f64))\n\
-          b := mut metalogos(1) ?\nb = 7\nprint «{b.type == f64}»\nb\n",
+          b := mut metalogos(1)\nb = 7\nprint «{b.type == f64}»\nb\n",
     );
     assert_eq!(echoes, ["true", "7.0"], "stderr: {stderr}");
     assert!(stderr.is_empty(), "stderr: {stderr}");
@@ -10289,7 +10283,7 @@ fn an_unnamed_call_for_a_type_reads_what_follows_it_as_a_name_holding_the_type_d
         (format!("{mk}, u := type mk(), print «{{u}}»"), format!("{mk}, print «{{mk()}}»"), "i32"),
         (
             format!("{mk}, u := type mk(), x := mut u, x = 4, x"),
-            format!("{mk}, x := mut mk() ?, x = 4, x"),
+            format!("{mk}, x := mut mk(), x = 4, x"),
             "4",
         ),
     ] {
@@ -10310,7 +10304,7 @@ fn an_unnamed_call_for_a_type_reads_what_follows_it_as_a_name_holding_the_type_d
         (pt, "i32", "u := type mk(), v := u(4), v.a", "v := mk()(4), v.a", "4"),
         (mk, "type", "u := type mk(), u", "mk()", "i32"),
         (mk, "bool", "u := type mk(), u == i32", "mk() == i32", "true"),
-        (mk, "i32", "u := type mk(), x := mut u, x = 4, x", "x := mut mk() ?, x = 4, x", "4"),
+        (mk, "i32", "u := type mk(), x := mut u, x = 4, x", "x := mut mk(), x = 4, x", "4"),
         (
             mk,
             "i32",
@@ -19242,7 +19236,8 @@ fn a_plain_record_passes_into_and_out_of_a_function_by_copy() {
             assert_eq!((code, stdout.trim_end()), (Some(0), want), "{src}: stderr: {stderr}");
         }
     }
-    // Filled one field at a time, then passed whole; a `T ?` record local does not compile yet.
+    // Filled one field at a time, then passed whole; a record local declared without a value does
+    // not compile yet.
     for compile in ["", "f.compile(), "] {
         let src = format!("{types}, {f}, {compile}u := mut p, u.x = 1, u.y = 2, f(u)");
         let (code, stdout, stderr) = run_line(&src);
@@ -19305,7 +19300,8 @@ fn equals_writes_a_whole_record_into_its_place() {
         cases.push((format!("{defs}, f := fn () -> i32 ( {body} ), f()"), want));
         cases.push((format!("{defs}, f := fn () -> i32 ( {body} ), f.compile(), f()"), want));
     }
-    // Into a hole, a parameter and a field that fits it; a `T ?` record local does not compile yet.
+    // Into a hole, a parameter and a field that fits it; a record local declared without a value
+    // does not compile yet.
     let param = "f := fn (v := mut q) -> i32 ( v = q(3), v.x )";
     cases.extend([
         (format!("{defs}, v := mut q, v = q(3), v.x"), "3\n"),
@@ -22875,7 +22871,7 @@ fn a_held_type_with_a_macro_line_is_found_by_its_key() {
         (
             "vec := fn (t := type) -> type ( type ( size := pub mut u64, \
              load := static pub f64 0.75, macro if true ( inline «capacity := pub mut u64» ) ) ), \
-             a := vec(i32) (1, 2), total := fn (v := vec(i32) ?) -> u64 ( v.size + v.capacity ), \
+             a := vec(i32) (1, 2), total := fn (v := vec(i32)) -> u64 ( v.size + v.capacity ), \
              print «{total(a)}»",
             "3",
         ),
@@ -23116,7 +23112,7 @@ fn a_type_s_build_records_what_its_construction_reads() {
         (
             "pick := fn () -> type ( k := static mut i32 0, k = k + 1, \
              if k % 2 == 1 ( i32 ) else ( f64 ) ), \
-             mk := fn () -> type ( type ( f := static pub f64 0.5, v := pub pick() ? ) ), \
+             mk := fn () -> type ( type ( f := static pub f64 0.5, v := pub pick() ) ), \
              a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
              print «{a == b} {a == c} {b == d} {a.size_bytes} {b.size_bytes}»"
                 .to_string(),
@@ -23124,14 +23120,14 @@ fn a_type_s_build_records_what_its_construction_reads() {
         ),
         (
             format!(
-                "{pick}, mk := fn () -> type ( type ( v := pub pick() ? ) ), \
+                "{pick}, mk := fn () -> type ( type ( v := pub pick() ) ), \
                  a := type mk(), b := type mk(), print «{{a == b}} {{a.size_bytes}} {{b.size_bytes}}»"
             ),
             "false 4 8\n",
         ),
         (
             format!(
-                "{pick}, mk := fn () -> type ( type ( f := static pub f64 0.5, v := pub pick() ? ) ), \
+                "{pick}, mk := fn () -> type ( type ( f := static pub f64 0.5, v := pub pick() ) ), \
                  a := type mk(), b := type mk(), c := type mk(), d := type mk(), \
                  print «{{a == b}} {{a == c}} {{b == d}} {{a.size_bytes}} {{b.size_bytes}}»"
             ),
@@ -23139,7 +23135,7 @@ fn a_type_s_build_records_what_its_construction_reads() {
         ),
         (
             format!(
-                "{uid}, mk := fn () -> type ( type ( v := pub @(if uid() == 1 ( i32 ) else ( f64 )) ? ) ), \
+                "{uid}, mk := fn () -> type ( type ( v := pub @(if uid() == 1 ( i32 ) else ( f64 )) ) ), \
                  a := type mk(), b := type mk(), print «{{a == b}}»"
             ),
             "uid 1\nuid 2\nfalse\n",
@@ -23147,7 +23143,7 @@ fn a_type_s_build_records_what_its_construction_reads() {
         (
             format!(
                 "{uid}, mk := fn () -> type ( type ( \
-                 h := static pub fn (a := (if uid() == 1 ( i32 ) else ( f64 )) ?) -> i32 ( 7 ) ) ), \
+                 h := static pub fn (a := (if uid() == 1 ( i32 ) else ( f64 ))) -> i32 ( 7 ) ) ), \
                  a := type mk(), b := type mk(), print «{{a == b}}»"
             ),
             "uid 1\nuid 2\nfalse\n",
@@ -23550,7 +23546,7 @@ fn a_called_function_s_writable_static_is_read_by_the_construction() {
         cases.push((
             format!(
                 "{defs}mk := fn () -> type ( type ( b := static pub i32 bump(), \
-                 v := pub (if c == 1 ( i32 ) else ( f64 )) ? ) ), \
+                 v := pub (if c == 1 ( i32 ) else ( f64 )) ) ), \
                  x := type mk(), c = 0, y := type mk(), \
                  print «{{x.size_bytes}} {{y.size_bytes}} {{x == y}}»"
             ),
@@ -25090,7 +25086,7 @@ fn a_field_takes_a_block_of_dyad_cells_as_it_takes_a_block_of_numbers() {
         )
     };
     let compiled = "f := fn () -> i32 ( v := mut b, v.g(), 1 ), f.compile(), print «{f()}»";
-    let list = "f := fn () -> u64 ( v := mut (vec dyad) ?, v.append(i32), v.append(u8), \
+    let list = "f := fn () -> u64 ( v := mut (vec dyad), v.append(i32), v.append(u8), \
                 print «{v.at(0)} {v.at(1)}», v.size ), ";
     assert_runs(&[
         (format!("{}v := mut b, v.g(), print «ok»", owner("dyad")), "ok\n"),
