@@ -126,12 +126,14 @@ impl Carry for OpenType {
 }
 
 /// A type body's lines read up to its close, its type given no record yet: what they filled, and
-/// its fields and their names in written order, declared in `field_scope`.
+/// its fields and their names in written order, declared in `field_scope`, and whether its type
+/// is the node a name holds.
 pub(super) struct ReadBody {
     def: OpenType,
     fields: Vec<DyadPtr>,
     bindings: Vec<DyadPtr>,
     field_scope: DyadPtr,
+    named: bool,
 }
 
 /// A slot's line of a type body: its member's binding, where its name stands, the value read for
@@ -1624,16 +1626,43 @@ impl<'a> Parser<'a> {
         if self.cx.runtime_depth > 0 {
             return self.hold_type_body(own_name.binding);
         }
-        let node = self.rt.store.alloc_leaf(id);
-        if own_name.is_none() {
-            return self.build_type_body(node, own_name);
-        }
-        // The body's lines name the type they are building (DESIGN ›An unknown spelling is
-        // a node of type `unknown_name`; `:=` makes the binding, and the node comes with
-        // the value‹ [[R251]]).
-        // SAFETY: the binding is the one `:=` is filling, live for the whole drive.
-        unsafe { self.cx.scopes.publish(own_name.binding, node) };
+        let own = self.own_type_node(own_name);
+        let node = if own.is_null() { self.rt.store.alloc_leaf(id) } else { own };
         self.build_type_body(node, own_name)
+    }
+
+    /// The node the name `own_name` holds from now on, made before a line of the type's body is
+    /// read, so the body names the type it builds: a type with no record yet, which the type takes
+    /// once it is built (›Every name of a scope is seen from anywhere in it; written order counts
+    /// in four cases only‹ [[R372]], ›An unknown spelling is a node of type `unknown_name`; `:=`
+    /// makes the binding, and the node comes with the value‹ [[R251]]). Null where no name holds
+    /// the type, or where its name holds a node already.
+    fn own_type_node(&mut self, own_name: OwnName) -> DyadPtr {
+        // SAFETY: a name given is the binding `:=` is filling, live for the whole drive.
+        if own_name.is_none() || !unsafe { Binding::read(own_name.binding).building } {
+            return std::ptr::null_mut();
+        }
+        let node = self.rt.store.alloc_leaf(self.types.type_);
+        // SAFETY: as above.
+        unsafe { self.cx.scopes.publish(own_name.binding, node) };
+        node
+    }
+
+    /// The node [`Self::own_type_node`] gave the name `own_name`, the one type node the binding
+    /// `:=` is still filling holds; null where it gave none.
+    ///
+    /// # Safety
+    /// `own_name`'s binding must be a binding dyad, as a name given is.
+    unsafe fn own_type_given(&self, own_name: OwnName) -> DyadPtr {
+        if own_name.is_none() {
+            return std::ptr::null_mut();
+        }
+        let node = Binding::read(own_name.binding).dyad;
+        if !node.is_null() && dyad::ty(node) == self.types.type_ {
+            node
+        } else {
+            std::ptr::null_mut()
+        }
     }
 
     /// Runs the lines of the open type body parsed and not yet run; a failure among them is the
@@ -1670,7 +1699,7 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, ParseError> {
         self.expect_open()?;
         let opened_at = self.cx.pos;
-        let ReadBody { def, fields, bindings, field_scope } =
+        let ReadBody { def, fields, bindings, field_scope, .. } =
             self.read_type_body(self_type, None)?;
         if let (true, mint_key::PlaceKey::Found(_, kept)) =
             (self.cx.definitions.is_empty() && !cfg!(test), &self.cx.place_key)
@@ -1703,7 +1732,7 @@ impl<'a> Parser<'a> {
             let mint = match kept {
                 Some(mint) => mint,
                 None => {
-                    let mint = self.mint_of(node, own_name);
+                    let mint = self.mint_of(node, !own_name.is_none());
                     type_mint::keep(self.rt.store, types, place, mint).map_err(ParseError::Run)?;
                     mint
                 }
@@ -1768,7 +1797,7 @@ impl<'a> Parser<'a> {
         if !held.is_empty() {
             return Err(ParseError::DeferInTypeBody);
         }
-        Ok(ReadBody { def, fields, bindings, field_scope })
+        Ok(ReadBody { def, fields, bindings, field_scope, named: false })
     }
 
     /// `def.self_type` built from the body read into `def`: its record, with `fields` laid out to
@@ -1870,8 +1899,15 @@ impl<'a> Parser<'a> {
         _open: DyadPtr,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        let self_type = self.rt.store.alloc_leaf(self.types.type_);
-        let read = self.read_type_body(self_type, Some(Vec::new()))?;
+        let own_name = match tape.at(0).copied() {
+            Some(open) => self.name_given_to(&[self.types.type_], open.start),
+            None => OwnName::NONE,
+        };
+        let own = self.own_type_node(own_name);
+        let self_type =
+            if own.is_null() { self.rt.store.alloc_leaf(self.types.type_) } else { own };
+        let mut read = self.read_type_body(self_type, Some(Vec::new()))?;
+        read.named = !own.is_null();
         self.expect_close()?;
         let scope = read.def.scope;
         for &line in read.def.lines.iter().flatten() {
@@ -1886,11 +1922,12 @@ impl<'a> Parser<'a> {
     }
 
     /// The name that gives the type being read here its identity: the name of the declaration
-    /// whose whole right side up to the cursor, after the gate words that gate the value, names
-    /// `formers` in order, whatever spelling names each (`type`, `.type`, an alias), the
-    /// identity being what decides; none where no declaration holds it so (›Every type is minted
-    /// by its contents through `type_mint`; the name that holds a `type ( … )` gives it its
-    /// identity‹ [[R383]]). The cursor stays.
+    /// whose whole right side up to the cursor, after the gate words that gate the value and the
+    /// `type`s that give what their right side builds, names `formers` in order, whatever
+    /// spelling names each (`type`, `.type`, an alias), the identity being what decides; none
+    /// where no declaration holds it so (›Every type is minted by its contents through
+    /// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]). The
+    /// cursor stays.
     fn name_given(&mut self, formers: &[DyadPtr]) -> OwnName {
         self.name_given_to(formers, self.cx.pos)
     }
@@ -1917,7 +1954,14 @@ impl<'a> Parser<'a> {
             }
         }
         self.cx.pos = cursor;
-        if !named.into_iter().skip_while(|&id| self.is_gate_word(id)).eq(formers.iter().copied()) {
+        let words: Vec<DyadPtr> =
+            named.into_iter().skip_while(|&id| self.is_gate_word(id)).collect();
+        // `type T` gives `T` itself, so the name that holds it holds what `T` builds (›The ground
+        // is one identity, spelled `type`; `logos` is a language‹ [[R134]]).
+        let names_formers = words.len().checked_sub(formers.len()).is_some_and(|lead| {
+            words[lead..] == *formers && words[..lead].iter().all(|&id| id == self.types.type_)
+        });
+        if !names_formers {
             return OwnName::NONE;
         }
         let written = (!self.cx.held.is_null()).then_some((self.cx.held, at));
@@ -1925,13 +1969,13 @@ impl<'a> Parser<'a> {
     }
 
     /// The mint `type_mint` keeps for the type just built at `node`: `node` itself where no
-    /// name holds it, and beside a name's own dyad a dyad of its own over the same record, so a
-    /// type no name holds is never the name's.
+    /// name holds it, and where one does a dyad of its own over the same record, so a type no
+    /// name holds is never the name's.
     ///
     /// # Safety
     /// `node` must be a type node carrying its record.
-    unsafe fn mint_of(&mut self, node: DyadPtr, own_name: OwnName) -> DyadPtr {
-        if own_name.is_none() {
+    unsafe fn mint_of(&mut self, node: DyadPtr, named: bool) -> DyadPtr {
+        if !named {
             return node;
         }
         self.rt.store.alloc_head(self.types.type_, dyad::head(node))
@@ -1981,9 +2025,9 @@ impl<'a> Parser<'a> {
     }
 
     /// [`crate::identities::type_mint::NAMED`] for the line a Logos parse builds in `cell`: the
-    /// name that holds it is the declaration whose right side up to the cell, after its gate
-    /// words, is the cell's word alone. The line's node is never the name's dyad: it may be any
-    /// node the parse put in the cell.
+    /// name that holds it is [`Self::line_own_name`]. The line's node is never the name's dyad:
+    /// it may be any node the parse put in the cell; the name's dyad is the node the name was
+    /// given before the body was read, where it was given one.
     ///
     /// # Safety
     /// `found` must be a type node carrying a record.
@@ -1992,11 +2036,26 @@ impl<'a> Parser<'a> {
         found: DyadPtr,
         cell: Cell,
     ) -> Result<DyadPtr, ParseError> {
-        let Some((start, end)) = cell.span_in(self.cx.source) else { return Ok(found) };
-        let Ok(word) = self.token_at(start, false) else { return Ok(found) };
+        let own_name = self.line_own_name(cell);
+        let own = self.own_type_given(own_name);
+        self.named_type(own_name, found, own)
+    }
+
+    /// The node a stamp `tape[k].type = type` makes for the line in `cell` where a name holds
+    /// that line, made before the body right of it is read ([`Self::own_type_node`]); null
+    /// where no name holds it or its name holds a node already.
+    pub(super) fn line_own_type(&mut self, cell: Cell) -> DyadPtr {
+        let own_name = self.line_own_name(cell);
+        self.own_type_node(own_name)
+    }
+
+    /// The name that holds the line a Logos parse builds in `cell`: the declaration whose right
+    /// side up to the cell, after its gate words, is the cell's word alone.
+    fn line_own_name(&mut self, cell: Cell) -> OwnName {
+        let Some((start, end)) = cell.span_in(self.cx.source) else { return OwnName::NONE };
+        let Ok(word) = self.token_at(start, false) else { return OwnName::NONE };
         let former = self.stands_for(word.binding, word.identity);
-        let own_name = self.name_given_to(&[former], end);
-        self.named_type(own_name, found, std::ptr::null_mut())
+        self.name_given_to(&[former], end)
     }
 
     /// The contents of the `type ( … )` body just built, as its key in `type_mint` after the
@@ -2322,7 +2381,7 @@ impl<'a> Parser<'a> {
     /// # Errors
     /// As [`Self::body_type`].
     fn handed_type(&mut self, read: ReadBody) -> Result<DyadPtr, ParseError> {
-        let ReadBody { def, fields, bindings, field_scope } = read;
+        let ReadBody { def, fields, bindings, field_scope, named } = read;
         // SAFETY: a slot line's binding is a binding dyad of the body.
         let slot = def
             .slot_lines
@@ -2335,7 +2394,9 @@ impl<'a> Parser<'a> {
         let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
             .map_err(ParseError::Run)?
             .ok_or(ParseError::LayoutTooFar)?;
-        self.close_type(&def, &fields, &bindings, field_scope, extent)
+        let node = self.close_type(&def, &fields, &bindings, field_scope, extent)?;
+        // SAFETY: `node` was just closed, carrying its record.
+        Ok(unsafe { self.mint_of(node, named) })
     }
 
     /// The field `line`, the declaration of `binding` in a body a Logos parse is handed, declares

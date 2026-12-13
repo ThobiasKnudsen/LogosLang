@@ -1187,6 +1187,42 @@ fn type_logos_gives_each_name_a_dyad_of_its_own() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+/// A type names itself in its own body whatever builds it: the seed's `type`, type.logos's parse,
+/// and a parse that stamps `tape[0].type = type`, written alone or after `type` (›Every name of a
+/// scope is seen from anywhere in it; written order counts in four cases only‹ [[R372]]).
+#[test]
+fn a_type_names_itself_in_its_own_body_whatever_builds_it() {
+    let mk = "mk := type (\n    parse_rank := static pub fn.parse_rank,\n    \
+              associativity := static pub right,\n    \
+              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+              tape[0].type = type,\n        \
+              tape.is_constructed[0] = true,\n        \
+              tape.remove(1)\n    )\n),\n";
+    let list = |name: &str, former: &str| {
+        format!("{name} := {former} ( v := pub i32, next := pub @{name} ),\n")
+    };
+    // `t` and the `@t` its body names are one type.
+    let one_type = "same := fn (a := @t) -> u64 ( 0 ),\n\
+                    through := fn (b := t) -> u64 ( same(b.next) ),\n";
+    let built =
+        |defs: &str, name: &str| at_top_and_on_both_tiers(defs, &format!("{name}.size_bytes"));
+    let seed = [
+        (format!("{}{one_type}", list("t", "type")), "t"),
+        (list("type", ".type"), "type"),
+        (format!("{mk}{}", list("t", "mk")), "t"),
+        (format!("{mk}{}", list("t", "type mk")), "t"),
+    ];
+    for (defs, name) in &seed {
+        let got = after_start_file(type_written_by(""), &built(defs, name));
+        assert_eq!(got, Ok(vec![Ok(16); 3]), "{defs}");
+    }
+    let t = format!("{}{one_type}", list("t", "type"));
+    for (defs, name) in [(t, "t"), (list("type", ".type"), "type")] {
+        let got = after_start_file(type_logos(), &built(&defs, name));
+        assert_eq!(got, Ok(vec![Ok(16); 3]), "through identities/type.logos: {defs}");
+    }
+}
+
 #[test]
 fn every_new_name_says_its_type() {
     for src in [

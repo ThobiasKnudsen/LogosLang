@@ -1751,6 +1751,7 @@ impl<'a> Parser<'a> {
             construct_tape: Self::construct_tape_host,
             contents_key: Self::contents_key_host,
             body_type: Self::body_type_host,
+            own_type: Self::own_type_host,
             named: Self::named_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
@@ -1832,6 +1833,17 @@ impl<'a> Parser<'a> {
     ) -> Result<DyadPtr, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
         p.body_type(body).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+    }
+
+    /// The runtime's way back into the parser running it: the node a stamp of `type` makes for
+    /// the line in `cell` before the body right of it is read, read in the parse the running
+    /// constructor's tape belongs to.
+    ///
+    /// # Safety
+    /// As `mint_host`.
+    unsafe fn own_type_host(parser: *mut (), cell: Cell) -> DyadPtr {
+        let p = &mut *parser.cast::<Self>();
+        p.on_tape_host(|p| p.line_own_type(cell))
     }
 
     /// The runtime's way back into the parser running it:
