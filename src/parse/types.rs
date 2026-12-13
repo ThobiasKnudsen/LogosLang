@@ -720,7 +720,9 @@ impl<'a> Parser<'a> {
     /// one; a byte known only when the line runs is one too, which marks a type when the line
     /// runs, as `at` is in `tape[1].dyads[k].rhs = offset at f.rhs` (›Inside a type body, a
     /// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]), and is
-    /// refused over any other value, placed at the byte.
+    /// refused over any other value, placed at the byte. With nothing to take it declines, and
+    /// `offset` stands as its own value, the type of each `offset N` (›A constructor's outcome is
+    /// read off its own node; no holding, no re-invocation‹ [[R261]]).
     pub(crate) fn construct_offset(
         &mut self,
         tape: &mut ParsingTape,
@@ -730,7 +732,8 @@ impl<'a> Parser<'a> {
         }
         let word_at = tape.at(0).map_or(self.cx.pos, |word| word.start);
         let Some(byte) = self.type_operand(tape, 1)? else {
-            return Err(self.fail_at(word_at, ParseError::OffsetForm));
+            // stand-in for #966
+            return Ok(Constructed::Decline);
         };
         let node = self.as_operand(byte)?;
         let types = self.types;

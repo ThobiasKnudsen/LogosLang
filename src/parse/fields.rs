@@ -624,18 +624,22 @@ impl<'a> Parser<'a> {
             Word::Type => Ok((self.find_type(lhs, reached, left, TypeRead::Own)?, 0)),
             Word::Gives => Ok((self.find_type(lhs, reached, left, TypeRead::Gives)?, 0)),
             Word::Attributes => {
+                // A type is its own relation node; anything else is handed as it is stored, its
+                // marks kept, which `.` sees through.
                 let node = match reached {
                     Some(node) => node,
                     None => match self.type_known_now(lhs) {
                         Ok(t) => t,
                         Err(e) if e.type_given_by_running() => return Err(e),
-                        Err(_) => return Err(nothing(self)),
+                        Err(_) => left.read_node(self.types),
                     },
                 };
-                if !gate::is_node(node) {
+                let relation = gate::relation_of(self.types, node);
+                if relation.is_null() {
                     return Err(nothing(self));
                 }
-                let arr = array::build(self.rt.store, self.types.array_, gate::attributes(node));
+                let arr =
+                    array::build(self.rt.store, self.types.array_, gate::attributes(relation));
                 self.array_read(arr, None, key)
             }
             Word::Value => Err(self.fail_at(at, ParseError::ValueNotBuilt)),
