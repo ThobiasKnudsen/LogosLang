@@ -7421,6 +7421,36 @@ fn a_map_type_alone_declares_a_name_a_field_and_a_parameter() {
     ]);
 }
 
+/// ›A declared hashmap is the empty map: `m := hashmap K -> V`‹ [[R17]]: a map declared in a loop's
+/// body is the empty map on every pass, with `?` after its type or without; a `static` one is
+/// declared once, so it keeps its entries across calls.
+#[test]
+fn a_map_is_empty_each_time_its_line_runs() {
+    let counts =
+        |decl: &str| format!("for 0..3 ( m := {decl}, if m[i8] == ? ( n = n + 1 ), m[i8] = i8 )");
+    let declared = "f := fn () -> void ( for 0..3 ( m := hashmap i32 -> i32 ), print «ok» ), ";
+    assert_runs(&[
+        (format!("n := mut i64 0, {}, print «{{n}}»", counts("mut hashmap type -> type")), "3\n"),
+        (format!("n := mut i64 0, {}, print «{{n}}»", counts("mut hashmap type -> type ?")), "3\n"),
+        (
+            format!(
+                "f := fn () -> i64 ( n := mut i64 0, {}, n ), print «{{f()}}»",
+                counts("mut hashmap type -> type")
+            ),
+            "3\n",
+        ),
+        (format!("{declared}f()"), "ok\n"),
+        (format!("{declared}f.compile(), f()"), "ok\n"),
+        (
+            format!(
+                "f := fn () -> i64 ( n := mut i64 0, {}, n ), print «{{f()}} {{f()}}»",
+                counts("static mut hashmap type -> type")
+            ),
+            "1 0\n",
+        ),
+    ]);
+}
+
 #[test]
 fn a_hashmap_holds_maps_as_copies_of_their_own() {
     let (echoes, stderr) = repl(
