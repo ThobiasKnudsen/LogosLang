@@ -2,14 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `hashmap K -> V`, the native map the seed owes (DESIGN ›The reflection boundary
-//! is callable-versus-data‹): an empty map of the type interned per `(K, V)`, or
-//! that type before `?`; `m[k]` read and `m[k] = v` write (›The dyad's read
+//! is callable-versus-data‹): the map type interned per `(K, V)`, whose empty place is the
+//! empty map; `m[k]` read and `m[k] = v` write (›The dyad's read
 //! surface‹). An instance's eight bytes hold its table in the store, null, the
 //! empty map, until the first write, or `?`'s address where the map is the unknown; no
-//! field names them, so no Logos code forges one. The natives run interpreted.
+//! field names them, so no Logos code forges one. The natives run interpreted, but for the one
+//! that empties a map's place, which runs compiled too.
+
+use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
 use super::{array, meta, Cx};
+use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{Constructed, ParseError, Parser, ParsingTape};
@@ -28,14 +32,13 @@ pub struct HashmapIds {
     /// `m[k] = v`: `[map, key, value, value type, op]`.
     pub put: DyadPtr,
     pub put_leaf: DyadPtr,
-    /// `hashmap K -> V` as a value: `[op, map type]`, a new empty map.
-    pub fresh: DyadPtr,
-    pub fresh_leaf: DyadPtr,
     /// `hashmap K -> V { … }`: `[op, map type, key, value, …, null]`, a new map of those entries.
     pub entries: DyadPtr,
     pub entries_leaf: DyadPtr,
-    /// The eight bytes of the empty map and of the unknown one, which a value copies out.
-    pub(crate) empty_bytes: *mut u8,
+    /// `m := hashmap K -> V` run: `[place, op]`, the empty map written into the name's place.
+    pub empty: DyadPtr,
+    pub empty_leaf: DyadPtr,
+    /// The eight bytes of the unknown map, which a value copies out.
     pub(crate) unknown_bytes: *mut u8,
 }
 
@@ -65,7 +68,6 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
         meta::install_place_slot(get, "map");
         meta::install_place_slot(put, "map");
     }
-    let (fresh, fresh_leaf) = op(cx, &["op", "output_type"], &[], run_fresh);
     let record = meta::operand_record(
         cx,
         meta::LIST_TAG,
@@ -76,7 +78,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
     );
     let entries = cx.store.alloc_head(cx.type_, record);
     let entries_leaf = callable::mint_native(cx.store, cs.callable, run_entries, cs.seed_native);
-    let empty_bytes = cx.store.alloc_bytes(&0usize.to_ne_bytes());
+    let (empty, empty_leaf) = op(cx, &["place", "op"], &[], run_empty);
+    cx.lower.insert(empty, lower_empty);
     let unknown_bytes = cx.store.alloc_bytes(&(cx.unknown as usize).to_ne_bytes());
     HashmapIds {
         hashmap,
@@ -84,39 +87,31 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
         get_leaf,
         put,
         put_leaf,
-        fresh,
-        fresh_leaf,
         entries,
         entries_leaf,
-        empty_bytes,
+        empty,
+        empty_leaf,
         unknown_bytes,
     }
 }
 
-/// `hashmap K -> V`: consumes the three cells to its right and places a new empty map, a value
-/// `:=` and `=` both take, or the interned type when `?` follows, for `?` to read (DESIGN ›The
-/// reflection boundary is callable-versus-data‹), or the map of a `{ … }`'s names when one
-/// follows.
+/// `hashmap K -> V`: consumes the three cells to its right and places the interned map type, of
+/// which `:=` makes the empty place, the empty map (›A declared hashmap is the empty map: `m :=
+/// hashmap K -> V`‹ [[R17]]), or the map of a `{ … }`'s names when one follows.
 fn construct(p: &mut Parser, tape: &mut ParsingTape) -> Result<Constructed, ParseError> {
-    let types = p.types();
     let ty = map_type(p, tape)?;
-    let next = p.cell_at(tape, 1)?;
-    if next.is_some_and(|c| !c.constructed && c.identity(types) == types.unknown) {
-        tape.place(ty);
-        return Ok(Constructed::Placed);
-    }
-    let filled = match next.filter(|c| c.constructed) {
+    let filled = match p.cell_at(tape, 1)?.filter(|c| c.constructed) {
         // SAFETY: a constructed cell holds a node from the store; `ty` is the mint just read.
         Some(c) => unsafe { from_scope(p, ty, c.node(), c.start) }?,
         None => None,
     };
-    if let Some(filled) = filled {
-        tape.remove(1);
-        tape.place(filled);
-        return Ok(Constructed::Placed);
+    match filled {
+        Some(filled) => {
+            tape.remove(1);
+            tape.place(filled);
+        }
+        None => tape.place(ty),
     }
-    let fresh = p.store().alloc_words(types.hashmap.fresh, &[types.hashmap.fresh_leaf, ty]);
-    tape.place(fresh);
     Ok(Constructed::Placed)
 }
 
@@ -255,6 +250,33 @@ pub(crate) unsafe fn params_of(types: &Core, t: DyadPtr) -> Option<(DyadPtr, Dya
 /// `t` must be null or a dyad from the store.
 pub(crate) unsafe fn is_hashmap(types: &Core, t: DyadPtr) -> bool {
     params_of(types, t).is_some()
+}
+
+/// What `m := hashmap K -> V` runs, each time its line runs: the empty map written into `place`,
+/// so a map declared in a loop's body is empty on every pass (›A declared hashmap is the empty
+/// map: `m := hashmap K -> V`‹ [[R17]]).
+pub(crate) fn build_empty(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr {
+    store.alloc_words(types.hashmap.empty, &[place, types.hashmap.empty_leaf])
+}
+
+fn run_empty(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is an empty node `build_empty` built over a map's place, eight bytes.
+    unsafe {
+        let place = *(dyad::value(node) as *const DyadPtr);
+        let at = rt.place_addr(place).ok_or(RunError::NoActivation)?;
+        std::ptr::write_unaligned(at as *mut usize, 0);
+    }
+    Ok(0)
+}
+
+fn lower_empty(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as [`run_empty`].
+    unsafe {
+        let place = *(dyad::value(node) as *const DyadPtr);
+        let at = lw.place_addr(place)?;
+        lw.zero_bytes(at, std::mem::size_of::<usize>());
+    }
+    Ok(lw.const_i32(0))
 }
 
 /// `m[k]` when `map` gives a `hashmap`, a name or any other value, else `None` (›`a[k]` is an
@@ -408,11 +430,6 @@ fn run_get(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             Err(RunError::MissingKey)
         }
     }
-}
-
-/// The address of the empty map's eight bytes, which the place taking the value copies.
-fn run_fresh(rt: &mut Runtime, _node: DyadPtr) -> Result<i64, RunError> {
-    Ok(rt.types().hashmap.empty_bytes as i64)
 }
 
 /// A new table of the entries `from_scope` read, each key and value run in written order, a map
