@@ -904,6 +904,39 @@ fn type_logos_builds_a_held_type_at_each_reach_and_reads_type_query_as_a_place()
     assert!(refused.contains("the declared or assigned type must be a type value"), "{refused}");
 }
 
+/// Under type.logos, a held `type ( … )` is built from the text held from its bracket by the
+/// parse of the identity written before it, as the seed's own parse builds it: an error names a
+/// column of that text, a former other than the word `type` builds its body, the name that holds
+/// each of two equal bodies gives it a type of its own, and a build at the next pass of a loop
+/// leaves the type of the name's frame bytes, `type` itself, as it was (›A `type (…)` inside a
+/// body is built again only where its key is new‹ [[R297]], ›Every type is minted by its contents
+/// through `type_mints`; the place a `type ( … )` is written gives it its identity‹ [[R383]]).
+#[test]
+fn type_logos_builds_a_held_type_from_its_bracket_by_its_former_s_parse() {
+    let gives = after_start_file(
+        type_logos(),
+        &[
+            "f := fn () -> i32 ( m := type ( k := static pub i32 ( c := i32 ( move c ), 1 ) ), 1 ), \
+             f()",
+            "ns := type ( mk := static pub fn () -> type ( type ) ), \
+             f := fn () -> i32 ( t := mut type i32, t = i32, w := t 1, lhs := ( \
+             m := ns.mk() ( output_type := static pub type i32, \
+             run := static pub fn () -> output_type ( lhs + 1 ), lhs := pub i32 ), w ), lhs ), f()",
+            "g := fn () -> u64 ( p := type ( a := pub i32 ), q := type ( a := pub i32 ), \
+             v := p (3), w := mut q, w = v, if w.a == 3 ( u64 3 ) else ( u64 0 ) ), g()",
+            "for 0..2 ( t := type ( a := pub i32 ) ), i32 1",
+        ],
+    )
+    .unwrap();
+    let own = gives[0].as_ref().unwrap_err();
+    let at = "type body:1:41: error: `c` is used inside its own declaration";
+    assert!(own.contains(at), "{own}");
+    assert_eq!(gives[1], Ok(1), "{gives:?}");
+    let converted = gives[2].as_ref().unwrap_err();
+    assert!(converted.contains("these types do not match"), "{converted}");
+    assert_eq!(gives[3], Ok(1), "{gives:?}");
+}
+
 /// A start file's `type` parse that stamps `tape[0].type = type` is handed a body whose `static`
 /// lines declare slots, and the type keeps each as the seed's own body keeps it: a rank and a side
 /// that decide how a program groups, a `parse` that builds the node, and a `free` that runs at a
