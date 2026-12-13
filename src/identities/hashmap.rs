@@ -6,10 +6,14 @@
 //! empty map; `m[k]` read and `m[k] = v` write (›The dyad's read
 //! surface‹). An instance's eight bytes hold its table in the store, null, the
 //! empty map, until the first write, or `?`'s address where the map is the unknown; no
-//! field names them, so no Logos code forges one. The natives run interpreted.
+//! field names them, so no Logos code forges one. The natives run interpreted, but for the one
+//! that empties a map's place, which runs compiled too.
+
+use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
 use super::{array, meta, Cx};
+use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{Constructed, ParseError, Parser, ParsingTape};
@@ -31,6 +35,9 @@ pub struct HashmapIds {
     /// `hashmap K -> V { … }`: `[op, map type, key, value, …, null]`, a new map of those entries.
     pub entries: DyadPtr,
     pub entries_leaf: DyadPtr,
+    /// `m := hashmap K -> V` run: `[place, op]`, the empty map written into the name's place.
+    pub empty: DyadPtr,
+    pub empty_leaf: DyadPtr,
     /// The eight bytes of the unknown map, which a value copies out.
     pub(crate) unknown_bytes: *mut u8,
 }
@@ -71,6 +78,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
     );
     let entries = cx.store.alloc_head(cx.type_, record);
     let entries_leaf = callable::mint_native(cx.store, cs.callable, run_entries, cs.seed_native);
+    let (empty, empty_leaf) = op(cx, &["place", "op"], &[], run_empty);
+    cx.lower.insert(empty, lower_empty);
     let unknown_bytes = cx.store.alloc_bytes(&(cx.unknown as usize).to_ne_bytes());
     HashmapIds {
         hashmap,
@@ -80,6 +89,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
         put_leaf,
         entries,
         entries_leaf,
+        empty,
+        empty_leaf,
         unknown_bytes,
     }
 }
@@ -239,6 +250,33 @@ pub(crate) unsafe fn params_of(types: &Core, t: DyadPtr) -> Option<(DyadPtr, Dya
 /// `t` must be null or a dyad from the store.
 pub(crate) unsafe fn is_hashmap(types: &Core, t: DyadPtr) -> bool {
     params_of(types, t).is_some()
+}
+
+/// What `m := hashmap K -> V` runs, each time its line runs: the empty map written into `place`,
+/// so a map declared in a loop's body is empty on every pass (›A declared hashmap is the empty
+/// map: `m := hashmap K -> V`‹ [[R17]]).
+pub(crate) fn build_empty(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr {
+    store.alloc_words(types.hashmap.empty, &[place, types.hashmap.empty_leaf])
+}
+
+fn run_empty(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is an empty node `build_empty` built over a map's place, eight bytes.
+    unsafe {
+        let place = *(dyad::value(node) as *const DyadPtr);
+        let at = rt.place_addr(place).ok_or(RunError::NoActivation)?;
+        std::ptr::write_unaligned(at as *mut usize, 0);
+    }
+    Ok(0)
+}
+
+fn lower_empty(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as [`run_empty`].
+    unsafe {
+        let place = *(dyad::value(node) as *const DyadPtr);
+        let at = lw.place_addr(place)?;
+        lw.zero_bytes(at, std::mem::size_of::<usize>());
+    }
+    Ok(lw.const_i32(0))
 }
 
 /// `m[k]` when `map` gives a `hashmap`, a name or any other value, else `None` (›`a[k]` is an

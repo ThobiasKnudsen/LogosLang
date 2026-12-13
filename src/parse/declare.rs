@@ -1815,9 +1815,9 @@ impl<'a> Parser<'a> {
             } else if hole {
                 // `x := i32 ?`: the name gets the hole's type at the type's width; nothing
                 // initializes it, and `?`'s entry refuses a read until a sibling write fills
-                // it. A hashmap's zeroed place is already its empty map, so nothing is
-                // unknown to refuse. A type whose nodes run has no value until one is written,
-                // so its empty node runs nothing here.
+                // it. A hashmap's is read at once, so its line writes the empty map each time it
+                // runs. A type whose nodes run has no value until one is written, so its empty
+                // node runs nothing here.
                 let t = declared;
                 let width = crate::identities::by_copy::place_width(self.types, t);
                 let place = self.place_for(binding, t, width);
@@ -1828,13 +1828,18 @@ impl<'a> Parser<'a> {
                     Teardown::Nothing => {}
                     _ => self.hold(binding),
                 }
-                if !crate::identities::hashmap::is_hashmap(self.types, t) {
-                    Binding::set_unread(binding, true);
-                    // `T ?` of a record leaves zeroed bytes, not the defaults, so every field
-                    // waits for its write.
-                    if crate::identities::meta::is_record_type(t) {
-                        self.leave_fields_unwritten(binding, t, false);
-                    }
+                if crate::identities::hashmap::is_hashmap(self.types, t) {
+                    return Ok(crate::identities::hashmap::build_empty(
+                        self.rt.store,
+                        self.types,
+                        place,
+                    ));
+                }
+                Binding::set_unread(binding, true);
+                // `T ?` of a record leaves zeroed bytes, not the defaults, so every field waits
+                // for its write.
+                if crate::identities::meta::is_record_type(t) {
+                    self.leave_fields_unwritten(binding, t, false);
                 }
                 place
             } else if dyad::ty(read) == self.types.construct_
