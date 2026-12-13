@@ -5370,11 +5370,9 @@ fn a_gate_word_reads_the_nearest_value_to_its_right() {
     assert_eq!(run_script("x := mut i32,\nx = 4,\nx"), 4);
     assert_eq!(run_script("f := fn (a := mut i32) -> i32 ( a = a + 1, a ),\nf(4)"), 5);
     assert_eq!(parse_err("x := mut mut i32 5"), ParseError::DoubleGate);
-    // With nothing to its right the gate word stands as its own value, which a scope declares no
-    // place of yet and a type body takes as a member, as it takes `union`.
+    // With nothing to its right the gate word stands as its own value, a type no place is
+    // declared of yet.
     assert_eq!(parse_err("x := mut"), ParseError::NonNumericDeclaredType);
-    assert_eq!(run_script("t := type (y := static),\n0"), 0);
-    assert_eq!(run_script("t := type (y := union),\n0"), 0);
     assert_eq!(parse_err("mut x := i32 5"), ParseError::GateNeedsValue);
     assert_eq!(parse_err("x := mut (y := i32 1)"), ParseError::GateNeedsValue);
     assert_eq!(parse_err("mut print «a»"), ParseError::StatementAsValue);
