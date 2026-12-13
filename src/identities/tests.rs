@@ -896,6 +896,42 @@ fn type_logos_is_handed_a_name_built_whenever_its_value_is_known() {
     );
 }
 
+/// identities/type.logos, read as the start reads a file, takes as an alias what gives a type when
+/// it runs, read with `:gives`: a call, an `if`, and inside a parse a tape cell, whose type is
+/// checked when that parse runs, also compiled; what gives a number is refused as `type 5` is
+/// (›`:gives` finds the type a node gives when it runs, on any node; `:type` stays the node's own
+/// type‹ [[R387]]).
+#[test]
+fn type_logos_takes_as_an_alias_what_gives_a_type() {
+    let exponent = "r := type ( parse_rank := static pub fn.parse_rank, \
+        parse := static pub fn (tape := parsing_tape) -> void! ( \
+        e := type if (tape[1]:gives ⊆ i64) (i64) else (tape[1]:gives), \
+        tape[0] = dyad type e, tape.remove(1), tape.is_constructed[0] = true ) )";
+    let passed = "g := fn (t := type) -> type ( t ), r := type ( \
+        parse_rank := static pub fn.parse_rank, \
+        parse := static pub fn (tape := parsing_tape) -> void! ( \
+        tape[0] = dyad type g(type tape[1]), tape.remove(1), tape.is_constructed[0] = true ) )";
+    let programs = [
+        "mk := fn () -> type ( i32 ), t := type mk(), t == i32".into(),
+        "c := bool true, t := type if c (i64) else (i32), t == i64".into(),
+        format!("{exponent}, t := r u8 3, t == i64"),
+        format!("{exponent}, t := r f64 0.5, t == f64"),
+        format!("{exponent}, f := fn () -> bool ( t := r u8 3, t == i64 ), f.compile(), f()"),
+        format!("{passed}, t := r i32, t == i32"),
+        "n := i32 5, t := type n, 0".into(),
+    ];
+    let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
+    let gives = after_start_file(type_logos(), &programs).unwrap();
+    assert_eq!(gives[..6], [Ok(1), Ok(1), Ok(1), Ok(1), Ok(1), Ok(1)], "{gives:?}");
+    let refused = gives[6].as_ref().unwrap_err();
+    assert!(
+        refused.contains(
+            "error.not_type: what follows `type` is neither a type nor a body in brackets"
+        ),
+        "{refused}"
+    );
+}
+
 /// identities/type.logos, read as the start reads a file, is handed the bracket after `type` read
 /// as `type`'s own body, not as a block (›A `tape[k]` read past the lexed frontier lexes on demand
 /// for every constructor‹ [[R231]]): a field is a place in each value, also in a function's body,
