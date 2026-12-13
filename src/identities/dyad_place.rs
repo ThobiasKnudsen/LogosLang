@@ -480,10 +480,7 @@ unsafe extern "C" fn compiled_copy_reached(ctx: *mut crate::run::Context, reache
 /// `reached` must be null or a node from the store.
 unsafe fn copy_reached(rt: &mut Runtime, reached: DyadPtr) -> Result<i64, RunError> {
     let types = rt.types();
-    let mut reached = super::gate::value_under(reached);
-    while let Some(read) = reached_read(types, reached) {
-        reached = read;
-    }
+    let reached = super::binding::reached_through(types, super::gate::value_under(reached));
     if reached.is_null() {
         return Err(RunError::NullPointer);
     }
