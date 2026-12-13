@@ -134,6 +134,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether a reader to the cell's left takes it as a built value: an operand that is no fresh
+    /// name, or a value that stands unbuilt only to wake its type's parse, such as a call's result,
+    /// which reaches the reader as a name holding it does (›A name of a type with an instances'
+    /// `parse` wakes it, as the instance does, and so does any expression of the type‹ [[R230]],
+    /// ›A `tape[k]` read past the lexed frontier lexes on demand for every constructor‹ [[R231]]).
+    pub(crate) fn reads_built(&self, cell: &Cell) -> bool {
+        let types = self.types;
+        !cell.is_fresh(types)
+            && (self.is_operand_cell(cell)
+                || (cell.binding(types).is_null() && self.wakes(cell.value(types), true)))
+    }
+
     /// An identity whose record is a parse-only token, of which no value exists: `)`, `,`, `->`,
     /// `else`, `in`, `..`, read by the constructs that spell them, and words such as `lossy`.
     /// Never an operand, and never a type.
@@ -1992,19 +2004,15 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let Some(mut cell) = self.cell_at(tape, k)? else { return Ok(None) };
-        // A call's result whose type has a parse of its own stands unbuilt, woken as that type's
-        // word, though the call built it: `type arithmetic.operation(«+», …)`.
-        let types = self.types;
-        if !cell.constructed
-            && cell.held.is_none()
-            && cell.binding(types).is_null()
-            && !cell.is_fresh(types)
-            && self.wakes(cell.value(self.types), true)
-        {
-            cell.constructed = true;
+        if self.is_operand_cell(&cell) {
             return Ok(Some(cell));
         }
-        Ok(self.is_operand_cell(&cell).then_some(cell))
+        if !self.reads_built(&cell) {
+            return Ok(None);
+        }
+        // It stands unbuilt only to wake its type's parse, so its node is the value taken.
+        cell.constructed = true;
+        Ok(Some(cell))
     }
 
     /// Whether the cell right of the center is the unconstructed marker word `id`.
