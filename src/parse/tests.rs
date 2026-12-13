@@ -1161,3 +1161,66 @@ fn a_spelling_that_shadows_or_is_a_bracket_is_logged() {
     let (_store, mut trie, mut scopes) = shadowing("%");
     assert!(logs(&mut scopes, &mut trie, "%", rec(id(2)), &|x| x == id(2)), "shadowing");
 }
+
+/// Each program read whole on a core of its own, as the command line reads one: the bits its
+/// last line gives, or the message it is refused with.
+fn programs_give(programs: &[&'static str]) -> Vec<Result<i64, String>> {
+    let programs = programs.to_vec();
+    crate::stack::on_work_stack(std::thread::Builder::new(), move || {
+        programs
+            .into_iter()
+            .map(|src| {
+                let mut store = Store::new();
+                let mut trie = RegexTrie::new();
+                let core = Core::build(&mut store, &mut trie);
+                let mut scopes = ScopeStack::new();
+                scopes.push(core.root_scope);
+                // SAFETY: the open scope is the root, a scope node from the store.
+                unsafe { scopes.open_new(&mut store, core.scope) };
+                let mut p =
+                    Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+                let given = p.read_lines(LinesEnd::TextEnd).and_then(|_| p.finish());
+                let given = given.and_then(|given| p.end_tail().map(|()| given));
+                match given {
+                    Ok(Some((_, bits))) => Ok(bits),
+                    Ok(None) => Err(format!("{src}: no value")),
+                    Err(e) => Err(crate::report::parse_message(&e)),
+                }
+            })
+            .collect()
+    })
+    .expect("the work thread must not panic")
+}
+
+/// `:=` reads a type held as a value as `type` reads its operand, whoever built the cell: a
+/// parse written in Logos whose `dyad type tape[1]` hands another parse a tape cell gives that
+/// parse a type checked when it runs, as the seed's `type tape[1]` does (›A tape read checked
+/// against a number type reads as that number‹ [[R229]]), and a value that is no type is refused
+/// where it is declared.
+#[test]
+fn a_type_a_logos_parse_holds_as_a_value_is_checked_where_it_is_declared() {
+    const HOLDS: &str = "a := type ( parse_rank := static pub fn.parse_rank, \
+        parse := static pub fn (tape := parsing_tape) -> void! ( \
+        tape[0] = dyad type tape[1], tape.remove(1), tape.is_constructed[0] = true ) ), \
+        r := type ( parse_rank := static pub fn.parse_rank, \
+        parse := static pub fn (tape := parsing_tape) -> void! ( \
+        u := a tape[1], tape[0] = dyad (u == i32), tape.remove(1), tape.is_constructed[0] = true ) )";
+    const WRITES: &str = "r := type ( parse_rank := static pub fn.parse_rank, \
+        parse := static pub fn (tape := parsing_tape) -> void! ( \
+        tape[0] = dyad type tape[1], tape.remove(1), tape.is_constructed[0] = true ) )";
+    let programs = [
+        format!("{HOLDS}, b := r i32, b == true"),
+        format!("{HOLDS}, b := r u8, b == true"),
+        format!("{HOLDS}, r 5"),
+        format!("{WRITES}, t := r i32, x := t 7, x"),
+        format!("{WRITES}, t := r 5, 1"),
+    ];
+    let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
+    let gives = programs_give(&programs);
+    assert_eq!(gives[..2], [Ok(1), Ok(0)], "{gives:?}");
+    assert_eq!(gives[3], Ok(7), "{gives:?}");
+    let checked = gives[2].as_ref().unwrap_err();
+    assert!(checked.contains("this is read as `type`, but it holds no literal"), "{checked}");
+    let refused = gives[4].as_ref().unwrap_err();
+    assert!(refused.contains("the declared or assigned type must be a type value"), "{refused}");
+}

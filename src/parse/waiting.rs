@@ -1313,7 +1313,7 @@ impl<'a> Parser<'a> {
         notes: (usize, usize),
         cell: Cell,
     ) -> Result<Option<Cell>, ParseError> {
-        if !self.waits_here() || cell.hole || cell.type_value || !self.gives_type_at_run(&cell) {
+        if !self.waits_here() || cell.hole || !self.gives_type_at_run(&cell) {
             return Ok(None);
         }
         let types = self.types;
