@@ -1703,18 +1703,15 @@ impl<'a> Parser<'a> {
     /// operand ([`Self::construct_type`]), whoever built the cell: a node that is no type the pass
     /// knows lands in `type`, so a tape's cell or line is checked when the parse runs (›A tape read
     /// checked against a number type reads as that number‹ [[R229]]), a `dyad` whose node only
-    /// the run gives waits for it (›A type known only when the program runs still works; what
-    /// needs it is parsed when its line runs‹ [[R377]]), and a value that is no type is refused.
-    /// `None` where the node stands as it is.
+    /// the run gives asks its line to wait for the run (›A type known only when the program runs
+    /// still works; what needs it is parsed when its line runs‹ [[R377]]), and a value that is no
+    /// type is refused. `None` where the node stands as it is.
     fn held_type(&mut self, value: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
         let types = self.types;
         // SAFETY: a parsed value is a reduced dyad from the store, and `type` a type node.
         unsafe {
             if value.is_null() || crate::identities::type_identity_of(types, value).is_some() {
                 return Ok(None);
-            }
-            if crate::identities::dyad_place::known_only_at_run(types, value) {
-                return Err(self.known_at_run());
             }
             let landed = crate::identities::land(self.rt.store, types, value, types.type_)?;
             Ok((landed != value).then_some(landed))
