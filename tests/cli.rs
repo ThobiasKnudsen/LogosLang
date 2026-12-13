@@ -25499,7 +25499,7 @@ fn a_path_to_a_field_declared_type_with_no_value_runs_nothing() {
             "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
              parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad tape[1].dyads[0], \
              if f.rhs is static ( print «s» ) else ( print «d» ), \
-             print «{{f.rhs.type.size_bytes}}», tape[1].dyads[0].rhs = offset 0 f.rhs, \
+             print «{{f.rhs:type.size_bytes}}», tape[1].dyads[0].rhs = offset 0 f.rhs, \
              print «{{tape[1].dyads[0].rhs is offset 0}}», \
              tape.is_constructed[0] = true, tape.remove(1) ) ), \
              x := mk ( {field} ), print «ok»"
@@ -25514,8 +25514,8 @@ fn a_path_to_a_field_declared_type_with_no_value_runs_nothing() {
              x := mk ( {field} ), print «ok»"
         )
     };
-    let read = "t := pub type, print «{t:start.rhs is static} {t:start.rhs.type.size_bytes}»";
-    let held = "t := static pub type i32, print «{t:start.rhs is static} {t:start.rhs is pub}»";
+    let read = "t := pub type, print «{t.:start.rhs is static} {t.:start.rhs:type.size_bytes}»";
+    let held = "t := static pub type i32, print «{t.:start.rhs is static} {t.:start.rhs is pub}»";
     let function =
         |body: &str, compile: &str| format!("f := fn () -> void ( {body} ), {compile}f()");
     assert_runs(&[
@@ -25530,7 +25530,7 @@ fn a_path_to_a_field_declared_type_with_no_value_runs_nothing() {
         (held.to_owned(), "true true\n"),
         (function(held, ""), "true true\n"),
         (function(held, "f.compile(), "), "true true\n"),
-        ("t := pub type i32, d := dyad t:start.rhs, print «{d}»".to_owned(), "i32\n"),
+        ("t := pub type i32, d := dyad t.:start.rhs, print «{d}»".to_owned(), "i32\n"),
     ]);
 }
 
