@@ -113,7 +113,7 @@ pub(crate) unsafe fn rewrite(
     let own = dyad::ty(name) == types.binding_ && types.frame_of(name).is_some();
     // A field's value is its type's default, taken as the body was read, so its line takes that
     // value back under the marks a parse adds (›Inside a type body, a field's byte is its `offset
-    // N` relation: `a := offset 1 mut i32` (`layout (mut i32, 1)` until 24 November 2026)‹ [[R385]]).
+    // N` relation: `a := offset 1 mut i32`‹ [[R385]]).
     let same =
         super::dyad_place::node_stood_for(types, value) == Some(super::gate::value_under(*slot));
     if !own && same {
