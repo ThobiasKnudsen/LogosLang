@@ -316,6 +316,25 @@ pub(crate) unsafe fn attributes<'a>(p: DyadPtr) -> &'a [DyadPtr] {
     std::slice::from_raw_parts(block, size)
 }
 
+/// The relation node whose attributes `x:attributes` finds for the thing `node` stands for:
+/// `node` itself where it is one, a type that carries marks, else the one the value `node` gives,
+/// as `is` reads it ([`marked_type`]); null where neither holds marks (›A type's attributes are
+/// one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn relation_of(types: &Core, node: DyadPtr) -> DyadPtr {
+    if is_node(node) {
+        return node;
+    }
+    let t = marked_type(types, node);
+    if is_node(t) {
+        t
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
 /// The attribute words of the attributed type `t` as written before it, `offset 1 pub mut`:
 /// `offset` with its byte first, then the others in the order the node keeps; `None` where `t` is
 /// no relation node.
