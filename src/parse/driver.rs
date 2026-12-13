@@ -520,7 +520,7 @@ impl<'a> Parser<'a> {
             match self.under_try(operand, cell.start)? {
                 read if read == operand => {
                     reduced.set_node(operand);
-                    reduced.held_name = held_name;
+                    reduced.held_name |= held_name;
                 }
                 read => reduced.over(read),
             }

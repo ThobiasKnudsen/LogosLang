@@ -26646,48 +26646,51 @@ fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the
         (own("k := pub mut type", "i32", "k = u8", "w.k"), "u8\n"),
         (own("v := pub mut dyad", "x:start", "v = c:start.rhs", "w.v.rhs"), "4\n"),
     ]);
-    // A held line writes a `dyad` name into a `dyad ?` field as the node the pass read it as, one
-    // the store holds, so writing the name again frees nothing the field holds: stand-in for #882.
+    // At the top level and in a held line alike, a `dyad ?` field takes a `dyad` name, bracketed
+    // or not, as a copy of the node it holds, so writing the name again frees nothing the field
+    // holds.
     let r = "r := type ( v := pub mut dyad )";
-    let held = |top: &str, body: &str| {
-        let body = body.replace('R', r);
-        format!("{top}f := fn () -> i32 ( {body}, 0 ), print «{{f()}}»")
-    };
     let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «freed \
                {n}» ) ), ";
-    assert_runs(&[
+    for (top, body, want) in [
         (
-            held(
-                "x := i32 2, ",
-                "n := mut dyad (x), R, w := mut r (?), w.v = n, n = dyad (i32 5), \
-                 y := mut dyad (i32 77), print «{w.v} {n} {y}»",
-            ),
-            "2 5 77\n0\n",
+            "x := i32 2, ",
+            "n := mut dyad (x), R, w := mut r (?), w.v = n, n = dyad (i32 5), \
+             y := mut dyad (i32 77), print «{w.v} {n} {y}»",
+            "2 5 77\n",
         ),
         (
-            held(
-                "x := i32 2, ",
-                "n := mut dyad (x), R, w := mut r (?), w.v = n, n = dyad (i32 5), \
-                 print «{w.v} {n}»",
-            ),
-            "2 5\n0\n",
+            "x := i32 2, ",
+            "n := mut dyad (x), R, w := mut r (?), w.v = n, n = dyad (i32 5), print «{w.v} {n}»",
+            "2 5\n",
         ),
         (
-            held(
-                "x := mut dyad (i32 2), ",
-                "R, w := mut r (?), w.v = x, x = dyad (i32 5), print «{w.v} {x}»",
-            ),
-            "2 5\n0\n",
+            "x := i32 2, ",
+            "n := mut dyad (x), R, w := mut r (?), w.v = (n), n = dyad (i32 5), \
+             print «{w.v} {n}»",
+            "2 5\n",
         ),
         (
-            held(
-                bag,
-                "R, w := mut r (?), n := mut dyad, n = bag (1), w.v = n, n = bag (2), \
-                 print «after», print «{w.v.n}»",
-            ),
-            "freed 1\nafter\n1\nfreed 2\n0\n",
+            "x := mut dyad (i32 2), ",
+            "R, w := mut r (?), w.v = x, x = dyad (i32 5), print «{w.v} {x}»",
+            "2 5\n",
         ),
-    ]);
+        (
+            bag,
+            "R, w := mut r (?), n := mut dyad, n = bag (1), w.v = n, n = bag (2), \
+             print «after», print «{w.v.n}»",
+            "freed 1\nafter\n1\nfreed 2\n",
+        ),
+    ] {
+        let body = body.replace('R', r);
+        assert_runs(&[
+            (format!("{top}{body}"), want),
+            (
+                format!("{top}f := fn () -> i32 ( {body}, 0 ), print «{{f()}}»"),
+                &format!("{want}0\n"),
+            ),
+        ]);
+    }
     for (top, body) in [
         ("", "n := dyad (x), R, w := mut r (?), w.v = n"),
         ("", "R, w := mut r (?), n := dyad (x), w.v = n"),
@@ -26703,6 +26706,7 @@ fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the
         assert_runs(&[
             (f(top.to_string(), body.replace('R', r)), "2\n0\n"),
             (f(format!("{top}{r}, "), body.replace("R, ", "")), "2\n0\n"),
+            (format!("x := i32 2, {top}{}, print «{{w.v}}»", body.replace('R', r)), "2\n"),
         ]);
     }
 }
@@ -26735,18 +26739,45 @@ fn a_field_of_a_type_known_only_at_run_refuses_what_one_known_in_the_pass_refuse
             assert!(stderr.contains(want) && stderr.contains(also), "{src}: stderr: {stderr}");
         }
     }
-    assert_refused(&[
-        (
-            "x := i32 2, t := type ( v := pub mut dyad, set := static pub fn () -> i32 ( v = \
+    assert_refused(&[(
+        "x := i32 2, t := type ( v := pub mut dyad, set := static pub fn () -> i32 ( v = \
              x + 4, 0 ) ), w := mut t (x:start), free (w.set())",
-            node_only,
-        ),
-        // The top level reads a `dyad` name as the node it holds: stand-in for #882.
+        node_only,
+    )]);
+}
+
+/// A `dyad` name reads the same at the top level as in a body, where its line waits for the run:
+/// a read goes through it, `.type` included, while `:type` reads the name (›A `dyad ?` place is
+/// transparent: a placeholder for a new node of any type‹ [[R293]]). Such a body stays
+/// interpreted; a compiled function given the name is the compiled tier.
+#[test]
+fn a_dyad_name_reads_alike_at_the_top_level_and_in_a_body() {
+    let call = "g := fn (a := i32) -> i32 ( a + 1 ), h := fn (a := dyad) -> i32 ( a + 2 )";
+    for (lines, want) in [
         (
-            "x := i32 2, r := type ( v := pub mut dyad ), w := mut r (?), n := dyad (x), w.v = n",
-            node_only,
+            "d := dyad (i32 3), print «{d} {d + 1} {d.type} {d:type}»".to_string(),
+            "3 4 i32 binding\n",
         ),
-    ]);
+        (
+            "d := mut dyad, d = i64 5, e := d, print «{d + 1} {e} {e.type} {d == 5} {d == ?}»"
+                .to_string(),
+            "6 5 i64 true false\n",
+        ),
+        (
+            format!("d := dyad (i32 3), x := i32 d, {call}, print «{{x}} {{g(d)}} {{h(d)}}»"),
+            "3 4 5\n",
+        ),
+        (
+            "d := dyad (i32 3), g := fn (a := i32) -> i32 ( a + 1 ), g.compile(), print «{g(d)}»"
+                .to_string(),
+            "4\n",
+        ),
+    ] {
+        assert_runs(&[
+            (lines.clone(), want),
+            (format!("f := fn () -> void ( {lines} ), f()"), want),
+        ]);
+    }
 }
 
 /// Every door into a `dyad ?` place takes a node a path reached as a copy of it, and nothing runs:
