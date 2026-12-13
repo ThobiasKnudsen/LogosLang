@@ -611,11 +611,13 @@ unsafe fn give_marks(
         return Err(ParseError::DoubleGate);
     }
     let gates = union(store, types, own, gates).map_err(ParseError::Run)?;
-    // A place `?` makes holds no type yet, so `a := pub type ?` marks a place of `type`.
+    // A place that holds nothing yet holds no type, so `a := pub type ?` marks a place of `type`,
+    // and so does a path that reached such a place (›Reading a path runs nothing‹ [[R273]]).
+    let read = super::dyad_place::path_reached(types, value).map_or(value, |n| types.through(n));
     let given_at_run = !held
         && under == value
         && identity.is_none()
-        && !types.is_hole(value)
+        && !types.is_hole(read)
         && super::read::output_type(types, value) == types.type_;
     if given_at_run || (is_type && !byte.is_null()) {
         return Ok(marks_at_run(store, types, byte, gates, under));

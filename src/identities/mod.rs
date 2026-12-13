@@ -748,11 +748,19 @@ impl Core {
     /// A binding yields the dyad it names, and a value an attribute word gave the value it marks,
     /// whose attributes its type alone carries (›A type's attributes are one relation node, its
     /// type: `x := mut i32 5`; the binding holds none‹ [[R381]]); anything else passes through.
+    /// Each hop may uncover the other, a node a path reached over a marked value among them, so
+    /// both are taken until neither changes anything.
     ///
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
-    pub unsafe fn through(&self, p: DyadPtr) -> DyadPtr {
-        binding::through(self, gate::value_under(p))
+    pub unsafe fn through(&self, mut p: DyadPtr) -> DyadPtr {
+        loop {
+            let next = binding::through(self, gate::value_under(p));
+            if next == p {
+                return next;
+            }
+            p = next;
+        }
     }
 
     /// The frame a storage node's bytes lie in, with its offset: a binding laid out in
