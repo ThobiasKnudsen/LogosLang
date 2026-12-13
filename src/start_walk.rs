@@ -137,22 +137,18 @@ impl<'a> Walk<'a> {
     }
 
     /// The core's words: each a node's address, but its lowerings, which are written as entries,
-    /// and the two words the map identities keep, each the address of eight bytes holding a map.
+    /// and the word the map identities keep, the address of eight bytes holding a map.
     /// stand-in for identities/core.logos.
     pub(crate) fn core(&mut self) -> Result<(), String> {
         let lower = offset_of!(Core, lower);
-        let maps = offset_of!(Core, hashmap);
-        let held = [
-            maps + offset_of!(hashmap::HashmapIds, empty_bytes),
-            maps + offset_of!(hashmap::HashmapIds, unknown_bytes),
-        ];
+        let held = offset_of!(Core, hashmap) + offset_of!(hashmap::HashmapIds, unknown_bytes);
         for off in (0..size_of::<Core>()).step_by(WORD) {
             let at = self.core + off;
             // SAFETY: `at` is a word of the core, which outlives the walk.
             unsafe {
                 if (lower..lower + size_of::<LowerTable>()).contains(&off) {
                     continue;
-                } else if held.contains(&off) {
+                } else if off == held {
                     let holder = word(at);
                     if !self.in_arena(holder, WORD) {
                         return Err(stray(at, holder));
