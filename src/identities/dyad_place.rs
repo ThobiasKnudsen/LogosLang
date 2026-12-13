@@ -473,12 +473,17 @@ unsafe extern "C" fn compiled_copy_reached(ctx: *mut crate::run::Context, reache
     crate::run::interpret_step(ctx, |rt| unsafe { copy_reached(rt, reached) })
 }
 
-/// A node of a kind [`copy_node`] does not copy is held as it is.
+/// A node of a kind [`copy_node`] does not copy is held as it is, a binding too, never read
+/// through to the value it names.
 ///
 /// # Safety
 /// `reached` must be null or a node from the store.
 unsafe fn copy_reached(rt: &mut Runtime, reached: DyadPtr) -> Result<i64, RunError> {
-    let reached = rt.through(reached);
+    let types = rt.types();
+    let mut reached = super::gate::value_under(reached);
+    while let Some(read) = reached_read(types, reached) {
+        reached = read;
+    }
     if reached.is_null() {
         return Err(RunError::NullPointer);
     }

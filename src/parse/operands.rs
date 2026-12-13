@@ -380,11 +380,19 @@ impl<'a> Parser<'a> {
         if unsafe { read_kind(self.types, place) } != Read::Container(self.types.dyad_) {
             return Ok(None);
         }
-        let held = self.held_value(place)?;
-        if held.is_some() {
-            self.cx.each_pass_read |= self.cx.each_pass;
+        let Some(held) = self.held_value(place)? else { return Ok(None) };
+        self.cx.each_pass_read |= self.cx.each_pass;
+        // A binding read gives its name's value, so the binding the place holds stands as the node
+        // it is.
+        // SAFETY: `held` is a live node from the store.
+        if unsafe { crate::dyad::ty(held) } == self.types.binding_ {
+            let types = self.types;
+            // SAFETY: as above.
+            let reached =
+                unsafe { crate::identities::dyad_place::build_reached(self.rt.store, types, held) };
+            return Ok(Some(reached));
         }
-        Ok(held)
+        Ok(Some(held))
     }
 
     /// A cell as a use of what it spells, as `:`, `.`, `&` and an `=`'s target read it: a reduced
