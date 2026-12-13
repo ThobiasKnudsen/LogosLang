@@ -8,7 +8,7 @@
 # cell a node of the mint for its operands' types and fills it by name, tape[0].lhs; the
 # node it built runs and is never parsed again. A whole exponent is converted to i64 first,
 # so x ^ 2 and x ^ n share a mint and x ^ 0.5 has its own. A node's fields are read through
-# the graph, b:start.rhs.lhs for b := a ^ c, and that runs nothing.
+# the graph, b::start.rhs.lhs for b := a ^ c, and that runs nothing.
 #
 # A whole exponent multiplies, a negative one divides; any other exponent goes
 # through exp and ln, in exp.logos and ln.logos. A float on either side, or a fraction as
@@ -75,10 +75,10 @@ error.needs_float := «a power needs a float result»,
     parse_rank := static pub (*.parse_rank + 1),
     associativity := static pub right,
     parse := static pub fn (tape := parsing_tape) -> void! (
-        exponent := type if (tape[1].gives ⊆ i64) (i64) else (tape[1].gives),
-        tape[0].type = get_mint(tape[-1].gives, exponent),
+        exponent := type if (tape[1]:gives ⊆ i64) (i64) else (tape[1]:gives),
+        tape[0].type = get_mint(tape[-1]:gives, exponent),
         tape[0].lhs = tape[-1],
-        if (tape[1].gives ⊆ i64) (
+        if (tape[1]:gives ⊆ i64) (
             tape[0].rhs = i64 (tape[1])
         ) else (
             tape[0].rhs = tape[1]

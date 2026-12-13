@@ -622,7 +622,7 @@ fn a_constructor_writes_a_cell_from_logos() {
         let rec = tape_name(&mut store, &core, tape);
         scopes.declare(&mut trie, "t", rec).unwrap();
 
-        let (v, s) = go("t[0].type", &mut store, &mut trie, types, scopes);
+        let (v, s) = go("t[0]:type", &mut store, &mut trie, types, scopes);
         assert_eq!(v as DyadPtr, core.type_, "an identity's type is the root");
 
         let (_, s) =
