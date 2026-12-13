@@ -732,6 +732,7 @@ impl<'a> Parser<'a> {
         }
         let word_at = tape.at(0).map_or(self.cx.pos, |word| word.start);
         let Some(byte) = self.type_operand(tape, 1)? else {
+            // stand-in for #966
             return Ok(Constructed::Decline);
         };
         let node = self.as_operand(byte)?;
