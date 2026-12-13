@@ -83,6 +83,9 @@ pub struct Parser<'a> {
     /// into one of its sides is refused, since what the line frees on its way out was decided for
     /// the sides it was read with: stand-in for #885.
     ended_held: HashSet<DyadPtr>,
+    /// Each body a bracket right after `type` was read as, by the scope placed for it, until a
+    /// stamp of `type` over that scope builds the type from it.
+    handed_bodies: HashMap<DyadPtr, types::ReadBody>,
 }
 
 /// Everything a sub-parse (a held `type (…)`, a run body, an `import`) sets aside and puts
@@ -435,6 +438,7 @@ impl<'a> Parser<'a> {
             reads_start: false,
             group_standing: std::cell::RefCell::default(),
             ended_held: HashSet::new(),
+            handed_bodies: HashMap::new(),
         }
     }
 
