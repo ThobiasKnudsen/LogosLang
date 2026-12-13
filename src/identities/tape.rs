@@ -925,7 +925,11 @@ fn run_flag_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 
 fn run_is_constructed(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
-    unsafe { Ok(i64::from(read_cell(rt, dyad::value(node) as *const DyadPtr)?.constructed)) }
+    unsafe {
+        let (tape, k) = tape_at(rt, dyad::value(node) as *const DyadPtr)?;
+        let cell = cell_on(rt, tape, k);
+        Ok(i64::from(rt.reads_built(tape, cell)))
+    }
 }
 
 /// A cell nothing lexed answers the empty text. The string node is built into the
@@ -1088,9 +1092,8 @@ fn run_slot_name(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let c = read_cell(rt, dyad::value(node) as *const DyadPtr)?;
-        // A name the read built is the read of its binding, which its node still is.
-        let binding = c.node();
-        if binding.is_null() || dyad::ty(binding) != rt.types().binding_ {
+        let binding = c.binding(rt.types());
+        if binding.is_null() {
             return Err(RunError::NoName);
         }
         let name = crate::binding::Binding::read(binding).name;

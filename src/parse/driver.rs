@@ -514,28 +514,22 @@ impl<'a> Parser<'a> {
         let cells: Vec<Cell> = tape.iter().map(|(_, c)| *c).collect();
         let mut items = Vec::with_capacity(cells.len());
         for cell in cells {
-            let mut reduced = self.built_as_read(cell)?;
-            let operand = reduced.node();
-            let read = self.under_try(operand, cell.start)?;
-            if read != operand {
-                reduced.over(read);
+            // The cell leaves the tape as the operand it reduces to, its facts with it.
+            let mut reduced = cell;
+            let (operand, held_name) = self.as_operand_named(cell)?;
+            match self.under_try(operand, cell.start)? {
+                read if read == operand => {
+                    reduced.set_node(operand);
+                    if held_name {
+                        reduced.held_name = operand;
+                    }
+                }
+                read => reduced.over(read),
             }
+            reduced.constructed = true;
             items.push((reduced, cell.start));
         }
         Ok(Built { items, before, after })
-    }
-
-    /// `cell` as the operand it reduces to, built, its facts with it: a name as the read of its
-    /// binding, or as the node a `dyad` name holds where the pass runs its line.
-    fn built_as_read(&mut self, cell: Cell) -> Result<Cell, ParseError> {
-        let (operand, held_name) = self.as_operand_named(cell)?;
-        let mut built = cell;
-        built.set_node(operand);
-        if held_name {
-            built.held_name = operand;
-        }
-        built.constructed = true;
-        Ok(built)
     }
 
     /// A segment built inside a line hands its comments to that line: lines of the scope the
@@ -1704,7 +1698,8 @@ impl<'a> Parser<'a> {
         Err(ParseError::ConstructorFailed(Box::new(message)))
     }
 
-    /// A Logos constructor's read of a cell not built ([`Parser::reach_cell`]).
+    /// A Logos constructor's read past the frontier: the driver lexes on, as for a
+    /// built-in reader (DESIGN ›The scope's constructor is the driver‹).
     ///
     /// # Safety
     /// `parser` must be the parser hosting the run, and `tape` the tape it handed the
@@ -1712,22 +1707,19 @@ impl<'a> Parser<'a> {
     unsafe fn lex_on(parser: *mut (), tape: *mut ParsingTape, k: isize) -> Result<(), ParseError> {
         // SAFETY: as this function's own contract.
         let (parser, tape) = unsafe { (&mut *(parser as *mut Self), &mut *tape) };
-        parser.on_tape_host(|p| p.reach_cell(tape, k))
+        parser.on_tape_host(|p| p.cell_at(tape, k).map(|_| ()))
     }
 
-    /// The cell `k` right of `tape`'s center as a Logos constructor's read reaches it: lexed on
-    /// to, and built where building it is lexing it, a held bracket as its word takes it and a
-    /// name with no parse of its own as the read of its binding, whenever its value is known
-    /// (›A `tape[k]` read past the lexed frontier lexes on demand for every constructor‹
-    /// [[R231]]).
-    fn reach_cell(&mut self, tape: &mut ParsingTape, k: isize) -> Result<(), ParseError> {
-        let Some(cell) = self.cell_at(tape, k)? else { return Ok(()) };
-        if cell.constructed || cell.is_fresh(self.types) || !self.is_operand_cell(&cell) {
-            return Ok(());
-        }
-        let built = self.built_as_read(cell)?;
-        *tape.at_mut(k).expect("read above") = built;
-        Ok(())
+    /// Whether a cell a Logos constructor's tape holds unbuilt reads as built: a name with no
+    /// parse of its own, whose node is already the read of its binding, which a reader that
+    /// takes its value reads as an operation takes its operand ([`Parser::read_tape`]).
+    ///
+    /// # Safety
+    /// As `lex_on`.
+    unsafe fn reads_built_host(parser: *mut (), cell: Cell) -> bool {
+        // SAFETY: as this function's own contract.
+        let parser = unsafe { &mut *(parser as *mut Self) };
+        parser.on_tape_host(|p| !cell.is_fresh(p.types) && p.is_operand_cell(&cell))
     }
 
     /// A Logos constructor's `tape[k]`, `tape[k]:type` or `tape[k]:gives` ([`Parser::read_tape`]).
@@ -1766,6 +1758,7 @@ impl<'a> Parser<'a> {
         let host = crate::run::Host {
             parser: (self as *mut Self).cast(),
             lex_on: Self::lex_on,
+            reads_built: Self::reads_built_host,
             mint: Self::mint_host,
             construct: Self::construct_host,
             parse_waiting: Self::parse_waiting_host,

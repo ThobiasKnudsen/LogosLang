@@ -514,6 +514,9 @@ pub(crate) struct Host {
         *mut crate::parse::ParsingTape,
         isize,
     ) -> Result<(), crate::parse::ParseError>,
+    /// Whether a cell the tape holds unbuilt is one whose building is its lexing, a name with no
+    /// parse of its own, as the parser decides an operand by the record.
+    pub(crate) reads_built: unsafe fn(*mut (), crate::parse::Cell) -> bool,
     /// Builds a held `type (…)` when its node runs, yielding the new type's address.
     /// DESIGN ›A type is a comptime value, resolved in the pass‹.
     pub(crate) mint: unsafe fn(*mut (), DyadPtr) -> Result<i64, RunError>,
@@ -759,8 +762,8 @@ impl<'a> Runtime<'a> {
     }
 
     /// Lexes `tape` on to the cell `k` when it is the tape a running constructor was
-    /// handed, and has the parser build the cell where building it is lexing it; any other
-    /// tape, and a cell the tape already holds built, is left as it stands.
+    /// handed, and builds a bracket held there; any other tape, and a read the tape already
+    /// holds built, is left as it stands.
     ///
     /// # Safety
     /// `tape` must be a live `ParsingTape`.
@@ -769,7 +772,7 @@ impl<'a> Runtime<'a> {
         tape: *mut crate::parse::ParsingTape,
         k: isize,
     ) -> Result<(), RunError> {
-        let built = (*tape).at(k).is_some_and(|c| c.constructed);
+        let built = (*tape).at(k).is_some_and(|c| c.held.is_none());
         if k <= 0 || self.ctor_tape != Some(tape) || built {
             return Ok(());
         }
@@ -778,6 +781,26 @@ impl<'a> Runtime<'a> {
         // `hosting` for exactly this call; `ctor_tape` is the tape it handed the running
         // constructor, alive until that constructor's run returns.
         (host.lex_on)(host.parser, tape, k).map_err(|e| RunError::Parse(Box::new(e)))
+    }
+
+    /// `tape.is_constructed[k]` for the cell `k` of `tape`: built, or, on the tape the running
+    /// constructor was handed, a name with no parse of its own, whose node is the read of its
+    /// binding whenever its value is known (›A `tape[k]` read past the lexed frontier lexes on
+    /// demand for every constructor‹ [[R231]]).
+    ///
+    /// # Safety
+    /// `tape` must be a live `ParsingTape`.
+    pub(crate) unsafe fn reads_built(
+        &mut self,
+        tape: *mut crate::parse::ParsingTape,
+        cell: crate::parse::Cell,
+    ) -> bool {
+        if cell.constructed || self.ctor_tape != Some(tape) {
+            return cell.constructed;
+        }
+        let Some(host) = self.lexer.and_then(|l| l.host) else { return false };
+        // SAFETY: as `reach`.
+        (host.reads_built)(host.parser, cell)
     }
 
     /// [`Runtime::reach`] past every cell: `tape` lexed on to its boundary, so a read of it whole
