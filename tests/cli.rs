@@ -20518,6 +20518,43 @@ fn a_field_takes_the_width_a_place_of_its_type_takes() {
     assert_runs(&cases);
 }
 
+/// ›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]: a field takes the
+/// extent its type's record keeps, alone and after a `u8`, on both tiers; `scope`, `fn` and
+/// `square_brackets` keep a node's address, as every other type its own bytes.
+#[test]
+fn a_field_takes_the_extent_its_types_record_keeps() {
+    let numbers = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool"];
+    let others = [
+        "rational_number",
+        "type",
+        "dyad",
+        "string",
+        "binding",
+        "direction",
+        "language",
+        "parsing_tape",
+        "union",
+        "unknown_name",
+        "scope",
+        "fn",
+        "square_brackets",
+    ];
+    let mut cases = Vec::new();
+    for t in numbers.into_iter().chain(others) {
+        for compile in ["", "g.compile(), h.compile(), "] {
+            cases.push((
+                format!(
+                    "b := type ( e := {t} ), c := type ( a := u8, e := {t} ), \
+                     g := fn () -> u64 ( b.size_bytes ), h := fn () -> u64 ( c.size_bytes ), \
+                     {compile}print «{{g() == {t}.size_bytes}} {{h() == {t}.align_bytes + {t}.size_bytes}}»"
+                ),
+                "true true\n",
+            ));
+        }
+    }
+    assert_runs(&cases);
+}
+
 /// ›Every name of a scope is seen from anywhere in it; written order counts in four cases only‹
 /// [[R372]], ›`.size_bytes` is a `u64`‹ [[R282]]: plain fields lie as C lays out a struct, each at
 /// its alignment, a record's being its widest field's, and `size_bytes` is rounded up to it; both

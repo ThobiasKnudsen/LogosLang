@@ -431,6 +431,18 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     Some((read, (meta::size_bytes_of(t)? as usize).max(1)))
 }
 
+/// The bytes and the alignment `t`'s record keeps for a place of it, read where [`place_layout`]
+/// gives none (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]);
+/// `None` where the record keeps no extent or 0 bytes.
+///
+/// # Safety
+/// `t` must be null or a valid dyad from the store.
+pub(crate) unsafe fn record_extent(types: &Core, t: DyadPtr) -> Option<(usize, usize)> {
+    let t = type_under(types, t)?;
+    let bytes = meta::size_bytes_of(t).filter(|&bytes| bytes != 0)?;
+    Some((bytes as usize, meta::align_bytes_of(t)? as usize))
+}
+
 /// Writes into `t`'s record the extent a place of `t` takes, once its slots are installed: a word,
 /// aligned as one, where the place holds the value's address, the node's own bytes staying its
 /// [`meta::block_bytes_of`]; a type whose fields take no bytes has none to hold, and keeps its 0
@@ -449,13 +461,15 @@ pub(crate) unsafe fn keep_place_extent(types: &Core, t: DyadPtr) {
 
 /// The byte a place of `t` starts at a multiple of, as C aligns it (›Foreign code is a
 /// declaration, and the C ABI is the common language‹ [[R186]]): the `align_bytes` the type
-/// keeps where the place holds the type's own bytes, and eight where it holds an address.
+/// keeps where the place holds the type's own bytes or [`place_layout`] reads none, and eight where
+/// it holds an address.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_align(types: &Core, t: DyadPtr) -> usize {
     match place_layout(types, t) {
-        None | Some((Read::Container(_) | Read::Behind(_), _)) => 8,
+        None => record_extent(types, t).map_or(8, |(_, align)| align),
+        Some((Read::Container(_) | Read::Behind(_), _)) => 8,
         Some(_) => {
             type_under(types, t).and_then(|t| meta::align_bytes_of(t)).map_or(8, |a| a as usize)
         }
@@ -704,7 +718,7 @@ pub unsafe fn call_place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identities::{array, declare, Core};
+    use crate::identities::{array, by_copy, declare, Core};
     use crate::parse::{Parser, ScopeStack};
     use crate::regex_trie::RegexTrie;
     use crate::store::Store;
@@ -1050,6 +1064,34 @@ mod tests {
             assert_eq!(place_layout(types, w), Some((Read::Aggregate, 16)));
             let c = declare::declared_of(exprs[1]);
             assert_eq!(place_layout(types, c), None);
+            assert_eq!((by_copy::place_width(types, c), place_align(types, c)), (4, 4));
+        }
+    }
+
+    #[test]
+    fn a_place_of_a_type_no_layout_reads_takes_its_records_extent() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        let types = &core;
+        // SAFETY: all handles are identities Core::build or this test allocated.
+        unsafe {
+            let extent = |t| (by_copy::place_width(types, t), place_align(types, t));
+            for t in [core.fn_type, core.scope, core.square_brackets] {
+                assert_eq!(place_layout(types, t), None, "{t:p}");
+                assert_eq!(record_extent(types, t), Some((8, 8)), "{t:p}");
+                assert_eq!(extent(t), (8, 8), "{t:p}");
+            }
+            for t in [core.void_, core.relation] {
+                assert_eq!(record_extent(types, t), None, "0 bytes or no extent: {t:p}");
+                assert_eq!(extent(t), (8, 8), "{t:p}");
+            }
+            // A kind `place_layout` reads no place of, so only the record says how wide one is.
+            let record = meta::record(&mut store, meta::CALLABLE_TAG, meta::prec::INERT);
+            let t = store.alloc_head(core.type_, record);
+            assert_eq!(place_layout(types, t), None);
+            meta::keep_extent(t, meta::Extent { size_bytes: 24, align: 4 });
+            assert_eq!(extent(t), (24, 4));
         }
     }
 
