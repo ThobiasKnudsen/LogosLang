@@ -1225,6 +1225,9 @@ fn a_type_a_logos_parse_holds_as_a_value_is_checked_where_it_is_declared() {
     assert!(checked.contains("this is read as `type`, but it holds no literal"), "{checked}");
     for refused in &gives[4..] {
         let refused = refused.as_ref().unwrap_err();
-        assert!(refused.contains("the declared or assigned type must be a type value"), "{refused}");
+        assert!(
+            refused.contains("the declared or assigned type must be a type value"),
+            "{refused}"
+        );
     }
 }
