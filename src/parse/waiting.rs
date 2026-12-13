@@ -440,7 +440,7 @@ impl<'a> Parser<'a> {
     pub(super) unsafe fn runs_for_type(&self, node: DyadPtr) -> bool {
         let types = self.types;
         !types.is_storage(node)
-            && !types.is_hole(types.through(node))
+            && !types.holds_nothing(node)
             && crate::identities::read::output_type(types, node) == types.type_
             && crate::identities::type_identity_of(types, node).is_none()
     }
