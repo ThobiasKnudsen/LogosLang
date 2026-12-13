@@ -950,9 +950,9 @@ pub fn parse_message(e: &ParseError) -> String {
              fields gives {}",
             d.written, d.name, d.laid
         ),
-        ParseError::SlotInHandedBody(kind) => format!(
-            "the slot `{}` is declared in a body a parse is handed, where the seed builds no slot \
-             yet: only a `type ( … )` the seed reads itself declares one",
+        ParseError::SlotInBlock(kind) => format!(
+            "the slot `{}` is declared in a bracket read as a block, where the seed builds no slot \
+             yet: only the bracket right after `type` declares one",
             kind.spelling()
         ),
     }
