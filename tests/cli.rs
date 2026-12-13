@@ -26751,7 +26751,7 @@ fn a_field_of_a_type_known_only_at_run_refuses_what_one_known_in_the_pass_refuse
 
 /// Every door into a `dyad ?` place takes a node a path reached as a copy of it, and nothing runs:
 /// a `static` function's argument, a `-> dyad` result and an `if` arm written with `=` as much as
-/// `=` and a plain argument; a reached name is its binding, copied as any other node is
+/// `=` and a plain argument; a reached name is its binding, which is held as it is
 /// (›Reading a path runs nothing‹ [[R273]], ›A `dyad ?` place is transparent: a placeholder for a
 /// new node of any type‹ [[R293]]).
 #[test]

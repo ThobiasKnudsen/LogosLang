@@ -213,7 +213,7 @@ pub(crate) unsafe fn stands_for_node_at_run(types: &Core, value: DyadPtr) -> boo
 /// A new copy of the node `value` stands for as a node ([`node_stood_for`]), or of the node a read
 /// of the tape a parse runs on reaches, as `dyad (x)` holds it, each time the line runs: what a
 /// `dyad ?` place takes of it (›Reading a path runs nothing‹ [[R273]]), a binding as much as any
-/// other node. `None` for any other value.
+/// other node, though [`copy_node`] holds a binding as it is. `None` for any other value.
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
