@@ -1724,7 +1724,7 @@ fn a_parse_reads_a_member_of_the_node_its_tape_holds() {
             "p := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
              print «{tape[-1].dyads[0].lhs} {tape[-1].output_type} {tape[-1].type == scope}», \
              tape.remove(-1), tape[0] = i32 1, tape.is_constructed[0] = true ) ), x := i32 3, (x + 2) p",
-            "3 i32 true\n1\n",
+            "dyad i32 true\n1\n",
         ),
     ] {
         let (code, stdout, stderr) = run_line(src);
@@ -1989,7 +1989,7 @@ fn a_parse_reads_a_static_member_through_the_node_its_tape_holds() {
     let statics = "output_type := pub static type i32, k := pub static i32 7, \
                    f := pub static fn () -> i32 ( 9 )";
     for (src, printed) in [
-        (format!("{}, x := i32 3, q x p", static_reader(statics, "tape[-1].lhs")), "3\n1\n"),
+        (format!("{}, x := i32 3, q x p", static_reader(statics, "tape[-1].lhs")), "dyad\n1\n"),
         (format!("{}, x := i32 3, q x p", static_reader(statics, "tape[-1].k")), "7\n1\n"),
         (
             format!("{}, x := i32 3, q x p", static_reader(statics, "tape[-1].output_type")),
@@ -2001,7 +2001,7 @@ fn a_parse_reads_a_static_member_through_the_node_its_tape_holds() {
         // read through `dyads`, and its `output_type` is its line's.
         (
             format!("{}, x := i32 3, (q x) p", static_reader(statics, "tape[-1].dyads[0].lhs")),
-            "3\n1\n",
+            "dyad\n1\n",
         ),
         (
             format!("{}, x := i32 3, (q x) p", static_reader(statics, "tape[-1].output_type")),
@@ -26751,7 +26751,7 @@ fn a_field_of_a_type_known_only_at_run_refuses_what_one_known_in_the_pass_refuse
 
 /// Every door into a `dyad ?` place takes a node a path reached as a copy of it, and nothing runs:
 /// a `static` function's argument, a `-> dyad` result and an `if` arm written with `=` as much as
-/// `=` and a plain argument; a reached name is copied as `dyad (x)` copies it, holding its value
+/// `=` and a plain argument; a reached name is its binding, copied as any other node is
 /// (›Reading a path runs nothing‹ [[R273]], ›A `dyad ?` place is transparent: a placeholder for a
 /// new node of any type‹ [[R293]]).
 #[test]
@@ -26809,26 +26809,26 @@ fn every_door_into_a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
         ),
         (
             format!("{name}, f := fn (a := dyad) -> void ( print «{{a}}» ), f(b:start.rhs.lhs)"),
-            "3\n",
+            "dyad\n",
         ),
         (
             format!(
                 "f := fn (a := dyad) -> void ( print «{{a}}» ), f.compile(), {name}, \
                  f(b:start.rhs.lhs)"
             ),
-            "3\n",
+            "dyad\n",
         ),
-        (format!("{name}, f := fn () -> dyad ( b:start.rhs.lhs ), print «{{f()}}»"), "3\n"),
+        (format!("{name}, f := fn () -> dyad ( b:start.rhs.lhs ), print «{{f()}}»"), "dyad\n"),
         (
             format!("{name}, f := fn () -> dyad ( b:start.rhs.lhs ), f.compile(), print «{{f()}}»"),
-            "3\n",
+            "dyad\n",
         ),
         (
             format!(
                 "f := fn () -> void ( {name}, d := dyad (b:start.rhs.lhs), print «{{d}}» ), \
                  f(), f.compile(), f()"
             ),
-            "3\n3\n",
+            "dyad\ndyad\n",
         ),
     ]);
     assert_refused(&[
@@ -26843,6 +26843,76 @@ fn every_door_into_a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
              d := mut dyad, d = if x == 2 (g:start.rhs) else (g:start.rhs), d.type == scope ), \
              h.compile(), print «{h()} {n}»",
             "compiled code cannot parse",
+        ),
+    ]);
+}
+
+/// `dyad` over a binding a path reached holds a copy of the binding, whatever the name declares,
+/// and over an `if` whose arms each stand for a node, a copy of the node the taken arm stands for
+/// (›Reading a path runs nothing‹ [[R273]], ›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]);
+/// an `if` whose arms give values of two types stays refused (›A `dyad ?` place is transparent: a
+/// placeholder for a new node of any type‹ [[R293]]).
+#[test]
+fn dyad_over_a_binding_or_an_if_of_nodes_holds_the_node() {
+    let mk = |entry: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, \
+             associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             f := dyad tape[1].dyads[0], entry := {entry}, print «ok», \
+             tape.is_constructed[0] = true, tape.remove(1) ) )"
+        )
+    };
+    let mut cases = Vec::new();
+    for entry in ["dyad f.lhs", "dyad if (f.lhs == ?) (f.rhs) else (f.lhs)"] {
+        let mk = mk(entry);
+        cases.extend([
+            (format!("{mk}, x := mk ( g := static pub fn () -> i32 ( 7 ) ), 0"), "ok\n0\n"),
+            (format!("{mk}, g := fn () -> i64 ( x := mk ( a := pub i32 ? ), 0 ), g()"), "ok\n0\n"),
+            (format!("{mk}, x := mk ( a := pub type ), 0"), "ok\n0\n"),
+        ]);
+    }
+    let name = "x := i32 3, b := x + 2";
+    cases.extend([
+        (
+            format!(
+                "f := fn () -> void ( {name}, d := dyad b:start.rhs.lhs, print «{{d}}» ), \
+                 f(), f.compile(), f()"
+            ),
+            "dyad\ndyad\n",
+        ),
+        (
+            format!(
+                "f := fn (c := bool) -> void ( {name}, \
+                 d := dyad if c (b:start.rhs.rhs) else (b:start.rhs), print «{{d}}» ), \
+                 f(true), f(false), f.compile(), f(true), f(false)"
+            ),
+            "2\ndyad\n2\ndyad\n",
+        ),
+        (
+            format!(
+                "f := fn (c := bool) -> void ( {name}, \
+                 d := dyad if c (b:start.rhs.lhs) else (b:start.rhs), \
+                 print «{{d.type == b:start.rhs.type}}» ), f(true), f(false)"
+            ),
+            "false\ntrue\n",
+        ),
+        (
+            format!(
+                "{name}, c := false, d := dyad if c (b:start.rhs.lhs) else (b:start.rhs), \
+                 print «{{d.rhs}}»"
+            ),
+            "2\n",
+        ),
+    ]);
+    assert_runs(&cases);
+    let later = "which type this is is known only when the program runs, and this needs it now";
+    assert_refused(&[
+        ("c := true, d := dyad if c (i32 1) else (i64 2), d", later),
+        (
+            "f := fn (c := bool) -> void ( d := dyad if c (i32 1) else (i64 2), print «{d}» ), \
+             f(true)",
+            later,
         ),
     ]);
 }
@@ -26978,9 +27048,9 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
         (format!("{lines}, f()"), "a 2\n"),
         (format!("{lines}, f.compile(), f()"), "a 2\n"),
         (format!("{}, {held}", marked("pub")), "2 3 true\n"),
-        (format!("{parameter}, {}, g(b:start.rhs)", marked("static")), "2 3\n"),
+        (format!("{parameter}, {}, g(b:start.rhs)", marked("static")), "dyad 3\n"),
         (format!("{}, {viewed}", marked("mut")), "3 true\n"),
-        (operand.into(), "2\nok\n"),
+        (operand.into(), "dyad\nok\n"),
         (
             format!(
                 "{}, t := mk ( a := pub i32 5, b := pub u8 ), v := t (3, 4), \

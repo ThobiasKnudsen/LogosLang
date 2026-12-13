@@ -212,9 +212,8 @@ pub(crate) unsafe fn stands_for_node_at_run(types: &Core, value: DyadPtr) -> boo
 
 /// A new copy of the node `value` stands for as a node ([`node_stood_for`]), or of the node a read
 /// of the tape a parse runs on reaches, as `dyad (x)` holds it, each time the line runs: what a
-/// `dyad ?` place takes of it (›Reading a path runs nothing‹ [[R273]]); a name of a place is
-/// copied as `dyad (x)` copies it, a new node of its type holding its value. `None` for any other
-/// value.
+/// `dyad ?` place takes of it (›Reading a path runs nothing‹ [[R273]]), a binding as much as any
+/// other node. `None` for any other value.
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
@@ -223,21 +222,79 @@ pub(crate) unsafe fn reached_copy(
     types: &Core,
     value: DyadPtr,
 ) -> Result<Option<DyadPtr>, ParseError> {
-    let Some(node) = node_stood_for(types, value) else {
-        let on_tape = !value.is_null()
-            && matches!(
-                super::tape::node_read(types, value, || false),
-                Some(super::tape::NodeRead::Node { .. })
-            );
-        return Ok(on_tape.then(|| build_copy(store, types, value)));
-    };
-    // `through` stops only at a name laid out in a frame.
-    if dyad::ty(types.through(node)) == types.binding_ {
-        let ty = super::read::value_type(types, node)?;
-        return build_of_type(store, types, ty, node).map(Some);
+    if let Some(node) = node_stood_for(types, value) {
+        let view = store.alloc_head(types.dyad_, node.cast());
+        return Ok(Some(build_copy(store, types, view)));
     }
-    let view = store.alloc_head(types.dyad_, node.cast());
-    Ok(Some(build_copy(store, types, view)))
+    Ok(reads_tape_node(types, value).then(|| build_copy(store, types, value)))
+}
+
+/// `dyad` over `value`, which gives what other nodes give, as an `if` gives what its arms give,
+/// where each of them gives a node: one that stands for a node, written over with its
+/// [`reached_copy`], or a line held for the run that lands in a new node
+/// ([`super::waiting::lands_in`]). `value` then gives the node of the one that runs, whatever its
+/// kind (›Reading a path runs nothing‹ [[R273]]). `None` where one gives anything else.
+///
+/// # Safety
+/// `value` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn given_copies(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+) -> Result<Option<DyadPtr>, ParseError> {
+    use super::flow::{self, Given};
+    struct Nodes<'a>(&'a Core, bool);
+    impl Given for Nodes<'_> {
+        fn value(&mut self, slot: *mut DyadPtr) -> Result<(), ParseError> {
+            // SAFETY: the walk hands on only a slot that holds a reduced dyad from the store.
+            self.1 &= unsafe { stands_for_node(self.0, *slot) || lands_in_node(self.0, *slot) };
+            Ok(())
+        }
+        fn unwritten(&mut self, _: *mut DyadPtr) -> Result<(), ParseError> {
+            self.1 = false;
+            Ok(())
+        }
+    }
+    if value.is_null() || !flow::passes_value(types, value) {
+        return Ok(None);
+    }
+    let mut at = value;
+    let mut nodes = Nodes(types, true);
+    if flow::walk(types, &mut at, &mut nodes)? != flow::Flow::VALUE || !nodes.1 {
+        return Ok(None);
+    }
+    flow::rewrite_given(types, &mut at, &mut |node| {
+        // SAFETY: the walk hands on only a reduced dyad from the store.
+        Ok(unsafe { reached_copy(store, types, node) }?.unwrap_or(node))
+    })?;
+    Ok(Some(value))
+}
+
+/// Whether `value` is a line held for the run that lands its value in a new `dyad` node.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+unsafe fn lands_in_node(types: &Core, value: DyadPtr) -> bool {
+    dyad::ty(value) == types.waiting.line && super::waiting::line_parts(value).4 == types.dyad_
+}
+
+/// Whether `value` stands for a node ([`node_stood_for`]) or reads one off the tape a parse runs
+/// on.
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+unsafe fn stands_for_node(types: &Core, value: DyadPtr) -> bool {
+    node_stood_for(types, value).is_some() || reads_tape_node(types, value)
+}
+
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+unsafe fn reads_tape_node(types: &Core, value: DyadPtr) -> bool {
+    !value.is_null()
+        && matches!(
+            super::tape::node_read(types, value, || false),
+            Some(super::tape::NodeRead::Node { .. })
+        )
 }
 
 /// Who ends what a `dyad ?` place takes (›Holding is decided at the binding site, parameters
