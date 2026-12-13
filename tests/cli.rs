@@ -14785,7 +14785,7 @@ fn a_nodes_fields_are_read_by_name_without_running_it() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{want}\n"), "{src}");
     }
     // `mk` reads to its left, so held or handed on by `:type` it wakes with nothing there:
-    // stand-in for #402.
+    // stand-in for #445.
     for src in [
         format!("{mk}, t := mk, 1"),
         format!("{mk}, mk.tag"),
