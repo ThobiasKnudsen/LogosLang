@@ -1214,6 +1214,8 @@ fn a_type_a_logos_parse_holds_as_a_value_is_checked_where_it_is_declared() {
         format!("{HOLDS}, r 5"),
         format!("{WRITES}, t := r i32, x := t 7, x"),
         format!("{WRITES}, t := r 5, 1"),
+        format!("{WRITES}, t := r logos file «tests/fixtures/lib_pub.logos», t.double(4)"),
+        format!("{WRITES}, t := r file «tests/fixtures/lib_pub.logos», x := mut t, 1"),
     ];
     let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
     let gives = programs_give(&programs);
@@ -1221,6 +1223,8 @@ fn a_type_a_logos_parse_holds_as_a_value_is_checked_where_it_is_declared() {
     assert_eq!(gives[3], Ok(7), "{gives:?}");
     let checked = gives[2].as_ref().unwrap_err();
     assert!(checked.contains("this is read as `type`, but it holds no literal"), "{checked}");
-    let refused = gives[4].as_ref().unwrap_err();
-    assert!(refused.contains("the declared or assigned type must be a type value"), "{refused}");
+    for refused in &gives[4..] {
+        let refused = refused.as_ref().unwrap_err();
+        assert!(refused.contains("the declared or assigned type must be a type value"), "{refused}");
+    }
 }
