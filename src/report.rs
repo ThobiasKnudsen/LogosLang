@@ -593,6 +593,10 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("no field `{name}` is declared above in the type body")
         }
         ParseError::NotAField(name) => format!("this value's type has no field `{name}`"),
+        ParseError::NotAWord(name) => {
+            format!("`{name}` has no member `of`, so `:{name}` finds nothing")
+        }
+        ParseError::NothingFound(word) => format!("the word `{word}` finds nothing on this value"),
         ParseError::BareFieldInParse(name) => format!(
             "a parse writes and reads a field of its node through its cell, `tape[0].{name}`, never bare"
         ),

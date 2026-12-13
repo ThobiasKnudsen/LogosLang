@@ -1,17 +1,42 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Member reads: `.` over a value, a node, `tape[0]` or a type, `[`, `@`, `&`, and the
-//! `.:` reads of the lex level.
+//! Member reads: `.` over a value, a node, `tape[0]` or a type, the finder `:`, `[`, `@`, `&`,
+//! and the `.:` reads of the lex level.
 
 use super::*;
 use crate::dyad;
 use crate::identities::tape::{NodeMember, TypeRead};
 
-/// The member right of `.`: the name's span in the source, and the `[i]` or `(…)` cell
-/// some reads take after it.
+/// A word `:` finds with: `x:type` is `type.of(x)` (›`:` is the finder: `x:word` is
+/// `word.of(x)`, and the words `type`, `attributes`, `gives` and `value` are written in Logos over
+/// `.:`‹ [[R406]]). The four are Rust, stand-in for #919.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Word {
+    Type,
+    Gives,
+    Attributes,
+    Value,
+}
+
+impl Word {
+    fn spelled(spelling: &str) -> Option<Self> {
+        match spelling {
+            "type" => Some(Self::Type),
+            "gives" => Some(Self::Gives),
+            "attributes" => Some(Self::Attributes),
+            "value" => Some(Self::Value),
+            _ => None,
+        }
+    }
+}
+
+/// The member right of `.`, or the word right of `:`: the name's span in the source, and the
+/// `[i]` or `(…)` cell some reads take after it.
 #[derive(Clone)]
 struct Member {
+    /// The word a `:` finds with; none for `.`.
+    word: Option<Word>,
     start: usize,
     len: usize,
     index: Option<usize>,
@@ -80,7 +105,7 @@ unsafe fn role_index(ty: DyadPtr, name: &str) -> Option<usize> {
 }
 
 impl<'a> Parser<'a> {
-    /// The cell before is an unbuilt `.` or `.:`, whose right side is a member's spelling.
+    /// The cell before is an unbuilt `.`, `:` or `.:`, whose right side is a spelling.
     pub(super) fn after_tight_read(&self, tape: &ParsingTape) -> bool {
         tape.last().is_some_and(|l| self.is_unbuilt_tight_read(l))
     }
@@ -88,7 +113,7 @@ impl<'a> Parser<'a> {
     pub(super) fn is_unbuilt_tight_read(&self, cell: &Cell) -> bool {
         !cell.constructed && {
             let id = self.cell_identity(cell);
-            id == self.types.dot_ || id == self.types.raw_read_
+            self.types.reads_member(Some(id)) || id == self.types.raw_read_
         }
     }
 
@@ -158,7 +183,7 @@ impl<'a> Parser<'a> {
         };
         let name = || Box::new(cell.spelling().trim_start_matches('.').to_string());
         if !self.value_def().is_some_and(|about| std::ptr::eq(about, def)) {
-            if next == Some(types.dot_) {
+            if types.reads_member(next) {
                 return Ok(false);
             }
             return Err(ParseError::FieldWithoutValue(name()));
@@ -553,15 +578,102 @@ impl<'a> Parser<'a> {
         } else {
             return Ok(None);
         };
+        self.array_read(arr, lines_of, index, bracket).map(Some)
+    }
+
+    /// `arr`, an array of nodes the parse knows, read whole or at the `[index]` after it, with
+    /// the count of cells that read consumed.
+    ///
+    /// # Safety
+    /// `arr` must be null or an `array` node from the store; `lines_of` null or a scope.
+    unsafe fn array_read(
+        &mut self,
+        arr: DyadPtr,
+        lines_of: Option<DyadPtr>,
+        index: Option<usize>,
+        bracket: bool,
+    ) -> Result<(DyadPtr, usize), ParseError> {
         if arr.is_null() {
             return Err(ParseError::BadReflectRead);
         }
         match index {
-            Some(k) => Ok(Some((self.known_element(arr, k, lines_of)?, 1))),
+            Some(k) => Ok((self.known_element(arr, k, lines_of)?, 1)),
             // An index known only at run: every read here folds at parse.
             None if bracket => Err(ParseError::BadReflectRead),
-            None => Ok(Some((self.reach(arr)?, 0))),
+            None => Ok((self.reach(arr)?, 0)),
         }
+    }
+
+    /// `x:word`, where `lhs` is what `x` stands for as `.` reads it and `name` the word as written
+    /// at its offset: the fact the word finds there (›`:` is the finder: `x:word` is `word.of(x)`,
+    /// and the words `type`, `attributes`, `gives` and `value` are written in Logos over `.:`‹
+    /// [[R406]]). `attributes` finds a relation node's marks, `value` the value a `dyad` view
+    /// holds.
+    ///
+    /// # Safety
+    /// `lhs` must be a reduced dyad from the store; `reached` a node from the store.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn find(
+        &mut self,
+        lhs: DyadPtr,
+        reached: Option<DyadPtr>,
+        left: &Cell,
+        word: Word,
+        (at, name): (usize, &str),
+        index: Option<usize>,
+        keyed: bool,
+    ) -> Result<(DyadPtr, usize), ParseError> {
+        use crate::identities::{array, gate};
+        let nothing = |p: &mut Self| p.fail_at(at, ParseError::NothingFound(Box::new(name.into())));
+        match word {
+            Word::Type => Ok((self.find_type(lhs, reached, left, TypeRead::Own)?, 0)),
+            Word::Gives => Ok((self.find_type(lhs, reached, left, TypeRead::Gives)?, 0)),
+            Word::Attributes => {
+                let node = match reached {
+                    Some(node) => node,
+                    None => match self.type_known_now(lhs) {
+                        Ok(t) => t,
+                        Err(e) if e.type_given_by_running() => return Err(e),
+                        Err(_) => return Err(nothing(self)),
+                    },
+                };
+                if !gate::is_node(node) {
+                    return Err(nothing(self));
+                }
+                let arr = array::build(self.rt.store, self.types.array_, gate::attributes(node));
+                self.array_read(arr, None, index, keyed)
+            }
+            Word::Value if dyad::ty(lhs) == self.types.dyad_ => {
+                Ok((self.view_member(lhs, "value")?, 0))
+            }
+            Word::Value => Err(nothing(self)),
+        }
+    }
+
+    /// The type `x:type` or `x:gives` finds, every mark seen through on `type`'s.
+    ///
+    /// # Safety
+    /// `lhs` must be a reduced dyad from the store; `reached` a node from the store.
+    unsafe fn find_type(
+        &mut self,
+        lhs: DyadPtr,
+        reached: Option<DyadPtr>,
+        left: &Cell,
+        which: TypeRead,
+    ) -> Result<DyadPtr, ParseError> {
+        if which == TypeRead::Gives {
+            return self.type_read(lhs, reached, which);
+        }
+        // A value a gate word gave stands with its relation node for its type word, which
+        // reducing it to its operand hops: `(mut i32 5):type` is `i32`, as `x:type` is; a node
+        // read as a node is the one `.` reads.
+        let node = reached.unwrap_or_else(|| left.read_node(self.types));
+        let t = if left.constructed && crate::identities::gate::is_value(node) {
+            dyad::ty(node)
+        } else {
+            self.type_read(lhs, reached, which)?
+        };
+        crate::identities::read::seen_through(self.rt.store, self.types, t).map_err(ParseError::Run)
     }
 
     /// Element `k` of `arr`, an array of nodes the parse knows, however it was reached: a line of
@@ -1025,7 +1137,8 @@ impl<'a> Parser<'a> {
         left: Cell,
         member: Member,
     ) -> Result<(DyadPtr, usize), ParseError> {
-        let Member { start: nstart, len: nlen, index, key, call, writes, writes_line } = member;
+        let Member { word, start: nstart, len: nlen, index, key, call, writes, writes_line } =
+            member;
         let unit_call = matches!(call, Some(ref a) if a.is_empty());
         // A call that ends in a dereference hands nothing back to a path that goes on through
         // it, so its line holds nothing for it (›`a[k]` is an application, exactly as `a(k)`‹
@@ -1051,22 +1164,11 @@ impl<'a> Parser<'a> {
             // member reads then need.
             let source = self.cx.source;
             let name = &source[nstart..nstart + nlen];
+            if let Some(word) = word {
+                return self.find(lhs, reached, &left, word, (nstart, name), index, key.is_some());
+            }
             if let Some(which) = TypeRead::of_member(name) {
-                if which == TypeRead::Gives {
-                    return Ok((self.type_read(lhs, reached, which)?, 0));
-                }
-                // A value a gate word gave stands with its relation node for its type word, which
-                // reducing it to its operand hops: `(mut i32 5).type` is `i32`, as `x.type` is; a
-                // node read as a node is the one `.` reads.
-                let node = reached.unwrap_or_else(|| left.read_node(self.types));
-                // SAFETY: a cell holds null or a dyad from the store.
-                let t = if left.constructed && unsafe { crate::identities::gate::is_value(node) } {
-                    dyad::ty(node)
-                } else {
-                    self.type_read(lhs, reached, which)?
-                };
-                let seen = crate::identities::read::seen_through(self.rt.store, self.types, t);
-                return Ok((seen.map_err(ParseError::Run)?, 0));
+                return Ok((self.find_type(lhs, reached, &left, which)?, 0));
             }
             // A name whose node only the run reads has none of its fields here (›Reading a path
             // runs nothing‹ [[R273]]).
@@ -1452,6 +1554,39 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
+        self.construct_member_read(tape, false)
+    }
+
+    /// `:`'s constructor: the fact the word to the right finds on `tape[-1]`, read through
+    /// `tape[-1]` as `.` reads it ([`Parser::find`]).
+    pub(crate) fn construct_finder(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
+        self.construct_member_read(tape, true)
+    }
+
+    /// The word spelled at `start`, `len` long, right of a `:`: a name with no member `of` is
+    /// refused, and so is a spelling no open scope declares.
+    fn finder_word(&mut self, start: usize, len: usize) -> Result<Word, ParseError> {
+        let spelling = &self.cx.source[start..start + len];
+        if let Some(word) = Word::spelled(spelling) {
+            return Ok(word);
+        }
+        let named = self.cx.scopes.resolve(self.trie, spelling);
+        self.cx.pos = start;
+        Err(match named {
+            Ok(_) => ParseError::NotAWord(Box::new(spelling.to_string())),
+            Err(e) => ParseError::Resolve(e),
+        })
+    }
+
+    /// The member read `.` and the finder `:` share: `finds` for `:`.
+    fn construct_member_read(
+        &mut self,
+        tape: &mut ParsingTape,
+        finds: bool,
+    ) -> Result<Constructed, ParseError> {
         // The left is read as it stands: an identity's fields are read off the
         // token before its own constructor wakes (DESIGN ›Text is the quote‹),
         // so a callable to the left is the identity itself, not a call in waiting.
@@ -1473,6 +1608,7 @@ impl<'a> Parser<'a> {
         let Some((nstart, nlen)) = member? else {
             return Err(ParseError::ExpectedField);
         };
+        let word = if finds { Some(self.finder_word(nstart, nlen)?) } else { None };
         // The optional `[i]` or `(…)` after the member, lexed on demand; a
         // bracket is the member's argument list, read before the member it calls.
         self.read_arguments(tape, 2, None)?;
@@ -1486,8 +1622,10 @@ impl<'a> Parser<'a> {
             Some(c) => (!c.constructed).then(|| self.cell_identity(c)),
             None => self.next_identity(),
         };
-        let (writes, dotted) =
-            (plain && next == Some(self.types.assign), plain && next == Some(self.types.dot_));
+        let (writes, dotted) = (
+            !finds && plain && next == Some(self.types.assign),
+            plain && next == Some(self.types.dot_),
+        );
         let source = self.cx.source;
         // A name its value's parse woke stands constructed and still holds its binding.
         let woke = tape
@@ -1519,7 +1657,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `named` and the left cell's root are null or binding dyads; `place` a reduced
         // dyad off the tape; the left cell's path null or an `array` of bindings.
         let reached = match unsafe {
-            let member = &source[nstart..nstart + nlen];
+            let member = (!finds).then(|| &source[nstart..nstart + nlen]);
             self.check_name_field(named, left.root, place, member, next, left.path)
         } {
             Ok(reached) => reached,
@@ -1542,7 +1680,12 @@ impl<'a> Parser<'a> {
         });
         // SAFETY: the value read through is a reduced dyad off the tape or a node.
         let read = read.and_then(|read| unsafe {
-            let held = self.held_tape_node(tape, read, &source[nstart..nstart + nlen])?;
+            // `type` and `gives` find a tape node's type, which is the cell's, never the node's.
+            let held = if matches!(word, Some(Word::Type | Word::Gives)) {
+                None
+            } else {
+                self.held_tape_node(tape, read, &source[nstart..nstart + nlen])?
+            };
             let line = held.is_some() && crate::identities::tape::is_cell_line(self.types, read);
             Ok(held.map_or((read, read != lhs, false), |held| (held, true, line)))
         });
@@ -1559,7 +1702,8 @@ impl<'a> Parser<'a> {
             left.reached = self.reached_by(lhs, left.reached);
         }
         let writes_line = writes && line;
-        let member = Member { start: nstart, len: nlen, index, key, call, writes, writes_line };
+        let member =
+            Member { word, start: nstart, len: nlen, index, key, call, writes, writes_line };
         self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };
@@ -2216,9 +2360,9 @@ impl<'a> Parser<'a> {
         let Some((nstart, nlen)) = member else {
             return Err(ParseError::ExpectedField);
         };
-        let dotted = self
-            .cell_at(tape, 2)?
-            .is_some_and(|c| !c.constructed && self.cell_identity(&c) == self.types.dot_);
+        let dotted = self.cell_at(tape, 2)?.is_some_and(|c| {
+            !c.constructed && self.types.reads_member(Some(self.cell_identity(&c)))
+        });
         self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.

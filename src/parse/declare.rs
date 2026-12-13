@@ -711,9 +711,9 @@ impl<'a> Parser<'a> {
         {
             return Ok(());
         }
-        // `v.f`: the field read or write decides, one field at a time.
+        // `v.f` or `v:word`: the field read or write decides, one field at a time.
         // SAFETY: as above.
-        if !unsafe { Binding::read(binding) }.unwritten.is_null() && next_is(types.dot_) {
+        if !unsafe { Binding::read(binding) }.unwritten.is_null() && types.reads_member(next) {
             return Ok(());
         }
         self.cx.pos = at;
@@ -799,7 +799,7 @@ impl<'a> Parser<'a> {
                 binding,
                 std::ptr::null_mut(),
                 binding,
-                &source[start..start + len],
+                Some(&source[start..start + len]),
                 next,
                 std::ptr::null_mut(),
             )
@@ -1017,13 +1017,14 @@ impl<'a> Parser<'a> {
         Binding::set_unwritten(binding, arr);
     }
 
-    /// `v.f` where `v` is a name, `root`, or a field path from the name `chain`, `left_path` the
-    /// bindings it was reached by, the name first: the name and the field's binding it reaches
-    /// when `v` is a name, nulls otherwise. A read of a field still unwritten is refused at the
-    /// path's last step, a write let through: no step of a write path is a read (›A value of
-    /// several fields is filled one field at a time‹ [[R105]]). Where a path under `v` ended, `v.f`
-    /// is refused if `f`'s did, and so is `v.f` read whole, with no `.` after it, if a path under
-    /// it did; a member that is no field, which takes `v` whole, is refused too.
+    /// `v.f`, or `v:word` with no `name`, where `v` is a name, `root`, or a field path from the
+    /// name `chain`, `left_path` the bindings it was reached by, the name first: the name and the
+    /// field's binding it reaches when `v` is a name, nulls otherwise. A read of a field still
+    /// unwritten is refused at the path's last step, a write let through: no step of a write path
+    /// is a read (›A value of several fields is filled one field at a time‹ [[R105]]). Where a
+    /// path under `v` ended, `v.f` is refused if `f`'s did, and so is `v.f` read whole, with no
+    /// `.` after it, if a path under it did; a member that is no field, which takes `v` whole, is
+    /// refused too.
     ///
     /// # Safety
     /// `root` and `chain` must be null or binding dyads from the store; `lhs` a reduced dyad;
@@ -1033,7 +1034,7 @@ impl<'a> Parser<'a> {
         root: DyadPtr,
         chain: DyadPtr,
         lhs: DyadPtr,
-        name: &str,
+        name: Option<&str>,
         next: Next,
         left_path: DyadPtr,
     ) -> Result<(DyadPtr, DyadPtr), ParseError> {
@@ -1052,7 +1053,8 @@ impl<'a> Parser<'a> {
             scope.push(crate::identities::meta::record_scope_of(t));
             let fields =
                 crate::identities::array::items(crate::identities::meta::record_fields_of(t));
-            scope.resolve(self.trie, name).ok().filter(|r| fields.contains(&r.identity))
+            name.and_then(|name| scope.resolve(self.trie, name).ok())
+                .filter(|r| fields.contains(&r.identity))
         };
         if !parent.is_null() && Binding::has_ended_path(parent) {
             let dead = match &field {

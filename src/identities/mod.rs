@@ -214,6 +214,8 @@ pub struct Core {
     pub binding_: DyadPtr,
     /// `.:`, the raw read.
     pub raw_read_: DyadPtr,
+    /// `:`, the finder.
+    pub finder_: DyadPtr,
     /// `?`, the one unknown.
     pub unknown: DyadPtr,
     /// The type of the node a fresh spelling lexes to, holding the spelling.
@@ -448,7 +450,7 @@ impl Core {
         op_leaves.import_ = import_leaf;
         let file = file::register(&mut cx);
         let dyad_ = dyad::register(&mut cx);
-        let raw_read_ = colon::register(&mut cx);
+        let (raw_read_, finder_) = colon::register(&mut cx);
         let unknown = hole::register(&mut cx);
         cx.unknown = unknown;
         let sep_ = type_mod::register_syntax(&mut cx);
@@ -659,6 +661,7 @@ impl Core {
             dyad_,
             binding_,
             raw_read_,
+            finder_,
             unknown,
             unknown_name,
             tape,
@@ -866,6 +869,12 @@ impl Core {
     /// `p` must be null or a valid dyad from the store.
     pub(crate) unsafe fn is_hole(&self, p: DyadPtr) -> bool {
         hole::is_hole(self.unknown, p)
+    }
+
+    /// Whether `id` is `.` or `:`, the reads whose right side is a member's or a word's spelling,
+    /// read as written and never resolved where it stands.
+    pub(crate) fn reads_member(&self, id: Option<DyadPtr>) -> bool {
+        id.is_some_and(|id| id == self.dot_ || id == self.finder_)
     }
 }
 

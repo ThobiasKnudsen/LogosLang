@@ -415,14 +415,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether the next token is a tight read (`.:` or `.`) that takes a
+    /// Whether the next token is a tight read (`.:`, `.` or `:`) that takes a
     /// right-side reader's own cell before the reader wakes (DESIGN ›Text is
     /// the quote‹): the reader sleeps, and the read finds it at the boundary.
     pub(super) fn tight_read_takes(&mut self, id: DyadPtr) -> bool {
         if self.precedence_of_cell(id) != crate::identities::meta::prec::READER {
             return false;
         }
-        matches!(self.peek_token(), Some((n, _)) if n == self.types.raw_read_ || n == self.types.dot_)
+        matches!(self.peek_token(), Some((n, _)) if n == self.types.raw_read_ || self.types.reads_member(Some(n)))
     }
 
     /// What a constructor places when it "stands as its own value" (DESIGN

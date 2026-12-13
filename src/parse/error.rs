@@ -109,6 +109,10 @@ pub enum ParseError {
     NoSuchField(Box<String>),
     /// `v.f` over a value whose type lays out no fields; carries `f`.
     NotAField(Box<String>),
+    /// `x:w` where `w` names something with no member `of`; carries `w`.
+    NotAWord(Box<String>),
+    /// `x:w` where the word `w` finds nothing on what `x` stands for; carries `w`.
+    NothingFound(Box<String>),
     /// `tape.is_constructed[k] = v` with a `v` that is no bool.
     FlagTakesBool,
     /// An operator lacked a reduced operand on one side.

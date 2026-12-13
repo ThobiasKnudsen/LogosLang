@@ -267,8 +267,9 @@ pub(crate) fn lex_token<'c>(
         return Ok(None);
     }
     let mut before = before.into_iter().peekable();
-    let after_dot =
-        before.peek().is_some_and(|c| !c.constructed && c.identity(types) == types.dot_);
+    let after_dot = before
+        .peek()
+        .is_some_and(|c| !c.constructed && types.reads_member(Some(c.identity(types))));
     let left = if after_dot {
         Left::Member
     } else if bytes[start] == b'.' {
@@ -453,7 +454,8 @@ impl<'a> Parser<'a> {
         };
         let types = self.types;
         let before = tape.iter_back().next().copied();
-        let member = before.is_some_and(|c| !c.constructed && c.identity(types) == types.dot_);
+        let member =
+            before.is_some_and(|c| !c.constructed && types.reads_member(Some(c.identity(types))));
         let prev = before.map(|c| self.cell_identity(&c));
         let mut cell = if self.cx.feed.is_some() {
             let Some(cell) = self.feed_take() else { return Ok(None) };
@@ -491,7 +493,7 @@ impl<'a> Parser<'a> {
             }
             cell
         };
-        // A member's spelling, right of `.`, reads no declaration of the open scopes.
+        // A member's spelling, right of `.` or `:`, reads no declaration of the open scopes.
         if !member {
             self.note_read(&cell, prev);
         }
