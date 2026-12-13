@@ -1025,14 +1025,10 @@ impl<'a> Parser<'a> {
     /// it in a body that runs later, which holds it to build at each reach (›A `type (…)` inside a
     /// body is built again only where its key is new‹ [[R297]]); Rust's parse holds its own.
     fn holds_type_body(&self, id: DyadPtr, tape: &ParsingTape) -> bool {
-        // SAFETY: `id` is `type`'s node, whose constructor slot holds a leaf or null.
-        let written = || unsafe {
-            let leaf = crate::identities::meta::constructor_of(id);
-            !leaf.is_null() && dyad::ty(leaf) == self.types.fn_type
-        };
         id == self.types.type_
             && self.cx.runtime_depth > 0
-            && written()
+            // SAFETY: `id` is `type`'s node, a resolved dyad from the store.
+            && unsafe { !crate::identities::meta::written_parse_of(id, self.types.fn_type).is_null() }
             && self.own_bracket(tape).is_some()
     }
 

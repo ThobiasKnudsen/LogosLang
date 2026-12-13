@@ -884,6 +884,26 @@ fn type_logos_is_handed_the_bracket_after_type_read_as_a_type_body() {
     }
 }
 
+/// Under type.logos, a `type ( … )` in a body that runs later is built again at each reach, so its
+/// writable `static` runs three times over three loop reaches (›A `type (…)` inside a body is built
+/// again only where its key is new‹ [[R297]]), and `type ?` is the valueless `type` place, which
+/// no result type is.
+#[test]
+fn type_logos_builds_a_held_type_at_each_reach_and_reads_type_query_as_a_place() {
+    let gives = after_start_file(
+        type_logos(),
+        &[
+            "c := mut i32 0, bump := fn () -> i32 ( c = c + 1, c ), \
+             for 0..3 ( t := type ( g := static mut i32 bump() ) ), c",
+            "fn () -> type ? ( 7 )",
+        ],
+    )
+    .unwrap();
+    assert_eq!(gives[0], Ok(3), "{gives:?}");
+    let refused = gives[1].as_ref().unwrap_err();
+    assert!(refused.contains("the declared or assigned type must be a type value"), "{refused}");
+}
+
 /// A file a test reads after the start is a file section as one the start reads is, so the `parse`
 /// its `type` body declares reads the names the file declares beside it, a category, a function
 /// and a value, when a program's `type …` runs it (›Importing is dropping the text there, wrapped
