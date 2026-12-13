@@ -51,6 +51,11 @@ const WORDS_OF_NODE: usize = ATTRIBUTES + 2;
 pub(crate) const POINTER: usize = 0;
 pub(crate) const SIZE: usize = 1;
 
+/// What an `offset` instance takes: its one field `byte`, the `u64` [`offset_instance`] stores
+/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+const OFFSET_EXTENT: meta::Extent =
+    meta::Extent { size_bytes: size_of::<u64>() as u64, align: align_of::<u64>() };
+
 pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
     let words = WORDS.map(|spelling| {
         let id = word(cx, spelling);
@@ -60,6 +65,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
     let sides = &["byte", "rhs"];
     let record = meta::token_record(cx, meta::prec::ONE_RANK, crate::parse::Assoc::Right, sides);
     let offset = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `offset` was just allocated with its record.
+    unsafe { meta::keep_extent(offset, OFFSET_EXTENT) };
     cx.declare("offset", offset);
     cx.metas.insert(offset, |p, _id, tape| p.construct_offset(tape));
     let record = meta::record(cx.store, meta::RELATION_TAG, meta::prec::INERT);

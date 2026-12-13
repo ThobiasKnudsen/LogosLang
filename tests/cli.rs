@@ -21321,6 +21321,33 @@ fn offset_with_nothing_to_take_stands_as_its_own_value() {
     );
 }
 
+/// ›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]: `offset` answers
+/// the extent of its one field `byte`, a `u64`, and a field typed `offset` takes it, alone and
+/// after a `u8`, on both tiers.
+#[test]
+fn offset_answers_the_extent_of_its_field_byte() {
+    let mut cases = vec![
+        ("print «{offset.size_bytes} {offset.align_bytes}»".to_string(), "8 8\n"),
+        (
+            "g := fn () -> u64 ( offset.size_bytes ), h := fn () -> u64 ( offset.align_bytes ), \
+             g.compile(), h.compile(), print «{g()} {h()}»"
+                .to_string(),
+            "8 8\n",
+        ),
+    ];
+    for (t, extent, size) in [
+        ("t := type ( a := offset )", "8 8\n", "8\n"),
+        ("t := type ( a := u8, e := offset )", "16 8\n", "16\n"),
+    ] {
+        cases.push((format!("{t}, print «{{t.size_bytes}} {{t.align_bytes}}»"), extent));
+        cases.push((
+            format!("{t}, g := fn () -> u64 ( t.size_bytes ), g.compile(), print «{{g()}}»"),
+            size,
+        ));
+    }
+    assert_runs(&cases);
+}
+
 /// DESIGN ›`X (…)` is one spelling, and X's constructor decides what the bracket is‹: a type's
 /// constructor fills its holes positionally, each argument moved whole into its field at the
 /// offset the field's binding carries, a rational, a type and a record too, on both tiers.
