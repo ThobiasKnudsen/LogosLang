@@ -881,9 +881,8 @@ impl<'a> Parser<'a> {
     /// an element read whose index is, runs now, where the pass has reached its line (the top
     /// level, or a body's line parsed when it runs), after what stands before it
     /// ([`Self::run_before`]), and its cell stands for the node it gave, as a `dyad` name read
-    /// there does. In a body, the read of
-    /// either waits for the run ([`Self::known_at_run`]), and a `while` condition holding a call
-    /// waits as a whole (`hold_condition`).
+    /// there does. In a body, the read of either waits for the run ([`Self::known_at_run`]), and a
+    /// `while` condition holding a call waits as a whole (`hold_condition`).
     pub(crate) fn read_through_value(
         &mut self,
         tape: &mut ParsingTape,

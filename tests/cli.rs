@@ -2103,6 +2103,7 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
             "true false false\n",
         ),
         (format!("{held}, print «{{a[1].byte}} {{t.:start.rhs.:attributes[1].byte}}»"), "4 4\n"),
+        (format!("{held}, k := u64 1, print «{{a[k] == a[1]}} {{a[k].byte}}»"), "true 4\n"),
         (format!("{t}, print «{{(t.:start.rhs.:attributes)[1].byte}}»"), "4\n"),
         (
             format!("{held}, f := fn () -> u64 ( a[1].byte ), f.compile(), print «{{f()}}»"),
@@ -14820,7 +14821,13 @@ fn a_scope_is_read_by_path_and_reading_runs_nothing() {
           m := mut g.:start.rhs\n\
           m.dyads\n",
     );
-    assert_eq!(stderr.matches("this read does not fit the node's type").count(), 2, "{stderr}");
+    assert!(
+        stderr.contains(
+            "run error: error.index_out_of_range: the index is at or past the array's size"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("this read does not fit the node's type").count(), 1, "{stderr}");
     assert!(stderr.contains("this value's type has no field `dyads`"), "{stderr}");
 }
 
