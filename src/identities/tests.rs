@@ -896,9 +896,9 @@ fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
         "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
          parse := static pub fn (tape := parsing_tape) -> void! (\n        \
          if tape.is_constructed[1] (\n            \
-         if tape[1].type == scope ( tape[0].type = type )\n            \
-         else if tape[1].type == type ( tape[0] = dyad type tape[1] ),\n            \
-         if tape[1].type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
+         if tape[1]:type == scope ( tape[0].type = type )\n            \
+         else if tape[1]:type == type ( tape[0] = dyad type tape[1] ),\n            \
+         if tape[1]:type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
          )\n    ),",
     );
     let sq = |rank: &str| {
