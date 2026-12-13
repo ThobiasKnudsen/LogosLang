@@ -357,6 +357,9 @@ pub enum ParseError {
     /// `type_mint.contents_key` given something other than a place and one read of a node the
     /// tape holds; stand-in for #668.
     ContentsKeyTakesBody,
+    /// `type_mint.named` given something other than a type and one read of a tape's cell;
+    /// stand-in for #902.
+    NamedTakesLine,
     /// A part of a line that waits for the run to parse it holds `:=`, `return`, `free` or `move`,
     /// whose checks the parse makes where they are written; carries the word as written, and
     /// whether it declares.

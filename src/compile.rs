@@ -1482,8 +1482,9 @@ impl<'a> Lowerer<'a, '_> {
             if unknown_cmp.is_some() {
                 self.stand_for_unknown(node, &mut sides)?;
             }
+            let at = [self.viewed_place(lhs)?, self.viewed_place(rhs)?];
             let entry = crate::identities::ops::compiled_read_the_same as *const () as usize;
-            let same = self.call_seed(entry, &sides)?;
+            let same = self.call_seed(entry, &[sides[0], sides[1], at[0], at[1]])?;
             let zero = self.builder.ins().iconst(types::I64, 0);
             let cc = if equal { IntCC::NotEqual } else { IntCC::Equal };
             return Ok(self.icmp(cc, same, zero));
@@ -1519,6 +1520,21 @@ impl<'a> Lowerer<'a, '_> {
             };
             Ok(self.icmp(cc, l, r))
         }
+    }
+
+    /// Where the bytes of the name laid out in a frame that the `dyad` view `side` holds lie, as
+    /// [`crate::identities::ops::compiled_read_the_same`] takes them; null for any other side.
+    ///
+    /// # Safety
+    /// `side` must be a valid dyad from the store.
+    unsafe fn viewed_place(&mut self, side: DyadPtr) -> Result<Value, CompileError> {
+        if dyad::ty(side) == self.types.dyad_ {
+            let node = dyad::head(side).cast::<dyad::Dyad>();
+            if self.types.storage_type(node).is_some() {
+                return self.place_addr(node);
+            }
+        }
+        Ok(self.builder.ins().iconst(self.ptr_ty, 0))
     }
 
     /// Of `sides`, the two lowered sides of `node`, the one whose places hold `?` made what the

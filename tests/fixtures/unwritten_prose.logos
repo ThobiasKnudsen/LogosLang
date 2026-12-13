@@ -21,7 +21,7 @@ deferred := pub fn () -> i32 (
     defer print «d»
 ),
 k := pub type (
-    a := i32 ?,
+    a := i32,
     output_type := static type i32,
     run := static pub fn () -> output_type (
         ?   # not written

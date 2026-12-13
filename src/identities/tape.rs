@@ -965,7 +965,7 @@ fn run_identity_cmp<const EQUAL: bool, const PIECE_LEFT: bool>(
         let [cell] = cells[..] else {
             return Err(RunError::NotOneNode(cells.len()));
         };
-        Ok(i64::from(dyad::read_the_same(rt.types(), rt.through(cell.node()), ty) == EQUAL))
+        Ok(i64::from(super::ops::read_the_same_at_run(rt, rt.through(cell.node()), ty)? == EQUAL))
     }
 }
 
@@ -1450,6 +1450,20 @@ pub(crate) unsafe fn named_line(
         return Some(read_target(rt, dyad::value(read) as *const DyadPtr));
     }
     None
+}
+
+/// The cell a read `tape[k]` names, as the tape holds it now; `None` for any other node.
+///
+/// # Safety
+/// `read` must be a reduced dyad from the store.
+pub(crate) unsafe fn slot_cell_of(
+    rt: &mut Runtime,
+    read: DyadPtr,
+) -> Option<Result<Cell, RunError>> {
+    if dyad::ty(read) != rt.types().tape.slot {
+        return None;
+    }
+    Some(read_cell(rt, dyad::value(read) as *const DyadPtr))
 }
 
 /// Placed, a read of a cell or line is that line itself, kept as graph for the placed node to run;

@@ -482,10 +482,10 @@ fn a_logos_constructor_runs_when_its_identity_appears() {
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
 
-    let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, scopes);
+    let (_, s) = go("sq := fn (a := i32) -> i32 ( a * a )", &mut store, &mut trie, types, scopes);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
+            a := i32, output_type := type, run := static pub fn () -> output_type ( sq(a) ), \
             parse_rank := static pub (*.parse_rank + 1), \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
@@ -502,8 +502,7 @@ fn a_logos_constructor_runs_when_its_identity_appears() {
     assert_eq!(v, 26, "squared binds tighter than +");
     let (v, s) = go("2 * x squared", &mut store, &mut trie, types, s);
     assert_eq!(v, 50, "and tighter than *");
-    let (_, s) =
-        go("f := fn (y := i32 ?) -> i32 ( y squared + 1 )", &mut store, &mut trie, types, s);
+    let (_, s) = go("f := fn (y := i32) -> i32 ( y squared + 1 )", &mut store, &mut trie, types, s);
     let (v, _s) = go("f(3)", &mut store, &mut trie, types, s);
     assert_eq!(v, 10, "the node a constructor built calls like any other");
 }
@@ -525,11 +524,11 @@ fn every_record_type_runs_the_constructor_its_own_slot_holds() {
     scopes.push(core.root_scope);
 
     let (_, s) =
-        go("pt := type ( a := pub i32 ?, b := pub i32 ? )", &mut store, &mut trie, types, scopes);
-    let (_, s) = go("sq := fn (a := i32 ?) -> i32 ( a * a )", &mut store, &mut trie, types, s);
+        go("pt := type ( a := pub i32, b := pub i32 )", &mut store, &mut trie, types, scopes);
+    let (_, s) = go("sq := fn (a := i32) -> i32 ( a * a )", &mut store, &mut trie, types, s);
     let (_, s) = go(
         "squared := type ( \
-            a := i32 ?, output_type := type ?, run := static pub fn () -> output_type ( sq(a) ), \
+            a := i32, output_type := type, run := static pub fn () -> output_type ( sq(a) ), \
             parse_rank := static pub (*.parse_rank + 1), \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = squared, tape[0].a = tape[-1], tape[0].output_type = i32, \
                       tape.is_constructed[0] = true, tape.remove(-1) ) )",
@@ -576,7 +575,7 @@ fn a_function_is_called_by_the_constructor_its_signature_holds() {
     let f = {
         let mut own = ScopeStack::new();
         own.push(core.root_scope);
-        let source = "fn (x := i32 ?) -> i32 ( x + 1 )";
+        let source = "fn (x := i32) -> i32 ( x + 1 )";
         let mut p = Parser::new(source, &mut store, &mut trie, types, own);
         p.parse_expression().unwrap()
     };
@@ -588,7 +587,7 @@ fn a_function_is_called_by_the_constructor_its_signature_holds() {
         assert_eq!(meta::parse_rank_of(input), meta::prec::APPLY);
     }
 
-    let (_, s) = go("f := fn (x := i32 ?) -> i32 ( x + 1 )", &mut store, &mut trie, types, scopes);
+    let (_, s) = go("f := fn (x := i32) -> i32 ( x + 1 )", &mut store, &mut trie, types, scopes);
     let (v, s) = go("2 * f (3) + 1", &mut store, &mut trie, types, s);
     assert_eq!(v, 9, "a call ranks at application, above `*`");
     let (v, _s) = go("f (f (1))", &mut store, &mut trie, types, s);
@@ -626,13 +625,8 @@ fn a_constructor_writes_a_cell_from_logos() {
         let (v, s) = go("t[0].type", &mut store, &mut trie, types, scopes);
         assert_eq!(v as DyadPtr, core.type_, "an identity's type is the root");
 
-        let (_, s) = go(
-            "g := fn (p := i32 ?, q := i32 ?) -> i32 ( p + q )",
-            &mut store,
-            &mut trie,
-            types,
-            s,
-        );
+        let (_, s) =
+            go("g := fn (p := i32, q := i32) -> i32 ( p + q )", &mut store, &mut trie, types, s);
         let (_, s) = go("t[0] = g", &mut store, &mut trie, types, s);
         let c = *(*tape).at(0).unwrap();
         assert!(!c.constructed, "a write never sets the flag");
@@ -768,7 +762,7 @@ fn the_tape_affordances_are_reachable_from_logos() {
 
         // Through a function taking the tape as a pointer parameter.
         let (_, s) = go(
-            "g := fn (p := @parsing_tape ?) -> void ( p@.remove(0) )",
+            "g := fn (p := @parsing_tape) -> void ( p@.remove(0) )",
             &mut store,
             &mut trie,
             types,
@@ -814,11 +808,18 @@ fn out_of_scope_is_distinct_from_unknown() {
     let (mut store, mut trie) = (Store::new(), RegexTrie::new());
     let mut scopes = ScopeStack::new();
     open(&mut scopes, &mut store);
+    // Another text, in its own section beside this one's.
+    open(&mut scopes, &mut store);
+    unsafe { scopes.declare(&mut trie, "z", rec(dyad(2))) }.unwrap();
+    scopes.pop();
+    open(&mut scopes, &mut store);
+    open(&mut scopes, &mut store);
     unsafe { scopes.declare(&mut trie, "y", rec(dyad(1))) }.unwrap();
     scopes.pop();
 
     assert_eq!(scopes.resolve(&trie, "y"), Err(ResolveError::OutOfScope("y".into())));
     assert_eq!(scopes.resolve(&trie, "nope"), Err(ResolveError::Unknown("nope".into())));
+    assert_eq!(scopes.resolve(&trie, "z"), Err(ResolveError::Unknown("z".into())));
 }
 
 #[test]
@@ -1039,4 +1040,124 @@ fn two_live_bindings_resolve_to_the_innermost_scope() {
     assert_eq!(scopes.resolve(&trie, "z").map(|r| r.identity), Ok(dyad(2)));
     scopes.pop();
     assert_eq!(scopes.resolve(&trie, "z").map(|r| r.identity), Ok(dyad(1)));
+}
+
+/// Whether declaring `name` for `binding` in the innermost scope logs a change of where text is
+/// cut, with `bracket` saying which identities open or close a bracket.
+fn logs(
+    scopes: &mut ScopeStack,
+    trie: &mut RegexTrie,
+    name: &str,
+    binding: DyadPtr,
+    bracket: &dyn Fn(DyadPtr) -> bool,
+) -> bool {
+    let scope = scopes.current().unwrap();
+    let before = crate::regex_trie::cut_changes().unwrap();
+    // SAFETY: `binding` is a `rec`-built dyad, `scope` a scope these tests opened.
+    unsafe { scopes.declare_in_with_brackets(trie, name, binding, scope, &[], bracket) }.unwrap();
+    crate::regex_trie::cut_changes().unwrap() != before
+}
+
+/// As [`dyad`], with a null head word, so that a read of the identity's kind finds none.
+fn id(tag: usize) -> DyadPtr {
+    thread_local! {
+        static NODES: std::cell::RefCell<std::collections::HashMap<usize, usize>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    NODES.with(|nodes| {
+        *nodes
+            .borrow_mut()
+            .entry(tag)
+            .or_insert_with(|| Box::into_raw(Box::new([0usize, 0, tag])) as usize)
+    }) as DyadPtr
+}
+
+/// A nest of two scopes whose outer one declares `name` for `id(1)`.
+fn shadowing(name: &str) -> (Store, RegexTrie, ScopeStack) {
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
+    let mut scopes = ScopeStack::new();
+    open(&mut scopes, &mut store);
+    unsafe { scopes.declare(&mut trie, name, rec(id(1))) }.unwrap();
+    open(&mut scopes, &mut store);
+    (store, trie, scopes)
+}
+
+const NO_BRACKET: &dyn Fn(DyadPtr) -> bool = &|_| false;
+
+#[test]
+fn a_spelling_declared_again_as_it_cuts_is_not_logged() {
+    for name in ["%", "+k"] {
+        let (_store, mut trie, mut scopes) = shadowing(name);
+        assert!(!logs(&mut scopes, &mut trie, name, rec(id(2)), NO_BRACKET), "{name}");
+        assert_eq!(scopes.resolve(&trie, name).map(|r| r.identity), Ok(id(2)), "{name}");
+        scopes.pop();
+        assert_eq!(scopes.resolve(&trie, name).map(|r| r.identity), Ok(id(1)), "{name}");
+    }
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    let before = crate::regex_trie::cut_changes().unwrap();
+    unsafe { scopes.declare(&mut trie, "%", rec(id(2))) }.unwrap();
+    assert_ne!(crate::regex_trie::cut_changes().unwrap(), before, "no bracket test: logged");
+}
+
+#[test]
+fn a_spelling_a_dotted_read_may_reach_is_logged() {
+    let (_store, mut trie, mut scopes) = shadowing("q%");
+    assert!(logs(&mut scopes, &mut trie, "q%", rec(id(2)), NO_BRACKET));
+    let (_store, mut trie, mut scopes) = shadowing("_%");
+    assert!(logs(&mut scopes, &mut trie, "_%", rec(id(2)), NO_BRACKET));
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    let pattern = rec(id(2));
+    unsafe { Binding::set_pattern(pattern, true) };
+    assert!(logs(&mut scopes, &mut trie, "%", pattern, NO_BRACKET));
+}
+
+#[test]
+fn a_spelling_its_own_scope_declared_before_is_logged() {
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    let dead = rec(id(2));
+    unsafe { scopes.declare(&mut trie, "%", dead) }.unwrap();
+    unsafe { scopes.mark_dead(dead, dyad(50)) };
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(3)), NO_BRACKET));
+    assert_eq!(scopes.resolve(&trie, "%").map(|r| r.identity), Ok(id(3)));
+}
+
+#[test]
+fn a_spelling_shadowing_no_one_live_binding_is_logged() {
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
+    let mut scopes = ScopeStack::new();
+    open(&mut scopes, &mut store);
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(1)), NO_BRACKET), "nothing to shadow");
+
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
+    let mut scopes = ScopeStack::new();
+    let outer = open(&mut scopes, &mut store);
+    trie.insert("%", outer, rec_in(id(1), outer)).unwrap();
+    trie.insert("%", outer, rec_in(id(3), outer)).unwrap();
+    open(&mut scopes, &mut store);
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(2)), NO_BRACKET), "two twins");
+
+    let (mut store, mut trie) = (Store::new(), RegexTrie::new());
+    let mut scopes = ScopeStack::new();
+    open(&mut scopes, &mut store);
+    let gone = rec(id(1));
+    unsafe { scopes.declare(&mut trie, "%", gone) }.unwrap();
+    unsafe { scopes.mark_dead(gone, dyad(50)) };
+    open(&mut scopes, &mut store);
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(2)), NO_BRACKET), "only a dead one");
+}
+
+#[test]
+fn a_spelling_of_another_rank_is_logged() {
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    let ranked = rec(id(2));
+    unsafe { Binding::set_lex_rank(ranked, 1.0) };
+    assert!(logs(&mut scopes, &mut trie, "%", ranked, NO_BRACKET));
+}
+
+#[test]
+fn a_spelling_that_shadows_or_is_a_bracket_is_logged() {
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(2)), &|x| x == id(1)), "shadowed");
+    let (_store, mut trie, mut scopes) = shadowing("%");
+    assert!(logs(&mut scopes, &mut trie, "%", rec(id(2)), &|x| x == id(2)), "shadowing");
 }

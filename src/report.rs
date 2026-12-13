@@ -443,6 +443,11 @@ pub fn parse_message(e: &ParseError) -> String {
              `type_mint.contents_key(type_mint.step(0, t), tape[1])`"
                 .into()
         }
+        ParseError::NamedTakesLine => {
+            "`type_mint.named` takes the mint a line's contents found and one read of a tape's \
+             cell, the line itself, as in `type_mint.named(type_mint.kept(key), tape[0])`"
+                .into()
+        }
         ParseError::WaitingLineHolds { word, declares } => {
             let why = if *declares {
                 "it would declare a name whose type is known only then"
@@ -476,11 +481,11 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::TypeBodyLine => {
-            "a type body line declares a field (`x := i32 ?`), a member (`y := static 3`) or a slot (`parse_rank := static 60`), or is prose".into()
+            "a type body line declares a field (`x := i32`), a member (`y := static 3`) or a slot (`parse_rank := static 60`), or is prose".into()
         }
         ParseError::MacroOutsideTypeBody => {
             "`macro` stands only as a whole line of a type body yet, as in \
-             `macro if growing ( inline «capacity := pub mut u64 ?» )`"
+             `macro if growing ( inline «capacity := pub mut u64» )`"
                 .into()
         }
         ParseError::MacroReadsUnmade => {
@@ -865,7 +870,7 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::UnionApplied => {
             "a union holds one member, so it is not made from values in a row: declare an empty \
-             place and write the member, `v := mut num ?, v.a = …`"
+             place and write the member, `v := mut num, v.a = …`"
                 .into()
         }
         ParseError::OffsetForm => {

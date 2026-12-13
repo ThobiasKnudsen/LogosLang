@@ -99,9 +99,13 @@ fn unknown_spelling(text: &str) -> String {
 /// for Question 386.
 fn skipping_dots(text: &str, left: Left) -> usize {
     let mut chars = text.chars();
-    let dotted =
-        chars.next() == Some('.') && chars.next().is_some_and(|c| c.is_alphabetic() || c == '_');
+    let dotted = chars.next() == Some('.') && chars.next().is_some_and(a_skip_reaches);
     usize::from(left == Left::Nothing && dotted)
+}
+
+/// Whether a read that skips declarations outward reaches a spelling that starts with `first`.
+fn a_skip_reaches(first: char) -> bool {
+    first.is_alphabetic() || first == '_'
 }
 
 /// One act on the name index since the last commit, undone newest-first by
@@ -385,15 +389,25 @@ impl ScopeStack {
     fn levels<'t>(&self, declared: Declarations<'t>, want: usize) -> Vec<&'t [DyadPtr]> {
         #[cfg(test)]
         LOOKUPS.with(|n| n.set(n.get() + 1));
-        if 2 * declared.scope_count() < self.open.len() {
+        self.levels_below(declared, want, self.open.len())
+    }
+
+    /// [`Self::levels`] among the open scopes shallower than depth `below`.
+    fn levels_below<'t>(
+        &self,
+        declared: Declarations<'t>,
+        want: usize,
+        below: usize,
+    ) -> Vec<&'t [DyadPtr]> {
+        if 2 * declared.scope_count() < below {
             // SAFETY: the trie keys each binding by the scope node from the store that declares it.
-            let at = |s| unsafe { self.position(s) };
+            let at = |s| unsafe { self.position(s) }.filter(|&at| at < below);
             let mut open: Vec<(usize, &[DyadPtr])> =
                 declared.by_scope().filter_map(|(s, b)| Some((at(s)?, b))).collect();
             open.sort_unstable_by_key(|&(at, _)| std::cmp::Reverse(at));
             open.into_iter().take(want).map(|(_, b)| b).collect()
         } else {
-            let declaring = self.open.iter().rev().map(|&s| declared.in_scope(s));
+            let declaring = self.open[..below].iter().rev().map(|&s| declared.in_scope(s));
             declaring.filter(|b| !b.is_empty()).take(want).collect()
         }
     }
@@ -530,6 +544,9 @@ impl ScopeStack {
         // reports every end, an alternation holds the binding on each path.
         let mut cands: Vec<(DyadPtr, usize, bool, bool)> = Vec::new();
         let mut why_none: Option<ResolveError> = None;
+        // The matches no open scope declares, each at its length: out of scope only where the
+        // text being read wrote one of them.
+        let mut unopened: Vec<(Declarations, usize)> = Vec::new();
         for m in &matches {
             let cuts_word = crate::regex_trie::cuts_word(bytes, m.matched);
             let fresh = crate::identities::fresh::is_fresh_key(m.regex_key);
@@ -573,8 +590,8 @@ impl ScopeStack {
                     why_none = Some(ResolveError::Dead(spelling));
                 } else if !levels.is_empty() {
                     why_none = Some(ResolveError::NothingOutward(spelling));
-                } else if why_none.is_none() {
-                    why_none = Some(ResolveError::OutOfScope(spelling));
+                } else {
+                    unopened.push((m.bindings, m.matched));
                 }
                 continue;
             };
@@ -614,8 +631,27 @@ impl ScopeStack {
             }
             Some((_, matched, _, false)) => Err(ResolveError::Unbuilt(text[..matched].to_string())),
             Some((_, _, r, true)) => Ok(r),
-            None => Err(why_none.unwrap_or_else(|| ResolveError::Unknown(unknown_spelling(text)))),
+            None => Err(why_none
+                .or_else(|| self.written_here(text, &unopened))
+                .unwrap_or_else(|| ResolveError::Unknown(unknown_spelling(text)))),
         }
+    }
+
+    /// The first of `unopened` that a scope of the text being read declares, out of scope here;
+    /// none where only another text declares them, a file the seed carries or one imported, as no
+    /// name of a file reaches the text that reads it but its `pub` ones (›Importing is dropping
+    /// the text there, wrapped in its own scope‹ [[R306]]).
+    fn written_here(&self, text: &str, unopened: &[(Declarations, usize)]) -> Option<ResolveError> {
+        // Only a section the stack itself holds counts: a stack that holds only scopes inside one,
+        // such as a record's fields read after a `.`, reads no text.
+        // SAFETY: the trie keys each binding by the scope node from the store that declares it,
+        // and a section is a scope node from the store.
+        let here = |s| unsafe {
+            crate::identities::scope::section_of(s).is_some_and(|section| self.is_open(section))
+        };
+        let (_, matched) =
+            unopened.iter().find(|(declared, _)| declared.by_scope().any(|(s, _)| here(s)))?;
+        Some(ResolveError::OutOfScope(text[..*matched].to_string()))
     }
 
     /// `name` declared in the innermost open scope, refused only where a declaration of it is
@@ -653,11 +689,29 @@ impl ScopeStack {
         siblings: &[DyadPtr],
     ) -> Result<(), ResolveError> {
         // SAFETY: the caller's contract.
+        unsafe { self.declare_in_with_brackets(trie, name, binding, scope, siblings, &|_| true) }
+    }
+
+    /// [`Self::declare_in`], where `bracket` says of an identity whether its token opens or
+    /// closes a bracket: a binding that cuts every text as the one it shadows enters unlogged.
+    ///
+    /// # Safety
+    /// As [`ScopeStack::declare`].
+    pub unsafe fn declare_in_with_brackets(
+        &mut self,
+        trie: &mut RegexTrie,
+        name: &str,
+        binding: DyadPtr,
+        scope: DyadPtr,
+        siblings: &[DyadPtr],
+        bracket: &dyn Fn(DyadPtr) -> bool,
+    ) -> Result<(), ResolveError> {
+        // SAFETY: the caller's contract.
         unsafe {
             if self.live_in(trie, name, binding, siblings)?.is_some() {
                 return Err(ResolveError::Redeclared(name.to_string()));
             }
-            self.enter(trie, name, binding, scope)
+            self.enter(trie, name, binding, scope, bracket)
         }
     }
 
@@ -673,6 +727,7 @@ impl ScopeStack {
         name: &str,
         binding: DyadPtr,
         scope: DyadPtr,
+        bracket: &dyn Fn(DyadPtr) -> bool,
     ) -> Result<(), ResolveError> {
         debug_assert!(
             // SAFETY: the caller's contract.
@@ -681,12 +736,64 @@ impl ScopeStack {
         );
         // SAFETY: the caller's contract.
         let key = unsafe { Binding::read(binding) }.key(name);
-        trie.insert(&key, scope, binding).map_err(ResolveError::Index)?;
+        // SAFETY: as above.
+        let entered = if unsafe { self.cuts_alike(trie, name, &key, binding, scope, bracket) } {
+            trie.insert_cutting_alike(&key, scope, binding)
+        } else {
+            trie.insert(&key, scope, binding)
+        };
+        entered.map_err(ResolveError::Index)?;
         // SAFETY: as above.
         unsafe { Binding::set_scope(binding, scope) };
         self.journal.push(Journal::Declared { name: key, scope });
         self.pending.push(Pending { binding, endpoint: Endpoint::Start });
         Ok(())
+    }
+
+    /// Whether `binding`, about to enter under `key` in `scope`, gives every token lexed where
+    /// `scope` is open the length and bracket role the declaration it shadows gave (›Every
+    /// spelling has a `lex_rank`; rank first, then length‹ [[R253]]): no dotted read reaches the
+    /// spelling, `scope` declares it nowhere yet, the nearest open scope outward that declares it
+    /// holds one live binding, of `binding`'s rank, and neither identity opens or closes a
+    /// bracket or reads an extent. A `:=` binding enters before its value names an identity, and
+    /// is given one later unlogged, so for it this rests on no `:=` value being a bracket or an
+    /// extent reader.
+    ///
+    /// # Safety
+    /// As [`Self::enter`].
+    unsafe fn cuts_alike(
+        &self,
+        trie: &RegexTrie,
+        name: &str,
+        key: &str,
+        binding: DyadPtr,
+        scope: DyadPtr,
+        bracket: &dyn Fn(DyadPtr) -> bool,
+    ) -> bool {
+        // SAFETY: `binding` and every pointer the trie stores are binding dyads from the store.
+        let fields = |r: DyadPtr| unsafe { Binding::read(r) };
+        let plain = |r: DyadPtr| {
+            // SAFETY: as above; the identity a binding names is null or a dyad from the store.
+            let id = unsafe { fields(r).names(r) };
+            // SAFETY: `id` is null or a dyad from the store, as above.
+            let extent = unsafe { crate::identities::meta::extent_reader(id) };
+            id.is_null() || !bracket(id) && extent.is_none()
+        };
+        let rec = fields(binding);
+        let skipped = name.chars().next().is_none_or(a_skip_reaches);
+        if rec.pattern || skipped {
+            return false;
+        }
+        let Some(declared) = trie.bindings_for_key(key) else { return false };
+        // SAFETY: the caller's contract.
+        let Some(at) = (unsafe { self.position(scope) }) else { return false };
+        if !declared.in_scope(scope).is_empty() {
+            return false;
+        }
+        let Some(&level) = self.levels_below(declared, 1, at).first() else { return false };
+        let mut live = level.iter().copied().filter(|&r| !fields(r).is_dead());
+        let (Some(shadowed), None) = (live.next(), live.next()) else { return false };
+        fields(shadowed).lex_rank == rec.lex_rank && plain(shadowed) && plain(binding)
     }
 
     /// `binding`, entered under `name` in the scope its record names, is entered in `scope`

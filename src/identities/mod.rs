@@ -152,6 +152,8 @@ pub struct Core {
     pub compile_: DyadPtr,
     /// `type_mint.contents_key(at, b)`'s node; stand-in for #668.
     pub(crate) contents_key: DyadPtr,
+    /// `type_mint.named(found, line)`'s node; stand-in for #902.
+    pub(crate) named: DyadPtr,
     /// `rational_number`, the numeric literal's type.
     pub rational: DyadPtr,
     /// The text type; inert in the seed.
@@ -421,8 +423,10 @@ impl Core {
         // No spelling: it resolves after `.` on an fn-typed value.
         let (compile_, compile_leaf) = fn_mod::register_compile(&mut cx, &callables);
         op_leaves.compile_ = compile_leaf;
-        let (contents_key, contents_key_leaf) = type_mint::register(&mut cx, &callables);
+        let [(contents_key, contents_key_leaf), (named, named_leaf)] =
+            type_mint::register(&mut cx, &callables);
         op_leaves.contents_key_ = contents_key_leaf;
+        op_leaves.named_ = named_leaf;
         let (open_, close_) = paren::register(&mut cx);
         let (return_, return_leaf) = return_mod::register(&mut cx, &callables);
         op_leaves.return_ = return_leaf;
@@ -621,6 +625,7 @@ impl Core {
             declare_binding,
             compile_,
             contents_key,
+            named,
             rational,
             string_,
             quote_,
@@ -734,6 +739,10 @@ impl Core {
             (self.open_sq_, self.close_sq_),
             (self.open_curly_, self.close_curly_),
         ]
+    }
+
+    pub fn is_bracket(&self, id: DyadPtr) -> bool {
+        self.brackets().into_iter().any(|(open, close)| id == open || id == close)
     }
 
     /// A binding yields the dyad it names, and a value an attribute word gave the value it marks,

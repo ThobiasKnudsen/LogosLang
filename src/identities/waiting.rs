@@ -107,7 +107,11 @@ pub(crate) unsafe fn lands_in(types: &Core, value: DyadPtr, into: DyadPtr) -> bo
         return true;
     }
     if ty == types.scope {
-        return last_line(types, value).is_some_and(|line| lands_in(types, line, into));
+        let lands = last_line(types, value).is_some_and(|line| lands_in(types, line, into));
+        if lands {
+            super::scope::forget_kept(value);
+        }
+        return lands;
     }
     if ty == types.if_ {
         let (then, els) = super::if_mod::arm_slots(value);

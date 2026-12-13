@@ -546,7 +546,10 @@ fn build_identity_compare(
         let same = unsafe {
             let (l, r) = (types.through(lhs), types.through(rhs));
             let (l, r) = (super::gate::under(l), super::gate::under(r));
-            l == r || (dyad::ty(l) == types.type_ && dyad::read_the_same(types, l, r))
+            // No name is laid out in a frame while the parse folds two types.
+            l == r
+                || (dyad::ty(l) == types.type_
+                    && dyad::read_the_same(types, l, r, |_| Err(())).unwrap_or(false))
         };
         let truth = if matches!(c, CmpOp::Eq) { same } else { !same };
         return Ok(Some(bool_mod::literal_node(store, types.bool_, truth)));

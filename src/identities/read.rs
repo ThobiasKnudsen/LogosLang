@@ -748,11 +748,11 @@ mod tests {
         let (_store, _trie, core, exprs) = parse_seq(
             "x := i32 5,\n\
              p := &x,\n\
-             a := type ?,\n\
-             d := dyad ?,\n\
-             w := type ( y := i64 ? ),\n\
+             a := type,\n\
+             d := dyad,\n\
+             w := type ( y := i64 ),\n\
              q := w(7),\n\
-             f := fn (n := i32 ?, b := dyad ?) -> i32 ( n ),\n\
+             f := fn (n := i32, b := dyad) -> i32 ( n ),\n\
              e7 := true,\n\
              e8 := 5,\n\
              e9 := «hi»,\n\
@@ -819,7 +819,7 @@ mod tests {
     fn a_node_of_a_run_type_is_a_call_of_its_function_and_a_leafless_record_is_named() {
         let (mut store, _trie, core, exprs) = parse_seq(
             "pw := type (\n\
-                 a := i32 ?, b := i32 ?, output_type := static type i32, run := static pub fn () -> output_type ( a ),\n\
+                 a := i32, b := i32, output_type := static type i32, run := static pub fn () -> output_type ( a ),\n\
                  parse_rank := static pub (*.parse_rank + 1),\n\
                  associativity := static pub right,\n\
                  parse := static pub fn (tape := parsing_tape) -> void! (\n\
@@ -936,14 +936,14 @@ mod tests {
     #[test]
     fn a_place_is_a_name_a_field_path_a_dereference_a_cell_or_a_call_that_ends_in_one() {
         let (mut store, _trie, core, exprs) = parse_seq(
-            "point := type ( x := pub i32 ?, y := i32 ? ),\n\
+            "point := type ( x := pub i32, y := i32 ),\n\
              v := mut point (1, 2),\n\
              x := i32 1,\n\
              a := &x,\n\
-             get := fn (p := @i32 ?) -> i32 ( p@ ),\n\
+             get := fn (p := @i32) -> i32 ( p@ ),\n\
              seven := fn () -> i32 ( 7 ),\n\
-             early := fn (p := @i32 ?) -> i32 ( return p@ ),\n\
-             kept := fn (p := @i32 ?) -> i32 ( q := dyad (i32 2), p@ ),\n\
+             early := fn (p := @i32) -> i32 ( return p@ ),\n\
+             kept := fn (p := @i32) -> i32 ( q := dyad (i32 2), p@ ),\n\
              e8 := v.x,\n\
              e9 := a@,\n\
              e10 := get(a),\n\
@@ -1024,8 +1024,8 @@ mod tests {
             assert_eq!(place_layout(types, std::ptr::null_mut()), None);
         }
         let (_store, _trie, core, exprs) = parse_seq(
-            "w := type ( x := i64 ?, y := i64 ? ),\n\
-             c := type ( a := i32 ?, run := static pub fn () -> void ( print «{a}» ) )",
+            "w := type ( x := i64, y := i64 ),\n\
+             c := type ( a := i32, run := static pub fn () -> void ( print «{a}» ) )",
         );
         let types = &core;
         // SAFETY: the declared identities were just parsed.
@@ -1040,11 +1040,11 @@ mod tests {
     #[test]
     fn a_place_is_aligned_as_c_aligns_it() {
         let (_store, _trie, core, exprs) = parse_seq(
-            "n := type ( a := u8 ?, b := i64 ?, c := u8 ? ),\n\
-             h := type ( a := u8 ?, b := u16 ? ),\n\
-             o := type ( c := u8 ?, d := h ? ),\n\
+            "n := type ( a := u8, b := i64, c := u8 ),\n\
+             h := type ( a := u8, b := u16 ),\n\
+             o := type ( c := u8, d := h ),\n\
              e := type ( ),\n\
-             k := type ( a := u8 ?, m := hashmap i32 -> i32 ? )",
+             k := type ( a := u8, m := hashmap i32 -> i32 ? )",
         );
         let types = &core;
         // SAFETY: the handles are identities Core::build allocated or the program declared.

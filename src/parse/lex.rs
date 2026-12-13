@@ -1087,7 +1087,7 @@ impl<'a> Parser<'a> {
         #[cfg(test)]
         PAIRING_STEPS.with(|n| n.set(n.get() + 1));
         let id = r.identity;
-        let bracket = (self.is_closer(id) || self.closer_of(id).is_some()).then_some(id);
+        let bracket = self.types.is_bracket(id).then_some(id);
         Ok(Start { len: r.matched, bracket })
     }
 

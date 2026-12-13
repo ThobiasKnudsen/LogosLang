@@ -648,9 +648,32 @@ impl RegexTrie {
         scope: DyadPtr,
         binding: DyadPtr,
     ) -> Result<(), RegexTrieError> {
+        self.store(key, scope, binding, true)
+    }
+
+    /// As [`insert`](Self::insert), logging no change: for a binding the caller knows cuts every
+    /// text as the one it shadows does.
+    pub fn insert_cutting_alike(
+        &mut self,
+        key: &str,
+        scope: DyadPtr,
+        binding: DyadPtr,
+    ) -> Result<(), RegexTrieError> {
+        self.store(key, scope, binding, false)
+    }
+
+    fn store(
+        &mut self,
+        key: &str,
+        scope: DyadPtr,
+        binding: DyadPtr,
+        logged: bool,
+    ) -> Result<(), RegexTrieError> {
         debug_assert!(!key.is_empty());
         if is_pure_literal(key) {
-            spelling_changed(key.as_bytes(), false);
+            if logged {
+                spelling_changed(key.as_bytes(), false);
+            }
             self.insert_literal_fast(key, scope, binding);
             return Ok(());
         }
@@ -661,7 +684,9 @@ impl RegexTrie {
                 slot.insert(compile(&seg.str)?);
             }
         }
-        key_changed(key, &paths);
+        if logged {
+            key_changed(key, &paths);
+        }
         for path in &paths {
             let leaf = Self::walk_create(self, path, &matchers);
             leaf.ensure_eow();

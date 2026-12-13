@@ -54,7 +54,8 @@ type = type (
                 key = type_mint.contents_key(key, tape[1]),
                 if shared (
                     found := type type_mint.kept(key),
-                    if found != ? ( tape[0] = found ) else ( type_mint.keep(key, tape[0]) )
+                    if found == ? ( type_mint.keep(key, tape[0]) ),
+                    tape[0] = type_mint.named(type_mint.kept(key), tape[0])
                 )
             ) else if tape[1].type == type (
                 # An alias passes the type through: `t := type i32` holds `i32`, not an empty `i32`.

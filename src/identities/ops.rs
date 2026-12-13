@@ -57,6 +57,7 @@ pub struct OpLeaves {
     pub(crate) declare_: DyadPtr,
     pub(crate) compile_: DyadPtr,
     pub(crate) contents_key_: DyadPtr,
+    pub(crate) named_: DyadPtr,
     pub(crate) alloc_: DyadPtr,
     /// Every owning pointer's stored destructor.
     pub(crate) teardown_: DyadPtr,
@@ -212,11 +213,31 @@ fn type_cmp_run<const EQUAL: bool>(rt: &mut Runtime, node: DyadPtr) -> Result<i6
         let (lhs, rhs) = operands(node);
         let l = rt.run(lhs)? as usize as DyadPtr;
         let r = rt.run(rhs)? as usize as DyadPtr;
-        Ok(i64::from(crate::dyad::read_the_same(rt.types(), l, r) == EQUAL))
+        Ok(i64::from(read_the_same_at_run(rt, l, r)? == EQUAL))
     }
 }
 
-/// [`crate::dyad::read_the_same`] for compiled code.
+/// [`crate::dyad::read_the_same`] where the program runs: a name laid out in a frame is read where
+/// the runtime finds its bytes.
+///
+/// # Errors
+/// `NoActivation` for a name of a call frame that is not the innermost call's.
+///
+/// # Safety
+/// As [`crate::dyad::read_the_same`].
+pub(crate) unsafe fn read_the_same_at_run(
+    rt: &Runtime,
+    l: DyadPtr,
+    r: DyadPtr,
+) -> Result<bool, RunError> {
+    crate::dyad::read_the_same(rt.types(), l, r, |p| {
+        rt.place_addr(p).map(<*mut u8>::cast_const).ok_or(RunError::NoActivation)
+    })
+}
+
+/// [`crate::dyad::read_the_same`] for compiled code: `l_at` and `r_at` are where the bytes of the
+/// names laid out in a frame that `l` and `r` are lie, as the compiled code found them, or null
+/// for a side whose node is known only where it runs, read where the runtime finds its bytes.
 ///
 /// # Safety
 /// Called only by compiled code, with its context and `l` and `r` as
@@ -225,10 +246,19 @@ pub(crate) unsafe extern "C" fn compiled_read_the_same(
     ctx: *mut crate::run::Context,
     l: DyadPtr,
     r: DyadPtr,
+    l_at: *const u8,
+    r_at: *const u8,
 ) -> i64 {
     // SAFETY: the caller's contract.
     crate::run::interpret_step(ctx, |rt| unsafe {
-        Ok(i64::from(crate::dyad::read_the_same(rt.types(), l, r)))
+        let found = [(super::gate::under(l), l_at), (super::gate::under(r), r_at)];
+        let same = crate::dyad::read_the_same(rt.types(), l, r, |p| {
+            match found.iter().find(|&&(node, at)| node == p && !at.is_null()) {
+                Some(&(_, at)) => Ok(at),
+                None => rt.place_addr(p).map(<*mut u8>::cast_const).ok_or(RunError::NoActivation),
+            }
+        })?;
+        Ok(i64::from(same))
     })
 }
 
@@ -410,6 +440,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> OpLeaves {
         declare_: std::ptr::null_mut(),
         compile_: std::ptr::null_mut(),
         contents_key_: std::ptr::null_mut(),
+        named_: std::ptr::null_mut(),
         alloc_: std::ptr::null_mut(),
         held_free_: std::ptr::null_mut(),
         instance_free_: std::ptr::null_mut(),
