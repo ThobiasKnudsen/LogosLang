@@ -1625,8 +1625,7 @@ impl<'a> Parser<'a> {
             return self.hold_type_body(None, own_name.binding);
         }
         let node = self.rt.store.alloc_leaf(id);
-        // A held build's own name is published where its declaration is written.
-        if own_name.is_none() || own_name.binding == self.held_name() {
+        if own_name.is_none() {
             return self.build_type_body(node, own_name);
         }
         // The body's lines name the type they are building (DESIGN ›An unknown spelling is
@@ -1912,16 +1911,7 @@ impl<'a> Parser<'a> {
 
     /// As [`Self::name_given`], over the right side up to `end` in the text read now.
     fn name_given_to(&mut self, formers: &[DyadPtr], end: usize) -> OwnName {
-        let (binding, at, written) = match self.cx.scopes.filling() {
-            Some((binding, at)) => {
-                (binding, at, (!self.cx.held.is_null()).then_some((self.cx.held, at)))
-            }
-            // A held build's text is its declaration's right side, from the former on.
-            None => (self.held_name(), 0, None),
-        };
-        if binding.is_null() {
-            return OwnName::NONE;
-        }
+        let Some((binding, at)) = self.cx.scopes.filling() else { return OwnName::NONE };
         let cursor = self.cx.pos;
         let mut named = Vec::new();
         let mut pos = at;
@@ -1944,17 +1934,8 @@ impl<'a> Parser<'a> {
         if !named.into_iter().skip_while(|&id| self.is_gate_word(id)).eq(formers.iter().copied()) {
             return OwnName::NONE;
         }
+        let written = (!self.cx.held.is_null()).then_some((self.cx.held, at));
         OwnName { binding, written }
-    }
-
-    /// The name the declaration of the held `type ( … )` being built gives it, null outside one
-    /// or where none does.
-    fn held_name(&self) -> DyadPtr {
-        if self.cx.held.is_null() {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: a held build's node is the held type node it builds.
-        unsafe { crate::identities::held_type::parts(self.cx.held).name }
     }
 
     /// The mint `type_mint` keeps for the type just built at `node`: `node` itself where no
