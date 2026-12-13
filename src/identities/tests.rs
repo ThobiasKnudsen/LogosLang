@@ -884,6 +884,64 @@ fn type_logos_is_handed_the_bracket_after_type_read_as_a_type_body() {
     }
 }
 
+/// A start file's `type` parse that stamps `tape[0].type = type` is handed a body whose `static`
+/// lines declare slots, and the type keeps each as the seed's own body keeps it: a rank and a side
+/// that decide how a program groups, a `parse` that builds the node, and a `free` that runs at a
+/// value's end, also in a compiled function; a slot not in its form is refused as there (›Every
+/// type declares its own slots as `static` fields; `type`'s parse checks the mandatory ones‹
+/// [[R219]]).
+#[test]
+fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
+    let file = type_written_by(
+        "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
+         parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+         if tape.is_constructed[1] (\n            \
+         if tape[1].type == scope ( tape[0].type = type )\n            \
+         else if tape[1].type == type ( tape[0] = dyad type tape[1] ),\n            \
+         if tape[1].type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
+         )\n    ),",
+    );
+    let sq = |rank: &str| {
+        format!(
+            "sqr := type ( a := pub i32, output_type := static type i32, run := static fn () -> \
+             output_type ( a * a ) ), sq := type ( parse_rank := static (+.parse_rank {rank} 1), \
+             parse := static fn (tape := parsing_tape) -> void! ( tape[0].type = sqr, tape[0].a = \
+             tape[1], tape.remove(1), tape.is_constructed[0] = true ) )"
+        )
+    };
+    let mn = |side: &str| {
+        format!(
+            "sub := type ( a := pub i32, b := pub i32, output_type := static type i32, run := \
+             static fn () -> output_type ( a - b ) ), mn := type ( parse_rank := static \
+             (+.parse_rank), associativity := static {side}, parse := static fn (tape := \
+             parsing_tape) -> void! ( tape[0].type = sub, tape[0].a = tape[-1], tape[0].b = \
+             tape[1], tape.is_constructed[0] = true, tape.remove(1), tape.remove(-1) ) )"
+        )
+    };
+    let idq = "idq := type ( parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = \
+               tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )";
+    let counted = "p := try alloc 1 of mut i32 0, r := type ( n := pub i32 ?, free := static pub \
+                   fn () -> void ( p@ = p@ + n ) )";
+    let programs = [
+        format!("{}, sq 2 + 1", sq("+")),
+        format!("{}, sq 2 + 1", sq("-")),
+        format!("{}, f := fn () -> i32 ( sq 2 + 1 ), f.compile(), f()", sq("-")),
+        format!("{}, 10 mn 2 mn 3", mn("left")),
+        format!("{}, 10 mn 2 mn 3", mn("right")),
+        format!("{}, f := fn () -> i32 ( 10 mn 2 mn 3 ), f.compile(), f()", mn("right")),
+        format!("{idq}, (idq f64) == f64"),
+        format!("{counted}, ( v := r (2) ), p@"),
+        format!("{counted}, f := fn () -> i32 ( v := r (4), 0 ), f.compile(), free (f()), p@"),
+        "t := type ( run := static pub 5 ), 0".into(),
+    ];
+    let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
+    let gives = after_start_file(file, &programs).unwrap();
+    let built = [Ok(5), Ok(9), Ok(9), Ok(5), Ok(11), Ok(11), Ok(1), Ok(2), Ok(4)];
+    assert_eq!(gives[..9], built, "{gives:?}");
+    let refused = gives[9].as_ref().unwrap_err();
+    assert!(refused.contains("the slot `run` is declared `run := static fn () ->"), "{refused}");
+}
+
 /// A file a test reads after the start is a file section as one the start reads is, so the `parse`
 /// its `type` body declares reads the names the file declares beside it, a category, a function
 /// and a value, when a program's `type …` runs it (›Importing is dropping the text there, wrapped
