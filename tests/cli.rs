@@ -7393,6 +7393,34 @@ fn a_declared_hashmap_is_empty_and_readable_at_once() {
     assert!(!stderr.contains("<repl>:1:"), "no line is refused at parse: {stderr}");
 }
 
+/// ›A declared hashmap is the empty map: `m := hashmap K -> V`‹ [[R17]]: `hashmap K -> V` with
+/// nothing after it is the map type, so a name, a field and a parameter of it are empty places of
+/// the map type, on both tiers.
+#[test]
+fn a_map_type_alone_declares_a_name_a_field_and_a_parameter() {
+    let named = "f := fn () -> void ( m := hashmap i32 -> i32, print «ok» ), ";
+    let param = "f := fn (m := hashmap i32 -> i32) -> void ( print «ok» ), ";
+    let given = "m := hashmap i32 -> i32, f(m)";
+    assert_runs(&[
+        ("m := hashmap i32 -> i32, m[1] = 5, print «{m[1]} {m == ?}»".into(), "5 false\n"),
+        ("pt := type ( a := u8, m := hashmap i32 -> i32 ), print «{pt.size_bytes}»".into(), "16\n"),
+        (format!("{named}f()"), "ok\n"),
+        (format!("{named}f.compile(), f()"), "ok\n"),
+        (
+            "f := fn () -> i32 ( m := hashmap i32 -> i32, m[1] = 5, m[1] ), print «{f()}»".into(),
+            "5\n",
+        ),
+        (format!("{param}{given}"), "ok\n"),
+        (format!("{param}f.compile(), {given}"), "ok\n"),
+        (
+            "f := fn (m := hashmap i32 -> i32) -> i32 ( m[1] ), m := hashmap i32 -> i32, m[1] = 7, \
+             print «{f(m)}»"
+                .into(),
+            "7\n",
+        ),
+    ]);
+}
+
 #[test]
 fn a_hashmap_holds_maps_as_copies_of_their_own() {
     let (echoes, stderr) = repl(
