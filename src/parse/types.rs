@@ -1714,8 +1714,9 @@ impl<'a> Parser<'a> {
         let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
             .map_err(ParseError::Run)?
             .ok_or_else(|| self.fail_at(opened_at, ParseError::LayoutTooFar))?;
+        let written = self.written_at(opened_at - 1);
         // SAFETY: `def` was just closed over these fields and their names.
-        let (contents, keys) = unsafe { self.type_contents(&def, &fields, &bindings, opened_at) };
+        let (contents, keys) = unsafe { self.type_contents(&def, &fields, &bindings, written) };
         #[cfg(test)]
         {
             self.cx.built_contents = contents.clone();
@@ -1991,8 +1992,13 @@ impl<'a> Parser<'a> {
         if !names_formers {
             return OwnName::NONE;
         }
-        let written = (!self.cx.held.is_null()).then_some((self.cx.held, at));
-        OwnName { binding, written }
+        OwnName { binding, written: self.written_at(at) }
+    }
+
+    /// The place the byte `at` of the text read now is written: the held node the text is, one
+    /// for every build of it, and `at` in it; none for a text built where it is read.
+    pub(super) fn written_at(&self, at: usize) -> Option<(DyadPtr, usize)> {
+        (!self.cx.held.is_null()).then_some((self.cx.held, at))
     }
 
     /// The mint `type_mint` keeps for the type just built at `node`: `node` itself where no
@@ -2117,14 +2123,18 @@ impl<'a> Parser<'a> {
         def: &OpenType,
         fields: &[DyadPtr],
         bindings: &[DyadPtr],
-        opened_at: usize,
+        written: Option<(DyadPtr, usize)>,
     ) -> (Vec<KeyPart>, bool) {
         let Contents { mut key, shared, written_here, .. } = self.contents(def, fields, bindings);
         let mut keys = shared;
         if written_here {
-            keys &= !self.cx.held.is_null();
-            key.push(KeyPart::Node(self.cx.held));
-            key.push(KeyPart::Word(opened_at as u64));
+            match written {
+                Some((held, at)) => {
+                    key.push(KeyPart::Node(held));
+                    key.push(KeyPart::Word(at as u64));
+                }
+                None => keys = false,
+            }
         }
         (key, keys)
     }
@@ -2250,10 +2260,12 @@ impl<'a> Parser<'a> {
     /// [`Self::contents`] reads a body the seed builds, past its comments, each `static` line a
     /// member and every other line a field at the byte C lays it out at, so equal contents from
     /// one `at` reach one place. The seed's own `type ( … )` walks the same contents from its first
-    /// step, `type_mint.step(0, type)`. Contents that find no mint, among them a writable
-    /// `static`, a float and a body written in them, reach a place no other reach finds (›Every
-    /// type is minted by its contents through `type_mint`; the name that holds a `type ( … )`
-    /// gives it its identity‹ [[R383]]); stand-in for #668.
+    /// step, `type_mint.step(0, type)`, and both are keyed by [`Self::type_contents`], so a body
+    /// written in them is keyed by `written`, the place the bracket is written. Contents that find
+    /// no mint, among them a writable `static`, a float and a body written in them built where it
+    /// is read, reach a place no other reach finds (›Every type is minted by its contents through
+    /// `type_mints`; the place a `type ( … )` is written gives it its identity‹ [[R383]]);
+    /// stand-in for #668.
     ///
     /// # Errors
     /// `NotAScope` where `body` is neither a scope nor a declaration.
@@ -2264,6 +2276,7 @@ impl<'a> Parser<'a> {
         &mut self,
         at: u64,
         body: DyadPtr,
+        written: Option<(DyadPtr, usize)>,
     ) -> Result<u64, crate::run::RunError> {
         let types = self.types;
         let lines = if dyad::ty(body) == types.scope {
@@ -2310,12 +2323,12 @@ impl<'a> Parser<'a> {
                         crate::identities::hole::build(self.rt.store, types.unknown, t, default)
                     });
                 }
-                Some(self.contents(&def, &laid, &bindings))
+                Some(self.type_contents(&def, &laid, &bindings, written))
             }
             None => None,
         };
         let key = match contents {
-            Some(c) if declares && c.shared && !c.written_here => c.key,
+            Some((key, true)) if declares => key,
             _ => vec![KeyPart::Node(self.rt.store.alloc_leaf(types.type_))],
         };
         type_mint::walk(self.rt.store, types, at, &key)
