@@ -2084,14 +2084,112 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
     }
-    let unfit = "does not fit the node's type";
+    let past = "error.index_out_of_range: the index is at or past the array's size";
     for (src, message) in [
-        (format!("{t}, print «{{t.:start.rhs.:attributes[5]}}»"), unfit),
-        (format!("{held}, print «{{a[2]}}»"), unfit),
-        (format!("{held}, k := u64 0, print «{{a[k]}}»"), unfit),
+        (format!("{t}, print «{{t.:start.rhs.:attributes[5]}}»"), past),
+        (format!("{held}, print «{{a[2]}}»"), past),
         (format!("{held}, print «{{a[0].byte}}»"), "no field `byte`"),
     ] {
         let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+}
+
+/// `[k]` with an index known only at run reads an array of nodes where it stands, by the bounds
+/// rule a literal index folds by (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]); a line
+/// that reads through the element waits for the run, so its function stays interpreted (›A type
+/// known only when the program runs still works; what needs it is parsed when its line runs‹
+/// [[R377]]). A scope's `.dyads[k]` gives the path's facts at parse, so a run index stays refused
+/// there (›A constructed node's scope, start and end are facts of the path it was reached by‹
+/// [[R320]]).
+#[test]
+fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
+    let t = "t := type offset 4 i32, a := t:attributes";
+    let block = "b := ( k := i32 1, k + 2 ), d := b.:start.rhs.dyads";
+    let by_k = "f := fn (k := u64) -> u64 ( t := type offset 4 i32, t:attributes[k].byte )";
+    let gives = "f := fn (k := u64) -> @dyad ( a[k] )";
+    let lines =
+        "f := fn (j := u64) -> void ( print «{d[j].:start == d[1].:start} {d[j].lhs.:name}» )";
+    for (src, printed) in [
+        (
+            format!("{t}, b := mut u64 0, for k in 0..a.size ( b = a[k].byte ), print «{{b}}»"),
+            "4\n",
+        ),
+        (
+            format!(
+                "{t}, k := u64 0, print «{{a[k].byte}} {{t:attributes[k].byte}} {{a[k] == a[0]}}»"
+            ),
+            "4 4 true\n",
+        ),
+        (format!("{t}, k := i32 0, print «{{a[k].byte}}»"), "4\n"),
+        (
+            format!(
+                "{block}, j := u64 1, print «{{d[j].lhs.:name}} {{d[j] == d[1]}} {{d[j].:start}} \
+                 {{d[j].:type == d[1].:type}} {{d[j].:scope == d[1].:scope}}»"
+            ),
+            "k true 0 true true\n",
+        ),
+        (format!("{block}, j := u64 0, print «{{d[j].:type == d[1].:type}}»"), "false\n"),
+        (format!("{block}, {lines}, f(1)"), "true k\n"),
+        (format!("{by_k}, print «{{f(0)}}»"), "4\n"),
+        (format!("{t}, {gives}, print «{{f(0) == a[0]}}»"), "true\n"),
+        (format!("{t}, {gives}, f.compile(), print «{{f(0) == a[0]}}»"), "true\n"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    let past = "run error: error.index_out_of_range: the index is at or past the array's size";
+    let negative = "run error: error.index_out_of_range: the index is negative or at or past the \
+                    array's size";
+    let interpreted = "compile() failed: a line of this function is parsed only when it runs, \
+                       since a type it needs is known only then, and compiled code cannot parse: \
+                       the function stays interpreted";
+    let unfit = "this read does not fit the node's type";
+    for (src, message) in [
+        (format!("{t}, k := u64 1, print «{{a[k].byte}}»"), past),
+        (format!("{t}, k := i64 -1, print «{{a[k].byte}}»"), negative),
+        (format!("{t}, print «{{a[1].byte}}»"), past),
+        (format!("{t}, print «{{a[-1].byte}}»"), unfit),
+        (format!("{block}, print «{{d[7].:start}}»"), past),
+        (format!("{block}, j := u64 7, print «{{d[j].:start}}»"), past),
+        (format!("{block}, j := u64 1, print «{{b.:start.rhs.dyads[j].:start}}»"), unfit),
+        (format!("{block}, {lines}, f(7)"), past),
+        (format!("{block}, {lines}, f.compile(), f(1)"), interpreted),
+        (format!("{by_k}, print «{{f(1)}}»"), past),
+        (format!("{by_k}, f.compile(), print «{{f(0)}}»"), interpreted),
+        (format!("{t}, {gives}, print «{{f(1)}}»"), past),
+        (format!("{t}, {gives}, f.compile(), print «{{f(1)}}»"), past),
+        (
+            format!("{t}, f := fn (k := i64) -> @dyad ( a[k] ), f.compile(), print «{{f(-1)}}»"),
+            negative,
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+}
+
+/// Two loops that read an attribute at an index known only at run, where each stops past that read:
+/// the first where bare `offset` is read as a value, the second where a parse's `f.rhs:attributes`
+/// finds nothing yet.
+#[test]
+fn a_loop_reading_attributes_by_its_index_stops_past_the_read() {
+    for (src, message) in [
+        (
+            "t := type offset 4 pub i32, a := t:attributes, b := mut u64 0, for k in 0..a.size ( \
+             if (a[k]:type == offset) ( b = a[k].byte ) ), print «{b}»",
+            "held line:1:14: error: `offset` takes the byte, then the value it marks",
+        ),
+        (
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
+             right, parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad \
+             tape[1].dyads[0], b := mut u64 0, for j in 0..f.rhs:attributes.size ( b = \
+             f.rhs:attributes[j].byte ), print «{b}», tape.is_constructed[0] = true, \
+             tape.remove(1) ) ), x := mk ( a := offset 4 pub i32 ), print «ok»",
+            "held line:1:19: error: the word `attributes` finds nothing on this value",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(src);
         assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
     }
 }

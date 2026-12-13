@@ -877,10 +877,11 @@ impl<'a> Parser<'a> {
     /// at that type each time the line runs (`dyad_place::read_through`, which every landing in a
     /// typed place reads it by too). A `dyad` name, and an entry of a `{ … }` a field path
     /// reaches, is read for the node it holds once what stands before it has run
-    /// ([`Self::held_now`]). Any other node whose node's type is known only at run, a call or a
-    /// bracket, runs now, where the pass has reached its line (the top level, or a body's line
-    /// parsed when it runs), after what stands before it ([`Self::run_before`]), and its cell
-    /// stands for the node it gave, as a `dyad` name read there does. In a body, the read of
+    /// ([`Self::held_now`]). Any other node whose node is known only at run, a call, a bracket or
+    /// an element read whose index is, runs now, where the pass has reached its line (the top
+    /// level, or a body's line parsed when it runs), after what stands before it
+    /// ([`Self::run_before`]), and its cell stands for the node it gave, as a `dyad` name read
+    /// there does. In a body, the read of
     /// either waits for the run ([`Self::known_at_run`]), and a `while` condition holding a call
     /// waits as a whole (`hold_condition`).
     pub(crate) fn read_through_value(
@@ -889,12 +890,14 @@ impl<'a> Parser<'a> {
         k: isize,
         operand: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::{dyad_place, read};
+        use crate::identities::{array, dyad_place, read};
         let types = self.types;
         let at = tape.at(k).map_or(self.cx.pos, |c| c.start);
         // SAFETY: `operand` is a reduced dyad from the store.
         unsafe {
-            if read::output_type(types, operand) != types.dyad_ {
+            // An element read gives the address of a node only its run knows: stand-in for #970.
+            let element = array::is_element_read(types, operand);
+            if read::output_type(types, operand) != types.dyad_ && !element {
                 return Ok(operand);
             }
             let unknown = std::ptr::null_mut();
