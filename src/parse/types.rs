@@ -1707,7 +1707,6 @@ impl<'a> Parser<'a> {
             return Ok(*kept);
         }
         self.expect_close()?;
-        self.cx.built_statics.clone_from(&def.statics);
         // SAFETY: the fields were just built, their bindings minted for them.
         let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
             .map_err(ParseError::Run)?
@@ -1803,9 +1802,11 @@ impl<'a> Parser<'a> {
     /// `def.self_type` built from the body read into `def`: its record, with `fields` laid out to
     /// `extent` in each value and named by `bindings` in `field_scope`, its `static` members read
     /// in `def.scope`, and `type`'s derived constructor at a call's rank; then what each slot line
-    /// filled, and the rank its `lex_rank` line gives the name it is declared as.
+    /// filled, and the rank its `lex_rank` line gives the name it is declared as. Its `static`
+    /// members are the ones [`Self::built_statics`] gives from then on.
     ///
     /// # Errors
+    /// `SlotForm` or `RunArrow` for a slot line not in its slot's form; `LexRankNeedsName`;
     /// `FieldsNeedFree` for a field that owns what it holds where no `free` line frees it.
     fn close_type(
         &mut self,
@@ -1816,6 +1817,7 @@ impl<'a> Parser<'a> {
         extent: crate::identities::meta::Extent,
     ) -> Result<DyadPtr, ParseError> {
         use crate::identities::{array, meta};
+        self.cx.built_statics.clone_from(&def.statics);
         let fields = array::build(self.rt.store, self.types.array_, fields);
         let bindings = array::build(self.rt.store, self.types.array_, bindings);
         let layout = meta::record_layout(
@@ -2291,8 +2293,9 @@ impl<'a> Parser<'a> {
     /// calls; stand-in for #602.
     ///
     /// # Errors
-    /// `SlotInHandedBody` for a line that declares a slot, which only a body the seed reads itself
-    /// builds; `FieldsNeedFree` for a field that owns what it holds, which only a `free` frees.
+    /// As [`Self::handed_type`] for a bracket right after `type`. For a block: `SlotInBlock` for a
+    /// line that declares a slot, which only a bracket right after `type` builds;
+    /// `FieldsNeedFree` for a field that owns what it holds, which only a `free` frees.
     ///
     /// # Safety
     /// `body` must be a scope from the store.
@@ -2311,7 +2314,7 @@ impl<'a> Parser<'a> {
             let binding = declare::binding_of(line);
             let spelled = Binding::spelling(binding);
             if let Some(kind) = SlotKind::named(&spelled) {
-                return Err(ParseError::SlotInHandedBody(kind));
+                return Err(ParseError::SlotInBlock(kind));
             }
             if gate::name_has(types, binding, types.static_) {
                 statics.push((spelled, binding));
@@ -2374,22 +2377,14 @@ impl<'a> Parser<'a> {
         Ok(ty)
     }
 
-    /// The type `type`'s own body `read` gives, closed as the seed's own body closes once its
-    /// fields are laid out as it lays them out: a byte a parse wrote into a field's line is not
-    /// read; stand-in for #602.
+    /// The type `type`'s own body `read` gives, its slots among its `static` members, closed as
+    /// the seed's own body closes once its fields are laid out as it lays them out: a byte a
+    /// parse wrote into a field's line is not read; stand-in for #602.
     ///
     /// # Errors
-    /// As [`Self::body_type`].
+    /// As [`Self::close_type`], and `LayoutTooFar`.
     fn handed_type(&mut self, read: ReadBody) -> Result<DyadPtr, ParseError> {
         let ReadBody { def, fields, bindings, field_scope, named } = read;
-        // SAFETY: a slot line's binding is a binding dyad of the body.
-        let slot = def
-            .slot_lines
-            .iter()
-            .find_map(|line| SlotKind::named(&unsafe { Binding::spelling(line.binding) }));
-        if let Some(kind) = slot {
-            return Err(ParseError::SlotInHandedBody(kind));
-        }
         // SAFETY: the fields were built as the body was read, their bindings minted for them.
         let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
             .map_err(ParseError::Run)?
