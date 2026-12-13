@@ -899,7 +899,7 @@ mod tests {
         fn chain(head: &str, n: usize) -> String {
             let aliases: Vec<String> = (2..=n).map(|k| format!("m{k} := m{}", k - 1)).collect();
             format!(
-                "x := mut i32 2, b := x + 3, n := {head}b:start.rhs, m1 := n, {}, m{n} + 1",
+                "x := mut i32 2, b := x + 3, n := {head}b.:start.rhs, m1 := n, {}, m{n} + 1",
                 aliases.join(", ")
             )
         }

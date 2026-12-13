@@ -37,7 +37,8 @@ pub enum Left {
     Value,
     /// A value, then whitespace before the token.
     SpacedValue,
-    /// A `.` that reads a member: the token is the member's name, which holds no `.` itself.
+    /// A `.` that reads a member or a `:` that finds with a word: the token is the name, which
+    /// holds no `.` itself.
     Member,
 }
 

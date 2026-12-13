@@ -308,7 +308,7 @@ pub fn parse_message(e: &ParseError) -> String {
             format!("`{name}` is not `mut`: a name is written after its declaration only when declared `{name} := mut …`")
         }
         ParseError::LexOutsideScope(name) => format!(
-            "`{name}:lex_rank` is written only from the scope that declares `{name}` or a scope inside it"
+            "`{name}.:lex_rank` is written only from the scope that declares `{name}` or a scope inside it"
         ),
         ParseError::ImportTakesFile => {
             "`import` reads the file it is given: write `import file «path»`".into()
@@ -402,7 +402,7 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::NoNodeYet => {
             "this name has no node yet: its bytes lie in its frame and its type on its binding, \
-             so read `x:dyad.type` or `x:dyad.value`"
+             so read `x.:dyad.type` or `x.:dyad.value`"
                 .into()
         }
         ParseError::UnsettledInclusion => {
@@ -592,7 +592,28 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::NoSuchField(name) => {
             format!("no field `{name}` is declared above in the type body")
         }
+        ParseError::WordAsField(name) => format!(
+            "no field `{name}` is declared above in the type body: `{name}` is a word the finder \
+             `:` finds with, `tape[0]:{name}`"
+        ),
         ParseError::NotAField(name) => format!("this value's type has no field `{name}`"),
+        ParseError::NumberIsNoWord(number) => format!(
+            "`:{number}` finds nothing: `{number}` is a number, and a number is no word; `:` finds \
+             only with the built-in words `type`, `gives`, `attributes` and `value` yet"
+        ),
+        ParseError::BindingReaderNotBuilt => {
+            "`::`, the binding reader, is not built yet: `x::type` reads as `:` with the word `:`"
+                .into()
+        }
+        ParseError::NotAWord(name) => {
+            format!(
+                "`:{name}` finds nothing: `:` finds only with the built-in words `type`, `gives`, \
+                 `attributes` and `value` yet"
+            )
+        }
+        ParseError::NothingFound(word) => format!("the word `{word}` finds nothing on this value"),
+        ParseError::ValueNotBuilt => "the word `value` is not built yet: it finds nothing on any value"
+            .into(),
         ParseError::BareFieldInParse(name) => format!(
             "a parse writes and reads a field of its node through its cell, `tape[0].{name}`, never bare"
         ),
@@ -634,7 +655,7 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::LexRankNeedsName => {
             "lex_rank is the name's: write it in a declaration, `x := type (lex_rank = …)`, \
-             or on the name, `x:lex_rank = …`"
+             or on the name, `x.:lex_rank = …`"
                 .into()
         }
         ParseError::ConstructorFailed(msg) => {

@@ -3,7 +3,7 @@
 
 //! `⊆`: inclusion between types, `A ⊆ B` true when every value of `A` is a value of `B`
 //! (DESIGN ›Inclusion between types is `⊆`‹). Two types known at parse fold to a `bool`; a type
-//! read at run, such as `tape[1].type`, builds `[lhs, rhs, op]`, run interpreted.
+//! read at run, such as `tape[1]:type`, builds `[lhs, rhs, op]`, run interpreted.
 
 use super::callable::{self, Callables};
 use super::numtype::is_pointer_type;
