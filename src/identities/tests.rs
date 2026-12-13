@@ -1201,6 +1201,20 @@ fn type_logos_holds_a_field_lines_binding_whatever_its_kind() {
     assert_eq!(after_start_file(type_logos(), &[member]), Ok(vec![Ok(7)]));
 }
 
+/// type.logos writes each field's byte into the field's line whatever the field's type holds, a
+/// map as an `i32`: the line's side takes the node written into it, never a copy of it (›A field
+/// is filled at run, per evaluation; its type decides how the operand is used‹ [[R193]], ›Reading
+/// a path runs nothing‹ [[R273]]).
+#[test]
+fn type_logos_writes_a_map_field_s_byte_into_its_line() {
+    let programs = [
+        "k := type ( a := u8, m := hashmap i32 -> i32 ? ), k.size_bytes",
+        "k := type ( a := pub u8, m := pub hashmap i32 -> i32 ? ), k.align_bytes",
+        "k := type ( a := pub i32 ? ), k.size_bytes",
+    ];
+    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(16), Ok(8), Ok(4)]));
+}
+
 /// Through type.logos, two bodies with equal contents are one mint whatever gates their fields
 /// carry, as the seed's own `type` gives them; a writable static keeps two bodies apart (›Every
 /// type is minted by its contents through `type_mints`; the name that holds a `type ( … )` gives
