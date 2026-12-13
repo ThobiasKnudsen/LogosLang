@@ -2422,7 +2422,7 @@ fn a_type_a_parse_stamps_holds_only_the_static_lines_as_its_members() {
             (format!("{set}, f := fn () -> i32 ( t.a = 5, 0 ), f.compile(), f()"), place("a")),
             (format!("{valued}, print «{{t.k}}»"), place("k")),
             (format!("{valued}, f := fn () -> i32 ( t.k ), f.compile(), f()"), place("k")),
-            (format!("{method}, v := t (1), print «{{v.f()}}»"), "`f` is not in scope".into()),
+            (format!("{method}, v := t (1), print «{{v.f()}}»"), "unknown name `f`".into()),
             (format!("{method}, print «{{t.f()}}»"), "this read does not fit".into()),
         ] {
             let (code, _, stderr) = run_line(&src);
