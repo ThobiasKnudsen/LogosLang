@@ -225,6 +225,7 @@ fn write_into(
     // SAFETY: `target` and `value` are reduced dyads from the store.
     let value = unsafe {
         let holds_node = into_cell
+            // stand-in for #947
             || super::this::is_field_read(types, target)
                 && super::this::is_line_side(types, target);
         let copies = || match super::read::value_type(types, value) {

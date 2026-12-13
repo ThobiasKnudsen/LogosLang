@@ -186,7 +186,7 @@ impl<'a> Parser<'a> {
             tape.iter().map(|(_, c)| *c).filter(|c| !self.is_comment_cell(c)).collect();
         let Some(last) = cells.last() else { return false };
         // A member is its spelling, never the identity it spells: `x:type` ends a value;
-        // stand-in for #236.
+        // stand-in for #500.
         let member = cells.len() > 1 && self.is_unbuilt_tight_read(&cells[cells.len() - 2]);
         if member || self.ends_value(last) {
             return true;
@@ -242,7 +242,7 @@ impl<'a> Parser<'a> {
 
     /// An infix ranked among the comparisons: its operands may be any value, types included, and
     /// a type standing right of it is a whole operand, where right of `+` it must still read its
-    /// bracket. The rank is a stand-in for #137: whether the result is `bool` is known only once
+    /// bracket. The rank is a stand-in for #500: whether the result is `bool` is known only once
     /// built.
     fn compares(&self, id: DyadPtr) -> bool {
         use crate::identities::meta::prec;
@@ -383,7 +383,7 @@ impl<'a> Parser<'a> {
         let Some(held) = self.held_value(place)? else { return Ok(None) };
         self.cx.each_pass_read |= self.cx.each_pass;
         // A binding read gives its name's value, so the binding the place holds stands as the node
-        // it is.
+        // it is: stand-in for #882.
         // SAFETY: `held` is a live node from the store.
         if unsafe { crate::dyad::ty(held) } == self.types.binding_ {
             let types = self.types;
