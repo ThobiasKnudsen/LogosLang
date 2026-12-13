@@ -421,7 +421,7 @@ impl<'a> Walk<'a> {
         let numbers: &[usize] =
             if t == types.scope || t == types.square_brackets { &scope::NUMBERS } else { &[] };
         let handles: &[(usize, Held)] = if t == types.held_type.held_type {
-            &[(held_type::CELLS, Held::Tape), (held_type::NAME, Held::Node)]
+            &[(held_type::CELLS, Held::Line), (held_type::NAME, Held::Node)]
         } else if t == types.run_body.run_body {
             &[(run_body::CELLS, Held::Tape)]
         } else if t == types.waiting.line {

@@ -923,28 +923,35 @@ fn type_logos() -> carried::File {
     carried::File { path: "identities/type.logos", source: source.leak() }
 }
 
-/// What each of `programs` gives, run in turn on one core, each in a scope of its own under the
-/// root, so a name one program declares is gone for the next, once `file` is read as a file the
-/// start reads, after the start; the report of the file's first error where it does not read.
+/// What each of `programs` gives, each on a core of its own that has read `file` as a file the
+/// start reads, after the start, and run in the one pass, as the command line runs it, so a
+/// `type ( … )` built when its body runs reaches the parser; the report of the file's first error
+/// where it does not read.
 fn after_start_file(
     file: carried::File,
     programs: &[&'static str],
 ) -> Result<Vec<Result<i64, String>>, String> {
     let programs = programs.to_vec();
     on_work_stack(move || {
-        let (mut store, mut trie, mut core) = new_core();
-        carried::read_after_start(&mut store, &mut trie, &mut core, &file)?;
-        let gives = programs.iter().map(|src| {
+        let message = |e: ParseError| match e {
+            ParseError::Run(e) => crate::report::run_message(&e),
+            e => crate::report::parse_message(&e),
+        };
+        let mut gives = Vec::new();
+        for src in programs {
+            let (mut store, mut trie, mut core) = new_core();
+            carried::read_after_start(&mut store, &mut trie, &mut core, &file)?;
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
             let mut p =
                 Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
-            let root = p.parse_sequence().map_err(|e| crate::report::parse_message(&e))?;
-            let mut rt = p.into_runtime();
-            // SAFETY: `root` is the sequence just parsed.
-            unsafe { rt.run(root) }.map_err(|e| crate::report::run_message(&e))
-        });
-        Ok(gives.collect())
+            let given = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
+            let given = given.and_then(|given| p.end_tail().map(|()| given)).map_err(message);
+            gives.push(
+                given.and_then(|g| g.map(|(_, bits)| bits).ok_or(format!("{src}: no value"))),
+            );
+        }
+        Ok(gives)
     })
 }
 
