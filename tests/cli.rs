@@ -5040,6 +5040,12 @@ fn a_binding_carries_its_spelling() {
           x := 1\nf := fn () -> void ( x sp )\n5\n",
     );
     assert_eq!(echoes, ["5"], "stderr: {stderr}");
+    // A name to the reader's right arrives built and still carries its spelling, a parameter too.
+    let (echoes, stderr) = repl(
+        "nm := type (parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1].:name, tape.is_constructed[0] = true, tape.remove(1) ))\n\
+         x := i32 5\nprint «{nm x}»\nf := fn (t := type) -> string ( nm t )\nprint «{f(i32)}»\n",
+    );
+    assert_eq!(echoes, ["x", "t"], "stderr: {stderr}");
 }
 
 #[test]
@@ -5693,13 +5699,14 @@ fn a_logos_constructor_at_discovery_lexes_the_tape_on_demand() {
         assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n5\n", "{src}");
     }
-    // A name arrives as lexed, a bracket as its scope cell, and what follows is left unlexed.
+    // A name arrives built, as the read of its binding, a bracket as its scope cell, and what
+    // follows is left unlexed.
     let src = "x := i32 4, r := type ( parse_rank := static pub fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( \
                print «{tape.is_constructed[1]} {tape[2]:type == scope} {tape[2].dyads.size}», \
                tape.remove(2), tape.remove(1), tape.remove(0) ) ), r x (1, 2), 7";
     let out = logos().args([src]).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "false true 2\n7\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "true true 2\n7\n");
     // A constructor the read lexed is not woken by it: it runs in its turn if the reader
     // leaves it, and `lex` still works after it.
     let s = "s := type ( parse_rank := static pub fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = i32 3, \

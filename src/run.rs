@@ -759,8 +759,8 @@ impl<'a> Runtime<'a> {
     }
 
     /// Lexes `tape` on to the cell `k` when it is the tape a running constructor was
-    /// handed, and builds a bracket held there; any other tape, and a read the tape already
-    /// holds built, is left as it stands.
+    /// handed, and has the parser build the cell where building it is lexing it; any other
+    /// tape, and a cell the tape already holds built, is left as it stands.
     ///
     /// # Safety
     /// `tape` must be a live `ParsingTape`.
@@ -769,7 +769,7 @@ impl<'a> Runtime<'a> {
         tape: *mut crate::parse::ParsingTape,
         k: isize,
     ) -> Result<(), RunError> {
-        let built = (*tape).at(k).is_some_and(|c| c.held.is_none());
+        let built = (*tape).at(k).is_some_and(|c| c.constructed);
         if k <= 0 || self.ctor_tape != Some(tape) || built {
             return Ok(());
         }

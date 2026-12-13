@@ -1088,8 +1088,9 @@ fn run_slot_name(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
         let c = read_cell(rt, dyad::value(node) as *const DyadPtr)?;
-        let binding = c.binding(rt.types());
-        if binding.is_null() {
+        // A name the read built is the read of its binding, which its node still is.
+        let binding = c.node();
+        if binding.is_null() || dyad::ty(binding) != rt.types().binding_ {
             return Err(RunError::NoName);
         }
         let name = crate::binding::Binding::read(binding).name;
