@@ -171,7 +171,7 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
     if meta::is_record_type(logos) {
         return Shape::Instance {
             fields: instance::field_offsets(logos).collect(),
-            size: meta::record_size_of(logos) as usize,
+            size: meta::block_bytes_of(logos) as usize,
         };
     }
     if dyad::ty(logos) == types.fn_type {

@@ -1889,19 +1889,21 @@ impl<'a> Parser<'a> {
         if !instances_free.is_null() {
             // SAFETY: `node` was just built with a record layout; the free is the `free` line's fn.
             unsafe { meta::install_instances_free(node, instances_free) };
-            return Ok(node);
-        }
-        // SAFETY: `node` was just given its record layout; each field's binding is a binding dyad.
-        let unfreed: Vec<String> = unsafe {
-            crate::identities::copy::owning_fields(self.types, node)
-                .map(|b| Binding::spelling(b))
-                .collect()
-        };
-        if unfreed.is_empty() {
-            Ok(node)
         } else {
-            Err(ParseError::FieldsNeedFree(unfreed))
+            // SAFETY: `node` was just given its record layout; each field's binding is a binding
+            // dyad.
+            let unfreed: Vec<String> = unsafe {
+                crate::identities::copy::owning_fields(self.types, node)
+                    .map(|b| Binding::spelling(b))
+                    .collect()
+            };
+            if !unfreed.is_empty() {
+                return Err(ParseError::FieldsNeedFree(unfreed));
+            }
         }
+        // SAFETY: `node`'s slots are installed, and no value of it is laid out yet.
+        unsafe { crate::identities::read::keep_place_extent(self.types, node) };
+        Ok(node)
     }
 
     /// `(`'s constructor where the bracket stands right after `type`: its lines read as `type`'s

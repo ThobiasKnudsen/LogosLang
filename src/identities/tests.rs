@@ -1270,7 +1270,10 @@ fn type_logos_finds_append_on_the_lists_of_the_type_it_stamps() {
 /// are `lhs` and `rhs`‹ [[R274]]): a `static` field goes to `static_fields`, as the seed's own
 /// layout of the type confirms, a `mut` one among them makes the type unshared, and an `offset`
 /// one reaches the line that refuses it, whose raise the type gives; a field whose default is
-/// marked stays a field. A branch nothing else shows is routed to a size the layout refuses.
+/// marked stays a field. A body whose fields take bytes and that fills `free` or a Logos `parse`,
+/// and no `run`, gets the 8 bytes of the node's address, and one whose fields take none keeps 0
+/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]). A branch
+/// nothing else shows is routed to a size the layout refuses.
 #[test]
 fn type_logos_reads_the_attributes_a_field_line_carries() {
     let fixed = "pt := type ( s := static pub i32 7, a := pub i32 ), pt.size_bytes";
@@ -1286,6 +1289,24 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     };
     let got = after_start_file(type_logos_with(&[]), &[fixed, written, plain, defaulted]);
     assert_eq!(got, Ok(vec![Ok(4), Ok(4), Ok(8), Ok(7)]));
+    let freed = "r := type ( n := pub mut i32, free := static pub fn () -> void ( ) ),";
+    let parsed = "q := type ( n := pub mut i32, parse := static fn (tape := parsing_tape) -> \
+                  void! ( tape.is_constructed[0] = true ) ),";
+    let behind = [
+        format!("{freed} r.size_bytes"),
+        format!(
+            "{freed} h := type ( b := pub mut r, free := static pub fn () -> void ( .free b ) ), \
+             h.size_bytes"
+        ),
+        format!("{parsed} q.size_bytes"),
+        format!("{parsed} h := type ( a := pub u8, b := pub mut q ), h.size_bytes"),
+        "z := type ( parse := static fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] \
+         = true ) ), z.size_bytes"
+            .to_string(),
+    ]
+    .map(|s| &*s.leak());
+    let got = after_start_file(type_logos_with(&[]), &behind);
+    assert_eq!(got, Ok(vec![Ok(8), Ok(8), Ok(8), Ok(16), Ok(0)]));
     let unshared = ("if f.rhs is mut ( shared = false )", "if f.rhs is mut ( end = 96 )");
     let got = after_start_file(type_logos_with(&[unshared]), &[fixed, written]);
     assert_eq!(got, Ok(vec![Ok(4), refused(96, 4)]));
