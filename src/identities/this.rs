@@ -411,7 +411,7 @@ pub(crate) enum FieldPath {
 }
 
 /// What `node` reads a field of, with the field's binding, null for a read built at run: a field
-/// read or a record's `field` place; `None` for any other node, a binding's own field (`x:f`)
+/// read or a record's `field` place; `None` for any other node, a binding's own field (`x.:f`)
 /// included.
 ///
 /// # Safety

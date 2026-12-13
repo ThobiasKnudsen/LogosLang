@@ -23,7 +23,7 @@ use crate::run::{RunError, Runtime};
 use crate::store::Store;
 
 /// `=`, whose run natives are the per-width store leaves ([`crate::identities::ops`]), and the
-/// node `=` builds over `x:lex_rank`, `[lhs, rhs, op]`, run by [`run_rank_write`].
+/// node `=` builds over `x.:lex_rank`, `[lhs, rhs, op]`, run by [`run_rank_write`].
 pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
     let record = meta::operand_record(
         cx,
@@ -415,11 +415,11 @@ pub(super) fn build_store(
     unsafe { mint::node(store, types, op, &[place_type], &[written, rhs]) }
 }
 
-/// `x:lex_rank = rhs`, `rhs` landed in the rank's type: a node whose run sets the rank on `x`
+/// `x.:lex_rank = rhs`, `rhs` landed in the rank's type: a node whose run sets the rank on `x`
 /// as every rank is set ([`Binding::set_lex_rank`]), which tells the reader which spelling moved.
 ///
 /// # Safety
-/// `lhs` must be an `x:lex_rank` read and `rhs` a reduced dyad, both from the store.
+/// `lhs` must be an `x.:lex_rank` read and `rhs` a reduced dyad, both from the store.
 ///
 /// [`Binding::set_lex_rank`]: crate::binding::Binding::set_lex_rank
 unsafe fn build_rank_write(
@@ -445,7 +445,7 @@ pub(super) fn run_rank_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, Run
     }
 }
 
-/// Sets the rank `rank`, an `f64`'s bits, on the name the `x:lex_rank` read `lhs` reads.
+/// Sets the rank `rank`, an `f64`'s bits, on the name the `x.:lex_rank` read `lhs` reads.
 ///
 /// # Safety
 /// `lhs` must be the left side of a node [`build_rank_write`] built.

@@ -49,7 +49,7 @@ pub enum RunError {
     MissingKey,
     /// `m[k]` or `m[k] = v` where `m` holds `?`, no map.
     UnknownMap,
-    /// `t[k]:name` on a cell holding no named binding.
+    /// `t[k].:name` on a cell holding no named binding.
     NoName,
     /// A tape cell checked to hold a type holds something else by the time it is read.
     CellNotAType,

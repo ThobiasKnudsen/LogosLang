@@ -687,7 +687,7 @@ fn the_tape_affordances_are_reachable_from_logos() {
         assert_eq!(crate::identities::string::text(v as DyadPtr), b"+");
         let (v, s) = go("t.spelling[0]", &mut store, &mut trie, types, s);
         assert_eq!(crate::identities::string::text(v as DyadPtr), b"a");
-        let (v, s) = go("t[1]:name", &mut store, &mut trie, types, s);
+        let (v, s) = go("t[1].:name", &mut store, &mut trie, types, s);
         assert_eq!(crate::identities::string::text(v as DyadPtr), b"+");
         let (_, s) = go("t.remove(1)", &mut store, &mut trie, types, s);
         assert_eq!((*tape).len(), 2);

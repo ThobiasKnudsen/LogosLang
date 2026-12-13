@@ -523,7 +523,7 @@ pub struct CallTail {
 }
 
 /// Whether `node` is a place, and which; `None` for a value nothing holds. A binding's own
-/// field, `x:f`, is read at elaboration and is no place.
+/// field, `x.:f`, is read at elaboration and is no place.
 ///
 /// # Safety
 /// `node` must be null or a reduced dyad from the store.
@@ -550,7 +550,7 @@ pub unsafe fn place_of(types: &Core, node: DyadPtr) -> Option<Place> {
     call_tail(types, node).map(Place::Call)
 }
 
-/// `x:lex_rank`: a binding's own field and so no place, yet the one a program sets after the
+/// `x.:lex_rank`: a binding's own field and so no place, yet the one a program sets after the
 /// declaration (DESIGN ›`lex_rank` belongs to the binding, not the type‹).
 ///
 /// # Safety
@@ -952,7 +952,7 @@ mod tests {
              e13 := kept(a),\n\
              e14 := 5,\n\
              e15 := a + 1,\n\
-             e16 := v:lex_rank,\n\
+             e16 := v.:lex_rank,\n\
              e17 := get(try alloc 1 of i32 3),\n\
              @i32 ?",
         );

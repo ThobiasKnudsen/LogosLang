@@ -71,7 +71,7 @@ impl<'a> Parser<'a> {
         use crate::identities::this;
         let node = target.value(self.types);
         // SAFETY: `target` holds a reduced dyad from the store and a null or `array` path; a
-        // fill's binding and an `x:f` read's are binding dyads.
+        // fill's binding and an `x.:f` read's are binding dyads.
         unsafe {
             if let Some(binding) = self.types.binding_read_of(node) {
                 if crate::identities::read::is_lex_rank_field(self.types, node) {
@@ -675,9 +675,9 @@ impl<'a> Parser<'a> {
     }
 
     /// `?`'s entry on a binding refuses every read of the value until it is
-    /// written: the target of `x = …` passes, and so does `x:…`, which reads
+    /// written: the target of `x = …` passes, and so does `x.:…`, which reads
     /// the binding (DESIGN ›Declarations are immutable by default‹). A name with an ended path
-    /// is dead as a whole: only `x.…` and `x:…` pass (DESIGN ›`move` and `free` take a field
+    /// is dead as a whole: only `x.…` and `x.:…` pass (DESIGN ›`move` and `free` take a field
     /// path too‹).
     pub(super) fn check_unwritten(&mut self, cell: &Cell) -> Result<(), ParseError> {
         self.check_read(cell.binding(self.types), cell.start)
@@ -694,20 +694,20 @@ impl<'a> Parser<'a> {
         // SAFETY: a non-null cell binding is a binding dyad from the store.
         if unsafe { Binding::has_ended_path(binding) }
             && !next_is(types.dot_)
-            && !next_is(types.colon_)
+            && !next_is(types.raw_read_)
         {
             self.cx.pos = at;
             // SAFETY: as above.
             let name = unsafe { Binding::spelling(binding) };
             return Err(ParseError::Resolve(ResolveError::Dead(name)));
         }
-        if !next_is(types.assign) && !next_is(types.declare_) && !next_is(types.colon_) {
+        if !next_is(types.assign) && !next_is(types.declare_) && !next_is(types.raw_read_) {
             self.note_fallible_read(binding, at);
         }
         // SAFETY: as above.
         if !unsafe { Binding::read(binding) }.unread
             || next_is(types.assign)
-            || next_is(types.colon_)
+            || next_is(types.raw_read_)
         {
             return Ok(());
         }
@@ -1319,7 +1319,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether `cell` is the `:=` written where it stands, pointing at the spelling's own binding,
-    /// as opposed to a name or a value that holds `:=`, `b:start.type` read off a declaration.
+    /// as opposed to a name or a value that holds `:=`, `b.:start.type` read off a declaration.
     pub(super) fn is_written_declare(&self, cell: &Cell) -> bool {
         cell.binding(self.types) == self.types.declare_binding
     }
@@ -1367,7 +1367,7 @@ impl<'a> Parser<'a> {
         let Some(tok) = tape.at(-1).copied() else {
             return Ok(Constructed::Decline);
         };
-        // Only the `:=` written here declares. A value that gives `:=`, `void == b:start.type`,
+        // Only the `:=` written here declares. A value that gives `:=`, `void == b.:start.type`,
         // wakes this parse where it stands and is declined, and a declined node stands as its
         // own value (›A constructor's outcome is read off its own node; no holding, no
         // re-invocation‹ [[R261]]).

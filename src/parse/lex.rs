@@ -507,8 +507,9 @@ impl<'a> Parser<'a> {
     /// to. A box, `type ?` or `dyad ?`, is read for the identity it holds, so the part of its own
     /// line before it runs first too (›The pass runs only as far as it must, in order, and never
     /// twice‹ [[R288]]). A `dyad` name keeps its binding: a reader of its value reads it through
-    /// ([`Self::as_operand`]), and `:` reads the binding (›`:` reads a name's binding, `.` reads a
-    /// thing's own fields‹ [[R283]]).
+    /// ([`Self::as_operand`]), and `.:` reads the binding, stand-in for #821 (›Four readers: `.` a
+    /// field the value's type declares, its marks seen through; `:` a fact a word finds; `::` one
+    /// field of a binding; `.:` one stored field, raw‹ [[R283]]).
     pub(super) fn read_where_lexed(
         &mut self,
         tape: &mut ParsingTape,

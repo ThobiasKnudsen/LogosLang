@@ -3756,7 +3756,7 @@ fn address_of_what_has_no_address_is_refused() {
         "( x := 5, &x )",
         "( x := 1 + 2, &(x) )",
         "( &(i32 ?) )",
-        "( x := i32 3, &x:name )",
+        "( x := i32 3, &x.:name )",
         "( m := hashmap i32 -> i32 ?, m[1] = 2, &(m[1]) )",
     ] {
         assert_eq!(parse_err(src), ParseError::BadAddressOf, "{src}");
@@ -3788,7 +3788,7 @@ fn address_of_a_value_nothing_names_holds_it_both_tiers() {
             assert_eq!(run_script(&format!("{f}, {compile}{args}")), expect, "{f} / {compile}");
         }
     }
-    assert_eq!(run_script("x := i32 3, p := &x:lex_rank, p@ == x:lex_rank"), 1);
+    assert_eq!(run_script("x := i32 3, p := &x.:lex_rank, p@ == x.:lex_rank"), 1);
 }
 
 #[test]
@@ -6926,7 +6926,7 @@ fn a_token_lexed_again_shorter_keeps_the_brackets_around_it() {
     let tokens = 2;
     let [shallow, deep] = [50, 400].map(|n| {
         let src = format!(
-            "lex «q+» := type, q := i32 1, w := ( q:lex_rank = 1, x := {}, x ), w",
+            "lex «q+» := type, q := i32 1, w := ( q.:lex_rank = 1, x := {}, x ), w",
             nest(n)
         );
         on_work_stack(move || {
@@ -7063,8 +7063,8 @@ fn a_rank_written_as_a_line_runs_keeps_the_pairs_it_cannot_cut() {
     let tokens = 2;
     let rows = [
         "",
-        "q := i32 2, q:lex_rank = 1, ",
-        "f := fn () -> i32 ( q := i32 2, q:lex_rank = 1, q ), f.compile(), y := f(), ",
+        "q := i32 2, q.:lex_rank = 1, ",
+        "f := fn () -> i32 ( q := i32 2, q.:lex_rank = 1, q ), f.compile(), y := f(), ",
     ];
     for above in rows {
         let [shallow, deep] = [50, 400].map(|n| {
@@ -7129,7 +7129,7 @@ fn a_written_rank_cuts_the_brackets_paired_before_it() {
     let ranked = "lex «q)» := type (lex_rank = -0.5), lex «p(» := type (lex_rank = -0.5)";
     let words = "q := i32 1, p := fn () -> i32 ( 2 )";
     let symbols = "lex «q)» := i32 7, lex «p(» := i32 5";
-    let (up, back) = ("q:lex_rank = 1, p:lex_rank = 1", "q:lex_rank = 0, p:lex_rank = 0");
+    let (up, back) = ("q.:lex_rank = 1, p.:lex_rank = 1", "q.:lex_rank = 0, p.:lex_rank = 0");
     let rows = [
         (format!("{ranked}, w := ( {words}, a := i32 ( q) + p( ), a ), w"), 3),
         (format!("{ranked}, f := fn () -> i32 ( {words}, ( q) + p( ) ), f()"), 3),
@@ -7287,7 +7287,7 @@ fn what_a_block_keeps_reads_the_same_off_a_copy_of_its_node() {
 fn a_spelling_declared_again_cuts_by_its_own_rank() {
     let symbols = "lex «%)» := i32 7, lex «$(» := i32 5";
     let words = "lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 )";
-    let up = "%:lex_rank = 1, $:lex_rank = 1";
+    let up = "%.:lex_rank = 1, $.:lex_rank = 1";
     let sum = "v := ( a := i32 ( %) + $( ), a ), v";
     let after = "y := i32 ( %) + $( ), w * 100 + y";
     let rows = [

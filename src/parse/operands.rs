@@ -415,14 +415,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether the next token is a tight read (`:` or `.`) that takes a
+    /// Whether the next token is a tight read (`.:` or `.`) that takes a
     /// right-side reader's own cell before the reader wakes (DESIGN ›Text is
     /// the quote‹): the reader sleeps, and the read finds it at the boundary.
     pub(super) fn tight_read_takes(&mut self, id: DyadPtr) -> bool {
         if self.precedence_of_cell(id) != crate::identities::meta::prec::READER {
             return false;
         }
-        matches!(self.peek_token(), Some((n, _)) if n == self.types.colon_ || n == self.types.dot_)
+        matches!(self.peek_token(), Some((n, _)) if n == self.types.raw_read_ || n == self.types.dot_)
     }
 
     /// What a constructor places when it "stands as its own value" (DESIGN
@@ -451,7 +451,7 @@ impl<'a> Parser<'a> {
         self.settled_type(d)
     }
 
-    /// [`Self::as_operand`] as `.` and `:` read their left: the node its expression stands for
+    /// [`Self::as_operand`] as `.` and `.:` read their left: the node its expression stands for
     /// ([`Cell::read_node`]), not the value it gives, so a block a parse left stays that block.
     pub(crate) fn read_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         if !cell.constructed {
@@ -742,7 +742,7 @@ impl<'a> Parser<'a> {
 
     /// The side `cell` as `== ?` takes it, where it is not read through: a `dyad` name stands as
     /// its place, and a node a path reached, or a name bound to one, as that node in a `dyad`
-    /// ([`Self::node_of_cell`]), as `x:dyad` gives it, so reading it runs nothing (›Reading a path
+    /// ([`Self::node_of_cell`]), as `x.:dyad` gives it, so reading it runs nothing (›Reading a path
     /// runs nothing‹ [[R273]]).
     fn as_it_stands(&mut self, cell: &Cell) -> Option<DyadPtr> {
         // SAFETY: a cell's binding is null or a dyad from the store, and so is what it names.

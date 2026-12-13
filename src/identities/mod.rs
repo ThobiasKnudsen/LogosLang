@@ -116,7 +116,7 @@ pub struct Core {
     pub direction: DyadPtr,
     pub void_: DyadPtr,
     pub assign: DyadPtr,
-    /// `[lhs, rhs, op]`: `=` over `x:lex_rank`, setting the rank on `x`.
+    /// `[lhs, rhs, op]`: `=` over `x.:lex_rank`, setting the rank on `x`.
     pub rank_write: DyadPtr,
     /// The scalar numeric conversion `T(value)`; it has no spelling of its own.
     pub convert: DyadPtr,
@@ -212,8 +212,8 @@ pub struct Core {
     /// The cell type.
     pub dyad_: DyadPtr,
     pub binding_: DyadPtr,
-    /// `:`, the binding read.
-    pub colon_: DyadPtr,
+    /// `.:`, the raw read.
+    pub raw_read_: DyadPtr,
     /// `?`, the one unknown.
     pub unknown: DyadPtr,
     /// The type of the node a fresh spelling lexes to, holding the spelling.
@@ -448,7 +448,7 @@ impl Core {
         op_leaves.import_ = import_leaf;
         let file = file::register(&mut cx);
         let dyad_ = dyad::register(&mut cx);
-        let colon_ = colon::register(&mut cx);
+        let raw_read_ = colon::register(&mut cx);
         let unknown = hole::register(&mut cx);
         cx.unknown = unknown;
         let sep_ = type_mod::register_syntax(&mut cx);
@@ -658,7 +658,7 @@ impl Core {
             file,
             dyad_,
             binding_,
-            colon_,
+            raw_read_,
             unknown,
             unknown_name,
             tape,
@@ -800,7 +800,7 @@ impl Core {
     }
 
     /// The field's binding when `p` is a `field` place over a binding's own record, the
-    /// `x:f` read; `None` for any other node.
+    /// `x.:f` read; `None` for any other node.
     ///
     /// # Safety
     /// As `frame_of`.
@@ -812,7 +812,7 @@ impl Core {
         (self.type_of(record) == self.binding_).then_some(field)
     }
 
-    /// `x`'s binding when `p` is an `x:f` read; `None` for any other node, a field read of a
+    /// `x`'s binding when `p` is an `x.:f` read; `None` for any other node, a field read of a
     /// value of type `binding` included.
     ///
     /// # Safety

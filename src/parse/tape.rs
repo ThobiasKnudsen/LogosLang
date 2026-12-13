@@ -9,10 +9,10 @@ use crate::dyad;
 use crate::start_graph::{Carry, In, Out};
 
 /// A node a path reached (›Reading a path runs nothing‹ [[R273]]), with the last scope item the
-/// path went through and that item's scope, which answer the node's `:start`, `:end` and `:scope`
-/// (›A constructed node answers `:` from the path it was reached by‹ [[R320]]); `item` and
-/// `scope` are null where the path went through no item, and every field is null where no path
-/// reached the node.
+/// path went through and that item's scope, which answer the node's `.:start`, `.:end` and
+/// `.:scope` (›A constructed node's scope, start and end are facts of the path it was reached by‹
+/// [[R320]]); `item` and `scope` are null where the path went through no item, and every field is
+/// null where no path reached the node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reached {
     pub node: DyadPtr,
@@ -253,7 +253,7 @@ impl Cell {
         unsafe { crate::identities::scope::value_of(types, self.dyad) }
     }
 
-    /// The node the cell's expression stands for, as `.` and `:` read it: a bracket written here
+    /// The node the cell's expression stands for, as `.` and `.:` read it: a bracket written here
     /// stands for what its value is read from, a path for the node it reached, any other cell for
     /// its node (›Reading a path runs nothing‹ [[R273]]).
     pub fn read_node(&self, types: &Core) -> DyadPtr {

@@ -3,7 +3,7 @@
 
 //! `parsing_tape` and the tape's affordances as identities: `t[k]` read and write,
 //! `t.is_constructed[k]`, `t.spelling[k]`, `t.insert`, `t.remove`, `t.recenter`, `t.construct`, and
-//! the cell reads `t[k]:name`, `t[k].type`, `t[k].gives`, a `t[k]` checked to hold a type as
+//! the cell reads `t[k].:name`, `t[k].type`, `t[k].gives`, a `t[k]` checked to hold a type as
 //! that type or checked against a number type as that number, and a scope or `[…]` cell's
 //! `t[k].dyads`, `t[k].dyads.size` and `t[k].dyads[i]`, whose line reads as a cell does. The
 //! type's one field, `cells`, is the seed's `ParsingTape` handle. The natives run interpreted;
@@ -56,7 +56,7 @@ pub struct TapeIds {
     /// as one line.
     pub construct: DyadPtr,
     pub construct_leaf: DyadPtr,
-    /// `t[k]:name`: the spelling of the binding the cell holds, a string node.
+    /// `t[k].:name`: the spelling of the binding the cell holds, a string node.
     pub slot_name: DyadPtr,
     pub slot_name_leaf: DyadPtr,
     /// `t[k].type`: the type of the dyad the cell names, read; `[tape, k, i]`, `i` null
@@ -467,7 +467,7 @@ pub(crate) unsafe fn build_cell_number(
     node(store, types.tape.cell_number, types.tape.cell_number_leaf, &[recv, k, i, ty], ty)
 }
 
-/// A read of the cell itself, plain or checked: what `=`, `:` and `.dyads` take.
+/// A read of the cell itself, plain or checked: what `=`, `.:` and `.dyads` take.
 ///
 /// # Safety
 /// `node` must be a valid dyad from the store.
