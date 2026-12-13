@@ -136,6 +136,13 @@ pub(super) struct ReadBody {
     named: bool,
 }
 
+/// What reading a type body gives: its lines, or the mint a held build's key found partway, the
+/// cursor past the body's close.
+enum BodyRead {
+    Lines(Box<ReadBody>),
+    Found(DyadPtr),
+}
+
 /// A slot's line of a type body: its member's binding, where its name stands, the value read for
 /// the slot (a `fn`, or the rank or side landed in its type; null where none was), and for `run`
 /// whether its arrow is `output_type`.
@@ -1620,12 +1627,8 @@ impl<'a> Parser<'a> {
     /// One body for one level (DESIGN ›A type body describes one level‹): its
     /// lines fill the type's slots, declare its values' fields, and declare
     /// its `static` members; every other line must be prose, since nothing runs a type body later.
-    /// In a body that runs later it is held, and built by the same code each time its node runs.
     pub fn parse_type_body(&mut self, id: DyadPtr) -> Result<DyadPtr, ParseError> {
         let own_name = self.name_given(&[self.types.type_]);
-        if self.cx.runtime_depth > 0 {
-            return self.hold_type_body(None, own_name.binding);
-        }
         let own = self.own_type_node(own_name);
         let node = if own.is_null() { self.rt.store.alloc_leaf(id) } else { own };
         self.build_type_body(node, own_name)
@@ -1649,12 +1652,14 @@ impl<'a> Parser<'a> {
     }
 
     /// The node [`Self::own_type_node`] gave the name `own_name`, the one type node the binding
-    /// `:=` is still filling holds; null where it gave none.
+    /// `:=` is still filling holds; null where it gave none. A held build's name is no binding
+    /// `:=` fills: it may hold the type of its frame bytes, `type` itself, which a type built now
+    /// must never take the place of.
     ///
     /// # Safety
     /// `own_name`'s binding must be a binding dyad, as a name given is.
     unsafe fn own_type_given(&self, own_name: OwnName) -> DyadPtr {
-        if own_name.is_none() {
+        if !self.cx.scopes.filling().is_some_and(|(binding, _)| binding == own_name.binding) {
             return std::ptr::null_mut();
         }
         let node = Binding::read(own_name.binding).dyad;
@@ -1700,12 +1705,10 @@ impl<'a> Parser<'a> {
         self.expect_open()?;
         let opened_at = self.cx.pos;
         let ReadBody { def, fields, bindings, field_scope, .. } =
-            self.read_type_body(self_type, None)?;
-        if let (true, mint_key::PlaceKey::Found(_, kept)) =
-            (self.cx.definitions.is_empty() && !cfg!(test), &self.cx.place_key)
-        {
-            return Ok(*kept);
-        }
+            match self.read_type_body(self_type, None)? {
+                BodyRead::Lines(read) => *read,
+                BodyRead::Found(kept) => return Ok(kept),
+            };
         self.expect_close()?;
         // SAFETY: the fields were just built, their bindings minted for them.
         let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
@@ -1743,12 +1746,14 @@ impl<'a> Parser<'a> {
     /// The lines of the type body whose `(` the cursor stands after, read up to its `)` into
     /// `self_type`, a type node with no record yet; `lines` keeps its `:=` lines where the body
     /// is handed to a parse. The fields' scope stands below the type's own, so the body's lines
-    /// are read in the type's scope with its fields open around them.
+    /// are read in the type's scope with its fields open around them. A held build whose key
+    /// found its mint partway stops there, whichever parse reads the body.
     fn read_type_body(
         &mut self,
         self_type: DyadPtr,
         lines: Option<Vec<DyadPtr>>,
-    ) -> Result<ReadBody, ParseError> {
+    ) -> Result<BodyRead, ParseError> {
+        let opened_at = self.cx.pos - 1;
         let depth = self.cx.scopes.depth();
         let field_scope = self.open_scope();
         let scope = self.open_scope();
@@ -1796,7 +1801,15 @@ impl<'a> Parser<'a> {
         if !held.is_empty() {
             return Err(ParseError::DeferInTypeBody);
         }
-        Ok(ReadBody { def, fields, bindings, field_scope, named: false })
+        if let (true, mint_key::PlaceKey::Found(_, kept)) =
+            (self.cx.definitions.is_empty() && !cfg!(test), &self.cx.place_key)
+        {
+            let kept = *kept;
+            self.cx.pos = opened_at;
+            self.body_text_extent()?;
+            return Ok(BodyRead::Found(kept));
+        }
+        Ok(BodyRead::Lines(Box::new(ReadBody { def, fields, bindings, field_scope, named: false })))
     }
 
     /// `def.self_type` built from the body read into `def`: its record, with `fields` laid out to
@@ -1901,7 +1914,6 @@ impl<'a> Parser<'a> {
         _open: DyadPtr,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        let opened_at = self.cx.pos - 1;
         let own_name = match tape.at(0).copied() {
             Some(open) => self.name_given_to(&[self.types.type_], open.start),
             None => OwnName::NONE,
@@ -1909,19 +1921,15 @@ impl<'a> Parser<'a> {
         let own = self.own_type_node(own_name);
         let self_type =
             if own.is_null() { self.rt.store.alloc_leaf(self.types.type_) } else { own };
-        let mut read = self.read_type_body(self_type, Some(Vec::new()))?;
+        let mut read = match self.read_type_body(self_type, Some(Vec::new()))? {
+            BodyRead::Lines(read) => *read,
+            // `type` passes a found mint through as it does any type.
+            BodyRead::Found(kept) => {
+                tape.place_type_value(kept);
+                return Ok(Constructed::Placed);
+            }
+        };
         read.named = !own.is_null();
-        // A held build whose key found its mint partway stops there, and `type` passes the
-        // mint through as it does any type.
-        if let (true, mint_key::PlaceKey::Found(_, kept)) =
-            (self.cx.definitions.is_empty() && !cfg!(test), &self.cx.place_key)
-        {
-            let kept = *kept;
-            self.cx.pos = opened_at;
-            self.body_text_extent()?;
-            tape.place_type_value(kept);
-            return Ok(Constructed::Placed);
-        }
         self.expect_close()?;
         let scope = read.def.scope;
         for &line in read.def.lines.iter().flatten() {
@@ -1948,6 +1956,9 @@ impl<'a> Parser<'a> {
 
     /// As [`Self::name_given`], over the right side up to `end` in the text read now.
     fn name_given_to(&mut self, formers: &[DyadPtr], end: usize) -> OwnName {
+        if end == 0 {
+            return self.held_own_name();
+        }
         let Some((binding, at)) = self.cx.scopes.filling() else { return OwnName::NONE };
         let cursor = self.cx.pos;
         let mut named = Vec::new();
@@ -2067,9 +2078,24 @@ impl<'a> Parser<'a> {
     /// side up to the cell, after its gate words, is the cell's word alone.
     fn line_own_name(&mut self, cell: Cell) -> OwnName {
         let Some((start, end)) = cell.span_in(self.cx.source) else { return OwnName::NONE };
+        if end == 0 {
+            return self.held_own_name();
+        }
         let Ok(word) = self.token_at(start, false) else { return OwnName::NONE };
         let former = self.stands_for(word.binding, word.identity);
         self.name_given_to(&[former], end)
+    }
+
+    /// The name that holds the `type (…)` whose bracket starts the text read now: in a held body,
+    /// the name its declaration gave it where it is written, since its former and its declaration
+    /// stand before the text; none elsewhere.
+    fn held_own_name(&self) -> OwnName {
+        if self.cx.held.is_null() {
+            return OwnName::NONE;
+        }
+        // SAFETY: a parse's held node is a held type node from the store.
+        let binding = unsafe { crate::identities::held_type::parts(self.cx.held).name };
+        OwnName { binding, written: None }
     }
 
     /// The contents of the `type ( … )` body just built, as its key in `type_mint` after the
@@ -2432,31 +2458,34 @@ impl<'a> Parser<'a> {
         Some(hole::build(self.rt.store, types.unknown, word, default))
     }
 
-    /// The constructor of `type` at the center with its body right of it, in a body that runs
-    /// later ([`Self::construct_held_type`]).
-    pub(super) fn hold_type(&mut self, tape: &mut ParsingTape) -> Result<Constructed, ParseError> {
-        let from = tape.at(0).expect("the driver chose it for the cell at the center").start;
+    /// The constructor of `former`, the word for `type` at the center, with its body right of it,
+    /// in a body that runs later ([`Self::construct_held_type`]).
+    pub(super) fn hold_type(
+        &mut self,
+        former: DyadPtr,
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
         let body = self.own_bracket(tape).expect("the driver chose it for a body right of it");
         let node = self.read_own_bracket(tape, body, |p| {
-            let own_name = p.name_given(&[p.types.type_]);
-            p.hold_type_body(Some(from), own_name.binding)
+            let own_name = p.name_given(&[former]);
+            p.hold_type_body(former, own_name.binding)
         })?;
         tape.place_type_value(node);
         Ok(Constructed::Placed)
     }
 
-    /// A `type (…)` in a body that runs later reads that run's values, so it is
-    /// lexed now, from its former at `from` for a parse written in Logos and from its bracket for
-    /// Rust's, and built each time it runs (DESIGN ›Deferral is authored‹), for `own_name`, the
-    /// name its declaration gives the type, or null.
+    /// A `type (…)` in a body that runs later reads that run's values, so its body is lexed now,
+    /// from its bracket, and built each time it runs by the parse of `former` its line holds
+    /// (›Deferral is authored, and unfinished work is visible‹ [[R298]]), for `own_name`, the name
+    /// its declaration gives the type, or null.
     fn hold_type_body(
         &mut self,
-        from: Option<usize>,
+        former: DyadPtr,
         own_name: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         let types = self.types;
         let (start, len) = self.body_text_extent()?;
-        let from = from.unwrap_or(start - 1);
+        let from = start - 1;
         let source = self.cx.source;
         let text = crate::identities::string::build_text(
             self.rt.store,
@@ -2483,13 +2512,14 @@ impl<'a> Parser<'a> {
             scope,
             &frames,
             own_name,
+            former,
         ))
     }
 
     /// The held `type (…)` `node` now, inside the run that reached it: the mint its key finds, or
-    /// its cells constructed over the scopes open where it was written, its reads of that
-    /// function's names reading this call's frame. Everything the pass had open is set aside and
-    /// restored.
+    /// its former and its bracket constructed as one line over the scopes open where it was
+    /// written, by the parse its line holds, its reads of that function's names reading this
+    /// call's frame. Everything the pass had open is set aside and restored.
     ///
     /// # Safety
     /// `node` must be a held type node from the store; the call it was written
@@ -2510,10 +2540,10 @@ impl<'a> Parser<'a> {
         let text: &'a str = std::str::from_utf8(bytes).expect("copied from the source text");
         let line = held.cells;
         let (cells, origin) = ((*line).cells().held_cells(), (*line).cells().written_at());
-        // A text held from its former was held by a parse written in Logos, and is driven as it
-        // is written, with the records as they stood there; one held from its bracket by Rust's,
-        // which builds the body.
-        let driven = !text.starts_with('(');
+        let mut body = *cells.first().expect("a held type's line holds its bracket");
+        body.held = Some(text.len());
+        // The former stands before the text, so its cell covers nothing where the text starts.
+        let former = Cell::lexed(held.former, text, 0, 0);
         let mut chain = Vec::new();
         let mut at = held.scope;
         while !at.is_null() {
@@ -2537,18 +2567,12 @@ impl<'a> Parser<'a> {
             recording: Some(Self::recording(base_depth, depth, held.name)),
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
             origin,
-            held_line: if driven { line } else { self.cx.held_line },
+            held_line: line,
             ..Context::nested(&self.cx, text, nested)
         };
         let g = self.enter(cx);
-        let built = if driven {
-            g.0.parse_expression()
-        } else {
-            let self_type = g.0.rt.store.alloc_leaf(g.0.types.type_);
-            g.0.build_type_body(self_type, OwnName { binding: held.name, written: None })
-        };
-        let built = match built {
-            Ok(ty) => g.0.settle_key(ty),
+        let built = match g.0.construct_line(vec![former, body]) {
+            Ok(cell) => g.0.settle_key(cell.value(g.0.types)),
             Err(e) => Err(crate::run::RunError::MintFailed(Box::new(crate::report::render(
                 "type body",
                 text,
@@ -2814,8 +2838,8 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// The run of a node whose type holds its `run` as a lexed body (DESIGN
-    /// ›Deferral is authored‹): the function for its field-type set, found on
+    /// The run of a node whose type holds its `run` as a lexed body (›Deferral is authored, and
+    /// unfinished work is visible‹ [[R298]]): the function for its field-type set, found on
     /// the type or built now, held in the node; a field whose type is unknown leaves it
     /// unresolved.
     ///
@@ -2875,9 +2899,9 @@ impl<'a> Parser<'a> {
         )))
     }
 
-    /// A node every value field of which is a literal is comptime, its
-    /// constructor a partial evaluator (DESIGN ›Deferral is authored‹): it runs
-    /// now and its literal stands in its place, so the result molds where it lands.
+    /// A node every value field of which is a literal is comptime, its constructor a partial
+    /// evaluator (›Deferral is authored, and unfinished work is visible‹ [[R298]]): it runs now and
+    /// its literal stands in its place, so the result molds where it lands.
     ///
     /// # Safety
     /// As `resolve_specialization`; `spec` the node's function.

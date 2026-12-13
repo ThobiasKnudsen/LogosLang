@@ -3,8 +3,8 @@
 
 //! A `type (…)` written in a body: lexed once where it is written and built each
 //! time the node runs, with that run's values. Node shape
-//! `{type: held_type, value: [text, cells, scope, frames, name, op]}`. DESIGN ›A type is
-//! a comptime value, resolved in the pass‹.
+//! `{type: held_type, value: [text, cells, scope, frames, name, former, op]}` (›A `type (…)`
+//! inside a body is built again only where its key is new‹ [[R297]]).
 
 use super::callable::{self, Callables};
 use super::numtype::NumType;
@@ -28,7 +28,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HeldTypeIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
-        &["text", "cells", "scope", "frames", "name", "op", "output_type"],
+        &["text", "cells", "scope", "frames", "name", "former", "op", "output_type"],
         &[],
     );
     let held_type = cx.store.alloc_head(cx.type_, record);
@@ -36,10 +36,12 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HeldTypeIds {
     HeldTypeIds { held_type, leaf }
 }
 
-/// `text` holds the `type` and its body; `cells` is its line held for the run, which must live
-/// for the run; `scope` is the scope open where it is written, `frames` the `fn` nodes open
-/// there, outermost first, and `name` the binding of the name its declaration gives the type, or
-/// null. The name is kept by its address, as `cells` is: the node names it and never reads it.
+/// `text` holds the body from its `(` to its `)`; `cells` is its line held for the run, which
+/// must live for the run; `scope` is the scope open where it is written, `frames` the `fn` nodes
+/// open there, outermost first, `name` the binding of the name its declaration gives the type, or
+/// null, and `former` the identity written before the body, whose parse builds it. The name is
+/// kept by its address, as `cells` is: the node names it and never reads it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     store: &mut Store,
     types: &Core,
@@ -48,6 +50,7 @@ pub(crate) fn build(
     scope: DyadPtr,
     frames: &[DyadPtr],
     name: DyadPtr,
+    former: DyadPtr,
 ) -> DyadPtr {
     let u64_ty = types.numtypes[NumType::U64 as usize];
     let cells = store.alloc_blob(u64_ty, &(cells as usize as u64).to_ne_bytes());
@@ -57,7 +60,7 @@ pub(crate) fn build(
         super::array::build(store, types.array_, frames)
     };
     let name = store.alloc_blob(u64_ty, &(name as usize as u64).to_ne_bytes());
-    let ops = [text, cells, scope, frames, name, types.held_type.leaf, types.type_];
+    let ops = [text, cells, scope, frames, name, former, types.held_type.leaf, types.type_];
     store.alloc_words(types.held_type.held_type, &ops)
 }
 
@@ -72,6 +75,7 @@ pub(crate) struct Parts<'a> {
     pub(crate) scope: DyadPtr,
     pub(crate) frames: &'a [DyadPtr],
     pub(crate) name: DyadPtr,
+    pub(crate) former: DyadPtr,
 }
 
 /// # Safety
@@ -86,6 +90,7 @@ pub(crate) unsafe fn parts<'a>(node: DyadPtr) -> Parts<'a> {
         scope: *ops.add(2),
         frames: if frames.is_null() { &[][..] } else { super::array::items(frames) },
         name: word(NAME) as usize as DyadPtr,
+        former: *ops.add(5),
     }
 }
 
