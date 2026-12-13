@@ -7101,6 +7101,23 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
     }
 }
 
+/// A held `type ( … )` with a function written in it is keyed by its contents and the place its
+/// bracket is written, by the seed's own `type` and by identities/type.logos's alike, so every
+/// build of `mk`'s body is one type, and so is the type written inside it (›Every type is minted
+/// by its contents through `type_mints`; the place a `type ( … )` is written gives it its
+/// identity‹ [[R383]]).
+#[test]
+fn a_type_with_a_function_written_in_it_is_one_type_at_every_build_where_it_is_written() {
+    let src = "same := fn (x := type, y := type) -> i32 ( if x == y ( 1 ) else ( 0 ) ),\n\
+               mk := fn () -> type (\n    type (\n        \
+               inner := static pub type ( h := static pub fn () -> i32 ( 1 ) ),\n        \
+               g := static pub i32 inner.h()\n    )\n),\n\
+               a := type mk(),\nb := type mk(),\n\
+               same(mk(), mk()) * 100 + same(a.inner, b.inner) * 10 + same(a, b)";
+    assert_eq!(run_in_pass(src), 111, "the seed's `type`");
+    assert_eq!(after_start_file(type_logos(), &[src]), Ok(vec![Ok(111)]), "type.logos's `type`");
+}
+
 /// A start file's `type` parse gives each field its byte as identities/type.logos does,
 /// `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` a `mut` local: the write lands in the
 /// field's line, which the parse reads back before it writes `size_bytes`, and so does
