@@ -899,7 +899,7 @@ fn type_logos_is_handed_a_name_built_whenever_its_value_is_known() {
 /// identities/type.logos, read as the start reads a file, takes as an alias what gives a type when
 /// it runs, read with `:gives`: a call, an `if`, inside a parse a tape cell, whose type is checked
 /// when that parse runs, also compiled, and a language; what gives a number is refused as `type 5`
-/// is (›`:gives` finds the type a node gives when it runs, on any node; `:type` stays the node's own
+/// is, and a tape cell that holds no type where a `type` parameter takes it (›`:gives` finds the type a node gives when it runs, on any node; `:type` stays the node's own
 /// type‹ [[R387]]).
 #[test]
 fn type_logos_takes_as_an_alias_what_gives_a_type() {
@@ -920,6 +920,7 @@ fn type_logos_takes_as_an_alias_what_gives_a_type() {
         format!("{passed}, t := r i32, t == i32"),
         "x := type logos, x == logos".into(),
         "n := i32 5, t := type n, 0".into(),
+        format!("{passed}, t := r 5, 0"),
     ];
     let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
     let gives = after_start_file(type_logos(), &programs).unwrap();
@@ -931,6 +932,8 @@ fn type_logos_takes_as_an_alias_what_gives_a_type() {
         ),
         "{refused}"
     );
+    let refused = gives[8].as_ref().unwrap_err();
+    assert!(refused.contains("the declared or assigned type must be a type value"), "{refused}");
 }
 
 /// identities/type.logos, read as the start reads a file, is handed the bracket after `type` read
