@@ -1891,6 +1891,37 @@ fn a_field_named_type_or_gives_is_read_by_dot_and_the_type_found_by_colon_on_bot
     }
 }
 
+/// What the finder does not find yet is refused at the parse, on both tiers (›`:` is the finder:
+/// `x:word` is `word.of(x)`, and the words `type`, `attributes`, `gives` and `value` are written in
+/// Logos over `.:`‹ [[R406]]): the word `value` finds nothing on any value, a `dyad`'s view among
+/// them, where its `.value` is the address of the bytes it holds; and a name that is none of the
+/// built-in words finds nothing, whether or not it has a member `of`.
+#[test]
+fn a_word_the_finder_does_not_have_yet_is_refused_at_the_parse() {
+    let not_built = "the word `value` is not built yet";
+    let no_word =
+        "finds only with the built-in words `type`, `gives`, `attributes` and `value` yet";
+    for (src, message) in [
+        ("y := i32 1, x := i32 5, print «{x:y}»", no_word),
+        (
+            "w := type ( of := static pub fn (d := dyad ?) -> i32 ( 1 ) ), x := i32 5, print «{x:w}»",
+            no_word,
+        ),
+        ("f := fn (x := i32) -> i32 ( y := i32 1, x:y ), f.compile(), print «{f(5)}»", no_word),
+        ("x := i32 5, print «{x:frob}»", "unknown name `frob`"),
+        ("x := mut pub i32 5, print «{x.:dyad:value}»", not_built),
+        ("x := i32 5, f := fn () -> i32 ( x.:dyad:value ), f.compile(), print «{f()}»", not_built),
+        ("f := fn (a := i32) -> i32 ( a + 1 ), print «{f.:dyad:value}»", not_built),
+        ("d := mut dyad ?, d = i64 5, print «{d:value}»", not_built),
+        ("x := i32 5, print «{x:value}»", not_built),
+    ] {
+        let (code, _, stderr) = run_line(src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+    let (code, stdout, stderr) = run_line("x := i32 5, print «{x.:dyad.value == &x}»");
+    assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "stderr: {stderr}");
+}
+
 /// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹
 /// [[R381]]: the node's array of attributes is found by `:attributes`, each `offset N` an instance
 /// of its own holding its number in its field `byte`, and a value with no attribute has no relation

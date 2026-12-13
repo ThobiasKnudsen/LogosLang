@@ -602,8 +602,7 @@ impl<'a> Parser<'a> {
     /// `x:word`, where `lhs` is what `x` stands for as `.` reads it and `name` the word as written
     /// at its offset: the fact the word finds there (›`:` is the finder: `x:word` is `word.of(x)`,
     /// and the words `type`, `attributes`, `gives` and `value` are written in Logos over `.:`‹
-    /// [[R406]]). `attributes` finds a relation node's marks, `value` the value a `dyad` view
-    /// holds.
+    /// [[R406]]). `attributes` finds a relation node's marks; `value` finds nothing yet.
     ///
     /// # Safety
     /// `lhs` must be a reduced dyad from the store; `reached` a node from the store.
@@ -638,10 +637,7 @@ impl<'a> Parser<'a> {
                 let arr = array::build(self.rt.store, self.types.array_, gate::attributes(node));
                 self.array_read(arr, None, index, keyed)
             }
-            Word::Value if dyad::ty(lhs) == self.types.dyad_ => {
-                Ok((self.view_member(lhs, "value")?, 0))
-            }
-            Word::Value => Err(nothing(self)),
+            Word::Value => Err(self.fail_at(at, ParseError::ValueNotBuilt)),
         }
     }
 
@@ -1579,8 +1575,9 @@ impl<'a> Parser<'a> {
         self.construct_member_read(tape, true)
     }
 
-    /// The word spelled at `start`, `len` long, right of a `:`: a name with no member `of` is
-    /// refused, and so is a spelling no open scope declares.
+    /// The word spelled at `start`, `len` long, right of a `:`: a name that is none of the built-in
+    /// words is refused, whether or not it has a member `of`, and so is a spelling no open scope
+    /// declares.
     fn finder_word(&mut self, start: usize, len: usize) -> Result<Word, ParseError> {
         let spelling = &self.cx.source[start..start + len];
         if let Some(word) = Word::spelled(spelling) {
@@ -2549,8 +2546,8 @@ impl<'a> Parser<'a> {
 
     /// `x.:dyad`, as a `dyad`: the node a name stands for (›`.` reads the fields a value's type
     /// declares and `:type` its type, each with every mark seen through; `.:` follows the graph
-    /// one stored field at a time‹ [[R279]]), or a node reached by path itself (›A
-    /// constructed node answers `:` from the path it was reached by‹ [[R320]]). Read by `.`, a
+    /// one stored field at a time‹ [[R279]]), or a node reached by path itself (›A constructed
+    /// node's scope, start and end are facts of the path it was reached by‹ [[R320]]). Read by `.`, a
     /// name's view holds its binding, which [`Parser::view_member`] reads; handed on whole, a name
     /// gives the node it denotes, and one whose bytes lie in a frame, or whose node only the run
     /// reads, has none yet.

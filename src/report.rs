@@ -594,9 +594,14 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::NotAField(name) => format!("this value's type has no field `{name}`"),
         ParseError::NotAWord(name) => {
-            format!("`{name}` has no member `of`, so `:{name}` finds nothing")
+            format!(
+                "`:{name}` finds nothing: `:` finds only with the built-in words `type`, `gives`, \
+                 `attributes` and `value` yet"
+            )
         }
         ParseError::NothingFound(word) => format!("the word `{word}` finds nothing on this value"),
+        ParseError::ValueNotBuilt => "the word `value` is not built yet: it finds nothing on any value"
+            .into(),
         ParseError::BareFieldInParse(name) => format!(
             "a parse writes and reads a field of its node through its cell, `tape[0].{name}`, never bare"
         ),
