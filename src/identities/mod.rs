@@ -378,6 +378,7 @@ impl Core {
             dyad::set_head(scope_, record);
             meta::install_hands_on(scope_, &[], &["exprs"]);
             meta::keep_node_words(scope_, scope::SLOTS);
+            meta::keep_extent(scope_, meta::NODE_ADDRESS);
         }
         let (assign, rank_write) = assign::register(&mut cx);
         // No spelling: the parser builds conversions from the `T(value)` call surface.

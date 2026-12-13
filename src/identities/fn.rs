@@ -74,6 +74,7 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     unsafe {
         dyad::set_head(cx.fn_type, record);
         meta::keep_node_words(cx.fn_type, crate::parse::FN_SLOTS);
+        meta::keep_extent(cx.fn_type, meta::NODE_ADDRESS);
     }
 
     let sides = &["lhs", "rhs"];

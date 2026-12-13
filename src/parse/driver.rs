@@ -1722,6 +1722,18 @@ impl<'a> Parser<'a> {
         parser.on_tape_host(|p| p.cell_at(tape, k).map(|_| ()))
     }
 
+    /// Whether a cell a Logos constructor's tape holds unbuilt reads as built: a name with no
+    /// parse of its own, whose node is already the read of its binding, which a reader that
+    /// takes its value reads as an operation takes its operand ([`Parser::read_tape`]).
+    ///
+    /// # Safety
+    /// As `lex_on`.
+    unsafe fn reads_built_host(parser: *mut (), cell: Cell) -> bool {
+        // SAFETY: as this function's own contract.
+        let parser = unsafe { &mut *(parser as *mut Self) };
+        parser.on_tape_host(|p| !cell.is_fresh(p.types) && p.is_operand_cell(&cell))
+    }
+
     /// A Logos constructor's `tape[k]`, `tape[k]:type` or `tape[k]:gives` ([`Parser::read_tape`]).
     ///
     /// # Safety
@@ -1758,6 +1770,7 @@ impl<'a> Parser<'a> {
         let host = crate::run::Host {
             parser: (self as *mut Self).cast(),
             lex_on: Self::lex_on,
+            reads_built: Self::reads_built_host,
             mint: Self::mint_host,
             construct: Self::construct_host,
             parse_waiting: Self::parse_waiting_host,
