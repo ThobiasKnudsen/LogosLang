@@ -25486,6 +25486,54 @@ fn offset_over_a_dyad_takes_a_mut_byte_its_line_holds_when_it_runs() {
     ]);
 }
 
+/// The right side of a field declared `type` with no value, `a := pub type`, reached by path, is
+/// that side itself, and a parse reads it as it reads `a := pub i32`'s, running nothing: its
+/// marks, its type's size, and an `offset` over it; so does a path to it outside a parse, on both
+/// tiers. A path to a side that holds a type keeps that type's marks (›Reading a path runs
+/// nothing‹ [[R273]], ›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]], ›A type's attributes
+/// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
+#[test]
+fn a_path_to_a_field_declared_type_with_no_value_runs_nothing() {
+    let parse = |field: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad tape[1].dyads[0], \
+             if f.rhs is static ( print «s» ) else ( print «d» ), \
+             print «{{f.rhs.type.size_bytes}}», tape[1].dyads[0].rhs = offset 0 f.rhs, \
+             print «{{tape[1].dyads[0].rhs is offset 0}}», \
+             tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             x := mk ( {field} ), print «ok»"
+        )
+    };
+    let marks = |field: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad tape[1].dyads[0], \
+             print «{{f.rhs is static}} {{f.rhs is pub}}», \
+             tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             x := mk ( {field} ), print «ok»"
+        )
+    };
+    let read = "t := pub type, print «{t:start.rhs is static} {t:start.rhs.type.size_bytes}»";
+    let held = "t := static pub type i32, print «{t:start.rhs is static} {t:start.rhs is pub}»";
+    let function =
+        |body: &str, compile: &str| format!("f := fn () -> void ( {body} ), {compile}f()");
+    assert_runs(&[
+        (parse("a := pub type"), "d\n8\ntrue\nok\n"),
+        (parse("a := static pub type"), "s\n8\ntrue\nok\n"),
+        (parse("a := pub i32"), "d\n4\ntrue\nok\n"),
+        (read.to_owned(), "false 8\n"),
+        (function(read, ""), "false 8\n"),
+        (function(read, "f.compile(), "), "false 8\n"),
+        (marks("a := static pub type u8"), "true true\nok\n"),
+        (marks("output_type := static type bool"), "true false\nok\n"),
+        (held.to_owned(), "true true\n"),
+        (function(held, ""), "true true\n"),
+        (function(held, "f.compile(), "), "true true\n"),
+        ("t := pub type i32, d := dyad t:start.rhs, print «{d}»".to_owned(), "i32\n"),
+    ]);
+}
+
 /// A parse writes a line of the bracket it takes, `tape[1].dyads[k].rhs = …`, a built-in's line or
 /// one a Logos `parse` built: the line holds what was written, while a copy of it taken before
 /// keeps its old right side, and a field declared with a type takes the operand landed in it (›A

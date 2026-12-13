@@ -864,12 +864,22 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let (tape, k) = tape_at(rt, ops)?;
         let ty = rt.run(*ops.add(2))? as DyadPtr;
         let types: *const Core = rt.types();
-        let body = if ty == (*types).type_ { body_right_of(rt, tape, k)? } else { None };
+        let of_type = ty == (*types).type_;
+        let own = if of_type { rt.own_type(cell_on(rt, tape, k)) } else { std::ptr::null_mut() };
+        let body = if of_type { body_right_of(rt, tape, k)? } else { None };
         let fresh = match body {
             Some(body) => rt.body_type(body)?,
             None => super::this::fresh_node(rt.store(), &*types, ty)
                 .ok_or(RunError::StampNotANodeType)?,
         };
+        // The node the body named the type by takes the record; the cell keeps the line's node,
+        // which the parse may keep as the mint, so the mint is never the name's dyad (›Every name
+        // of a scope is seen from anywhere in it; written order counts in four cases only‹
+        // [[R372]], ›Every type is minted by its contents through `type_mints`; the place a
+        // `type ( … )` is written gives it its identity‹ [[R383]]).
+        if !own.is_null() {
+            dyad::set_head(own, dyad::head(fresh));
+        }
         let new_type = dyad::ty(fresh) == (*types).type_;
         if new_type {
             super::type_mod::give_empty_lists(rt.store(), &*types, fresh)?;
