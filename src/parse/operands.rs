@@ -383,7 +383,7 @@ impl<'a> Parser<'a> {
         let Some(held) = self.held_value(place)? else { return Ok(None) };
         self.cx.each_pass_read |= self.cx.each_pass;
         // A binding read gives its name's value, so the binding the place holds stands as the node
-        // it is.
+        // it is: stand-in for #882.
         // SAFETY: `held` is a live node from the store.
         if unsafe { crate::dyad::ty(held) } == self.types.binding_ {
             let types = self.types;
