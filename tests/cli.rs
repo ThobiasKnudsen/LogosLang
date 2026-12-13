@@ -25534,6 +25534,28 @@ fn a_path_to_a_field_declared_type_with_no_value_runs_nothing() {
     ]);
 }
 
+/// A parse's `=` into a line's side lands the node it writes, never a copy of it, whatever the
+/// field's type, a map's as an `i32`'s, so the line reads back what was written (›A field is
+/// filled at run, per evaluation; its type decides how the operand is used‹ [[R193]], ›Reading a
+/// path runs nothing‹ [[R273]]).
+#[test]
+fn a_parse_writes_the_node_itself_into_a_line_s_side_whatever_the_field_s_type() {
+    let parse = |field: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad tape[1].dyads[0], \
+             tape[1].dyads[0].rhs = offset 0 f.rhs, print «{{tape[1].dyads[0].rhs is offset 0}}», \
+             tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             x := mk ( {field} ), print «ok»"
+        )
+    };
+    assert_runs(&[
+        (parse("m := pub hashmap i32 -> i32 ?"), "true\nok\n"),
+        (parse("m := pub i32 ?"), "true\nok\n"),
+        (parse("m := pub array i32"), "true\nok\n"),
+    ]);
+}
+
 /// A parse writes a line of the bracket it takes, `tape[1].dyads[k].rhs = …`, a built-in's line or
 /// one a Logos `parse` built: the line holds what was written, while a copy of it taken before
 /// keeps its old right side, and a field declared with a type takes the operand landed in it (›A
