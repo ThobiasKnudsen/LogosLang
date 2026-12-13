@@ -784,9 +784,7 @@ impl<'a> Runtime<'a> {
     }
 
     /// `tape.is_constructed[k]` for the cell `k` of `tape`: built, or, on the tape the running
-    /// constructor was handed, a name with no parse of its own, whose node is the read of its
-    /// binding whenever its value is known (›A `tape[k]` read past the lexed frontier lexes on
-    /// demand for every constructor‹ [[R231]]).
+    /// constructor was handed, a cell the Rust readers take as built (`Parser::reads_built`).
     ///
     /// # Safety
     /// `tape` must be a live `ParsingTape`.
