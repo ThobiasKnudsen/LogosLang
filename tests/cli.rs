@@ -21269,7 +21269,8 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
 }
 
 /// `offset` with nothing to take declines and stands as its own value, the type of each
-/// `offset N`, before `)` and before `,` and as a relation's own type, on both tiers
+/// `offset N`, before `)`, before `,` and before an operator that reads to its left, and as a
+/// relation's own type, on both tiers; with anything else to its right it keeps its own error
 /// (›A constructor's outcome is read off its own node; no holding, no re-invocation‹ [[R261]],
 /// ›`parse_rank` and `associativity` are data, and the only triggers‹ [[R215]]). A field
 /// `a := offset` holds an `offset N` instance, its one `u64` field `byte`.
@@ -21301,7 +21302,23 @@ fn offset_with_nothing_to_take_stands_as_its_own_value() {
             "3\n",
         ),
         ("f := fn () -> type ( offset ), f.compile(), print «{f()}»".into(), "type\n"),
+        ("print «{pub == offset}»".into(), "false\n"),
+        ("if (offset == offset) ( print «y» )".into(), "y\n"),
+        ("c := fn () -> void ( if (offset == offset) ( print «y» ) ), c()".into(), "y\n"),
+        (
+            "c := fn () -> void ( if (offset == offset) ( print «y» ) ), c.compile(), c()".into(),
+            "y\n",
+        ),
     ]);
+    for (src, want) in [
+        ("print «{offset [1]}»", "1:9: error: `offset` takes the byte, then the value it marks"),
+        ("print «{offset + 1}»", "1:19: error: this identity's constructor failed while parsing: error.operands: `+` takes numbers, and this type is none"),
+        ("x := offset, print «{x}»", "1:6: error: declarations of non-numeric types"),
+    ] {
+        let (code, _, stderr) = run_line(src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
     let (code, _, stderr) = run_line(&format!(
         "{marked}, f := fn () -> bool ( t:attributes[1]:type == offset ), f.compile(), 0"
     ));
