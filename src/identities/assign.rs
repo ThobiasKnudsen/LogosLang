@@ -183,13 +183,13 @@ fn write_into(
     place: &crate::parse::Cell,
 ) -> Result<crate::parse::Constructed, ParseError> {
     let types = p.types();
+    let target = place.value(types);
+    // SAFETY: a read place holds a reduced dyad from the store.
+    let into_cell = unsafe { super::tape::is_stamp_place(types, target) };
     p.check_write(place)?;
     p.write_waits(place)?;
-    let target = place.value(types);
     let value = p.parse_expression_cell()?;
     let as_value = value.as_value;
-    // SAFETY: `target` is the reduced dyad of the cell to the left.
-    let into_cell = unsafe { dyad::ty(target) } == types.tape.cell_type;
     let held_name = value.held_name;
     let value = value.value(types);
     // In a held line, a `dyad` place is given the node the pass read a `dyad` name as, one the

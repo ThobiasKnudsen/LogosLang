@@ -107,11 +107,17 @@ pub enum ParseError {
     RunBodyFailed { name: String, rendered: String },
     /// `tape[0].f` naming no field declared above; carries `f`.
     NoSuchField(Box<String>),
+    /// `tape[0].w` in a parse, where `w` is a word `:` finds with on the cell; carries `w`.
+    WordAsField(Box<String>),
     /// `v.f` over a value whose type lays out no fields; carries `f`.
     NotAField(Box<String>),
     /// `x:w` where `w` is a name but none of the built-in words, whether or not it has a member
     /// `of`; carries `w`.
     NotAWord(Box<String>),
+    /// `x:5`: a number stands where `:` takes a word; carries the number's spelling.
+    NumberIsNoWord(Box<String>),
+    /// `x::w`, which reads as `:` with the word `:`: the binding reader `::` is not built yet.
+    BindingReaderNotBuilt,
     /// `x:w` where the word `w` finds nothing on what `x` stands for; carries `w`.
     NothingFound(Box<String>),
     /// `x:value`: the seed does not find with the word `value` yet, on any value.

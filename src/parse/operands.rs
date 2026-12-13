@@ -74,10 +74,10 @@ enum Taker {
 pub(crate) enum TapeRead {
     /// The cell, `tape[k]`: a name in it read as every reader of an operand reads one.
     Cell,
-    /// The node whose own type `tape[k].type` is: the name read as for `Cell`, a `dyad` read
+    /// The node whose own type `tape[k]:type` is: the name read as for `Cell`, a `dyad` read
     /// through to the node it holds.
     Type,
-    /// The node whose type `tape[k].gives` is what it gives: the cell, a bracket too, read as an
+    /// The node whose type `tape[k]:gives` is what it gives: the cell, a bracket too, read as an
     /// operation reads its operand.
     Gives,
 }
@@ -185,7 +185,7 @@ impl<'a> Parser<'a> {
         let cells: Vec<Cell> =
             tape.iter().map(|(_, c)| *c).filter(|c| !self.is_comment_cell(c)).collect();
         let Some(last) = cells.last() else { return false };
-        // A member is its spelling, never the identity it spells: `x.type` ends a value;
+        // A member is its spelling, never the identity it spells: `x:type` ends a value;
         // stand-in for #236.
         let member = cells.len() > 1 && self.is_unbuilt_tight_read(&cells[cells.len() - 2]);
         if member || self.ends_value(last) {
@@ -799,12 +799,12 @@ impl<'a> Parser<'a> {
 
     /// What a running constructor reads at `k` of its tape: the tape's `void` node past its reach
     /// (›A `tape[k]` read past the lexed frontier lexes on demand for every constructor‹
-    /// [[R231]]); `tape[k].gives` by the whole read an operation makes of its operand, which
-    /// builds an identity there still to be built first (›`.gives` reads the type a node gives
-    /// when it runs, on any node; `.type` stays the node's own type‹ [[R387]]); otherwise a cell
+    /// [[R231]]); `tape[k]:gives` by the whole read an operation makes of its operand, which
+    /// builds an identity there still to be built first (›`:gives` finds the type a node gives
+    /// when it runs, on any node; `:type` stays the node's own type‹ [[R387]]); otherwise a cell
     /// that is no operand, an identity still to be built, as it stands, and so a bracket, whose
     /// lines it reads, and any other cell as an operation takes its operand, `tape[k]` by its name
-    /// read alone and `tape[k].type` read through a `dyad` to the node it holds.
+    /// read alone and `tape[k]:type` read through a `dyad` to the node it holds.
     pub(crate) fn read_tape(
         &mut self,
         tape: &mut ParsingTape,

@@ -67,6 +67,12 @@ pub struct TapeIds {
     /// `cell_type`'s.
     pub cell_gives: DyadPtr,
     pub cell_gives_leaf: DyadPtr,
+    /// `t[k].type` left of `=` in a parse: the place the stamp writes, which only `=` takes. A
+    /// cell's `:type` is a `cell_type` read, which `=` refuses (›`:` is the finder: `x:word` is
+    /// `word.of(x)`, and the words `type`, `attributes`, `gives` and `value` are written in Logos
+    /// over `.:`‹ [[R406]]). Operands as `cell_type`'s; stand-in for #910.
+    pub stamp_place: DyadPtr,
+    pub stamp_place_leaf: DyadPtr,
     /// `t[k]` after a check that the cell holds a type: the type it holds.
     pub cell_value: DyadPtr,
     pub cell_value_leaf: DyadPtr,
@@ -166,6 +172,7 @@ pub(super) fn register(
     let (slot_name, slot_name_leaf) = read(cx, &["tape", "k"], run_slot_name);
     let (cell_type, cell_type_leaf) = read(cx, &["tape", "k", "i"], run_line_type);
     let (cell_gives, cell_gives_leaf) = read(cx, &["tape", "k", "i"], run_line_type);
+    let (stamp_place, stamp_place_leaf) = read(cx, &["tape", "k", "i"], run_stamp_place);
     let (cell_value, cell_value_leaf) = read(cx, &["tape", "k", "i"], run_cell_value);
     let (cell_number, cell_number_leaf) = read(cx, &["tape", "k", "i", "type"], run_cell_number);
     let (cell_node, cell_node_leaf) = read(cx, &["tape", "k", "i", "type"], run_cell_node);
@@ -230,6 +237,8 @@ pub(super) fn register(
         cell_type_leaf,
         cell_gives,
         cell_gives_leaf,
+        stamp_place,
+        stamp_place_leaf,
         cell_value,
         cell_value_leaf,
         cell_number,
@@ -431,6 +440,29 @@ pub(crate) unsafe fn build_cell_type(
         TypeRead::Gives => (ids.cell_gives, ids.cell_gives_leaf),
     };
     node(store, op, leaf, &[recv, k, i], types.type_)
+}
+
+/// `t[k].type` left of `=`: the place the stamp writes.
+///
+/// # Safety
+/// As `read_parts`.
+pub(crate) unsafe fn build_stamp_place(store: &mut Store, types: &Core, read: DyadPtr) -> DyadPtr {
+    let (recv, k, i) = read_parts(types, read);
+    let ids = &types.tape;
+    node(store, ids.stamp_place, ids.stamp_place_leaf, &[recv, k, i], types.type_)
+}
+
+/// Whether `node` is the place [`build_stamp_place`] built, the one `=` stamps.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn is_stamp_place(types: &Core, node: DyadPtr) -> bool {
+    dyad::ty(node) == types.tape.stamp_place
+}
+
+/// A stamp's place is written by `=` and never read.
+fn run_stamp_place(_rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    Err(RunError::NotRunnable(node))
 }
 
 /// DESIGN ›A type is a comptime value, resolved in the pass‹, a checked tape cell.

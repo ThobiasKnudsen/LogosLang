@@ -258,7 +258,8 @@ impl<'a> Parser<'a> {
     /// user-defined power operator `^`‹ [[R366]]), when the stamp runs.
     ///
     /// # Safety
-    /// `target` must be a `tape.cell_type` node from the store; `value` a reduced dyad.
+    /// `target` must be a stamp's place ([`crate::identities::tape::is_stamp_place`]); `value` a
+    /// reduced dyad.
     pub(crate) unsafe fn stamp(
         &mut self,
         target: DyadPtr,
@@ -495,7 +496,11 @@ impl<'a> Parser<'a> {
                 return Ok(identity);
             }
             self.cx.pos = at;
-            return Err(ParseError::NoSuchField(Box::new(name.to_string())));
+            let name = Box::new(name.to_string());
+            return Err(match Word::spelled(&name) {
+                Some(Word::Type | Word::Gives) => ParseError::WordAsField(name),
+                _ => ParseError::NoSuchField(name),
+            });
         };
         if let Some(def) = self.cx.definitions.last_mut() {
             def.read_receiver |= !def.in_parse;
@@ -1169,15 +1174,8 @@ impl<'a> Parser<'a> {
             }
             if stamps && crate::identities::tape::is_cell_read(self.types, lhs) {
                 let types = self.types;
-                return Ok((
-                    crate::identities::tape::build_cell_type(
-                        self.rt.store,
-                        types,
-                        lhs,
-                        TypeRead::Own,
-                    ),
-                    0,
-                ));
+                let place = crate::identities::tape::build_stamp_place(self.rt.store, types, lhs);
+                return Ok((place, 0));
             }
             // A name whose node only the run reads has none of its fields here (›Reading a path
             // runs nothing‹ [[R273]]).
@@ -1583,12 +1581,27 @@ impl<'a> Parser<'a> {
         if let Some(word) = Word::spelled(spelling) {
             return Ok(word);
         }
-        let named = self.cx.scopes.resolve(self.trie, spelling);
         self.cx.pos = start;
+        // stand-in for #821
+        if spelling == ":" {
+            return Err(ParseError::BindingReaderNotBuilt);
+        }
+        let named = self.cx.scopes.resolve(self.trie, spelling);
         Err(match named {
+            Ok(r) if self.is_number(r.identity) => {
+                ParseError::NumberIsNoWord(Box::new(spelling.to_string()))
+            }
             Ok(_) => ParseError::NotAWord(Box::new(spelling.to_string())),
             Err(e) => ParseError::Resolve(e),
         })
+    }
+
+    /// Whether `id` is the plain number's identity, a value written out rather than a name.
+    fn is_number(&self, id: DyadPtr) -> bool {
+        use crate::identities::meta;
+        // SAFETY: a resolved identity is a dyad from the store.
+        let kind = unsafe { meta::kind_of(id) };
+        kind == Some(meta::FRACTION_TAG) && self.precedence_of_cell(id) == meta::prec::LITERAL
     }
 
     /// The member read `.` and the finder `:` share: `finds` for `:`.

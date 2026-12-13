@@ -592,7 +592,19 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::NoSuchField(name) => {
             format!("no field `{name}` is declared above in the type body")
         }
+        ParseError::WordAsField(name) => format!(
+            "no field `{name}` is declared above in the type body: `{name}` is a word the finder \
+             `:` finds with, `tape[0]:{name}`"
+        ),
         ParseError::NotAField(name) => format!("this value's type has no field `{name}`"),
+        ParseError::NumberIsNoWord(number) => format!(
+            "`:{number}` finds nothing: `{number}` is a number, and a number is no word; `:` finds \
+             only with the built-in words `type`, `gives`, `attributes` and `value` yet"
+        ),
+        ParseError::BindingReaderNotBuilt => {
+            "`::`, the binding reader, is not built yet: `x::type` reads as `:` with the word `:`"
+                .into()
+        }
         ParseError::NotAWord(name) => {
             format!(
                 "`:{name}` finds nothing: `:` finds only with the built-in words `type`, `gives`, \

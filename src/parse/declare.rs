@@ -1326,7 +1326,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether `cell` is the `:=` written where it stands, pointing at the spelling's own binding,
-    /// as opposed to a name or a value that holds `:=`, `b.:start.type` read off a declaration.
+    /// as opposed to a name or a value that holds `:=`, `b.:start:type` read off a declaration.
     pub(super) fn is_written_declare(&self, cell: &Cell) -> bool {
         cell.binding(self.types) == self.types.declare_binding
     }
@@ -1374,7 +1374,7 @@ impl<'a> Parser<'a> {
         let Some(tok) = tape.at(-1).copied() else {
             return Ok(Constructed::Decline);
         };
-        // Only the `:=` written here declares. A value that gives `:=`, `void == b.:start.type`,
+        // Only the `:=` written here declares. A value that gives `:=`, `void == b.:start:type`,
         // wakes this parse where it stands and is declined, and a declined node stands as its
         // own value (›A constructor's outcome is read off its own node; no holding, no
         // re-invocation‹ [[R261]]).
@@ -2045,7 +2045,7 @@ impl<'a> Parser<'a> {
             tape.place(value);
             return Ok(Constructed::Placed);
         };
-        // The place of a gated type, `x.type ?`, has that type's gates.
+        // The place of a gated type, `x:type ?`, has that type's gates.
         let node = self.gated_place(t)?;
         tape.remove(-1);
         tape.place(node);

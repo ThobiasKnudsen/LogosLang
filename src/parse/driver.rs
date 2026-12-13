@@ -1025,7 +1025,7 @@ impl<'a> Parser<'a> {
 
     /// The node right of the center that a word reading its own right side finds there: none
     /// where nothing stands there, or an operator still to be built that takes the word as its left
-    /// side, as `==` does in `fn == f.type`.
+    /// side, as `==` does in `fn == f:type`.
     pub(crate) fn right_side(&self, tape: &ParsingTape) -> Option<Cell> {
         let cell = tape.in_reach(1).copied()?;
         let id = self.cell_identity(&cell);
@@ -1708,7 +1708,7 @@ impl<'a> Parser<'a> {
         parser.on_tape_host(|p| p.cell_at(tape, k).map(|_| ()))
     }
 
-    /// A Logos constructor's `tape[k]`, `tape[k].type` or `tape[k].gives` ([`Parser::read_tape`]).
+    /// A Logos constructor's `tape[k]`, `tape[k]:type` or `tape[k]:gives` ([`Parser::read_tape`]).
     ///
     /// # Safety
     /// As `lex_on`.

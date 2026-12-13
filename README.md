@@ -94,7 +94,7 @@ pick(0) == i32                 # true
 
 ### Reflection
 
-`.` reads the fields a value's type declares, and nothing else. `:` asks a word about a value: `x:type` is the type of what `x` holds, and `x:attributes` the marks on it. `.:` follows the graph one stored field, raw, and on a name it reads the name's binding rather than its value: `x.:scope` the scope `x` was declared in, `x.:name` its spelling.
+`.` reads the fields a value's type declares, and nothing else. `:` asks a word about a value: `x:type` is the type of what `x` holds, and `t:attributes` the marks a type `t` carries. `.:` follows the graph one stored field, raw, and on a name it reads the name's binding rather than its value: `x.:scope` the scope `x` was declared in, `x.:name` its spelling.
 
 ```logos
 x := i32 5,

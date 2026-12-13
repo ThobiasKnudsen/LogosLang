@@ -1894,8 +1894,9 @@ fn a_field_named_type_or_gives_is_read_by_dot_and_the_type_found_by_colon_on_bot
 /// What the finder does not find yet is refused at the parse, on both tiers (›`:` is the finder:
 /// `x:word` is `word.of(x)`, and the words `type`, `attributes`, `gives` and `value` are written in
 /// Logos over `.:`‹ [[R406]]): the word `value` finds nothing on any value, a `dyad`'s view among
-/// them, where its `.value` is the address of the bytes it holds; and a name that is none of the
-/// built-in words finds nothing, whether or not it has a member `of`.
+/// them, where its `.value` is the address of the bytes it holds; a name that is none of the
+/// built-in words finds nothing, whether or not it has a member `of`; a number is no word; and
+/// `x::type`, which reads as `:` with the word `:`, says the binding reader is not built yet.
 #[test]
 fn a_word_the_finder_does_not_have_yet_is_refused_at_the_parse() {
     let not_built = "the word `value` is not built yet";
@@ -1914,12 +1915,59 @@ fn a_word_the_finder_does_not_have_yet_is_refused_at_the_parse() {
         ("f := fn (a := i32) -> i32 ( a + 1 ), print «{f.:dyad:value}»", not_built),
         ("d := mut dyad ?, d = i64 5, print «{d:value}»", not_built),
         ("x := i32 5, print «{x:value}»", not_built),
+        ("x := i32 5, print «{x:5}»", "`5` is a number, and a number is no word"),
+        ("x := i32 5, print «{x::type}»", "`::`, the binding reader, is not built yet"),
+        (
+            "f := fn () -> void ( x := i32 5, print «{x::type}» ), f.compile(), f()",
+            "`::`, the binding reader, is not built yet",
+        ),
     ] {
         let (code, _, stderr) = run_line(src);
         assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
     }
     let (code, stdout, stderr) = run_line("x := i32 5, print «{x.:dyad.value == &x}»");
     assert_eq!((code, stdout.as_str()), (Some(0), "true\n"), "stderr: {stderr}");
+}
+
+/// `:` finds and cannot be written (›`:` is the finder: `x:word` is `word.of(x)`, and the words
+/// `type`, `attributes`, `gives` and `value` are written in Logos over `.:`‹ [[R406]]): a cell's
+/// `:type` in a parse is a fact `=` refuses, bracketed or not, as its `:gives` and a name's
+/// `:type` are, while the stamp `tape[0].type = T` still makes the node one of `T` (›A type body
+/// describes one level‹ [[R222]]), in a line held for the run too. A cell's `.type` or `.gives`
+/// read in a parse names the finder that reads it.
+#[test]
+fn the_finder_finds_and_cannot_be_written() {
+    let parse = |line: &str| {
+        format!(
+            "q := type ( n := pub i32 ?, parse_rank := static pub 60, parse := static pub fn \
+             (tape := parsing_tape) -> void! ( {line}, tape.is_constructed[0] = true ) ), v := q, \
+             print «{{v.n}}»"
+        )
+    };
+    let no_place = "this is not an assignable place";
+    for (src, message) in [
+        (parse("tape[0]:type = q"), no_place),
+        (parse("tape[0]:type = i64"), no_place),
+        (parse("tape[0]:gives = q"), no_place),
+        (parse("(tape[0]:type) = q"), no_place),
+        ("x := mut pub i32 5, x:type = i64".into(), no_place),
+        (parse("print «{tape[0].type}»"), "a word the finder `:` finds with, `tape[0]:type`"),
+        (parse("print «{tape[0].gives}»"), "a word the finder `:` finds with, `tape[0]:gives`"),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+    let (code, stdout, stderr) = run_line(&parse("tape[0].type = q, tape[0].n = 7"));
+    assert_eq!((code, stdout.as_str()), (Some(0), "7\n"), "stderr: {stderr}");
+    // A stamp of a type a `dyad` holds waits for the run, and stamps there under a later line.
+    let w = "w := type ( v := pub i32, output_type := static type i32, run := static pub fn () -> \
+             output_type ( v + v ) ), d := mut dyad, d = w";
+    let q =
+        "q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) \
+             -> void! ( tape[0].type = d, tape[0].v = tape[1], tape.is_constructed[0] = true, \
+             tape.remove(1) ) )";
+    let (echoes, stderr) = repl(format!("{w}, {q}\nx := i32 4, print «{{q x}}»\n"));
+    assert_eq!(echoes, ["8"], "stderr: {stderr}");
 }
 
 /// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹
