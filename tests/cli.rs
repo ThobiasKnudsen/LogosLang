@@ -1838,6 +1838,64 @@ fn a_gated_type_s_members_are_the_type_s_it_gates() {
 /// sees through every relation node (›`.` reads a value's fields and its type with every mark
 /// seen through; `:` follows the graph one step at a time‹ [[R279]]), so the attributes of a
 /// name's, a parameter's or a field's type are not read through it; `is` asks for each.
+/// `.` reads only the fields a value's type declares, so a field named `type` or `gives` is read
+/// by `.type` and `.gives`, and a value whose type declares none refuses them; its type is found by
+/// `:type` (›`.` reads the fields a value's type declares and `:type` its type, each with every
+/// mark seen through; `.:` follows the graph one stored field at a time‹ [[R279]], ›`:` is the
+/// finder: `x:word` is `word.of(x)`, and the words `type`, `attributes`, `gives` and `value` are
+/// written in Logos over `.:`‹ [[R406]]).
+#[test]
+fn a_field_named_type_or_gives_is_read_by_dot_and_the_type_found_by_colon_on_both_tiers() {
+    let tk = "tk := type ( type := pub i32 ?, gives := pub i32 ?, \
+              sum := static pub fn () -> i32 ( type + gives ) )";
+    for (src, printed) in [
+        (
+            "tk := type ( type := pub i32 ?, text := pub string ? ), t := tk(7, «hi»), \
+             print «{t.type} {t.text}», print «{t:type == tk}»"
+                .to_string(),
+            "7 hi\ntrue\n",
+        ),
+        (format!("{tk}, t := tk(7, 9), print «{{t.type}} {{t.gives}} {{t.sum()}}»"), "7 9 16\n"),
+        (format!("{tk}, t := tk(7, 9), p := &t, print «{{p@.type}} {{p@.gives}}»"), "7 9\n"),
+        (
+            format!("{tk}, f := fn (t := tk) -> i32 ( t.type + t.gives ), f.compile(), print «{{f(tk(7, 9))}}»"),
+            "16\n",
+        ),
+        (
+            format!("{tk}, f := fn (p := @tk) -> i32 ( p@.type ), f.compile(), t := tk(7, 9), print «{{f(&t)}}»"),
+            "7\n",
+        ),
+        (
+            format!("{tk}, f := fn () -> i32 ( t := tk(7, 9), t.sum() ), f.compile(), print «{{f()}}»"),
+            "16\n",
+        ),
+        (
+            format!("{tk}, f := fn (t := tk) -> bool ( t:type == tk ), f.compile(), print «{{f(tk(7, 9))}}»"),
+            "true\n",
+        ),
+        ("x := i32 5, print «{x:type}»".into(), "i32\n"),
+        ("f := fn (x := i32) -> bool ( x:type == i32 ), f.compile(), print «{f(5)}»".into(), "true\n"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    for (src, message) in [
+        ("x := i32 5, print «{x.type}»", "this value's type has no field `type`"),
+        ("x := i32 5, print «{x.gives}»", "this value's type has no field `gives`"),
+        (
+            "f := fn (x := i32) -> type ( x.type ), f.compile(), print «{f(5)}»",
+            "this value's type has no field `type`",
+        ),
+        (
+            "f := fn (x := i32) -> type ( x.gives ), f.compile(), print «{f(5)}»",
+            "this value's type has no field `gives`",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+}
+
 #[test]
 fn a_relation_node_s_attributes_are_read_from_logos() {
     let t = "t := type ( a := offset 4 pub i32, b := pub mut u8 )";

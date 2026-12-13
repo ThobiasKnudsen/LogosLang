@@ -3,7 +3,7 @@
 
 //! `parsing_tape` and the tape's affordances as identities: `t[k]` read and write,
 //! `t.is_constructed[k]`, `t.spelling[k]`, `t.insert`, `t.remove`, `t.recenter`, `t.construct`, and
-//! the cell reads `t[k].:name`, `t[k].type`, `t[k].gives`, a `t[k]` checked to hold a type as
+//! the cell reads `t[k].:name`, `t[k]:type`, `t[k]:gives`, a `t[k]` checked to hold a type as
 //! that type or checked against a number type as that number, and a scope or `[…]` cell's
 //! `t[k].dyads`, `t[k].dyads.size` and `t[k].dyads[i]`, whose line reads as a cell does. The
 //! type's one field, `cells`, is the seed's `ParsingTape` handle. The natives run interpreted;
@@ -59,11 +59,11 @@ pub struct TapeIds {
     /// `t[k].:name`: the spelling of the binding the cell holds, a string node.
     pub slot_name: DyadPtr,
     pub slot_name_leaf: DyadPtr,
-    /// `t[k].type`: the type of the dyad the cell names, read; `[tape, k, i]`, `i` null
+    /// `t[k]:type`: the type of the dyad the cell names, read; `[tape, k, i]`, `i` null
     /// for the cell itself or the line `t[k].dyads[i]`, as in the two reads below.
     pub cell_type: DyadPtr,
     pub cell_type_leaf: DyadPtr,
-    /// `t[k].gives`: the type the dyad the cell names gives when it runs; operands as
+    /// `t[k]:gives`: the type the dyad the cell names gives when it runs; operands as
     /// `cell_type`'s.
     pub cell_gives: DyadPtr,
     pub cell_gives_leaf: DyadPtr,
@@ -405,27 +405,16 @@ unsafe fn read_parts(types: &Core, read: DyadPtr) -> (DyadPtr, DyadPtr, DyadPtr)
     (recv, k, i)
 }
 
-/// Which type a read of a node's type gives: `.type`, the node's own, or `.gives`, the type the
-/// node gives when it runs (›`.gives` reads the type a node gives when it runs, on any node;
-/// `.type` stays the node's own type‹ [[R387]]).
+/// Which type a read of a node's type gives: `:type`, the node's own, or `:gives`, the type the
+/// node gives when it runs (›`:gives` finds the type a node gives when it runs, on any node;
+/// `:type` stays the node's own type‹ [[R387]]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeRead {
     Own,
     Gives,
 }
 
-impl TypeRead {
-    /// The member that reads it, `type` or `gives`; `None` for any other.
-    pub(crate) fn of_member(name: &str) -> Option<Self> {
-        match name {
-            "type" => Some(Self::Own),
-            "gives" => Some(Self::Gives),
-            _ => None,
-        }
-    }
-}
-
-/// `t[k].type` or `t[k].dyads[i].type`, or `.gives` of either.
+/// `t[k]:type` or `t[k].dyads[i]:type`, or `:gives` of either.
 ///
 /// # Safety
 /// As `read_parts`.
@@ -491,12 +480,12 @@ pub(crate) enum NodeRead {
     /// A cell or a line of one, `tape[k]` or `tape[k].dyads[i]`; `own` where it is the cell the
     /// parse was woken on, which holds the node the parse builds.
     Node { own: bool },
-    /// `.type` or `.gives` of one.
+    /// `:type` or `:gives` of one.
     Type,
 }
 
 /// Which read of a tape node `node` is, a cell or line plain or checked to hold a type, or the
-/// `.type` or `.gives` of one, with `own` asked for a cell; `None` for any other node.
+/// `:type` or `:gives` of one, with `own` asked for a cell; `None` for any other node.
 ///
 /// # Safety
 /// `node` must be a valid dyad from the store.
@@ -518,24 +507,22 @@ pub(crate) unsafe fn node_read(
 /// What answers `.name` after a read of a tape node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NodeMember {
-    /// A type the read is or gives, `.type` or `.gives`, read when the parse runs.
-    Type,
     /// A bracket's lines.
     Lines,
     /// A field of the node the parse builds, reached through its own cell.
     Own,
     /// A member of what the tape holds when the parse runs, read through its type: the node's,
-    /// or after `.type` its type's. Which node that is is known only then, so the line reading
-    /// it waits (›`x.type` reads the type word of the node a name or an expression stands for‹
-    /// [[R279]], ›A type known only when the program runs still works; what needs it is parsed
-    /// when its line runs‹ [[R377]]).
+    /// or after `:type` its type's. Which node that is is known only then, so the line reading
+    /// it waits (›`.` reads the fields a value's type declares and `:type` its type, each with
+    /// every mark seen through; `.:` follows the graph one stored field at a time‹ [[R279]], ›A
+    /// type known only when the program runs still works; what needs it is parsed when its line
+    /// runs‹ [[R377]]).
     Held,
 }
 
 /// What answers `.name` after `read`.
 pub(crate) fn node_member(read: NodeRead, name: &str) -> NodeMember {
     match (name, read) {
-        _ if TypeRead::of_member(name).is_some() => NodeMember::Type,
         (_, NodeRead::Type) => NodeMember::Held,
         ("dyads", _) => NodeMember::Lines,
         (_, NodeRead::Node { own: true }) => NodeMember::Own,
@@ -1093,9 +1080,9 @@ pub(crate) unsafe fn read_target(
     }
 }
 
-/// `.type` of a line a parse holds is its node's own type, a bracket's `scope` or
-/// `square_brackets`, and `.gives` the type the node gives when it runs (›`.gives` reads the type a
-/// node gives when it runs, on any node; `.type` stays the node's own type‹ [[R387]]). A cell of
+/// `:type` of a line a parse holds is its node's own type, a bracket's `scope` or
+/// `square_brackets`, and `:gives` the type the node gives when it runs (›`:gives` finds the type a
+/// node gives when it runs, on any node; `:type` stays the node's own type‹ [[R387]]). A cell of
 /// the running constructor's tape is read as an operation reads its operand (`Parser::read_tape`).
 pub(crate) fn run_line_type(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node `is_line_type_read` accepts.
@@ -1137,7 +1124,7 @@ unsafe fn is_cell_type_read(types: &Core, node: DyadPtr) -> bool {
     !is_field_type_read(types, node) && !(*ops.add(1)).is_null() && (*ops.add(2)).is_null()
 }
 
-/// Which type `node` reads, where it is `.type` or `.gives` of a line a parse holds: a tape cell,
+/// Which type `node` reads, where it is `:type` or `:gives` of a line a parse holds: a tape cell,
 /// a line of one, or a `dyad` field of the parse's own node; `None` for any other node.
 ///
 /// # Safety
@@ -1153,7 +1140,7 @@ pub(crate) unsafe fn type_read_of(types: &Core, node: DyadPtr) -> Option<TypeRea
     }
 }
 
-/// `.type` or `.gives` of a line a parse holds ([`type_read_of`]).
+/// `:type` or `:gives` of a line a parse holds ([`type_read_of`]).
 ///
 /// # Safety
 /// `node` must be a valid dyad from the store.
@@ -1167,7 +1154,7 @@ unsafe fn is_field_type_read(types: &Core, read: DyadPtr) -> bool {
     dyad::ty(read) == types.this.field_type || dyad::ty(read) == types.this.field_gives
 }
 
-/// The line a `.type` or `.gives` read reads the type of.
+/// The line a `:type` or `:gives` read reads the type of.
 ///
 /// # Safety
 /// `read` must be a node `is_line_type_read` accepts.
@@ -1181,7 +1168,7 @@ pub(crate) unsafe fn line_of_type_read(
     read_target(rt, dyad::value(read) as *const DyadPtr)
 }
 
-/// The cell, line or field a `.type` or `.gives` read names, as a check narrows it.
+/// The cell, line or field a `:type` or `:gives` read names, as a check narrows it.
 ///
 /// # Safety
 /// `read` must be a node `is_line_type_read` accepts.

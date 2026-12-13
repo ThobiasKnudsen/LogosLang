@@ -550,8 +550,9 @@ pub(crate) unsafe fn build_write(
 }
 
 /// `tape[0].f` in a parse that stamps a type it gets as it runs: `f` is looked up among that
-/// type's fields when the read runs, and a type without it is the error that says so (›`x.type`
-/// reads the type word of the node a name or an expression stands for‹ [[R279]]), as is a field
+/// type's fields when the read runs, and a type without it is the error that says so (›`.` reads
+/// the fields a value's type declares and `:type` its type, each with every mark seen through;
+/// `.:` follows the graph one stored field at a time‹ [[R279]]), as is a field
 /// the gate read does not let `scope`, where the read is written, reach. `declared` is the type
 /// the stamped type declares `f` with, where the stamp names one whose body does; the read gives
 /// a value of it where such a value is the node the run hands, and `@dyad` otherwise.
