@@ -223,7 +223,7 @@ unsafe fn deepen_as(rt: &mut Runtime, what: Owned, at: *mut u8) -> Result<(), Ru
             let block = std::ptr::read_unaligned(at as *const usize) as *mut u8;
             if !block.is_null() {
                 let copy = super::drop_model::new_behind(rt, t)?;
-                std::ptr::copy_nonoverlapping(block, copy, meta::record_size_of(t) as usize);
+                std::ptr::copy_nonoverlapping(block, copy, meta::block_bytes_of(t) as usize);
                 deepen_fields(rt, fields(t).collect(), copy)?;
                 std::ptr::write_unaligned(at as *mut usize, copy as usize);
             }

@@ -30,6 +30,8 @@ type = type (
                 key := mut u64 type_mint.step(0, type),
                 # A type with a writable static is never merged with another.
                 shared := mut bool true,
+                # The statics the body fills, keyed by their spelling: stand-in for #689.
+                filled := hashmap string -> type,
                 for k in 0..tape[1].dyads.size (
                     f := dyad tape[1].dyads[k],
                     if f:type != lex «:=»
@@ -37,6 +39,9 @@ type = type (
                     entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),
                     if f.rhs is static (
                         if f.rhs is mut ( shared = false ),
+                        # A line whose name holds a type reads as that type here, and a type has
+                        # no `.:name`: stand-in for #949.
+                        if f.lhs:type != type ( filled[f.lhs.:name] = type ),
                         tape[0].static_fields.append(entry)
                     ) else (
                         a := f.rhs:type.align_bytes,
@@ -55,7 +60,15 @@ type = type (
                         tape[0].dynamic_fields.append(entry)
                     )
                 ),
-                tape[0].size_bytes = (end + widest - 1) / widest * widest,
+                # A value of a type that fills `free` or `parse`, and no `run`, travels as a pointer,
+                # so a place of one takes the node's address; a type whose fields take no bytes
+                # has none to hold (›`.size_bytes` is a `u64`, and `.align_bytes` is a field
+                # beside it‹ [[R282]]).
+                if end > 0 and (filled[«free»] != ? or filled[«parse»] != ?) and filled[«run»] == ? (
+                    tape[0].size_bytes = 8
+                ) else (
+                    tape[0].size_bytes = (end + widest - 1) / widest * widest
+                ),
                 key = type_mint.contents_key(key, tape[1]),
                 if shared (
                     found := type type_mint.kept(key),
