@@ -622,7 +622,7 @@ fn a_constructor_writes_a_cell_from_logos() {
         let rec = tape_name(&mut store, &core, tape);
         scopes.declare(&mut trie, "t", rec).unwrap();
 
-        let (v, s) = go("t[0].type", &mut store, &mut trie, types, scopes);
+        let (v, s) = go("t[0]:type", &mut store, &mut trie, types, scopes);
         assert_eq!(v as DyadPtr, core.type_, "an identity's type is the root");
 
         let (_, s) =
@@ -687,7 +687,7 @@ fn the_tape_affordances_are_reachable_from_logos() {
         assert_eq!(crate::identities::string::text(v as DyadPtr), b"+");
         let (v, s) = go("t.spelling[0]", &mut store, &mut trie, types, s);
         assert_eq!(crate::identities::string::text(v as DyadPtr), b"a");
-        let (v, s) = go("t[1]:name", &mut store, &mut trie, types, s);
+        let (v, s) = go("t[1].:name", &mut store, &mut trie, types, s);
         assert_eq!(crate::identities::string::text(v as DyadPtr), b"+");
         let (_, s) = go("t.remove(1)", &mut store, &mut trie, types, s);
         assert_eq!((*tape).len(), 2);

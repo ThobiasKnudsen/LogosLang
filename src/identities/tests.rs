@@ -634,7 +634,7 @@ fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
     let src = "type.dynamic_fields.size * 100 + type.static_fields.size * 10 \
-               + i32.type.dynamic_fields.size";
+               + i32:type.dynamic_fields.size";
     let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes);
     let root = p.parse_sequence().unwrap();
     let mut rt = p.into_runtime();
@@ -681,7 +681,7 @@ fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
     let file = type_written_by(
         "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
          parse := static pub fn (tape := parsing_tape) -> void! (\n        \
-         if tape[1].type == scope (\n            tape[0].type = type,\n            \
+         if tape[1]:type == scope (\n            tape[0].type = type,\n            \
          n := mut u64 tape[1].dyads.size,\n            tape[0].size_bytes = n * 4\n        ),\n        \
          tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
     );
@@ -719,9 +719,9 @@ fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
         let file = type_written_by(
             "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
-             if tape[1].type == scope (\n            a := mut u64 1,\n            \
-             if tape[1].dyads[0].rhs.type == i32 ( a = 2 ),\n        \
-             ) else if tape[1].type == type (\n            tape[0] = dyad type tape[1]\n        ),\n        \
+             if tape[1]:type == scope (\n            a := mut u64 1,\n            \
+             if tape[1].dyads[0].rhs:type == i32 ( a = 2 ),\n        \
+             ) else if tape[1]:type == type (\n            tape[0] = dyad type tape[1]\n        ),\n        \
              tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
         );
         carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
@@ -749,8 +749,8 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
                 "    parse_rank := static pub f64 fn.parse_rank,\n    \
                  associativity := static pub right,\n    \
                  parse := static pub fn (tape := parsing_tape) -> void! (\n        \
-                 if tape[1].type == scope (\n            ARM\n        \
-                 ) else if tape[1].type == type (\n            tape[0] = u8\n        ),\n        \
+                 if tape[1]:type == scope (\n            ARM\n        \
+                 ) else if tape[1]:type == type (\n            tape[0] = u8\n        ),\n        \
                  tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
             )
             .source
@@ -769,7 +769,7 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
     };
     let pass = "found := type i64,\n            tape[0] = found";
     assert_eq!(gives(pass), Ok(1), "parsed in the pass");
-    let tape = "found := type tape[1].dyads[0].rhs.type,\n            tape[0] = found";
+    let tape = "found := type tape[1].dyads[0].rhs:type,\n            tape[0] = found";
     assert_eq!(gives(tape), Ok(1), "a tape node, parsed when its line runs");
     let kept = "key := u64 0,\n            found := type type_mint.kept(key),\n            \
                 tape[0] = i64";
@@ -815,7 +815,7 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
 /// order; no spelling keys them‹ [[R392]]).
 #[test]
 fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
-    let src = "d := type.dynamic_fields, s := i32.type.static_fields, \
+    let src = "d := type.dynamic_fields, s := i32:type.static_fields, \
                d.size * 1000 + d.capacity * 100 + s.size * 10 + s.capacity";
     assert_eq!(after_start_file(type_logos(), &[src]), Ok(vec![Ok(4444)]));
 }
@@ -845,10 +845,10 @@ fn type_logos_read_as_a_start_file_raises_its_own_categories() {
 fn type_logos_stands_alone_where_its_right_side_is_not_built() {
     let programs = [
         "type == i32",
-        "x := i32 5, x.type.type == type",
+        "x := i32 5, x:type:type == type",
         "a := array i32 [1, 2, 3], a[1]",
         "f := fn () -> bool ( type == i32 ), f.compile(), f()",
-        "f := fn () -> bool ( x := i32 5, x.type.type == type ), f.compile(), f()",
+        "f := fn () -> bool ( x := i32 5, x:type:type == type ), f.compile(), f()",
         "f := fn () -> i32 ( a := array i32 [1, 2, 3], a[1] ), f.compile(), f()",
     ];
     let gives = [Ok(0), Ok(1), Ok(2), Ok(0), Ok(1), Ok(2)];
@@ -916,9 +916,9 @@ fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
         "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
          parse := static pub fn (tape := parsing_tape) -> void! (\n        \
          if tape.is_constructed[1] (\n            \
-         if tape[1].type == scope ( tape[0].type = type )\n            \
-         else if tape[1].type == type ( tape[0] = dyad type tape[1] ),\n            \
-         if tape[1].type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
+         if tape[1]:type == scope ( tape[0].type = type )\n            \
+         else if tape[1]:type == type ( tape[0] = dyad type tape[1] ),\n            \
+         if tape[1]:type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
          )\n    ),",
     );
     let sq = |rank: &str| {
@@ -981,13 +981,13 @@ fn a_start_file_s_type_parse_reads_the_names_at_the_file_s_top() {
     let refused =
         |what: &str| Err(format!("this identity's constructor failed while parsing: {what}"));
     let not_a_type = refused("error.p: not a type");
-    let category = gives("", "if tape[1].type != type error.p «not a type», ");
+    let category = gives("", "if tape[1]:type != type error.p «not a type», ");
     assert_eq!(category, [Ok(1), not_a_type.clone()], "a category");
     let not_built = gives("", "if not tape.is_constructed[1] error.p «not built», ");
     assert_eq!(not_built[0], Ok(1), "a category, as type.logos raises it first");
     let function = gives(
         "is_type := fn (t := type) -> bool ( t == type ),\n",
-        "if not is_type(tape[1].type) error.p «not a type», ",
+        "if not is_type(tape[1]:type) error.p «not a type», ",
     );
     assert_eq!(function, [Ok(1), not_a_type], "a function");
     let value = gives("limit := u64 3,\n", "if limit == 3 error.p «at the limit», ");
@@ -1071,7 +1071,7 @@ fn a_held_line_of_a_parse_reads_the_type_it_stamps_twice() {
               associativity := static pub right,\n    \
               parse := static pub fn (tape := parsing_tape) -> void! (\n        \
               tape[0].type = type,\n        \
-              if tape[1].type == scope (\n            \
+              if tape[1]:type == scope (\n            \
               f := dyad tape[1].dyads[0],\n            \
               if f.rhs is static ( s := 0 ) else (\n                \
               n := mut u64 0,\n                \
@@ -1128,7 +1128,7 @@ fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
 #[test]
 fn type_logos_finds_append_on_the_lists_of_the_type_it_stamps() {
     let program = "pt := type ( a := pub i32, b := pub u8 ), pt.size_bytes";
-    let every_field_static = ("if f.rhs is static (", "if f.rhs.type.size_bytes > 0 (");
+    let every_field_static = ("if f.rhs is static (", "if f.rhs:type.size_bytes > 0 (");
     let no_bytes = "this type is refused: its parse writes 0 into `size_bytes`, where the seed's \
                     layout of its fields gives 8";
     for (list, route, gives) in [
@@ -1368,7 +1368,7 @@ fn logos_is_a_language_whose_bracket_is_the_plain_group() {
     }
     assert_eq!(run_script("x := logos (1 + 2), x"), 3);
     assert_eq!(run_script("f := fn () -> i32 ( logos (2) * 4 ), f.compile(), f()"), 8);
-    assert_eq!(run_script("if (logos.type == language) (1) else (0)"), 1);
+    assert_eq!(run_script("if (logos:type == language) (1) else (0)"), 1);
 }
 
 #[test]
@@ -1907,11 +1907,11 @@ fn an_if_condition_is_its_first_complete_expression() {
     assert_eq!(run_script("m := mut type, m = i32, if m != ? 1 else 2"), 1);
     // A type takes the `(` after it, so a compared type gets brackets around the condition
     // (›A call stays a call in a condition, and `while` reads as `if`‹ [[R266]]).
-    assert_eq!(run_script("x := i32 1, if (x.type == scope) (10) else (20)"), 20);
-    assert_eq!(run_script("x := i32 1, if (x.type == i32) (10) else (20)"), 10);
-    assert_eq!(run_script("x := i32 1, p := &x, if (p.type == @i32) (10) else (20)"), 10);
+    assert_eq!(run_script("x := i32 1, if (x:type == scope) (10) else (20)"), 20);
+    assert_eq!(run_script("x := i32 1, if (x:type == i32) (10) else (20)"), 10);
+    assert_eq!(run_script("x := i32 1, p := &x, if (p:type == @i32) (10) else (20)"), 10);
     assert_eq!(
-        script_parse_err("x := i32 1, p := &x, if p.type == @i32 (10) else (20)"),
+        script_parse_err("x := i32 1, p := &x, if p:type == @i32 (10) else (20)"),
         ParseError::TypeMismatch
     );
     // A value word is still the type's, and a condition not yet complete keeps its `(`.
@@ -1935,8 +1935,8 @@ fn an_if_condition_is_its_first_complete_expression() {
         ParseError::NonBoolCondition
     );
     // Bare bodies on their own lines, as identities/array.logos writes them.
-    assert_eq!(run_script("x := i32 1,\nif (not x.type == i32)\n    abort «not i32»,\n5"), 5);
-    assert!(run_script_result("x := i32 1,\nif (x.type == i32)\n    abort «is i32»,\n5").is_err());
+    assert_eq!(run_script("x := i32 1,\nif (not x:type == i32)\n    abort «not i32»,\n5"), 5);
+    assert!(run_script_result("x := i32 1,\nif (x:type == i32)\n    abort «is i32»,\n5").is_err());
     // A bare branch is a scope, as a bracket is.
     assert!(matches!(script_parse_err("x := i32 1, if x == 1 y := 2, y"), ParseError::Resolve(_)));
     assert_eq!(script_parse_err("if 1 == 1 else 2"), ParseError::Empty);
@@ -1983,8 +1983,8 @@ fn a_comparison_written_in_logos_ends_a_bare_condition() {
     let g = "g := fn (y := i32) -> i32 ( n := mut i32 0, while not n ≈ y n = n + 1, n ),\n";
     assert_eq!(run_script(&format!("{eq}{g}before := g(4), g.compile(), before * 10 + g(4)")), 44);
     let types = logos_comparison("type", "==.parse_rank");
-    assert_eq!(run_script(&format!("{types}x := i32 1, if (x.type ≈ i32) (10) else (20)")), 10);
-    assert_eq!(run_script(&format!("{types}x := i32 1, if (x.type ≈ scope) (10) else (20)")), 20);
+    assert_eq!(run_script(&format!("{types}x := i32 1, if (x:type ≈ i32) (10) else (20)")), 10);
+    assert_eq!(run_script(&format!("{types}x := i32 1, if (x:type ≈ scope) (10) else (20)")), 20);
 }
 
 /// A type standing right of an infix ranked outside the comparisons takes the `(` after it, as
@@ -1993,11 +1993,11 @@ fn a_comparison_written_in_logos_ends_a_bare_condition() {
 fn a_type_right_of_an_infix_outside_the_comparisons_takes_its_bracket() {
     let plus_ranked = logos_comparison("type", "+.parse_rank");
     assert_eq!(
-        script_parse_err(&format!("{plus_ranked}x := i32 1, if x.type ≈ i32 (10) else (20)")),
+        script_parse_err(&format!("{plus_ranked}x := i32 1, if x:type ≈ i32 (10) else (20)")),
         ParseError::BadDeclaredType
     );
     assert_eq!(
-        run_script(&format!("{plus_ranked}x := i32 1, if (x.type ≈ i32) (10) else (20)")),
+        run_script(&format!("{plus_ranked}x := i32 1, if (x:type ≈ i32) (10) else (20)")),
         10
     );
 }
@@ -2442,7 +2442,7 @@ fn every_arm_of_an_if_whose_value_is_used_gives_one_type() {
         "x := if c (y := i32 1, y) else (i32 2)",
         "if c (return 1) else (y := mut i32 2, y = 3)",
         // A `.` reads the `if` node and uses no arm's value.
-        "x := (if c (i32 1) else (i64 2)).type == if",
+        "x := (if c (i32 1) else (i64 2)):type == if",
     ] {
         assert_eq!(parses(&f(body)), Ok(()), "{body}");
     }
@@ -3212,8 +3212,8 @@ fn a_bool_literal_agrees_across_tiers() {
 #[test]
 fn left_and_right_are_the_values_of_direction_on_both_tiers() {
     // ›Associativity's values are `left` and `right`, the values of the type `direction`‹ [[R216]]
-    assert_eq!(run_script("right.type == direction"), 1);
-    assert_eq!(run_script("left.type == direction"), 1);
+    assert_eq!(run_script("right:type == direction"), 1);
+    assert_eq!(run_script("left:type == direction"), 1);
     assert_eq!(
         run_script("t := type ( associativity := static pub right ), t.associativity == right"),
         1
@@ -3274,7 +3274,7 @@ fn left_and_right_are_the_values_of_direction_on_both_tiers() {
 fn a_type_read_agrees_across_tiers() {
     assert_eq!(
         run_script(
-            "x := i32 5, f := fn () -> bool ( x.type == i32 ), a := f(), f.compile(), a == f()"
+            "x := i32 5, f := fn () -> bool ( x:type == i32 ), a := f(), f.compile(), a == f()"
         ),
         1
     );
@@ -3439,7 +3439,7 @@ fn a_dyad_returning_body_hands_back_a_node_its_caller_holds() {
     ] {
         assert_eq!(parses(src), Ok(()), "{src}");
     }
-    assert_eq!(run_script("f := fn () -> dyad ( i32 5 ), x := f(), x.type == i32"), 1);
+    assert_eq!(run_script("f := fn () -> dyad ( i32 5 ), x := f(), x:type == i32"), 1);
     assert_eq!(run_script("f := fn () -> dyad! ( try alloc 1 of i32 5 ), x := try f(), x@"), 5);
     assert_eq!(run_script("f := fn () -> dyad ( i32 ), g := f(), x := g 5, x"), 5);
     assert_eq!(
@@ -3791,7 +3791,7 @@ fn a_valueless_place_is_read_only_after_a_sibling_write() {
     assert_eq!(script_parse_err("x := i32, x"), unwritten("x"));
     assert_eq!(script_parse_err("x := mut i32, x = x + 1, x"), unwritten("x"));
     assert_eq!(run_script("x := mut i32, x = 4, x + 1"), 5);
-    assert_eq!(script_parse_err("x := mut i32, x.type == i32"), unwritten("x"));
+    assert_eq!(script_parse_err("x := mut i32, x:type == i32"), unwritten("x"));
     // A write nested in a group, an `if`, a loop or a `fn` body does not fill.
     assert_eq!(script_parse_err("x := mut i32, (x = 4), x"), unwritten("x"));
     assert_eq!(script_parse_err("x := mut i32, if (true) (x = 4), x"), unwritten("x"));
@@ -3908,7 +3908,7 @@ fn address_of_what_has_no_address_is_refused() {
         "( x := 5, &x )",
         "( x := 1 + 2, &(x) )",
         "( &(i32 ?) )",
-        "( x := i32 3, &x:name )",
+        "( x := i32 3, &x.:name )",
         "( m := hashmap i32 -> i32 ?, m[1] = 2, &(m[1]) )",
     ] {
         assert_eq!(parse_err(src), ParseError::BadAddressOf, "{src}");
@@ -3940,7 +3940,7 @@ fn address_of_a_value_nothing_names_holds_it_both_tiers() {
             assert_eq!(run_script(&format!("{f}, {compile}{args}")), expect, "{f} / {compile}");
         }
     }
-    assert_eq!(run_script("x := i32 3, p := &x:lex_rank, p@ == x:lex_rank"), 1);
+    assert_eq!(run_script("x := i32 3, p := &x.:lex_rank, p@ == x.:lex_rank"), 1);
 }
 
 #[test]
@@ -4168,8 +4168,8 @@ const POW_TYPE: &str = "pw := type (\n\
      parse_rank := static pub (*.parse_rank + 1),\n\
      associativity := static pub right,\n\
      parse := static pub fn (tape := parsing_tape) -> void! (\n\
-         if tape[-1].type == void abort «pw takes a left operand»,\n\
-         tape[0].type = get_mint(tape[-1].type), tape[0].a = tape[-1],\n\
+         if tape[-1]:type == void abort «pw takes a left operand»,\n\
+         tape[0].type = get_mint(tape[-1]:type), tape[0].a = tape[-1],\n\
          tape[0].b = tape[1],\n\
          tape.is_constructed[0] = true,\n\
          tape.remove(1),\n\
@@ -5527,9 +5527,9 @@ fn a_pointer_lands_where_it_drops_a_gate_and_never_where_it_gains_one() {
 /// ›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut` before a
 /// pointer gates the pointer itself‹ [[R382]]: «A read-only pointer to a writable value is a
 /// conversion of the pointer's type, `s := @i32 &a`»; a conversion gains no gate, and `==` tells
-/// `@ mut i32` from `@i32`, while `.type` sees through the marks under the pointer (›`.` reads a
-/// value's fields and its type with every mark seen through; `:` follows the graph one step at a
-/// time‹ [[R279]]).
+/// `@ mut i32` from `@i32`, while `:type` sees through the marks under the pointer (›`.` reads
+/// the fields a value's type declares and `:type` its type, each with every mark seen through;
+/// `.:` follows the graph one stored field at a time‹ [[R279]]).
 #[test]
 fn a_written_pointer_conversion_drops_a_gate_and_never_gains_one() {
     let a = "a := mut i32 5, ";
@@ -5538,7 +5538,7 @@ fn a_written_pointer_conversion_drops_a_gate_and_never_gains_one() {
     assert_eq!(run_script(&format!("{a}p := &a, s := @i32 p, s@")), 5);
     assert_eq!(run_script(&format!("{a}s := mut @i32, s = @i32 &a, s@")), 5);
     assert_eq!(run_script(&format!("{a}s := @ mut i32 &a, s@ = 9, a")), 9);
-    let typed = "s := @i32 &a, if (s.type == @i32) (1) else (0)";
+    let typed = "s := @i32 &a, if (s:type == @i32) (1) else (0)";
     assert_eq!(run_script(&format!("{a}{typed}")), 1);
     let inner = "a := mut i32 5, s := @i32 &a, a = 8, s@";
     assert_eq!(run_script(&format!("f := fn () -> i32 ( {inner} ), f.compile(), f()")), 8);
@@ -5549,8 +5549,8 @@ fn a_written_pointer_conversion_drops_a_gate_and_never_gains_one() {
     assert_eq!(script_parse_err("b := i32 5, p := @ mut i32 &b"), ParseError::TypeMismatch);
     assert_eq!(script_parse_err("x := f64 2.5, p := @i32 &x"), ParseError::TypeMismatch);
     let q = "q := mut &a, if ";
-    assert_eq!(run_script(&format!("{a}{q}(q.type == (@ mut i32)) (1) else (0)")), 0);
-    assert_eq!(run_script(&format!("{a}{q}(q.type == (@i32)) (1) else (0)")), 1);
+    assert_eq!(run_script(&format!("{a}{q}(q:type == (@ mut i32)) (1) else (0)")), 0);
+    assert_eq!(run_script(&format!("{a}{q}(q:type == (@i32)) (1) else (0)")), 1);
     assert_eq!(run_script("if ((@ mut i32) == (@i32)) (1) else (0)"), 0);
 }
 
@@ -5969,7 +5969,7 @@ fn a_type_takes_the_value_built_at_discovery_before_it() {
     ] {
         assert_eq!(run_script(&src), want, "{src}");
     }
-    assert_eq!(script_parse_err("x := i32 5, i32 (x).type"), ParseError::TypeMismatch);
+    assert_eq!(script_parse_err("x := i32 5, i32 (x):type"), ParseError::TypeMismatch);
 }
 
 #[test]
@@ -6253,7 +6253,7 @@ fn a_tape_line_no_check_narrowed_lands_by_the_type_of_its_place() {
     // right side reads the line's, and a later write of the tape's own line leaves it as it was.
     let q = tape_line_q(
         "p := try alloc 1 of mut dyad ?, p@ = tape[1].dyads[0], tape[1].dyads[0].rhs = u8 9, \
-         if p@.rhs.type == u8 ( tape[0].v = 1 ) else ( tape[0].v = 2 )",
+         if p@.rhs:type == u8 ( tape[0].v = 1 ) else ( tape[0].v = 2 )",
     );
     let src = format!("{q}, x := q [a := u8 4], y := q [a := i32 4], x.v * 10 + y.v");
     assert_eq!(run_script(&src), 12, "p@ of dyad");
@@ -6920,7 +6920,7 @@ fn a_start_file_s_type_parse_writes_each_field_s_byte_into_its_line() {
         type_written_by(&format!(
             "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
-             if tape[1].type == scope (\n            tape[0].type = type,\n            \
+             if tape[1]:type == scope (\n            tape[0].type = type,\n            \
              at := mut u64 0,\n            for k in 0..tape[1].dyads.size (\n                \
              f := dyad tape[1].dyads[k],\n                \
              tape[1].dyads[k].rhs = offset {byte} f.rhs,\n                at = at + 4\n            ),\n            \
@@ -7078,7 +7078,7 @@ fn a_token_lexed_again_shorter_keeps_the_brackets_around_it() {
     let tokens = 2;
     let [shallow, deep] = [50, 400].map(|n| {
         let src = format!(
-            "lex «q+» := type, q := i32 1, w := ( q:lex_rank = 1, x := {}, x ), w",
+            "lex «q+» := type, q := i32 1, w := ( q.:lex_rank = 1, x := {}, x ), w",
             nest(n)
         );
         on_work_stack(move || {
@@ -7215,8 +7215,8 @@ fn a_rank_written_as_a_line_runs_keeps_the_pairs_it_cannot_cut() {
     let tokens = 2;
     let rows = [
         "",
-        "q := i32 2, q:lex_rank = 1, ",
-        "f := fn () -> i32 ( q := i32 2, q:lex_rank = 1, q ), f.compile(), y := f(), ",
+        "q := i32 2, q.:lex_rank = 1, ",
+        "f := fn () -> i32 ( q := i32 2, q.:lex_rank = 1, q ), f.compile(), y := f(), ",
     ];
     for above in rows {
         let [shallow, deep] = [50, 400].map(|n| {
@@ -7281,7 +7281,7 @@ fn a_written_rank_cuts_the_brackets_paired_before_it() {
     let ranked = "lex «q)» := type (lex_rank = -0.5), lex «p(» := type (lex_rank = -0.5)";
     let words = "q := i32 1, p := fn () -> i32 ( 2 )";
     let symbols = "lex «q)» := i32 7, lex «p(» := i32 5";
-    let (up, back) = ("q:lex_rank = 1, p:lex_rank = 1", "q:lex_rank = 0, p:lex_rank = 0");
+    let (up, back) = ("q.:lex_rank = 1, p.:lex_rank = 1", "q.:lex_rank = 0, p.:lex_rank = 0");
     let rows = [
         (format!("{ranked}, w := ( {words}, a := i32 ( q) + p( ), a ), w"), 3),
         (format!("{ranked}, f := fn () -> i32 ( {words}, ( q) + p( ) ), f()"), 3),
@@ -7439,7 +7439,7 @@ fn what_a_block_keeps_reads_the_same_off_a_copy_of_its_node() {
 fn a_spelling_declared_again_cuts_by_its_own_rank() {
     let symbols = "lex «%)» := i32 7, lex «$(» := i32 5";
     let words = "lex «%» := i32 1, lex «$» := fn () -> i32 ( 2 )";
-    let up = "%:lex_rank = 1, $:lex_rank = 1";
+    let up = "%.:lex_rank = 1, $.:lex_rank = 1";
     let sum = "v := ( a := i32 ( %) + $( ), a ), v";
     let after = "y := i32 ( %) + $( ), w * 100 + y";
     let rows = [

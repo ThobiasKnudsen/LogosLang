@@ -58,7 +58,7 @@ pub struct Binding {
     /// own record. A copy holds its own `scope` and `start` alone: every other field of it is
     /// read and written on this record.
     pub origin: DyadPtr,
-    /// On the spelling-less place an `x:f` read lays over `x`'s record, `x`'s binding; null on
+    /// On the spelling-less place an `x.:f` read lays over `x`'s record, `x`'s binding; null on
     /// every other binding.
     pub over: DyadPtr,
     /// Declared outside any function in a body the pass does not run in parse order, a loop

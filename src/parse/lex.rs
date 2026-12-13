@@ -267,8 +267,9 @@ pub(crate) fn lex_token<'c>(
         return Ok(None);
     }
     let mut before = before.into_iter().peekable();
-    let after_dot =
-        before.peek().is_some_and(|c| !c.constructed && c.identity(types) == types.dot_);
+    let after_dot = before
+        .peek()
+        .is_some_and(|c| !c.constructed && types.reads_member(Some(c.identity(types))));
     let left = if after_dot {
         Left::Member
     } else if bytes[start] == b'.' {
@@ -453,7 +454,8 @@ impl<'a> Parser<'a> {
         };
         let types = self.types;
         let before = tape.iter_back().next().copied();
-        let member = before.is_some_and(|c| !c.constructed && c.identity(types) == types.dot_);
+        let member =
+            before.is_some_and(|c| !c.constructed && types.reads_member(Some(c.identity(types))));
         let prev = before.map(|c| self.cell_identity(&c));
         let mut cell = if self.cx.feed.is_some() {
             let Some(cell) = self.feed_take() else { return Ok(None) };
@@ -491,7 +493,7 @@ impl<'a> Parser<'a> {
             }
             cell
         };
-        // A member's spelling, right of `.`, reads no declaration of the open scopes.
+        // A member's spelling, right of `.` or `:`, reads no declaration of the open scopes.
         if !member {
             self.note_read(&cell, prev);
         }
@@ -507,8 +509,9 @@ impl<'a> Parser<'a> {
     /// to. A box, `type ?` or `dyad ?`, is read for the identity it holds, so the part of its own
     /// line before it runs first too (›The pass runs only as far as it must, in order, and never
     /// twice‹ [[R288]]). A `dyad` name keeps its binding: a reader of its value reads it through
-    /// ([`Self::as_operand`]), and `:` reads the binding (›`:` reads a name's binding, `.` reads a
-    /// thing's own fields‹ [[R283]]).
+    /// ([`Self::as_operand`]), and `.:` reads the binding, stand-in for #821 (›Four readers: `.` a
+    /// field the value's type declares, its marks seen through; `:` a fact a word finds; `::` one
+    /// field of a binding; `.:` one stored field, raw‹ [[R283]]).
     pub(super) fn read_where_lexed(
         &mut self,
         tape: &mut ParsingTape,

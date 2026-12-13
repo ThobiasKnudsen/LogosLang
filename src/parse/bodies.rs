@@ -769,9 +769,9 @@ unsafe fn condition_value(types: &Core, mut cond: DyadPtr) -> DyadPtr {
 /// A cell or line of the tape, by the tape's place, a literal index and the line.
 pub(crate) type CellKey = (DyadPtr, i32, crate::identities::tape::Line);
 
-/// `tape[k].type == T` or `!=` with `T` a number type or `type`, either side first, or
-/// `tape[k].type ⊆ T` with `T` a number type, each under any number of `not`, or the same of
-/// `tape[0].f.type` for a `dyad` field `f`: the cell or field checked, the type it narrows to, and
+/// `tape[k]:type == T` or `!=` with `T` a number type or `type`, either side first, or
+/// `tape[k]:type ⊆ T` with `T` a number type, each under any number of `not`, or the same of
+/// `tape[0].f:type` for a `dyad` field `f`: the cell or field checked, the type it narrows to, and
 /// whether the branch that holds is the `then`.
 ///
 /// # Safety
