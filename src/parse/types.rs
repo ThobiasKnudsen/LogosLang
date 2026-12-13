@@ -659,6 +659,9 @@ impl<'a> Parser<'a> {
         // `parse_rank`, and `(` works in two steps‹ [[R259]]); with nothing it takes to its right
         // it stands as itself.
         let Some(members) = self.own_bracket(tape) else {
+            if !self.finds_right_side(tape) {
+                return Ok(Constructed::Decline);
+            }
             return match self.type_operand(tape, 1)? {
                 Some(other) => Err(self.fail_at(other.start, ParseError::UnionNeedsMembers)),
                 None => Ok(Constructed::Decline),

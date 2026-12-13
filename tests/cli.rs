@@ -5375,7 +5375,6 @@ fn a_type_body_refuses_what_is_not_its_own() {
         (b"p := type (y := i32, y := static 3)\n", "already declared in this scope"),
         (b"p := type (y := static 3, y := i32)\n", "already declared in this scope"),
         (b"t := type (static := i32)\n", "it stands right of `:=`"),
-        (b"t := type (y := static)\n", "missing an operand"),
         (b"t := type (5)\n", "a type body line"),
         (b"t := type (parse = fn (a := mut i32) -> void ( a = 1 ))\n", "`parse := static fn (tape := parsing_tape) -> void! ( … )`"),
         (b"t := type (parse = 5)\n", "`parse := static fn (tape := parsing_tape) -> void! ( … )`"),
@@ -9511,7 +9510,7 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
             "it stands right of `:=`: `x := mut i32 5`",
         ),
         ("mut print «a»", "1:5: error: this gives nothing, and a value is needed here"),
-        ("x := mut", "missing an operand"),
+        ("x := mut", "1:6: error: declarations of non-numeric types are not in the seed yet"),
         // A gate word starts no word of a later rank, so a gated `not`, negation or `try` is
         // bracketed.
         ("a := true, b := mut not a, b", "1:17: error: a gate word takes the nearest value"),
@@ -9521,6 +9520,7 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
             "1:33: error: a gate word takes the nearest value",
         ),
         ("a := mut try alloc 1 of i32 5, a@", "1:6: error: a gate word takes the nearest value"),
+        ("x := mut [1, 2]", "1:6: error: a gate word takes the nearest value"),
         (
             "g := fn () -> i32! ( 5 ), f := fn () -> i32! ( p := static try g(), p ), f.compile()",
             "1:53: error: a gate word takes the nearest value",
@@ -10776,12 +10776,29 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
     // right side declines, its identity standing as its own value.
     for word in [
         "fn", "if", "while", "for", "defer", "type", "scope", "dyad", "print", "lex", "file",
-        "error", "abort", "regex", "import", "logos",
+        "error", "abort", "regex", "import", "logos", "pub", "mut", "static", "lossy", "own",
+        "union",
     ] {
         for src in [format!("x := type {word}, x == {word}"), format!("({word}) == {word}")] {
             assert_eq!(line(&src), "true", "{src}");
         }
         assert_eq!(line(&format!("print «{{{word}}}»")), line(word), "{word}");
+    }
+    // A gate word or `union` stands so in a call's argument and a body too, on both tiers.
+    let k = "k := fn (t := type) -> bool ( t == i32 )";
+    for word in ["pub", "mut", "static", "lossy", "own", "union"] {
+        let g = format!("g := fn () -> type ( {word} ), h := fn () -> bool ( {word} == mut )");
+        let is_mut = if word == "mut" { "true" } else { "false" };
+        for compile in ["", "k.compile(), g.compile(), h.compile(), "] {
+            for (call, want) in [
+                (format!("k({word})"), "false"),
+                (format!("g() == {word}"), "true"),
+                ("h()".into(), is_mut),
+            ] {
+                let src = format!("{k}, {g}, {compile}{call}");
+                assert_eq!(line(&src), want, "{src}");
+            }
+        }
     }
     // `:type` hands the type on as a name holding it does, named or not, at top level and in a
     // body on both tiers.

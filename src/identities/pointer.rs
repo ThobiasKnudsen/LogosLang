@@ -106,6 +106,10 @@ fn construct_conversion(
 ) -> Result<crate::parse::Constructed, crate::parse::ParseError> {
     use crate::parse::{Constructed, ParseError};
     let types = p.types();
+    if !p.finds_right_side(tape) {
+        return Ok(Constructed::Decline);
+    }
+    // A right side it does not take, `@i32 [p]`, is left to stand after it.
     let Some(operand) = p.type_operand(tape, 1)? else {
         return Ok(Constructed::Decline);
     };

@@ -1037,16 +1037,6 @@ impl<'a> Parser<'a> {
         (cell.held.is_some() && self.cell_identity(&cell) == self.types.open_).then_some(cell)
     }
 
-    /// The node right of the center that a word reading its own right side finds there: none
-    /// where nothing stands there, or an operator still to be built that takes the word as its left
-    /// side, as `==` does in `fn == f:type`.
-    pub(crate) fn right_side(&self, tape: &ParsingTape) -> Option<Cell> {
-        let cell = tape.in_reach(1).copied()?;
-        let id = self.cell_identity(&cell);
-        let operator = !cell.constructed && self.ctor_of(id).is_some() && self.reads_left(id);
-        (!operator).then_some(cell)
-    }
-
     /// `read` over `bracket`, the [`Self::own_bracket`] of the word at the center, from its
     /// opener; the bracket comes off the tape, and the lexer goes on from where it stood.
     pub(crate) fn read_own_bracket<T>(

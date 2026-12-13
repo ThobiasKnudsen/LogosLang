@@ -212,7 +212,7 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
     ) -> Result<Option<DyadPtr>, ParseError> {
         let start = self.cx.pos;
-        if !self.cx.discovering || self.next_identity() != Some(self.types.file) {
+        if !self.at_frontier(tape) || self.next_identity() != Some(self.types.file) {
             self.cx.pos = start;
             return Ok(None);
         }
@@ -365,7 +365,7 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        if !self.cx.discovering || tape.at(1).is_some() {
+        if !self.at_frontier(tape) {
             return Ok(Constructed::Decline);
         }
         let after = self.cx.pos;
