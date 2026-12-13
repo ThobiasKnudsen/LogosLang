@@ -1998,7 +1998,7 @@ impl<'a> Parser<'a> {
 
     /// A square bracket taken into a place of a type of node values: the node of the run
     /// type that builds one, over the bracket; any other right side as it stands;
-    /// stand-in for #152.
+    /// stand-in for #462.
     ///
     /// # Safety
     /// `target` and `value` must be reduced dyads from the store.
@@ -2023,7 +2023,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// stand-in for #152
+    /// stand-in for #462
     ///
     /// # Safety
     /// `ty` must be a record type with a bracket builder installed and `bracket` a bracket

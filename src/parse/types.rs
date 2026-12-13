@@ -969,7 +969,7 @@ impl<'a> Parser<'a> {
             if crate::identities::gate::has(gated, self.types.pub_) {
                 return Err(ParseError::UnionMemberPub);
             }
-            // stand-in for #603
+            // stand-in for #472
             if crate::identities::gate::has(gated, self.types.offset) {
                 return Err(ParseError::UnionMemberOffset);
             }
@@ -2602,7 +2602,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A type of node values minted while a run type's parse runs is the value that type's node
-    /// makes, so a bracket taken into its place is built by one; stand-in for #152.
+    /// makes, so a bracket taken into its place is built by one; stand-in for #462.
     ///
     /// # Safety
     /// `ty` must be a type node carrying its record.

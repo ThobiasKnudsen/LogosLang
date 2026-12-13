@@ -30,6 +30,11 @@ concurrency:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    # The comment check asks GitHub which issues are closed, and which the pull request closes.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +50,13 @@ jobs:
       - name: Format (rustfmt.toml is the style)
         run: cargo fmt --check
 
-      - name: Comments carry no ruling history
+      - name: Self-test the comment check
+        run: bash .github/scripts/comment-check.test.sh
+
+      - name: Comments carry no ruling history, and each stand-in names an open issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: bash .github/scripts/comment-check.sh
 
       - name: Lint (clippy, warnings are errors)
