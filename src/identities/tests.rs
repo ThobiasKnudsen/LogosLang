@@ -1162,6 +1162,16 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     );
 }
 
+/// type.logos holds a field line's entry as its binding, or its right side where the line writes
+/// `?` for its name, whatever kind of node either is (›Reading a path runs nothing‹ [[R273]]), so
+/// a static function member gives what the seed's own `type` gives.
+#[test]
+fn type_logos_holds_a_field_lines_binding_whatever_its_kind() {
+    assert!(type_logos().source.contains("entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs)"));
+    let member = "pt := type ( a := pub i32 ?, g := static pub fn () -> i32 ( 7 ) ), pt.g()";
+    assert_eq!(after_start_file(type_logos(), &[member]), Ok(vec![Ok(7)]));
+}
+
 /// Through type.logos, two bodies with equal contents are one mint whatever gates their fields
 /// carry, as the seed's own `type` gives them; a writable static keeps two bodies apart (›Every
 /// type is minted by its contents through `type_mints`; the name that holds a `type ( … )` gives
