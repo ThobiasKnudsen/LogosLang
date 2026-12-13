@@ -755,6 +755,23 @@ impl Core {
         binding::through(self, gate::value_under(p))
     }
 
+    /// Whether `p` holds nothing yet, under every binding, mark and path that leads to it: a node
+    /// a path reached over `a := pub type` is that field's hole (›Reading a path runs nothing‹
+    /// [[R273]]). Only the question is asked through the marks; `through` keeps the marks a path
+    /// reached for the readers that read them.
+    ///
+    /// # Safety
+    /// `p` must be null or a valid dyad from the store.
+    pub unsafe fn holds_nothing(&self, mut p: DyadPtr) -> bool {
+        loop {
+            let next = self.through(p);
+            if next == p {
+                return self.is_hole(p);
+            }
+            p = next;
+        }
+    }
+
     /// The frame a storage node's bytes lie in, with its offset: a binding laid out in
     /// the program frame or a call frame. `None` for a definition, a field's binding, a
     /// literal, a node.
