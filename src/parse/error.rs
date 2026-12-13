@@ -538,8 +538,8 @@ pub enum ParseError {
     /// A parse writes a number into one of the fields every record starts with that is not the
     /// one the seed's layout of the type gives.
     TypeFieldDiffers(Box<FieldDiffers>),
-    /// A line of a body a Logos parse is handed declares a slot.
-    SlotInHandedBody(SlotKind),
+    /// A line of a block a Logos parse stamps a type over declares a slot.
+    SlotInBlock(SlotKind),
 }
 
 /// The field a parse writes, the number it writes and the one the seed's layout gives.

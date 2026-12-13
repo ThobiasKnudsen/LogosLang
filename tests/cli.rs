@@ -2529,7 +2529,7 @@ fn a_parse_stamps_its_node_with_type_and_makes_the_type_its_body_declares() {
     for (body, want) in [
         (
             "a := pub i32, parse_rank := static pub 60",
-            "the slot `parse_rank` is declared in a body",
+            "the slot `parse_rank` is declared in a bracket read as a block",
         ),
         ("h := pub b", "the field `h` owns what it holds"),
     ] {
