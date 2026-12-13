@@ -431,6 +431,22 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     Some((read, (meta::size_bytes_of(t)? as usize).max(1)))
 }
 
+/// Writes into `t`'s record the extent a place of `t` takes, once its slots are installed: a word,
+/// aligned as one, where the place holds the value's address, the node's own bytes staying its
+/// [`meta::block_bytes_of`]; a type whose fields take no bytes has none to hold, and keeps its 0
+/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+///
+/// # Safety
+/// `t` must be a record type no value of which is laid out yet.
+pub(crate) unsafe fn keep_place_extent(types: &Core, t: DyadPtr) {
+    if meta::block_bytes_of(t) == 0 {
+        return;
+    }
+    if let Some((Read::Container(_) | Read::Behind(_), _)) = place_layout(types, t) {
+        meta::keep_extent(t, meta::NODE_ADDRESS);
+    }
+}
+
 /// The byte a place of `t` starts at a multiple of, as C aligns it (›Foreign code is a
 /// declaration, and the C ABI is the common language‹ [[R186]]): the `align_bytes` the type
 /// keeps where the place holds the type's own bytes, and eight where it holds an address.

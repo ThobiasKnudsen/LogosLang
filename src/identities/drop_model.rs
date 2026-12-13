@@ -836,7 +836,7 @@ pub(crate) unsafe fn end_of_type(rt: &mut Runtime, ty: DyadPtr, this: i64) -> Re
 /// `t` must be a record type [`teardown_of_type`] answers [`Teardown::Behind`]; the block is freed
 /// once, by [`end_of_type`].
 pub(crate) unsafe fn new_behind(rt: &mut Runtime, t: DyadPtr) -> Result<*mut u8, RunError> {
-    let block = heap_alloc((meta::record_size_of(t) as usize).max(1));
+    let block = heap_alloc((meta::block_bytes_of(t) as usize).max(1));
     if block.is_null() {
         return Err(RunError::OutOfMemory);
     }

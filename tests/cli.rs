@@ -9779,13 +9779,15 @@ fn a_field_of_an_array_is_written_only_through_a_mut_name() {
 }
 
 /// ›An array expression is a node of `array`, and its run makes the value‹ [[R224]]: an array
-/// not marked `mut` in front is static, its value `ptr` and `size` with no `capacity`.
+/// not marked `mut` in front is static, its value `ptr` and `size` with no `capacity`, and a place
+/// of one holds the node's address (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside
+/// it‹ [[R282]]).
 #[test]
 fn a_static_array_holds_its_size_and_no_capacity() {
     let arrays = "import file «./identities/array.logos», ";
     for (src, printed) in [
-        (format!("{arrays}t := type array i32, print «{{t.size_bytes}}»"), "16"),
-        ("hops := type error, print «{hops.size_bytes}»".to_string(), "16"),
+        (format!("{arrays}t := type array i32, print «{{t.size_bytes}}»"), "8"),
+        ("hops := type error, print «{hops.size_bytes}»".to_string(), "8"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.trim()), (Some(0), printed), "{src}: stderr: {stderr}");
@@ -25376,7 +25378,7 @@ fn a_vec_appends_and_grows_with_no_import() {
                 .into(),
             "2 2 3\n",
         ),
-        ("print «{(type vec i32).size_bytes} {(type array i32).size_bytes}»".into(), "24 16\n"),
+        ("print «{(type vec i32).size_bytes} {(type array i32).size_bytes}»".into(), "8 8\n"),
     ]);
     assert_refused(&[
         ("v := vec i32 [1, 2], v.append(i32 3)", "`v` is not `mut`"),

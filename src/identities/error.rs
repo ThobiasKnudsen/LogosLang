@@ -567,7 +567,7 @@ mod tests {
             assert_eq!(read::carry_of(&core, native), read::carry_of(&core, hops));
             assert_eq!(by_copy::place_width(&core, native), by_copy::place_width(&core, hops));
             let block = numtype::pointee_of(native);
-            assert_eq!(meta::record_size_of(block), meta::record_size_of(hops));
+            assert_eq!(meta::record_size_of(block), meta::block_bytes_of(hops));
             assert_eq!(meta::align_bytes_of(block), meta::align_bytes_of(hops));
             let words = [("ptr", array::PTR), ("size", array::SIZE)];
             let laid: Vec<(String, usize)> = array::items(meta::record_field_bindings_of(hops))

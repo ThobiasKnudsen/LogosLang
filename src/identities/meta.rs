@@ -40,6 +40,9 @@
 //! node words        u64   the words a node of a TUPLE, LIST or TOKEN record holds after its type
 //!                         word, before a list's tail: its arity, or more where its registration
 //!                         says so; 0 for any other kind
+//! block bytes       u64   the bytes the type's own layout gives a value, written with
+//!                         `size_bytes` where the type is built: a heap block's size where a
+//!                         place holds the value's address, and `size_bytes` holds that word
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
@@ -208,7 +211,8 @@ const PLACE_SLOT_OFF: usize = HANDS_ON_LINES_OFF + 1;
 const PLACE_OFF: usize = PLACE_SLOT_OFF + 1;
 /// The `node words` of the layout above.
 const NODE_WORDS_OFF: usize = PLACE_OFF + WORD;
-pub(crate) const PAYLOAD_OFF: usize = NODE_WORDS_OFF + WORD;
+const BLOCK_OFF: usize = NODE_WORDS_OFF + WORD;
+pub(crate) const PAYLOAD_OFF: usize = BLOCK_OFF + 8;
 
 /// The `size_bytes` and `align_bytes` of a type the seed holds no value of, a parse-only lexeme.
 pub(crate) const NO_SIZE: u64 = u64::MAX;
@@ -381,7 +385,8 @@ fn roles_record(
         .filter(|&slot| roles[slot] != "output_type" && !fields.contains(&roles[slot]))
         .fold(0u64, |bits, slot| bits | 1 << slot);
     blob[OWN_OFF] = slot_of("own");
-    blob[NODE_WORDS_OFF..PAYLOAD_OFF].copy_from_slice(&(roles.len() as u64).to_ne_bytes());
+    blob[NODE_WORDS_OFF..NODE_WORDS_OFF + WORD]
+        .copy_from_slice(&(roles.len() as u64).to_ne_bytes());
     blob.extend_from_slice(&[roles.len() as u8, slot_of("op"), slot_of("output_type")]);
     blob.extend_from_slice(&seed.to_ne_bytes());
     for role in roles {
@@ -675,6 +680,15 @@ pub(crate) unsafe fn record_size_of(id: DyadPtr) -> u64 {
     std::ptr::read_unaligned(dyad::head(id).add(SIZE_OFF) as *const u64)
 }
 
+/// The bytes the record type `id`'s own layout gives a value, a heap block's where a place holds
+/// the value's address: its [`record_size_of`] wherever a place holds the value itself.
+///
+/// # Safety
+/// As `record_scope_of`.
+pub(crate) unsafe fn block_bytes_of(id: DyadPtr) -> u64 {
+    std::ptr::read_unaligned(dyad::head(id).add(BLOCK_OFF) as *const u64)
+}
+
 /// The bytes a value of the type `id` takes, its `size_bytes` (›`.size_bytes` is a `u64`‹
 /// [[R282]]), as written where the type was built; `None` for a type the seed holds no value of.
 ///
@@ -822,6 +836,7 @@ fn native_extent(kind: u8) -> Extent {
 
 fn put_extent(record: &mut [u8], extent: Extent) {
     record[SIZE_OFF..SIZE_OFF + 8].copy_from_slice(&extent.size_bytes.to_ne_bytes());
+    record[BLOCK_OFF..BLOCK_OFF + 8].copy_from_slice(&extent.size_bytes.to_ne_bytes());
     record[ALIGN_OFF..ALIGN_OFF + 8].copy_from_slice(&(extent.align as u64).to_ne_bytes());
 }
 
