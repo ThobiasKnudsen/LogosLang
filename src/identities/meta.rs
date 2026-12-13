@@ -333,7 +333,7 @@ fn value_type_header(kind: u8) -> [u8; PAYLOAD_OFF] {
 
 fn of_nodes(store: &mut Store, mut blob: [u8; PAYLOAD_OFF]) -> *mut u8 {
     blob[NODE_VALUE_OFF] = 1;
-    put_extent(&mut blob, Extent { size_bytes: 8, align: 8 });
+    put_extent(&mut blob, NODE_ADDRESS);
     store.alloc_bytes(&blob)
 }
 
@@ -505,6 +505,9 @@ pub(crate) struct Extent {
     pub(crate) size_bytes: u64,
     pub(crate) align: usize,
 }
+
+/// What a place holding a node's address takes: one word, aligned as one.
+pub(crate) const NODE_ADDRESS: Extent = Extent { size_bytes: 8, align: 8 };
 
 /// `bindings` is the array of the fields' bindings, in the order of `fields`; `parse` the
 /// constructor a type body that fills none runs, `type`'s derived one.
@@ -707,6 +710,16 @@ pub(crate) unsafe fn align_bytes_of(id: DyadPtr) -> Option<u64> {
 /// As [`keep_size_bytes`].
 pub(crate) unsafe fn keep_align_bytes(id: DyadPtr, bytes: u64) {
     std::ptr::write_unaligned(dyad::head(id).add(ALIGN_OFF) as *mut u64, bytes);
+}
+
+/// Writes the type `id`'s `size_bytes` and `align_bytes` together, as the code that builds the
+/// type does.
+///
+/// # Safety
+/// As [`keep_size_bytes`].
+pub(crate) unsafe fn keep_extent(id: DyadPtr, extent: Extent) {
+    keep_size_bytes(id, extent.size_bytes);
+    keep_align_bytes(id, extent.align as u64);
 }
 
 /// The definition body's scope, or null where the type has no body.
