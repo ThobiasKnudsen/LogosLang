@@ -1653,31 +1653,34 @@ impl<'a> Parser<'a> {
     /// What `:=` makes of its right side, read as a type and the value after it, for a name, a
     /// field and a parameter alike (›`?` is one value, the unknown; `key := T` declares without a
     /// value, and `key := T ?` is refused‹ [[R103]]): a type with nothing after it gives the place
-    /// `T ?` makes of it, a type a line computes too; a value stands as it is, a type held as a
-    /// value among them ([`Cell::type_value`]: `type i32`, `type (…)`, `dyad (type i32)`, a
-    /// parse's own word whose cell its stamp of `type` or its write of `dyad (type X)` made one).
+    /// `T ?` makes of it, a type a line computes too; a type held as a value ([`Cell::type_value`]:
+    /// `type i32`, `type (…)`, `dyad (type i32)`, a parse's own word whose cell its stamp of
+    /// `type` or its write of `dyad (type X)` made one) holds the type [`Self::held_type`] reads
+    /// its node as; any other value stands as it is.
     pub(super) fn declared_value(&mut self, cell: Cell) -> Result<Cell, ParseError> {
-        let Some((place, gates)) = self.declared_place(cell)? else { return Ok(cell) };
-        // SAFETY: `place` is a node just built.
-        let place = unsafe {
-            crate::identities::gate::give(self.rt.store, self.types, gates, place, false)
+        let Some((node, gates)) = self.declared_place(cell)? else { return Ok(cell) };
+        // SAFETY: `node` is a node just built.
+        let node = unsafe {
+            crate::identities::gate::give(self.rt.store, self.types, gates, node, cell.type_value)
         }
         .map_err(|e| self.fail_at(cell.start, e))?;
         let mut cell = cell;
-        cell.set_node(place);
-        cell.hole = true;
-        cell.constructed = true;
+        cell.set_node(node);
+        if !cell.type_value {
+            cell.hole = true;
+            cell.constructed = true;
+        }
         Ok(cell)
     }
 
-    /// The place [`Self::declared_value`] makes of `cell`, with the gates it is given; `None`
-    /// where `cell` stands as it is.
+    /// The node [`Self::declared_value`] makes of `cell`, the place of the type it gives or the
+    /// type it holds as a value, with the gates it is given; `None` where `cell` stands as it is.
     pub(super) fn declared_place(
         &mut self,
         cell: Cell,
     ) -> Result<Option<(DyadPtr, Gates)>, ParseError> {
         use crate::identities::gate;
-        if cell.hole || cell.type_value {
+        if cell.hole {
             return Ok(None);
         }
         // A type a line computes, gated: the place is made of the type, with both sets of gates.
@@ -1686,12 +1689,37 @@ impl<'a> Parser<'a> {
             gate::declared_parts(self.rt.store, self.types, cell.value(self.types), cell.type_value)
         }
         .unwrap_or((cell.value(self.types), Gates::NONE));
-        let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
-        let Some((place, own)) = place else { return Ok(None) };
+        let made = if cell.type_value {
+            self.held_type(value).map(|held| held.map(|t| (t, Gates::NONE)))
+        } else {
+            self.empty_place_of(value)
+        };
+        let Some((node, own)) = made.map_err(|e| self.fail_at(cell.start, e))? else {
+            return Ok(None);
+        };
         // SAFETY: both sets of gates came from this store.
         let gates = unsafe { gate::union(self.rt.store, self.types, written, own) }
             .map_err(|e| self.fail_at(cell.start, ParseError::Run(e)))?;
-        Ok(Some((place, gates)))
+        Ok(Some((node, gates)))
+    }
+
+    /// The type a type held as a value holds, read from its node `value` as `type` takes its
+    /// operand ([`Self::construct_type`]), whoever built the cell: a node that is no type the pass
+    /// knows lands in `type`, so a tape's cell or line is checked when the parse runs (›A tape read
+    /// checked against a number type reads as that number‹ [[R229]]), a `dyad` whose node only
+    /// the run gives asks its line to wait for the run (›A type known only when the program runs
+    /// still works; what needs it is parsed when its line runs‹ [[R377]]), and a value that is no
+    /// type is refused. `None` where the node stands as it is.
+    fn held_type(&mut self, value: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
+        let types = self.types;
+        // SAFETY: a parsed value is a reduced dyad from the store, and `type` a type node.
+        unsafe {
+            if value.is_null() || crate::identities::type_identity_of(types, value).is_some() {
+                return Ok(None);
+            }
+            let landed = crate::identities::land(self.rt.store, types, value, types.type_)?;
+            Ok((landed != value).then_some(landed))
+        }
     }
 
     /// The place `T ?` makes of the type `value` gives, read as `?` reads the type to its left,
