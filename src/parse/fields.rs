@@ -47,8 +47,8 @@ struct Member {
     /// The member read is the left side of `=` over a line of a bracket the parse takes, which
     /// the parse may write (›Fields start writable by the type's own code‹ [[R126]]).
     writes_line: bool,
-    /// The read is the stamp `tape[k].type = T`, whose `tape[k]` stays the cell: stand-in for
-    /// #910.
+    /// The read is the stamp `tape[k].type = T`, whose `tape[k]` stays the cell;
+    /// stand-in for #910.
     stamps: bool,
 }
 
