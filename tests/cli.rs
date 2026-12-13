@@ -5697,6 +5697,32 @@ fn a_square_bracket_built_where_its_call_runs_keeps_its_output_type() {
     assert_runs(&cases);
 }
 
+/// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
+/// refused‹ [[R103]]: `x == ?` takes `x` as it stands, so a parse handed a parameter compares it
+/// with `?` while the program is parsed, and a parameter holding `?` still reads as its value.
+#[test]
+fn a_compare_with_unknown_takes_a_name_as_it_stands() {
+    let q = "q := type ( parse := static pub fn (tape := parsing_tape) -> void! ( print «{tape[1] == ?} {tape[1] != ?}», tape.remove(1), tape.remove(0) ) )";
+    let mut cases: Vec<(String, &str)> = [
+        ("f := fn (t := type) -> void ( q t ), f(i32)", "false true\n"),
+        ("f := fn () -> void ( x := i32 1, q x ), f()", "false true\n"),
+        ("q ?", "true false\n"),
+    ]
+    .map(|(tail, want)| (format!("{q}, {tail}"), want))
+    .into();
+    for compile in ["", "f.compile(), "] {
+        for body in ["t == ?", "d := dyad (type t), d == ?"] {
+            cases.push((
+                format!(
+                    "f := fn (t := type) -> bool ( {body} ), {compile}print «{{f(?)}} {{f(i32)}}»"
+                ),
+                "true false\n",
+            ));
+        }
+    }
+    assert_runs(&cases);
+}
+
 #[test]
 fn a_logos_constructor_at_discovery_lexes_the_tape_on_demand() {
     // At discovery the read lexes `i32` and it arrives unbuilt; at the boundary the loop built it first.

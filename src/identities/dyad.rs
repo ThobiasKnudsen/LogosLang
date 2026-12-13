@@ -65,7 +65,9 @@ pub unsafe fn set_ty(p: DyadPtr, t: DyadPtr) {
 /// read through its top gate node only, `mut i32` as `i32` (›A type's attributes are one relation
 /// node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]). Each side is the node
 /// [`stands_for`] gives; a name laid out in a frame that stays one is read by its declared type
-/// from the bytes `place` finds for it, and `place`'s error is the read's.
+/// from the bytes `place` finds for it, and `place`'s error is the read's. Against `?`, each side
+/// is what [`Core::through`] gives, compared by address, so no frame is read (›`?` is one value,
+/// the unknown; `key := T` declares without a value, and `key := T ?` is refused‹ [[R103]]).
 ///
 /// # Safety
 /// `l` and `r` must each be null or a dyad from the store, a node a `dyad` holds as much as a type;
@@ -82,6 +84,11 @@ pub unsafe fn read_the_same<E>(
     }
     if l.is_null() || r.is_null() {
         return Ok(false);
+    }
+    let as_it_stands = |p: DyadPtr| super::gate::under(types.through(p));
+    let (l_stands, r_stands) = (as_it_stands(l), as_it_stands(r));
+    if l_stands == types.unknown || r_stands == types.unknown {
+        return Ok(l_stands == r_stands);
     }
     let (l, l_framed) = stands_for(types, l, &place)?;
     let (r, r_framed) = stands_for(types, r, &place)?;
