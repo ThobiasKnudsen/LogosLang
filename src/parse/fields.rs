@@ -47,6 +47,9 @@ struct Member {
     /// The member read is the left side of `=` over a line of a bracket the parse takes, which
     /// the parse may write (›Fields start writable by the type's own code‹ [[R126]]).
     writes_line: bool,
+    /// The read is the stamp `tape[k].type = T`, whose `tape[k]` stays the cell: stand-in for
+    /// #910.
+    stamps: bool,
 }
 
 /// What a `static` function called after a member read works on.
@@ -1129,8 +1132,17 @@ impl<'a> Parser<'a> {
         left: Cell,
         member: Member,
     ) -> Result<(DyadPtr, usize), ParseError> {
-        let Member { word, start: nstart, len: nlen, index, key, call, writes, writes_line } =
-            member;
+        let Member {
+            word,
+            start: nstart,
+            len: nlen,
+            index,
+            key,
+            call,
+            writes,
+            writes_line,
+            stamps,
+        } = member;
         let unit_call = matches!(call, Some(ref a) if a.is_empty());
         // A call that ends in a dereference hands nothing back to a path that goes on through
         // it, so its line holds nothing for it (›`a[k]` is an application, exactly as `a(k)`‹
@@ -1159,9 +1171,7 @@ impl<'a> Parser<'a> {
             if let Some(word) = word {
                 return self.find(lhs, reached, &left, word, (nstart, name), index, key.is_some());
             }
-            // The stamp `tape[0].type = T` writes the type of the parse's own cell: stand-in for
-            // #910.
-            if writes && name == "type" && crate::identities::tape::is_cell_read(self.types, lhs) {
+            if stamps && crate::identities::tape::is_cell_read(self.types, lhs) {
                 let types = self.types;
                 return Ok((
                     crate::identities::tape::build_cell_type(
@@ -1630,6 +1640,7 @@ impl<'a> Parser<'a> {
             plain && next == Some(self.types.dot_),
         );
         let source = self.cx.source;
+        let stamps = writes && &source[nstart..nstart + nlen] == "type";
         // A name its value's parse woke stands constructed and still holds its binding.
         let woke = tape
             .at(-1)
@@ -1684,7 +1695,7 @@ impl<'a> Parser<'a> {
         // SAFETY: the value read through is a reduced dyad off the tape or a node.
         let read = read.and_then(|read| unsafe {
             // `type` and `gives` find a tape node's type, which is the cell's, never the node's.
-            let held = if matches!(word, Some(Word::Type | Word::Gives)) {
+            let held = if stamps || matches!(word, Some(Word::Type | Word::Gives)) {
                 None
             } else {
                 self.held_tape_node(tape, read, &source[nstart..nstart + nlen])?
@@ -1705,8 +1716,17 @@ impl<'a> Parser<'a> {
             left.reached = self.reached_by(lhs, left.reached);
         }
         let writes_line = writes && line;
-        let member =
-            Member { word, start: nstart, len: nlen, index, key, call, writes, writes_line };
+        let member = Member {
+            word,
+            start: nstart,
+            len: nlen,
+            index,
+            key,
+            call,
+            writes,
+            writes_line,
+            stamps,
+        };
         self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };
