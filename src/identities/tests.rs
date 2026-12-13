@@ -861,6 +861,36 @@ fn type_logos_stands_alone_where_its_right_side_is_not_built() {
     assert_eq!(after_start_file(type_logos(), &programs), Ok(gives.to_vec()));
 }
 
+/// identities/type.logos, read as the start reads a file, stands alone before a `[ … ]`, a list
+/// that is never its own, so the word to its left takes `type` and then the list: a type written
+/// in Logos that counts it, and identities/array.logos's `array`, whose element type `type` is; a
+/// list that no word takes is refused as one after `i32` is (›Every identity has a `parse_rank`,
+/// and `(` works in two steps‹ [[R259]]).
+#[test]
+fn type_logos_stands_alone_before_a_list() {
+    let count = "count := type ( parse_rank := static i32.parse_rank, \
+                 associativity := static right, \
+                 parse := static fn (tape := parsing_tape) -> void! ( \
+                 tape[0] = u64 tape[2].dyads.size, tape.remove(2), tape.remove(1), \
+                 tape.is_constructed[0] = true ) )";
+    let array = "import file «identities/array.logos»";
+    let programs = [
+        format!("{count}, count type [i32, i64]"),
+        format!("{count}, f := fn () -> u64 ( count type [i32, i64] ), f.compile(), f()"),
+        format!("{array}, a := array type [i32, i64], a[1] == i64"),
+        format!(
+            "{array}, f := fn () -> bool ( a := array type [i32, i64], a[0] == i32 ), \
+             f.compile(), f()"
+        ),
+        "t := type [i32], 0".into(),
+    ];
+    let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
+    let gives = after_start_file(type_logos(), &programs).unwrap();
+    assert_eq!(gives[..4], [Ok(2), Ok(2), Ok(1), Ok(1)], "{gives:?}");
+    let refused = gives[4].as_ref().unwrap_err();
+    assert!(refused.contains("expected one expression, found more"), "{refused}");
+}
+
 /// identities/type.logos, read as the start reads a file, is handed a name with no parse of its own
 /// built, as the read of its binding, whether its value is known in the pass or only when its line
 /// runs: a parameter, called twice and compiled, a `mut type` local the body writes, and a name over
