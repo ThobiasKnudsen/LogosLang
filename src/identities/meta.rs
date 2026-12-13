@@ -750,7 +750,7 @@ pub(crate) unsafe fn install_instances_free(id: DyadPtr, free: DyadPtr) {
 const BRACKET_BUILDER_OFF: usize = PAYLOAD_OFF + 32;
 
 /// The run type whose node builds a value of this type from a bracket; null where none
-/// does. stand-in for #152.
+/// does. stand-in for #462.
 ///
 /// # Safety
 /// As `record_scope_of`.
