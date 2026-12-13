@@ -827,20 +827,19 @@ fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
 }
 
 /// identities/type.logos, read as the start reads a file, raises from its `parse` the categories
-/// it declares at its top, and passes a type written after `type` through (›Error values are in
-/// v0.1.0; an error names a category, which is a scoped name‹ [[R143]]).
+/// it declares at its top, in their own words, and passes a type written after `type` through
+/// (›Error values are in v0.1.0; an error names a category, which is a scoped name‹ [[R143]]).
 #[test]
 fn type_logos_read_as_a_start_file_raises_its_own_categories() {
-    let gives =
-        after_start_file(type_logos(), &["t := type i32, t == i32", "t := type 5, 0"]).unwrap();
+    let programs = ["t := type i32, t == i32", "t := type 5, 0", "t := type i32 5, 0"];
+    let gives = after_start_file(type_logos(), &programs).unwrap();
     assert_eq!(gives[0], Ok(1));
-    let refused = gives[1].as_ref().unwrap_err();
-    assert!(
-        refused.contains(
-            "error.not_type: what follows `type` is neither a type nor a body in brackets"
-        ),
-        "{refused}"
-    );
+    for given in &gives[1..] {
+        let refused = given.as_ref().unwrap_err();
+        let message =
+            "error.not_type: what follows `type` is neither a type nor a body in brackets";
+        assert!(refused.ends_with(message), "{refused}");
+    }
 }
 
 /// identities/type.logos, read as the start reads a file, leaves `type` standing alone where the

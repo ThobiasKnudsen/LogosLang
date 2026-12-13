@@ -65,7 +65,7 @@ type = type (
                 # A tape node: ›A tape read checked against a number type reads as that number‹ [[R229]].
                 tape[0] = dyad type tape[1]
             ) else if tape[1]:type != void
-                error.not_type «what follows `type` is neither a type nor a body in brackets: {tape[1]}»,
+                error.not_type «what follows `type` is neither a type nor a body in brackets»,
             # With nothing to its right, the parse touches nothing, and `type` stands as its own value.
             if tape[1] != ? and tape[1]:type != void (
                 tape.is_constructed[0] = true,
