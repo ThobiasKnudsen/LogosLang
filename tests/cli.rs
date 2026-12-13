@@ -2047,6 +2047,43 @@ fn a_relation_node_s_attributes_are_read_from_logos() {
     }
 }
 
+/// `x:attributes` is handed what `x` stands for as it is stored, its marks kept, so it finds a
+/// marked value's relation node on both tiers, and inside a parse when its line runs, where a
+/// field's right side holds the value `offset 4 pub i32` gives (›`:` is the finder: `x:word` is
+/// `word.of(x)`, and the words `type`, `attributes`, `gives` and `value` are written in Logos over
+/// `.:`‹ [[R406]], ›A type's attributes are one relation node, its type: `x := mut i32 5`; the
+/// binding holds none‹ [[R381]]).
+#[test]
+fn a_marked_value_s_attributes_are_found_as_it_is_stored() {
+    let t = "t := type ( a := offset 4 pub i32, b := pub mut u8 )";
+    let parse = |field: &str, line: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad tape[1].dyads[0], \
+             {line}, tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             x := mk ( a := {field} ), print «ok»"
+        )
+    };
+    let field = "offset 4 pub i32";
+    assert_runs(&[
+        ("x := mut pub i32 5, print «{x:attributes.size}»".to_string(), "2\n"),
+        (format!("{t}, v := t (70000, 9), print «{{v.a:attributes.size}} {{v.a:attributes[1].byte}}»"), "2 4\n"),
+        (
+            "f := fn () -> u64 ( x := mut pub i32 5, x:attributes.size ), f.compile(), print «{f()}»".into(),
+            "2\n",
+        ),
+        (parse(field, "print «{f.rhs:attributes.size} {f.rhs:attributes[1].byte}»"), "2 4\nok\n"),
+        (
+            parse(field, "b := mut u64 0, for j in 0..f.rhs:attributes.size ( b = b + 1 ), print «{b}»"),
+            "2\nok\n",
+        ),
+    ]);
+    assert_refused(&[
+        ("x := i32 5, print «{x:attributes.size}»", "finds nothing on this value"),
+        (&parse("i32", "print «{f.rhs:attributes.size}»"), "finds nothing on this value"),
+    ]);
+}
+
 /// `[k]` reads an array of nodes the parse knows however it was reached: after `.:attributes` or
 /// through a name holding it (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]). A line read
 /// through a name is given by its address, so it answers `.:start` with no item, where `.dyads[k]`
@@ -21156,7 +21193,6 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         "this byte is known only when the program runs, and `offset` over a value needs it";
     let unmatched = "these types do not match";
     for (src, message) in [
-        ("t := type ( a := offset ), 0".to_string(), form),
         ("t := type ( a := offset 1 ), 0".to_string(), form),
         ("n := u64 4, t := type ( a := offset n ), 0".to_string(), form),
         (
@@ -21203,6 +21239,49 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
     }
+}
+
+/// `offset` with nothing to take declines and stands as its own value, the type of each
+/// `offset N`, before `)` and before `,` and as a relation's own type, on both tiers
+/// (›A constructor's outcome is read off its own node; no holding, no re-invocation‹ [[R261]],
+/// ›`parse_rank` and `associativity` are data, and the only triggers‹ [[R215]]). A field
+/// `a := offset` holds an `offset N` instance, its one `u64` field `byte`.
+#[test]
+fn offset_with_nothing_to_take_stands_as_its_own_value() {
+    let is_offset = "f := fn (t := type) -> bool ( t == offset )";
+    let second = "f := fn (t := type, n := i32) -> i32 ( n )";
+    let marked = "t := type offset 4 pub i32";
+    assert_runs(&[
+        ("print «{offset}»".to_string(), "type\n"),
+        ("print «{offset == offset} {offset == i32}»".into(), "true false\n"),
+        (format!("{is_offset}, print «{{f(offset)}} {{f(i32)}}»"), "true false\n"),
+        (format!("{second}, print «{{f(offset, 3)}}»"), "3\n"),
+        ("t := type ( a := offset ), print «{t.size_bytes}»".into(), "8\n"),
+        ("t := type ( a := offset, b := pub u8 ), print «{t.size_bytes}»".into(), "16\n"),
+        (format!("{marked}, print «{{t:attributes[1]:type == offset}}»"), "true\n"),
+        (
+            format!(
+                "{marked}, f := fn () -> bool ( t:attributes[1]:type == offset ), print «{{f()}}»"
+            ),
+            "true\n",
+        ),
+        (
+            format!("{is_offset}, g := fn () -> bool ( f(offset) ), g.compile(), print «{{g()}}»"),
+            "true\n",
+        ),
+        (
+            format!("{second}, g := fn () -> i32 ( f(offset, 3) ), g.compile(), print «{{g()}}»"),
+            "3\n",
+        ),
+        ("f := fn () -> type ( offset ), f.compile(), print «{f()}»".into(), "type\n"),
+    ]);
+    let (code, _, stderr) = run_line(&format!(
+        "{marked}, f := fn () -> bool ( t:attributes[1]:type == offset ), f.compile(), 0"
+    ));
+    assert!(
+        code != Some(0) && stderr.contains("the function stays interpreted"),
+        "a `t:attributes` line is held, so its function stays interpreted: stderr: {stderr}"
+    );
 }
 
 /// DESIGN ›`X (…)` is one spelling, and X's constructor decides what the bracket is‹: a type's
