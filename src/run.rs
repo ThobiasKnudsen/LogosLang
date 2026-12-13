@@ -539,8 +539,10 @@ pub(crate) struct Host {
     pub(crate) construct_tape:
         unsafe fn(*mut (), *mut crate::parse::ParsingTape, isize, isize) -> Result<(), RunError>,
     /// The place in `type_mint` a type body a Logos parse is handed reaches by its contents from a
-    /// place the parse gives; stand-in for #668.
-    pub(crate) contents_key: unsafe fn(*mut (), u64, DyadPtr) -> Result<u64, RunError>,
+    /// place the parse gives, written where the tape's cell is, when that is known;
+    /// stand-in for #668.
+    pub(crate) contents_key:
+        unsafe fn(*mut (), u64, DyadPtr, Option<crate::parse::Cell>) -> Result<u64, RunError>,
     /// The new type a Logos parse's stamp `tape[0].type = type` makes over the type body it is
     /// handed, as the seed builds that body; stand-in for #602.
     pub(crate) body_type: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
@@ -888,17 +890,22 @@ impl<'a> Runtime<'a> {
         (host.mint)(host.parser, node)
     }
 
-    /// The place in `type_mint` the type body `body` reaches from the place `at`, read by the
-    /// parser running the pass.
+    /// The place in `type_mint` the type body `body`, written in `cell` where that is known,
+    /// reaches from the place `at`, read by the parser running the pass.
     ///
     /// # Safety
     /// `at` must be a place `type_mint` gave, and `body` a dyad from the store.
-    pub(crate) unsafe fn contents_key(&mut self, at: u64, body: DyadPtr) -> Result<u64, RunError> {
+    pub(crate) unsafe fn contents_key(
+        &mut self,
+        at: u64,
+        body: DyadPtr,
+        cell: Option<crate::parse::Cell>,
+    ) -> Result<u64, RunError> {
         let Some(host) = self.lexer.and_then(|l| l.host) else {
             return Err(RunError::NoParser);
         };
         // SAFETY: as `mint_held`.
-        (host.contents_key)(host.parser, at, body)
+        (host.contents_key)(host.parser, at, body, cell)
     }
 
     /// The new type the stamp `tape[0].type = type` makes over the type body `body`, built by the

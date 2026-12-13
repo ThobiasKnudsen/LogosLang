@@ -1836,7 +1836,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The runtime's way back into the parser running it: the place a type body reaches in
-    /// `type_mint` by its contents from the place `at`.
+    /// `type_mint` by its contents from the place `at`, the bracket in `cell` written where the
+    /// tape's text is.
     ///
     /// # Safety
     /// As `mint_host`; `at` a place `type_mint` gave, `body` a dyad from the store.
@@ -1844,9 +1845,12 @@ impl<'a> Parser<'a> {
         parser: *mut (),
         at: u64,
         body: DyadPtr,
+        cell: Option<Cell>,
     ) -> Result<u64, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.body_key(at, body)
+        let written =
+            cell.and_then(|cell| p.on_tape_host(|p| p.written_at(cell.span_in(p.cx.source)?.0)));
+        p.body_key(at, body, written)
     }
 
     /// The runtime's way back into the parser running it: the new type a stamp makes over the
