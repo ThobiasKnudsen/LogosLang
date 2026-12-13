@@ -26773,13 +26773,17 @@ fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the
 /// What a field of a type known in the pass refuses, a field of a type known only when the
 /// program runs refuses when its line runs: a value that is no node in a `dyad ?` field, which
 /// takes only a node yet (›A `dyad ?` place is transparent: a placeholder for a new node of any
-/// type‹ [[R293]]), a number in a `type ?` field and a number in a `string ?` field.
+/// type‹ [[R293]]), a gated `dyad` name among them, bracketed or not; a number in a `type ?` field
+/// and a number in a `string ?` field.
 #[test]
 fn a_field_of_a_type_known_only_at_run_refuses_what_one_known_in_the_pass_refuses() {
     let x = "x := i32 2";
     let node_only = "a field, a cell and a `mut` parameter take only a node yet";
     for (field, arg, body, want) in [
         ("v := pub mut dyad", "?", "w.v = x + 4", node_only),
+        ("v := pub mut dyad", "?", "n := mut dyad (x), w.v = mut n", node_only),
+        ("v := pub mut dyad", "?", "n := mut dyad (x), w.v = mut (n)", node_only),
+        ("v := pub mut dyad", "?", "n := mut dyad (x), w.v = pub (n)", node_only),
         (
             "t := pub mut type",
             "?",

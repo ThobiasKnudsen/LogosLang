@@ -190,7 +190,7 @@ fn write_into(
     let as_value = value.as_value;
     // SAFETY: `target` is the reduced dyad of the cell to the left.
     let into_cell = unsafe { dyad::ty(target) } == types.tape.cell_type;
-    let held_name = value.held_name;
+    let held_name = value.is_held_name(types);
     let value = value.value(types);
     // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name's
     // value, a node, as a read of it in a body is (›A `dyad ?` place is transparent: a
