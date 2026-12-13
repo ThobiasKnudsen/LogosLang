@@ -748,16 +748,25 @@ impl Core {
     /// A binding yields the dyad it names, and a value an attribute word gave the value it marks,
     /// whose attributes its type alone carries (›A type's attributes are one relation node, its
     /// type: `x := mut i32 5`; the binding holds none‹ [[R381]]); anything else passes through.
-    /// Each hop may uncover the other, a node a path reached over a marked value among them, so
-    /// both are taken until neither changes anything.
     ///
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
-    pub unsafe fn through(&self, mut p: DyadPtr) -> DyadPtr {
+    pub unsafe fn through(&self, p: DyadPtr) -> DyadPtr {
+        binding::through(self, gate::value_under(p))
+    }
+
+    /// Whether `p` holds nothing yet, under every binding, mark and path that leads to it: a node
+    /// a path reached over `a := pub type` is that field's hole (›Reading a path runs nothing‹
+    /// [[R273]]). Only the question is asked through the marks; `through` keeps the marks a path
+    /// reached for the readers that read them.
+    ///
+    /// # Safety
+    /// `p` must be null or a valid dyad from the store.
+    pub unsafe fn holds_nothing(&self, mut p: DyadPtr) -> bool {
         loop {
-            let next = binding::through(self, gate::value_under(p));
+            let next = self.through(p);
             if next == p {
-                return next;
+                return self.is_hole(p);
             }
             p = next;
         }
