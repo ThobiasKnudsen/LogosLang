@@ -765,9 +765,14 @@ impl<'a> Parser<'a> {
         tape: &mut ParsingTape,
         discovery: bool,
     ) -> Result<(), ParseError> {
+        let parts = self.gated_type_parts(id);
+        let construct: ConstructFn = if self.holds_type_body(parts.0, tape) {
+            |p, _, tape| p.hold_type(tape)
+        } else {
+            construct
+        };
         let outermost = tape.segment.running == 0;
         tape.segment.running += 1;
-        let parts = self.gated_type_parts(id);
         let logos = self.is_logos_ctor(parts.0);
         // A word built as it is lexed that takes the node before it reads what is written there, so
         // the brackets held there are built first, in order; at the boundary a word takes the
@@ -1016,6 +1021,17 @@ impl<'a> Parser<'a> {
     fn is_type_body(&self, tape: &ParsingTape, k: isize, id: DyadPtr) -> bool {
         id == self.types.open_
             && tape.at(k - 1).is_some_and(|word| self.cell_identity(word) == self.types.type_)
+    }
+
+    /// Whether the cell at the center is `type`, its parse written in Logos, with its body right of
+    /// it in a body that runs later, which holds it to build at each reach (›A `type (…)` inside a
+    /// body is built again only where its key is new‹ [[R297]]); Rust's parse holds its own.
+    fn holds_type_body(&self, id: DyadPtr, tape: &ParsingTape) -> bool {
+        id == self.types.type_
+            && self.cx.runtime_depth > 0
+            // SAFETY: `id` is `type`'s node, a resolved dyad from the store.
+            && unsafe { !crate::identities::meta::written_parse_of(id, self.types.fn_type).is_null() }
+            && self.own_bracket(tape).is_some()
     }
 
     /// The `( … )` held right of the center, as `type`'s body is a bracket that is the word's own

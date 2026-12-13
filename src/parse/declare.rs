@@ -1982,10 +1982,15 @@ impl<'a> Parser<'a> {
             return Ok(Constructed::Placed);
         }
         // A node reached by path is the node itself, so `dyad` holds a new copy of it, as a `dyad ?`
-        // place takes it.
+        // place takes it; an `if` of such nodes, a copy of the taken arm's.
         // SAFETY: `value` is a reduced dyad from the store.
-        let copy =
-            unsafe { crate::identities::dyad_place::reached_copy(self.rt.store, types, value) }?;
+        let copy = unsafe {
+            use crate::identities::dyad_place::{given_copies, reached_copy};
+            match reached_copy(self.rt.store, types, value)? {
+                None => given_copies(self.rt.store, types, value)?,
+                copy => copy,
+            }
+        };
         if let Some(copy) = copy {
             tape.remove(1);
             tape.place(copy);

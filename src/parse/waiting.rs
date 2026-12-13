@@ -56,6 +56,10 @@ pub(crate) struct HeldLine {
 }
 
 impl HeldLine {
+    pub(crate) fn cells(&self) -> &ParsingTape {
+        &self.cells
+    }
+
     /// Why a value the line gives is refused where it stands, as the parse words it.
     pub(crate) fn value_refused(&self) -> Option<&str> {
         self.refused.as_deref()
@@ -1406,6 +1410,13 @@ impl<'a> Parser<'a> {
         // SAFETY: a held line lives as long as the store, and nothing writes one while it is
         // parsed (`Self::keep_as_held`).
         unsafe { self.cx.held_line.as_ref() }.map_or(&[], |line| &line.as_held)
+    }
+
+    /// A held `type (…)`'s `cells`, one expression its run builds whole, held as a line is, so
+    /// it is parsed with the records as they stood here.
+    pub(super) fn hold_type_line(&mut self, cells: ParsingTape) -> *mut HeldLine {
+        let as_held = self.held_view().to_vec();
+        self.rt.store.keep_line(HeldLine { cells, as_held, ..HeldLine::default() })
     }
 
     /// What the dispatch reads `id`'s slots from: in a held line, its record as it stood where
