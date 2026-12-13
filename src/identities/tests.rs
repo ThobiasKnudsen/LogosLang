@@ -1002,9 +1002,9 @@ fn type_logos() -> carried::File {
 }
 
 /// What each of `programs` gives, each on a core of its own that has read `file` as a file the
-/// start reads, after the start, and run in the one pass, as the command line runs it, so a
-/// `type ( … )` built when its body runs reaches the parser; the report of the file's first error
-/// where it does not read.
+/// start reads, after the start, in a scope of its own under the root, and run in the one pass,
+/// as the command line runs it, so a `type ( … )` built when its body runs reaches the parser;
+/// the report of the file's first error where it does not read.
 fn after_start_file(
     file: carried::File,
     programs: &[&'static str],
@@ -1021,6 +1021,8 @@ fn after_start_file(
             carried::read_after_start(&mut store, &mut trie, &mut core, &file)?;
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
+            // SAFETY: the open scope is the root, a scope node from the store.
+            unsafe { scopes.open_new(&mut store, core.scope) };
             let mut p =
                 Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
             let given = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
