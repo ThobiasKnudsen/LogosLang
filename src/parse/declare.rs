@@ -1502,6 +1502,10 @@ impl<'a> Parser<'a> {
                 None => (false, false),
             },
         };
+        if typed_at_run {
+            // SAFETY: a right side typed at run is a line held for it, which has not run.
+            unsafe { self.hold_as_right_side(held.value(self.types)) };
+        }
         let held_gates = if typed_at_run { written } else { Gates::NONE };
         let copied = !value.reached.is_null();
         let cell = if typed_at_run { held } else { self.declared_value(value)? };
@@ -1649,9 +1653,28 @@ impl<'a> Parser<'a> {
     /// value among them ([`Cell::type_value`]: `type i32`, `type (…)`, `dyad (type i32)`, a
     /// parse's own word whose cell its stamp of `type` or its write of `dyad (type X)` made one).
     pub(super) fn declared_value(&mut self, cell: Cell) -> Result<Cell, ParseError> {
+        let Some((place, gates)) = self.declared_place(cell)? else { return Ok(cell) };
+        // SAFETY: `place` is a node just built.
+        let place = unsafe {
+            crate::identities::gate::give(self.rt.store, self.types, gates, place, false)
+        }
+        .map_err(|e| self.fail_at(cell.start, e))?;
+        let mut cell = cell;
+        cell.set_node(place);
+        cell.hole = true;
+        cell.constructed = true;
+        Ok(cell)
+    }
+
+    /// The place [`Self::declared_value`] makes of `cell`, with the gates it is given; `None`
+    /// where `cell` stands as it is.
+    pub(super) fn declared_place(
+        &mut self,
+        cell: Cell,
+    ) -> Result<Option<(DyadPtr, Gates)>, ParseError> {
         use crate::identities::gate;
         if cell.hole || cell.type_value {
-            return Ok(cell);
+            return Ok(None);
         }
         // A type a line computes, gated: the place is made of the type, with both sets of gates.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
@@ -1660,19 +1683,11 @@ impl<'a> Parser<'a> {
         }
         .unwrap_or((cell.value(self.types), Gates::NONE));
         let place = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
-        let Some((place, own)) = place else { return Ok(cell) };
-        // SAFETY: `place` is a node just built.
-        let place = unsafe {
-            let gates = gate::union(self.rt.store, self.types, written, own)
-                .map_err(|e| self.fail_at(cell.start, ParseError::Run(e)))?;
-            gate::give(self.rt.store, self.types, gates, place, false)
-        }
-        .map_err(|e| self.fail_at(cell.start, e))?;
-        let mut cell = cell;
-        cell.set_node(place);
-        cell.hole = true;
-        cell.constructed = true;
-        Ok(cell)
+        let Some((place, own)) = place else { return Ok(None) };
+        // SAFETY: both sets of gates came from this store.
+        let gates = unsafe { gate::union(self.rt.store, self.types, written, own) }
+            .map_err(|e| self.fail_at(cell.start, ParseError::Run(e)))?;
+        Ok(Some((place, gates)))
     }
 
     /// The place `T ?` makes of the type `value` gives, read as `?` reads the type to its left,

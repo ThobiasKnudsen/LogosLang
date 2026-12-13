@@ -37,8 +37,9 @@ pub(super) struct Kept {
 /// A line held for the run, as [`Parser::hold_text`] left it: every cell of its text, lexed
 /// against the scopes open where it is written, the part before `cut` parsed there, what a
 /// bare field or call there needs to reach the value its body is about: the type
-/// definitions open there and a `run` body's fields, and whether the line is the `T ?` a `:=`
-/// declares its name with, which lays out a new node of `T`. With them, each identity whose record
+/// definitions open there and a `run` body's fields, whether the line ends with the `?` of a
+/// `T ?`, which lays out a new node of `T`, and whether it is a `:=`'s whole right side, read as
+/// the pass reads one ([`Parser::declared_place`]). With them, each identity whose record
 /// was written after the line was held, first by the first write, beside a node of that record as
 /// it stood where the line was held, or null where it had none, which its parse dispatches by.
 /// Last, why a value the line gives there is refused, where a scope a value passing out of it
@@ -51,6 +52,7 @@ pub(crate) struct HeldLine {
     definitions: Vec<OpenType>,
     run_fields: Option<(DyadPtr, Vec<DyadPtr>, DyadPtr)>,
     lays_out: bool,
+    right_side: bool,
     as_held: Vec<(DyadPtr, DyadPtr)>,
     refused: Option<String>,
 }
@@ -119,14 +121,24 @@ impl Carry for Kept {
 
 impl Carry for HeldLine {
     fn carry(&self, out: &mut Out) {
-        let HeldLine { cells, cut, kept, definitions, run_fields, lays_out, as_held, refused } =
-            self;
+        let HeldLine {
+            cells,
+            cut,
+            kept,
+            definitions,
+            run_fields,
+            lays_out,
+            right_side,
+            as_held,
+            refused,
+        } = self;
         cells.carry(out);
         cut.carry(out);
         kept.carry(out);
         definitions.carry(out);
         run_fields.carry(out);
         lays_out.carry(out);
+        right_side.carry(out);
         as_held.carry(out);
         refused.carry(out);
     }
@@ -138,6 +150,7 @@ impl Carry for HeldLine {
         let definitions = Carry::uncarry(inp);
         let run_fields = Carry::uncarry(inp);
         let lays_out = Carry::uncarry(inp);
+        let right_side = Carry::uncarry(inp);
         let as_held = Carry::uncarry(inp);
         HeldLine {
             cells,
@@ -146,6 +159,7 @@ impl Carry for HeldLine {
             definitions,
             run_fields,
             lays_out,
+            right_side,
             as_held,
             refused: Carry::uncarry(inp),
         }
@@ -962,6 +976,7 @@ impl<'a> Parser<'a> {
             definitions: self.cx.definitions.clone(),
             run_fields: self.cx.run_fields.clone(),
             lays_out,
+            right_side: false,
             as_held: self.held_view().to_vec(),
             refused: self.value_refused_here(),
         };
@@ -1274,6 +1289,18 @@ impl<'a> Parser<'a> {
         Some((*line).lays_out)
     }
 
+    /// Marks `node`, a line held for the run that is a `:=`'s whole right side, so what it gives
+    /// when it runs is read as the pass reads a right side: a type with nothing after it is the
+    /// place `:=` makes of it (›A type known only when the program runs still works; what needs
+    /// it is parsed when its line runs‹ [[R377]]).
+    ///
+    /// # Safety
+    /// `node` must be a node `identities::waiting` built, which has not run.
+    pub(super) unsafe fn hold_as_right_side(&self, node: DyadPtr) {
+        let (_, line, _, _, _) = crate::identities::waiting::line_parts(node);
+        (*line).right_side = true;
+    }
+
     /// The value of a `:=`, `cell`, read from `start` to the cursor, where it gives a type known
     /// only when the program runs and nothing stands after it: the name is declared a place of
     /// that type (›`?` is one value, the unknown; `key := T ?` declares without a value‹
@@ -1296,7 +1323,7 @@ impl<'a> Parser<'a> {
         let notes = open.line_notes_since(notes);
         open.runs.retain(|&s| !(start..end).contains(&s));
         let kept = Kept { cells: vec![cell], notes };
-        let mut held = self.hold_text(start, end, end, kept, None, true)?;
+        let mut held = self.hold_text(start, end, end, kept, None, false)?;
         // SAFETY: `held` holds the line `hold_text` just built, which has not run.
         unsafe { crate::identities::waiting::set_into(types, held.value(types), types.dyad_) };
         (held.start, held.len) = (start, end - start);
@@ -1369,15 +1396,15 @@ impl<'a> Parser<'a> {
             ..Context::nested(&self.cx, text, nested)
         };
         cx.held_open = into.is_null().then_some(cx.open.len());
-        let lays_out = line.lays_out;
+        let (lays_out, right_side) = (line.lays_out, line.right_side);
         let g = self.enter(cx);
-        // A type with nothing after it is the place `T ?` makes of it.
-        let built = g.0.parse_sequence().and_then(|line| {
-            if !lays_out || types.is_hole(types.through(line)) {
-                return Ok(line);
+        let built = g.0.parse_sequence_cell().and_then(|cell| {
+            let value = cell.value(types);
+            if !right_side {
+                return Ok(value);
             }
             // The gates of a type known only here grant nothing: the parse checked every write.
-            Ok(g.0.empty_place_of(line)?.map_or(line, |(place, _)| place))
+            Ok(g.0.declared_place(cell)?.map_or(value, |(place, _)| place))
         });
         let built_pos = g.0.cx.pos;
         drop(g);
@@ -1385,7 +1412,7 @@ impl<'a> Parser<'a> {
             if into.is_null() {
                 return Ok(line);
             }
-            if lays_out && types.is_hole(types.through(line)) {
+            if (lays_out || right_side) && types.is_hole(types.through(line)) {
                 let hole = types.through(line);
                 return crate::identities::dyad_place::lay_out(self.rt.store, types, hole);
             }

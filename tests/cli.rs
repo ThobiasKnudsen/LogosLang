@@ -7451,6 +7451,33 @@ fn a_map_is_empty_each_time_its_line_runs() {
     ]);
 }
 
+/// ›A type known only when the program runs still works; what needs it is parsed when its line
+/// runs‹ [[R377]]: a map type over a key type known only at run declares the empty map as one known
+/// in the pass does, through a parameter, a `type` box and a loop, and the function stays
+/// interpreted.
+#[test]
+fn a_map_type_known_only_at_run_declares_the_empty_map() {
+    let param = "f := fn (k := type) -> i64 ( m := mut hashmap k -> i64, m[1] = 5, m[1] )";
+    let looped = "f := fn (k := type) -> i64 ( n := mut i64 0, \
+                  for 0..3 ( m := mut hashmap k -> type, if m[1] == ? ( n = n + 1 ), m[1] = i8 ), n )";
+    assert_runs(&[
+        (format!("{param}, print «{{f(i64)}}»"), "5\n"),
+        (
+            "k := mut type i64, f := fn () -> i64 ( m := mut hashmap k -> i64, m[1] = 5, m[1] ), \
+             print «{f()}»"
+                .into(),
+            "5\n",
+        ),
+        (format!("{looped}, print «{{f(i64)}}»"), "3\n"),
+    ]);
+    for f in [param, looped] {
+        let src = format!("{f}, f.compile(), print «{{f(i64)}}»");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("the function stays interpreted"), "{src}: stderr: {stderr}");
+    }
+}
+
 #[test]
 fn a_hashmap_holds_maps_as_copies_of_their_own() {
     let (echoes, stderr) = repl(
