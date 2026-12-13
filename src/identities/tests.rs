@@ -884,6 +884,26 @@ fn type_logos_is_handed_the_bracket_after_type_read_as_a_type_body() {
     }
 }
 
+/// Under type.logos, a `type ( … )` in a body that runs later is built again at each reach, so its
+/// writable `static` runs three times over three loop reaches (›A `type (…)` inside a body is built
+/// again only where its key is new‹ [[R297]]), and `type ?` is the valueless `type` place, which
+/// no result type is.
+#[test]
+fn type_logos_builds_a_held_type_at_each_reach_and_reads_type_query_as_a_place() {
+    let gives = after_start_file(
+        type_logos(),
+        &[
+            "c := mut i32 0, bump := fn () -> i32 ( c = c + 1, c ), \
+             for 0..3 ( t := type ( g := static mut i32 bump() ) ), c",
+            "fn () -> type ? ( 7 )",
+        ],
+    )
+    .unwrap();
+    assert_eq!(gives[0], Ok(3), "{gives:?}");
+    let refused = gives[1].as_ref().unwrap_err();
+    assert!(refused.contains("the declared or assigned type must be a type value"), "{refused}");
+}
+
 /// A start file's `type` parse that stamps `tape[0].type = type` is handed a body whose `static`
 /// lines declare slots, and the type keeps each as the seed's own body keeps it: a rank and a side
 /// that decide how a program groups, a `parse` that builds the node, and a `free` that runs at a
@@ -981,28 +1001,37 @@ fn type_logos() -> carried::File {
     carried::File { path: "identities/type.logos", source: source.leak() }
 }
 
-/// What each of `programs` gives, run in turn on one core, each in a scope of its own under the
-/// root, so a name one program declares is gone for the next, once `file` is read as a file the
-/// start reads, after the start; the report of the file's first error where it does not read.
+/// What each of `programs` gives, each on a core of its own that has read `file` as a file the
+/// start reads, after the start, in a scope of its own under the root, and run in the one pass,
+/// as the command line runs it, so a `type ( … )` built when its body runs reaches the parser;
+/// the report of the file's first error where it does not read.
 fn after_start_file(
     file: carried::File,
     programs: &[&'static str],
 ) -> Result<Vec<Result<i64, String>>, String> {
     let programs = programs.to_vec();
     on_work_stack(move || {
-        let (mut store, mut trie, mut core) = new_core();
-        carried::read_after_start(&mut store, &mut trie, &mut core, &file)?;
-        let gives = programs.iter().map(|src| {
+        let message = |e: ParseError| match e {
+            ParseError::Run(e) => crate::report::run_message(&e),
+            e => crate::report::parse_message(&e),
+        };
+        let mut gives = Vec::new();
+        for src in programs {
+            let (mut store, mut trie, mut core) = new_core();
+            carried::read_after_start(&mut store, &mut trie, &mut core, &file)?;
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
+            // SAFETY: the open scope is the root, a scope node from the store.
+            unsafe { scopes.open_new(&mut store, core.scope) };
             let mut p =
                 Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
-            let root = p.parse_sequence().map_err(|e| crate::report::parse_message(&e))?;
-            let mut rt = p.into_runtime();
-            // SAFETY: `root` is the sequence just parsed.
-            unsafe { rt.run(root) }.map_err(|e| crate::report::run_message(&e))
-        });
-        Ok(gives.collect())
+            let given = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
+            let given = given.and_then(|given| p.end_tail().map(|()| given)).map_err(message);
+            gives.push(
+                given.and_then(|g| g.map(|(_, bits)| bits).ok_or(format!("{src}: no value"))),
+            );
+        }
+        Ok(gives)
     })
 }
 

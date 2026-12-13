@@ -1624,7 +1624,7 @@ impl<'a> Parser<'a> {
     pub fn parse_type_body(&mut self, id: DyadPtr) -> Result<DyadPtr, ParseError> {
         let own_name = self.name_given(&[self.types.type_]);
         if self.cx.runtime_depth > 0 {
-            return self.hold_type_body(own_name.binding);
+            return self.hold_type_body(None, own_name.binding);
         }
         let own = self.own_type_node(own_name);
         let node = if own.is_null() { self.rt.store.alloc_leaf(id) } else { own };
@@ -1901,6 +1901,7 @@ impl<'a> Parser<'a> {
         _open: DyadPtr,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
+        let opened_at = self.cx.pos - 1;
         let own_name = match tape.at(0).copied() {
             Some(open) => self.name_given_to(&[self.types.type_], open.start),
             None => OwnName::NONE,
@@ -1910,6 +1911,17 @@ impl<'a> Parser<'a> {
             if own.is_null() { self.rt.store.alloc_leaf(self.types.type_) } else { own };
         let mut read = self.read_type_body(self_type, Some(Vec::new()))?;
         read.named = !own.is_null();
+        // A held build whose key found its mint partway stops there, and `type` passes the
+        // mint through as it does any type.
+        if let (true, mint_key::PlaceKey::Found(_, kept)) =
+            (self.cx.definitions.is_empty() && !cfg!(test), &self.cx.place_key)
+        {
+            let kept = *kept;
+            self.cx.pos = opened_at;
+            self.body_text_extent()?;
+            tape.place_type_value(kept);
+            return Ok(Constructed::Placed);
+        }
         self.expect_close()?;
         let scope = read.def.scope;
         for &line in read.def.lines.iter().flatten() {
@@ -2420,17 +2432,36 @@ impl<'a> Parser<'a> {
         Some(hole::build(self.rt.store, types.unknown, word, default))
     }
 
+    /// The constructor of `type` at the center with its body right of it, in a body that runs
+    /// later ([`Self::construct_held_type`]).
+    pub(super) fn hold_type(&mut self, tape: &mut ParsingTape) -> Result<Constructed, ParseError> {
+        let from = tape.at(0).expect("the driver chose it for the cell at the center").start;
+        let body = self.own_bracket(tape).expect("the driver chose it for a body right of it");
+        let node = self.read_own_bracket(tape, body, |p| {
+            let own_name = p.name_given(&[p.types.type_]);
+            p.hold_type_body(Some(from), own_name.binding)
+        })?;
+        tape.place_type_value(node);
+        Ok(Constructed::Placed)
+    }
+
     /// A `type (…)` in a body that runs later reads that run's values, so it is
-    /// lexed now and built each time it runs (DESIGN ›Deferral is authored‹), for `own_name`,
-    /// the name its declaration gives the type, or null.
-    fn hold_type_body(&mut self, own_name: DyadPtr) -> Result<DyadPtr, ParseError> {
+    /// lexed now, from its former at `from` for a parse written in Logos and from its bracket for
+    /// Rust's, and built each time it runs (DESIGN ›Deferral is authored‹), for `own_name`, the
+    /// name its declaration gives the type, or null.
+    fn hold_type_body(
+        &mut self,
+        from: Option<usize>,
+        own_name: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
         let types = self.types;
         let (start, len) = self.body_text_extent()?;
+        let from = from.unwrap_or(start - 1);
         let source = self.cx.source;
         let text = crate::identities::string::build_text(
             self.rt.store,
             types.string_,
-            &source.as_bytes()[start - 1..start + len + 1],
+            &source.as_bytes()[from..start + len + 1],
         );
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
@@ -2438,10 +2469,10 @@ impl<'a> Parser<'a> {
         let mut fragment =
             lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
                 .map_err(ParseError::Resolve)?;
-        fragment.origin = Some(self.origin_at(start - 1));
+        fragment.origin = Some(self.origin_at(from));
         // What its construction reads and does is known only once it is built where it runs.
         self.note_unseen();
-        let cells = self.rt.store.keep_tape(fragment);
+        let cells = self.hold_type_line(fragment);
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
         let frames: Vec<DyadPtr> = self.cx.frames.iter().map(|f| f.frame).collect();
         Ok(crate::identities::held_type::build(
@@ -2477,7 +2508,12 @@ impl<'a> Parser<'a> {
         let open_fns = held.frames;
         let bytes = crate::identities::string::text(held.text);
         let text: &'a str = std::str::from_utf8(bytes).expect("copied from the source text");
-        let (cells, origin) = ((*held.cells).held_cells(), (*held.cells).written_at());
+        let line = held.cells;
+        let (cells, origin) = ((*line).cells().held_cells(), (*line).cells().written_at());
+        // A text held from its former was held by a parse written in Logos, and is driven as it
+        // is written, with the records as they stood there; one held from its bracket by Rust's,
+        // which builds the body.
+        let driven = !text.starts_with('(');
         let mut chain = Vec::new();
         let mut at = held.scope;
         while !at.is_null() {
@@ -2501,12 +2537,17 @@ impl<'a> Parser<'a> {
             recording: Some(Self::recording(base_depth, depth, held.name)),
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
             origin,
+            held_line: if driven { line } else { self.cx.held_line },
             ..Context::nested(&self.cx, text, nested)
         };
-        let self_type = self.rt.store.alloc_leaf(self.types.type_);
         let g = self.enter(cx);
-        let own_name = OwnName { binding: held.name, written: None };
-        let built = match g.0.build_type_body(self_type, own_name) {
+        let built = if driven {
+            g.0.parse_expression()
+        } else {
+            let self_type = g.0.rt.store.alloc_leaf(g.0.types.type_);
+            g.0.build_type_body(self_type, OwnName { binding: held.name, written: None })
+        };
+        let built = match built {
             Ok(ty) => g.0.settle_key(ty),
             Err(e) => Err(crate::run::RunError::MintFailed(Box::new(crate::report::render(
                 "type body",

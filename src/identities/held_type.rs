@@ -11,7 +11,7 @@ use super::numtype::NumType;
 use super::{meta, Cx};
 use crate::dyad;
 use crate::dyad::DyadPtr;
-use crate::parse::ParsingTape;
+use crate::parse::HeldLine;
 use crate::run::{RunError, Runtime};
 use crate::store::Store;
 use crate::Core;
@@ -36,15 +36,15 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HeldTypeIds {
     HeldTypeIds { held_type, leaf }
 }
 
-/// `text` holds the body with its brackets; `cells` must live for the run; `scope` is the
-/// scope open where it is written, `frames` the `fn` nodes open there, outermost first, and
-/// `name` the binding of the name its declaration gives the type, or null. The name is kept by
-/// its address, as `cells` is: the node names it and never reads it.
+/// `text` holds the `type` and its body; `cells` is its line held for the run, which must live
+/// for the run; `scope` is the scope open where it is written, `frames` the `fn` nodes open
+/// there, outermost first, and `name` the binding of the name its declaration gives the type, or
+/// null. The name is kept by its address, as `cells` is: the node names it and never reads it.
 pub(crate) fn build(
     store: &mut Store,
     types: &Core,
     text: DyadPtr,
-    cells: *mut ParsingTape,
+    cells: *mut HeldLine,
     scope: DyadPtr,
     frames: &[DyadPtr],
     name: DyadPtr,
@@ -61,14 +61,14 @@ pub(crate) fn build(
     store.alloc_words(types.held_type.held_type, &ops)
 }
 
-/// The slots of the `u64` nodes whose values are the addresses of the tape and of the name.
+/// The slots of the `u64` nodes whose values are the addresses of the held line and of the name.
 pub(crate) const CELLS: usize = 1;
 pub(crate) const NAME: usize = 4;
 
 /// What `build` stored.
 pub(crate) struct Parts<'a> {
     pub(crate) text: DyadPtr,
-    pub(crate) cells: *mut ParsingTape,
+    pub(crate) cells: *mut HeldLine,
     pub(crate) scope: DyadPtr,
     pub(crate) frames: &'a [DyadPtr],
     pub(crate) name: DyadPtr,
@@ -82,7 +82,7 @@ pub(crate) unsafe fn parts<'a>(node: DyadPtr) -> Parts<'a> {
     let frames = *ops.add(3);
     Parts {
         text: *ops,
-        cells: word(CELLS) as usize as *mut ParsingTape,
+        cells: word(CELLS) as usize as *mut HeldLine,
         scope: *ops.add(2),
         frames: if frames.is_null() { &[][..] } else { super::array::items(frames) },
         name: word(NAME) as usize as DyadPtr,
