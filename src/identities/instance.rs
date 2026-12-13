@@ -99,6 +99,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
     // SAFETY: `square_brackets` carries the operand record just made, and no node of it exists.
     unsafe {
         meta::keep_node_words(square_brackets, super::scope::SLOTS);
+        meta::keep_extent(square_brackets, meta::NODE_ADDRESS);
     }
     cx.declare("square_brackets", square_brackets);
     cx.placings.insert(square_brackets, super::place::whole);
