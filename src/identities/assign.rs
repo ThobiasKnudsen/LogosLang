@@ -219,16 +219,21 @@ fn write_into(
     };
     // A place takes a copy of a value it would only borrow, one an owner must free only where
     // the place holds its value (›`:=` decides nothing about copy or reference; the type's
-    // reading rule does‹ [[R107]]).
+    // reading rule does‹ [[R107]]). A tape cell and a line's side hold the operand node itself
+    // (›A field is filled at run, per evaluation; its type decides how the operand is used‹
+    // [[R193]], ›Reading a path runs nothing‹ [[R273]]).
     // SAFETY: `target` and `value` are reduced dyads from the store.
     let value = unsafe {
+        let holds_node = into_cell
+            || super::this::is_field_read(types, target)
+                && super::this::is_line_side(types, target);
         let copies = || match super::read::value_type(types, value) {
             Ok(ty) => {
                 !super::copy::needs_owner(types, ty) || super::drop_model::holds_place(p, target)
             }
             Err(_) => false,
         };
-        if !into_cell && copies() {
+        if !holds_node && copies() {
             super::copy::taken(p.store(), types, value).map_err(ParseError::Run)?
         } else {
             value
