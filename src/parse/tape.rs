@@ -81,9 +81,10 @@ pub struct Cell {
     /// stands in its place; null where nothing ran. What a read of the expression as a path reads
     /// (›Reading a path runs nothing‹ [[R273]]).
     pub ran: DyadPtr,
-    /// Whether the cell is a `dyad` name whose node the pass put in its place where it runs its
-    /// line.
-    pub held_name: bool,
+    /// The node the pass put in place of a `dyad` name where it runs the name's line; null where
+    /// it put none. The cell is that read only while its value is still that node
+    /// ([`Cell::is_held_name`]).
+    pub held_name: DyadPtr,
 }
 
 impl Cell {
@@ -117,7 +118,7 @@ impl Cell {
         let (ran, held_name) = if dyad == self.dyad {
             (self.ran, self.held_name)
         } else {
-            (std::ptr::null_mut(), false)
+            (std::ptr::null_mut(), std::ptr::null_mut())
         };
         self.dyad = dyad;
         self.constructed = true;
@@ -142,6 +143,12 @@ impl Cell {
         } else {
             self.ran
         }
+    }
+
+    /// Whether the cell's value is the node the pass put in place of a `dyad` name, and not a node
+    /// built over it since, such as a gate's.
+    pub fn is_held_name(&self, types: &Core) -> bool {
+        !self.held_name.is_null() && self.value(types) == self.held_name
     }
 
     /// The cell over `group`, the node a `(` landed, with the facts of this cell, its line.
@@ -177,7 +184,7 @@ impl Cell {
             as_value,
             reached,
             ran: std::ptr::null_mut(),
-            held_name: false,
+            held_name: std::ptr::null_mut(),
         }
     }
 
@@ -201,7 +208,7 @@ impl Cell {
             as_value,
             reached,
             ran: std::ptr::null_mut(),
-            held_name: false,
+            held_name: std::ptr::null_mut(),
         }
     }
 
@@ -505,7 +512,7 @@ impl ParsingTape {
         c.bracket = false;
         c.type_value = type_value;
         c.ran = std::ptr::null_mut();
-        c.held_name = false;
+        c.held_name = std::ptr::null_mut();
         self.edits += 1;
         true
     }
@@ -1009,7 +1016,7 @@ impl Carry for Cell {
         let (hole, type_value, as_value) = <(bool, bool, bool)>::uncarry(inp);
         let (node, scope, item) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
         let reached = Reached { node, scope, item };
-        let (ran, held_name) = <(DyadPtr, bool)>::uncarry(inp);
+        let (ran, held_name) = <(DyadPtr, DyadPtr)>::uncarry(inp);
         Cell {
             dyad,
             constructed,

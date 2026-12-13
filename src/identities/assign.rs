@@ -190,13 +190,13 @@ fn write_into(
     p.write_waits(place)?;
     let value = p.parse_expression_cell()?;
     let as_value = value.as_value;
-    let held_name = value.held_name;
+    let held_name = value.is_held_name(types);
     let value = value.value(types);
-    // In a held line, a `dyad` place is given the node the pass read a `dyad` name as, one the
-    // store holds, as a node: stand-in for #882.
+    // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name's
+    // value, a node, as a read of it in a body is (›A `dyad ?` place is transparent: a
+    // placeholder for a new node of any type‹ [[R293]]).
     // SAFETY: `target` is the reduced dyad of the cell to the left; `value` a reduced dyad.
     let value = if held_name
-        && p.in_held_line()
         && !into_cell
         && unsafe { super::read::output_type(types, target) } == types.dyad_
         && unsafe { super::read::output_type(types, value) } != types.dyad_
