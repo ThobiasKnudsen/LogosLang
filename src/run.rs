@@ -541,6 +541,9 @@ pub(crate) struct Host {
     /// The new type a Logos parse's stamp `tape[0].type = type` makes over the type body it is
     /// handed, as the seed builds that body; stand-in for #602.
     pub(crate) body_type: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
+    /// The node a Logos parse's stamp `tape[k].type = type` makes for the line in a tape's cell
+    /// before the body right of it is read, where a name holds that line; null where none does.
+    pub(crate) own_type: unsafe fn(*mut (), crate::parse::Cell) -> DyadPtr,
     /// [`crate::identities::type_mint::NAMED`]; stand-in for #902.
     pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
 }
@@ -886,6 +889,20 @@ impl<'a> Runtime<'a> {
         };
         // SAFETY: as `mint_held`.
         (host.body_type)(host.parser, body)
+    }
+
+    /// The node the stamp `tape[k].type = type` makes for the line in the tape's cell `cell`
+    /// before the body right of it is read, made by the parser running the pass where a name
+    /// holds that line; null where none does, or no parser runs the pass.
+    ///
+    /// # Safety
+    /// `cell` must be a cell of the running constructor's tape.
+    pub(crate) unsafe fn own_type(&mut self, cell: crate::parse::Cell) -> DyadPtr {
+        let Some(host) = self.lexer.and_then(|l| l.host) else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: as `mint_held`.
+        (host.own_type)(host.parser, cell)
     }
 
     /// [`crate::identities::type_mint::NAMED`] for the line in the tape's cell `cell`, read by the
