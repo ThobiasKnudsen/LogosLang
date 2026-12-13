@@ -74,10 +74,10 @@ enum Taker {
 pub(crate) enum TapeRead {
     /// The cell, `tape[k]`: a name in it read as every reader of an operand reads one.
     Cell,
-    /// The node whose own type `tape[k].type` is: the name read as for `Cell`, a `dyad` read
+    /// The node whose own type `tape[k]:type` is: the name read as for `Cell`, a `dyad` read
     /// through to the node it holds.
     Type,
-    /// The node whose type `tape[k].gives` is what it gives: the cell, a bracket too, read as an
+    /// The node whose type `tape[k]:gives` is what it gives: the cell, a bracket too, read as an
     /// operation reads its operand.
     Gives,
 }
@@ -185,7 +185,7 @@ impl<'a> Parser<'a> {
         let cells: Vec<Cell> =
             tape.iter().map(|(_, c)| *c).filter(|c| !self.is_comment_cell(c)).collect();
         let Some(last) = cells.last() else { return false };
-        // A member is its spelling, never the identity it spells: `x.type` ends a value;
+        // A member is its spelling, never the identity it spells: `x:type` ends a value;
         // stand-in for #236.
         let member = cells.len() > 1 && self.is_unbuilt_tight_read(&cells[cells.len() - 2]);
         if member || self.ends_value(last) {
@@ -423,14 +423,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether the next token is a tight read (`:` or `.`) that takes a
+    /// Whether the next token is a tight read (`.:`, `.` or `:`) that takes a
     /// right-side reader's own cell before the reader wakes (DESIGN ›Text is
     /// the quote‹): the reader sleeps, and the read finds it at the boundary.
     pub(super) fn tight_read_takes(&mut self, id: DyadPtr) -> bool {
         if self.precedence_of_cell(id) != crate::identities::meta::prec::READER {
             return false;
         }
-        matches!(self.peek_token(), Some((n, _)) if n == self.types.colon_ || n == self.types.dot_)
+        matches!(self.peek_token(), Some((n, _)) if n == self.types.raw_read_ || self.types.reads_member(Some(n)))
     }
 
     /// What a constructor places when it "stands as its own value" (DESIGN
@@ -459,7 +459,7 @@ impl<'a> Parser<'a> {
         self.settled_type(d)
     }
 
-    /// [`Self::as_operand`] as `.` and `:` read their left: the node its expression stands for
+    /// [`Self::as_operand`] as `.` and `.:` read their left: the node its expression stands for
     /// ([`Cell::read_node`]), not the value it gives, so a block a parse left stays that block.
     pub(crate) fn read_operand(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
         if !cell.constructed {
@@ -750,7 +750,7 @@ impl<'a> Parser<'a> {
 
     /// The side `cell` as `== ?` takes it, where it is not read through: a `dyad` name stands as
     /// its place, and a node a path reached, or a name bound to one, as that node in a `dyad`
-    /// ([`Self::node_of_cell`]), as `x:dyad` gives it, so reading it runs nothing (›Reading a path
+    /// ([`Self::node_of_cell`]), as `x.:dyad` gives it, so reading it runs nothing (›Reading a path
     /// runs nothing‹ [[R273]]).
     fn as_it_stands(&mut self, cell: &Cell) -> Option<DyadPtr> {
         // SAFETY: a cell's binding is null or a dyad from the store, and so is what it names.
@@ -807,12 +807,12 @@ impl<'a> Parser<'a> {
 
     /// What a running constructor reads at `k` of its tape: the tape's `void` node past its reach
     /// (›A `tape[k]` read past the lexed frontier lexes on demand for every constructor‹
-    /// [[R231]]); `tape[k].gives` by the whole read an operation makes of its operand, which
-    /// builds an identity there still to be built first (›`.gives` reads the type a node gives
-    /// when it runs, on any node; `.type` stays the node's own type‹ [[R387]]); otherwise a cell
+    /// [[R231]]); `tape[k]:gives` by the whole read an operation makes of its operand, which
+    /// builds an identity there still to be built first (›`:gives` finds the type a node gives
+    /// when it runs, on any node; `:type` stays the node's own type‹ [[R387]]); otherwise a cell
     /// that is no operand, an identity still to be built, as it stands, and so a bracket, whose
     /// lines it reads, and any other cell as an operation takes its operand, `tape[k]` by its name
-    /// read alone and `tape[k].type` read through a `dyad` to the node it holds.
+    /// read alone and `tape[k]:type` read through a `dyad` to the node it holds.
     pub(crate) fn read_tape(
         &mut self,
         tape: &mut ParsingTape,

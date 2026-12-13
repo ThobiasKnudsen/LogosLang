@@ -289,11 +289,11 @@ pub(crate) unsafe fn own_type(types: &Core, node: DyadPtr) -> DyadPtr {
     }
 }
 
-/// `t` as `.type` gives it, with every mark seen through: its own relation node and those under
-/// a pointer, so `@ mut i32` is `@i32`, on every tier and inside a parse (›`.` reads a value's
-/// fields and its type with every mark seen through; `:` follows the graph one step at a time‹
-/// [[R279]]). A node that reads the type when the program runs is handed back as it is; the
-/// error is the one the pointer type's mint fails with.
+/// `t` as `:type` finds it, with every mark seen through: its own relation node and those under
+/// a pointer, so `@ mut i32` is `@i32`, on every tier and inside a parse (›`.` reads the fields a
+/// value's type declares and `:type` its type, each with every mark seen through; `.:` follows the
+/// graph one stored field at a time‹ [[R279]]). A node that reads the type when the program runs
+/// is handed back as it is; the error is the one the pointer type's mint fails with.
 ///
 /// # Safety
 /// `t` must be null or a dyad from the store.
@@ -523,7 +523,7 @@ pub struct CallTail {
 }
 
 /// Whether `node` is a place, and which; `None` for a value nothing holds. A binding's own
-/// field, `x:f`, is read at elaboration and is no place.
+/// field, `x.:f`, is read at elaboration and is no place.
 ///
 /// # Safety
 /// `node` must be null or a reduced dyad from the store.
@@ -550,7 +550,7 @@ pub unsafe fn place_of(types: &Core, node: DyadPtr) -> Option<Place> {
     call_tail(types, node).map(Place::Call)
 }
 
-/// `x:lex_rank`: a binding's own field and so no place, yet the one a program sets after the
+/// `x.:lex_rank`: a binding's own field and so no place, yet the one a program sets after the
 /// declaration (DESIGN ›`lex_rank` belongs to the binding, not the type‹).
 ///
 /// # Safety
@@ -952,7 +952,7 @@ mod tests {
              e13 := kept(a),\n\
              e14 := 5,\n\
              e15 := a + 1,\n\
-             e16 := v:lex_rank,\n\
+             e16 := v.:lex_rank,\n\
              e17 := get(try alloc 1 of i32 3),\n\
              @i32 ?",
         );

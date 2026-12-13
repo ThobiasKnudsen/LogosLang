@@ -107,8 +107,21 @@ pub enum ParseError {
     RunBodyFailed { name: String, rendered: String },
     /// `tape[0].f` naming no field declared above; carries `f`.
     NoSuchField(Box<String>),
+    /// `tape[0].w` in a parse, where `w` is a word `:` finds with on the cell; carries `w`.
+    WordAsField(Box<String>),
     /// `v.f` over a value whose type lays out no fields; carries `f`.
     NotAField(Box<String>),
+    /// `x:w` where `w` is a name but none of the built-in words, whether or not it has a member
+    /// `of`; carries `w`.
+    NotAWord(Box<String>),
+    /// `x:5`: a number stands where `:` takes a word; carries the number's spelling.
+    NumberIsNoWord(Box<String>),
+    /// `x::w`, which reads as `:` with the word `:`: the binding reader `::` is not built yet.
+    BindingReaderNotBuilt,
+    /// `x:w` where the word `w` finds nothing on what `x` stands for; carries `w`.
+    NothingFound(Box<String>),
+    /// `x:value`: the seed does not find with the word `value` yet, on any value.
+    ValueNotBuilt,
     /// `tape.is_constructed[k] = v` with a `v` that is no bool.
     FlagTakesBool,
     /// An operator lacked a reduced operand on one side.
@@ -244,7 +257,7 @@ pub enum ParseError {
     NotMutable(Box<String>),
     /// `p@ = …` through a pointer whose target type is not `mut`, an `@i32`.
     PointeeNotMutable,
-    /// `x:lex_rank = …` written outside the scope that declares `x`; carries the name.
+    /// `x.:lex_rank = …` written outside the scope that declares `x`; carries the name.
     LexOutsideScope(Box<String>),
     /// A read of a name declared `T ?` before a sibling write filled it; carries the name.
     Unwritten(Box<String>),
@@ -324,7 +337,7 @@ pub enum ParseError {
     /// A collection member (`.roles`) without its `[index]`: the
     /// bare collection as a first-class value waits for the array type.
     ExpectedIndexBracket,
-    /// `x:dyad` handed on whole for a name whose bytes lie in a frame, with no node of their own.
+    /// `x.:dyad` handed on whole for a name whose bytes lie in a frame, with no node of their own.
     NoNodeYet,
     /// `⊆` over two different types that are not both integer types.
     UnsettledInclusion,

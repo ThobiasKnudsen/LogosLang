@@ -231,11 +231,13 @@ impl<'a> Parser<'a> {
                 prev = Some(types.open_);
                 continue;
             }
-            if std::mem::take(&mut after_call) && (self.is_value_infix(id) || id == types.dot_) {
+            if std::mem::take(&mut after_call)
+                && (self.is_value_infix(id) || types.reads_member(Some(id)))
+            {
                 found.call_reads += 1;
             }
             // SAFETY: a resolved token's identity is a dyad from the store.
-            callee = (prev != Some(types.dot_) && unsafe { self.gives_dyad(id) })
+            callee = (!types.reads_member(prev) && unsafe { self.gives_dyad(id) })
                 .then(|| prev.is_some_and(|p| self.is_value_infix(p)));
             prev = Some(id);
         }
@@ -323,30 +325,32 @@ impl<'a> Parser<'a> {
             if skipping {
                 continue;
             }
-            if (id == types.fn_type || id == types.type_) && prev != Some(types.dot_) {
+            if (id == types.fn_type || id == types.type_) && !types.reads_member(prev) {
                 skipping = true;
                 continue;
             }
             // `logos file «…»` reads the file as Logos where it is written.
             if id == types.logos
-                && prev != Some(types.dot_)
+                && !types.reads_member(prev)
                 && self.next_identity() == Some(types.file)
             {
                 found.needs += 1;
                 (before_prev, prev) = (prev, Some(id));
                 continue;
             }
-            // A call that gives a `dyad`, read by an infix on either side or by a `.` after it.
-            if std::mem::take(&mut after_call) && (self.is_value_infix(id) || id == types.dot_) {
+            // A call that gives a `dyad`, read by an infix on either side or a `.` or `:` after it.
+            if std::mem::take(&mut after_call)
+                && (self.is_value_infix(id) || types.reads_member(Some(id)))
+            {
                 found.call_reads += 1;
             }
             // SAFETY: a resolved token's identity is a dyad from the store.
-            callee = (prev != Some(types.dot_) && unsafe { self.gives_dyad(id) })
+            callee = (!types.reads_member(prev) && unsafe { self.gives_dyad(id) })
                 .then(|| prev.is_some_and(|p| self.is_value_infix(p)));
             // SAFETY: a resolved token's identity is a dyad from the store, and so is the one
             // before the `.`.
             unsafe {
-                if prev != Some(types.dot_) && self.needs_value(id) {
+                if !types.reads_member(prev) && self.needs_value(id) {
                     found.needs += 1;
                 }
                 type_member = prev == Some(types.dot_)
@@ -1146,8 +1150,8 @@ impl<'a> Parser<'a> {
             .count()
     }
 
-    /// Whether `cells[k]`, a cell of a held line, is no outer name: a member spelled after `.` or
-    /// `:`, or a field of the value its body is about. What the line's parse notes on the open
+    /// Whether `cells[k]`, a cell of a held line, is no outer name: a spelling after `.`, `:` or
+    /// `.:`, or a field of the value its body is about. What the line's parse notes on the open
     /// definition is noted here, since the body's callers and its later lines read it before the
     /// line first runs: a field read, or written where `=` follows it, and a bare call of a
     /// `static` function that writes mark a `static` function's receiver (›A `static` function
@@ -1162,8 +1166,10 @@ impl<'a> Parser<'a> {
         }
         let next = cells.get(k + 1).map(|c| self.cell_identity(c));
         let in_parse = self.cx.definitions.last().is_some_and(|d| d.in_parse);
-        if k.checked_sub(1).is_some_and(|j| self.is_unbuilt_tight_read(&cells[j])) {
-            if in_parse && cell.spelling() == "type" && next == Some(types.assign) {
+        if let Some(j) = k.checked_sub(1).filter(|&j| self.is_unbuilt_tight_read(&cells[j])) {
+            let dotted = self.cell_identity(&cells[j]) == types.dot_;
+            // stand-in for #910
+            if in_parse && dotted && cell.spelling() == "type" && next == Some(types.assign) {
                 let def = self.cx.definitions.last_mut().expect("a parse is open");
                 def.note_stamp(std::ptr::null_mut());
             }

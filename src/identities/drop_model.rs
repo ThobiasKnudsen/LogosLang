@@ -3097,7 +3097,7 @@ mod tests {
             run := static pub fn () -> output_type ( v := mut output_type, v.items = array i32 [4, 5, 6], move v ), \
             associativity := static pub left, \
             parse := static pub fn (tape := parsing_tape) -> void! ( \
-                if (tape[1].type == scope) ( \
+                if (tape[1]:type == scope) ( \
                     tape[0].type = bag, tape[0].output_type = bagged, tape.remove(1) \
                 ) else ( tape[0] = bagged ), \
                 tape.is_constructed[0] = true \
@@ -3191,7 +3191,7 @@ mod tests {
             ), \
             associativity := static pub left, \
             parse := static pub fn (tape := parsing_tape) -> void! ( \
-                if (tape[1].type == scope) ( \
+                if (tape[1]:type == scope) ( \
                     tape[0].type = rows, tape[0].elements = tape[1], tape[0].output_type = row, tape.remove(1) \
                 ) else ( tape[0] = row ), \
                 tape.is_constructed[0] = true \

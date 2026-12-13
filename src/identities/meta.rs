@@ -234,13 +234,13 @@ pub(crate) mod prec {
     /// Application (`f(x)`, `pt(1, 2)`): reads its bracket lazily in source order, so the
     /// tight reads sit above it and the bracket readers above those.
     pub const APPLY: f64 = 91.0;
-    /// `&`: built at discovery below the reads after a node (`.`, `:`, `@`, a call), so it takes
+    /// `&`: built at discovery below the reads after a node (`.`, `.:`, `@`, a call), so it takes
     /// the node to its right once they are built: `&p.x` is `&(p.x)` (›Every identity has a
     /// `parse_rank`, and `(` works in two steps‹ [[R259]]).
     pub const ADDRESS: f64 = 90.5;
     /// `?`: above a type that takes a value, so in `i32 ?` the unknown stands before `i32` takes it.
     pub const HOLE: f64 = 87.0;
-    /// `.`, `:`, `@`: the tight reads of the cell to their left, above the readers and
+    /// `.`, `.:`, `@`: the tight reads of the cell to their left, above the readers and
     /// below `:=`/`=`; the right cell is lexed lazily inside the constructor.
     pub const TIGHT: f64 = 92.5;
     /// One rank, built before every operation, of the words that take the nearest value to their
@@ -295,7 +295,7 @@ pub(crate) mod prec {
     }
 
     /// The ranks of the reads after a node, which a word that waits for them lets build first:
-    /// application up to the tight reads `.`, `:` and `@`. The readers between them never
+    /// application up to the tight reads `.`, `.:` and `@`. The readers between them never
     /// stand after a node.
     pub fn reads_after_node(rank: f64) -> bool {
         (APPLY..=TIGHT).contains(&rank)

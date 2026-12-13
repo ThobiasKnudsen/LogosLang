@@ -1,17 +1,42 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! Member reads: `.` over a value, a node, `tape[0]` or a type, `[`, `@`, `&`, and the
-//! `:` reads of the lex level.
+//! Member reads: `.` over a value, a node, `tape[0]` or a type, the finder `:`, `[`, `@`, `&`,
+//! and the `.:` reads of the lex level.
 
 use super::*;
 use crate::dyad;
 use crate::identities::tape::{NodeMember, TypeRead};
 
-/// The member right of `.`: the name's span in the source, and the `[i]` or `(…)` cell
-/// some reads take after it.
+/// A word `:` finds with: `x:type` is `type.of(x)` (›`:` is the finder: `x:word` is
+/// `word.of(x)`, and the words `type`, `attributes`, `gives` and `value` are written in Logos over
+/// `.:`‹ [[R406]]). The four are Rust, stand-in for #919.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Word {
+    Type,
+    Gives,
+    Attributes,
+    Value,
+}
+
+impl Word {
+    fn spelled(spelling: &str) -> Option<Self> {
+        match spelling {
+            "type" => Some(Self::Type),
+            "gives" => Some(Self::Gives),
+            "attributes" => Some(Self::Attributes),
+            "value" => Some(Self::Value),
+            _ => None,
+        }
+    }
+}
+
+/// The member right of `.`, or the word right of `:`: the name's span in the source, and the
+/// `[i]` or `(…)` cell some reads take after it.
 #[derive(Clone)]
 struct Member {
+    /// The word a `:` finds with; none for `.`.
+    word: Option<Word>,
     start: usize,
     len: usize,
     index: Option<usize>,
@@ -22,6 +47,9 @@ struct Member {
     /// The member read is the left side of `=` over a line of a bracket the parse takes, which
     /// the parse may write (›Fields start writable by the type's own code‹ [[R126]]).
     writes_line: bool,
+    /// The read is the stamp `tape[k].type = T`, whose `tape[k]` stays the cell;
+    /// stand-in for #910.
+    stamps: bool,
 }
 
 /// What a `static` function called after a member read works on.
@@ -80,7 +108,7 @@ unsafe fn role_index(ty: DyadPtr, name: &str) -> Option<usize> {
 }
 
 impl<'a> Parser<'a> {
-    /// The cell before is an unbuilt `.` or `:`, whose right side is a member's spelling.
+    /// The cell before is an unbuilt `.`, `:` or `.:`, whose right side is a spelling.
     pub(super) fn after_tight_read(&self, tape: &ParsingTape) -> bool {
         tape.last().is_some_and(|l| self.is_unbuilt_tight_read(l))
     }
@@ -88,7 +116,7 @@ impl<'a> Parser<'a> {
     pub(super) fn is_unbuilt_tight_read(&self, cell: &Cell) -> bool {
         !cell.constructed && {
             let id = self.cell_identity(cell);
-            id == self.types.dot_ || id == self.types.colon_
+            self.types.reads_member(Some(id)) || id == self.types.raw_read_
         }
     }
 
@@ -136,8 +164,8 @@ impl<'a> Parser<'a> {
     /// with a dot outside their type, and bare inside it‹ [[R234]]). Where the line does not reach
     /// the value it is refused as the body's locals are, and inside a parse, whose fields go
     /// through `tape[0]`. Where the line is about no value of the field's type, the name stands
-    /// for the field's declaration, read only through `.` (`x.type` in a signature), and a bare
-    /// read of it is refused. A name `:=` declares is no read.
+    /// for the field's declaration, read only through `.` or `:` (`x:type` in a signature), and a
+    /// bare read of it is refused. A name `:=` declares is no read.
     pub(super) fn own_field(&self, cell: &Cell, next: Option<DyadPtr>) -> Result<bool, ParseError> {
         let types = self.types;
         let binding = cell.binding(types);
@@ -158,7 +186,7 @@ impl<'a> Parser<'a> {
         };
         let name = || Box::new(cell.spelling().trim_start_matches('.').to_string());
         if !self.value_def().is_some_and(|about| std::ptr::eq(about, def)) {
-            if next == Some(types.dot_) {
+            if types.reads_member(next) {
                 return Ok(false);
             }
             return Err(ParseError::FieldWithoutValue(name()));
@@ -195,8 +223,9 @@ impl<'a> Parser<'a> {
 
     /// What the tape holds where `lhs`, the cell at `tape[-1]`, is a read of a tape node or of
     /// its type word and `.name` is a member that read does not answer itself: the member is
-    /// that node's or that type's, the node read as a node a path reaches is (›`x.type` reads the
-    /// type word of the node a name or an expression stands for‹ [[R279]]). It is known where
+    /// that node's or that type's, the node read as a node a path reaches is (›`.` reads the
+    /// fields a value's type declares and `:type` its type, each with every mark seen through;
+    /// `.:` follows the graph one stored field at a time‹ [[R279]]). It is known where
     /// the pass has reached the line, once what stands before the read has run, so in a body the
     /// read waits for the run ([`Self::known_at_run`]), as one of a `dyad` name does
     /// ([`Self::held_now`]). `None` for any other read.
@@ -229,7 +258,8 @@ impl<'a> Parser<'a> {
     /// user-defined power operator `^`‹ [[R366]]), when the stamp runs.
     ///
     /// # Safety
-    /// `target` must be a `tape.cell_type` node from the store; `value` a reduced dyad.
+    /// `target` must be a stamp's place ([`crate::identities::tape::is_stamp_place`]); `value` a
+    /// reduced dyad.
     pub(crate) unsafe fn stamp(
         &mut self,
         target: DyadPtr,
@@ -466,7 +496,11 @@ impl<'a> Parser<'a> {
                 return Ok(identity);
             }
             self.cx.pos = at;
-            return Err(ParseError::NoSuchField(Box::new(name.to_string())));
+            let name = Box::new(name.to_string());
+            return Err(match Word::spelled(&name) {
+                Some(Word::Type | Word::Gives) => ParseError::WordAsField(name),
+                _ => ParseError::NoSuchField(name),
+            });
         };
         if let Some(def) = self.cx.definitions.last_mut() {
             def.read_receiver |= !def.in_parse;
@@ -517,8 +551,8 @@ impl<'a> Parser<'a> {
 
     /// A field of a node reached by path, itself reached (DESIGN ›The dyad's
     /// read surface‹: a node's fields get you more nodes): a scope's `dyads`
-    /// and `dyads[k]`, a relation node's `attributes` and `attributes[k]`, an array's `size`, an
-    /// `offset` instance's `byte`. `None` leaves the read to [`Self::node_member`].
+    /// and `dyads[k]`, an array's `size`, an `offset` instance's `byte`. `None` leaves the read
+    /// to [`Self::node_member`].
     ///
     /// # Safety
     /// `node` must be a node from the store.
@@ -532,18 +566,9 @@ impl<'a> Parser<'a> {
         use crate::identities::{array, gate, numtype::NumType, scope};
         let types = self.types;
         let ty = dyad::ty(node);
-        // An element of `dyads` is a line of the scope; one of `attributes` is the pointer to
-        // an attribute's instance (›A type's attributes are one relation node, its type: `x :=
-        // mut i32 5`; the binding holds none‹ [[R381]]), read where the type the node marks has
-        // no member of that spelling.
+        // An element of `dyads` is a line of the scope.
         let (arr, lines_of) = if ty == types.scope && name == "dyads" {
             (scope::dyads(self.rt.store, types.array_, node), Some(node))
-        } else if name == "attributes"
-            && gate::is_node(node)
-            && matches!(self.static_member_of(gate::under(node), name), Ok(None))
-            && !self.per_node_field_of(gate::under(node), name)
-        {
-            (array::build(self.rt.store, types.array_, gate::attributes(node)), None)
         } else if ty == types.array_ && name == "size" {
             let size = array::items(node).len() as i64;
             return Ok(Some((self.scalar_value(NumType::U64, size), 0)));
@@ -553,15 +578,98 @@ impl<'a> Parser<'a> {
         } else {
             return Ok(None);
         };
+        self.array_read(arr, lines_of, index, bracket).map(Some)
+    }
+
+    /// `arr`, an array of nodes the parse knows, read whole or at the `[index]` after it, with
+    /// the count of cells that read consumed.
+    ///
+    /// # Safety
+    /// `arr` must be null or an `array` node from the store; `lines_of` null or a scope.
+    unsafe fn array_read(
+        &mut self,
+        arr: DyadPtr,
+        lines_of: Option<DyadPtr>,
+        index: Option<usize>,
+        bracket: bool,
+    ) -> Result<(DyadPtr, usize), ParseError> {
         if arr.is_null() {
             return Err(ParseError::BadReflectRead);
         }
         match index {
-            Some(k) => Ok(Some((self.known_element(arr, k, lines_of)?, 1))),
+            Some(k) => Ok((self.known_element(arr, k, lines_of)?, 1)),
             // An index known only at run: every read here folds at parse.
             None if bracket => Err(ParseError::BadReflectRead),
-            None => Ok(Some((self.reach(arr)?, 0))),
+            None => Ok((self.reach(arr)?, 0)),
         }
+    }
+
+    /// `x:word`, where `lhs` is what `x` stands for as `.` reads it and `name` the word as written
+    /// at its offset: the fact the word finds there (›`:` is the finder: `x:word` is `word.of(x)`,
+    /// and the words `type`, `attributes`, `gives` and `value` are written in Logos over `.:`‹
+    /// [[R406]]). `attributes` finds a relation node's marks; `value` finds nothing yet.
+    ///
+    /// # Safety
+    /// `lhs` must be a reduced dyad from the store; `reached` a node from the store.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn find(
+        &mut self,
+        lhs: DyadPtr,
+        reached: Option<DyadPtr>,
+        left: &Cell,
+        word: Word,
+        (at, name): (usize, &str),
+        index: Option<usize>,
+        keyed: bool,
+    ) -> Result<(DyadPtr, usize), ParseError> {
+        use crate::identities::{array, gate};
+        let nothing = |p: &mut Self| p.fail_at(at, ParseError::NothingFound(Box::new(name.into())));
+        match word {
+            Word::Type => Ok((self.find_type(lhs, reached, left, TypeRead::Own)?, 0)),
+            Word::Gives => Ok((self.find_type(lhs, reached, left, TypeRead::Gives)?, 0)),
+            Word::Attributes => {
+                let node = match reached {
+                    Some(node) => node,
+                    None => match self.type_known_now(lhs) {
+                        Ok(t) => t,
+                        Err(e) if e.type_given_by_running() => return Err(e),
+                        Err(_) => return Err(nothing(self)),
+                    },
+                };
+                if !gate::is_node(node) {
+                    return Err(nothing(self));
+                }
+                let arr = array::build(self.rt.store, self.types.array_, gate::attributes(node));
+                self.array_read(arr, None, index, keyed)
+            }
+            Word::Value => Err(self.fail_at(at, ParseError::ValueNotBuilt)),
+        }
+    }
+
+    /// The type `x:type` or `x:gives` finds, every mark seen through on `type`'s.
+    ///
+    /// # Safety
+    /// `lhs` must be a reduced dyad from the store; `reached` a node from the store.
+    unsafe fn find_type(
+        &mut self,
+        lhs: DyadPtr,
+        reached: Option<DyadPtr>,
+        left: &Cell,
+        which: TypeRead,
+    ) -> Result<DyadPtr, ParseError> {
+        if which == TypeRead::Gives {
+            return self.type_read(lhs, reached, which);
+        }
+        // A value a gate word gave stands with its relation node for its type word, which
+        // reducing it to its operand hops: `(mut i32 5):type` is `i32`, as `x:type` is; a node
+        // read as a node is the one `.` reads.
+        let node = reached.unwrap_or_else(|| left.read_node(self.types));
+        let t = if left.constructed && crate::identities::gate::is_value(node) {
+            dyad::ty(node)
+        } else {
+            self.type_read(lhs, reached, which)?
+        };
+        crate::identities::read::seen_through(self.rt.store, self.types, t).map_err(ParseError::Run)
     }
 
     /// Element `k` of `arr`, an array of nodes the parse knows, however it was reached: a line of
@@ -902,7 +1010,7 @@ impl<'a> Parser<'a> {
         value
     }
 
-    /// The node a path reached where `placed`, what a `.` or `:` read gives, is the value
+    /// The node a path reached where `placed`, what a `.` or `.:` read gives, is the value
     /// [`Self::path_operand`] gave for it, else none ([`Cell::reached`]); a step that went
     /// through no item keeps the item `from`, what the read stepped from, went through. The note
     /// is spent.
@@ -929,10 +1037,10 @@ impl<'a> Parser<'a> {
         crate::identities::dyad_place::reads_as(self.types, lhs, node).then_some(node)
     }
 
-    /// The node `.` and `:` read `lhs` as, where it is an operator, a declaration or a block: a
-    /// name, literal or place is read as its value (›Three readers: `.` the value with its marks
-    /// seen through, `:` one field the thing stores, `::` one field of the name's binding‹
-    /// [[R283]]).
+    /// The node `.` and `.:` read `lhs` as, where it is an operator, a declaration or a block: a
+    /// name, literal or place is read as its value (›Four readers: `.` a field the value's type
+    /// declares, its marks seen through; `:` a fact a word finds; `::` one field of a binding;
+    /// `.:` one stored field, raw‹ [[R283]]).
     ///
     /// # Safety
     /// `lhs` must be a dyad from the store.
@@ -945,9 +1053,9 @@ impl<'a> Parser<'a> {
         self.stands_as_node(left, lhs).filter(|&node| runs_when_read(self.types, node))
     }
 
-    /// The node `cell` stands for as a node, every mark seen through (›`.` reads a value's fields
-    /// and its type with every mark seen through; `:` follows the graph one step at a time‹
-    /// [[R279]]).
+    /// The node `cell` stands for as a node, every mark seen through (›`.` reads the fields a
+    /// value's type declares and `:type` its type, each with every mark seen through; `.:` follows
+    /// the graph one stored field at a time‹ [[R279]]).
     pub(super) fn node_of_cell(&self, cell: &Cell) -> Option<DyadPtr> {
         use crate::identities::dyad_place::node_stood_for;
         if !cell.reached.is_null() {
@@ -1025,7 +1133,17 @@ impl<'a> Parser<'a> {
         left: Cell,
         member: Member,
     ) -> Result<(DyadPtr, usize), ParseError> {
-        let Member { start: nstart, len: nlen, index, key, call, writes, writes_line } = member;
+        let Member {
+            word,
+            start: nstart,
+            len: nlen,
+            index,
+            key,
+            call,
+            writes,
+            writes_line,
+            stamps,
+        } = member;
         let unit_call = matches!(call, Some(ref a) if a.is_empty());
         // A call that ends in a dereference hands nothing back to a path that goes on through
         // it, so its line holds nothing for it (›`a[k]` is an application, exactly as `a(k)`‹
@@ -1051,22 +1169,13 @@ impl<'a> Parser<'a> {
             // member reads then need.
             let source = self.cx.source;
             let name = &source[nstart..nstart + nlen];
-            if let Some(which) = TypeRead::of_member(name) {
-                if which == TypeRead::Gives {
-                    return Ok((self.type_read(lhs, reached, which)?, 0));
-                }
-                // A value a gate word gave stands with its relation node for its type word, which
-                // reducing it to its operand hops: `(mut i32 5).type` is `i32`, as `x.type` is; a
-                // node read as a node is the one `.` reads.
-                let node = reached.unwrap_or_else(|| left.read_node(self.types));
-                // SAFETY: a cell holds null or a dyad from the store.
-                let t = if left.constructed && unsafe { crate::identities::gate::is_value(node) } {
-                    dyad::ty(node)
-                } else {
-                    self.type_read(lhs, reached, which)?
-                };
-                let seen = crate::identities::read::seen_through(self.rt.store, self.types, t);
-                return Ok((seen.map_err(ParseError::Run)?, 0));
+            if let Some(word) = word {
+                return self.find(lhs, reached, &left, word, (nstart, name), index, key.is_some());
+            }
+            if stamps && crate::identities::tape::is_cell_read(self.types, lhs) {
+                let types = self.types;
+                let place = crate::identities::tape::build_stamp_place(self.rt.store, types, lhs);
+                return Ok((place, 0));
             }
             // A name whose node only the run reads has none of its fields here (›Reading a path
             // runs nothing‹ [[R273]]).
@@ -1452,6 +1561,55 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
+        self.construct_member_read(tape, false)
+    }
+
+    /// `:`'s constructor: the fact the word to the right finds on `tape[-1]`, read through
+    /// `tape[-1]` as `.` reads it ([`Parser::find`]).
+    pub(crate) fn construct_finder(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
+        self.construct_member_read(tape, true)
+    }
+
+    /// The word spelled at `start`, `len` long, right of a `:`: a name that is none of the built-in
+    /// words is refused, whether or not it has a member `of`, and so is a spelling no open scope
+    /// declares.
+    fn finder_word(&mut self, start: usize, len: usize) -> Result<Word, ParseError> {
+        let spelling = &self.cx.source[start..start + len];
+        if let Some(word) = Word::spelled(spelling) {
+            return Ok(word);
+        }
+        self.cx.pos = start;
+        // stand-in for #821
+        if spelling == ":" {
+            return Err(ParseError::BindingReaderNotBuilt);
+        }
+        let named = self.cx.scopes.resolve(self.trie, spelling);
+        Err(match named {
+            Ok(r) if self.is_number(r.identity) => {
+                ParseError::NumberIsNoWord(Box::new(spelling.to_string()))
+            }
+            Ok(_) => ParseError::NotAWord(Box::new(spelling.to_string())),
+            Err(e) => ParseError::Resolve(e),
+        })
+    }
+
+    /// Whether `id` is the plain number's identity, a value written out rather than a name.
+    fn is_number(&self, id: DyadPtr) -> bool {
+        use crate::identities::meta;
+        // SAFETY: a resolved identity is a dyad from the store.
+        let kind = unsafe { meta::kind_of(id) };
+        kind == Some(meta::FRACTION_TAG) && self.precedence_of_cell(id) == meta::prec::LITERAL
+    }
+
+    /// The member read `.` and the finder `:` share: `finds` for `:`.
+    fn construct_member_read(
+        &mut self,
+        tape: &mut ParsingTape,
+        finds: bool,
+    ) -> Result<Constructed, ParseError> {
         // The left is read as it stands: an identity's fields are read off the
         // token before its own constructor wakes (DESIGN ›Text is the quote‹),
         // so a callable to the left is the identity itself, not a call in waiting.
@@ -1461,7 +1619,7 @@ impl<'a> Parser<'a> {
         let read = self.read_operand(left)?;
         let (lhs, root) = (self.settled_dyad(read), left.binding(self.types));
         // The member is read by its spelling at the offset it was lexed at, so a
-        // keyword there (`.type`, `.error`) reads as a name and never wakes.
+        // keyword there (`:type`, `.error`) reads as a name and never wakes.
         self.cx.member_asleep = true;
         let member = self.cell_at(tape, 1).map(|m| {
             let save = std::mem::replace(&mut self.cx.pos, m?.start);
@@ -1473,6 +1631,7 @@ impl<'a> Parser<'a> {
         let Some((nstart, nlen)) = member? else {
             return Err(ParseError::ExpectedField);
         };
+        let word = if finds { Some(self.finder_word(nstart, nlen)?) } else { None };
         // The optional `[i]` or `(…)` after the member, lexed on demand; a
         // bracket is the member's argument list, read before the member it calls.
         self.read_arguments(tape, 2, None)?;
@@ -1486,9 +1645,12 @@ impl<'a> Parser<'a> {
             Some(c) => (!c.constructed).then(|| self.cell_identity(c)),
             None => self.next_identity(),
         };
-        let (writes, dotted) =
-            (plain && next == Some(self.types.assign), plain && next == Some(self.types.dot_));
+        let (writes, dotted) = (
+            !finds && plain && next == Some(self.types.assign),
+            plain && next == Some(self.types.dot_),
+        );
         let source = self.cx.source;
+        let stamps = writes && &source[nstart..nstart + nlen] == "type";
         // A name its value's parse woke stands constructed and still holds its binding.
         let woke = tape
             .at(-1)
@@ -1519,7 +1681,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `named` and the left cell's root are null or binding dyads; `place` a reduced
         // dyad off the tape; the left cell's path null or an `array` of bindings.
         let reached = match unsafe {
-            let member = &source[nstart..nstart + nlen];
+            let member = (!finds).then(|| &source[nstart..nstart + nlen]);
             self.check_name_field(named, left.root, place, member, next, left.path)
         } {
             Ok(reached) => reached,
@@ -1531,7 +1693,7 @@ impl<'a> Parser<'a> {
         self.cx.member_root = named;
         self.cx.member_path.clear();
         self.cx.member_type_value = false;
-        // A member of a `dyad` value is the member of the node it holds, `.type` included, and a
+        // A member of a `dyad` value is the member of the node it holds, `:type` included, and a
         // record a `dyad` place holds is reached through the place each time the line runs, so
         // it is written in place (›A `dyad ?` place is transparent: a placeholder for a new node
         // of any type‹ [[R293]]). A place read through to nothing stands as `lhs`.
@@ -1542,7 +1704,12 @@ impl<'a> Parser<'a> {
         });
         // SAFETY: the value read through is a reduced dyad off the tape or a node.
         let read = read.and_then(|read| unsafe {
-            let held = self.held_tape_node(tape, read, &source[nstart..nstart + nlen])?;
+            // `type` and `gives` find a tape node's type, which is the cell's, never the node's.
+            let held = if stamps || matches!(word, Some(Word::Type | Word::Gives)) {
+                None
+            } else {
+                self.held_tape_node(tape, read, &source[nstart..nstart + nlen])?
+            };
             let line = held.is_some() && crate::identities::tape::is_cell_line(self.types, read);
             Ok(held.map_or((read, read != lhs, false), |held| (held, true, line)))
         });
@@ -1559,7 +1726,17 @@ impl<'a> Parser<'a> {
             left.reached = self.reached_by(lhs, left.reached);
         }
         let writes_line = writes && line;
-        let member = Member { start: nstart, len: nlen, index, key, call, writes, writes_line };
+        let member = Member {
+            word,
+            start: nstart,
+            len: nlen,
+            index,
+            key,
+            call,
+            writes,
+            writes_line,
+            stamps,
+        };
         self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };
@@ -2152,7 +2329,7 @@ impl<'a> Parser<'a> {
 
     /// The node at `k` right of the center with the reads after it built onto it, each by its own
     /// constructor with the center on it, as the driver builds them at discovery on a line before
-    /// a word of the one rank takes the node: a `.`, `:` or postfix `@` after it (`k.n`, `q@`),
+    /// a word of the one rank takes the node: a `.`, `.:` or postfix `@` after it (`k.n`, `q@`),
     /// and the bracket a name it holds reads (`f()`, `l[1]`) (›Every identity has a `parse_rank`,
     /// and `(` works in two steps‹ [[R259]]).
     fn build_reads_after(&mut self, tape: &mut ParsingTape, k: isize) -> Result<(), ParseError> {
@@ -2195,10 +2372,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `:`'s constructor (DESIGN ›The dyad's read surface‹): a field of the
-    /// binding to the left, the cell taken as it stands, never through the
-    /// reading rule; the member is the raw spelling at the cell to the right.
-    pub(crate) fn construct_binding_read(
+    /// `.:`'s constructor: one field the thing to the left stores, taken as it stands, never
+    /// through the reading rule, a name's from its binding (stand-in for #821); the member is the
+    /// raw spelling at the cell to the right.
+    pub(crate) fn construct_raw_read(
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
@@ -2216,9 +2393,9 @@ impl<'a> Parser<'a> {
         let Some((nstart, nlen)) = member else {
             return Err(ParseError::ExpectedField);
         };
-        let dotted = self
-            .cell_at(tape, 2)?
-            .is_some_and(|c| !c.constructed && self.cell_identity(&c) == self.types.dot_);
+        let dotted = self.cell_at(tape, 2)?.is_some_and(|c| {
+            !c.constructed && self.types.reads_member(Some(self.cell_identity(&c)))
+        });
         self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.
@@ -2273,7 +2450,7 @@ impl<'a> Parser<'a> {
         crate::identities::group::join(self.rt.store, self.types, connective, a, b)
     }
 
-    /// One `:` step. A name's binding and a node a path reached answer `:type`; on a binding,
+    /// One `.:` step. A name's binding and a node a path reached answer `.:type`; on a binding,
     /// `start` is the declaring line once it is complete, `dyad` the node the name stands for, and
     /// any other field the instance-field read in `binding`'s own scope; any other value takes its
     /// step from [`Self::node_step`].
@@ -2302,13 +2479,13 @@ impl<'a> Parser<'a> {
         };
         let lhs = reached.map_or(lhs, |r| r.node);
         if crate::identities::tape::is_cell_read(types, lhs) {
-            // `t[k]:name`: the spelling of the binding the cell holds.
+            // `t[k].:name`: the spelling of the binding the cell holds.
             if name == "name" {
                 return Ok(crate::identities::tape::build_slot_name(self.rt.store, types, lhs));
             }
             return Err(ParseError::ExpectedField);
         }
-        // `:type` is the type word as it stands, a binding's `binding`, reached in turn so the
+        // `.:type` is the type word as it stands, a binding's `binding`, reached in turn so the
         // steps chain.
         if name == "type" && (named || reached.is_some()) {
             return Ok(self.path_operand(dyad::ty(lhs)));
@@ -2319,7 +2496,7 @@ impl<'a> Parser<'a> {
         if name == "dyad" {
             return self.dyad_read(lhs, dotted);
         }
-        // `b:start`: the declaring line, once it is complete, is a node
+        // `b.:start`: the declaring line, once it is complete, is a node
         // like any other (DESIGN ›The dyad's read surface‹).
         let binding = Binding::read(lhs);
         if name == "start" && !binding.start.is_null() {
@@ -2333,14 +2510,15 @@ impl<'a> Parser<'a> {
         Ok(crate::identities::instance::build_field(self.rt.store, types, record, field_binding))
     }
 
-    /// One `:` step from a value that is no binding, the graph followed as it is (›`.` reads a
-    /// value's fields and its type with every mark seen through; `:` follows the graph one step at
-    /// a time‹ [[R279]]), its `:type` read by [`Self::binding_read`]. A node a path reached
-    /// (`reached`) answers `:attributes`, a relation node's array of attributes, and `:dyad`, a view
-    /// of the node under its marks. Every value answers `:scope`, `:start` and `:end`: from the
-    /// last scope item its path went through, that item's scope and the item itself
-    /// (›A constructed node answers `:` from the path it was reached by‹ [[R320]]), else the scope
-    /// open here and null. A node has no `:name` and no other step.
+    /// One `.:` step from a value that is no binding, the graph followed as it is (›`.` reads the
+    /// fields a value's type declares and `:type` its type, each with every mark seen through;
+    /// `.:` follows the graph one stored field at a time‹ [[R279]]), its `.:type` read by
+    /// [`Self::binding_read`]. A node a path reached (`reached`) answers `.:attributes`, a relation
+    /// node's array of attributes, and `.:dyad`, a view of the node under its marks. Every value
+    /// answers `.:scope`, `.:start` and `.:end`: from the last scope item its path went through,
+    /// that item's scope and the item itself (›A constructed node's scope, start and end are facts
+    /// of the path it was reached by‹ [[R320]]), else the scope open here and null. A node has no
+    /// `.:name` and no other step.
     ///
     /// # Safety
     /// `node` must be a valid dyad from the store.
@@ -2379,9 +2557,10 @@ impl<'a> Parser<'a> {
         self.address_value(types.dyad_, value)
     }
 
-    /// `x:dyad`, as a `dyad`: the node a name stands for (›`x.type` reads the type word of the node
-    /// a name or an expression stands for‹ [[R279]]), or a node reached by path itself (›A
-    /// constructed node answers `:` from the path it was reached by‹ [[R320]]). Read by `.`, a
+    /// `x.:dyad`, as a `dyad`: the node a name stands for (›`.` reads the fields a value's type
+    /// declares and `:type` its type, each with every mark seen through; `.:` follows the graph
+    /// one stored field at a time‹ [[R279]]), or a node reached by path itself (›A constructed
+    /// node's scope, start and end are facts of the path it was reached by‹ [[R320]]). Read by `.`, a
     /// name's view holds its binding, which [`Parser::view_member`] reads; handed on whole, a name
     /// gives the node it denotes, and one whose bytes lie in a frame, or whose node only the run
     /// reads, has none yet.
@@ -2406,7 +2585,7 @@ impl<'a> Parser<'a> {
         Ok(self.node_view(node))
     }
 
-    /// `node` in a `dyad`, the view `x:dyad` gives, which runs to the node's address.
+    /// `node` in a `dyad`, the view `x.:dyad` gives, which runs to the node's address.
     pub(super) fn node_view(&mut self, node: DyadPtr) -> DyadPtr {
         self.rt.store.alloc_head(self.types.dyad_, node.cast())
     }
@@ -2477,21 +2656,21 @@ impl<'a> Parser<'a> {
             return None;
         }
         let node = *(stored as *const DyadPtr);
-        // ›`.` reads a value's fields and its type with every mark seen through; `:` follows the
-        // graph one step at a time‹ [[R279]]
+        // ›`.` reads the fields a value's type declares and `:type` its type, each with every mark
+        // seen through; `.:` follows the graph one stored field at a time‹ [[R279]]
         (!node.is_null()).then(|| crate::identities::gate::value_under(node))
     }
 
-    /// `.type`, read on every value (›`.` reads a value's fields and its type with every mark seen
-    /// through; `:` follows the graph one step at a time‹ [[R279]]), its marks still on it, which
-    /// [`crate::identities::read::seen_through`] then sees through: a tape cell's when the
-    /// constructor runs, a field's declared type through `tape[0]`, a node `.` reads as a node
-    /// (`reached`, from [`Self::read_as_node`]) or a name bound to one its own type, whatever
-    /// kind it is (›Reading a path runs nothing‹ [[R273]]), an operator expression its own type
-    /// word, a view the viewed node's, a name its own and a call the type it returns. `.gives` is
-    /// read on every value the same way, as the type the node gives when it runs (›`.gives` reads
-    /// the type a node gives when it runs, on any node; `.type` stays the node's own type‹
-    /// [[R387]]).
+    /// `:type`, found on every value (›`.` reads the fields a value's type declares and `:type`
+    /// its type, each with every mark seen through; `.:` follows the graph one stored field at a
+    /// time‹ [[R279]]), its marks still on it, which [`crate::identities::read::seen_through`]
+    /// then sees through: a tape cell's when the constructor runs, a field's declared type
+    /// through `tape[0]`, a node `.` reads as a node (`reached`, from [`Self::read_as_node`]) or a
+    /// name bound to one its own type, whatever kind it is (›Reading a path runs nothing‹
+    /// [[R273]]), an operator expression its own type word, a view the viewed node's, a name its
+    /// own and a call the type it returns. `:gives` is found on every value the same way, as the
+    /// type the node gives when it runs (›`:gives` finds the type a node gives when it runs, on
+    /// any node; `:type` stays the node's own type‹ [[R387]]).
     ///
     /// # Safety
     /// `lhs` must be a reduced dyad from the store; `reached` a dyad from the store.
@@ -2557,7 +2736,7 @@ impl<'a> Parser<'a> {
     /// Exactly the cell's two fields, `.type` and `.value` (DESIGN ›The dyad's read surface‹), the
     /// value as the address of its bytes, an `@void` (›`undefined`, `?`, `@void` and `native`‹
     /// [[R135]]); nothing else reads through the view, and nothing here writes. A view of a name's
-    /// binding, `x:dyad`, reads `.type` as `x.type` does, and a name whose bytes lie in a frame
+    /// binding, `x.:dyad`, reads `.type` as `x:type` does, and a name whose bytes lie in a frame
     /// gives their address there, read when the code runs.
     ///
     /// # Safety
