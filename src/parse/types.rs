@@ -2316,7 +2316,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The type `type`'s own body `read` gives, closed as the seed's own body closes once its
-    /// fields are laid out.
+    /// fields are laid out as it lays them out: a byte a parse wrote into a field's line is not
+    /// read; stand-in for #602.
     ///
     /// # Errors
     /// As [`Self::body_type`].
