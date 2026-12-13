@@ -41,8 +41,9 @@
 //!                         word, before a list's tail: its arity, or more where its registration
 //!                         says so; 0 for any other kind
 //! block bytes       u64   the bytes the type's own layout gives a value, written with
-//!                         `size_bytes` where the type is built: a heap block's size where a
-//!                         place holds the value's address, and `size_bytes` holds that word
+//!                         `size_bytes` where the type is built; where a place holds the
+//!                         value's address, it stays the heap block's size while `size_bytes`
+//!                         becomes 8, the address's width
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
