@@ -3006,7 +3006,7 @@ impl<'a> Parser<'a> {
         Ok(Some((member, 0)))
     }
 
-    /// The element type a type of node values built from a bracket holds; stand-in for #152.
+    /// The element type a type of node values built from a bracket holds; stand-in for #462.
     ///
     /// # Safety
     /// `ty` must be a type identity node from the store.
