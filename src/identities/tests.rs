@@ -855,6 +855,41 @@ fn type_logos_stands_alone_where_its_right_side_is_not_built() {
     assert_eq!(after_start_file(type_logos(), &programs), Ok(gives.to_vec()));
 }
 
+/// identities/type.logos, read as the start reads a file, is handed a name with no parse of its own
+/// built, as the read of its binding, whether its value is known in the pass or only when its line
+/// runs: a parameter, called twice and compiled, a `mut type` local the body writes, and a name over
+/// a node's type; a name that holds no type is refused as `type 5` is, and a word already built is
+/// taken as it stands (›A `tape[k]` read past the lexed frontier lexes on demand for every
+/// constructor‹ [[R231]]).
+#[test]
+fn type_logos_is_handed_a_name_built_whenever_its_value_is_known() {
+    let pick = "f := fn (t := type) -> type ( type t )";
+    let size = "f := fn (t := type) -> u64 ( u := type t, u.size_bytes )";
+    let programs = [
+        format!("{pick}, f(i32) == i32 and f(u8) == u8"),
+        format!("{pick}, f(i32) == f(u8)"),
+        format!("{pick}, f.compile(), f(i32) == i32 and f(u8) == u8"),
+        format!("{size}, f(i32)"),
+        format!("{size}, f(f64)"),
+        "f := fn () -> u64 ( t := mut type i32, t = f64, u := type t, u.size_bytes ), f()".into(),
+        "a := i32 1, u := type a.:start:type, w := type u, w == u".into(),
+        "t := type i32, u := type t, u == i32".into(),
+        "f := fn () -> type ( type ), f() == type".into(),
+        "f := fn (n := i32) -> type ( type n ), f(i32 5), 0".into(),
+    ];
+    let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
+    let gives = after_start_file(type_logos(), &programs).unwrap();
+    let built = [Ok(1), Ok(0), Ok(1), Ok(4), Ok(8), Ok(8), Ok(1), Ok(1), Ok(1)];
+    assert_eq!(gives[..9], built, "{gives:?}");
+    let refused = gives[9].as_ref().unwrap_err();
+    assert!(
+        refused.contains(
+            "error.not_type: what follows `type` is neither a type nor a body in brackets"
+        ),
+        "{refused}"
+    );
+}
+
 /// identities/type.logos, read as the start reads a file, is handed the bracket after `type` read
 /// as `type`'s own body, not as a block (›A `tape[k]` read past the lexed frontier lexes on demand
 /// for every constructor‹ [[R231]]): a field is a place in each value, also in a function's body,

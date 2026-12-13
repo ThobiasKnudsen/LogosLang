@@ -5040,6 +5040,24 @@ fn a_binding_carries_its_spelling() {
           x := 1\nf := fn () -> void ( x sp )\n5\n",
     );
     assert_eq!(echoes, ["5"], "stderr: {stderr}");
+    // A name to the reader's right arrives built and still carries its spelling, a parameter too.
+    let (echoes, stderr) = repl(
+        "nm := type (parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1].:name, tape.is_constructed[0] = true, tape.remove(1) ))\n\
+         x := i32 5\nprint «{nm x}»\nf := fn (t := type) -> string ( nm t )\nprint «{f(i32)}»\n",
+    );
+    assert_eq!(echoes, ["x", "t"], "stderr: {stderr}");
+    // A `dyad` name keeps its binding, and a nested function names an outer local it does not read.
+    let nm = "nm := type (parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1].:name, tape.is_constructed[0] = true, tape.remove(1) ))";
+    let sp = "sp := type (parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape.spelling[1], tape.is_constructed[0] = true, tape.remove(1) ))";
+    for src in [
+        format!("{nm}, x := i32 2, n := dyad (x), print «{{nm n}}»"),
+        format!("{nm}, g := fn () -> void ( n := i32 1, h := fn () -> string ( nm n ), print «{{h()}}» ), g()"),
+        format!("{sp}, g := fn () -> void ( n := i32 1, h := fn () -> string ( sp n ), print «{{h()}}» ), g()"),
+    ] {
+        let out = logos().args([&src]).output().unwrap();
+        assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "n\n", "{src}");
+    }
 }
 
 #[test]
@@ -5679,6 +5697,32 @@ fn a_square_bracket_built_where_its_call_runs_keeps_its_output_type() {
     assert_runs(&cases);
 }
 
+/// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
+/// refused‹ [[R103]]: `x == ?` takes `x` as it stands, so a parse handed a parameter compares it
+/// with `?` while the program is parsed, and a parameter holding `?` still reads as its value.
+#[test]
+fn a_compare_with_unknown_takes_a_name_as_it_stands() {
+    let q = "q := type ( parse := static pub fn (tape := parsing_tape) -> void! ( print «{tape[1] == ?} {tape[1] != ?}», tape.remove(1), tape.remove(0) ) )";
+    let mut cases: Vec<(String, &str)> = [
+        ("f := fn (t := type) -> void ( q t ), f(i32)", "false true\n"),
+        ("f := fn () -> void ( x := i32 1, q x ), f()", "false true\n"),
+        ("q ?", "true false\n"),
+    ]
+    .map(|(tail, want)| (format!("{q}, {tail}"), want))
+    .into();
+    for compile in ["", "f.compile(), "] {
+        for body in ["t == ?", "d := dyad (type t), d == ?"] {
+            cases.push((
+                format!(
+                    "f := fn (t := type) -> bool ( {body} ), {compile}print «{{f(?)}} {{f(i32)}}»"
+                ),
+                "true false\n",
+            ));
+        }
+    }
+    assert_runs(&cases);
+}
+
 #[test]
 fn a_logos_constructor_at_discovery_lexes_the_tape_on_demand() {
     // At discovery the read lexes `i32` and it arrives unbuilt; at the boundary the loop built it first.
@@ -5693,13 +5737,38 @@ fn a_logos_constructor_at_discovery_lexes_the_tape_on_demand() {
         assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n5\n", "{src}");
     }
-    // A name arrives as lexed, a bracket as its scope cell, and what follows is left unlexed.
+    // A name arrives built, as the read of its binding, a bracket as its scope cell, and what
+    // follows is left unlexed.
     let src = "x := i32 4, r := type ( parse_rank := static pub fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( \
                print «{tape.is_constructed[1]} {tape[2]:type == scope} {tape[2].dyads.size}», \
                tape.remove(2), tape.remove(1), tape.remove(0) ) ), r x (1, 2), 7";
     let out = logos().args([src]).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "false true 2\n7\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "true true 2\n7\n");
+    // The flag reads the record and takes no value, so it checks no use; a read that takes the
+    // value does, and a word with a parse of its own arrives lexed.
+    let ic = "ic := type ( parse := static pub fn (tape := parsing_tape) -> void! ( print «{tape.is_constructed[1]}», tape.remove(1), tape.remove(0) ) )";
+    for (tail, printed) in [
+        ("x := i32 2, n := dyad (x), ic n", "true\n"),
+        ("f := fn (t := type) -> void ( ic t ), f(i32)", "true\n"),
+        ("g := fn () -> void ( x := i32 1, h := fn () -> void ( ic x ), h() ), g()", "true\n"),
+        ("ic i32", "false\n"),
+        ("ic zz", "false\n"),
+    ] {
+        let src = format!("{ic}, {tail}");
+        let out = logos().args([&src]).output().unwrap();
+        assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), printed, "{src}");
+    }
+    let tk = "tk := type ( parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )";
+    let src =
+        format!("{tk}, g := fn () -> i32 ( x := i32 1, h := fn () -> i32 ( tk x ), h() ), g()");
+    let out = logos().args([&src]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a nested function cannot use an outer function's local"),
+        "{src}: stderr: {stderr}"
+    );
     // A constructor the read lexed is not woken by it: it runs in its turn if the reader
     // leaves it, and `lex` still works after it.
     let s = "s := type ( parse_rank := static pub fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = i32 3, \
