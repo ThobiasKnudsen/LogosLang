@@ -16,8 +16,7 @@ type = type (
     parse_rank := static pub f64 fn.parse_rank,
     associativity := static pub right,
     parse := static pub fn (tape := parsing_tape) -> void! (
-        # A right side not built yet, or a `[ … ]`, which is never `type`'s own, leaves `type`
-        # standing alone: ›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]].
+        # Otherwise `type` stands alone: ›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]].
         if tape.is_constructed[1] and tape[1]:type != square_brackets (
             # `type ?` is the valueless `type` place, which `?` makes of `type` as of any type.
             if tape[1] == ? (
