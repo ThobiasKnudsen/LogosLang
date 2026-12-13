@@ -8231,6 +8231,37 @@ fn a_file_read_as_logos_in_a_body_runs_once_per_run_where_the_parse_reaches_it()
     }
 }
 
+/// ›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]: what stands before a
+/// point in a file read as Logos is read in the file's own text, so where it is read, and how long
+/// the reader's line is before it, change nothing. An import line has no compiled path.
+#[test]
+fn what_stands_before_a_point_in_a_file_read_as_logos_is_read_in_its_own_text() {
+    let mk = "file «tests/fixtures/pub_parse_type.logos»";
+    let pad = "padding_number_one := i32 0, padding_number_two := i32 0, \
+               padding_number_three := i32 0";
+    let arm = |pad: &str, read: &str| {
+        format!(
+            "c := mut i32 2, {pad}if c == 1 ( print «a» ) else ( {read}, print «b» ), print «done»"
+        )
+    };
+    assert_runs(&[
+        (arm("", &format!("import {mk}")), "b\ndone\n"),
+        (arm(&format!("{pad}, "), &format!("import {mk}")), "b\ndone\n"),
+        (arm("", &format!("q := logos {mk}")), "b\ndone\n"),
+        (format!("c := mut i32 1, while c == 1 ( import {mk}, c = 2 ), print «done»"), "done\n"),
+    ]);
+    // A part of the file's own line that cannot run first still refuses the point, at the file's
+    // own place, wherever the file is read (›The pass runs only as far as it must, in order, and
+    // never twice‹ [[R288]]).
+    let beside = "import file «tests/fixtures/runs_beside_group.logos»";
+    for src in [format!("{beside}, print «done»"), arm("", beside)] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        let at = "runs_beside_group.logos:5:34: error: the parse needs a value here";
+        assert!(stderr.contains(at), "{src}: stderr: {stderr}");
+    }
+}
+
 #[test]
 fn the_repl_echoes_values_but_not_declarations_or_assignments() {
     let mut child = logos()

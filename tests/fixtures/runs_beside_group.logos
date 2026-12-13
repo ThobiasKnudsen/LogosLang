@@ -1,0 +1,5 @@
+x := mut i32 0,
+h := fn () -> i32 ( print «h», x = x + 1, x ),
+a := i32 1,
+b := i32 2,
+y := (a or b) + h() == 3 and i32 is number

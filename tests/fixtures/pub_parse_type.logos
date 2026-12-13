@@ -1,0 +1,7 @@
+mk := type (
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        tape[0] = i64,
+        tape.is_constructed[0] = true
+    )
+),
+x := pub mk
