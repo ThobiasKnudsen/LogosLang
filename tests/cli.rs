@@ -2147,6 +2147,11 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
     let gives = "f := fn (k := u64) -> @dyad ( a[k] )";
     let lines =
         "f := fn (j := u64) -> void ( print «{d[j].:start == d[1].:start} {d[j].lhs.:name}» )";
+    let marked = "x := mut pub i32 5";
+    let marks = "f := fn () -> bool ( x := mut pub i32 5, k := mut u64 1, x:attributes[k] == \
+                 x:attributes[1] )";
+    let sized =
+        "f := fn () -> u64 ( x := mut pub i32 5, k := mut u64 1, x:attributes[k]:type.size_bytes )";
     for (src, printed) in [
         (
             format!("{t}, b := mut u64 0, for k in 0..a.size ( b = a[k].byte ), print «{{b}}»"),
@@ -2171,6 +2176,11 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
         (format!("{by_k}, print «{{f(0)}}»"), "4\n"),
         (format!("{t}, {gives}, print «{{f(0) == a[0]}}»"), "true\n"),
         (format!("{t}, {gives}, f.compile(), print «{{f(0) == a[0]}}»"), "true\n"),
+        (
+            format!("{marked}, k := mut u64 1, print «{{x:attributes[k] == x:attributes[1]}}»"),
+            "true\n",
+        ),
+        (format!("{marks}, print «{{f()}}»"), "true\n"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
@@ -2200,34 +2210,51 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
             format!("{t}, f := fn (k := i64) -> @dyad ( a[k] ), f.compile(), print «{{f(-1)}}»"),
             negative,
         ),
+        (format!("{marked}, k := mut u64 2, print «{{x:attributes[k]}}»"), past),
+        (format!("{marks}, f.compile(), print «{{f()}}»"), interpreted),
+        (
+            format!("{sized}, print «{{f()}}»"),
+            "held line:1:32: error: this read does not fit the node's type",
+        ),
+        (format!("{sized}, f.compile(), print «{{f()}}»"), interpreted),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
     }
 }
 
-/// Two loops that read an attribute at an index known only at run, where each stops past that read:
-/// the first where bare `offset` is read as a value, the second where a parse's `f.rhs:attributes`
-/// finds nothing yet.
+/// Two loops that read an attribute at an index known only at run, where each stops past that read
+/// as the same loop with a literal index does: the first at `:type == offset`, the second at
+/// `.byte` on what a parse's `f.rhs:attributes` finds. The run index's line is parsed when it runs
+/// (›A type known only when the program runs still works; what needs it is parsed when its line
+/// runs‹ [[R377]]).
 #[test]
 fn a_loop_reading_attributes_by_its_index_stops_past_the_read() {
-    for (src, message) in [
-        (
+    let by_type = |i: &str| {
+        format!(
             "t := type offset 4 pub i32, a := t:attributes, b := mut u64 0, for k in 0..a.size ( \
-             if (a[k]:type == offset) ( b = a[k].byte ) ), print «{b}»",
-            "held line:1:14: error: `offset` takes the byte, then the value it marks",
-        ),
-        (
+             if (a[{i}]:type == offset) ( b = a[{i}].byte ) ), print «{{b}}»"
+        )
+    };
+    let in_parse = |i: &str| {
+        format!(
             "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
              right, parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad \
              tape[1].dyads[0], b := mut u64 0, for j in 0..f.rhs:attributes.size ( b = \
-             f.rhs:attributes[j].byte ), print «{b}», tape.is_constructed[0] = true, \
-             tape.remove(1) ) ), x := mk ( a := offset 4 pub i32 ), print «ok»",
-            "held line:1:19: error: the word `attributes` finds nothing on this value",
-        ),
+             f.rhs:attributes[{i}].byte ), print «{{b}}», tape.is_constructed[0] = true, \
+             tape.remove(1) ) ), x := mk ( a := offset 4 pub i32 ), print «ok»"
+        )
+    };
+    let gate = "error: a gate word takes the nearest value to its right";
+    let byte = "held line:1:21: error: this value's type has no field `byte`";
+    for (src, message) in [
+        (by_type("k"), format!("held line:1:5: {gate}")),
+        (by_type("0"), format!("1:93: {gate}")),
+        (in_parse("j"), byte.to_string()),
+        (in_parse("0"), byte.to_string()),
     ] {
-        let (code, _, stderr) = run_line(src);
-        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(&message), "{src}: stderr: {stderr}");
     }
 }
 
