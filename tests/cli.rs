@@ -1458,6 +1458,7 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
         ("dyad.size_bytes", "8"),
         ("scope.size_bytes", "8"),
         ("fn.size_bytes", "8"),
+        ("square_brackets.size_bytes", "8"),
         ("rational_number.size_bytes", "16"),
         ("bool.size_bytes", "4"),
         ("void.size_bytes", "0"),
@@ -1638,7 +1639,7 @@ fn every_type_answers_its_align_bytes_as_c_aligns_it() {
         ("print «{h.align_bytes} {o.align_bytes} {pt.align_bytes} {e.align_bytes}»".into(), "2 2 8 1\n"),
         ("print «{num.align_bytes} {u.align_bytes} {i32!.align_bytes}»".into(), "8 1 8\n"),
         ("print «{void.align_bytes} {(==).align_bytes}»".into(), "1 1\n"),
-        ("print «{scope.align_bytes} {fn.align_bytes}»".into(), "8 8\n"),
+        ("print «{scope.align_bytes} {fn.align_bytes} {square_brackets.align_bytes}»".into(), "8 8 8\n"),
         ("g := fn (t := type) -> u64 ( t.align_bytes ), print «{g(o)} {g(f64)}»".into(), "2 8\n"),
         (
             "f := fn () -> u64 ( pt.align_bytes + o.align_bytes + num.align_bytes + (@u8).align_bytes ), \
