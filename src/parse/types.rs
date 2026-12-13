@@ -53,6 +53,9 @@ pub(super) struct OpenType {
     pub(super) block: (DyadPtr, Vec<DyadPtr>),
     /// The type node being defined, its record written at the close: what its name means in its parse.
     pub(super) self_type: DyadPtr,
+    /// The binding of the name that holds the type, a name still being built while the body is
+    /// read; null where no name holds it.
+    pub(super) own: DyadPtr,
     /// The `static` members declared so far, in written order.
     pub(super) statics: Vec<DyadPtr>,
     /// The body's `:=` lines read so far, in written order, where its bracket is handed to a
@@ -78,6 +81,7 @@ impl Carry for OpenType {
             moved_out,
             block,
             self_type,
+            own,
             statics,
             lines,
         } = self;
@@ -88,7 +92,7 @@ impl Carry for OpenType {
         (*stamps_at_run, *read_receiver, *wrote_receiver).carry(out);
         moved_out.carry(out);
         block.carry(out);
-        (*self_type, *stamped).carry(out);
+        (*self_type, *stamped, *own).carry(out);
         statics.carry(out);
         lines.carry(out);
     }
@@ -101,7 +105,7 @@ impl Carry for OpenType {
         let (stamps_at_run, read_receiver, wrote_receiver) = Carry::uncarry(inp);
         let moved_out = Carry::uncarry(inp);
         let block = Carry::uncarry(inp);
-        let (self_type, stamped) = Carry::uncarry(inp);
+        let (self_type, stamped, own) = Carry::uncarry(inp);
         let statics = Carry::uncarry(inp);
         OpenType {
             scope,
@@ -119,6 +123,7 @@ impl Carry for OpenType {
             moved_out,
             block,
             self_type,
+            own,
             statics,
             lines: Carry::uncarry(inp),
         }
@@ -208,6 +213,7 @@ impl OpenType {
             moved_out: Vec::new(),
             block: (scope, fields),
             self_type: ty,
+            own: none,
             statics: Vec::new(),
             lines: None,
         }
@@ -1688,24 +1694,10 @@ impl<'a> Parser<'a> {
         self_type: DyadPtr,
         own_name: OwnName,
     ) -> Result<DyadPtr, ParseError> {
-        let from = self.rt.store.lines_held();
-        let built = self.build_type_lines(self_type, own_name)?;
-        if !own_name.is_none() {
-            // A line held in the body saw the name stand for a type with no record yet.
-            self.keep_as_held(from, &[self_type, built], |_| std::ptr::null_mut());
-        }
-        Ok(built)
-    }
-
-    fn build_type_lines(
-        &mut self,
-        self_type: DyadPtr,
-        own_name: OwnName,
-    ) -> Result<DyadPtr, ParseError> {
         self.expect_open()?;
         let opened_at = self.cx.pos;
         let ReadBody { def, fields, bindings, field_scope, .. } =
-            match self.read_type_body(self_type, None)? {
+            match self.read_type_body(self_type, own_name, None)? {
                 BodyRead::Lines(read) => *read,
                 BodyRead::Found(kept) => return Ok(kept),
             };
@@ -1745,13 +1737,15 @@ impl<'a> Parser<'a> {
     }
 
     /// The lines of the type body whose `(` the cursor stands after, read up to its `)` into
-    /// `self_type`, a type node with no record yet; `lines` keeps its `:=` lines where the body
-    /// is handed to a parse. The fields' scope stands below the type's own, so the body's lines
-    /// are read in the type's scope with its fields open around them. A held build whose key
-    /// found its mint partway stops there, whichever parse reads the body.
+    /// `self_type`, a type node with no record yet, for `own_name`, none where no name holds the
+    /// type; `lines` keeps its `:=` lines where the body is handed to a parse. The fields' scope
+    /// stands below the type's own, so the body's lines are read in the type's scope with its
+    /// fields open around them. A held build whose key found its mint partway stops there,
+    /// whichever parse reads the body.
     fn read_type_body(
         &mut self,
         self_type: DyadPtr,
+        own_name: OwnName,
         lines: Option<Vec<DyadPtr>>,
     ) -> Result<BodyRead, ParseError> {
         let opened_at = self.cx.pos - 1;
@@ -1774,6 +1768,7 @@ impl<'a> Parser<'a> {
             moved_out: Vec::new(),
             block: (field_scope, Vec::new()),
             self_type,
+            own: own_name.binding,
             statics: Vec::new(),
             lines,
         });
@@ -1924,7 +1919,7 @@ impl<'a> Parser<'a> {
         let own = self.own_type_node(own_name);
         let self_type =
             if own.is_null() { self.rt.store.alloc_leaf(self.types.type_) } else { own };
-        let mut read = match self.read_type_body(self_type, Some(Vec::new()))? {
+        let mut read = match self.read_type_body(self_type, own_name, Some(Vec::new()))? {
             BodyRead::Lines(read) => *read,
             // `type` passes a found mint through as it does any type.
             BodyRead::Found(kept) => {
