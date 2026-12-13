@@ -1404,6 +1404,10 @@ impl<'a> Parser<'a> {
             self.cx.pos = tok.start;
             return Err(ParseError::EmptySpelling);
         }
+        // The name is read as its text, so a `lex «…»` node there never runs.
+        if let Some(at) = tape.at(0).map(|c| c.start) {
+            self.runs_inside(tok.start, at);
+        }
         let node = self.declare_value(&name, pattern, tok.start)?;
         tape.remove(-1); // the name token, consumed
         tape.place(node);

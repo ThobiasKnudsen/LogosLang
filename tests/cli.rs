@@ -4860,6 +4860,12 @@ fn a_literal_spelling_is_declared_by_its_whole_text() {
         // declare a spelling a literal of the language matches; reading it is then a tie of two
         // spellings, which their `lex_rank` decides.
         ("lex «12» := i32 5, 1", "1"),
+        // The name is read as its text, so its right side may run a parse.
+        (
+            "mk := type ( parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = i64 \
+             7, tape.is_constructed[0] = true ) ), lex «@!» := mk, @!",
+            "7",
+        ),
     ] {
         assert_eq!(line(src), out, "{src}");
     }
