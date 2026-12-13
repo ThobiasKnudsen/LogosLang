@@ -10800,6 +10800,16 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
             }
         }
     }
+    // A gate word compared in a bracketed condition stands so too, the condition's bracket being
+    // its boundary (›A call stays a call in a condition, and `while` reads as `if`‹ [[R266]]).
+    for (cond, want) in [("pub == mut", "n"), ("mut == mut", "y")] {
+        let branch = format!("if ({cond}) ( print «y» ) else ( print «n» )");
+        assert_eq!(line(&branch), want, "{branch}");
+        for compile in ["", "c.compile(), "] {
+            let src = format!("c := fn () -> void ( {branch} ), {compile}c()");
+            assert_eq!(line(&src), want, "{src}");
+        }
+    }
     // `:type` hands the type on as a name holding it does, named or not, at top level and in a
     // body on both tiers.
     let a = "a := i32 5";
