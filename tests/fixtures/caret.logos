@@ -25,7 +25,7 @@
     parse_rank := static pub (*.parse_rank + 1),
     associativity := static pub right,
     parse := static pub fn (tape := parsing_tape) -> void! (
-        tape[0].type = get_mint(tape[-1].gives),
+        tape[0].type = get_mint(tape[-1]:gives),
         tape[0].lhs = tape[-1],
         tape[0].rhs = tape[1],
         tape.is_constructed[0] = true,
