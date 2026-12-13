@@ -16,8 +16,11 @@ type = type (
     parse_rank := static pub f64 fn.parse_rank,
     associativity := static pub right,
     parse := static pub fn (tape := parsing_tape) -> void! (
+        # `type ?` is the valueless `type` place, which `?` makes of `type` as of any type.
         if tape.is_constructed[1] (
-            if tape[1].type == scope (
+            if tape[1] == ? (
+                tape.is_constructed[0] = true
+            ) else if tape[1].type == scope (
                 tape[0].type = type,
                 at := mut u64 0,
                 end := mut u64 0,
@@ -63,7 +66,7 @@ type = type (
             ) else if tape[1].type != void
                 error.not_type «what follows `type` is neither a type nor a body in brackets: {tape[1]}»,
             # With nothing to its right, the parse touches nothing, and `type` stands as its own value.
-            if tape[1].type != void (
+            if tape[1] != ? and tape[1].type != void (
                 tape.is_constructed[0] = true,
                 tape.remove(1)
             )
