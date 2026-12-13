@@ -983,7 +983,11 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         let id = self.cell_identity(&cell);
-        let construct = self.ctor_of(id).expect("a held bracket's opener has a constructor");
+        let construct: ConstructFn = if self.is_type_body(tape, k, id) {
+            |p, open, tape| p.construct_type_body(open, tape)
+        } else {
+            self.ctor_of(id).expect("a held bracket's opener has a constructor")
+        };
         let edits = tape.edits();
         let center = tape.mark();
         let handle = tape.handle_at(k).expect("read above");
@@ -1002,6 +1006,14 @@ impl<'a> Parser<'a> {
         tape.restore(center);
         tape.lexed_on(edits);
         Ok(())
+    }
+
+    /// Whether the bracket held at `k` of `tape`, opened by `id`, stands right after `type`, so it
+    /// is `type`'s own body and no block (›A `tape[k]` read past the lexed frontier lexes on demand
+    /// for every constructor‹ [[R231]]).
+    fn is_type_body(&self, tape: &ParsingTape, k: isize, id: DyadPtr) -> bool {
+        id == self.types.open_
+            && tape.at(k - 1).is_some_and(|word| self.cell_identity(word) == self.types.type_)
     }
 
     /// The `( … )` held right of the center, as `type`'s body is a bracket that is the word's own
