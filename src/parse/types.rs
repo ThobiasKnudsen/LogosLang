@@ -659,6 +659,9 @@ impl<'a> Parser<'a> {
         // `parse_rank`, and `(` works in two steps‹ [[R259]]); with nothing it takes to its right
         // it stands as itself.
         let Some(members) = self.own_bracket(tape) else {
+            if !self.finds_right_side(tape) {
+                return Ok(Constructed::Decline);
+            }
             return match self.type_operand(tape, 1)? {
                 Some(other) => Err(self.fail_at(other.start, ParseError::UnionNeedsMembers)),
                 None => Ok(Constructed::Decline),
@@ -730,10 +733,12 @@ impl<'a> Parser<'a> {
         if crate::identities::gate::asked_by_is(self, tape) {
             return self.ask_offset(tape);
         }
+        if !self.finds_right_side(tape) {
+            return Ok(Constructed::Decline);
+        }
         let word_at = tape.at(0).map_or(self.cx.pos, |word| word.start);
         let Some(byte) = self.type_operand(tape, 1)? else {
-            // stand-in for #966
-            return Ok(Constructed::Decline);
+            return Err(self.fail_at(word_at, ParseError::OffsetForm));
         };
         let node = self.as_operand(byte)?;
         let types = self.types;

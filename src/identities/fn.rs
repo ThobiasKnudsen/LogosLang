@@ -30,12 +30,15 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     // [[R259]]); with nothing it takes to its right it stands as itself.
     cx.metas.insert(cx.fn_type, |p, id, tape| {
         let Some(literal) = p.own_bracket(tape) else {
-            return match p.right_side(tape) {
+            if !p.finds_right_side(tape) {
+                return Ok(crate::parse::Constructed::Decline);
+            }
+            return match tape.in_reach(1).copied() {
                 Some(other) if p.takes_unknown(tape, &other, id)? => {
                     Ok(crate::parse::Constructed::Placed)
                 }
                 Some(other) => Err(p.fail_at(other.start, crate::parse::ParseError::ExpectedOpen)),
-                None => Ok(crate::parse::Constructed::Decline),
+                None => Err(crate::parse::ParseError::ExpectedOpen),
             };
         };
         // Claimed only when the literal is the whole value, the gate words that gate it aside;
