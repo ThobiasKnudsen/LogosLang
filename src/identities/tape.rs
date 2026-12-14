@@ -1134,28 +1134,35 @@ pub(crate) fn run_line_type(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunE
     // SAFETY: `node` is a node `is_line_type_read` accepts.
     unsafe {
         let which = type_read_of(rt.types(), node).expect("a read of a line's type");
-        let line = if is_cell_type_read(rt.types(), node) {
+        let (line, root) = if is_cell_type_read(rt.types(), node) {
             let (tape, k) = tape_at(rt, dyad::value(node) as *const DyadPtr)?;
             let read = match which {
                 TypeRead::Own => TapeRead::Type,
                 TypeRead::Gives => TapeRead::Gives,
             };
-            match rt.read_on_tape(tape, k, read)? {
-                Some(operand) => operand,
-                None => crate::binding::through(rt.types(), cell_on(rt, tape, k).node()),
-            }
+            let taken = rt.read_on_tape(tape, k, read)?;
+            let cell = cell_on(rt, tape, k);
+            let line = taken.unwrap_or_else(|| crate::binding::through(rt.types(), cell.node()));
+            (line, cell.binding(rt.types()))
         } else {
-            line_of_type_read(rt, node)?
+            (line_of_type_read(rt, node)?, std::ptr::null_mut())
         };
         let types: *const Core = rt.types();
+        let parse_error = |e| RunError::Parse(Box::new(e));
+        let known = super::read::known_type(&*types, line, None, root, which);
         let ty = match which {
             TypeRead::Own => {
-                let own = super::read::own_type(&*types, line);
+                let own = match known {
+                    Some(t) => t.map_err(parse_error)?,
+                    None => super::read::own_type(&*types, line),
+                };
                 super::read::seen_through(rt.store(), &*types, own)?
             }
-            TypeRead::Gives => {
-                super::read::gives(&*types, line).map_err(|e| RunError::Parse(Box::new(e)))?
+            TypeRead::Gives => match known {
+                Some(t) => t,
+                None => super::read::gives(&*types, line),
             }
+            .map_err(parse_error)?,
         };
         Ok(ty as i64)
     }
