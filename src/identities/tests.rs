@@ -1365,6 +1365,24 @@ fn type_logos_holds_a_field_lines_binding_whatever_its_kind() {
     assert_eq!(after_start_file(type_logos(), &[member]), Ok(vec![Ok(7)]));
 }
 
+/// type.logos's own `parse` builds `mk`'s body, and the line `mk`'s `parse` holds still reads `mk`
+/// as the pass did there, with no record, so it wakes no `parse` (›A type known only when the
+/// program runs still works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_line_held_in_a_body_type_logos_builds_reads_that_type_as_the_pass_did() {
+    let mk = "n := mut u64 0,\nmk := type (\n    \
+              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+              if tape[1]:type == scope (\n            \
+              if tape[1].dyads[0].rhs:type == i32 ( if mk == i64 ( n = 2 ) else ( n = 1 ) )\n        \
+              ),\n        \
+              tape[0] = i64,\n        \
+              tape.is_constructed[0] = true,\n        \
+              tape.remove(1)\n    \
+              )\n),\n";
+    let programs = at_top_and_on_both_tiers(mk, "x := mk ( a := pub i32, b := pub u8 ),\nn");
+    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(1); 3]));
+}
+
 /// type.logos writes each field's byte into the field's line whatever the field's type holds, a
 /// map as an `i32`: the line's side takes the node written into it, never a copy of it (›A field
 /// is filled at run, per evaluation; its type decides how the operand is used‹ [[R193]], ›Reading

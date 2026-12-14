@@ -7290,8 +7290,8 @@ fn a_held_line_in_a_type_s_parse_reads_that_type_as_the_pass_did_there() {
             assert_eq!(line(&src), printed, "{src}");
         }
     }
-    // The type being built is the one the name stood for there: after `mk = i64`, the line still
-    // reads `i64` with its record.
+    // Rebound after the line is held (›A type known only when the program runs still works; what
+    // needs it is parsed when its line runs‹ [[R377]]).
     let rebound = "mk := mut type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
                    if tape[1]:type == scope ( print «woke», \
                    if tape[1].dyads[0].rhs:type == i32 ( print «held {i64 7}» ), \
@@ -7301,6 +7301,27 @@ fn a_held_line_in_a_type_s_parse_reads_that_type_as_the_pass_did_there() {
     assert_eq!(line(&format!("{rebound}, 0")), "woke\nheld 7\n0", "{rebound}");
     let src = format!("g := fn () -> i32 ( {rebound}, 5 ), g()");
     assert_eq!(line(&src), "woke\nheld 7\n5", "{src}");
+    // A file is read once, where it is first imported (›Importing is dropping the text there,
+    // wrapped in its own scope‹ [[R306]]): while `mk` is built there, the line it holds wakes
+    // nothing.
+    let wake = "mk := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+                print «woke», if tape[1]:type == scope ( tape[0] = i64, \
+                tape.is_constructed[0] = true, tape.remove(1) ) \
+                else ( tape.is_constructed[0] = true ) )";
+    let file = "import file «tests/fixtures/held_type_line.logos»";
+    let src = format!("{wake} ), {file}, print «{{hf(mk)}}»");
+    assert_eq!(line(&src), "woke\nwoke\n1", "{src}");
+    let mk = format!("{wake}, h := static pub fn (t := type ?) -> i32 ( {file}, hf(t) ) )");
+    for (tail, woke) in [
+        ("print «{mk.h(mk)}»".to_string(), "woke\nwoke\n"),
+        (format!("{file}, print «{{hf(mk)}}»"), "woke\n"),
+    ] {
+        let src = format!("{mk}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), woke), "{src}: stderr: {stderr}");
+        let refused = "held line:1:3: error: expected one expression, found more";
+        assert!(stderr.contains(refused), "{src}: stderr: {stderr}");
+    }
 }
 
 #[test]

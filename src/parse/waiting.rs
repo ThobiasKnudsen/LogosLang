@@ -1451,13 +1451,14 @@ impl<'a> Parser<'a> {
         unsafe { self.cx.held_line.as_ref() }
     }
 
-    /// The types being built here: those the held line being parsed saw being built, and the type
-    /// of each named body open here.
-    fn building_here(&self) -> Vec<DyadPtr> {
+    /// The types being built here: those the held line being parsed saw being built, those being
+    /// built where the file being parsed is first read, and the type of each named body open here.
+    pub(super) fn building_here(&self) -> Vec<DyadPtr> {
         let mut building = self.held_line().map_or(Vec::new(), |line| line.building.clone());
-        for def in &self.cx.definitions {
-            if def.named && !building.contains(&def.self_type) {
-                building.push(def.self_type);
+        let open = self.cx.definitions.iter().filter(|def| def.named).map(|def| def.self_type);
+        for built in self.cx.building_at_read.iter().copied().chain(open) {
+            if !building.contains(&built) {
+                building.push(built);
             }
         }
         building
