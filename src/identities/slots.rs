@@ -1,11 +1,13 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! A field read from outside a type that declares `read` or `write` is a dereference of a `slot`
-//! node `{type: slot, value: [base, read, write, access, op, output_type]}`, which runs to the
-//! address of the value's bytes once the slot its access names has run on them. ›A type may fill
-//! the slots `read` and `write`, which run when one of its fields is read or written from outside;
-//! the union fills them‹ [[R389]]
+//! A field read or written from outside a type that fills `read` or `write` is a dereference of a
+//! `slot` node `[base, read, write, access, member, op, output_type]`, which runs the slot its
+//! access names on the value, given the field's place among `dynamic_fields`, and gives the value's
+//! address; where `read` gives `void!`, a read is a `fails` node `[field, op, output_type]`, which
+//! gives `read`'s error or else the field's value, as the field type's `T!`. ›A type may fill the
+//! slots `read` and `write`, which run when one of its fields is read or written from outside; the
+//! union fills them‹ [[R389]]
 
 use cranelift_codegen::ir::Value;
 
@@ -23,6 +25,8 @@ use crate::Core;
 pub struct SlotIds {
     pub slot: DyadPtr,
     pub leaf: DyadPtr,
+    pub fails: DyadPtr,
+    pub fails_leaf: DyadPtr,
 }
 
 /// Which slot a slot node runs.
@@ -40,7 +44,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> SlotIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
-        &["base", "read", "write", "access", "op", "output_type"],
+        &["base", "read", "write", "access", "member", "op", "output_type"],
         &["base"],
     );
     let slot = cx.store.alloc_head(cx.type_, record);
@@ -48,38 +52,106 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> SlotIds {
     unsafe { meta::install_place_slot(slot, "base") };
     cx.lower.insert(slot, lower_slot);
     let leaf = callable::mint_native(cx.store, cs.callable, run_slot, cs.seed_native);
-    SlotIds { slot, leaf }
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        crate::parse::Assoc::Left,
+        &["field", "op", "output_type"],
+        &["field"],
+    );
+    let fails = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `fails` carries the record just built, whose roles name `field`.
+    unsafe {
+        meta::mark_own(fails);
+        meta::install_place_slot(fails, "field");
+    }
+    cx.lower.insert(fails, lower_fails);
+    let fails_leaf = callable::mint_native(cx.store, cs.callable, run_fails, cs.seed_native);
+    SlotIds { slot, leaf, fails, fails_leaf }
 }
 
 /// The field whose binding is `binding`, at byte `offset` and of type `field_type`, of the value
 /// at the place `place` of the type `ty`, whose `read` and `write` functions are `read` and
-/// `write`, either null: a dereference of the place's address, reached through a read.
+/// `write`, either null, and which is the `member`th of `ty`'s `dynamic_fields`: a dereference of
+/// the place's address, reached through a read.
 ///
 /// # Safety
 /// `place` must be a node from the store, a name's place or a dereference, whose type
 /// is `ty`, a plain record type kept in its bytes, and `read` and `write` null or `fn` nodes
-/// taking a value of `ty`.
+/// taking a value of `ty` and a `u64`.
 pub(crate) unsafe fn build_field(
     store: &mut Store,
     types: &Core,
     place: DyadPtr,
-    ty: DyadPtr,
+    (ty, member): (DyadPtr, u64),
     [read, write]: [DyadPtr; 2],
     (binding, field_type, offset): (DyadPtr, DyadPtr, usize),
 ) -> Result<DyadPtr, RunError> {
     let base = pointer::build_address(store, types, types.addr_, place, std::ptr::null_mut(), ty)?;
-    let word = store
-        .alloc_blob(types.numtypes[NumType::U64 as usize], &(Access::Read as u64).to_ne_bytes());
+    let u64_ = types.numtypes[NumType::U64 as usize];
+    let word = store.alloc_blob(u64_, &(Access::Read as u64).to_ne_bytes());
+    let member = store.alloc_blob(u64_, &member.to_ne_bytes());
     let at = pointer::make_pointer_type(store, types, ty)?;
-    let ops = [base, read, write, word, types.slots.leaf, at];
+    let ops = [base, read, write, word, member, types.slots.leaf, at];
     let slot = store.alloc_words(types.slots.slot, &ops);
     Ok(pointer::build_field_deref(store, types, slot, field_type, offset, binding))
 }
 
+/// `field`, a dereference through a slot node whose `read` gives `void!`, read as a `fails` node
+/// that gives `union`, the `T!` of the field's type; the slot node then runs no slot itself.
+///
+/// # Safety
+/// `field` must be a dereference [`reads_failing`] holds of, and `union` the `T!` of its type.
+pub(crate) unsafe fn build_fails(
+    store: &mut Store,
+    types: &Core,
+    field: DyadPtr,
+    union: DyadPtr,
+) -> DyadPtr {
+    std::ptr::write_unaligned(access_word(pointer::deref_parts(field).0), Access::Place as u64);
+    store.alloc_words(types.slots.fails, &[field, types.slots.fails_leaf, union])
+}
+
+/// The field a `fails` node reads, the place `&`, `move` and `free` take; `None` for any other
+/// node.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn failing_field(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (dyad::ty(node) == types.slots.fails).then(|| *(dyad::value(node) as *const DyadPtr))
+}
+
+/// Whether `node` is a dereference through a slot node that reads, whose `read` gives `void!`.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn reads_failing(types: &Core, node: DyadPtr) -> bool {
+    slot_of(types, node).is_some_and(|slot| {
+        let read = *(dyad::value(slot) as *const DyadPtr).add(1);
+        std::ptr::read_unaligned(access_word(slot)) == Access::Read as u64
+            && !read.is_null()
+            && super::by_copy::result_width(types, read).is_some()
+    })
+}
+
+/// Whether a read of `node`, or of a member of the group it is, asks a `read` that gives `void!`
+/// anywhere on the path to its place.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn fails_within(types: &Core, node: DyadPtr) -> bool {
+    if let Some((_, a, b)) = super::group::members(types, node) {
+        return fails_within(types, types.through(a)) || fails_within(types, types.through(b));
+    }
+    let mut fails = false;
+    walk_along(types, node, &mut |at| fails |= reads_failing(types, at));
+    fails
+}
+
 /// Makes each slot step on the path to the place `node` reaches a write, so `=` asks `write` of
 /// every type on the path that declares it, and each union step selects its member as
-/// [`super::union::select_along`] does. The walk stops at the first step that is neither a slot
-/// step, a member nor a field.
+/// [`super::union::select_along`] does.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
@@ -99,20 +171,30 @@ pub(crate) unsafe fn places_along(types: &Core, node: DyadPtr) {
 /// # Safety
 /// As [`writes_along`].
 unsafe fn set_along(types: &Core, node: DyadPtr, access: Access) {
-    let mut at = node;
-    loop {
-        if let Some(beneath) = place_beneath(types, at) {
-            let word = access_word(pointer::deref_parts(at).0);
+    walk_along(types, node, &mut |at| {
+        if let Some(slot) = slot_of(types, at) {
+            let word = access_word(slot);
             if std::ptr::read_unaligned(word) == Access::Read as u64 {
                 std::ptr::write_unaligned(word, access as u64);
             }
+        } else if access == Access::Write && is_member_step(types, at) {
+            super::union::select_along(types, at);
+        }
+    });
+}
+
+/// Gives `visit` each step on the path to the place `node` reaches, `node` first, down through
+/// slot steps, union members and fields; the walk stops at the first step that is none of them.
+///
+/// # Safety
+/// As [`writes_along`].
+unsafe fn walk_along(types: &Core, node: DyadPtr, visit: &mut dyn FnMut(DyadPtr)) {
+    let mut at = node;
+    loop {
+        visit(at);
+        if let Some(beneath) = place_beneath(types, at) {
             at = beneath;
-        } else if dyad::ty(at) == types.deref_
-            && dyad::ty(pointer::deref_parts(at).0) == types.union.member
-        {
-            if access == Access::Write {
-                super::union::select_along(types, at);
-            }
+        } else if is_member_step(types, at) {
             let base = base_in(pointer::deref_parts(at).0);
             at = pointer::address_place(types, base).unwrap_or(base);
         } else if let Some((into, _)) = super::this::field_step(types, at) {
@@ -123,21 +205,32 @@ unsafe fn set_along(types: &Core, node: DyadPtr, access: Access) {
     }
 }
 
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn is_member_step(types: &Core, node: DyadPtr) -> bool {
+    dyad::ty(node) == types.deref_ && dyad::ty(pointer::deref_parts(node).0) == types.union.member
+}
+
 /// The place whose field the dereference `node` reaches through a slot node, or the value it is
 /// read off where no place holds it; `None` for any other node.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn place_beneath(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    let base = base_in(slot_of(types, node)?);
+    Some(pointer::address_place(types, base).unwrap_or(base))
+}
+
+/// The slot node the dereference `node` reaches its field through; `None` for any other node.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn slot_of(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
     if dyad::ty(node) != types.deref_ {
         return None;
     }
     let slot = pointer::deref_parts(node).0;
-    if dyad::ty(slot) != types.slots.slot {
-        return None;
-    }
-    let base = base_in(slot);
-    Some(pointer::address_place(types, base).unwrap_or(base))
+    (dyad::ty(slot) == types.slots.slot).then_some(slot)
 }
 
 /// # Safety
@@ -153,7 +246,43 @@ unsafe fn access_word(node: DyadPtr) -> *mut u64 {
     dyad::value(*(dyad::value(node) as *const DyadPtr).add(3)) as *mut u64
 }
 
+/// # Safety
+/// `node` must be a slot node from [`build_field`].
+unsafe fn member_in(node: DyadPtr) -> u64 {
+    std::ptr::read_unaligned(
+        dyad::value(*(dyad::value(node) as *const DyadPtr).add(4)) as *const u64
+    )
+}
+
+/// Runs the slot `f` on the value at `at`, given `member`: the room of the error it gave, where
+/// it gives `void!` and that holds an error; `None` otherwise.
+///
+/// # Safety
+/// `f` must be a slot function [`crate::parse`]'s slot check let through, and `at` the address of
+/// a value of the type it fills.
+unsafe fn ask(
+    rt: &mut Runtime,
+    f: DyadPtr,
+    at: *mut u8,
+    member: u64,
+) -> Result<Option<*const u8>, RunError> {
+    use super::union;
+    let types = rt.types();
+    let Some(width) = super::by_copy::result_width(types, f) else {
+        rt.apply_values(f, &[at as i64, member as i64])?;
+        return Ok(None);
+    };
+    let given = rt.scratch(width);
+    rt.apply_values(f, &[given as i64, at as i64, member as i64])?;
+    let output = *(dyad::value(f) as *const DyadPtr).add(crate::parse::FN_OUTPUT);
+    let output = super::read::type_under(types, output).unwrap_or(output);
+    let (_, err) =
+        union::fallible_members(types, output).expect("a slot's bytes result is `void!`");
+    Ok(union::held_member(output, given).filter(|&(m, _)| m == err).map(|(_, room)| room))
+}
+
 /// The slot the node `node` runs on the value at `at`, then `at`: the one step both tiers take.
+/// A `read` whose error nothing reads, which the parse never leaves, stops the run with it.
 ///
 /// # Safety
 /// `node` must be a slot node from [`build_field`], `at` null or the address of a value of the
@@ -169,7 +298,9 @@ unsafe fn enter(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<i64, Run
         _ => std::ptr::null_mut(),
     };
     if !slot.is_null() {
-        rt.apply_values(slot, &[at as i64])?;
+        if let Some(room) = ask(rt, slot, at, member_in(node))? {
+            return Err(super::error::handed_on(rt, std::ptr::read_unaligned(room.cast()))?);
+        }
     }
     Ok(at as i64)
 }
@@ -196,4 +327,79 @@ fn lower_slot(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
 /// address of a value of its type.
 unsafe extern "C" fn compiled_enter(ctx: *mut crate::run::Context, node: DyadPtr, at: i64) -> i64 {
     crate::run::interpret_step(ctx, |rt| enter(rt, node, at as usize as *mut u8))
+}
+
+/// The field a `fails` node reads, the slot node it reads it through, and the `T!` it gives.
+///
+/// # Safety
+/// `node` must be a `fails` node from [`build_fails`].
+unsafe fn fails_parts(node: DyadPtr) -> (DyadPtr, DyadPtr, DyadPtr) {
+    let words = dyad::value(node) as *const DyadPtr;
+    let field = *words;
+    (field, pointer::deref_parts(field).0, *words.add(2))
+}
+
+/// Runs the `read` of the `fails` node `node` on the value at `at`, and writes at `out` its `T!`:
+/// the error `read` gave, or else the field's value.
+///
+/// # Safety
+/// `node` must be a `fails` node from [`build_fails`], `at` null or the address of a value of the
+/// type whose slots it reads through, and `out` writable for its `T!`'s width.
+unsafe fn give(rt: &mut Runtime, node: DyadPtr, at: *mut u8, out: *mut u8) -> Result<(), RunError> {
+    use super::{assign, hole, read, union};
+    if at.is_null() {
+        return Err(RunError::NullPointer);
+    }
+    let (field, slot, given) = fails_parts(node);
+    let read = *(dyad::value(slot) as *const DyadPtr).add(1);
+    let failed = ask(rt, read, at, member_in(slot))?;
+    let types = rt.types();
+    let (value, err) = union::fallible_members(types, given).expect("a `fails` node gives `T!`");
+    let (member, from) = match failed {
+        Some(room) => (err, room.cast_mut()),
+        None => (value, at.add(pointer::deref_parts(field).2 as usize)),
+    };
+    let taken = read::carry_of(types, hole::type_in(member)).map_or(0, |c| assign::load(c, from));
+    union::put(types, given, member, out, taken);
+    Ok(())
+}
+
+fn run_fails(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is a `fails` node, whose slot node's base runs to the address of a value of
+    // its type.
+    unsafe {
+        let (_, slot, given) = fails_parts(node);
+        let at = rt.run(base_in(slot))?;
+        let out = rt.scratch(meta::size_bytes_of(given) as usize);
+        give(rt, node, at as usize as *mut u8, out)?;
+        Ok(out as i64)
+    }
+}
+
+fn lower_fails(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as [`run_fails`].
+    unsafe {
+        let (_, slot, given) = fails_parts(node);
+        let at = lw.lower(base_in(slot))?;
+        let out = lw.scratch_slot(meta::size_bytes_of(given) as usize);
+        let node = lw.node_addr(node);
+        lw.call_seed(compiled_give as *const () as usize, &[node, at, out])?;
+        Ok(out)
+    }
+}
+
+/// # Safety
+/// Called only by compiled code, with its context, a `fails` node `lower_fails` baked, the
+/// address of a value of the type it reads through and room for its `T!`.
+unsafe extern "C" fn compiled_give(
+    ctx: *mut crate::run::Context,
+    node: DyadPtr,
+    at: i64,
+    out: i64,
+) -> i64 {
+    crate::run::interpret_step(ctx, |rt| {
+        // SAFETY: the caller's contract.
+        unsafe { give(rt, node, at as usize as *mut u8, out as usize as *mut u8)? };
+        Ok(0)
+    })
 }

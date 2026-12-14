@@ -28528,8 +28528,8 @@ fn assert_runs_on_both_tiers(defs: &str, cases: &[(&str, &str)]) {
 fn a_field_read_or_written_from_outside_asks_its_types_read_or_write() {
     let slots = |name: &str| {
         format!(
-            "read := static fn () -> void ( print «{name}read» ), \
-             write := static fn () -> void ( print «{name}write» )"
+            "read := static fn (member := u64) -> void ( print «{name}read» ), \
+             write := static fn (member := u64) -> void ( print «{name}write» )"
         )
     };
     let v = format!(
@@ -28579,8 +28579,8 @@ fn a_field_read_or_written_from_outside_asks_its_types_read_or_write() {
 #[test]
 fn a_write_slot_writes_a_field_declared_without_mut() {
     let v = "v := type ( tag := pub i32, n := pub mut i32, \
-             read := static fn () -> void ( print «tag {tag}» ), \
-             write := static fn () -> void ( tag = 7 ) )";
+             read := static fn (member := u64) -> void ( print «tag {tag}» ), \
+             write := static fn (member := u64) -> void ( tag = 7 ) )";
     assert_runs_on_both_tiers(v, &[("x := mut v ?, x.n = 1, print «{x.n}»", "tag 7\n1\n")]);
     assert_refused(&[
         (
@@ -28589,4 +28589,62 @@ fn a_write_slot_writes_a_field_declared_without_mut() {
         ),
         (format!("{v}, x := mut v ?, x.tag = 3").as_str(), "error: `tag` is not `mut`"),
     ]);
+}
+
+/// ›A type may fill the slots `read` and `write`, which run when one of its fields is read or
+/// written from outside; the union fills them‹ [[R389]]
+#[test]
+fn a_read_or_write_slot_is_given_the_fields_place_and_a_failing_read_makes_the_read_fail() {
+    let pt = "pt := type ( a := pub mut i32, b := pub mut i32, \
+              read := static fn (member := u64) -> void ( print «read {member}» ), \
+              write := static fn (member := u64) -> void ( print «write {member}» ) )";
+    assert_runs_on_both_tiers(
+        pt,
+        &[(
+            "x := mut pt ?, x.a = 1, x.b = 2, print «{x.a} {x.b}»",
+            "write 0\nwrite 1\nread 0\nread 1\n1 2\n",
+        )],
+    );
+    let pt = "error.negative := «a negative field», pt := type ( i := pub mut i32, \
+              read := static fn (member := u64) -> void! ( \
+              if i < 0 ( error.negative «{i} is negative» ) ) )";
+    assert_runs_on_both_tiers(
+        pt,
+        &[
+            (
+                "x := mut pt ?, x.i = 5, print «{x.i catch 0}», x.i = 0 - 1, print «{x.i catch 7}»",
+                "5\n7\n",
+            ),
+            // An address is no read, so it runs no slot.
+            ("x := mut pt ?, x.i = 0 - 1, p := &x.i, print «{p@}»", "-1\n"),
+        ],
+    );
+    let h = "h := fn (n := i32) -> i32! ( x := mut pt ?, x.i = n, y := try x.i, y + 1 )";
+    assert_runs(&[
+        (format!("{pt}, {h}, print «{{h(3) catch 0}} {{h(0 - 3) catch 9}}»"), "4 9\n"),
+        (format!("{pt}, {h}, h.compile(), print «{{h(3) catch 0}} {{h(0 - 3) catch 9}}»"), "4 9\n"),
+    ]);
+    // A path read on past such a field, by a member or a bracket, reads the field first; a path
+    // written still writes through it.
+    let o = "i := type ( j := pub mut i32, get := pub static fn () -> i32 ( j ) ), \
+             o := type ( k := pub mut i, s := pub mut string, \
+             read := static fn (member := u64) -> void! ( ) ), x := mut o ?, x.k.j = 5";
+    assert_runs(&[(format!("{o}, y := x.k catch (i ?), print «{{y.j}}»"), "5\n")]);
+    let goes_on =
+        |name: &str| format!("`{name}` reads on past a field whose type's `read` gives `void!`");
+    let (on, call, bracket) = (
+        format!("{o}, print «{{x.k.j}}»"),
+        format!("{o}, print «{{x.k.get()}}»"),
+        format!("{o}, x.s = «hi», print «{{x.s[0]}}»"),
+    );
+    assert_refused(&[
+        (on.as_str(), goes_on("j").as_str()),
+        (call.as_str(), goes_on("get").as_str()),
+        (bracket.as_str(), goes_on("s").as_str()),
+    ]);
+    assert_refused(&[(
+        "c := mut i32 4, p := type ( q := pub mut @i32, read := static fn (member := u64) -> void! ( ) ), \
+         x := mut p ?, x.q = &c, y := x.q catch &c",
+        "error: the field `q` has an end, and its type's `read` gives `void!`",
+    )]);
 }

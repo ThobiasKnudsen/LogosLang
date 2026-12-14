@@ -119,6 +119,20 @@ pub(crate) unsafe fn declared_field(types: &Core, ty: DyadPtr, name: &str) -> Op
     declared_type(types, found)
 }
 
+/// The place of the field `name` among `ty`'s `dynamic_fields`, 0 for the first, or among its
+/// record's fields where `ty` holds no such list, as [`write_in_place`] lists `type`'s own; `None`
+/// where it has no field of that name.
+///
+/// # Safety
+/// As [`declared_field`].
+pub(crate) unsafe fn field_number(types: &Core, ty: DyadPtr, name: &str) -> Option<usize> {
+    if fields_block(types, ty).is_none() {
+        return super::copy::fields(ty).position(|(binding, _)| Binding::spelling(binding) == name);
+    }
+    declared_fields(types, ty)
+        .position(|entry| dyad::ty(entry) == types.binding_ && Binding::spelling(entry) == name)
+}
+
 /// The entries of `ty`'s `dynamic_fields`, each read as the walk reaches it; none where `ty` holds
 /// no such list.
 ///

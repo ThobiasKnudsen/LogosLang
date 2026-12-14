@@ -97,6 +97,11 @@ pub enum ParseError {
     /// A field of a type that declares `read` or `write`, read off a value that is neither a
     /// name's place nor a dereference, so has no address the slot runs on.
     SlotUnplaced(Box<String>),
+    /// A read that goes on, by a path or a bracket, past a field whose type's `read` gives
+    /// `void!`; the member it goes on to, or the field itself where a bracket follows it.
+    SlotReadGoesOn(Box<String>),
+    /// A field whose type has an end, read from outside a type whose `read` gives `void!`.
+    SlotReadEnds(Box<String>),
     /// A slot written `kind = …`, with the value written for a rank or a side, as its
     /// declaration shows it.
     SlotFilled(SlotKind, Box<String>),

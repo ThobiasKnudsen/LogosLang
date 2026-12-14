@@ -4810,20 +4810,25 @@ fn a_read_or_write_slot_is_declared_in_its_form() {
     for (wrong, kind) in [
         ("t := type (read := static fn (a := i32) -> void ( ))", SlotKind::Read),
         ("t := type (read := static fn () -> void! ( ))", SlotKind::Read),
+        ("t := type (read := static fn (member := i32) -> void ( ))", SlotKind::Read),
+        ("t := type (read := static fn (member := u64, n := u64) -> void ( ))", SlotKind::Read),
+        ("t := type (read := static fn (member := u64) -> i32 ( 1 ))", SlotKind::Read),
         ("t := type (read := pub i32)", SlotKind::Read),
-        ("t := type (write := pub fn () -> void ( ))", SlotKind::Write),
-        ("t := type (write := static fn () -> i32 ( 1 ))", SlotKind::Write),
+        ("t := type (write := pub fn (member := u64) -> void ( ))", SlotKind::Write),
+        ("t := type (write := static fn () -> void ( ))", SlotKind::Write),
+        ("t := type (write := static fn (member := u64) -> i32 ( 1 ))", SlotKind::Write),
     ] {
         assert_eq!(parse_err(wrong), ParseError::SlotForm(kind), "{wrong}");
     }
     assert_eq!(
-        parse_err("t := type (write := static fn () -> void! ( ))"),
+        parse_err("t := type (write := static fn (member := u64) -> void! ( ))"),
         ParseError::WriteSlotFails
     );
     // A field read off another type's field holds no address its slots could run on.
     assert_eq!(
         parse_err(
-            "( i := type ( j := pub mut i32, read := static fn () -> void ( print «r» ) ),\n\
+            "( i := type ( j := pub mut i32,\n\
+             read := static fn (member := u64) -> void ( print «r» ) ),\n\
              w := type ( k := pub mut i, peek := static fn () -> void ( print «{k.j}» ) ) )"
         ),
         ParseError::SlotUnplaced(Box::new("j".into()))

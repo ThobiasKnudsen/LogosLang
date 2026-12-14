@@ -298,8 +298,11 @@ impl SlotKind {
                  `output_type"
             }
             SlotKind::Free => "free := static fn () -> void ( … )",
-            SlotKind::Read => "read := static fn () -> void ( … )",
-            SlotKind::Write => "write := static fn () -> void ( … )",
+            SlotKind::Read => {
+                "read := static fn (member := u64) -> void ( … )`, or \
+                 `read := static fn (member := u64) -> void! ( … )"
+            }
+            SlotKind::Write => "write := static fn (member := u64) -> void ( … )",
         }
     }
 }
@@ -2788,8 +2791,9 @@ impl<'a> Parser<'a> {
     /// parameters and arrow (›Every type declares its own slots as `static` fields; `type`'s parse
     /// checks the mandatory ones‹ [[R219]]): the value read for the slot, a rank or side landed in
     /// its type at its line, or a `fn` read as the slot's, taking the value and, for `parse`,
-    /// `tape := parsing_tape`, and giving `void!` for `parse`, `void` for `free`, `read` and
-    /// `write`, and for `run` `output_type` where `node` has one and `void` where it has none.
+    /// `tape := parsing_tape`, for `read` and `write` `member := u64`, and giving `void!` for
+    /// `parse`, `void` for `free` and `write`, `void` or `void!` for `read`, and for `run`
+    /// `output_type` where `node` has one and `void` where it has none.
     ///
     /// # Safety
     /// `node` must be the type being closed, given its record layout, and `line` one of its body's
@@ -2831,6 +2835,14 @@ impl<'a> Parser<'a> {
             SlotKind::Run => {
                 fields.len() == 1
                     && output == if line.output_type { types.dyad_ } else { types.void_ }
+            }
+            SlotKind::Read | SlotKind::Write => {
+                fields.len() == 2
+                    && Binding::spelling(names[1]) == "member"
+                    && hole::type_in(fields[1])
+                        == types.numtypes[crate::identities::NumType::U64 as usize]
+                    && (output == types.void_
+                        || crate::identities::union::void_value_of(types, output).is_some())
             }
             _ => fields.len() == 1 && output == types.void_,
         };

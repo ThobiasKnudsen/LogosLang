@@ -564,6 +564,14 @@ pub fn parse_message(e: &ParseError) -> String {
              off a value no name or pointer holds: the seed runs those slots only on a field of a \
              name or of a pointer's target"
         ),
+        ParseError::SlotReadGoesOn(name) => format!(
+            "`{name}` reads on past a field whose type's `read` gives `void!`, so that field reads \
+             as `T!`: read the field first, with `try` or `catch`, and read on from its value"
+        ),
+        ParseError::SlotReadEnds(name) => format!(
+            "the field `{name}` has an end, and its type's `read` gives `void!`: the seed does not \
+             yet copy such a field into the `T!` its read gives"
+        ),
         ParseError::SlotFilled(kind, value) => {
             let declared = match kind {
                 SlotKind::ParseRank | SlotKind::Associativity if !value.is_empty() => {
