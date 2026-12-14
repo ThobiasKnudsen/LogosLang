@@ -28573,6 +28573,31 @@ fn a_field_read_or_written_from_outside_asks_its_types_read_or_write() {
             ("y := mut w ?, y.k.j = 3, print «{y.k.j}»", "i write\ni read\n3\n"),
         ],
     );
+    // A field the pass reads early, before a point it needs (`tt 1`), asks `read` once, and its
+    // line reads what that run gave, never the field again (›The pass runs only as far as it
+    // must, in order, and never twice‹ [[R288]]). A line that waits for such a point keeps its
+    // function interpreted, so these run on that tier alone.
+    let early = format!(
+        "{v}, bag := type ( n := pub mut i32 ?, \
+         free := static pub fn () -> void ( print «freed {{n}}» ) ), \
+         k := fn (r := bag ?, n := i32 ?, t := i32 ?) -> i32 ( r.n ), \
+         h := fn (r := i32 ?, n := i32 ?, t := i32 ?) -> i32 ( r ), tt := mut type ?, tt = i32"
+    );
+    let m = format!("m := mut {{ d := pub mut dyad (bag(4)), {} }}", slots(""));
+    assert_runs(&[
+        (
+            format!("{early}, x := mut v ?, x.n = 1, print «--», y := h(x.n, g(), tt 1), print «{{y}}»"),
+            "write\n--\nread\nrhs\n1\n",
+        ),
+        (
+            format!("{early}, {m}, print «--», y := k(m.d, g(), tt 1), print «{{y}}»"),
+            "--\nread\nrhs\n4\nfreed 4\n",
+        ),
+        (
+            format!("{early}, f := fn () -> i32 ( {m}, print «--», k(m.d, g(), tt 1) ), print «{{f()}}»"),
+            "--\nread\nrhs\nfreed 4\n4\n",
+        ),
+    ]);
 }
 
 /// ›Fields start writable by the type's own code‹ [[R126]]
