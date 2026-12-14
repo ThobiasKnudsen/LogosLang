@@ -78,6 +78,8 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
         dyad::set_head(cx.fn_type, record);
         meta::keep_node_words(cx.fn_type, crate::parse::FN_SLOTS);
         meta::keep_extent(cx.fn_type, meta::NODE_ADDRESS);
+        // Every function is a value of `fn`, the one signature type: stand-in for #474.
+        meta::keep_values_called(cx.fn_type);
     }
 
     let sides = &["lhs", "rhs"];

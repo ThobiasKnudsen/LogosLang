@@ -47,6 +47,7 @@
 //! place read        u8    the `PlaceRead` of the type's `PlaceEntry`, kept by `keep_entries_in`
 //! place node        u8    its `node_read` bits
 //! run read          u8    the type's `RunRead`, kept with them
+//! values called     u8    1 where a node whose type word is a value of the type calls it
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
@@ -223,7 +224,8 @@ const PLACE_READ_OFF: usize = BLOCK_OFF + 8;
 const PLACE_NODE_OFF: usize = PLACE_READ_OFF + 1;
 /// The [`RunRead`] entry.
 const RUN_READ_OFF: usize = PLACE_NODE_OFF + 1;
-pub(crate) const PAYLOAD_OFF: usize = RUN_READ_OFF + 1;
+const VALUES_CALLED_OFF: usize = RUN_READ_OFF + 1;
+pub(crate) const PAYLOAD_OFF: usize = VALUES_CALLED_OFF + 1;
 
 /// The one parse_rank axis. Higher binds tighter. A constructor at or above `OPEN`
 /// runs at discovery, one below at the segment boundary, highest first, associativity
@@ -411,6 +413,7 @@ pub(crate) unsafe fn place_entry_of(id: DyadPtr) -> PlaceEntry {
 pub(crate) enum RunRead {
     /// No whole-value read.
     Opaque,
+    /// Runs as nothing: prose, or a value of a type whose values are called, standing alone.
     Unit,
     Scalar,
     Rational,
@@ -456,6 +459,7 @@ const RUN_READS: [RunRead; 13] = [
 pub(crate) unsafe fn run_entry_in(record: *const u8) -> RunRead {
     let filled = |at: usize| !std::ptr::read_unaligned(record.add(at) as *const DyadPtr).is_null();
     match kind_in(record) {
+        _ if *record.add(VALUES_CALLED_OFF) != 0 => RunRead::Unit,
         k if k < VOID_TAG => RunRead::Scalar,
         ADDR_TAG => RunRead::Pointer,
         TYPEREC_TAG => RunRead::Identity,
@@ -478,6 +482,26 @@ pub(crate) unsafe fn run_entry_in(record: *const u8) -> RunRead {
 /// `id` must carry a record.
 pub(crate) unsafe fn run_entry_of(id: DyadPtr) -> RunRead {
     RUN_READS[*dyad::head(id).add(RUN_READ_OFF) as usize]
+}
+
+/// Makes `id` a type whose values are called: a node whose type word is a value of it calls that
+/// value, and the value standing alone runs as nothing (›`fn` is not a primitive: `fn (…) -> T`
+/// is a function's type, and its body the value‹ [[R199]]).
+///
+/// # Safety
+/// `id` must carry a record this module laid.
+pub(crate) unsafe fn keep_values_called(id: DyadPtr) {
+    *dyad::head(id).add(VALUES_CALLED_OFF) = 1;
+    keep_entries(id);
+}
+
+/// Whether a node whose type word is a value of `t` calls it, as `t`'s record keeps it; false
+/// where `t` carries no record by [`kind_of`]'s rule, as a call's own type, its function, does not.
+///
+/// # Safety
+/// `t` must be a valid dyad from the store.
+pub(crate) unsafe fn values_are_called(t: DyadPtr) -> bool {
+    kind_of(t).is_some() && *dyad::head(t).add(VALUES_CALLED_OFF) != 0
 }
 
 /// Keeps in `record` the entries its bytes give, after a write of what decides them.
@@ -1539,6 +1563,33 @@ mod tests {
                 dyad::head(w).add(INSTRUCTION_OFF) as *mut DyadPtr,
                 instruction,
             );
+            read::read_kind(&core, node);
+        }
+    }
+
+    /// A write that makes a type's values called but keeps no entry fails at the next run of a
+    /// value of it standing alone.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the run entry of `type` at")]
+    fn a_write_of_values_called_that_keeps_no_run_entry_fails_at_the_next_run() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let source = "w := type ( y := i64 ),\nw.size_bytes";
+        let mut p = Parser::new(source, &mut store, &mut trie, &core, scopes);
+        let line = p.parse_sequence().expect("the type reads");
+        // SAFETY: a sequence node's first slot is its expression array, whose first item declares
+        // the record type `w`; its byte is written as `keep_values_called` writes it, and no node
+        // is run.
+        unsafe {
+            let items = array::items(*(dyad::value(line) as *const DyadPtr));
+            let w = declare::declared_of(items[0]);
+            let node = store.alloc_head(w, std::ptr::null_mut());
+            assert_eq!(read::read_kind(&core, node), read::Read::Aggregate);
+            *dyad::head(w).add(VALUES_CALLED_OFF) = 1;
             read::read_kind(&core, node);
         }
     }

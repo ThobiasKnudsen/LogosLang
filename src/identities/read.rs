@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The reading rule: how a node's value is read, decided once in `read_kind`, which
-//! every reader asks. What decides it: the binding hop, storage by its declared type,
-//! then `fn` (the one identity no record can carry), then the type's record: whether a value
-//! of it is its node's address, else its kind byte.
+//! every reader asks. What decides it: the binding hop, storage by its declared type, then the
+//! type's record: whether a value of it is its node's address, else its run entry; a type word
+//! that is a value, a function, by its own type's record.
 //! DESIGN ›The dyad's read surface‹, ›A scope lays out its declarations…‹. Beside it,
 //! `place_of`: whether a node is a place at all.
 
@@ -81,20 +81,16 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
     if op == types.unknown {
         return Read::Undefined;
     }
-    // Before any record read: a function node's value is an operand array, not a record.
-    if dyad::ty(op) == types.fn_type {
-        return Read::Executable(Dispatch::Call(op));
-    }
-    // `fn`'s own record is an operand record like `+`'s, so only the identity tells them apart.
-    if op == types.fn_type {
-        return Read::Unit;
-    }
     // A gated type is a type, `mut i32` as `i32` (›Gates are type nodes: `x := mut i32 5`; the
     // record holds no gates‹ [[R381]]).
     if super::gate::is_node(node) && read_kind(types, super::gate::under(node)) == Read::Identity {
         return Read::Identity;
     }
     let Some(kind) = meta::kind_of(op) else {
+        // A type word that is no type is a value, and its type's record says whether it is called.
+        if meta::values_are_called(dyad::ty(op)) {
+            return Read::Executable(Dispatch::Call(op));
+        }
         // The roots are back-filled in `Core::build`, and holes never stand in a type
         // slot, so no reachable node is classified by a type with no record.
         debug_assert!(!dyad::head(op).is_null(), "a type with no record stands in a type slot");
@@ -1298,6 +1294,31 @@ mod tests {
             let runs = read_kind(types, exprs[2]);
             assert!(matches!(runs, Read::Executable(Dispatch::Leaf(_))), "{runs:?}");
             assert_eq!(read_kind(types, node), runs);
+        }
+    }
+
+    /// A node whose type word is a value calls it where the value's type says its values are
+    /// called, as the type holds it when the node is read: a function's call does, and a node
+    /// over a value of a type made so after the node exists does from then on.
+    #[test]
+    fn a_node_over_a_value_calls_it_once_the_values_type_says_so() {
+        let (mut store, _trie, core, exprs) = parse_seq("f := fn () -> i32 ( 1 ),\nf()");
+        let types = &core;
+        // SAFETY: `f` is the function the program declared and `f()` its call; `t` is a type this
+        // test lays, `v` a value of it and `node` a node over `v`; no node is run.
+        unsafe {
+            let f = declare::declared_of(exprs[0]);
+            assert_eq!(dyad::ty(f), core.fn_type);
+            assert_eq!(read_kind(types, f), Read::Unit);
+            assert_eq!(read_kind(types, exprs[1]), Read::Executable(Dispatch::Call(f)));
+            let record = meta::record(&mut store, meta::CALLABLE_TAG, meta::prec::INERT);
+            let t = store.alloc_head(core.type_, record);
+            let v = store.alloc_words(t, &[core.i32_]);
+            let node = store.alloc_head(v, std::ptr::null_mut());
+            assert_eq!(read_kind(types, node), Read::Undefined);
+            meta::keep_values_called(t);
+            assert_eq!(read_kind(types, node), Read::Executable(Dispatch::Call(v)));
+            assert_eq!(read_kind(types, v), Read::Unit);
         }
     }
 }
