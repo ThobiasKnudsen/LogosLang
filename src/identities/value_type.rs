@@ -36,6 +36,10 @@ pub(super) fn landed_by(
     tape: &mut ParsingTape,
     lands: Lands,
 ) -> Result<Constructed, ParseError> {
+    if !p.finds_right_side(tape) {
+        return Ok(Constructed::Decline);
+    }
+    // A right side it does not take, `bool not x`, is left to stand after it.
     let Some(operand) = p.type_operand(tape, 1)? else {
         return Ok(Constructed::Decline);
     };

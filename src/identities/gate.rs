@@ -1059,6 +1059,9 @@ fn construct(
         // SAFETY: `id` is an attribute word.
         return unsafe { ask(p, tape, id) };
     }
+    if !p.finds_right_side(tape) {
+        return Ok(Constructed::Decline);
+    }
     let word_at = tape.at(0).map(|word| word.start);
     let types = p.types();
     // SAFETY: `id` is an attribute word.

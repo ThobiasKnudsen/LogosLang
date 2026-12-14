@@ -274,14 +274,27 @@ impl<'a> Parser<'a> {
             && (prec::OR..=prec::MULTIPLICATIVE).contains(&rank)
     }
 
-    /// Whether a word that reads its own right side finds one to consume (›`parse_rank` and
-    /// `associativity` are data, and the only triggers‹ [[R215]]): woken at discovery and at the
-    /// frontier, the one moment it may read source, with a token at the cursor that is no
-    /// boundary, no operator that reads to its left, and no `(` that is the body of a complete
-    /// `if` or `while` condition. Where it finds none it declines, and stands as its own value (›A
-    /// constructor's outcome is read off its own cell; no holding, no re-invocation‹ [[R261]]).
+    /// Whether the word at the center finds a right side to consume (›`parse_rank` and
+    /// `associativity` are data, and the only triggers‹ [[R215]]). Its rank says where that side
+    /// is: a word built as it is discovered reads the source after it, so only at discovery with
+    /// nothing lexed after it; a word of a later rank reads the cell to its right, or, with none
+    /// lexed there yet, the token the lexer gives next. It finds none at a boundary, at an operator
+    /// still to be built that reads to its left, or at a `(` that is the body of a complete `if` or
+    /// `while` condition, and then declines, standing as its own value (›A constructor's outcome
+    /// is read off its own node; no holding, no re-invocation‹ [[R261]]).
     pub(crate) fn finds_right_side(&mut self, tape: &ParsingTape) -> bool {
-        if !self.cx.discovering || tape.at(1).is_some() {
+        use crate::identities::meta::prec;
+        if self.precedence_of_cell(self.cx.reader) >= prec::OPEN {
+            if !self.at_frontier(tape) {
+                return false;
+            }
+        } else if tape.at(1).is_some() {
+            return tape.in_reach(1).is_some_and(|cell| {
+                cell.constructed
+                    || cell.held.is_some()
+                    || !self.is_left_reader(self.cell_identity(cell))
+            });
+        } else if tape.sealed {
             return false;
         }
         match self.peek_start() {
@@ -290,11 +303,20 @@ impl<'a> Parser<'a> {
             Some(Some(id)) if id == self.types.open_ => {
                 !(self.reads_first_node() && self.condition_ends(tape, None))
             }
-            Some(Some(id)) => {
-                let operator = self.ctor_of(id).is_some() && self.reads_left(id);
-                self.boundary_of(id).is_none() && !operator
-            }
+            Some(Some(id)) => self.boundary_of(id).is_none() && !self.is_left_reader(id),
         }
+    }
+
+    /// Whether a word built as it is discovered may read the source after it: at discovery, with
+    /// nothing lexed after it.
+    pub(crate) fn at_frontier(&self, tape: &ParsingTape) -> bool {
+        self.cx.discovering && tape.at(1).is_none()
+    }
+
+    /// An operator that reads to its left: one with a constructor whose record takes the value
+    /// there.
+    fn is_left_reader(&self, id: DyadPtr) -> bool {
+        self.ctor_of(id).is_some() && self.reads_left(id)
     }
 
     /// Whether a bracket reader takes the `(` at the cursor: a right side it finds that opens with
@@ -1034,7 +1056,7 @@ impl<'a> Parser<'a> {
     /// first, while that line is still being parsed: the type it holds there is known only once
     /// that part has run (›A `type ?` place is a box, written any number of times‹ [[R291]]).
     pub(super) fn unsettled_at(&self, place: DyadPtr) -> Option<usize> {
-        let reads = self.cx.open.iter().flat_map(|o| &o.unsettled);
+        let reads = self.cx.open[self.text_top()..].iter().flat_map(|o| &o.unsettled);
         reads.filter(|&&(read, _)| read == place).map(|&(_, at)| at).max()
     }
 
@@ -1053,8 +1075,9 @@ impl<'a> Parser<'a> {
     }
 
     /// Everything parsed before `at` that has not run, run first, in order (›The pass runs only
-    /// as far as it must, in order, and never twice‹ [[R288]]): the lines before the one being
-    /// parsed, then the part of it before `at`: the earlier lines of each argument list or `[…]`
+    /// as far as it must, in order, and never twice‹ [[R288]]), in the text `at` stands in
+    /// ([`Self::text_top`]): the lines before the one being parsed, then the part of it before
+    /// `at`: the earlier lines of each argument list or `[…]`
     /// still open, the earlier parts of each quote still open, and what stands on `tape`, each
     /// of which then stands for the value its run gave. Nothing runs where that line holds
     /// something before `at` that runs and cannot run first: what stands before a branch a
@@ -1071,10 +1094,10 @@ impl<'a> Parser<'a> {
         let spans = standing.iter().map(|&(_, from, to, _)| (from, to)).chain(groups);
         let spans: Vec<(usize, usize)> = spans.collect();
         let covered = |s: usize| spans.iter().any(|&(from, to)| from <= s && s < to);
-        let blocked =
-            self.cx.open.iter().position(|o| o.runs.iter().any(|&s| s < at && !covered(s)));
-        if let Some(depth) = blocked {
-            return Ok(Before::Waits(depth));
+        let top = self.text_top();
+        let mut blocks = self.cx.open[top..].iter().map(|o| &o.runs);
+        if let Some(d) = blocks.position(|runs| runs.iter().any(|&s| s < at && !covered(s))) {
+            return Ok(Before::Waits(top + d));
         }
         if self.runs_beside_group(tape, at, &standing) {
             return Ok(Before::Waits(self.cx.open.len() - 1));
@@ -1151,7 +1174,7 @@ impl<'a> Parser<'a> {
             line.add(group, runs, acts);
         }
         let mut inside = (line.groups > 0, line.runs > 0, line.acts > 0);
-        for open in self.cx.open.iter().rev() {
+        for open in self.cx.open[self.text_top()..].iter().rev() {
             // SAFETY: a scope's lines are reduced dyads this parser built into its store.
             let built = |line: DyadPtr| unsafe { Cell::built(line) };
             let line = |node: DyadPtr| {

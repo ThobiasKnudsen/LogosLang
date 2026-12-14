@@ -118,6 +118,9 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     // or the function's result, an owning one.
     let own_ = super::gate::word(cx, "own");
     cx.metas.insert(own_, |p, _id, tape| {
+        if !p.finds_right_side(tape) {
+            return Ok(crate::parse::Constructed::Decline);
+        }
         let Some(&hole) = tape.at(1) else {
             return Err(ParseError::MissingOperand);
         };
