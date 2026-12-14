@@ -44,14 +44,17 @@
           },
           {
             "name": "Logos: control flow",
+            "scope": ["keyword.control.logos", "punctuation.separator.comma.logos"],
+            "settings": { "foreground": "#b862d2", "fontStyle": "" }
+          },
+          {
+            "name": "Logos: bracket",
             "scope": [
-              "keyword.control.logos",
               "punctuation.bracket.logos",
-              "punctuation.separator.comma.logos",
               "punctuation.section.interpolation.begin.logos",
               "punctuation.section.interpolation.end.logos"
             ],
-            "settings": { "foreground": "#b862d2", "fontStyle": "" }
+            "settings": { "foreground": "#dfcdff", "fontStyle": "" }
           },
           {
             "name": "Logos: operator",
