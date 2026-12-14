@@ -3857,9 +3857,10 @@ fn many_points_after_a_group_walk_it_once() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
-/// in each shape below, a lookup walks no more scopes at 800 levels than at 100. Each walks a
-/// constant besides, the start files' sections that declare its spelling too. How many lookups a
-/// nest takes is not counted here.
+/// in each shape below, a lookup walks on average no more scopes at 800 levels than at 100, within
+/// 1%: a program's first levels walk a little more or less per lookup than the rest, and weigh less
+/// at 800. Each walks a constant besides, the start files' sections that declare its spelling too.
+/// How many lookups a nest takes is not counted here.
 #[test]
 fn a_lookup_walks_a_bounded_number_of_scopes() {
     fn each(n: usize, one: impl Fn(usize) -> String) -> Vec<String> {
@@ -3907,7 +3908,7 @@ fn a_lookup_walks_a_bounded_number_of_scopes() {
                 let [(_, _, small_w, small_l), (_, _, big_w, big_l)] = pair else {
                     unreachable!("each shape at 100 and at 800")
                 };
-                big_w * small_l <= small_w * big_l
+                100 * big_w * small_l <= 101 * small_w * big_l
             }),
             "(shape, n, walked, lookups): {walked:?}"
         );
