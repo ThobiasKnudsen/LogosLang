@@ -14,6 +14,8 @@
 //!   size_bytes      u64   the bytes a value of the type takes, written once where the type is
 //!                         built; 0 for a type whose fields take none
 //!   origin          word  the type this one is a mint of, or 0
+//!   align_bytes     u64   the byte a place of the type starts at a multiple of, written with
+//!                         `size_bytes`; 1 where that is 0
 //! kind              u8    the type-tag namespace (see below)
 //! associativity     u8    0 left-to-right, 1 right-to-left
 //! parse_rank        f64
@@ -25,8 +27,6 @@
 //!                         or 0
 //! chooser           word  a `seed-choose` callable leaf that makes a built-in operation's mint
 //!                         for a set of field types, or 0
-//! align_bytes       u64   the byte a place of the type starts at a multiple of, written with
-//!                         `size_bytes`; 1 where that is 0
 //! node value        u8   1 where the type's definition says a value of it is its node's address
 //! own               u8    where its nodes carry the `own` mark: `EVERY_NODE` here for every
 //!                         node, else the slot of each node that holds it, the `own` word or
@@ -122,11 +122,12 @@ impl TypeField {
 
 /// The fields identities/type.logos declares first in `type`'s body, in its order: every record
 /// starts with them.
-pub(crate) const TYPE_FIELDS: [(&str, TypeField); 4] = [
+pub(crate) const TYPE_FIELDS: [(&str, TypeField); 5] = [
     ("static_fields", TypeField::Node),
     ("dynamic_fields", TypeField::Node),
     ("size_bytes", TypeField::U64),
     ("origin", TypeField::Node),
+    ("align_bytes", TypeField::U64),
 ];
 
 /// Where the `k`th of [`TYPE_FIELDS`] lies, as C lays out a struct: at the next multiple of its
@@ -192,6 +193,7 @@ const TYPE_FIELDS_END: usize = {
 const SIZE_OFF: usize = type_field_at("size_bytes");
 /// The type this one is a mint of, which `origin` reads.
 const ORIGIN_OFF: usize = type_field_at("origin");
+const ALIGN_OFF: usize = type_field_at("align_bytes");
 
 const KIND_OFF: usize = TYPE_FIELDS_END;
 const ASSOC_OFF: usize = KIND_OFF + 1;
@@ -203,8 +205,7 @@ const DTOR_OFF: usize = CTOR_OFF + WORD;
 const RUN_BODY_OFF: usize = DTOR_OFF + WORD;
 const EXTENT_OFF: usize = RUN_BODY_OFF + WORD;
 const CHOOSER_OFF: usize = EXTENT_OFF + WORD;
-const ALIGN_OFF: usize = CHOOSER_OFF + WORD;
-const NODE_VALUE_OFF: usize = ALIGN_OFF + 8;
+const NODE_VALUE_OFF: usize = CHOOSER_OFF + WORD;
 const OWN_OFF: usize = NODE_VALUE_OFF + 1;
 const HANDS_ON_OFF: usize = OWN_OFF + 1;
 const HANDS_ON_LINES_OFF: usize = HANDS_ON_OFF + 1;

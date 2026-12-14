@@ -11,6 +11,7 @@ type = type (
     dynamic_fields := pub mut vec dyad,
     size_bytes := pub u64,
     origin := pub type,
+    align_bytes := pub u64,
 
     parse_rank := static pub f64 fn.parse_rank,
     associativity := static pub right,
@@ -67,9 +68,11 @@ type = type (
                 # is a field beside it‹ [[R282]], ›`free` and `move` end a name; no drop flag‹
                 # [[R60]]).
                 if filled[«run»] == ? and (filled[«free»] != ? or (end > 0 and filled[«parse»] != ?)) (
-                    tape[0].size_bytes = 8
+                    tape[0].size_bytes = 8,
+                    tape[0].align_bytes = 8
                 ) else (
-                    tape[0].size_bytes = (end + widest - 1) / widest * widest
+                    tape[0].size_bytes = (end + widest - 1) / widest * widest,
+                    tape[0].align_bytes = widest
                 ),
                 key = type_mint.contents_key(key, tape[1]),
                 if shared (
