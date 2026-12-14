@@ -21,19 +21,19 @@ Linking this folder into `~/.vscode/extensions/` (VSCodium: `~/.vscode-oss/exten
 | Group | Color | What gets it |
 |---|---|---|
 | comment | gray `#7F848E` | `# …` to the line's end, and `# «…»` to its closing `»` |
-| control flow | purple `#C678DD` | `if else for while return break defer try catch abort move free import`, `,`, and `«` `»` |
+| control flow | purple `#b862d2` | `if else for while return break defer try catch abort move free import`, `,`, and `«` `»` |
 | bracket | white `#FFFFFF` | `( ) [ ] { }`, the `{` `}` that open code in a quote included |
-| operator | red `#FF5555` | every run of symbols (`= := + - * / % ^ == != < > <= >= : . .. -> ⊆ @ & !`, and any other a program writes), and `and or xor implies not is in holds` |
-| type | deep blue `#3D7DFF` | the seed's types, `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 void bool string type dyad scope fn union direction language rational_number unknown_name binding square_brackets parsing_tape hashmap regex file relation`, and those `identities/*.logos` declares, `array number pointer proof hop hops type_mint arithmetic vec error` |
-| edge attribute | bright orange `#FF9F1C` | `pub mut static lossy own offset` |
-| literal | bright green `#50FA7B` | numbers such as `12` and `2.5`, the text inside `«…»` with its escapes `\« \» \{ \} \\`, `true false left right ?` |
+| operator | red `#d35a5a` | every run of symbols (`= := + - * / % ^ == != < > <= >= : . .. -> ⊆ @ & !`, and any other a program writes), and `and or xor implies not is in holds` |
+| type | blue `#5e89dd` | the seed's types, `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 void bool string type dyad scope fn union direction language rational_number unknown_name binding square_brackets parsing_tape hashmap regex file relation`, and those `identities/*.logos` declares, `array number pointer proof hop hops type_mint arithmetic vec error` |
+| edge attribute | orange `#e59244` | `pub mut static lossy own offset` |
+| literal | green `#30c856` | numbers such as `12` and `2.5`, the text inside `«…»` with its escapes `\« \» \{ \} \\`, `true false left right ?` |
 | new word | white `#FFFFFF` | the name left of `:=` (a parameter in `fn (…)` too), a bracket left of `:=`, the `(` of `( := type (`, and the name a `for` declares, the `i` of `for i in 0..n` |
-| read again | yellow `#E5C07B` | every other name, a word that starts with a digit (`1e3`, `0x1f`: the seed reads them as names), a member after `.` or `:`, and `alloc of print lex macro` |
+| read again | yellow `#e8c37e` | every other name, a word that starts with a digit (`1e3`, `0x1f`: the seed reads them as names), a member after `.` or `:`, and `alloc of print lex macro` |
 
 Inside `«…»`, a `{…}` is code again and gets the same groups. A `#` comment in it ends at the `}` that closes that code, so `{…}` and `«…»` inside the comment are part of it, as the seed reads them: in `print «{1 # a {2} c}»`, all of `# a {2} c` is gray.
 
 ```logos
-f := fn (a := mut i32) -> i32 ( a + 1 ),   # f, a and the brackets white, fn and i32 deep blue, mut orange
+f := fn (a := mut i32) -> i32 ( a + 1 ),   # f, a and the brackets white, fn and i32 blue, mut orange
 print «{f(2).type} ok»                     # print yellow, the quote marks purple, the braces white, ok green
 ```
 

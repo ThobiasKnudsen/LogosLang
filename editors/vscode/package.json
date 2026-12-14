@@ -50,7 +50,7 @@
               "punctuation.definition.string.begin.logos",
               "punctuation.definition.string.end.logos"
             ],
-            "settings": { "foreground": "#C678DD", "fontStyle": "" }
+            "settings": { "foreground": "#b862d2", "fontStyle": "" }
           },
           {
             "name": "Logos: bracket",
@@ -64,17 +64,17 @@
           {
             "name": "Logos: operator",
             "scope": "keyword.operator.logos",
-            "settings": { "foreground": "#FF5555", "fontStyle": "" }
+            "settings": { "foreground": "#d35a5a", "fontStyle": "" }
           },
           {
             "name": "Logos: type",
             "scope": "support.type.logos",
-            "settings": { "foreground": "#3D7DFF", "fontStyle": "" }
+            "settings": { "foreground": "#5e89dd", "fontStyle": "" }
           },
           {
             "name": "Logos: edge attribute",
             "scope": "storage.modifier.logos",
-            "settings": { "foreground": "#FF9F1C", "fontStyle": "" }
+            "settings": { "foreground": "#e59244", "fontStyle": "" }
           },
           {
             "name": "Logos: literal",
@@ -84,7 +84,7 @@
               "string.quoted.logos",
               "constant.character.escape.logos"
             ],
-            "settings": { "foreground": "#50FA7B", "fontStyle": "" }
+            "settings": { "foreground": "#30c856", "fontStyle": "" }
           },
           {
             "name": "Logos: new word",
@@ -94,7 +94,7 @@
           {
             "name": "Logos: read again",
             "scope": ["variable.other.logos", "variable.other.member.logos"],
-            "settings": { "foreground": "#E5C07B", "fontStyle": "" }
+            "settings": { "foreground": "#e8c37e", "fontStyle": "" }
           }
         ]
       }
