@@ -9,7 +9,7 @@
 //! `place_of`: whether a node is a place at all.
 
 use super::callable;
-use super::meta;
+use super::meta::{self, node_read, PlaceRead};
 use super::numtype::{self, NumType, ADDR_TAG, COMMENT_TAG, VOID_TAG};
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -444,38 +444,54 @@ pub(crate) unsafe fn type_under(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     let t = type_under(types, t)?;
-    let kind = meta::kind_of(t)?;
-    let width = record_extent(types, t).0;
+    meta::kind_of(t)?;
+    let width = meta::size_bytes_of(t) as usize;
     if width != 0 {
         if let Some(read) = node_read(types, t) {
             return Some((read, width));
         }
     }
-    let read = match kind {
-        meta::FRACTION_TAG => Read::Rational,
-        k if k < VOID_TAG => Read::Scalar(numtype::of_type_node(t)),
-        ADDR_TAG => Read::Pointer(numtype::pointee_of(t)),
-        meta::TYPEREC_TAG | meta::DYAD_TAG => Read::Container(t),
-        meta::RECORD_TAG => {
-            // A node of a type with a run is a call, so the type has no place.
-            if !meta::run_body_of(t).is_null() {
-                return None;
-            }
-            Read::Aggregate
-        }
-        _ => return None,
+    let read = match place_entry(types, t).read {
+        PlaceRead::Rational => Read::Rational,
+        PlaceRead::Scalar => Read::Scalar(numtype::of_type_node(t)),
+        PlaceRead::Pointer => Read::Pointer(numtype::pointee_of(t)),
+        PlaceRead::Container => Read::Container(t),
+        PlaceRead::Aggregate => Read::Aggregate,
+        PlaceRead::None => return None,
     };
     Some((read, width))
+}
+
+/// The place entry `t`'s record keeps; in a debug build, checked against the one its bytes give
+/// now, so a write of what decides it that kept no entry fails at the read.
+///
+/// # Safety
+/// `t` must be a type identity that carries a record.
+unsafe fn place_entry(types: &Core, t: DyadPtr) -> meta::PlaceEntry {
+    let kept = meta::place_entry_of(t);
+    debug_assert_eq!(
+        kept,
+        meta::place_entry_in(dyad::head(t)),
+        "the place entry of `{}` at {t:p} was not kept after a write of what decides it",
+        super::message_type_name(types, t)
+    );
+    kept
 }
 
 /// What a place of the type `t` reads as where a value of `t` is the address of its node, or
 /// `None` where it lies in the place's own bytes.
 ///
 /// # Safety
-/// `t` must be a type identity from the store.
+/// `t` must be a type identity that carries a record.
 unsafe fn node_read(types: &Core, t: DyadPtr) -> Option<Read> {
-    if meta::value_is_node(t, types.fn_type) {
+    let node = place_entry(types, t).node;
+    if node & node_read::ALWAYS != 0
+        || node & node_read::PARSE != 0 && meta::is_node_valued(t, types.fn_type)
+    {
         return Some(Read::Container(t));
+    }
+    if node & node_read::FREE == 0 {
+        return None;
     }
     match super::drop_model::teardown_of_type(types, t) {
         super::drop_model::Teardown::Behind(t) => Some(Read::Behind(t)),
@@ -1216,6 +1232,28 @@ mod tests {
             assert_eq!(offsets(2), (vec![0, 2], 6, 2), "a record inside one takes its alignment");
             assert_eq!(offsets(3), (vec![], 0, 1));
             assert_eq!(offsets(4), (vec![0, 8], 16, 8), "a map's bytes are one pointer");
+        }
+    }
+
+    /// A place of a type reads by what the type's record holds when it is read: a `parse` or a
+    /// `run` written into the record after the type is laid out decides it from then on, and a
+    /// debug build checks the kept entry against the record at every read.
+    #[test]
+    fn a_place_reads_by_what_its_type_holds_after_a_later_write() {
+        let (_store, _trie, core, exprs) =
+            parse_seq("w := type ( y := i64 ),\nf := fn (tape := parsing_tape) -> void! ( )");
+        let types = &core;
+        // SAFETY: `w` is a record type the program declared and `f` a `fn` node of it, a `parse`
+        // line's value; neither is called.
+        unsafe {
+            let w = declare::declared_of(exprs[0]);
+            let f = declare::declared_of(exprs[1]);
+            assert_eq!(dyad::ty(f), core.fn_type);
+            assert_eq!(place_layout(types, w), Some((Read::Aggregate, 8)));
+            meta::install_constructor(w, f);
+            assert_eq!(place_layout(types, w), Some((Read::Container(w), 8)));
+            meta::install_run_body(w, f);
+            assert_eq!(place_layout(types, w), None, "a node of a type with a run is a call");
         }
     }
 }

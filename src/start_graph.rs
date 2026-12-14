@@ -891,6 +891,32 @@ mod tests {
         }
     }
 
+    /// A type the start holds is carried with the place entry its record keeps, so a place of it
+    /// reads over the carried start as over the built one, at the top and in a compiled function:
+    /// a number, a record, one kept behind a pointer for its `free`, and one a `parse` line
+    /// builds, held as its node's address.
+    #[test]
+    fn a_place_of_a_carried_type_reads_as_over_the_built_start() {
+        let source = "sc := pub i32 5, \
+                      pt := pub type ( x := pub i32, y := pub i32 ), \
+                      fr := pub type ( n := pub mut i32, free := static pub fn () -> void ( ) ), \
+                      pr := pub type ( n := pub mut i32, parse := static fn (tape := \
+                      parsing_tape) -> void! ( tape.is_constructed[0] = true ) )";
+        let mut built = reading(source.into());
+        let image = write(&built).expect("a start that read its types writes its graph");
+        let mut loaded = load(&image).expect("this build reads the graph it wrote");
+        let sum = "v := fr(5), p := pt(3, 4), v.n + p.x * p.y + sc";
+        let programs = [
+            (sum.to_string(), "22"),
+            (format!("g := fn () -> i32 ( {sum} ), g.compile(), g()"), "22"),
+            ("h := fn (q := pr) -> i32 ( i32 1 ), h.compile(), sc".into(), "5"),
+        ];
+        for (program, shows) in programs {
+            assert_eq!(shown(&mut built, &program), shows, "{program}");
+            assert_eq!(shown(&mut loaded, &program), shows, "{program}");
+        }
+    }
+
     /// identities/type.logos read by the start and carried with it: each name that holds a
     /// `type ( … )` holds a dyad of its own over the mint its contents share, read at the top and
     /// in a function on both tiers, over the carried start as over the built one (›Every type is

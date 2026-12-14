@@ -214,7 +214,10 @@ const PLACE_OFF: usize = PLACE_SLOT_OFF + 1;
 /// The `node words` of the layout above.
 const NODE_WORDS_OFF: usize = PLACE_OFF + WORD;
 const BLOCK_OFF: usize = NODE_WORDS_OFF + WORD;
-pub(crate) const PAYLOAD_OFF: usize = BLOCK_OFF + 8;
+/// The [`PlaceEntry`], its read and its node bits.
+const PLACE_READ_OFF: usize = BLOCK_OFF + 8;
+const PLACE_NODE_OFF: usize = PLACE_READ_OFF + 1;
+pub(crate) const PAYLOAD_OFF: usize = PLACE_NODE_OFF + 1;
 
 /// The one parse_rank axis. Higher binds tighter. A constructor at or above `OPEN`
 /// runs at discovery, one below at the segment boundary, highest first, associativity
@@ -305,10 +308,125 @@ pub(crate) mod prec {
     }
 }
 
+/// How a place declared with a type reads its bytes, as far as the type's own record decides it:
+/// worked out again by each write here of what decides it, and kept in the record, so a read
+/// loads it (›Reading a program takes time in step with its size; no walk runs once per path‹
+/// [[R170]]). What another node decides, the `fn` a `parse` line wrote and the teardowns of the
+/// fields, the reader asks where `node` says it may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlaceEntry {
+    pub(crate) read: PlaceRead,
+    /// The [`node_read`] bits.
+    pub(crate) node: u8,
+}
+
+/// What a place reads as where it holds the value's own bytes; `None` where no place of the type
+/// can exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaceRead {
+    None,
+    Rational,
+    Scalar,
+    Pointer,
+    Container,
+    Aggregate,
+}
+
+/// In the order of their discriminants, which the record keeps.
+const PLACE_READS: [PlaceRead; 6] = [
+    PlaceRead::None,
+    PlaceRead::Rational,
+    PlaceRead::Scalar,
+    PlaceRead::Pointer,
+    PlaceRead::Container,
+    PlaceRead::Aggregate,
+];
+
+/// Where a place of the type may hold the address of the value's node instead of its bytes.
+pub(crate) mod node_read {
+    /// The record says its values are nodes.
+    pub(crate) const ALWAYS: u8 = 1;
+    /// A record type with no `run` whose constructor slot is filled: its values are nodes where
+    /// a `parse` line wrote what fills it.
+    pub(crate) const PARSE: u8 = 2;
+    /// A record type with no `run` whose body fills `free`: its values are kept behind a pointer
+    /// unless a field has a teardown of its own.
+    pub(crate) const FREE: u8 = 4;
+}
+
+/// The [`PlaceEntry`] the bytes of `record` give.
+///
+/// # Safety
+/// `record` must be a record this module laid, a `RECORD_TAG` one with its payload.
+pub(crate) unsafe fn place_entry_in(record: *const u8) -> PlaceEntry {
+    let filled = |at: usize| !std::ptr::read_unaligned(record.add(at) as *const DyadPtr).is_null();
+    let kind = kind_in(record);
+    let plain_record = kind == RECORD_TAG && !filled(RUN_BODY_OFF);
+    let read = match kind {
+        FRACTION_TAG => PlaceRead::Rational,
+        k if k < VOID_TAG => PlaceRead::Scalar,
+        ADDR_TAG => PlaceRead::Pointer,
+        TYPEREC_TAG | DYAD_TAG => PlaceRead::Container,
+        // A node of a type with a run is a call, so the type has no place.
+        RECORD_TAG if plain_record => PlaceRead::Aggregate,
+        _ => PlaceRead::None,
+    };
+    let mut node = 0;
+    if *record.add(NODE_VALUE_OFF) != 0 {
+        node |= node_read::ALWAYS;
+    }
+    if plain_record && filled(CTOR_OFF) {
+        node |= node_read::PARSE;
+    }
+    if plain_record && filled(INSTANCES_FREE_OFF) {
+        node |= node_read::FREE;
+    }
+    PlaceEntry { read, node }
+}
+
+/// The [`PlaceEntry`] the record of `id` keeps.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn place_entry_of(id: DyadPtr) -> PlaceEntry {
+    let record = dyad::head(id);
+    PlaceEntry {
+        read: PLACE_READS[*record.add(PLACE_READ_OFF) as usize],
+        node: *record.add(PLACE_NODE_OFF),
+    }
+}
+
+/// Keeps in `record` the entries its bytes give, after a write of what decides them.
+///
+/// # Safety
+/// As [`place_entry_in`].
+unsafe fn keep_entries_in(record: *mut u8) {
+    let place = place_entry_in(record);
+    *record.add(PLACE_READ_OFF) = place.read as u8;
+    *record.add(PLACE_NODE_OFF) = place.node;
+}
+
+/// # Safety
+/// `id` must carry a record this module laid.
+unsafe fn keep_entries(id: DyadPtr) {
+    keep_entries_in(dyad::head(id));
+}
+
+/// The record `blob` lays, in the store, its entries kept.
+fn alloc_record(store: &mut Store, blob: &mut [u8]) -> *mut u8 {
+    debug_assert!(
+        blob[KIND_OFF] != RECORD_TAG || blob.len() >= RECORD_END,
+        "a record type's record carries its payload"
+    );
+    // SAFETY: `blob` is a whole record this module laid.
+    unsafe { keep_entries_in(blob.as_mut_ptr()) };
+    store.alloc_bytes(blob)
+}
+
 /// A record with no payload.
 pub(crate) fn record(store: &mut Store, kind: u8, parse_rank: f64) -> *mut u8 {
     debug_assert_ne!(kind, TOKEN_TAG, "a token's record names its sides: `token_record`");
-    store.alloc_bytes(&header(kind, Assoc::Left, parse_rank))
+    alloc_record(store, &mut header(kind, Assoc::Left, parse_rank))
 }
 
 /// A record with no payload, for a type whose values are their nodes' addresses, a word each.
@@ -320,7 +438,7 @@ pub(crate) fn record_of_nodes(store: &mut Store, kind: u8, parse_rank: f64) -> *
 /// decides what converts into it; unwritten, a value converts only into a type that holds it
 /// exactly‹ [[R155]]).
 pub(crate) fn value_type_record(store: &mut Store, kind: u8) -> *mut u8 {
-    store.alloc_bytes(&value_type_header(kind))
+    alloc_record(store, &mut value_type_header(kind))
 }
 
 /// As [`value_type_record`], for a type whose values are their nodes' addresses.
@@ -337,7 +455,7 @@ fn value_type_header(kind: u8) -> [u8; PAYLOAD_OFF] {
 fn of_nodes(store: &mut Store, mut blob: [u8; PAYLOAD_OFF]) -> *mut u8 {
     blob[NODE_VALUE_OFF] = 1;
     put_extent(&mut blob, NODE_ADDRESS);
-    store.alloc_bytes(&blob)
+    alloc_record(store, &mut blob)
 }
 
 /// A built-in type's record: `roles` its slots in order, `fields` the ones its type defines.
@@ -392,7 +510,7 @@ fn roles_record(
         let name = string::build_text(cx.store, cx.string_, role.as_bytes());
         blob.extend_from_slice(&(name as usize).to_ne_bytes());
     }
-    cx.store.alloc_bytes(&blob)
+    alloc_record(cx.store, &mut blob)
 }
 
 /// A built-in's mint's record: its operand record's roles with no op slot and no output slot,
@@ -424,7 +542,7 @@ pub(crate) unsafe fn mint_record(
     for word in [output_type, op, key] {
         blob.extend_from_slice(&(word as usize).to_ne_bytes());
     }
-    store.alloc_bytes(&blob)
+    alloc_record(store, &mut blob)
 }
 
 /// A machine instruction's record: a mint's, ranked as application, so its name reads the bracket
@@ -497,7 +615,7 @@ pub(crate) fn pointer_record(
 ) -> *mut u8 {
     let mut blob = header(ADDR_TAG, assoc, parse_rank).to_vec();
     blob.extend_from_slice(&(pointee as usize).to_ne_bytes());
-    store.alloc_bytes(&blob)
+    alloc_record(store, &mut blob)
 }
 
 /// What a value of a type takes: its `size_bytes`, and its `align_bytes`, the alignment a place of
@@ -527,8 +645,8 @@ pub(crate) fn record_layout(
     assoc: Assoc,
     parse: DyadPtr,
 ) -> *mut u8 {
-    let blob = record_blob(scope, fields, bindings, extent, body, parse_rank, assoc, parse);
-    store.alloc_bytes(&blob)
+    let mut blob = record_blob(scope, fields, bindings, extent, body, parse_rank, assoc, parse);
+    alloc_record(store, &mut blob)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -573,7 +691,7 @@ pub(crate) fn formed_record(
     let mut blob =
         record_blob(scope, fields, bindings, extent, body, prec::APPLY, Assoc::Left, parse);
     put_origin(&mut blob, former);
-    store.alloc_bytes(&blob)
+    alloc_record(store, &mut blob)
 }
 
 /// Where a record type's payload ends, and the count of the arguments it was minted for begins,
@@ -617,7 +735,7 @@ pub(crate) fn minted_record(
     for &argument in arguments {
         blob.extend_from_slice(&(argument as usize).to_ne_bytes());
     }
-    store.alloc_bytes(&blob)
+    alloc_record(store, &mut blob)
 }
 
 /// The `k`th argument a record type was minted for.
@@ -747,6 +865,7 @@ pub(crate) unsafe fn instances_free_of(id: DyadPtr) -> DyadPtr {
 /// `id` must carry a `RECORD_TAG` record; `free` must be null or a `fn` node from the store.
 pub(crate) unsafe fn install_instances_free(id: DyadPtr, free: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(INSTANCES_FREE_OFF) as *mut DyadPtr, free);
+    keep_entries(id);
 }
 
 const BRACKET_BUILDER_OFF: usize = PAYLOAD_OFF + 32;
@@ -877,6 +996,7 @@ pub(crate) unsafe fn record_as_it_stands(store: &mut Store, id: DyadPtr) -> Dyad
 /// `id` must carry a record and `leaf` must be a callable leaf whose entry is a `ConstructFn`.
 pub(crate) unsafe fn install_constructor(id: DyadPtr, leaf: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(CTOR_OFF) as *mut DyadPtr, leaf);
+    keep_entries(id);
 }
 
 /// # Safety
@@ -899,6 +1019,7 @@ pub(crate) unsafe fn run_body_of(id: DyadPtr) -> DyadPtr {
 /// `id` must carry a record and `body` must be a run-body node from the store.
 pub(crate) unsafe fn install_run_body(id: DyadPtr, body: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(RUN_BODY_OFF) as *mut DyadPtr, body);
+    keep_entries(id);
 }
 
 /// Null on every identity whose extent is its spelling.
@@ -1257,4 +1378,37 @@ pub(crate) unsafe fn takes_lhs(id: DyadPtr) -> bool {
     matches!(kind_of(id), Some(TUPLE_TAG | LIST_TAG | TOKEN_TAG))
         && arity_of(id) > 0
         && crate::reflect::text_of(role_of(id, 0)) == b"lhs"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identities::{array, declare, read, Core};
+    use crate::parse::{Parser, ScopeStack};
+    use crate::regex_trie::RegexTrie;
+
+    /// A write of what decides a place entry that keeps no entry fails at the next read of a
+    /// place of the type, naming it.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "was not kept after a write of what decides it")]
+    fn a_write_that_keeps_no_entry_fails_at_the_next_read() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let source = "w := type ( y := i64 ),\nw.size_bytes";
+        let mut p = Parser::new(source, &mut store, &mut trie, &core, scopes);
+        let line = p.parse_sequence().expect("the type reads");
+        // SAFETY: a sequence node's first slot is its expression array, whose first item declares
+        // the record type `w`; its run word is written as `install_run_body` writes it.
+        unsafe {
+            let items = array::items(*(dyad::value(line) as *const DyadPtr));
+            let w = declare::declared_of(items[0]);
+            assert_eq!(read::place_layout(&core, w), Some((read::Read::Aggregate, 8)));
+            std::ptr::write_unaligned(dyad::head(w).add(RUN_BODY_OFF) as *mut DyadPtr, w);
+            read::place_layout(&core, w);
+        }
+    }
 }
