@@ -433,13 +433,15 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
 }
 
 /// The bytes and the alignment a place of `t` takes, the one home of both: the extent `t`'s
-/// record keeps (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
-/// A `t` that carries no record yet, as a type's own node while its body is read, has no field
-/// laid out, so it takes no bytes at 1, as a record of no fields does.
+/// record keeps (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]),
+/// `dyad`'s where `t` is null. A `t` that carries no record yet, as a type's own node while its
+/// body is read, has no field laid out, so it takes no bytes at 1, as a record of no fields does.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub(crate) unsafe fn record_extent(types: &Core, t: DyadPtr) -> (usize, usize) {
+    // A bracket parameter's slot is typeless and holds any dyad by its address: stand-in for #208.
+    let t = if t.is_null() { types.dyad_ } else { t };
     match type_under(types, t).filter(|&t| meta::kind_of(t).is_some()) {
         Some(t) => (meta::size_bytes_of(t) as usize, meta::align_bytes_of(t) as usize),
         None => (0, 1),
@@ -1084,7 +1086,9 @@ mod tests {
             for t in [core.void_, core.if_, core.plus] {
                 assert_eq!(extent(t), (0, 1), "a type whose fields take no bytes: {t:p}");
             }
-            assert_eq!(extent(std::ptr::null_mut()), (0, 1), "no record yet");
+            assert_eq!(extent(std::ptr::null_mut()), (8, 8), "a bracket parameter's slot");
+            let unbuilt = store.alloc_leaf(core.type_);
+            assert_eq!(extent(unbuilt), (0, 1), "a type node with no record yet");
             // A kind `place_layout` reads no place of, so only the record says how wide one is.
             let record = meta::record(&mut store, meta::CALLABLE_TAG, meta::prec::INERT);
             let t = store.alloc_head(core.type_, record);
@@ -1111,7 +1115,7 @@ mod tests {
             for (t, align) in scalars.into_iter().chain([(core.type_, 8), (core.string_, 8)]) {
                 assert_eq!(place_align(types, t), align, "{t:p}");
             }
-            assert_eq!(place_align(types, std::ptr::null_mut()), 1);
+            assert_eq!(place_align(types, std::ptr::null_mut()), 8);
             let offsets = |k: usize| {
                 let t = declare::declared_of(exprs[k]);
                 let at: Vec<usize> =

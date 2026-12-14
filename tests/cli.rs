@@ -1644,7 +1644,7 @@ fn every_type_answers_its_align_bytes_as_c_aligns_it() {
         ),
         ("print «{h.align_bytes} {o.align_bytes} {pt.align_bytes} {e.align_bytes}»".into(), "2 2 8 1\n"),
         ("print «{num.align_bytes} {u.align_bytes} {i32!.align_bytes}»".into(), "8 1 8\n"),
-        ("print «{void.align_bytes} {(==).align_bytes}»".into(), "1 1\n"),
+        ("print «{void.align_bytes} {(==).align_bytes} {(if).align_bytes}»".into(), "1 1 1\n"),
         ("print «{scope.align_bytes} {fn.align_bytes} {square_brackets.align_bytes}»".into(), "8 8 8\n"),
         ("g := fn (t := type) -> u64 ( t.align_bytes ), print «{g(o)} {g(f64)}»".into(), "2 8\n"),
         (
@@ -1664,13 +1664,12 @@ fn every_type_answers_its_align_bytes_as_c_aligns_it() {
                  print «{(array i32).align_bytes} {m.align_bytes}»";
     let (code, stdout, stderr) = run_line(mints);
     assert_eq!((code, stdout.as_str()), (Some(0), "8 8\n"), "{mints}: stderr: {stderr}");
-    for (src, message) in [
-        ("print «{(if).align_bytes}»", "this read does not fit the node's type"),
-        ("x := i32 5, x.align_bytes", "this value's type has no field `align_bytes`"),
-    ] {
-        let (code, _, stderr) = run_line(src);
-        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
-    }
+    let src = "x := i32 5, x.align_bytes";
+    let (code, _, stderr) = run_line(src);
+    assert!(
+        code != Some(0) && stderr.contains("this value's type has no field `align_bytes`"),
+        "{src}: stderr: {stderr}"
+    );
 }
 
 /// A member a tape read does not answer itself is the member of the node the tape holds when the
@@ -2188,6 +2187,7 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
             "true\n",
         ),
         (format!("{marks}, print «{{f()}}»"), "true\n"),
+        (format!("{sized}, print «{{f()}}»"), "0\n"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
@@ -2219,10 +2219,6 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
         ),
         (format!("{marked}, k := mut u64 2, print «{{x:attributes[k]}}»"), past),
         (format!("{marks}, f.compile(), print «{{f()}}»"), interpreted),
-        (
-            format!("{sized}, print «{{f()}}»"),
-            "held line:1:32: error: this read does not fit the node's type",
-        ),
         (format!("{sized}, f.compile(), print «{{f()}}»"), interpreted),
     ] {
         let (code, _, stderr) = run_line(&src);
