@@ -1112,6 +1112,26 @@ mod tests {
     }
 
     #[test]
+    fn a_place_of_a_type_with_no_value_to_hold_holds_no_node() {
+        let (_store, _trie, core, exprs) = parse_seq(
+            "q := type ( parse := static fn (tape := parsing_tape) -> void! ( \
+             tape.is_constructed[0] = true ) ),\n\
+             e := type ( )",
+        );
+        let types = &core;
+        // SAFETY: the declared identities were just parsed.
+        unsafe {
+            let q = declare::declared_of(exprs[0]);
+            assert!(meta::value_is_node(q, types.fn_type));
+            let e = declare::declared_of(exprs[1]);
+            for t in [q, e] {
+                assert_eq!(place_layout(types, t), Some((Read::Aggregate, 0)), "{t:p}");
+                assert_eq!(record_extent(types, t), (0, 1), "{t:p}");
+            }
+        }
+    }
+
+    #[test]
     fn a_place_is_aligned_as_c_aligns_it() {
         let (_store, _trie, core, exprs) = parse_seq(
             "n := type ( a := u8, b := i64, c := u8 ),\n\
