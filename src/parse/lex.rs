@@ -176,6 +176,41 @@ impl<'a> Pairs<'a> {
     }
 }
 
+/// The [`Pairs`] of a line held for the run, kept with the line from one run to the next, so a
+/// run starts from the pairs the last one walked and reads only the changes since.
+pub(crate) struct KeptPairs(Pairs<'static>);
+
+impl KeptPairs {
+    /// `pairs`, kept when they were walked over `text`, the whole of it, and no cut changed since
+    /// `began`, the stamp the run began under: a spelling declared in a scope the run opened leaves
+    /// with it unlogged, so the next run would read starts lexed while it stood.
+    ///
+    /// # Safety
+    /// `text` must live as long as the result.
+    pub(crate) unsafe fn keep(
+        pairs: Pairs<'_>,
+        text: &str,
+        began: Option<u64>,
+    ) -> Option<KeptPairs> {
+        if !std::ptr::eq(pairs.text, text.as_bytes())
+            || began.is_none()
+            || began != crate::regex_trie::cut_changes()
+        {
+            return None;
+        }
+        // SAFETY: `pairs` borrows only `text`, which the caller keeps alive as long as the result.
+        Some(KeptPairs(unsafe { std::mem::transmute::<Pairs<'_>, Pairs<'static>>(pairs) }))
+    }
+
+    /// The pairs `kept` holds when they were walked over `text`, else none walked yet.
+    pub(crate) fn pairs_for(kept: Option<KeptPairs>, text: &str) -> Pairs<'_> {
+        match kept {
+            Some(KeptPairs(pairs)) if std::ptr::eq(pairs.text, text.as_bytes()) => pairs,
+            _ => Pairs::new(text),
+        }
+    }
+}
+
 /// The index's entries for the start `at` of `text`, keyed by `width` bytes: a spelling is looked
 /// up there, and past a dot that leads it, which the lookup may read past.
 fn leads(text: &[u8], cut: usize, at: usize, width: usize) -> impl Iterator<Item = Lead<'_>> {

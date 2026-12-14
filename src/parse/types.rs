@@ -2591,8 +2591,10 @@ impl<'a> Parser<'a> {
             feed: Some(Feed { cells, next: 0, base_depth, in_run_order: true }),
             origin,
             held_line: line,
+            pairs: (*line).take_pairs(text),
             ..Context::nested(&self.cx, text, nested)
         };
+        let began = crate::regex_trie::cut_changes();
         let g = self.enter(cx);
         let built = match g.0.construct_line(vec![former, body]) {
             Ok(cell) => g.0.settle_key(cell.value(g.0.types)),
@@ -2603,6 +2605,9 @@ impl<'a> Parser<'a> {
                 &crate::report::parse_message(&e),
             )))),
         };
+        // SAFETY: the text is the held type's own string node, which lives as long as the store,
+        // as its line does.
+        (*line).keep_pairs(std::mem::replace(&mut g.0.cx.pairs, Pairs::new("")), text, began);
         drop(g);
         let ty = built?;
         self.take_bracket_builder(ty);

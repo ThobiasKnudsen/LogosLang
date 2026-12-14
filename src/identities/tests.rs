@@ -3883,9 +3883,10 @@ fn many_points_after_a_group_walk_it_once() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
-/// in each shape below, a lookup walks no more scopes at 800 levels than at 100. Each walks a
-/// constant besides, the start files' sections that declare its spelling too. How many lookups a
-/// nest takes is not counted here.
+/// in each shape below, a lookup walks on average no more scopes at 800 levels than at 100, within
+/// 1%: a program's first levels walk a little more or less per lookup than the rest, and weigh less
+/// at 800. Each walks a constant besides, the start files' sections that declare its spelling too.
+/// How many lookups a nest takes is not counted here.
 #[test]
 fn a_lookup_walks_a_bounded_number_of_scopes() {
     fn each(n: usize, one: impl Fn(usize) -> String) -> Vec<String> {
@@ -3933,7 +3934,7 @@ fn a_lookup_walks_a_bounded_number_of_scopes() {
                 let [(_, _, small_w, small_l), (_, _, big_w, big_l)] = pair else {
                     unreachable!("each shape at 100 and at 800")
                 };
-                big_w * small_l <= small_w * big_l
+                100 * big_w * small_l <= 101 * small_w * big_l
             }),
             "(shape, n, walked, lookups): {walked:?}"
         );
@@ -4326,16 +4327,21 @@ fn run_script(src: &str) -> i64 {
 /// Runs `src` in the one pass, as the command line does, so a `type ( … )` built when its body
 /// runs reaches the parser: the value the program gives.
 fn run_in_pass(src: &str) -> i64 {
+    run_in_pass_result(src).unwrap()
+}
+
+/// [`run_in_pass`], or the error that stopped the program.
+fn run_in_pass_result(src: &str) -> Result<i64, ParseError> {
     let (mut store, mut trie, core) = new_core();
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
     let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
-    p.read_lines(crate::parse::LinesEnd::TextEnd).unwrap();
-    let (node, bits) = p.finish().unwrap().expect("the program gives a value");
+    p.read_lines(crate::parse::LinesEnd::TextEnd)?;
+    let (node, bits) = p.finish()?.expect("the program gives a value");
     // SAFETY: `node` is the line that gave the program its value, `bits` that value.
     let value = unsafe { rational::as_number(&core, node, bits) };
-    p.end_tail().unwrap();
-    value
+    p.end_tail()?;
+    Ok(value)
 }
 
 /// Runs `f` on the work stack, as `main` runs every program: a deep recursion then meets
@@ -7301,24 +7307,22 @@ fn a_bare_arm_refused_at_its_first_word_gives_the_refusal_its_bracket_gives() {
 #[test]
 fn a_bracket_nested_in_held_ones_is_paired_once() {
     type Program = fn(usize) -> String;
-    // Each nest with the tokens one level of it adds; a level of `type` also runs
-    // identities/type.logos's parse, whose lines it pairs, so its steps are what one level more
-    // adds at a depth of 1.
-    let nests: [(&str, Option<usize>, Program); 4] = [
-        ("type", None, |n| {
+    // Each nest with the tokens one level of it adds.
+    let nests: [(&str, usize, Program); 4] = [
+        ("type", 7, |n| {
             let s = (0..n).fold("b := pub mut i32".to_owned(), |s, _| {
                 format!("k := pub static type ( {s} )")
             });
             format!("x := type ( {s} ), 1")
         }),
-        ("union", Some(11), |n| {
+        ("union", 11, |n| {
             let s = (0..n).fold("a := mut i32".to_owned(), |s, _| {
                 format!("a := mut union ( {s}, b := mut f64 )")
             });
             format!("x := type union ( {s}, b := mut f64 ), v := mut x, v.b = 1.5, 1")
         }),
-        ("plain", Some(2), |n| format!("x := {}i32 1{}, x", "( ".repeat(n), " )".repeat(n))),
-        ("fn", Some(13), |n| {
+        ("plain", 2, |n| format!("x := {}i32 1{}, x", "( ".repeat(n), " )".repeat(n))),
+        ("fn", 13, |n| {
             let s = (1..=n)
                 .rev()
                 .fold("1".to_owned(), |s, k| format!("g{k} := fn () -> i32 ( {s} ), g{k}()"));
@@ -7332,24 +7336,55 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
         let grown: Vec<(&str, usize, usize)> = nests
             .into_iter()
             .map(|(nest, tokens, program)| {
-                let paired = |n: usize| {
+                let [shallow, deep] = [50, 400].map(|n| {
                     let before = steps();
                     assert_eq!(run_in_pass(&program(n)), 1, "{nest} {n}");
                     steps() - before
-                };
-                let per_level = tokens.unwrap_or_else(|| paired(2) - paired(1));
-                let [shallow, deep] = [50, 400].map(paired);
-                (nest, per_level * (400 - 50), deep - shallow)
+                });
+                (nest, tokens * (400 - 50), deep - shallow)
             })
             .collect();
         assert!(
-            grown.iter().all(|&(_, bound, steps)| steps <= bound),
-            "(nest, steps a level adds × 350, steps added): {grown:?}"
+            grown.iter().all(|&(_, tokens, steps)| steps <= tokens),
+            "(nest, tokens added, steps added): {grown:?}"
         );
         let fns = nests[3].2(400);
         let compiled = format!("{}, g0.compile(), g0()", fns.trim_end_matches(", g0()"));
         assert_eq!(run_in_pass(&compiled), 1);
     });
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// held line starts a run from the pairs its last run walked, and reads with them what a run that
+/// walks it first reads: after a spelling declared between the two that crosses its bracket, when
+/// reached from scopes that declare such a spelling or not, and when it declares such spellings in
+/// a bracket of its own, which leave with it.
+#[test]
+fn a_held_line_reads_with_the_pairs_it_kept_as_with_none() {
+    let f = "pick := fn (n := i32 ?) -> type ( if n > 0 (i64) else (i32) ), \
+        f := fn (n := i32 ?) -> i64 ( u := type pick(n), x := u (2 + 3), i64 x )";
+    let between = "lex «3)» := i64 40, b := f(1), b";
+    assert_eq!(
+        run_in_pass_result(&format!("{f}, a := f(1), {between}")),
+        run_in_pass_result(&format!("{f}, {between}")),
+    );
+    let spelt = "b := ( lex «3)» := i64 40, f(1) )";
+    for src in
+        [format!("{f}, a := f(1), {spelt}, a + b"), format!("{f}, {spelt}, a := f(1), a + b")]
+    {
+        assert_eq!(run_in_pass(&src), 10, "{src}");
+    }
+    let read = "pick := fn (n := i32 ?) -> type ( if n > 0 (i64) else (i32) ), \
+        lex «q)» := i64 7, lex «(r» := i64 5, \
+        f := fn (n := i32 ?) -> i64 ( u := type pick(n), x := u ( q) + (r ), i64 x ), \
+        a := f(1), b := f(1), a + b";
+    assert_eq!(run_in_pass(read), 24);
+    let own = "r := i64 1, q := i64 2, \
+        pick := fn (n := i32 ?) -> type ( if n > 0 (i64) else (i32) ), \
+        f := fn (n := i32 ?) -> i64 ( u := type pick(n), x := u ( ( \
+            g := fn () -> i64 ( (r + q) ), lex «(r» := i64 5, lex «q)» := i64 7, g() \
+        ) ), i64 x ), a := f(1), b := f(1), a + b";
+    assert_eq!(run_in_pass(own), 6);
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a

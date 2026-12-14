@@ -44,7 +44,7 @@ pub(super) struct Kept {
 /// it stood where the line was held, or null where it had none, and the types the named bodies
 /// open there were building, whose records were written after it: what its parse dispatches by. Last,
 /// why a value the line gives there is refused, where a scope a value passing out of it
-/// reaches gives none.
+/// reaches gives none. And the bracket pairs its last run walked, taken out while a run walks.
 #[derive(Default)]
 pub(crate) struct HeldLine {
     cells: ParsingTape,
@@ -57,11 +57,29 @@ pub(crate) struct HeldLine {
     as_held: Vec<(DyadPtr, DyadPtr)>,
     building: Vec<DyadPtr>,
     refused: Option<String>,
+    pairs: std::cell::Cell<Option<KeptPairs>>,
 }
 
 impl HeldLine {
     pub(crate) fn cells(&self) -> &ParsingTape {
         &self.cells
+    }
+
+    /// The pairs a run of the line walks its `text` with: those the last run walked
+    /// (›Reading a program takes time in step with its size; no walk runs once per path‹
+    /// [[R170]]). A run inside a run of the same line starts with none.
+    pub(super) fn take_pairs<'a>(&self, text: &'a str) -> Pairs<'a> {
+        KeptPairs::pairs_for(self.pairs.take(), text)
+    }
+
+    /// Keeps the pairs a run that began under the stamp `began` walked over the line's `text` for
+    /// the next run, as [`KeptPairs::keep`] allows.
+    ///
+    /// # Safety
+    /// `text` must live as long as the line.
+    pub(super) unsafe fn keep_pairs(&self, pairs: Pairs<'_>, text: &str, began: Option<u64>) {
+        // SAFETY: the caller keeps `text` alive as long as the line, which holds what is kept.
+        self.pairs.set(unsafe { KeptPairs::keep(pairs, text, began) });
     }
 
     /// Why a value the line gives is refused where it stands, as the parse words it.
@@ -134,6 +152,7 @@ impl Carry for HeldLine {
             as_held,
             building,
             refused,
+            pairs: _,
         } = self;
         cells.carry(out);
         cut.carry(out);
@@ -168,6 +187,7 @@ impl Carry for HeldLine {
             as_held,
             building,
             refused: Carry::uncarry(inp),
+            pairs: std::cell::Cell::default(),
         }
     }
 }
@@ -986,6 +1006,7 @@ impl<'a> Parser<'a> {
             as_held: self.held_view().to_vec(),
             building: self.building_here(),
             refused: self.value_refused_here(),
+            pairs: std::cell::Cell::default(),
         };
         let line = self.rt.store.keep_line(line);
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
@@ -1400,10 +1421,12 @@ impl<'a> Parser<'a> {
             run_fields: line.run_fields.clone(),
             next_block: if into.is_null() { BlockValue::Thrown } else { BlockValue::Returned },
             origin,
+            pairs: line.take_pairs(text),
             ..Context::nested(&self.cx, text, nested)
         };
         cx.held_open = into.is_null().then_some(cx.open.len());
         let (lays_out, right_side) = (line.lays_out, line.right_side);
+        let began = crate::regex_trie::cut_changes();
         let g = self.enter(cx);
         let built = g.0.parse_sequence_cell().and_then(|cell| {
             let value = cell.value(types);
@@ -1414,6 +1437,9 @@ impl<'a> Parser<'a> {
             Ok(g.0.declared_place(cell)?.map_or(value, |(place, _)| place))
         });
         let built_pos = g.0.cx.pos;
+        // SAFETY: the text is the line's own string node, which lives as long as the store, as
+        // the line does.
+        line.keep_pairs(std::mem::replace(&mut g.0.cx.pairs, Pairs::new("")), text, began);
         drop(g);
         let built = built.and_then(|line| {
             if into.is_null() {
