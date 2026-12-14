@@ -44,6 +44,9 @@
 //!                         `size_bytes` where the type is built; where a place holds the
 //!                         value's address, it stays the heap block's size while `size_bytes`
 //!                         becomes 8, the address's width
+//! place read        u8    the `PlaceRead` of the type's `PlaceEntry`, kept by `keep_entries_in`
+//! place node        u8    its `node_read` bits
+//! run read          u8    the type's `RunRead`, kept with them
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
@@ -64,7 +67,7 @@ use crate::parse::{Assoc, ExtentFn};
 use crate::store::Store;
 
 use super::mint::ChooseFn;
-use super::numtype::{NumType, ADDR_TAG, VOID_TAG};
+use super::numtype::{NumType, ADDR_TAG, COMMENT_TAG, VOID_TAG};
 use super::{string, Cx};
 use crate::dyad;
 
@@ -182,6 +185,7 @@ pub(crate) unsafe fn type_field_word(id: DyadPtr, at: usize) -> u64 {
 /// As [`type_field_word`], the record one no value of which is laid out yet.
 pub(crate) unsafe fn put_type_field_word(id: DyadPtr, at: usize, word: u64) {
     std::ptr::write_unaligned(dyad::head(id).add(at) as *mut u64, word);
+    keep_entries(id);
 }
 
 /// Where [`TYPE_FIELDS`] end, and the seed's own words begin.
@@ -217,7 +221,9 @@ const BLOCK_OFF: usize = NODE_WORDS_OFF + WORD;
 /// The [`PlaceEntry`], its read and its node bits.
 const PLACE_READ_OFF: usize = BLOCK_OFF + 8;
 const PLACE_NODE_OFF: usize = PLACE_READ_OFF + 1;
-pub(crate) const PAYLOAD_OFF: usize = PLACE_NODE_OFF + 1;
+/// The [`RunRead`] entry.
+const RUN_READ_OFF: usize = PLACE_NODE_OFF + 1;
+pub(crate) const PAYLOAD_OFF: usize = RUN_READ_OFF + 1;
 
 /// The one parse_rank axis. Higher binds tighter. A constructor at or above `OPEN`
 /// runs at discovery, one below at the segment boundary, highest first, associativity
@@ -396,6 +402,84 @@ pub(crate) unsafe fn place_entry_of(id: DyadPtr) -> PlaceEntry {
     }
 }
 
+/// What running a node of a type does, as far as the type's own record decides it, kept as the
+/// [`PlaceEntry`] is (›Slots are named for the moment they run: `parse`, `run`, `free`‹ [[R213]]).
+/// What the entry does not hold, the reader reads where it says to: the function a node's
+/// field-type set was built into, the leaf in a node's op slot, the operation a mint or an
+/// instruction names. Whether the values are nodes comes first, from the [`PlaceEntry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunRead {
+    /// No whole-value read.
+    Opaque,
+    Unit,
+    Scalar,
+    Rational,
+    Pointer,
+    Identity,
+    Address,
+    /// A record type whose run is kept as one instruction: its nodes run the instruction's
+    /// operation.
+    Instruction,
+    /// A record type with a run: a node runs the function its field-type set was built into.
+    Spec,
+    /// A record type with neither: a node is a record value.
+    Record,
+    /// A built-in operation's mint: its nodes run the operation it names.
+    Mint,
+    /// An operand type that does not mint: a node runs the leaf in its op slot.
+    OpSlot,
+    /// An operand type that names no operation.
+    NoOp,
+}
+
+/// In the order of their discriminants, which the record keeps.
+const RUN_READS: [RunRead; 13] = [
+    RunRead::Opaque,
+    RunRead::Unit,
+    RunRead::Scalar,
+    RunRead::Rational,
+    RunRead::Pointer,
+    RunRead::Identity,
+    RunRead::Address,
+    RunRead::Instruction,
+    RunRead::Spec,
+    RunRead::Record,
+    RunRead::Mint,
+    RunRead::OpSlot,
+    RunRead::NoOp,
+];
+
+/// The [`RunRead`] the bytes of `record` give.
+///
+/// # Safety
+/// As [`place_entry_in`].
+pub(crate) unsafe fn run_entry_in(record: *const u8) -> RunRead {
+    let filled = |at: usize| !std::ptr::read_unaligned(record.add(at) as *const DyadPtr).is_null();
+    match kind_in(record) {
+        k if k < VOID_TAG => RunRead::Scalar,
+        ADDR_TAG => RunRead::Pointer,
+        TYPEREC_TAG => RunRead::Identity,
+        DYAD_TAG => RunRead::Address,
+        RECORD_TAG if filled(INSTRUCTION_OFF) => RunRead::Instruction,
+        RECORD_TAG if filled(RUN_BODY_OFF) => RunRead::Spec,
+        RECORD_TAG => RunRead::Record,
+        TUPLE_TAG if filled(ORIGIN_OFF) => RunRead::Mint,
+        TUPLE_TAG | LIST_TAG if *record.add(OP_SLOT_OFF) == NO_SLOT => RunRead::NoOp,
+        TUPLE_TAG | LIST_TAG => RunRead::OpSlot,
+        FRACTION_TAG => RunRead::Rational,
+        COMMENT_TAG | VOID_TAG => RunRead::Unit,
+        _ => RunRead::Opaque,
+    }
+}
+
+/// The [`RunRead`] the record of `id` keeps.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn run_entry_of(id: DyadPtr) -> RunRead {
+    RUN_READS[*dyad::head(id).add(RUN_READ_OFF) as usize]
+}
+
 /// Keeps in `record` the entries its bytes give, after a write of what decides them.
 ///
 /// # Safety
@@ -404,6 +488,7 @@ unsafe fn keep_entries_in(record: *mut u8) {
     let place = place_entry_in(record);
     *record.add(PLACE_READ_OFF) = place.read as u8;
     *record.add(PLACE_NODE_OFF) = place.node;
+    *record.add(RUN_READ_OFF) = run_entry_in(record) as u8;
 }
 
 /// # Safety
@@ -417,6 +502,10 @@ fn alloc_record(store: &mut Store, blob: &mut [u8]) -> *mut u8 {
     debug_assert!(
         blob[KIND_OFF] != RECORD_TAG || blob.len() >= RECORD_END,
         "a record type's record carries its payload"
+    );
+    debug_assert!(
+        !matches!(blob[KIND_OFF], TUPLE_TAG | LIST_TAG) || blob.len() > OP_SLOT_OFF,
+        "an operand type's record carries its op slot"
     );
     // SAFETY: `blob` is a whole record this module laid.
     unsafe { keep_entries_in(blob.as_mut_ptr()) };
@@ -715,6 +804,7 @@ pub(crate) unsafe fn instruction_of(id: DyadPtr) -> DyadPtr {
 /// `id` must carry a `RECORD_TAG` record; `instruction` an instruction identity from the store.
 pub(crate) unsafe fn keep_instruction(id: DyadPtr, instruction: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(INSTRUCTION_OFF) as *mut DyadPtr, instruction);
+    keep_entries(id);
 }
 
 /// The record of a type with no fields that `former` mints for `arguments`: as `record_layout`
@@ -1271,6 +1361,14 @@ pub(crate) unsafe fn op_slot_of(id: DyadPtr) -> Option<usize> {
     named_slot(id, OP_SLOT_OFF)
 }
 
+/// [`op_slot_of`] where the type's [`RunRead`] is already known to be `OpSlot`.
+///
+/// # Safety
+/// `id` must carry a record whose `run_entry_of` is `RunRead::OpSlot`.
+pub(crate) unsafe fn op_slot_in(id: DyadPtr) -> usize {
+    *dyad::head(id).add(OP_SLOT_OFF) as usize
+}
+
 /// The slot named `output_type`, where the parse writes the type the node gives back.
 /// ›A mint's output type is written in its `static output_type` declaration; a type that does not
 /// mint has its parse write it into each node‹ [[R194]].
@@ -1409,6 +1507,39 @@ mod tests {
             assert_eq!(read::place_layout(&core, w), Some((read::Read::Aggregate, 8)));
             std::ptr::write_unaligned(dyad::head(w).add(RUN_BODY_OFF) as *mut DyadPtr, w);
             read::place_layout(&core, w);
+        }
+    }
+
+    /// A write of what decides a run entry that keeps no entry fails at the next run of a node of
+    /// the type, naming it.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the run entry of `type` at")]
+    fn a_write_that_keeps_no_run_entry_fails_at_the_next_run() {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie);
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let source = "w := type ( y := i64 ),\ns := mut i32 0,\ns + s";
+        let mut p = Parser::new(source, &mut store, &mut trie, &core, scopes);
+        let line = p.parse_sequence().expect("the type reads");
+        // SAFETY: a sequence node's first slot is its expression array, whose first item declares
+        // the record type `w` and whose third is a node of the record type `+` is over two `i32`;
+        // the instruction word is written as `keep_instruction` writes it, and no node is run.
+        unsafe {
+            let items = array::items(*(dyad::value(line) as *const DyadPtr));
+            let w = declare::declared_of(items[0]);
+            let node = store.alloc_head(w, std::ptr::null_mut());
+            assert_eq!(read::read_kind(&core, node), read::Read::Aggregate);
+            let plus = dyad::ty(items[2]);
+            assert!(is_record_type(plus) && !instruction_of(plus).is_null());
+            let instruction = instruction_of(plus);
+            std::ptr::write_unaligned(
+                dyad::head(w).add(INSTRUCTION_OFF) as *mut DyadPtr,
+                instruction,
+            );
+            read::read_kind(&core, node);
         }
     }
 }
