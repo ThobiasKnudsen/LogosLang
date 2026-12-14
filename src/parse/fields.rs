@@ -2730,13 +2730,7 @@ impl<'a> Parser<'a> {
             return Err(self.known_at_run());
         }
         let t = match which {
-            TypeRead::Own => match read::operator_node(types, lhs) {
-                Some(node) => return Ok(dyad::ty(node)),
-                None => {
-                    read::value_type(types, lhs)?;
-                    read::given_type(types, lhs)
-                }
-            },
+            TypeRead::Own => read::own_type(types, lhs),
             TypeRead::Gives => read::gives(types, lhs)?,
         };
         if t.is_null() {
