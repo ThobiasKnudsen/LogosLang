@@ -3583,8 +3583,9 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
 
 /// `:type` of a place is its declared type and of a call the type it returns, `void` as any other
 /// (›`:gives` finds the type a node gives when it runs, on any node; `:type` stays the node's own
-/// type‹ [[R387]]): finding it uses no value, while a use of what a `void` call gives is still
-/// refused, on both tiers.
+/// type‹ [[R387]]): finding it uses no value and runs neither the call nor its arguments (›Reading a
+/// path runs nothing‹ [[R273]]), while a use of what a `void` call gives is still refused, on both
+/// tiers.
 #[test]
 fn type_of_a_void_place_or_call_is_void_and_uses_no_value() {
     let mut cases = Vec::new();
@@ -3605,6 +3606,24 @@ fn type_of_a_void_place_or_call_is_void_and_uses_no_value() {
             for read in reads {
                 cases.push((format!("{read}, {compile}print «{{g()}}»"), "true\n".to_owned()));
             }
+        }
+    }
+    let counted =
+        "n := mut i32 0, g := fn () -> i32 ( n = n + 1, n ), f := fn (x := i32 ?) -> void ( )";
+    let counts = "h := fn () -> bool ( f(g()):type == void )";
+    cases.push((format!("{counted}, print «{{f(g()):type}} {{n}}»"), "void 0\n".to_owned()));
+    for compile in ["", "h.compile(), "] {
+        let src = format!("{counted}, {counts}, {compile}print «{{h()}} {{n}}»");
+        cases.push((src, "true 0\n".to_owned()));
+    }
+    for (ty, last) in [("void", ""), ("i32", ", i32 1")] {
+        let printing = format!("f := fn () -> {ty} ( print «ran»{last} )");
+        cases.push((format!("{printing}, print «{{f():type}}»"), format!("{ty}\n")));
+        for compile in ["", "h.compile(), "] {
+            let src = format!(
+                "{printing}, h := fn () -> bool ( f():type == {ty} ), {compile}print «{{h()}}»"
+            );
+            cases.push((src, "true\n".to_owned()));
         }
     }
     for (src, want) in &cases {
