@@ -140,7 +140,7 @@
       "name": "storage.modifier.logos"
     },
     "type": {
-      "match": "(?<![A-Za-z0-9_])(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|void|bool|string|type|dyad|scope|fn|union|direction|language|rational_number|unknown_name|binding|square_brackets|parsing_tape|hashmap|regex|file|relation|array|number|pointer|proof|hop|hops|type_mint|arithmetic|vec)(?![A-Za-z0-9_])",
+      "match": "(?<![A-Za-z0-9_])(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|void|bool|string|type|dyad|scope|fn|union|direction|language|rational_number|unknown_name|binding|square_brackets|parsing_tape|hashmap|regex|file|relation|error|array|number|pointer|proof|hop|hops|type_mint|arithmetic|vec)(?![A-Za-z0-9_])",
       "name": "support.type.logos"
     },
     "literal": {

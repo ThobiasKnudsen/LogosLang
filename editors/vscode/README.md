@@ -21,28 +21,29 @@ Linking this folder into `~/.vscode/extensions/` (VSCodium: `~/.vscode-oss/exten
 | Group | Color | What gets it |
 |---|---|---|
 | comment | gray `#7F848E` | `# …` to the line's end, and `# «…»` to its closing `»` |
-| control flow | purple `#C678DD` | `if else for while return break defer try catch abort move free import`, the brackets `( ) [ ] { }`, `,`, `«` `»`, and the `{` `}` that open code in a quote |
-| operator | yellow `#E5C07B` | every run of symbols (`= := + - * / % ^ == != < > <= >= : . .. -> ⊆ @ & !`, and any other a program writes), and `and or xor implies not is in holds` |
-| type | teal `#4EC9B0` | the seed's types, `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 void bool string type dyad scope fn union direction language rational_number unknown_name binding square_brackets parsing_tape hashmap regex file relation`, and those `identities/*.logos` declares, `array number pointer proof hop hops type_mint arithmetic vec` |
-| edge attribute | coral `#FF7B72` | `pub mut static lossy own offset` |
-| literal | green `#98C379` | numbers such as `12` and `2.5`, the text inside `«…»` with its escapes `\« \» \{ \} \\`, `true false left right ?` |
+| control flow | purple `#C678DD` | `if else for while return break defer try catch abort move free import`, `,`, and `«` `»` |
+| bracket | white `#FFFFFF` | `( ) [ ] { }`, the `{` `}` that open code in a quote included |
+| operator | red `#FF5555` | every run of symbols (`= := + - * / % ^ == != < > <= >= : . .. -> ⊆ @ & !`, and any other a program writes), and `and or xor implies not is in holds` |
+| type | deep blue `#3D7DFF` | the seed's types, `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 void bool string type dyad scope fn union direction language rational_number unknown_name binding square_brackets parsing_tape hashmap regex file relation`, and those `identities/*.logos` declares, `array number pointer proof hop hops type_mint arithmetic vec error` |
+| edge attribute | bright orange `#FF9F1C` | `pub mut static lossy own offset` |
+| literal | bright green `#50FA7B` | numbers such as `12` and `2.5`, the text inside `«…»` with its escapes `\« \» \{ \} \\`, `true false left right ?` |
 | new word | white `#FFFFFF` | the name left of `:=` (a parameter in `fn (…)` too), a bracket left of `:=`, the `(` of `( := type (`, and the name a `for` declares, the `i` of `for i in 0..n` |
-| read again | blue `#61AFEF` | every other name, a word that starts with a digit (`1e3`, `0x1f`: the seed reads them as names), a member after `.` or `:`, and `alloc of print lex macro` |
+| read again | yellow `#E5C07B` | every other name, a word that starts with a digit (`1e3`, `0x1f`: the seed reads them as names), a member after `.` or `:`, and `alloc of print lex macro` |
 
 Inside `«…»`, a `{…}` is code again and gets the same groups. A `#` comment in it ends at the `}` that closes that code, so `{…}` and `«…»` inside the comment are part of it, as the seed reads them: in `print «{1 # a {2} c}»`, all of `# a {2} c` is gray.
 
+```logos
+f := fn (a := mut i32) -> i32 ( a + 1 ),   # f, a and the brackets white, fn and i32 deep blue, mut orange
+print «{f(2).type} ok»                     # print yellow, the quote marks purple, the braces white, ok green
+```
+
 ## Brackets
 
-Bracket pair colorization is off for Logos: `colorizedBracketPairs` is empty in `language-configuration.json`, so brackets stay purple instead of taking a color per depth. The setting of install step 3 turns off the rest of it, the red the editor draws on a bracket with no partner, such as the `)` of `k := ) 4`. The box around a bracket's partner and **Go to Bracket** keep working.
+Bracket pair colorization is off for Logos: `colorizedBracketPairs` is empty in `language-configuration.json`, so brackets stay white instead of taking a color per depth. The setting of install step 3 turns off the rest of it, the red the editor draws on a bracket with no partner, such as the `)` of `k := ) 4`. The box around a bracket's partner and **Go to Bracket** keep working.
 
 The extension gives that setting as its default too. VSCodium 1.143 never passes a default that arrives late to an editor it has already made, so on some starts the file shown when the window opens keeps its red until it is closed and opened again. Step 3 makes the setting hold from the start.
 
 A bracket left of `:=` and an escape `\{` `\}` in a quote are no brackets to the editor (`unbalancedBracketScopes` in `package.json`), so they never need a partner.
-
-```logos
-f := fn (a := mut i32) -> i32 ( a + 1 ),   # f and a white, fn and i32 teal, mut coral
-print «{f(2).type} ok»                     # print blue, the quote marks and braces purple, ok green
-```
 
 ## Change a color
 

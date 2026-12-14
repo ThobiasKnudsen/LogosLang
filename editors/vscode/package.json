@@ -46,29 +46,35 @@
             "name": "Logos: control flow",
             "scope": [
               "keyword.control.logos",
-              "punctuation.bracket.logos",
               "punctuation.separator.comma.logos",
               "punctuation.definition.string.begin.logos",
-              "punctuation.definition.string.end.logos",
-              "punctuation.section.interpolation.begin.logos",
-              "punctuation.section.interpolation.end.logos"
+              "punctuation.definition.string.end.logos"
             ],
             "settings": { "foreground": "#C678DD", "fontStyle": "" }
           },
           {
+            "name": "Logos: bracket",
+            "scope": [
+              "punctuation.bracket.logos",
+              "punctuation.section.interpolation.begin.logos",
+              "punctuation.section.interpolation.end.logos"
+            ],
+            "settings": { "foreground": "#FFFFFF", "fontStyle": "" }
+          },
+          {
             "name": "Logos: operator",
             "scope": "keyword.operator.logos",
-            "settings": { "foreground": "#E5C07B", "fontStyle": "" }
+            "settings": { "foreground": "#FF5555", "fontStyle": "" }
           },
           {
             "name": "Logos: type",
             "scope": "support.type.logos",
-            "settings": { "foreground": "#4EC9B0", "fontStyle": "" }
+            "settings": { "foreground": "#3D7DFF", "fontStyle": "" }
           },
           {
             "name": "Logos: edge attribute",
             "scope": "storage.modifier.logos",
-            "settings": { "foreground": "#FF7B72", "fontStyle": "" }
+            "settings": { "foreground": "#FF9F1C", "fontStyle": "" }
           },
           {
             "name": "Logos: literal",
@@ -78,7 +84,7 @@
               "string.quoted.logos",
               "constant.character.escape.logos"
             ],
-            "settings": { "foreground": "#98C379", "fontStyle": "" }
+            "settings": { "foreground": "#50FA7B", "fontStyle": "" }
           },
           {
             "name": "Logos: new word",
@@ -88,7 +94,7 @@
           {
             "name": "Logos: read again",
             "scope": ["variable.other.logos", "variable.other.member.logos"],
-            "settings": { "foreground": "#61AFEF", "fontStyle": "" }
+            "settings": { "foreground": "#E5C07B", "fontStyle": "" }
           }
         ]
       }
