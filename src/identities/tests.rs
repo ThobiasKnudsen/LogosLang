@@ -533,10 +533,10 @@ fn every_type_keeps_its_size_bytes_where_it_is_built() {
     }
 }
 
-/// Every record starts with the four fields identities/type.logos declares first in `type`'s
-/// body, each at the byte `meta::TYPE_FIELDS` lays it at: `size_bytes` holds the size the type
-/// keeps, `origin` the type a mint is of, and a type the seed builds in Rust holds no list, where
-/// `type`, which identities/type.logos writes in place, holds both of its own
+/// Every record starts with the fields identities/type.logos declares first in `type`'s body, each
+/// at the byte `meta::TYPE_FIELDS` lays it at: `size_bytes` and `align_bytes` hold the size and the
+/// alignment the type keeps, `origin` the type a mint is of, and a type the seed builds in Rust
+/// holds no list, where `type`, which identities/type.logos writes in place, holds both of its own
 /// (›A dependency cycle among core identities is broken with native versions first‹ [[R16]]).
 #[test]
 fn every_record_starts_with_the_fields_type_logos_declares_first() {
@@ -553,7 +553,7 @@ fn every_record_starts_with_the_fields_type_logos_declares_first() {
         meta::type_field_offset(k)
     };
     // SAFETY: each node is a type node of `core` or a mint `core` made, each carrying a record
-    // that starts with the four fields.
+    // that starts with those fields.
     unsafe {
         let word = |t: DyadPtr, name: &str| {
             std::ptr::read_unaligned(dyad::head(t).add(at(name)) as *const usize)
@@ -561,6 +561,7 @@ fn every_record_starts_with_the_fields_type_logos_declares_first() {
         let mint = dyad::ty(assign);
         for t in [core.i32_, core.void_, core.rational, core.type_, core.dyad_, mint] {
             assert_eq!(word(t, "size_bytes") as u64, meta::size_bytes_of(t));
+            assert_eq!(word(t, "align_bytes") as u64, meta::align_bytes_of(t));
             assert_eq!(word(t, "origin"), meta::mint_of(t) as usize);
             let lists = (word(t, "static_fields"), word(t, "dynamic_fields"));
             if t == core.type_ {
@@ -613,13 +614,13 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
     }
 }
 
-/// A start file's `type = type ( … )` that declares the four fields every record starts with, then
+/// A start file's `type = type ( … )` that declares the fields every record starts with, then
 /// `more`.
 fn type_written_by(more: &str) -> carried::File {
     let source = format!(
         "type = type (\n    static_fields := pub vec dyad,\n    dynamic_fields := pub vec dyad,\n    \
-         size_bytes := pub u64,\n    origin := pub type,\n{more}\n    free := static fn () -> void ( \
-         .free static_fields, .free dynamic_fields )\n)"
+         size_bytes := pub u64,\n    origin := pub type,\n    align_bytes := pub u64,\n{more}\n    \
+         free := static fn () -> void ( .free static_fields, .free dynamic_fields )\n)"
     );
     carried::File { path: "start.logos", source: source.leak() }
 }
@@ -657,7 +658,7 @@ fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
     let root = p.parse_sequence().unwrap();
     let mut rt = p.into_runtime();
     // SAFETY: `root` is the sequence just parsed.
-    assert_eq!(unsafe { rt.run(root) }.unwrap(), 434);
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 535);
     assert_eq!(
         script_parse_err("type = type ( x := pub i32 ), 1"),
         ParseError::NotMutable(Box::new("type".into()))
@@ -801,8 +802,9 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_type_as_it_stood_there() {
 #[test]
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
     let swapped = "type = type (\n    dynamic_fields := pub vec dyad,\n    static_fields := pub \
-                   vec dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    free := \
-                   static fn () -> void ( .free static_fields, .free dynamic_fields )\n)";
+                   vec dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    align_bytes \
+                   := pub u64,\n    free := static fn () -> void ( .free static_fields, .free \
+                   dynamic_fields )\n)";
     let short = "type = type ( static_fields := pub vec dyad, free := static fn () -> void ( \
                  .free static_fields ) )";
     for (source, want) in [
@@ -828,14 +830,14 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
 }
 
 /// identities/type.logos, read as the start reads a file, writes `type` in place, whose two lists
-/// are `vec dyad`s, as full as their room: its four fields, and its four slots as `static` members
+/// are `vec dyad`s, as full as their room: its five fields, and its four slots as `static` members
 /// (›A type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written
 /// order; no spelling keys them‹ [[R392]]).
 #[test]
 fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
     let src = "d := type.dynamic_fields, s := i32:type.static_fields, \
                d.size * 1000 + d.capacity * 100 + s.size * 10 + s.capacity";
-    assert_eq!(after_start(&[src]), vec![Ok(4444)]);
+    assert_eq!(after_start(&[src]), vec![Ok(5544)]);
 }
 
 /// identities/type.logos, read as the start reads a file, raises from its `parse` the categories
@@ -1273,6 +1275,30 @@ fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
         source = source.replace(from, to);
     }
     carried::File { path: "identities/type.logos", source: source.leak() }
+}
+
+/// type.logos's parse writes the `align_bytes` of each type it lays out, the widest of its fields',
+/// or 8 for one whose values travel as a pointer, and the write is kept only where it agrees with
+/// the seed's layout of the type: written otherwise, the type is refused (›`.size_bytes` is a
+/// `u64`, and `.align_bytes` is a field beside it‹ [[R282]], ›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]]).
+#[test]
+fn type_logos_writes_the_align_bytes_the_seed_lays_out() {
+    let record = "pt := type ( a := pub i32, b := pub i64 ), pt.align_bytes";
+    let behind = "bx := type ( x := pub i32, free := static fn () -> void ( ) ), bx.align_bytes";
+    for (program, (from, to), written) in [
+        (record, ("tape[0].align_bytes = widest", "tape[0].align_bytes = widest * 2"), 16),
+        (behind, ("tape[0].align_bytes = 8", "tape[0].align_bytes = 4"), 4),
+    ] {
+        let kept = after_start_file(type_logos_with(&[]), &[program]);
+        assert_eq!(kept, Ok(vec![Ok(8)]), "{program}");
+        let refused = format!(
+            "this type is refused: its parse writes {written} into `align_bytes`, where the seed's \
+             layout of its fields gives 8"
+        );
+        let got = after_start_file(type_logos_with(&[(from, to)]), &[program]);
+        assert_eq!(got, Ok(vec![Err(refused)]), "{program}");
+    }
 }
 
 /// type.logos's parse reads the lists of the type it stamps as its own body declares them, so the

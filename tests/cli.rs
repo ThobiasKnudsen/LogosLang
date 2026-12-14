@@ -1553,18 +1553,18 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
     );
 }
 
-/// Every type keeps the four fields identities/type.logos declares first, read through the type
+/// Every type keeps the fields identities/type.logos declares first, read through the type
 /// where `type`'s line for each lays it in the type's record: a type the seed builds holds no list
 /// and no `origin` yet, where `type`, which identities/type.logos writes in place, holds its lists,
 /// and one a parse makes with `tape[0].type = type` starts with an empty one in each (›A type keeps
 /// its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no
-/// spelling keys them‹ [[R392]]) and no `origin`. A parse writes
-/// `size_bytes` only where the number agrees with the seed's layout of the type, computed or
-/// written, and no node into the other three, which the seed would keep unchecked (›A dependency
-/// cycle among core identities is broken with native versions first‹ [[R16]], ›Plain data and
-/// hand-written types are one identity, `type`‹ [[R209]]).
+/// spelling keys them‹ [[R392]]) and no `origin`. A parse writes `size_bytes` and `align_bytes`
+/// only where the number agrees with the seed's layout of the type, computed or written, and no
+/// node into the other three, which the seed would keep unchecked (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]], ›Plain data and hand-written types
+/// are one identity, `type`‹ [[R209]]).
 #[test]
-fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_only_the_size_laid_out() {
+fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_only_the_extent_laid_out() {
     let mk = "mk := type ( associativity := static pub right, \
               parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = type, \
               WRITE tape.is_constructed[0] = true ) ), t := type mk";
@@ -1573,7 +1573,11 @@ fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_only_the
                 right, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = \
                 type, n := mut u64 5, WRITE tape.is_constructed[0] = true, tape.remove(1) ) ), \
                 t := mk ( a := pub i32, b := pub u8 ), print «{t.size_bytes}»";
-    for write in ["tape[0].size_bytes = 8,", "tape[0].size_bytes = (n + 3) / 4 * 4,"] {
+    for write in [
+        "tape[0].size_bytes = 8,",
+        "tape[0].size_bytes = (n + 3) / 4 * 4,",
+        "tape[0].align_bytes = 4,",
+    ] {
         let src = over.replace("WRITE", write);
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), "8\n"), "{src}: stderr: {stderr}");
@@ -1605,6 +1609,7 @@ fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_only_the
     for (write, refused) in [
         ("tape[0].origin = union,", "a parse does not write `origin`"),
         ("tape[0].size_bytes = 1000000000000,", "writes 1000000000000 into `size_bytes`"),
+        ("tape[0].align_bytes = 3,", "writes 3 into `align_bytes`"),
         ("tape[0].dynamic_fields = i32,", "a parse does not write `dynamic_fields`"),
         ("tape[0].nope = 1,", "has no field `nope`"),
     ] {
@@ -1680,16 +1685,30 @@ fn only_type_s_own_code_writes_a_type_s_size_bytes_and_align_bytes() {
 
 /// Every type keeps its alignment as `align_bytes`, a `u64` beside `size_bytes`, as C aligns it: a
 /// number at its width, a pointer, a type and a pair of `i64`s at 8, a record or a union at its
-/// widest field, and a type with no bytes at 1. It is read by the type's name, through a
-/// parameter and on a parse's tape, and a compiled `fn` reads it too (›`.size_bytes` is a `u64`,
-/// and `.align_bytes` is a field beside it‹ [[R282]], ›Foreign code is a declaration, and the C
-/// ABI is the common language‹ [[R186]]).
+/// widest field, a type whose body fills `free` at 8, the node's address its place holds, and a
+/// type with no bytes, its members all `static` or none, at 1. It is read by the type's name,
+/// through a parameter and on a parse's tape, and a compiled `fn` reads it too (›`.size_bytes` is
+/// a `u64`, and `.align_bytes` is a field beside it‹ [[R282]], ›Foreign code is a declaration, and
+/// the C ABI is the common language‹ [[R186]]).
 #[test]
 fn every_type_answers_its_align_bytes_as_c_aligns_it() {
     let types = "h := type ( a := pub u8, b := pub u16 ), o := type ( c := pub u8, d := pub h ), \
                  pt := type ( a := pub u8, b := pub f64 ), e := type ( ), \
-                 num := type union ( i := mut i32, f := mut f64 ), u := type union ( a := mut u8, b := mut i8 )";
+                 num := type union ( i := mut i32, f := mut f64 ), u := type union ( a := mut u8, b := mut i8 ), \
+                 t := type ( a := pub u8, e := pub void, b := pub i64 ), s := type ( n := static pub u64 4 ), \
+                 bx := type ( x := pub i32, free := static fn () -> void ( ) ), \
+                 nb := type ( free := static fn () -> void ( ) )";
     for (tail, printed) in [
+        (
+            "print «{t.size_bytes} {t.align_bytes} {o.size_bytes} {s.size_bytes} {s.align_bytes}»"
+                .to_string(),
+            "16 8 6 0 1\n",
+        ),
+        (
+            "print «{bx.size_bytes} {bx.align_bytes} {nb.size_bytes} {nb.align_bytes}»".into(),
+            "8 8 8 8\n",
+        ),
+        ("f := fn () -> u64 ( t.align_bytes ), f.compile(), f()".into(), "8\n"),
         (
             "print «{u8.align_bytes} {i16.align_bytes} {i32.align_bytes} {f32.align_bytes} \
              {i64.align_bytes} {f64.align_bytes}»"
@@ -2706,7 +2725,10 @@ fn a_parse_that_stamps_a_chosen_type_refuses_what_that_type_cannot_take() {
         (format!("{}, x := i32 4, q x", stamp("3")), "`tape[0].type = T` takes a type"),
         (format!("{}, x := i32 4, q x", stamp("i32")), "and of no other type yet"),
         (format!("{}, q 1", stamp("type, tape[0].size = 4")), "has no field `size`"),
-        (format!("{}, q 1", stamp("type, tape[0].align_bytes = 4")), "has no field `align_bytes`"),
+        (
+            format!("{}, q 1", stamp("type, tape[0].align_bytes = 4")),
+            "writes 4 into `align_bytes`, where the seed's layout of its fields gives 1",
+        ),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
