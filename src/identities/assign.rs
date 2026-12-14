@@ -152,7 +152,7 @@ fn construct_in_place(
     };
     // Every line held so far saw the `type` Rust made.
     // SAFETY: Rust laid `type`'s record as a value type's, its header alone.
-    p.keep_as_held(0, &[types.type_], |store| unsafe {
+    p.keep_as_held(&[types.type_], |store| unsafe {
         meta::record_as_it_stands(store, types.type_)
     });
     // SAFETY: `made` is the record type the type body on the right just built.
