@@ -433,12 +433,14 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
 
 /// The bytes and the alignment `t`'s record keeps for a place of it, read where [`place_layout`]
 /// gives none (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]);
-/// `None` where the record keeps no extent or 0 bytes.
+/// `None` where `t` carries no record yet, as a type's own node while its body is read, or the
+/// record keeps no extent or 0 bytes.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub(crate) unsafe fn record_extent(types: &Core, t: DyadPtr) -> Option<(usize, usize)> {
     let t = type_under(types, t)?;
+    meta::kind_of(t)?;
     let bytes = meta::size_bytes_of(t).filter(|&bytes| bytes != 0)?;
     Some((bytes as usize, meta::align_bytes_of(t)? as usize))
 }
