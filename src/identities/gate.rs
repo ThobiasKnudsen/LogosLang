@@ -1110,12 +1110,8 @@ pub(crate) fn mark(
     // SAFETY: `inner` is a reduced dyad just parsed.
     unsafe { super::waiting::lands_in(types, inner, types.dyad_) };
     // SAFETY: as above.
-    let (declares, gives_nothing) = unsafe {
-        (
-            dyad::ty(inner) == types.declare_,
-            !right.hole && super::read::output_type(types, inner) == types.void_,
-        )
-    };
+    let (declares, gives_nothing) =
+        unsafe { (dyad::ty(inner) == types.declare_, super::read::returns_nothing(types, inner)) };
     if declares {
         return Err(p.fail_at(word_at, ParseError::GateNeedsValue));
     }
