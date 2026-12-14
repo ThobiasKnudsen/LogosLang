@@ -560,8 +560,7 @@ impl<'a> Parser<'a> {
         &mut self,
         node: DyadPtr,
         name: &str,
-        index: Option<usize>,
-        bracket: bool,
+        key: Option<DyadPtr>,
     ) -> Result<Option<(DyadPtr, usize)>, ParseError> {
         use crate::identities::{array, gate, numtype::NumType, scope};
         let types = self.types;
@@ -578,28 +577,26 @@ impl<'a> Parser<'a> {
         } else {
             return Ok(None);
         };
-        self.array_read(arr, lines_of, index, bracket).map(Some)
+        self.array_read(arr, lines_of, key).map(Some)
     }
 
-    /// `arr`, an array of nodes the parse knows, read whole or at the `[index]` after it, with
-    /// the count of cells that read consumed.
+    /// `arr`, an array of nodes the parse knows, read whole or at the `[key]` after it
+    /// ([`Self::element_read`]), with the count of cells that read consumed.
     ///
     /// # Safety
-    /// `arr` must be null or an `array` node from the store; `lines_of` null or a scope.
+    /// `arr` must be null or an `array` node from the store; `lines_of` null or a scope; `key` a
+    /// reduced dyad from the store.
     unsafe fn array_read(
         &mut self,
         arr: DyadPtr,
         lines_of: Option<DyadPtr>,
-        index: Option<usize>,
-        bracket: bool,
+        key: Option<DyadPtr>,
     ) -> Result<(DyadPtr, usize), ParseError> {
         if arr.is_null() {
             return Err(ParseError::BadReflectRead);
         }
-        match index {
-            Some(k) => Ok((self.known_element(arr, k, lines_of)?, 1)),
-            // An index known only at run: every read here folds at parse.
-            None if bracket => Err(ParseError::BadReflectRead),
+        match key {
+            Some(key) => Ok((self.element_read(arr, key, lines_of)?, 1)),
             None => Ok((self.reach(arr)?, 0)),
         }
     }
@@ -619,8 +616,7 @@ impl<'a> Parser<'a> {
         left: &Cell,
         word: Word,
         (at, name): (usize, &str),
-        index: Option<usize>,
-        keyed: bool,
+        key: Option<DyadPtr>,
     ) -> Result<(DyadPtr, usize), ParseError> {
         use crate::identities::{array, gate};
         let nothing = |p: &mut Self| p.fail_at(at, ParseError::NothingFound(Box::new(name.into())));
@@ -644,7 +640,7 @@ impl<'a> Parser<'a> {
                 }
                 let arr =
                     array::build(self.rt.store, self.types.array_, gate::attributes(relation));
-                self.array_read(arr, None, index, keyed)
+                self.array_read(arr, None, key)
             }
             Word::Value => Err(self.fail_at(at, ParseError::ValueNotBuilt)),
         }
@@ -676,32 +672,49 @@ impl<'a> Parser<'a> {
         crate::identities::read::seen_through(self.rt.store, self.types, t).map_err(ParseError::Run)
     }
 
-    /// Element `k` of `arr`, an array of nodes the parse knows, however it was reached: a line of
-    /// the scope `lines_of`, reached as an item of it, else its address ([`Self::reach`]).
+    /// `arr[key]`, `arr` an array of nodes the parse knows, however it was reached (›`a[k]` is an
+    /// application, exactly as `a(k)`‹ [[R227]]): the read of its element, run where it stands,
+    /// and where the index is a literal, what that run gives, by the one rule both read by
+    /// ([`array::element`]). An element there is a line of the scope `lines_of`, reached as an
+    /// item of it, which only a literal index reads; else its address ([`Self::reach`]). An index
+    /// that is a negative or fractional literal, or no integer, is refused.
     ///
     /// # Safety
-    /// `arr` must be an `array` node from the store, and `lines_of` none or the scope it lists.
-    unsafe fn known_element(
+    /// `arr` must be an `array` node from the store, `key` a reduced dyad from the store, and
+    /// `lines_of` none or the scope `arr` lists.
+    unsafe fn element_read(
         &mut self,
         arr: DyadPtr,
-        k: usize,
+        key: DyadPtr,
         lines_of: Option<DyadPtr>,
     ) -> Result<DyadPtr, ParseError> {
-        let item =
-            *crate::identities::array::items(arr).get(k).ok_or(ParseError::BadReflectRead)?;
-        match lines_of {
-            Some(scope) => Ok(self.path_item(item, scope)),
-            None => self.reach(item),
-        }
+        use crate::identities::{array, numtype::NumType};
+        let types = self.types;
+        let index = if dyad::ty(key) == types.rational {
+            let k = self.literal_index(key).ok_or(ParseError::BadReflectRead)?;
+            if let Ok(item) = array::element(arr, k as i64, false) {
+                return match lines_of {
+                    Some(scope) => Ok(self.path_item(item, scope)),
+                    None => self.reach(item),
+                };
+            }
+            let u64_ = types.numtypes[NumType::U64 as usize];
+            crate::identities::land_rational(self.rt.store, types, key, u64_)?
+        } else if lines_of.is_none() && array::index_sign(types, key).is_some() {
+            key
+        } else {
+            return Err(ParseError::BadReflectRead);
+        };
+        let array = self.reach(arr)?;
+        array::build_element(self.rt.store, types, array, index).map_err(ParseError::Run)
     }
 
     /// `value[key]` where `value`, or the name `root`, stands for an array of nodes the parse
-    /// knows, however it was reached (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]):
-    /// the element at a literal index. `None` where `value` stands for no such array.
+    /// knows ([`Self::element_read`]). `None` where `value` stands for no such array.
     ///
     /// # Safety
     /// `value` must be a reduced dyad from the store, `root` null or a binding dyad, and `key`
-    /// null or a node from the store.
+    /// null or a reduced dyad from the store.
     unsafe fn known_array_element(
         &mut self,
         value: DyadPtr,
@@ -712,9 +725,10 @@ impl<'a> Parser<'a> {
         let Some(arr) = known.filter(|&node| dyad::ty(node) == self.types.array_) else {
             return Ok(None);
         };
-        let k = Some(key).filter(|k| !k.is_null()).and_then(|k| self.literal_index(k));
-        let k = k.ok_or(ParseError::BadReflectRead)?;
-        self.known_element(arr, k, None).map(Some)
+        if key.is_null() {
+            return Err(ParseError::BadReflectRead);
+        }
+        self.element_read(arr, key, None).map(Some)
     }
 
     /// The slot of a node's field `name` and the type the field is declared with: an operator
@@ -842,8 +856,7 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
         left: &Cell,
         member: (usize, usize),
-        index: Option<usize>,
-        keyed: bool,
+        key: Option<DyadPtr>,
         call: Option<Vec<DyadPtr>>,
     ) -> Result<Option<(DyadPtr, usize)>, ParseError> {
         let (nstart, nlen) = member;
@@ -864,7 +877,7 @@ impl<'a> Parser<'a> {
             self.cx.member_type_value = applied.type_value;
             return Ok(Some((applied.value(self.types), 1)));
         }
-        if let Some(read) = self.reached_member(node, name, index, keyed)? {
+        if let Some(read) = self.reached_member(node, name, key)? {
             return Ok(Some(read));
         }
         self.node_member(tape, node, left, name, call)
@@ -1174,7 +1187,7 @@ impl<'a> Parser<'a> {
             let source = self.cx.source;
             let name = &source[nstart..nstart + nlen];
             if let Some(word) = word {
-                return self.find(lhs, reached, &left, word, (nstart, name), index, key.is_some());
+                return self.find(lhs, reached, &left, word, (nstart, name), key);
             }
             if stamps && crate::identities::tape::is_cell_read(self.types, lhs) {
                 let types = self.types;
@@ -1270,16 +1283,8 @@ impl<'a> Parser<'a> {
                         return Ok((place, 0));
                     }
                 }
-                let keyed = key.is_some();
-                let read = self.known_member(
-                    tape,
-                    lhs,
-                    &left,
-                    (nstart, nlen),
-                    index,
-                    keyed,
-                    call.clone(),
-                )?;
+                let read =
+                    self.known_member(tape, lhs, &left, (nstart, nlen), key, call.clone())?;
                 if let Some(read) = read {
                     return Ok(read);
                 }
@@ -1311,16 +1316,8 @@ impl<'a> Parser<'a> {
                 }
             }
             if let Some(node) = self.known_node(lhs, self.cx.member_root) {
-                let keyed = key.is_some();
-                let read = self.known_member(
-                    tape,
-                    node,
-                    &left,
-                    (nstart, nlen),
-                    index,
-                    keyed,
-                    call.clone(),
-                )?;
+                let read =
+                    self.known_member(tape, node, &left, (nstart, nlen), key, call.clone())?;
                 if let Some(read) = read {
                     return Ok(read);
                 }
@@ -1346,7 +1343,7 @@ impl<'a> Parser<'a> {
             // A type's fields are its identity's; a value that is no type has its node's.
             match self.type_known_now(lhs) {
                 Ok(t) => {
-                    if let Some(read) = self.reached_member(t, name, index, key.is_some())? {
+                    if let Some(read) = self.reached_member(t, name, key)? {
                         return Ok(read);
                     }
                     // A relation node's other members are the type's it marks:
@@ -2404,7 +2401,18 @@ impl<'a> Parser<'a> {
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.
         let from = left.reached;
-        let lhs = if from.is_null() { lhs } else { from.node };
+        // SAFETY: `lhs` is a reduced dyad off the tape.
+        let lhs = if from.is_null()
+            && unsafe { crate::identities::array::is_element_read(self.types, lhs) }
+        {
+            // The element's address an element read gives at run answers, as a literal index's
+            // does: stand-in for #970.
+            self.read_through_value(tape, -1, lhs)?
+        } else if from.is_null() {
+            lhs
+        } else {
+            from.node
+        };
         // SAFETY: `lhs` is a dyad off the tape, or the node a path reached.
         let node = unsafe { self.binding_read_each(lhs, from, nstart, nlen, dotted)? };
         let reached = self.reached_by(node, from);
