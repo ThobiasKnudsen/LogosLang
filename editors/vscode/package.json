@@ -48,8 +48,6 @@
               "keyword.control.logos",
               "punctuation.bracket.logos",
               "punctuation.separator.comma.logos",
-              "punctuation.definition.string.begin.logos",
-              "punctuation.definition.string.end.logos",
               "punctuation.section.interpolation.begin.logos",
               "punctuation.section.interpolation.end.logos"
             ],
@@ -76,7 +74,9 @@
               "constant.numeric.logos",
               "constant.language.logos",
               "string.quoted.logos",
-              "constant.character.escape.logos"
+              "constant.character.escape.logos",
+              "punctuation.definition.string.begin.logos",
+              "punctuation.definition.string.end.logos"
             ],
             "settings": { "foreground": "#30c856", "fontStyle": "" }
           },
