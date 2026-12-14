@@ -3493,6 +3493,52 @@ fn type_reads_a_nodes_own_type_and_gives_the_type_it_gives() {
     assert!(stderr.contains("give different types"), "stderr: {stderr}");
 }
 
+/// `:type` of a place is its declared type and of a call the type it returns, `void` as any other
+/// (›`:gives` finds the type a node gives when it runs, on any node; `:type` stays the node's own
+/// type‹ [[R387]]): finding it uses no value, while a use of what a `void` call gives is still
+/// refused, on both tiers.
+#[test]
+fn type_of_a_void_place_or_call_is_void_and_uses_no_value() {
+    let mut cases = Vec::new();
+    for (ty, size) in [("void", "0"), ("u8", "1")] {
+        let field = format!("t := type ( e := pub {ty}, k := static pub type e:type )");
+        let sized = format!("t := type ( e := pub {ty}, k := static pub u64 e:type.size_bytes )");
+        let call = format!("f := fn () -> {ty} ( {} )", if ty == "void" { "" } else { "u8 1" });
+        cases.push((format!("{field}, print «{{t.k}}»"), format!("{ty}\n")));
+        cases.push((format!("{sized}, print «{{t.k}}»"), format!("{size}\n")));
+        cases.push((format!("{call}, print «{{f():type}}»"), format!("{ty}\n")));
+        for compile in ["", "g.compile(), "] {
+            let reads = [
+                format!("{field}, g := fn () -> bool ( t.k == {ty} )"),
+                format!("{sized}, g := fn () -> bool ( t.k == {size} )"),
+                format!("{call}, g := fn () -> bool ( f():type == {ty} )"),
+                format!("{call}, g := fn () -> bool ( f():type.size_bytes == {size} )"),
+            ];
+            for read in reads {
+                cases.push((format!("{read}, {compile}print «{{g()}}»"), "true\n".to_owned()));
+            }
+        }
+    }
+    for (src, want) in &cases {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(0), want.as_str()), "{src}: stderr: {stderr}");
+    }
+    let void_fn = "f := fn () -> void ( )";
+    for tail in [
+        "y := f()",
+        "print «{f()}»",
+        "h := fn () -> i32 ( y := f(), 0 ), h()",
+        "h := fn () -> i32 ( y := f(), 0 ), h.compile(), h()",
+    ] {
+        let (code, _, stderr) = run_line(&format!("{void_fn}, {tail}"));
+        assert_eq!(code, Some(1), "{tail}");
+        assert!(
+            stderr.contains("this gives nothing, and a value is needed here"),
+            "{tail}: stderr: {stderr}"
+        );
+    }
+}
+
 /// A bracket of one line reaches a parse as its scope, as a bracket of more lines does, and a
 /// scope's `output_type` is what its last line gives (›A scope's value is what it evaluates to,
 /// and `return` is an optional early exit from the enclosing function‹ [[R207]]); a reader of the
@@ -9913,11 +9959,14 @@ fn a_line_that_gives_nothing_echoes_nothing_and_no_value_reads_it() {
         assert_eq!(code, Some(0), "{tail}: stderr: {stderr}");
         assert_eq!(stdout, "", "{tail}");
     }
+    // Finding a call's type uses no value: it is the type the call returns.
+    let (code, stdout, stderr) = run_line(&format!("{void_fn}, f():type"));
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert_eq!(stdout, "void\n");
     for tail in [
         "x := f(), x",
         "print «{f()}»",
         "g := fn () -> i32 ( y := (return n), y ), g()",
-        "f():type",
         "g := fn (a := i32) -> i32 ( a ), g(f())",
         "g := fn (a := i32) -> i32 ( a ), g(x := i32 5)",
         "h := fn () -> i32 ( return f() ), h()",
