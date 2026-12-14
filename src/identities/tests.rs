@@ -4811,6 +4811,38 @@ fn a_slot_body_reads_its_own_name_as_the_fn_it_builds() {
 }
 
 #[test]
+fn a_read_or_write_slot_is_declared_in_its_form() {
+    // ›A type may fill the slots `read` and `write`, which run when one of its fields is read or
+    // written from outside; the union fills them‹ [[R389]]
+    for (wrong, kind) in [
+        ("t := type (read := static fn (a := i32) -> void ( ))", SlotKind::Read),
+        ("t := type (read := static fn () -> void! ( ))", SlotKind::Read),
+        ("t := type (read := static fn (member := i32) -> void ( ))", SlotKind::Read),
+        ("t := type (read := static fn (member := u64, n := u64) -> void ( ))", SlotKind::Read),
+        ("t := type (read := static fn (member := u64) -> i32 ( 1 ))", SlotKind::Read),
+        ("t := type (read := pub i32)", SlotKind::Read),
+        ("t := type (write := pub fn (member := u64) -> void ( ))", SlotKind::Write),
+        ("t := type (write := static fn () -> void ( ))", SlotKind::Write),
+        ("t := type (write := static fn (member := u64) -> i32 ( 1 ))", SlotKind::Write),
+    ] {
+        assert_eq!(parse_err(wrong), ParseError::SlotForm(kind), "{wrong}");
+    }
+    assert_eq!(
+        parse_err("t := type (write := static fn (member := u64) -> void! ( ))"),
+        ParseError::WriteSlotFails
+    );
+    // A field read off another type's field holds no address its slots could run on.
+    assert_eq!(
+        parse_err(
+            "( i := type ( j := pub mut i32,\n\
+             read := static fn (member := u64) -> void ( print «r» ) ),\n\
+             w := type ( k := pub mut i, peek := static fn () -> void ( print «{k.j}» ) ) )"
+        ),
+        ParseError::SlotUnplaced(Box::new("j".into()))
+    );
+}
+
+#[test]
 fn a_parsing_tape_takes_no_pointer_of_another_type() {
     assert_eq!(parse_err("( x := u64 7, t := parsing_tape (&x) )"), ParseError::TypeMismatch);
 }

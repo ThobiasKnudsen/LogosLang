@@ -698,7 +698,8 @@ unsafe fn call_tail(types: &Core, node: DyadPtr) -> Option<CallTail> {
 }
 
 /// The node every word meets a place as: `node` itself, or for a call that ends in a
-/// dereference, that dereference. `None` when `node` is no place.
+/// dereference, that dereference, or for a field read through a `read` that gives `void!`, the
+/// field it reads, which runs no slot. `None` when `node` is no place.
 ///
 /// # Safety
 /// As `place_of`.
@@ -707,6 +708,9 @@ pub unsafe fn place_node(
     types: &Core,
     node: DyadPtr,
 ) -> Result<Option<DyadPtr>, RunError> {
+    if let Some(field) = super::slots::failing_field(types, node) {
+        return Ok(Some(field));
+    }
     match place_of(types, node) {
         None => Ok(None),
         Some(Place::Itself) => Ok(Some(node)),

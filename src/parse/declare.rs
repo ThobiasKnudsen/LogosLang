@@ -95,9 +95,29 @@ impl<'a> Parser<'a> {
             if let Some(Place::Call(_)) = place_of(self.types, node) {
                 return self.check_through_pointer(node);
             }
-            self.check_gates(&self.path_of(target))?;
+            let path = self.path_of(target);
+            let entry = usize::from(self.access_entry(node));
+            self.check_gates(&path[entry.min(path.len())..])?;
             self.check_through_pointer(node)
         }
+    }
+
+    /// Whether `node` is a field of the value the `read` or `write` slot being read runs on,
+    /// written with the entry its line starts with (›Fields start writable by the type's own
+    /// code‹ [[R126]]).
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    unsafe fn access_entry(&self, node: DyadPtr) -> bool {
+        use crate::identities::this;
+        let Some(def) = self.about_value().filter(|d| d.in_access) else {
+            return false;
+        };
+        let mut at = node;
+        while let Some((into, _)) = this::field_step(self.types, at) {
+            at = into;
+        }
+        at != node && at == def.this_param
     }
 
     /// A write into a place a path reaches from a dereference, `p@ = …` or `p@.f.g = …`, is
@@ -112,6 +132,11 @@ impl<'a> Parser<'a> {
         let types = self.types;
         let mut at = node;
         while !at.is_null() {
+            // A field reached through its type's slots lies in the place the path names.
+            if let Some(place) = crate::identities::slots::place_beneath(types, at) {
+                at = place;
+                continue;
+            }
             if dyad::ty(at) == types.deref_ {
                 let into_result = crate::identities::union::member_of_place(types, at)
                     .is_some_and(|place| self.is_result_place(place));

@@ -12653,6 +12653,7 @@ fn reading_a_member_a_union_does_not_hold_is_a_run_error() {
             ("f := fn () -> f64 ( v := mut num, v.i = 5, v.f )", "f()", ""),
             ("f := fn (v := num) -> f64 ( v.f )", "v := mut num, v.i = 7, f(v)", ""),
             ("f := fn (p := @num) -> f64 ( p@.i = 9, p@.f )", "v := mut num, v.f = 1.5, f(&v)", ""),
+            ("f := fn () -> f64 ( v := mut num, v.i = 5, p := &v.f, p@ )", "f()", ""),
             ("f := fn () -> num ( v := mut num, v.i = 5, v )", "f().f", ""),
             (
                 "f := fn () -> f64 ( b := bag(4), defer print «bye», v := mut num, v.i = 5, v.f )",
@@ -12737,6 +12738,7 @@ fn a_union_s_members_are_read_from_outside_and_its_empty_place_is_unwritten() {
         ),
         (format!("{NUM}, v := num, v.i = 5"), not_mut("v")),
         (format!("{NUM}, v := mut num, v.i"), unwritten("v.i")),
+        (format!("{NUM}, v := mut num, p := &v.i, 0"), unwritten("v.i")),
         (format!("{NUM}, v := mut num, w := v, 0"), unwritten("v")),
         (format!("{NUM}, v := mut num, if true ( v.i = 5 ), v.i"), unwritten("v.i")),
         (format!("{NUM}, v := mut num, v.k = 1"), "unknown name `k`".to_string()),
@@ -28529,4 +28531,225 @@ fn a_held_result_line_that_copies_is_checked_at_the_call() {
         "1:164: error: `n` is dead here",
     )]);
     assert_runs(&[(format!("{pt}, {f}, q := f(m), print «made»"), "made\npt 1\npt 1\n")]);
+}
+
+/// Each case once at file scope and once in a compiled `fn`.
+fn assert_runs_on_both_tiers(defs: &str, cases: &[(&str, &str)]) {
+    let mut runs = Vec::new();
+    for &(body, want) in cases {
+        runs.push((format!("{defs}, {body}"), want));
+        runs.push((format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()"), want));
+    }
+    assert_runs(&runs);
+}
+
+/// ›A type may fill the slots `read` and `write`, which run when one of its fields is read or
+/// written from outside; the union fills them‹ [[R389]]
+#[test]
+fn a_field_read_or_written_from_outside_asks_its_types_read_or_write() {
+    let slots = |name: &str| {
+        format!(
+            "read := static fn (member := u64) -> void ( print «{name}read» ), \
+             write := static fn (member := u64) -> void ( print «{name}write» )"
+        )
+    };
+    let v = format!(
+        "v := type ( n := pub mut i32, {}, bump := pub static fn () -> void ( n = n + 1 ) ), \
+         g := fn () -> i32 ( print «rhs», 3 )",
+        slots("")
+    );
+    assert_runs_on_both_tiers(
+        &v,
+        &[
+            ("x := mut v ?, x.n = g(), print «{x.n}»", "rhs\nwrite\nread\n3\n"),
+            (
+                "x := mut v ?, x.n = 1, x.n = x.n + 1, print «{x.n}»",
+                "write\nread\nwrite\nread\n2\n",
+            ),
+            ("x := mut v ?, x.n = 1, y := x.n, print «{y}»", "write\nread\n1\n"),
+            // Through a pointer, as through a name.
+            (
+                "x := mut v ?, x.n = 1, p := &x, print «--», p@.n = 2, print «{p@.n}»",
+                "write\n--\nwrite\nread\n2\n",
+            ),
+            // `&` is a read, and a write through the pointer it gives asks no `write`; the type's
+            // own code reads its fields bare.
+            (
+                "x := mut v ?, x.n = 1, p := &x.n, print «--», p@ = 4, print «{p@}»",
+                "write\nread\n--\n4\n",
+            ),
+            ("x := mut v ?, x.n = 1, print «--», x.bump(), print «{x.n}»", "write\n--\nread\n2\n"),
+        ],
+    );
+    // A path asks each type on the way that fills a slot, the outer one first.
+    let nested = format!(
+        "i := type ( j := pub mut i32, {} ), o := type ( k := pub mut i, {} ), \
+         w := type ( k := pub mut i )",
+        slots("i "),
+        slots("o ")
+    );
+    assert_runs_on_both_tiers(
+        &nested,
+        &[
+            ("x := mut o ?, x.k.j = 5, print «{x.k.j}»", "o write\ni write\no read\ni read\n5\n"),
+            ("y := mut w ?, y.k.j = 3, print «{y.k.j}»", "i write\ni read\n3\n"),
+        ],
+    );
+    // A field the pass reads early, before a point it needs (`tt 1`), asks `read` once, and its
+    // line reads what that run gave, never the field again (›The pass runs only as far as it
+    // must, in order, and never twice‹ [[R288]]). A line that waits for such a point keeps its
+    // function interpreted, so this runs on that tier alone.
+    let early = format!(
+        "{v}, h := fn (r := i32 ?, n := i32 ?, t := i32 ?) -> i32 ( r ), tt := mut type ?, tt = i32"
+    );
+    assert_runs(&[(
+        format!(
+            "{early}, x := mut v ?, x.n = 1, print «--», y := h(x.n, g(), tt 1), print «{{y}}»"
+        ),
+        "write\n--\nread\nrhs\n1\n",
+    )]);
+    // `move` and `free` take the field's place, as they take a field of a type that fills no slot.
+    assert_runs_on_both_tiers(
+        &v,
+        &[("x := mut v ?, x.n = 1, print «--», free x.n, print «x»", "write\n--\nx\n")],
+    );
+    assert_refused(&[(
+        format!("{v}, x := mut v ?, x.n = 1, move x.n").as_str(),
+        "error: moving out of a field or cell that owns nothing is not in the seed yet",
+    )]);
+}
+
+/// ›`{ … }` outside text is a scope kept as a value, read with `.`‹ [[R374]]: its entries are
+/// ordinary names, so entries named `read` and `write` are no slots, as one named `free` is none.
+#[test]
+fn a_scope_kept_as_a_value_fills_no_read_or_write_slot() {
+    let slots = "read := static fn (member := u64) -> void ( print «read» ), \
+                 write := static fn (member := u64) -> void ( print «write» )";
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) )";
+    let held = format!("m := mut {{ d := pub mut bag (4), {slots} }}");
+    let node = format!("m := mut {{ d := pub mut dyad (bag(4)), {slots} }}");
+    let cases = [
+        (
+            "m := { read := pub i32 1, write := pub i32 2 }, print «{m.read + m.write}»"
+                .to_string(),
+            "3\n",
+        ),
+        (format!("m := {{ a := pub i32 3, {slots} }}, print «{{m.a}}»"), "3\n"),
+        (format!("{held}, m.d = bag (5), print «x»"), "freed 4\nx\nfreed 5\n"),
+        (format!("{held}, free m.d, print «x»"), "freed 4\nx\n"),
+        (format!("{held}, w := move m.d, print «x»"), "x\nfreed 4\n"),
+        (format!("{node}, free m.d, print «gone»"), "freed 4\ngone\n"),
+        (format!("{node}, w := move m.d, print «moved»"), "moved\nfreed 4\n"),
+    ];
+    let cases: Vec<(&str, &str)> =
+        cases.iter().map(|(body, want)| (body.as_str(), *want)).collect();
+    assert_runs_on_both_tiers(bag, &cases);
+}
+
+/// ›A type may fill the slots `read` and `write`, which run when one of its fields is read or
+/// written from outside; the union fills them‹ [[R389]]: the seed runs them only on a type kept in
+/// its bytes, so a field of one that fills `free` is refused where it is reached from outside.
+#[test]
+fn a_field_of_a_type_kept_behind_a_pointer_is_refused_where_it_would_ask_read_or_write() {
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ), \
+               read := static fn (member := u64) -> void ( print «read» ), \
+               write := static fn (member := u64) -> void ( print «write» ), \
+               get := pub static fn () -> i32 ( n ) )";
+    assert_runs_on_both_tiers(bag, &[("b := bag (4), print «{b.get()}»", "4\nfreed 4\n")]);
+    let behind =
+        "error: the field `n` belongs to a type that declares `read` or `write` and keeps its \
+                  values behind a pointer, as a type that fills `free` does";
+    assert_refused(&[
+        (format!("{bag}, b := bag (4), print «{{b.n}}»").as_str(), behind),
+        (format!("{bag}, b := mut bag (4), b.n = 5").as_str(), behind),
+    ]);
+}
+
+/// ›Fields start writable by the type's own code‹ [[R126]]
+#[test]
+fn a_write_slot_writes_a_field_declared_without_mut() {
+    let v = "v := type ( tag := pub i32, n := pub mut i32, \
+             read := static fn (member := u64) -> void ( print «tag {tag}» ), \
+             write := static fn (member := u64) -> void ( tag = 7 ) )";
+    assert_runs_on_both_tiers(v, &[("x := mut v ?, x.n = 1, print «{x.n}»", "tag 7\n1\n")]);
+    assert_refused(&[
+        (
+            "v := type ( tag := pub i32, set := static fn () -> void ( tag = 7 ) )",
+            "1:65: error: `tag` is not `mut`",
+        ),
+        (format!("{v}, x := mut v ?, x.tag = 3").as_str(), "error: `tag` is not `mut`"),
+    ]);
+}
+
+/// ›A type may fill the slots `read` and `write`, which run when one of its fields is read or
+/// written from outside; the union fills them‹ [[R389]]
+#[test]
+fn a_read_or_write_slot_is_given_the_fields_place_and_a_failing_read_makes_the_read_fail() {
+    let pt = "pt := type ( a := pub mut i32, b := pub mut i32, \
+              read := static fn (member := u64) -> void ( print «read {member}» ), \
+              write := static fn (member := u64) -> void ( print «write {member}» ) )";
+    assert_runs_on_both_tiers(
+        pt,
+        &[(
+            "x := mut pt ?, x.a = 1, x.b = 2, print «{x.a} {x.b}»",
+            "write 0\nwrite 1\nread 0\nread 1\n1 2\n",
+        )],
+    );
+    let pt = "error.negative := «a negative field», pt := type ( i := pub mut i32, \
+              read := static fn (member := u64) -> void! ( \
+              if i < 0 ( error.negative «{i} is negative» ) ) )";
+    assert_runs_on_both_tiers(
+        &format!("{pt}, w := type ( i := pub mut i32 )"),
+        &[
+            (
+                "x := mut pt ?, x.i = 5, print «{x.i catch 0}», x.i = 0 - 1, print «{x.i catch 7}»",
+                "5\n7\n",
+            ),
+            // `&` asks `read` too: it gives `read`'s error, which `catch` takes, or else the
+            // field's address.
+            (
+                "c := mut w ?, c.i = 9, x := mut pt ?, x.i = 0 - 1, p := &x.i catch &c.i, p@ = 6, \
+                 x.i = 3, q := &x.i catch &c.i, q@ = 4, print «{c.i} {x.i catch 0}»",
+                "6 4\n",
+            ),
+        ],
+    );
+    let h = "h := fn (n := i32) -> i32! ( x := mut pt ?, x.i = n, y := try x.i, y + 1 )";
+    let a =
+        "a := fn (n := i32) -> i32! ( x := mut pt ?, x.i = n, p := try &x.i, p@ = p@ + 1, x.i )";
+    // A write through the pointer `&` gives asks no `write`.
+    let g = "lg := type ( i := pub mut i32, read := static fn (member := u64) -> void! ( ), \
+             write := static fn (member := u64) -> void ( print «write» ) ), \
+             g := fn () -> i32! ( x := mut lg ?, x.i = 3, p := try &x.i, print «--», p@ = 4, x.i )";
+    assert_runs(&[
+        (format!("{pt}, {h}, print «{{h(3) catch 0}} {{h(0 - 3) catch 9}}»"), "4 9\n"),
+        (format!("{pt}, {h}, h.compile(), print «{{h(3) catch 0}} {{h(0 - 3) catch 9}}»"), "4 9\n"),
+        (format!("{pt}, {a}, print «{{a(3) catch 0}} {{a(0 - 3) catch 9}}»"), "4 9\n"),
+        (format!("{pt}, {a}, a.compile(), print «{{a(3) catch 0}} {{a(0 - 3) catch 9}}»"), "4 9\n"),
+        (format!("{g}, print «{{g() catch 0}}»"), "write\n--\n4\n"),
+        (format!("{g}, g.compile(), print «{{g() catch 0}}»"), "write\n--\n4\n"),
+    ]);
+    // A path read on past such a field, by a member or a bracket, reads the field first; a path
+    // written still writes through it.
+    let o = "i := type ( j := pub mut i32, get := pub static fn () -> i32 ( j ) ), \
+             o := type ( k := pub mut i, s := pub mut string, \
+             read := static fn (member := u64) -> void! ( ) ), x := mut o ?, x.k.j = 5";
+    assert_runs(&[(format!("{o}, y := x.k catch (i ?), print «{{y.j}}»"), "5\n")]);
+    let goes_on =
+        |name: &str| format!("`{name}` reads on past a field whose type's `read` gives `void!`");
+    let (on, call, bracket) = (
+        format!("{o}, print «{{x.k.j}}»"),
+        format!("{o}, print «{{x.k.get()}}»"),
+        format!("{o}, x.s = «hi», print «{{x.s[0]}}»"),
+    );
+    assert_refused(&[
+        (on.as_str(), goes_on("j").as_str()),
+        (call.as_str(), goes_on("get").as_str()),
+        (bracket.as_str(), goes_on("s").as_str()),
+    ]);
+    assert_refused(&[(
+        "c := mut i32 4, p := type ( q := pub mut @i32, read := static fn (member := u64) -> void! ( ) ), \
+         x := mut p ?, x.q = &c, y := x.q catch &c",
+        "error: the field `q` has an end, and its type's `read` gives `void!`",
+    )]);
 }
