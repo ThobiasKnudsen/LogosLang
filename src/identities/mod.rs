@@ -247,6 +247,7 @@ pub struct Core {
     pub waiting: waiting::WaitingIds,
     pub unwritten: unwritten::UnwrittenIds,
     pub ran: ran::RanIds,
+    pub element: array::ElementIds,
     /// The identity of the cell a `[` lands, as `scope` is a `(`'s.
     pub square_brackets: DyadPtr,
     /// `array` of `dyad@`; a sequence's expression list lives behind one, never inline.
@@ -527,6 +528,7 @@ impl Core {
         let waiting = waiting::register(&mut cx, &callables);
         let unwritten = unwritten::register(&mut cx, &callables);
         let ran = ran::register(&mut cx, &callables);
+        let element = array::register_element(&mut cx, &callables);
         // Last: the `binding` type's fields are `@dyad` places, so it waits for `dyad` and `@`.
         binding::register_type(
             &mut cx,
@@ -690,6 +692,7 @@ impl Core {
             waiting,
             unwritten,
             ran,
+            element,
             square_brackets,
             callable_: callables.callable,
             convention_: callables.convention,
