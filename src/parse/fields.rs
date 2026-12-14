@@ -721,7 +721,7 @@ impl<'a> Parser<'a> {
         root: DyadPtr,
         key: DyadPtr,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        let known = self.known_node(value, root);
+        let known = crate::identities::dyad_place::known_node(self.types, value, root);
         let Some(arr) = known.filter(|&node| dyad::ty(node) == self.types.array_) else {
             return Ok(None);
         };
@@ -1099,7 +1099,7 @@ impl<'a> Parser<'a> {
         let node = unsafe {
             self.node_of_cell(cell).or_else(|| {
                 // A type behind an `@dyad` is what `&` of its name hands out: stand-in for #731.
-                self.known_node(read, cell.binding(types))
+                crate::identities::dyad_place::known_node(self.types, read, cell.binding(types))
                     .filter(|&node| !crate::identities::is_type_value(types, node))
             })
         };
@@ -1315,7 +1315,9 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            if let Some(node) = self.known_node(lhs, self.cx.member_root) {
+            if let Some(node) =
+                crate::identities::dyad_place::known_node(self.types, lhs, self.cx.member_root)
+            {
                 let read =
                     self.known_member(tape, node, &left, (nstart, nlen), key, call.clone())?;
                 if let Some(read) = read {
@@ -2486,7 +2488,8 @@ impl<'a> Parser<'a> {
         } else if !from.is_null() {
             Some(from)
         } else {
-            let known = self.known_node(lhs, std::ptr::null_mut());
+            let known =
+                crate::identities::dyad_place::known_node(self.types, lhs, std::ptr::null_mut());
             known.map(|node| Reached { node, ..Reached::NONE })
         };
         let lhs = reached.map_or(lhs, |r| r.node);
@@ -2632,45 +2635,9 @@ impl<'a> Parser<'a> {
     }
 
     /// `node` reached by path: as a value its address, so using it runs nothing;
-    /// the reads after it fold through [`Parser::known_node`].
+    /// the reads after it fold through [`crate::identities::dyad_place::known_node`].
     pub(super) fn reach(&mut self, node: DyadPtr) -> Result<DyadPtr, ParseError> {
         self.address_value(self.types.dyad_, node)
-    }
-
-    /// The node an `@dyad` value stands for when the parse knows it, every mark seen through: an
-    /// address no `=` writes, or a name `root` no `=` can move, followed through
-    /// its declaring line to the right side as written (DESIGN ›The dyad's read
-    /// surface‹: a binding gets you a dyad or a node).
-    ///
-    /// # Safety
-    /// `value` must be a dyad from the store; `root` null or a binding dyad.
-    pub(super) unsafe fn known_node(&self, value: DyadPtr, root: DyadPtr) -> Option<DyadPtr> {
-        use crate::identities::{declare, read};
-        let types = self.types;
-        if !root.is_null() {
-            if crate::identities::dyad_place::node_read_at_run(types, root) {
-                return None;
-            }
-            let start = crate::identities::binding::declaring_line(types, root)?;
-            if let Some(node) = declare::bound_node(types, start) {
-                return Some(node);
-            }
-            // The right side as written carries the marks its attribute words gave.
-            let rhs = crate::identities::gate::value_under(declare::rhs_of(start));
-            let next = if dyad::ty(rhs) == types.binding_ { rhs } else { std::ptr::null_mut() };
-            return self.known_node(types.through(rhs), next);
-        }
-        let stored = dyad::value(value);
-        if stored.is_null()
-            || types.is_storage(value)
-            || !matches!(read::read_kind(types, value), read::Read::Pointer(p) if p == types.dyad_)
-        {
-            return None;
-        }
-        let node = *(stored as *const DyadPtr);
-        // ›`.` reads the fields a value's type declares and `:type` its type, each with every mark
-        // seen through; `.:` follows the graph one stored field at a time‹ [[R279]]
-        (!node.is_null()).then(|| crate::identities::gate::value_under(node))
     }
 
     /// `:type`, found on every value (›`.` reads the fields a value's type declares and `:type`
@@ -2717,11 +2684,8 @@ impl<'a> Parser<'a> {
                 declared
             });
         }
-        if let Some(node) = reached.or_else(|| self.known_node(lhs, self.cx.member_root)) {
-            return match which {
-                TypeRead::Own => Ok(types.type_of(node)),
-                TypeRead::Gives => read::gives(types, node),
-            };
+        if let Some(t) = read::known_type(types, lhs, reached, self.cx.member_root, which) {
+            return t;
         }
         if which == TypeRead::Own && dyad::ty(lhs) == types.dyad_ {
             return self.view_member(lhs, "type");

@@ -197,7 +197,7 @@ unsafe fn flow_of(
             let body = flow_of(types, body, given)?;
             Ok(Flow { gives: body.gives, ..Flow::STATEMENT })
         }
-        None if read::output_type(types, node) == types.void_ => Ok(Flow::STATEMENT),
+        None if read::returns_nothing(types, node) => Ok(Flow::STATEMENT),
         None => {
             if let Some(given) = given {
                 given.value(slot)?;

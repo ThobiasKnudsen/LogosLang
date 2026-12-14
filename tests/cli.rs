@@ -1286,6 +1286,69 @@ fn logos_with_a_bracket_is_the_plain_group_and_type_reads_no_file() {
     );
 }
 
+/// A node the parse knows by its address, the file `file «…»` places among them, comes to a parse
+/// as itself: `tape[k]:type` and `tape[k]:gives` give what the same read gives at the top level,
+/// on either tier (›`:gives` finds the type a node gives when it runs, on any node; `:type` stays
+/// the node's own type‹ [[R387]], ›`file «path»` and `url «address»` reach a file; `import` sets
+/// its `pub` names where it stands‹ [[R375]]).
+#[test]
+fn a_parse_reads_the_type_of_a_node_known_by_its_address_as_the_top_level_does() {
+    let reader = |reads: &str| {
+        format!(
+            "ic := type ( parse_rank := static pub f64 fn.parse_rank, parse := static pub fn \
+             (tape := parsing_tape) -> void! ( print «{reads}», tape.remove(1), tape.remove(0) ) )"
+        )
+    };
+    let prints = "file «tests/fixtures/prints_pub.logos»";
+    let file = reader("{tape[1]:gives == @dyad} {tape[1]:gives == file} {tape[1]:type == file}");
+    let compiled = |body: &str| format!("f := fn () -> i32 ( {body}, 1 ), f.compile(), f()");
+    for (src, printed) in [
+        (format!("{file}, ic {prints}"), "false true true\n"),
+        (format!("{file}, a := {prints}, ic a"), "false true true\n"),
+        (format!("{file}, {}", compiled(&format!("ic {prints}"))), "false true true\n1\n"),
+        (format!("{file}, {}", compiled(&format!("a := {prints}, ic a"))), "false true true\n1\n"),
+        (format!("print «{{({prints}):gives == file}}»"), "true\n"),
+        (format!("g := fn () -> bool ( ({prints}):gives == file ), g.compile(), g()"), "true\n"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    let (logos, logos_top) = (format!("logos {prints}"), format!("(logos {prints})"));
+    for (names, read, top) in [
+        ("", "here.scope", "here.scope"),
+        ("", logos.as_str(), logos_top.as_str()),
+        ("x := mut pub i32 5, ", "x:attributes", "x:attributes"),
+        ("x := mut pub i32 5, ", "x:attributes[1]", "x:attributes[1]"),
+        ("x := mut pub i32 5, a := x:attributes, ", "a[1]", "a[1]"),
+        ("t := type offset 4 pub i32, ", "t.:start.rhs.:attributes", "t.:start.rhs.:attributes"),
+        (
+            "t := type offset 4 pub i32, ",
+            "t.:start.rhs.:attributes[1]",
+            "t.:start.rhs.:attributes[1]",
+        ),
+    ] {
+        let same = reader(&format!(
+            "{{tape[1]:type == {top}:type}} {{tape[1]:gives == {top}:gives}} {{tape[1]:gives == @dyad}}"
+        ));
+        // `logos file «…»` runs the file once per run, which prints `imp`.
+        let ran = if read.starts_with("logos") { "imp\n" } else { "" };
+        for (src, printed) in [
+            (format!("{names}{same}, ic {read}"), format!("{ran}true true false\n")),
+            (
+                format!("{names}{same}, {}", compiled(&format!("ic {read}"))),
+                format!("{ran}true true false\n1\n"),
+            ),
+        ] {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!(
+                (code, stdout.as_str()),
+                (Some(0), printed.as_str()),
+                "{src}: stderr: {stderr}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_file_address_is_text_so_any_file_name_is_reached() {
     let (hidden, dashed) = ("tests/fixtures/.hidden.logos", "tests/fixtures/my-file.logos");

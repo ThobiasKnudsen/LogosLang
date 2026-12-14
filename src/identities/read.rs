@@ -250,10 +250,21 @@ pub(crate) unsafe fn value_type(
     if stores_no_output(types, d) || (unwritten && types.storage_type(d).is_none()) {
         return super::flow::value_type(types, d);
     }
-    match output_type(types, node) {
-        t if t == types.void_ => Err(crate::parse::ParseError::StatementAsValue),
-        t => Ok(t),
+    if returns_nothing(types, node) {
+        return Err(crate::parse::ParseError::StatementAsValue);
     }
+    Ok(output_type(types, node))
+}
+
+/// Whether `node` is a line that returns nothing (›`=` sits beside `:=`, and returns nothing‹
+/// [[R277]]): it gives `void` and holds no place declared without a value, by path or not, since
+/// such a place of `void` is a node like any other (›`.size_bytes` is a `u64`, and `.align_bytes`
+/// is a field beside it‹ [[R282]]).
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn returns_nothing(types: &Core, node: DyadPtr) -> bool {
+    output_type(types, node) == types.void_ && !types.holds_nothing(node)
 }
 
 /// What `node` gives when it runs, as `:gives` finds it (›`:gives` finds the type a node gives
@@ -287,6 +298,30 @@ pub(crate) unsafe fn own_type(types: &Core, node: DyadPtr) -> DyadPtr {
         Some(node) => dyad::ty(node),
         None => given_type(types, node),
     }
+}
+
+/// `:type` or `:gives` of a node the parse knows, the one read of it at the top level, in a body
+/// and on a parse's tape alike (›`:gives` finds the type a node gives when it runs, on any node;
+/// `:type` stays the node's own type‹ [[R387]]): `reached`, a node a path reached, else the node
+/// `value`, or the name `root` it was read by, stands for
+/// ([`super::dyad_place::known_node`]); its own type, its marks still on it for [`seen_through`],
+/// or what it gives. `None` where the parse knows no node for it.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store, `reached` a node from the store, and `root`
+/// null or a binding dyad.
+pub(crate) unsafe fn known_type(
+    types: &Core,
+    value: DyadPtr,
+    reached: Option<DyadPtr>,
+    root: DyadPtr,
+    which: super::tape::TypeRead,
+) -> Option<Result<DyadPtr, crate::parse::ParseError>> {
+    let node = reached.or_else(|| super::dyad_place::known_node(types, value, root))?;
+    Some(match which {
+        super::tape::TypeRead::Own => Ok(types.type_of(node)),
+        super::tape::TypeRead::Gives => gives(types, node),
+    })
 }
 
 /// `t` as `:type` finds it, with every mark seen through: its own relation node and those under
