@@ -2103,6 +2103,7 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
             "true false false\n",
         ),
         (format!("{held}, print «{{a[1].byte}} {{t.:start.rhs.:attributes[1].byte}}»"), "4 4\n"),
+        (format!("{held}, k := u64 1, print «{{a[k] == a[1]}} {{a[k].byte}}»"), "true 4\n"),
         (format!("{t}, print «{{(t.:start.rhs.:attributes)[1].byte}}»"), "4\n"),
         (
             format!("{held}, f := fn () -> u64 ( a[1].byte ), f.compile(), print «{{f()}}»"),
@@ -2121,15 +2122,141 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
     }
-    let unfit = "does not fit the node's type";
+    let past = "error.index_out_of_range: the index is at or past the array's size";
     for (src, message) in [
-        (format!("{t}, print «{{t.:start.rhs.:attributes[5]}}»"), unfit),
-        (format!("{held}, print «{{a[2]}}»"), unfit),
-        (format!("{held}, k := u64 0, print «{{a[k]}}»"), unfit),
+        (format!("{t}, print «{{t.:start.rhs.:attributes[5]}}»"), past),
+        (format!("{held}, print «{{a[2]}}»"), past),
         (format!("{held}, print «{{a[0].byte}}»"), "no field `byte`"),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+}
+
+/// `[k]` with an index known only at run reads an array of nodes where it stands, by the bounds
+/// rule a literal index folds by (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]); a line
+/// that reads through the element waits for the run, so its function stays interpreted (›A type
+/// known only when the program runs still works; what needs it is parsed when its line runs‹
+/// [[R377]]). A scope's `.dyads[k]` gives the path's facts at parse, so a run index stays refused
+/// there (›A constructed node's scope, start and end are facts of the path it was reached by‹
+/// [[R320]]).
+#[test]
+fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
+    let t = "t := type offset 4 i32, a := t:attributes";
+    let block = "b := ( k := i32 1, k + 2 ), d := b.:start.rhs.dyads";
+    let by_k = "f := fn (k := u64) -> u64 ( t := type offset 4 i32, t:attributes[k].byte )";
+    let gives = "f := fn (k := u64) -> @dyad ( a[k] )";
+    let lines =
+        "f := fn (j := u64) -> void ( print «{d[j].:start == d[1].:start} {d[j].lhs.:name}» )";
+    let marked = "x := mut pub i32 5";
+    let marks = "f := fn () -> bool ( x := mut pub i32 5, k := mut u64 1, x:attributes[k] == \
+                 x:attributes[1] )";
+    let sized =
+        "f := fn () -> u64 ( x := mut pub i32 5, k := mut u64 1, x:attributes[k]:type.size_bytes )";
+    for (src, printed) in [
+        (
+            format!("{t}, b := mut u64 0, for k in 0..a.size ( b = a[k].byte ), print «{{b}}»"),
+            "4\n",
+        ),
+        (
+            format!(
+                "{t}, k := u64 0, print «{{a[k].byte}} {{t:attributes[k].byte}} {{a[k] == a[0]}}»"
+            ),
+            "4 4 true\n",
+        ),
+        (format!("{t}, k := i32 0, print «{{a[k].byte}}»"), "4\n"),
+        (
+            format!(
+                "{block}, j := u64 1, print «{{d[j].lhs.:name}} {{d[j] == d[1]}} {{d[j].:start}} \
+                 {{d[j].:type == d[1].:type}} {{d[j].:scope == d[1].:scope}}»"
+            ),
+            "k true 0 true true\n",
+        ),
+        (format!("{block}, j := u64 0, print «{{d[j].:type == d[1].:type}}»"), "false\n"),
+        (format!("{block}, {lines}, f(1)"), "true k\n"),
+        (format!("{by_k}, print «{{f(0)}}»"), "4\n"),
+        (format!("{t}, {gives}, print «{{f(0) == a[0]}}»"), "true\n"),
+        (format!("{t}, {gives}, f.compile(), print «{{f(0) == a[0]}}»"), "true\n"),
+        (
+            format!("{marked}, k := mut u64 1, print «{{x:attributes[k] == x:attributes[1]}}»"),
+            "true\n",
+        ),
+        (format!("{marks}, print «{{f()}}»"), "true\n"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    let past = "run error: error.index_out_of_range: the index is at or past the array's size";
+    let negative = "run error: error.index_out_of_range: the index is negative or at or past the \
+                    array's size";
+    let interpreted = "compile() failed: a line of this function is parsed only when it runs, \
+                       since a type it needs is known only then, and compiled code cannot parse: \
+                       the function stays interpreted";
+    let unfit = "this read does not fit the node's type";
+    for (src, message) in [
+        (format!("{t}, k := u64 1, print «{{a[k].byte}}»"), past),
+        (format!("{t}, k := i64 -1, print «{{a[k].byte}}»"), negative),
+        (format!("{t}, print «{{a[1].byte}}»"), past),
+        (format!("{t}, print «{{a[-1].byte}}»"), unfit),
+        (format!("{block}, print «{{d[7].:start}}»"), past),
+        (format!("{block}, j := u64 7, print «{{d[j].:start}}»"), past),
+        (format!("{block}, j := u64 1, print «{{b.:start.rhs.dyads[j].:start}}»"), unfit),
+        (format!("{block}, {lines}, f(7)"), past),
+        (format!("{block}, {lines}, f.compile(), f(1)"), interpreted),
+        (format!("{by_k}, print «{{f(1)}}»"), past),
+        (format!("{by_k}, f.compile(), print «{{f(0)}}»"), interpreted),
+        (format!("{t}, {gives}, print «{{f(1)}}»"), past),
+        (format!("{t}, {gives}, f.compile(), print «{{f(1)}}»"), past),
+        (
+            format!("{t}, f := fn (k := i64) -> @dyad ( a[k] ), f.compile(), print «{{f(-1)}}»"),
+            negative,
+        ),
+        (format!("{marked}, k := mut u64 2, print «{{x:attributes[k]}}»"), past),
+        (format!("{marks}, f.compile(), print «{{f()}}»"), interpreted),
+        (
+            format!("{sized}, print «{{f()}}»"),
+            "held line:1:32: error: this read does not fit the node's type",
+        ),
+        (format!("{sized}, f.compile(), print «{{f()}}»"), interpreted),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A loop that walks a type's attributes by an index known only at run finds the one whose type is
+/// `offset` and reads its `byte` (›A type's attributes are one relation node, its type: `x := mut
+/// i32 5`; the binding holds none‹ [[R381]]), where the same loop at the literal `0` reads `pub`
+/// and finds none. A parse's walk over `f.rhs:attributes` stops at `.byte` as its literal twin
+/// does. The run index's line is parsed when it runs (›A type known only when the program runs
+/// still works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_loop_walking_attributes_by_its_index_finds_offset_s_byte() {
+    let by_type = |i: &str| {
+        format!(
+            "t := type offset 4 pub i32, a := t:attributes, b := mut u64 0, for k in 0..a.size ( \
+             if (a[{i}]:type == offset) ( b = a[{i}].byte ) ), print «{{b}}»"
+        )
+    };
+    for (i, printed) in [("k", "4\n"), ("0", "0\n")] {
+        let src = by_type(i);
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    let in_parse = |i: &str| {
+        format!(
+            "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
+             right, parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad \
+             tape[1].dyads[0], b := mut u64 0, for j in 0..f.rhs:attributes.size ( b = \
+             f.rhs:attributes[{i}].byte ), print «{{b}}», tape.is_constructed[0] = true, \
+             tape.remove(1) ) ), x := mk ( a := offset 4 pub i32 ), print «ok»"
+        )
+    };
+    let byte = "held line:1:21: error: this value's type has no field `byte`";
+    for i in ["j", "0"] {
+        let src = in_parse(i);
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(byte), "{src}: stderr: {stderr}");
     }
 }
 
@@ -14759,7 +14886,13 @@ fn a_scope_is_read_by_path_and_reading_runs_nothing() {
           m := mut g.:start.rhs\n\
           m.dyads\n",
     );
-    assert_eq!(stderr.matches("this read does not fit the node's type").count(), 2, "{stderr}");
+    assert!(
+        stderr.contains(
+            "run error: error.index_out_of_range: the index is at or past the array's size"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("this read does not fit the node's type").count(), 1, "{stderr}");
     assert!(stderr.contains("this value's type has no field `dyads`"), "{stderr}");
 }
 
