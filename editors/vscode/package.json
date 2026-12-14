@@ -44,13 +44,8 @@
           },
           {
             "name": "Logos: control flow",
-            "scope": [
-              "keyword.control.logos",
-              "punctuation.separator.comma.logos",
-              "punctuation.definition.string.begin.logos",
-              "punctuation.definition.string.end.logos"
-            ],
-            "settings": { "foreground": "#b548d6", "fontStyle": "" }
+            "scope": ["keyword.control.logos", "punctuation.separator.comma.logos"],
+            "settings": { "foreground": "#ca99ff", "fontStyle": "" }
           },
           {
             "name": "Logos: bracket",
@@ -59,42 +54,47 @@
               "punctuation.section.interpolation.begin.logos",
               "punctuation.section.interpolation.end.logos"
             ],
-            "settings": { "foreground": "#FFFFFF", "fontStyle": "" }
+            "settings": { "foreground": "#dfcdff", "fontStyle": "" }
           },
           {
             "name": "Logos: operator",
             "scope": "keyword.operator.logos",
-            "settings": { "foreground": "#d23b3b", "fontStyle": "" }
+            "settings": { "foreground": "#d16e6e", "fontStyle": "" }
           },
           {
             "name": "Logos: type",
             "scope": "support.type.logos",
-            "settings": { "foreground": "#3D7DFF", "fontStyle": "" }
+            "settings": { "foreground": "#7189db", "fontStyle": "" }
           },
           {
             "name": "Logos: edge attribute",
             "scope": "storage.modifier.logos",
-            "settings": { "foreground": "#FF9F1C", "fontStyle": "" }
+            "settings": { "foreground": "#ff918b", "fontStyle": "" }
+          },
+          {
+            "name": "Logos: string",
+            "scope": [
+              "string.quoted.logos",
+              "constant.character.escape.logos",
+              "punctuation.definition.string.begin.logos",
+              "punctuation.definition.string.end.logos"
+            ],
+            "settings": { "foreground": "#88be52", "fontStyle": "" }
           },
           {
             "name": "Logos: literal",
-            "scope": [
-              "constant.numeric.logos",
-              "constant.language.logos",
-              "string.quoted.logos",
-              "constant.character.escape.logos"
-            ],
-            "settings": { "foreground": "#30c856", "fontStyle": "" }
+            "scope": ["constant.numeric.logos", "constant.language.logos"],
+            "settings": { "foreground": "#88d1e1", "fontStyle": "" }
           },
           {
             "name": "Logos: new word",
             "scope": "variable.other.declaration.logos",
-            "settings": { "foreground": "#FFFFFF", "fontStyle": "" }
+            "settings": { "foreground": "#f6f5e6", "fontStyle": "" }
           },
           {
             "name": "Logos: read again",
             "scope": ["variable.other.logos", "variable.other.member.logos"],
-            "settings": { "foreground": "#E5C07B", "fontStyle": "" }
+            "settings": { "foreground": "#e2e9a5", "fontStyle": "" }
           }
         ]
       }
