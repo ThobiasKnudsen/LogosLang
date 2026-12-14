@@ -24,7 +24,7 @@ Linking this folder into `~/.vscode/extensions/` (VSCodium: `~/.vscode-oss/exten
 | control flow | purple `#b862d2` | `if else for while return break defer try catch abort move free import`, `,`, and `«` `»` |
 | bracket | white `#FFFFFF` | `( ) [ ] { }`, the `{` `}` that open code in a quote included |
 | operator | red `#d35a5a` | every run of symbols (`= := + - * / % ^ == != < > <= >= : . .. -> ⊆ @ & !`, and any other a program writes), and `and or xor implies not is in holds` |
-| type | blue `#5e89dd` | the seed's types, `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 void bool string type dyad scope fn union direction language rational_number unknown_name binding square_brackets parsing_tape hashmap regex file relation`, and those `identities/*.logos` declares, `array number pointer proof hop hops type_mint arithmetic vec error` |
+| type | blue `#5686de` | the seed's types, `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 void bool string type dyad scope fn union direction language rational_number unknown_name binding square_brackets parsing_tape hashmap regex file relation`, and those `identities/*.logos` declares, `array number pointer proof hop hops type_mint arithmetic vec error` |
 | edge attribute | orange `#e59244` | `pub mut static lossy own offset` |
 | literal | green `#30c856` | numbers such as `12` and `2.5`, the text inside `«…»` with its escapes `\« \» \{ \} \\`, `true false left right ?` |
 | new word | white `#FFFFFF` | the name left of `:=` (a parameter in `fn (…)` too), a bracket left of `:=`, the `(` of `( := type (`, and the name a `for` declares, the `i` of `for i in 0..n` |

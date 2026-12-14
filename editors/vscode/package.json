@@ -69,7 +69,7 @@
           {
             "name": "Logos: type",
             "scope": "support.type.logos",
-            "settings": { "foreground": "#5e89dd", "fontStyle": "" }
+            "settings": { "foreground": "#5686de", "fontStyle": "" }
           },
           {
             "name": "Logos: edge attribute",
