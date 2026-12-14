@@ -1794,6 +1794,18 @@ impl<'a> Parser<'a> {
                 return Err(e);
             }
         };
+        if !finds
+            && !writes
+            && index.is_none()
+            && key.is_none()
+            && &source[nstart..nstart + nlen] == "free"
+        {
+            // SAFETY: `lhs` is a reduced dyad off the tape.
+            let ended = unsafe { self.teardown_member(tape, lhs, call.as_deref(), nstart) }?;
+            if let Some(ended) = ended {
+                return Ok(ended);
+            }
+        }
         self.cx.member_root = named;
         self.cx.member_path.clear();
         self.cx.member_type_value = false;
@@ -1889,6 +1901,52 @@ impl<'a> Parser<'a> {
             cell.root = path_root;
         }
         Ok(Constructed::Gave)
+    }
+
+    /// `x.free()`, the call of `x`'s teardown, ends `x`; `x.free` reads the teardown and runs
+    /// nothing: a type's declared `free` as any member, `?` where `x`'s type has no end. `None`
+    /// where the member is read as any other: on a type value, through a `{ … }` entry named
+    /// `free`, or with arguments.
+    ///
+    /// # Safety
+    /// `lhs` must be a reduced dyad off the tape, the value `tape[-1]` gives.
+    unsafe fn teardown_member(
+        &mut self,
+        tape: &mut ParsingTape,
+        lhs: DyadPtr,
+        call: Option<&[DyadPtr]>,
+        nstart: usize,
+    ) -> Result<Option<Constructed>, ParseError> {
+        use crate::identities::{drop_model, instance, meta, read};
+        let types = self.types;
+        if crate::identities::is_type_value(types, lhs) {
+            return Ok(None);
+        }
+        let ty = read::output_type(types, lhs);
+        if instance::keeps_scope(types, ty) && self.static_member_of(ty, "free")?.is_some() {
+            return Ok(None);
+        }
+        match call {
+            Some([]) => {
+                let node = drop_model::free_operand(self, tape, drop_model::FreeSpelling::Member)?;
+                tape.remove(1);
+                tape.remove(1);
+                tape.place(node);
+                Ok(Some(Constructed::Placed))
+            }
+            Some(_) => Ok(None),
+            None if meta::is_record_type(ty) && !meta::instances_free_of(ty).is_null() => Ok(None),
+            // stand-in for #602
+            None if meta::is_record_type(ty) || drop_model::is_owning_place(types, lhs) => {
+                Err(self.fail_at(nstart, ParseError::DefaultFreeRead))
+            }
+            None => {
+                tape.remove(1);
+                tape.remove(-1);
+                tape.place(types.unknown);
+                Ok(Some(Constructed::Placed))
+            }
+        }
     }
 
     /// `holds`'s constructor: whether the union value of `tape[-1]` holds the member the cell to

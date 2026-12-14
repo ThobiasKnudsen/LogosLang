@@ -145,31 +145,20 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
 
     let move_ = keyword(cx, "move", meta::prec::ENDS, &["place"], &["place"], |p, _id, tape| {
         let at = tape.at(1).map(|cell| cell.start);
-        let (place, ended) = match p.place_operand_cell(tape, true)? {
+        let (place, ended) = match p.place_operand_cell(tape, 1, true)? {
             Taken::Place(place, ended) => (place, ended),
             Taken::Value(_, at) | Taken::Hole(at) => {
                 return Err(p.fail_at(at, ParseError::MoveOfValue))
             }
         };
         let types = p.types();
-        // SAFETY: `place` is a resolved dyad from the store.
-        let ends = unsafe {
-            teardown_of_type(types, super::read::output_type(types, place)) != Teardown::Nothing
-        };
-        // A name moves whatever it holds, but a name that only borrows a value with an end, a
-        // parameter's included, holds none.
         // A field or cell moves only what it owns: stand-in for #66.
         let name = ended.as_ref().filter(|e| e.is_name());
         let block = p.own_block_field(place);
-        // SAFETY: as above, and `name` holds the binding the resolver returned for it.
-        let owner = unsafe {
-            name.is_some_and(|e| p.name_holds(e.binding))
-                || p.is_owning_read(place)
-                || is_owning_place(types, place)
-                || is_held_entry(types, place)
-                || block.is_some()
-        };
-        if !owner && ends && name.is_some() {
+        // SAFETY: `place` is a resolved dyad from the store, and `name` holds the binding the
+        // resolver returned for it.
+        let (owner, borrows) = unsafe { ownership(p, place, name, block.is_some()) };
+        if borrows {
             return Err(ParseError::MoveOfBorrow);
         }
         if !owner && name.is_none() {
@@ -196,10 +185,6 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         meta::install_place_slot(move_, "place");
     }
 
-    // A place: a name that holds its value, an owning field or an owning cell gets its
-    // teardown, and a name, field path or cell whose type fills no `free` the inert `free`. A
-    // value no name holds runs, then ends as the line's end would end it. `free = …`
-    // never reaches here: `=` constructs first and refuses the lone `free`.
     let free_ = keyword(
         cx,
         "free",
@@ -207,43 +192,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         &["place", "pointee", "op"],
         &["place"],
         |p, _id, tape| {
-            let at = tape.at(1).map(|cell| cell.start);
-            let (place, ended) = match p.place_operand_cell(tape, false)? {
-                Taken::Place(place, ended) => (place, ended),
-                Taken::Hole(at) => return Err(p.fail_at(at, ParseError::FreeOfHole)),
-                Taken::Value(value, at) => {
-                    let types = p.types();
-                    // SAFETY: `value` is a reduced dyad from the store.
-                    unsafe { super::read::value_type(types, value) }
-                        .map_err(|e| p.fail_at(at, e))?;
-                    // SAFETY: as above.
-                    if unsafe { super::flow::dropped(types, value) }.is_err() {
-                        return Err(p.fail_at(at, ParseError::FreeOfFallible));
-                    }
-                    // SAFETY: as above.
-                    let ends = unsafe { teardown_of(types, value) } != Teardown::Nothing;
-                    p.take(value);
-                    // SAFETY: as above.
-                    let node = unsafe { build_value_free(p.store(), types, value, ends) };
-                    tape.place(node);
-                    return Ok(crate::parse::Constructed::Placed);
-                }
-            };
-            let name = ended.as_ref().filter(|e| e.is_name());
-            // The `T!` a name holds that `free` alone reads is thrown away unread.
-            if let (Some(e), Some(at)) = (name, at) {
-                if p.only_read_at(e.binding, at) {
-                    return Err(p.fail_at(at, ParseError::FreeOfFallible));
-                }
-            }
-            // SAFETY: `name` holds the binding the resolver returned.
-            let holder = name.is_some_and(|e| unsafe { p.name_holds(e.binding) });
-            // SAFETY: `place` is a reduced dyad from the store.
-            let node = unsafe { build_place_free(p, place, holder) }?;
+            let node = free_operand(p, tape, FreeSpelling::Word)?;
             tape.place(node);
-            if let Some(ended) = ended {
-                p.mark_dead(ended, node);
-            }
             Ok(crate::parse::Constructed::Placed)
         },
     );
@@ -629,6 +579,96 @@ pub(crate) unsafe fn build_move(
     })
 }
 
+/// Whether ending `place` ends what it owns, and whether `name`, the name it is, only borrows a
+/// value with an end, which only that value's owner ends, a parameter's included (›Holding is
+/// decided at the binding site, parameters included‹ [[R61]]). `block`: `place` is a field the
+/// `{ … }` being built owns.
+///
+/// # Safety
+/// `place` must be a resolved dyad from the store, and `name` hold the binding the resolver
+/// returned for it.
+unsafe fn ownership(
+    p: &crate::parse::Parser,
+    place: DyadPtr,
+    name: Option<&crate::parse::Ended>,
+    block: bool,
+) -> (bool, bool) {
+    let types = p.types();
+    let ends = teardown_of_type(types, super::read::output_type(types, place)) != Teardown::Nothing;
+    let owner = name.is_some_and(|e| p.name_holds(e.binding))
+        || p.is_owning_read(place)
+        || is_owning_place(types, place)
+        || is_held_entry(types, place)
+        || block;
+    (owner, !owner && ends && name.is_some())
+}
+
+/// How the end of a value is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FreeSpelling {
+    /// `x.free()`, its operand left of `.`.
+    Member,
+    /// The prefix `free x`, kept for a type name: stand-in for #384.
+    Word,
+}
+
+/// `x.free()` and `free x`: ends the operand of `tape` and takes it off, and gives what runs its
+/// teardown. A place gets [`build_place_free`]; a value no name holds runs, then ends as the
+/// line's end would end it. `.free()` cannot end a name that only borrows a value with an end
+/// (›`free` is a slot; `x.free()` runs it and ends `x`‹ [[R221]]), nor a name in a bare arm
+/// (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]). `free = …` never
+/// reaches here: `=` constructs first and refuses the lone `free`.
+pub(crate) fn free_operand(
+    p: &mut crate::parse::Parser,
+    tape: &mut crate::parse::ParsingTape,
+    spelling: FreeSpelling,
+) -> Result<DyadPtr, ParseError> {
+    let member = spelling == FreeSpelling::Member;
+    let k = if member { -1 } else { 1 };
+    let Some(at) = tape.at(k).map(|cell| cell.start) else {
+        return Err(ParseError::MissingOperand);
+    };
+    let (place, ended) = match p.place_operand_cell(tape, k, false)? {
+        Taken::Place(place, ended) => (place, ended),
+        Taken::Hole(at) => return Err(p.fail_at(at, ParseError::FreeOfHole)),
+        Taken::Value(value, at) => {
+            let types = p.types();
+            // SAFETY: `value` is a reduced dyad from the store.
+            unsafe { super::read::value_type(types, value) }.map_err(|e| p.fail_at(at, e))?;
+            // SAFETY: as above.
+            if unsafe { super::flow::dropped(types, value) }.is_err() {
+                return Err(p.fail_at(at, ParseError::FreeOfFallible));
+            }
+            // SAFETY: as above.
+            let ends = unsafe { teardown_of(types, value) } != Teardown::Nothing;
+            p.take(value);
+            // SAFETY: as above.
+            return Ok(unsafe { build_value_free(p.store(), types, value, ends) });
+        }
+    };
+    if member && ended.is_some() && p.in_bare_branch() {
+        return Err(p.fail_at(at, ParseError::BareArmEnd));
+    }
+    let name = ended.as_ref().filter(|e| e.is_name());
+    // The `T!` a name holds that `free` alone reads is thrown away unread.
+    if name.is_some_and(|e| p.only_read_at(e.binding, at)) {
+        return Err(p.fail_at(at, ParseError::FreeOfFallible));
+    }
+    // SAFETY: `place` is a resolved dyad from the store, and `name` holds the binding the resolver
+    // returned for it.
+    if member && unsafe { ownership(p, place, name, false) }.1 {
+        return Err(p.fail_at(at, ParseError::FreeOfBorrow));
+    }
+    // SAFETY: as above.
+    let holder = name.is_some_and(|e| unsafe { p.name_holds(e.binding) });
+    // SAFETY: as above.
+    let node = unsafe { build_place_free(p, place, holder) }?;
+    if let Some(ended) = ended {
+        p.mark_dead(ended, node);
+    }
+    Ok(node)
+}
+
 /// What `free` of the place runs: a name that holds its value (`holder`) or an entry of a
 /// `{ … }` value its teardown, an owning field or a cell the teardown of what it holds, emptying
 /// a slot that holds an address, and anything else the inert `free`.
@@ -965,7 +1005,7 @@ unsafe extern "C" fn compiled_end_value(
     crate::run::interpret_step(ctx, |rt| unsafe { end_value(rt, node, this) }.map(|()| 0))
 }
 
-/// `free a` where the name `a` holds its value: `[place, null, op]`, the teardown the scope's
+/// `a.free()` where the name `a` holds its value: `[place, null, op]`, the teardown the scope's
 /// end would have run.
 fn build_held_free(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr {
     free_node(store, types, [place, std::ptr::null_mut(), types.ops.held_free_])
@@ -2090,7 +2130,7 @@ fn run_free(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// `free a` where the name holds its value: the teardown its scope's end would have run.
+/// `a.free()` where the name holds its value: the teardown its scope's end would have run.
 fn run_held_free(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a `[place, null, op]` node from `build_held_free`.
     unsafe { end_held(rt, *(dyad::value(node) as *const DyadPtr).add(TEARDOWN_PLACE)) }?;
@@ -2275,15 +2315,15 @@ mod tests {
             "d := mut dyad, d = i64 5, 1",
             "d := mut dyad, d = i64 5, d = f64 2.5, d = 7, 1",
             "d := mut dyad, d = i32, d = i64 5, d = i32, 1",
-            "d := mut dyad, d = i64 5, free d, 1",
+            "d := mut dyad, d = i64 5, d.free(), 1",
             "d := mut dyad, d = i64 5, e := d, 1",
             "d := mut dyad, d = i64 5, e := move d, 1",
             "( d := mut dyad, d = i64 5 ), 1",
             "d := mut dyad, for 0..3 ( d = i64 5 ), 1",
             "f := fn (a := dyad) -> i32 ( 1 ), f(i64 42)",
             "f := fn (a := dyad) -> dyad ( a ), x := f(i64 42), 1",
-            "f := fn (a := dyad) -> dyad ( a ), free (f(i64 42)), 1",
-            "f := fn () -> dyad ( i32 5 ), free (f()), 1",
+            "f := fn (a := dyad) -> dyad ( a ), f(i64 42).free(), 1",
+            "f := fn () -> dyad ( i32 5 ), f().free(), 1",
             "f := fn () -> i32 ( d := mut dyad, d = i64 5, d = 1/2, 1 ), f()",
         ] {
             assert_eq!(run(src), (1, 0), "{src}");
@@ -2300,7 +2340,7 @@ mod tests {
             "d := mut dyad, d = try alloc 1 of i32 5, 1",
             "d := mut dyad, d = try alloc 1 of i32 5, d = try alloc 1 of i32 6, 1",
             "d := mut dyad, d = try alloc 1 of i32 5, d = i64 7, 1",
-            "d := mut dyad, d = try alloc 1 of i32 5, free d, 1",
+            "d := mut dyad, d = try alloc 1 of i32 5, d.free(), 1",
             "d := mut dyad, d = try alloc 1 of i32 5, e := d, 1",
             "d := mut dyad, d = try alloc 1 of i32 5, e := move d, 1",
             "p := try alloc 1 of i32 5, d := mut dyad, d = p, 1",
@@ -2308,7 +2348,7 @@ mod tests {
             "f := fn (a := dyad) -> i32 ( 1 ), f(try alloc 1 of i32 5)",
             "f := fn (a := dyad) -> dyad ( a ), x := f(try alloc 1 of i32 5), 1",
             "f := fn () -> dyad! ( try alloc 1 of i32 5 ), x := try f(), 1",
-            "f := fn () -> dyad! ( try alloc 1 of i32 5 ), free (try f()), 1",
+            "f := fn () -> dyad! ( try alloc 1 of i32 5 ), (try f()).free(), 1",
             "f := fn () -> dyad! ( p := try alloc 1 of i32 5, p ), x := try f(), 1",
         ] {
             assert_eq!(run(src), (1, 0), "{src}");
@@ -2339,9 +2379,9 @@ mod tests {
                 ),
                 1,
             ),
-            (format!("p := try alloc 1 of i32 5, {f}, for 0..3 ( free (f(p)) ), p@"), 5),
+            (format!("p := try alloc 1 of i32 5, {f}, for 0..3 ( f(p).free() ), p@"), 5),
             (
-                "p := try alloc 1 of i32 5, f := fn (a := dyad) -> i32 ( a@ ), free (f(p)), p@"
+                "p := try alloc 1 of i32 5, f := fn (a := dyad) -> i32 ( a@ ), f(p).free(), p@"
                     .into(),
                 5,
             ),
@@ -2366,35 +2406,35 @@ mod tests {
         for src in [
             "d := dyad (i32 7), 1",
             "m := i32 3, d := dyad (i32 m), 1",
-            "free (dyad (i32 7)), 1",
-            "d := dyad (i32 7), free d, 1",
+            "(dyad (i32 7)).free(), 1",
+            "d := dyad (i32 7), d.free(), 1",
             "d := dyad (i32 7), e := d, 1",
             "d := mut dyad, d = dyad (i32 7), d = dyad (i64 8), 1",
             "for 0..3 ( d := dyad (i32 2) ), 1",
-            "free (dyad (i32 7) + 1), 1",
+            "(dyad (i32 7) + 1).free(), 1",
             "x := dyad (i32 7) + dyad (i32 1), 1",
             "for 0..3 ( x := dyad (i32 2) + 1 ), 1",
-            "g := fn () -> dyad ( i32 5 ), free (g() + 1), 1",
+            "g := fn () -> dyad ( i32 5 ), (g() + 1).free(), 1",
             "g := fn () -> dyad ( i32 5 ), x := g() + g(), 1",
-            "g := fn () -> dyad ( i32 5 ), x := ( free (g()), g() + 1 ), 1",
-            "g := fn () -> dyad ( i32 5 ), k := fn (a := i32, b := i32) -> i32 ( a + b ), free (k(1, g() + 1)), 1",
-            "q := fn (a := i32) -> i32 ( a ), free (q(dyad (i32 7))), 1",
+            "g := fn () -> dyad ( i32 5 ), x := ( g().free(), g() + 1 ), 1",
+            "g := fn () -> dyad ( i32 5 ), k := fn (a := i32, b := i32) -> i32 ( a + b ), k(1, g() + 1).free(), 1",
+            "q := fn (a := i32) -> i32 ( a ), q(dyad (i32 7)).free(), 1",
             "x := mut i32, x = dyad (i32 7), 1",
             "x := i32 dyad (i32 7), 1",
             "x := try i32 lossy (dyad (f64 5.5)), 1",
             "for 0..3 ( x := mut i64, x = dyad (i32 2) ), 1",
-            "g := fn () -> dyad ( i32 5 ), q := fn (a := i32) -> i32 ( a ), free (q(g())), 1",
+            "g := fn () -> dyad ( i32 5 ), q := fn (a := i32) -> i32 ( a ), q(g()).free(), 1",
             "g := fn () -> dyad ( i32 5 ), x := mut i32, x = g(), 1",
             "g := fn () -> dyad ( i32 5 ), x := i64 (g()), 1",
             "g := fn () -> dyad ( rational_number 1/2 ), x := mut rational_number, x = g(), 1",
-            "g := fn () -> dyad ( i32 5 ), f := fn () -> i32 ( g() ), for 0..3 ( free (f()) ), 1",
+            "g := fn () -> dyad ( i32 5 ), f := fn () -> i32 ( g() ), for 0..3 ( f().free() ), 1",
         ] {
             assert_eq!(run(src), (1, 0), "{src}");
         }
         for (body, call) in [
             ("f := fn (m := i32) -> i32 ( d := dyad (i32 m), 1 )", "f(i32 3)"),
             ("f := fn (m := i32) -> dyad ( dyad (i32 m) )", "a := f(i32 3), b := f(i32 4), 1"),
-            ("f := fn (m := i32) -> dyad ( dyad (i32 m) )", "free (f(i32 3)), 1"),
+            ("f := fn (m := i32) -> dyad ( dyad (i32 m) )", "f(i32 3).free(), 1"),
             ("f := fn (q := dyad) -> i32 ( 1 )", "f(dyad (i32 7))"),
             ("f := fn (m := i32) -> i32 ( dyad (i32 m) * 1 )", "f(i32 1)"),
             ("f := fn (m := i32) -> i32 ( dyad (i32 m) )", "f(i32 1)"),
@@ -2409,23 +2449,23 @@ mod tests {
                 assert_eq!(run(&src), (1, 0), "{src}");
             }
         }
-        let src = "f := fn (m := i32) -> i32 ( d := dyad (i32 m), d + 1 ), free (f(i32 3)), 1";
+        let src = "f := fn (m := i32) -> i32 ( d := dyad (i32 m), d + 1 ), f(i32 3).free(), 1";
         assert_eq!(run_hosted(src), (1, 0), "{src}");
     }
 
     #[test]
     fn a_line_parsed_when_it_runs_frees_what_it_made() {
         for src in [
-            "f := fn (a := dyad) -> i64 ( a ), free (f(i64 42)), 1",
-            "f := fn (a := dyad) -> i64 ( a * 2 ), free (f(i64 21)), 1",
-            "f := fn (a := dyad) -> i64 ( d := mut dyad, d = a, d = d * 3, d ), free (f(i64 2)), 1",
-            "g := fn () -> dyad ( i64 6 ), f := fn () -> i64 ( g() ), free (f()), 1",
+            "f := fn (a := dyad) -> i64 ( a ), f(i64 42).free(), 1",
+            "f := fn (a := dyad) -> i64 ( a * 2 ), f(i64 21).free(), 1",
+            "f := fn (a := dyad) -> i64 ( d := mut dyad, d = a, d = d * 3, d ), f(i64 2).free(), 1",
+            "g := fn () -> dyad ( i64 6 ), f := fn () -> i64 ( g() ), f().free(), 1",
             "d := mut dyad, d = i64 5, for 0..3 ( d = d + 1 ), 1",
             "f := fn (a := dyad) -> dyad ( a + 1 ), x := f(i64 1), 1",
-            "f := fn (a := dyad) -> i64 ( if a > 0 ( f(i64 (a - 1)) + 1 ) else ( 0 ) ), free (f(i64 4)), 1",
-            "d := mut dyad, d = i64 1, g := fn (a := dyad) -> i64 ( a ), free (g(d)), 1",
-            "g := fn () -> dyad ( i64 6 ), f := fn () -> i64 ( g() + 1 ), free (f()), 1",
-            "g := fn () -> dyad ( i64 6 ), f := fn () -> i64 ( 1 + g() * 2 ), for 0..3 ( free (f()) ), 1",
+            "f := fn (a := dyad) -> i64 ( if a > 0 ( f(i64 (a - 1)) + 1 ) else ( 0 ) ), f(i64 4).free(), 1",
+            "d := mut dyad, d = i64 1, g := fn (a := dyad) -> i64 ( a ), g(d).free(), 1",
+            "g := fn () -> dyad ( i64 6 ), f := fn () -> i64 ( g() + 1 ), f().free(), 1",
+            "g := fn () -> dyad ( i64 6 ), f := fn () -> i64 ( 1 + g() * 2 ), for 0..3 ( f().free() ), 1",
             "f := fn (a := dyad) -> void ( print «{a + 1}» ), f(i64 5), f(f64 2.5), 1",
             "f := fn (a := dyad) -> void ( print «{a + 1/2}» ), f(1/3), 1",
             "f := fn (a := dyad) -> void ( for 0..3 ( print «{a * 2}» ) ), f(i64 5), 1",
@@ -2505,12 +2545,12 @@ mod tests {
         // then the scope's end frees what it still holds.
         let g = "g := fn () -> i32 ( abort «stop» ),\n";
         for (tail, freed) in [
-            ("if (g() == 1) ( free a )", vec![7, 8]),
-            ("if (g() == 1) ( free a ) else ( free b )", vec![8, 7]),
-            ("if (g() == 1) ( free b ) else ( c := move a, 0 )", vec![8, 7]),
-            ("if (g() == 1) ( 0 ) else if (g() == 2) ( free a )", vec![7, 8]),
-            ("if (g() == 1) ( free a ) else ( free a )", vec![7, 8]),
-            ("if (g() == 1) ( free b, free a ) else ( c := move a, free b )", vec![8, 7]),
+            ("if (g() == 1) ( a.free() )", vec![7, 8]),
+            ("if (g() == 1) ( a.free() ) else ( b.free() )", vec![8, 7]),
+            ("if (g() == 1) ( b.free() ) else ( c := move a, 0 )", vec![8, 7]),
+            ("if (g() == 1) ( 0 ) else if (g() == 2) ( a.free() )", vec![7, 8]),
+            ("if (g() == 1) ( a.free() ) else ( a.free() )", vec![7, 8]),
+            ("if (g() == 1) ( b.free(), a.free() ) else ( c := move a, b.free() )", vec![8, 7]),
         ] {
             let (e, live) = fault(&format!(
                 "{g}a := try alloc 1 of i32 7,\nb := try alloc 1 of i32 8,\n{tail},\n1"
@@ -2527,12 +2567,12 @@ mod tests {
         // frees it; after, it is NULL and nothing frees it twice.
         let g = "g := fn () -> i32 ( abort «stop» ),\n";
         for line in [
-            "x := g() + (free a, i32 1)",
-            "x := (free a, i32 1) + g()",
+            "x := g() + (a.free(), i32 1)",
+            "x := (a.free(), i32 1) + g()",
             "x := g() + (b := move a, i32 1)",
             "x := (b := move a, i32 1) + g()",
-            "x := ( c := i32 1, y := g() + (free a, i32 1), i32 2 )",
-            "x := ( c := i32 1, y := (free a, i32 1) + g(), i32 2 )",
+            "x := ( c := i32 1, y := g() + (a.free(), i32 1), i32 2 )",
+            "x := ( c := i32 1, y := (a.free(), i32 1) + g(), i32 2 )",
         ] {
             for src in [
                 format!("{g}f := fn () -> i32! ( a := try alloc 1 of i32 7, {line}, x ),\ntry f()"),
@@ -2637,7 +2677,7 @@ mod tests {
     #[test]
     fn a_return_ends_what_the_scope_holds_at_its_line() {
         let f = "f := fn (c := i32) -> i32! ( a := try alloc 1 of i32 5, \
-                 if (c == 1) (return 1), free a, 2 ),\n";
+                 if (c == 1) (return 1), a.free(), 2 ),\n";
         assert_eq!(run(&format!("{f}(try f(1)) + (try f(0))")), (3, 0));
         assert_eq!(free_log(), vec![5, 5], "freed once on each path");
         // A name declared after the return is not held there yet.
@@ -2652,16 +2692,16 @@ mod tests {
         // Freed once on each path, by whichever end the path reaches first: the `return`, a
         // block it leaves, the `if` it leaves, or the line's own `free`.
         let (ret, other) =
-            ("(if (c == 1) (return 5), i32 2)", "(if (c == 1) (return 5) else (free a), i32 2)");
+            ("(if (c == 1) (return 5), i32 2)", "(if (c == 1) (return 5) else (a.free()), i32 2)");
         let bodies = [
-            format!("x := {ret} + (free a, i32 1)"),
-            format!("x := ( free ({ret}), i32 7 ) + (free a, i32 1)"),
-            format!("x := ( free ({ret} + (free a, i32 1)), i32 7 )"),
-            format!("x := (free a, i32 1) + {ret}"),
-            format!("x := ( free ({ret}), free a, i32 1 )"),
+            format!("x := {ret} + (a.free(), i32 1)"),
+            format!("x := ( ({ret}).free(), i32 7 ) + (a.free(), i32 1)"),
+            format!("x := ( ({ret} + (a.free(), i32 1)).free(), i32 7 )"),
+            format!("x := (a.free(), i32 1) + {ret}"),
+            format!("x := ( ({ret}).free(), a.free(), i32 1 )"),
             format!("x := {other} + 1"),
-            format!("x := (if (c > 0) ( free ({ret}), free a, i32 2 ) else (i32 3)) + 1"),
-            format!("x := if ({ret} == 2) (free a, i32 1) else (i32 3)"),
+            format!("x := (if (c > 0) ( ({ret}).free(), a.free(), i32 2 ) else (i32 3)) + 1"),
+            format!("x := if ({ret} == 2) (a.free(), i32 1) else (i32 3)"),
         ];
         for body in bodies {
             let f =
@@ -2678,7 +2718,7 @@ mod tests {
         // A name the block holds; the return's frees run where the names' lives end, before
         // the end of the block it leaves.
         let block = format!(
-            "( b := try alloc 1 of i32 8, free ({ret} + (free a, free b, i32 1)), d := try alloc 1 of i32 9, d@ )"
+            "( b := try alloc 1 of i32 8, ({ret} + (a.free(), b.free(), i32 1)).free(), d := try alloc 1 of i32 9, d@ )"
         );
         let f =
             format!("f := fn (c := i32) -> i32! ( a := try alloc 1 of i32 7, x := {block}, x ),\n");
@@ -2709,7 +2749,7 @@ mod tests {
 
     #[test]
     fn early_free_does_not_double_free() {
-        let (v, live) = run("a := try alloc 1 of i32 3,\nfree a,\n99");
+        let (v, live) = run("a := try alloc 1 of i32 3,\na.free(),\n99");
         assert_eq!(v, 99);
         assert_eq!(live, 0, "free frees once; the scope's end holds it no more");
         assert_eq!(free_log(), vec![3], "exactly one free happened");
@@ -2761,9 +2801,9 @@ mod tests {
 
     #[test]
     fn a_freed_name_takes_no_later_free() {
-        // A later `free a` is a use of a dead name, refused before anything runs.
+        // A later `a.free()` is a use of a dead name, refused before anything runs.
         assert_eq!(
-            parse_err("a := try alloc 1 of i32 4,\nfree a,\nfree a,\n1"),
+            parse_err("a := try alloc 1 of i32 4,\na.free(),\na.free(),\n1"),
             ParseError::Resolve(ResolveError::Dead("a".into()))
         );
     }
@@ -2799,7 +2839,7 @@ mod tests {
         // While the line is still parsing the entry's `end` is the `free` node itself.
         assert_eq!(
             parse_err(
-                "h := fn (x := i32, p := @i32) -> i32 ( x ),\na := try alloc 1 of i32 1,\nh(free a, a)"
+                "h := fn (x := i32, p := @i32) -> i32 ( x ),\na := try alloc 1 of i32 1,\nh(a.free(), a)"
             ),
             ParseError::Resolve(ResolveError::Dead("a".into()))
         );
@@ -2830,10 +2870,10 @@ mod tests {
         for c in [0, 1] {
             for body in [
                 "if (c == 1) ( b := move a, x := b@ )",
-                "if (c == 1) ( free a ) else ( x := 2 )",
-                "if (c == 1) ( x := 2 ) else ( free a )",
+                "if (c == 1) ( a.free() ) else ( x := 2 )",
+                "if (c == 1) ( x := 2 ) else ( a.free() )",
                 "if (c == 1) ( x := 2 ) else if (c == 3) ( x := 4 ) else ( b := move a, x := b@ )",
-                "( if (c == 1) ( free a ), x := 5 )",
+                "( if (c == 1) ( a.free() ), x := 5 )",
             ] {
                 let src = format!("a := try alloc 1 of i32 7,\nc := i32 {c},\n{body},\n1");
                 assert_eq!(run(&src), (1, 0), "c = {c}: {body}");
@@ -2847,19 +2887,19 @@ mod tests {
         // What one arm ends the arms written after it still read and end, and an arm that ends
         // the name gets nothing more for it at its end.
         for (body, values) in [
-            ("if (c == 1) ( a@ ) else ( free a, i32 0 )", [0, 7, 0]),
-            ("if (c != 1) ( free a, i32 0 ) else ( a@ )", [0, 7, 0]),
-            ("if (c == 1) ( b := move a, b@ ) else ( free a, i32 0 )", [0, 7, 0]),
+            ("if (c == 1) ( a@ ) else ( a.free(), i32 0 )", [0, 7, 0]),
+            ("if (c != 1) ( a.free(), i32 0 ) else ( a@ )", [0, 7, 0]),
+            ("if (c == 1) ( b := move a, b@ ) else ( a.free(), i32 0 )", [0, 7, 0]),
             (
-                "if (c == 1) ( free a, i32 1 ) else if (c == 2) ( a@ ) else ( b := move a, b@ )",
+                "if (c == 1) ( a.free(), i32 1 ) else if (c == 2) ( a@ ) else ( b := move a, b@ )",
                 [7, 1, 7],
             ),
             (
-                "if (c == 1) ( free a, i32 1 ) else if (a@ == 7) ( free a, i32 2 ) else ( i32 3 )",
+                "if (c == 1) ( a.free(), i32 1 ) else if (a@ == 7) ( a.free(), i32 2 ) else ( i32 3 )",
                 [2, 1, 2],
             ),
             (
-                "if (c > 0) ( if (c == 1) ( free a, i32 1 ) else ( a@ ) ) else ( free a, i32 0 )",
+                "if (c > 0) ( if (c == 1) ( a.free(), i32 1 ) else ( a@ ) ) else ( a.free(), i32 0 )",
                 [0, 1, 7],
             ),
         ] {
@@ -2877,9 +2917,9 @@ mod tests {
         assert_eq!(free_log(), vec![7], "freed once, by `b`");
         let dead = || ParseError::Resolve(ResolveError::Dead("a".into()));
         for (tail, refused) in [
-            ("if (c == 1) ( free a ) else ( free a ),\na@", dead()),
-            ("x := (if (c == 1) ( free a, i32 0 ) else ( i32 1 )) + a@", dead()),
-            ("if (c == 1) ( free a ) else if (c == 2) ( x := 2 ) else ( free a ),\na@", dead()),
+            ("if (c == 1) ( a.free() ) else ( a.free() ),\na@", dead()),
+            ("x := (if (c == 1) ( a.free(), i32 0 ) else ( i32 1 )) + a@", dead()),
+            ("if (c == 1) ( a.free() ) else if (c == 2) ( x := 2 ) else ( a.free() ),\na@", dead()),
         ] {
             let src = format!("a := try alloc 1 of i32 7,\nc := i32 1,\n{tail}");
             assert_eq!(parse_err(&src), refused, "{tail}");
@@ -2890,12 +2930,16 @@ mod tests {
     fn a_branch_the_pass_drops_ends_no_name() {
         // A bare untaken branch is parsed only to find where it ends; it never runs.
         for src in [
-            "a := try alloc 1 of i32 7,\nif true (free (1)) else move a,\na@",
-            "a := try alloc 1 of i32 7,\nif false free a,\na@",
+            "a := try alloc 1 of i32 7,\nif true ((1).free()) else move a,\na@",
+            "a := try alloc 1 of i32 7,\nif false (a.free()),\na@",
         ] {
             assert_eq!(run(src), (7, 0), "{src}");
             assert_eq!(free_log(), vec![7], "{src}: freed once, at the end");
         }
+        assert_eq!(
+            parse_err("a := try alloc 1 of i32 7,\nif false a.free(),\na@"),
+            ParseError::BareArmEnd
+        );
     }
 
     #[test]
@@ -2922,18 +2966,18 @@ mod tests {
             ParseError::MoveOfOuterName
         );
         assert_eq!(
-            parse_err("a := try alloc 1 of i32 7,\nfor i in 0..2 ( free a )"),
+            parse_err("a := try alloc 1 of i32 7,\nfor i in 0..2 ( a.free() )"),
             ParseError::MoveOfOuterName
         );
         // A `while` condition runs every pass as its body does.
         assert_eq!(
             parse_err(
-                "a := try alloc 1 of i32 7,\nc := mut i32 0,\nwhile ((free a, c) < 2) ( c = c + 1 )"
+                "a := try alloc 1 of i32 7,\nc := mut i32 0,\nwhile ((a.free(), c) < 2) ( c = c + 1 )"
             ),
             ParseError::MoveOfOuterName
         );
         // A range runs once, before the first pass.
-        assert_eq!(run("a := try alloc 1 of i32 7,\nc := mut i32 0,\nfor i in 0..(free a, i32 3) ( c = c + 1 ),\nc"), (3, 0));
+        assert_eq!(run("a := try alloc 1 of i32 7,\nc := mut i32 0,\nfor i in 0..(a.free(), i32 3) ( c = c + 1 ),\nc"), (3, 0));
         // A body with no bracket is a scope as a bracketed one is, and a bracket inside either
         // runs every pass as the body does.
         for src in [
@@ -2959,11 +3003,11 @@ mod tests {
 
     #[test]
     fn free_ends_the_name_of_a_plain_value() {
-        let (v, live) = run("n := i32 5,\nfree n,\nn := i32 6,\nn");
+        let (v, live) = run("n := i32 5,\nn.free(),\nn := i32 6,\nn");
         assert_eq!(v, 6);
         assert_eq!(live, 0);
         assert_eq!(
-            parse_err("n := i32 5,\nfree n,\nn + 1"),
+            parse_err("n := i32 5,\nn.free(),\nn + 1"),
             ParseError::Resolve(ResolveError::Dead("n".into()))
         );
     }
@@ -2973,7 +3017,7 @@ mod tests {
         // A parameter is same-level with the body; the inert free lowers to unit, so the
         // function compiles.
         let (v, live) =
-            run("f := fn (n := i32) -> i32 ( free n, n := i32 4, n ),\nf.compile(),\nf(1)");
+            run("f := fn (n := i32) -> i32 ( n.free(), n := i32 4, n ),\nf.compile(),\nf(1)");
         assert_eq!(v, 4);
         assert_eq!(live, 0);
     }
@@ -2993,21 +3037,21 @@ mod tests {
 
     #[test]
     fn a_record_behind_its_pointer_is_freed_once_and_never_leaks() {
-        let body = "a := r(1), b := a, free a, c := mut r, c.n = 2, b.n + c.n";
+        let body = "a := r(1), b := a, a.free(), c := mut r, c.n = 2, b.n + c.n";
         for (tail, want) in [
             ("a := r(1),\na.n".to_string(), 1),
-            ("a := r(1),\nb := a,\nfree a,\nb.n".into(), 1),
+            ("a := r(1),\nb := a,\na.free(),\nb.n".into(), 1),
             ("a := r(1),\nb := move a,\nb.n".into(), 1),
             ("a := mut r,\n1".into(), 1),
             ("a := mut r,\na = r(3),\na = r(4),\na.n".into(), 4),
             ("a := mut r,\na.n = 7,\na.n".into(), 7),
-            ("p := try alloc 1 of r(1),\nfree p@,\nfree p@,\n1".into(), 1),
-            ("p := try alloc 1 of mut r(1),\np@ = r(2),\nfree p@,\n1".into(), 1),
-            ("free (r(1)),\n1".into(), 1),
+            ("p := try alloc 1 of r(1),\np@.free(),\np@.free(),\n1".into(), 1),
+            ("p := try alloc 1 of mut r(1),\np@ = r(2),\np@.free(),\n1".into(), 1),
+            ("r(1).free(),\n1".into(), 1),
             ("f := fn () -> r ( r(2) ),\nx := f(),\nx.n".into(), 2),
             ("d := dyad (r(1)),\ne := d,\n1".into(), 1),
             (
-                "h := type ( b := mut r, free := static pub fn () -> void ( .free b ) ),\na := r(1),\nv := h(a),\n1"
+                "h := type ( b := mut r, free := static pub fn () -> void ( b.free() ) ),\na := r(1),\nv := h(a),\n1"
                     .into(),
                 1,
             ),
@@ -3018,7 +3062,7 @@ mod tests {
         }
         let g = "g := fn () -> i32 ( abort «stop» ),\nk := fn (q := @r) -> i32 ( q@.n ),\n";
         for body in [
-            "a := r(1), x := ( free a, g() ), x",
+            "a := r(1), x := ( a.free(), g() ), x",
             "x := k(&r(3)) + g(), x",
             "x := g() + k(&r(3)), x",
             "for i in 0..2 ( x := (if i == 1 g() else i32 0) + k(&r(i)) ), 0",
@@ -3033,7 +3077,7 @@ mod tests {
 
     /// `x`, a record with two owning fields, `p` holding 5 and `q` 6.
     const PAIR: &str = "r := type ( p := pub mut own @i32 ?, q := pub mut own @i32 ?, \
-        free := static pub fn () -> void ( .free p, .free q ), s := static fn () -> i32 ( 2 ) ),\n\
+        free := static pub fn () -> void ( p.free(), q.free() ), s := static fn () -> i32 ( 2 ) ),\n\
         x := mut r,\na := try alloc 1 of i32 5,\nx.p = move a,\nb := try alloc 1 of i32 6,\nx.q = move b,\n";
 
     #[test]
@@ -3041,8 +3085,8 @@ mod tests {
         let refused = |path: &str| ParseError::EndUnderFree(Box::new((path.into(), "x".into())));
         for (tail, want) in [
             ("c := move x.p,\nc@", refused("x.p")),
-            ("free x.p,\n1", refused("x.p")),
-            ("free x.q,\nx.p@", refused("x.q")),
+            ("x.p.free(),\n1", refused("x.p")),
+            ("x.q.free(),\nx.p@", refused("x.q")),
             ("k := i32 1,\nif (k == 1) ( c := move x.p, 1 ),\n1", refused("x.p")),
             ("for i in 0..2 ( c := move x.p )", ParseError::MoveOfOuterName),
             ("f := fn () -> i32 ( c := move x.p, c@ )", ParseError::MoveOfOuterName),
@@ -3062,27 +3106,27 @@ mod tests {
     fn a_freed_path_ends_and_its_name_is_dead_as_a_whole() {
         let dead = |n: &str| ParseError::Resolve(ResolveError::Dead(n.into()));
         for (tail, want) in [
-            ("free q.x,\nq.x", dead("q.x")),
-            ("free q.x,\nfree q.x", dead("q.x")),
-            ("free q.x,\nq", dead("q")),
-            ("free q.x,\nd := move q", dead("q")),
-            ("free q.x,\nq.s()", dead("q")),
-            ("free q.x,\nh := fn (v := r) -> i32 ( 1 ),\nh(q)", dead("q")),
-            ("g := fn () -> i32 ( q.y ),\nfree q.x,\ng()", dead("q")),
-            ("free q.x,\nq := r (1, 2)", dead("q")),
-            ("k := i32 1,\nif (k == 1) ( free q.x ),\nq.x", dead("q.x")),
-            ("for i in 0..2 ( free q.x )", ParseError::MoveOfOuterName),
-            ("f := fn () -> i32 ( free q.x, 1 )", ParseError::MoveOfOuterName),
+            ("q.x.free(),\nq.x", dead("q.x")),
+            ("q.x.free(),\nq.x.free()", dead("q.x")),
+            ("q.x.free(),\nq", dead("q")),
+            ("q.x.free(),\nd := move q", dead("q")),
+            ("q.x.free(),\nq.s()", dead("q")),
+            ("q.x.free(),\nh := fn (v := r) -> i32 ( 1 ),\nh(q)", dead("q")),
+            ("g := fn () -> i32 ( q.y ),\nq.x.free(),\ng()", dead("q")),
+            ("q.x.free(),\nq := r (1, 2)", dead("q")),
+            ("k := i32 1,\nif (k == 1) ( q.x.free() ),\nq.x", dead("q.x")),
+            ("for i in 0..2 ( q.x.free() )", ParseError::MoveOfOuterName),
+            ("f := fn () -> i32 ( q.x.free(), 1 )", ParseError::MoveOfOuterName),
             // A field that owns nothing moves nowhere yet.
             ("c := move q.x,\nc", ParseError::MoveOfUnownedPath),
         ] {
             assert_eq!(parse_err(&format!("{PLAIN}{tail}")), want, "{tail}");
         }
         for (tail, want) in [
-            ("free q.x,\nq.y", 6),
-            ("k := i32 1,\nif (k == 1) ( free q.x ),\nq.y", 6),
-            ("k := i32 0,\nif (k == 1) ( free q.x ),\nq.y", 6),
-            ("f := fn () -> i32 ( p := r (1, 2), free p.x, p.y ),\nf.compile(),\nf()", 2),
+            ("q.x.free(),\nq.y", 6),
+            ("k := i32 1,\nif (k == 1) ( q.x.free() ),\nq.y", 6),
+            ("k := i32 0,\nif (k == 1) ( q.x.free() ),\nq.y", 6),
+            ("f := fn () -> i32 ( p := r (1, 2), p.x.free(), p.y ),\nf.compile(),\nf()", 2),
         ] {
             assert_eq!(run(&format!("{PLAIN}{tail}")), (want, 0), "{tail}");
         }
@@ -3093,7 +3137,7 @@ mod tests {
     const BAG: &str = "import file «./identities/array.logos», t := type array i32, \
         bagged := type ( \
             items := pub mut t, \
-            free := static pub fn () -> void ( .free items ), \
+            free := static pub fn () -> void ( items.free() ), \
             parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
         bag := type ( \
             output_type := type, \
@@ -3116,7 +3160,7 @@ mod tests {
             ("k(try p(), g() + 1)", 8),
             ("k3(try p(), h(), ( s := static h(), s ))", 7),
             ("x := k(try p(), g() + 1), x", 8),
-            ("x := ( free (h()), k(try p(), g() + 1) ), x", 8),
+            ("x := ( h().free(), k(try p(), g() + 1) ), x", 8),
             ("q := fn () -> i32! ( k(try p(), g() + 1) ), (try q()) + (try q())", 16),
             (
                 "q := fn () -> i32! ( k(try p(), g() + 1) ), s := mut i32 0, \
@@ -3133,7 +3177,7 @@ mod tests {
     fn an_owning_field_frees_its_array_once_through_the_owner_s_free() {
         for (tail, want) in [
             ("b := bag (), b.items[1]", 5),
-            ("b := bag (), free b, 2", 2),
+            ("b := bag (), b.free(), 2", 2),
             ("f := fn () -> i32 ( b := bag (), b.items[2] ), f() + f()", 12),
             ("l := array bagged [bag (), bag ()], l[1].items[0]", 4),
             ("b := bag (), l := array bagged [move b], l[0].items.size", 3),
@@ -3152,8 +3196,8 @@ mod tests {
         }
         // The count sees the array: a free that leaves the field alone leaks its one block.
         let forgetful = BAG.replace(
-            "free := static pub fn () -> void ( .free items )",
-            "free := static pub fn () -> void ( .free (0) )",
+            "free := static pub fn () -> void ( items.free() )",
+            "free := static pub fn () -> void ( (0).free() )",
         );
         assert_eq!(run(&format!("{forgetful}b := bag (), 1")), (1, 1));
     }
@@ -3165,7 +3209,7 @@ mod tests {
             ptr := pub mut own @element_type ?, \
             size := pub mut u64 0, \
             capacity := pub mut u64 0, \
-            free := static pub fn () -> void ( for i in 0..size ( .free (ptr + i)@ ), .free ptr ), \
+            free := static pub fn () -> void ( for i in 0..size ( (ptr + i)@.free() ), ptr.free() ), \
             at := pub static fn (k := u64) -> element_type ( (ptr + k)@ ), \
             append := pub static fn (x := element_type) -> void ( \
                 if size == capacity ( \
@@ -3236,7 +3280,7 @@ mod tests {
         // Each `cell` owns a block holding its `k`, which its `free` ends through a name, so the
         // log sees it; the copy `append` takes of `c` holds a block of its own.
         let cells = "cell := type ( held := pub mut own @ mut i32 ?, \
-                     free := static pub fn () -> void ( p := move held, .free p ) ), ";
+                     free := static pub fn () -> void ( p := move held, p.free() ) ), ";
         let row = ROW
             .replace("element_type := pub static type i32", "element_type := pub static type cell");
         let summed = "f := fn (n := i32) -> i32 ( v := mut row, for k in 0..n ( \
@@ -3258,7 +3302,7 @@ mod tests {
         let boxed = |take: &str| {
             format!(
                 "box := type ( ptr := pub mut own @ mut i32 ?, \
-                 free := static pub fn () -> void ( .free ptr ), take := pub static fn () -> i32 ( {take} ) ), "
+                 free := static pub fn () -> void ( ptr.free() ), take := pub static fn () -> i32 ( {take} ) ), "
             )
         };
         let fresh = "ptr = (alloc 1 of mut i32 0).value";
@@ -3290,7 +3334,7 @@ mod tests {
             parse_err(
                 "bag := type ( n := pub mut i32, free := static pub fn () -> void ( n = 0 ) ), \
                  holder := type ( ptr := pub mut own @ mut bag ?, \
-                 drop1 := pub static fn () -> void ( free ptr@ ) ), 0"
+                 drop1 := pub static fn () -> void ( ptr@.free() ) ), 0"
             ),
             ParseError::EndThroughBorrow
         );
@@ -3306,7 +3350,7 @@ mod tests {
             format!(
                 "error.empty := «nothing to take», \
                  box := type ( ptr := pub mut own @ mut i32 ?, \
-                 free := static pub fn () -> void ( .free ptr ), \
+                 free := static pub fn () -> void ( ptr.free() ), \
                  take := pub static fn () -> {out} ( {take} ) ), "
             )
         };
@@ -3428,7 +3472,7 @@ mod tests {
     /// A plain record whose type fills `free`, kept behind its pointer, with a field of a node
     /// type and no word before it.
     const HELD: &str = "import file «./identities/array.logos», t := type array i32, \
-        held := type ( z := pub mut i32, items := pub mut t, free := static pub fn () -> void ( .free items ) ),\n";
+        held := type ( z := pub mut i32, items := pub mut t, free := static pub fn () -> void ( items.free() ) ),\n";
 
     #[test]
     fn a_field_whose_type_fills_free_owns_the_node_written_into_it() {
@@ -3455,8 +3499,8 @@ mod tests {
         }
         // The count sees the array: a free that leaves the field alone leaks its one block.
         let forgetful = HELD.replace(
-            "free := static pub fn () -> void ( .free items )",
-            "free := static pub fn () -> void ( .free (0) )",
+            "free := static pub fn () -> void ( items.free() )",
+            "free := static pub fn () -> void ( (0).free() )",
         );
         assert_eq!(run(&format!("{forgetful}h := mut held, h.items = array i32 [1], 1")), (1, 1));
         // A function writing such a field stays interpreted: stand-in for #164.
@@ -3492,9 +3536,9 @@ mod tests {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
         let core = Core::build(&mut store, &mut trie);
-        let src = "a := try alloc 1 of i32 5,\ndefer print «done»,\nfree a,\n0";
+        let src = "a := try alloc 1 of i32 5,\ndefer print «done»,\na.free(),\n0";
         let items = exit_items(&mut store, &mut trie, &core, src);
-        // Nothing is inserted into the lines: the scope holds `a` until `free a` and
+        // Nothing is inserted into the lines: the scope holds `a` until `a.free()` and
         // defers what its `defer` line wrote.
         assert_eq!(items.len(), 2, "{items:?}");
         assert_eq!((items[0].from, items[0].end), (1, Some(2)), "held from line 0 to line 2");
@@ -3604,14 +3648,14 @@ mod tests {
         );
         assert_eq!(parse_err("t := type ( a := i32, drop = ( 0 ) ),\n1"), ParseError::TypeBodyLine);
         assert_eq!(
-            run("import file «./identities/array.logos», x := mut array i32 [1], y := move x, free y, 0"),
+            run("import file «./identities/array.logos», x := mut array i32 [1], y := move x, y.free(), 0"),
             (0, 0)
         );
     }
 
     #[test]
     fn free_of_a_value_runs_it_then_frees_what_it_owns() {
-        assert_eq!(run("free (try alloc 1 of i32 5),\n1"), (1, 0));
+        assert_eq!(run("(try alloc 1 of i32 5).free(),\n1"), (1, 0));
         assert_eq!(
             parse_err("(try alloc 1 of i32 5),\n1"),
             ParseError::LineAfterValue,
@@ -3629,35 +3673,35 @@ mod tests {
         );
         let mk = "mk := fn () -> (own @i32)! ( try alloc 1 of i32 7 ),\n";
         for tail in [
-            "free (try mk()),\n1",
-            "g := fn () -> i32! ( free (try mk()), 1 ),\ng.compile(),\ntry g()",
+            "(try mk()).free(),\n1",
+            "g := fn () -> i32! ( (try mk()).free(), 1 ),\ng.compile(),\ntry g()",
         ] {
             assert_eq!(run(&format!("{mk}{tail}")), (1, 0), "{tail}");
         }
         assert!(matches!(
-            try_run("n := i32 0 - 1,\nfree (try alloc n of i32 1),\n1"),
+            try_run("n := i32 0 - 1,\n(try alloc n of i32 1).free(),\n1"),
             Err(RunError::BadCount(-1))
         ));
         let counted = "n := mut i32 0,\nf := fn () -> i32 ( n = n + 1, n ),\n";
         for tail in [
-            "free (f()),\nn",
-            "free f(),\nn",
-            "free (if (1 == 1) (f()) else (2)),\nn",
-            "x := ( defer free (f()), 2 ),\nn",
-            "g := fn () -> i32 ( free (f()), 1 ),\ng.compile(),\nfree (g()),\nn",
+            "f().free(),\nn",
+            "(f()).free(),\nn",
+            "(if (1 == 1) (f()) else (2)).free(),\nn",
+            "x := ( defer f().free(), 2 ),\nn",
+            "g := fn () -> i32 ( f().free(), 1 ),\ng.compile(),\ng().free(),\nn",
         ] {
             assert_eq!(run(&format!("{counted}{tail}")), (1, 0), "{tail}");
         }
         // A borrow is not the value's owner, so nothing is freed twice.
         assert_eq!(
-            run("p := try alloc 1 of i32 3,\nid := fn (q := @i32) -> @i32 ( q ),\nfree (id(p)),\np@"),
+            run("p := try alloc 1 of i32 3,\nid := fn (q := @i32) -> @i32 ( q ),\nid(p).free(),\np@"),
             (3, 0)
         );
         assert_eq!(free_log(), vec![3], "freed once, by its owner");
         for tail in [
-            "b := bag (),\nfree (bag ()),\n1",
-            "free (bag ()),\n1",
-            "g := fn () -> i32 ( free (bag ()), 1 ),\ng.compile(),\ng()",
+            "b := bag (),\n(bag ()).free(),\n1",
+            "(bag ()).free(),\n1",
+            "g := fn () -> i32 ( (bag ()).free(), 1 ),\ng.compile(),\ng()",
         ] {
             assert_eq!(run(&format!("{BAG}{tail}")), (1, 0), "{tail}");
         }
@@ -3666,14 +3710,15 @@ mod tests {
     #[test]
     fn a_hole_is_no_value_and_move_takes_only_a_place() {
         for src in [
-            "free (own @i32 ?),\n1",
-            "free (@i32 ?),\n1",
-            "free ?,\n1",
-            "g := fn () -> i32 ( free (own @i32 ?), 1 )",
-            "( defer free (own @i32 ?), 2 ),\n1",
+            "(own @i32 ?).free(),\n1",
+            "(@i32 ?).free(),\n1",
+            "g := fn () -> i32 ( (own @i32 ?).free(), 1 )",
+            "( defer (own @i32 ?).free(), 2 ),\n1",
         ] {
             assert_eq!(parse_err(src), ParseError::FreeOfHole, "{src}");
         }
+        // A `?` of no type has no member to read, `free` as any other.
+        assert_eq!(parse_err("?.free(),\n1"), ParseError::BadReflectRead);
         for src in [
             "f := fn () -> i32 ( 7 ),\nb := move (f())",
             "b := move 5",
@@ -3698,18 +3743,18 @@ mod tests {
             ("x := i32 5", ParseError::StatementAsValue),
             ("v()", ParseError::StatementAsValue),
         ] {
-            assert_eq!(parse_err(&format!("{c}free ({operand}),\n1")), e, "{operand}");
+            assert_eq!(parse_err(&format!("{c}({operand}).free(),\n1")), e, "{operand}");
         }
     }
 
     #[test]
     fn an_if_whose_every_arm_makes_or_moves_a_value_hands_it_on() {
         let c = "c := i32 1,\n";
-        let free = "free (if (c == 1) (try alloc 1 of i32 5) else (try alloc 1 of i32 6)),\n1";
+        let free = "(if (c == 1) (try alloc 1 of i32 5) else (try alloc 1 of i32 6)).free(),\n1";
         assert_eq!(run(&format!("{c}{free}")), (1, 0));
         let mk = "mk := fn () -> (own @i32)! ( try alloc 1 of i32 5 ),\n";
         assert_eq!(
-            run(&format!("{c}{mk}free (if (c == 1) (try mk()) else (try mk())),\n1")),
+            run(&format!("{c}{mk}(if (c == 1) (try mk()) else (try mk())).free(),\n1")),
             (1, 0)
         );
         for (tail, freed) in [
@@ -3758,8 +3803,8 @@ mod tests {
             "x := if (c == 1) (if (c == 1) (try alloc 1 of i32 5) else (try alloc 1 of i32 6)) else (b),\n1",
             "f(if (c == 1) (try alloc 1 of i32 5) else (move b))",
             "f(if (c == 1) (b) else (try alloc 1 of i32 5))",
-            "free (if (c == 1) (try alloc 1 of i32 5) else (p)),\n1",
-            "free (if (c == 1) (try alloc 1 of i32 5) else (move b)),\n1",
+            "(if (c == 1) (try alloc 1 of i32 5) else (p)).free(),\n1",
+            "(if (c == 1) (try alloc 1 of i32 5) else (move b)).free(),\n1",
             "g := fn (q := @i32) -> @i32! ( return if (c == 1) (move q) else (try alloc 1 of i32 5) )",
             "g := fn (q := @i32) -> void! ( return if (c == 1) (move q) else (try alloc 1 of i32 5) )",
             "g := fn (q := @i32) -> void! ( return if (c == 1) (try alloc 1 of i32 5) else (move q) )",
@@ -3771,7 +3816,7 @@ mod tests {
              ( if (n == 0) (q) else (if (n == 1) (try alloc 1 of i32 5) else (try g(n - 1, q))) )",
             // A `dyad` ends the node it holds, so it makes or borrows as a pointer does.
             "d := mut dyad,\nd = i32 5,\nx := if (c == 1) (dyad (i32 6)) else (d),\n1",
-            "d := mut dyad,\nd = i32 5,\nfree (if (c == 1) (d) else (dyad (i32 6))),\n1",
+            "d := mut dyad,\nd = i32 5,\n(if (c == 1) (d) else (dyad (i32 6))).free(),\n1",
         ] {
             assert_eq!(parse_err(&format!("{c}{src}")), ParseError::ArmsMakeAndBorrow, "{src}");
         }
@@ -3965,7 +4010,7 @@ mod tests {
         assert_eq!(free_log(), vec![8]);
         // A moved-out value thrown away is freed at its line.
         assert_eq!(
-            run("mk := fn () -> (own @i32)! ( try alloc 1 of i32 7 ),\nfree (try mk()),\n1"),
+            run("mk := fn () -> (own @i32)! ( try alloc 1 of i32 7 ),\n(try mk()).free(),\n1"),
             (1, 0)
         );
         // A call's result is owned only through the callee's `-> own`.
@@ -3981,18 +4026,18 @@ mod tests {
         // Calling a function is a use of each outer name its body reads, at the call.
         assert_eq!(
             parse_err(
-                "n := mut i32 0,\nclimb := fn () -> i32 ( n = n + 1, n ),\nfree (climb()),\nfree n,\nclimb()"
+                "n := mut i32 0,\nclimb := fn () -> i32 ( n = n + 1, n ),\nclimb().free(),\nn.free(),\nclimb()"
             ),
             ParseError::Resolve(ResolveError::Dead("n".into()))
         );
         assert_eq!(
             parse_err(
-                "n := mut i32 0,\nclimb := fn () -> i32 ( n ),\nfree n,\nn := mut i32 10,\nclimb()"
+                "n := mut i32 0,\nclimb := fn () -> i32 ( n ),\nn.free(),\nn := mut i32 10,\nclimb()"
             ),
             ParseError::Resolve(ResolveError::Dead("n".into()))
         );
         let (v, live) = run(
-            "n := mut i32 0,\nclimb := fn () -> i32 ( n = n + 1, n ),\nfree (climb()),\nfree n,\n\
+            "n := mut i32 0,\nclimb := fn () -> i32 ( n = n + 1, n ),\nclimb().free(),\nn.free(),\n\
              n := mut i32 10,\nclimb2 := fn () -> i32 ( n = n + 1, n ),\nclimb2()",
         );
         assert_eq!(v, 11);
@@ -4003,11 +4048,11 @@ mod tests {
     fn a_call_reading_a_freed_owning_pointer_is_refused() {
         // A freed name's place may hold anything, here a freed block.
         assert_eq!(
-            parse_err("p := try alloc 1 of i32 5,\nf := fn () -> i32 ( p@ ),\nfree p,\nf()"),
+            parse_err("p := try alloc 1 of i32 5,\nf := fn () -> i32 ( p@ ),\np.free(),\nf()"),
             ParseError::Resolve(ResolveError::Dead("p".into()))
         );
         let (v, live) = run(
-            "p := try alloc 1 of i32 5,\nf := fn (q := @i32) -> i32 ( q@ ),\nr := try alloc 1 of i32 4,\nfree p,\nf(r)",
+            "p := try alloc 1 of i32 5,\nf := fn (q := @i32) -> i32 ( q@ ),\nr := try alloc 1 of i32 4,\np.free(),\nf(r)",
         );
         assert_eq!(v, 4);
         assert_eq!(live, 0);
@@ -4019,14 +4064,14 @@ mod tests {
         assert_eq!(
             parse_err(
                 "n := i32 0,\nclimb := fn () -> i32 ( n ),\ng := fn () -> i32 ( climb() ),\n\
-                 free n,\ng()"
+                 n.free(),\ng()"
             ),
             ParseError::Resolve(ResolveError::Dead("n".into()))
         );
         assert_eq!(
             parse_err(
                 "n := i32 1,\nouter := fn () -> i32 ( inner := fn () -> i32 ( n ), inner() ),\n\
-                 free n,\nouter()"
+                 n.free(),\nouter()"
             ),
             ParseError::Resolve(ResolveError::Dead("n".into()))
         );
@@ -4054,11 +4099,11 @@ mod tests {
         assert_eq!(live, 0);
         // Whether the body is constructed after the free or was built before it.
         assert_eq!(
-            parse_err(&format!("{POW}free n,\n2 ^ 3")),
+            parse_err(&format!("{POW}n.free(),\n2 ^ 3")),
             ParseError::Resolve(ResolveError::Dead("n".into()))
         );
         assert_eq!(
-            parse_err(&format!("{POW}free (2 ^ 3),\nfree n,\n2 ^ 3")),
+            parse_err(&format!("{POW}(2 ^ 3).free(),\nn.free(),\n2 ^ 3")),
             ParseError::Resolve(ResolveError::Dead("n".into()))
         );
     }
@@ -4099,7 +4144,7 @@ mod tests {
         );
         let (v, live) = run(
             "c := try alloc 1 of mut own @i32 ?,\nc@ = try alloc 1 of i32 4,\nc@ = try alloc 1 of i32 5,\n\
-             x := c@@,\nfree c@,\nfree c,\nx",
+             x := c@@,\nc@.free(),\nc.free(),\nx",
         );
         assert_eq!((v, live), (5, 0));
     }

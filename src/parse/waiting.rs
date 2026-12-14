@@ -309,7 +309,7 @@ impl<'a> Parser<'a> {
         self.check_stack()?;
         let types = self.types;
         let top = depth == 0;
-        let bare_branch = top && self.cx.else_ends == Some(self.cx.open.len());
+        let bare_branch = top && self.in_bare_branch();
         let (mut prev, mut before_prev): (Option<DyadPtr>, Option<DyadPtr>) = (None, None);
         // After a `fn` or `type`, not a member's name, the rest of the level is a body read where
         // it is built.
@@ -496,8 +496,8 @@ impl<'a> Parser<'a> {
     /// Whether `next`, after a type known only at run, uses it, so that what follows needs it
     /// while it is parsed (›A type known only when the program runs still works; what needs it
     /// is parsed when its line runs‹ [[R377]]).
-    fn used_after(&self, prev: Option<DyadPtr>, next: Option<DyadPtr>) -> bool {
-        next.is_some_and(|n| {
+    fn used_after(&self, prev: Option<DyadPtr>, next: Option<(DyadPtr, usize)>) -> bool {
+        next.is_some_and(|(n, _)| {
             self.boundary_of(n).is_none() && !self.is_closer(n) && self.uses_type(n)
         }) && !self.takes_the_place(prev, next)
     }
@@ -518,7 +518,7 @@ impl<'a> Parser<'a> {
             let Some(n) = at else { break false };
             let id = |h| self.cell_identity(tape.cell_of(h));
             if one_back.is_some_and(|(_, gives)| gives)
-                && self.used_after(two_back.map(id), Some(id(n)))
+                && self.used_after(two_back.map(id), Some((id(n), tape.cell_of(n).start)))
             {
                 break true;
             }
@@ -552,8 +552,10 @@ impl<'a> Parser<'a> {
         }
         let prev = tape.last().map(|c| self.cell_identity(c));
         // A read that stops before its caller's bracket ends at a `(`, which is no use of the name.
-        let next =
-            self.next_identity().filter(|&n| self.cx.lex_mode.is_none() || !self.is_opener(n));
+        let next = self
+            .next_identity()
+            .filter(|&n| self.cx.lex_mode.is_none() || !self.is_opener(n))
+            .map(|n| (n, self.cx.pos));
         if !self.used_after(prev, next) {
             return Ok(false);
         }
@@ -894,7 +896,8 @@ impl<'a> Parser<'a> {
     fn refuse_held_words(&mut self, end: usize, depth: usize) -> Result<(), ParseError> {
         self.check_stack()?;
         let types = self.types;
-        let (mut prev, mut skipping): (Option<DyadPtr>, bool) = (None, false);
+        let (mut prev, mut prev_at, mut skipping): (Option<DyadPtr>, usize, bool) =
+            (None, 0, false);
         loop {
             self.skip_whitespace();
             let at = self.cx.pos;
@@ -920,19 +923,23 @@ impl<'a> Parser<'a> {
                 prev = Some(types.open_);
                 continue;
             }
-            if prev != Some(types.dot_) {
-                if id == types.fn_type || id == types.type_ {
-                    skipping = true;
-                }
-                let refused = [types.return_, types.free_, types.move_];
-                let declares = depth == 0 && id == types.declare_;
-                if !skipping && (declares || refused.contains(&id)) {
-                    self.cx.pos = at;
-                    let word = Box::new(self.cx.source[at..at + r.matched].to_string());
-                    return Err(ParseError::WaitingLineHolds { word, declares });
-                }
+            let member = prev == Some(types.dot_);
+            if !member && (id == types.fn_type || id == types.type_) {
+                skipping = true;
             }
-            prev = Some(id);
+            let ends = if member {
+                self.calls_free_at(prev_at)
+            } else {
+                [types.return_, types.free_, types.move_].contains(&id)
+            };
+            let declares = !member && depth == 0 && id == types.declare_;
+            if !skipping && (declares || ends) {
+                self.cx.pos = at;
+                let word = if member { ".free()" } else { &self.cx.source[at..at + r.matched] };
+                let word = Box::new(word.to_string());
+                return Err(ParseError::WaitingLineHolds { word, declares });
+            }
+            (prev, prev_at) = (Some(id), at);
         }
     }
 
