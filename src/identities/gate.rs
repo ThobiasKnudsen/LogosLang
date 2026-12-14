@@ -498,7 +498,7 @@ pub(crate) unsafe fn ask(
     asked: DyadPtr,
 ) -> Result<Constructed, ParseError> {
     let is_at = tape.at(-1).expect("`is` stands left of the word it asks").start;
-    let Some(value) = p.operand_at(tape, -2)? else {
+    let Some(value) = p.path_at(tape, -2)? else {
         return Err(p.fail_at(is_at, ParseError::MissingOperand));
     };
     let types = p.types();
