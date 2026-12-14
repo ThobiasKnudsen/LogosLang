@@ -2251,8 +2251,11 @@ impl<'a> Parser<'a> {
                         return Err(ParseError::BadAddressOf);
                     }
                     let pointee = self.address_pointee(&cell, operand, place)?;
-                    crate::identities::slots::places_along(types, place);
-                    self.place_address(types.amp_, place, node, pointee)?
+                    if crate::identities::slots::failing_field(types, node).is_some() {
+                        self.failing_address(node, place, pointee, cell.start)?
+                    } else {
+                        self.place_address(types.amp_, place, node, pointee)?
+                    }
                 }
                 // A node's field, a map entry, a tape cell: a place with no address to hand out.
                 Some(_) => return Err(ParseError::BadAddressOf),
@@ -2303,6 +2306,30 @@ impl<'a> Parser<'a> {
             pointee,
         )
         .map_err(ParseError::Run)
+    }
+
+    /// `&` of a field read through a `read` that gives `void!`: the `fails` node `node` that reads
+    /// it, made to give the field's address as `@pointee` in its `T!`, so `read` runs first
+    /// (›A type may fill the slots `read` and `write`, which run when one of its fields is read or
+    /// written from outside; the union fills them‹ [[R389]]). An error is placed at `at`.
+    ///
+    /// # Safety
+    /// `node` must be a `fails` node, `place` the field it reads, and `pointee` a type node.
+    unsafe fn failing_address(
+        &mut self,
+        node: DyadPtr,
+        place: DyadPtr,
+        pointee: DyadPtr,
+        at: usize,
+    ) -> Result<DyadPtr, ParseError> {
+        self.check_capture(node)?;
+        self.hear_address(place);
+        let types = self.types;
+        let pointer = crate::identities::pointer::make_pointer_type(self.rt.store, types, pointee)
+            .map_err(ParseError::Run)?;
+        let union = self.fallible_of(pointer, at)?;
+        crate::identities::slots::gives_address(node, union);
+        Ok(node)
     }
 
     /// What `&` of a place points at: the place's type with the gates of the name or field that

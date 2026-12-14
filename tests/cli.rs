@@ -12653,6 +12653,7 @@ fn reading_a_member_a_union_does_not_hold_is_a_run_error() {
             ("f := fn () -> f64 ( v := mut num, v.i = 5, v.f )", "f()", ""),
             ("f := fn (v := num) -> f64 ( v.f )", "v := mut num, v.i = 7, f(v)", ""),
             ("f := fn (p := @num) -> f64 ( p@.i = 9, p@.f )", "v := mut num, v.f = 1.5, f(&v)", ""),
+            ("f := fn () -> f64 ( v := mut num, v.i = 5, p := &v.f, p@ )", "f()", ""),
             ("f := fn () -> num ( v := mut num, v.i = 5, v )", "f().f", ""),
             (
                 "f := fn () -> f64 ( b := bag(4), defer print «bye», v := mut num, v.i = 5, v.f )",
@@ -12737,6 +12738,7 @@ fn a_union_s_members_are_read_from_outside_and_its_empty_place_is_unwritten() {
         ),
         (format!("{NUM}, v := num, v.i = 5"), not_mut("v")),
         (format!("{NUM}, v := mut num, v.i"), unwritten("v.i")),
+        (format!("{NUM}, v := mut num, p := &v.i, 0"), unwritten("v.i")),
         (format!("{NUM}, v := mut num, w := v, 0"), unwritten("v")),
         (format!("{NUM}, v := mut num, if true ( v.i = 5 ), v.i"), unwritten("v.i")),
         (format!("{NUM}, v := mut num, v.k = 1"), "unknown name `k`".to_string()),
@@ -28570,10 +28572,11 @@ fn a_field_read_or_written_from_outside_asks_its_types_read_or_write() {
                 "x := mut v ?, x.n = 1, p := &x, print «--», p@.n = 2, print «{p@.n}»",
                 "write\n--\nwrite\nread\n2\n",
             ),
-            // An address is no read and no write, and the type's own code reads its fields bare.
+            // `&` is a read, and a write through the pointer it gives asks no `write`; the type's
+            // own code reads its fields bare.
             (
                 "x := mut v ?, x.n = 1, p := &x.n, print «--», p@ = 4, print «{p@}»",
-                "write\n--\n4\n",
+                "write\nread\n--\n4\n",
             ),
             ("x := mut v ?, x.n = 1, print «--», x.bump(), print «{x.n}»", "write\n--\nread\n2\n"),
         ],
@@ -28696,20 +28699,35 @@ fn a_read_or_write_slot_is_given_the_fields_place_and_a_failing_read_makes_the_r
               read := static fn (member := u64) -> void! ( \
               if i < 0 ( error.negative «{i} is negative» ) ) )";
     assert_runs_on_both_tiers(
-        pt,
+        &format!("{pt}, w := type ( i := pub mut i32 )"),
         &[
             (
                 "x := mut pt ?, x.i = 5, print «{x.i catch 0}», x.i = 0 - 1, print «{x.i catch 7}»",
                 "5\n7\n",
             ),
-            // An address is no read, so it runs no slot.
-            ("x := mut pt ?, x.i = 0 - 1, p := &x.i, print «{p@}»", "-1\n"),
+            // `&` asks `read` too: it gives `read`'s error, which `catch` takes, or else the
+            // field's address.
+            (
+                "c := mut w ?, c.i = 9, x := mut pt ?, x.i = 0 - 1, p := &x.i catch &c.i, p@ = 6, \
+                 x.i = 3, q := &x.i catch &c.i, q@ = 4, print «{c.i} {x.i catch 0}»",
+                "6 4\n",
+            ),
         ],
     );
     let h = "h := fn (n := i32) -> i32! ( x := mut pt ?, x.i = n, y := try x.i, y + 1 )";
+    let a =
+        "a := fn (n := i32) -> i32! ( x := mut pt ?, x.i = n, p := try &x.i, p@ = p@ + 1, x.i )";
+    // A write through the pointer `&` gives asks no `write`.
+    let g = "lg := type ( i := pub mut i32, read := static fn (member := u64) -> void! ( ), \
+             write := static fn (member := u64) -> void ( print «write» ) ), \
+             g := fn () -> i32! ( x := mut lg ?, x.i = 3, p := try &x.i, print «--», p@ = 4, x.i )";
     assert_runs(&[
         (format!("{pt}, {h}, print «{{h(3) catch 0}} {{h(0 - 3) catch 9}}»"), "4 9\n"),
         (format!("{pt}, {h}, h.compile(), print «{{h(3) catch 0}} {{h(0 - 3) catch 9}}»"), "4 9\n"),
+        (format!("{pt}, {a}, print «{{a(3) catch 0}} {{a(0 - 3) catch 9}}»"), "4 9\n"),
+        (format!("{pt}, {a}, a.compile(), print «{{a(3) catch 0}} {{a(0 - 3) catch 9}}»"), "4 9\n"),
+        (format!("{g}, print «{{g() catch 0}}»"), "write\n--\n4\n"),
+        (format!("{g}, g.compile(), print «{{g() catch 0}}»"), "write\n--\n4\n"),
     ]);
     // A path read on past such a field, by a member or a bracket, reads the field first; a path
     // written still writes through it.
