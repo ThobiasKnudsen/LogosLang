@@ -2,43 +2,70 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The files written in Logos that the seed carries and reads at every start, before any program,
-//! each as an imported file is read: in its own section under the root, its `pub` names set there.
-//! An `import` of the same text gives the section the start read it into, since a file loads once
-//! per run (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+//! each as an imported file is read: in its own section under the root, its `pub` names set there,
+//! a file it imports read first, once. An `import` of the same text gives the section the start
+//! read it into, since a file loads once per run (›Importing is dropping the text there, wrapped
+//! in its own scope‹ [[R306]]).
+
+use std::cell::Cell;
+use std::path::{Component, Path, PathBuf};
 
 use crate::dyad::DyadPtr;
-use crate::parse::{declared_names, LinesEnd, Parser, Resolved, ScopeStack};
+use crate::parse::{declared_names, LinesEnd, ParseError, Parser, Resolved, ScopeStack};
 use crate::regex_trie::RegexTrie;
 use crate::store::Store;
 use crate::Core;
 
-/// A file the seed carries: its path in the repository, which a report names, and its text.
+/// What the seed does with the core before a carried file's lines are read.
+type Before = fn(&mut Store, &mut RegexTrie, &Core);
+/// What the seed takes from the section a carried file was read into.
+type After = fn(&mut Store, &mut RegexTrie, &Core, DyadPtr);
+
+/// A file the seed carries: its path in the repository, which a report names and an `import`
+/// reaches it by, its text, and what the seed does around its read.
 pub(super) struct File {
     pub(super) path: &'static str,
     pub(super) source: &'static str,
+    before: Option<Before>,
+    after: Option<After>,
+}
+
+impl File {
+    /// A file the seed reads and does nothing more around.
+    pub(super) const fn plain(path: &'static str, source: &'static str) -> Self {
+        File { path, source, before: None, after: None }
+    }
 }
 
 pub(super) static TYPE_MINT: File = File {
-    path: "identities/type_mint.logos",
-    source: include_str!("../../identities/type_mint.logos"),
+    after: Some(super::type_mint::read),
+    ..File::plain("identities/type_mint.logos", include_str!("../../identities/type_mint.logos"))
 };
 pub(super) static ARRAY: File =
-    File { path: "identities/array.logos", source: include_str!("../../identities/array.logos") };
-pub(super) static ERROR: File =
-    File { path: "identities/error.logos", source: include_str!("../../identities/error.logos") };
+    File::plain("identities/array.logos", include_str!("../../identities/array.logos"));
+pub(super) static ERROR: File = File {
+    after: Some(super::error::read),
+    ..File::plain("identities/error.logos", include_str!("../../identities/error.logos"))
+};
 pub(super) static COLLECTIONS: File = File {
-    path: "identities/collections.logos",
-    source: include_str!("../../identities/collections.logos"),
+    after: Some(super::membership::read),
+    ..File::plain(
+        "identities/collections.logos",
+        include_str!("../../identities/collections.logos"),
+    )
 };
 pub(super) static ARITHMETIC: File = File {
-    path: "identities/arithmetic.logos",
-    source: include_str!("../../identities/arithmetic.logos"),
+    before: Some(super::written::take_names),
+    after: Some(super::written::read),
+    ..File::plain("identities/arithmetic.logos", include_str!("../../identities/arithmetic.logos"))
 };
 pub(super) static VEC: File =
-    File { path: "identities/vec.logos", source: include_str!("../../identities/vec.logos") };
+    File::plain("identities/vec.logos", include_str!("../../identities/vec.logos"));
 pub(super) static TYPE: File =
-    File { path: "identities/type.logos", source: include_str!("../../identities/type.logos") };
+    File::plain("identities/type.logos", include_str!("../../identities/type.logos"));
 
+/// Every file the seed carries, read in the order their imports give, and in this order where
+/// they give none.
 static FILES: [&File; 7] = [&TYPE_MINT, &ARRAY, &ERROR, &VEC, &COLLECTIONS, &ARITHMETIC, &TYPE];
 
 /// Each file of [`FILES`]: its path and its text.
@@ -47,52 +74,55 @@ pub(crate) fn files() -> impl Iterator<Item = (&'static str, &'static str)> {
     FILES.iter().map(|f| (f.path, f.source))
 }
 
-/// The section each file of [`FILES`] was read into, at its place there, then in a test build the
-/// section of the one file the test reads after the start; null until it is read. Words only, so
-/// the core that holds them is carried in the start graph as its other fields are.
-pub type Sections = [DyadPtr; FILES.len() + cfg!(test) as usize];
+/// How many files a test reads after the start, each as the start reads one.
+const AFTER_START_PLACES: usize = if cfg!(test) { 2 } else { 0 };
 
-/// The place in [`Sections`] of the file a test reads after the start.
+/// The section each file of [`FILES`] was read into, at its place there, then in a test build the
+/// sections of the files the test reads after the start; null until it is read. Words only, so
+/// the core that holds them is carried in the start graph as its other fields are.
+pub type Sections = [Cell<DyadPtr>; FILES.len() + AFTER_START_PLACES];
+
+/// The place in [`Sections`] of the first file a test reads after the start.
 #[cfg(test)]
 const AFTER_START: usize = FILES.len();
 
 /// What a core holds until the files are read.
 pub(super) const fn unread() -> Sections {
-    [std::ptr::null_mut(); FILES.len() + cfg!(test) as usize]
+    [const { Cell::new(std::ptr::null_mut()) }; FILES.len() + AFTER_START_PLACES]
 }
 
-/// Reads `file`, one the seed carries, as the start reads it; returns its section.
+/// Reads every file the seed carries, as the start reads them.
 ///
 /// # Panics
-/// Where the file the seed was built with does not parse or run, or the root refuses one of its
-/// `pub` names: a defect of the seed.
-pub(super) fn read(
-    store: &mut Store,
-    trie: &mut RegexTrie,
-    core: &mut Core,
-    file: &'static File,
-) -> DyadPtr {
-    let at = FILES.iter().position(|&f| std::ptr::eq(f, file)).expect("a file the seed carries");
-    read_at(store, trie, core, at, file).unwrap_or_else(|message| panic!("{message}"))
+/// Where a file the seed was built with does not parse or run, the root refuses one of its `pub`
+/// names, or their imports close a cycle: a defect of the seed.
+pub(super) fn read_all(store: &mut Store, trie: &mut RegexTrie, core: &Core) {
+    let start = Start::new(core, FILES.iter().copied().zip(0..).collect());
+    start.read_unread(store, trie, core).unwrap_or_else(|message| panic!("{message}"));
 }
 
-/// Reads `file` after the start as the start reads a file it carries, its section kept in the
-/// place for such a file; the report of its first error.
+/// Reads `files` after the start as the start reads the files it carries, each section kept in a
+/// place for such a file; the report of the first error.
 ///
 /// # Panics
-/// Where a file was read after the start already.
+/// Where files were read after the start already, or more than there are places for.
 #[cfg(test)]
 pub(super) fn read_after_start(
     store: &mut Store,
     trie: &mut RegexTrie,
-    core: &mut Core,
-    file: &File,
+    core: &Core,
+    files: &[File],
 ) -> Result<(), String> {
-    assert!(core.carried[AFTER_START].is_null(), "one file is read after the start");
-    read_at(store, trie, core, AFTER_START, file).map(|_| ())
+    let places = &core.carried[AFTER_START..];
+    assert!(places.iter().all(|s| s.get().is_null()), "files are read after the start once");
+    assert!(files.len() <= places.len(), "a test reads at most {} files", places.len());
+    let mut list: Vec<(&File, usize)> = FILES.iter().copied().zip(0..).collect();
+    list.extend(files.iter().zip(AFTER_START..));
+    Start::new(core, list).read_unread(store, trie, core)
 }
 
-/// Reads `source` after the start as [`read_after_start`] reads a file.
+/// Reads `source` after the start as [`read_after_start`] reads a file, one standing beside the
+/// files the seed carries, so an `import` there reaches them.
 ///
 /// # Panics
 /// As [`read_after_start`].
@@ -100,10 +130,124 @@ pub(super) fn read_after_start(
 pub(crate) fn read_text_after_start(
     store: &mut Store,
     trie: &mut RegexTrie,
-    core: &mut Core,
+    core: &Core,
     source: &'static str,
 ) -> Result<(), String> {
-    read_after_start(store, trie, core, &File { path: "after_start.logos", source })
+    read_after_start(store, trie, core, &[File::plain("identities/after_start.logos", source)])
+}
+
+/// How far a start has read a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Unread,
+    Reading,
+    Read,
+}
+
+/// The files one start reads, each with the place of its section in the core's sections and how
+/// far it is read: a file one of them imports is read there, first, and once.
+pub(crate) struct Start<'f> {
+    files: Vec<(&'f File, usize)>,
+    marks: Vec<Cell<Mark>>,
+}
+
+impl<'f> Start<'f> {
+    /// The start of `files`, each read already where the core holds its section.
+    fn new(core: &Core, files: Vec<(&'f File, usize)>) -> Self {
+        let mark = |at: usize| {
+            if core.carried[at].get().is_null() {
+                Mark::Unread
+            } else {
+                Mark::Read
+            }
+        };
+        let marks = files.iter().map(|&(_, at)| Cell::new(mark(at))).collect();
+        Start { files, marks }
+    }
+
+    /// Reads each file not read yet, in the order of the list where no import read it first.
+    fn read_unread(
+        &self,
+        store: &mut Store,
+        trie: &mut RegexTrie,
+        core: &Core,
+    ) -> Result<(), String> {
+        for i in 0..self.files.len() {
+            if self.marks[i].get() == Mark::Unread {
+                self.read(store, trie, core, i)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The path in the repository of the file at `path`, joined to the folder of the file that
+    /// reaches it, with its text; `None` where the start reads no file there.
+    pub(crate) fn reach(&self, path: &Path) -> Option<(PathBuf, &'static str)> {
+        let path = lexical(path);
+        let &(file, _) = self.files.iter().find(|(f, _)| Path::new(f.path) == path)?;
+        Some((path, file.source))
+    }
+
+    /// The section of the file at `path`, a path [`Start::reach`] gave, with its text: read now
+    /// where it is not yet, and refused where it is being read, which closes a cycle. `written` is
+    /// the path as the `file «…»` wrote it, which a report names.
+    pub(crate) fn import(
+        &self,
+        store: &mut Store,
+        trie: &mut RegexTrie,
+        core: &Core,
+        path: &Path,
+        written: &str,
+    ) -> Result<(DyadPtr, &'static str), ParseError> {
+        let i = self.files.iter().position(|(f, _)| Path::new(f.path) == path);
+        let i = i.expect("a path the start reaches");
+        let (file, at) = self.files[i];
+        let section = match self.marks[i].get() {
+            Mark::Read => core.carried[at].get(),
+            Mark::Reading => return Err(ParseError::ImportCycle(written.to_owned())),
+            Mark::Unread => self.read(store, trie, core, i).map_err(|rendered| {
+                ParseError::ImportFailed { path: written.to_owned(), rendered }
+            })?,
+        };
+        Ok((section, file.source))
+    }
+
+    /// Reads the file at `i` in the list, with what the seed does around it.
+    fn read(
+        &self,
+        store: &mut Store,
+        trie: &mut RegexTrie,
+        core: &Core,
+        i: usize,
+    ) -> Result<DyadPtr, String> {
+        let (file, at) = self.files[i];
+        self.marks[i].set(Mark::Reading);
+        if let Some(before) = file.before {
+            before(store, trie, core);
+        }
+        let section = read_at(store, trie, core, self, at, file)?;
+        if let Some(after) = file.after {
+            after(store, trie, core, section);
+        }
+        self.marks[i].set(Mark::Read);
+        Ok(section)
+    }
+}
+
+/// `path` with each `.` left out and each `..` taking off the folder before it, the file system
+/// never asked: the start reads only the files the seed carries.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if out.file_name().is_some() => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
 }
 
 /// Reads `file` into a section of its own under the root, kept at `at` in the core's sections so
@@ -112,7 +256,8 @@ pub(crate) fn read_text_after_start(
 fn read_at(
     store: &mut Store,
     trie: &mut RegexTrie,
-    core: &mut Core,
+    core: &Core,
+    start: &Start,
     at: usize,
     file: &File,
 ) -> Result<DyadPtr, String> {
@@ -120,9 +265,8 @@ fn read_at(
     scopes.push(core.root_scope);
     // SAFETY: the root scope is a scope node from the store.
     let section = unsafe { scopes.open_new(store, core.scope) };
-    core.carried[at] = section;
-    let core = &*core;
-    let mut p = Parser::new(file.source, store, trie, core, scopes).reading_start();
+    core.carried[at].set(section);
+    let mut p = Parser::new(file.source, store, trie, core, scopes).reading_start(start, file.path);
     let read = p.read_lines(LinesEnd::TextEnd).and_then(|_| p.finish());
     if let Err(e) = read {
         let message = crate::report::parse_message(&e);
@@ -141,12 +285,13 @@ fn read_at(
 /// for any other text, or before the start read it.
 pub(crate) fn section_of(core: &Core, text: &str) -> Option<(DyadPtr, &'static str)> {
     let at = FILES.iter().position(|f| f.source == text)?;
-    Some((core.carried[at], FILES[at].source)).filter(|(section, _)| !section.is_null())
+    let section = core.carried[at].get();
+    (!section.is_null()).then_some((section, FILES[at].source))
 }
 
 /// Whether `scope` is a section a file was read into as the start reads one.
 pub(crate) fn is_section(core: &Core, scope: DyadPtr) -> bool {
-    !scope.is_null() && core.carried.contains(&scope)
+    !scope.is_null() && core.carried.iter().any(|s| s.get() == scope)
 }
 
 /// What `name` names in `scope`.

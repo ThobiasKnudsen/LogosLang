@@ -1045,12 +1045,11 @@ impl<'a> Parser<'a> {
         for i in 0..cells.len() {
             let Some(q) = holder[i] else { continue };
             let word = before(q, 1);
-            let reads = [types.print.print, types.abort.abort, types.error.error]
-                .iter()
-                .any(|&w| word == Some(w));
+            let category = types.error.get().error;
+            let reads =
+                [types.print.print, types.abort.abort, category].iter().any(|&w| word == Some(w));
             // `error .X «…»`, a category this held text declares.
-            let raises =
-                before(q, 2) == Some(types.dot_) && before(q, 3) == Some(types.error.error);
+            let raises = before(q, 2) == Some(types.dot_) && before(q, 3) == Some(category);
             read[i] = read[q] && (reads || raises);
         }
         read

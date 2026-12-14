@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The operations the seed carries written in Logos, `+ * / %` in identities/arithmetic.logos:
-//! read at its start, after the other carried files, each taking its name from the native version
-//! the seed started with, which then builds only what those files wrote before
+//! read at its start, each taking its name from the native version the seed started with, which
+//! then builds only what the files read before it wrote
 //! (›A dependency cycle among core identities is broken with native versions first‹ [[R16]]).
 
 use super::carried;
@@ -33,17 +33,27 @@ pub(super) const fn unread() -> Written {
     [Replaced { written: null, native: null }; NAMES.len()]
 }
 
-/// Reads the file, its `pub` names set in the root in place of the native versions.
+/// Takes the native versions out of the root before the file is read, so its `pub` names are set
+/// there in their place, and keeps each with no operation written for it yet.
 ///
 /// # Panics
-/// Where the file does not parse or run, or the root holds no native version of a name it
-/// declares: a defect of the seed.
-pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> Written {
+/// Where the root holds no native version of a name the file declares: a defect of the seed.
+pub(super) fn take_names(_: &mut Store, trie: &mut RegexTrie, core: &Core) {
     let natives = NAMES.map(|name| {
         trie.remove(&regex::escape(name), core.root_scope)
             .unwrap_or_else(|_| panic!("{}: the seed declares no `{name}`", FILE.path))
     });
-    let section = carried::read(store, trie, core, FILE);
-    let declared = NAMES.map(|name| carried::name_in(trie, section, FILE, name).identity);
-    std::array::from_fn(|i| Replaced { written: declared[i], native: natives[i] })
+    core.written.set(natives.map(|native| Replaced { written: std::ptr::null_mut(), native }));
+}
+
+/// Finds in `section`, the file's, the operation written for each native version.
+///
+/// # Panics
+/// Where the file the seed was built with lacks one: a defect of the seed.
+pub(super) fn read(_: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
+    let mut written = core.written.get();
+    for (replaced, name) in written.iter_mut().zip(NAMES) {
+        replaced.written = carried::name_in(trie, section, FILE, name).identity;
+    }
+    core.written.set(written);
 }

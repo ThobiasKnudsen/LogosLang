@@ -3026,7 +3026,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Option<DyadPtr>, ParseError> {
         use crate::identities::{numtype::NumType, read, tape, type_mint};
         let types = self.types;
-        if t != types.type_mint.identity {
+        if t != types.type_mint.get().identity {
             return Ok(None);
         }
         // stand-in for #902.

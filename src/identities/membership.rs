@@ -28,12 +28,12 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
     is
 }
 
-/// Reads identities/collections.logos, and gives `pointer`'s `made_by_at` its machine-code body.
+/// Gives `pointer`'s `made_by_at`, in `section`, identities/collections.logos's, its machine-code
+/// body.
 ///
 /// # Panics
-/// Where the file the seed was built with does not parse or run: a defect of the seed.
-pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) {
-    let section = carried::read(store, trie, core, FILE);
+/// Where the file the seed was built with lacks it: a defect of the seed.
+pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
     let pointer = carried::name_in(trie, section, FILE, "pointer").identity;
     // SAFETY: the file declared `pointer` as a type with a body, and `made_by_at` a function in it.
     unsafe {

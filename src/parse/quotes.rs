@@ -145,6 +145,15 @@ impl<'a> Parser<'a> {
         }
         let path = String::from_utf8_lossy(&quote.text(self.cx.source)).into_owned();
         let joined = self.cx.dir.join(&path);
+        if let Some(reading) = self.start {
+            let Some((canon, source)) = reading.reach(&joined) else {
+                let detail = format!("{}: the seed carries no such file", joined.display());
+                return fail(self, ParseError::FileRead(detail));
+            };
+            let node =
+                crate::identities::file::build(self.rt.store, self.types, &path, source.as_bytes());
+            return Ok(Reached { node, path, canon });
+        }
         let unread = |e: std::io::Error| ParseError::FileRead(format!("{}: {e}", joined.display()));
         let canon = match joined.canonicalize() {
             Ok(canon) => canon,
@@ -429,7 +438,7 @@ impl<'a> Parser<'a> {
     /// `error` with no category is the error value's type, `array hop` (›A raise is
     /// `error.X «message»`; the error value is an array with one element per hop‹ [[R144]]).
     fn error_value_type(&mut self, tape: &mut ParsingTape) -> Constructed {
-        tape.place(self.types.error.value);
+        tape.place(self.types.error.get().value);
         Constructed::Placed
     }
 
@@ -449,7 +458,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Constructed, ParseError> {
         let description = self.quote_after("error.X :=")?;
         let scope = self.cx.scopes.current().expect("a line stands in an open scope");
-        let binding = self.mint_binding(self.types.error.error, scope, name.as_bytes());
+        let binding = self.mint_binding(self.types.error.get().error, scope, name.as_bytes());
         self.enter_binding(name, binding, at).map_err(|e| match e {
             ParseError::Resolve(ResolveError::Redeclared(name)) => {
                 ParseError::CategoryDeclared(Box::new(name))
@@ -809,6 +818,19 @@ impl<'a> Parser<'a> {
             Some(ImportState::Loading) => return Err(ParseError::ImportCycle(path.clone())),
             Some(ImportState::Loaded { section, .. }) => return Ok(*section),
             None => {}
+        }
+        if let Some(reading) = self.start {
+            // A file the start reads is read by a parse of its own, as the start reads each.
+            let outer = self.rt.store.swap_copies(None);
+            let read = reading.import(self.rt.store, self.trie, self.types, canon, path);
+            let left = self.rt.store.swap_copies(outer);
+            debug_assert!(left.is_none(), "each constructor puts back the list of copies it found");
+            let (section, text) = read?;
+            // SAFETY: the start read the file's lines into `section`.
+            let names = unsafe { declared_names(self.types, section) };
+            let loaded = ImportState::Loaded { section, names, text };
+            self.imports.entries.insert(canon.clone(), loaded);
+            return Ok(section);
         }
         // SAFETY: `node` is the `file` node `reach_file` built.
         let text = std::str::from_utf8(unsafe { crate::identities::file::bytes(*node) })

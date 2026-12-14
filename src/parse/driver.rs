@@ -1693,7 +1693,7 @@ impl<'a> Parser<'a> {
         let value = std::ptr::read_unaligned(room as *const i64);
         let shown: Result<_, crate::run::RunError> = self.hosted(|rt| {
             let shown = error::handed_on(rt, value as DyadPtr);
-            crate::identities::drop_model::end_of_type(rt, types.error.value, value)?;
+            crate::identities::drop_model::end_of_type(rt, types.error.get().value, value)?;
             shown
         });
         let message = crate::report::run_message(&shown.unwrap_or_else(|e| e));
