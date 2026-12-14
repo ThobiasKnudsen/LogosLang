@@ -1981,6 +1981,11 @@ impl<'a> Parser<'a> {
         Ok(body)
     }
 
+    /// Whether the innermost open scope is a bare branch [`Self::parse_branch`] reads.
+    pub(crate) fn in_bare_branch(&self) -> bool {
+        self.cx.else_ends == Some(self.cx.open.len())
+    }
+
     /// An untaken branch: a bracket is dropped unlexed; a bare one is parsed
     /// and dropped, since only constructing it finds where it ends.
     fn skip_branch(&mut self) -> Result<(), ParseError> {

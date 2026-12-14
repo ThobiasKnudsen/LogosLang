@@ -268,7 +268,7 @@ impl<'a> Parser<'a> {
             Some(Boundary::Comma)
         } else if self.is_closer(id) {
             Some(Boundary::Close)
-        } else if id == self.types.else_ && self.cx.else_ends == Some(self.cx.open.len()) {
+        } else if id == self.types.else_ && self.in_bare_branch() {
             Some(Boundary::Else)
         } else {
             None
@@ -1151,7 +1151,7 @@ impl<'a> Parser<'a> {
                 return Some(Ok(item));
             }
             self.skip_whitespace();
-            let bare_branch = self.cx.else_ends == Some(self.cx.open.len());
+            let bare_branch = self.in_bare_branch();
             // A held line kept whole where it is written is built from what it kept.
             let ended = self.cx.pos >= self.cx.source.len()
                 || self.at_close()

@@ -1664,19 +1664,20 @@ impl<'a> Parser<'a> {
         e
     }
 
-    /// The operand of `move`/`free`: a place as the node it is reached through
-    /// (`read::place_node`), never an `addr`, a value no name holds, or a hole. A bare
-    /// name or a path `name.field` comes back with the `Ended` the caller hands to
+    /// The operand of `move`/`free` at `k` of `tape`, taken off it: a place as the node it is
+    /// reached through (`read::place_node`), never an `addr`, a value no name holds, or a hole. A
+    /// bare name or a path `name.field` comes back with the `Ended` the caller hands to
     /// `mark_dead`; a name from outside a loop or `fn` body is refused, and so is one the run
     /// starts with. `moves` is `move`'s operand, which may be a cell of the block a type's own
     /// code holds ([`Self::own_block_field`]).
     pub(crate) fn place_operand_cell(
         &mut self,
         tape: &mut ParsingTape,
+        k: isize,
         moves: bool,
     ) -> Result<Taken, ParseError> {
-        self.take_held(tape, 1)?;
-        let Some(&cell) = tape.at(1) else {
+        self.take_held(tape, k)?;
+        let Some(&cell) = tape.at(k) else {
             return Err(ParseError::MissingOperand);
         };
         // A name whose instances' `parse` woke it, or a built bracket of one line whose line is a
@@ -1740,7 +1741,7 @@ impl<'a> Parser<'a> {
                 return Err(ParseError::MissingOperand);
             }
             if identity == self.types.unknown {
-                tape.remove(1);
+                tape.remove(k);
                 return Ok(Taken::Hole(cell.start));
             }
             // Every section reads the arche's names, an import included, so ending one
@@ -1775,7 +1776,7 @@ impl<'a> Parser<'a> {
                 self.check_capture(node)?;
             }
         }
-        tape.remove(1);
+        tape.remove(k);
         Ok(taken)
     }
 

@@ -145,31 +145,20 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
 
     let move_ = keyword(cx, "move", meta::prec::ENDS, &["place"], &["place"], |p, _id, tape| {
         let at = tape.at(1).map(|cell| cell.start);
-        let (place, ended) = match p.place_operand_cell(tape, true)? {
+        let (place, ended) = match p.place_operand_cell(tape, 1, true)? {
             Taken::Place(place, ended) => (place, ended),
             Taken::Value(_, at) | Taken::Hole(at) => {
                 return Err(p.fail_at(at, ParseError::MoveOfValue))
             }
         };
         let types = p.types();
-        // SAFETY: `place` is a resolved dyad from the store.
-        let ends = unsafe {
-            teardown_of_type(types, super::read::output_type(types, place)) != Teardown::Nothing
-        };
-        // A name moves whatever it holds, but a name that only borrows a value with an end, a
-        // parameter's included, holds none.
         // A field or cell moves only what it owns: stand-in for #66.
         let name = ended.as_ref().filter(|e| e.is_name());
         let block = p.own_block_field(place);
-        // SAFETY: as above, and `name` holds the binding the resolver returned for it.
-        let owner = unsafe {
-            name.is_some_and(|e| p.name_holds(e.binding))
-                || p.is_owning_read(place)
-                || is_owning_place(types, place)
-                || is_held_entry(types, place)
-                || block.is_some()
-        };
-        if !owner && ends && name.is_some() {
+        // SAFETY: `place` is a resolved dyad from the store, and `name` holds the binding the
+        // resolver returned for it.
+        let (owner, borrows) = unsafe { ownership(p, place, name, block.is_some()) };
+        if borrows {
             return Err(ParseError::MoveOfBorrow);
         }
         if !owner && name.is_none() {
@@ -196,10 +185,6 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         meta::install_place_slot(move_, "place");
     }
 
-    // A place: a name that holds its value, an owning field or an owning cell gets its
-    // teardown, and a name, field path or cell whose type fills no `free` the inert `free`. A
-    // value no name holds runs, then ends as the line's end would end it. `free = …`
-    // never reaches here: `=` constructs first and refuses the lone `free`.
     let free_ = keyword(
         cx,
         "free",
@@ -207,43 +192,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         &["place", "pointee", "op"],
         &["place"],
         |p, _id, tape| {
-            let at = tape.at(1).map(|cell| cell.start);
-            let (place, ended) = match p.place_operand_cell(tape, false)? {
-                Taken::Place(place, ended) => (place, ended),
-                Taken::Hole(at) => return Err(p.fail_at(at, ParseError::FreeOfHole)),
-                Taken::Value(value, at) => {
-                    let types = p.types();
-                    // SAFETY: `value` is a reduced dyad from the store.
-                    unsafe { super::read::value_type(types, value) }
-                        .map_err(|e| p.fail_at(at, e))?;
-                    // SAFETY: as above.
-                    if unsafe { super::flow::dropped(types, value) }.is_err() {
-                        return Err(p.fail_at(at, ParseError::FreeOfFallible));
-                    }
-                    // SAFETY: as above.
-                    let ends = unsafe { teardown_of(types, value) } != Teardown::Nothing;
-                    p.take(value);
-                    // SAFETY: as above.
-                    let node = unsafe { build_value_free(p.store(), types, value, ends) };
-                    tape.place(node);
-                    return Ok(crate::parse::Constructed::Placed);
-                }
-            };
-            let name = ended.as_ref().filter(|e| e.is_name());
-            // The `T!` a name holds that `free` alone reads is thrown away unread.
-            if let (Some(e), Some(at)) = (name, at) {
-                if p.only_read_at(e.binding, at) {
-                    return Err(p.fail_at(at, ParseError::FreeOfFallible));
-                }
-            }
-            // SAFETY: `name` holds the binding the resolver returned.
-            let holder = name.is_some_and(|e| unsafe { p.name_holds(e.binding) });
-            // SAFETY: `place` is a reduced dyad from the store.
-            let node = unsafe { build_place_free(p, place, holder) }?;
+            let node = free_operand(p, tape, FreeSpelling::Word)?;
             tape.place(node);
-            if let Some(ended) = ended {
-                p.mark_dead(ended, node);
-            }
             Ok(crate::parse::Constructed::Placed)
         },
     );
@@ -627,6 +577,96 @@ pub(crate) unsafe fn build_move(
     } else {
         moved
     })
+}
+
+/// Whether ending `place` ends what it owns, and whether `name`, the name it is, only borrows a
+/// value with an end, which only that value's owner ends, a parameter's included (›Holding is
+/// decided at the binding site, parameters included‹ [[R61]]). `block`: `place` is a field the
+/// `{ … }` being built owns.
+///
+/// # Safety
+/// `place` must be a resolved dyad from the store, and `name` hold the binding the resolver
+/// returned for it.
+unsafe fn ownership(
+    p: &crate::parse::Parser,
+    place: DyadPtr,
+    name: Option<&crate::parse::Ended>,
+    block: bool,
+) -> (bool, bool) {
+    let types = p.types();
+    let ends = teardown_of_type(types, super::read::output_type(types, place)) != Teardown::Nothing;
+    let owner = name.is_some_and(|e| p.name_holds(e.binding))
+        || p.is_owning_read(place)
+        || is_owning_place(types, place)
+        || is_held_entry(types, place)
+        || block;
+    (owner, !owner && ends && name.is_some())
+}
+
+/// How the end of a value is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FreeSpelling {
+    /// `x.free()`, its operand left of `.`.
+    Member,
+    /// The prefix `free x`: stand-in for #384.
+    Word,
+}
+
+/// `x.free()` and `free x`: ends the operand of `tape` and takes it off, and gives what runs its
+/// teardown. A place gets [`build_place_free`]; a value no name holds runs, then ends as the
+/// line's end would end it. `.free()` cannot end a name that only borrows a value with an end
+/// (›`free` is a slot; `x.free()` runs it and ends `x`‹ [[R221]]), nor a name in a bare arm
+/// (›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]). `free = …` never
+/// reaches here: `=` constructs first and refuses the lone `free`.
+pub(crate) fn free_operand(
+    p: &mut crate::parse::Parser,
+    tape: &mut crate::parse::ParsingTape,
+    spelling: FreeSpelling,
+) -> Result<DyadPtr, ParseError> {
+    let member = spelling == FreeSpelling::Member;
+    let k = if member { -1 } else { 1 };
+    let Some(at) = tape.at(k).map(|cell| cell.start) else {
+        return Err(ParseError::MissingOperand);
+    };
+    let (place, ended) = match p.place_operand_cell(tape, k, false)? {
+        Taken::Place(place, ended) => (place, ended),
+        Taken::Hole(at) => return Err(p.fail_at(at, ParseError::FreeOfHole)),
+        Taken::Value(value, at) => {
+            let types = p.types();
+            // SAFETY: `value` is a reduced dyad from the store.
+            unsafe { super::read::value_type(types, value) }.map_err(|e| p.fail_at(at, e))?;
+            // SAFETY: as above.
+            if unsafe { super::flow::dropped(types, value) }.is_err() {
+                return Err(p.fail_at(at, ParseError::FreeOfFallible));
+            }
+            // SAFETY: as above.
+            let ends = unsafe { teardown_of(types, value) } != Teardown::Nothing;
+            p.take(value);
+            // SAFETY: as above.
+            return Ok(unsafe { build_value_free(p.store(), types, value, ends) });
+        }
+    };
+    if member && ended.is_some() && p.in_bare_branch() {
+        return Err(p.fail_at(at, ParseError::BareArmEnd));
+    }
+    let name = ended.as_ref().filter(|e| e.is_name());
+    // The `T!` a name holds that `free` alone reads is thrown away unread.
+    if name.is_some_and(|e| p.only_read_at(e.binding, at)) {
+        return Err(p.fail_at(at, ParseError::FreeOfFallible));
+    }
+    // SAFETY: `place` is a resolved dyad from the store, and `name` holds the binding the resolver
+    // returned for it.
+    if member && unsafe { ownership(p, place, name, false) }.1 {
+        return Err(p.fail_at(at, ParseError::FreeOfBorrow));
+    }
+    // SAFETY: as above.
+    let holder = name.is_some_and(|e| unsafe { p.name_holds(e.binding) });
+    // SAFETY: as above.
+    let node = unsafe { build_place_free(p, place, holder) }?;
+    if let Some(ended) = ended {
+        p.mark_dead(ended, node);
+    }
+    Ok(node)
 }
 
 /// What `free` of the place runs: a name that holds its value (`holder`) or an entry of a

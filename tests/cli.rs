@@ -15922,6 +15922,8 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
         ("a := mut box (7, 1), b := box (8, 1), a = b, print «set»", "free\nset\nfree\nfree\n"),
         // An early `free` tears down now, and the scope end finds nothing left.
         ("a := box (7, 1), free a, print «after»", "free\nafter\n"),
+        ("a := box (7, 1), a.free(), print «after»", "free\nafter\n"),
+        ("f := fn () -> i32 ( a := box (7, 1), a.free(), 1 ), f.compile(), f()", "free\n1\n"),
         // `a.free` reads the teardown and runs nothing.
         ("a := box (7, 1), f := a.free, print «read»", "read\nfree\n"),
         // A copy moves out as its name's last value: the callee frees its own as it returns.
@@ -15957,11 +15959,6 @@ fn the_owner_s_scope_end_runs_the_instances_free_once() {
         ),
         ("mk := fn () -> own box ( box (9, 1) ), m := mk()", "`own` stands only before a pointer"),
         // A call of the teardown would leave `a` alive, so the scope's end would run it again.
-        ("a := box (7, 1), a.free()", teardown),
-        (
-            "f := fn () -> i32 ( a := box (7, 1), a.free(), 1 ), f.compile(), f()",
-            teardown,
-        ),
         ("boxed.free()", teardown),
         ("a := box (7, 1), f := a.free, f()", teardown),
         (
@@ -17556,6 +17553,171 @@ fn free_of_a_cell_runs_the_free_of_the_record_it_holds() {
         let (code, stdout, stderr) = run_line(&format!("{RECORD}, {tail}"));
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{tail}: stderr: {stderr}");
     }
+}
+
+/// ›`free` is a slot; `x.free()` runs it and ends `x`‹ [[R221]]: `x.free()` runs the teardown of
+/// what `x` holds, through the same teardown and dead mark as `free x`, for a name, a field, a
+/// union's member, a value no name holds and a type that declares no `free`, on both tiers.
+#[test]
+fn x_free_runs_the_teardown_and_ends_x() {
+    let defs = format!(
+        "{RECORD}, mk := fn () -> bag ( bag (4) ), \
+         u := type union ( b := mut bag, i := mut i32 ), pt := type ( x := pub i32 ? )"
+    );
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            ("a := bag (1), a.free(), print «after»", "freed 1\nafter\n"),
+            ("g := { p := pub bag (2) }, g.p.free(), print «end»", "freed 2\nend\n"),
+            ("v := mut u, v.b = bag (1), v.b.free(), print «end»", "freed 1\nend\n"),
+            ("v := mut u, v.b = bag (1), v.free(), print «end»", "freed 1\nend\n"),
+            ("bag(3).free(), print «end»", "freed 3\nend\n"),
+            ("mk().free(), print «end»", "freed 4\nend\n"),
+            ("s := { b := pub bag (9) }, s.free(), print «end»", "freed 9\nend\n"),
+            ("a := pt (3), a.free(), print «end»", "end\n"),
+            ("a := i32 7, a.free(), print «end»", "end\n"),
+        ],
+    );
+    assert_runs(&[(
+        "f := fn () -> void ( a := dyad (i32 5), a.free(), print «end» ), f()".to_string(),
+        "end\n",
+    )]);
+    let mk = "mk := fn () -> (own @bag)! ( try alloc 1 of bag (5) ), \
+         g := fn () -> i32! ( (try mk())@.free(), 1 )";
+    let mut runs = vec![
+        (format!("{RECORD}, p := try alloc 1 of bag (5), p@.free(), 0"), "freed 5\n0\n"),
+        (
+            format!(
+                "{RECORD}, g := fn () -> i32! ( p := try alloc 1 of bag (5), p@.free(), 1 ), \
+                 try g()"
+            ),
+            "freed 5\n1\n",
+        ),
+        (format!("{RECORD}, {mk}, try g()"), "freed 5\n1\n"),
+        (format!("{RECORD}, {mk}, g.compile(), try g()"), "freed 5\n1\n"),
+        // The block's own `free` runs nothing for the records its cells hold.
+        (format!("{RECORD}, p := try alloc 1 of bag (5), p.free(), 0"), "0\n"),
+    ];
+    let array = "import file «./identities/array.logos»";
+    runs.push((
+        format!("{array}, {BOX}, x := box (1, 2), arr := array boxed [move x], arr[0].free(), print «after»"),
+        "free\nafter\n",
+    ));
+    assert_runs(&runs);
+    assert_refused(&[
+        (format!("{RECORD}, a := bag (1), a.free(), print «{{a.n}}»").as_str(), "`a` is dead here"),
+        (
+            format!("{RECORD}, a := bag (1), i := mut 0, while i < 1 ( a.free(), i = i + 1 ), 0")
+                .as_str(),
+            "move or free of a name declared outside this loop or function body",
+        ),
+        (
+            format!(
+                "{array}, {BOX}, g := fn () -> i32 ( x := box (1, 2), \
+                 arr := array boxed [move x], arr[0].free(), 1 ), g.compile(), g()"
+            )
+            .as_str(),
+            "cannot be compiled yet",
+        ),
+    ]);
+}
+
+/// ›`free` is a slot; `x.free()` runs it and ends `x`‹ [[R221]]: «`x.free` without `()` reads the
+/// teardown and runs nothing». ›`free` runs a value's teardown; only the owning heap pointer has
+/// one in core‹ [[R212]]: a core identity's `free` is `?`. A `{ … }` entry named `free` is an
+/// ordinary entry (›`{ … }` is a value's own type‹ [[R374]]).
+#[test]
+fn x_free_without_a_call_reads_the_teardown_and_runs_nothing() {
+    assert_runs(&[
+        (format!("{RECORD}, a := bag (1), f := a.free, print «read»"), "read\nfreed 1\n"),
+        ("a := i32 7, print «{a.free}»".to_string(), "type ?\n"),
+        ("a := dyad (i32 5), print «{a.free}»".to_string(), "type ?\n"),
+        (
+            "s := { n := pub 4, free := pub fn () -> i32 ( n ) }, print «{s.free()}»".to_string(),
+            "4\n",
+        ),
+    ]);
+    // stand-in for #602: the default `free` is not a value yet.
+    let default = "the default `free` of a type that declares none is not a value in the seed yet";
+    assert_refused(&[
+        ("pt := type ( x := pub i32 ? ), a := pt (3), f := a.free, 0", default),
+        ("p := try alloc 1 of i32 7, f := p.free, 0", default),
+        (format!("{RECORD}, s := {{ b := pub bag (9) }}, f := s.free, 0").as_str(), default),
+    ]);
+}
+
+/// ›`free` is a slot; `x.free()` runs it and ends `x`‹ [[R221]]: «A name that only borrows its
+/// value cannot run it: the parse refuses `x.free()` there».
+#[test]
+fn a_name_that_borrows_its_value_cannot_free_it() {
+    let refused = "this name borrows what it holds, so it cannot free it; only its owner can";
+    let g = "g := fn (q := bag) -> i32 ( q.free(), 1 )";
+    assert_refused(&[
+        (format!("{RECORD}, {g}, a := bag (3), print «{{g(a)}}»").as_str(), refused),
+        (format!("{RECORD}, {g}, g.compile(), a := bag (3), print «{{g(a)}}»").as_str(), refused),
+    ]);
+    // What borrows a value with no end frees nothing, and a copy is its own name's.
+    assert_runs(&[
+        ("g := fn (q := i32) -> i32 ( q.free(), 1 ), print «{g(3)}»".to_string(), "1\n"),
+        (format!("{RECORD}, a := bag (1), b := & a, b.free(), print «after»"), "after\nfreed 1\n"),
+        (
+            format!("{RECORD}, a := bag (3), b := a, b.free(), print «after»"),
+            "freed 3\nafter\nfreed 3\n",
+        ),
+    ]);
+}
+
+/// ›A type whose fields carry teardowns must write its own destructor‹ [[R59]]: «A destructor …
+/// tears fields down in place: `.free()` … on each resource»; a `write` reaches the field through
+/// a pointer, so nothing there ends it.
+#[test]
+fn a_type_s_own_free_ends_its_field_by_x_free() {
+    let u = |write: &str| {
+        format!(
+            "{RECORD}, u := type ( tag := pub offset 0 mut u64, b := pub offset 8 mut bag, \
+             {write}free := static pub fn () -> void ( b.free() ) ), \
+             v := mut u ?, v.b = bag (7), print «ok»"
+        )
+    };
+    assert_runs(&[(u(""), "ok\nfreed 7\n")]);
+    assert_refused(&[(
+        u("write := static fn (member := u64) -> void ( b.free() ), ").as_str(),
+        "this field is reached through a pointer",
+    )]);
+}
+
+/// ›Every identity has a `parse_rank`, and `(` works in two steps‹ [[R259]]: «a bare arm that ends
+/// a name by `x.free()` is refused, «write this arm in brackets»»; a bracketed arm frees, and a
+/// bare arm that ends no name stands.
+#[test]
+fn a_bare_arm_that_ends_a_name_by_x_free_is_refused() {
+    let bracket = "write this arm in brackets";
+    let c = format!("{RECORD}, c := true, a := bag (1)");
+    assert_refused(&[
+        (format!("{c}, if c a.free() else (print «{{a.n}}»), print «end»").as_str(), bracket),
+        (format!("{c}, if c (print «{{a.n}}») else a.free(), print «end»").as_str(), bracket),
+    ]);
+    assert_runs(&[
+        (format!("{c}, if c (a.free()) else (print «{{a.n}}»), print «end»"), "freed 1\nend\n"),
+        (
+            format!("{c}, if c bag(2).free() else (print «no»), print «end»"),
+            "freed 2\nend\nfreed 1\n",
+        ),
+    ]);
+}
+
+/// ›`move` and `free` are static: the parse marks the name dead‹ [[R70]]: «`move x` /
+/// `x.free()` beside `x`'s declaration makes `x` dead from that line», a deferred one too.
+#[test]
+fn a_deferred_x_free_runs_at_the_end_and_ends_x_at_its_line() {
+    let g = |body: &str| {
+        format!("{RECORD}, g := fn () -> i32 ( a := bag (1), defer a.free(), {body} )")
+    };
+    assert_runs(&[
+        (format!("{}, g()", g("print «body», 0")), "body\nfreed 1\n0\n"),
+        (format!("{}, g.compile(), g()", g("print «body», 0")), "body\nfreed 1\n0\n"),
+    ]);
+    assert_refused(&[(format!("{}, g()", g("a.n")).as_str(), "`a` is dead here")]);
 }
 
 /// ›`free` and `move` end a name; no drop flag‹ [[R60]]: a value whose type fills `free` lives

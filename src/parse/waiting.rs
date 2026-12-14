@@ -309,7 +309,7 @@ impl<'a> Parser<'a> {
         self.check_stack()?;
         let types = self.types;
         let top = depth == 0;
-        let bare_branch = top && self.cx.else_ends == Some(self.cx.open.len());
+        let bare_branch = top && self.in_bare_branch();
         let (mut prev, mut before_prev): (Option<DyadPtr>, Option<DyadPtr>) = (None, None);
         // After a `fn` or `type`, not a member's name, the rest of the level is a body read where
         // it is built.

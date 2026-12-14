@@ -752,6 +752,19 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::MoveOfBorrow => {
             "this name borrows what it holds, so it cannot move it; only its owner can".into()
         }
+        ParseError::FreeOfBorrow => {
+            "this name borrows what it holds, so it cannot free it; only its owner can".into()
+        }
+        ParseError::BareArmEnd => {
+            "`.free()` ends this name in an arm without brackets, which the parse cannot keep to \
+             the arm yet: write this arm in brackets, as in `if c (a.free()) else ( … )`"
+                .into()
+        }
+        ParseError::DefaultFreeRead => {
+            "the default `free` of a type that declares none is not a value in the seed yet; \
+             `x.free()` runs it"
+                .into()
+        }
         ParseError::OwnNeedsPointer => {
             "`own` stands only before a pointer, `own @T ?` or `-> own @T`; a value of any other \
              type is owned with no word written, where its type fills `free`"

@@ -416,6 +416,12 @@ pub enum ParseError {
     AddressOfHeld,
     /// `move b` where `b` borrows the value with an end it names: only the owner can move it.
     MoveOfBorrow,
+    /// `b.free()` where `b` borrows the value with an end it names: only the owner can free it.
+    FreeOfBorrow,
+    /// `x.free()` ending a name in an arm without brackets: stand-in for #544.
+    BareArmEnd,
+    /// `x.free` where `x`'s type declares no `free`, whose default is no value yet: stand-in for #602.
+    DefaultFreeRead,
     /// `move p.f` or `move p@` of a field or cell that owns nothing. stand-in for #66
     MoveOfUnownedPath,
     /// `move` or `free` of a field the parse cannot follow back to a name that holds it:
