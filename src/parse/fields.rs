@@ -1754,18 +1754,6 @@ impl<'a> Parser<'a> {
             plain && next == Some(self.types.dot_),
         );
         let source = self.cx.source;
-        if !finds
-            && !writes
-            && index.is_none()
-            && key.is_none()
-            && &source[nstart..nstart + nlen] == "free"
-        {
-            // SAFETY: `lhs` is a reduced dyad off the tape.
-            let ended = unsafe { self.teardown_member(tape, lhs, call.as_deref(), nstart) }?;
-            if let Some(ended) = ended {
-                return Ok(ended);
-            }
-        }
         let stamps = writes && &source[nstart..nstart + nlen] == "type";
         // A name its value's parse woke stands constructed and still holds its binding.
         let woke = tape
@@ -1806,6 +1794,18 @@ impl<'a> Parser<'a> {
                 return Err(e);
             }
         };
+        if !finds
+            && !writes
+            && index.is_none()
+            && key.is_none()
+            && &source[nstart..nstart + nlen] == "free"
+        {
+            // SAFETY: `lhs` is a reduced dyad off the tape.
+            let ended = unsafe { self.teardown_member(tape, lhs, call.as_deref(), nstart) }?;
+            if let Some(ended) = ended {
+                return Ok(ended);
+            }
+        }
         self.cx.member_root = named;
         self.cx.member_path.clear();
         self.cx.member_type_value = false;
@@ -1903,10 +1903,10 @@ impl<'a> Parser<'a> {
         Ok(Constructed::Gave)
     }
 
-    /// `x.free()`, the call of `x`'s teardown, ends `x` as `free x` does; `x.free` reads the
-    /// teardown and runs nothing: a type's declared `free` as any member, `?` where `x`'s type has
-    /// no end. `None` where the member is read as any other: on a type value, through a `{ … }`
-    /// entry named `free`, or with arguments.
+    /// `x.free()`, the call of `x`'s teardown, ends `x`; `x.free` reads the teardown and runs
+    /// nothing: a type's declared `free` as any member, `?` where `x`'s type has no end. `None`
+    /// where the member is read as any other: on a type value, through a `{ … }` entry named
+    /// `free`, or with arguments.
     ///
     /// # Safety
     /// `lhs` must be a reduced dyad off the tape, the value `tape[-1]` gives.

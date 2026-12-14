@@ -241,6 +241,9 @@ pub(super) struct OpenScope {
     gives_none: Option<ParseError>,
     /// The scope's value is the value of the line it stands in, its construct starting the line.
     passes_out: bool,
+    /// Where the lines of a `( … )` that starts its line begin, until a name passing out through
+    /// it asks whether what follows its closer takes its place ([`Parser::settle_passes_out`]).
+    lines_at: Option<usize>,
     /// A name an enclosing scope holds was given out through the line being parsed: the line
     /// must give it on, so a reader that takes the construct the line starts with is refused.
     moves_through: bool,
@@ -2770,6 +2773,33 @@ impl<'a> Parser<'a> {
         refused
     }
 
+    /// Asks each open `( … )` that starts its line, once a name is about to pass out through it,
+    /// whether what follows its closer takes its place ([`Self::takes_the_place`]), as `.free()`
+    /// does: then the bracket's value is that reader's and passes out no further (›A last value
+    /// moves out‹ [[R66]]).
+    fn settle_passes_out(&mut self) {
+        let at = self.cx.pos;
+        for k in (0..self.cx.open.len()).rev() {
+            let open = &mut self.cx.open[k];
+            if !open.passes_out {
+                break;
+            }
+            let Some(lines_at) = open.lines_at.take() else {
+                continue;
+            };
+            self.cx.pos = lines_at;
+            let next = self
+                .skip_bracket(self.types.open_)
+                .ok()
+                .and_then(|_| self.next_identity().map(|n| (n, self.cx.pos)));
+            if self.takes_the_place(None, next) {
+                self.cx.open[k].passes_out = false;
+                break;
+            }
+        }
+        self.cx.pos = at;
+    }
+
     /// A line that gives as its value a name a scope holds, out of each scope it leaves as that
     /// scope's value, up to the holder: the name moves out, as a written `move` moves it, so the
     /// holder's end frees it only on the paths that go on (›A last value moves out‹ [[R66]]).
@@ -2778,6 +2808,7 @@ impl<'a> Parser<'a> {
         let types = self.types;
         // SAFETY: a line is a reduced dyad from the store.
         let place = unsafe { types.through(line.value(self.types)) };
+        self.settle_passes_out();
         let reach = self.cx.open.iter().rposition(|o| !o.passes_out).unwrap_or(0);
         // SAFETY: `place` is a dyad from the store.
         let lent = unsafe { crate::identities::drop_model::lent_place(types, place) };
@@ -2927,6 +2958,7 @@ impl<'a> Parser<'a> {
             arguments,
             gives_none,
             passes_out,
+            lines_at: (passes_out && cell).then_some(self.cx.pos),
             cell,
             kept,
             ..OpenScope::default()

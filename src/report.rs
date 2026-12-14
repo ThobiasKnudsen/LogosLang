@@ -143,7 +143,7 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::LineAfterValue => {
             "this line never runs: the line before it always gives its scope a value, which ends \
-             the scope; a value nobody wants is thrown away with `free`, as in `free (f())`"
+             the scope; a value nobody wants is thrown away with `.free()`, as in `f().free()`"
                 .into()
         }
         ParseError::LineAfterLeave => {
@@ -153,18 +153,18 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::VoidBodyGives => {
             "this line gives a value, and the lines of a `-> void` or `-> void!` function give \
-             none; a value nobody wants is thrown away with `free`, as in `free (f())`"
+             none; a value nobody wants is thrown away with `.free()`, as in `f().free()`"
                 .into()
         }
         ParseError::KeptScopeGives => {
             "this line gives a value, and a `{ … }` gives the scope itself; a value nobody wants \
-             is thrown away with `free`, as in `free (f())`"
+             is thrown away with `.free()`, as in `f().free()`"
                 .into()
         }
         ParseError::DeferGives => {
             "this gives a value, and a `defer` gives none: it runs as its scope ends, and nothing \
-             takes a value there; a value nobody wants is thrown away with `free`, as in \
-             `defer free (f())`"
+             takes a value there; a value nobody wants is thrown away with `.free()`, as in \
+             `defer f().free()`"
                 .into()
         }
         ParseError::ReachesUnwritten(place) => format!(
@@ -452,7 +452,7 @@ pub fn parse_message(e: &ParseError) -> String {
             let why = if *declares {
                 "it would declare a name whose type is known only then"
             } else {
-                "a `return`, `free` or `move` is checked where it is written; a `move` can be \
+                "a `return`, `.free()` or `move` is checked where it is written; a `move` can be \
                  written on a line before, as `m := move c, z := t ( m )` for `z := t ( move c )`"
             };
             format!(
@@ -600,14 +600,13 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::FreeIsNoPlace => {
-            "`free` frees a value, `free x`, and is no place to write; a type declares its own as \
+            "`free` frees a value, `x.free()`, and is no place to write; a type declares its own as \
              `free := static fn () -> void ( … )`"
                 .into()
         }
         ParseError::TeardownUse => {
             "here `free` is the type's own `free`, which does not end a value, so its teardown \
-             would run again where the value's scope ends: write `free x`, which ends `x`, or \
-             `.free x` inside a type that declares `free`"
+             would run again where the value's scope ends: write `x.free()`, which ends `x`"
                 .into()
         }
         ParseError::NoSuchField(name) => {
@@ -711,13 +710,13 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::UnfollowedPath => {
             "this field is reached through a pointer, an element, a value no name holds, a name \
              that borrows it or a `static` function's own value, so nothing here can end it: \
-             `move` and `free` take a field through the name that holds it, `move x.p`"
+             `move` and `.free()` take a field through the name that holds it, `move x.p`"
                 .into()
         }
         ParseError::EndThroughBorrow => {
             "this cell is reached through something that only borrows it, a pointer `&` made, a \
              copy of its owner or a parameter without `own`, so nothing here can end it: `move` \
-             and `free` take a cell through the pointer that owns it"
+             and `.free()` take a cell through the pointer that owns it"
                 .into()
         }
         ParseError::BlockKeptAfterMove(field) => format!(
@@ -745,8 +744,8 @@ pub fn parse_message(e: &ParseError) -> String {
             let (path, holder) = &**spelled;
             format!(
                 "the type of `{holder}` declares its own `free`, which frees `{path}` with \
-                 the rest of `{holder}`: `move` and `free` cannot take `{path}` out alone; free \
-                 `{holder}` whole"
+                 the rest of `{holder}`: `move` and `.free()` cannot take `{path}` out alone; \
+                 free `{holder}` whole"
             )
         }
         ParseError::MoveOfBorrow => {
@@ -887,7 +886,7 @@ pub fn parse_message(e: &ParseError) -> String {
              `if {name} holds err ( … )`"
         ),
         ParseError::FreeOfFallible => {
-            "`free` throws away a value nobody wants, and a `T!` may hold an error, which must be \
+            "`.free()` throws away a value nobody wants, and a `T!` may hold an error, which must be \
              handled: passed on with `try`, as in `x := try f()`, handled on the spot with \
              `catch`, as in `x := f() catch 0`, or read with `if`, as in \
              `r := f(), if r holds err ( … )`"
@@ -965,7 +964,7 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::FreeOfHole => {
-            "a hole, `T ?`, holds no value yet, so `free` has nothing to run or free here".into()
+            "a hole, `T ?`, holds no value yet, so `.free()` has nothing to run or free here".into()
         }
         ParseError::EndsPrimordialName(name) => format!(
             "`{name}` is a name the run starts with, which every imported file reads too, so \

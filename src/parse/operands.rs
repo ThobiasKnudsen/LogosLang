@@ -1001,8 +1001,8 @@ impl<'a> Parser<'a> {
         }
         let prev = tape.at(-1).map(|c| self.cell_identity(c));
         let next = match tape.at(1) {
-            Some(c) => Some(self.cell_identity(c)),
-            None => self.next_identity(),
+            Some(c) => Some((self.cell_identity(c), c.start)),
+            None => self.next_identity().map(|n| (n, self.cx.pos)),
         };
         if self.takes_the_place(prev, next) {
             return Ok(None);
@@ -1018,16 +1018,27 @@ impl<'a> Parser<'a> {
         Ok(Some(value))
     }
 
-    /// Whether the operand between `prev` and `next` stands for its place, not for what it gives:
-    /// what `=` writes, `&` points at, and `free` and `move` end.
-    pub(super) fn takes_the_place(&self, prev: Option<DyadPtr>, next: Option<DyadPtr>) -> bool {
+    /// Whether the operand between `prev` and `next`, the identity after it and where it is
+    /// written, stands for its place, not for what it gives: what `=` writes, `&` points at,
+    /// `.free()` and `move` end.
+    pub(super) fn takes_the_place(
+        &self,
+        prev: Option<DyadPtr>,
+        next: Option<(DyadPtr, usize)>,
+    ) -> bool {
         let types = self.types;
-        next == Some(types.assign)
+        next.is_some_and(|(n, at)| n == types.assign || n == types.dot_ && self.calls_free_at(at))
             || prev.is_some_and(|p| {
-                p == types.free_
-                    || p == types.move_
+                p == types.move_
                     || self.precedence_of_cell(p) == crate::identities::meta::prec::ADDRESS
             })
+    }
+
+    /// Whether the source at `at` is `.free()`, the call that ends the place before it.
+    pub(super) fn calls_free_at(&self, at: usize) -> bool {
+        let rest = self.cx.source.get(at..).and_then(|s| s.strip_prefix(".free"));
+        rest.and_then(|r| r.trim_start().strip_prefix('('))
+            .is_some_and(|r| r.trim_start().starts_with(')'))
     }
 
     /// A point at `at` where the parse needs a value: what stands before it runs first
@@ -1231,8 +1242,8 @@ impl<'a> Parser<'a> {
             }
             let prev = i.checked_sub(1).map(|p| self.cell_identity(&cells[p].1));
             let next = match cells.get(i + 1) {
-                Some((_, c)) => Some(self.cell_identity(c)),
-                None => self.next_identity(),
+                Some((_, c)) => Some((self.cell_identity(c), c.start)),
+                None => self.next_identity().map(|n| (n, self.cx.pos)),
             };
             if let Some(what) = self.standing(&cell, prev, next, false) {
                 let end = cells.get(i + 1).map_or(usize::MAX, |(_, c)| c.start);
@@ -1259,7 +1270,7 @@ impl<'a> Parser<'a> {
         &self,
         cell: &Cell,
         prev: Option<DyadPtr>,
-        next: Option<DyadPtr>,
+        next: Option<(DyadPtr, usize)>,
         taken: bool,
     ) -> Option<Standing> {
         use crate::identities::read::{output_type, read_kind, Dispatch, Read};
@@ -1295,7 +1306,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `node` reads a place, a binding dyad or a node from the store.
             let out = unsafe { output_type(types, node) };
             let in_place = self.takes_the_place(prev, next)
-                || next.is_some_and(|n| n == types.open_sq_ || n == types.union.holds)
+                || next.is_some_and(|(n, _)| n == types.open_sq_ || n == types.union.holds)
                 || (taken && out == types.dyad_)
                 // SAFETY: `out` is a type from the store, or null.
                 || unsafe { ends_where_it_lives(types, out) };

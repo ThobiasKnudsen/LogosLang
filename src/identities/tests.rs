@@ -620,7 +620,7 @@ fn type_written_by(more: &str) -> carried::File {
     let source = format!(
         "type = type (\n    static_fields := pub vec dyad,\n    dynamic_fields := pub vec dyad,\n    \
          size_bytes := pub u64,\n    origin := pub type,\n    align_bytes := pub u64,\n{more}\n    \
-         free := static fn () -> void ( .free static_fields, .free dynamic_fields )\n)"
+         free := static fn () -> void ( static_fields.free(), dynamic_fields.free() )\n)"
     );
     carried::File { path: "start.logos", source: source.leak() }
 }
@@ -803,10 +803,10 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_type_as_it_stood_there() {
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
     let swapped = "type = type (\n    dynamic_fields := pub vec dyad,\n    static_fields := pub \
                    vec dyad,\n    size_bytes := pub u64,\n    origin := pub type,\n    align_bytes \
-                   := pub u64,\n    free := static fn () -> void ( .free static_fields, .free \
-                   dynamic_fields )\n)";
+                   := pub u64,\n    free := static fn () -> void ( static_fields.free(), \
+                   dynamic_fields.free() )\n)";
     let short = "type = type ( static_fields := pub vec dyad, free := static fn () -> void ( \
-                 .free static_fields ) )";
+                 static_fields.free() ) )";
     for (source, want) in [
         (
             swapped,
@@ -1100,7 +1100,7 @@ fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
         format!("{}, f := fn () -> i32 ( 10 mn 2 mn 3 ), f.compile(), f()", mn("right")),
         format!("{idq}, (idq f64) == f64"),
         format!("{counted}, ( v := r (2) ), p@"),
-        format!("{counted}, f := fn () -> i32 ( v := r (4), 0 ), f.compile(), free (f()), p@"),
+        format!("{counted}, f := fn () -> i32 ( v := r (4), 0 ), f.compile(), f().free(), p@"),
         "t := type ( run := static pub 5 ), 0".into(),
     ];
     let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
@@ -1363,7 +1363,7 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     let behind = [
         format!("{freed} r.size_bytes"),
         format!(
-            "{freed} h := type ( b := pub mut r, free := static pub fn () -> void ( .free b ) ), \
+            "{freed} h := type ( b := pub mut r, free := static pub fn () -> void ( b.free() ) ), \
              h.size_bytes"
         ),
         format!("{parsed} q.size_bytes"),
@@ -2630,8 +2630,8 @@ fn else_less_if_is_a_unit_statement_both_tiers() {
 
 #[test]
 fn else_less_if_in_a_void_fn_yields_unit_both_tiers() {
-    diff_typed_call("fn (c := i32) -> void ( if (c < 1) (free (42)) )", "f(0)", 0);
-    diff_typed_call("fn (c := i32) -> void ( if (c < 1) (free (42)) )", "f(5)", 0);
+    diff_typed_call("fn (c := i32) -> void ( if (c < 1) ((42).free()) )", "f(0)", 0);
+    diff_typed_call("fn (c := i32) -> void ( if (c < 1) ((42).free()) )", "f(5)", 0);
     assert_eq!(parse_err("fn (c := i32) -> void ( if (c < 1) (42) )"), ParseError::VoidBodyGives);
 }
 
@@ -2683,16 +2683,16 @@ fn a_line_after_one_that_always_gives_or_leaves_is_refused() {
     assert_eq!(parse_err("x := for i in 0..3 (i)"), ParseError::StatementAsValue);
     // A `{ … }` gives the scope itself, so a line in it has nowhere to give a value.
     assert_eq!(parse_err("m := { a := i32 1, 5 }"), ParseError::KeptScopeGives);
-    assert_eq!(run_script("m := { a := i32 1, free (5), b := pub i32 2 }, m.b"), 2);
+    assert_eq!(run_script("m := { a := i32 1, (5).free(), b := pub i32 2 }, m.b"), 2);
     // A value nobody wants is thrown away, and the next line runs.
-    assert_eq!(run_script("free (5), y := i32 1, y"), 1);
-    // A `T!` is refused where it stands, and `free` refuses it: its error must be handled.
+    assert_eq!(run_script("(5).free(), y := i32 1, y"), 1);
+    // A `T!` is refused where it stands, and `.free()` refuses it: its error must be handled.
     let half = "half := fn (n := i32) -> i32! ( n / 2 )";
     for tail in ["half(8), y := i32 1", "g := fn () -> void ( half(8) )", "m := { half(8) }"] {
         let src = format!("{half}, {tail}");
         assert_eq!(script_parse_err(&src), ParseError::FallibleUnread, "{src}");
     }
-    let src = format!("{half}, free (half(8)), 1");
+    let src = format!("{half}, half(8).free(), 1");
     assert_eq!(script_parse_err(&src), ParseError::FreeOfFallible, "{src}");
 }
 
@@ -3487,14 +3487,14 @@ fn a_compiled_store_into_a_node_box_takes_its_width_from_the_leaf() {
     for tail in ["", "f.compile(), "] {
         assert_eq!(
             run_script(&format!(
-                "a := mut type, a = f64, f := fn () -> i32 ( a = i32, 5 ),\n{tail}free (f()), a == i32"
+                "a := mut type, a = f64, f := fn () -> i32 ( a = i32, 5 ),\n{tail}f().free(), a == i32"
             )),
             1,
             "type box, {tail:?}"
         );
         assert_eq!(
             run_script(&format!(
-                "a := mut dyad, a = i32, f := fn () -> i32 ( a = f64, 5 ),\n{tail}free (f()), a == f64"
+                "a := mut dyad, a = i32, f := fn () -> i32 ( a = f64, 5 ),\n{tail}f().free(), a == f64"
             )),
             1,
             "dyad box, {tail:?}"
@@ -4001,7 +4001,7 @@ fn a_call_deep_in_a_compiled_else_if_chain_finds_its_fault_exit_in_bounded_work(
     }
     fn ends(n: usize) -> String {
         let names: String = (0..n).map(|i| format!("a{i} := bag({i}), ")).collect();
-        let arms = chain(n, |i| format!("free a{i}, v(k)"));
+        let arms = chain(n, |i| format!("a{i}.free(), v(k)"));
         format!("f := fn (k := i32) -> i32 ( {names}{arms}( v(k) ), k + 1 )")
     }
     on_work_stack(|| {
@@ -4863,7 +4863,7 @@ fn a_compiled_caller_reaches_an_uncompiled_callee_through_the_interpreter() {
     );
     assert_eq!(
         run_script(
-            "v := fn (x := i32) -> void ( free (x + 1) ),\nf := fn (x := i32) -> i32 ( v(x), x * 2 ),\nf.compile(),\nf(4)"
+            "v := fn (x := i32) -> void ( (x + 1).free() ),\nf := fn (x := i32) -> i32 ( v(x), x * 2 ),\nf.compile(),\nf(4)"
         ),
         8
     );
@@ -5166,7 +5166,7 @@ fn an_early_return_hands_on_a_held_or_made_value_only_under_own() {
 
 #[test]
 fn a_tail_return_in_a_sequence_still_yields() {
-    diff_nullary_fn("fn () -> i32 ( free (1 + 1), return 40 + 2 )", 42);
+    diff_nullary_fn("fn () -> i32 ( (1 + 1).free(), return 40 + 2 )", 42);
 }
 
 #[test]
@@ -5439,14 +5439,14 @@ fn a_static_name_at_top_level_is_one_place_for_the_run() {
 #[test]
 fn a_static_name_in_a_function_is_one_place_across_its_calls() {
     let counter = "f := fn () -> i32 ( n := static mut i32 0, n = n + 1, n ),\n";
-    assert_eq!(run_script(&format!("{counter}free (f()), free (f()), f()")), 3);
-    assert_eq!(run_script(&format!("{counter}f.compile(), free (f()), free (f()), f()")), 3);
+    assert_eq!(run_script(&format!("{counter}f().free(), f().free(), f()")), 3);
+    assert_eq!(run_script(&format!("{counter}f.compile(), f().free(), f().free(), f()")), 3);
     // Each function owns its own place, whatever the name.
     assert_eq!(
         run_script(
             "f := fn () -> i32 ( n := static mut i32 0, n = n + 1, n ),\n\
              g := fn () -> i32 ( n := static mut i32 100, n = n + 1, n ),\n\
-             free (f()), free (g()), free (f()), g() + f()"
+             f().free(), g().free(), f().free(), g() + f()"
         ),
         105
     );
@@ -5454,7 +5454,7 @@ fn a_static_name_in_a_function_is_one_place_across_its_calls() {
     assert_eq!(
         run_script(
             "f := fn () -> i32 ( t := mut i32 0, for i in 0..3 ( n := static mut i32 0, n = n + 1, t = n ), t ),\n\
-             free (f()), f()"
+             f().free(), f()"
         ),
         6
     );
@@ -5462,7 +5462,7 @@ fn a_static_name_in_a_function_is_one_place_across_its_calls() {
     assert_eq!(
         run_script(
             "f := fn (k := i32, put := i32) -> i32 ( m := static hashmap i32 -> i32, if put == 1 ( m[k] = k * k ), m[k] ),\n\
-             free (f(3, 1)), free (f(4, 1)), f(3, 0)"
+             f(3, 1).free(), f(4, 1).free(), f(3, 0)"
         ),
         9
     );
@@ -5704,7 +5704,7 @@ fn recursion_with_a_local_is_per_activation_both_tiers() {
     // SAFETY: a self-contained recursive definition and literal calls.
     unsafe {
         assert_recursion_both_tiers(
-            &["f := fn (n := i32) -> i32 ( x := n, if (n < 1) (0) else (free (f(n - 1)), x) )"],
+            &["f := fn (n := i32) -> i32 ( x := n, if (n < 1) (0) else (f(n - 1).free(), x) )"],
             "f",
             &[(0, 0), (1, 1), (3, 3), (5, 5)],
         );
@@ -5717,7 +5717,7 @@ fn recursion_takes_the_address_of_a_per_activation_local_both_tiers() {
     // SAFETY: as above; `&x`/`p@` over a per-call local.
     unsafe {
         assert_recursion_both_tiers(
-            &["g := fn (n := i32) -> i32 ( x := n, p := &x, if (n < 1) (0) else (free (g(n - 1)), p@) )"],
+            &["g := fn (n := i32) -> i32 ( x := n, p := &x, if (n < 1) (0) else (g(n - 1).free(), p@) )"],
             "g",
             &[(0, 0), (1, 1), (4, 4)],
         );
@@ -5731,7 +5731,7 @@ fn recursion_with_a_record_local_is_per_activation_both_tiers() {
         assert_recursion_both_tiers(
             &[
                 "point := type ( x := pub i32, y := i32 )",
-                "h := fn (n := i32) -> i32 ( pt := point(n, 0), if (n < 1) (0) else (free (h(n - 1)), pt.x) )",
+                "h := fn (n := i32) -> i32 ( pt := point(n, 0), if (n < 1) (0) else (h(n - 1).free(), pt.x) )",
             ],
             "h",
             &[(0, 0), (2, 2), (5, 5)],
@@ -5756,7 +5756,7 @@ fn recursion_with_a_typed_declaration_local_both_tiers() {
     // SAFETY: a self-contained recursive definition and literal calls.
     unsafe {
         assert_recursion_both_tiers(
-            &["f := fn (n := i32) -> i32 ( a := mut i32, a = n, if (n < 1) (a) else (free (f(n - 1)), a) )"],
+            &["f := fn (n := i32) -> i32 ( a := mut i32, a = n, if (n < 1) (a) else (f(n - 1).free(), a) )"],
             "f",
             &[(0, 0), (1, 1), (5, 5)],
         );
@@ -6336,7 +6336,7 @@ fn malformed_casts_are_rejected() {
 
 #[test]
 fn void_function_yields_unit_both_tiers() {
-    diff_typed_call("fn () -> void ( free (42) )", "f()", 0);
+    diff_typed_call("fn () -> void ( (42).free() )", "f()", 0);
 }
 
 #[test]
@@ -7317,7 +7317,7 @@ fn a_start_file_s_type_parse_writes_each_field_s_byte_into_its_line() {
 fn a_bare_arm_refused_at_its_first_word_gives_the_refusal_its_bracket_gives() {
     let raises = "error.empty := «e», f := fn (x := mut i32) -> i32! ( ";
     let leaves = "box := type ( ptr := pub mut own @ mut i32 ?, \
-        free := static pub fn () -> void ( free ptr ), \
+        free := static pub fn () -> void ( ptr.free() ), \
         take := pub static fn (c := bool) -> i32 ( x := move ptr@, ";
     let arms = [
         (raises, "if x == 0 ", "error.nope «a»", ", x ), 0"),
