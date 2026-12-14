@@ -41,6 +41,12 @@ pub(super) static TYPE: File =
 
 static FILES: [&File; 7] = [&TYPE_MINT, &ARRAY, &ERROR, &VEC, &COLLECTIONS, &ARITHMETIC, &TYPE];
 
+/// Each file of [`FILES`]: its path and its text.
+#[cfg(test)]
+pub(crate) fn files() -> impl Iterator<Item = (&'static str, &'static str)> {
+    FILES.iter().map(|f| (f.path, f.source))
+}
+
 /// The section each file of [`FILES`] was read into, at its place there, then in a test build the
 /// section of the one file the test reads after the start; null until it is read. Words only, so
 /// the core that holds them is carried in the start graph as its other fields are.

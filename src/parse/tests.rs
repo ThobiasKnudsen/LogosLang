@@ -233,17 +233,9 @@ fn an_import_of_each_carried_file_gives_the_section_the_start_read_it_into() {
     let mut store = crate::store::Store::new();
     let mut trie = crate::regex_trie::RegexTrie::new();
     let core = crate::identities::Core::build(&mut store, &mut trie);
-    for path in [
-        "identities/type_mint.logos",
-        "identities/array.logos",
-        "identities/error.logos",
-        "identities/vec.logos",
-        "identities/collections.logos",
-        "identities/arithmetic.logos",
-    ] {
-        let text = std::fs::read_to_string(path).expect("the repository holds the file");
-        let (section, _) =
-            crate::identities::carried::section_of(&core, &text).expect("a carried file's text");
+    for (path, text) in crate::identities::carried::files() {
+        let (section, _) = crate::identities::carried::section_of(&core, text)
+            .unwrap_or_else(|| panic!("{path}: the start never read it"));
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         // SAFETY: the root scope is a scope node from the store.
