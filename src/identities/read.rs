@@ -408,7 +408,7 @@ pub(crate) unsafe fn type_under(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
 pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     let t = type_under(types, t)?;
     let kind = meta::kind_of(t)?;
-    let width = meta::size_bytes_of(t) as usize;
+    let width = record_extent(types, t).0;
     if meta::value_is_node(t, types.fn_type) {
         return Some((Read::Container(t), width));
     }
