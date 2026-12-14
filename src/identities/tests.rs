@@ -5370,7 +5370,9 @@ fn a_gate_word_reads_the_nearest_value_to_its_right() {
     assert_eq!(run_script("x := mut i32,\nx = 4,\nx"), 4);
     assert_eq!(run_script("f := fn (a := mut i32) -> i32 ( a = a + 1, a ),\nf(4)"), 5);
     assert_eq!(parse_err("x := mut mut i32 5"), ParseError::DoubleGate);
-    assert_eq!(parse_err("x := mut"), ParseError::MissingOperand);
+    // With nothing to its right the gate word stands as its own value, a type no place is
+    // declared of yet.
+    assert_eq!(parse_err("x := mut"), ParseError::NonNumericDeclaredType);
     assert_eq!(parse_err("mut x := i32 5"), ParseError::GateNeedsValue);
     assert_eq!(parse_err("x := mut (y := i32 1)"), ParseError::GateNeedsValue);
     assert_eq!(parse_err("mut print «a»"), ParseError::StatementAsValue);
@@ -6070,12 +6072,12 @@ fn a_written_conversion_is_checked_as_an_unwritten_one() {
 }
 
 /// `lossy` is a gate word (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹
-/// [[R381]]): it gates a value once, needs one to its right, and lets a number type convert only
-/// a number with loss; a copy takes no gate.
+/// [[R381]]): it gates a value once, stands as its own value with nothing to its right, and lets a
+/// number type convert only a number with loss; a copy takes no gate.
 #[test]
 fn lossy_gates_a_value_once_and_converts_only_numbers() {
     assert_eq!(script_parse_err("i32 lossy lossy (f64 2.5)"), ParseError::DoubleGate);
-    assert_eq!(script_parse_err("x := i32 lossy, 0"), ParseError::MissingOperand);
+    assert_eq!(script_parse_err("x := i32 lossy, 0"), ParseError::TypeMismatch);
     assert_eq!(parse_err("i32 lossy (true)"), ParseError::TypeMismatch);
     // `lossy`'s bracket is a value it builds, a block, never a conversion's argument list.
     assert_eq!(script_parse_err("i32 lossy (1, 2)"), ParseError::LineAfterValue);

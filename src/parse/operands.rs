@@ -274,14 +274,27 @@ impl<'a> Parser<'a> {
             && (prec::OR..=prec::MULTIPLICATIVE).contains(&rank)
     }
 
-    /// Whether a word that reads its own right side finds one to consume (›`parse_rank` and
-    /// `associativity` are data, and the only triggers‹ [[R215]]): woken at discovery and at the
-    /// frontier, the one moment it may read source, with a token at the cursor that is no
-    /// boundary, no operator that reads to its left, and no `(` that is the body of a complete
-    /// `if` or `while` condition. Where it finds none it declines, and stands as its own value (›A
-    /// constructor's outcome is read off its own cell; no holding, no re-invocation‹ [[R261]]).
+    /// Whether the word at the center finds a right side to consume (›`parse_rank` and
+    /// `associativity` are data, and the only triggers‹ [[R215]]). Its rank says where that side
+    /// is: a word built as it is discovered reads the source after it, so only at discovery with
+    /// nothing lexed after it; a word of a later rank reads the cell to its right, or, with none
+    /// lexed there yet, the token the lexer gives next. It finds none at a boundary, at an operator
+    /// still to be built that reads to its left, or at a `(` that is the body of a complete `if` or
+    /// `while` condition, and then declines, standing as its own value (›A constructor's outcome
+    /// is read off its own node; no holding, no re-invocation‹ [[R261]]).
     pub(crate) fn finds_right_side(&mut self, tape: &ParsingTape) -> bool {
-        if !self.cx.discovering || tape.at(1).is_some() {
+        use crate::identities::meta::prec;
+        if self.precedence_of_cell(self.cx.reader) >= prec::OPEN {
+            if !self.at_frontier(tape) {
+                return false;
+            }
+        } else if tape.at(1).is_some() {
+            return tape.in_reach(1).is_some_and(|cell| {
+                cell.constructed
+                    || cell.held.is_some()
+                    || !self.is_left_reader(self.cell_identity(cell))
+            });
+        } else if tape.sealed {
             return false;
         }
         match self.peek_start() {
@@ -290,11 +303,20 @@ impl<'a> Parser<'a> {
             Some(Some(id)) if id == self.types.open_ => {
                 !(self.reads_first_node() && self.condition_ends(tape, None))
             }
-            Some(Some(id)) => {
-                let operator = self.ctor_of(id).is_some() && self.reads_left(id);
-                self.boundary_of(id).is_none() && !operator
-            }
+            Some(Some(id)) => self.boundary_of(id).is_none() && !self.is_left_reader(id),
         }
+    }
+
+    /// Whether a word built as it is discovered may read the source after it: at discovery, with
+    /// nothing lexed after it.
+    pub(crate) fn at_frontier(&self, tape: &ParsingTape) -> bool {
+        self.cx.discovering && tape.at(1).is_none()
+    }
+
+    /// An operator that reads to its left: one with a constructor whose record takes the value
+    /// there.
+    fn is_left_reader(&self, id: DyadPtr) -> bool {
+        self.ctor_of(id).is_some() && self.reads_left(id)
     }
 
     /// Whether a bracket reader takes the `(` at the cursor: a right side it finds that opens with
