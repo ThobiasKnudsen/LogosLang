@@ -2227,9 +2227,10 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
 /// A loop that walks a type's attributes by an index known only at run finds the one whose type is
 /// `offset` and reads its `byte` (›A type's attributes are one relation node, its type: `x := mut
 /// i32 5`; the binding holds none‹ [[R381]]), where the same loop at the literal `0` reads `pub`
-/// and finds none. A parse's walk over `f.rhs:attributes` stops at `.byte` as its literal twin
-/// does. The run index's line is parsed when it runs (›A type known only when the program runs
-/// still works; what needs it is parsed when its line runs‹ [[R377]]).
+/// and finds none. Inside a parse the same walk over `f.rhs:attributes` finds it too, while a read
+/// of `.byte` that does not test the element's type first stops at `pub`, the first element, as
+/// its literal twin does. The run index's line is parsed when it runs (›A type known only when the
+/// program runs still works; what needs it is parsed when its line runs‹ [[R377]]).
 #[test]
 fn a_loop_walking_attributes_by_its_index_finds_offset_s_byte() {
     let by_type = |i: &str| {
@@ -2243,18 +2244,21 @@ fn a_loop_walking_attributes_by_its_index_finds_offset_s_byte() {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
     }
-    let in_parse = |i: &str| {
+    let in_parse = |body: &str| {
         format!(
             "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
              right, parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad \
-             tape[1].dyads[0], b := mut u64 0, for j in 0..f.rhs:attributes.size ( b = \
-             f.rhs:attributes[{i}].byte ), print «{{b}}», tape.is_constructed[0] = true, \
-             tape.remove(1) ) ), x := mk ( a := offset 4 pub i32 ), print «ok»"
+             tape[1].dyads[0], b := mut u64 0, for j in 0..f.rhs:attributes.size ( {body} ), \
+             print «{{b}}», tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             x := mk ( a := offset 4 pub i32 ), print «ok»"
         )
     };
+    let walk = in_parse("if (f.rhs:attributes[j]:type == offset) ( b = f.rhs:attributes[j].byte )");
+    let (code, stdout, stderr) = run_line(&walk);
+    assert_eq!((code, stdout.as_str()), (Some(0), "4\nok\n"), "{walk}: stderr: {stderr}");
     let byte = "held line:1:21: error: this value's type has no field `byte`";
     for i in ["j", "0"] {
-        let src = in_parse(i);
+        let src = in_parse(&format!("b = f.rhs:attributes[{i}].byte"));
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(byte), "{src}: stderr: {stderr}");
     }
