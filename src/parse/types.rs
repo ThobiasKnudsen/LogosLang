@@ -53,9 +53,9 @@ pub(super) struct OpenType {
     pub(super) block: (DyadPtr, Vec<DyadPtr>),
     /// The type node being defined, its record written at the close: what its name means in its parse.
     pub(super) self_type: DyadPtr,
-    /// The binding of the name that holds the type, a name still being built while the body is
-    /// read; null where no name holds it.
-    pub(super) own: DyadPtr,
+    /// A name holds the type, so a line held in the body reads the record the close writes into
+    /// `self_type` as written after it.
+    pub(super) named: bool,
     /// The `static` members declared so far, in written order.
     pub(super) statics: Vec<DyadPtr>,
     /// The body's `:=` lines read so far, in written order, where its bracket is handed to a
@@ -81,7 +81,7 @@ impl Carry for OpenType {
             moved_out,
             block,
             self_type,
-            own,
+            named,
             statics,
             lines,
         } = self;
@@ -92,7 +92,7 @@ impl Carry for OpenType {
         (*stamps_at_run, *read_receiver, *wrote_receiver).carry(out);
         moved_out.carry(out);
         block.carry(out);
-        (*self_type, *stamped, *own).carry(out);
+        (*self_type, *stamped, *named).carry(out);
         statics.carry(out);
         lines.carry(out);
     }
@@ -105,7 +105,7 @@ impl Carry for OpenType {
         let (stamps_at_run, read_receiver, wrote_receiver) = Carry::uncarry(inp);
         let moved_out = Carry::uncarry(inp);
         let block = Carry::uncarry(inp);
-        let (self_type, stamped, own) = Carry::uncarry(inp);
+        let (self_type, stamped, named) = Carry::uncarry(inp);
         let statics = Carry::uncarry(inp);
         OpenType {
             scope,
@@ -123,7 +123,7 @@ impl Carry for OpenType {
             moved_out,
             block,
             self_type,
-            own,
+            named,
             statics,
             lines: Carry::uncarry(inp),
         }
@@ -213,7 +213,7 @@ impl OpenType {
             moved_out: Vec::new(),
             block: (scope, fields),
             self_type: ty,
-            own: none,
+            named: false,
             statics: Vec::new(),
             lines: None,
         }
@@ -1776,7 +1776,7 @@ impl<'a> Parser<'a> {
             moved_out: Vec::new(),
             block: (field_scope, Vec::new()),
             self_type,
-            own: own_name.binding,
+            named: !own_name.is_none(),
             statics: Vec::new(),
             lines,
         });

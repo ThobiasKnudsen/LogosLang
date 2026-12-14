@@ -41,8 +41,8 @@ pub(super) struct Kept {
 /// `T ?`, which lays out a new node of `T`, and whether it is a `:=`'s whole right side, read as
 /// the pass reads one ([`Parser::declared_place`]). With them, each identity whose record
 /// was written after the line was held, first by the first write, beside a node of that record as
-/// it stood where the line was held, or null where it had none, and the bindings of the names
-/// still being built there, whose types had no record there: what its parse dispatches by. Last,
+/// it stood where the line was held, or null where it had none, and the types the named bodies
+/// open there were building, whose records were written after it: what its parse dispatches by. Last,
 /// why a value the line gives there is refused, where a scope a value passing out of it
 /// reaches gives none.
 #[derive(Default)]
@@ -1451,13 +1451,13 @@ impl<'a> Parser<'a> {
         unsafe { self.cx.held_line.as_ref() }
     }
 
-    /// The bindings of the names being built here: those the held line being parsed saw being
-    /// built, and the name of each type body open here.
+    /// The types being built here: those the held line being parsed saw being built, and the type
+    /// of each named body open here.
     fn building_here(&self) -> Vec<DyadPtr> {
         let mut building = self.held_line().map_or(Vec::new(), |line| line.building.clone());
         for def in &self.cx.definitions {
-            if !def.own.is_null() && !building.contains(&def.own) {
-                building.push(def.own);
+            if def.named && !building.contains(&def.self_type) {
+                building.push(def.self_type);
             }
         }
         building
@@ -1472,18 +1472,21 @@ impl<'a> Parser<'a> {
     }
 
     /// What the dispatch reads `id`'s slots from: in a held line, its record as it stood where
-    /// the line was held, null where it had none, as for the type a name still being built there
-    /// holds, since the line is parsed as the pass parsed it there (›A type known only when the
+    /// the line was held, null where it had none, as for a type a body open there was building,
+    /// since the line is parsed as the pass parsed it there (›A type known only when the
     /// program runs still works; what needs it is parsed when its line runs‹ [[R377]]); `id`
     /// itself otherwise.
     pub(super) fn as_held(&self, id: DyadPtr) -> DyadPtr {
         let Some(line) = self.held_line() else { return id };
-        // A name laid out in a frame holds its type in its slot, which `settled_type` reads.
-        // SAFETY: a name kept as being built is a binding dyad from the store.
-        let holds = |&binding: &DyadPtr| unsafe {
-            self.identity_head(self.settled_type(self.types.through(binding))) == Some(id)
+        // The name a type is built for may hold a dyad of its own over the record the close wrote
+        // into the type being built, so the record is what is compared.
+        // SAFETY: a type kept as being built is a type node from the store, and `id` is null or a
+        // dyad from the store.
+        let built_there = |&built: &DyadPtr| unsafe {
+            let record = crate::dyad::head(built);
+            !record.is_null() && !id.is_null() && crate::dyad::head(id) == record
         };
-        if line.building.iter().any(holds) {
+        if line.building.iter().any(built_there) {
             return std::ptr::null_mut();
         }
         line.as_held.iter().find(|&&(written, _)| written == id).map_or(id, |&(_, was)| was)

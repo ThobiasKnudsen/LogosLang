@@ -7290,6 +7290,17 @@ fn a_held_line_in_a_type_s_parse_reads_that_type_as_the_pass_did_there() {
             assert_eq!(line(&src), printed, "{src}");
         }
     }
+    // The type being built is the one the name stood for there: after `mk = i64`, the line still
+    // reads `i64` with its record.
+    let rebound = "mk := mut type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+                   if tape[1]:type == scope ( print «woke», \
+                   if tape[1].dyads[0].rhs:type == i32 ( print «held {i64 7}» ), \
+                   tape[0] = i64, tape.is_constructed[0] = true, tape.remove(1) \
+                   ) else ( tape.is_constructed[0] = true ) ) ), \
+                   o := type mk, mk = i64, x := o ( a := pub i32, b := pub u8 )";
+    assert_eq!(line(&format!("{rebound}, 0")), "woke\nheld 7\n0", "{rebound}");
+    let src = format!("g := fn () -> i32 ( {rebound}, 5 ), g()");
+    assert_eq!(line(&src), "woke\nheld 7\n5", "{src}");
 }
 
 #[test]
