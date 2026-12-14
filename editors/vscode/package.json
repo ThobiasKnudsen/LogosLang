@@ -69,16 +69,19 @@
             "settings": { "foreground": "#e59244", "fontStyle": "" }
           },
           {
-            "name": "Logos: literal",
+            "name": "Logos: string",
             "scope": [
-              "constant.numeric.logos",
-              "constant.language.logos",
               "string.quoted.logos",
               "constant.character.escape.logos",
               "punctuation.definition.string.begin.logos",
               "punctuation.definition.string.end.logos"
             ],
             "settings": { "foreground": "#30c856", "fontStyle": "" }
+          },
+          {
+            "name": "Logos: literal",
+            "scope": ["constant.numeric.logos", "constant.language.logos"],
+            "settings": { "foreground": "#4fd6be", "fontStyle": "" }
           },
           {
             "name": "Logos: new word",

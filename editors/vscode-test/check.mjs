@@ -59,12 +59,12 @@ function tokenize(source) {
 const show = (tokens) => tokens.map((t) => `${t.text}⟨${t.group}⟩`).join(' ');
 
 const C = 'comment', K = 'control flow', O = 'operator', T = 'type', A = 'edge attribute';
-const L = 'literal', N = 'new word', R = 'read again';
+const L = 'literal', S = 'string', N = 'new word', R = 'read again';
 const cases = [
   ['x := mut i32 5,', [['x', N], [':=', O], ['mut', A], ['i32', T], ['5', L], [',', K]]],
   ['print «{x.type} ok»,', [
-    ['print', R], ['«', L], ['{', K], ['x', R], ['.', O], ['type', R], ['}', K], ['ok', L],
-    ['»', L], [',', K],
+    ['print', R], ['«', S], ['{', K], ['x', R], ['.', O], ['type', R], ['}', K], ['ok', S],
+    ['»', S], [',', K],
   ]],
   ['f := fn (a := i32) -> i32 ( a + 1 )', [
     ['f', N], [':=', O], ['fn', T], ['(', K], ['a', N], [':=', O], ['i32', T],
@@ -78,22 +78,22 @@ const cases = [
     [',', K], ['for', K], ['0', L], ['..', O], ['n', R], ['(', K], ['b', R], [')', K],
   ]],
   ['print «{1 # note}», print «after»\ny := 2', [
-    ['print', R], ['«', L], ['{', K], ['1', L], ['#', C], ['note', C], ['}', K], ['»', L], [',', K],
-    ['print', R], ['«', L], ['after', L], ['»', L], ['y', N], [':=', O], ['2', L],
+    ['print', R], ['«', S], ['{', K], ['1', L], ['#', C], ['note', C], ['}', K], ['»', S], [',', K],
+    ['print', R], ['«', S], ['after', S], ['»', S], ['y', N], [':=', O], ['2', L],
   ]],
   ['^ := type ( parse_rank = *.parse_rank + 1 ),', [
     ['^', N], [':=', O], ['type', T], ['(', K], ['parse_rank', R], ['=', O], ['*.', O],
     ['parse_rank', R], ['+', O], ['1', L], [')', K], [',', K],
   ]],
   ['error.not_whole := «a power is \\{not\\} «whole {x}»»', [
-    ['error', T], ['.', O], ['not_whole', N], [':=', O], ['«', L], ['a power is', L],
-    ['\\{', L], ['not', L], ['\\}', L], ['«', L], ['whole {x}', L], ['»', L], ['»', L],
+    ['error', T], ['.', O], ['not_whole', N], [':=', O], ['«', S], ['a power is', S],
+    ['\\{', S], ['not', S], ['\\}', S], ['«', S], ['whole {x}', S], ['»', S], ['»', S],
   ]],
   ['p := (alloc n of mut v.t ?).value, free p, move q, import file «a.logos»', [
     ['p', N], [':=', O], ['(', K], ['alloc', R], ['n', R], ['of', R], ['mut', A], ['v', R],
     ['.', O], ['t', R], ['?', L], [')', K], ['.', O], ['value', R], [',', K], ['free', K],
     ['p', R], [',', K], ['move', K], ['q', R], [',', K], ['import', K], ['file', T],
-    ['«', L], ['a.logos', L], ['»', L],
+    ['«', S], ['a.logos', S], ['»', S],
   ]],
   ['x := -1.5 # «a comment\nover two lines» y', [
     ['x', N], [':=', O], ['-', O], ['1.5', L], ['# «', C], ['a comment', C],
@@ -103,17 +103,17 @@ const cases = [
     ['(', N], [':=', O], ['type', T], ['(', K], [')', N], [':=', O], ['type', T],
   ]],
   ['print «a \\{ b», k := ) 4', [
-    ['print', R], ['«', L], ['a', L], ['\\{', L], ['b', L], ['»', L], [',', K], ['k', N],
+    ['print', R], ['«', S], ['a', S], ['\\{', S], ['b', S], ['»', S], [',', K], ['k', N],
     [':=', O], [')', K], ['4', L],
   ]],
   ['print «{f({1 # x})}» y\nz := 1', [
-    ['print', R], ['«', L], ['{', K], ['f', R], ['(', K], ['{', K], ['1', L], ['#', C],
-    ['x', C], ['}', K], [')', K], ['}', K], ['»', L], ['y', R], ['z', N], [':=', O], ['1', L],
+    ['print', R], ['«', S], ['{', K], ['f', R], ['(', K], ['{', K], ['1', L], ['#', C],
+    ['x', C], ['}', K], [')', K], ['}', K], ['»', S], ['y', R], ['z', N], [':=', O], ['1', L],
   ]],
   ['print «{1 # a {2} c}», print «{1 # a «b } c» d}»', [
-    ['print', R], ['«', L], ['{', K], ['1', L], ['#', C], ['a', C], ['{', C], ['2', C], ['}', C],
-    ['c', C], ['}', K], ['»', L], [',', K], ['print', R], ['«', L], ['{', K], ['1', L], ['#', C],
-    ['a', C], ['«', C], ['b } c', C], ['»', C], ['d', C], ['}', K], ['»', L],
+    ['print', R], ['«', S], ['{', K], ['1', L], ['#', C], ['a', C], ['{', C], ['2', C], ['}', C],
+    ['c', C], ['}', K], ['»', S], [',', K], ['print', R], ['«', S], ['{', K], ['1', L], ['#', C],
+    ['a', C], ['«', C], ['b } c', C], ['»', C], ['d', C], ['}', K], ['»', S],
   ]],
   ['n := 1e3 + 0x1f + 2.5', [
     ['n', N], [':=', O], ['1e3', R], ['+', O], ['0x1f', R], ['+', O], ['2.5', L],
