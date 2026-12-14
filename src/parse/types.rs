@@ -240,8 +240,8 @@ impl OpenType {
 
 /// A slot `type`'s parse reads from the `static` members a type body declares (›Every type
 /// declares its own slots as `static` fields; `type`'s parse checks the mandatory ones‹
-/// [[R219]]): `type`'s parse knows its slots by their names, since the seed does not read
-/// identities/type.logos.
+/// [[R219]]): the seed's `type` parse, which builds what the start reads until
+/// identities/type.logos replaces it, knows its slots by their names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
     ParseRank,

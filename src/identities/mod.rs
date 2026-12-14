@@ -729,6 +729,7 @@ impl Core {
         carried::read(store, trie, &mut core, &carried::VEC);
         membership::load(store, trie, &mut core);
         core.written = written::load(store, trie, &mut core);
+        carried::read(store, trie, &mut core, &carried::TYPE);
         core
     }
 
