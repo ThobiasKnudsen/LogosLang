@@ -3,6 +3,8 @@
 # `append` grows a value (›`vec T` is the growing array, a type of its own beside `array`, which
 # never grows; the two merge into one definition once `macro` and `inline` are built‹ [[R401]]).
 
+import file «./type_mint.logos»,
+
 error.index_out_of_range := «an index lies outside its vec»,
 error.index_type := «an index is of a type that could lie outside its vec»,
 error.not_a_type := «what stands after `vec` is no type»,

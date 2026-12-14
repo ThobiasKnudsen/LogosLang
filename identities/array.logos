@@ -4,6 +4,8 @@
 # (DESIGN ›An array expression is a node of `array`, and its run makes the value‹). `type_mint` keeps
 # the mints, under the key `array` and the element type (›`array` is a chooser‹ [[R223]]).
 
+import file «./type_mint.logos»,
+
 # The kinds of mistake an array refuses, each a category of this file.
 error.index_out_of_range := «an index lies outside its array»,
 error.index_type := «an index is of a type that could lie outside its array»,

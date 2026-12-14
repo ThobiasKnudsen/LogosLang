@@ -3,6 +3,10 @@
 # `dynamic_fields`, gives each plain field its byte as C lays out a struct, and keeps the type in
 # `type_mint`, so two bodies with equal contents give one type.
 
+import file «./type_mint.logos»,
+import file «./vec.logos»,
+import file «./arithmetic.logos»,
+
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
 
