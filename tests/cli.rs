@@ -1448,9 +1448,11 @@ fn a_type_s_size_bytes_is_a_u64_for_records_numbers_and_pointers() {
     assert!(stderr.is_empty(), "stderr: {stderr}");
 }
 
-/// Every type with values answers the bytes one takes, and `void` and an operation, which have
-/// none of their own, answer `0` (›`.size_bytes` is a `u64`‹ [[R282]], ›`array` is a chooser‹
-/// [[R223]]).
+/// Every type with values answers the bytes one takes, and `void`, an operation, a word that builds
+/// a statement and a lexeme only a parse reads, which have none of their own, answer `0` at 1;
+/// a relation node is held by its address (›`.size_bytes` is a `u64`‹ [[R282]], ›`array` is a
+/// chooser‹ [[R223]], ›A type's attributes are one relation node, its type: `x := mut i32 5`; the
+/// binding holds none‹ [[R381]]).
 #[test]
 fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
     for (src, printed) in [
@@ -1464,6 +1466,10 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
         ("void.size_bytes", "0"),
         ("(==).size_bytes", "0"),
         ("(+).size_bytes", "0"),
+        ("print «{(if).size_bytes} {(if).align_bytes} {(else).size_bytes}»", "0 1 0"),
+        ("print «{relation.size_bytes} {relation.align_bytes}»", "8 8"),
+        ("f := fn () -> u64 ( (if).size_bytes + (while).size_bytes ), f.compile(), f()", "0"),
+        ("f := fn () -> u64 ( relation.size_bytes ), f.compile(), f()", "8"),
         ("e := type ( ), e.size_bytes", "0"),
         ("f := fn (t := type) -> u64 ( t.size_bytes ), f(void)", "0"),
         ("f := fn (t := type) -> u64 ( t.size_bytes ), f(type)", "8"),
@@ -20710,8 +20716,9 @@ fn a_field_takes_the_width_a_place_of_its_type_takes() {
 }
 
 /// ›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]: a field takes the
-/// extent its type's record keeps, alone and after a `u8`, on both tiers; `scope`, `fn` and
-/// `square_brackets` keep a node's address, as every other type its own bytes.
+/// extent its type's record keeps, alone and after a `u8`, on both tiers; `scope`, `fn`,
+/// `square_brackets` and `relation` keep a node's address, a type whose fields take no bytes
+/// none, as every other type its own bytes.
 #[test]
 fn a_field_takes_the_extent_its_types_record_keeps() {
     let numbers = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool"];
@@ -20729,6 +20736,11 @@ fn a_field_takes_the_extent_its_types_record_keeps() {
         "scope",
         "fn",
         "square_brackets",
+        "relation",
+        "void",
+        "(if)",
+        "(+)",
+        "(==)",
     ];
     let mut cases = Vec::new();
     for t in numbers.into_iter().chain(others) {
@@ -20742,6 +20754,49 @@ fn a_field_takes_the_extent_its_types_record_keeps() {
                 "true true\n",
             ));
         }
+    }
+    assert_runs(&cases);
+}
+
+/// A field, a name or a parameter of a type whose fields take no bytes takes none, so such a type
+/// is a namespace inside a record, and the fields around it lie where they would without it, on
+/// both tiers (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+#[test]
+fn a_place_of_a_type_whose_fields_take_no_bytes_takes_none() {
+    let math = "math := type ( pi := static f64 3.5 ), shape := type ( w := u8, m := math )";
+    let e = "e := type ( ), t := type ( a := pub u8, b := pub e, c := pub u8 )";
+    let mut cases = Vec::new();
+    for compile in ["", "f.compile(), "] {
+        cases.extend([
+            (
+                format!(
+                    "{math}, f := fn () -> u64 ( shape.size_bytes ), {compile}\
+                     print «{{math.size_bytes}} {{f()}}»"
+                ),
+                "0 1\n",
+            ),
+            (
+                format!(
+                    "{e}, f := fn () -> u8 ( v := t (3, e (), 5), v.a + v.c ), {compile}\
+                     print «{{t.size_bytes}} {{f()}}»"
+                ),
+                "2 8\n",
+            ),
+            (
+                format!(
+                    "e := type ( ), f := fn (a := e, b := u8) -> u8 ( x := e (), b ), {compile}\
+                     print «{{f(e (), 7)}}»"
+                ),
+                "7\n",
+            ),
+            (
+                format!(
+                    "r := type ( a := u8, n := relation ), f := fn () -> u64 ( r.size_bytes ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "16\n",
+            ),
+        ]);
     }
     assert_runs(&cases);
 }

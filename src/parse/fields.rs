@@ -2855,8 +2855,7 @@ impl<'a> Parser<'a> {
             }
             // A type's `align_bytes`, read from its record: stand-in for #625.
             "align_bytes" => {
-                let bytes = meta::align_bytes_of(logos).ok_or(ParseError::BadReflectRead)?;
-                Ok(self.scalar_value(NumType::U64, bytes as i64))
+                Ok(self.scalar_value(NumType::U64, meta::align_bytes_of(logos) as i64))
             }
             "scope" if meta::is_record_type(logos) => Ok(self
                 .rt
@@ -2875,8 +2874,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A field of `type` read through the type `logos`, in its record where `type`'s line for
-    /// the field lays it: a number, or the node the word holds, `?` where it holds none. A
-    /// `size_bytes` the seed keeps no value of is no value either.
+    /// the field lays it: a number, or the node the word holds, `?` where it holds none.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record; `at` an offset `meta::type_field`
@@ -2891,7 +2889,6 @@ impl<'a> Parser<'a> {
         use crate::identities::numtype::NumType;
         let word = meta::type_field_word(logos, at);
         match holds {
-            TypeField::U64 if word == meta::NO_SIZE => Err(ParseError::BadReflectRead),
             TypeField::U64 => Ok(self.scalar_value(NumType::U64, word as i64)),
             TypeField::Node if word == 0 => Ok(self.types.unknown),
             TypeField::Node => Ok(self.path_operand(word as usize as DyadPtr)),

@@ -457,8 +457,8 @@ fn parses_an_empty_record() {
         assert_eq!(dyad::ty(node), core.type_);
         assert!(!meta::record_scope_of(node).is_null());
         assert!(array::items(meta::record_fields_of(node)).is_empty());
-        assert_eq!(meta::record_size_of(node), 0);
-        assert_eq!(meta::align_bytes_of(node), Some(1));
+        assert_eq!(meta::size_bytes_of(node), 0);
+        assert_eq!(meta::align_bytes_of(node), 1);
     }
 }
 
@@ -477,8 +477,8 @@ fn parses_a_record_with_typed_fields() {
         assert_eq!(dyad::ty(node), core.type_);
         let fields = array::items(meta::record_fields_of(node));
         assert_eq!(fields.len(), 2);
-        assert_eq!(meta::record_size_of(node), 8); // two i32s, each at its alignment
-        assert_eq!(meta::align_bytes_of(node), Some(4));
+        assert_eq!(meta::size_bytes_of(node), 8); // two i32s, each at its alignment
+        assert_eq!(meta::align_bytes_of(node), 4);
         (meta::record_scope_of(node), fields[0], fields[1])
     };
     unsafe {
@@ -510,24 +510,25 @@ fn every_type_keeps_its_size_bytes_where_it_is_built() {
     // which is laid out.
     unsafe {
         for (t, bytes) in [
-            (core.numtypes[NumType::U8 as usize], Some(1)),
-            (core.i32_, Some(4)),
-            (core.void_, Some(0)),
-            (core.rational, Some(16)),
-            (core.type_, Some(8)),
-            (core.dyad_, Some(8)),
-            (core.string_, Some(8)),
-            (core.scope, Some(8)),
-            (core.fn_type, Some(8)),
-            (core.square_brackets, Some(8)),
-            (core.eq, Some(0)),
-            (core.if_, None),
-            (pt, Some(16)),
+            (core.numtypes[NumType::U8 as usize], 1),
+            (core.i32_, 4),
+            (core.void_, 0),
+            (core.rational, 16),
+            (core.type_, 8),
+            (core.dyad_, 8),
+            (core.string_, 8),
+            (core.scope, 8),
+            (core.fn_type, 8),
+            (core.square_brackets, 8),
+            (core.relation, 8),
+            (core.eq, 0),
+            (core.if_, 0),
+            (pt, 16),
         ] {
-            assert_eq!(meta::size_bytes_of(t), bytes);
+            assert_eq!(meta::size_bytes_of(t), bytes, "{t:p}");
         }
         meta::keep_size_bytes(pt, 24);
-        assert_eq!(meta::record_size_of(pt), 24);
+        assert_eq!(meta::size_bytes_of(pt), 24);
         assert_eq!(read::place_layout(&core, pt).map(|(_, width)| width), Some(24));
     }
 }
@@ -558,7 +559,7 @@ fn every_record_starts_with_the_fields_type_logos_declares_first() {
         };
         let mint = dyad::ty(assign);
         for t in [core.i32_, core.void_, core.rational, core.type_, core.dyad_, mint] {
-            assert_eq!(word(t, "size_bytes") as u64, meta::size_bytes_of(t).unwrap_or(u64::MAX));
+            assert_eq!(word(t, "size_bytes") as u64, meta::size_bytes_of(t));
             assert_eq!(word(t, "origin"), meta::mint_of(t) as usize);
             assert_eq!((word(t, "static_fields"), word(t, "dynamic_fields")), (0, 0));
         }
@@ -583,22 +584,23 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
     // which is laid out.
     unsafe {
         for (t, align) in [
-            (core.numtypes[NumType::U8 as usize], Some(1)),
-            (core.i32_, Some(4)),
-            (core.bool_, Some(4)),
-            (core.void_, Some(1)),
-            (core.rational, Some(8)),
-            (core.type_, Some(8)),
-            (core.dyad_, Some(8)),
-            (core.string_, Some(8)),
-            (core.scope, Some(8)),
-            (core.fn_type, Some(8)),
-            (core.square_brackets, Some(8)),
-            (core.eq, Some(1)),
-            (core.if_, None),
-            (pt, Some(8)),
+            (core.numtypes[NumType::U8 as usize], 1),
+            (core.i32_, 4),
+            (core.bool_, 4),
+            (core.void_, 1),
+            (core.rational, 8),
+            (core.type_, 8),
+            (core.dyad_, 8),
+            (core.string_, 8),
+            (core.scope, 8),
+            (core.fn_type, 8),
+            (core.square_brackets, 8),
+            (core.relation, 8),
+            (core.eq, 1),
+            (core.if_, 1),
+            (pt, 8),
         ] {
-            assert_eq!(meta::align_bytes_of(t), align);
+            assert_eq!(meta::align_bytes_of(t), align, "{t:p}");
         }
         meta::keep_align_bytes(pt, 16);
         assert_eq!(read::place_align(&core, pt), 16);

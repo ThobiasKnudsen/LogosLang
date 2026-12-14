@@ -71,6 +71,10 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
     cx.metas.insert(offset, |p, _id, tape| p.construct_offset(tape));
     let record = meta::record(cx.store, meta::RELATION_TAG, meta::prec::INERT);
     let relation = cx.store.alloc_head(cx.type_, record);
+    // A relation node is a type, held by its address (›A type's attributes are one relation node,
+    // its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
+    // SAFETY: `relation` was just allocated with its record.
+    unsafe { meta::keep_extent(relation, meta::NODE_ADDRESS) };
     cx.declare("relation", relation);
     let record = meta::operand_record(
         cx,

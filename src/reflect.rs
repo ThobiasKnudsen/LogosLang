@@ -136,7 +136,7 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
         return Shape::RecordLogos {
             scope: meta::record_scope_of(node),
             fields: crate::identities::array::items(meta::record_fields_of(node)).to_vec(),
-            size_bytes: meta::record_size_of(node),
+            size_bytes: meta::size_bytes_of(node),
         };
     }
     // A name's binding reads as its five pointers, before the instance arm

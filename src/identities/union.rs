@@ -273,7 +273,7 @@ unsafe fn start(node: DyadPtr, at: *mut u8) {
 /// # Safety
 /// `union` must be a union type and `at` writable for its width.
 unsafe fn begin(union: DyadPtr, tag: u64, at: *mut u8) {
-    std::ptr::write_bytes(at, 0, meta::record_size_of(union) as usize);
+    std::ptr::write_bytes(at, 0, meta::size_bytes_of(union) as usize);
     std::ptr::copy_nonoverlapping(tag.to_le_bytes().as_ptr(), at, TAG_BYTES);
 }
 
@@ -299,7 +299,7 @@ fn run_fill(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             None if !value.is_null() => rt.run(value).map(|_| None)?,
             None => None,
         };
-        let at = rt.scratch(meta::record_size_of(union) as usize);
+        let at = rt.scratch(meta::size_bytes_of(union) as usize);
         start(node, at);
         if let Some((carry, taken)) = taken {
             super::assign::put(carry, at.add(room_at(union)), taken);
@@ -317,7 +317,7 @@ fn lower_fill(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             None if !value.is_null() => lw.lower(value).map(|_| None)?,
             None => None,
         };
-        let at = lw.scratch_slot(meta::record_size_of(union) as usize);
+        let at = lw.scratch_slot(meta::size_bytes_of(union) as usize);
         let node = lw.node_addr(node);
         lw.call_seed(compiled_start as *const () as usize, &[node, at])?;
         if let Some((carry, taken)) = taken {
@@ -633,7 +633,7 @@ unsafe fn enter(rt: &mut Runtime, node: DyadPtr, at: *mut u8) -> Result<i64, Run
     if access == Access::Write {
         if tag_at(at) != tag {
             super::drop_model::end_of_type(rt, union, at as i64)?;
-            let room = meta::record_size_of(union) as usize - TAG_BYTES;
+            let room = meta::size_bytes_of(union) as usize - TAG_BYTES;
             std::ptr::write_bytes(at.add(TAG_BYTES), 0, room);
             std::ptr::copy_nonoverlapping(tag.to_le_bytes().as_ptr(), at, TAG_BYTES);
         }

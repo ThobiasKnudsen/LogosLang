@@ -12,7 +12,7 @@
 //!   static_fields   word  the type's `vec dyad` of its `static` members, or 0
 //!   dynamic_fields  word  its `vec dyad` of its values' fields, or 0
 //!   size_bytes      u64   the bytes a value of the type takes, written once where the type is
-//!                         built; `NO_SIZE` for a type the seed holds no value of
+//!                         built; 0 for a type whose fields take none
 //!   origin          word  the type this one is a mint of, or 0
 //! kind              u8    the type-tag namespace (see below)
 //! associativity     u8    0 left-to-right, 1 right-to-left
@@ -26,7 +26,7 @@
 //! chooser           word  a `seed-choose` callable leaf that makes a built-in operation's mint
 //!                         for a set of field types, or 0
 //! align_bytes       u64   the byte a place of the type starts at a multiple of, written with
-//!                         `size_bytes`; `NO_SIZE` where that is
+//!                         `size_bytes`; 1 where that is 0
 //! node value        u8   1 where the type's definition says a value of it is its node's address
 //! own               u8    where its nodes carry the `own` mark: `EVERY_NODE` here for every
 //!                         node, else the slot of each node that holds it, the `own` word or
@@ -214,9 +214,6 @@ const PLACE_OFF: usize = PLACE_SLOT_OFF + 1;
 const NODE_WORDS_OFF: usize = PLACE_OFF + WORD;
 const BLOCK_OFF: usize = NODE_WORDS_OFF + WORD;
 pub(crate) const PAYLOAD_OFF: usize = BLOCK_OFF + 8;
-
-/// The `size_bytes` and `align_bytes` of a type the seed holds no value of, a parse-only lexeme.
-pub(crate) const NO_SIZE: u64 = u64::MAX;
 
 /// The one parse_rank axis. Higher binds tighter. A constructor at or above `OPEN`
 /// runs at discovery, one below at the segment boundary, highest first, associativity
@@ -673,16 +670,8 @@ pub(crate) unsafe fn record_fields_of(id: DyadPtr) -> DyadPtr {
     std::ptr::read_unaligned(dyad::head(id).add(PAYLOAD_OFF + 8) as *const DyadPtr)
 }
 
-/// The size the record type `id`'s layout kept: its [`size_bytes_of`], which every record type has.
-///
-/// # Safety
-/// As `record_scope_of`.
-pub(crate) unsafe fn record_size_of(id: DyadPtr) -> u64 {
-    std::ptr::read_unaligned(dyad::head(id).add(SIZE_OFF) as *const u64)
-}
-
 /// The bytes the record type `id`'s own layout gives a value, a heap block's where a place holds
-/// the value's address: its [`record_size_of`] wherever a place holds the value itself.
+/// the value's address: its [`size_bytes_of`] wherever a place holds the value itself.
 ///
 /// # Safety
 /// As `record_scope_of`.
@@ -691,13 +680,12 @@ pub(crate) unsafe fn block_bytes_of(id: DyadPtr) -> u64 {
 }
 
 /// The bytes a value of the type `id` takes, its `size_bytes` (›`.size_bytes` is a `u64`‹
-/// [[R282]]), as written where the type was built; `None` for a type the seed holds no value of.
+/// [[R282]]), as written where the type was built.
 ///
 /// # Safety
 /// `id` must carry a record.
-pub(crate) unsafe fn size_bytes_of(id: DyadPtr) -> Option<u64> {
-    let bytes = std::ptr::read_unaligned(dyad::head(id).add(SIZE_OFF) as *const u64);
-    (bytes != NO_SIZE).then_some(bytes)
+pub(crate) unsafe fn size_bytes_of(id: DyadPtr) -> u64 {
+    std::ptr::read_unaligned(dyad::head(id).add(SIZE_OFF) as *const u64)
 }
 
 /// Writes the type `id`'s `size_bytes`, as the code that builds the type does.
@@ -709,14 +697,12 @@ pub(crate) unsafe fn keep_size_bytes(id: DyadPtr, bytes: u64) {
 }
 
 /// The alignment a place of the type `id` starts at, its `align_bytes` (›`.size_bytes` is a `u64`,
-/// and `.align_bytes` is a field beside it‹ [[R282]]), as written where the type was built; `None`
-/// for a type the seed holds no value of.
+/// and `.align_bytes` is a field beside it‹ [[R282]]), as written where the type was built.
 ///
 /// # Safety
 /// `id` must carry a record.
-pub(crate) unsafe fn align_bytes_of(id: DyadPtr) -> Option<u64> {
-    let bytes = std::ptr::read_unaligned(dyad::head(id).add(ALIGN_OFF) as *const u64);
-    (bytes != NO_SIZE).then_some(bytes)
+pub(crate) unsafe fn align_bytes_of(id: DyadPtr) -> u64 {
+    std::ptr::read_unaligned(dyad::head(id).add(ALIGN_OFF) as *const u64)
 }
 
 /// Writes the type `id`'s `align_bytes`, as the code that builds the type does.
@@ -819,18 +805,18 @@ pub(crate) unsafe fn kind_in(record: *const u8) -> u8 {
 /// builds, whose values that kind alone lays out (›A dependency cycle among core identities is
 /// broken with native versions first‹ [[R16]]), aligned as C aligns them: a number its width,
 /// `void` no bytes at 1, a pair of `i64`s sixteen bytes at 8, and a pointer, a type and a node
-/// address a word. `NO_SIZE` for any other kind, whose builder writes them itself or whose types
-/// hold no value.
+/// address a word. Any other kind keeps no bytes at 1 until its builder writes its own, a type
+/// whose fields take none keeping them (›`.size_bytes` is a `u64`, and `.align_bytes` is a field
+/// beside it‹ [[R282]]).
 fn native_extent(kind: u8) -> Extent {
     let (size_bytes, align) = match kind {
         k if k < VOID_TAG => {
             let bytes = NumType::from_tag(k).bytes() as u64;
             (bytes, bytes)
         }
-        VOID_TAG => (0, 1),
         FRACTION_TAG => (16, 8),
         ADDR_TAG | TYPEREC_TAG | DYAD_TAG => (8, 8),
-        _ => (NO_SIZE, NO_SIZE),
+        _ => (0, 1),
     };
     Extent { size_bytes, align: align as usize }
 }

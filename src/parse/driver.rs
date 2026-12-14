@@ -1606,7 +1606,7 @@ impl<'a> Parser<'a> {
         let fallible = unsafe { crate::identities::union::void_value_of(self.types, output) };
         let width = fallible.map_or(0, |_| {
             // SAFETY: as above; `void!` is a union, laid out.
-            unsafe { crate::identities::meta::record_size_of(output) as usize }
+            unsafe { crate::identities::meta::size_bytes_of(output) as usize }
         });
         let mut given = vec![0u64; width.div_ceil(8)];
         let (own, own_start) = (tape.handle_at(0), tape.at(0).map(|c| c.start));

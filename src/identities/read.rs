@@ -400,19 +400,20 @@ pub(crate) unsafe fn type_under(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
 
 /// What a place of `t` reads as and how many bytes it takes, or `None` when no place of
 /// `t` can exist. The allocation side of `read_kind`: a read of a place must agree with
-/// its allocation, or two frame slots overlap and no read-side check can catch it. A place
-/// that holds the value's address takes a word; any other, the `size_bytes` the type keeps.
+/// its allocation, or two frame slots overlap and no read-side check can catch it. The bytes are
+/// the `size_bytes` the type's record keeps, a word where the place holds the value's address.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     let t = type_under(types, t)?;
     let kind = meta::kind_of(t)?;
+    let width = meta::size_bytes_of(t) as usize;
     if meta::value_is_node(t, types.fn_type) {
-        return Some((Read::Container(t), 8));
+        return Some((Read::Container(t), width));
     }
     if let super::drop_model::Teardown::Behind(t) = super::drop_model::teardown_of_type(types, t) {
-        return Some((Read::Behind(t), 8));
+        return Some((Read::Behind(t), width));
     }
     let read = match kind {
         meta::FRACTION_TAG => Read::Rational,
@@ -428,21 +429,21 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
         }
         _ => return None,
     };
-    Some((read, (meta::size_bytes_of(t)? as usize).max(1)))
+    Some((read, width))
 }
 
-/// The bytes and the alignment `t`'s record keeps for a place of it, read where [`place_layout`]
-/// gives none (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]);
-/// `None` where `t` carries no record yet, as a type's own node while its body is read, or the
-/// record keeps no extent or 0 bytes.
+/// The bytes and the alignment a place of `t` takes, the one home of both: the extent `t`'s
+/// record keeps (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+/// A `t` that carries no record yet, as a type's own node while its body is read, has no field
+/// laid out, so it takes no bytes at 1, as a record of no fields does.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
-pub(crate) unsafe fn record_extent(types: &Core, t: DyadPtr) -> Option<(usize, usize)> {
-    let t = type_under(types, t)?;
-    meta::kind_of(t)?;
-    let bytes = meta::size_bytes_of(t).filter(|&bytes| bytes != 0)?;
-    Some((bytes as usize, meta::align_bytes_of(t)? as usize))
+pub(crate) unsafe fn record_extent(types: &Core, t: DyadPtr) -> (usize, usize) {
+    match type_under(types, t).filter(|&t| meta::kind_of(t).is_some()) {
+        Some(t) => (meta::size_bytes_of(t) as usize, meta::align_bytes_of(t) as usize),
+        None => (0, 1),
+    }
 }
 
 /// Writes into `t`'s record the extent a place of `t` takes, once its slots are installed: a word,
@@ -462,20 +463,13 @@ pub(crate) unsafe fn keep_place_extent(types: &Core, t: DyadPtr) {
 }
 
 /// The byte a place of `t` starts at a multiple of, as C aligns it (›Foreign code is a
-/// declaration, and the C ABI is the common language‹ [[R186]]): the `align_bytes` the type
-/// keeps where the place holds the type's own bytes or [`place_layout`] reads none, and eight where
-/// it holds an address.
+/// declaration, and the C ABI is the common language‹ [[R186]]): the `align_bytes` of
+/// [`record_extent`].
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_align(types: &Core, t: DyadPtr) -> usize {
-    match place_layout(types, t) {
-        None => record_extent(types, t).map_or(8, |(_, align)| align),
-        Some((Read::Container(_) | Read::Behind(_), _)) => 8,
-        Some(_) => {
-            type_under(types, t).and_then(|t| meta::align_bytes_of(t)).map_or(8, |a| a as usize)
-        }
-    }
+    record_extent(types, t).1
 }
 
 /// How a whole value moves into a place and back out of one. Either way the write is the
@@ -511,24 +505,27 @@ impl Carry {
 /// write, a cell through a pointer, `alloc` and a call's argument block ask. A number is a word
 /// at its own type; a pointer and every eight-byte box a word of address (DESIGN ›A value of a
 /// type built by a Logos `parse` travels as a pointer‹); a run-time rational and a record a
-/// `type (…)` body wrote are their bytes. `None` where no whole value of `t` moves, a native
-/// record (a tape handle, a map) among them.
+/// `type (…)` body wrote are their bytes. A place of no bytes takes none of them. `None` where no
+/// whole value of `t` moves, a native record (a tape handle, a map) among them.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn carry_of(types: &Core, t: DyadPtr) -> Option<Carry> {
-    match place_layout(types, t)? {
-        (Read::Scalar(nt), _) => Some(Carry::Word(nt)),
-        (Read::Pointer(_) | Read::Container(_) | Read::Behind(_), _) => {
-            Some(Carry::Word(NumType::U64))
+    let (read, width) = place_layout(types, t)?;
+    let carry = match read {
+        Read::Scalar(nt) => Carry::Word(nt),
+        Read::Pointer(_) | Read::Container(_) | Read::Behind(_) => Carry::Word(NumType::U64),
+        Read::Rational => Carry::Bytes(width),
+        Read::Aggregate if !meta::record_body_of(type_under(types, t)?).is_null() => {
+            Carry::Bytes(width)
         }
-        (Read::Rational, width) => Some(Carry::Bytes(width)),
-        (Read::Aggregate, width) => {
-            let t = type_under(types, t)?;
-            (!meta::record_body_of(t).is_null()).then_some(Carry::Bytes(width))
-        }
-        _ => None,
+        _ => return None,
+    };
+    if width == 0 {
+        return Some(Carry::Bytes(0));
     }
+    debug_assert_eq!(carry.width(), width, "a carry moves the bytes its place takes");
+    Some(carry)
 }
 
 /// What makes a node a place (DESIGN ›The checker reads a fact base the graph provides; the
@@ -1079,15 +1076,15 @@ mod tests {
         // SAFETY: all handles are identities Core::build or this test allocated.
         unsafe {
             let extent = |t| (by_copy::place_width(types, t), place_align(types, t));
-            for t in [core.fn_type, core.scope, core.square_brackets] {
+            for t in [core.fn_type, core.scope, core.square_brackets, core.relation] {
                 assert_eq!(place_layout(types, t), None, "{t:p}");
-                assert_eq!(record_extent(types, t), Some((8, 8)), "{t:p}");
+                assert_eq!(record_extent(types, t), (8, 8), "{t:p}");
                 assert_eq!(extent(t), (8, 8), "{t:p}");
             }
-            for t in [core.void_, core.relation] {
-                assert_eq!(record_extent(types, t), None, "0 bytes or no extent: {t:p}");
-                assert_eq!(extent(t), (8, 8), "{t:p}");
+            for t in [core.void_, core.if_, core.plus] {
+                assert_eq!(extent(t), (0, 1), "a type whose fields take no bytes: {t:p}");
             }
+            assert_eq!(extent(std::ptr::null_mut()), (0, 1), "no record yet");
             // A kind `place_layout` reads no place of, so only the record says how wide one is.
             let record = meta::record(&mut store, meta::CALLABLE_TAG, meta::prec::INERT);
             let t = store.alloc_head(core.type_, record);
@@ -1114,12 +1111,12 @@ mod tests {
             for (t, align) in scalars.into_iter().chain([(core.type_, 8), (core.string_, 8)]) {
                 assert_eq!(place_align(types, t), align, "{t:p}");
             }
-            assert_eq!(place_align(types, std::ptr::null_mut()), 8);
+            assert_eq!(place_align(types, std::ptr::null_mut()), 1);
             let offsets = |k: usize| {
                 let t = declare::declared_of(exprs[k]);
                 let at: Vec<usize> =
                     crate::identities::instance::field_offsets(t).map(|(_, at)| at).collect();
-                (at, meta::record_size_of(t), place_align(types, t))
+                (at, meta::size_bytes_of(t), place_align(types, t))
             };
             assert_eq!(offsets(0), (vec![0, 8, 16], 24, 8));
             assert_eq!(offsets(1), (vec![0, 2], 4, 2));
