@@ -3021,6 +3021,25 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
     }
 }
 
+/// A type the seed built before the start read identities/type.logos is never found by the file's
+/// `type`, though its contents are equal: each builder's key starts at its own first step
+/// (›Every type is minted by its contents through `type_mints`; the place a `type ( … )` is
+/// written gives it its identity‹ [[R383]]). `error`'s element type and the same body written
+/// after the start are two types, the second holding its four fields, on both tiers.
+#[test]
+fn a_type_the_seed_built_is_not_found_by_the_type_the_start_reads() {
+    let made = "h := type error, e := type h.element_type, k := type type ( category := pub \
+                @binding, message := pub string, location := pub @dyad, data := pub dyad )";
+    let read = "{k.dynamic_fields.size}";
+    for src in [
+        format!("{made}, print «{{k == e}} {read}»"),
+        format!("{made}, g := fn () -> bool ( k == e ), g.compile(), print «{{g()}} {read}»"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), "false 4"), "{src}: stderr: {stderr}");
+    }
+}
+
 /// A Logos parse gives the name that holds its line a dyad of its own over the mint its contents
 /// found, `type_mint.named(found, tape[0])`, as the seed's own `type` gives it: two names of equal
 /// contents are equal but not one address, at the top and in a function on both tiers, and a value
