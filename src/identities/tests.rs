@@ -3883,10 +3883,11 @@ fn many_points_after_a_group_walk_it_once() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
-/// in each shape below, a lookup walks on average no more scopes at 800 levels than at 100, within
-/// 1%: a program's first levels walk a little more or less per lookup than the rest, and weigh less
-/// at 800. Each walks a constant besides, the start files' sections that declare its spelling too.
-/// How many lookups a nest takes is not counted here.
+/// in each shape below, the levels from 400 to 800 walk no more scopes per lookup than the levels
+/// from 100 to 400. From the 100th level on, each level adds the same walks and lookups, so a walk
+/// that grows with the levels shows here however slowly it grows, while the first levels and the
+/// start files' sections that declare a spelling too fall out of the differences. How many lookups
+/// a nest takes is not counted here.
 #[test]
 fn a_lookup_walks_a_bounded_number_of_scopes() {
     fn each(n: usize, one: impl Fn(usize) -> String) -> Vec<String> {
@@ -3917,7 +3918,7 @@ fn a_lookup_walks_a_bounded_number_of_scopes() {
         };
         let walked: Vec<(&str, usize, usize, usize)> = shapes
             .into_iter()
-            .flat_map(|(shape, program)| [100, 800].map(|n| (shape, program, n)))
+            .flat_map(|(shape, program)| [100, 400, 800].map(|n| (shape, program, n)))
             .map(|(shape, program, n)| {
                 let src = format!("{}, 0", program(n));
                 let (mut store, mut trie, core) = new_core();
@@ -3930,11 +3931,11 @@ fn a_lookup_walks_a_bounded_number_of_scopes() {
             })
             .collect();
         assert!(
-            walked.chunks(2).all(|pair| {
-                let [(_, _, small_w, small_l), (_, _, big_w, big_l)] = pair else {
-                    unreachable!("each shape at 100 and at 800")
+            walked.chunks(3).all(|sizes| {
+                let [(_, _, w100, l100), (_, _, w400, l400), (_, _, w800, l800)] = sizes else {
+                    unreachable!("each shape at 100, 400 and 800")
                 };
-                100 * big_w * small_l <= 101 * small_w * big_l
+                (w800 - w400) * (l400 - l100) <= (w400 - w100) * (l800 - l400)
             }),
             "(shape, n, walked, lookups): {walked:?}"
         );

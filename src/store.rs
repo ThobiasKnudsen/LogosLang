@@ -58,7 +58,6 @@ impl Default for Arena {
 /// every address handed out stays valid for the store's life.
 #[derive(Default)]
 pub struct Store {
-    arena: Arena,
     nodes: usize,
     /// The nodes' blocks, type word included.
     node_bytes: usize,
@@ -100,6 +99,8 @@ pub struct Store {
     /// The `copy` nodes built while a constructor runs, for the parse to check where they are
     /// made; `None` while none runs.
     copies: Option<Vec<DyadPtr>>,
+    /// Last, so it is dropped after every field that points into it.
+    arena: Arena,
 }
 
 /// A store's parts besides its arena, as a start graph carries them (›The seed carries its start
