@@ -28511,3 +28511,82 @@ fn a_held_result_line_that_copies_is_checked_at_the_call() {
     )]);
     assert_runs(&[(format!("{pt}, {f}, q := f(m), print «made»"), "made\npt 1\npt 1\n")]);
 }
+
+/// Each case once at file scope and once in a compiled `fn`.
+fn assert_runs_on_both_tiers(defs: &str, cases: &[(&str, &str)]) {
+    let mut runs = Vec::new();
+    for &(body, want) in cases {
+        runs.push((format!("{defs}, {body}"), want));
+        runs.push((format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()"), want));
+    }
+    assert_runs(&runs);
+}
+
+/// ›A type may fill the slots `read` and `write`, which run when one of its fields is read or
+/// written from outside; the union fills them‹ [[R389]]
+#[test]
+fn a_field_read_or_written_from_outside_asks_its_types_read_or_write() {
+    let slots = |name: &str| {
+        format!(
+            "read := static fn () -> void ( print «{name}read» ), \
+             write := static fn () -> void ( print «{name}write» )"
+        )
+    };
+    let v = format!(
+        "v := type ( n := pub mut i32, {}, bump := pub static fn () -> void ( n = n + 1 ) ), \
+         g := fn () -> i32 ( print «rhs», 3 )",
+        slots("")
+    );
+    assert_runs_on_both_tiers(
+        &v,
+        &[
+            ("x := mut v ?, x.n = g(), print «{x.n}»", "rhs\nwrite\nread\n3\n"),
+            (
+                "x := mut v ?, x.n = 1, x.n = x.n + 1, print «{x.n}»",
+                "write\nread\nwrite\nread\n2\n",
+            ),
+            ("x := mut v ?, x.n = 1, y := x.n, print «{y}»", "write\nread\n1\n"),
+            // Through a pointer, as through a name.
+            (
+                "x := mut v ?, x.n = 1, p := &x, print «--», p@.n = 2, print «{p@.n}»",
+                "write\n--\nwrite\nread\n2\n",
+            ),
+            // An address is no read and no write, and the type's own code reads its fields bare.
+            (
+                "x := mut v ?, x.n = 1, p := &x.n, print «--», p@ = 4, print «{p@}»",
+                "write\n--\n4\n",
+            ),
+            ("x := mut v ?, x.n = 1, print «--», x.bump(), print «{x.n}»", "write\n--\nread\n2\n"),
+        ],
+    );
+    // A path asks each type on the way that fills a slot, the outer one first.
+    let nested = format!(
+        "i := type ( j := pub mut i32, {} ), o := type ( k := pub mut i, {} ), \
+         w := type ( k := pub mut i )",
+        slots("i "),
+        slots("o ")
+    );
+    assert_runs_on_both_tiers(
+        &nested,
+        &[
+            ("x := mut o ?, x.k.j = 5, print «{x.k.j}»", "o write\ni write\no read\ni read\n5\n"),
+            ("y := mut w ?, y.k.j = 3, print «{y.k.j}»", "i write\ni read\n3\n"),
+        ],
+    );
+}
+
+/// ›Fields start writable by the type's own code‹ [[R126]]
+#[test]
+fn a_write_slot_writes_a_field_declared_without_mut() {
+    let v = "v := type ( tag := pub i32, n := pub mut i32, \
+             read := static fn () -> void ( print «tag {tag}» ), \
+             write := static fn () -> void ( tag = 7 ) )";
+    assert_runs_on_both_tiers(v, &[("x := mut v ?, x.n = 1, print «{x.n}»", "tag 7\n1\n")]);
+    assert_refused(&[
+        (
+            "v := type ( tag := pub i32, set := static fn () -> void ( tag = 7 ) )",
+            "1:65: error: `tag` is not `mut`",
+        ),
+        (format!("{v}, x := mut v ?, x.tag = 3").as_str(), "error: `tag` is not `mut`"),
+    ]);
+}

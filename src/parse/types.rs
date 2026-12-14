@@ -31,6 +31,9 @@ pub(super) struct OpenType {
     pub(super) in_parse: bool,
     /// `this_param` is the value a `free` body tears down, whose fields it frees.
     pub(super) in_free: bool,
+    /// `this_param` is the value a `read` or `write` slot runs on, whose fields it writes as the
+    /// type's parse does.
+    pub(super) in_access: bool,
     /// The parse body's `tape` parameter while `in_parse`.
     pub(super) tape_param: DyadPtr,
     /// The parse body read so far stamps a type it gets as it runs, so its node's fields are
@@ -73,6 +76,7 @@ impl Carry for OpenType {
             this_param,
             in_parse,
             in_free,
+            in_access,
             tape_param,
             stamps_at_run,
             stamped,
@@ -88,7 +92,7 @@ impl Carry for OpenType {
         (*scope, *run_body, *this_param).carry(out);
         slot_lines.carry(out);
         lex_rank.carry(out);
-        (*in_parse, *in_free, *tape_param).carry(out);
+        ((*in_parse, *in_access), *in_free, *tape_param).carry(out);
         (*stamps_at_run, *read_receiver, *wrote_receiver).carry(out);
         moved_out.carry(out);
         block.carry(out);
@@ -101,7 +105,7 @@ impl Carry for OpenType {
         let (scope, run_body, this_param) = Carry::uncarry(inp);
         let slot_lines = Carry::uncarry(inp);
         let lex_rank = Carry::uncarry(inp);
-        let (in_parse, in_free, tape_param) = Carry::uncarry(inp);
+        let ((in_parse, in_access), in_free, tape_param) = Carry::uncarry(inp);
         let (stamps_at_run, read_receiver, wrote_receiver) = Carry::uncarry(inp);
         let moved_out = Carry::uncarry(inp);
         let block = Carry::uncarry(inp);
@@ -115,6 +119,7 @@ impl Carry for OpenType {
             this_param,
             in_parse,
             in_free,
+            in_access,
             tape_param,
             stamps_at_run,
             stamped,
@@ -205,6 +210,7 @@ impl OpenType {
             this_param: none,
             in_parse: false,
             in_free: false,
+            in_access: false,
             tape_param: none,
             stamps_at_run: false,
             stamped: none,
@@ -249,15 +255,19 @@ pub enum SlotKind {
     Parse,
     Run,
     Free,
+    Read,
+    Write,
 }
 
 impl SlotKind {
-    const ALL: [SlotKind; 5] = [
+    const ALL: [SlotKind; 7] = [
         SlotKind::ParseRank,
         SlotKind::Associativity,
         SlotKind::Parse,
         SlotKind::Run,
         SlotKind::Free,
+        SlotKind::Read,
+        SlotKind::Write,
     ];
 
     /// The slot a member line declares under `spelling`.
@@ -272,6 +282,8 @@ impl SlotKind {
             SlotKind::Parse => "parse",
             SlotKind::Run => "run",
             SlotKind::Free => "free",
+            SlotKind::Read => "read",
+            SlotKind::Write => "write",
         }
     }
 
@@ -286,6 +298,8 @@ impl SlotKind {
                  `output_type"
             }
             SlotKind::Free => "free := static fn () -> void ( … )",
+            SlotKind::Read => "read := static fn () -> void ( … )",
+            SlotKind::Write => "write := static fn () -> void ( … )",
         }
     }
 }
@@ -1772,6 +1786,7 @@ impl<'a> Parser<'a> {
             this_param: std::ptr::null_mut(),
             in_parse: false,
             in_free: false,
+            in_access: false,
             tape_param: std::ptr::null_mut(),
             stamps_at_run: false,
             stamped: std::ptr::null_mut(),
@@ -1891,6 +1906,8 @@ impl<'a> Parser<'a> {
                         };
                         meta::keep_rank(node, meta::parse_rank_of(node), side);
                     }
+                    // A field read from outside asks the type's static members for these.
+                    SlotKind::Read | SlotKind::Write => {}
                 }
             }
         }
@@ -2720,7 +2737,8 @@ impl<'a> Parser<'a> {
 
     /// Before the body of a member `fn` of `fn_type` over `params`, the receiver first, read as
     /// the slot `slot`'s: a parse reads its `tape` and the node `tape[0]` reaches, a free the
-    /// value an owner's teardown hands in. Gives the node a free's `fn` is built on, naming the
+    /// value an owner's teardown hands in, a `read` or `write` the value one of whose fields is
+    /// read or written from outside. Gives the node a free's `fn` is built on, naming the
     /// type it tears down; null for any other.
     pub(super) fn slot_opens(
         &mut self,
@@ -2741,6 +2759,10 @@ impl<'a> Parser<'a> {
                 words[FN_TEARDOWN] = def.self_type;
                 self.rt.store.alloc_words(fn_type, &words)
             }
+            Some(SlotKind::Read | SlotKind::Write) => {
+                def.in_access = true;
+                std::ptr::null_mut()
+            }
             _ => std::ptr::null_mut(),
         }
     }
@@ -2753,6 +2775,7 @@ impl<'a> Parser<'a> {
         let def = self.cx.definitions.last_mut().expect("a member `fn` is read in a type body");
         def.in_parse = false;
         def.in_free = false;
+        def.in_access = false;
         def.tape_param = std::ptr::null_mut();
         def.stamps_at_run = false;
         def.stamped = std::ptr::null_mut();
@@ -2765,8 +2788,8 @@ impl<'a> Parser<'a> {
     /// parameters and arrow (›Every type declares its own slots as `static` fields; `type`'s parse
     /// checks the mandatory ones‹ [[R219]]): the value read for the slot, a rank or side landed in
     /// its type at its line, or a `fn` read as the slot's, taking the value and, for `parse`,
-    /// `tape := parsing_tape`, and giving `void!` for `parse`, `void` for `free`, and for `run`
-    /// `output_type` where `node` has one and `void` where it has none.
+    /// `tape := parsing_tape`, and giving `void!` for `parse`, `void` for `free`, `read` and
+    /// `write`, and for `run` `output_type` where `node` has one and `void` where it has none.
     ///
     /// # Safety
     /// `node` must be the type being closed, given its record layout, and `line` one of its body's
@@ -2792,6 +2815,12 @@ impl<'a> Parser<'a> {
         let (input, output) = (*parts.add(FN_INPUT), *parts.add(FN_OUTPUT));
         let fields = array::items(meta::record_fields_of(input));
         let names = array::items(meta::record_field_bindings_of(input));
+        // identities/type.logos checks no form of `read` or `write`; stand-in for #602.
+        if kind == SlotKind::Write
+            && crate::identities::union::void_value_of(types, output).is_some()
+        {
+            return Err(self.fail_at(line.at, ParseError::WriteSlotFails));
+        }
         let fits = match kind {
             SlotKind::Parse => {
                 fields.len() == 2

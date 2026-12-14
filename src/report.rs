@@ -556,6 +556,14 @@ pub fn parse_message(e: &ParseError) -> String {
             }
         ),
         ParseError::SlotForm(kind) => format!("the slot `{}` is declared `{}`", kind.spelling(), kind.form()),
+        ParseError::WriteSlotFails => "the slot `write` gives `void`, not `void!`: no rule says yet what \
+             a write whose slot fails gives"
+            .to_string(),
+        ParseError::SlotUnplaced(name) => format!(
+            "the field `{name}` belongs to a type that declares `read` or `write`, and is read here \
+             off a value no name or pointer holds: the seed runs those slots only on a field of a \
+             name or of a pointer's target"
+        ),
         ParseError::SlotFilled(kind, value) => {
             let declared = match kind {
                 SlotKind::ParseRank | SlotKind::Associativity if !value.is_empty() => {

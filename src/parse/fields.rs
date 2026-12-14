@@ -1461,6 +1461,9 @@ impl<'a> Parser<'a> {
             let place = union::build_member(self.rt.store, types, lhs, value_type, member, access);
             return Ok((place.map_err(ParseError::Run)?, 0));
         }
+        if let Some(place) = self.slot_field(lhs, &left, value_type, nstart, nlen)? {
+            return Ok((place, 0));
+        }
         // Through a record pointer, `p@.x` folds the field offset into the deref; a cell holding a
         // record's address has the field read through that address, as a name holding one does.
         if dyad::ty(lhs) == self.types.deref_ {
@@ -1542,6 +1545,55 @@ impl<'a> Parser<'a> {
             crate::identities::instance::build_field(self.rt.store, self.types, lhs, binding);
         self.cx.member_path = self.field_path(&left, binding);
         Ok((node, 0))
+    }
+
+    /// The field named at `nstart` of the place `lhs`, of the type `ty` that declares `read` or
+    /// `write`, read from outside `ty`'s own code: reached through the slot node that runs them
+    /// (›A type may fill the slots `read` and `write`, which run when one of its fields is read or
+    /// written from outside; the union fills them‹ [[R389]]). `None` where `ty` declares neither,
+    /// the line stands in `ty`'s own code, or `ty` is no record kept in its bytes. `SlotUnplaced`
+    /// where `lhs` is neither a name's place nor a dereference, so has no address a slot runs on.
+    ///
+    /// # Safety
+    /// `lhs` must be a reduced dyad from the store and `ty` its output type.
+    unsafe fn slot_field(
+        &mut self,
+        lhs: DyadPtr,
+        left: &Cell,
+        ty: DyadPtr,
+        nstart: usize,
+        nlen: usize,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::{gate, hole, instance, this};
+        let types = self.types;
+        if types.is_hole(lhs) || !this::in_bytes(types, ty) {
+            return Ok(None);
+        }
+        let Ok((field, binding)) = self.find_field(ty, nstart, nlen) else {
+            return Ok(None);
+        };
+        let from = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());
+        if gate::within(from, Binding::read(binding).scope) {
+            return Ok(None);
+        }
+        let mut slots = [std::ptr::null_mut(); 2];
+        for (slot, name) in slots.iter_mut().zip(["read", "write"]) {
+            if let Some((f, _)) = self.static_member_of(ty, name)? {
+                *slot = types.through(f);
+            }
+        }
+        if slots.iter().all(|f| f.is_null()) {
+            return Ok(None);
+        }
+        if !types.is_storage(lhs) && dyad::ty(lhs) != types.deref_ {
+            let name = Box::new(Binding::spelling(binding));
+            return Err(self.fail_at(nstart, ParseError::SlotUnplaced(name)));
+        }
+        self.read_gate(binding)?;
+        self.cx.member_path = self.field_path(left, binding);
+        let at = (binding, hole::type_in(field), instance::field_byte(binding));
+        let built = crate::identities::slots::build_field(self.rt.store, types, lhs, ty, slots, at);
+        built.map(Some).map_err(ParseError::Run)
     }
 
     /// The bindings a write into the field `binding` of `left` must be granted by: the path
@@ -1758,7 +1810,10 @@ impl<'a> Parser<'a> {
         let reached_node = self.reached_by(node, left.reached);
         if writes {
             // SAFETY: `node` is the place just built.
-            unsafe { crate::identities::union::select_along(self.types, node) };
+            unsafe {
+                crate::identities::union::select_along(self.types, node);
+                crate::identities::slots::writes_along(self.types, node);
+            }
         }
         for _ in 0..(1 + consumed) {
             tape.remove(1);
@@ -2141,6 +2196,7 @@ impl<'a> Parser<'a> {
                         return Err(ParseError::BadAddressOf);
                     }
                     let pointee = self.address_pointee(&cell, operand, place)?;
+                    crate::identities::slots::places_along(types, place);
                     self.place_address(types.amp_, place, node, pointee)?
                 }
                 // A node's field, a map entry, a tape cell: a place with no address to hand out.

@@ -80,6 +80,7 @@ mod regex_mod;
 pub(crate) mod return_mod;
 pub(crate) mod run_body;
 pub(crate) mod scope;
+pub(crate) mod slots;
 pub(crate) mod string;
 mod subset;
 pub mod tape;
@@ -238,6 +239,7 @@ pub struct Core {
     pub error: error::ErrorIds,
     pub abort: abort::AbortIds,
     pub union: union::UnionIds,
+    pub slots: slots::SlotIds,
     pub try_: try_mod::TryIds,
     pub catch: catch::CatchIds,
     pub run_body: run_body::RunBodyIds,
@@ -517,6 +519,7 @@ impl Core {
         let error = error::register(&mut cx, &callables);
         let abort = abort::register(&mut cx, &callables);
         let union = union::register(&mut cx, &callables);
+        let slots = slots::register(&mut cx, &callables);
         let try_ = try_mod::register(&mut cx, &callables);
         let catch = catch::register(&mut cx, &callables);
         let run_body = run_body::register(&mut cx);
@@ -683,6 +686,7 @@ impl Core {
             error,
             abort,
             union,
+            slots,
             try_,
             catch,
             run_body,

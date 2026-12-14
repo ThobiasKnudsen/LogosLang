@@ -92,6 +92,11 @@ pub enum ParseError {
     SlotNotWhole(SlotKind),
     /// A slot declared with other gate words, parameters or arrow than its own.
     SlotForm(SlotKind),
+    /// A `write` slot whose arrow is `void!`: what a write gives when its slot fails is not said.
+    WriteSlotFails,
+    /// A field of a type that declares `read` or `write`, read off a value that is neither a
+    /// name's place nor a dereference, so has no address the slot runs on.
+    SlotUnplaced(Box<String>),
     /// A slot written `kind = …`, with the value written for a rank or a side, as its
     /// declaration shows it.
     SlotFilled(SlotKind, Box<String>),
