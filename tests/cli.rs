@@ -7280,15 +7280,53 @@ fn a_held_line_in_a_type_s_parse_reads_that_type_as_the_pass_did_there() {
         let src = format!("{}, {g}, {call}", parse(&body));
         assert_eq!(line(&src), "woke\nheld false\n5", "{src}");
     }
-    // A body built when its line runs, each pass of a loop, as one built where it is written.
-    let (mk, uses) = (parse(&body), "x := mk ( a := pub i32, b := pub u8 )");
-    for (around, printed) in [
-        ("for i in 0..1", "woke\nheld false\n0"),
-        ("for i in 0..2", "woke\nheld false\nwoke\nheld false\n0"),
-        ("if true", "woke\nheld false\n0"),
+    // A body built when its line runs, each pass of a loop, as one built where it is written; a
+    // member it may change keeps the type from being shared, and it reads the same.
+    let uses = "x := mk ( a := pub i32, b := pub u8 )";
+    let shared = parse(&body);
+    let unshared = shared.replacen("type ( ", "type ( n := static pub mut i32 0, ", 1);
+    for mk in [&shared, &unshared] {
+        assert_eq!(line(&format!("{mk}, {uses}, 0")), "woke\nheld false\n0", "{mk}");
+        for (around, printed) in [
+            ("for i in 0..1", "woke\nheld false\n0"),
+            ("for i in 0..2", "woke\nheld false\nwoke\nheld false\n0"),
+            ("if true", "woke\nheld false\n0"),
+        ] {
+            let src = format!("{around} ( {mk}, {uses} ), 0");
+            assert_eq!(line(&src), printed, "{src}");
+        }
+    }
+    // Rebound after the line is held (›A type known only when the program runs still works; what
+    // needs it is parsed when its line runs‹ [[R377]]).
+    let rebound = "mk := mut type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+                   if tape[1]:type == scope ( print «woke», \
+                   if tape[1].dyads[0].rhs:type == i32 ( print «held {i64 7}» ), \
+                   tape[0] = i64, tape.is_constructed[0] = true, tape.remove(1) \
+                   ) else ( tape.is_constructed[0] = true ) ) ), \
+                   o := type mk, mk = i64, x := o ( a := pub i32, b := pub u8 )";
+    assert_eq!(line(&format!("{rebound}, 0")), "woke\nheld 7\n0", "{rebound}");
+    let src = format!("g := fn () -> i32 ( {rebound}, 5 ), g()");
+    assert_eq!(line(&src), "woke\nheld 7\n5", "{src}");
+    // A file is read once, where it is first imported (›Importing is dropping the text there,
+    // wrapped in its own scope‹ [[R306]]): while `mk` is built there, the line it holds wakes
+    // nothing.
+    let wake = "mk := type ( parse := static pub fn (tape := parsing_tape) -> void! ( \
+                print «woke», if tape[1]:type == scope ( tape[0] = i64, \
+                tape.is_constructed[0] = true, tape.remove(1) ) \
+                else ( tape.is_constructed[0] = true ) )";
+    let file = "import file «tests/fixtures/held_type_line.logos»";
+    let src = format!("{wake} ), {file}, print «{{hf(mk)}}»");
+    assert_eq!(line(&src), "woke\nwoke\n1", "{src}");
+    let mk = format!("{wake}, h := static pub fn (t := type ?) -> i32 ( {file}, hf(t) ) )");
+    for (tail, woke) in [
+        ("print «{mk.h(mk)}»".to_string(), "woke\nwoke\n"),
+        (format!("{file}, print «{{hf(mk)}}»"), "woke\n"),
     ] {
-        let src = format!("{around} ( {mk}, {uses} ), 0");
-        assert_eq!(line(&src), printed, "{src}");
+        let src = format!("{mk}, {tail}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), woke), "{src}: stderr: {stderr}");
+        let refused = "held line:1:3: error: expected one expression, found more";
+        assert!(stderr.contains(refused), "{src}: stderr: {stderr}");
     }
 }
 

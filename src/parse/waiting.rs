@@ -41,8 +41,9 @@ pub(super) struct Kept {
 /// `T ?`, which lays out a new node of `T`, and whether it is a `:=`'s whole right side, read as
 /// the pass reads one ([`Parser::declared_place`]). With them, each identity whose record
 /// was written after the line was held, first by the first write, beside a node of that record as
-/// it stood where the line was held, or null where it had none, which its parse dispatches by.
-/// Last, why a value the line gives there is refused, where a scope a value passing out of it
+/// it stood where the line was held, or null where it had none, and the types the named bodies
+/// open there were building, whose records were written after it: what its parse dispatches by. Last,
+/// why a value the line gives there is refused, where a scope a value passing out of it
 /// reaches gives none.
 #[derive(Default)]
 pub(crate) struct HeldLine {
@@ -54,6 +55,7 @@ pub(crate) struct HeldLine {
     lays_out: bool,
     right_side: bool,
     as_held: Vec<(DyadPtr, DyadPtr)>,
+    building: Vec<DyadPtr>,
     refused: Option<String>,
 }
 
@@ -130,6 +132,7 @@ impl Carry for HeldLine {
             lays_out,
             right_side,
             as_held,
+            building,
             refused,
         } = self;
         cells.carry(out);
@@ -140,6 +143,7 @@ impl Carry for HeldLine {
         lays_out.carry(out);
         right_side.carry(out);
         as_held.carry(out);
+        building.carry(out);
         refused.carry(out);
     }
 
@@ -152,6 +156,7 @@ impl Carry for HeldLine {
         let lays_out = Carry::uncarry(inp);
         let right_side = Carry::uncarry(inp);
         let as_held = Carry::uncarry(inp);
+        let building = Carry::uncarry(inp);
         HeldLine {
             cells,
             cut,
@@ -161,6 +166,7 @@ impl Carry for HeldLine {
             lays_out,
             right_side,
             as_held,
+            building,
             refused: Carry::uncarry(inp),
         }
     }
@@ -978,6 +984,7 @@ impl<'a> Parser<'a> {
             lays_out,
             right_side: false,
             as_held: self.held_view().to_vec(),
+            building: self.building_here(),
             refused: self.value_refused_here(),
         };
         let line = self.rt.store.keep_line(line);
@@ -1434,38 +1441,68 @@ impl<'a> Parser<'a> {
     /// The identities written since the held line being parsed was held, each beside its record
     /// as it stood there; empty outside a held line.
     fn held_view(&self) -> &[(DyadPtr, DyadPtr)] {
+        self.held_line().map_or(&[], |line| &line.as_held)
+    }
+
+    /// The held line being parsed, `None` outside one.
+    fn held_line(&self) -> Option<&HeldLine> {
         // SAFETY: a held line lives as long as the store, and nothing writes one while it is
         // parsed (`Self::keep_as_held`).
-        unsafe { self.cx.held_line.as_ref() }.map_or(&[], |line| &line.as_held)
+        unsafe { self.cx.held_line.as_ref() }
+    }
+
+    /// The types being built here: those the held line being parsed saw being built, those being
+    /// built where the file being parsed is first read, and the type of each named body open here.
+    pub(super) fn building_here(&self) -> Vec<DyadPtr> {
+        let mut building = self.held_line().map_or(Vec::new(), |line| line.building.clone());
+        let open = self.cx.definitions.iter().filter(|def| def.named).map(|def| def.self_type);
+        for built in self.cx.building_at_read.iter().copied().chain(open) {
+            if !building.contains(&built) {
+                building.push(built);
+            }
+        }
+        building
     }
 
     /// A held `type (…)`'s `cells`, one expression its run builds whole, held as a line is, so
     /// it is parsed with the records as they stood here.
     pub(super) fn hold_type_line(&mut self, cells: ParsingTape) -> *mut HeldLine {
         let as_held = self.held_view().to_vec();
-        self.rt.store.keep_line(HeldLine { cells, as_held, ..HeldLine::default() })
+        let building = self.building_here();
+        self.rt.store.keep_line(HeldLine { cells, as_held, building, ..HeldLine::default() })
     }
 
     /// What the dispatch reads `id`'s slots from: in a held line, its record as it stood where
-    /// the line was held, null where it had none, since the line is parsed as the pass parsed it
-    /// there (›A type known only when the program runs still works; what needs it is parsed when
-    /// its line runs‹ [[R377]]); `id` itself otherwise.
+    /// the line was held, null where it had none, as for a type a body open there was building,
+    /// since the line is parsed as the pass parsed it there (›A type known only when the
+    /// program runs still works; what needs it is parsed when its line runs‹ [[R377]]); `id`
+    /// itself otherwise.
     pub(super) fn as_held(&self, id: DyadPtr) -> DyadPtr {
-        let view = self.held_view();
-        view.iter().find(|&&(written, _)| written == id).map_or(id, |&(_, was)| was)
+        let Some(line) = self.held_line() else { return id };
+        // The name a type is built for may hold a dyad of its own over the record the close wrote
+        // into the type being built, so the record is what is compared.
+        // SAFETY: a type kept as being built is a type node from the store, and `id` is null or a
+        // dyad from the store.
+        let built_there = |&built: &DyadPtr| unsafe {
+            let record = crate::dyad::head(built);
+            !record.is_null() && !id.is_null() && crate::dyad::head(id) == record
+        };
+        if line.building.iter().any(built_there) {
+            return std::ptr::null_mut();
+        }
+        line.as_held.iter().find(|&&(written, _)| written == id).map_or(id, |&(_, was)| was)
     }
 
-    /// Each line held from the count `from` on that does not keep `ids` yet keeps them as `was`
-    /// makes them: their records as they stood where it was held, which change now. A line whose
-    /// parse is under way keeps nothing, since a write its own parse makes counts as made. `was`
-    /// runs only where a line keeps what it makes.
+    /// Each line held so far that does not keep `ids` yet keeps them as `was` makes them: their
+    /// records as they stood where it was held, which change now. A line whose parse is under way
+    /// keeps nothing, since a write its own parse makes counts as made. `was` runs only where a
+    /// line keeps what it makes.
     pub(crate) fn keep_as_held(
         &mut self,
-        from: usize,
         ids: &[DyadPtr],
         was: impl FnOnce(&mut Store) -> DyadPtr,
     ) {
-        let mut lines = self.rt.store.lines_held_from(from);
+        let mut lines = self.rt.store.lines_held();
         if lines.is_empty() {
             return;
         }
