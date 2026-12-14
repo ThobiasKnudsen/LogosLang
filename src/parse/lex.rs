@@ -202,10 +202,18 @@ impl KeptPairs {
         Some(KeptPairs(unsafe { std::mem::transmute::<Pairs<'_>, Pairs<'static>>(pairs) }))
     }
 
-    /// The pairs `kept` holds when they were walked over `text`, else none walked yet.
+    /// The pairs `kept` holds when they were walked over `text` and no more changes came since
+    /// their last read than they hold starts, else none walked yet: a run reads no more changes than
+    /// it has starts to mark, so it costs at most a constant times walking the line afresh.
     pub(crate) fn pairs_for(kept: Option<KeptPairs>, text: &str) -> Pairs<'_> {
         match kept {
-            Some(KeptPairs(pairs)) if std::ptr::eq(pairs.text, text.as_bytes()) => pairs,
+            Some(KeptPairs(pairs))
+                if std::ptr::eq(pairs.text, text.as_bytes())
+                    && crate::regex_trie::cut_changes()
+                        .is_some_and(|now| now - pairs.read <= pairs.starts.len() as u64) =>
+            {
+                pairs
+            }
             _ => Pairs::new(text),
         }
     }
