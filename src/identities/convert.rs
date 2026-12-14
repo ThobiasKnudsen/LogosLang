@@ -139,7 +139,7 @@ fn run_checked(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let (operand, union, _) = checked_parts(node);
         let v = rt.run(operand)?;
         let (member, taken) = checked_member(rt, node, v)?;
-        let at = rt.scratch(meta::record_size_of(union) as usize);
+        let at = rt.scratch(meta::size_bytes_of(union) as usize);
         super::union::put(rt.types(), union, member, at, taken);
         Ok(at as i64)
     }
@@ -151,7 +151,7 @@ fn lower_checked(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError>
         let (operand, union, from) = checked_parts(node);
         let v = lw.lower(operand)?;
         let v = lw.widen(v, of_type_node(from));
-        let at = lw.scratch_slot(meta::record_size_of(union) as usize);
+        let at = lw.scratch_slot(meta::size_bytes_of(union) as usize);
         let node = lw.node_addr(node);
         lw.call_seed(compiled_checked as *const () as usize, &[node, v, at])?;
         Ok(at)

@@ -2369,7 +2369,9 @@ unsafe fn build_pass(
                 let vn = narrow_from_i64(&mut builder, v, of_type_node(logos));
                 builder.ins().stack_store(vn, slot, off as i32);
             } else {
-                builder.ins().stack_store(v, slot, off as i32);
+                let dst = builder.ins().stack_addr(ptr_ty, slot, off as i32);
+                let src = builder.ins().iadd_imm(argv, i64::from(at));
+                emit_copy(&mut builder, MemFlagsData::new(), dst, src, s.own.min(size_of::<i64>()));
             }
         }
 

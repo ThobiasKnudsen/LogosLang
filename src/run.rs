@@ -1493,7 +1493,11 @@ impl<'a> Runtime<'a> {
                 None if crate::identities::numtype::is_scalar_type(ty) => {
                     crate::identities::numtype::write_scalar(ty, dst, *at)
                 }
-                None => std::ptr::write_unaligned(dst as *mut i64, *at),
+                None => std::ptr::copy_nonoverlapping(
+                    at.cast::<u8>(),
+                    dst,
+                    slot.own.min(size_of::<i64>()),
+                ),
             }
         }
         Ok(())
