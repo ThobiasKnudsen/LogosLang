@@ -1280,10 +1280,7 @@ fn logos_with_a_bracket_is_the_plain_group_and_type_reads_no_file() {
     assert_eq!(line(&format!("f := logos (file «{prints}»), print «{{f.path}}»")), prints);
     let (code, _, stderr) = run_line(&format!("type file «{prints}»"));
     assert_eq!(code, Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains("1:6: error: the declared or assigned type must be a type value"),
-        "{stderr}"
-    );
+    assert!(stderr.contains(&format!("1:44: error: {NOT_TYPE}")), "{stderr}");
 }
 
 /// A node the parse knows by its address, the file `file «…»` places among them, comes to a parse

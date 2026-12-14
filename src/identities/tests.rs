@@ -1394,17 +1394,16 @@ fn type_logos_lays_out_a_field_whose_type_is_void_in_no_bytes() {
         "t := type ( e := offset 0 pub void, a := pub i32 ), t.size_bytes",
         "t := type ( e := pub void, k := static pub type e:type ), t.k == void",
     ];
-    let got = after_start_file(type_logos(), &sizes);
-    assert_eq!(got, Ok(vec![Ok(0), Ok(4), Ok(2), Ok(4), Ok(1)]));
+    assert_eq!(after_start(&sizes), vec![Ok(0), Ok(4), Ok(2), Ok(4), Ok(1)]);
     let programs =
         at_top_and_on_both_tiers("t := type ( e := pub void, a := pub u8 ),\n", "t.size_bytes");
-    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(1); 3]));
+    assert_eq!(after_start(&programs), vec![Ok(1); 3]);
     let nothing = [
         "x := mut i32 1, y := offset 1 (x = 2), 0",
         "f := fn () -> void ( ), y := offset 0 f(), 0",
         "f := fn () -> void ( ), y := pub f(), 0",
     ];
-    for got in after_start_file(type_logos(), &nothing).unwrap() {
+    for got in after_start(&nothing) {
         let refused = got.as_ref().unwrap_err();
         assert!(refused.contains("this gives nothing, and a value is needed here"), "{refused}");
     }
