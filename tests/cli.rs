@@ -2224,19 +2224,25 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
     }
 }
 
-/// Two loops that read an attribute at an index known only at run, where each stops past that read
-/// as the same loop with a literal index does: the first at `:type == offset`, the second at
-/// `.byte` on what a parse's `f.rhs:attributes` finds. The run index's line is parsed when it runs
-/// (›A type known only when the program runs still works; what needs it is parsed when its line
-/// runs‹ [[R377]]).
+/// A loop that walks a type's attributes by an index known only at run finds the one whose type is
+/// `offset` and reads its `byte` (›A type's attributes are one relation node, its type: `x := mut
+/// i32 5`; the binding holds none‹ [[R381]]), where the same loop at the literal `0` reads `pub`
+/// and finds none. A parse's walk over `f.rhs:attributes` stops at `.byte` as its literal twin
+/// does. The run index's line is parsed when it runs (›A type known only when the program runs
+/// still works; what needs it is parsed when its line runs‹ [[R377]]).
 #[test]
-fn a_loop_reading_attributes_by_its_index_stops_past_the_read() {
+fn a_loop_walking_attributes_by_its_index_finds_offset_s_byte() {
     let by_type = |i: &str| {
         format!(
             "t := type offset 4 pub i32, a := t:attributes, b := mut u64 0, for k in 0..a.size ( \
              if (a[{i}]:type == offset) ( b = a[{i}].byte ) ), print «{{b}}»"
         )
     };
+    for (i, printed) in [("k", "4\n"), ("0", "0\n")] {
+        let src = by_type(i);
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
     let in_parse = |i: &str| {
         format!(
             "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
@@ -2246,16 +2252,11 @@ fn a_loop_reading_attributes_by_its_index_stops_past_the_read() {
              tape.remove(1) ) ), x := mk ( a := offset 4 pub i32 ), print «ok»"
         )
     };
-    let gate = "error: a gate word takes the nearest value to its right";
     let byte = "held line:1:21: error: this value's type has no field `byte`";
-    for (src, message) in [
-        (by_type("k"), format!("held line:1:5: {gate}")),
-        (by_type("0"), format!("1:93: {gate}")),
-        (in_parse("j"), byte.to_string()),
-        (in_parse("0"), byte.to_string()),
-    ] {
+    for i in ["j", "0"] {
+        let src = in_parse(i);
         let (code, _, stderr) = run_line(&src);
-        assert!(code != Some(0) && stderr.contains(&message), "{src}: stderr: {stderr}");
+        assert!(code != Some(0) && stderr.contains(byte), "{src}: stderr: {stderr}");
     }
 }
 
