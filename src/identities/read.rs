@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The reading rule: how a node's value is read, decided once in `read_kind`, which
-//! every reader asks. What decides it: the binding hop, storage by its declared type,
-//! then `fn` (the one identity no record can carry), then the type's record: whether a value
-//! of it is its node's address, else its kind byte.
+//! every reader asks. What decides it: the binding hop, storage by its declared type, then the
+//! type's record: whether a value of it is its node's address, else its run entry; a type word
+//! that is a value, a function, by its own type's record.
 //! DESIGN ›The dyad's read surface‹, ›A scope lays out its declarations…‹. Beside it,
 //! `place_of`: whether a node is a place at all.
 
 use super::callable;
-use super::meta;
-use super::numtype::{self, NumType, ADDR_TAG, COMMENT_TAG, VOID_TAG};
+use super::meta::{self, node_read, PlaceRead, RunRead};
+use super::numtype::{self, NumType, ADDR_TAG};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::run::RunError;
@@ -81,70 +81,57 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
     if op == types.unknown {
         return Read::Undefined;
     }
-    // Before any record read: a function node's value is an operand array, not a record.
-    if dyad::ty(op) == types.fn_type {
-        return Read::Executable(Dispatch::Call(op));
-    }
-    // `fn`'s own record is an operand record like `+`'s, so only the identity tells them apart.
-    if op == types.fn_type {
-        return Read::Unit;
-    }
     // A gated type is a type, `mut i32` as `i32` (›Gates are type nodes: `x := mut i32 5`; the
     // record holds no gates‹ [[R381]]).
     if super::gate::is_node(node) && read_kind(types, super::gate::under(node)) == Read::Identity {
         return Read::Identity;
     }
     let Some(kind) = meta::kind_of(op) else {
+        // A type word that is no type is a value, and its type's record says whether it is called.
+        if meta::values_are_called(dyad::ty(op)) {
+            return Read::Executable(Dispatch::Call(op));
+        }
         // The roots are back-filled in `Core::build`, and holes never stand in a type
         // slot, so no reachable node is classified by a type with no record.
         debug_assert!(!dyad::head(op).is_null(), "a type with no record stands in a type slot");
         return Read::Undefined;
     };
-    if meta::value_is_node(op, types.fn_type) {
+    if holds_nodes(types, op, place_entry(types, op).node) {
         return Read::Node;
     }
-    match kind {
-        k if k < VOID_TAG => Read::Scalar(numtype::of_type_node(op)),
-        ADDR_TAG => Read::Pointer(numtype::pointee_of(op)),
-        meta::TYPEREC_TAG => Read::Identity,
-        meta::DYAD_TAG => Read::Address,
-        meta::RECORD_TAG => {
-            if let Some(leaf) = super::mint::operation_of(op) {
-                Read::Executable(Dispatch::Leaf(leaf))
-            } else if !meta::run_body_of(op).is_null() {
-                // The node runs as the function built for its field-type set,
-                // and not at all until one exists.
-                let spec = super::run_body::spec_of(node);
-                if spec.is_null() {
-                    Read::Executable(Dispatch::None)
-                } else {
-                    Read::Executable(Dispatch::Call(spec))
-                }
-            } else if let Some((Read::Behind(t), _)) = place_layout(types, op) {
-                // A node holding a record behind its pointer holds the record's address.
-                Read::Behind(t)
-            } else {
-                Read::Aggregate
-            }
+    let leaf = match run_entry(types, op) {
+        RunRead::Scalar => return Read::Scalar(numtype::of_type_node(op)),
+        RunRead::Pointer => return Read::Pointer(numtype::pointee_of(op)),
+        RunRead::Identity => return Read::Identity,
+        RunRead::Address => return Read::Address,
+        RunRead::Rational => return Read::Rational,
+        RunRead::Unit => return Read::Unit,
+        RunRead::Instruction => {
+            return Read::Executable(Dispatch::Leaf(meta::mint_op_of(meta::instruction_of(op))))
         }
-        meta::TUPLE_TAG | meta::LIST_TAG => {
-            // A mint holds the operation its nodes share; a type that does not mint keeps it in
-            // each node.
-            let leaf = match (super::mint::operation_of(op), meta::op_slot_of(op)) {
-                (Some(leaf), _) => leaf,
-                (None, Some(idx)) => *(value as *const DyadPtr).add(idx),
-                (None, None) => return Read::Executable(Dispatch::None),
+        RunRead::Spec => {
+            // The node runs as the function built for its field-type set, and not at all until
+            // one exists.
+            let spec = super::run_body::spec_of(node);
+            return Read::Executable(if spec.is_null() {
+                Dispatch::None
+            } else {
+                Dispatch::Call(spec)
+            });
+        }
+        RunRead::Record => {
+            // A node holding a record behind its pointer holds the record's address.
+            return match place_layout(types, op) {
+                Some((Read::Behind(t), _)) => Read::Behind(t),
+                _ => Read::Aggregate,
             };
-            if !leaf.is_null() && callable::is_callable(leaf) {
-                Read::Executable(Dispatch::Leaf(leaf))
-            } else {
-                Read::Executable(Dispatch::None)
-            }
         }
-        meta::FRACTION_TAG => Read::Rational,
-        COMMENT_TAG | VOID_TAG => Read::Unit,
-        // The rest have no whole-value read.
-        _ => {
+        // A mint holds the operation its nodes share; a type that does not mint keeps it in each
+        // node.
+        RunRead::Mint => meta::mint_op_of(op),
+        RunRead::OpSlot => *(value as *const DyadPtr).add(meta::op_slot_in(op)),
+        RunRead::NoOp => return Read::Executable(Dispatch::None),
+        RunRead::Opaque => {
             debug_assert!(matches!(
                 kind,
                 meta::ARRAY_TAG
@@ -153,9 +140,29 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
                     | meta::TOKEN_TAG
                     | meta::RELATION_TAG
             ));
-            Read::Opaque
+            return Read::Opaque;
         }
+    };
+    if !leaf.is_null() && callable::is_callable(leaf) {
+        Read::Executable(Dispatch::Leaf(leaf))
+    } else {
+        Read::Executable(Dispatch::None)
     }
+}
+
+/// The run entry `t`'s record keeps, checked in a debug build as [`place_entry`] is.
+///
+/// # Safety
+/// `t` must be a type identity that carries a record.
+unsafe fn run_entry(types: &Core, t: DyadPtr) -> RunRead {
+    let kept = meta::run_entry_of(t);
+    debug_assert_eq!(
+        kept,
+        meta::run_entry_in(dyad::head(t)),
+        "the run entry of `{}` at {t:p} was not kept after a write of what decides it",
+        super::message_type_name(types, t)
+    );
+    kept
 }
 
 /// The type `node` gives back when it runs, read from the node: a place's declared type, a
@@ -444,38 +451,62 @@ pub(crate) unsafe fn type_under(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     let t = type_under(types, t)?;
-    let kind = meta::kind_of(t)?;
-    let width = record_extent(types, t).0;
+    meta::kind_of(t)?;
+    let width = meta::size_bytes_of(t) as usize;
     if width != 0 {
         if let Some(read) = node_read(types, t) {
             return Some((read, width));
         }
     }
-    let read = match kind {
-        meta::FRACTION_TAG => Read::Rational,
-        k if k < VOID_TAG => Read::Scalar(numtype::of_type_node(t)),
-        ADDR_TAG => Read::Pointer(numtype::pointee_of(t)),
-        meta::TYPEREC_TAG | meta::DYAD_TAG => Read::Container(t),
-        meta::RECORD_TAG => {
-            // A node of a type with a run is a call, so the type has no place.
-            if !meta::run_body_of(t).is_null() {
-                return None;
-            }
-            Read::Aggregate
-        }
-        _ => return None,
+    let read = match place_entry(types, t).read {
+        PlaceRead::Rational => Read::Rational,
+        PlaceRead::Scalar => Read::Scalar(numtype::of_type_node(t)),
+        PlaceRead::Pointer => Read::Pointer(numtype::pointee_of(t)),
+        PlaceRead::Container => Read::Container(t),
+        PlaceRead::Aggregate => Read::Aggregate,
+        PlaceRead::None => return None,
     };
     Some((read, width))
+}
+
+/// The place entry `t`'s record keeps; in a debug build, checked against the one its bytes give
+/// now, so a write of what decides it that kept no entry fails at the read.
+///
+/// # Safety
+/// `t` must be a type identity that carries a record.
+unsafe fn place_entry(types: &Core, t: DyadPtr) -> meta::PlaceEntry {
+    let kept = meta::place_entry_of(t);
+    debug_assert_eq!(
+        kept,
+        meta::place_entry_in(dyad::head(t)),
+        "the place entry of `{}` at {t:p} was not kept after a write of what decides it",
+        super::message_type_name(types, t)
+    );
+    kept
+}
+
+/// Whether a value of `t` is its node's address, as the place entry's `node` bits of `t` say and,
+/// where they leave it to a `parse` line, the constructor slot says.
+///
+/// # Safety
+/// `t` must be a type identity that carries a record.
+unsafe fn holds_nodes(types: &Core, t: DyadPtr, node: u8) -> bool {
+    node & node_read::ALWAYS != 0
+        || node & node_read::PARSE != 0 && !meta::written_parse_of(t, types.fn_type).is_null()
 }
 
 /// What a place of the type `t` reads as where a value of `t` is the address of its node, or
 /// `None` where it lies in the place's own bytes.
 ///
 /// # Safety
-/// `t` must be a type identity from the store.
+/// `t` must be a type identity that carries a record.
 unsafe fn node_read(types: &Core, t: DyadPtr) -> Option<Read> {
-    if meta::value_is_node(t, types.fn_type) {
+    let node = place_entry(types, t).node;
+    if holds_nodes(types, t, node) {
         return Some(Read::Container(t));
+    }
+    if node & node_read::FREE == 0 {
+        return None;
     }
     match super::drop_model::teardown_of_type(types, t) {
         super::drop_model::Teardown::Behind(t) => Some(Read::Behind(t)),
@@ -1220,6 +1251,78 @@ mod tests {
             assert_eq!(offsets(2), (vec![0, 2], 6, 2), "a record inside one takes its alignment");
             assert_eq!(offsets(3), (vec![], 0, 1));
             assert_eq!(offsets(4), (vec![0, 8], 16, 8), "a map's bytes are one pointer");
+        }
+    }
+
+    /// A place of a type reads by what the type's record holds when it is read: a `parse` or a
+    /// `run` written into the record after the type is laid out decides it from then on, and a
+    /// debug build checks the kept entry against the record at every read.
+    #[test]
+    fn a_place_reads_by_what_its_type_holds_after_a_later_write() {
+        let (_store, _trie, core, exprs) =
+            parse_seq("w := type ( y := i64 ),\nf := fn (tape := parsing_tape) -> void! ( )");
+        let types = &core;
+        // SAFETY: `w` is a record type the program declared and `f` a `fn` node of it, a `parse`
+        // line's value; neither is called.
+        unsafe {
+            let w = declare::declared_of(exprs[0]);
+            let f = declare::declared_of(exprs[1]);
+            assert_eq!(dyad::ty(f), core.fn_type);
+            assert_eq!(place_layout(types, w), Some((Read::Aggregate, 8)));
+            meta::install_constructor(w, f);
+            assert_eq!(place_layout(types, w), Some((Read::Container(w), 8)));
+            meta::install_run_body(w, f);
+            assert_eq!(place_layout(types, w), None, "a node of a type with a run is a call");
+        }
+    }
+
+    /// A node runs by what its type's record holds when it is read: a run kept as one instruction
+    /// after a node of the type exists makes that node run the instruction's operation, as the
+    /// nodes of `+` over two `i32` do.
+    #[test]
+    fn a_node_runs_by_what_its_type_holds_after_a_later_write() {
+        let (mut store, _trie, core, exprs) =
+            parse_seq("w := type ( y := i64 ),\ns := mut i32 0,\ns + s");
+        let types = &core;
+        // SAFETY: `w` is a record type the program declared, with no run, and `s + s` a node of
+        // the record type `+` is over two `i32`, whose run is one instruction; no node is run.
+        unsafe {
+            let w = declare::declared_of(exprs[0]);
+            let node = store.alloc_head(w, std::ptr::null_mut());
+            assert_eq!(read_kind(types, node), Read::Aggregate);
+            let plus = dyad::ty(exprs[2]);
+            assert!(meta::is_record_type(plus), "{:?}", read_kind(types, exprs[2]));
+            let instruction = meta::instruction_of(plus);
+            assert!(!instruction.is_null(), "`+` keeps its run as one instruction");
+            meta::keep_instruction(w, instruction);
+            let runs = read_kind(types, exprs[2]);
+            assert!(matches!(runs, Read::Executable(Dispatch::Leaf(_))), "{runs:?}");
+            assert_eq!(read_kind(types, node), runs);
+        }
+    }
+
+    /// A node whose type word is a value calls it where the value's type says its values are
+    /// called, as the type holds it when the node is read: a function's call does, and a node
+    /// over a value of a type made so after the node exists does from then on.
+    #[test]
+    fn a_node_over_a_value_calls_it_once_the_values_type_says_so() {
+        let (mut store, _trie, core, exprs) = parse_seq("f := fn () -> i32 ( 1 ),\nf()");
+        let types = &core;
+        // SAFETY: `f` is the function the program declared and `f()` its call; `t` is a type this
+        // test lays, `v` a value of it and `node` a node over `v`; no node is run.
+        unsafe {
+            let f = declare::declared_of(exprs[0]);
+            assert_eq!(dyad::ty(f), core.fn_type);
+            assert_eq!(read_kind(types, f), Read::Unit);
+            assert_eq!(read_kind(types, exprs[1]), Read::Executable(Dispatch::Call(f)));
+            let record = meta::record(&mut store, meta::CALLABLE_TAG, meta::prec::INERT);
+            let t = store.alloc_head(core.type_, record);
+            let v = store.alloc_words(t, &[core.i32_]);
+            let node = store.alloc_head(v, std::ptr::null_mut());
+            assert_eq!(read_kind(types, node), Read::Undefined);
+            meta::keep_values_called(t);
+            assert_eq!(read_kind(types, node), Read::Executable(Dispatch::Call(v)));
+            assert_eq!(read_kind(types, v), Read::Unit);
         }
     }
 }
