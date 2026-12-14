@@ -1000,7 +1000,7 @@ impl<'a> Parser<'a> {
             if crate::identities::gate::has(gated, self.types.pub_) {
                 return Err(ParseError::UnionMemberPub);
             }
-            // stand-in for #472
+            // stand-in for #1011
             if crate::identities::gate::has(gated, self.types.offset) {
                 return Err(ParseError::UnionMemberOffset);
             }
