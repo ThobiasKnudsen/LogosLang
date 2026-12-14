@@ -842,9 +842,9 @@ impl<'a> Parser<'a> {
             ..Context::nested(&self.cx, text, nested)
         };
         let g = self.enter(cx);
-        // A file read as Logos is text dropped in place: it shares the reader's bracket stack, so
-        // its `drain` runs the items in source order.
-        // Its top level is a scope of its own, which lives as long as the program: what it
+        // A file read as Logos shares its reader's bracket stack: the reader's scopes hold the
+        // names it ends and its `static`s, and a reader line that gave its value means it never
+        // runs. Its top level is a scope of its own, which lives as long as the program: what it
         // still holds at its end, and its `defer`s, join the program's exit.
         g.0.cx.open = std::mem::take(&mut g.0.outer.last_mut().expect("pushed by enter").open);
         g.0.cx.open.push(OpenScope::top_level());

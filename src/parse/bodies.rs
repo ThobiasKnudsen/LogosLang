@@ -3435,11 +3435,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Where the open scopes of the text being parsed begin: its top level, the program's or
+    /// that of a file read as Logos, which shares its reader's stack. A scope's offsets are
+    /// positions in its own text.
+    pub(super) fn text_top(&self) -> usize {
+        self.cx.open.iter().rposition(|o| o.top).unwrap_or(0)
+    }
+
     /// The line being read is refused and never runs, nor any part of it not run yet: the
     /// innermost top level, whose lines the pass runs as they close, takes it back, and every
     /// scope open inside it, each a part of it, its pending lines.
     pub(super) fn unpend_refused_line(&mut self) {
-        let top = self.cx.open.iter().rposition(|o| o.top).unwrap_or(0);
+        let top = self.text_top();
         let (outer, inner) = self.cx.open.split_at_mut(top + 1);
         let open = &mut outer[top];
         let at = open.lines;
