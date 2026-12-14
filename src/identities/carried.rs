@@ -66,7 +66,15 @@ pub(super) static TYPE: File =
 
 /// Every file the seed carries, read in the order their imports give, and in this order where
 /// they give none.
-static FILES: [&File; 7] = [&TYPE_MINT, &ARRAY, &ERROR, &VEC, &COLLECTIONS, &ARITHMETIC, &TYPE];
+static FILES: [&File; 7] = [
+    &TYPE_MINT, // stand-in for #1017
+    &ARRAY,     // stand-in for #1016
+    &ERROR,
+    &VEC,
+    &COLLECTIONS,
+    &ARITHMETIC,
+    &TYPE,
+];
 
 /// Each file of [`FILES`]: its path and its text.
 #[cfg(test)]
