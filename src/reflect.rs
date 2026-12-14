@@ -331,7 +331,6 @@ mod tests {
             ("42", prec::LITERAL, true),
             ("«t»", prec::LITERAL, true),
             ("return", prec::RETURN, true),
-            ("type", prec::ONE_RANK, true),
             ("logos", prec::READER, true),
             ("language", prec::INERT, false),
             ("fn", prec::ONE_RANK, true),
@@ -385,8 +384,9 @@ mod tests {
                 assert!(meta::destructor_of(id).is_null(), "destructor of {spelling}");
             }
         }
-        // The operations written in Logos: each parse is a function.
+        // The identities written in Logos: each parse is a function.
         for (spelling, parse_rank) in [
+            ("type", prec::ONE_RANK),
             ("+", prec::ADDITIVE),
             ("*", prec::MULTIPLICATIVE),
             ("/", prec::MULTIPLICATIVE),

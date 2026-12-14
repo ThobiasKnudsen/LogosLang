@@ -36,8 +36,10 @@ pub(super) static ARITHMETIC: File = File {
 };
 pub(super) static VEC: File =
     File { path: "identities/vec.logos", source: include_str!("../../identities/vec.logos") };
+pub(super) static TYPE: File =
+    File { path: "identities/type.logos", source: include_str!("../../identities/type.logos") };
 
-static FILES: [&File; 6] = [&TYPE_MINT, &ARRAY, &ERROR, &VEC, &COLLECTIONS, &ARITHMETIC];
+static FILES: [&File; 7] = [&TYPE_MINT, &ARRAY, &ERROR, &VEC, &COLLECTIONS, &ARITHMETIC, &TYPE];
 
 /// The section each file of [`FILES`] was read into, at its place there, then in a test build the
 /// section of the one file the test reads after the start; null until it is read. Words only, so

@@ -240,8 +240,8 @@ impl OpenType {
 
 /// A slot `type`'s parse reads from the `static` members a type body declares (›Every type
 /// declares its own slots as `static` fields; `type`'s parse checks the mandatory ones‹
-/// [[R219]]): `type`'s parse knows its slots by their names, since the seed does not read
-/// identities/type.logos.
+/// [[R219]]): the seed's `type` parse, which builds what the start reads until
+/// identities/type.logos replaces it, knows its slots by their names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
     ParseRank,
@@ -1726,12 +1726,16 @@ impl<'a> Parser<'a> {
         if !keys || !self.types.type_mint.is_read() {
             return Ok(node);
         }
+        // The seed's key starts at its own constructor, not at `type`, which identities/type.logos
+        // writes in place (›Every type is minted by its contents through `type_mints`; the place a
+        // `type ( … )` is written gives it its identity‹ [[R383]]).
         // SAFETY: the key's nodes are types, gates and functions of the body just built, and the
         // held node it is written in.
         unsafe {
             let types = self.types;
-            let (place, kept) = type_mint::find(self.rt.store, types, types.type_, &contents)
-                .map_err(ParseError::Run)?;
+            let (place, kept) =
+                type_mint::find(self.rt.store, types, types.conv_seed_parse, &contents)
+                    .map_err(ParseError::Run)?;
             let mint = match kept {
                 Some(mint) => mint,
                 None => {
@@ -2262,9 +2266,10 @@ impl<'a> Parser<'a> {
     /// handed or, for a bracket of one line, that line: its contents from the place `at`, as
     /// [`Self::contents`] reads a body the seed builds, past its comments, each `static` line a
     /// member and every other line a field at the byte C lays it out at, so equal contents from
-    /// one `at` reach one place. The seed's own `type ( … )` walks the same contents from its first
-    /// step, `type_mint.step(0, type)`, and both are keyed by [`Self::type_contents`], so a body
-    /// written in them is keyed by `written`, the place the bracket is written. Contents that find
+    /// one `at` reach one place. The seed's own `type ( … )` walks the same contents from its own
+    /// first step, its constructor, so neither finds a type the other built; both are keyed by
+    /// [`Self::type_contents`], so a body written in them is keyed by `written`, the place the
+    /// bracket is written. Contents that find
     /// no mint, among them a writable `static`, a float and a body written in them built where it
     /// is read, reach a place no other reach finds (›Every type is minted by its contents through
     /// `type_mints`; the place a `type ( … )` is written gives it its identity‹ [[R383]]);

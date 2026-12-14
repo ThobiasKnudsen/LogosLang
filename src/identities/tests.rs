@@ -535,7 +535,8 @@ fn every_type_keeps_its_size_bytes_where_it_is_built() {
 
 /// Every record starts with the four fields identities/type.logos declares first in `type`'s
 /// body, each at the byte `meta::TYPE_FIELDS` lays it at: `size_bytes` holds the size the type
-/// keeps, `origin` the type a mint is of, and a type the seed builds in Rust holds no list
+/// keeps, `origin` the type a mint is of, and a type the seed builds in Rust holds no list, where
+/// `type`, which identities/type.logos writes in place, holds both of its own
 /// (›A dependency cycle among core identities is broken with native versions first‹ [[R16]]).
 #[test]
 fn every_record_starts_with_the_fields_type_logos_declares_first() {
@@ -561,7 +562,12 @@ fn every_record_starts_with_the_fields_type_logos_declares_first() {
         for t in [core.i32_, core.void_, core.rational, core.type_, core.dyad_, mint] {
             assert_eq!(word(t, "size_bytes") as u64, meta::size_bytes_of(t));
             assert_eq!(word(t, "origin"), meta::mint_of(t) as usize);
-            assert_eq!((word(t, "static_fields"), word(t, "dynamic_fields")), (0, 0));
+            let lists = (word(t, "static_fields"), word(t, "dynamic_fields"));
+            if t == core.type_ {
+                assert!(lists.0 != 0 && lists.1 != 0, "type.logos writes both of type's lists");
+            } else {
+                assert_eq!(lists, (0, 0));
+            }
         }
         assert_eq!(word(mint, "origin"), core.assign as usize, "a mint keeps what made it");
     }
@@ -618,7 +624,7 @@ fn type_written_by(more: &str) -> carried::File {
     carried::File { path: "start.logos", source: source.leak() }
 }
 
-/// A file the start reads writes the node Rust made for `type` in place: the Rust `type` builds
+/// A file the start reads writes the node Rust made for `type` in place: the `type` it holds builds
 /// the right side, and `type` then holds the lists its body gives, its fields and its `static`
 /// members, its slots among them, seen through every type built before (›A dependency
 /// cycle among core identities is broken with native versions first‹ [[R16]], ›`=` sits beside
@@ -636,7 +642,11 @@ fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
     // SAFETY: as above.
     unsafe {
         assert_eq!(meta::parse_rank_of(core.type_), 82.5, "a slot the body declares is written");
-        assert_eq!(meta::constructor_of(core.type_), parse, "one it does not keeps Rust's");
+        assert_eq!(
+            meta::constructor_of(core.type_),
+            parse,
+            "one it does not keeps the one it held"
+        );
         assert_eq!(meta::assoc_of(core.type_), assoc);
     }
     let mut scopes = ScopeStack::new();
@@ -743,13 +753,13 @@ fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
     assert!(message.contains("`pt` is read before it is written"), "{message}");
 }
 
-/// `type` named in a line of a start file's `type` parse that waits for the run is the Rust `type`
-/// there, as it is where the line is written, never the parse the line stands in, which the start
-/// writes into `type` after the line is held (›A type known only when the program runs still
-/// works; what needs it is parsed when its line runs‹ [[R377]], ›`=` sits beside `:=`, and
-/// returns nothing‹ [[R277]]).
+/// `type` named in a line of a start file's `type` parse that waits for the run is `type` as it
+/// stands where the line is written, never the parse the line stands in, which the start writes
+/// into `type` after the line is held (›A type known only when the program runs still works; what
+/// needs it is parsed when its line runs‹ [[R377]], ›`=` sits beside `:=`, and returns nothing‹
+/// [[R277]]).
 #[test]
-fn a_held_line_of_a_start_file_s_type_parse_reads_the_rust_type() {
+fn a_held_line_of_a_start_file_s_type_parse_reads_type_as_it_stood_there() {
     let gives = |arm: &'static str| {
         on_work_stack(move || {
             let (mut store, mut trie, mut core) = new_core();
@@ -825,7 +835,7 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
 fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
     let src = "d := type.dynamic_fields, s := i32:type.static_fields, \
                d.size * 1000 + d.capacity * 100 + s.size * 10 + s.capacity";
-    assert_eq!(after_start_file(type_logos(), &[src]), Ok(vec![Ok(4444)]));
+    assert_eq!(after_start(&[src]), vec![Ok(4444)]);
 }
 
 /// identities/type.logos, read as the start reads a file, raises from its `parse` the categories
@@ -834,7 +844,7 @@ fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
 #[test]
 fn type_logos_read_as_a_start_file_raises_its_own_categories() {
     let programs = ["t := type i32, t == i32", "t := type 5, 0", "t := type i32 5, 0"];
-    let gives = after_start_file(type_logos(), &programs).unwrap();
+    let gives = after_start(&programs);
     assert_eq!(gives[0], Ok(1));
     for given in &gives[1..] {
         let refused = given.as_ref().unwrap_err();
@@ -859,7 +869,7 @@ fn type_logos_stands_alone_where_its_right_side_is_not_built() {
         "f := fn () -> i32 ( a := array i32 [1, 2, 3], a[1] ), f.compile(), f()",
     ];
     let gives = [Ok(0), Ok(1), Ok(2), Ok(0), Ok(1), Ok(2)];
-    assert_eq!(after_start_file(type_logos(), &programs), Ok(gives.to_vec()));
+    assert_eq!(after_start(&programs), gives.to_vec());
 }
 
 /// identities/type.logos, read as the start reads a file, stands alone before a `[ … ]`, a list
@@ -886,7 +896,7 @@ fn type_logos_stands_alone_before_a_list() {
         "t := type [i32], 0".into(),
     ];
     let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
-    let gives = after_start_file(type_logos(), &programs).unwrap();
+    let gives = after_start(&programs);
     assert_eq!(gives[..4], [Ok(2), Ok(2), Ok(1), Ok(1)], "{gives:?}");
     let refused = gives[4].as_ref().unwrap_err();
     assert!(refused.contains("expected one expression, found more"), "{refused}");
@@ -915,7 +925,7 @@ fn type_logos_is_handed_a_name_built_whenever_its_value_is_known() {
         "f := fn (n := i32) -> type ( type n ), f(i32 5), 0".into(),
     ];
     let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
-    let gives = after_start_file(type_logos(), &programs).unwrap();
+    let gives = after_start(&programs);
     let built = [Ok(1), Ok(0), Ok(1), Ok(4), Ok(8), Ok(8), Ok(1), Ok(1), Ok(1)];
     assert_eq!(gives[..9], built, "{gives:?}");
     let refused = gives[9].as_ref().unwrap_err();
@@ -954,7 +964,7 @@ fn type_logos_takes_as_an_alias_what_gives_a_type() {
         format!("{passed}, t := r 5, 0"),
     ];
     let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
-    let gives = after_start_file(type_logos(), &programs).unwrap();
+    let gives = after_start(&programs);
     assert_eq!(gives[..7], [Ok(1), Ok(1), Ok(1), Ok(1), Ok(1), Ok(1), Ok(1)], "{gives:?}");
     let refused = gives[7].as_ref().unwrap_err();
     assert!(
@@ -986,7 +996,7 @@ fn type_logos_is_handed_the_bracket_after_type_read_as_a_type_body() {
         "t := type ( a := ? ), 0".into(),
     ];
     let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
-    let gives = after_start_file(type_logos(), &programs).unwrap();
+    let gives = after_start(&programs);
     assert_eq!(gives[..6], [Ok(4), Ok(2), Ok(8), Ok(4), Ok(9), Ok(3)], "{gives:?}");
     for (given, want) in gives[6..].iter().zip([
         "`a` is a place in each node, not stored with the type: read it through a node",
@@ -1002,15 +1012,11 @@ fn type_logos_is_handed_the_bracket_after_type_read_as_a_type_body() {
 /// no result type is.
 #[test]
 fn type_logos_builds_a_held_type_at_each_reach_and_reads_type_query_as_a_place() {
-    let gives = after_start_file(
-        type_logos(),
-        &[
-            "c := mut i32 0, bump := fn () -> i32 ( c = c + 1, c ), \
+    let gives = after_start(&[
+        "c := mut i32 0, bump := fn () -> i32 ( c = c + 1, c ), \
              for 0..3 ( t := type ( g := static mut i32 bump() ) ), c",
-            "fn () -> type ? ( 7 )",
-        ],
-    )
-    .unwrap();
+        "fn () -> type ? ( 7 )",
+    ]);
     assert_eq!(gives[0], Ok(3), "{gives:?}");
     let refused = gives[1].as_ref().unwrap_err();
     assert!(refused.contains("the declared or assigned type must be a type value"), "{refused}");
@@ -1025,21 +1031,17 @@ fn type_logos_builds_a_held_type_at_each_reach_and_reads_type_query_as_a_place()
 /// through `type_mints`; the place a `type ( … )` is written gives it its identity‹ [[R383]]).
 #[test]
 fn type_logos_builds_a_held_type_from_its_bracket_by_its_former_s_parse() {
-    let gives = after_start_file(
-        type_logos(),
-        &[
-            "f := fn () -> i32 ( m := type ( k := static pub i32 ( c := i32 ( move c ), 1 ) ), 1 ), \
+    let gives = after_start(&[
+        "f := fn () -> i32 ( m := type ( k := static pub i32 ( c := i32 ( move c ), 1 ) ), 1 ), \
              f()",
-            "ns := type ( mk := static pub fn () -> type ( type ) ), \
+        "ns := type ( mk := static pub fn () -> type ( type ) ), \
              f := fn () -> i32 ( t := mut type i32, t = i32, w := t 1, lhs := ( \
              m := ns.mk() ( output_type := static pub type i32, \
              run := static pub fn () -> output_type ( lhs + 1 ), lhs := pub i32 ), w ), lhs ), f()",
-            "g := fn () -> u64 ( p := type ( a := pub i32 ), q := type ( a := pub i32 ), \
+        "g := fn () -> u64 ( p := type ( a := pub i32 ), q := type ( a := pub i32 ), \
              v := p (3), w := mut q, w = v, if w.a == 3 ( u64 3 ) else ( u64 0 ) ), g()",
-            "for 0..2 ( t := type ( a := pub i32 ) ), i32 1",
-        ],
-    )
-    .unwrap();
+        "for 0..2 ( t := type ( a := pub i32 ) ), i32 1",
+    ]);
     let own = gives[0].as_ref().unwrap_err();
     let at = "type body:1:41: error: `c` is used inside its own declaration";
     assert!(own.contains(at), "{own}");
@@ -1140,18 +1142,25 @@ fn a_start_file_s_type_parse_reads_the_names_at_the_file_s_top() {
     assert_eq!(value, [at_the_limit.clone(), at_the_limit], "a value");
 }
 
-/// identities/type.logos as a file the start reads.
-fn type_logos() -> carried::File {
-    let source = std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
-    carried::File { path: "identities/type.logos", source: source.leak() }
+/// What each of `programs` gives, each on a core of its own, in a scope of its own under the root,
+/// and run in the one pass, as the command line runs it, so a `type ( … )` built when its body runs
+/// reaches the parser.
+fn after_start(programs: &[&'static str]) -> Vec<Result<i64, String>> {
+    after_start_reading(None, programs).expect("the start reads no file more")
 }
 
-/// What each of `programs` gives, each on a core of its own that has read `file` as a file the
-/// start reads, after the start, in a scope of its own under the root, and run in the one pass,
-/// as the command line runs it, so a `type ( … )` built when its body runs reaches the parser;
-/// the report of the file's first error where it does not read.
+/// What each of `programs` gives, as [`after_start`] gives it, on a core that has read `file` as a
+/// file the start reads, after the start; the report of the file's first error where it does not
+/// read.
 fn after_start_file(
     file: carried::File,
+    programs: &[&'static str],
+) -> Result<Vec<Result<i64, String>>, String> {
+    after_start_reading(Some(file), programs)
+}
+
+fn after_start_reading(
+    file: Option<carried::File>,
     programs: &[&'static str],
 ) -> Result<Vec<Result<i64, String>>, String> {
     let programs = programs.to_vec();
@@ -1163,7 +1172,9 @@ fn after_start_file(
         let mut gives = Vec::new();
         for src in programs {
             let (mut store, mut trie, mut core) = new_core();
-            carried::read_after_start(&mut store, &mut trie, &mut core, &file)?;
+            if let Some(file) = &file {
+                carried::read_after_start(&mut store, &mut trie, &mut core, file)?;
+            }
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
             // SAFETY: the open scope is the root, a scope node from the store.
@@ -1362,11 +1373,11 @@ fn type_logos_reads_the_byte_a_field_gives_itself() {
         "pt := type ( o := offset 4 pub u8, b := pub i32 ), pt.size_bytes",
         "pt := type ( a := offset 4 pub i32, b := offset 0 pub i32 ), pt.size_bytes",
     ];
-    let got = after_start_file(type_logos(), &sizes);
-    assert_eq!(got, Ok(vec![Ok(8), Ok(13), Ok(3), Ok(12), Ok(8)]));
+    let got = after_start(&sizes);
+    assert_eq!(got, vec![Ok(8), Ok(13), Ok(3), Ok(12), Ok(8)]);
     let overlay = "pt := type ( a := offset 0 pub mut u64, o := offset 4 pub mut u32 ),\n";
     let programs = at_top_and_on_both_tiers(overlay, "v := mut pt (0, 1),\nv.a");
-    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(1 << 32); 3]));
+    assert_eq!(after_start(&programs), vec![Ok(1 << 32); 3]);
 }
 
 /// type.logos lays out a field whose type is `void` in no bytes, its `offset` gating the field
@@ -1383,17 +1394,16 @@ fn type_logos_lays_out_a_field_whose_type_is_void_in_no_bytes() {
         "t := type ( e := offset 0 pub void, a := pub i32 ), t.size_bytes",
         "t := type ( e := pub void, k := static pub type e:type ), t.k == void",
     ];
-    let got = after_start_file(type_logos(), &sizes);
-    assert_eq!(got, Ok(vec![Ok(0), Ok(4), Ok(2), Ok(4), Ok(1)]));
+    assert_eq!(after_start(&sizes), vec![Ok(0), Ok(4), Ok(2), Ok(4), Ok(1)]);
     let programs =
         at_top_and_on_both_tiers("t := type ( e := pub void, a := pub u8 ),\n", "t.size_bytes");
-    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(1); 3]));
+    assert_eq!(after_start(&programs), vec![Ok(1); 3]);
     let nothing = [
         "x := mut i32 1, y := offset 1 (x = 2), 0",
         "f := fn () -> void ( ), y := offset 0 f(), 0",
         "f := fn () -> void ( ), y := pub f(), 0",
     ];
-    for got in after_start_file(type_logos(), &nothing).unwrap() {
+    for got in after_start(&nothing) {
         let refused = got.as_ref().unwrap_err();
         assert!(refused.contains("this gives nothing, and a value is needed here"), "{refused}");
     }
@@ -1411,7 +1421,7 @@ fn type_logos_gives_a_type_that_fills_free_a_word_with_no_fields() {
          tape.is_constructed[0] = true ) ), q.size_bytes",
         "e := type ( ), e.size_bytes",
     ];
-    assert_eq!(after_start_file(type_logos(), &sizes), Ok(vec![Ok(8), Ok(0), Ok(0)]));
+    assert_eq!(after_start(&sizes), vec![Ok(8), Ok(0), Ok(0)]);
 }
 
 /// type.logos holds a field line's entry as its binding, or its right side where the line writes
@@ -1419,9 +1429,9 @@ fn type_logos_gives_a_type_that_fills_free_a_word_with_no_fields() {
 /// a static function member gives what the seed's own `type` gives.
 #[test]
 fn type_logos_holds_a_field_lines_binding_whatever_its_kind() {
-    assert!(type_logos().source.contains("entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs)"));
+    assert!(carried::TYPE.source.contains("entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs)"));
     let member = "pt := type ( a := pub i32 ?, g := static pub fn () -> i32 ( 7 ) ), pt.g()";
-    assert_eq!(after_start_file(type_logos(), &[member]), Ok(vec![Ok(7)]));
+    assert_eq!(after_start(&[member]), vec![Ok(7)]);
 }
 
 /// type.logos's own `parse` builds `mk`'s body, and the line `mk`'s `parse` holds still reads `mk`
@@ -1439,7 +1449,7 @@ fn a_line_held_in_a_body_type_logos_builds_reads_that_type_as_the_pass_did() {
               tape.remove(1)\n    \
               )\n),\n";
     let programs = at_top_and_on_both_tiers(mk, "x := mk ( a := pub i32, b := pub u8 ),\nn");
-    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(1); 3]));
+    assert_eq!(after_start(&programs), vec![Ok(1); 3]);
 }
 
 /// type.logos writes each field's byte into the field's line whatever the field's type holds, a
@@ -1453,7 +1463,7 @@ fn type_logos_writes_a_map_field_s_byte_into_its_line() {
         "k := type ( a := pub u8, m := pub hashmap i32 -> i32 ? ), k.align_bytes",
         "k := type ( a := pub i32 ? ), k.size_bytes",
     ];
-    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(16), Ok(8), Ok(4)]));
+    assert_eq!(after_start(&programs), vec![Ok(16), Ok(8), Ok(4)]);
 }
 
 /// Through type.logos, two bodies with equal contents are one mint whatever gates their fields
@@ -1484,7 +1494,7 @@ fn type_logos_gives_equal_gated_bodies_one_mint() {
     compared("a := pub i32", "a := pub i32 4", 0);
     compared("a := pub i32", "a := mut i32", 0);
     compared("n := static mut i32 0", "n := static mut i32 0", 0);
-    let got = after_start_file(type_logos(), &programs).unwrap();
+    let got = after_start(&programs);
     for ((program, got), gives) in programs.iter().zip(got).zip(gives) {
         assert_eq!(got, gives, "{program}");
     }
@@ -1528,7 +1538,7 @@ fn type_logos_gives_each_name_a_dyad_of_its_own() {
         "c1 := type ( n := static pub mut i32 0 ),\nc2 := type ( n := static pub mut i32 0 ),\n";
     let apart = "c1.n = 1,\nif c2.n == 0 ( if c1 == c2 ( u64 1 ) else ( u64 2 ) ) else ( u64 0 )";
     row(written, apart, Ok(2));
-    let got = after_start_file(type_logos(), &programs).unwrap();
+    let got = after_start(&programs);
     let wrong: Vec<_> = (programs.iter().zip(got).zip(gives))
         .filter(|((_, got), gives)| match gives {
             Ok(n) => *got != Ok(*n),
@@ -1570,8 +1580,8 @@ fn a_type_names_itself_in_its_own_body_whatever_builds_it() {
     }
     let t = format!("{}{one_type}", list("t", "type"));
     for (defs, name) in [(t, "t"), (list("type", ".type"), "type")] {
-        let got = after_start_file(type_logos(), &built(&defs, name));
-        assert_eq!(got, Ok(vec![Ok(16); 3]), "through identities/type.logos: {defs}");
+        let got = after_start(&built(&defs, name));
+        assert_eq!(got, vec![Ok(16); 3], "through identities/type.logos: {defs}");
     }
 }
 
@@ -3847,8 +3857,9 @@ fn many_points_after_a_group_walk_it_once() {
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
-/// in each shape below, at 100 levels and at 800, a lookup walks at most 3 scopes. How many
-/// lookups a nest takes is not counted here.
+/// in each shape below, a lookup walks no more scopes at 800 levels than at 100. Each walks a
+/// constant besides, the start files' sections that declare its spelling too. How many lookups a
+/// nest takes is not counted here.
 #[test]
 fn a_lookup_walks_a_bounded_number_of_scopes() {
     fn each(n: usize, one: impl Fn(usize) -> String) -> Vec<String> {
@@ -3892,7 +3903,12 @@ fn a_lookup_walks_a_bounded_number_of_scopes() {
             })
             .collect();
         assert!(
-            walked.iter().all(|&(_, _, w, lookups)| w <= 3 * lookups),
+            walked.chunks(2).all(|pair| {
+                let [(_, _, small_w, small_l), (_, _, big_w, big_l)] = pair else {
+                    unreachable!("each shape at 100 and at 800")
+                };
+                big_w * small_l <= small_w * big_l
+            }),
             "(shape, n, walked, lookups): {walked:?}"
         );
     });
@@ -7190,7 +7206,7 @@ fn a_type_with_a_function_written_in_it_is_one_type_at_every_build_where_it_is_w
                a := type mk(),\nb := type mk(),\n\
                same(mk(), mk()) * 100 + same(a.inner, b.inner) * 10 + same(a, b)";
     assert_eq!(run_in_pass(src), 111, "the seed's `type`");
-    assert_eq!(after_start_file(type_logos(), &[src]), Ok(vec![Ok(111)]), "type.logos's `type`");
+    assert_eq!(after_start(&[src]), vec![Ok(111)], "type.logos's `type`");
 }
 
 /// A start file's `type` parse gives each field its byte as identities/type.logos does,
@@ -7226,8 +7242,8 @@ fn a_start_file_s_type_parse_writes_each_field_s_byte_into_its_line() {
     ] {
         assert_eq!(after_start_file(written(byte, read), &programs), gives, "{byte} {read}");
     }
-    assert!(type_logos().source.contains("tape[1].dyads[k].rhs = offset at f.rhs"));
-    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(8), Ok(4)]));
+    assert!(carried::TYPE.source.contains("tape[1].dyads[k].rhs = offset at f.rhs"));
+    assert_eq!(after_start(&programs), vec![Ok(8), Ok(4)]);
 }
 
 /// ›An `if` body needs no brackets‹ [[R265]]; ›A call stays a call in a condition, and `while`
@@ -7259,22 +7275,24 @@ fn a_bare_arm_refused_at_its_first_word_gives_the_refusal_its_bracket_gives() {
 #[test]
 fn a_bracket_nested_in_held_ones_is_paired_once() {
     type Program = fn(usize) -> String;
-    // Each nest with the tokens one level of it adds.
-    let nests: [(&str, usize, Program); 4] = [
-        ("type", 7, |n| {
+    // Each nest with the tokens one level of it adds; a level of `type` also runs
+    // identities/type.logos's parse, whose lines it pairs, so its steps are what one level more
+    // adds at a depth of 1.
+    let nests: [(&str, Option<usize>, Program); 4] = [
+        ("type", None, |n| {
             let s = (0..n).fold("b := pub mut i32".to_owned(), |s, _| {
                 format!("k := pub static type ( {s} )")
             });
             format!("x := type ( {s} ), 1")
         }),
-        ("union", 11, |n| {
+        ("union", Some(11), |n| {
             let s = (0..n).fold("a := mut i32".to_owned(), |s, _| {
                 format!("a := mut union ( {s}, b := mut f64 )")
             });
             format!("x := type union ( {s}, b := mut f64 ), v := mut x, v.b = 1.5, 1")
         }),
-        ("plain", 2, |n| format!("x := {}i32 1{}, x", "( ".repeat(n), " )".repeat(n))),
-        ("fn", 13, |n| {
+        ("plain", Some(2), |n| format!("x := {}i32 1{}, x", "( ".repeat(n), " )".repeat(n))),
+        ("fn", Some(13), |n| {
             let s = (1..=n)
                 .rev()
                 .fold("1".to_owned(), |s, k| format!("g{k} := fn () -> i32 ( {s} ), g{k}()"));
@@ -7288,17 +7306,19 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
         let grown: Vec<(&str, usize, usize)> = nests
             .into_iter()
             .map(|(nest, tokens, program)| {
-                let [shallow, deep] = [50, 400].map(|n| {
+                let paired = |n: usize| {
                     let before = steps();
                     assert_eq!(run_in_pass(&program(n)), 1, "{nest} {n}");
                     steps() - before
-                });
-                (nest, tokens * (400 - 50), deep - shallow)
+                };
+                let per_level = tokens.unwrap_or_else(|| paired(2) - paired(1));
+                let [shallow, deep] = [50, 400].map(paired);
+                (nest, per_level * (400 - 50), deep - shallow)
             })
             .collect();
         assert!(
-            grown.iter().all(|&(_, tokens, steps)| steps <= tokens),
-            "(nest, tokens added, steps added): {grown:?}"
+            grown.iter().all(|&(_, bound, steps)| steps <= bound),
+            "(nest, steps a level adds × 350, steps added): {grown:?}"
         );
         let fns = nests[3].2(400);
         let compiled = format!("{}, g0.compile(), g0()", fns.trim_end_matches(", g0()"));

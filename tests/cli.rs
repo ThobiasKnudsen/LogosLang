@@ -1280,10 +1280,7 @@ fn logos_with_a_bracket_is_the_plain_group_and_type_reads_no_file() {
     assert_eq!(line(&format!("f := logos (file «{prints}»), print «{{f.path}}»")), prints);
     let (code, _, stderr) = run_line(&format!("type file «{prints}»"));
     assert_eq!(code, Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains("1:6: error: the declared or assigned type must be a type value"),
-        "{stderr}"
-    );
+    assert!(stderr.contains(&format!("1:44: error: {NOT_TYPE}")), "{stderr}");
 }
 
 /// A node the parse knows by its address, the file `file «…»` places among them, comes to a parse
@@ -1558,7 +1555,10 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
 
 /// Every type keeps the four fields identities/type.logos declares first, read through the type
 /// where `type`'s line for each lays it in the type's record: a type the seed builds holds no list
-/// and no `origin` yet, nor does one a parse makes with `tape[0].type = type`. A parse writes
+/// and no `origin` yet, where `type`, which identities/type.logos writes in place, holds its lists,
+/// and one a parse makes with `tape[0].type = type` starts with an empty one in each (›A type keeps
+/// its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no
+/// spelling keys them‹ [[R392]]) and no `origin`. A parse writes
 /// `size_bytes` only where the number agrees with the seed's layout of the type, computed or
 /// written, and no node into the other three, which the seed would keep unchecked (›A dependency
 /// cycle among core identities is broken with native versions first‹ [[R16]], ›Plain data and
@@ -1586,12 +1586,15 @@ fn a_type_s_first_four_fields_are_read_in_its_record_and_a_parse_writes_only_the
     for (src, printed) in [
         (
             "print «{i32.origin == ?} {i32.static_fields == ?} {type.dynamic_fields == ?}»".into(),
-            "true true true",
+            "true true false",
         ),
         ("f := fn () -> bool ( i32.origin == ? ), f.compile(), f()".into(), "true"),
         (
-            format!("{made}, print «{{t.size_bytes}} {{t.origin == ?}} {{t.dynamic_fields == ?}}»"),
-            "0 true true",
+            format!(
+                "{made}, print «{{t.size_bytes}} {{t.origin == ?}} {{t.static_fields.size}} \
+                 {{t.dynamic_fields.size}}»"
+            ),
+            "0 true 0 0",
         ),
         (format!("{made}, f := fn () -> u64 ( t.size_bytes ), f.compile(), f()"), "0"),
     ] {
@@ -2918,10 +2921,11 @@ fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
 
 /// A Logos parse keeps the type it builds in `type_mint` under the key the seed reads from its
 /// body, walked from the place the parse starts at, `type_mint.contents_key(at, tape[1])`: from
-/// the parse's own first step, `type_mint.step(0, ch)`, equal contents are one type and the seed's
-/// own `type ( … )` keeps a place of its own; from `type_mint.step(0, type)` they reach the seed's
-/// place, whatever comments stand between the lines. A writable `static`, a float, a function
-/// written in the body, a field the seed's body refuses, as `x := mut type i32`, or a read that
+/// the parse's own first step, `type_mint.step(0, ch)`, equal contents are one type and
+/// `type ( … )` keeps a place of its own; from `type_mint.step(0, type)`, where
+/// identities/type.logos's parse starts, they reach `type ( … )`'s place, whatever comments stand
+/// between the lines. A writable `static`, a float, a function written in the body, a field the
+/// seed's body refuses, as `x := mut type i32`, or a read that
 /// now holds another value give a new one (›Every type is minted by its contents through
 /// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]);
 /// stand-in for #668.
@@ -3074,6 +3078,25 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A type the seed built before the start read identities/type.logos is never found by the file's
+/// `type`, though its contents are equal: each builder's key starts at its own first step
+/// (›Every type is minted by its contents through `type_mints`; the place a `type ( … )` is
+/// written gives it its identity‹ [[R383]]). `error`'s element type and the same body written
+/// after the start are two types, the second holding its four fields, on both tiers.
+#[test]
+fn a_type_the_seed_built_is_not_found_by_the_type_the_start_reads() {
+    let made = "h := type error, e := type h.element_type, k := type type ( category := pub \
+                @binding, message := pub string, location := pub @dyad, data := pub dyad )";
+    let read = "{k.dynamic_fields.size}";
+    for src in [
+        format!("{made}, print «{{k == e}} {read}»"),
+        format!("{made}, g := fn () -> bool ( k == e ), g.compile(), print «{{g()}} {read}»"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), "false 4"), "{src}: stderr: {stderr}");
     }
 }
 
@@ -6048,6 +6071,21 @@ fn a_logos_constructor_at_discovery_lexes_the_tape_on_demand() {
         let out = logos().args([&src]).output().unwrap();
         assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout), printed, "{src}");
+    }
+    // A parse whose turn comes after a call's reads the call's result built, as a name holding it
+    // (›A name of a type with an instances' `parse` wakes it, as the instance does, and so does
+    // any expression of the type‹ [[R230]]).
+    let g = "g := fn (n := i32) -> type ( type ( parse_rank := static pub n ) )";
+    let ranked = "ic := type ( parse_rank := static pub f64 fn.parse_rank, parse := static pub fn (tape := parsing_tape) -> void! ( print «{tape.is_constructed[1]}», tape.remove(1), tape.remove(0) ) )";
+    for tail in [
+        "ic g(3)",
+        "f := fn () -> void ( ic g(3) ), f()",
+        "f := fn () -> void ( ic g(3) ), f.compile(), f()",
+    ] {
+        let src = format!("{g}, {ranked}, {tail}");
+        let out = logos().args([&src]).output().unwrap();
+        assert!(out.status.success(), "{src}: stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n", "{src}");
     }
     let tk = "tk := type ( parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )";
     let src =
@@ -19569,6 +19607,10 @@ fn a_new_name_without_its_type_is_refused_where_it_is_written() {
     }
 }
 
+/// What identities/type.logos's parse refuses with when what follows `type` is no type.
+const NOT_TYPE: &str = "this identity's constructor failed while parsing: error.not_type: what \
+                        follows `type` is neither a type nor a body in brackets";
+
 /// ›`?` is one value, the unknown; `key := T` declares without a value‹ [[R103]]: a type with
 /// nothing after it declares as `T ?` does, and `type` before it holds the type.
 #[test]
@@ -19596,7 +19638,7 @@ fn a_type_alone_after_colon_equals_declares_a_place_of_it() {
     for (src, at, message) in [
         ("x := i32, x", "1:11", "`x` is read before it is written"),
         ("x := (i32), x", "1:13", "`x` is read before it is written"),
-        ("x := type 5", "1:11", "the declared or assigned type must be a type value"),
+        ("x := type 5", "1:12", NOT_TYPE),
     ] {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
@@ -19642,8 +19684,7 @@ fn type_takes_its_whole_right_side() {
     }
     let (code, stdout, stderr) = run_line("x := type i32 5, x");
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
-    let message = "1:11: error: the declared or assigned type must be a type value";
-    assert!(stderr.contains(message), "stderr: {stderr}");
+    assert!(stderr.contains(&format!("1:16: error: {NOT_TYPE}")), "stderr: {stderr}");
 }
 
 /// ›A `type ?` place is a box, written any number of times‹ [[R291]]: a `mut` name declared with a
