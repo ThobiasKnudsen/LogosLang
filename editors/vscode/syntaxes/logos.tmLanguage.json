@@ -8,8 +8,8 @@
       "patterns": [
         { "include": "#comment" },
         { "include": "#quote" },
-        { "include": "#braces" },
         { "include": "#new-word" },
+        { "include": "#braces" },
         { "include": "#member" },
         { "include": "#control" },
         { "include": "#attribute" },
@@ -72,9 +72,33 @@
       "end": "\\}",
       "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.logos" } },
       "name": "meta.interpolation.logos",
+      "patterns": [{ "include": "#interpolation-code" }]
+    },
+    "interpolation-code": {
       "patterns": [
-        { "match": "#(?![ \\t]*«)[^}]*", "name": "comment.line.number-sign.logos" },
+        { "include": "#interpolation-comment" },
+        { "include": "#interpolation-braces" },
         { "include": "#code" }
+      ]
+    },
+    "interpolation-braces": {
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.bracket.logos" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.bracket.logos" } },
+      "patterns": [{ "include": "#interpolation-code" }]
+    },
+    "interpolation-comment": {
+      "begin": "#(?![ \\t]*«)",
+      "end": "(?=\\})|$",
+      "name": "comment.line.number-sign.logos",
+      "patterns": [{ "include": "#comment-nest" }]
+    },
+    "comment-nest": {
+      "patterns": [
+        { "match": "\\\\[«»{}\\\\]" },
+        { "begin": "\\{", "end": "\\}|$", "patterns": [{ "include": "#comment-nest" }] },
+        { "begin": "«", "end": "»|$", "patterns": [{ "include": "#comment-nest" }] }
       ]
     },
     "braces": {
@@ -98,7 +122,7 @@
           "name": "variable.other.declaration.logos"
         },
         {
-          "match": "(?<![^\\s(\\[{,])[^A-Za-z0-9_\\s()\\[\\]{},«»#?]+?(?=\\s*:=)",
+          "match": "(?<![^\\s(\\[{,])(?:[()\\[\\]{}]|[^A-Za-z0-9_\\s()\\[\\]{},«»#?]+?)(?=\\s*:=)",
           "name": "variable.other.declaration.logos"
         }
       ]
@@ -108,7 +132,7 @@
       "name": "variable.other.member.logos"
     },
     "control": {
-      "match": "(?<![A-Za-z0-9_])(?:if|else|for|while|return|break|defer|try|abort|move|free|import)(?![A-Za-z0-9_])",
+      "match": "(?<![A-Za-z0-9_])(?:if|else|for|while|return|break|defer|try|catch|abort|move|free|import)(?![A-Za-z0-9_])",
       "name": "keyword.control.logos"
     },
     "attribute": {
@@ -116,7 +140,7 @@
       "name": "storage.modifier.logos"
     },
     "type": {
-      "match": "(?<![A-Za-z0-9_])(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|void|bool|string|type|dyad|scope|fn|union|direction|language|rational_number|unknown_name|binding|square_brackets|parsing_tape|hashmap|regex|file|array|number|pointer|proof|hop|hops|type_mint|arithmetic)(?![A-Za-z0-9_])",
+      "match": "(?<![A-Za-z0-9_])(?:i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|void|bool|string|type|dyad|scope|fn|union|direction|language|rational_number|unknown_name|binding|square_brackets|parsing_tape|hashmap|regex|file|relation|error|array|number|pointer|proof|hop|hops|type_mint|arithmetic|vec)(?![A-Za-z0-9_])",
       "name": "support.type.logos"
     },
     "literal": {
@@ -127,7 +151,7 @@
         },
         { "match": "\\?", "name": "constant.language.logos" },
         {
-          "match": "(?<![A-Za-z0-9_])[0-9]+(?:\\.[0-9]+)?",
+          "match": "(?<![A-Za-z0-9_])[0-9]+(?:\\.[0-9]+)?(?![A-Za-z0-9_])",
           "name": "constant.numeric.logos"
         }
       ]
@@ -137,7 +161,7 @@
       "name": "keyword.operator.logos"
     },
     "name": {
-      "match": "(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*",
+      "match": "(?<![A-Za-z0-9_])[A-Za-z0-9_]*[A-Za-z_][A-Za-z0-9_]*",
       "name": "variable.other.logos"
     },
     "operator": {
