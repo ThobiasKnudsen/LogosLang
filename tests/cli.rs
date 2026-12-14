@@ -24976,6 +24976,45 @@ fn is_reads_the_marks_of_every_value() {
     assert_runs(&cases);
 }
 
+/// `x is w` reads the attributes of `x` and uses no value of it (›`x is c` is membership‹ [[R281]],
+/// ›Reading a path runs nothing‹ [[R273]]): a call that gives nothing is asked as one that gives a
+/// value, without running, in a function on both tiers; `is` with a collection on its right uses
+/// the value, so it still refuses one that gives nothing.
+#[test]
+fn is_asks_an_attribute_of_a_side_that_gives_nothing() {
+    let defs = "f := fn () -> void ( print «ran» ), u := fn () -> u8 ( u8 1 ), \
+                x := pub i32 1, s := static pub i32 3";
+    let mut cases = vec![(
+        format!(
+            "{defs}, print «{{f() is pub}} {{f() is static}} {{u() is pub}} \
+             {{x is static}} {{x is pub}} {{s is static}}»"
+        ),
+        "false false false false true true\n",
+    )];
+    for compile in ["", "g.compile(), "] {
+        cases.push((
+            format!(
+                "{defs}, g := fn () -> bool ( f() is pub or u() is pub or not s is static ), \
+                 {compile}print «{{g()}}»"
+            ),
+            "false\n",
+        ));
+    }
+    assert_runs(&cases);
+    let void = "f := fn () -> void ( )";
+    assert_refused(&[
+        (
+            &format!("{void}, print «{{f() is number}}»"),
+            "this gives nothing, and a value is needed here",
+        ),
+        (
+            &format!("{void}, print «{{f() is [1, 2]}}»"),
+            "this gives nothing, and a value is needed here",
+        ),
+        (&format!("{void}, print «{{not f()}}»"), "this gives nothing, and a value is needed here"),
+    ]);
+}
+
 /// A value of a `lossy` type converts with loss wherever it is read, through a pointer, as a
 /// field through a pointer and as a field bare in its type's function too (›A type's `parse`
 /// decides what converts into it; unwritten, a value converts only into a type that holds it

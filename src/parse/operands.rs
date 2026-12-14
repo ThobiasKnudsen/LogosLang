@@ -67,6 +67,10 @@ enum Taker {
     /// frontier lexes on demand for every constructor‹ [[R231]]): a spelling no live name has as
     /// its `unknown_name` node, a side that gives nothing as the tape's `void` node.
     Parse,
+    /// `is` asking an attribute of its left side, which it reads as a path and uses no value of
+    /// (›`x is c` is membership‹ [[R281]], ›Reading a path runs nothing‹ [[R273]]): a side that
+    /// gives nothing stands as the node it is.
+    Path,
 }
 
 /// What a running constructor reads of a cell of its tape.
@@ -637,14 +641,14 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// The operand at `k` of `tape`, read as an operation reads each of its sides; `Ok(None)`
-    /// where none stands within reach.
-    pub(crate) fn operand_at(
+    /// The side at `k` of `tape` read as a path ([`Taker::Path`]); `Ok(None)` where none stands
+    /// within reach.
+    pub(crate) fn path_at(
         &mut self,
         tape: &mut ParsingTape,
         k: isize,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        Ok(self.operands(tape, [k], Taker::Operation)?.map(|[operand]| operand))
+        Ok(self.operands(tape, [k], Taker::Path)?.map(|[side]| side))
     }
 
     /// The operands at `ks` of `tape`, read as every operation reads what it takes, built in or
@@ -746,7 +750,8 @@ impl<'a> Parser<'a> {
         }
         // What each side is where it is known without reading it through: one `== ?` takes as it
         // stands (›`?` is one value, the unknown; `key := T` declares without a value, and
-        // `key := T ?` is refused‹ [[R103]]), and nothing where a parse reads a side giving none.
+        // `key := T ?` is refused‹ [[R103]]), nothing where a parse reads a side giving none, and
+        // the side itself where it is read as a path.
         let mut known = Vec::with_capacity(ks.len());
         for (i, (&name, cell)) in names.iter().zip(&cells[first..]).enumerate() {
             if let Some(stands) = facing_unknown[i].then(|| self.as_it_stands(cell)).flatten() {
@@ -769,6 +774,9 @@ impl<'a> Parser<'a> {
                 Ok(_) => None,
                 Err(e) if taker == Taker::Parse && crate::identities::read::gives_nothing(&e) => {
                     Some(types.tape.nothing)
+                }
+                Err(e) if taker == Taker::Path && crate::identities::read::gives_nothing(&e) => {
+                    Some(name)
                 }
                 Err(e) => return Err(self.fail_at(cell.start, e)),
             });
