@@ -401,7 +401,9 @@ pub(crate) unsafe fn type_under(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
 /// What a place of `t` reads as and how many bytes it takes, or `None` when no place of
 /// `t` can exist. The allocation side of `read_kind`: a read of a place must agree with
 /// its allocation, or two frame slots overlap and no read-side check can catch it. The bytes are
-/// the `size_bytes` the type's record keeps, a word where the place holds the value's address.
+/// the `size_bytes` the type's record keeps: a word where the place holds the address of the
+/// value's node, and none where the type has no value to hold, so its place holds no node
+/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
@@ -409,11 +411,10 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     let t = type_under(types, t)?;
     let kind = meta::kind_of(t)?;
     let width = record_extent(types, t).0;
-    if meta::value_is_node(t, types.fn_type) {
-        return Some((Read::Container(t), width));
-    }
-    if let super::drop_model::Teardown::Behind(t) = super::drop_model::teardown_of_type(types, t) {
-        return Some((Read::Behind(t), width));
+    if width != 0 {
+        if let Some(read) = node_read(types, t) {
+            return Some((read, width));
+        }
     }
     let read = match kind {
         meta::FRACTION_TAG => Read::Rational,
@@ -430,6 +431,21 @@ pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
         _ => return None,
     };
     Some((read, width))
+}
+
+/// What a place of the type `t` reads as where a value of `t` is the address of its node, or
+/// `None` where it lies in the place's own bytes.
+///
+/// # Safety
+/// `t` must be a type identity from the store.
+unsafe fn node_read(types: &Core, t: DyadPtr) -> Option<Read> {
+    if meta::value_is_node(t, types.fn_type) {
+        return Some(Read::Container(t));
+    }
+    match super::drop_model::teardown_of_type(types, t) {
+        super::drop_model::Teardown::Behind(t) => Some(Read::Behind(t)),
+        _ => None,
+    }
 }
 
 /// The bytes and the alignment a place of `t` takes, the one home of both: the extent `t`'s
@@ -456,10 +472,7 @@ pub(crate) unsafe fn record_extent(types: &Core, t: DyadPtr) -> (usize, usize) {
 /// # Safety
 /// `t` must be a record type no value of which is laid out yet.
 pub(crate) unsafe fn keep_place_extent(types: &Core, t: DyadPtr) {
-    if meta::block_bytes_of(t) == 0 {
-        return;
-    }
-    if let Some((Read::Container(_) | Read::Behind(_), _)) = place_layout(types, t) {
+    if meta::block_bytes_of(t) != 0 && node_read(types, t).is_some() {
         meta::keep_extent(t, meta::NODE_ADDRESS);
     }
 }
