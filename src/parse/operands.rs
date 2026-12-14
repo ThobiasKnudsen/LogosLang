@@ -1032,7 +1032,7 @@ impl<'a> Parser<'a> {
     /// first, while that line is still being parsed: the type it holds there is known only once
     /// that part has run (›A `type ?` place is a box, written any number of times‹ [[R291]]).
     pub(super) fn unsettled_at(&self, place: DyadPtr) -> Option<usize> {
-        let reads = self.cx.open.iter().flat_map(|o| &o.unsettled);
+        let reads = self.cx.open[self.text_top()..].iter().flat_map(|o| &o.unsettled);
         reads.filter(|&&(read, _)| read == place).map(|&(_, at)| at).max()
     }
 
@@ -1051,8 +1051,9 @@ impl<'a> Parser<'a> {
     }
 
     /// Everything parsed before `at` that has not run, run first, in order (›The pass runs only
-    /// as far as it must, in order, and never twice‹ [[R288]]): the lines before the one being
-    /// parsed, then the part of it before `at`: the earlier lines of each argument list or `[…]`
+    /// as far as it must, in order, and never twice‹ [[R288]]), in the text `at` stands in
+    /// ([`Self::text_top`]): the lines before the one being parsed, then the part of it before
+    /// `at`: the earlier lines of each argument list or `[…]`
     /// still open, the earlier parts of each quote still open, and what stands on `tape`, each
     /// of which then stands for the value its run gave. Nothing runs where that line holds
     /// something before `at` that runs and cannot run first: what stands before a branch a
@@ -1069,10 +1070,10 @@ impl<'a> Parser<'a> {
         let spans = standing.iter().map(|&(_, from, to, _)| (from, to)).chain(groups);
         let spans: Vec<(usize, usize)> = spans.collect();
         let covered = |s: usize| spans.iter().any(|&(from, to)| from <= s && s < to);
-        let blocked =
-            self.cx.open.iter().position(|o| o.runs.iter().any(|&s| s < at && !covered(s)));
-        if let Some(depth) = blocked {
-            return Ok(Before::Waits(depth));
+        let top = self.text_top();
+        let mut blocks = self.cx.open[top..].iter().map(|o| &o.runs);
+        if let Some(d) = blocks.position(|runs| runs.iter().any(|&s| s < at && !covered(s))) {
+            return Ok(Before::Waits(top + d));
         }
         if self.runs_beside_group(tape, at, &standing) {
             return Ok(Before::Waits(self.cx.open.len() - 1));
@@ -1149,7 +1150,7 @@ impl<'a> Parser<'a> {
             line.add(group, runs, acts);
         }
         let mut inside = (line.groups > 0, line.runs > 0, line.acts > 0);
-        for open in self.cx.open.iter().rev() {
+        for open in self.cx.open[self.text_top()..].iter().rev() {
             // SAFETY: a scope's lines are reduced dyads this parser built into its store.
             let built = |line: DyadPtr| unsafe { Cell::built(line) };
             let line = |node: DyadPtr| {
