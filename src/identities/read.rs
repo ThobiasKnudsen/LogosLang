@@ -256,8 +256,8 @@ pub(crate) unsafe fn value_type(
     }
 }
 
-/// What `node` gives when it runs, as `.gives` reads it (›`.gives` reads the type a node gives
-/// when it runs, on any node; `.type` stays the node's own type‹ [[R387]]): the type
+/// What `node` gives when it runs, as `:gives` finds it (›`:gives` finds the type a node gives
+/// when it runs, on any node; `:type` stays the node's own type‹ [[R387]]): the type
 /// [`value_type`] works out, `void` where it gives nothing; a value refused anywhere is refused.
 ///
 /// # Safety
@@ -272,7 +272,7 @@ pub(crate) unsafe fn gives(
     }
 }
 
-/// The type word of the node `node` is, as `.type` reads it before [`seen_through`]: an
+/// The type word of the node `node` is, as `:type` finds it before [`seen_through`]: an
 /// operation's mint, an `if`'s `if`, a bracket's kind; a value's own type with its relation node,
 /// and a call's the type it returns.
 ///
