@@ -1551,8 +1551,10 @@ impl<'a> Parser<'a> {
     /// `write`, read from outside `ty`'s own code: reached through the slot node that runs them
     /// (›A type may fill the slots `read` and `write`, which run when one of its fields is read or
     /// written from outside; the union fills them‹ [[R389]]). `None` where `ty` declares neither,
-    /// the line stands in `ty`'s own code, or `ty` is no record kept in its bytes. `SlotUnplaced`
-    /// where `lhs` is neither a name's place nor a dereference, so has no address a slot runs on;
+    /// the line stands in `ty`'s own code, or `ty` is a `{ … }` value's, whose entries are
+    /// ordinary names (›`{ … }` outside text is a scope kept as a value, read with `.`‹ [[R374]]).
+    /// `SlotBehind` where `ty` is no record kept in its bytes; `SlotUnplaced` where `lhs` is
+    /// neither a name's place nor a dereference, so has no address a slot runs on;
     /// `ExpectedField` where `ty`'s `dynamic_fields` lacks the field, so it has no number to give.
     ///
     /// # Safety
@@ -1565,9 +1567,9 @@ impl<'a> Parser<'a> {
         nstart: usize,
         nlen: usize,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{gate, hole, instance, this, type_mod};
+        use crate::identities::{gate, hole, instance, meta, this, type_mod};
         let types = self.types;
-        if types.is_hole(lhs) || !this::in_bytes(types, ty) {
+        if types.is_hole(lhs) || !meta::is_record_type(ty) || instance::keeps_scope(types, ty) {
             return Ok(None);
         }
         let Ok((field, binding)) = self.find_field(ty, nstart, nlen) else {
@@ -1585,6 +1587,10 @@ impl<'a> Parser<'a> {
         }
         if slots.iter().all(|f| f.is_null()) {
             return Ok(None);
+        }
+        if !this::in_bytes(types, ty) {
+            let name = Box::new(Binding::spelling(binding));
+            return Err(self.fail_at(nstart, ParseError::SlotBehind(name)));
         }
         if !types.is_storage(lhs) && dyad::ty(lhs) != types.deref_ {
             let name = Box::new(Binding::spelling(binding));

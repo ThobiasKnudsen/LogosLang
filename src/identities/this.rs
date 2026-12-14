@@ -443,9 +443,9 @@ pub(crate) unsafe fn reached_by_name(types: &Core, read: DyadPtr) -> bool {
     false
 }
 
-/// The field path `node` is, read off the reads it is built of: each field read or record
-/// field steps to the value it reads into, until a name, the value `held` the parse read the
-/// name `root` as, or something else.
+/// The field path `node` is, read off the reads it is built of: each field read, record field
+/// or field reached through its type's slots steps to the value it reads into, until a name,
+/// the value `held` the parse read the name `root` as, or something else.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store; `root` null or a binding dyad.
@@ -457,9 +457,16 @@ pub(crate) unsafe fn field_path(
 ) -> FieldPath {
     let mut fields = Vec::new();
     let mut at = node;
-    while let Some((into, field)) = field_step(types, at) {
-        fields.push(field);
-        at = into;
+    loop {
+        if let Some(place) = super::slots::place_beneath(types, at) {
+            fields.push(super::pointer::field_of(at));
+            at = place;
+        } else if let Some((into, field)) = field_step(types, at) {
+            fields.push(field);
+            at = into;
+        } else {
+            break;
+        }
     }
     if dyad::ty(at) == types.deref_ && !super::pointer::field_of(at).is_null() {
         return FieldPath::Unfollowed;

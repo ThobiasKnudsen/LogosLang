@@ -1702,7 +1702,12 @@ impl<'a> Parser<'a> {
                 }
                 .map_err(ParseError::Run)?
                 {
-                    Some(place) => Taken::Place(place, self.ended_path(place, &cell, moves)?),
+                    Some(place) => {
+                        let ended = self.ended_path(place, &cell, moves)?;
+                        // SAFETY: `place` is a reduced dyad from the store.
+                        unsafe { crate::identities::slots::places_along(self.types, place) };
+                        Taken::Place(place, ended)
+                    }
                     None => Taken::Value(value, cell.start),
                 }
             }

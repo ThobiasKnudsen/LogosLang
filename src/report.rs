@@ -564,6 +564,11 @@ pub fn parse_message(e: &ParseError) -> String {
              off a value no name or pointer holds: the seed runs those slots only on a field of a \
              name or of a pointer's target"
         ),
+        ParseError::SlotBehind(name) => format!(
+            "the field `{name}` belongs to a type that declares `read` or `write` and keeps its \
+             values behind a pointer, as a type that fills `free` does: the seed runs those slots \
+             only on a type kept in its bytes"
+        ),
         ParseError::SlotReadGoesOn(name) => format!(
             "`{name}` reads on past a field whose type's `read` gives `void!`, so that field reads \
              as `T!`: read the field first, with `try` or `catch`, and read on from its value"

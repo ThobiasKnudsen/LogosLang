@@ -28595,27 +28595,70 @@ fn a_field_read_or_written_from_outside_asks_its_types_read_or_write() {
     // A field the pass reads early, before a point it needs (`tt 1`), asks `read` once, and its
     // line reads what that run gave, never the field again (›The pass runs only as far as it
     // must, in order, and never twice‹ [[R288]]). A line that waits for such a point keeps its
-    // function interpreted, so these run on that tier alone.
+    // function interpreted, so this runs on that tier alone.
     let early = format!(
-        "{v}, bag := type ( n := pub mut i32 ?, \
-         free := static pub fn () -> void ( print «freed {{n}}» ) ), \
-         k := fn (r := bag ?, n := i32 ?, t := i32 ?) -> i32 ( r.n ), \
-         h := fn (r := i32 ?, n := i32 ?, t := i32 ?) -> i32 ( r ), tt := mut type ?, tt = i32"
+        "{v}, h := fn (r := i32 ?, n := i32 ?, t := i32 ?) -> i32 ( r ), tt := mut type ?, tt = i32"
     );
-    let m = format!("m := mut {{ d := pub mut dyad (bag(4)), {} }}", slots(""));
-    assert_runs(&[
-        (
-            format!("{early}, x := mut v ?, x.n = 1, print «--», y := h(x.n, g(), tt 1), print «{{y}}»"),
-            "write\n--\nread\nrhs\n1\n",
+    assert_runs(&[(
+        format!(
+            "{early}, x := mut v ?, x.n = 1, print «--», y := h(x.n, g(), tt 1), print «{{y}}»"
         ),
+        "write\n--\nread\nrhs\n1\n",
+    )]);
+    // `move` and `free` take the field's place, as they take a field of a type that fills no slot.
+    assert_runs_on_both_tiers(
+        &v,
+        &[("x := mut v ?, x.n = 1, print «--», free x.n, print «x»", "write\n--\nx\n")],
+    );
+    assert_refused(&[(
+        format!("{v}, x := mut v ?, x.n = 1, move x.n").as_str(),
+        "error: moving out of a field or cell that owns nothing is not in the seed yet",
+    )]);
+}
+
+/// ›`{ … }` outside text is a scope kept as a value, read with `.`‹ [[R374]]: its entries are
+/// ordinary names, so entries named `read` and `write` are no slots, as one named `free` is none.
+#[test]
+fn a_scope_kept_as_a_value_fills_no_read_or_write_slot() {
+    let slots = "read := static fn (member := u64) -> void ( print «read» ), \
+                 write := static fn (member := u64) -> void ( print «write» )";
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ) )";
+    let held = format!("m := mut {{ d := pub mut bag (4), {slots} }}");
+    let node = format!("m := mut {{ d := pub mut dyad (bag(4)), {slots} }}");
+    let cases = [
         (
-            format!("{early}, {m}, print «--», y := k(m.d, g(), tt 1), print «{{y}}»"),
-            "--\nread\nrhs\n4\nfreed 4\n",
+            "m := { read := pub i32 1, write := pub i32 2 }, print «{m.read + m.write}»"
+                .to_string(),
+            "3\n",
         ),
-        (
-            format!("{early}, f := fn () -> i32 ( {m}, print «--», k(m.d, g(), tt 1) ), print «{{f()}}»"),
-            "--\nread\nrhs\nfreed 4\n4\n",
-        ),
+        (format!("m := {{ a := pub i32 3, {slots} }}, print «{{m.a}}»"), "3\n"),
+        (format!("{held}, m.d = bag (5), print «x»"), "freed 4\nx\nfreed 5\n"),
+        (format!("{held}, free m.d, print «x»"), "freed 4\nx\n"),
+        (format!("{held}, w := move m.d, print «x»"), "x\nfreed 4\n"),
+        (format!("{node}, free m.d, print «gone»"), "freed 4\ngone\n"),
+        (format!("{node}, w := move m.d, print «moved»"), "moved\nfreed 4\n"),
+    ];
+    let cases: Vec<(&str, &str)> =
+        cases.iter().map(|(body, want)| (body.as_str(), *want)).collect();
+    assert_runs_on_both_tiers(bag, &cases);
+}
+
+/// ›A type may fill the slots `read` and `write`, which run when one of its fields is read or
+/// written from outside; the union fills them‹ [[R389]]: the seed runs them only on a type kept in
+/// its bytes, so a field of one that fills `free` is refused where it is reached from outside.
+#[test]
+fn a_field_of_a_type_kept_behind_a_pointer_is_refused_where_it_would_ask_read_or_write() {
+    let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( print «freed {n}» ), \
+               read := static fn (member := u64) -> void ( print «read» ), \
+               write := static fn (member := u64) -> void ( print «write» ), \
+               get := pub static fn () -> i32 ( n ) )";
+    assert_runs_on_both_tiers(bag, &[("b := bag (4), print «{b.get()}»", "4\nfreed 4\n")]);
+    let behind =
+        "error: the field `n` belongs to a type that declares `read` or `write` and keeps its \
+                  values behind a pointer, as a type that fills `free` does";
+    assert_refused(&[
+        (format!("{bag}, b := bag (4), print «{{b.n}}»").as_str(), behind),
+        (format!("{bag}, b := mut bag (4), b.n = 5").as_str(), behind),
     ]);
 }
 
