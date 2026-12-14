@@ -289,6 +289,30 @@ pub(crate) unsafe fn own_type(types: &Core, node: DyadPtr) -> DyadPtr {
     }
 }
 
+/// `:type` or `:gives` of a node the parse knows, the one read of it at the top level, in a body
+/// and on a parse's tape alike (›`:gives` finds the type a node gives when it runs, on any node;
+/// `:type` stays the node's own type‹ [[R387]]): `reached`, a node a path reached, else the node
+/// `value`, or the name `root` it was read by, stands for
+/// ([`super::dyad_place::known_node`]); its own type, its marks still on it for [`seen_through`],
+/// or what it gives. `None` where the parse knows no node for it.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store, `reached` a node from the store, and `root`
+/// null or a binding dyad.
+pub(crate) unsafe fn known_type(
+    types: &Core,
+    value: DyadPtr,
+    reached: Option<DyadPtr>,
+    root: DyadPtr,
+    which: super::tape::TypeRead,
+) -> Option<Result<DyadPtr, crate::parse::ParseError>> {
+    let node = reached.or_else(|| super::dyad_place::known_node(types, value, root))?;
+    Some(match which {
+        super::tape::TypeRead::Own => Ok(types.type_of(node)),
+        super::tape::TypeRead::Gives => gives(types, node),
+    })
+}
+
 /// `t` as `:type` finds it, with every mark seen through: its own relation node and those under
 /// a pointer, so `@ mut i32` is `@i32`, on every tier and inside a parse (›`.` reads the fields a
 /// value's type declares and `:type` its type, each with every mark seen through; `.:` follows the

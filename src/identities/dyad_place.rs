@@ -186,6 +186,41 @@ pub(crate) unsafe fn node_stood_for(types: &Core, value: DyadPtr) -> Option<Dyad
     super::declare::bound_node(types, start)
 }
 
+/// The node an `@dyad` value stands for when the parse knows it, every mark seen through: an
+/// address no `=` writes, or a name `root` no `=` can move, followed through its declaring line
+/// to the right side as written (DESIGN ›The dyad's read surface‹: a binding gets you a dyad or a
+/// node).
+///
+/// # Safety
+/// `value` must be a dyad from the store; `root` null or a binding dyad.
+pub(crate) unsafe fn known_node(types: &Core, value: DyadPtr, root: DyadPtr) -> Option<DyadPtr> {
+    use super::{declare, gate};
+    if !root.is_null() {
+        if node_read_at_run(types, root) {
+            return None;
+        }
+        let start = super::binding::declaring_line(types, root)?;
+        if let Some(node) = declare::bound_node(types, start) {
+            return Some(node);
+        }
+        // The right side as written carries the marks its attribute words gave.
+        let rhs = gate::value_under(declare::rhs_of(start));
+        let next = if dyad::ty(rhs) == types.binding_ { rhs } else { std::ptr::null_mut() };
+        return known_node(types, types.through(rhs), next);
+    }
+    let stored = dyad::value(value);
+    if stored.is_null()
+        || types.is_storage(value)
+        || !matches!(super::read::read_kind(types, value), Read::Pointer(p) if p == types.dyad_)
+    {
+        return None;
+    }
+    let node = *(stored as *const DyadPtr);
+    // ›`.` reads the fields a value's type declares and `:type` its type, each with every mark
+    // seen through; `.:` follows the graph one stored field at a time‹ [[R279]]
+    (!node.is_null()).then(|| gate::value_under(node))
+}
+
 /// Whether `value` is a name whose node is read only when the program runs: a `mut` one, which an
 /// `=` may move first, or one whose `:=` took its node from such a name, as its landing kept it
 /// (›Reading a path runs nothing‹ [[R273]]).
