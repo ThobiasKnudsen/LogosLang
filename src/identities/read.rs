@@ -466,13 +466,16 @@ pub(crate) unsafe fn record_extent(types: &Core, t: DyadPtr) -> (usize, usize) {
 
 /// Writes into `t`'s record the extent a place of `t` takes, once its slots are installed: a word,
 /// aligned as one, where the place holds the value's address, the node's own bytes staying its
-/// [`meta::block_bytes_of`]; a type whose fields take no bytes has none to hold, and keeps its 0
-/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+/// [`meta::block_bytes_of`]. A type whose fields take no bytes has none to hold, and keeps its 0,
+/// unless its body fills `free`: a value whose type fills `free` is kept behind a pointer, so
+/// the place holds its address (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside
+/// it‹ [[R282]], ›`free` and `move` end a name; no drop flag‹ [[R60]]).
 ///
 /// # Safety
 /// `t` must be a record type no value of which is laid out yet.
 pub(crate) unsafe fn keep_place_extent(types: &Core, t: DyadPtr) {
-    if meta::block_bytes_of(t) != 0 && node_read(types, t).is_some() {
+    let holds = meta::block_bytes_of(t) != 0 || !meta::instances_free_of(t).is_null();
+    if holds && node_read(types, t).is_some() {
         meta::keep_extent(t, meta::NODE_ADDRESS);
     }
 }
@@ -1128,6 +1131,24 @@ mod tests {
                 assert_eq!(place_layout(types, t), Some((Read::Aggregate, 0)), "{t:p}");
                 assert_eq!(record_extent(types, t), (0, 1), "{t:p}");
             }
+        }
+    }
+
+    #[test]
+    fn a_place_of_a_type_that_fills_free_holds_its_address_with_no_fields() {
+        let (_store, _trie, core, exprs) = parse_seq(
+            "nb := type ( free := static pub fn () -> void ( print «freed» ) ),\n\
+             t := type ( a := pub u8, b := pub nb, free := static pub fn () -> void ( print «t» ) )",
+        );
+        let types = &core;
+        // SAFETY: the declared identities were just parsed.
+        unsafe {
+            let nb = declare::declared_of(exprs[0]);
+            assert_eq!(place_layout(types, nb), Some((Read::Behind(nb), 8)));
+            assert_eq!(record_extent(types, nb), (8, 8));
+            let t = declare::declared_of(exprs[1]);
+            assert_eq!(meta::block_bytes_of(t), 16, "a field of `nb` beside a `u8`");
+            assert_eq!(record_extent(types, t), (8, 8));
         }
     }
 

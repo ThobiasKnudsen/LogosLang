@@ -1369,6 +1369,21 @@ fn type_logos_reads_the_byte_a_field_gives_itself() {
     assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(1 << 32); 3]));
 }
 
+/// type.logos gives a type that fills `free` the word a place of it takes even with no fields, as
+/// the seed does, while one that fills only `parse` and has no fields keeps 0, as `type ( )` does
+/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]], ›`free` and
+/// `move` end a name; no drop flag‹ [[R60]]).
+#[test]
+fn type_logos_gives_a_type_that_fills_free_a_word_with_no_fields() {
+    let sizes = [
+        "nb := type ( free := static pub fn () -> void ( print «freed» ) ), nb.size_bytes",
+        "q := type ( parse := static fn (tape := parsing_tape) -> void! ( \
+         tape.is_constructed[0] = true ) ), q.size_bytes",
+        "e := type ( ), e.size_bytes",
+    ];
+    assert_eq!(after_start_file(type_logos(), &sizes), Ok(vec![Ok(8), Ok(0), Ok(0)]));
+}
+
 /// type.logos holds a field line's entry as its binding, or its right side where the line writes
 /// `?` for its name, whatever kind of node either is (›Reading a path runs nothing‹ [[R273]]), so
 /// a static function member gives what the seed's own `type` gives.

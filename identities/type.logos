@@ -61,10 +61,12 @@ type = type (
                     )
                 ),
                 # A value of a type that fills `free` or `parse`, and no `run`, travels as a pointer,
-                # so a place of one takes the node's address; a type whose fields take no bytes
-                # has none to hold (›`.size_bytes` is a `u64`, and `.align_bytes` is a field
-                # beside it‹ [[R282]]).
-                if end > 0 and (filled[«free»] != ? or filled[«parse»] != ?) and filled[«run»] == ? (
+                # so a place of one takes the node's address; a type that fills only `parse` and
+                # whose fields take no bytes has none to hold, where one that fills `free` still
+                # keeps its value behind a pointer (›`.size_bytes` is a `u64`, and `.align_bytes`
+                # is a field beside it‹ [[R282]], ›`free` and `move` end a name; no drop flag‹
+                # [[R60]]).
+                if filled[«run»] == ? and (filled[«free»] != ? or (end > 0 and filled[«parse»] != ?)) (
                     tape[0].size_bytes = 8
                 ) else (
                     tape[0].size_bytes = (end + widest - 1) / widest * widest

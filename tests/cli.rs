@@ -20801,6 +20801,67 @@ fn a_place_of_a_type_whose_fields_take_no_bytes_takes_none() {
     assert_runs(&cases);
 }
 
+/// A value whose type fills `free` is kept behind a pointer, even where the type has no fields, so
+/// its type answers the word a place of it takes, and a name, a parameter, a local between others
+/// and a field hold its address and free it once, on both tiers (›`.size_bytes` is a `u64`, and
+/// `.align_bytes` is a field beside it‹ [[R282]], ›`free` and `move` end a name; no drop flag‹
+/// [[R60]]).
+#[test]
+fn a_place_of_a_type_that_fills_free_holds_its_address_with_no_fields() {
+    let nb = "nb := type ( free := static pub fn () -> void ( print «freed» ) )";
+    let with_static =
+        "nb := type ( n := static pub mut i32 0, free := static pub fn () -> void ( print «freed» ) )";
+    let holder = "t := type ( a := pub u8, b := pub nb, c := pub u8, \
+                  free := static pub fn () -> void ( print «t freed» ) )";
+    let mut cases = vec![
+        (format!("{nb}, x := nb (), y := move x, print «end»"), "end\nfreed\n"),
+        (format!("{nb}, x := nb (), print «end»"), "end\nfreed\n"),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.extend([
+            (
+                format!(
+                    "{nb}, f := fn () -> u64 ( nb.size_bytes ), {compile}\
+                     print «{{nb.size_bytes}} {{nb.align_bytes}} {{f()}}»"
+                ),
+                "8 8 8\n",
+            ),
+            (
+                format!("{nb}, f := fn () -> u8 ( x := nb (), 1 ), {compile}print «{{f()}}»"),
+                "freed\n1\n",
+            ),
+            (
+                format!(
+                    "{nb}, f := fn () -> u64 ( z := mut u64 6, x := nb (), w := u64 9, z + w ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "freed\n15\n",
+            ),
+            (
+                format!(
+                    "{nb}, f := fn (a := u8, b := nb, c := u8) -> u8 ( a + c ), \
+                     {compile}print «{{f(1, nb (), 2)}}»"
+                ),
+                "freed\n3\n",
+            ),
+            (
+                format!(
+                    "{with_static}, f := fn () -> u8 ( x := nb (), 1 ), {compile}print «{{f()}}»"
+                ),
+                "freed\n1\n",
+            ),
+            (
+                format!(
+                    "{nb}, {holder}, f := fn () -> u8 ( n := nb (), v := t (4, n, 5), v.a + v.c ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "t freed\nfreed\n9\n",
+            ),
+        ]);
+    }
+    assert_runs(&cases);
+}
+
 /// ›Every name of a scope is seen from anywhere in it; written order counts in four cases only‹
 /// [[R372]], ›`.size_bytes` is a `u64`‹ [[R282]]: plain fields lie as C lays out a struct, each at
 /// its alignment, a record's being its widest field's, and `size_bytes` is rounded up to it; both
