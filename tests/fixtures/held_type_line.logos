@@ -1,0 +1,5 @@
+# A function whose line waits: the type it builds a value of is the one it is handed when it runs.
+hf := pub fn (t := type ?) -> i32 (
+    x := t ( a := pub i32 ),
+    1
+)

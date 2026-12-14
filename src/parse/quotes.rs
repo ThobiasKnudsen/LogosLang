@@ -839,6 +839,7 @@ impl<'a> Parser<'a> {
             root: Some(self.cx.root.clone().unwrap_or_else(|| dir.clone())),
             dir,
             origin: crate::report::Origin::start(Some(path.clone())),
+            building_at_read: self.building_here(),
             ..Context::nested(&self.cx, text, nested)
         };
         let g = self.enter(cx);

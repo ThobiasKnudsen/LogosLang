@@ -179,6 +179,9 @@ struct Context<'a> {
     /// The held line being parsed, whose record of identities as they stood where it was held
     /// the dispatch reads ([`Parser::as_held`]); null outside one.
     held_line: *const waiting::HeldLine,
+    /// In a file read as Logos, the types being built where it is first read, since its text
+    /// runs there ([`Parser::building_here`]); empty in every other parse.
+    building_at_read: Vec<DyadPtr>,
     /// Where a held line nothing lands is parsed, the index among the open scopes of the block its
     /// lines stand in, whose value is the line's own.
     held_open: Option<usize>,
@@ -292,6 +295,7 @@ impl<'a> Context<'a> {
             kept: None,
             held_depth: 0,
             held_line: std::ptr::null(),
+            building_at_read: Vec::new(),
             held_open: None,
             held: std::ptr::null_mut(),
             place_key: mint_key::PlaceKey::None,
