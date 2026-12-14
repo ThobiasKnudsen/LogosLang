@@ -5,7 +5,6 @@
 
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
-error.offset_not_read := «a field that gives its own byte, `offset N`, is not read yet»,
 
 type = type (
     static_fields := pub mut vec dyad,
@@ -46,7 +45,9 @@ type = type (
                         a := f.rhs:type.align_bytes,
                         start := mut u64 0,
                         if f.rhs is offset (
-                            error.offset_not_read «a field that gives its own byte is not read yet: {f}»
+                            for j in 0..f.rhs:attributes.size (
+                                if (f.rhs:attributes[j]:type == offset) ( start = f.rhs:attributes[j].byte )
+                            )
                         ) else (
                             at = (at + a - 1) / a * a,
                             start = at,

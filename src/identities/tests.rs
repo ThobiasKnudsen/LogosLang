@@ -1298,7 +1298,7 @@ fn type_logos_finds_append_on_the_lists_of_the_type_it_stamps() {
 /// type.logos asks a field line's `rhs` for the attributes written in it (›A `:=` node's fields
 /// are `lhs` and `rhs`‹ [[R274]]): a `static` field goes to `static_fields`, as the seed's own
 /// layout of the type confirms, a `mut` one among them makes the type unshared, and an `offset`
-/// one reaches the line that refuses it, whose raise the type gives; a field whose default is
+/// one gives the field's byte, read on the walk over its attributes; a field whose default is
 /// marked stays a field. A body whose fields take bytes and that fills `free` or a Logos `parse`,
 /// and no `run`, gets the 8 bytes of the node's address, and one whose fields take none keeps 0
 /// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]). A branch
@@ -1339,20 +1339,32 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     let unshared = ("if f.rhs is mut ( shared = false )", "if f.rhs is mut ( end = 96 )");
     let got = after_start_file(type_logos_with(&[unshared]), &[fixed, written]);
     assert_eq!(got, Ok(vec![Ok(4), refused(96, 4)]));
-    let not_read = (
-        "error.offset_not_read «a field that gives its own byte is not read yet: {f}»",
-        "start = 96",
-    );
-    let got = after_start_file(type_logos_with(&[not_read]), &[offset, plain]);
-    assert_eq!(got, Ok(vec![refused(100, 8), Ok(8)]));
-    let raised =
-        "this identity's constructor failed while parsing: error.offset_not_read: a field \
-                  that gives its own byte is not read yet: ";
-    let got = after_start_file(type_logos_with(&[]), &[offset]);
-    assert!(
-        matches!(&got, Ok(v) if matches!(&v[..], [Err(e)] if e.starts_with(raised))),
-        "{got:?}"
-    );
+    let walked = ("start = f.rhs:attributes[j].byte", "start = f.rhs:attributes[j].byte + 96");
+    let got = after_start_file(type_logos_with(&[walked]), &[offset, plain]);
+    assert_eq!(got, Ok(vec![refused(104, 8), Ok(8)]));
+}
+
+/// type.logos reads the byte a field gives itself by walking its `rhs:attributes` for the element
+/// whose type is `offset` and reading its `byte`, wherever the element stands among the field's
+/// attributes (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding
+/// holds none‹ [[R381]]); the field lies there on both tiers, over the bytes of another field too,
+/// which nothing refuses, a plain field written after it lies at the next byte its alignment allows
+/// after its end, and the size reaches the end of the field that ends last (›Inside a type body, a
+/// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+#[test]
+fn type_logos_reads_the_byte_a_field_gives_itself() {
+    let sizes = [
+        "pt := type ( o := offset 4 pub i32 ), pt.size_bytes",
+        "pt := type ( o := offset 12 pub mut u8 ), pt.size_bytes",
+        "pt := type ( o := pub offset 2 u8 ), pt.size_bytes",
+        "pt := type ( o := offset 4 pub u8, b := pub i32 ), pt.size_bytes",
+        "pt := type ( a := offset 4 pub i32, b := offset 0 pub i32 ), pt.size_bytes",
+    ];
+    let got = after_start_file(type_logos(), &sizes);
+    assert_eq!(got, Ok(vec![Ok(8), Ok(13), Ok(3), Ok(12), Ok(8)]));
+    let overlay = "pt := type ( a := offset 0 pub mut u64, o := offset 4 pub mut u32 ),\n";
+    let programs = at_top_and_on_both_tiers(overlay, "v := mut pt (0, 1),\nv.a");
+    assert_eq!(after_start_file(type_logos(), &programs), Ok(vec![Ok(1 << 32); 3]));
 }
 
 /// type.logos holds a field line's entry as its binding, or its right side where the line writes
