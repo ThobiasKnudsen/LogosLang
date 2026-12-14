@@ -149,6 +149,10 @@ fn construct(
     tape: &mut crate::parse::ParsingTape,
 ) -> Result<crate::parse::Constructed, crate::parse::ParseError> {
     let types = p.types();
+    if !p.finds_right_side(tape) {
+        return Ok(crate::parse::Constructed::Decline);
+    }
+    // A right side it does not take, `i32 -m`, is left to stand after it.
     let Some(operand) = p.type_operand(tape, 1)? else {
         return Ok(crate::parse::Constructed::Decline);
     };
