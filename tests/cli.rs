@@ -20726,6 +20726,43 @@ fn a_field_takes_the_width_a_place_of_its_type_takes() {
     assert_runs(&cases);
 }
 
+/// ›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]: a field takes the
+/// extent its type's record keeps, alone and after a `u8`, on both tiers; `scope`, `fn` and
+/// `square_brackets` keep a node's address, as every other type its own bytes.
+#[test]
+fn a_field_takes_the_extent_its_types_record_keeps() {
+    let numbers = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool"];
+    let others = [
+        "rational_number",
+        "type",
+        "dyad",
+        "string",
+        "binding",
+        "direction",
+        "language",
+        "parsing_tape",
+        "union",
+        "unknown_name",
+        "scope",
+        "fn",
+        "square_brackets",
+    ];
+    let mut cases = Vec::new();
+    for t in numbers.into_iter().chain(others) {
+        for compile in ["", "g.compile(), h.compile(), "] {
+            cases.push((
+                format!(
+                    "b := type ( e := {t} ), c := type ( a := u8, e := {t} ), \
+                     g := fn () -> u64 ( b.size_bytes ), h := fn () -> u64 ( c.size_bytes ), \
+                     {compile}print «{{g() == {t}.size_bytes}} {{h() == {t}.align_bytes + {t}.size_bytes}}»"
+                ),
+                "true true\n",
+            ));
+        }
+    }
+    assert_runs(&cases);
+}
+
 /// ›Every name of a scope is seen from anywhere in it; written order counts in four cases only‹
 /// [[R372]], ›`.size_bytes` is a `u64`‹ [[R282]]: plain fields lie as C lays out a struct, each at
 /// its alignment, a record's being its widest field's, and `size_bytes` is rounded up to it; both
@@ -21507,6 +21544,33 @@ fn offset_with_nothing_to_take_stands_as_its_own_value() {
         code != Some(0) && stderr.contains("the function stays interpreted"),
         "a `t:attributes` line is held, so its function stays interpreted: stderr: {stderr}"
     );
+}
+
+/// ›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]: `offset` answers
+/// the extent of its one field `byte`, a `u64`, and a field typed `offset` takes it, alone and
+/// after a `u8`, on both tiers.
+#[test]
+fn offset_answers_the_extent_of_its_field_byte() {
+    let mut cases = vec![
+        ("print «{offset.size_bytes} {offset.align_bytes}»".to_string(), "8 8\n"),
+        (
+            "g := fn () -> u64 ( offset.size_bytes ), h := fn () -> u64 ( offset.align_bytes ), \
+             g.compile(), h.compile(), print «{g()} {h()}»"
+                .to_string(),
+            "8 8\n",
+        ),
+    ];
+    for (t, extent, size) in [
+        ("t := type ( a := offset )", "8 8\n", "8\n"),
+        ("t := type ( a := u8, e := offset )", "16 8\n", "16\n"),
+    ] {
+        cases.push((format!("{t}, print «{{t.size_bytes}} {{t.align_bytes}}»"), extent));
+        cases.push((
+            format!("{t}, g := fn () -> u64 ( t.size_bytes ), g.compile(), print «{{g()}}»"),
+            size,
+        ));
+    }
+    assert_runs(&cases);
 }
 
 /// DESIGN ›`X (…)` is one spelling, and X's constructor decides what the bracket is‹: a type's

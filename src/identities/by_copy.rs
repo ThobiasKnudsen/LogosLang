@@ -10,7 +10,7 @@ use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
 use super::drop_model::{teardown_of_type, Teardown};
-use super::read::{carry_of, place_layout, read_kind, Carry, Dispatch, Read};
+use super::read::{carry_of, place_layout, read_kind, record_extent, Carry, Dispatch, Read};
 use super::{array, meta, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
@@ -167,12 +167,15 @@ pub(crate) struct Slot {
 }
 
 /// The bytes a place of `t` takes, a name's in a frame or a field's in a record: its type's own
-/// layout, or the eight-byte container every other value travels in; a bracket parameter's too.
+/// layout, else the extent its record keeps, else eight.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub(crate) unsafe fn place_width(types: &Core, t: DyadPtr) -> usize {
-    place_layout(types, t).map_or(8, |(_, width)| width)
+    match place_layout(types, t) {
+        Some((_, width)) => width,
+        None => record_extent(types, t).map_or(8, |(bytes, _)| bytes),
+    }
 }
 
 /// `f`'s parameters in order, each at its word in the argument block and its offset in the
