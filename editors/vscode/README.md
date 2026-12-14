@@ -28,13 +28,13 @@ Linking this folder into `~/.vscode/extensions/` (VSCodium: `~/.vscode-oss/exten
 | edge attribute | salmon `#ff918b` | `pub mut static lossy own offset` |
 | string | green `#88be52` | a text `«…»`, its `«` `»` and its escapes `\« \» \{ \} \\` included |
 | literal | light blue `#88d1e1` | numbers such as `12` and `2.5`, and `true false left right ?` |
-| new word | off-white `#f6f5e6` | the name left of `:=` (a parameter in `fn (…)` too), a bracket left of `:=`, the `(` of `( := type (`, and the name a `for` declares, the `i` of `for i in 0..n` |
+| new word | off-white `#f6f5e6` | the name left of `:=` (a parameter in `fn (…)` too), a bracket left of `:=` at the start of a line or after `,` (the `(` of `( := type (`), and the name a `for` declares, the `i` of `for i in 0..n` |
 | read again | pale yellow `#e2e9a5` | every other name, a word that starts with a digit (`1e3`, `0x1f`: the seed reads them as names), a member after `.` or `:`, and `alloc of print lex macro` |
 
 Inside `«…»`, a `{…}` is code again and gets the same groups. A `#` comment in it ends at the `}` that closes that code, so `{…}` and `«…»` inside the comment are part of it, as the seed reads them: in `print «{1 # a {2} c}»`, all of `# a {2} c` is gray.
 
 ```logos
-f := fn (a := mut i32) -> i32 ( a + 1 ),   # f and a off-white, the brackets pale lavender, fn and i32 blue, mut salmon
+f := fn (a := mut i32) -> i32 ( a + 1 ),   # f and a off-white, the brackets pale lavender, fn and i32 blue, mut salmon, 1 light blue
 print «{f(2).type} ok»                     # print pale yellow, the quote marks and ok green, the braces pale lavender
 ```
 
