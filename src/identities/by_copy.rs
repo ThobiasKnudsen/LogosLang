@@ -10,7 +10,7 @@ use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
 use super::drop_model::{teardown_of_type, Teardown};
-use super::read::{carry_of, place_layout, read_kind, record_extent, Carry, Dispatch, Read};
+use super::read::{carry_of, read_kind, record_extent, Carry, Dispatch, Read};
 use super::{array, meta, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
@@ -157,25 +157,24 @@ pub(crate) unsafe fn result_width(types: &Core, f: DyadPtr) -> Option<usize> {
 }
 
 /// One parameter's place in the argument block: its first 8-byte word, the record width
-/// it is copied at, `None` for a one-word container, and its offset in the call's frame.
+/// it is copied at, `None` for a one-word container, its offset in the call's frame, and the
+/// bytes its place there takes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Slot {
     pub(crate) param: DyadPtr,
     pub(crate) word: usize,
     pub(crate) width: Option<usize>,
     pub(crate) offset: usize,
+    pub(crate) own: usize,
 }
 
-/// The bytes a place of `t` takes, a name's in a frame or a field's in a record: its type's own
-/// layout, else the extent its record keeps, else eight.
+/// The bytes a place of `t` takes, a name's in a frame or a field's in a record: the `size_bytes`
+/// of [`record_extent`].
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub(crate) unsafe fn place_width(types: &Core, t: DyadPtr) -> usize {
-    match place_layout(types, t) {
-        Some((_, width)) => width,
-        None => record_extent(types, t).map_or(8, |(bytes, _)| bytes),
-    }
+    record_extent(types, t).0
 }
 
 /// `f`'s parameters in order, each at its word in the argument block and its offset in the
@@ -194,7 +193,7 @@ pub(crate) unsafe fn slots<'a>(types: &'a Core, f: DyadPtr) -> impl Iterator<Ite
             let ty = super::hole::type_in(param);
             (carry_of(types, ty).and_then(Carry::bytes), place_width(types, ty))
         };
-        let slot = Slot { param, word, width, offset };
+        let slot = Slot { param, word, width, offset, own };
         word += width.map_or(1, |w| w.div_ceil(8));
         offset += own;
         slot

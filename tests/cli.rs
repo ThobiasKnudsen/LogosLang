@@ -1448,9 +1448,11 @@ fn a_type_s_size_bytes_is_a_u64_for_records_numbers_and_pointers() {
     assert!(stderr.is_empty(), "stderr: {stderr}");
 }
 
-/// Every type with values answers the bytes one takes, and `void` and an operation, which have
-/// none of their own, answer `0` (›`.size_bytes` is a `u64`‹ [[R282]], ›`array` is a chooser‹
-/// [[R223]]).
+/// Every type with values answers the bytes one takes, and `void`, an operation, a word that builds
+/// a statement and a lexeme only a parse reads, which have none of their own, answer `0` at 1;
+/// a relation node is held by its address (›`.size_bytes` is a `u64`‹ [[R282]], ›`array` is a
+/// chooser‹ [[R223]], ›A type's attributes are one relation node, its type: `x := mut i32 5`; the
+/// binding holds none‹ [[R381]]).
 #[test]
 fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
     for (src, printed) in [
@@ -1464,6 +1466,10 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
         ("void.size_bytes", "0"),
         ("(==).size_bytes", "0"),
         ("(+).size_bytes", "0"),
+        ("print «{(if).size_bytes} {(if).align_bytes} {(else).size_bytes}»", "0 1 0"),
+        ("print «{relation.size_bytes} {relation.align_bytes}»", "8 8"),
+        ("f := fn () -> u64 ( (if).size_bytes + (while).size_bytes ), f.compile(), f()", "0"),
+        ("f := fn () -> u64 ( relation.size_bytes ), f.compile(), f()", "8"),
         ("e := type ( ), e.size_bytes", "0"),
         ("f := fn (t := type) -> u64 ( t.size_bytes ), f(void)", "0"),
         ("f := fn (t := type) -> u64 ( t.size_bytes ), f(type)", "8"),
@@ -1638,7 +1644,7 @@ fn every_type_answers_its_align_bytes_as_c_aligns_it() {
         ),
         ("print «{h.align_bytes} {o.align_bytes} {pt.align_bytes} {e.align_bytes}»".into(), "2 2 8 1\n"),
         ("print «{num.align_bytes} {u.align_bytes} {i32!.align_bytes}»".into(), "8 1 8\n"),
-        ("print «{void.align_bytes} {(==).align_bytes}»".into(), "1 1\n"),
+        ("print «{void.align_bytes} {(==).align_bytes} {(if).align_bytes}»".into(), "1 1 1\n"),
         ("print «{scope.align_bytes} {fn.align_bytes} {square_brackets.align_bytes}»".into(), "8 8 8\n"),
         ("g := fn (t := type) -> u64 ( t.align_bytes ), print «{g(o)} {g(f64)}»".into(), "2 8\n"),
         (
@@ -1658,13 +1664,12 @@ fn every_type_answers_its_align_bytes_as_c_aligns_it() {
                  print «{(array i32).align_bytes} {m.align_bytes}»";
     let (code, stdout, stderr) = run_line(mints);
     assert_eq!((code, stdout.as_str()), (Some(0), "8 8\n"), "{mints}: stderr: {stderr}");
-    for (src, message) in [
-        ("print «{(if).align_bytes}»", "this read does not fit the node's type"),
-        ("x := i32 5, x.align_bytes", "this value's type has no field `align_bytes`"),
-    ] {
-        let (code, _, stderr) = run_line(src);
-        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
-    }
+    let src = "x := i32 5, x.align_bytes";
+    let (code, _, stderr) = run_line(src);
+    assert!(
+        code != Some(0) && stderr.contains("this value's type has no field `align_bytes`"),
+        "{src}: stderr: {stderr}"
+    );
 }
 
 /// A member a tape read does not answer itself is the member of the node the tape holds when the
@@ -2182,6 +2187,7 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
             "true\n",
         ),
         (format!("{marks}, print «{{f()}}»"), "true\n"),
+        (format!("{sized}, print «{{f()}}»"), "0\n"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
@@ -2213,10 +2219,6 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
         ),
         (format!("{marked}, k := mut u64 2, print «{{x:attributes[k]}}»"), past),
         (format!("{marks}, f.compile(), print «{{f()}}»"), interpreted),
-        (
-            format!("{sized}, print «{{f()}}»"),
-            "held line:1:32: error: this read does not fit the node's type",
-        ),
         (format!("{sized}, f.compile(), print «{{f()}}»"), interpreted),
     ] {
         let (code, _, stderr) = run_line(&src);
@@ -20801,8 +20803,9 @@ fn a_field_takes_the_width_a_place_of_its_type_takes() {
 }
 
 /// ›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]: a field takes the
-/// extent its type's record keeps, alone and after a `u8`, on both tiers; `scope`, `fn` and
-/// `square_brackets` keep a node's address, as every other type its own bytes.
+/// extent its type's record keeps, alone and after a `u8`, on both tiers; `scope`, `fn`,
+/// `square_brackets` and `relation` keep a node's address, a type whose fields take no bytes
+/// none, as every other type its own bytes.
 #[test]
 fn a_field_takes_the_extent_its_types_record_keeps() {
     let numbers = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool"];
@@ -20820,6 +20823,11 @@ fn a_field_takes_the_extent_its_types_record_keeps() {
         "scope",
         "fn",
         "square_brackets",
+        "relation",
+        "void",
+        "(if)",
+        "(+)",
+        "(==)",
     ];
     let mut cases = Vec::new();
     for t in numbers.into_iter().chain(others) {
@@ -20833,6 +20841,110 @@ fn a_field_takes_the_extent_its_types_record_keeps() {
                 "true true\n",
             ));
         }
+    }
+    assert_runs(&cases);
+}
+
+/// A field, a name or a parameter of a type whose fields take no bytes takes none, so such a type
+/// is a namespace inside a record, and the fields around it lie where they would without it, on
+/// both tiers (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+#[test]
+fn a_place_of_a_type_whose_fields_take_no_bytes_takes_none() {
+    let math = "math := type ( pi := static f64 3.5 ), shape := type ( w := u8, m := math )";
+    let e = "e := type ( ), t := type ( a := pub u8, b := pub e, c := pub u8 )";
+    let mut cases = Vec::new();
+    for compile in ["", "f.compile(), "] {
+        cases.extend([
+            (
+                format!(
+                    "{math}, f := fn () -> u64 ( shape.size_bytes ), {compile}\
+                     print «{{math.size_bytes}} {{f()}}»"
+                ),
+                "0 1\n",
+            ),
+            (
+                format!(
+                    "{e}, f := fn () -> u8 ( v := t (3, e (), 5), v.a + v.c ), {compile}\
+                     print «{{t.size_bytes}} {{f()}}»"
+                ),
+                "2 8\n",
+            ),
+            (
+                format!(
+                    "e := type ( ), f := fn (a := e, b := u8) -> u8 ( x := e (), b ), {compile}\
+                     print «{{f(e (), 7)}}»"
+                ),
+                "7\n",
+            ),
+            (
+                format!(
+                    "r := type ( a := u8, n := relation ), f := fn () -> u64 ( r.size_bytes ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "16\n",
+            ),
+        ]);
+    }
+    assert_runs(&cases);
+}
+
+/// A value whose type fills `free` is kept behind a pointer, even where the type has no fields, so
+/// its type answers the word a place of it takes, and a name, a parameter, a local between others
+/// and a field hold its address and free it once, on both tiers (›`.size_bytes` is a `u64`, and
+/// `.align_bytes` is a field beside it‹ [[R282]], ›`free` and `move` end a name; no drop flag‹
+/// [[R60]]).
+#[test]
+fn a_place_of_a_type_that_fills_free_holds_its_address_with_no_fields() {
+    let nb = "nb := type ( free := static pub fn () -> void ( print «freed» ) )";
+    let with_static =
+        "nb := type ( n := static pub mut i32 0, free := static pub fn () -> void ( print «freed» ) )";
+    let holder = "t := type ( a := pub u8, b := pub nb, c := pub u8, \
+                  free := static pub fn () -> void ( print «t freed» ) )";
+    let mut cases = vec![
+        (format!("{nb}, x := nb (), y := move x, print «end»"), "end\nfreed\n"),
+        (format!("{nb}, x := nb (), print «end»"), "end\nfreed\n"),
+    ];
+    for compile in ["", "f.compile(), "] {
+        cases.extend([
+            (
+                format!(
+                    "{nb}, f := fn () -> u64 ( nb.size_bytes ), {compile}\
+                     print «{{nb.size_bytes}} {{nb.align_bytes}} {{f()}}»"
+                ),
+                "8 8 8\n",
+            ),
+            (
+                format!("{nb}, f := fn () -> u8 ( x := nb (), 1 ), {compile}print «{{f()}}»"),
+                "freed\n1\n",
+            ),
+            (
+                format!(
+                    "{nb}, f := fn () -> u64 ( z := mut u64 6, x := nb (), w := u64 9, z + w ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "freed\n15\n",
+            ),
+            (
+                format!(
+                    "{nb}, f := fn (a := u8, b := nb, c := u8) -> u8 ( a + c ), \
+                     {compile}print «{{f(1, nb (), 2)}}»"
+                ),
+                "freed\n3\n",
+            ),
+            (
+                format!(
+                    "{with_static}, f := fn () -> u8 ( x := nb (), 1 ), {compile}print «{{f()}}»"
+                ),
+                "freed\n1\n",
+            ),
+            (
+                format!(
+                    "{nb}, {holder}, f := fn () -> u8 ( n := nb (), v := t (4, n, 5), v.a + v.c ), \
+                     {compile}print «{{f()}}»"
+                ),
+                "t freed\nfreed\n9\n",
+            ),
+        ]);
     }
     assert_runs(&cases);
 }
