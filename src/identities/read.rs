@@ -250,10 +250,21 @@ pub(crate) unsafe fn value_type(
     if stores_no_output(types, d) || (unwritten && types.storage_type(d).is_none()) {
         return super::flow::value_type(types, d);
     }
-    match output_type(types, node) {
-        t if t == types.void_ => Err(crate::parse::ParseError::StatementAsValue),
-        t => Ok(t),
+    if returns_nothing(types, node) {
+        return Err(crate::parse::ParseError::StatementAsValue);
     }
+    Ok(output_type(types, node))
+}
+
+/// Whether `node` is a line that returns nothing (›`=` sits beside `:=`, and returns nothing‹
+/// [[R277]]): it gives `void` and holds no place declared without a value, by path or not, since
+/// such a place of `void` is a node like any other (›`.size_bytes` is a `u64`, and `.align_bytes`
+/// is a field beside it‹ [[R282]]).
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn returns_nothing(types: &Core, node: DyadPtr) -> bool {
+    output_type(types, node) == types.void_ && !types.holds_nothing(node)
 }
 
 /// What `node` gives when it runs, as `:gives` finds it (›`:gives` finds the type a node gives
