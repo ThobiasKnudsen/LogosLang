@@ -11771,6 +11771,53 @@ fn a_write_into_a_place_is_checked_against_every_place_that_may_run_what_it_hold
 }
 
 #[test]
+fn a_call_through_a_chain_of_places_sees_a_name_that_died_since_the_last_call() {
+    let chain =
+        "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
+                 n := bag(1), o := bag(2), climb := fn () -> i32 ( n.n ), z := fn () -> i32 ( 0 ), \
+                 p0 := mut fn () -> i32, p0 = z, p1 := mut fn () -> i32, p1 = p0, \
+                 p2 := mut fn () -> i32, p2 = p1, k := fn () -> i32 ( p2() )";
+    for (compile, call) in [("", "p2()"), ("k.compile(), ", "k()")] {
+        // The death of a name nothing in the chain reads leaves its calls standing.
+        let calls = format!(
+            "{chain}, {compile}print «{{{call}}}», o.free(), p0 = climb, print «{{{call}}}»"
+        );
+        assert_eq!(line(&calls), "0\nx\n0\nx");
+        let src = format!("{calls}, n.free(), print «{{{call}}}»");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("`p0` may hold `climb`, written into it at"), "{src}: {stderr}");
+        assert!(stderr.contains("`n` is dead here"), "{src}: {stderr}");
+    }
+    // A name dead since the last call enters the chain neither by a write nor by a link.
+    for (then, says) in [
+        ("n.free(), p0 = climb", "`n` is dead here"),
+        ("q := mut fn () -> i32, q = climb, n.free(), p0 = q", "`q` may hold `climb`"),
+    ] {
+        let src = format!("{chain}, print «{{p2()}}», {then}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains(says), "{src}: {stderr}");
+    }
+}
+
+#[test]
+fn a_function_calling_through_a_static_place_stays_where_what_the_place_holds_reads() {
+    let block = "m := mut i32 4, h := static mut fn () -> i32, h = fn () -> i32 ( m ), \
+                 k := fn () -> i32 ( h() )";
+    for compile in ["", "k.compile(), "] {
+        assert_eq!(
+            line(&format!("b := ( {block}, {compile}print «{{k()}}», 0 ), print «{{b}}»")),
+            "4\n0"
+        );
+    }
+    let src = format!("b := ( {block}, k ), print «{{b()}}»");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}: {stderr}");
+    assert!(stderr.contains("`m` is not in scope here"), "{src}: {stderr}");
+}
+
+#[test]
 fn a_parse_written_in_logos_that_finds_nothing_to_consume_declines() {
     // A parse checks what stands beside it. Where it builds nothing it leaves the tape untouched,
     // or sets the flag on its untouched cell, and its type stands as its own value; where it
