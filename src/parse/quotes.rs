@@ -1,8 +1,8 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The words that read the `«…»` to their right (`regex`, `lex`, `print`, `abort`, `error`, `file`),
-//! `here`, `caller`, and the two that read a file as Logos, `logos` and `import`.
+//! The words that read the `«…»` to their right (`regex`, `lex`, `print`, `abort`, `error`, `file`,
+//! `extern`), `here`, `caller`, and the two that read a file as Logos, `logos` and `import`.
 
 use super::*;
 use crate::dyad;
@@ -133,17 +133,11 @@ impl<'a> Parser<'a> {
     /// stands‹ [[R375]]): relative to the reading file's folder, and inside its project's folder
     /// wherever the reader is a file.
     fn reach_file(&mut self) -> Result<Reached, ParseError> {
-        let (start, _) = self.quote_span_after("file")?;
-        let quote = crate::identities::string::read(self.cx.source, start)
-            .map_err(|e| self.lex_error(0, e))?;
+        let (start, path) = self.plain_quote_after("file", ParseError::AddressNotPlain)?;
         let fail = |p: &mut Self, e: ParseError| {
             p.cx.pos = start;
             Err(e)
         };
-        if quote.pieces.iter().any(|piece| matches!(piece, Piece::Scope(_))) {
-            return fail(self, ParseError::AddressNotPlain);
-        }
-        let path = String::from_utf8_lossy(&quote.text(self.cx.source)).into_owned();
         let joined = self.cx.dir.join(&path);
         if let Some(reading) = self.start {
             let Some((canon, source)) = reading.reach(&joined) else {
@@ -169,6 +163,30 @@ impl<'a> Parser<'a> {
         };
         let node = crate::identities::file::build(self.rt.store, self.types, &path, &bytes);
         Ok(Reached { node, path, canon })
+    }
+
+    pub(crate) fn construct_extern(
+        &mut self,
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
+        if !self.finds_right_side(tape) {
+            return Ok(Constructed::Decline);
+        }
+        let (start, name) = self.plain_quote_after("extern", ParseError::ExternNotPlain)?;
+        let Some(exported) = crate::identities::extern_mod::find(&name) else {
+            return Err(self.fail_at(start, ParseError::NoExported(Box::new(name))));
+        };
+        // The declaration's binding where the function is its whole value, as for a `fn`.
+        let pending = self.take_pending_binding();
+        let node = if self.opens_value(tape) {
+            self.parse_extern_fn(exported, pending)
+        } else {
+            let node = self.parse_extern_fn(exported, std::ptr::null_mut());
+            self.restore_pending_binding(pending);
+            node
+        }?;
+        tape.place(node);
+        Ok(Constructed::Placed)
     }
 
     /// The `file «…»` written after `logos` or `import`, read as Logos: the file reached, and the
@@ -780,6 +798,22 @@ impl<'a> Parser<'a> {
         let r = self.token_at(start, false)?;
         self.cx.pos += r.matched;
         Ok((start, r.matched))
+    }
+
+    /// Where the `«…»` to the right of a raw-text word starts, and its text, consumed at
+    /// discovery; `computed` refuses one that holds a `{…}`.
+    fn plain_quote_after(
+        &mut self,
+        word: &'static str,
+        computed: ParseError,
+    ) -> Result<(usize, String), ParseError> {
+        let (start, _) = self.quote_span_after(word)?;
+        let quote = crate::identities::string::read(self.cx.source, start)
+            .map_err(|e| self.lex_error(0, e))?;
+        if quote.pieces.iter().any(|piece| matches!(piece, Piece::Scope(_))) {
+            return Err(self.fail_at(start, computed));
+        }
+        Ok((start, String::from_utf8_lossy(&quote.text(self.cx.source)).into_owned()))
     }
 
     /// The node placed at discovery carries the scope open at its appearance

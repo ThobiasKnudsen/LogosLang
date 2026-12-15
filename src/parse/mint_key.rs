@@ -189,6 +189,7 @@ fn known_word(t: &Core, id: DyadPtr) -> bool {
             t.unknown,
             t.arrow_,
             t.fn_type,
+            t.extern_,
             t.union.union,
             t.own_,
             t.offset,

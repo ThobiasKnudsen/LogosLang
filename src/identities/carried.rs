@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The files written in Logos that the seed carries and reads at every start, before any program,
-//! each as an imported file is read: in its own section under the root, its `pub` names set there,
-//! a file it imports read first, once. An `import` of the same text gives the section the start
-//! read it into, since a file loads once per run (›Importing is dropping the text there, wrapped
-//! in its own scope‹ [[R306]]).
+//! each as an imported file is read: in its own section in the start's scope, its `pub` names set
+//! in the root, a file it imports read first, once. An `import` of the same text gives the section
+//! the start read it into, since a file loads once per run (›Importing is dropping the text there,
+//! wrapped in its own scope‹ [[R306]]).
 
 use std::cell::Cell;
 use std::path::{Component, Path, PathBuf};
@@ -29,7 +29,7 @@ pub(super) struct File {
     pub(super) path: &'static str,
     pub(super) source: &'static str,
     before: Option<Before>,
-    after: Option<After>,
+    pub(super) after: Option<After>,
 }
 
 impl File {
@@ -280,8 +280,8 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-/// Reads `file` into a section of its own under the root, kept at `at` in the core's sections so
-/// its names live for the run, and gives the root its `pub` names, as an `import` there would;
+/// Reads `file` into a section of its own in the start's scope, kept at `at` in the core's sections
+/// so its names live for the run, and gives the root its `pub` names, as an `import` there would;
 /// returns the section, or the report of the first error, which names the line.
 fn read_at(
     store: &mut Store,
@@ -293,8 +293,13 @@ fn read_at(
 ) -> Result<DyadPtr, String> {
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
-    // SAFETY: the root scope is a scope node from the store.
-    let section = unsafe { scopes.open_new(store, core.scope) };
+    scopes.push(core.start_scope);
+    // SAFETY: both scopes are scope nodes from the store, and so is the one opened in them.
+    let section = unsafe {
+        let section = scopes.open_new(store, core.scope);
+        crate::identities::scope::mark_section(section);
+        section
+    };
     core.carried[at].set(section);
     let mut p = Parser::new(file.source, store, trie, core, scopes).reading_start(start, file.path);
     let read = p.read_lines(LinesEnd::TextEnd).and_then(|_| p.finish());

@@ -323,6 +323,24 @@ pub fn parse_message(e: &ParseError) -> String {
              while the program runs is read through the `fs` the command line hands down"
                 .into()
         }
+        ParseError::ExternNotPlain => {
+            "the name in `extern «…»` is written as plain text: the seed looks it up as it reads \
+             the line"
+                .into()
+        }
+        ParseError::NoExported(name) => {
+            format!("`extern «{name}»` names no Rust function this seed exports")
+        }
+        ParseError::ExternTakesSignature => {
+            "`extern «name»` is followed by the function's signature: write \
+             `extern «name» fn (…) -> T`"
+                .into()
+        }
+        ParseError::ExternBody => {
+            "a function declared with `extern` has no body here: its body is the Rust function \
+             it names"
+                .into()
+        }
         ParseError::FileOutsideProject { path, root } => format!(
             "`file «{path}»` is outside this project's folder, {root}: a file reaches only files \
              inside its project's folder, and reads any other while the program runs, through the \
