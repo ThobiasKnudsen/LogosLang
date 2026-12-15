@@ -967,8 +967,8 @@ fn the_rust_steps_of_fn_s_parse_refuse_any_other_order() {
             "steps := pub type (\n    \
              head := static extern «logos_fn_head» fn (tape := @parsing_tape) -> bool,\n    \
              signature := static extern «logos_fn_signature» fn (tape := @parsing_tape) -> type,\n    \
-             body := static extern «logos_fn_body» fn (tape := @parsing_tape, signature := type) \
-             -> bool,\n    \
+             with_body := static extern «logos_fn_body» fn (tape := @parsing_tape, \
+             signature := type) -> bool,\n    \
              parse_rank := static pub f64 82.0,\n    \
              associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        {parse}\n    )\n)"
@@ -979,7 +979,7 @@ fn the_rust_steps_of_fn_s_parse_refuse_any_other_order() {
                handed";
     for parse in [
         "tape[0] = signature(&tape)",
-        "tape.is_constructed[0] = body(&tape, i32)",
+        "tape.is_constructed[0] = with_body(&tape, i32)",
         "if head(&tape) ( tape.remove(1), tape[0] = signature(&tape) )",
     ] {
         let gives = after_start_file(defs(parse), &["f := steps (x := i32) -> i32 ( x ), 1"]);
