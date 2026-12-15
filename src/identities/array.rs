@@ -14,6 +14,7 @@ use crate::run::{RunError, Runtime};
 use crate::store::Store;
 
 use super::callable::{self, Callables};
+use super::place::{At, Placed};
 use super::{meta, Core, Cx, Operand};
 use crate::dyad;
 
@@ -55,6 +56,7 @@ pub(super) fn register_element(cx: &mut Cx, cs: &Callables) -> ElementIds {
     );
     let read = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(read, lower_element);
+    cx.placings.insert(read, place_element);
     let read_leaf = callable::mint_native(cx.store, cs.callable, run_element, cs.seed_native);
     ElementIds { read, read_leaf }
 }
@@ -124,6 +126,20 @@ fn run_element(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let signed = index_sign(rt.types(), *ops.add(1)) == Some(true);
         element(array, index, signed).map(|item| item as i64)
     }
+}
+
+/// Placed whole, an element read is the node it reaches (›Reading a path runs nothing‹ [[R273]]);
+/// an operand of any other node reads the element when that node runs.
+///
+/// # Safety
+/// `node` must be a node from [`build_element`].
+unsafe fn place_element(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+    if at == At::Whole {
+        let element = rt.run(node)? as usize as DyadPtr;
+        return super::dyad_place::place_node(rt, super::gate::value_under(element), at);
+    }
+    let operands = super::place::operands(rt, node, at)?;
+    super::place::finish(rt, node, at, operands)
 }
 
 fn lower_element(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {

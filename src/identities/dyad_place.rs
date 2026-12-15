@@ -176,9 +176,11 @@ unsafe fn place_reached(rt: &mut Runtime, reached: DyadPtr, at: At) -> Result<Pl
     place_node(rt, node.expect("a path reached a node"), at)
 }
 
+/// `node`, which a path reached, as a write places it ([`place_reached`]).
+///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-unsafe fn place_node(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+pub(super) unsafe fn place_node(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
     if super::place::reads_running(rt, node) {
         match super::place::place(rt, node, at)? {
             Placed::Kept => {}
