@@ -1570,15 +1570,15 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
 }
 
 /// Every type keeps the fields identities/type.logos declares first, read through the type
-/// where `type`'s line for each lays it in the type's record: a type the seed builds holds no list
-/// and no `origin` yet, where `type`, which identities/type.logos writes in place, holds its lists,
-/// and one a parse makes with `tape[0].type = type` starts with an empty one in each (›A type keeps
-/// its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in written order; no
-/// spelling keys them‹ [[R392]]) and no `origin`. A parse writes `size_bytes` and `align_bytes`
-/// only where the number agrees with the seed's layout of the type, computed or written, and no
-/// node into the other three, which the seed would keep unchecked (›A dependency cycle among core
-/// identities is broken with native versions first‹ [[R16]], ›Plain data and hand-written types
-/// are one identity, `type`‹ [[R209]]).
+/// where `type`'s line for each lays it in the type's record: a type the seed builds holds no
+/// `origin` and a `body` of its slots, where `type`, which identities/type.logos writes in place,
+/// holds the body written there, and one a parse makes with `tape[0].type = type` and hands no
+/// bracket holds its slots (›A type keeps its fields in its `body`, the scope it was written with,
+/// in written order, and no list beside it …‹ [[R392]]). A parse writes `size_bytes` and
+/// `align_bytes` only where the number agrees with the seed's layout of the type, computed or
+/// written, and into the other two only the node the seed keeps there (›A dependency cycle among
+/// core identities is broken with native versions first‹ [[R16]], ›Plain data and hand-written
+/// types are one identity, `type`‹ [[R209]]).
 #[test]
 fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_only_the_extent_laid_out() {
     let mk = "mk := type ( associativity := static pub right, \
@@ -1593,6 +1593,7 @@ fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_only_the_exte
         "tape[0].size_bytes = 8,",
         "tape[0].size_bytes = (n + 3) / 4 * 4,",
         "tape[0].align_bytes = 4,",
+        "tape[0].body = tape[1],",
     ] {
         let src = over.replace("WRITE", write);
         let (code, stdout, stderr) = run_line(&src);
@@ -1604,17 +1605,11 @@ fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_only_the_exte
                    layout of its fields gives 8";
     assert!(code != Some(0) && stderr.contains(refused), "{src}: stderr: {stderr}");
     for (src, printed) in [
-        (
-            "print «{i32.origin == ?} {i32.static_fields.size} {type.dynamic_fields == ?}»".into(),
-            "true 3 false",
-        ),
+        ("print «{i32.origin == ?} {i32.body.dyads.size} {type.body == ?}»".into(), "true 3 false"),
         ("f := fn () -> bool ( i32.origin == ? ), f.compile(), f()".into(), "true"),
         (
-            format!(
-                "{made}, print «{{t.size_bytes}} {{t.origin == ?}} {{t.static_fields.size}} \
-                 {{t.dynamic_fields.size}}»"
-            ),
-            "0 true 0 0",
+            format!("{made}, print «{{t.size_bytes}} {{t.origin == ?}} {{t.body.dyads.size}}»"),
+            "0 true 3",
         ),
         (format!("{made}, f := fn () -> u64 ( t.size_bytes ), f.compile(), f()"), "0"),
     ] {
@@ -1623,16 +1618,98 @@ fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_only_the_exte
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), printed, "{src}");
     }
     for (write, refused) in [
-        ("tape[0].origin = union,", "a parse does not write `origin`"),
+        ("tape[0].origin = union,", "its parse writes into `origin` another node"),
         ("tape[0].size_bytes = 1000000000000,", "writes 1000000000000 into `size_bytes`"),
         ("tape[0].align_bytes = 3,", "writes 3 into `align_bytes`"),
-        ("tape[0].dynamic_fields = i32,", "a parse does not write `dynamic_fields`"),
+        ("tape[0].body = i32,", "its parse writes into `body` another node"),
+        ("tape[0].body = i32.body,", "its parse writes into `body` another node"),
         ("tape[0].nope = 1,", "has no field `nope`"),
     ] {
         let src = mk.replace("WRITE", write) + ", x := t, 0";
         let out = logos().arg(&src).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && stderr.contains(refused), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A type's fields are the lines of its `body`, in written order, the `static` ones among them: each
+/// line gives its name, its type and every mark written on it, its default where it has one, and is
+/// one node whether a literal or the run picks it (›A type keeps its fields in its `body`, the scope
+/// it was written with, in written order, and no list beside it …‹ [[R392]], ›Inside a type body, a
+/// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+#[test]
+fn a_type_s_fields_are_the_lines_of_its_body() {
+    let pt = "pt := type ( x := pub i32 5, y := pub mut f64 ?, n := pub static i32 7, z := i32 ? )";
+    let walk = |t: &str, print: &str| {
+        format!(
+            "for k in 0..{t}.body.dyads.size ( l := dyad {t}.body.dyads[k], if not (l.rhs is \
+             static) ( print «{print}» ) )"
+        )
+    };
+    let count = "fields := fn (t := type ?) -> u64 ( n := mut u64 0, \
+                 for k in 0..t.body.dyads.size ( l := dyad t.body.dyads[k], \
+                 if not (l.rhs is static) ( n = n + 1 ) ), n )";
+    let pair = "pair := fn (t := type ?) -> type ( type ( a := pub t ?, b := pub t ? ) ), \
+                p := type pair(i32), q := type pair(u8), r := type pair(i32)";
+    for (src, printed) in [
+        (format!("{pt}, {}", walk("pt", "{l.rhs:type}")), "i32\nf64\ni32\n"),
+        (
+            format!(
+                "{pt}, {}",
+                walk("pt", "{l.lhs.:name} {l.rhs is pub} {l.rhs is mut} {l.rhs is offset}")
+            ),
+            "x true false true\ny true true true\nz false false true\n",
+        ),
+        (walk("type", "{l.lhs.:name}"), "body\nsize_bytes\norigin\nalign_bytes\n"),
+        (format!("{pt}, print «{{pt.body.dyads[0].rhs + 1}} {{pt.body.dyads[2].rhs}}»"), "6 7\n"),
+        (
+            format!(
+                "{pt}, k := u64 1, a := dyad pt.body.dyads[1], b := dyad pt.body.dyads[k], print \
+                 «{{a == b}} {{b.lhs.:name}} {{pt.body.dyads[k] == pt.body.dyads[0]}} \
+                 {{pt.body.dyads[1] == pt.body.dyads[0]}}»"
+            ),
+            "true y false false\n",
+        ),
+        (
+            format!(
+                "{pt}, {count}, print «{{fields(pt)}} {{fields(i32)}} {{fields(type @i32)}} \
+                 {{fields(type)}}»"
+            ),
+            "3 0 0 4\n",
+        ),
+        (
+            format!(
+                "{pair}, print «{{p.body == q.body}} {{p.body == r.body}} {{p == r}} \
+                 {{p.body.dyads[0].rhs:type == i32}} {{q.body.dyads[0].rhs:type == u8}}»"
+            ),
+            "false true true true true\n",
+        ),
+        (
+            "print «{i32.body.dyads.size} {fn.body.dyads.size} {(type @i32).body.dyads.size} \
+             {(type hashmap i32 -> i32).body.dyads.size} {(type vec i32).body.dyads.size} \
+             {(type ( )).body.dyads.size}»"
+                .into(),
+            "3 3 3 3 10 0\n",
+        ),
+        (
+            format!("{pt}, f := fn () -> u64 ( pt.body.dyads.size ), f.compile(), print «{{f()}}»"),
+            "4\n",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+    let unread = "this read does not fit the node's type";
+    let interpreted = "compile() failed: a line of this function is parsed only when it runs, \
+                       since a type it needs is known only then, and compiled code cannot parse";
+    for (src, message) in [
+        (format!("{pt}, print «{{pt.dynamic_fields.size}}»"), unread),
+        (format!("{pt}, print «{{pt.static_fields.size}}»"), unread),
+        (format!("{pt}, print «{{pt.body.dyads[4].rhs:type}}»"), "error.index_out_of_range"),
+        (format!("{pt}, {count}, fields.compile(), print «{{fields(pt)}}»"), interpreted),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
     }
 }
 
@@ -2275,9 +2352,9 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
 /// rule a literal index folds by (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]); a line
 /// that reads through the element waits for the run, so its function stays interpreted (›A type
 /// known only when the program runs still works; what needs it is parsed when its line runs‹
-/// [[R377]]). A scope's `.dyads[k]` gives the path's facts at parse, so a run index stays refused
-/// there (›A constructed node's scope, start and end are facts of the path it was reached by‹
-/// [[R320]]).
+/// [[R377]]). A scope's `.dyads[k]` gives the line there, and the line's scope, start and end stay
+/// refused, being facts of the path known at parse (›A constructed node's scope, start and end are
+/// facts of the path it was reached by‹ [[R320]]).
 #[test]
 fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
     let t = "t := type offset 4 i32, a := t:attributes";
@@ -2310,6 +2387,13 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
             ),
             "k true 0 true true\n",
         ),
+        (
+            format!(
+                "{block}, j := u64 1, print «{{b.:start.rhs.dyads[j].lhs.:name}} \
+                 {{b.:start.rhs.dyads[j] == d[1]}} {{b.:start.rhs.dyads[j].:type == d[1].:type}}»"
+            ),
+            "k true true\n",
+        ),
         (format!("{block}, j := u64 0, print «{{d[j].:type == d[1].:type}}»"), "false\n"),
         (format!("{block}, {lines}, f(1)"), "true k\n"),
         (format!("{by_k}, print «{{f(0)}}»"), "4\n"),
@@ -2340,6 +2424,9 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
         (format!("{block}, print «{{d[7].:start}}»"), past),
         (format!("{block}, j := u64 7, print «{{d[j].:start}}»"), past),
         (format!("{block}, j := u64 1, print «{{b.:start.rhs.dyads[j].:start}}»"), unfit),
+        (format!("{block}, j := u64 1, print «{{b.:start.rhs.dyads[j].:end}}»"), unfit),
+        (format!("{block}, j := u64 1, b.:start.rhs.dyads[j].:scope, 0"), unfit),
+        (format!("{block}, j := u64 1, print «{{b.:start.rhs.dyads[j].rhs.:start}}»"), unfit),
         (format!("{block}, {lines}, f(7)"), past),
         (format!("{block}, {lines}, f.compile(), f(1)"), interpreted),
         (format!("{by_k}, print «{{f(1)}}»"), past),
@@ -3160,7 +3247,7 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
 fn a_type_the_seed_built_is_not_found_by_the_type_the_start_reads() {
     let made = "h := type error, e := type h.element_type, k := type type ( category := pub \
                 @binding, message := pub string, location := pub @dyad, data := pub dyad )";
-    let read = "{k.dynamic_fields.size}";
+    let read = "{k.body.dyads.size}";
     for src in [
         format!("{made}, print «{{k == e}} {read}»"),
         format!("{made}, g := fn () -> bool ( k == e ), g.compile(), print «{{g()}} {read}»"),
@@ -15873,7 +15960,7 @@ fn a_scope_is_read_by_path_and_reading_runs_nothing() {
         b"g := ( a := i32 1, a )\n\
           g.:start.rhs.dyads[2]\n\
           k := i32 0\n\
-          g.:start.rhs.dyads[k]\n\
+          g.:start.rhs.dyads[k].:start\n\
           m := mut g.:start.rhs\n\
           m.dyads\n",
     );
@@ -27474,6 +27561,28 @@ fn a_parse_writes_the_node_itself_into_a_line_s_side_whatever_the_field_s_type()
         (parse("m := pub hashmap i32 -> i32 ?"), "true\nok\n"),
         (parse("m := pub i32 ?"), "true\nok\n"),
         (parse("m := pub array i32"), "true\nok\n"),
+    ]);
+}
+
+/// A field's line a parse gives its byte keeps the marks it was written with, and its value where
+/// it has one (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut
+/// i32`‹ [[R385]]).
+#[test]
+fn a_parse_s_byte_over_a_field_s_line_keeps_the_marks_the_line_was_written_with() {
+    let parse = |field: &str, read: &str| {
+        format!(
+            "un := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad tape[1].dyads[0], \
+             tape[1].dyads[0].rhs = offset 0 f.rhs, g := dyad tape[1].dyads[0], \
+             print «{{g.rhs is mut}} {{g.rhs is pub}} {{g.rhs is offset 0}}{read}», \
+             tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             num := type un ( {field} ), v := mut num ?, v.i = 6, print «{{v.i}}»"
+        )
+    };
+    assert_runs(&[
+        (parse("i := pub mut i32", ""), "true true true\n6\n"),
+        (parse("i := pub mut i32 ?", ""), "true true true\n6\n"),
+        (parse("i := pub mut i32 5", " {g.rhs}"), "true true true 5\n6\n"),
     ]);
 }
 

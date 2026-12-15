@@ -145,7 +145,6 @@ fn construct_in_place(
     }
     let written = super::type_mod::Written {
         made,
-        statics: p.built_statics().to_vec(),
         parse: p.built_declares(SlotKind::Parse),
         rank: p.built_declares(SlotKind::ParseRank),
         assoc: p.built_declares(SlotKind::Associativity),
@@ -156,7 +155,7 @@ fn construct_in_place(
         meta::record_as_it_stands(store, types.type_)
     });
     // SAFETY: `made` is the record type the type body on the right just built.
-    unsafe { super::type_mod::write_in_place(p.store(), types, written) }
+    unsafe { super::type_mod::write_in_place(types, written) }
         .map_err(|e| p.fail_at(place.start, e))?;
     tape.remove(0);
     Ok(crate::parse::Constructed::Placed)

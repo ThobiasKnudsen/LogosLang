@@ -81,11 +81,12 @@ pub(crate) unsafe fn set_declared(node: DyadPtr, declared: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(DECL_DECLARED) = declared;
 }
 
-/// Builds what the line runs from the `value` a parse is about to write into its slot `k`, at
-/// `slot`, where that slot is `rhs`: the value lands in the name's own bytes, checked as the
-/// line's own right side was. A type or a hole of the type the old right side gave, which holds
-/// no value as it did not, leaves the line as it was, and so does a field line's own value under
-/// new marks; any other type or hole is refused, and so is any value written into a `static` line.
+/// The node a parse's write of `value` into slot `k` of a line, at `slot`, leaves there, and where
+/// that slot is `rhs`, builds what the line runs from it: the value lands in the name's own bytes,
+/// checked as the line's own right side was. A type or a hole of the type the old right side gave,
+/// which holds no value as it did not, changes nothing the line runs, and neither does a field
+/// line's own value under new marks; any other type or hole is refused, and so is any value
+/// written into a `static` line.
 ///
 /// # Safety
 /// `slot` must be slot `k` of a declare node as [`build`] lays it out; `value` a reduced dyad.
@@ -95,18 +96,18 @@ pub(crate) unsafe fn rewrite(
     slot: *mut DyadPtr,
     k: usize,
     value: DyadPtr,
-) -> Result<(), RunError> {
+) -> Result<DyadPtr, RunError> {
     use super::drop_model::{name_holds, teardown_of, Teardown};
     let refused = |e: ParseError| RunError::Parse(Box::new(e));
     if k != DECL_RHS {
-        return Ok(());
+        return Ok(value);
     }
     let words = slot.sub(k);
     let (name, was) = (*words.add(DECL_LHS), *words.add(DECL_DECLARED));
     if let Some(ty) = valueless_type(types, value) {
         // The name's reads were checked against what its line gave it: stand-in for #885.
         if valueless_type(types, *slot) == Some(ty) {
-            return Ok(());
+            return marked_again(store, types, value, *slot);
         }
         return Err(refused(ParseError::WrittenRhsValueless));
     }
@@ -114,10 +115,8 @@ pub(crate) unsafe fn rewrite(
     // A field's value is its type's default, taken as the body was read, so its line takes that
     // value back under the marks a parse adds (›Inside a type body, a field's byte is its `offset
     // N` relation: `a := offset 1 mut i32`‹ [[R385]]).
-    let same =
-        super::dyad_place::node_stood_for(types, value) == Some(super::gate::value_under(*slot));
-    if !own && same {
-        return Ok(());
+    if !own && stands_for(types, value, *slot) {
+        return marked_again(store, types, value, *slot);
     }
     if !own || was != name && types.is_storage(was) {
         return Err(refused(ParseError::WrittenRhsNoOwnValue));
@@ -127,13 +126,44 @@ pub(crate) unsafe fn rewrite(
     if super::gate::name_has(types, name, types.static_) {
         return Err(refused(ParseError::WrittenRhsMadeOnce));
     }
-    let value = super::copy::taken(store, types, value)?;
-    let declared = super::build_init(store, types, name, value).map_err(refused)?;
-    if name_holds(types, name) != (teardown_of(types, value) != Teardown::Nothing) {
+    let taken = super::copy::taken(store, types, value)?;
+    let declared = super::build_init(store, types, name, taken).map_err(refused)?;
+    if name_holds(types, name) != (teardown_of(types, taken) != Teardown::Nothing) {
         return Err(refused(ParseError::WrittenRhsChangesHolding));
     }
     *words.add(DECL_DECLARED) = declared;
-    Ok(())
+    marked_again(store, types, value, *slot)
+}
+
+/// Whether `value` is a path to the value of `rhs`, whatever marks stand over either.
+///
+/// # Safety
+/// `value` and `rhs` must be reduced dyads from the store.
+unsafe fn stands_for(types: &Core, value: DyadPtr, rhs: DyadPtr) -> bool {
+    super::dyad_place::node_stood_for(types, value) == Some(super::gate::value_under(rhs))
+}
+
+/// What a line whose right side is `rhs` keeps of `value`: where that is a path to `rhs`, the node
+/// itself, the marks over the path joined to its own, the new of one word standing, so a field's
+/// relation node holds its byte beside the marks its line wrote (›Inside a type body, a field's
+/// byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]); `value` otherwise.
+///
+/// # Safety
+/// As [`stands_for`].
+unsafe fn marked_again(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+    rhs: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    use super::gate;
+    if !stands_for(types, value, rhs) {
+        return Ok(value);
+    }
+    let marks = |p| gate::value_parts(p).map_or(gate::Gates::NONE, |(_, marks)| marks);
+    let joined = gate::union(store, types, marks(value), marks(rhs))?;
+    gate::give(store, types, joined, gate::value_under(rhs), true)
+        .map_err(|e| RunError::Parse(Box::new(e)))
 }
 
 /// The type a right side declares without a value, a hole's or a type's, under its gates and

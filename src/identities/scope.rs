@@ -331,6 +331,19 @@ pub(crate) unsafe fn dyads(store: &mut Store, array_ty: DyadPtr, node: DyadPtr) 
     *slot
 }
 
+/// The scope's `dyads` are `lines`.
+///
+/// # Safety
+/// `node` must be a scope node from the store; `lines` reduced dyads.
+pub(crate) unsafe fn set_dyads(
+    store: &mut Store,
+    array_ty: DyadPtr,
+    node: DyadPtr,
+    lines: &[DyadPtr],
+) {
+    *(dyad::value(node) as *mut DyadPtr).add(EXPRS) = array::build(store, array_ty, lines);
+}
+
 /// A line of the scope is complete: it joins `dyads` while the scope is still
 /// open, so a read inside it sees the lines above.
 ///

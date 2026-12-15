@@ -245,8 +245,8 @@ pub(crate) unsafe fn stands_for_node_at_run(types: &Core, value: DyadPtr) -> boo
     node_read_at_run(types, value) && node_stood_for(types, value).is_some()
 }
 
-/// A new copy of the node `value` stands for as a node ([`node_stood_for`]), or of the node a read
-/// of the tape a parse runs on reaches, as `dyad (x)` holds it, each time the line runs: what a
+/// A new copy of the node `value` stands for as a node ([`node_stood_for`]), or of the one its run
+/// reaches ([`reaches_at_run`]), as `dyad (x)` holds it, each time the line runs: what a
 /// `dyad ?` place takes of it (›Reading a path runs nothing‹ [[R273]]), a binding as much as any
 /// other node, though [`copy_node`] holds a binding as it is. `None` for any other value.
 ///
@@ -261,7 +261,7 @@ pub(crate) unsafe fn reached_copy(
         let view = store.alloc_head(types.dyad_, node.cast());
         return Ok(Some(build_copy(store, types, view)));
     }
-    Ok(reads_tape_node(types, value).then(|| build_copy(store, types, value)))
+    Ok(reaches_at_run(types, value).then(|| build_copy(store, types, value)))
 }
 
 /// `dyad` over `value`, which gives what other nodes give, as an `if` gives what its arms give,
@@ -313,23 +313,27 @@ unsafe fn lands_in_node(types: &Core, value: DyadPtr) -> bool {
     dyad::ty(value) == types.waiting.line && super::waiting::line_parts(value).4 == types.dyad_
 }
 
-/// Whether `value` stands for a node ([`node_stood_for`]) or reads one off the tape a parse runs
-/// on.
+/// Whether `value` stands for a node ([`node_stood_for`]) or its run reaches one
+/// ([`reaches_at_run`]).
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
 unsafe fn stands_for_node(types: &Core, value: DyadPtr) -> bool {
-    node_stood_for(types, value).is_some() || reads_tape_node(types, value)
+    node_stood_for(types, value).is_some() || reaches_at_run(types, value)
 }
 
+/// Whether `value` gives the address of a node only its run reaches: one off the tape a parse runs
+/// on, or the element of an array of nodes at an index known only then: stand-in for #970.
+///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
-unsafe fn reads_tape_node(types: &Core, value: DyadPtr) -> bool {
+unsafe fn reaches_at_run(types: &Core, value: DyadPtr) -> bool {
     !value.is_null()
-        && matches!(
-            super::tape::node_read(types, value, || false),
-            Some(super::tape::NodeRead::Node { .. })
-        )
+        && (super::array::is_element_read(types, value)
+            || matches!(
+                super::tape::node_read(types, value, || false),
+                Some(super::tape::NodeRead::Node { .. })
+            ))
 }
 
 /// Who ends what a `dyad ?` place takes (›Holding is decided at the binding site, parameters
@@ -360,11 +364,12 @@ pub(crate) unsafe fn takes_the_node(types: &Core, ty: DyadPtr, holder: Holder) -
     holder == Holder::Nobody && super::read::type_under(types, ty) == Some(types.dyad_)
 }
 
-/// `value` landed in a `dyad ?` place: a node a path reached, a name bound to one, or a read of the
-/// tape a parse runs on, as a new copy of it ([`reached_copy`]); any other node the store holds as it is; where `holder` ends
-/// what the place takes, a value whose type moves whole in a new node of that type, one a name
-/// holds borrowed there by a call or copied by an owner, and what another `dyad ?` place holds
-/// borrowed by a call or copied by an owner, unless it moves out of where it was made.
+/// `value` landed in a `dyad ?` place: a node a path reached, a name bound to one, or a node only
+/// the run picks ([`reaches_at_run`]), as a new copy of it ([`reached_copy`]); any other node the
+/// store holds as it is; where `holder` ends what the place takes, a value whose type moves whole
+/// in a new node of that type, one a name holds borrowed there by a call or copied by an owner,
+/// and what another `dyad ?` place holds borrowed by a call or copied by an owner, unless it moves
+/// out of where it was made.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -515,7 +520,11 @@ unsafe extern "C" fn compiled_copy_reached(ctx: *mut crate::run::Context, reache
 /// `reached` must be null or a node from the store.
 unsafe fn copy_reached(rt: &mut Runtime, reached: DyadPtr) -> Result<i64, RunError> {
     let types = rt.types();
-    let reached = super::binding::reached_through(types, super::gate::value_under(reached));
+    // Each node on the way may carry marks of its own.
+    let mut reached = super::gate::value_under(reached);
+    while let Some(read) = reached_read(types, reached) {
+        reached = super::gate::value_under(read);
+    }
     if reached.is_null() {
         return Err(RunError::NullPointer);
     }
