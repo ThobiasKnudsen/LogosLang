@@ -132,7 +132,7 @@ pub(crate) unsafe fn rewrite(
         return Err(refused(ParseError::WrittenRhsChangesHolding));
     }
     *words.add(DECL_DECLARED) = declared;
-    Ok(value)
+    marked_again(store, types, value, *slot)
 }
 
 /// Whether `value` is a path to the value of `rhs`, whatever marks stand over either.

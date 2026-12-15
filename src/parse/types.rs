@@ -2370,10 +2370,10 @@ impl<'a> Parser<'a> {
     /// seed's own body closes. Any other bracket is a block, and the type is built from its lines
     /// as the seed's own type body builds them: each field [`Self::line_field`] takes laid out as C
     /// lays out a struct, a hole and a binding of its own in a scope of its own, so the lines the
-    /// parse goes on reading stay as written; the block the type's `body`, whose `static` lines are
-    /// its own members; `type`'s derived constructor, a call's rank and the left side. Lines that declare
-    /// nothing are the parse's to refuse. The type is not kept in `type_mint`, which the parse
-    /// calls; stand-in for #602.
+    /// parse goes on reading stay as written; the block the type's `body`, whose `static` lines
+    /// are its own members; `type`'s derived constructor, a call's rank and the left side. Lines
+    /// that declare nothing are the parse's to refuse. The type is not kept in `type_mint`, which
+    /// the parse calls; stand-in for #602.
     ///
     /// # Errors
     /// As [`Self::handed_type`] for a bracket right after `type`. For a block: `SlotInBlock` for a

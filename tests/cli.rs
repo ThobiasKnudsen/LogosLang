@@ -27403,6 +27403,28 @@ fn a_parse_writes_the_node_itself_into_a_line_s_side_whatever_the_field_s_type()
     ]);
 }
 
+/// A field's line a parse gives its byte keeps the marks it was written with, and its value where
+/// it has one (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut
+/// i32`‹ [[R385]]).
+#[test]
+fn a_parse_s_byte_over_a_field_s_line_keeps_the_marks_the_line_was_written_with() {
+    let parse = |field: &str, read: &str| {
+        format!(
+            "un := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( f := dyad tape[1].dyads[0], \
+             tape[1].dyads[0].rhs = offset 0 f.rhs, g := dyad tape[1].dyads[0], \
+             print «{{g.rhs is mut}} {{g.rhs is pub}} {{g.rhs is offset 0}}{read}», \
+             tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             num := type un ( {field} ), v := mut num ?, v.i = 6, print «{{v.i}}»"
+        )
+    };
+    assert_runs(&[
+        (parse("i := pub mut i32", ""), "true true true\n6\n"),
+        (parse("i := pub mut i32 ?", ""), "true true true\n6\n"),
+        (parse("i := pub mut i32 5", " {g.rhs}"), "true true true 5\n6\n"),
+    ]);
+}
+
 /// A parse writes a line of the bracket it takes, `tape[1].dyads[k].rhs = …`, a built-in's line or
 /// one a Logos `parse` built: the line holds what was written, while a copy of it taken before
 /// keeps its old right side, and a field declared with a type takes the operand landed in it (›A
