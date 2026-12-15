@@ -192,9 +192,9 @@ enum Lines {
     List,
     /// A call's argument list, with its callee where the call knows it before it reads the list.
     Arguments(Option<DyadPtr>),
-    /// A `{…}`'s lines, the scope itself the value: its last line, which the parse adds, makes
-    /// the value of the record its names lay out (›`{ … }` outside text is a scope kept as a
-    /// value, read with `.`‹ [[R374]]).
+    /// A `{…}`'s lines, the scope itself the value: the record its names lay out, made by a line
+    /// the parse keeps beside them (›`{ … }` outside text is a scope kept as a value, read with
+    /// `.`‹ [[R374]]).
     Kept,
 }
 
@@ -816,10 +816,9 @@ unsafe fn condition_value(types: &Core, mut cond: DyadPtr) -> DyadPtr {
         && scope::exit_items(cond).is_empty()
         && scope::held_of(cond).is_empty()
     {
-        let Some(lines) = scope::exprs_of(cond) else { break };
-        let mut values = lines.iter().filter(|&&l| !is_comment_type(dyad::ty(l)));
+        let mut values = scope::lines_run(cond).filter(|&l| !is_comment_type(dyad::ty(l)));
         match (values.next(), values.next()) {
-            (Some(&only), None) => cond = only,
+            (Some(only), None) => cond = only,
             _ => break,
         }
     }
@@ -3371,8 +3370,10 @@ impl<'a> Parser<'a> {
         let is_value = |e: DyadPtr| unsafe {
             !crate::identities::numtype::is_comment_type(dyad::ty(e)) && dyad::ty(e) != defer_
         };
+        // SAFETY: `scope` is the block just read.
+        let kept_by = unsafe { crate::identities::scope::kept_by(scope) };
         let values = exprs.iter().filter(|&&e| is_value(e)).count();
-        if values > 0 {
+        if values > 0 || !kept_by.is_null() {
             let types = self.types;
             // An argument list's or a `[…]`'s last item that is a place it holds moves out to
             // the call; its address may not leave. A block's own lines did this as each closed.
@@ -3421,6 +3422,7 @@ impl<'a> Parser<'a> {
         let lends = value == BlockValue::Used && own;
         if values > 0
             && exprs.len() == 1
+            && kept_by.is_null()
             && !ends_run
             && !own_unknown
             && (closed.held.is_empty() || lends)
@@ -3481,9 +3483,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `{ … }`'s last line: the value of the record its names lay out, made from them; its tail.
-    /// A name the scope holds moves into the value, whose end ends it (›`{ … }` outside text is a
-    /// scope kept as a value, read with `.`‹ [[R374]]).
+    /// `{ … }`'s value, of the record its names lay out, made from them by a line that runs after
+    /// every line written in it; its tail. A name the scope holds moves into the value, whose end
+    /// ends it (›`{ … }` outside text is a scope kept as a value, read with `.`‹ [[R374]]).
     ///
     /// # Safety
     /// `scope` must be the innermost open scope, the block whose lines were just read.
@@ -3514,7 +3516,9 @@ impl<'a> Parser<'a> {
             &entries,
             crate::identities::dyad_place::Holder::Owner,
         )?;
-        self.close_line(value);
+        self.cx.scopes.settle_item(scope, value);
+        self.settle_line(value);
+        crate::identities::scope::set_kept_by(scope, value);
         Ok((Cell::built(value), self.cx.pos))
     }
 

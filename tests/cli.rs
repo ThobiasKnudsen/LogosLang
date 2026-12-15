@@ -2653,6 +2653,92 @@ fn a_parse_reads_the_name_and_type_a_line_of_its_bracket_declares() {
     }
 }
 
+/// A `{ … }` read by a parse is its lines and nothing more, as a `( … )` is, and the scope it
+/// gives stands where the parse places it (›A scope's value is what it evaluates to, and
+/// `return` is an optional early exit from the enclosing function‹ [[R207]], ›`{ … }` outside
+/// text is a scope kept as a value, read with `.`‹ [[R374]]).
+#[test]
+fn a_parse_reads_the_lines_of_a_curly_bracket_and_places_the_scope_it_gives() {
+    let reader = "s := type ( parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+                  parse := static pub fn (tape := parsing_tape) -> void! ( \
+                  print «{tape[1]:type == scope} {tape[1].dyads.size}», \
+                  for k in 0..tape[1].dyads.size ( print «{tape[1].dyads[k].lhs.:name} {tape[1].dyads[k].rhs:type}» ), \
+                  tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )";
+    let two = "m := s { a := pub i32 1, b := pub u8 2 }";
+    let mut cases = vec![
+        (format!("{reader}, {two}, print «{{m.a}} {{m.b}}»"), "true 2\na i32\nb u8\n1 2\n"),
+        (format!("{reader}, m := s {{ a := pub i32 1 }}, m.a"), "true 1\na i32\n1\n"),
+        (format!("{reader}, m := s {{ }}, print «done»"), "true 0\ndone\n"),
+    ];
+    for compiled in ["", "g.compile(), "] {
+        let src = format!("{reader}, g := fn () -> i32 ( {two}, m.a ), {compiled}print «{{g()}}»");
+        cases.push((src, "true 2\na i32\nb u8\n1\n"));
+    }
+    assert_runs(&cases);
+}
+
+/// A scope a node keeps holds the lines written, whoever reads it and whenever: a `run` on either
+/// tier, and a path from the name.
+#[test]
+fn a_kept_curly_bracket_has_the_lines_written_and_no_other() {
+    let bag = "bag := type ( written := scope, output_type := type, \
+               run := static pub fn () -> output_type ( i32 lossy (written.dyads.size) ), \
+               parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+               parse := static pub fn (tape := parsing_tape) -> void! ( \
+               if tape[1]:type == scope ( tape[0].type = bag, tape[0].written = tape[1], \
+               tape[0].output_type = i32, tape.remove(1) ), tape.is_constructed[0] = true ) )";
+    let mut cases = Vec::new();
+    for (body, lines, named) in [
+        ("{ a := pub i32 1, b := pub i32 2 }", "2\n", "2 1\n"),
+        ("{ a := pub i32 1 }", "1\n", "1 1\n"),
+        ("{ }", "0\n", ""),
+    ] {
+        cases.push((format!("{bag}, bag {body}"), lines));
+        for compiled in ["", "g.compile(), "] {
+            let src = format!("{bag}, g := fn () -> i32 ( bag {body} ), {compiled}g()");
+            cases.push((src, lines));
+        }
+        if !named.is_empty() {
+            let src = format!("k := {body}, print «{{k.:start.rhs.dyads.size}} {{k.a}}»");
+            cases.push((src, named));
+        }
+    }
+    assert_runs(&cases);
+}
+
+/// The scope a `{ … }` gives stays its value though no line of it says so, and a `return` among
+/// its lines leaves the function.
+#[test]
+fn a_curly_bracket_in_a_function_gives_its_scope_and_a_return_in_it_leaves() {
+    let mut cases = Vec::new();
+    for compiled in ["", "g.compile(), "] {
+        let src = format!(
+            "g := fn (b := bool) -> i32 ( m := {{ a := pub i32 1, if b ( return 9 ) }}, m.a ), \
+             {compiled}print «{{g(true)}} {{g(false)}}»"
+        );
+        cases.push((src, "9 1\n"));
+    }
+    assert_runs(&cases);
+}
+
+/// A type's body is a `( )` (›Brackets divide by role‹ [[R204]]).
+#[test]
+fn a_type_body_in_curly_brackets_is_refused_by_name() {
+    let refused = "a type's body is written in `( … )`; a `{ … }` is a scope kept as a value";
+    for body in [
+        "{ }",
+        "{ a := i32 }",
+        "{ a := pub i32 1 }",
+        "{ parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) }",
+    ] {
+        for src in [format!("t := type {body}"), format!("g := fn () -> i32 ( t := type {body}, 1 ), g()")] {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            assert!(stderr.contains(refused), "{src}: stderr: {stderr}");
+        }
+    }
+}
+
 #[test]
 fn the_power_demo_prints_nine() {
     let out = logos().arg("import file «identities/power.logos»").output().unwrap();
@@ -16449,9 +16535,12 @@ fn a_text_key_a_parse_hands_to_at_is_read_where_the_call_runs() {
         }
     }
     for key in ["5", "k", "i32"] {
-        let (code, stdout, stderr) = run_line(&format!("{worded}, k := i32 5, v[{key}]"));
+        // The refusal stands where the call does, not in the parse that placed it.
+        let src = format!("{worded}, k := i32 5, v[{key}]");
+        let want = format!("1:{}: error: these types do not match", src.chars().count() + 1);
+        let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "v[{key}]: stderr: {stderr}");
-        assert!(stderr.contains("these types do not match"), "v[{key}]: stderr: {stderr}");
+        assert!(stderr.contains(&want), "v[{key}]: stderr: {stderr}");
     }
 }
 
