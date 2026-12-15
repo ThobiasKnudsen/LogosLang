@@ -1,0 +1,80 @@
+# A map written in Logos, which the tests read as a file of the start: it owns its entries and its
+# values, and Rust hashes a key and searches the entries (›An identity whose work is still done in
+# Rust is written in Logos and calls Rust over the C ABI‹ [[R410]]).
+
+error.missing_key := «no entry of the map has this key»,
+
+map_of := pub fn (K := type, V := type) -> type (
+    type (
+        key_type := pub static type K,
+        value_type := pub static type V,
+
+        # `hash` is 0 where the slot is empty. The slot's value stands in `values`, outside its entry,
+        # since an entry with a field that owns memory would be kept behind a pointer.
+        entry := pub static type (
+            hash := pub mut u64 0,
+            key := pub mut key_type ?
+        ),
+
+        hash_of := static extern «logos_key_hash» fn (t := type, key := key_type) -> u64,
+        slot_of := static extern «logos_key_slot» fn (entries := @entry, entry_size := u64, capacity := u64, t := type, hash := u64, key := key_type) -> i64,
+
+        entries := pub mut own @mut entry ?,
+        values := pub mut own @mut value_type ?,
+        size := pub mut u64 0,
+        capacity := pub mut u64 0,
+
+        free := static pub fn () -> void (
+            for i in 0..capacity ( (values + i)@.free() ),
+            values.free(),
+            entries.free()
+        ),
+
+        # Below 0 where the map does not hold `key`.
+        slot := pub static fn (key := key_type) -> i64 (
+            slot_of(entries, entry.size_bytes, capacity, key_type, hash_of(key_type, key), key)
+        ),
+
+        at := pub static fn (key := key_type) -> value_type (
+            found := slot(key),
+            if found < 0 error.missing_key «the map holds no such key»,
+            (values + found)@
+        ),
+
+        # Each entry goes to a slot of a block twice as big, by the hash it keeps. The old blocks are
+        # freed without running the values' `free`, as `vec`'s `append` frees its own.
+        grow := static fn () -> void (
+            room := if capacity == 0 ( u64 4 ) else ( capacity * 2 ),
+            # stand-in for #159
+            p := (alloc room of mut entry ?).value,
+            q := (alloc room of mut value_type ?).value,
+            new_entries := p + 0,
+            new_values := q + 0,
+            for i in 0..capacity (
+                if (entries + i)@.hash != 0 (
+                    to := -1 - slot_of(new_entries, entry.size_bytes, room, key_type, (entries + i)@.hash, (entries + i)@.key),
+                    (new_entries + to)@ = (entries + i)@,
+                    (new_values + to)@ = move (values + i)@
+                )
+            ),
+            entries = move p,
+            values = move q,
+            capacity = room
+        ),
+
+        put := pub static fn (key := key_type, value := value_type) -> void (
+            hash := hash_of(key_type, key),
+            found := mut slot_of(entries, entry.size_bytes, capacity, key_type, hash, key),
+            if found < 0 (
+                if (size + 1) * 4 > capacity * 3 (
+                    grow(),
+                    found = slot_of(entries, entry.size_bytes, capacity, key_type, hash, key)
+                ),
+                found = -1 - found,
+                (entries + found)@ = entry (hash, key),
+                size = size + 1
+            ),
+            (values + found)@ = value
+        )
+    )
+)
