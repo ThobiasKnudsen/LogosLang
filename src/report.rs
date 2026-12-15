@@ -103,6 +103,11 @@ pub fn render(file: &str, source: &str, offset: usize, message: &str) -> String 
     out
 }
 
+/// `⊆` met two types neither the seed nor the rules settle, at a parse or at a run.
+const UNSETTLED_INCLUSION: &str = "`⊆` answers only for a type and itself, between pointer \
+     types, between function signatures, or between number types and `bool`; between other \
+     types what each can hold is not settled yet";
+
 pub fn parse_message(e: &ParseError) -> String {
     match e {
         ParseError::Resolve(r) => resolve_message(r),
@@ -405,12 +410,7 @@ pub fn parse_message(e: &ParseError) -> String {
              so read `x.:dyad.type` or `x.:dyad.value`"
                 .into()
         }
-        ParseError::UnsettledInclusion => {
-            "`⊆` answers only for a type and itself, between pointer types, or between number \
-             types and `bool`; \
-             between other types what each can hold is not settled yet"
-                .into()
-        }
+        ParseError::UnsettledInclusion => UNSETTLED_INCLUSION.into(),
         ParseError::CtorArity => {
             "this construction's argument count does not match the fields".into()
         }
@@ -1187,12 +1187,7 @@ pub fn run_message(e: &RunError) -> String {
         RunError::CallerSpot => {
             "`caller` alone is not a value the seed reads; read `caller.scope`".into()
         }
-        RunError::UnsettledInclusion => {
-            "`⊆` answers only for a type and itself, between pointer types, or between number \
-             types and `bool`; \
-             between other types what each can hold is not settled yet"
-                .into()
-        }
+        RunError::UnsettledInclusion => UNSETTLED_INCLUSION.into(),
         RunError::NullPointer => "this pointer holds nothing yet".into(),
         RunError::UnionHolds(members) => match &**members {
             (Some(held), read) => format!(

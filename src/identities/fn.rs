@@ -7,7 +7,9 @@
 //! `->` arrow, the signature mint, and the `compile` member.
 
 use super::callable::{self, Callables};
+use super::type_mint::KeyPart;
 use super::{meta, Cx};
+use crate::binding::Binding;
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::Assoc;
@@ -90,9 +92,9 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
 }
 
 /// The signature type of a function over the parameter record `input` giving `output`, minted
-/// under `fn` by its parameters' types in order and its output (›`fn` is not a primitive:
-/// `fn (…) -> T` is a function's type, and its body the value‹ [[R199]]); `fn` itself where a
-/// parameter's type or the output is not known.
+/// under `fn` by each parameter's name and type in order and its output, its record's key the
+/// types alone (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the
+/// value‹ [[R199]]); `fn` itself where a parameter's type or the output is not known.
 ///
 /// # Safety
 /// `input` must be a record node and `output` null or a type node, both from the store.
@@ -108,7 +110,14 @@ pub(crate) unsafe fn signature(
     if key.iter().any(|t| t.is_null()) {
         return Ok(types.fn_type);
     }
-    let made = super::type_mint::mint_of(store, types, types.fn_type, &key, |store| {
+    let names = super::array::items(meta::record_field_bindings_of(input));
+    let mut parts = Vec::with_capacity(2 * names.len() + 1);
+    for (&binding, &ty) in names.iter().zip(&key) {
+        parts.push(KeyPart::Name(Binding::spelling(binding)));
+        parts.push(KeyPart::Node(ty));
+    }
+    parts.push(KeyPart::Node(output));
+    let made = super::type_mint::mint_of_parts(store, types, types.fn_type, &parts, |store| {
         let key = super::array::build(store, types.array_, &key);
         let record = meta::signature_record(store, types.fn_type, key);
         Ok(Some(store.alloc_head(types.type_, record)))

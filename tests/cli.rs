@@ -11304,6 +11304,38 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
 }
 
 #[test]
+fn a_functions_type_is_its_signature_its_parameters_names_with_it() {
+    // Two functions over the same parameters, named alike, and the same output are two values of
+    // one type; a parameter's name is part of the type, and a function converts into a signature
+    // that differs from its own only in names (stand-in for #127, through `⊆`).
+    let defs = "f := fn (x := i32) -> i32 ( x + 1 ), g := fn (x := i32) -> i32 ( x * 2 ), \
+                sq := fn (x := f64) -> f64 ( x * x ), cube := fn (t := f64) -> f64 ( t * t * t ), \
+                w := fn (x := i64) -> i32 ( 1 ), o := fn (x := i32) -> i64 ( 1 ), \
+                two := fn (x := f64, y := f64) -> f64 ( x )";
+    for (test, want) in [
+        ("f:type == g:type", "true"),
+        ("sq:type == cube:type", "false"),
+        ("sq:type ⊆ cube:type", "true"),
+        ("cube:type ⊆ sq:type", "true"),
+        ("f:type ⊆ w:type", "false"),
+        ("f:type ⊆ o:type", "false"),
+        ("sq:type ⊆ two:type", "false"),
+    ] {
+        let src = format!("{defs}, {test}");
+        assert_eq!(line(&src), want, "{src}");
+        for call in ["k()", "k.compile(), k()"] {
+            let src = format!("{defs}, k := fn () -> bool ( {test} ), {call}");
+            assert_eq!(line(&src), want, "{src}");
+        }
+    }
+    // Between a signature and a type of another kind, what each holds is not settled.
+    let src = format!("{defs}, f:type ⊆ i32");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}: {stderr}");
+    assert!(stderr.contains("between function signatures"), "{src}: {stderr}");
+}
+
+#[test]
 fn a_parse_written_in_logos_that_finds_nothing_to_consume_declines() {
     // A parse checks what stands beside it. Where it builds nothing it leaves the tape untouched,
     // or sets the flag on its untouched cell, and its type stands as its own value; where it

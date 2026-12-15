@@ -69,11 +69,12 @@ unsafe fn type_valued(types: &Core, n: DyadPtr, k: Read) -> bool {
 /// Whether every value of `a` is a value of `b`: the one lies-inside test, which a conversion
 /// written or not asks too (DESIGN ›A type's `parse` decides what converts into it; unwritten, a
 /// value converts only into a type that holds it exactly‹); two pointer types by what a pointer
-/// lands in. Each is read through its top gate node, `mut i32` as `i32`, since a gate changes
-/// who reads and writes a value and not which values the type holds (›Gates are type nodes:
-/// `x := mut i32 5`; the record holds no gates‹ [[R381]]). `None` where DESIGN leaves the answer
-/// open: two different types that are not both pointer types, number types or `bool`, unless one
-/// is a type a Logos `parse` builds, whose values are its own nodes alone.
+/// lands in; two function signatures by their parameters' types in order and their output. Each
+/// is read through its top gate node, `mut i32` as `i32`, since a gate changes who reads and
+/// writes a value and not which values the type holds (›Gates are type nodes: `x := mut i32 5`;
+/// the record holds no gates‹ [[R381]]). `None` where DESIGN leaves the answer open: two
+/// different types that are not both pointer types, signatures, number types or `bool`, unless
+/// one is a type a Logos `parse` builds, whose values are its own nodes alone.
 ///
 /// # Safety
 /// `a` and `b` are null or dyads from the store.
@@ -88,6 +89,14 @@ pub(crate) unsafe fn includes(types: &Core, a: DyadPtr, b: DyadPtr) -> Option<bo
     }
     if is_pointer_type(a) && is_pointer_type(b) {
         return Some(super::pointer::lands_in(a, b));
+    }
+    let is_signature = |t: DyadPtr| t != types.fn_type && super::mint::origin(t) == types.fn_type;
+    if is_signature(a) && is_signature(b) {
+        // A function converts into a signature that differs from its own only in its parameters'
+        // names (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the
+        // value‹ [[R199]]): stand-in for #127.
+        let key = |t: DyadPtr| super::array::items(meta::mint_key_of(t));
+        return Some(key(a) == key(b));
     }
     if super::meta::is_node_valued(a) || super::meta::is_node_valued(b) {
         return Some(false);
