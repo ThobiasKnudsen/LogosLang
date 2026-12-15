@@ -27,6 +27,9 @@
 //!                         or 0
 //! chooser           word  a `seed-choose` callable leaf that makes a built-in operation's mint
 //!                         for a set of field types, or 0
+//! body              word  the scope the type's members are declared in, its `static` slots
+//!                         among them: its definition body's, else one the first read of a slot
+//!                         gives it; 0 until then
 //! node value        u8   1 where the type's definition says a value of it is its node's address
 //! own               u8    where its nodes carry the `own` mark: `EVERY_NODE` here for every
 //!                         node, else the slot of each node that holds it, the `own` word or
@@ -48,6 +51,9 @@
 //! place node        u8    its `node_read` bits
 //! run read          u8    the type's `RunRead`, kept with them
 //! values called     u8    1 where a node whose type word is a value of the type calls it
+//! defined           u8    1 where the record was laid out with a body, the one its definition
+//!                         gave it; 0 where it was laid out with none, whose body, if any,
+//!                         holds only the slots a read gave it
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
@@ -91,10 +97,10 @@ pub(crate) const CONVENTION_TAG: u8 = 21;
 /// Values are the seed's growing arrays of `dyad@`, laid out by identities/array.rs; a list never
 /// lives inline in a node.
 pub(crate) const ARRAY_TAG: u8 = 22;
-/// A record type node's record: payload `[scope: @dyad][fields: @dyad][body: @dyad][free: @dyad]
-/// [bracket builder: @dyad][field bindings: @dyad][instruction: @dyad]`, 56 bytes, locked at
-/// definition but for the instruction; `body` is null where the type has none, `free` where its
-/// body fills none. Then `[count: u64]` and that many `@dyad`, the arguments a mint was made for.
+/// A record type node's record: payload `[scope: @dyad][fields: @dyad][free: @dyad]
+/// [bracket builder: @dyad][field bindings: @dyad][instruction: @dyad]`, 48 bytes, locked at
+/// definition but for the instruction; `free` is null where its body fills none. Then
+/// `[count: u64]` and that many `@dyad`, the arguments a mint was made for.
 pub(crate) const RECORD_TAG: u8 = 23;
 /// Values are dyad views: the value IS the viewed node's address.
 pub(crate) const DYAD_TAG: u8 = 24;
@@ -210,7 +216,9 @@ const DTOR_OFF: usize = CTOR_OFF + WORD;
 const RUN_BODY_OFF: usize = DTOR_OFF + WORD;
 const EXTENT_OFF: usize = RUN_BODY_OFF + WORD;
 const CHOOSER_OFF: usize = EXTENT_OFF + WORD;
-const NODE_VALUE_OFF: usize = CHOOSER_OFF + WORD;
+/// The scope the type's members are declared in, its `static` slots among them.
+const BODY_OFF: usize = CHOOSER_OFF + WORD;
+const NODE_VALUE_OFF: usize = BODY_OFF + WORD;
 const OWN_OFF: usize = NODE_VALUE_OFF + 1;
 const HANDS_ON_OFF: usize = OWN_OFF + 1;
 const HANDS_ON_LINES_OFF: usize = HANDS_ON_OFF + 1;
@@ -225,7 +233,8 @@ const PLACE_NODE_OFF: usize = PLACE_READ_OFF + 1;
 /// The [`RunRead`] entry.
 const RUN_READ_OFF: usize = PLACE_NODE_OFF + 1;
 const VALUES_CALLED_OFF: usize = RUN_READ_OFF + 1;
-pub(crate) const PAYLOAD_OFF: usize = VALUES_CALLED_OFF + 1;
+const DEFINED_OFF: usize = VALUES_CALLED_OFF + 1;
+pub(crate) const PAYLOAD_OFF: usize = DEFINED_OFF + 1;
 
 /// The one parse_rank axis. Higher binds tighter. A constructor at or above `OPEN`
 /// runs at discovery, one below at the segment boundary, highest first, associativity
@@ -776,10 +785,11 @@ fn record_blob(
     debug_assert!(!parse.is_null(), "every record type has a constructor");
     let mut blob = header(RECORD_TAG, assoc, parse_rank).to_vec();
     blob[CTOR_OFF..DTOR_OFF].copy_from_slice(&(parse as usize).to_ne_bytes());
+    blob[BODY_OFF..BODY_OFF + WORD].copy_from_slice(&(body as usize).to_ne_bytes());
+    blob[DEFINED_OFF] = u8::from(!body.is_null());
     put_extent(&mut blob, extent);
     blob.extend_from_slice(&(scope as usize).to_ne_bytes());
     blob.extend_from_slice(&(fields as usize).to_ne_bytes());
-    blob.extend_from_slice(&(body as usize).to_ne_bytes());
     blob.extend_from_slice(&0usize.to_ne_bytes());
     blob.extend_from_slice(&0usize.to_ne_bytes());
     blob.extend_from_slice(&(bindings as usize).to_ne_bytes());
@@ -870,7 +880,7 @@ pub(crate) unsafe fn record_words(id: DyadPtr) -> (usize, Vec<usize>) {
     let header = (0..TYPE_FIELDS.len())
         .filter(|&k| TYPE_FIELDS[k].1 == TypeField::Node)
         .map(type_field_offset)
-        .chain([CTOR_OFF, DTOR_OFF, RUN_BODY_OFF, EXTENT_OFF, CHOOSER_OFF, PLACE_OFF]);
+        .chain([CTOR_OFF, DTOR_OFF, RUN_BODY_OFF, EXTENT_OFF, CHOOSER_OFF, BODY_OFF, PLACE_OFF]);
     let words = |from: usize, to: usize| (from..to).step_by(WORD);
     let (len, payload): (usize, Vec<usize>) = match kind_in(dyad::head(id)) {
         TUPLE_TAG | LIST_TAG | TOKEN_TAG => {
@@ -956,15 +966,31 @@ pub(crate) unsafe fn keep_extent(id: DyadPtr, extent: Extent) {
     keep_align_bytes(id, extent.align as u64);
 }
 
-/// The definition body's scope, or null where the type has no body.
+/// The scope the type's members are declared in: a definition body's, or the one its slots were
+/// given; null until either is.
 ///
 /// # Safety
-/// As `record_scope_of`.
-pub(crate) unsafe fn record_body_of(id: DyadPtr) -> DyadPtr {
-    std::ptr::read_unaligned(dyad::head(id).add(PAYLOAD_OFF + 16) as *const DyadPtr)
+/// `id` must carry a record.
+pub(crate) unsafe fn body_of(id: DyadPtr) -> DyadPtr {
+    std::ptr::read_unaligned(dyad::head(id).add(BODY_OFF) as *const DyadPtr)
 }
 
-const INSTANCES_FREE_OFF: usize = PAYLOAD_OFF + 24;
+/// # Safety
+/// `id` must carry a record; `body` a scope node from the store.
+pub(crate) unsafe fn give_body(id: DyadPtr, body: DyadPtr) {
+    std::ptr::write_unaligned(dyad::head(id).add(BODY_OFF) as *mut DyadPtr, body);
+}
+
+/// Whether `id`'s record was laid out with a body, which a body given later for its slots leaves
+/// as it was.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn defined(id: DyadPtr) -> bool {
+    *dyad::head(id).add(DEFINED_OFF) != 0
+}
+
+const INSTANCES_FREE_OFF: usize = PAYLOAD_OFF + 16;
 
 /// The `fn` the `free` line declared, over the one unnamed value parameter; null where the type
 /// body declares none.
@@ -982,7 +1008,7 @@ pub(crate) unsafe fn install_instances_free(id: DyadPtr, free: DyadPtr) {
     keep_entries(id);
 }
 
-const BRACKET_BUILDER_OFF: usize = PAYLOAD_OFF + 32;
+const BRACKET_BUILDER_OFF: usize = PAYLOAD_OFF + 24;
 
 /// The run type whose node builds a value of this type from a bracket; null where none
 /// does. stand-in for #462.
@@ -999,7 +1025,7 @@ pub(crate) unsafe fn install_bracket_builder(id: DyadPtr, builder: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(BRACKET_BUILDER_OFF) as *mut DyadPtr, builder);
 }
 
-const FIELD_BINDINGS_OFF: usize = PAYLOAD_OFF + 40;
+const FIELD_BINDINGS_OFF: usize = PAYLOAD_OFF + 32;
 
 /// The array of the fields' bindings, in the order of `record_fields_of`, each carrying its
 /// field's offset in a value (DESIGN ›A scope lays out its declarations; a use reaches the
