@@ -356,6 +356,7 @@ impl<'a> Walk<'a> {
             offset_of!(Binding, paths),
             offset_of!(Binding, origin),
             offset_of!(Binding, over),
+            offset_of!(Binding, receiver),
         ] {
             self.node_word(v + off)?;
         }

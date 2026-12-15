@@ -467,21 +467,22 @@ impl<'a> Parser<'a> {
         self.parse_record_taking(None).map(|(input, _, _)| input)
     }
 
-    /// `parse_record` with an unnamed field of type `leading` first, the value the function works
-    /// on; then the record of the parameters as written, which leaves that field out, since the
-    /// signature's fields are the written ones (›`fn` is not a primitive: `fn (…) -> T` is a
-    /// function's type, and its body the value‹ [[R199]]); and the fields' bindings in order.
+    /// `parse_record` with an unnamed `dyad` field first where the function is written in the body
+    /// whose scope is `body`, the value of that body it works on; then the record of the parameters
+    /// as written, which leaves that field out, since the signature's fields are the written ones
+    /// (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the value‹
+    /// [[R199]]); and the fields' bindings in order.
     pub(super) fn parse_record_taking(
         &mut self,
-        leading: Option<DyadPtr>,
+        body: Option<DyadPtr>,
     ) -> Result<(DyadPtr, DyadPtr, Vec<DyadPtr>), ParseError> {
-        let (scope, fields_arr, bindings) = self.parse_field_list(leading)?;
+        let (scope, fields_arr, bindings) = self.parse_field_list(body)?;
         let call = self.types.call_parse;
         let null = std::ptr::null_mut();
         // Laid out first: the bindings keep the offsets of the last layout, the whole record's.
-        let written = match leading {
+        let written = match body {
             Some(_) => {
-                // SAFETY: `fields_arr` is the array of field holes just built, `leading`'s first.
+                // SAFETY: `fields_arr` is the array of field holes just built, the value's first.
                 let fields = unsafe { crate::identities::array::items(fields_arr)[1..].to_vec() };
                 let fields =
                     crate::identities::array::build(self.rt.store, self.types.array_, &fields);
@@ -1027,27 +1028,28 @@ impl<'a> Parser<'a> {
     }
 
     /// A `fn`'s parameter list, in a scope of its own that the body reopens. Also the fields'
-    /// bindings in order, the leading one the unnamed value the function works on; their offsets
-    /// are the caller's to write once the record node exists.
+    /// bindings in order, the first one the unnamed value the function works on where `body` is
+    /// the scope of the body it is written in; their offsets are the caller's to write once the
+    /// record node exists.
     fn parse_field_list(
         &mut self,
-        leading: Option<DyadPtr>,
+        body: Option<DyadPtr>,
     ) -> Result<(DyadPtr, DyadPtr, Vec<DyadPtr>), ParseError> {
         self.expect_open()?;
         let scope = self.open_fenced_scope();
 
         let mut fields = Vec::new();
         let mut bindings = Vec::new();
-        if let Some(ty) = leading {
+        if let Some(body) = body {
             let field = crate::identities::hole::build(
                 self.rt.store,
                 self.types.unknown,
-                ty,
+                self.types.dyad_,
                 std::ptr::null_mut(),
             );
             let binding = self.mint_binding(field, scope, b"");
             // SAFETY: `binding` was minted by `Binding::alloc` just above.
-            unsafe { Binding::set_receiver(binding) };
+            unsafe { Binding::set_receiver(binding, body) };
             fields.push(field);
             bindings.push(binding);
         }

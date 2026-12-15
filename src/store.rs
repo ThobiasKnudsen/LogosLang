@@ -430,13 +430,13 @@ impl Store {
             paths,
             origin,
             over,
+            receiver,
             unmade,
             pattern,
             unread,
             typed_at_run,
             building,
             holds,
-            receiver,
             bound,
         } = rec;
         // SAFETY: the block holds one record at its size and alignment; each write is one field
@@ -454,13 +454,13 @@ impl Store {
             std::ptr::addr_of_mut!((*p).paths).write(paths);
             std::ptr::addr_of_mut!((*p).origin).write(origin);
             std::ptr::addr_of_mut!((*p).over).write(over);
+            std::ptr::addr_of_mut!((*p).receiver).write(receiver);
             std::ptr::addr_of_mut!((*p).unmade).write(unmade);
             std::ptr::addr_of_mut!((*p).pattern).write(pattern);
             std::ptr::addr_of_mut!((*p).unread).write(unread);
             std::ptr::addr_of_mut!((*p).typed_at_run).write(typed_at_run);
             std::ptr::addr_of_mut!((*p).building).write(building);
             std::ptr::addr_of_mut!((*p).holds).write(holds);
-            std::ptr::addr_of_mut!((*p).receiver).write(receiver);
             std::ptr::addr_of_mut!((*p).bound).write(bound);
         }
         node

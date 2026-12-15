@@ -1719,7 +1719,17 @@ pub(crate) unsafe fn is_receiver(callee: DyadPtr, i: usize) -> bool {
     let input = *(dyad::value(callee) as *const DyadPtr).add(crate::parse::FN_INPUT);
     array::items(meta::record_field_bindings_of(input))
         .get(i)
-        .is_some_and(|&b| !b.is_null() && binding::Binding::read(b).receiver)
+        .is_some_and(|&b| !b.is_null() && !binding::Binding::read(b).receiver.is_null())
+}
+
+/// The scope of the body the function `f` is written in, a type's or a `{ … }`'s, whose values it
+/// works on.
+///
+/// # Safety
+/// `f` must be a function node from the store whose parameter 0 [`is_receiver`].
+pub(crate) unsafe fn receiver_body(f: DyadPtr) -> DyadPtr {
+    let input = *(dyad::value(f) as *const DyadPtr).add(crate::parse::FN_INPUT);
+    binding::Binding::read(array::items(meta::record_field_bindings_of(input))[0]).receiver
 }
 
 /// Land every value a body gives, each of its lines' that give one, or a `return`'s, in the

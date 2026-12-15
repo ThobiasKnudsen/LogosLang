@@ -60,6 +60,8 @@ const EXPORTED: &[Exported] = &[
     #[cfg(test)]
     exported!("logos_test_words", tested::words, 0),
     #[cfg(test)]
+    exported!("logos_test_given", tested::given, 0),
+    #[cfg(test)]
     exported!("logos_test_half", tested::half, 0),
     #[cfg(test)]
     exported!("logos_test_fill", tested::fill, crate::parse::EFFECT_RUNS),
@@ -108,6 +110,11 @@ mod tested {
     /// `(…) -> i64`, how many words the call hands it.
     pub(super) unsafe fn words(_: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
         Ok(args.len() as i64)
+    }
+
+    /// `() -> i64`, 1 where the call hands it a value, 0 where the value's word is none.
+    pub(super) unsafe fn given(_: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+        Ok(i64::from(args.first().is_some_and(|&value| value != 0)))
     }
 
     /// `(x := f64) -> f64`.
