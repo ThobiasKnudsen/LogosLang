@@ -892,7 +892,8 @@ fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
 /// A type the seed builds reads its slots as `static` members of its body, each read the same
 /// whichever of a slot and `static_fields` is read first, on both tiers, and through a type known
 /// only when a line runs, one the seed mints then among them (›Every type declares its own slots as
-/// `static` fields; `type`'s parse checks the mandatory ones‹ [[R219]]).
+/// `static` fields; `type`'s parse checks the mandatory ones‹ [[R219]]). A type a definition gave
+/// its body reads them alike, and keeps that body as written.
 #[test]
 fn a_seed_type_reads_its_slots_alike_whichever_is_read_first() {
     let programs = [
@@ -910,10 +911,41 @@ fn a_seed_type_reads_its_slots_alike_whichever_is_read_first() {
         "+.parse_rank == 60",
         "f := fn (t := type ?) -> u64 ( t.static_fields.size ), f(i32)",
         "f := fn (t := type ?) -> u64 ( (@t).static_fields.size ), f(u8)",
+        "t := type ( x := pub i32 ), s := t.static_fields.size, t.parse_rank == 91",
+        "t := type ( x := pub i32 ), r := t.parse_rank, t.static_fields.size",
     ];
-    let gives =
-        [Ok(1), Ok(1), Ok(3), Ok(3), Ok(3), Ok(1), Ok(1), Ok(1), Ok(3), Ok(1), Ok(3), Ok(3)];
+    let gives = [
+        Ok(1),
+        Ok(1),
+        Ok(3),
+        Ok(3),
+        Ok(3),
+        Ok(1),
+        Ok(1),
+        Ok(1),
+        Ok(3),
+        Ok(1),
+        Ok(3),
+        Ok(3),
+        Ok(1),
+        Ok(0),
+    ];
     assert_eq!(after_start(&programs), gives.to_vec());
+    let read_first = after_start(&[
+        "m := type ( lhs := pub i32, output_type := static pub type f64, \
+         run := static pub fn () -> output_type ( parse_rank ) ), \
+         q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) \
+         -> void! ( tape[0].type = m, tape[0].lhs = tape[1], tape.is_constructed[0] = true, \
+         tape.remove(1) ) ), r := m.parse_rank, x := i32 3, q x",
+        "m := type ( lhs := pub i32, output_type := static pub type f64, \
+         run := static pub fn () -> output_type ( parse_rank ) ), \
+         q := type ( parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) \
+         -> void! ( tape[0].type = m, tape[0].lhs = tape[1], tape.is_constructed[0] = true, \
+         tape.remove(1) ) ), x := i32 3, q x",
+    ]);
+    let not_in_scope = "`parse_rank` is not in scope here";
+    assert!(read_first[0].as_ref().is_err_and(|e| e.contains(not_in_scope)), "{read_first:?}");
+    assert_eq!(read_first[0], read_first[1]);
 }
 
 /// identities/type.logos, read as the start reads a file, raises from its `parse` the categories

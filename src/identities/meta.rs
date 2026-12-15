@@ -51,9 +51,9 @@
 //! place node        u8    its `node_read` bits
 //! run read          u8    the type's `RunRead`, kept with them
 //! values called     u8    1 where a node whose type word is a value of the type calls it
-//! defined           u8    1 where the type's body is the one its definition gave it; 0 for a
-//!                         type the seed builds, a native record among them, whose body, if
-//!                         any, holds only the slots it was given
+//! defined           u8    1 where the record was laid out with a body, the one its definition
+//!                         gave it; 0 where it was laid out with none, whose body, if any,
+//!                         holds only the slots a read gave it
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
@@ -981,8 +981,8 @@ pub(crate) unsafe fn give_body(id: DyadPtr, body: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(BODY_OFF) as *mut DyadPtr, body);
 }
 
-/// Whether `id`'s body is the one its definition gave it, which a body given later for its slots
-/// leaves as it was.
+/// Whether `id`'s record was laid out with a body, which a body given later for its slots leaves
+/// as it was.
 ///
 /// # Safety
 /// `id` must carry a record.

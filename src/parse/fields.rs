@@ -3102,6 +3102,10 @@ impl<'a> Parser<'a> {
         }
         let found = match self.static_member_of(logos, name)? {
             Some(found) => Some(found),
+            // A body its definition gave the type is kept as written: no read declares in it.
+            None if crate::identities::meta::defined(logos) => {
+                return Ok(self.recorded_slot(logos, name));
+            }
             None => self.declare_slot(logos, name)?,
         };
         let Some((identity, binding)) = found else {
@@ -3198,11 +3202,45 @@ impl<'a> Parser<'a> {
             .map_err(ParseError::Run)
     }
 
-    /// The slot `name` of `logos`, a type whose body does not declare it, declared there now as
-    /// a `static pub` member holding what the type's record keeps for it, in a body made for it
-    /// where the type has none (›Every type declares its own slots as `static` fields; `type`'s
-    /// parse checks the mandatory ones‹ [[R219]]); `None` where `name` is no such slot or the
-    /// record keeps nothing for it.
+    /// What `logos`'s record keeps for its slot `name`; `None` where `name` is no such slot or
+    /// the record keeps nothing for it.
+    ///
+    /// # Safety
+    /// `logos` must be a type identity node carrying a record.
+    unsafe fn recorded_slot(&mut self, logos: DyadPtr, name: &str) -> Option<DyadPtr> {
+        use crate::identities::meta;
+        use crate::identities::numtype::NumType;
+        let types = self.types;
+        let view = |p: &mut Self, held: DyadPtr| p.rt.store.alloc_head(types.dyad_, held.cast());
+        Some(match SlotKind::named(name)? {
+            SlotKind::ParseRank => {
+                self.scalar_value(NumType::F64, meta::parse_rank_of(logos).to_bits() as i64)
+            }
+            SlotKind::Associativity => match meta::assoc_of(logos) {
+                Assoc::Left => types.left_,
+                Assoc::Right => types.right_,
+            },
+            // The Logos function a body filled the slot with, or the view of a native leaf.
+            SlotKind::Parse => match meta::constructor_of(logos) {
+                c if c.is_null() => return None,
+                c if dyad::ty(c) == types.fn_type => c,
+                c => view(self, c),
+            },
+            // The held body is no function until a node's field types construct it, so it is
+            // read through a view, as a native leaf is.
+            SlotKind::Run => match meta::run_body_of(logos) {
+                held if held.is_null() => return None,
+                held => view(self, held),
+            },
+            _ => return None,
+        })
+    }
+
+    /// The slot `name` of `logos`, a type the seed built whose body does not declare it,
+    /// declared there now as a `static pub` member holding [`Self::recorded_slot`], in a body made
+    /// for it where the type has none (›Every type declares its own slots as `static` fields;
+    /// `type`'s parse checks the mandatory ones‹ [[R219]]); `None` where the record keeps no
+    /// such slot.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record.
@@ -3211,32 +3249,9 @@ impl<'a> Parser<'a> {
         logos: DyadPtr,
         name: &str,
     ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
-        use crate::identities::numtype::NumType;
         use crate::identities::{gate, meta, scope, string};
         let types = self.types;
-        let view = |p: &mut Self, held: DyadPtr| p.rt.store.alloc_head(types.dyad_, held.cast());
-        let value = match SlotKind::named(name) {
-            Some(SlotKind::ParseRank) => {
-                self.scalar_value(NumType::F64, meta::parse_rank_of(logos).to_bits() as i64)
-            }
-            Some(SlotKind::Associativity) => match meta::assoc_of(logos) {
-                Assoc::Left => types.left_,
-                Assoc::Right => types.right_,
-            },
-            // The Logos function a body filled the slot with, or the view of a native leaf.
-            Some(SlotKind::Parse) => match meta::constructor_of(logos) {
-                c if c.is_null() => return Ok(None),
-                c if dyad::ty(c) == types.fn_type => c,
-                c => view(self, c),
-            },
-            // The held body is no function until a node's field types construct it, so it is
-            // read through a view, as a native leaf is.
-            Some(SlotKind::Run) => match meta::run_body_of(logos) {
-                held if held.is_null() => return Ok(None),
-                held => view(self, held),
-            },
-            _ => return Ok(None),
-        };
+        let Some(value) = self.recorded_slot(logos, name) else { return Ok(None) };
         let mut body = meta::body_of(logos);
         if body.is_null() {
             body = scope::mint(self.rt.store, types.scope, std::ptr::null_mut(), 0, 0);
