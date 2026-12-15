@@ -1059,6 +1059,22 @@ fn a_call_uses_a_name_an_import_in_the_callees_body_set() {
     assert_eq!(line(&format!("{body}, print «{{g()}}», g.compile(), g()")), "7\n7");
 }
 
+/// ›A call is a use of every outer name the callee's body reads‹ [[R71]]: the callee's names are
+/// checked in the order its body first reads them, a call's among them.
+#[test]
+fn a_call_names_the_first_dead_name_its_callee_reads() {
+    let fns = "a := mut i32 1, b := mut i32 2, f := fn () -> i32 ( b + a ), \
+               g := fn () -> i32 ( c := a, c + f() )";
+    for compile in ["", "f.compile(), g.compile(), "] {
+        for (call, dead) in [("f", "b"), ("g", "a")] {
+            let program = format!("{fns}, {compile}x := move a, y := move b, print «{{{call}()}}»");
+            let (code, _, stderr) = run_line(&program);
+            assert_eq!(code, Some(1), "{program}: stderr: {stderr}");
+            assert!(stderr.contains(&format!("`{dead}` is dead here")), "{program}: {stderr}");
+        }
+    }
+}
+
 /// ›Reading a place before its first write is refused at parse‹ [[R104]]
 #[test]
 fn a_write_after_an_inner_import_fills_a_files_name_for_no_scope_further_out() {
