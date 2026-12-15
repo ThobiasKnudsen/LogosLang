@@ -117,9 +117,17 @@ unsafe fn check_fields(types: &Core, fields: &[(DyadPtr, DyadPtr)]) -> Result<()
 /// # Safety
 /// `ty` must be a type node carrying a record.
 pub(crate) unsafe fn declared_field(types: &Core, ty: DyadPtr, name: &str) -> Option<DyadPtr> {
-    let found = declared_fields(types, ty)
-        .find(|&entry| dyad::ty(entry) == types.binding_ && Binding::spelling(entry) == name)?;
-    declared_type(types, found)
+    declared_type(types, field_binding(types, ty, name)?)
+}
+
+/// The binding among `ty`'s `dynamic_fields` that declares its field `name`, its gates on it;
+/// `None` where `ty` holds no such list or no field of that name.
+///
+/// # Safety
+/// As [`declared_field`].
+pub(crate) unsafe fn field_binding(types: &Core, ty: DyadPtr, name: &str) -> Option<DyadPtr> {
+    declared_fields(types, ty)
+        .find(|&entry| dyad::ty(entry) == types.binding_ && Binding::spelling(entry) == name)
 }
 
 /// The place of the field `name` among `ty`'s `dynamic_fields`, 0 for the first, or among its
