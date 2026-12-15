@@ -244,7 +244,10 @@ impl<'a> Parser<'a> {
                     let opener = self.is_opener(id);
                     if opener && !lazy && !self.reads_element(tape) {
                         self.skip_bracket(id)?;
-                        self.skip_return_and_body()?;
+                        let signature = tape.iter_back().nth(1).is_some_and(|c| {
+                            !c.constructed && self.cell_identity(c) == self.types.fn_type
+                        });
+                        self.skip_return_and_body(signature)?;
                         tape.at_mut(0).expect("pushed above").held = Some(self.cx.pos);
                     } else {
                         if opener {

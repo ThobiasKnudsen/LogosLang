@@ -11290,9 +11290,11 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
         "true"
     );
     assert_eq!(line("x := mut i32 3, if -x < 0 ( print «neg» )"), "neg");
-    // Where its syntax has started, or something else stands to its right, it keeps its error.
-    for src in ["fn (a := i32) -> i32".to_string(), "fn 3".into(), "fn -> i32 ( 1 )".into()] {
-        let (code, _, stderr) = run_line(&src);
+    // Where its syntax has started, or something else stands to its right, it keeps its error;
+    // with no body, `fn (a := i32) -> i32` is a signature type, which shows as one.
+    assert_eq!(line("fn (a := i32) -> i32"), line("i32:type"));
+    for src in ["fn 3", "fn -> i32 ( 1 )"] {
+        let (code, _, stderr) = run_line(src);
         assert_eq!(code, Some(1), "{src}: {stderr}");
         assert!(stderr.contains("expected a `(` here"), "{src}: {stderr}");
     }
@@ -11333,6 +11335,34 @@ fn a_functions_type_is_its_signature_its_parameters_names_with_it() {
     let (code, _, stderr) = run_line(&src);
     assert_eq!(code, Some(1), "{src}: {stderr}");
     assert!(stderr.contains("between function signatures"), "{src}: {stderr}");
+}
+
+#[test]
+fn a_parameter_takes_a_function_of_its_signature() {
+    // With no body, `fn (…) -> T` is the signature type, so a parameter of it takes a function of
+    // that signature, or of one that differs from it only in names, and refuses any other value.
+    let defs = "sq := fn (x := f64) -> f64 ( x * x ), cube := fn (t := f64) -> f64 ( t * t * t ), \
+                w := fn (x := i32) -> i32 ( x ), \
+                g := fn (f := fn (x := f64) -> f64, n := i32) -> f64 ( f64 lossy (n) )";
+    for arg in ["sq", "cube"] {
+        let call = format!("g({arg}, 3)");
+        for (compile, call) in [
+            (String::new(), call.clone()),
+            ("g.compile(), ".to_string(), call.clone()),
+            (format!("c := fn () -> f64 ( {call} ), c.compile(), "), "c()".to_string()),
+        ] {
+            let src = format!("{defs}, {compile}print «{{{call}}}»");
+            assert_eq!(line(&src), "3.0", "{src}");
+        }
+    }
+    for arg in ["w", "5", "fn (x := f64) -> f64"] {
+        let src = format!("{defs}, g({arg}, 3)");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("these types do not match"), "{src}: {stderr}");
+    }
+    assert_eq!(line(&format!("{defs}, sq:type == fn (x := f64) -> f64")), "true");
+    assert_eq!(line(&format!("{defs}, cube:type == fn (x := f64) -> f64")), "false");
 }
 
 #[test]

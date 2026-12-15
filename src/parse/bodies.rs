@@ -1104,6 +1104,16 @@ impl<'a> Parser<'a> {
         let source = self.cx.source;
         // The source after `->`, as an error names the type.
         let result = source[start..self.cx.pos].trim_end();
+        // With no body, `fn (…) -> T` is the signature type, as `i32` is a type: a parameter's or
+        // an empty place's (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
+        // body the value‹ [[R199]]).
+        if !member && !self.at_open() {
+            // SAFETY: `input` was just built by `parse_record`; `output` is a type node.
+            return unsafe {
+                crate::identities::fn_mod::signature(self.rt.store, self.types, input, output)
+            }
+            .map_err(ParseError::Run);
+        }
         if !member {
             // SAFETY: `input` was just built by `parse_record`; `binding` is the caller's.
             return unsafe {

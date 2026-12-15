@@ -1316,7 +1316,8 @@ unsafe fn land_leaf(
         read::Read::Container(t) if t == types.dyad_ => {
             return dyad_place::land(store, types, value, how.holder);
         }
-        read::Read::Container(t) => node_value_output(types, value) == Some(t),
+        read::Read::Container(t) => node_value_output(types, value)
+            .is_some_and(|out| out == t || subset::includes(types, out, t) == Some(true)),
         read::Read::Rational => plain_number || rational::is_rational_value(types, value),
         read::Read::Aggregate | read::Read::Behind(_) => from == ty,
         _ => false,
