@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use seed::identities::dyad::DyadPtr;
 use seed::identities::Core;
-use seed::parse::{Imports, LinesEnd, ParseError, Parser, ScopeStack};
+use seed::parse::{Imports, LinesEnd, ParseError, Parser, PlaceFunctions, ScopeStack};
 use seed::regex_trie::RegexTrie;
 use seed::report;
 use seed::run::Runtime;
@@ -272,6 +272,9 @@ fn repl() -> ExitCode {
     // Once-per-run imports must hold across lines: one registry threads through
     // each line's fresh parser.
     let mut imports = Imports::default();
+    // What a place holds is called on a later line too; a failed line keeps what it wrote,
+    // which can only add refusals.
+    let mut places = PlaceFunctions::default();
     loop {
         print!("» ");
         let _ = std::io::stdout().flush();
@@ -286,9 +289,10 @@ fn repl() -> ExitCode {
         // SAFETY: `session` is the session's scope node.
         let kept = unsafe { seed::identities::scope_lines(session) };
         let types = &engine.core;
-        let (outcome, freed, scopes_back, imports_back) = {
+        let (outcome, freed, scopes_back, imports_back, places_back) = {
             let mut p = Parser::new(&line, &mut engine.store, &mut engine.trie, types, scopes)
                 .with_imports(std::mem::take(&mut imports))
+                .with_places(std::mem::take(&mut places))
                 .with_lower(&engine.core.lower);
             let outcome = run_program_line(&mut p, types, "<repl>", &line);
             let freed = match outcome {
@@ -311,10 +315,12 @@ fn repl() -> ExitCode {
                 }
             };
             let imports_back = p.take_imports();
-            (outcome, freed, p.into_scopes(), imports_back)
+            let places_back = p.take_places();
+            (outcome, freed, p.into_scopes(), imports_back, places_back)
         };
         scopes = scopes_back;
         imports = imports_back;
+        places = places_back;
 
         match outcome {
             Ok(last) => {

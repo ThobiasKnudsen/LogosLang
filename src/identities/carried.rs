@@ -357,15 +357,10 @@ pub(super) fn type_in(
 ///
 /// # Errors
 /// Where `scope` declares no `name`, or `name` names no function, what the file lacks.
-pub(super) fn function_in(
-    trie: &RegexTrie,
-    core: &Core,
-    scope: DyadPtr,
-    name: &str,
-) -> Result<DyadPtr, String> {
+pub(super) fn function_in(trie: &RegexTrie, scope: DyadPtr, name: &str) -> Result<DyadPtr, String> {
     let f = name_in(trie, scope, name)?.identity;
     // SAFETY: `f` is the dyad a name of `scope` holds.
-    if unsafe { crate::dyad::ty(f) } == core.fn_type {
+    if unsafe { meta::is_function(f) } {
         Ok(f)
     } else {
         Err(format!("`{name}` is no function, and the seed calls it"))

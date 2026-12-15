@@ -38,7 +38,7 @@ pub(super) fn read(
     section: DyadPtr,
 ) -> Result<(), String> {
     let (_, pointer) = carried::type_in(trie, section, "pointer")?;
-    let f = carried::function_in(trie, core, pointer, MADE_BY_AT)?;
+    let f = carried::function_in(trie, pointer, MADE_BY_AT)?;
     // SAFETY: `f` is a function dyad, whose value holds its slots.
     unsafe {
         let slots = dyad::value(f) as *mut DyadPtr;

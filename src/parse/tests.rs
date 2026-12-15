@@ -544,9 +544,9 @@ fn every_record_type_runs_the_constructor_its_own_slot_holds() {
     unsafe {
         for record in [pt, core.tape.parsing_tape, core.binding_] {
             assert_eq!(meta::constructor_of(record), core.derived_parse);
-            assert!(meta::written_parse_of(record, core.fn_type).is_null());
+            assert!(meta::written_parse_of(record).is_null());
         }
-        let written = meta::written_parse_of(squared, core.fn_type);
+        let written = meta::written_parse_of(squared);
         assert!(!written.is_null(), "a body that fills `parse` keeps its own");
         assert_eq!(written, meta::constructor_of(squared));
     }
@@ -582,7 +582,7 @@ fn a_function_is_called_by_the_constructor_its_signature_holds() {
     };
     // SAFETY: `f` is the `fn` node just parsed, its value `FN_SLOTS` words.
     unsafe {
-        assert_eq!(dyad::ty(f), core.fn_type);
+        assert_eq!(crate::identities::mint::origin(dyad::ty(f)), core.fn_type);
         let input = *(dyad::value(f) as *const DyadPtr).add(FN_INPUT);
         assert_eq!(meta::constructor_of(input), core.call_parse);
         assert_eq!(meta::parse_rank_of(input), meta::prec::APPLY);

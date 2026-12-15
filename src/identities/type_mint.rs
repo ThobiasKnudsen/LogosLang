@@ -124,7 +124,7 @@ pub(super) fn read(
     section: DyadPtr,
 ) -> Result<(), String> {
     let (identity, body) = carried::type_in(trie, section, NAME)?;
-    let member = |name| carried::function_in(trie, core, body, name);
+    let member = |name| carried::function_in(trie, body, name);
     core.type_mint.set(Members {
         identity,
         step: member("step")?,

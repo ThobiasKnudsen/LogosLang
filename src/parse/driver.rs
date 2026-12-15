@@ -244,7 +244,10 @@ impl<'a> Parser<'a> {
                     let opener = self.is_opener(id);
                     if opener && !lazy && !self.reads_element(tape) {
                         self.skip_bracket(id)?;
-                        self.skip_return_and_body()?;
+                        let signature = tape.iter_back().nth(1).is_some_and(|c| {
+                            !c.constructed && self.cell_identity(c) == self.types.fn_type
+                        });
+                        self.skip_return_and_body(signature)?;
                         tape.at_mut(0).expect("pushed above").held = Some(self.cx.pos);
                     } else {
                         if opener {
@@ -603,7 +606,7 @@ impl<'a> Parser<'a> {
     /// type's `free`, the operand after it was meant for the word that ends a value.
     pub(super) fn leftover_error(&mut self, first: DyadPtr) -> ParseError {
         // SAFETY: `first` is a cell's value, null or a dyad from the store.
-        if unsafe { super::is_teardown(self.types, self.types.through(first)) } {
+        if unsafe { super::is_teardown(self.types.through(first)) } {
             return ParseError::TeardownUse;
         }
         match self.type_known_now(first) {
@@ -652,16 +655,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A function value's signature, the record of its parameters, which the value holds where
-    /// its type would; stand-in for #474.
+    /// The parameter record a call through `id` is read by, a function's or a place's signature's.
     ///
     /// # Safety
     /// `id` must be null or a dyad from the store.
     unsafe fn signature_of(&self, id: DyadPtr) -> Option<DyadPtr> {
-        if id.is_null() || dyad::ty(id) != self.types.fn_type {
-            return None;
-        }
-        let record = *(dyad::value(id) as *const DyadPtr).add(super::FN_INPUT);
+        let (record, _) = crate::identities::fn_mod::call_parts(self.types, id)?;
         (!record.is_null()).then_some(record)
     }
 
@@ -708,16 +707,15 @@ impl<'a> Parser<'a> {
                 return None;
             }
             let ty = dyad::ty(id);
-            let fn_type = self.types.fn_type;
             let wakes = |t: DyadPtr| {
                 let t = self.as_held(t);
-                meta::is_record_type(t) && !meta::written_parse_of(t, fn_type).is_null()
+                meta::is_record_type(t) && !meta::written_parse_of(t).is_null()
             };
             // A node of a type with a run stands for the value its run yields.
             if wakes(ty) && meta::run_body_of(self.as_held(ty)).is_null() {
                 return Some(ty);
             }
-            if ty == self.types.fn_type || ty == self.types.type_ {
+            if meta::values_are_called(ty) || ty == self.types.type_ {
                 return None;
             }
             crate::identities::node_output(self.types, id).filter(|&t| wakes(t))
@@ -1091,7 +1089,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `f` must be a resolved dyad from the store.
     pub(super) unsafe fn takes_this(&self, f: DyadPtr) -> bool {
-        if f.is_null() || dyad::ty(f) != self.types.fn_type {
+        if !crate::identities::meta::is_function(f) {
             return false;
         }
         let input = *(dyad::value(f) as *const DyadPtr).add(super::FN_INPUT);
@@ -1105,10 +1103,7 @@ impl<'a> Parser<'a> {
         use crate::identities::meta;
         self.is_awake_instance(id)
             // SAFETY: `id` is a resolved dyad from the store; the slot is read only where a record head exists.
-            || unsafe {
-                meta::is_record_type(id)
-                    && !meta::written_parse_of(id, self.types.fn_type).is_null()
-            }
+            || unsafe { meta::is_record_type(id) && !meta::written_parse_of(id).is_null() }
     }
 
     /// An identity a cell may be handed on to: a function value, or a type
@@ -1116,9 +1111,8 @@ impl<'a> Parser<'a> {
     pub(super) fn is_identity_node(&self, d: DyadPtr) -> bool {
         // SAFETY: `d` is null or a resolved dyad from the store.
         unsafe {
-            !d.is_null()
-                && (dyad::ty(d) == self.types.fn_type
-                    || crate::identities::meta::kind_of(d).is_some())
+            crate::identities::meta::is_function(d)
+                || !d.is_null() && crate::identities::meta::kind_of(d).is_some()
         }
     }
 
@@ -1243,6 +1237,15 @@ impl<'a> Parser<'a> {
             // SAFETY: `scope` is the bracket's node from the store.
             let args = unsafe { self.args_of(scope) };
             let cell = *tape.at(0).expect("the callee's own cell");
+            // A call of the function the pass knows a place holds now is still a call through the
+            // place (›A call is a use of every outer name the callee's body reads‹ [[R71]]).
+            let place = cell.binding(self.types);
+            // SAFETY: `place` is null or the binding the cell was read through.
+            let signed = unsafe { crate::identities::fn_mod::place_signature(self.types, place) };
+            if place != id && signed.is_some() {
+                // SAFETY: as above.
+                unsafe { self.check_call_reads(place) }?;
+            }
             // SAFETY: `id` is the resolved callee, a reduced dyad.
             let args = unsafe { self.with_receiver(id, &cell, args) }?;
             // A call for a type runs where it is built, so what stands before it runs first.
@@ -1367,7 +1370,7 @@ impl<'a> Parser<'a> {
             if leaf.is_null() {
                 return None;
             }
-            if dyad::ty(leaf) == self.types.fn_type {
+            if crate::identities::meta::is_function(leaf) {
                 return Some(logos_constructor);
             }
             // A leaf under another convention would be jumped to with the wrong signature.

@@ -15,6 +15,16 @@ use crate::dyad;
 /// The rank a declared spelling has until one is written on it.
 pub const DEFAULT_LEX_RANK: f64 = 0.0;
 
+thread_local! {
+    static ENDS_WRITTEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A stamp that changes each time a name dies or lives again, so an answer about which names
+/// have ended holds while it stays the same.
+pub fn ends_written() -> u64 {
+    ENDS_WRITTEN.get()
+}
+
 /// One per name, never per identity: `x := type i32` binds a second name to i32's own
 /// dyad, so `x := pub type i32` gates what `x` points at through a gate node of its own,
 /// never i32 itself.
@@ -190,7 +200,7 @@ impl Binding {
             None
         } else if self.frame == types.root_scope {
             Some(Frame::Root)
-        } else if dyad::ty(self.frame) == types.fn_type {
+        } else if crate::identities::meta::is_function(self.frame) {
             Some(Frame::Call(self.frame))
         } else {
             None
@@ -345,9 +355,12 @@ impl Binding {
         let f = Self::shared(dyad);
         let prev = (*f).end;
         (*f).end = item;
-        // A dead name gives way to a shorter one where text is cut.
-        if prev.is_null() != item.is_null() && !(*f).name.is_null() {
-            crate::regex_trie::spelling_changed(super::string::text((*f).name), (*f).pattern);
+        if prev.is_null() != item.is_null() {
+            ENDS_WRITTEN.set(ENDS_WRITTEN.get() + 1);
+            // A dead name gives way to a shorter one where text is cut.
+            if !(*f).name.is_null() {
+                crate::regex_trie::spelling_changed(super::string::text((*f).name), (*f).pattern);
+            }
         }
         prev
     }

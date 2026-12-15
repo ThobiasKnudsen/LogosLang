@@ -92,7 +92,7 @@ pub(super) fn read(
         unsafe { super::type_identity_of(core, Binding::read(named.binding).dyad) }
             .ok_or_else(|| format!("`{name}` is no type, and the seed reads it as one"))
     };
-    let function = |name| carried::function_in(trie, core, section, name);
+    let function = |name| carried::function_in(trie, section, name);
     let ids = ErrorIds {
         value: ty("hops")?,
         hop: ty("hop")?,

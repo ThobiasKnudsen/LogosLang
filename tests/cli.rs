@@ -4929,7 +4929,7 @@ fn a_static_member_is_read_through_a_node_and_through_the_type() {
               tape.is_constructed[0] = true, tape.remove(1) ) )";
     let out = logos().args([&format!("{sq}, r := sq.run, sq.run")]).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "dyad");
 }
 
 #[test]
@@ -11253,7 +11253,7 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
     for (defs, out, named, unnamed, want) in [
         (a, "i32", "t := type a:type, t 3", "a:type 3", "3"),
         (f, "bool", "t := type f:type, t == f:type", "f:type == f:type", "true"),
-        (f, "bool", "t := type f:type, t == fn", "f:type == fn", "true"),
+        (f, "bool", "t := type f:type, t == fn", "f:type == fn", "false"),
         (f, "bool", "t := type f:type, t == i32", "f:type == i32", "false"),
         (c, "bool", if_named.as_str(), if_unnamed.as_str(), "true"),
         (
@@ -11283,21 +11283,538 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
         assert_eq!(line(&src), line(word), "{src}");
     }
     // Before the body of a complete condition, and after `->`, it stands; a `-` after it negates.
-    assert_eq!(line(&format!("{f}, if (f:type == fn) ( print «fn» )")), "fn");
+    assert_eq!(line(&format!("{f}, if (f:type == f:type) ( print «fn» )")), "fn");
     assert_eq!(line(&format!("{f}, g := f, if g:type == f:type ( print «same» )")), "same");
-    assert_eq!(line(&format!("{f}, g := fn () -> f:type ( f ), h := g(), h:type == fn")), "true");
+    assert_eq!(
+        line(&format!("{f}, g := fn () -> f:type ( f ), h := g(), h:type == f:type")),
+        "true"
+    );
     assert_eq!(line("x := mut i32 3, if -x < 0 ( print «neg» )"), "neg");
-    // Where its syntax has started, or something else stands to its right, it keeps its error.
-    for src in [
-        "fn (a := i32) -> i32".to_string(),
-        "fn 3".into(),
-        "fn -> i32 ( 1 )".into(),
-        format!("{f}, t := type f:type, t 3"),
-    ] {
-        let (code, _, stderr) = run_line(&src);
+    // Where its syntax has started, or something else stands to its right, it keeps its error;
+    // with no body, `fn (a := i32) -> i32` is a signature type, which shows as one.
+    assert_eq!(line("fn (a := i32) -> i32"), line("i32:type"));
+    for src in ["fn 3", "fn -> i32 ( 1 )"] {
+        let (code, _, stderr) = run_line(src);
         assert_eq!(code, Some(1), "{src}: {stderr}");
         assert!(stderr.contains("expected a `(` here"), "{src}: {stderr}");
     }
+    // A function's type is its signature, not `fn`, so a value to its right is one more.
+    let src = format!("{f}, t := type f:type, t 3");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}: {stderr}");
+    assert!(stderr.contains("expected one expression, found more"), "{src}: {stderr}");
+}
+
+#[test]
+fn a_functions_type_is_its_signature_its_parameters_names_with_it() {
+    // Two functions over the same parameters, named alike, and the same output are two values of
+    // one type; a parameter's name is part of the type, and a function converts into a signature
+    // that differs from its own only in names (stand-in for #127, through `⊆`).
+    let defs = "f := fn (x := i32) -> i32 ( x + 1 ), g := fn (x := i32) -> i32 ( x * 2 ), \
+                sq := fn (x := f64) -> f64 ( x * x ), cube := fn (t := f64) -> f64 ( t * t * t ), \
+                w := fn (x := i64) -> i32 ( 1 ), o := fn (x := i32) -> i64 ( 1 ), \
+                two := fn (x := f64, y := f64) -> f64 ( x )";
+    for (test, want) in [
+        ("f:type == g:type", "true"),
+        ("sq:type == cube:type", "false"),
+        ("sq:type ⊆ cube:type", "true"),
+        ("cube:type ⊆ sq:type", "true"),
+        ("f:type ⊆ w:type", "false"),
+        ("f:type ⊆ o:type", "false"),
+        ("sq:type ⊆ two:type", "false"),
+    ] {
+        let src = format!("{defs}, {test}");
+        assert_eq!(line(&src), want, "{src}");
+        for call in ["k()", "k.compile(), k()"] {
+            let src = format!("{defs}, k := fn () -> bool ( {test} ), {call}");
+            assert_eq!(line(&src), want, "{src}");
+        }
+    }
+    // Between a signature and a type of another kind, what each holds is not settled.
+    let src = format!("{defs}, f:type ⊆ i32");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}: {stderr}");
+    assert!(stderr.contains("between function signatures"), "{src}: {stderr}");
+    // A signature ranks and associates as a call, as a type that declares neither does.
+    let src = format!(
+        "{defs}, pt := type ( x := pub i32 ), print «{{sq:type.parse_rank}} \
+         {{sq:type.associativity}} {{pt.parse_rank}} {{pt.associativity}}»"
+    );
+    assert_eq!(line(&src), "91.0 left 91.0 left", "{src}");
+}
+
+#[test]
+fn a_parameter_takes_a_function_of_its_signature() {
+    // With no body, `fn (…) -> T` is the signature type, so a parameter of it takes a function of
+    // that signature, or of one that differs from it only in names, and refuses any other value.
+    let defs = "sq := fn (x := f64) -> f64 ( x * x ), cube := fn (t := f64) -> f64 ( t * t * t ), \
+                w := fn (x := i32) -> i32 ( x ), \
+                g := fn (f := fn (x := f64) -> f64, n := i32) -> f64 ( f64 lossy (n) )";
+    for arg in ["sq", "cube"] {
+        let call = format!("g({arg}, 3)");
+        for (compile, call) in [
+            (String::new(), call.clone()),
+            ("g.compile(), ".to_string(), call.clone()),
+            (format!("c := fn () -> f64 ( {call} ), c.compile(), "), "c()".to_string()),
+        ] {
+            let src = format!("{defs}, {compile}print «{{{call}}}»");
+            assert_eq!(line(&src), "3.0", "{src}");
+        }
+    }
+    for arg in ["w", "5", "fn (x := f64) -> f64"] {
+        let src = format!("{defs}, g({arg}, 3)");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("these types do not match"), "{src}: {stderr}");
+    }
+    assert_eq!(line(&format!("{defs}, sq:type == fn (x := f64) -> f64")), "true");
+    assert_eq!(line(&format!("{defs}, cube:type == fn (x := f64) -> f64")), "false");
+}
+
+#[test]
+fn a_call_through_a_parameter_runs_the_function_it_was_handed() {
+    let defs = "sq := fn (x := f64) -> f64 ( x * x ), cube := fn (t := f64) -> f64 ( t * t * t ), \
+                integral := fn (f := fn (x := f64) -> f64, n := i32) -> f64 ( \
+                d := f64 lossy 0.001, sum := mut f64 0.0, \
+                for k in 0..n ( sum = sum + f(f64 lossy (k) * d) * d ), sum )";
+    for compile in
+        ["", "integral.compile(), ", "integral.compile(), sq.compile(), cube.compile(), "]
+    {
+        let src =
+            format!("{defs}, {compile}print «{{integral(sq, 1000)}} {{integral(cube, 1000)}}»");
+        assert_eq!(line(&src), "0.33283350000000034 0.2495002499999998", "{src}");
+    }
+    // A parameter hands its function on to another call, and a call's argument is a call through
+    // it.
+    let twice = "inc := fn (x := i32) -> i32 ( x + 1 ), \
+                 twice := fn (f := fn (x := i32) -> i32, x := i32) -> i32 ( f(f(x)) ), \
+                 pass := fn (g := fn (x := i32) -> i32) -> i32 ( twice(g, 4) )";
+    for compile in ["", "twice.compile(), ", "pass.compile(), twice.compile(), "] {
+        let src = format!("{twice}, {compile}print «{{twice(inc, 5)}} {{pass(inc)}}»");
+        assert_eq!(line(&src), "7 6", "{src}");
+    }
+    let say = "one := fn () -> i32 ( print «hi», 1 ), \
+               say := fn (f := fn () -> i32) -> i32 ( f() + f() )";
+    for compile in ["", "say.compile(), "] {
+        let src = format!("{say}, {compile}print «{{say(one)}}»");
+        assert_eq!(line(&src), "hi\nhi\n2", "{src}");
+    }
+    let held = "sq := fn (x := f64) -> f64 ( x * x ), h := mut sq, k := fn () -> f64 ( h(3.0) )";
+    for compile in ["", "k.compile(), "] {
+        assert_eq!(line(&format!("{held}, {compile}print «{{k()}} {{h(2.0)}}»")), "9.0 4.0");
+    }
+    let src = "g := fn (f := fn (x := i32) -> i32) -> i32 ( f(true) )";
+    let (code, _, stderr) = run_line(src);
+    assert_eq!(code, Some(1), "{src}: {stderr}");
+    assert!(stderr.contains("these types do not match"), "{src}: {stderr}");
+}
+
+#[test]
+fn a_function_handed_to_a_parameter_is_checked_where_it_is_handed_and_stays_in_the_call() {
+    // Handing `climb` over is a use of `n`, as calling it is.
+    let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
+               n := bag(1), climb := fn () -> i32 ( n.n ), \
+               apply := fn (f := fn () -> i32) -> i32 ( 7 )";
+    for call in ["climb()", "apply(climb)"] {
+        let src = format!("{bag}, n.free(), print «{{{call}}}»");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("`n` is dead here"), "{src}: {stderr}");
+    }
+    assert_eq!(line(&format!("{bag}, print «{{apply(climb)}}»")), "7\nx");
+    // What a parameter received is called inside the call and never handed out of it.
+    let z = "z := fn () -> i32 ( 2 )";
+    for body in [
+        "-> (fn () -> i32) ( f )",
+        "-> (fn () -> i32) ( g := f, g )",
+        "-> (fn () -> i32) ( if c ( return f ), z )",
+        "-> (fn () -> i32) ( if c ( f ) else ( z ) )",
+    ] {
+        let src = format!("{z}, keep := fn (f := fn () -> i32, c := bool) {body}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("a function a parameter received"), "{src}: {stderr}");
+    }
+    let keep = format!("{z}, keep := fn (f := fn () -> i32) -> i32 ( g := f, g() )");
+    for compile in ["", "keep.compile(), "] {
+        assert_eq!(line(&format!("{keep}, {compile}print «{{keep(z)}}»")), "2");
+    }
+}
+
+#[test]
+fn an_empty_function_place_runs_the_function_last_written_into_it() {
+    let sq = "sq := fn (x := i32) -> i32 ( x * x ), cube := fn (x := i32) -> i32 ( x * x * x ), \
+              h := mut fn (x := i32) -> i32, h = sq, k := fn () -> i32 ( h(3) )";
+    for compile in ["", "k.compile(), "] {
+        assert_eq!(
+            line(&format!("{sq}, {compile}a := k(), h = cube, print «{{a}} {{k()}}»")),
+            "9 27"
+        );
+    }
+    assert_eq!(line(&format!("{sq}, print «{{h:type == fn (x := i32) -> i32}}»")), "true");
+    for (src, says) in [
+        ("h := mut fn () -> i32, print «{h()}»", "read before it is written"),
+        ("h := mut fn () -> i32, h = 5", "these types do not match"),
+        (
+            "one := fn (x := i32) -> i32 ( 1 ), h := mut fn () -> i32, h = one",
+            "these types do not match",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains(says), "{src}: {stderr}");
+    }
+}
+
+#[test]
+fn a_mut_name_that_holds_a_function_is_a_place_that_equals_writes() {
+    let fg = "f := fn (x := i32) -> i32 ( x + 1 ), g := fn (x := i32) -> i32 ( x * 2 ), h := mut f";
+    for compile in ["", "f.compile(), "] {
+        let src = format!("{fg}, {compile}a := h(3), h = g, g.compile(), print «{{a}} {{h(3)}}»");
+        assert_eq!(line(&src), "4 6");
+    }
+    let k = format!("{fg}, k := fn (v := i32) -> i32 ( h(v) )");
+    let ap = format!("{fg}, ap := fn (p := fn (x := i32) -> i32, v := i32) -> i32 ( p(v) )");
+    for (src, compile) in [(&k, "k.compile(), "), (&ap, "ap.compile(), ")] {
+        let call = if compile.starts_with('k') { "k(3)" } else { "ap(h, 3)" };
+        for compile in ["", compile] {
+            let src = format!("{src}, {compile}a := {call}, h = g, print «{{a}} {{{call}}}»");
+            assert_eq!(line(&src), "4 6", "{src}");
+        }
+    }
+    // `:=` of a `mut` name copies the function the place holds; it is no second name for it.
+    assert_eq!(line(&format!("{fg}, j := mut h, j = g, print «{{h(3)}} {{j(3)}}»")), "4 6");
+    let types = format!("{fg}, print «{{h:type == f:type}} {{h:type == fn (x := i32) -> i32}}»");
+    assert_eq!(line(&types), "true true");
+    let d = "d := fn (a := dyad) -> i32 ( 1 ), e := fn (a := dyad) -> i32 ( 2 ), h := mut d, h = e";
+    assert_eq!(line(&format!("{d}, print «{{h(1)}}»")), "2");
+    let f = "f := fn (x := i32) -> i32 ( x + 1 )";
+    for (src, says) in [
+        (format!("{fg}, h = 5"), "these types do not match"),
+        (format!("{fg}, one := fn () -> i32 ( 1 ), h = one"), "these types do not match"),
+        (format!("{fg}, w := fn (x := i64) -> i32 ( 2 ), h = w"), "these types do not match"),
+        (format!("{fg}, w := fn (x := i32) -> i64 ( 2 ), h = w"), "these types do not match"),
+        (format!("{f}, g := fn (x := i32) -> i32 ( x * 2 ), f = g"), "`f` is not `mut`"),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains(says), "{src}: {stderr}");
+    }
+}
+
+#[test]
+fn a_call_through_a_place_or_a_parameter_hands_its_function_no_value() {
+    let t = "t := type ( x := pub i32, k := pub static fn () -> i32 ( 7 ), \
+             j := pub static fn () -> i32 ( 8 ), r := pub static fn () -> i32 ( x ) ), v := t (5)";
+    let c = format!("{t}, h := mut t.k, c := fn () -> i32 ( h() )");
+    let m = "m := { f := pub fn () -> i32 ( 1 ) }, h := mut m.f, c := fn () -> i32 ( h() )";
+    let ap = format!("{t}, ap := fn (g := t.k:type) -> i32 ( g() )");
+    for compile in ["", "c.compile(), "] {
+        let src = format!("{c}, {compile}a := c(), h = t.j, print «{{a}} {{c()}}»");
+        assert_eq!(line(&src), "7 8", "{src}");
+        let src = format!("{m}, {compile}print «{{c()}}»");
+        assert_eq!(line(&src), "1", "{src}");
+    }
+    for compile in ["", "ap.compile(), "] {
+        let src = format!("{ap}, {compile}print «{{ap(t.k)}}»");
+        assert_eq!(line(&src), "7", "{src}");
+    }
+    // A function that uses a field of its value would have none there.
+    for (src, says) in [
+        (
+            format!("{t}, h := mut t.r"),
+            "`r` works on a value of its type: call it through one, `v.r(…)`",
+        ),
+        (format!("{t}, h := mut t.k, h = t.r"), "`r` works on a value"),
+        (format!("{ap}, print «{{ap(t.r)}}»"), "`r` works on a value"),
+        (
+            format!("{t}, g := t.r, h := mut g"),
+            "`g` works on a value of its type: call it through one, by the member",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains(says), "{src}: {stderr}");
+    }
+}
+
+#[test]
+fn a_call_through_a_place_uses_the_outer_names_of_every_function_written_into_it() {
+    let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
+               n := bag(1), climb := fn () -> i32 ( n.n ), z := fn () -> i32 ( 0 ), \
+               apply := fn (f := fn () -> i32) -> i32 ( f() ), h := mut fn () -> i32, h = z";
+    // Each call runs after `n` ended, through a place that `climb` was written into.
+    for then in [
+        "k := fn () -> i32 ( h() ), h = climb, n.free(), print «{k()}»",
+        "h = climb, k := fn () -> i32 ( h() ), n.free(), print «{k()}»",
+        "h = climb, n.free(), print «{apply(h)}»",
+        "h = climb, h = z, k := fn () -> i32 ( h() ), n.free(), print «{k()}»",
+        "g := mut fn () -> i32, g = z, k := fn () -> i32 ( g() ), h = climb, g = h, n.free(), \
+         print «{k()}»",
+        "h = climb, g := h, k := fn () -> i32 ( g() ), n.free(), print «{k()}»",
+        "i := mut i32 0, while i < 2 ( print «{h()}», h = climb, i = i + 1 ), n.free(), \
+         print «{h()}»",
+    ] {
+        let src = format!("{bag}, {then}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("`n` is dead here"), "{src}: {stderr}");
+    }
+    // A call at the top level is checked the same, though the pass knows the place holds `z`
+    // there, and the refusal names the function that reads `n` and where it was written in.
+    for (then, written) in [
+        ("h = climb, h = z, n.free(), print «{h()}»", "`climb`, written into it at 1:234"),
+        ("h = fn () -> i32 ( n.n ), h = z, n.free(), print «{h()}»", "a function, written"),
+        ("h = climb, h = z, n.free(), print «{apply(h)}»", "`climb`, written"),
+    ] {
+        let src = format!("{bag}, {then}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        let says = format!("`h` may hold {written}");
+        assert!(stderr.contains(&says), "{src}: {stderr}");
+        assert!(stderr.contains("which reads `n`, and `n` is dead here"), "{src}: {stderr}");
+    }
+    // In a loop no call runs after `n` ends.
+    let lp = format!(
+        "{bag}, i := mut i32 0, while i < 2 ( print «{{h()}}», h = climb, i = i + 1 ), n.free()"
+    );
+    assert_eq!(line(&lp), "0\n1\nx");
+    let k = format!("{bag}, h = climb, k := fn () -> i32 ( h() + apply(h) )");
+    for compile in ["", "k.compile(), "] {
+        assert_eq!(line(&format!("{k}, {compile}print «{{k()}}»")), "2\nx");
+    }
+    // A function that reads a name of a scope inside the place's cannot be written into it; one
+    // that reads only names holding no bytes can, and runs after its scope ends.
+    let src = format!("{bag}, ( m := bag(2), c := fn () -> i32 ( m.n ), h = c ), print «{{h()}}»");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}: {stderr}");
+    assert!(stderr.contains("`m` ends before `h` does"), "{src}: {stderr}");
+    let two = format!(
+        "{bag}, k := fn () -> i32 ( h() ), \
+         ( one := fn () -> i32 ( 1 ), two := fn () -> i32 ( one() + 1 ), h = two )"
+    );
+    for compile in ["", "k.compile(), "] {
+        assert_eq!(line(&format!("{two}, {compile}print «{{h()}} {{k()}}»")), "2 2\nx");
+    }
+}
+
+#[test]
+fn a_place_written_with_another_whole_may_hold_what_is_written_into_that_one_later() {
+    let v = "v := mut i32 3, rd := fn () -> i32 ( v ), z := fn () -> i32 ( 0 ), \
+             apply := fn (f := fn () -> i32) -> i32 ( f() ), h := mut fn () -> i32, h = z, \
+             g := mut fn () -> i32, g = z";
+    let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
+               n := bag(1), climb := fn () -> i32 ( n.n ), z := fn () -> i32 ( 0 ), \
+               h := mut fn () -> i32, h = z, g := mut fn () -> i32, g = z";
+    let copy = "copy := fn () -> i32 ( g = h, 0 ), k := fn () -> i32 ( g() )";
+    // `g = h` runs after `h` takes the function that reads the name, so `g` holds it at the last
+    // call, after the name ended.
+    for compile in ["", "copy.compile(), k.compile(), "] {
+        for (src, read) in [
+            (
+                format!(
+                    "{v}, {copy}, {compile}h = rd, print «{{copy()}}», m := move v, \
+                     print «{{k()}}»"
+                ),
+                "`rd`",
+            ),
+            (
+                format!(
+                    "{bag}, {copy}, {compile}h = climb, print «{{copy()}}», n.free(), \
+                     print «{{k()}}»"
+                ),
+                "`climb`",
+            ),
+            (
+                format!(
+                    "{bag}, {copy}, {compile}h = climb, print «{{copy()}}», m := move n, \
+                     print «{{k()}}»"
+                ),
+                "`climb`",
+            ),
+        ] {
+            let (code, _, stderr) = run_line(&src);
+            assert_eq!(code, Some(1), "{src}: {stderr}");
+            let says = format!("`h` may hold {read}, written into it at");
+            assert!(stderr.contains(&says), "{src}: {stderr}");
+            assert!(stderr.contains("is dead here"), "{src}: {stderr}");
+        }
+    }
+    for compile in ["", "apply.compile(), "] {
+        let src = format!(
+            "{v}, {compile}i := mut i32 0, while i < 2 ( g = h, h = rd, i = i + 1 ), \
+             m := move v, print «{{apply(g)}}»"
+        );
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        let says = "`h` may hold `rd`, written into it at 1:217, which reads `v`, and `v` is dead";
+        let says = if compile.is_empty() { says.to_string() } else { says.replace("217", "234") };
+        assert!(stderr.contains(&says), "{src}: {stderr}");
+    }
+    // A call before the name ends runs what each place holds then.
+    for compile in ["", "k.compile(), "] {
+        let src = format!(
+            "{v}, k := fn () -> i32 ( g() + h() ), {compile}g = h, h = rd, \
+             print «{{g()}} {{h()}} {{k()}}»"
+        );
+        assert_eq!(line(&src), "0 3 3");
+    }
+}
+
+#[test]
+fn a_function_a_parameter_received_does_not_leave_through_a_place_written_with_its_place() {
+    let z = "v := mut i32 3, rd := fn () -> i32 ( v ), z := fn () -> i32 ( 0 ), \
+             g := mut fn () -> i32, g = z";
+    let lp = "h := mut fn () -> i32, h = z, i := mut i32 0, \
+              while i < 2 ( g = h, h = f, i = i + 1 )";
+    for f in [
+        format!("c := fn (f := fn () -> i32) -> i32 ( {lp}, 0 )"),
+        format!(
+            "c := fn (f := fn () -> i32) -> (fn () -> i32) ( g := mut fn () -> i32, g = z, {lp}, g )"
+        ),
+    ] {
+        let src = format!("{z}, {f}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("a function a parameter received"), "{src}: {stderr}");
+    }
+    let apply = format!(
+        "{z}, apply := fn (f := fn () -> i32) -> i32 ( k := mut fn () -> i32, k = z, \
+         h := mut fn () -> i32, h = f, k = h, k() )"
+    );
+    for compile in ["", "apply.compile(), "] {
+        assert_eq!(line(&format!("{apply}, {compile}print «{{apply(rd)}}»")), "3");
+    }
+}
+
+#[test]
+fn the_repl_keeps_what_a_place_holds_from_line_to_line() {
+    let (echoes, stderr) = repl(
+        "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
+         n := bag(1), climb := fn () -> i32 ( n.n ), z := fn () -> i32 ( 0 ), \
+         h := mut fn () -> i32, h = z\nh = climb\nk := fn () -> i32 ( h() )\nn.free()\n\
+         print «{k()}»\nprint «ok»\n",
+    );
+    assert_eq!(echoes, ["x", "ok"], "stderr: {stderr}");
+    assert!(stderr.contains("`n` is dead here"), "stderr: {stderr}");
+}
+
+#[test]
+fn a_function_a_parameter_received_stays_in_the_call_through_a_place() {
+    let z = "z := fn () -> i32 ( 2 ), h := mut fn () -> i32, h = z";
+    for f in [
+        "apply := fn (f := fn () -> i32) -> i32 ( h = f, 0 )",
+        "keep := fn (f := fn () -> i32) -> (fn () -> i32) ( g := mut fn () -> i32, g = f, g )",
+        "keep := fn (f := fn () -> i32) -> i32 ( g := mut fn () -> i32, g = f, h = g, 0 )",
+    ] {
+        let src = format!("{z}, {f}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("a function a parameter received"), "{src}: {stderr}");
+    }
+    let apply = format!(
+        "{z}, apply := fn (f := fn () -> i32) -> i32 ( g := mut fn () -> i32, g = f, g() )"
+    );
+    for compile in ["", "apply.compile(), "] {
+        assert_eq!(line(&format!("{apply}, {compile}print «{{apply(z)}}»")), "2");
+    }
+}
+
+#[test]
+fn a_write_into_a_place_is_checked_against_every_place_that_may_run_what_it_holds() {
+    let z = "z := fn () -> i32 ( 0 ), g := mut fn () -> i32, g = z";
+    let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), ";
+    // On the second turn `g = h` hands `g` the function that reads `m`, and the next turn's call
+    // through `g` runs after `m` ended.
+    for (head, call, m, read) in [
+        ("", "g()", "mut i32 10 + j", "m"),
+        ("k := fn () -> i32 ( g() ), k.compile(), ", "k()", "mut i32 10 + j", "m"),
+        (bag, "g()", "bag(10 + j)", "m.n"),
+    ] {
+        let src = format!(
+            "{z}, {head}j := mut i32 0, while j < 3 ( print «{{{call}}}», b := ( m := {m}, \
+             h := mut fn () -> i32, h = z, i := mut i32 0, \
+             while i < 2 ( g = h, h = fn () -> i32 ( {read} ), i = i + 1 ), 0 ), j = j + 1 )"
+        );
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        let says = "a call through `g` may run what `h` holds, but `m` ends before `g` does";
+        assert!(stderr.contains(says), "{src}: {stderr}");
+    }
+    // A place that ends with `m`, or before it, never runs the function past `m`.
+    for compile in ["", "c.compile(), "] {
+        let src = format!(
+            "z := fn () -> i32 ( 0 ), b := ( m := mut i32 7, h := mut fn () -> i32, h = z, \
+             ( g := mut fn () -> i32, g = h ), k := mut fn () -> i32, k = h, \
+             c := fn () -> i32 ( h() + k() ), {compile}h = fn () -> i32 ( m ), print «{{c()}}», 0 ), \
+             print «{{b}}»"
+        );
+        assert_eq!(line(&src), "7\n0");
+    }
+    // A place written with a function that calls through `h` may run what `h` holds later.
+    let climb = format!(
+        "{bag}n := bag(1), climb := fn () -> i32 ( n.n ), {z}, h := mut fn () -> i32, h = z, \
+         p := mut fn () -> i32, p = z"
+    );
+    for then in [
+        "p = fn () -> i32 ( h() ), h = climb, n.free(), print «{p()}»",
+        "p = fn () -> i32 ( h() ), g = p, h = climb, n.free(), print «{g()}»",
+        "k := fn () -> i32 ( g() ), k.compile(), p = fn () -> i32 ( h() ), g = p, h = climb, \
+         n.free(), print «{k()}»",
+    ] {
+        let src = format!("{climb}, {then}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("`h` may hold `climb`, written into it at"), "{src}: {stderr}");
+        assert!(stderr.contains("`n` is dead here"), "{src}: {stderr}");
+    }
+}
+
+#[test]
+fn a_call_through_a_chain_of_places_sees_a_name_that_died_since_the_last_call() {
+    let chain =
+        "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
+                 n := bag(1), o := bag(2), climb := fn () -> i32 ( n.n ), z := fn () -> i32 ( 0 ), \
+                 p0 := mut fn () -> i32, p0 = z, p1 := mut fn () -> i32, p1 = p0, \
+                 p2 := mut fn () -> i32, p2 = p1, k := fn () -> i32 ( p2() )";
+    for (compile, call) in [("", "p2()"), ("k.compile(), ", "k()")] {
+        // The death of a name nothing in the chain reads leaves its calls standing.
+        let calls = format!(
+            "{chain}, {compile}print «{{{call}}}», o.free(), p0 = climb, print «{{{call}}}»"
+        );
+        assert_eq!(line(&calls), "0\nx\n0\nx");
+        let src = format!("{calls}, n.free(), print «{{{call}}}»");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("`p0` may hold `climb`, written into it at"), "{src}: {stderr}");
+        assert!(stderr.contains("`n` is dead here"), "{src}: {stderr}");
+    }
+    // A name dead since the last call enters the chain neither by a write nor by a link.
+    for (then, says) in [
+        ("n.free(), p0 = climb", "`n` is dead here"),
+        ("q := mut fn () -> i32, q = climb, n.free(), p0 = q", "`q` may hold `climb`"),
+    ] {
+        let src = format!("{chain}, print «{{p2()}}», {then}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains(says), "{src}: {stderr}");
+    }
+}
+
+#[test]
+fn a_function_calling_through_a_static_place_stays_where_what_the_place_holds_reads() {
+    let block = "m := mut i32 4, h := static mut fn () -> i32, h = fn () -> i32 ( m ), \
+                 k := fn () -> i32 ( h() )";
+    for compile in ["", "k.compile(), "] {
+        assert_eq!(
+            line(&format!("b := ( {block}, {compile}print «{{k()}}», 0 ), print «{{b}}»")),
+            "4\n0"
+        );
+    }
+    let src = format!("b := ( {block}, k ), print «{{b()}}»");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}: {stderr}");
+    assert!(stderr.contains("`m` is not in scope here"), "{src}: {stderr}");
 }
 
 #[test]
@@ -27262,7 +27779,7 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "k := mut i32 0, f := fn () -> i32 ( k = k + 1, k ), b := f(), n := b.:start.rhs, \
              print «{b.:start.rhs:type} {n:type} {b.:start.rhs:gives} {n:gives} {k}»"
                 .into(),
-            "0 0 i32 i32 1\n",
+            "dyad dyad i32 i32 1\n",
         ),
         (
             "pt := type ( a := pub i32, c := pub i32 ), b := pt(1, 2), n := b.:start.rhs, \
@@ -27275,7 +27792,7 @@ fn a_node_reached_by_path_is_the_node_itself() {
              s := b.:start.rhs.dyads[0], \
              print «{b.:start.rhs.dyads[0]:type} {s:type} {b.:start.rhs.dyads[0]:gives == void} {k}»"
                 .into(),
-            "0 0 true 1\n",
+            "dyad dyad true 1\n",
         ),
     ];
     let twice = |head: &str, f: &str| {
@@ -27343,7 +27860,7 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "k := mut i32 0, g := fn () -> i32 ( k = k + 1, k )",
             "fn () -> i32 ( b := g(), n := b.:start.rhs, \
              print «{b.:start.rhs:type} {n:type} {b.:start.rhs:gives} {n:gives}», k )",
-            "0 0 i32 i32\n1\n0 0 i32 i32\n2\n",
+            "dyad dyad i32 i32\n1\ndyad dyad i32 i32\n2\n",
         ),
         (
             "pt := type ( a := pub i32, c := pub i32 )",
@@ -27355,7 +27872,7 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "k := mut i32 0, g := fn () -> void ( k = k + 1 )",
             "fn () -> i32 ( b := ( g(), i32 1 ), s := b.:start.rhs.dyads[0], \
              print «{b.:start.rhs.dyads[0]:type} {s:type} {s:gives == void}», k )",
-            "0 0 true\n1\n0 0 true\n2\n",
+            "dyad dyad true\n1\ndyad dyad true\n2\n",
         ),
     ] {
         cases.push((twice(head, f), want));

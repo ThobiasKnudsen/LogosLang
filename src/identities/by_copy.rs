@@ -15,7 +15,7 @@ use super::{array, meta, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
-use crate::parse::{Assoc, FN_INPUT, FN_OUTPUT};
+use crate::parse::Assoc;
 use crate::run::{RunError, Runtime};
 use crate::store::Store;
 use crate::Core;
@@ -151,9 +151,17 @@ pub(crate) unsafe fn build_out(store: &mut Store, types: &Core, expr: DyadPtr) -
 /// word.
 ///
 /// # Safety
-/// `f` must be a `fn` node from the store.
+/// `f` must be a `fn` node or a place of a signature, from the store.
 pub(crate) unsafe fn result_width(types: &Core, f: DyadPtr) -> Option<usize> {
-    carry_of(types, *(dyad::value(f) as *const DyadPtr).add(FN_OUTPUT)).and_then(Carry::bytes)
+    carry_of(types, parts(types, f).1).and_then(Carry::bytes)
+}
+
+/// `f`'s parameter record and output type, as a call through it reads them.
+///
+/// # Safety
+/// As [`result_width`].
+unsafe fn parts(types: &Core, f: DyadPtr) -> (DyadPtr, DyadPtr) {
+    super::fn_mod::call_parts(types, f).expect("a call's callee is a function or a place of one")
 }
 
 /// One parameter's place in the argument block: its first 8-byte word, the record width
@@ -181,10 +189,9 @@ pub(crate) unsafe fn place_width(types: &Core, t: DyadPtr) -> usize {
 /// frame: the parameters come first, packed by `place_width`, as the parser laid them out.
 ///
 /// # Safety
-/// `f` must be a `fn` node from the store whose value is its field record.
+/// As [`result_width`].
 pub(crate) unsafe fn slots<'a>(types: &'a Core, f: DyadPtr) -> impl Iterator<Item = Slot> + 'a {
-    let fields = dyad::value(f) as *const DyadPtr;
-    let params = array::items(meta::record_fields_of(*fields.add(FN_INPUT)));
+    let params = array::items(meta::record_fields_of(parts(types, f).0));
     let mut word = usize::from(result_width(types, f).is_some());
     let mut offset = 0;
     params.iter().map(move |&param| {

@@ -248,7 +248,7 @@ fn parses_and_runs_a_fn() {
     };
 
     unsafe {
-        assert_eq!(dyad::ty(func), core.fn_type);
+        assert_eq!(mint::origin(dyad::ty(func)), core.fn_type);
         let v = dyad::value(func) as *const DyadPtr;
         let (input, output, body) = (*v.add(FN_INPUT), *v.add(FN_OUTPUT), *v.add(FN_BODY));
         assert_eq!(dyad::ty(input), core.type_);
@@ -278,7 +278,7 @@ fn parses_a_fn_with_a_param_visible_in_the_body() {
     };
 
     unsafe {
-        assert_eq!(dyad::ty(func), core.fn_type);
+        assert_eq!(mint::origin(dyad::ty(func)), core.fn_type);
         let v = dyad::value(func) as *const DyadPtr;
         let (input, output, body) = (*v.add(FN_INPUT), *v.add(FN_OUTPUT), *v.add(FN_BODY));
         assert_eq!(output, core.i32_);
@@ -678,7 +678,11 @@ fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
     // SAFETY: `core.type_` carries its record.
     let parse = unsafe { meta::constructor_of(core.type_) };
     // SAFETY: the slot holds a node from the store.
-    assert_eq!(unsafe { dyad::ty(parse) }, core.fn_type, "the body's `parse` is `type`'s");
+    assert_eq!(
+        unsafe { mint::origin(dyad::ty(parse)) },
+        core.fn_type,
+        "the body's `parse` is `type`'s"
+    );
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
     let mut p = Parser::new("(type f64) == f64", &mut store, &mut trie, &core, scopes);
@@ -5431,7 +5435,7 @@ fn pub_gates_a_fn_declaration() {
     unsafe {
         assert_eq!(dyad::ty(decl), core.declare_);
         let f = declare::declared_of(decl);
-        assert_eq!(dyad::ty(f), core.fn_type);
+        assert_eq!(mint::origin(dyad::ty(f)), core.fn_type);
     }
     let double = use_of(&mut store, &mut trie, &core, "double");
     // SAFETY: `double` is the binding of `double`.
