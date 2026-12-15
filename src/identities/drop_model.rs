@@ -3324,7 +3324,9 @@ mod tests {
                      free := static pub fn () -> void ( p := move held, p.free() ) ), ";
         let row = ROW
             .replace("element_type := pub static type i32", "element_type := pub static type cell");
-        let summed = "f := fn (n := i32) -> i32 ( v := mut row, for k in 0..n ( \
+        let summed = "f := fn (n := i32) -> i32 ( \
+                      none := (alloc 0 of mut cell ?).value, \
+                      v := mut row, v.ptr = move none, v.size = 0, v.capacity = 0, for k in 0..n ( \
                       c := mut cell, c.held = (alloc 1 of mut i32 k).value, v.append(c) ), \
                       s := mut i32 0, for i in 0..v.size ( s = s + v.at(i).held@ ), s ), ";
         // 6 grows the block twice, moving 4 cells, then 4 again with the 2 after them.

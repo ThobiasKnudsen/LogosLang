@@ -1234,7 +1234,8 @@ impl<'a> Parser<'a> {
             // SAFETY: a resolved cell's identity is null or a dyad from the store.
             unsafe {
                 let f = types.through(self.cell_identity(cell));
-                if self.takes_this(f) {
+                let own = |d: &OpenType| d.scope == crate::identities::receiver_body(f);
+                if self.takes_this(f) && self.about_value().is_some_and(own) {
                     fn_receiver(f)
                 } else {
                     0
