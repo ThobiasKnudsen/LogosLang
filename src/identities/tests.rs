@@ -1283,6 +1283,15 @@ fn after_start_files(
     files: Vec<carried::File>,
     programs: &[&'static str],
 ) -> Result<Vec<Result<i64, String>>, String> {
+    after_start_changed(files, |_| {}, programs)
+}
+
+/// As [`after_start_files`], on a core that `change` has changed once the start has read `files`.
+fn after_start_changed(
+    files: Vec<carried::File>,
+    change: fn(&Core),
+    programs: &[&'static str],
+) -> Result<Vec<Result<i64, String>>, String> {
     let programs = programs.to_vec();
     on_work_stack(move || {
         let message = |e: ParseError| match e {
@@ -1293,6 +1302,7 @@ fn after_start_files(
         for src in programs {
             let (mut store, mut trie, core) = new_core();
             carried::read_after_start(&mut store, &mut trie, &core, &files)?;
+            change(&core);
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
             // SAFETY: the open scope is the root, a scope node from the store.
@@ -1507,12 +1517,13 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
 }
 
 /// type.logos reads the byte a field gives itself by walking its `rhs:attributes` for the element
-/// whose type is `offset` and reading its `byte`, wherever the element stands among the field's
-/// attributes (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding
-/// holds none‹ [[R381]]); the field lies there on both tiers, over the bytes of another field too,
-/// which nothing refuses, a plain field written after it lies at the next byte its alignment allows
-/// after its end, and the size reaches the end of the field that ends last (›Inside a type body, a
-/// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+/// whose type is `offset` and reading its `byte`, wherever it is written among the field's words
+/// (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+/// none‹ [[R381]]); the field lies there on both tiers, over the bytes of another field too, a
+/// plain field written after it lies at the next byte its alignment allows after its end, and the
+/// size reaches the end of the field that ends last (›Inside a type body, a field's byte is its
+/// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). The overlay row pins the layout the
+/// seed gives now, until it is ruled whether a field may lie over another.
 #[test]
 fn type_logos_reads_the_byte_a_field_gives_itself() {
     let sizes = [
@@ -5665,6 +5676,51 @@ fn a_gate_word_reads_the_nearest_value_to_its_right() {
         ParseError::NotMutable(Box::new("y".into()))
     );
     assert_eq!(run_script("x := i32 5,\ny := mut x,\ny = 2,\nx + y"), 7);
+}
+
+/// A copy keeps of a value's attributes those whose own type says a copy keeps them, `own` alone
+/// among the seed's, and drops the rest, wherever a copy is made: a name read, a path that reached
+/// a field, a call, and a copy a word marks, on both tiers (›A type's attributes are one relation
+/// node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]). A core whose `pub` says a
+/// copy keeps it shows that the type decides, and that a kept attribute written again over the
+/// copy is written twice.
+#[test]
+fn a_copy_keeps_the_attributes_whose_own_type_says_so() {
+    let (_store, _trie, core) = new_core();
+    // SAFETY: each is an attribute word's identity from this core's store.
+    unsafe {
+        assert!(meta::copy_keeps(core.own_));
+        for word in [core.pub_, core.mut_, core.static_, core.lossy, core.offset] {
+            assert!(!meta::copy_keeps(word));
+        }
+    }
+    // SAFETY: `pub` is an attribute word's identity, carrying its record.
+    let keeps_pub: fn(&Core) = |core| unsafe { meta::mark_copy_keeps(core.pub_) };
+    let tiers = |defs: &str, body: String| {
+        let g = format!("{defs}g := fn () -> bool (\n{body}\n),\n");
+        [format!("{defs}{body}"), format!("{g}g()"), format!("{g}g.compile(),\ng()")]
+            .map(|s| &*s.leak())
+    };
+    let field = "pt := type ( a := pub mut i32, b := pub mut i32 ),\n";
+    let copies = [
+        ("", "x := pub mut i32 5,\ny := x", [0, 0], [1, 0]),
+        (field, "v := pt (1, 5),\ny := v.b", [0, 0], [1, 0]),
+        ("f := fn () -> pub mut i32 ( 5 ),\n", "y := f()", [0, 0], [1, 0]),
+        ("", "x := pub i32 5,\ny := mut x", [0, 1], [1, 1]),
+    ];
+    for (defs, copy, dropped, kept) in copies {
+        for (i, ask) in ["y is pub", "y is mut"].into_iter().enumerate() {
+            let programs = tiers(defs, format!("{copy},\n{ask}"));
+            assert_eq!(after_start(&programs), vec![Ok(dropped[i]); 3], "{copy}, {ask}");
+            let changed = after_start_changed(Vec::new(), keeps_pub, &programs);
+            assert_eq!(changed, Ok(vec![Ok(kept[i]); 3]), "{copy}, {ask}, `pub` kept");
+        }
+    }
+    let again = ["x := pub i32 5,\ny := pub x,\ny"];
+    assert_eq!(after_start(&again), vec![Ok(5)]);
+    let changed = after_start_changed(Vec::new(), keeps_pub, &again).expect("the start reads");
+    let refused = changed[0].as_ref().unwrap_err();
+    assert!(refused.contains("this gate word already gates the value"), "{refused}");
 }
 
 #[test]
