@@ -111,7 +111,7 @@ pub enum Bound {
 }
 
 /// Where a storage binding's bytes lie, with the offset into it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Frame {
     /// The program's one frame, based at the store's arena.
     Root,

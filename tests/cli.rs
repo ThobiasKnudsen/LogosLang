@@ -23475,6 +23475,17 @@ fn a_curly_bracket_value_ends_its_entries_last_declared_first() {
                 "m := { b := pub bag (1), c := pub bag (2) }, m.b.free(), print «end {m.c.n}»",
                 same("freed 1\nend 2\nfreed 2\n"),
             ),
+            // A split before or after later held names leaves each of them found where it was.
+            (
+                "m := { b := pub bag (1), c := pub bag (2) }, m.b.free(), p := mut bag (3), (p) = bag (4), \
+                 q := bag (5), x := (q).n, y := (m.c).n, print «end {x} {y}»",
+                same("freed 1\nfreed 3\nend 5 2\nfreed 5\nfreed 4\nfreed 2\n"),
+            ),
+            (
+                "m := { b := pub bag (1), c := pub bag (2) }, p := mut bag (3), q := bag (5), m.b.free(), \
+                 (p) = bag (4), x := (q).n, y := (m.c).n, print «end {x} {y}»",
+                same("freed 1\nfreed 3\nend 5 2\nfreed 5\nfreed 4\nfreed 2\n"),
+            ),
             (
                 "m := { b := pub bag (1), c := bag (2) }, k := move m.b, print «end {k.n}»",
                 same("end 1\nfreed 1\nfreed 2\n"),
@@ -23516,6 +23527,13 @@ fn a_curly_bracket_value_ends_its_entries_last_declared_first() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "freed 1\n", "{src}");
     }
     run(format!("{bag}m := {{ b := bag (1) }}, print «end»"), "end\nfreed 1\n");
+    run(
+        format!(
+            "{bag}m := {{ b := pub bag (1), c := pub bag (2) }}, p := mut bag (3), q := bag (5), \
+             m.b.free(), (p) = bag (4), x := (q).n, y := (m.c).n, print «end {{x}} {{y}}»"
+        ),
+        "freed 1\nfreed 3\nend 5 2\nfreed 5\nfreed 4\nfreed 2\n",
+    );
     run(
         "m := { p := pub (try alloc 1 of i32 5), a := i32 1 }, q := move m.p, print «end {q@}»"
             .into(),
