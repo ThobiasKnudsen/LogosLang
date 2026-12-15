@@ -71,6 +71,9 @@ pub(crate) struct Pairs<'a> {
     ranks: Option<bool>,
 }
 
+/// The length of each word a bracket's reading cut, by where it stands.
+pub(super) type Words = BTreeMap<usize, usize>;
+
 #[derive(Clone, Copy)]
 struct Pair {
     closer: usize,
@@ -286,30 +289,46 @@ fn cut_by(index: &BTreeSet<Lead>, change: &Change) -> Vec<(usize, usize)> {
 /// rule's winner, its extent the trie's match unless its record says it reads its own
 /// (DESIGN ›Unknown spellings are two pattern identities‹), with the scopes such a token
 /// opened. With `fresh` the fresh-spelling patterns compete too, and `left` is what stands
-/// left of `text`; `judged` as [`ScopeStack::resolve_after`] takes it.
+/// left of `text`; `judged` as [`ScopeStack::resolve_after`] takes it. `cut` is the token's
+/// length where the bracket around it was read: a spelling its lines declare, which nothing built
+/// declares yet, is a fresh one. A member, which holds no `.`, is cut where it is built.
 pub(crate) fn token(
     scopes: &ScopeStack,
     trie: &RegexTrie,
     text: &str,
+    cut: Option<usize>,
     fresh: bool,
     left: Left,
     judged: bool,
 ) -> Result<(Resolved, Opened), ResolveError> {
-    let mut r = scopes.resolve_after(trie, text, fresh, left, judged)?;
-    // SAFETY: a resolved identity is null or a dyad from the store.
-    let Some(read) = (unsafe { crate::identities::meta::extent_reader(r.identity) }) else {
-        return Ok((r, Vec::new()));
-    };
-    let extent = read(text)?;
-    r.matched = extent.len;
-    Ok((r, extent.scopes))
+    let cut = cut.filter(|_| left != Left::Member);
+    let found = scopes.resolve_after(trie, text, fresh, left, judged).and_then(|mut r| {
+        // SAFETY: a resolved identity is null or a dyad from the store.
+        let Some(read) = (unsafe { crate::identities::meta::extent_reader(r.identity) }) else {
+            return Ok((r, Vec::new()));
+        };
+        let extent = read(text)?;
+        r.matched = extent.len;
+        Ok((r, extent.scopes))
+    });
+    match cut {
+        Some(len) if !matches!(&found, Ok((r, _)) if r.matched == len) => {
+            if fresh {
+                Ok((Resolved::unnamed(len), Vec::new()))
+            } else {
+                Err(ResolveError::Unknown(text[..len].to_string()))
+            }
+        }
+        _ => found,
+    }
 }
 
 /// The lex step the driver and `lex «…»` share: a fresh spelling lexes to a node of type
 /// `unknown_name` holding it, built into `store`, the pattern's construction done at the
 /// lex. The cell comes with the `{…}` scopes it opened, as ranges of `text`. `None` at the
 /// end of the text; `text` must outlive the cell. `before` is the cells lexed left of it on
-/// its tape, nearest first; `judged` as [`token`] takes it.
+/// its tape, nearest first; `cut`, of the place the token starts at, and `judged` as [`token`]
+/// takes them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lex_token<'c>(
     scopes: &ScopeStack,
@@ -319,6 +338,7 @@ pub(crate) fn lex_token<'c>(
     text: &str,
     pos: usize,
     before: impl IntoIterator<Item = &'c Cell>,
+    cut: impl FnOnce(usize) -> Option<usize>,
     judged: bool,
 ) -> Result<Option<(Cell, Opened)>, ResolveError> {
     let bytes = text.as_bytes();
@@ -349,7 +369,7 @@ pub(crate) fn lex_token<'c>(
     } else {
         Left::Value
     };
-    let (r, opened) = token(scopes, trie, &text[start..], true, left, judged)?;
+    let (r, opened) = token(scopes, trie, &text[start..], cut(start), true, left, judged)?;
     let dyad = if r.fresh {
         crate::identities::fresh::node(store, types, &text[start..start + r.matched])
     } else {
@@ -420,13 +440,15 @@ pub fn lex_fragment(
     types: &Core,
     text: &str,
 ) -> Result<ParsingTape, ResolveError> {
-    lex_tape(scopes, trie, store, types, text, (0, &[]), true)
+    lex_tape(scopes, trie, store, types, text, (0, &[]), &Words::new(), true)
 }
 
 /// As [`lex_fragment`], for a body or a line lexed once and read only where it is built: a name
 /// still building its value lexes to its binding, which that read judges (›Every name of a scope
 /// is seen from anywhere in it; written order counts in four cases only‹ [[R372]]). It is lexed
-/// from `from`, after `before`, the cells that stand before there, nearest first.
+/// from `from`, after `before`, the cells that stand before there, nearest first, and cut as
+/// `words` says where its brackets were read.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn lex_held(
     scopes: &ScopeStack,
     trie: &RegexTrie,
@@ -434,10 +456,12 @@ pub(super) fn lex_held(
     types: &Core,
     text: &str,
     (from, before): (usize, &[Cell]),
+    words: &Words,
 ) -> Result<ParsingTape, ResolveError> {
-    lex_tape(scopes, trie, store, types, text, (from, before), false)
+    lex_tape(scopes, trie, store, types, text, (from, before), words, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lex_tape(
     scopes: &ScopeStack,
     trie: &RegexTrie,
@@ -445,12 +469,14 @@ fn lex_tape(
     types: &Core,
     text: &str,
     (mut pos, before): (usize, &[Cell]),
+    words: &Words,
     judged: bool,
 ) -> Result<ParsingTape, ResolveError> {
     let mut tape = ParsingTape::new();
     while let Some((cell, opened)) = {
         let left = tape.iter_back().chain(before);
-        lex_token(scopes, trie, store, types, text, pos, left, judged)?
+        let cut = |at| words.get(&at).copied();
+        lex_token(scopes, trie, store, types, text, pos, left, cut, judged)?
     } {
         tape.push(cell);
         pos = cell.end();
@@ -478,7 +504,7 @@ fn lex_scopes(
         let mut own: Vec<Cell> = Vec::new();
         let text_in = &text[..scope.end];
         while let Some((cell, deeper)) =
-            lex_token(scopes, trie, store, types, text_in, pos, own.iter().rev(), judged)?
+            lex_token(scopes, trie, store, types, text_in, pos, own.iter().rev(), |_| None, judged)?
         {
             into.push(cell);
             own.push(cell);
@@ -525,6 +551,7 @@ impl<'a> Parser<'a> {
             self.skip_whitespace();
             let source = self.cx.source;
             let start = self.cx.pos;
+            let cut = self.kept_len(start);
             // The scopes a quote opened are lexed by whoever builds them, from the source.
             let lexed = lex_token(
                 &self.cx.scopes,
@@ -534,6 +561,7 @@ impl<'a> Parser<'a> {
                 source,
                 start,
                 tape.iter_back(),
+                |_| cut,
                 true,
             );
             let Some((cell, _)) = lexed.map_err(|e| self.lex_error(start, e))? else {
@@ -878,24 +906,22 @@ impl<'a> Parser<'a> {
         Some((self.stands_for(cell.binding(self.types), cell.identity(self.types)), cell.len))
     }
 
-    /// [`token`] at `pos` in the source.
-    pub(super) fn token_at(&mut self, pos: usize, fresh: bool) -> Result<Resolved, ParseError> {
-        let source = self.cx.source;
-        let left = self.left_in_source(pos, Left::Value);
-        token(&self.cx.scopes, self.trie, &source[pos..], fresh, left, true)
-            .map(|(r, _)| r)
-            .map_err(|e| self.lex_error(pos, e))
+    /// [`token`] at `at` in the source, cut as the bracket around it was read.
+    pub(super) fn token_at(&mut self, at: usize, fresh: bool) -> Result<Resolved, ParseError> {
+        let left = self.left_in_source(at, Left::Value);
+        self.token_after(at, fresh, left).map_err(|e| self.lex_error(at, e))
     }
 
-    /// The token at `at` for a walk that builds nothing, cut as the brackets around it were read: a
-    /// word one of them declares itself, which nothing built knows yet, names nothing.
-    pub(super) fn word_at(&mut self, at: usize) -> Result<Resolved, ParseError> {
-        let kept = self.kept_len(at);
-        let named = self.token_at(at, true);
-        match kept {
-            Some(len) if !matches!(&named, Ok(r) if r.matched == len) => Ok(Resolved::unnamed(len)),
-            _ => named,
-        }
+    /// As [`Self::token_at`], after `left`.
+    fn token_after(
+        &mut self,
+        at: usize,
+        fresh: bool,
+        left: Left,
+    ) -> Result<Resolved, ResolveError> {
+        let cut = self.kept_len(at);
+        let text = &self.cx.source[at..];
+        token(&self.cx.scopes, self.trie, text, cut, fresh, left, true).map(|(r, _)| r)
     }
 
     /// The length of the token at `at` where a bracket around it was read, lexed again first where
@@ -905,15 +931,36 @@ impl<'a> Parser<'a> {
             return None;
         }
         let cut = self.cx.source.len();
-        if self.cx.pairs.moved.contains(&(cut, at)) {
-            let pos = self.cx.pos;
-            let stands = self.lex_again(cut, at);
-            self.cx.pos = pos;
-            if !stands {
-                self.cx.pairs.drop_all();
-            }
+        if !self.lex_moved(cut, at..at + 1) {
+            return None;
         }
         self.cx.pairs.starts.get(&(cut, at)).map(|start| start.len)
+    }
+
+    /// The words of `start..end` as the brackets there were read, each by its place from `start`.
+    pub(super) fn kept_words(&mut self, start: usize, end: usize) -> Words {
+        let cut = self.cx.source.len();
+        if !self.cx.pairs.read_changes() || !self.lex_moved(cut, start..end) {
+            return Words::new();
+        }
+        let kept = self.cx.pairs.starts.range((cut, start)..(cut, end));
+        kept.map(|(&(_, at), word)| (at - start, word.len)).collect()
+    }
+
+    /// Lexes each start of `range` a change may cut otherwise again: `false` where a bracket's
+    /// token is no longer what it was, and everything kept is dropped.
+    fn lex_moved(&mut self, cut: usize, range: Range<usize>) -> bool {
+        let pos = self.cx.pos;
+        let moved = |p: &Pairs| p.moved.range((cut, range.start)..(cut, range.end)).next().copied();
+        while let Some((_, at)) = moved(&self.cx.pairs) {
+            if !self.lex_again(cut, at) {
+                // A token that failed to lex may have moved the position to report it at.
+                self.cx.pos = pos;
+                self.cx.pairs.drop_all();
+                return false;
+            }
+        }
+        true
     }
 
     /// What stands left of the token at `pos`, for a lookup in the source with no cells to ask:
@@ -967,13 +1014,11 @@ impl<'a> Parser<'a> {
             return self.feed_peek();
         }
         self.skip_whitespace();
-        let source = self.cx.source;
-        if self.cx.pos >= source.len() {
+        let at = self.cx.pos;
+        if at >= self.cx.source.len() {
             return None;
         }
-        let left = self.left_in_source(self.cx.pos, Left::Value);
-        let (r, _) =
-            token(&self.cx.scopes, self.trie, &source[self.cx.pos..], false, left, true).ok()?;
+        let r = self.token_after(at, false, self.left_in_source(at, Left::Value)).ok()?;
         Some((self.stands_for(r.binding, r.identity), r.matched))
     }
 
@@ -993,15 +1038,11 @@ impl<'a> Parser<'a> {
             return Some((!cell.is_fresh(self.types)).then_some(id));
         }
         self.skip_whitespace();
-        let source = self.cx.source;
-        let rest = source.get(self.cx.pos..).filter(|rest| !rest.is_empty())?;
-        let resolved = token(&self.cx.scopes, self.trie, rest, true, Left::Nothing, true);
-        Some(
-            resolved
-                .ok()
-                .filter(|(r, _)| !r.fresh)
-                .map(|(r, _)| self.stands_for(r.binding, r.identity)),
-        )
+        if self.cx.pos >= self.cx.source.len() {
+            return None;
+        }
+        let resolved = self.token_after(self.cx.pos, true, Left::Nothing);
+        Some(resolved.ok().filter(|r| !r.fresh).map(|r| self.stands_for(r.binding, r.identity)))
     }
 
     pub(super) fn consume_token(&mut self, id: DyadPtr) -> bool {
@@ -1090,7 +1131,7 @@ impl<'a> Parser<'a> {
         } else {
             self.left_in_source(start, Left::Value)
         };
-        let (r, _) = token(&self.cx.scopes, self.trie, rest, true, left, true).ok()?;
+        let r = self.token_after(start, true, left).ok()?;
         self.cx.pos = start + r.matched;
         Some((start, r.matched, r.fresh))
     }
@@ -1195,7 +1236,10 @@ impl<'a> Parser<'a> {
 
     /// The token at `at` as a walk keeps it, and as it resolved.
     fn start_at(&mut self, at: usize) -> Result<(Start, Resolved), ParseError> {
-        let r = self.token_at(at, true)?;
+        let left = self.left_in_source(at, Left::Value);
+        let text = &self.cx.source[at..];
+        let (r, _) = token(&self.cx.scopes, self.trie, text, None, true, left, true)
+            .map_err(|e| self.lex_error(at, e))?;
         #[cfg(test)]
         PAIRING_STEPS.with(|n| n.set(n.get() + 1));
         let id = r.identity;
@@ -1211,16 +1255,7 @@ impl<'a> Parser<'a> {
         }
         let cut = self.cx.source.len();
         let pair = *self.cx.pairs.kept.get(&(cut, from, opener))?;
-        let pos = self.cx.pos;
-        while let Some(&(_, at)) = self.cx.pairs.moved.range((cut, from)..(cut, pair.end)).next() {
-            if !self.lex_again(cut, at) {
-                // A token that failed to lex may have moved the position to report it at.
-                self.cx.pos = pos;
-                self.cx.pairs.drop_all();
-                return None;
-            }
-        }
-        Some(pair)
+        self.lex_moved(cut, from..pair.end).then_some(pair)
     }
 
     /// Lexes the start `at` again, and the text after it until a start lexed before: `false` when

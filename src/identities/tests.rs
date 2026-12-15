@@ -8386,11 +8386,12 @@ fn an_extern_function_carries_the_effect_of_its_rust_code() {
 /// ›Every name of a scope is seen from anywhere in it; written order counts in four cases only‹
 /// [[R372]], case 3: a spelling that holds a closer cuts the bracket that declares it from its
 /// own line on, and every bracket in that one, whether the bracket is built where it stands, held
-/// for a call, or the untaken arm of an `if`.
+/// for a call or for the run, or the untaken arm of an `if`.
 #[test]
 fn a_bracket_ends_by_the_spellings_it_declares() {
     let word = "lex «:)» := i32 7";
     let ranked = "lex «q)» := type (lex_rank = -0.5)";
+    let waits = "t := mut type i32, t = i32, w := t 1";
     let rows = [
         (format!("f := fn () -> i32 ( {word}, :) ), f()"), 7),
         (format!("f := fn () -> i32 ( {word}, :) ), f.compile(), f()"), 7),
@@ -8415,6 +8416,31 @@ fn a_bracket_ends_by_the_spellings_it_declares() {
         (format!("y := ( q := i32 3, {ranked}, x := (q), x ), y"), 3),
         (format!("y := ( q := i32 3, z := ( {ranked}, x := (q), x ), z ), y"), 3),
         (format!("y := ( {ranked}, z := ( q := i32 3, x := (q), x ), z ), y"), 3),
+        (format!("f := fn () -> i32 ( {waits}, c := ( w + ( {word}, :) ) ), c ), f()"), 8),
+        (
+            format!(
+                "f := fn () -> i32 ( {waits}, c := i32 ( if w == 2 ( {word}, :) ) else ( \
+                 regex «:[)]» := i32 8, :) ) ), c ), f()"
+            ),
+            8,
+        ),
+        (
+            format!(
+                "f := fn (t := type) -> i32 ( u := type ( a := mut t, m := pub static fn () -> \
+                 i32 ( {word}, :) ) ), u.m() ), f(i32)"
+            ),
+            7,
+        ),
+        (
+            format!(
+                "m := type ( lhs := pub i32, output_type := static pub type i32, run := static \
+                 pub fn () -> output_type ( {word}, lhs + :) ) ), q := type ( parse_rank := \
+                 static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape[0].type = m, tape[0].lhs = tape[1], tape.is_constructed[0] = true, \
+                 tape.remove(1) ) ), x := i32 1, q x"
+            ),
+            8,
+        ),
     ];
     for (src, value) in rows {
         assert_eq!(run_in_pass(&src), value, "{src}");
@@ -8427,10 +8453,16 @@ fn a_bracket_ends_by_the_spellings_it_declares() {
 #[test]
 fn a_bracket_that_declares_a_closer_in_a_word_is_read_once() {
     type Program = fn(usize) -> String;
-    // Each nest with the steps one level of it adds: the tokens of its text, and those of its
-    // declaration's own line again where the build takes them.
-    let nests: [(&str, usize, Program); 4] = [
-        ("plain", 12, |n| {
+    // Each nest with the steps one level of it adds: the tokens of its text, those of its
+    // declaration's own line again where the build takes them, and its word once declared.
+    let nests: [(&str, usize, Program); 5] = [
+        ("plain, one word", 13, |n| {
+            let s = (1..=n)
+                .rev()
+                .fold("i32 7".to_owned(), |s, _| format!("( lex «:)» := i32 7, y := {s}, :) )"));
+            format!("x := {s}, x")
+        }),
+        ("plain", 13, |n| {
             let s = (1..=n).rev().fold("i32 7".to_owned(), |s, k| {
                 format!("( lex «:{k})» := i32 7, y := {s}, :{k}) )")
             });
@@ -8442,7 +8474,7 @@ fn a_bracket_that_declares_a_closer_in_a_word_is_read_once() {
             });
             format!("g0 := fn () -> i32 ( {s} ), g0()")
         }),
-        ("fn, a word each", 23, |n| {
+        ("fn, a word each", 24, |n| {
             let s = (1..=n).rev().fold("7".to_owned(), |s, k| {
                 format!("lex «:{k})» := i32 7, g{k} := fn () -> i32 ( {s} ), y := g{k}(), :{k})")
             });

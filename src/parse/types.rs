@@ -2553,8 +2553,10 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
+        let words = self.kept_words(from, start + len + 1);
+        let left = (0, &[][..]);
         let mut fragment =
-            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
+            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, left, &words)
                 .map_err(ParseError::Resolve)?;
         fragment.origin = Some(self.origin_at(from));
         // What its construction reads and does is known only once it is built where it runs.
@@ -2751,8 +2753,10 @@ impl<'a> Parser<'a> {
         // SAFETY: `text` is the string node just built; its bytes live for the store.
         let held = unsafe { crate::identities::string::text(text) };
         let held = std::str::from_utf8(held).expect("copied from the source text");
+        let words = self.kept_words(start - 1, start + len + 1);
+        let left = (0, &[][..]);
         let mut fragment =
-            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (0, &[]))
+            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, left, &words)
                 .map_err(ParseError::Resolve)?;
         fragment.origin = Some(self.origin_at(start - 1));
         let cells = self.rt.store.keep_tape(fragment);

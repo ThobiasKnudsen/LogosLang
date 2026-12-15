@@ -256,7 +256,7 @@ impl<'a> Parser<'a> {
             if at >= self.cx.source.len() {
                 return Ok(None);
             }
-            let r = self.word_at(at)?;
+            let r = self.token_at(at, true)?;
             let id = self.stands_for(r.binding, r.identity);
             if id == types.sep_ || self.is_closer(id) || id == types.else_ {
                 return Ok(None);
@@ -335,7 +335,7 @@ impl<'a> Parser<'a> {
             if at >= closer.unwrap_or(self.cx.source.len()) {
                 return Ok(());
             }
-            let r = self.word_at(at)?;
+            let r = self.token_at(at, true)?;
             let id = self.stands_for(r.binding, r.identity);
             let boundary =
                 id == types.sep_ || self.is_closer(id) || (bare_branch && id == types.else_);
@@ -871,7 +871,7 @@ impl<'a> Parser<'a> {
             if at >= self.cx.source.len() {
                 break Ok((at, hole));
             }
-            let r = match self.word_at(at) {
+            let r = match self.token_at(at, true) {
                 Ok(r) => r,
                 Err(e) => break Err(e),
             };
@@ -907,7 +907,7 @@ impl<'a> Parser<'a> {
             if at >= end {
                 return Ok(());
             }
-            let r = self.word_at(at)?;
+            let r = self.token_at(at, true)?;
             let id = r.identity;
             self.cx.pos = at + r.matched;
             if id == types.sep_ {
@@ -975,8 +975,10 @@ impl<'a> Parser<'a> {
         let from = cells.iter().find(|c| !c.constructed).map_or(cut - start, |c| c.start);
         let from = from.min(cut - start);
         let built: Vec<Cell> = cells.iter().rev().filter(|c| c.start < from).copied().collect();
+        let words = self.kept_words(start, end);
+        let left = (from, &*built);
         let mut fragment =
-            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, (from, &built))
+            lex::lex_held(&self.cx.scopes, self.trie, self.rt.store, types, held, left, &words)
                 .map_err(|e| self.lex_error(start, e))?;
         fragment.origin = Some(self.origin_at(start));
         let held_cells = fragment.held_cells();
