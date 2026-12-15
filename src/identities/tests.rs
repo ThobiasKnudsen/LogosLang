@@ -8211,6 +8211,38 @@ fn an_extern_member_is_handed_its_value_s_word_through_every_door() {
     }
 }
 
+/// A function with a Rust body uses no field, so a value of another type calls it, and is not
+/// handed to it (›A bare call of a `static` function works on the value the calling body is about‹
+/// [[R238]]).
+#[test]
+fn an_extern_member_called_through_a_value_of_another_type_is_handed_no_value() {
+    let defs = "holder := pub type (\n    \
+                n := pub i64,\n    \
+                f := static pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) -> i64,\n    \
+                given := static pub extern «logos_test_given» fn () -> i64\n\
+                ),\n\
+                kept := pub { given := pub extern «logos_test_given» fn () -> i64 },\n\
+                other := pub type (\n    \
+                y := pub i64,\n    \
+                f := static pub holder.f,\n    \
+                given := static pub holder.given,\n    \
+                entry := static pub kept.given\n\
+                )";
+    for (body, value) in [
+        ("v := holder(1), v.given()", 1),
+        ("holder.given()", 0),
+        ("w := other(1), w.given()", 0),
+        ("w := other(1), w.f(7, 8, 9)", 789),
+        ("m := { y := pub i64 5, f := pub holder.f }, m.f(7, 8, 9)", 789),
+        ("m := { y := pub i64 5, given := pub holder.given }, m.given()", 0),
+        ("kept.given()", 1),
+        ("w := other(1), w.entry()", 0),
+        ("m := { y := pub i64 5, given := pub kept.given }, m.given()", 0),
+    ] {
+        assert_eq!(over_start_file(defs, body), vec![Ok(value); 3], "{body}");
+    }
+}
+
 /// An error and a panic of the Rust function reach its caller as errors, whichever tier calls
 /// (›Logos calls native code as black-box C-ABI calls; it does not host other languages‹
 /// [[R138]]).
