@@ -1360,12 +1360,13 @@ fn run_cell_node(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 
 /// A cell or line no check narrowed, written by `=` into a place of `ty` or passed to a
 /// parameter of `ty`, is decided by that type when the write runs: a line that already is a
-/// value of `ty` is taken as it is, `type` takes a type, a number type or `bool` the literal or
-/// constant the line holds, and a type a Logos `parse` builds builds a bracket by that parse.
-/// `None` for any other value, and for a place no whole value moves into or one that holds a
-/// node, which [`super::land`] decides. ›A tape read checked against a number type reads as that
-/// number‹ [[R229]], ›What `=` does is decided by the type of the place on its left‹ [[R192]],
-/// ›An array expression is a node of `array`, and its run makes the value‹ [[R224]].
+/// value of `ty` is taken as it is, `type` takes a type, a number type, `bool`, text or a
+/// function type the literal or constant the line holds, and a type a Logos `parse` builds
+/// builds a bracket by that parse.
+/// `None` for any other value, and for a place no whole value moves into or a `dyad` one, which
+/// [`super::land`] decides. ›A tape read checked against a number type reads as that number‹
+/// [[R229]], ›What `=` does is decided by the type of the place on its left‹ [[R192]], ›An array
+/// expression is a node of `array`, and its run makes the value‹ [[R224]].
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store; `ty` null or a type node.
@@ -1382,12 +1383,10 @@ pub(crate) unsafe fn build_cell_into(
     }
     let ty = super::type_identity_of(types, ty)?;
     carry_of(types, ty)?;
-    if let Read::Container(t) = place_layout(types, ty)?.0 {
-        // A `dyad` place holds the line itself (›Holding is decided at the binding site,
-        // parameters included‹ [[R61]]).
-        if t != types.type_ && !meta::is_node_valued(t) {
-            return None;
-        }
+    // A `dyad` place holds the line itself (›Holding is decided at the binding site, parameters
+    // included‹ [[R61]]).
+    if place_layout(types, ty)?.0 == Read::Container(types.dyad_) {
+        return None;
     }
     let (recv, k, i) = read_parts(types, read);
     Some(node(store, types.tape.cell_into, types.tape.cell_into_leaf, &[recv, k, i, ty], ty))
@@ -1400,10 +1399,11 @@ fn run_cell_into(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let ops = dyad::value(node) as *const DyadPtr;
         let mut line = value_target(rt, ops)?;
         let ty = *ops.add(3);
-        if !super::meta::is_node_valued(ty) {
+        if !meta::is_node_valued(ty) {
             if let Some((from, carry)) = made_value(rt.types(), line, ty) {
                 let v = super::assign::take(rt, carry, line)?;
-                if from == ty {
+                // A value that is its node stays that node under any type it lies inside.
+                if from == ty || meta::value_is_node(ty) {
                     return Ok(v);
                 }
                 return super::convert::converted(rt.types(), from, ty, v);
