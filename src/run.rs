@@ -1228,31 +1228,39 @@ impl<'a> Runtime<'a> {
         node: DyadPtr,
         dest: Option<*mut u8>,
     ) -> Result<i64, RunError> {
-        let f = self.function_in(f)?;
+        let (f, hidden) = self.function_in(f)?;
         let (mut values, mut filled) = (Vec::new(), 0);
         let result = self
-            .eval_args(f, node, dest, &mut values, &mut filled)
+            .eval_args(f, hidden, node, dest, &mut values, &mut filled)
             .and_then(|()| self.apply_values(f, &values));
         // A fault in a later argument or in the callee ends what the call holds as its end would.
-        let ended =
-            crate::identities::drop_model::end_held_args(self, f, node, &mut values, filled);
+        let ended = crate::identities::drop_model::end_held_args(
+            self,
+            f,
+            hidden,
+            node,
+            &mut values,
+            filled,
+        );
         let value = result?;
         ended.map(|()| value)
     }
 
-    /// The function a call through `f` runs: `f` itself, or the one the place `f` holds now
+    /// The function a call through `f` runs, `f` itself or the one the place `f` holds now
     /// (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the value‹
-    /// [[R199]]).
+    /// [[R199]]), and how many of its parameters the call does not write: the value a function
+    /// held in a place works on, which the call hands no value, as the signature has no field
+    /// for it.
     ///
     /// # Safety
     /// `f` must be a `fn` node or a place of a signature, from the store.
-    unsafe fn function_in(&mut self, f: DyadPtr) -> Result<DyadPtr, RunError> {
+    unsafe fn function_in(&mut self, f: DyadPtr) -> Result<(DyadPtr, usize), RunError> {
         if crate::identities::meta::is_function(f) {
-            return Ok(f);
+            return Ok((f, 0));
         }
         match self.read_container(f)? as usize as DyadPtr {
             held if held.is_null() => Err(RunError::NullPointer),
-            held => Ok(held),
+            held => Ok((held, usize::from(crate::parse::takes_value(held)))),
         }
     }
 
@@ -1451,8 +1459,9 @@ impl<'a> Runtime<'a> {
     }
 
     /// Evaluate a call's arguments in the caller's frame into its argument block `values`: a
-    /// record copied at its width, anything else in its container. `filled` counts the
-    /// arguments in it, so a failing one leaves the count of those before it.
+    /// record copied at its width, anything else in its container, the first `hidden`
+    /// parameters left the no-value word. `filled` counts the arguments in it, so a failing one
+    /// leaves the count of those before it.
     ///
     /// # Safety
     /// `fn_node` must be a valid function node and `call_node` a valid
@@ -1460,6 +1469,7 @@ impl<'a> Runtime<'a> {
     unsafe fn eval_args(
         &mut self,
         fn_node: DyadPtr,
+        hidden: usize,
         call_node: DyadPtr,
         dest: Option<*mut u8>,
         values: &mut Vec<i64>,
@@ -1467,14 +1477,14 @@ impl<'a> Runtime<'a> {
     ) -> Result<(), RunError> {
         let args = crate::parse::null_terminated(dyad::value(call_node) as *const DyadPtr);
         let types = self.types;
-        if args.len() != by_copy::slots(types, fn_node).count() {
+        if hidden + args.len() != by_copy::slots(types, fn_node).count() {
             return Err(RunError::ArityMismatch);
         }
         *values = vec![0i64; by_copy::words(types, fn_node)];
         if by_copy::result_width(types, fn_node).is_some() {
             values[0] = dest.ok_or(RunError::NoWholeRead)? as i64;
         }
-        for (i, slot) in by_copy::slots(types, fn_node).enumerate() {
+        for (i, slot) in by_copy::slots(types, fn_node).skip(hidden).enumerate() {
             let arg = args[i];
             match slot.width {
                 Some(width) => {

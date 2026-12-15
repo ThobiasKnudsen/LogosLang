@@ -740,6 +740,21 @@ const MINT_OP: usize = 1;
 const MINT_KEY: usize = 2;
 const SIGNATURE_INPUT: usize = 3;
 
+/// How many words follow `id`'s roles, those its nodes share: none where `id` is no mint, three
+/// for a mint, and for a signature, whose values are called, its input after those three.
+///
+/// # Safety
+/// `id` must carry a `TUPLE_TAG`, `LIST_TAG` or `TOKEN_TAG` record.
+unsafe fn mint_words(id: DyadPtr) -> usize {
+    if mint_of(id).is_null() {
+        0
+    } else if values_are_called(id) {
+        SIGNATURE_INPUT + 1
+    } else {
+        MINT_KEY + 1
+    }
+}
+
 /// Where the mint's `k`th shared word lies, after its payload.
 ///
 /// # Safety
@@ -928,8 +943,7 @@ pub(crate) unsafe fn record_words(id: DyadPtr) -> (usize, Vec<usize>) {
     let words = |from: usize, to: usize| (from..to).step_by(WORD);
     let (len, payload): (usize, Vec<usize>) = match kind_in(dyad::head(id)) {
         TUPLE_TAG | LIST_TAG | TOKEN_TAG => {
-            let shared = if mint_of(id).is_null() { 0 } else { 3 };
-            let end = ROLES_OFF + (arity_of(id) + shared) * WORD;
+            let end = ROLES_OFF + (arity_of(id) + mint_words(id)) * WORD;
             (end, words(ROLES_OFF, end).collect())
         }
         ADDR_TAG => (PAYLOAD_OFF + WORD, vec![PAYLOAD_OFF]),
