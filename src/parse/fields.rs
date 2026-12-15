@@ -52,7 +52,7 @@ struct Member {
     stamps: bool,
 }
 
-/// What a `static` function called after a member read works on.
+/// The value a member read reached first, which a function written in its type's body works on.
 #[derive(Clone, Copy)]
 enum Receiver {
     /// The node the read reached, handed on as it stands.
@@ -61,8 +61,6 @@ enum Receiver {
     /// or given by an expression, by the address of its bytes, any other value by a `dyad` view,
     /// as a `dyad ?` parameter takes a node.
     Value(DyadPtr),
-    /// No value: the call is through the type itself.
-    Nothing,
 }
 
 /// A side of `==` that stands for a node.
@@ -295,8 +293,9 @@ impl<'a> Parser<'a> {
     /// A bare call of a `static` function that works on a value takes the value the calling body
     /// is about (›A bare call of a `static` function works on the value the calling body is
     /// about‹ [[R238]]): a `run`'s node, a `free`'s or `static` function's own, the
-    /// scope a `{ … }` builds ([`Parser::open_scope_receiver`]); anywhere else, a parse included,
-    /// the call has none ([`Parser::on_no_value`]). `cell` is the call's callee as written.
+    /// scope a `{ … }` builds ([`Parser::open_scope_receiver`]); anywhere else, a parse and the
+    /// body of another type than the function's included, the call has none
+    /// ([`Parser::on_no_value`]). `cell` is the call's callee as written.
     ///
     /// # Safety
     /// `callee` must be a reduced dyad from the store.
@@ -321,16 +320,16 @@ impl<'a> Parser<'a> {
             with.extend(args);
             return Ok(with);
         }
-        let bits = fn_receiver(f);
+        let (bits, body) = (fn_receiver(f), crate::identities::receiver_body(f));
         let receiver = match self.about_value_mut() {
-            Some(def) if !def.in_parse => {
+            Some(def) => (!def.in_parse && def.scope == body).then(|| {
                 def.note_receiver_use(bits);
-                Some(def.this_param)
-            }
-            Some(_) => None,
+                def.this_param
+            }),
             None => {
-                let here =
-                    self.cx.run_fields.as_ref().is_some_and(|r| self.reach_frame(r.2).is_ok());
+                let here = self.cx.run_fields.as_ref().is_some_and(|(ty, _, spec)| {
+                    self.reach_frame(*spec).is_ok() && crate::identities::meta::body_of(*ty) == body
+                });
                 self.cx.run_fields.as_ref().filter(|_| here).map(|(ty, places, _)| {
                     crate::identities::this::build_pack(self.rt.store, self.types, *ty, places)
                 })
@@ -355,22 +354,18 @@ impl<'a> Parser<'a> {
     /// has no value to hand on.
     ///
     /// # Safety
-    /// `f` must be a function node from the store.
+    /// `f` must be a function node from the store that takes a value.
     unsafe fn open_scope_receiver(
         &mut self,
         f: DyadPtr,
         cell: &Cell,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        let binding = cell.binding(self.types);
-        if binding.is_null() {
-            return Ok(None);
-        }
-        let scope = Binding::read(binding).scope;
-        let Some(kept) = self.open_kept(scope) else {
+        let body = crate::identities::receiver_body(f);
+        let Some(kept) = self.open_kept(body) else {
             return Ok(None);
         };
         let (depth, in_program_frame) = (kept.depth, kept.in_program_frame);
-        if self.about_value().is_some_and(|d| d.block.0 == scope) {
+        if self.about_value().is_some_and(|d| d.scope == body) {
             return Ok(None);
         }
         if fn_receiver(f) != 0 {
@@ -385,8 +380,9 @@ impl<'a> Parser<'a> {
     }
 
     /// What a call of the `static` function `f` works on where it has no value: through the type,
-    /// `t.k()`, by another name, `f := t.k, f()`, or bare from a parse (›A bare call of a
-    /// `static` function works on the value the calling body is about‹ [[R238]]).
+    /// `t.k()`, by another name, `f := t.k, f()`, through a value of another type that holds it,
+    /// or bare from a parse or from the body of another type (›A bare call of a `static` function
+    /// works on the value the calling body is about‹ [[R238]]).
     /// Only a function that uses no field of its value is called so. `name` is the function as
     /// the call spells it, `member` whether that is the name of the member holding it.
     ///
@@ -417,11 +413,13 @@ impl<'a> Parser<'a> {
         self.cx.definitions.iter().any(|d| d.scope == scope)
     }
 
-    /// `x.m(…)`, the call after a member read: what `m` holds, applied to the arguments. A
-    /// `static` function that works on a value takes the one the read reached first, meeting the
-    /// gates a write through `left` meets, or with none passes [`Parser::on_no_value`]; any other
-    /// function takes the arguments alone. `None` when `m` holds no function. A call for a type
-    /// runs where it is built, so what stands on `tape` before the read runs first.
+    /// `x.m(…)`, the call after a member read: what `m` holds, applied to the arguments.
+    /// `receiver` is the value the read reached, after the scope of its type's body; `None` where
+    /// the call is through a type. A function that works on a value takes that one first where it
+    /// is written in that body, meeting the gates a write through `left` meets, and otherwise
+    /// passes [`Parser::on_no_value`]; any other function takes the arguments alone. `None` when
+    /// `m` holds no function. A call for a type runs where it is built, so what stands on `tape`
+    /// before the read runs first.
     ///
     /// # Safety
     /// `member` and the arguments must be reduced dyads from the store.
@@ -431,7 +429,7 @@ impl<'a> Parser<'a> {
         member: DyadPtr,
         name: &str,
         left: &Cell,
-        receiver: Receiver,
+        receiver: Option<(DyadPtr, Receiver)>,
         args: Vec<DyadPtr>,
     ) -> Result<Option<DyadPtr>, ParseError> {
         let types = self.types;
@@ -444,13 +442,14 @@ impl<'a> Parser<'a> {
         }
         let mut with = Vec::with_capacity(args.len() + 1);
         if self.takes_this(f) {
-            with.push(match receiver {
-                Receiver::Nothing => self.on_no_value(f, name, true)?,
-                Receiver::Node(node) => {
+            let own = crate::identities::receiver_body(f);
+            with.push(match receiver.filter(|&(body, _)| body == own) {
+                None => self.on_no_value(f, name, true)?,
+                Some((_, Receiver::Node(node))) => {
                     self.check_receiver_write(left, member)?;
                     node
                 }
-                Receiver::Value(value) => {
+                Some((_, Receiver::Value(value))) => {
                     self.check_receiver_write(left, member)?;
                     let output = crate::identities::read::output_type(types, value);
                     let writes = fn_receiver(f) & RECEIVER_WRITES != 0;
@@ -476,6 +475,19 @@ impl<'a> Parser<'a> {
         // The call's result is no member: the path was the member's own.
         self.cx.member_path.clear();
         self.build_fn_call(f, &with).map(Some)
+    }
+
+    /// Whether the member `name` of the type `t` is a function that works on a value of `t`, which
+    /// a call through one hands it; not its `free`, whose call ends the value.
+    ///
+    /// # Safety
+    /// `t` must be a type identity node from the store.
+    pub(super) unsafe fn works_on(&self, t: DyadPtr, name: &str) -> bool {
+        let Ok(Some((identity, _))) = self.static_member_of(t, name) else { return false };
+        let f = self.types.through(identity);
+        name != SlotKind::Free.spelling()
+            && self.takes_this(f)
+            && crate::identities::receiver_body(f) == crate::identities::meta::body_of(t)
     }
 
     /// The slot of the node being built that the field `f` names: `f`
@@ -992,6 +1004,7 @@ impl<'a> Parser<'a> {
         if let Some(args) = call {
             let receiver =
                 if this::is_plain(t) { Receiver::Value(lhs) } else { Receiver::Node(lhs) };
+            let receiver = Some((meta::body_of(t), receiver));
             if let Some(call) = self.call_member(tape, member, name, &left, receiver, args)? {
                 return Ok(Some((call, 1)));
             }
@@ -1223,10 +1236,10 @@ impl<'a> Parser<'a> {
                     let read = this::build_named(self.rt.store, types, lhs, name, scope, declared);
                     return Ok((read.map_err(ParseError::Run)?, 0));
                 }
-                let node = self.cx.definitions.last().expect("a parse body is open").this_param;
+                let def = self.cx.definitions.last().expect("a parse body is open");
+                let receiver = Some((def.scope, Receiver::Node(def.this_param)));
                 let member = self.this_field(name, nstart)?;
                 if let Some(args) = call {
-                    let receiver = Receiver::Node(node);
                     let called = self.call_member(tape, member, name, &left, receiver, args)?;
                     if let Some(call) = called {
                         return Ok((call, 1));
@@ -1363,8 +1376,7 @@ impl<'a> Parser<'a> {
                             return Ok((mint, 1));
                         }
                         if let Some(member) = self.static_member_read(t, name)? {
-                            let none = Receiver::Nothing;
-                            let called = self.call_member(tape, member, name, &left, none, args)?;
+                            let called = self.call_member(tape, member, name, &left, None, args)?;
                             if let Some(call) = called {
                                 return Ok((call, 1));
                             }
@@ -1782,6 +1794,8 @@ impl<'a> Parser<'a> {
             super::declare::Next::Write
         } else if dotted {
             super::declare::Next::Dot { checked_after: true }
+        } else if bracket.is_some() {
+            super::declare::Next::Call
         } else {
             super::declare::Next::Read
         };
@@ -3149,7 +3163,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         };
         if let Some(args) = call {
-            let receiver = Receiver::Value(lhs);
+            let receiver = Some((crate::identities::meta::body_of(logos), Receiver::Value(lhs)));
             if let Some(call) = self.call_member(tape, member, name, left, receiver, args)? {
                 return Ok(Some((call, 1)));
             }

@@ -71,6 +71,10 @@ pub struct Binding {
     /// On the spelling-less place an `x.:f` read lays over `x`'s record, `x`'s binding; null on
     /// every other binding.
     pub over: DyadPtr,
+    /// On the unnamed value a type's function works on, a `static` function's, a `{ … }` entry's
+    /// and a `free`'s first parameter, which a call hands where it stands: the scope of the body
+    /// the function is written in, whose values it works on; null on every other binding.
+    pub receiver: DyadPtr,
     /// Declared outside any function in a body the pass does not run in parse order, a loop
     /// or a branch: at parse the name holds no value yet.
     pub unmade: bool,
@@ -89,9 +93,6 @@ pub struct Binding {
     /// The binding site made the name the owner of the node it holds (›Holding is decided at
     /// the binding site, parameters included‹ [[R61]]).
     pub holds: bool,
-    /// The unnamed value a type's function works on: a `static` function's, a `{ … }` entry's
-    /// and a `free`'s first parameter, which a call hands where it stands.
-    pub receiver: bool,
     /// What its `:=` bound the name to without running it, kept where the line lands.
     pub bound: Bound,
 }
@@ -134,13 +135,13 @@ impl Binding {
             paths: std::ptr::null_mut(),
             origin: std::ptr::null_mut(),
             over: std::ptr::null_mut(),
+            receiver: std::ptr::null_mut(),
             unmade: false,
             pattern: false,
             unread: false,
             typed_at_run: false,
             building: false,
             holds: false,
-            receiver: false,
             bound: Bound::Nothing,
         }
     }
@@ -401,9 +402,9 @@ impl Binding {
     }
 
     /// # Safety
-    /// As `Binding::read`.
-    pub unsafe fn set_receiver(dyad: DyadPtr) {
-        (*Self::shared(dyad)).receiver = true;
+    /// As `Binding::read`; `body` a scope node from the store.
+    pub unsafe fn set_receiver(dyad: DyadPtr, body: DyadPtr) {
+        (*Self::shared(dyad)).receiver = body;
     }
 
     /// # Safety

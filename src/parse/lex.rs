@@ -696,7 +696,7 @@ impl<'a> Parser<'a> {
             // through its fields.
             // SAFETY: a dyad with a frame is a binding or a field read.
             && unsafe {
-                crate::dyad::ty(id) != self.types.binding_ || !Binding::read(id).receiver
+                crate::dyad::ty(id) != self.types.binding_ || Binding::read(id).receiver.is_null()
             }
     }
 

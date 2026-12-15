@@ -16,6 +16,8 @@ pub(super) enum Next {
     Write,
     /// `.` and another member; `checked_after` where that step checks the path again.
     Dot { checked_after: bool },
+    /// `(`: the member is called.
+    Call,
     /// Anything else: the place is read.
     Read,
 }
@@ -800,6 +802,7 @@ impl<'a> Parser<'a> {
         let next = match self.next_identity() {
             Some(id) if id == self.types.assign => Next::Write,
             Some(id) if id == self.types.dot_ => Next::Dot { checked_after: false },
+            Some(id) if id == self.types.open_ => Next::Call,
             _ => Next::Read,
         };
         // SAFETY: `binding` is a binding dyad from the store, which `.` reads as its own place.
@@ -1030,7 +1033,8 @@ impl<'a> Parser<'a> {
     /// name `chain`, `left_path` the bindings it was reached by, the name first: the name and the
     /// field's binding it reaches when `v` is a name, nulls otherwise. A read of a field still
     /// unwritten is refused at the path's last step, a write let through: no step of a write path
-    /// is a read (›A value of several fields is filled one field at a time‹ [[R105]]). Where a
+    /// is a read, and the call `v.k()` of a function that works on `v` uses `v` whole, as an
+    /// argument does (›A value of several fields is filled one field at a time‹ [[R105]]). Where a
     /// path under `v` ended, `v.f` is refused if `f`'s did, and so is `v.f` read whole, with no
     /// `.` after it, if a path under it did; a member that is no field, which takes `v` whole, is
     /// refused too.
@@ -1101,13 +1105,21 @@ impl<'a> Parser<'a> {
         };
         fields.extend(field.as_ref().map(|f| f.binding));
         let reads = match (&field, next) {
-            (None, _) | (Some(_), Next::Read) => true,
+            (None, _) if fields.is_empty() => {
+                next == Next::Call && name.is_some_and(|name| self.works_on(t, name))
+            }
+            (None, _) | (Some(_), Next::Read | Next::Call) => true,
             (Some(_), Next::Write) => false,
             (Some(_), Next::Dot { checked_after }) => !checked_after,
         };
-        if reads && !from.is_null() && !fields.is_empty() {
+        if reads && !from.is_null() {
             if let Some(path) = self.unwritten_along(from, &fields) {
-                return Err(ParseError::Unwritten(Box::new(path)));
+                let result = fields.is_empty() && self.is_result_place(from);
+                return Err(if result {
+                    ParseError::ResultUnwritten
+                } else {
+                    ParseError::Unwritten(Box::new(path))
+                });
             }
         }
         match field.filter(|_| !root.is_null()) {
@@ -1118,11 +1130,15 @@ impl<'a> Parser<'a> {
 
     /// The first place along the path from the name `from` through the field bindings `fields`
     /// that sibling writes have not filled, spelled `v.a.b`: one still unwritten under the place
-    /// above it, or the last, written only in part; `None` where the path reaches written bytes.
+    /// above it, or the last, `from` itself where `fields` is empty, written only in part; `None`
+    /// where the path reaches written bytes.
     ///
     /// # Safety
     /// `from` must be a binding dyad from the store, `fields` field bindings along its value.
     unsafe fn unwritten_along(&self, from: DyadPtr, fields: &[DyadPtr]) -> Option<String> {
+        if Binding::read(from).unwritten.is_null() {
+            return None;
+        }
         let mut place = from;
         let mut spelled = Binding::spelling(from);
         for &field in fields {

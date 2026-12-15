@@ -11586,6 +11586,137 @@ fn a_call_through_a_place_or_a_parameter_hands_its_function_no_value() {
     }
 }
 
+/// Each body is refused with an error that holds `says`, as written and inside a function that is
+/// compiled before its call.
+fn assert_refused_on_both_tiers(defs: &str, says: &str, bodies: &[&str]) {
+    for body in bodies {
+        let held = format!("f := fn () -> void ( {body} ), f.compile(), f()");
+        for src in [format!("{defs}, {body}"), format!("{defs}, {held}")] {
+            assert_refused(&[(&src, says)]);
+        }
+    }
+}
+
+/// ›A bare call of a `static` function works on the value the calling body is about‹ [[R238]]: a
+/// value of another type, or a `{ … }`, is no value to a function written in a type.
+#[test]
+fn a_member_works_on_no_value_but_one_of_the_type_it_was_written_in() {
+    let t = "t := type ( x := pub mut i32, r := pub static fn () -> i32 ( x ), \
+             w := pub static fn () -> void ( x = 9 ), k := pub static fn () -> i32 ( 7 ) )";
+    let says = "works on a value of its type: call it through one, `v.g(…)`";
+    let others = format!(
+        "{t}, u := type ( y := pub mut i32, g := pub static t.r ), \
+         same := type ( x := pub mut i32, g := pub static t.r ), \
+         o := type ( x := pub mut i32, i := pub static type ( x := pub mut i32, r := pub static fn () -> i32 ( x ) ), \
+         g := pub static i.r ), \
+         b := fn (a := type) -> type ( type ( x := pub a, r := pub static fn () -> a ( x ) ) ), \
+         mint := type ( x := pub mut i32, g := pub static (b(i32)).r )"
+    );
+    assert_refused_on_both_tiers(
+        &others,
+        says,
+        &[
+            "m := { y := pub i32 5, g := pub t.r }, print «{m.g()}»",
+            "m := { g := pub t.r }, print «{m.g()}»",
+            "m := mut { y := pub mut i32 5, g := pub t.w }, m.g()",
+            "m := { x := pub i32 5, g := pub t.r }, print «{m.g()}»",
+            "m := { y := pub i32 5, g := pub if true (t.r) else (t.k) }, print «{m.g()}»",
+            "h := t.r, m := { y := pub i32 5, g := pub h }, print «{m.g()}»",
+            "v := u (5), print «{v.g()}»",
+            "v := same (5), print «{v.g()}»",
+            "v := o (5), print «{v.g()}»",
+            "v := mint (5), print «{v.g()}»",
+            "v := u (5), p := &v, print «{p@.g()}»",
+            "a := vec u [u (5), u (6)], print «{a[1].g()}»",
+        ],
+    );
+    // So is a bare call in a body about another value.
+    let bare = "g := t.r, u := type ( y := pub i32, s := pub static fn () -> i32 ( g() ) )";
+    assert_refused(&[
+        (&format!("{t}, {bare}, v := u (5), print «{{v.s()}}»"), "`g` works on a value"),
+        (
+            &format!(
+                "{t}, g := t.r, m := {{ y := pub i32 5, s := pub fn () -> i32 ( g() ) }}, m.s()"
+            ),
+            "`g` works on a value",
+        ),
+    ]);
+    // A function that uses no field needs no value, and one of its own type's is one.
+    let defs = format!(
+        "{t}, u := type ( y := pub i32, k := pub static t.k ), in_t := type ( v := pub mut t ), \
+         b := fn (a := type) -> type ( type ( x := pub a, r := pub static fn () -> a ( x ) ) )"
+    );
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            ("v := u (5), print «{v.k()}»", "7\n"),
+            ("v := mut t (5), a := v.r(), v.w(), print «{a} {v.r()}»", "5 9\n"),
+            ("v := t (5), p := &v, print «{p@.r()}»", "5\n"),
+            ("a := vec t [t (5), t (6)], print «{a[1].r()}»", "6\n"),
+            ("v := in_t (t (5)), print «{v.v.r()}»", "5\n"),
+            ("v := (b(i32)) (5), w := (b(f64)) (6.5), print «{v.r()} {w.r()}»", "5 6.5\n"),
+            ("v := (b(i32)) (5), w := (b(i32)) (6), print «{v.r() + w.r()}»", "11\n"),
+        ],
+    );
+    let m = |entries: &str| format!("{t}, m := {{ {entries} }}, f := fn () -> i32 ( m.g() ), f()");
+    assert_both_tiers(&[
+        (&m("g := pub t.k"), "7"),
+        (&m("y := pub i32 5, g := pub t.k"), "7"),
+        (&m("y := pub i32 5, g := pub fn () -> i32 ( y )"), "5"),
+    ]);
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a call hands a member the
+/// whole value before the `.`, so it is refused where the same value as an argument is.
+#[test]
+fn a_member_is_called_on_no_value_still_unwritten() {
+    let m = "m := type ( n := pub mut i32 7, at := pub static fn () -> i32 ( n ), \
+             set := pub static fn () -> void ( n = 4 ), k := pub static fn () -> i32 ( 7 ) ), \
+             two := type ( a := pub mut i32, b := pub mut i32, sum := pub static fn () -> i32 ( a + b ) ), \
+             g := fn (a := m) -> i32 ( a.n )";
+    assert_refused_on_both_tiers(
+        m,
+        "`v` is read before it is written",
+        &[
+            "v := m, print «{v.at()}»",
+            "v := m, print «{g(v)}»",
+            "v := mut m, v.set(), print «{v.n}»",
+            "v := mut m, print «{v.at()}», v.n = 3",
+            "v := mut two, v.a = 1, print «{v.sum()}»",
+            "v := mut vec i32, v.append(5)",
+            // Handed over whole, whatever the function uses of it.
+            "v := m, print «{v.k()}»",
+        ],
+    );
+    // A line held for the run is checked where it is written.
+    assert_refused(&[(
+        &format!(
+            "{m}, h := fn (a := dyad) -> void ( v := mut m, print «{{v.at()}} {{a}}» ), h(i32 1)"
+        ),
+        "`v` is read before it is written",
+    )]);
+    // The place a function's result is written to is named as every read of it is.
+    assert_refused_on_both_tiers(
+        &format!("{m}, r := fn () -> m ( return.set(), return )"),
+        "the result is read before it is written",
+        &["print «{r().n}»"],
+    );
+    assert_runs_on_both_tiers(
+        &format!(
+            "{m}, e := type ( n := pub mut i32, free := static pub fn () -> void ( print «freed» ) )"
+        ),
+        &[
+            ("v := mut m, v.n = 3, a := v.at(), v.set(), print «{a} {v.at()}»", "3 4\n"),
+            ("v := mut two, v.a = 1, v.b = 2, print «{v.sum()}»", "3\n"),
+            ("v := mut vec i32 [], v.append(5), print «{v[0]}»", "5\n"),
+            // `free` ends the value, written or not, as its scope's end does.
+            ("v := mut e, v.free(), print «end»", "end\n"),
+        ],
+    );
+    // A map with nothing written is the empty map.
+    assert_prints(&[("v := mut hashmap i32 -> i32, v[1] = 2, print «{v[1]}»", "2")]);
+}
+
 #[test]
 fn a_function_written_in_a_type_or_an_entry_has_the_signature_written_for_it() {
     let t = "z := fn () -> i32 ( 3 ), t := type ( k := pub static fn () -> i32 ( 7 ) ), \
@@ -18402,7 +18533,7 @@ fn a_value_whose_type_fills_free_lives_behind_a_pointer() {
             "freed 3\nend\nfreed 4\n",
         ),
         ("a := mut bag, a.n = 7, print «end»".to_string(), "end\nfreed 7\n"),
-        (format!("{static_set}, a := mut s, a.set(), print «{{a.get()}}»"), "4\nfreed 4\n"),
+        (format!("{static_set}, a := mut s(1), a.set(), print «{{a.get()}}»"), "4\nfreed 4\n"),
     ];
     for (body, want) in [
         ("a := mut bag, print «end», 0", "end\n0\n"),
@@ -18686,7 +18817,7 @@ fn a_plain_record_s_owning_field_keeps_its_pointer_in_its_own_bytes() {
     let r = "r := type ( p := pub mut own @i32 ?, free := static pub fn () -> void ( p.free() ), \
              set := pub static fn () -> i32! ( a := try alloc 1 of i32 5, p = move a, 1 ) ), x := mut r";
     for (tail, printed) in [
-        ("(try x.set()).free(), 2", "2"),
+        ("a := try alloc 1 of i32 6, x.p = move a, (try x.set()).free(), 2", "2"),
         ("a := try alloc 1 of i32 5, x.p = move a, b := try alloc 1 of i32 6, x.p = move b, x.p@", "6"),
     ] {
         let (code, stdout, stderr) = run_line(&format!("{r}, {tail}"));
@@ -22832,7 +22963,8 @@ fn a_static_function_reaches_each_field_of_a_plain_record_whole() {
         (
             format!(
                 "pt := type ( {ab}, get := pub static fn () -> rational_number ( a ) ), \
-                 f := fn () -> rational_number ( v := mut pt, v.a = rational_number 1/3, v.get() ), f()"
+                 f := fn () -> rational_number ( v := mut pt, v.a = rational_number 1/3, \
+                 v.b = 7, v.get() ), f()"
             ),
             "1/3\n",
         ),
@@ -27085,17 +27217,18 @@ fn a_field_takes_a_block_of_dyad_cells_as_it_takes_a_block_of_numbers() {
         format!(
             "b := type ( ptr := pub mut own @ mut {cell} ?, \
              free := static pub fn () -> void ( ptr.free() ), \
-             g := pub static fn () -> void ( p := (alloc 1 of mut {cell} ?).value, ptr = move p ) ), "
+             g := pub static fn () -> void ( p := (alloc 1 of mut {cell} ?).value, ptr = move p ) ), \
+             q := (alloc 1 of mut {cell} ?).value, v := mut b, v.ptr = move q, \
+             f := fn () -> i32 ( v.g(), 1 ), "
         )
     };
-    let compiled = "f := fn () -> i32 ( v := mut b, v.g(), 1 ), f.compile(), print «{f()}»";
-    let list = "f := fn () -> u64 ( v := mut (vec dyad), v.append(i32), v.append(u8), \
+    let list = "f := fn () -> u64 ( v := mut vec dyad [], v.append(i32), v.append(u8), \
                 print «{v.at(0)} {v.at(1)}», v.size ), ";
     assert_runs(&[
-        (format!("{}v := mut b, v.g(), print «ok»", owner("dyad")), "ok\n"),
-        (format!("{}v := mut b, v.g(), print «ok»", owner("i32")), "ok\n"),
-        (format!("{}{compiled}", owner("dyad")), "1\n"),
-        (format!("{}{compiled}", owner("i32")), "1\n"),
+        (format!("{}print «{{f()}}»", owner("dyad")), "1\n"),
+        (format!("{}print «{{f()}}»", owner("i32")), "1\n"),
+        (format!("{}f.compile(), print «{{f()}}»", owner("dyad")), "1\n"),
+        (format!("{}f.compile(), print «{{f()}}»", owner("i32")), "1\n"),
         (format!("{list}print «{{f()}}»"), "i32 u8\n2\n"),
         (format!("{list}f.compile(), print «{{f()}}»"), "i32 u8\n2\n"),
     ]);
