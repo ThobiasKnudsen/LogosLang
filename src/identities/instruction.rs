@@ -108,8 +108,9 @@ pub(crate) unsafe fn named_by(types: &Core, spec: DyadPtr) -> Option<DyadPtr> {
         return None;
     }
     let line = if dyad::ty(body) == types.scope {
-        match super::scope::exprs_of(body) {
-            Some(&[line]) => types.through(line),
+        let mut lines = super::scope::lines_run(body);
+        match (lines.next(), lines.next()) {
+            (Some(line), None) => types.through(line),
             _ => return None,
         }
     } else {
