@@ -1370,7 +1370,7 @@ impl<'a> Parser<'a> {
                             }
                         }
                     }
-                    let n = self.logos_member(t, name, index)?;
+                    let n = self.logos_member(t, &left, name, index)?;
                     return Ok((n, usize::from(name == "roles")));
                 }
                 Err(e) if e.type_given_by_running() => return Err(e),
@@ -2937,19 +2937,21 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The shared metadata stored once per type: the fields of `type` its record starts with,
-    /// a `static` member, its slots among them, `.arity`, `.roles[i]`, `.scope`.
+    /// The shared metadata stored once per type, `left` the type read: the fields of `type` its
+    /// record starts with, a `static` member, its slots among them, `.arity`, `.roles[i]`,
+    /// `.scope`.
     ///
     /// # Safety
     /// `logos` must be a type identity node from the store.
     unsafe fn logos_member(
         &mut self,
         logos: DyadPtr,
+        left: &Cell,
         name: &str,
         index: Option<usize>,
     ) -> Result<DyadPtr, ParseError> {
         use crate::identities::numtype::NumType;
-        use crate::identities::{instruction, meta};
+        use crate::identities::{instruction, meta, type_mod};
         if meta::kind_of(logos).is_none() {
             // A type whose body is open here has no record to read through yet, and a member it
             // is still building is refused, as any read of it is.
@@ -2960,6 +2962,13 @@ impl<'a> Parser<'a> {
         }
         let operand_kind = matches!(meta::kind_of(logos), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         if let Some((holds, at)) = meta::type_field(name) {
+            // A type is a value of `type`: its field is reached through the line `type`'s body
+            // declares it with, as a record's is (›An access along a path needs every gate on the
+            // path to grant it‹ [[R122]]).
+            if let Some(binding) = type_mod::field_binding(self.types, self.types.type_, name) {
+                self.read_gate(binding)?;
+                self.cx.member_path = self.field_path(left, binding);
+            }
             if name == "static_fields" && meta::type_field_word(logos, at) == 0 {
                 self.give_slot_list(logos)?;
             }

@@ -1648,18 +1648,28 @@ fn a_type_s_size_bytes_is_the_one_its_build_kept() {
 }
 
 /// `size_bytes` and `align_bytes` are fields `type` declares without `mut`, so only `type`'s own
-/// code writes them (›Fields start writable by the type's own code‹ [[R126]]): a program's write is
-/// refused. In another type's parse, `tape[0].size_bytes` is that type's own field, which the parse
-/// fills once `tape[0]` is a node of it, as `type`'s parse fills a type's.
+/// code writes them (›Fields start writable by the type's own code‹ [[R126]]): a program's write
+/// meets the gates of its path, the type's own first, then the field's line in `type`'s body, as a
+/// record's field does (›An access along a path needs every gate on the path to grant it‹
+/// [[R122]]). In another type's parse, `tape[0].size_bytes` is that type's own field, which the
+/// parse fills once `tape[0]` is a node of it, as `type`'s parse fills a type's.
 #[test]
 fn only_type_s_own_code_writes_a_type_s_size_bytes_and_align_bytes() {
     for field in ["size_bytes", "align_bytes"] {
-        for src in [
-            format!("pt := mut type ( a := pub i32 ), pt.{field} = 16"),
-            format!("i32.{field} = 8"),
+        for (src, refused) in [
+            (format!("pt := mut type ( a := pub i32 ), pt.{field} = 16"), field),
+            (format!("pt := type ( a := pub i32 ), pt.{field} = 16"), "pt"),
+            (format!("i32.{field} = 8"), "i32"),
+            (
+                format!(
+                    "pt := mut type ( a := pub i32 ), f := fn () -> void ( pt.{field} = 16 ), f()"
+                ),
+                field,
+            ),
         ] {
             let (code, _, stderr) = run_line(&src);
-            assert!(code != Some(0) && stderr.contains("error:"), "{src}: stderr: {stderr}");
+            let message = format!("`{refused}` is not `mut`");
+            assert!(code != Some(0) && stderr.contains(&message), "{src}: stderr: {stderr}");
         }
         let maker = |declared: &str| {
             format!(
