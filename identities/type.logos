@@ -38,7 +38,7 @@ type = pub type (
                 for k in 0..tape[1].dyads.size (
                     f := dyad tape[1].dyads[k],
                     if f:type != lex «:=»
-                        error.field_not_declaration «this line of a type body declares nothing: {f}»,
+                        error.field_not_declaration «a line of a type body declares nothing»,
                     entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),
                     if f.rhs is static (
                         if f.rhs is mut ( shared = false ),
