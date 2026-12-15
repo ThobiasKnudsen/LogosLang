@@ -684,8 +684,8 @@ pub unsafe fn fn_statics<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
 ///
 /// # Safety
 /// `f` must be a resolved dyad from the store.
-pub(crate) unsafe fn fn_unknown(types: &Core, f: DyadPtr) -> DyadPtr {
-    if f.is_null() || dyad::ty(f) != types.fn_type {
+pub(crate) unsafe fn fn_unknown(f: DyadPtr) -> DyadPtr {
+    if !crate::identities::meta::is_function(f) {
         return std::ptr::null_mut();
     }
     *(dyad::value(f) as *const DyadPtr).add(FN_UNKNOWN)
@@ -695,9 +695,8 @@ pub(crate) unsafe fn fn_unknown(types: &Core, f: DyadPtr) -> DyadPtr {
 ///
 /// # Safety
 /// `f` must be a resolved dyad from the store.
-pub(crate) unsafe fn is_teardown(types: &Core, f: DyadPtr) -> bool {
-    !f.is_null()
-        && dyad::ty(f) == types.fn_type
+pub(crate) unsafe fn is_teardown(f: DyadPtr) -> bool {
+    crate::identities::meta::is_function(f)
         && !(*(dyad::value(f) as *const DyadPtr).add(FN_TEARDOWN)).is_null()
 }
 
@@ -705,8 +704,8 @@ pub(crate) unsafe fn is_teardown(types: &Core, f: DyadPtr) -> bool {
 ///
 /// # Safety
 /// `f` must be a resolved dyad from the store.
-pub(crate) unsafe fn fn_receiver(types: &Core, f: DyadPtr) -> u64 {
-    if f.is_null() || dyad::ty(f) != types.fn_type {
+pub(crate) unsafe fn fn_receiver(f: DyadPtr) -> u64 {
+    if !crate::identities::meta::is_function(f) {
         return 0;
     }
     let leaf = *(dyad::value(f) as *const DyadPtr).add(FN_RECEIVER);
@@ -722,14 +721,14 @@ pub(crate) unsafe fn fn_receiver(types: &Core, f: DyadPtr) -> u64 {
 ///
 /// # Safety
 /// `f` must be a resolved dyad from the store.
-pub(crate) unsafe fn fn_effect(types: &Core, f: DyadPtr) -> u64 {
-    if f.is_null() || dyad::ty(f) != types.fn_type {
+pub(crate) unsafe fn fn_effect(f: DyadPtr) -> u64 {
+    if !crate::identities::meta::is_function(f) {
         return 0;
     }
     let leaf = *(dyad::value(f) as *const DyadPtr).add(FN_EFFECT);
     let bits =
         if leaf.is_null() { 0 } else { std::ptr::read_unaligned(dyad::value(leaf) as *const u64) };
-    let writes = fn_receiver(types, f) & RECEIVER_WRITES != 0;
+    let writes = fn_receiver(f) & RECEIVER_WRITES != 0;
     bits | if writes { EFFECT_RUNS } else { 0 }
 }
 
@@ -801,7 +800,7 @@ unsafe fn type_check_of(types: &Core, cond: DyadPtr) -> Option<(CellKey, DyadPtr
         return None;
     };
     let number = crate::identities::is_numtype_node(types, ty)
-        || crate::identities::meta::is_node_valued(ty, types.fn_type);
+        || crate::identities::meta::is_node_valued(ty);
     if !number && (subset || ty != types.type_) {
         return None;
     }
@@ -1105,6 +1104,16 @@ impl<'a> Parser<'a> {
         let source = self.cx.source;
         // The source after `->`, as an error names the type.
         let result = source[start..self.cx.pos].trim_end();
+        // With no body, `fn (…) -> T` is the signature type, as `i32` is a type: a parameter's or
+        // an empty place's (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
+        // body the value‹ [[R199]]).
+        if !member && !self.at_open() {
+            // SAFETY: `input` was just built by `parse_record`; `output` is a type node.
+            return unsafe {
+                crate::identities::fn_mod::signature(self.rt.store, self.types, input, output)
+            }
+            .map_err(ParseError::Run);
+        }
         if !member {
             // SAFETY: `input` was just built by `parse_record`; `binding` is the caller's.
             return unsafe {
@@ -1223,6 +1232,9 @@ impl<'a> Parser<'a> {
             }
             spec
         };
+        // SAFETY: `input` is a record node and `output` a type node (the caller's contract), and
+        // `node` holds `FN_SLOTS` words, as every signature's value does.
+        unsafe { self.type_by_signature(node, input, output) }?;
         if !binding.is_null() {
             // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
             unsafe { self.cx.scopes.publish(binding, node) };
@@ -1327,8 +1339,12 @@ impl<'a> Parser<'a> {
             let owned = unsafe {
                 crate::identities::drop_model::own_result(self.rt.store, self.types, output)
             }?;
-            // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above.
-            unsafe { *(dyad::value(node) as *mut DyadPtr).add(FN_OUTPUT) = owned };
+            // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above, and `owned` a
+            // type node.
+            unsafe {
+                *(dyad::value(node) as *mut DyadPtr).add(FN_OUTPUT) = owned;
+                self.type_by_signature(node, input, owned)?;
+            }
             owned
         } else {
             declared
@@ -1341,6 +1357,19 @@ impl<'a> Parser<'a> {
             // SAFETY: as above.
             unsafe { check_handed(self.types, result_type, result, r.made) }
                 .map_err(|e| self.fail_at(r.at, e))?;
+        }
+        {
+            use crate::identities::drop_model::hands_on_received;
+            let places = &self.places;
+            let received = |b| places.received(b);
+            // SAFETY: `body` and each `r.node` are reduced dyads built in this body.
+            let leaves = |node| unsafe { hands_on_received(self.types, node, &received) };
+            if leaves(body) {
+                return Err(ParseError::ReceivedFunctionLeaves);
+            }
+            if let Some(at) = returns.iter().find(|r| leaves(r.node)).map(|r| r.at) {
+                return Err(self.fail_at(at, ParseError::ReceivedFunctionLeaves));
+            }
         }
         for r in returns {
             let ends: Vec<DyadPtr> = r
@@ -1391,6 +1420,23 @@ impl<'a> Parser<'a> {
             *slots.add(FN_UNKNOWN) = unknown;
         }
         Ok(node)
+    }
+
+    /// Types the function `node` by its signature, its parameters `input` and its `output`.
+    ///
+    /// # Safety
+    /// As [`crate::identities::fn_mod::signature`], and `node` must be a function's node.
+    pub(super) unsafe fn type_by_signature(
+        &mut self,
+        node: DyadPtr,
+        input: DyadPtr,
+        output: DyadPtr,
+    ) -> Result<(), ParseError> {
+        let signature =
+            crate::identities::fn_mod::signature(self.rt.store, self.types, input, output)
+                .map_err(ParseError::Run)?;
+        dyad::set_ty(node, signature);
+        Ok(())
     }
 
     /// A `return` just built, its word at `at`, written only inside a function: it leaves
@@ -2416,6 +2462,36 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A function handed to a parameter of a signature is called where the parameter is: the
+    /// handing call is a use of every outer name its body reads, checked once every argument is
+    /// taken (›A call is a use of every outer name the callee's body reads‹ [[R71]]); a place
+    /// handed there, of every outer name the functions written into it read. Its call there has
+    /// no value to work on ([`Self::refuse_needs_value`]).
+    ///
+    /// # Safety
+    /// `callee` and every `arg` must be dyads from the store.
+    unsafe fn check_handed_functions(
+        &mut self,
+        callee: DyadPtr,
+        args: &[DyadPtr],
+    ) -> Result<(), ParseError> {
+        use crate::identities::{array, fn_mod, hole, meta};
+        let Some((input, _)) = fn_mod::call_parts(self.types, callee) else {
+            return Ok(());
+        };
+        let names = array::items(meta::record_field_bindings_of(input));
+        for (k, (&param, &arg)) in
+            array::items(meta::record_fields_of(input)).iter().zip(args).enumerate()
+        {
+            if fn_mod::signature_under(self.types, hole::type_in(param)).is_some() {
+                let name = names.get(k).map_or(String::new(), |&b| Binding::spelling(b));
+                self.refuse_needs_value(arg, &name)?;
+                self.check_call_reads(self.types.through(arg))?;
+            }
+        }
+        Ok(())
+    }
+
     /// # Safety
     /// As [`Self::build_fn_call`].
     unsafe fn call_over(
@@ -2443,18 +2519,16 @@ impl<'a> Parser<'a> {
                 self.take(*arg);
                 *arg = build_hold(self.rt.store, types, *arg);
             }
+            self.check_handed_functions(callee, &written)?;
         }
         let call = build_call(self.rt.store, callee, &args);
-        // SAFETY: `callee` is a reduced dyad; a `fn` node holds `FN_SLOTS` words.
+        // SAFETY: `callee` is a reduced dyad from the store.
         let record_out = unsafe {
-            if dyad::ty(callee) == types.fn_type {
-                let out = *(dyad::value(callee) as *const DyadPtr).add(FN_OUTPUT);
+            crate::identities::fn_mod::call_parts(types, callee).and_then(|(_, out)| {
                 crate::identities::read::carry_of(types, out)
                     .and_then(crate::identities::read::Carry::bytes)
                     .map(|w| (out, w))
-            } else {
-                None
-            }
+            })
         };
         if let Some((out, _)) = record_out {
             // The node that copies the record out stands where the call does, so the call is
@@ -2736,7 +2810,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Where `at` in the source being read is, as a report names it.
-    fn place_text(&self, at: usize) -> String {
+    pub(super) fn place_text(&self, at: usize) -> String {
         self.origin_at(at).place()
     }
 

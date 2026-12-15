@@ -122,7 +122,7 @@ pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section
     let member = |name: &str| {
         let f = carried::name_in(trie, body, FILE, name).identity;
         // SAFETY: `f` is the dyad a name of the body holds.
-        assert!(unsafe { dyad::ty(f) } == core.fn_type, "{}: `{name}` is no function", FILE.path);
+        assert!(unsafe { meta::is_function(f) }, "{}: `{name}` is no function", FILE.path);
         f
     };
     core.type_mint.set(Members {

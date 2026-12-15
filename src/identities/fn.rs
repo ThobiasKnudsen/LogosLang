@@ -1,13 +1,15 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! `fn`: the type whose values are functions, the record
+//! `fn`: the former of every signature type, whose values are functions, the record
 //! `[input, output, body, bcode, frame, outer]`. The surface parse lives in
 //! [`crate::parse::Parser::parse_fn`]; here the identity, its construct, the
-//! `->` arrow, and the `compile` member.
+//! `->` arrow, the signature mint, and the `compile` member.
 
 use super::callable::{self, Callables};
+use super::type_mint::KeyPart;
 use super::{meta, Cx};
+use crate::binding::Binding;
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::Assoc;
@@ -78,7 +80,7 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
         dyad::set_head(cx.fn_type, record);
         meta::keep_node_words(cx.fn_type, crate::parse::FN_SLOTS);
         meta::keep_extent(cx.fn_type, meta::NODE_ADDRESS);
-        // Every function is a value of `fn`, the one signature type: stand-in for #474.
+        // Each signature minted under `fn` copies it, so a call reads its callee by its type.
         meta::keep_values_called(cx.fn_type);
     }
 
@@ -87,6 +89,98 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     let arrow = cx.store.alloc_head(cx.type_, record);
     cx.declare("->", arrow);
     arrow
+}
+
+/// The signature type of a function over the parameter record `input` giving `output`, minted
+/// under `fn` by each parameter's name and type in order and its output, its record's key the
+/// types alone (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the
+/// value‹ [[R199]]); `fn` itself where a parameter's type or the output is not known.
+///
+/// # Safety
+/// `input` must be a record node and `output` null or a type node, both from the store.
+pub(crate) unsafe fn signature(
+    store: &mut Store,
+    types: &crate::Core,
+    input: DyadPtr,
+    output: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let fields = super::array::items(meta::record_fields_of(input));
+    let mut key: Vec<DyadPtr> = fields.iter().map(|&f| super::hole::gated_type_in(f)).collect();
+    key.push(output);
+    if key.iter().any(|t| t.is_null()) {
+        return Ok(types.fn_type);
+    }
+    let names = super::array::items(meta::record_field_bindings_of(input));
+    let mut parts = Vec::with_capacity(2 * names.len() + 1);
+    for (&binding, &ty) in names.iter().zip(&key) {
+        parts.push(KeyPart::Name(Binding::spelling(binding)));
+        parts.push(KeyPart::Node(ty));
+    }
+    parts.push(KeyPart::Node(output));
+    let made = super::type_mint::mint_of_parts(store, types, types.fn_type, &parts, |store| {
+        let key = super::array::build(store, types.array_, &key);
+        let record = meta::signature_record(store, types.fn_type, key, input);
+        Ok(Some(store.alloc_head(types.type_, record)))
+    })?;
+    Ok(made.expect("a signature is made"))
+}
+
+/// What a call through `callee` is read by, its parameter record and output type: a function's
+/// own, or, for a place a signature types, the signature's, the body being read where the call
+/// runs (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the value‹
+/// [[R199]]). `None` for anything else.
+///
+/// # Safety
+/// `callee` must be null or a dyad from the store.
+pub(crate) unsafe fn call_parts(
+    types: &crate::Core,
+    callee: DyadPtr,
+) -> Option<(DyadPtr, DyadPtr)> {
+    if meta::is_function(callee) {
+        let fields = dyad::value(callee) as *const DyadPtr;
+        return Some((*fields.add(crate::parse::FN_INPUT), *fields.add(crate::parse::FN_OUTPUT)));
+    }
+    let s = place_signature(types, callee)?;
+    let output = *super::array::items(meta::mint_key_of(s)).last()?;
+    Some((meta::signature_input_of(s), output))
+}
+
+/// Whether the place `p` names, a parameter or a name, has a signature whose first parameter is
+/// the value its function works on, a `static` function's or a `{ … }` entry's.
+///
+/// # Safety
+/// `p` must be null or a dyad from the store.
+pub(crate) unsafe fn place_takes_value(types: &crate::Core, p: DyadPtr) -> bool {
+    let Some(s) = place_signature(types, p) else {
+        return false;
+    };
+    let input = meta::signature_input_of(s);
+    !input.is_null()
+        && meta::is_record_type(input)
+        && super::array::items(meta::record_field_bindings_of(input))
+            .first()
+            .is_some_and(|&b| !b.is_null() && crate::binding::Binding::read(b).receiver)
+}
+
+/// The signature typing the place `p` names, a parameter or a name, whose function is read
+/// where a call through it runs; `None` for a value and for a place of any other type.
+///
+/// # Safety
+/// `p` must be null or a dyad from the store.
+pub(crate) unsafe fn place_signature(types: &crate::Core, p: DyadPtr) -> Option<DyadPtr> {
+    signature_under(types, types.storage_type(p)?)
+}
+
+/// The signature `t` is under its gates, `None` for any other type.
+///
+/// # Safety
+/// `t` must be null or a type node from the store.
+pub(crate) unsafe fn signature_under(types: &crate::Core, t: DyadPtr) -> Option<DyadPtr> {
+    if t.is_null() {
+        return None;
+    }
+    let t = super::read::type_under(types, t)?;
+    (t != types.fn_type && super::mint::origin(t) == types.fn_type).then_some(t)
 }
 
 /// `f.compile()`: lower `f`'s body into the `code` leaf, minted at parse since

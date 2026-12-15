@@ -1129,7 +1129,7 @@ impl<'a> Runtime<'a> {
         let Some(lower) = self.compiler else {
             return Err(RunError::CompilerUnavailable);
         };
-        if dyad::ty(fn_node) != self.types.fn_type {
+        if !crate::identities::meta::is_function(fn_node) {
             return Err(RunError::NotAFunction(fn_node));
         }
         crate::compile::compile_into(self.store, lower, self.types, fn_node, code_leaf)
@@ -1228,6 +1228,7 @@ impl<'a> Runtime<'a> {
         node: DyadPtr,
         dest: Option<*mut u8>,
     ) -> Result<i64, RunError> {
+        let f = self.function_in(f)?;
         let (mut values, mut filled) = (Vec::new(), 0);
         let result = self
             .eval_args(f, node, dest, &mut values, &mut filled)
@@ -1237,6 +1238,22 @@ impl<'a> Runtime<'a> {
             crate::identities::drop_model::end_held_args(self, f, node, &mut values, filled);
         let value = result?;
         ended.map(|()| value)
+    }
+
+    /// The function a call through `f` runs: `f` itself, or the one the place `f` holds now
+    /// (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the value‹
+    /// [[R199]]).
+    ///
+    /// # Safety
+    /// `f` must be a `fn` node or a place of a signature, from the store.
+    unsafe fn function_in(&mut self, f: DyadPtr) -> Result<DyadPtr, RunError> {
+        if crate::identities::meta::is_function(f) {
+            return Ok(f);
+        }
+        match self.read_container(f)? as usize as DyadPtr {
+            held if held.is_null() => Err(RunError::NullPointer),
+            held => Ok(held),
+        }
     }
 
     /// Apply `f` to its argument block (the words `by_copy::slots` lays out): jump to

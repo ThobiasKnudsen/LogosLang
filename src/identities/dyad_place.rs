@@ -696,8 +696,8 @@ pub(crate) unsafe fn build_reach(
     held: DyadPtr,
 ) -> DyadPtr {
     let ty = dyad::ty(held);
-    let plain = super::this::is_plain(types, ty) && carry_of(types, ty).is_some();
-    if !plain && !meta::is_node_valued(ty, types.fn_type) {
+    let plain = super::this::is_plain(ty) && carry_of(types, ty).is_some();
+    if !plain && !meta::is_node_valued(ty) {
         return held;
     }
     let ids = types.dyad_place;
@@ -728,7 +728,7 @@ fn run_reach(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         if super::this::in_bytes(rt.types(), ty) {
             return Ok(dyad::value(held) as i64);
         }
-        if super::this::is_plain(rt.types(), ty) {
+        if super::this::is_plain(ty) {
             return Ok(std::ptr::read_unaligned(dyad::value(held) as *const i64));
         }
         Ok(held as i64)

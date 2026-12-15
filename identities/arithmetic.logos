@@ -19,7 +19,7 @@ error.operands := «an arithmetic operation has no result for these operands»,
 
 arithmetic := pub type (
     # `t`'s own instruction of the kind `which` names over `rational_number`. A parameter holding
-    # `fn (t := type) -> type ( t.mul )` would name it: stand-in for #474.
+    # `fn (t := type) -> type ( t.mul )` would name it: stand-in for #1039.
     instruction := static fn (t := type, which := type) -> type (
         if which == rational_number.add (t.add)
         else if which == rational_number.sub (t.sub)

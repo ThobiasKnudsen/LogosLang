@@ -191,7 +191,9 @@ fn write_into(
     let value = p.parse_expression_cell()?;
     let as_value = value.as_value;
     let held_name = value.is_held_name(types);
+    let at = value.start;
     let value = value.value(types);
+    let handed = value;
     // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name's
     // value, a node, as a read of it in a body is (›A `dyad ?` place is transparent: a
     // placeholder for a new node of any type‹ [[R293]]).
@@ -256,6 +258,13 @@ fn write_into(
             && super::drop_model::teardown_of(types, value) == super::drop_model::Teardown::Nothing
     } {
         return Err(ParseError::NonOwningIntoOwning);
+    }
+    // SAFETY: `target` is the reduced dyad of the cell to the left, here a binding dyad;
+    // `handed` the reduced dyad the right side gave.
+    unsafe {
+        if place.root.is_null() && dyad::ty(target) == types.binding_ {
+            p.note_function_write(target, handed, at)?;
+        }
     }
     let node = build_store(p.store(), types, id, target, value, as_value)?;
     // SAFETY: `target` is the reduced dyad of the cell to the left; `node` the write just built
