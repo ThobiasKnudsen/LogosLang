@@ -11335,6 +11335,12 @@ fn a_functions_type_is_its_signature_its_parameters_names_with_it() {
     let (code, _, stderr) = run_line(&src);
     assert_eq!(code, Some(1), "{src}: {stderr}");
     assert!(stderr.contains("between function signatures"), "{src}: {stderr}");
+    // A signature ranks and associates as a call, as a type that declares neither does.
+    let src = format!(
+        "{defs}, pt := type ( x := pub i32 ), print «{{sq:type.parse_rank}} \
+         {{sq:type.associativity}} {{pt.parse_rank}} {{pt.associativity}}»"
+    );
+    assert_eq!(line(&src), "91.0 left 91.0 left", "{src}");
 }
 
 #[test]

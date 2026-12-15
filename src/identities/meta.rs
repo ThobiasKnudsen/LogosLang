@@ -660,8 +660,8 @@ pub(crate) unsafe fn mint_record(
 
 /// A signature's record (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
 /// body the value‹ [[R199]]): a mint of `origin`, `fn`, under `key`, whose values are its
-/// functions' nodes, a word each. `input` is the parameter record a call through a place of it
-/// is read by; its key's last type is the output.
+/// functions' nodes, a word each, ranked as a call. `input` is the parameter record a call
+/// through a place of it is read by; its key's last type is the output.
 ///
 /// # Safety
 /// As [`mint_record`]; `input` must be a record node.
@@ -672,6 +672,7 @@ pub(crate) unsafe fn signature_record(
     input: DyadPtr,
 ) -> *mut u8 {
     let mut blob = mint_blob(origin, std::ptr::null_mut(), std::ptr::null_mut(), key);
+    blob[PREC_OFF..CTOR_OFF].copy_from_slice(&prec::APPLY.to_ne_bytes());
     blob.extend_from_slice(&(input as usize).to_ne_bytes());
     blob[NODE_VALUE_OFF] = 1;
     put_extent(&mut blob, NODE_ADDRESS);

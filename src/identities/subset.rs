@@ -90,7 +90,7 @@ pub(crate) unsafe fn includes(types: &Core, a: DyadPtr, b: DyadPtr) -> Option<bo
     if is_pointer_type(a) && is_pointer_type(b) {
         return Some(super::pointer::lands_in(a, b));
     }
-    let is_signature = |t: DyadPtr| t != types.fn_type && super::mint::origin(t) == types.fn_type;
+    let is_signature = |t: DyadPtr| super::fn_mod::signature_under(types, t).is_some();
     if is_signature(a) && is_signature(b) {
         // A function converts into a signature that differs from its own only in its parameters'
         // names (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the
