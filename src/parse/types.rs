@@ -2705,8 +2705,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The `fn` of a `run` line, over its parameters `input` and giving `output`, held by
-    /// `binding` and typed by `signature`: its body at the cursor is held as text, lexed once and built once per set of what a node's fields
-    /// supply, so the `fn` itself has no body.
+    /// `binding` and typed by `signature`: its body at the cursor is held as text, lexed once and
+    /// built once per set of what a node's fields supply, so the `fn` itself has no body.
     ///
     /// # Safety
     /// `input` must be a record node and `binding` a binding dyad from the store.
@@ -2760,10 +2760,10 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Before the body of a member `fn` over `params`, the receiver first, read as
-    /// the slot `slot`'s: a parse reads its `tape` and the node `tape[0]` reaches, a free the
-    /// value an owner's teardown hands in, a `read` or `write` the value one of whose fields is
-    /// read or written from outside. Gives the node a free's `fn` is built on, naming the
+    /// Before the body of a member `fn` over `params`, the receiver first, read as the slot
+    /// `slot`'s: a parse reads its `tape` and the node `tape[0]` reaches, a free the value an
+    /// owner's teardown hands in, a `read` or `write` the value one of whose fields is read or
+    /// written from outside. Gives the node a free's `fn` is built on, naming the
     /// type it tears down; null for any other.
     pub(super) fn slot_opens(&mut self, slot: Option<SlotKind>, params: &[DyadPtr]) -> DyadPtr {
         let def = self.cx.definitions.last_mut().expect("a member `fn` is read in a type body");
