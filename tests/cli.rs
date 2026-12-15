@@ -11911,7 +11911,7 @@ fn dyad_over_a_node_reached_by_path_holds_a_copy_of_the_node() {
     let error = "error.field_not_declaration := «a line of a type body declares nothing»";
     let checked = "for k in 0..tape[1].dyads.size ( f := dyad tape[1].dyads[k], \
                    if f:type != lex «:=» \
-                   error.field_not_declaration «this line of a type body declares nothing: {f}», \
+                   error.field_not_declaration «a line of a type body declares nothing», \
                    print «{f.rhs:type}» )";
     let x = "x := i32 2, b := x + 3";
     assert_runs(&[
