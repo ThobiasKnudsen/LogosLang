@@ -725,6 +725,10 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                     return Err(RunError::Parse(Box::new(e)));
                 }
             }
+            // The seed keeps the node there as it keeps the number, so writing that node agrees;
+            // any other is refused.
+            Named::OfType(t, meta::TypeField::Node, at)
+                if !placed.is_null() && meta::type_field_word(t, at) == placed as u64 => {}
             Named::OfType(_, meta::TypeField::Node, _) => {
                 let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
                 let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
@@ -1389,10 +1393,12 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             slot_of(rt, ops, owner, binding)?
         };
         let types = rt.types();
-        if owner == types.declare_ {
-            super::declare::rewrite(rt.store(), types, slot, k, value)?;
-        }
-        slot.write_unaligned(value);
+        let kept = if owner == types.declare_ {
+            super::declare::rewrite(rt.store(), types, slot, k, value)?
+        } else {
+            value
+        };
+        slot.write_unaligned(kept);
         Ok(0)
     }
 }

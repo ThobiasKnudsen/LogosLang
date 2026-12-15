@@ -145,7 +145,6 @@ fn construct_in_place(
     }
     let written = super::type_mod::Written {
         made,
-        statics: p.built_statics().to_vec(),
         parse: p.built_declares(SlotKind::Parse),
         run: p.built_declares(SlotKind::Run),
         rank: p.built_declares(SlotKind::ParseRank),
@@ -155,7 +154,7 @@ fn construct_in_place(
     // SAFETY: `is_native` found `native` a type node carrying a record.
     p.keep_as_held(&[native], |store| unsafe { meta::record_as_it_stands(store, native) });
     // SAFETY: as above; `made` is the record type the type body on the right just built.
-    unsafe { super::type_mod::write_in_place(p.store(), types, native, written) }
+    unsafe { super::type_mod::write_in_place(types, native, written) }
         .map_err(|e| p.fail_at(place.start, e))?;
     tape.remove(0);
     Ok(crate::parse::Constructed::Placed)
