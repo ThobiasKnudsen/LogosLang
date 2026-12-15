@@ -27,6 +27,8 @@ pub type ExtentFn = fn(&str) -> Result<Extent, ResolveError>;
 thread_local! {
     /// How many tokens [`Parser::read_bracket`] lexed on this thread, walking or lexing again.
     pub(crate) static PAIRING_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many tokens the walks over a waiting line's tokens looked at on this thread.
+    pub(crate) static WAITING_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many entries of [`Pairs::index`] reading changed spellings visited on this thread,
     /// looking a lead up or keying the entries again.
     pub(crate) static CUT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

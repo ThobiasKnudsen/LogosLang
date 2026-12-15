@@ -335,6 +335,8 @@ impl<'a> Parser<'a> {
             if at >= closer.unwrap_or(self.cx.source.len()) {
                 return Ok(());
             }
+            #[cfg(test)]
+            lex::WAITING_STEPS.with(|n| n.set(n.get() + 1));
             let r = self.token_at(at, true)?;
             let id = self.stands_for(r.binding, r.identity);
             let boundary =
@@ -907,6 +909,8 @@ impl<'a> Parser<'a> {
             if at >= end {
                 return Ok(());
             }
+            #[cfg(test)]
+            lex::WAITING_STEPS.with(|n| n.set(n.get() + 1));
             let r = self.token_at(at, true)?;
             let id = r.identity;
             self.cx.pos = at + r.matched;

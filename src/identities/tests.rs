@@ -7565,6 +7565,52 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
     });
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// waiting line's brackets end where the one reading of them ended, so a line nested in waiting
+/// lines is not walked again for each line around it.
+#[test]
+fn a_waiting_line_nested_in_waiting_lines_is_walked_once() {
+    type Program = fn(usize) -> String;
+    fn own_types(n: usize) -> String {
+        (1..=n).rev().fold("i32 1".to_owned(), |s, k| {
+            format!(
+                "( t{k} := mut type i32, t{k} = i32, w{k} := t{k} 1, c{k} := w{k} * {s}, c{k} )"
+            )
+        })
+    }
+    // Each nest with the tokens one level of it adds, and how often they are read: in a function's
+    // body once where it is written and once where its line runs.
+    let nests: [(&str, usize, usize, Program); 3] = [
+        ("at the top", 23, 1, |n| format!("c := {}, c", own_types(n))),
+        ("in a fn", 23, 2, |n| format!("f := fn () -> i32 ( c := {}, c ), f()", own_types(n))),
+        ("a call for a type", 8, 1, |n| {
+            let s = (0..n).fold("i32 1".to_owned(), |s, _| format!("( pick(1) 1 * {s} )"));
+            format!("pick := fn (n := i32 ?) -> type ( if n > 0 (i32) else (i64) ), c := {s}, c")
+        }),
+    ];
+    on_work_stack(move || {
+        let steps = || {
+            [
+                crate::parse::PAIRING_STEPS.with(|n| n.get()),
+                crate::parse::WAITING_STEPS.with(|n| n.get()),
+            ]
+        };
+        for (nest, tokens, reads, program) in nests {
+            let [shallow, deep] = [10, 40].map(|n| {
+                let before = steps();
+                assert_eq!(run_in_pass(&program(n)), 1, "{nest} {n}");
+                let after = steps();
+                [after[0] - before[0], after[1] - before[1]]
+            });
+            let grown = [deep[0] - shallow[0], deep[1] - shallow[1]];
+            assert!(
+                grown.iter().all(|&g| 0 < g && g <= tokens * reads * (40 - 10)),
+                "{nest}: {grown:?} pairing and waiting steps added by 30 levels"
+            );
+        }
+    });
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
 /// which open scope holds a place, and at which item of its exit list, is read, so a line that
 /// gives or assigns a held name through a bracket costs the same after 400 held names as after 50.
@@ -8412,6 +8458,7 @@ fn a_bracket_ends_by_the_spellings_it_declares() {
         (format!("y := ( {word}, ( ( x := ( :) ), x ) ) ), y"), 7),
         (format!("y := ( {word}, z := ( lex «:))» := i32 8, :)) ), z * 10 + ( :) ) ), y"), 87),
         (format!("x := ( y := i32 1 + ( {word}, :) ), y ), x"), 8),
+        ("x := ( lex «+-» := i32 7, ( +- ) ), x * 10 + ( 5 +- 2 )".to_owned(), 73),
         (format!("y := ( {ranked}, q := i32 3, x := (q), x ), y"), 3),
         (format!("y := ( q := i32 3, {ranked}, x := (q), x ), y"), 3),
         (format!("y := ( q := i32 3, z := ( {ranked}, x := (q), x ), z ), y"), 3),

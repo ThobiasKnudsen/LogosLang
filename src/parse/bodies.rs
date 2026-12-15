@@ -1084,8 +1084,8 @@ impl<'a> Parser<'a> {
     }
 
     /// `(start, len)` of the text inside the `( … )` at the cursor, consumed
-    /// with its brackets and constructed by nothing: an untaken branch dropped unlexed, a
-    /// body held to be lexed later.
+    /// with its brackets and built by nothing yet: an untaken branch, which never is, or a held
+    /// body.
     pub(super) fn body_text_extent(&mut self) -> Result<(usize, usize), ParseError> {
         self.expect_open()?;
         let start = self.cx.pos;
@@ -1682,8 +1682,8 @@ impl<'a> Parser<'a> {
         let types = self.types;
 
         // A comptime condition resolves the conditional now, in the one pass:
-        // an untaken bracket's tokens are dropped unlexed, so nothing inside
-        // is resolved, committed or declared, and branches for other comptime types coexist.
+        // an untaken bracket is read to its `)` and never built, so nothing inside is checked,
+        // committed or declared outside it, and branches for other comptime types coexist.
         // SAFETY: `cond` is the reduced dyad just parsed.
         let value = unsafe { condition_value(types, cond) };
         // SAFETY: `value` is `cond` or one of its lines.
@@ -2136,7 +2136,7 @@ impl<'a> Parser<'a> {
         self.cx.else_ends == Some(self.cx.open.len())
     }
 
-    /// An untaken branch: a bracket is dropped unlexed; a bare one is parsed
+    /// An untaken branch: a bracket is read to its `)` and never built; a bare one is parsed
     /// and dropped, since only constructing it finds where it ends.
     fn skip_branch(&mut self) -> Result<(), ParseError> {
         if self.at_open() {

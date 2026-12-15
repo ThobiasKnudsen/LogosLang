@@ -6027,6 +6027,8 @@ fn a_held_or_skipped_bracket_is_refused_where_it_is_written_before_anything_runs
             "f := fn () -> i32 ( if true ( k := [1 ) ) else ( 7 ) ), f.compile(), f()".into(),
             ") ) else",
         ),
+        ("x := ( y := g() + ( 1 ], g := fn () -> i32 ( 1 ), y ), x".into(), "], g"),
+        ("x := ( y := i32 1 + ( 1 ] ), y ), x".into(), "] )"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
