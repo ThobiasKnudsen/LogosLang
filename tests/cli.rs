@@ -11539,6 +11539,67 @@ fn a_call_through_a_place_or_a_parameter_hands_its_function_no_value() {
 }
 
 #[test]
+fn a_function_written_in_a_type_or_an_entry_has_the_signature_written_for_it() {
+    let t = "z := fn () -> i32 ( 3 ), t := type ( k := pub static fn () -> i32 ( 7 ) ), \
+             m := { f := pub fn () -> i32 ( 1 ) }, g := t.k";
+    let src = format!(
+        "{t}, print «{{z:type == fn () -> i32}} {{t.k:type == z:type}} \
+         {{g:type == fn () -> i32}} {{m.f:type == z:type}}»"
+    );
+    assert_eq!(line(&src), "true true true true");
+    // Each is called through a parameter of that signature, on both tiers.
+    let f64s = "sq := fn (x := f64) -> f64 ( x * x ), \
+                t := type ( cube := pub static fn (x := f64) -> f64 ( x * x * x ) ), \
+                ap := fn (f := fn (x := f64) -> f64) -> f64 ( f(2.0) )";
+    let ap = format!("{t}, ap := fn (f := fn () -> i32) -> i32 ( f() ), y := {{ f := pub z }}");
+    for compile in ["", "ap.compile(), "] {
+        let src = format!("{f64s}, {compile}print «{{ap(sq)}} {{ap(t.cube)}}»");
+        assert_eq!(line(&src), "4.0 8.0", "{src}");
+        let src = format!("{ap}, {compile}print «{{ap(t.k)}} {{ap(m.f)}} {{ap(z)}} {{ap(y.f)}}»");
+        assert_eq!(line(&src), "7 1 3 3", "{src}");
+    }
+    // ... and through a place of it, and by another name.
+    let h = "t := type ( k := pub static fn () -> i32 ( 7 ) ), z := fn () -> i32 ( 3 ), \
+             c := fn () -> i32 ( h := mut fn () -> i32, h = t.k, a := h(), h = z, a * 10 + h() ), \
+             g := t.k, d := fn () -> i32 ( g() )";
+    for compile in ["", "c.compile(), d.compile(), "] {
+        let src = format!("{h}, {compile}print «{{c()}} {{d()}}»");
+        assert_eq!(line(&src), "73 7", "{src}");
+    }
+}
+
+#[test]
+fn a_call_through_a_place_hands_a_function_written_in_a_type_its_arguments_past_its_value() {
+    let p = "p := type ( x := pub f64, y := pub f64 ), \
+             bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
+             t := type ( mk := pub static fn (a := f64) -> p ( p (a, a + 1.0) ), \
+             sum := pub static fn (q := p, k := f64) -> f64 ( q.x + q.y + k ), \
+             n := pub static fn (b := bag) -> i32 ( b.n ) ), \
+             c := fn () -> f64 ( f := mut fn (a := f64) -> p, f = t.mk, \
+             g := mut fn (q := p, k := f64) -> f64, g = t.sum, q := f(2.0), g(q, q.y) ), \
+             d := fn () -> i32 ( h := mut fn (b := bag) -> i32, h = t.n, h(bag(5)) )";
+    for compile in ["", "c.compile(), d.compile(), "] {
+        // The held `bag` is ended once, after the call.
+        let src = format!("{p}, {compile}print «{{c()}}», print «{{d()}}»");
+        assert_eq!(line(&src), "8.0\nx\n5", "{src}");
+    }
+}
+
+#[test]
+fn a_function_written_in_a_type_that_uses_a_field_is_refused_where_a_signature_takes_it() {
+    let t = "t := type ( x := pub i32, r := pub static fn () -> i32 ( x ) )";
+    for src in [
+        format!("{t}, ap := fn (f := fn () -> i32) -> i32 ( f() ), print «{{ap(t.r)}}»"),
+        format!("{t}, h := mut fn () -> i32, h = t.r"),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        let says = "`r` works on a value of its type: call it through one, `v.r(…)`";
+        assert!(stderr.contains(says), "{src}: {stderr}");
+    }
+}
+
+#[test]
 fn a_call_through_a_place_uses_the_outer_names_of_every_function_written_into_it() {
     let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
                n := bag(1), climb := fn () -> i32 ( n.n ), z := fn () -> i32 ( 0 ), \

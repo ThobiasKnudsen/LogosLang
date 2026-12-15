@@ -22,7 +22,7 @@ use crate::dyad::DyadPtr;
 use crate::identities::numtype::{is_void_type, of_type_node, ArithOp, CmpOp, LogicOp, NumType};
 use crate::identities::read::{read_kind, Dispatch, Read};
 use crate::identities::{by_copy, mint, operand_of, operands, Operand};
-use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT};
+use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER};
 use crate::Core;
 
 /// Emit the IR for a node and return the SSA value it computes, recursing on
@@ -1966,23 +1966,39 @@ impl<'a> Lowerer<'a, '_> {
             return Err(CompileError::ArityMismatch);
         }
         let words = by_copy::words(core, callee);
+        let dest = match by_copy::result_width(core, callee) {
+            Some(_) => Some(dest.ok_or(CompileError::NotLowerable(node))?),
+            None => None,
+        };
+        // A function a place holds may take the value it works on, which the place's signature
+        // has no field for: the block keeps a word in front of the call's own for it.
+        let front = usize::from(!crate::identities::meta::is_function(callee));
         // Each argument the call holds is ended at its end, or by a `return` in a later one.
         let held_from = self.unwind.len();
-        let argv = if words == 0 {
+        let argv = if front + words == 0 {
             self.builder.ins().iconst(self.ptr_ty, 0)
         } else {
             let block = self.builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
-                (words * 8) as u32,
+                ((front + words) * 8) as u32,
                 3,
             ));
-            if by_copy::result_width(core, callee).is_some() {
-                let dest = dest.ok_or(CompileError::NotLowerable(node))?;
-                self.builder.ins().stack_store(dest, block, 0);
+            match dest {
+                Some(dest) if front == 0 => {
+                    self.builder.ins().stack_store(dest, block, 0);
+                }
+                // Through a place the word after the result's address is the value's, or the
+                // result's where the held function takes none, and the call knows which at run.
+                _ if front == 1 => {
+                    let no_value = self.builder.ins().iconst(types::I64, 0);
+                    let at = i32::from(dest.is_some()) * 8;
+                    self.builder.ins().stack_store(no_value, block, at);
+                }
+                _ => {}
             }
             for (i, slot) in by_copy::slots(core, callee).enumerate() {
                 let arg = args[i];
-                let at = (slot.word * 8) as i32;
+                let at = ((front + slot.word) * 8) as i32;
                 let holds = dyad::ty(arg) == core.hold_;
                 if let Some(width) = slot.width {
                     let src = by_copy::lower_record_addr(self, arg)?;
@@ -2002,7 +2018,7 @@ impl<'a> Lowerer<'a, '_> {
                     self.unwind.push(Unwind::Held { arg, this: v, first });
                 }
             }
-            self.builder.ins().stack_addr(self.ptr_ty, block, 0)
+            self.builder.ins().stack_addr(self.ptr_ty, block, (front * 8) as i32)
         };
         let argc = self.builder.ins().iconst(types::I64, words as i64);
         let ctx = self.ctx;
@@ -2016,6 +2032,7 @@ impl<'a> Lowerer<'a, '_> {
         } else if !crate::identities::meta::is_function(callee) {
             let fn_node = self.read_place(callee, types::I64)?;
             self.guard_non_null(fn_node, types::I64, |s| {
+                let (argv, argc) = s.hand_value(fn_node, argv, argc, dest);
                 let at = crate::dyad::PAYLOAD_OFFSET + (FN_BCODE * 8) as i64;
                 let leaf = s.load_at(s.ptr_ty, fn_node, at);
                 let zero = s.builder.ins().iconst(s.ptr_ty, 0);
@@ -2049,6 +2066,30 @@ impl<'a> Lowerer<'a, '_> {
             Some(nt) => narrow_from_i64(self.builder, r, nt),
             None => self.const_i32(0),
         })
+    }
+
+    /// The argument block and count a call through a place hands the function at `fn_node`:
+    /// `argv` and `argc` as its signature lays them out, one word earlier and one longer where
+    /// the function takes the value it works on ([`crate::parse::takes_value`]), its word
+    /// holding no value, with the result's address `dest` stored first.
+    fn hand_value(
+        &mut self,
+        fn_node: Value,
+        argv: Value,
+        argc: Value,
+        dest: Option<Value>,
+    ) -> (Value, Value) {
+        let at = crate::dyad::PAYLOAD_OFFSET + (FN_RECEIVER * 8) as i64;
+        let leaf = self.load_at(self.ptr_ty, fn_node, at);
+        let takes = self.builder.ins().icmp_imm(IntCC::NotEqual, leaf, 0);
+        let takes = self.builder.ins().uextend(types::I64, takes);
+        let back = self.builder.ins().ishl_imm(takes, 3);
+        let argv = self.builder.ins().isub(argv, back);
+        let argc = self.builder.ins().iadd(argc, takes);
+        if let Some(dest) = dest {
+            self.builder.ins().store(self.flags, dest, argv, 0);
+        }
+        (argv, argc)
     }
 
     /// The function at `fn_node` run by the interpreter over the argument block.

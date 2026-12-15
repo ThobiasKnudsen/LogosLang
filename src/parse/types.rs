@@ -464,22 +464,35 @@ impl<'a> Parser<'a> {
     /// the value‹ [[R199]]). Fresh field names are read raw, which is why the list has its own
     /// sub-parse.
     pub fn parse_record(&mut self) -> Result<DyadPtr, ParseError> {
-        self.parse_record_taking(None).map(|(input, _)| input)
+        self.parse_record_taking(None).map(|(input, _, _)| input)
     }
 
-    /// `parse_record` with an unnamed field of type `leading` first, and the fields'
-    /// bindings in order.
+    /// `parse_record` with an unnamed field of type `leading` first, the value the function works
+    /// on; then the record of the parameters as written, which leaves that field out, since the
+    /// signature's fields are the written ones (›`fn` is not a primitive: `fn (…) -> T` is a
+    /// function's type, and its body the value‹ [[R199]]); and the fields' bindings in order.
     pub(super) fn parse_record_taking(
         &mut self,
         leading: Option<DyadPtr>,
-    ) -> Result<(DyadPtr, Vec<DyadPtr>), ParseError> {
+    ) -> Result<(DyadPtr, DyadPtr, Vec<DyadPtr>), ParseError> {
         let (scope, fields_arr, bindings) = self.parse_field_list(leading)?;
-        let input = self.rt.store.alloc_leaf(self.types.type_);
         let call = self.types.call_parse;
-        Ok((
-            self.record_node(input, scope, fields_arr, &bindings, std::ptr::null_mut(), call)?,
-            bindings,
-        ))
+        let null = std::ptr::null_mut();
+        // Laid out first: the bindings keep the offsets of the last layout, the whole record's.
+        let written = match leading {
+            Some(_) => {
+                // SAFETY: `fields_arr` is the array of field holes just built, `leading`'s first.
+                let fields = unsafe { crate::identities::array::items(fields_arr)[1..].to_vec() };
+                let fields =
+                    crate::identities::array::build(self.rt.store, self.types.array_, &fields);
+                let written = self.rt.store.alloc_leaf(self.types.type_);
+                Some(self.record_node(written, scope, fields, &bindings[1..], null, call)?)
+            }
+            None => None,
+        };
+        let input = self.rt.store.alloc_leaf(self.types.type_);
+        let input = self.record_node(input, scope, fields_arr, &bindings, null, call)?;
+        Ok((input, written.unwrap_or(input), bindings))
     }
 
     /// `input`, a type node with no record yet, made the record node over a field list: its
@@ -2690,31 +2703,31 @@ impl<'a> Parser<'a> {
     }
 
     /// The `fn` of a `run` line, over its parameters `input` and giving `output`, held by
-    /// `binding`: its body at the cursor is held as text, lexed once and built once per set of
-    /// what a node's fields supply, so the `fn` itself has no body.
+    /// `binding` and typed by the signature over `written`, its parameters as written: its body at
+    /// the cursor is held as text, lexed once and built once per set of what a node's fields
+    /// supply, so the `fn` itself has no body.
     ///
     /// # Safety
-    /// `input` must be a record node and `binding` a binding dyad from the store.
+    /// `input` and `written` must be record nodes and `binding` a binding dyad from the store.
     pub(super) unsafe fn run_member(
         &mut self,
         fn_type: DyadPtr,
-        input: DyadPtr,
+        (input, written): (DyadPtr, DyadPtr),
         output: DyadPtr,
         output_type: bool,
         binding: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
-        let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
         let mut words = [std::ptr::null_mut(); FN_SLOTS];
         words[FN_INPUT] = input;
         words[FN_OUTPUT] = output;
-        // The body, held as text, is not known to use no field, so a call reaches `run` only
-        // through a value; stand-in for #219.
-        words[FN_RECEIVER] = self.rt.store.alloc_blob(u64_ty, &RECEIVER_READS.to_ne_bytes());
         let node = self.rt.store.alloc_words(fn_type, &words);
-        // SAFETY: `input` is a record node (the caller's contract), `output` a type node, and
-        // `binding` a binding dyad from the store.
+        // SAFETY: `input` and `written` are record nodes (the caller's contract), `output` a type
+        // node, `binding` a binding dyad from the store, and `node` a function's.
         unsafe {
-            self.type_by_signature(node, input, output)?;
+            // The body, held as text, is not known to use no field, so a call reaches `run` only
+            // through a value; stand-in for #219.
+            self.note_takes_value(node, RECEIVER_READS);
+            self.type_by_signature(node, written, output)?;
             self.cx.scopes.publish(binding, node);
         }
         self.hold_run_body()?;
