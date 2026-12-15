@@ -1382,6 +1382,9 @@ fn comparisons_written_in_logos_give_what_the_native_ones_give() {
         ("(a < b) == true", true),
         ("(a < b) == (b > a)", true),
         ("(a < b) != (b < a)", true),
+        ("true == not (b < a)", true),
+        ("is == is", true),
+        ("type == i32:type", true),
     ];
     let counted: String = rows
         .iter()

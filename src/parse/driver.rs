@@ -1428,13 +1428,13 @@ impl<'a> Parser<'a> {
         let sides = if unknown {
             None
         } else {
+            self.side_at(tape, -1)?;
             // Its parse reads the left side's type first, which in a body waits for the run where
             // that side's type is known only then, before the right side is built.
             if !self.in_pass_order() {
                 self.read_tape(tape, -1, TapeRead::Type)?;
             }
-            // Its parse reads the right side this way too.
-            self.cell_at(tape, 1)?;
+            self.side_at(tape, 1)?;
             self.operand_now(tape, -1).zip(self.operand_now(tape, 1))
         };
         let native_takes = match sides {
