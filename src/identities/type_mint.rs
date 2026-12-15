@@ -9,6 +9,7 @@
 
 use super::{carried, meta};
 use crate::dyad::{self, DyadPtr};
+use crate::parse::ParseError;
 use crate::regex_trie::RegexTrie;
 use crate::run::{RunError, Runtime};
 use crate::store::Store;
@@ -113,27 +114,26 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// Finds in `section`, the file's, `type_mint` itself and the functions the formers written in the
 /// seed call, then hands it the mints made before.
 ///
-/// # Panics
-/// Where the file the seed was built with lacks a function the seed calls: a defect of the seed.
-pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
-    let keeper = carried::name_in(trie, section, FILE, NAME);
-    // SAFETY: the file declared `type_mint` as a type with a body.
-    let body = unsafe { meta::body_of(keeper.identity) };
-    let member = |name: &str| {
-        let f = carried::name_in(trie, body, FILE, name).identity;
-        // SAFETY: `f` is the dyad a name of the body holds.
-        assert!(unsafe { dyad::ty(f) } == core.fn_type, "{}: `{name}` is no function", FILE.path);
-        f
-    };
+/// # Errors
+/// Where the file lacks a function the seed calls, or one of them fails on a mint made before,
+/// what it lacks or the report of the failure.
+pub(super) fn read(
+    store: &mut Store,
+    trie: &mut RegexTrie,
+    core: &Core,
+    section: DyadPtr,
+) -> Result<(), String> {
+    let (identity, body) = carried::type_in(trie, section, NAME)?;
+    let member = |name| carried::function_in(trie, core, body, name);
     core.type_mint.set(Members {
-        identity: keeper.identity,
-        step: member("step"),
-        step_name: member("step_name"),
-        step_word: member("step_word"),
-        kept: member("kept"),
-        keep: member("keep"),
+        identity,
+        step: member("step")?,
+        step_name: member("step_name")?,
+        step_word: member("step_word")?,
+        kept: member("kept")?,
+        keep: member("keep")?,
     });
-    keep_early(store, core);
+    keep_early(store, core)
 }
 
 /// One argument of a mint's key.
@@ -258,20 +258,21 @@ pub(crate) unsafe fn early(
 
 /// Hands `type_mint`, once it stands, the mints the seed made before.
 ///
-/// # Panics
-/// Where `type_mint` does not stand yet, or its own functions fail, before any program runs: a
-/// defect of the file the seed was built with, as [`read`] says.
-pub(super) fn keep_early(store: &mut Store, types: &Core) {
+/// # Errors
+/// Where `type_mint` does not stand yet, or its own functions fail, the report of the failure.
+pub(super) fn keep_early(store: &mut Store, types: &Core) -> Result<(), String> {
+    let report = |e| crate::report::parse_message(&ParseError::Run(e));
     let early = store.take_early_mints();
-    let mut keeper = Keeper::over(store, types).expect("`type_mint` stands once its file is read");
+    let mut keeper = Keeper::over(store, types).map_err(report)?;
     for (former, key, mint) in early {
         let former = if former.is_null() { types.at_ } else { former };
         // SAFETY: `former`, the key's nodes and `mint` are what `early` noted.
         unsafe {
-            let place = keeper.place(former, &key).expect("`type_mint` walks a key");
-            keeper.keep(place, mint).expect("`type_mint` keeps a mint");
+            let place = keeper.place(former, &key).map_err(report)?;
+            keeper.keep(place, mint).map_err(report)?;
         }
     }
+    Ok(())
 }
 
 /// `type_mint` as the seed's formers call it, over a runtime of its own: its functions read and

@@ -71,7 +71,6 @@ pub struct ErrorIds {
     pub refused_leaf: DyadPtr,
 }
 
-const FILE: &carried::File = &carried::ERROR;
 const OUT_OF_MEMORY: &str = "error.out_of_memory";
 const NO_WHOLE_NUMBER: &str = "error.no_whole_number";
 
@@ -79,29 +78,28 @@ const NO_WHOLE_NUMBER: &str = "error.no_whole_number";
 /// function that makes the value of one raise, and the categories the seed raises, of an `alloc`
 /// that gets no memory and of a float with no whole number, which the root is given.
 ///
-/// # Panics
-/// Where the file the seed was built with lacks one of them: a defect of the seed.
-pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
+/// # Errors
+/// Where the file lacks one of them, or the root refuses a category, what it lacks or why.
+pub(super) fn read(
+    store: &mut Store,
+    trie: &mut RegexTrie,
+    core: &Core,
+    section: DyadPtr,
+) -> Result<(), String> {
     let ty = |name| {
-        let named = carried::name_in(trie, section, FILE, name);
+        let named = carried::name_in(trie, section, name)?;
         // SAFETY: a binding of the section is a binding dyad from the store.
         unsafe { super::type_identity_of(core, Binding::read(named.binding).dyad) }
-            .unwrap_or_else(|| panic!("{}: `{name}` is no type", FILE.path))
+            .ok_or_else(|| format!("`{name}` is no type, and the seed reads it as one"))
     };
-    let function = |name| {
-        let f = carried::name_in(trie, section, FILE, name).identity;
-        // SAFETY: `f` is the dyad a name of the section holds.
-        let made_by = unsafe { dyad::ty(f) };
-        assert!(made_by == core.fn_type, "{}: `{name}` is no function", FILE.path);
-        f
-    };
+    let function = |name| carried::function_in(trie, core, section, name);
     let ids = ErrorIds {
-        value: ty("hops"),
-        hop: ty("hop"),
-        one_hop: function("one_hop"),
-        out_of_memory: carried::name_in(trie, section, FILE, OUT_OF_MEMORY).binding,
-        no_whole_number: carried::name_in(trie, section, FILE, NO_WHOLE_NUMBER).binding,
-        passed: function("passed"),
+        value: ty("hops")?,
+        hop: ty("hop")?,
+        one_hop: function("one_hop")?,
+        out_of_memory: carried::name_in(trie, section, OUT_OF_MEMORY)?.binding,
+        no_whole_number: carried::name_in(trie, section, NO_WHOLE_NUMBER)?.binding,
+        passed: function("passed")?,
         ..core.error.get()
     };
     // The seed hands every program the categories it raises, which their file cannot write `pub`:
@@ -110,8 +108,9 @@ pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section
         (OUT_OF_MEMORY.to_string(), ids.out_of_memory),
         (NO_WHOLE_NUMBER.to_string(), ids.no_whole_number),
     ];
-    carried::publish(store, trie, core, FILE, &published);
+    carried::publish(store, trie, core, &published)?;
     core.error.set(ids);
+    Ok(())
 }
 
 /// At the rank `lex` and `print` have: a word that reads its own right side at discovery.

@@ -48,12 +48,18 @@ pub(super) fn take_names(_: &mut Store, trie: &mut RegexTrie, core: &Core) {
 
 /// Finds in `section`, the file's, the operation written for each native version.
 ///
-/// # Panics
-/// Where the file the seed was built with lacks one: a defect of the seed.
-pub(super) fn read(_: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
+/// # Errors
+/// Where the file lacks one, what it lacks.
+pub(super) fn read(
+    _: &mut Store,
+    trie: &mut RegexTrie,
+    core: &Core,
+    section: DyadPtr,
+) -> Result<(), String> {
     let mut written = core.written.get();
     for (replaced, name) in written.iter_mut().zip(NAMES) {
-        replaced.written = carried::name_in(trie, section, FILE, name).identity;
+        replaced.written = carried::name_in(trie, section, name)?.identity;
     }
     core.written.set(written);
+    Ok(())
 }

@@ -2133,7 +2133,7 @@ fn an_offset_made_before_type_mint_stands_is_kept_once_it_stands() {
     assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
     assert_ne!(gate::offset(&mut store, &core, 1_000_007), early);
     core.type_mint.set(members);
-    type_mint::keep_early(&mut store, &core);
+    type_mint::keep_early(&mut store, &core).expect("`type_mint` keeps the early mints");
     assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
 }
 

@@ -10,6 +10,7 @@
 use std::cell::Cell;
 use std::path::{Component, Path, PathBuf};
 
+use super::meta;
 use crate::dyad::DyadPtr;
 use crate::parse::{declared_names, LinesEnd, ParseError, Parser, Resolved, ScopeStack};
 use crate::regex_trie::RegexTrie;
@@ -18,8 +19,9 @@ use crate::Core;
 
 /// What the seed does with the core before a carried file's lines are read.
 type Before = fn(&mut Store, &mut RegexTrie, &Core);
-/// What the seed takes from the section a carried file was read into.
-type After = fn(&mut Store, &mut RegexTrie, &Core, DyadPtr);
+/// What the seed takes from the section a carried file was read into; where the file lacks it,
+/// what it lacks.
+type After = fn(&mut Store, &mut RegexTrie, &Core, DyadPtr) -> Result<(), String>;
 
 /// A file the seed carries: its path in the repository, which a report names and an `import`
 /// reaches it by, its text, and what the seed does around its read.
@@ -255,7 +257,7 @@ impl<'f> Start<'f> {
         }
         let section = read_at(store, trie, core, self, at, file)?;
         if let Some(after) = file.after {
-            after(store, trie, core, section);
+            after(store, trie, core, section).map_err(|lacks| format!("{}: {lacks}", file.path))?;
         }
         self.marks[i].set(Mark::Read);
         Ok(section)
@@ -322,30 +324,65 @@ pub(crate) fn is_section(core: &Core, scope: DyadPtr) -> bool {
     !scope.is_null() && core.carried.iter().any(|s| s.get() == scope)
 }
 
-/// What `name` names in `scope`.
+/// What `name` names in `scope`, a part of a carried file.
 ///
-/// # Panics
-/// Where `scope` declares no `name`: a defect of the file the seed was built with.
-pub(super) fn name_in(trie: &RegexTrie, scope: DyadPtr, file: &File, name: &str) -> Resolved {
+/// # Errors
+/// Where `scope` declares no `name`, what the file lacks.
+pub(super) fn name_in(trie: &RegexTrie, scope: DyadPtr, name: &str) -> Result<Resolved, String> {
     let mut names = ScopeStack::new();
     names.push(scope);
-    names.resolve(trie, name).unwrap_or_else(|_| panic!("{}: no `{name}`", file.path))
+    names.resolve(trie, name).map_err(|_| format!("declares no `{name}`, which the seed reads"))
+}
+
+/// The type `name` names in `scope`, a part of a carried file, and the scope its members are
+/// declared in.
+///
+/// # Errors
+/// Where `scope` declares no `name`, or `name` names no type with members, what the file lacks.
+pub(super) fn type_in(
+    trie: &RegexTrie,
+    scope: DyadPtr,
+    name: &str,
+) -> Result<(DyadPtr, DyadPtr), String> {
+    let t = name_in(trie, scope, name)?.identity;
+    // SAFETY: `t` is the dyad a name of `scope` holds, and `body_of` reads only one with a record.
+    let body = unsafe { meta::kind_of(t).map(|_| meta::body_of(t)) };
+    match body {
+        Some(body) if !body.is_null() => Ok((t, body)),
+        _ => Err(format!("`{name}` is no type with members, and the seed reads its members")),
+    }
+}
+
+/// The function `name` names in `scope`, a part of a carried file.
+///
+/// # Errors
+/// Where `scope` declares no `name`, or `name` names no function, what the file lacks.
+pub(super) fn function_in(
+    trie: &RegexTrie,
+    core: &Core,
+    scope: DyadPtr,
+    name: &str,
+) -> Result<DyadPtr, String> {
+    let f = name_in(trie, scope, name)?.identity;
+    // SAFETY: `f` is the dyad a name of `scope` holds.
+    if unsafe { crate::dyad::ty(f) } == core.fn_type {
+        Ok(f)
+    } else {
+        Err(format!("`{name}` is no function, and the seed calls it"))
+    }
 }
 
 /// Gives the root `names`, each with the binding a carried file declared it by, whatever its gates.
 ///
-/// # Panics
-/// Where the root refuses a name: a defect of the seed.
+/// # Errors
+/// Where the root refuses a name, why.
 pub(super) fn publish(
     store: &mut Store,
     trie: &mut RegexTrie,
     core: &Core,
-    file: &File,
     names: &[(String, DyadPtr)],
-) {
-    root_parser(store, trie, core)
-        .publish(names)
-        .unwrap_or_else(|e| panic!("{}: {}", file.path, crate::report::parse_message(&e)));
+) -> Result<(), String> {
+    root_parser(store, trie, core).publish(names).map_err(|e| crate::report::parse_message(&e))
 }
 
 /// A parse that stands in the root and reads nothing, which sets names there.
@@ -353,4 +390,38 @@ fn root_parser<'a>(store: &'a mut Store, trie: &'a mut RegexTrie, core: &'a Core
     let mut root = ScopeStack::new();
     root.push(core.root_scope);
     Parser::new("", store, trie, core, root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file the start reads that lacks what the seed takes from it stops the start, the report
+    /// naming the file and what it lacks, as every other refusal of a carried file does
+    /// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+    #[test]
+    fn a_file_the_start_reads_that_lacks_what_the_seed_takes_stops_it_naming_both() {
+        for (source, want) in [
+            ("x := i32 1", "declares no `pointer`, which the seed reads"),
+            (
+                "pointer := i32 1",
+                "`pointer` is no type with members, and the seed reads its members",
+            ),
+            (
+                "pointer := type ( made_by_at := static pub i32 1 )",
+                "`made_by_at` is no function, and the seed calls it",
+            ),
+        ] {
+            let mut store = Store::new();
+            let mut trie = RegexTrie::new();
+            let core =
+                Core::build(&mut store, &mut trie).expect("the start reads every carried file");
+            let file = File {
+                after: Some(super::super::membership::read),
+                ..File::plain("identities/after_start.logos", source)
+            };
+            let report = read_after_start(&mut store, &mut trie, &core, &[file]);
+            assert_eq!(report, Err(format!("identities/after_start.logos: {want}")), "{source}");
+        }
+    }
 }
