@@ -1355,9 +1355,10 @@ fn a_held_line_of_a_parse_reads_the_type_it_stamps_twice() {
 
 /// A type a parse stamps gets an empty list only in a field every record starts with that the
 /// seed lays out as a node, so a start file declaring `size_bytes` a `vec dyad` leaves the type's
-/// size alone; and the walk over `type`'s fields stops there, so a `size` a program wrote into
-/// `type`'s `dynamic_fields` takes it no further (›A type keeps its fields as `dynamic_fields` and
-/// `static_fields`, each a `vec dyad` in written order; no spelling keys them‹ [[R392]]).
+/// size alone (›A type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad`
+/// in written order; no spelling keys them‹ [[R392]]). A program cannot give `type`'s
+/// `dynamic_fields` a false `size` for the walk over them to follow: the write meets `type`'s own
+/// gate first (›An access along a path needs every gate on the path to grant it‹ [[R122]]).
 #[test]
 fn a_stamped_type_gets_lists_only_in_the_node_fields_every_record_starts_with() {
     let mk = "mk := type (\n    parse_rank := static pub fn.parse_rank,\n    \
@@ -1374,7 +1375,13 @@ fn a_stamped_type_gets_lists_only_in_the_node_fields_every_record_starts_with() 
     assert_eq!(after_start_file(size_as_list, &[value.leak()]), Ok(vec![Ok(7)]));
     let size_written =
         format!("type.dynamic_fields.size = 600000,\n{mk}x := mk ( a := pub i32 ),\nx.size_bytes");
-    assert_eq!(after_start_file(type_written_by(""), &[size_written.leak()]), Ok(vec![Ok(4)]));
+    let refused =
+        "`type` is not `mut`: a name is written after its declaration only when declared \
+                   `type := mut …`";
+    assert_eq!(
+        after_start_file(type_written_by(""), &[size_written.leak()]),
+        Ok(vec![Err(refused.to_string())])
+    );
 }
 
 /// identities/type.logos with `edits`.
