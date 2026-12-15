@@ -1185,9 +1185,9 @@ pub(crate) unsafe fn destructor_of(id: DyadPtr) -> DyadPtr {
 /// write into `id`'s record leaves as they are.
 ///
 /// # Safety
-/// `id` must carry a record [`value_type_record`] laid, its header alone.
+/// `id` must carry a record.
 pub(crate) unsafe fn record_as_it_stands(store: &mut Store, id: DyadPtr) -> DyadPtr {
-    let record = std::slice::from_raw_parts(dyad::head(id), PAYLOAD_OFF);
+    let record = std::slice::from_raw_parts(dyad::head(id), record_words(id).0);
     let copy = store.alloc_bytes(record);
     store.alloc_head(dyad::ty(id), copy)
 }

@@ -1,13 +1,46 @@
+# The function type, written in ordinary Logos: `fn (x := i32) -> i32` is a function's signature, a type
+# that `type_mint` keeps once for each list of parameters and output, and a `( … )` after it is the body
+# of a function of that type (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body
+# the value‹ [[R199]]).
 
-fn := type (
-    input := type
-    output_type := type
-    bcode := callable ?
-    frame := u64 ?
-    compile := pub static fn () -> void ( ? )
+import file «./type_mint.logos»,
 
-    parse_rank = …
-    associativity = left
-    # Takes `(params)`, `->` and the body; the function it builds runs, and is never parsed again.
-    parse = ( ? )
+fn = pub type (
+    # The bracket's names are the function's own, so Rust reads it, with `-> T`, and the body for now.
+    head := static extern «logos_fn_head» fn (tape := @parsing_tape) -> bool,
+    signature := static extern «logos_fn_signature» fn (tape := @parsing_tape) -> type,
+    body := static extern «logos_fn_body» fn (tape := @parsing_tape, signature := type) -> bool,
+
+    parse_rank := static pub f64 82.0,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        # With no bracket to its right, `fn` stands as its own value.
+        if not head(&tape) (
+            tape.is_constructed[0] = true
+        ) else (
+            # `tape[1]` holds a line for each parameter, `tape[2]` is `->` and `tape[3]` the output.
+            place := mut u64 type_mint.step(0, fn),
+            for k in 0..tape[1].dyads.size (
+                p := dyad tape[1].dyads[k],
+                place = type_mint.step_name(place, p.lhs.:name),
+                place = type_mint.step(place, p.rhs.:type),
+                place = type_mint.step(place, p.rhs:type)
+            ),
+            place = type_mint.step(place, tape[3]),
+            mint := mut type type_mint.kept(place),
+            if mint == ? (
+                mint = signature(&tape),
+                type_mint.keep(place, mint)
+            ),
+            if not body(&tape, mint) (
+                tape[0] = mint,
+                tape.is_constructed[0] = true,
+                tape.remove(3),
+                tape.remove(2),
+                tape.remove(1)
+            )
+        )
+    ),
+
+    free := static pub fn () -> void ( )
 )

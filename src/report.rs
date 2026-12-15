@@ -1011,13 +1011,16 @@ pub fn parse_message(e: &ParseError) -> String {
             "`{name}` is a name the run starts with, which every imported file reads too, so \
              this program cannot end it: give it a name of your own, `t := {name}`, and end that"
         ),
-        ParseError::WrittenInPlaceOnlyType(name) => format!(
-            "a file the start reads writes a name the run starts with in place, and of those only \
-             `type` yet, not `{name}`"
+        ParseError::WrittenInPlaceNoNative(name) => format!(
+            "a file the start reads writes in place only a type Rust laid out, and `{name}` is none"
         ),
-        ParseError::TypeWrittenByBody => {
-            "`type = …` in a file the start reads takes a type body, `type = type ( … )`".into()
-        }
+        ParseError::NativeWrittenByBody(name) => format!(
+            "`{name} = …` in a file the start reads takes a type body, `{name} = type ( … )`"
+        ),
+        ParseError::NativeLaidOut(name) => format!(
+            "this body is written into a type whose values Rust lays out and runs, so it declares no \
+             `{name}`"
+        ),
         ParseError::TypeFieldsDiffer(d) => {
             let (name, at, width) = d.seed;
             let file = match &d.file {
@@ -1145,6 +1148,9 @@ pub fn run_message(e: &RunError) -> String {
         ),
         RunError::ConstructOffPass => "`tape.construct` builds nodes only on the tape a running \
                                        parse was handed, never on a `lex «…»` fragment"
+            .into(),
+        RunError::FnOffPass => "`fn` reads its parameters, then its body, only on the tape its \
+                                running parse was handed"
             .into(),
         RunError::ConstructFrom(from) => format!(
             "`tape.construct(from, to)` builds the nodes right of the parse's own, so `from` is 1 \

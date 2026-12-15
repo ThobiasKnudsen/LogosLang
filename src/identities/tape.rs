@@ -787,7 +787,15 @@ unsafe fn tape_at(
 
 /// The instance's address, read for its `cells` handle.
 unsafe fn tape_of(rt: &mut Runtime, recv: DyadPtr) -> Result<*mut ParsingTape, RunError> {
-    let addr = rt.run(recv)? as *const u8;
+    tape_behind(rt.run(recv)?)
+}
+
+/// The tape of the `parsing_tape` the `@parsing_tape` `at` points at.
+///
+/// # Safety
+/// `at` must be null or the address of a `parsing_tape` place.
+pub(super) unsafe fn tape_behind(at: i64) -> Result<*mut ParsingTape, RunError> {
+    let addr = at as *const u8;
     if addr.is_null() {
         return Err(RunError::NoTape);
     }

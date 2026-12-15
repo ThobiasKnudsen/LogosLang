@@ -856,8 +856,8 @@ fn a_file_the_start_reads_that_mints_before_type_mint_stops_it_naming_the_import
 
 /// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
 /// are not those every record starts with, at their bytes (›A dependency cycle among core
-/// identities is broken with native versions first‹ [[R16]]), and a start file writes no other
-/// name Rust made in place.
+/// identities is broken with native versions first‹ [[R16]]), and where a body written into any
+/// other type Rust laid out declares a field.
 #[test]
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
     let swapped = "type = type (\n    dynamic_fields := pub vec dyad,\n    static_fields := pub \
@@ -877,7 +877,11 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
             "start.logos:1:1: error: field 2 of this `type` is nothing, where every type's record \
              keeps `dynamic_fields`, at byte 8, 8 bytes",
         ),
-        ("i32 = type ( x := pub i32 )", "of those only `type` yet, not `i32`"),
+        (
+            "i32 = type ( x := pub i32 )",
+            "this body is written into a type whose values Rust lays out and runs, so it declares \
+             no `x`",
+        ),
         ("type = i32", "takes a type body, `type = type ( … )`"),
     ] {
         let (mut store, mut trie, core) = new_core();
@@ -906,16 +910,16 @@ fn type_logos_read_as_a_start_file_gives_type_two_vec_dyads() {
 #[test]
 fn a_seed_type_reads_its_slots_alike_whichever_is_read_first() {
     let programs = [
-        "fn.parse_rank == 82",
-        "s := fn.static_fields.size, fn.parse_rank == 82",
-        "fn.static_fields.size",
-        "r := fn.parse_rank, fn.static_fields.size",
-        "f := fn () -> bool ( fn.parse_rank == 82 ), g := fn () -> u64 ( fn.static_fields.size ), \
+        "bool.parse_rank == 82",
+        "s := bool.static_fields.size, bool.parse_rank == 82",
+        "bool.static_fields.size",
+        "r := bool.parse_rank, bool.static_fields.size",
+        "f := fn () -> bool ( bool.parse_rank == 82 ), g := fn () -> u64 ( bool.static_fields.size ), \
          f.compile(), g.compile(), g()",
-        "g := fn () -> u64 ( fn.static_fields.size ), f := fn () -> bool ( fn.parse_rank == 82 ), \
+        "g := fn () -> u64 ( bool.static_fields.size ), f := fn () -> bool ( bool.parse_rank == 82 ), \
          g.compile(), f.compile(), f()",
-        "fn.static_fields[0] == fn.parse_rank",
-        "fn.static_fields[1] == fn.associativity",
+        "bool.static_fields[0] == bool.parse_rank",
+        "bool.static_fields[1] == bool.associativity",
         "i32.static_fields.size",
         "+.parse_rank == 60",
         "f := fn (t := type ?) -> u64 ( t.static_fields.size ), f(i32)",

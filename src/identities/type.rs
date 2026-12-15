@@ -37,53 +37,74 @@ pub(super) fn empty(store: &mut Store, types: &Core) -> DyadPtr {
     store.alloc_head(types.type_, record)
 }
 
-/// The type the right side of `type = type ( … )` built, the bindings of its body's `static`
-/// members, and which of the slots `parse`, `parse_rank` and `associativity` the body declares.
+/// The type the right side of `x = type ( … )` built for a type `x` Rust made, the bindings of its
+/// body's `static` members, and which of the slots the body declares.
 pub(crate) struct Written {
     pub(crate) made: DyadPtr,
     pub(crate) statics: Vec<DyadPtr>,
     pub(crate) parse: bool,
+    pub(crate) run: bool,
     pub(crate) rank: bool,
     pub(crate) assoc: bool,
 }
 
-/// What `type = type ( … )` in a file the start reads writes into the node Rust made for `type`,
-/// at its address, so every type built before sees it (›A dependency cycle among core identities
-/// is broken with native versions first‹ [[R16]], ›`=` sits beside `:=`, and returns nothing‹
-/// [[R277]]): its two lists, the fields the body declares and its `static` members, each the node
-/// of its name, the body itself, and the slots it declares. First, the fields are checked against
-/// those every record starts with.
+/// Whether `native` is a type Rust laid out, which a file the start reads writes in place.
 ///
 /// # Safety
-/// `written.made` must be a record type a type body built.
+/// `native` must be null or a dyad from the store.
+pub(crate) unsafe fn is_native(types: &Core, native: DyadPtr) -> bool {
+    !native.is_null()
+        && dyad::ty(native) == types.type_
+        && meta::kind_of(native).is_some()
+        && !meta::defined(native)
+}
+
+/// What `x = type ( … )` in a file the start reads writes into `native`, the node Rust made for
+/// `x`, at its address, so everything built before sees it (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]], ›`=` sits beside `:=`, and returns
+/// nothing‹ [[R277]]): its two lists, the fields the body declares and its `static` members, each
+/// the node of its name, where `type` is written; the body itself; and the slots it declares.
+/// First, the body is checked against what Rust lays out, `type`'s fields and no other type's.
+///
+/// # Safety
+/// `native` must be one [`is_native`] takes and `written.made` a record type a type body built.
 pub(crate) unsafe fn write_in_place(
     store: &mut Store,
     types: &Core,
+    native: DyadPtr,
     written: Written,
 ) -> Result<(), ParseError> {
     let made = written.made;
     let fields: Vec<(DyadPtr, DyadPtr)> = super::copy::fields(made).collect();
-    check_fields(types, &fields)?;
+    if native == types.type_ {
+        check_fields(types, &fields)?;
+    } else if let Some(&(field, _)) = fields.first() {
+        return Err(ParseError::NativeLaidOut(Box::new(Binding::spelling(field))));
+    }
+    if written.run {
+        return Err(ParseError::NativeLaidOut(Box::new("run".into())));
+    }
     let dynamic: Vec<DyadPtr> = fields.iter().map(|&(binding, _)| binding).collect();
     for (name, entries) in [("static_fields", &written.statics), ("dynamic_fields", &dynamic)] {
         let (_, at) = meta::type_field(name).expect("a field every record starts with");
-        let k = meta::TYPE_FIELDS.iter().position(|&(spelled, _)| spelled == name);
-        let list_type = fields[k.expect("listed above")].1;
-        let list = list_of(store, types, list_type, entries)
+        let own = fields.iter().find(|&&(b, _)| Binding::spelling(b) == name).map(|&(_, t)| t);
+        let Some(list_type) = own.or_else(|| declared_field(types, types.type_, name)) else {
+            continue;
+        };
+        let list = list_of(store, types, super::gate::under(list_type), entries)
             .map_err(ParseError::Run)?
             .ok_or_else(|| ParseError::TypeListNotDyads(Box::new(name.into())))?;
-        meta::put_type_field_word(types.type_, at, list as u64);
+        meta::put_type_field_word(native, at, list as u64);
     }
-    // `type`'s members are the ones its body declares from now on, the slots a read gave it
-    // before left behind.
-    meta::give_body(types.type_, meta::body_of(made));
+    // Its members are the ones its body declares from now on, the slots a read gave it before
+    // left behind.
+    meta::give_body(native, meta::body_of(made));
     if written.parse {
-        meta::install_constructor(types.type_, meta::constructor_of(made));
+        meta::install_constructor(native, meta::constructor_of(made));
     }
-    let rank =
-        if written.rank { meta::parse_rank_of(made) } else { meta::parse_rank_of(types.type_) };
-    let assoc = if written.assoc { meta::assoc_of(made) } else { meta::assoc_of(types.type_) };
-    meta::keep_rank(types.type_, rank, assoc);
+    let rank = meta::parse_rank_of(if written.rank { made } else { native });
+    let assoc = meta::assoc_of(if written.assoc { made } else { native });
+    meta::keep_rank(native, rank, assoc);
     Ok(())
 }
 

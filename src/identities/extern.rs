@@ -5,9 +5,9 @@
 //! seed exports as `name`, called as a compiled function is. Only the files the start reads see
 //! the word. ›Foreign code is a declaration, and the C ABI is the common language‹ [[R186]]
 
-use super::{callable, membership, meta, scope, Cx};
+use super::{callable, fn_mod, membership, meta, scope, Cx};
 use crate::dyad::DyadPtr;
-use crate::parse::Assoc;
+use crate::parse::{Assoc, EFFECT_RUNS, EFFECT_UNSEEN};
 use crate::run::{interpret_step, Context, MachineFn};
 use crate::store::Store;
 use crate::Core;
@@ -16,8 +16,7 @@ use crate::Core;
 pub(crate) struct Exported {
     name: &'static str,
     entry: MachineFn,
-    /// The [`EFFECT_RUNS`](crate::parse::EFFECT_RUNS) and
-    /// [`EFFECT_UNSEEN`](crate::parse::EFFECT_UNSEEN) bits of the Rust code.
+    /// The [`EFFECT_RUNS`] and [`EFFECT_UNSEEN`] bits of the Rust code.
     pub(crate) effect: u64,
 }
 
@@ -51,6 +50,9 @@ pub(super) const POINTER_MADE_BY_AT: Exported =
 /// Every Rust function `extern` reaches.
 const EXPORTED: &[Exported] = &[
     POINTER_MADE_BY_AT,
+    exported!("logos_fn_head", fn_mod::head, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_fn_signature", fn_mod::signature_over, 0),
+    exported!("logos_fn_body", fn_mod::body, EFFECT_RUNS | EFFECT_UNSEEN),
     #[cfg(test)]
     exported!("logos_test_digits", tested::digits, 0),
     #[cfg(test)]
@@ -62,7 +64,7 @@ const EXPORTED: &[Exported] = &[
     #[cfg(test)]
     exported!("logos_test_half", tested::half, 0),
     #[cfg(test)]
-    exported!("logos_test_fill", tested::fill, crate::parse::EFFECT_RUNS),
+    exported!("logos_test_fill", tested::fill, EFFECT_RUNS),
     #[cfg(test)]
     exported!("logos_test_panic", tested::panic, 0),
     #[cfg(test)]
