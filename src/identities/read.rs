@@ -448,13 +448,17 @@ pub(crate) unsafe fn type_under(types: &Core, t: DyadPtr) -> Option<DyadPtr> {
 /// its allocation, or two frame slots overlap and no read-side check can catch it. The bytes are
 /// the `size_bytes` the type's record keeps: a word where the place holds the address of the
 /// value's node, and none where the type has no value to hold, so its place holds no node
-/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]). A type whose
+/// `parse` has not ended has no bytes yet, so no place.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub unsafe fn place_layout(types: &Core, t: DyadPtr) -> Option<(Read, usize)> {
     let t = type_under(types, t)?;
     meta::kind_of(t)?;
+    if !meta::built(t) {
+        return None;
+    }
     let width = meta::size_bytes_of(t) as usize;
     if width != 0 {
         if let Some(read) = node_read(types, t) {
@@ -519,34 +523,50 @@ unsafe fn node_read(types: &Core, t: DyadPtr) -> Option<Read> {
 
 /// The bytes and the alignment a place of `t` takes, the one home of both: the extent `t`'s
 /// record keeps (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]),
-/// `dyad`'s where `t` is null. A `t` that carries no record yet, as a type's own node while its
-/// body is read, has no field laid out, so it takes no bytes at 1, as a record of no fields does.
+/// `dyad`'s where `t` is null. A `t` that is not built yet, as a type's own node while its body is
+/// read, has no field laid out, so it takes no bytes at 1, as a record of no fields does.
 ///
 /// # Safety
 /// `t` must be null or a valid dyad from the store.
 pub(crate) unsafe fn record_extent(types: &Core, t: DyadPtr) -> (usize, usize) {
     // A bracket parameter's slot is typeless and holds any dyad by its address: stand-in for #208.
     let t = if t.is_null() { types.dyad_ } else { t };
-    match type_under(types, t).filter(|&t| meta::kind_of(t).is_some()) {
+    match type_under(types, t).filter(|&t| is_built(t)) {
         Some(t) => (meta::size_bytes_of(t) as usize, meta::align_bytes_of(t) as usize),
         None => (0, 1),
     }
 }
 
+/// Whether the type `t` is built: it carries a record, and the `parse` that makes it has ended.
+///
+/// # Safety
+/// `t` must be a type identity from the store.
+pub(crate) unsafe fn is_built(t: DyadPtr) -> bool {
+    meta::kind_of(t).is_some() && meta::built(t)
+}
+
 /// Writes into `t`'s record the extent a place of `t` takes, once its slots are installed: a word,
 /// aligned as one, where the place holds the value's address, the node's own bytes staying its
-/// [`meta::block_bytes_of`]. A type whose fields take no bytes has none to hold, and keeps its 0,
-/// unless its body fills `free`: a value whose type fills `free` is kept behind a pointer, so
-/// the place holds its address (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside
-/// it‹ [[R282]], ›`free` and `move` end a name; no drop flag‹ [[R60]]).
+/// [`meta::block_bytes_of`] (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹
+/// [[R282]]).
 ///
 /// # Safety
 /// `t` must be a record type no value of which is laid out yet.
 pub(crate) unsafe fn keep_place_extent(types: &Core, t: DyadPtr) {
-    let holds = meta::block_bytes_of(t) != 0 || !meta::instances_free_of(t).is_null();
-    if holds && node_read(types, t).is_some() {
+    if holds_address(types, t) {
         meta::keep_extent(t, meta::NODE_ADDRESS);
     }
+}
+
+/// Whether a place of the record type `t` holds the value's address. A type whose fields take no
+/// bytes has none to hold, unless its body fills `free`: a value whose type fills `free` is kept
+/// behind a pointer (›`free` and `move` end a name; no drop flag‹ [[R60]]).
+///
+/// # Safety
+/// `t` must be a record type, its slots installed and its [`meta::block_bytes_of`] written.
+pub(crate) unsafe fn holds_address(types: &Core, t: DyadPtr) -> bool {
+    let holds = meta::block_bytes_of(t) != 0 || !meta::instances_free_of(t).is_null();
+    holds && node_read(types, t).is_some()
 }
 
 /// The byte a place of `t` starts at a multiple of, as C aligns it (›Foreign code is a
@@ -571,7 +591,7 @@ pub enum Carry {
 }
 
 impl Carry {
-    /// The bytes a place of the type takes.
+    /// The bytes it moves, which a place of the type has room for.
     pub fn width(self) -> usize {
         match self {
             Carry::Word(nt) => nt.bytes(),
@@ -609,7 +629,7 @@ pub unsafe fn carry_of(types: &Core, t: DyadPtr) -> Option<Carry> {
     if width == 0 {
         return Some(Carry::Bytes(0));
     }
-    debug_assert_eq!(carry.width(), width, "a carry moves the bytes its place takes");
+    debug_assert!(carry.width() <= width, "a place holds what a carry moves into it");
     Some(carry)
 }
 

@@ -279,7 +279,7 @@ unsafe fn copy_block(
     std::ptr::copy_nonoverlapping(block, copy, total);
     rt.note_alloc();
     if owned(rt.types(), pointee).is_some() {
-        let width = carry_of(rt.types(), pointee).ok_or(RunError::NoLayout(pointee))?.width();
+        let width = super::by_copy::place_width(rt.types(), pointee);
         for k in 0..total / width {
             deepen(rt, pointee, copy.add(k * width))?;
         }

@@ -68,6 +68,19 @@ impl Settled {
     }
 }
 
+/// Why a place of the type `t` has no layout.
+///
+/// # Safety
+/// `t` must be a type node from the store.
+unsafe fn no_place(t: DyadPtr) -> ParseError {
+    use crate::identities::meta;
+    if meta::kind_of(t).is_some() && !meta::built(t) {
+        ParseError::TypeNotBuilt
+    } else {
+        ParseError::NonNumericDeclaredType
+    }
+}
+
 impl<'a> Parser<'a> {
     /// A write into a name is granted by its own binding, and into a place reached by a path by
     /// every binding along it; the constructor's fill of its fresh node is granted; a write of a
@@ -1572,18 +1585,15 @@ impl<'a> Parser<'a> {
         let types = self.types;
         // SAFETY: a settled value is a reduced dyad from the store, and a hole's type a type node.
         let unplaced = unsafe {
-            types.is_hole(settled.value)
-                && crate::identities::read::place_layout(
-                    types,
-                    crate::identities::gate::under(crate::identities::hole::declared_type(
-                        types.unknown,
-                        settled.value,
-                    )),
-                )
-                .is_none()
+            use crate::identities::{gate, hole, read};
+            types
+                .is_hole(settled.value)
+                .then(|| gate::under(hole::declared_type(types.unknown, settled.value)))
+                .filter(|&t| read::place_layout(types, t).is_none())
+                .map(|t| no_place(t))
         };
-        if unplaced {
-            return Err(self.fail_at(settled.cell.start, ParseError::NonNumericDeclaredType));
+        if let Some(error) = unplaced {
+            return Err(self.fail_at(settled.cell.start, error));
         }
         Ok(())
     }
@@ -2194,7 +2204,7 @@ impl<'a> Parser<'a> {
             // width by the reading rule, so allocation and read cannot disagree.
             if crate::identities::read::place_layout(types, under).is_none() && !self.cx.field_hole
             {
-                return Err(ParseError::NonNumericDeclaredType);
+                return Err(no_place(under));
             }
             let hole = crate::identities::hole::build(
                 self.rt.store,

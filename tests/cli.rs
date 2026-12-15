@@ -503,16 +503,19 @@ fn a_held_line_reads_a_spelling_it_declares_itself_from_that_declaration() {
 /// A type names itself in its own body once its node exists, whatever spelling names the former
 /// that builds it: `type`, `:type` past a `type` being declared, or a name holding `type`; and the
 /// name that holds it gives it its identity alike (›Every type is minted by its contents through
-/// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
+/// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]). A field that
+/// holds the type itself by value asks for a size the parse has not written yet, and is refused
+/// (›Every name of a scope is seen from anywhere in it; written order counts in four cases only‹
+/// [[R372]]).
 #[test]
 fn a_type_names_itself_whatever_spelling_names_its_former() {
     assert_prints(&[
-        ("t := type ( o := pub t, k := static pub i32 3 ), print «{t.k}»", "3"),
-        ("type := .type ( o := pub type, k := static pub i32 3 ), print «{type.k}»", "3"),
+        ("t := type ( o := pub @t, k := static pub i32 3 ), print «{t.k}»", "3"),
+        ("type := .type ( o := pub @type, k := static pub i32 3 ), print «{type.k}»", "3"),
         ("type := pub .type ( next := pub @type, v := pub i32 ), print «ok»", "ok"),
-        ("x := type type, y := x ( o := pub y, k := static pub i32 3 ), print «{y.k}»", "3"),
+        ("x := type type, y := x ( o := pub @y, k := static pub i32 3 ), print «{y.k}»", "3"),
         (
-            "x := type type, s := { x := pub .x ( o := pub x, k := static pub i32 3 ) }, print \
+            "x := type type, s := { x := pub .x ( o := pub @x, k := static pub i32 3 ) }, print \
              «{s.x.k}»",
             "3",
         ),
@@ -525,6 +528,17 @@ fn a_type_names_itself_whatever_spelling_names_its_former() {
             "x := type type, y := x ( k := static pub i32 3 ), z := x ( k := static pub i32 3 ), \
              print «{y == z} {&y == &z}»",
             "true false",
+        ),
+    ]);
+    let unbuilt = "the `parse` that makes this type has not ended, so the type has no size yet";
+    assert_refused(&[
+        ("t := type ( v := pub i32, n := pub t )", unbuilt),
+        ("t := type ( o := pub t, k := static pub i32 3 )", unbuilt),
+        ("type := .type ( o := pub type )", unbuilt),
+        ("x := type type, y := x ( o := pub y )", unbuilt),
+        (
+            "f := fn () -> u64 ( t := type ( o := pub t ), t.size_bytes ), f()",
+            "the declared or assigned type must be a type value",
         ),
     ]);
     // Two names of one former are two types, so a value of one is no value of the other.
@@ -1574,35 +1588,43 @@ fn size_bytes_is_the_bytes_a_value_takes_and_zero_for_a_type_with_none() {
 /// `origin` and a `body` of its slots, where `type`, which identities/type.logos writes in place,
 /// holds the body written there, and one a parse makes with `tape[0].type = type` and hands no
 /// bracket holds its slots (›A type keeps its fields in its `body`, the scope it was written with,
-/// in written order, and no list beside it …‹ [[R392]]). A parse writes `size_bytes` and
-/// `align_bytes` only where the number agrees with the seed's layout of the type, computed or
-/// written, and into the other two only the node the seed keeps there (›A dependency cycle among
-/// core identities is broken with native versions first‹ [[R16]], ›Plain data and hand-written
-/// types are one identity, `type`‹ [[R209]]).
+/// in written order, and no list beside it …‹ [[R392]]). The `size_bytes` and `align_bytes` a
+/// parse writes, computed or written, are kept as written, where a value of that size holds every
+/// field, and into the other two it writes only the node the seed keeps there (›A dependency cycle
+/// among core identities is broken with native versions first‹ [[R16]], ›Plain data and
+/// hand-written types are one identity, `type`‹ [[R209]]).
 #[test]
-fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_only_the_extent_laid_out() {
+fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_its_extent() {
     let mk = "mk := type ( associativity := static pub right, \
               parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = type, \
               WRITE tape.is_constructed[0] = true ) ), t := type mk";
     let made = mk.replace("WRITE ", "");
-    let over = "mk := type ( parse_rank := static pub fn.parse_rank, associativity := static pub \
-                right, parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = \
-                type, n := mut u64 5, WRITE tape.is_constructed[0] = true, tape.remove(1) ) ), \
-                t := mk ( a := pub i32, b := pub u8 ), print «{t.size_bytes}»";
-    for write in [
-        "tape[0].size_bytes = 8,",
-        "tape[0].size_bytes = (n + 3) / 4 * 4,",
-        "tape[0].align_bytes = 4,",
-        "tape[0].body = tape[1],",
+    let over = |write: &str| {
+        let parse = format!(
+            "tape[0].type = type, n := mut u64 5, {LAY_OUT}, {write}, \
+             tape.is_constructed[0] = true, tape.remove(1)"
+        );
+        let mk = word("mk", &parse);
+        format!(
+            "{mk}, t := mk ( a := pub i32, b := pub u8 ), print «{{t.size_bytes}} {{t.align_bytes}}»"
+        )
+    };
+    for (write, printed) in [
+        ("tape[0].body = tape[1]", "8 4\n"),
+        ("tape[0].size_bytes = (n + 3) / 4 * 4", "8 4\n"),
+        ("tape[0].size_bytes = n", "5 4\n"),
+        ("tape[0].size_bytes = n, tape[0].align_bytes = 1", "5 1\n"),
+        ("tape[0].size_bytes = 32, tape[0].align_bytes = 16", "32 16\n"),
     ] {
-        let src = over.replace("WRITE", write);
+        let src = over(write);
         let (code, stdout, stderr) = run_line(&src);
-        assert_eq!((code, stdout.as_str()), (Some(0), "8\n"), "{src}: stderr: {stderr}");
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
     }
-    let src = over.replace("WRITE", "tape[0].size_bytes = n,");
+    let src = over("tape[0].size_bytes = 4");
     let (code, _, stderr) = run_line(&src);
-    let refused = "this type is refused: its parse writes 5 into `size_bytes`, where the seed's \
-                   layout of its fields gives 8";
+    let refused =
+        "this type is refused: its parse writes 4 into `size_bytes`, where a place of it \
+                   needs at least 5";
     assert!(code != Some(0) && stderr.contains(refused), "{src}: stderr: {stderr}");
     for (src, printed) in [
         ("print «{i32.origin == ?} {i32.body.dyads.size} {type.body == ?}»".into(), "true 3 false"),
@@ -1619,8 +1641,8 @@ fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_only_the_exte
     }
     for (write, refused) in [
         ("tape[0].origin = union,", "its parse writes into `origin` another node"),
-        ("tape[0].size_bytes = 1000000000000,", "writes 1000000000000 into `size_bytes`"),
-        ("tape[0].align_bytes = 3,", "writes 3 into `align_bytes`"),
+        ("tape[0].size_bytes = 1000000000000,", "ends past byte 1073741824"),
+        ("tape[0].align_bytes = 0,", "writes 0 into `align_bytes`"),
         ("tape[0].body = i32,", "its parse writes into `body` another node"),
         ("tape[0].body = i32.body,", "its parse writes into `body` another node"),
         ("tape[0].nope = 1,", "has no field `nope`"),
@@ -2947,8 +2969,8 @@ fn a_parse_that_stamps_a_chosen_type_refuses_what_that_type_cannot_take() {
         (format!("{}, x := i32 4, q x", stamp("i32")), "and of no other type yet"),
         (format!("{}, q 1", stamp("type, tape[0].size = 4")), "has no field `size`"),
         (
-            format!("{}, q 1", stamp("type, tape[0].align_bytes = 4")),
-            "writes 4 into `align_bytes`, where the seed's layout of its fields gives 1",
+            format!("{}, q 1", stamp("type, tape[0].align_bytes = 0")),
+            "writes 0 into `align_bytes`, and no byte is a multiple of 0",
         ),
     ] {
         let (code, _, stderr) = run_line(&src);
@@ -2963,6 +2985,15 @@ fn word(name: &str, body: &str) -> String {
          right, parse := static pub fn (tape := parsing_tape) -> void! ( {body} ) )"
     )
 }
+
+/// The lines with which a parse lays out the type it has stamped over a bracket, one field after
+/// the other, each at its alignment.
+const LAY_OUT: &str = "at := mut u64 0, widest := mut u64 1, for k in 0..tape[1].dyads.size ( \
+    f := dyad tape[1].dyads[k], if f:type == lex «:=» ( if not (f.rhs is static) ( \
+    a := f.rhs:type.align_bytes, at = (at + a - 1) / a * a, \
+    tape[1].dyads[k].rhs = offset at f.rhs, at = at + f.rhs:type.size_bytes, \
+    if a > widest ( widest = a ) ) ) ), tape[0].body = tape[1], \
+    tape[0].size_bytes = (at + widest - 1) / widest * widest, tape[0].align_bytes = widest";
 
 /// `mk`'s parse stamps its node with the type `ty` and takes the operand to its right.
 fn stamper(ty: &str) -> String {
@@ -3083,6 +3114,151 @@ fn a_type_a_parse_stamps_holds_only_the_static_lines_as_its_members() {
     }
 }
 
+/// A type whose parse writes a field's byte into its line holds the field there, on both tiers,
+/// and is as large as the parse writes, while no field ends past it (›Inside a type body, a
+/// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]], ›A dependency
+/// cycle among core identities is broken with native versions first‹ [[R16]]).
+#[test]
+fn a_type_holds_each_field_at_the_byte_its_parse_writes() {
+    let declared = |made: &str, [a, b, size, align]: [u64; 4]| {
+        let parse = format!(
+            "tape[0].type = type, x := dyad tape[1].dyads[0], y := dyad tape[1].dyads[1], \
+             tape[1].dyads[0].rhs = offset {a} x.rhs, tape[1].dyads[1].rhs = offset {b} y.rhs, \
+             tape[0].body = tape[1], tape[0].size_bytes = {size}, tape[0].align_bytes = {align}, \
+             tape.is_constructed[0] = true, tape.remove(1)"
+        );
+        format!("{}, t := {made} ( a := pub mut u8, b := pub mut f64 )", word("mk", &parse))
+    };
+    let f = "f := fn (w := f64) -> f64 ( v := mut t (5, w), v.b = w + 1.0, f64 v.a * 100.0 + v.b )";
+    for made in ["mk", "type mk"] {
+        for (layout, want) in [
+            ([0, 8, 16, 8], "16 8 503.5"),
+            ([8, 0, 9, 1], "9 1 503.5"),
+            ([1, 5, 13, 3], "13 3 503.5"),
+            ([0, 32, 40, 8], "40 8 503.5"),
+            // `b`, written last, lies over `a`.
+            ([0, 0, 8, 8], "8 8 3.5"),
+            ([8, 8, 16, 8], "16 8 3.5"),
+        ] {
+            for compiled in ["", "f.compile(), "] {
+                let src = format!(
+                    "{}, {f}, {compiled}print «{{t.size_bytes}} {{t.align_bytes}} {{f(2.5)}}»",
+                    declared(made, layout)
+                );
+                assert_eq!(line(&src), want, "{src}");
+            }
+        }
+        let past = "a value of this type ends past byte 1073741824";
+        for (layout, want) in [
+            ([0, 8, 15, 8], "writes 15 into `size_bytes`, where a place of it needs at least 16"),
+            ([0, 32, 16, 8], "writes 16 into `size_bytes`, where a place of it needs at least 40"),
+            ([0, 8, 16, 0], "writes 0 into `align_bytes`, and no byte is a multiple of 0"),
+            ([0, 8, 1 << 40, 8], past),
+            ([0, 1 << 40, 16, 8], past),
+        ] {
+            assert_refused(&[(&declared(made, layout), want)]);
+        }
+    }
+}
+
+/// A parse that rewrites the lines of its bracket and hands it on to `type` makes the type those
+/// lines declare: `type`'s parse lays it out from them, and a member has the byte and the gates
+/// its line has (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1
+/// mut i32`‹ [[R385]], ›A type keeps its fields in its `body`, the scope it was written with, in
+/// written order, and no list beside it …‹ [[R392]]).
+#[test]
+fn a_bracket_handed_to_type_declares_the_fields_its_lines_hold() {
+    let un = |line: &str| {
+        word(
+            "un",
+            &format!(
+                "for k in 0..tape[1].dyads.size ( f := dyad tape[1].dyads[k], \
+                 tape[1].dyads[k].rhs = {line} f.rhs ), tape[0] = tape[1], \
+                 tape.is_constructed[0] = true, tape.remove(1)"
+            ),
+        )
+    };
+    let both =
+        "num := type un ( i := pub mut i32, f := pub mut f64 ), g := fn (w := f64) -> f64 ( \
+                v := mut num ?, v.i = 5, v.f = w, f64 v.i * 100.0 + v.f )";
+    let gated = "num := type un ( i := mut i32 ), g := fn (w := f64) -> i32 ( v := mut num ?, \
+                 v.i = 5, v.i + 1 )";
+    for (marked, rest, want) in [
+        // `f`, written last, lies over `i`.
+        ("offset 0", both, "8 2.5"),
+        ("offset 8", both, "16 2.5"),
+        ("offset 32", both, "40 2.5"),
+        ("offset (k * 16)", both, "24 502.5"),
+        ("pub", gated, "4 6"),
+    ] {
+        for compiled in ["", "g.compile(), "] {
+            let src =
+                format!("{}, {rest}, {compiled}print «{{num.size_bytes}} {{g(2.5)}}»", un(marked));
+            assert_eq!(line(&src), want, "{src}");
+        }
+    }
+}
+
+/// A type has no size until the parse that makes it has written one, so nothing lays a value of it
+/// out before; a pointer to it and the lines of its body need none (›Every name of a scope is seen
+/// from anywhere in it; written order counts in four cases only‹ [[R372]]).
+#[test]
+fn a_type_has_no_size_before_its_parse_writes_it() {
+    let program = |used: &str| {
+        let parse = format!(
+            "tape[0].type = type, t := type tape[0], {used}, {LAY_OUT}, \
+             tape.is_constructed[0] = true, tape.remove(1)"
+        );
+        format!("{}, t := mk ( a := pub i32 ), print «{{t.size_bytes}}»", word("mk", &parse))
+    };
+    for used in ["p := @t ?", "a := type ( a := pub @t )", "n := t.body.dyads.size"] {
+        let src = program(used);
+        assert_eq!(line(&src), "4", "{src}");
+    }
+    for used in [
+        "n := tape[0].size_bytes",
+        "n := t.size_bytes",
+        "n := t.align_bytes",
+        "v := t (3)",
+        "v := mut t ?",
+        "a := array t [t (1)]",
+        "a := type ( a := pub t )",
+        "b := { a := pub t ? }",
+    ] {
+        let src = program(used);
+        let (code, _, stderr) = run_line(&src);
+        let want = "the `parse` that makes this type has not ended, so the type has no size yet";
+        assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// What a parse writes into a field's line after it has stamped its node is what the field is, and
+/// a line that declared a field then declares it still (›A type keeps its fields in its `body`,
+/// the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
+#[test]
+fn a_line_written_after_the_stamp_is_the_field_the_type_holds() {
+    let program = |written: &str| {
+        let parse = format!(
+            "tape[0].type = type, tape[1].dyads[0].rhs = {written}, {LAY_OUT}, \
+             tape.is_constructed[0] = true, tape.remove(1)"
+        );
+        format!(
+            "{}, t := mk ( a := pub f64, b := pub u8 ), v := t (2.5, 4), \
+             print «{{t.size_bytes}} {{v.a}} {{v.b}}»",
+            word("mk", &parse)
+        )
+    };
+    for (written, want) in [("pub f32 1.5", "8 2.5 4"), ("pub f64 1.5", "16 2.5 4")] {
+        let src = program(written);
+        assert_eq!(line(&src), want, "{src}");
+    }
+    let src = program("5.0");
+    let (code, _, stderr) = run_line(&src);
+    let want = "writes into the line `a` after `tape[0].type = type` changes whether that line \
+                declares a field";
+    assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
+}
+
 #[test]
 fn a_parse_makes_no_new_node_of_union_or_language() {
     let typed = "fn () -> bool ( t := mk 1, v := t (), v:type:type == type )";
@@ -3110,8 +3286,10 @@ fn what_runs_before_a_constructor_keeps_the_new_node_of_its_line() {
     let mk = word(
         "mk",
         "tape[0].type = type, if tape[1]:type == scope ( f := dyad tape[1].dyads[0], if f.rhs is \
-         static ( s := 0 ) else ( n := dyad tape[0].size_bytes, v := vec i32 [1, 2], \
-         m := i32 v[0] ) ), tape[0].size_bytes = 4, tape.is_constructed[0] = true, tape.remove(1)",
+         static ( s := 0 ) else ( tape[1].dyads[0].rhs = offset 0 f.rhs, \
+         tape[0].size_bytes = 4, n := dyad tape[0].size_bytes, v := vec i32 [1, 2], \
+         m := i32 v[0] ) ), tape[0].body = tape[1], tape[0].align_bytes = 4, \
+         tape.is_constructed[0] = true, tape.remove(1)",
     );
     let g = "g := fn () -> u64 ( x := mk ( a := pub i32 ), x.size_bytes )";
     for src in [
@@ -3163,7 +3341,8 @@ fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
 }
 
 /// A Logos parse keeps the type it builds in `type_mint` under the key the seed reads from its
-/// body, walked from the place the parse starts at, `type_mint.contents_key(at, tape[1])`: from
+/// body, each field's byte with it as the parse laid it out, walked from the place the parse starts
+/// at, `type_mint.contents_key(at, tape[1])`: from
 /// the parse's own first step, `type_mint.step(0, ch)`, equal contents are one type and
 /// `type ( … )` keeps a place of its own; from `type_mint.step(0, type)`, where
 /// identities/type.logos's parse starts, they reach `type ( … )`'s place, whatever comments stand
@@ -3174,11 +3353,12 @@ fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
 /// stand-in for #668.
 #[test]
 fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
-    let parse_from = |start: &str| {
+    let parse_from = |name: &str, laid_out: &str, start: &str| {
         word(
-            "ch",
+            name,
             &format!(
-                "tape[0].type = type, k := type_mint.contents_key(type_mint.step(0, {start}), \
+                "tape[0].type = type, {laid_out}, \
+                 k := type_mint.contents_key(type_mint.step(0, {start}), \
                  tape[1]), found := type type_mint.kept(k), \
                  if found != ? ( print «found», tape[0] = found ) \
                  else ( print «new», type_mint.keep(k, tape[0]) ), \
@@ -3186,14 +3366,18 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
             ),
         )
     };
-    let (ch, cs) = (parse_from("ch"), parse_from("type"));
+    let (ch, cs) = (parse_from("ch", LAY_OUT, "ch"), parse_from("ch", LAY_OUT, "type"));
+    // A line such as `x := mut type i32`, whose name holds a type, takes no byte.
+    let no_field =
+        "tape[0].body = tape[1], tape[0].size_bytes = 0, tape[0].align_bytes = 1".to_string();
+    let none = parse_from("none", &no_field, "none");
     let pair = "x := pub i32, y := pub i32";
     let counted = "n := static pub i32 m, x := pub i32";
     let counter = "n := static mut i32 0, x := pub i32";
     let one = "f := static fn () -> i32 ( 1 )";
     let commented = |lines: &str| format!("(\n# a comment line\n{lines}\n)");
     let (x, xy) = (commented("x := pub i32"), commented("x := pub i32,\ny := pub i8"));
-    let starts = "a := ch ( x := mut type i32 ), b := ch ( x := mut type i64 )";
+    let starts = "a := none ( x := mut type i32 ), b := none ( x := mut type i64 )";
     for (src, want) in [
         (
             format!("{ch}, a := ch ( {pair} ), b := ch ( {pair} ), c := ch ( x := pub i64 ), 0"),
@@ -3203,7 +3387,9 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
         (format!("{ch}, a := ch ( x := pub i32 ), b := ch ( y := pub i32 ), 0"), "new new 0"),
         (format!("{ch}, a := ch ( {counter} ), b := ch ( {counter} ), 0"), "new new 0"),
         (
-            format!("{ch}, {starts}, c := ch ( x := mut type ), d := ch ( x := mut type ), 0"),
+            format!(
+                "{ch}, {none}, {starts}, c := ch ( x := mut type ), d := ch ( x := mut type ), 0"
+            ),
             "new new new found 0",
         ),
         (
@@ -3276,13 +3462,13 @@ fn a_parse_keeps_its_type_under_the_key_the_seed_gives_its_body() {
     }
     // The parse runs where the function's body is parsed, before either tier runs it.
     for (first, second, seen) in [
-        ("x := pub i32", "x := pub i32", "new found"),
-        ("x := mut type i32", "x := mut type i64", "new new"),
+        ("ch ( x := pub i32 )", "ch ( x := pub i32 )", "new found"),
+        ("none ( x := mut type i32 )", "none ( x := mut type i64 )", "new new"),
     ] {
         for compiled in ["", "g.compile(), h.compile(), "] {
             let src = format!(
-                "{ch}, g := fn () -> bool ( a := ch ( {first} ), a:type == type ), \
-                 h := fn () -> bool ( b := ch ( {second} ), b:type == type ), \
+                "{ch}, {none}, g := fn () -> bool ( a := {first}, a:type == type ), \
+                 h := fn () -> bool ( b := {second}, b:type == type ), \
                  {compiled}print «{{g()}} {{h()}}»"
             );
             let (code, stdout, stderr) = run_line(&src);
