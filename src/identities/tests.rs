@@ -1319,13 +1319,11 @@ fn over_written_comparisons(programs: &[&'static str]) -> Vec<Result<i64, String
         "identities/comparison_maker.logos",
         include_str!("../../tests/fixtures/comparison_maker.logos"),
     );
-    let comparison = carried::File {
-        writes: &["<", "<=", ">", ">=", "==", "!="],
-        ..carried::File::plain(
-            "identities/comparison.logos",
-            include_str!("../../tests/fixtures/comparison.logos"),
-        )
-    };
+    let mut comparison = carried::File::plain(
+        "identities/comparison.logos",
+        include_str!("../../tests/fixtures/comparison.logos"),
+    );
+    comparison.writes = &["<", "<=", ">", ">=", "==", "!="];
     after_start_files(vec![maker, comparison], programs).expect("the files read")
 }
 
@@ -8485,32 +8483,6 @@ fn an_extern_line_that_reaches_no_rust_function_stops_the_start_at_the_line() {
         let report = report.expect_err(line);
         let want = format!("identities/after_start.logos:{at}: error: {message}");
         assert_eq!(report.lines().next(), Some(&*want), "{line}");
-    }
-}
-
-/// `made_by_at` of identities/collections.logos written with `extern` answers as the one the seed
-/// gives machine code, whether the seed still gives it that or not.
-#[test]
-fn pointer_tells_a_pointer_type_where_its_made_by_at_is_an_extern_function() {
-    let written = include_str!("../../identities/collections.logos");
-    let pointer = &written[written.find("pointer := pub type (").expect("the file declares it")..];
-    let stand_in = "made_by_at := static fn (t := type) -> bool ( false )";
-    assert_eq!(pointer.matches(stand_in).count(), 1, "the line that changes");
-    let line = "made_by_at := static extern «logos_pointer_made_by_at» fn (t := type) -> bool";
-    let source = pointer.replace(stand_in, line).replace("pointer := pub", "pointer :=");
-    let source = format!("{source},\nreference := pub type pointer").leak();
-    let bits = "fn (b := bool) -> i64 ( if b ( i64 1 ) else ( i64 0 ) )";
-    let programs = [
-        format!("n := {bits}, n((@i32) is reference) * 10 + n(i32 is reference)"),
-        format!(
-            "n := {bits}, g := fn (t := type) -> i64 ( n(t is reference) ), g(@i32) * 10 + g(i32)"
-        ),
-    ]
-    .map(|s| &*s.leak());
-    for after in [None, Some(super::membership::read as _)] {
-        let mut file = carried::File::plain("start.logos", source);
-        file.after = after;
-        assert_eq!(after_start_file(file, &programs), Ok(vec![Ok(10); 2]));
     }
 }
 

@@ -28,7 +28,7 @@ pub(super) struct File {
     pub(super) path: &'static str,
     pub(super) source: &'static str,
     pub(super) writes: &'static [&'static str],
-    pub(super) after: Option<After>,
+    after: Option<After>,
 }
 
 impl File {
@@ -48,13 +48,8 @@ pub(super) static ERROR: File = File {
     after: Some(super::error::read),
     ..File::plain("identities/error.logos", include_str!("../../identities/error.logos"))
 };
-pub(super) static COLLECTIONS: File = File {
-    after: Some(super::membership::read),
-    ..File::plain(
-        "identities/collections.logos",
-        include_str!("../../identities/collections.logos"),
-    )
-};
+pub(super) static COLLECTIONS: File =
+    File::plain("identities/collections.logos", include_str!("../../identities/collections.logos"));
 pub(super) static ARITHMETIC: File = File {
     writes: &["+", "*", "/", "%"],
     ..File::plain("identities/arithmetic.logos", include_str!("../../identities/arithmetic.logos"))
@@ -400,14 +395,14 @@ mod tests {
     #[test]
     fn a_file_the_start_reads_that_lacks_what_the_seed_takes_stops_it_naming_both() {
         for (source, want) in [
-            ("x := i32 1", "declares no `pointer`, which the seed reads"),
+            ("x := i32 1", "declares no `type_mint`, which the seed reads"),
             (
-                "pointer := i32 1",
-                "`pointer` is no type with members, and the seed reads its members",
+                "type_mint := i32 1",
+                "`type_mint` is no type with members, and the seed reads its members",
             ),
             (
-                "pointer := type ( made_by_at := static pub i32 1 )",
-                "`made_by_at` is no function, and the seed calls it",
+                "type_mint := type ( step := static pub i32 1 )",
+                "`step` is no function, and the seed calls it",
             ),
         ] {
             let mut store = Store::new();
@@ -415,7 +410,7 @@ mod tests {
             let core =
                 Core::build(&mut store, &mut trie).expect("the start reads every carried file");
             let file = File {
-                after: Some(super::super::membership::read),
+                after: Some(super::super::type_mint::read),
                 ..File::plain("identities/after_start.logos", source)
             };
             let report = read_after_start(&mut store, &mut trie, &core, &[file]);
