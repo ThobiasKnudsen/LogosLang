@@ -2293,7 +2293,7 @@ mod tests {
         FREE_LOG.with(|l| l.borrow_mut().clear());
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
@@ -2309,7 +2309,7 @@ mod tests {
         FREE_LOG.with(|l| l.borrow_mut().clear());
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let types = &core;
@@ -2531,7 +2531,7 @@ mod tests {
     fn a_held_line_whose_value_lands_in_a_new_node_carries_the_own_mark() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         for (output, ends) in [("dyad", Teardown::Dyad), ("i64", Teardown::Nothing)] {
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
@@ -2561,7 +2561,7 @@ mod tests {
         FREE_LOG.with(|l| l.borrow_mut().clear());
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let types = &core;
@@ -2640,7 +2640,7 @@ mod tests {
     fn parse_err(src: &str) -> ParseError {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let types = &core;
@@ -3585,7 +3585,7 @@ mod tests {
     fn a_scope_s_exit_is_reflectable_graph_structure() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let src = "a := try alloc 1 of i32 5,\ndefer print «done»,\na.free(),\n0";
         let items = exit_items(&mut store, &mut trie, &core, src);
         // Nothing is inserted into the lines: the scope holds `a` until `a.free()` and
@@ -3605,7 +3605,7 @@ mod tests {
         // Owning-ness rides the node `alloc` mints, not `@T`.
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let items = exit_items(&mut store, &mut trie, &core, "a := try alloc 1 of i32 5,\na@");
         let a = items[0].what;
         // SAFETY: `a` is the held name's binding, laid out over an owning pointer type.
@@ -3622,7 +3622,7 @@ mod tests {
     fn an_owning_pointer_type_is_one_type_per_pointee() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let i32_ = core.numtypes[numtype::NumType::I32 as usize];
         let i64_ = core.numtypes[numtype::NumType::I64 as usize];
         use crate::identities::pointer::{make_owning_pointer_type, make_pointer_type};
@@ -4213,7 +4213,7 @@ mod tests {
         // Heap paths have no lowering, so the function stays interpreted, never miscompiled.
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let types = &core;
