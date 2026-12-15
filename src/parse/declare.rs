@@ -4,10 +4,13 @@
 //! Declarations: `:=`, `?`, `dyad`, the binding, what a write must be granted by, ownership
 //! marks, and the unwritten-fields rule.
 
+use std::rc::Rc;
+
 use super::*;
 use crate::dyad;
 use crate::identities::drop_model::{teardown_of, teardown_of_type, ExitItem, Teardown};
 use crate::identities::gate::{self, Gates};
+use crate::identities::start::Start;
 
 /// What follows a member in a path, which decides whether the path reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -956,9 +959,25 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// What the place of the name `name` started with, its `v := T` line or a result place.
+    ///
+    /// # Safety
+    /// `name` must be the binding dyad of a name with fields unwritten.
+    unsafe fn start_of(&self, name: DyadPtr) -> Rc<Start> {
+        if self.is_result_place(name) {
+            Rc::new(Start::Nothing)
+        } else {
+            crate::identities::start::of_type(
+                &self.rt.store.starts,
+                self.types,
+                self.types.type_of(name),
+            )
+        }
+    }
+
     /// A sibling write of the place the field bindings `fields` reach from the name `name`: each
-    /// place along it still unwritten under the one above is tracked by its own path binding, its
-    /// type's fields unwritten from the first write into it; the last field is filled, and each
+    /// place along it still unwritten under the one above is tracked by its own path binding, with
+    /// what its start left unwritten from the first write into it; the last field is filled, and each
     /// place it completes is filled in the place above it (›A value of several fields is filled
     /// one field at a time‹ [[R105]]). A place already written is left as it is.
     ///
@@ -967,6 +986,8 @@ impl<'a> Parser<'a> {
     unsafe fn fill_path(&mut self, name: DyadPtr, fields: &[DyadPtr]) {
         let Some((&last, through)) = fields.split_last() else { return };
         let mut places = vec![name];
+        let whole = self.start_of(name);
+        let mut start = &*whole;
         for &field in through {
             let place = *places.last().expect("starts with the name");
             let identity = Binding::read(field).dyad;
@@ -976,13 +997,14 @@ impl<'a> Parser<'a> {
             {
                 return;
             }
+            start = start.part(identity);
             let below = self.path_below(name, place, field);
             if Binding::read(below).unwritten.is_null() {
                 let ty = crate::identities::hole::type_in(identity);
                 if !crate::identities::meta::is_record_type(ty) {
                     return;
                 }
-                self.leave_fields_unwritten(below, ty, false);
+                self.leave_unwritten(below, ty, start);
             }
             places.push(below);
         }
@@ -1022,24 +1044,25 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// `v := T ?` of a type with fields: each field waits for its own write, those with a
-    /// default already holding it when `defaults` says the place starts with them.
+    /// What `start` leaves unwritten of the place `place` of type `t` waits for a sibling write,
+    /// each field by itself.
     ///
     /// # Safety
-    /// `binding` must be a binding dyad from the store; `t` a record type.
-    unsafe fn leave_fields_unwritten(&mut self, binding: DyadPtr, t: DyadPtr, defaults: bool) {
-        let fields = crate::identities::array::items(crate::identities::meta::record_fields_of(t));
-        let unwritten: Vec<DyadPtr> = fields
-            .iter()
-            .copied()
-            .filter(|&f| !defaults || crate::identities::hole::default_in(f).is_null())
-            .collect();
-        if unwritten.is_empty() {
+    /// `place` must be a name's binding dyad or a path binding under one; `t` a type node, and
+    /// `start` what a place of it starts with, or [`Start::Nothing`].
+    unsafe fn leave_unwritten(&mut self, place: DyadPtr, t: DyadPtr, start: &Start) {
+        if start.is_whole() {
             return;
         }
-        Binding::set_unread(binding, true);
-        let arr = crate::identities::array::build(self.rt.store, self.types.array_, &unwritten);
-        Binding::set_unwritten(binding, arr);
+        Binding::set_unread(place, true);
+        if !crate::identities::meta::is_record_type(t) {
+            return;
+        }
+        let unwritten = start.left(t);
+        if !unwritten.is_empty() {
+            let arr = crate::identities::array::build(self.rt.store, self.types.array_, &unwritten);
+            Binding::set_unwritten(place, arr);
+        }
     }
 
     /// `v.f`, or `v:word` with no `name`, where `v` is a name, `root`, or a field path from the
@@ -1149,26 +1172,34 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `from` must be a binding dyad from the store, `fields` field bindings along its value.
     unsafe fn unwritten_along(&self, from: DyadPtr, fields: &[DyadPtr]) -> Option<String> {
-        if Binding::read(from).unwritten.is_null() {
+        let unwritten = Binding::read(from).unwritten;
+        if unwritten.is_null() {
             return None;
         }
+        let whole = self.start_of(from);
+        let mut start = &*whole;
+        let mut left = crate::identities::array::items(unwritten).to_vec();
+        // Null once no write has reached the place, which is as its start left it.
         let mut place = from;
         let mut spelled = Binding::spelling(from);
         for &field in fields {
             let identity = Binding::read(field).dyad;
-            let unwritten = Binding::read(place).unwritten;
-            if unwritten.is_null()
-                || !crate::identities::array::items(unwritten).contains(&identity)
-            {
+            if !left.contains(&identity) {
                 return None;
             }
             spelled.push('.');
             spelled.push_str(&Binding::spelling(field));
-            let below = Binding::path(place, identity);
-            if below.is_null() || Binding::read(below).unwritten.is_null() {
-                return Some(spelled);
+            start = start.part(identity);
+            if !place.is_null() {
+                place = Binding::path(place, identity);
             }
-            place = below;
+            left = if !place.is_null() && !Binding::read(place).unwritten.is_null() {
+                crate::identities::array::items(Binding::read(place).unwritten).to_vec()
+            } else if matches!(start, Start::Nothing) {
+                return Some(spelled);
+            } else {
+                start.left(crate::identities::hole::type_in(identity))
+            };
         }
         Some(spelled)
     }
@@ -1305,10 +1336,7 @@ impl<'a> Parser<'a> {
             Binding::lay_out(binding, output, frame.frame, frame.size);
             frame.size += width;
             frame.result = binding;
-            Binding::set_unread(binding, true);
-            if crate::identities::meta::is_record_type(output) {
-                self.leave_fields_unwritten(binding, output, false);
-            }
+            self.leave_unwritten(binding, output, &Start::Nothing);
             let ends = teardown_of_type(types, output);
             if ends != Teardown::Nothing {
                 if ends.of_record() {
@@ -1884,51 +1912,26 @@ impl<'a> Parser<'a> {
             std::ptr::null_mut()
         };
         Ok({
-            let empty_node = hole && crate::identities::meta::is_node_valued(declared);
-            if empty_node {
-                // `v := T ?` of a type whose values are nodes: a new empty node each time the
-                // declaration runs, its fields filled one by one as a parse fills `tape[0]`.
-                let t = declared;
-                let template = crate::identities::this::empty_node(self.rt.store, t);
-                let node = crate::identities::this::build_copy(self.rt.store, self.types, template);
-                let place = self.place_for(binding, t, 8);
-                let init = crate::identities::build_init(self.rt.store, self.types, place, node)?;
-                if teardown_of_type(self.types, t) != Teardown::Nothing {
-                    self.hold_node(binding);
-                }
-                // A field with a default starts with it, the empty node's slot holding it.
-                self.leave_fields_unwritten(binding, t, true);
-                init
-            } else if hole {
-                // `x := i32 ?`: the name gets the hole's type at the type's width; nothing
-                // initializes it, and `?`'s entry refuses a read until a sibling write fills
-                // it. A hashmap's is read at once, so its line writes the empty map each time it
-                // runs. A type whose nodes run has no value until one is written, so its empty
-                // node runs nothing here.
+            if hole {
+                // `x := i32`: the name gets the hole's type at the type's width. Its line writes
+                // what a place of the type starts with each time it runs, and `?`'s entry refuses
+                // a read of the rest until a sibling write fills it.
                 let t = declared;
                 let width = crate::identities::by_copy::place_width(self.types, t);
                 let place = self.place_for(binding, t, width);
-                // Whatever is written into it later is the name's to end: `a := r ?` of a plain
-                // record whose body fills `free`, `a := own @T ?` and `d := dyad ?`.
+                // What it holds, now or once written, is the name's to end: `a := r` of a record
+                // whose body fills `free`, `a := own @T` and `d := dyad`.
                 match teardown_of_type(self.types, t) {
                     t if t.of_record() => self.hold_node(binding),
                     Teardown::Nothing => {}
                     _ => self.hold(binding),
                 }
-                if crate::identities::hashmap::is_hashmap(self.types, t) {
-                    return Ok(crate::identities::hashmap::build_empty(
-                        self.rt.store,
-                        self.types,
-                        place,
-                    ));
+                let start = crate::identities::start::of_type(&self.rt.store.starts, self.types, t);
+                self.leave_unwritten(binding, t, &start);
+                if matches!(*start, Start::Nothing) {
+                    return Ok(place);
                 }
-                Binding::set_unread(binding, true);
-                // `T ?` of a record leaves zeroed bytes, not the defaults, so every field waits
-                // for its write.
-                if crate::identities::meta::is_record_type(t) {
-                    self.leave_fields_unwritten(binding, t, false);
-                }
-                place
+                crate::identities::start::build(self.rt.store, self.types, place, t)
             } else if dyad::ty(read) == self.types.construct_
                 || dyad::ty(read) == self.types.by_copy.result
             {

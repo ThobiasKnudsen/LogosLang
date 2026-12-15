@@ -12098,8 +12098,9 @@ fn a_member_works_on_no_value_but_one_of_the_type_it_was_written_in() {
 /// whole value before the `.`, so it is refused where the same value as an argument is.
 #[test]
 fn a_member_is_called_on_no_value_still_unwritten() {
-    let m = "m := type ( n := pub mut i32 7, at := pub static fn () -> i32 ( n ), \
+    let m = "m := type ( n := pub mut i32, at := pub static fn () -> i32 ( n ), \
              set := pub static fn () -> void ( n = 4 ), k := pub static fn () -> i32 ( 7 ) ), \
+             d := type ( n := pub mut i32 7, at := pub static fn () -> i32 ( n ) ), \
              two := type ( a := pub mut i32, b := pub mut i32, sum := pub static fn () -> i32 ( a + b ) ), \
              g := fn (a := m) -> i32 ( a.n )";
     assert_refused_on_both_tiers(
@@ -12137,6 +12138,8 @@ fn a_member_is_called_on_no_value_still_unwritten() {
             ("v := mut m, v.n = 3, a := v.at(), v.set(), print «{a} {v.at()}»", "3 4\n"),
             ("v := mut two, v.a = 1, v.b = 2, print «{v.sum()}»", "3\n"),
             ("v := mut vec i32 [], v.append(5), print «{v[0]}»", "5\n"),
+            // A type whose every field has a default leaves nothing unwritten.
+            ("v := d, print «{v.at()}»", "7\n"),
             // `free` ends the value, written or not, as its scope's end does.
             ("v := mut e, v.free(), print «end»", "end\n"),
         ],
@@ -20262,6 +20265,186 @@ fn a_value_left_unwritten_is_filled_one_field_at_a_time() {
         assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
         assert!(stderr.contains(expect), "{src}: stderr: {stderr}");
     }
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a field with a default
+/// starts with it each time the line of `v := T` runs, in a plain record as in a node, and only the
+/// rest waits for a write.
+#[test]
+fn a_records_field_with_a_default_starts_with_it() {
+    let defs = "m := type ( n := pub mut i32 7, k := pub mut i32 ), \
+                w := type ( n := pub mut i32 7, at := pub static fn () -> i32 ( n ) ), \
+                g := fn (a := w) -> i32 ( a.n ), h := fn () -> w ( v := w, v ), \
+                o := type ( p := pub mut w, k := pub mut i32 ), \
+                q := type ( p := pub mut m, j := pub mut i32 3 ), \
+                r := type ( a := pub mut q, b := pub mut q ), \
+                mk := fn (e := type) -> type ( type ( x := pub mut e, n := pub mut i32 7 ) ), \
+                none := type ( five := pub static fn () -> i32 ( 5 ) )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("v := mut m, print «{v.n}»", "7\n"),
+            ("v := mut m, v.k = 1, u := v, print «{u.n} {u.k}»", "7 1\n"),
+            ("v := mut m, v.n = 2, print «{v.n}»", "2\n"),
+            ("v := w, print «{v.n} {v.at()} {g(v)} {h().n}»", "7 7 7 7\n"),
+            // A field whose type is a record starts with what that record starts with.
+            ("v := mut o, v.k = 1, u := v, print «{v.p.n} {v.p.at()} {g(v.p)} {u.p.n}»", "7 7 7 7\n"),
+            ("v := mut q, print «{v.p.n} {v.j}»", "7 3\n"),
+            ("v := mut q, v.p.k = 5, u := v, print «{u.p.n} {u.p.k} {u.j}»", "7 5 3\n"),
+            // A write into one part leaves the part beside it as it started.
+            (
+                "v := mut r, v.a.p.k = 4, print «{v.a.p.n} {v.a.p.k} {v.b.p.n}», v.b.p.k = 6, u := v, print «{u.a.p.k} {u.b.p.k} {u.b.j}»",
+                "7 4 7\n4 6 3\n",
+            ),
+            // Each type a function makes of one body.
+            (
+                "a := mut mk(i32), b := mut mk(f64), a.x = 1, b.x = 2.5, print «{a.n} {a.x} {b.n} {b.x}»",
+                "7 1 7 2.5\n",
+            ),
+            ("v := none, print «{v.five()}»", "5\n"),
+            ("v := none (), print «{v.five()}»", "5\n"),
+            // Each time the line runs.
+            (
+                "i := mut i32 0, while i < 3 ( v := mut m, print «{v.n}», v.n = i, i = i + 1 )",
+                "7\n7\n7\n",
+            ),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.k` is read before it is written",
+        &["v := mut m, print «{v.k}»", "v := mut m, v.n = 1, print «{v.k}»"],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v` is read before it is written",
+        &["v := mut m, u := v", "v := mut o, u := v", "v := mut q, u := v"],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.p.k` is read before it is written",
+        &["v := mut q, print «{v.p.k}»"],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.p` is read before it is written",
+        &["v := mut q, u := v.p"],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.b.p.k` is read before it is written",
+        &["v := mut r, print «{v.b.p.k}»", "v := mut r, v.a.p.k = 4, print «{v.b.p.k}»"],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.b` is read before it is written",
+        &["v := mut r, v.a.p.k = 4, u := v.b"],
+    );
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a default of every width
+/// reaches its own field and no byte beside it.
+#[test]
+fn a_records_field_of_each_kind_starts_with_its_default() {
+    assert_runs_on_both_tiers(
+        "m := type ( a := pub i8 -5, b := pub u8 200, c := pub i16 -300, d := pub u16 60000, \
+         e := pub i32 -70000, f := pub u32 4000000000, g := pub i64 -5000000000, \
+         h := pub u64 5000000000, i := pub f32 1.5, j := pub bool true, k := pub f64 2.25, \
+         l := pub direction left )",
+        &[
+            (
+                "v := m, print «{v.a} {v.b} {v.c} {v.d} {v.e} {v.f} {v.g} {v.h}»",
+                "-5 200 -300 60000 -70000 4000000000 -5000000000 5000000000\n",
+            ),
+            ("v := m, print «{v.i} {v.j} {v.k} {v.l == left}»", "1.5 true 2.25 true\n"),
+        ],
+    );
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a value that starts with
+/// its defaults is ended once, as one a constructor built is, with the records it starts in.
+#[test]
+fn a_record_that_starts_with_its_defaults_is_freed_once() {
+    let defs = "m := type ( n := pub mut i32 7, free := static pub fn () -> void ( print «free {n}» ) ), \
+                o := type ( p := pub mut m, n := pub mut i32 2, free := static pub fn () -> void ( print «free o {n}», p.free() ) ), \
+                l := type ( n := pub mut i32 7, next := pub mut l, free := static pub fn () -> void ( print «free l» ) ), \
+                give := fn () -> m ( v := m, move v )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("v := mut m, print «{v.n}»", "7\nfree 7\n"),
+            ("v := mut m, v = m (4), print «end»", "free 7\nend\nfree 4\n"),
+            ("v := mut m, v.free(), print «end»", "free 7\nend\n"),
+            ("v := give(), print «{v.n}»", "7\nfree 7\n"),
+            (
+                "i := mut i32 0, while i < 2 ( v := mut m, print «{v.n}», v.n = i, i = i + 1 )",
+                "7\nfree 0\n7\nfree 1\n",
+            ),
+            ("v := mut o, v.p.n = 1, print «{v.p.n}»", "1\nfree o 2\nfree 1\n"),
+            // A value of the type itself is no start of a field, or it would start without end.
+            ("v := mut l, print «{v.n}»", "7\nfree l\n"),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.next` is read before it is written",
+        &["v := mut l, print «{v.next.n}»"],
+    );
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a default is a write, so the
+/// `free` of a value that starts with one runs at its end, whether or not a line wrote the rest.
+#[test]
+fn a_value_that_starts_with_a_default_is_freed_though_a_field_is_unwritten() {
+    assert_runs_on_both_tiers(
+        "s := type ( k := pub mut i32, n := pub mut i32 7, free := static pub fn () -> void ( print «free {n} {k}» ) )",
+        &[
+            ("v := mut s, print «end»", "end\nfree 7 0\n"),
+            ("v := mut s, v = s (4, 5), print «end»", "free 7 0\nend\nfree 5 4\n"),
+            ("v := mut s, v.k = 3, print «end»", "end\nfree 7 3\n"),
+            ("v := mut s, if v.n == 7 ( v.k = 3 ), print «end»", "end\nfree 7 3\n"),
+            ("v := mut s, if v.n == 8 ( v.k = 3 ), print «end»", "end\nfree 7 0\n"),
+            ("v := mut s, if v.n == 7 ( v = s (4, 5) ), print «end»", "free 7 0\nend\nfree 5 4\n"),
+            ("v := mut s, v.free(), print «end»", "free 7 0\nend\n"),
+            ("v := mut vec i32, print «end»", "end\n"),
+            ("v := mut array i32, print «end»", "end\n"),
+        ],
+    );
+}
+
+/// ›A declared hashmap is the empty map: `m := hashmap K -> V`‹ [[R17]] holds for a field, and a
+/// field whose values are nodes or whose type is a union starts as a name of its type does.
+#[test]
+fn a_records_map_node_and_union_fields_start_as_a_name_of_the_type_does() {
+    let defs = "pt := type ( m := pub mut hashmap i32 -> i32 ), \
+                ty := type ( m := pub mut hashmap type -> type ), \
+                tn := type ( a := pub mut i32 3, parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
+                hn := type ( p := pub mut tn ), \
+                un := type union ( a := mut i32, b := mut f64 ), \
+                hu := type ( n := pub mut i32 2, p := pub mut un )";
+    assert_runs(&[
+        (format!("{defs}, v := mut pt, (v.m)[3] = 4, print «{{(v.m)[3]}}»"), "4\n"),
+        (format!("{defs}, v := mut hn, v.p.a = 5, print «{{v.p.a}}»"), "5\n"),
+        // Each time the line runs.
+        (
+            format!(
+                "{defs}, for 0..2 ( v := mut ty, if (v.m)[i8] == ? ( print «empty» ), (v.m)[i8] = i8 )"
+            ),
+            "empty\nempty\n",
+        ),
+    ]);
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("v := mut hn, print «{v.p.a}»", "3\n"),
+            ("v := mut hu, v.p.a = 4, print «{v.n} {v.p.a}»", "2 4\n"),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.p` is read before it is written",
+        &["v := mut hu, print «{v.p.a}»"],
+    );
 }
 
 /// ›Fields are read with a dot outside their type, and bare inside it‹ [[R234]]: a member is
