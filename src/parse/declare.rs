@@ -511,36 +511,22 @@ impl<'a> Parser<'a> {
         let at =
             if self.cx.once_at == Some(self.cx.frames.len()) { 0 } else { self.cx.open.len() - 1 };
         let open = &mut self.cx.open[at];
-        open.exit.push(ExitItem { what: binding, from: open.lines + 1, end: None });
+        let item = ExitItem { what: binding, from: open.lines + 1, end: None };
+        // SAFETY: a binding site holds a binding dyad from the store.
+        unsafe { open.exit.push(self.types, item) };
     }
 
     /// The open scope whose end holds `place`, innermost first.
     pub(super) fn holder_of(&self, place: DyadPtr) -> Option<usize> {
-        // SAFETY: held places and `place` are dyads from the store.
-        self.cx.open.iter().rposition(|s| s.exit.iter().any(|h| unsafe { self.holds(h, place) }))
+        self.held_by(place).map(|(holder, _)| holder)
     }
 
-    /// Whether the exit item holds `place` still: the same name, or a name that holds over the
-    /// same bytes, as an imported `pub` name over the file's, or the same entry of a `{ … }`
-    /// value. A borrow over the same bytes, a plain record's second name, is another name.
-    ///
-    /// # Safety
-    /// `place` must be a dyad from the store.
-    pub(super) unsafe fn holds(&self, item: &ExitItem, place: DyadPtr) -> bool {
-        use crate::identities::drop_model::same_place;
-        let types = self.types;
-        let same_entry = || {
-            dyad::ty(place) == types.field_
-                && dyad::ty(item.what) == types.field_
-                && same_place(types, item.what, place)
-                && types.type_of(item.what) == types.type_of(place)
-        };
-        item.end.is_none()
-            && (item.what == place
-                || dyad::ty(place) == types.binding_
-                    && self.name_holds(place)
-                    && same_place(types, item.what, place)
-                || same_entry())
+    /// The open scope whose end holds `place`, innermost first, and the item there that holds it.
+    pub(super) fn held_by(&self, place: DyadPtr) -> Option<(usize, exit_list::At)> {
+        // SAFETY: held places and `place` are dyads from the store.
+        let keys = unsafe { exit_list::place_keys(self.types, place) };
+        let mut open = self.cx.open.iter().enumerate().rev();
+        open.find_map(|(depth, s)| s.exit.find(&keys).map(|at| (depth, at)))
     }
 
     /// `node` has emptied `ended`'s place: its name is dead from here on (DESIGN ›`move` and
@@ -625,21 +611,14 @@ impl<'a> Parser<'a> {
     unsafe fn held_entry(&mut self, place: DyadPtr, field: DyadPtr) -> Option<DyadPtr> {
         use crate::identities::{drop_model, instance};
         let types = self.types;
-        let is_entry = |what: DyadPtr| {
-            // SAFETY: an exit item holds a binding, a `defer` or a `field` place.
-            dyad::ty(what) == types.field_
-                && unsafe { instance::field_parts(what) } == (place, field)
-        };
-        let split = self.cx.open.iter().flat_map(|s| &s.exit);
-        if let Some(item) = split.filter(|h| h.end.is_none()).find(|h| is_entry(h.what)) {
-            return Some(item.what);
+        if let Some(entry) = self.cx.open.iter().find_map(|s| s.exit.entry_of(place, field)) {
+            return Some(entry);
         }
-        let holder = self.holder_of(place)?;
-        let at = self.cx.open[holder].exit.iter().position(|h| self.holds(h, place))?;
-        let whole = self.cx.open[holder].exit[at];
+        let (holder, at) = self.held_by(place)?;
+        let whole = *self.cx.open[holder].exit.get(at);
         let entries = drop_model::held_entries(self.rt.store, types, place)?;
         let items = entries.iter().map(|&what| ExitItem { what, from: whole.from, end: None });
-        self.cx.open[holder].exit.splice(at..=at, items);
+        self.cx.open[holder].exit.split(types, at, items);
         for r in self.cx.frames.iter_mut().flat_map(|f| &mut f.returns) {
             if let Some(k) = r.live.iter().position(|&n| n == whole.what) {
                 r.live.splice(k..=k, entries.iter().copied());
@@ -1308,7 +1287,7 @@ impl<'a> Parser<'a> {
                 }
                 // The frame starts zeroed, whose end runs nothing, so it is held from this line on.
                 let open = &mut self.cx.open[body];
-                open.exit.push(ExitItem { what: binding, from: open.lines, end: None });
+                open.exit.push(types, ExitItem { what: binding, from: open.lines, end: None });
             }
         }
         Ok(binding)

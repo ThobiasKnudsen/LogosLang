@@ -7502,6 +7502,51 @@ fn a_bracket_nested_in_held_ones_is_paired_once() {
     });
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// which open scope holds a place, and at which item of its exit list, is read, so a line that
+/// gives or assigns a held name through a bracket costs the same after 400 held names as after 50.
+#[test]
+fn which_item_holds_a_place_is_read_not_searched() {
+    type Lines = fn(usize) -> String;
+    let doors: [(&str, Lines); 2] = [
+        ("assign", |i| format!("p{i} := mut bag ({i}), (p{i}) = bag ({i}), ")),
+        ("give", |i| format!("p{i} := bag ({i}), x{i} := (p{i}).n, ")),
+    ];
+    let places = [
+        ("body", "f := fn () -> i32 ( ", "1 ), f()"),
+        ("compiled body", "f := fn () -> i32 ( ", "1 ), f.compile(), f()"),
+        ("top", "", "1"),
+    ];
+    on_work_stack(move || {
+        let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( n = 0 ) ), ";
+        let steps = || crate::parse::HOLD_STEPS.with(|n| n.get());
+        // The start files hold the same names at every count, so the counts' difference is what
+        // the added names cost: a few keys looked up in each open scope, where a search from the
+        // first item steps over every name held before.
+        let per_name = 8;
+        let mut grown = Vec::new();
+        for (door, lines) in doors {
+            for (place, head, tail) in places {
+                let [few, many] = [50, 400].map(|n| {
+                    let lines: String = (0..n).map(lines).collect();
+                    let before = steps();
+                    assert_eq!(
+                        run_in_pass(&format!("{bag}{head}{lines}{tail}")),
+                        1,
+                        "{door} {place} {n}"
+                    );
+                    steps() - before
+                });
+                grown.push((door, place, many - few));
+            }
+        }
+        assert!(
+            grown.iter().all(|&(_, _, steps)| steps <= per_name * (400 - 50)),
+            "(door, place, steps added by 350 names): {grown:?}"
+        );
+    });
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
 /// held line starts a run from the pairs its last run walked, and reads with them what a run that
 /// walks it first reads: after a spelling declared between the two that crosses its bracket, when

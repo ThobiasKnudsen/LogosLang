@@ -877,13 +877,15 @@ impl<'a> Parser<'a> {
         if inner.is_err() {
             g.0.end_after_fault(&top);
         } else {
+            let types = g.0.types;
             let program = g.0.cx.open.first_mut().expect("the program's scope is open");
             let from = program.lines + 1;
             // A line that gave the file a value ended it: what its later lines hold never was.
             let ran = top.reached_lines();
             for item in top.exit.into_iter().filter(|h| h.end.is_none() && h.held_at(ran)) {
                 program.imported.insert(item.what);
-                program.exit.push(ExitItem { from, ..item });
+                // SAFETY: the file's top level held the place, a dyad from the store.
+                unsafe { program.exit.push(types, ExitItem { from, ..item }) };
             }
             program.held.extend(top.held);
         }

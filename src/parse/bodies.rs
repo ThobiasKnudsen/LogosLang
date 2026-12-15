@@ -167,7 +167,7 @@ pub enum LinesEnd {
 pub(super) struct OpenScope {
     /// What the scope's end runs, in line order: the names it holds, which no tail or
     /// `return` leaving the scope may hand out, and its `defer` lines.
-    pub(super) exit: Vec<ExitItem>,
+    pub(super) exit: exit_list::ExitList,
     /// At the top level: what the `exit` items an imported file added hold or defer, which
     /// are the run's and not the line's.
     pub(super) imported: HashSet<DyadPtr>,
@@ -1472,7 +1472,7 @@ impl<'a> Parser<'a> {
         self.take(operand);
         let live = self.cx.open[open_below..]
             .iter()
-            .flat_map(|s| &s.exit)
+            .flat_map(|s| s.exit.iter())
             .filter(|item| item.end.is_none())
             .map(|item| item.what)
             .collect();
@@ -1961,17 +1961,16 @@ impl<'a> Parser<'a> {
     /// The held names the ended log's `range` ended that a scope outside depth `inside` holds, in
     /// the order they were declared, each once.
     fn ended_outside(&self, range: std::ops::Range<usize>, inside: usize) -> Vec<DyadPtr> {
-        let mut names: Vec<(usize, usize, DyadPtr)> = self.cx.ended_log[range]
+        let mut names: Vec<(usize, Option<exit_list::At>, DyadPtr)> = self.cx.ended_log[range]
             .iter()
             .filter(|&&(_, holder)| holder < inside)
             .map(|&(name, holder)| {
                 // SAFETY: held places and `name` are dyads from the store.
-                let at =
-                    self.cx.open[holder].exit.iter().position(|h| unsafe { self.holds(h, name) });
-                (holder, at.unwrap_or(usize::MAX), name)
+                let at = unsafe { self.cx.open[holder].exit.holding(self.types, name) };
+                (holder, at, name)
             })
             .collect();
-        names.sort_by_key(|&(holder, at, _)| (holder, at));
+        names.sort_by_key(|&(holder, at, _)| (holder, at.is_none(), at));
         let mut once: Vec<DyadPtr> = Vec::with_capacity(names.len());
         for (_, _, place) in names {
             if !once.contains(&place) {
@@ -2832,7 +2831,7 @@ impl<'a> Parser<'a> {
     unsafe fn gives_held(&self, line: DyadPtr) -> Option<ParseError> {
         let types = self.types;
         let open = self.cx.open.last().expect("a line is read inside an open scope");
-        let held = |p: DyadPtr| open.exit.iter().any(|h| self.holds(h, p));
+        let held = |p: DyadPtr| open.exit.holding(types, p).is_some();
         let mut refused = None;
         let mut at = line;
         let _ = flow::walk(types, &mut at, &mut |slot: *mut DyadPtr| {
@@ -2916,12 +2915,10 @@ impl<'a> Parser<'a> {
         if holder == inner {
             // The line gives the scope its value, so no line after it reads the name: the scope
             // holds it up to this line, and a line held to be parsed when it runs still finds it.
-            let open = &self.cx.open[inner];
-            // SAFETY: held places and `place` are dyads from the store.
-            let at = open.exit.iter().position(|h| unsafe { self.holds(h, place) });
             let open = &mut self.cx.open[inner];
-            if let Some(at) = at {
-                open.exit[at].end = Some(open.lines);
+            // SAFETY: held places and `place` are dyads from the store.
+            if let Some(at) = unsafe { open.exit.holding(types, place) } {
+                open.exit.end_at(at, open.lines);
             }
         } else {
             self.mark_dead(Ended::name(place), moved);
@@ -3115,8 +3112,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: `exprs[tail]` is a reduced dyad just parsed.
                 let place = unsafe { types.through(exprs[tail]) };
                 // SAFETY: held places and `place` are dyads from the store.
-                let held_at =
-                    |p: DyadPtr| closed.exit.iter().position(|h| unsafe { self.holds(h, p) });
+                let held_at = |p: DyadPtr| unsafe { closed.exit.holding(types, p) };
                 // SAFETY: as above.
                 let lent = unsafe { crate::identities::drop_model::lent_place(types, place) };
                 if lent.and_then(held_at).is_some() {
@@ -3124,7 +3120,7 @@ impl<'a> Parser<'a> {
                     return Err(ParseError::AddressOfHeld);
                 }
                 if let Some(at) = held_at(place) {
-                    closed.exit[at].end = Some(tail);
+                    closed.exit.end_at(at, tail);
                     // SAFETY: `place` is a place this scope's binding site laid out.
                     let moved = unsafe {
                         crate::identities::drop_model::build_move(self.rt.store, types, place)
@@ -3231,10 +3227,10 @@ impl<'a> Parser<'a> {
         let made_at = self.cx.open[open].lines;
         let mut entries = Vec::with_capacity(names.len());
         for name in names {
-            let held = self.cx.open[open].exit.iter().position(|h| self.holds(h, name));
+            let held = self.cx.open[open].exit.holding(types, name);
             entries.push(match held {
                 Some(at) => {
-                    self.cx.open[open].exit[at].end = Some(made_at);
+                    self.cx.open[open].exit.end_at(at, made_at);
                     crate::identities::drop_model::build_move(self.rt.store, types, name)
                         .map_err(ParseError::Run)?
                 }
@@ -3300,16 +3296,14 @@ impl<'a> Parser<'a> {
             self.ended_held.insert(item);
         }
         for name in ended {
-            let open = &self.cx.open[depth];
+            let open = &mut self.cx.open[depth];
             // SAFETY: held places and `name` are dyads from the store.
-            if let Some(at) = open.exit.iter().position(|h| unsafe { self.holds(h, name) }) {
-                self.cx.open[depth].exit[at].end = Some(line);
+            if let Some(at) = unsafe { open.exit.holding(self.types, name) } {
+                open.exit.end_at(at, line);
                 continue;
             }
-            let open = &mut self.cx.open[depth];
             if line > 0 {
-                let held = ExitItem { what: name, from: 0, end: Some(line) };
-                open.exit.insert(0, held);
+                open.exit.prepend_ended(ExitItem { what: name, from: 0, end: Some(line) });
             }
             if let Some(unrun) = open.unrun.last_mut().filter(|u| u.line == line) {
                 unrun.ends.push(name);
@@ -3318,7 +3312,8 @@ impl<'a> Parser<'a> {
         // SAFETY: `item` is a reduced dyad from the store.
         if unsafe { dyad::ty(item) } == self.types.defer_ {
             let deferred = ExitItem { what: item, from: line + 1, end: None };
-            self.cx.open[depth].exit.push(deferred);
+            // SAFETY: `item` is a `defer` node from the store.
+            unsafe { self.cx.open[depth].exit.push(self.types, deferred) };
         }
         // What the line made and nothing took is the line's to free at its end.
         let open = &mut self.cx.open[depth];
@@ -3519,9 +3514,12 @@ impl<'a> Parser<'a> {
             .address_holds
             .iter()
             .copied()
-            .filter(|&name| list.exit.iter().any(|h| h.what == name && h.end.is_none()))
+            .filter(|&name| list.exit.holds_itself(name))
             .collect();
-        list.exit.retain(|h| !held.contains(&h.what));
+        if !held.is_empty() {
+            // SAFETY: the list's items are the places its binding sites and `defer`s gave it.
+            unsafe { list.exit.retain(self.types, |h| !held.contains(&h.what)) };
+        }
         for name in held {
             self.hold(name);
             self.note_address_hold(name);
@@ -3774,7 +3772,7 @@ impl<'a> Parser<'a> {
     /// `item`'s place and `open`'s reached names must be dyads from the store.
     unsafe fn held_after_fault(&self, open: &OpenScope, item: &ExitItem) -> bool {
         item.held_at_fault(self.types, open.ran)
-            && !open.reached.iter().any(|&n| self.holds(item, n))
+            && !open.reached.iter().any(|&n| exit_list::holds(self.types, item, n))
     }
 
     /// The end of the program: the root scope's own run (DESIGN ›The scope's
@@ -3846,11 +3844,13 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `session` must be the scope node the driver minted for the session.
     pub unsafe fn hand_imported_exit(&mut self, session: DyadPtr) {
+        let types = self.types;
         let open = &mut self.cx.open[0];
         let imported = std::mem::take(&mut open.imported);
         let (files, own): (Vec<ExitItem>, Vec<ExitItem>) =
             std::mem::take(&mut open.exit).into_iter().partition(|h| imported.contains(&h.what));
-        open.exit = own;
+        // SAFETY: the items stay the places the top level's binding sites and `defer`s gave it.
+        open.exit = unsafe { exit_list::ExitList::from_items(types, own) };
         // A file's holds start at its import, which ran at parse whatever line the pass reached;
         // whether the line's own `free` or `move` of one ended it is read as the fault's end reads
         // the line's own holds.
@@ -3881,7 +3881,7 @@ impl<'a> Parser<'a> {
             }
             for &node in scope::exit_items(top) {
                 let item = drop_model::exit_item_of(node);
-                if ended.iter().any(|&name| self.holds(&item, name)) {
+                if ended.iter().any(|&name| exit_list::holds(self.types, &item, name)) {
                     drop_model::end_exit_item(self.rt.store, self.types, node);
                 }
             }
@@ -3907,7 +3907,9 @@ impl<'a> Parser<'a> {
             scope::exit_items(top)
                 .iter()
                 // SAFETY: `top`'s exit holds exit item nodes, their places dyads from the store.
-                .position(|&node| unsafe { p.holds(&drop_model::exit_item_of(node), place) })
+                .position(|&node| unsafe {
+                    exit_list::holds(p.types, &drop_model::exit_item_of(node), place)
+                })
         };
         if held(self, place).is_some() {
             return;
