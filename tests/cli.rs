@@ -19846,6 +19846,7 @@ fn a_records_field_with_a_default_starts_with_it() {
                 g := fn (a := w) -> i32 ( a.n ), h := fn () -> w ( v := w, v ), \
                 o := type ( p := pub mut w, k := pub mut i32 ), \
                 q := type ( p := pub mut m, j := pub mut i32 3 ), \
+                r := type ( a := pub mut q, b := pub mut q ), \
                 mk := fn (e := type) -> type ( type ( x := pub mut e, n := pub mut i32 7 ) ), \
                 none := type ( five := pub static fn () -> i32 ( 5 ) )";
     assert_runs_on_both_tiers(
@@ -19859,6 +19860,11 @@ fn a_records_field_with_a_default_starts_with_it() {
             ("v := mut o, v.k = 1, u := v, print «{v.p.n} {v.p.at()} {g(v.p)} {u.p.n}»", "7 7 7 7\n"),
             ("v := mut q, print «{v.p.n} {v.j}»", "7 3\n"),
             ("v := mut q, v.p.k = 5, u := v, print «{u.p.n} {u.p.k} {u.j}»", "7 5 3\n"),
+            // A write into one part leaves the part beside it as it started.
+            (
+                "v := mut r, v.a.p.k = 4, print «{v.a.p.n} {v.a.p.k} {v.b.p.n}», v.b.p.k = 6, u := v, print «{u.a.p.k} {u.b.p.k} {u.b.j}»",
+                "7 4 7\n4 6 3\n",
+            ),
             // Each type a function makes of one body.
             (
                 "a := mut mk(i32), b := mut mk(f64), a.x = 1, b.x = 2.5, print «{a.n} {a.x} {b.n} {b.x}»",
@@ -19892,6 +19898,16 @@ fn a_records_field_with_a_default_starts_with_it() {
         defs,
         "`v.p` is read before it is written",
         &["v := mut q, u := v.p"],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.b.p.k` is read before it is written",
+        &["v := mut r, print «{v.b.p.k}»", "v := mut r, v.a.p.k = 4, print «{v.b.p.k}»"],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "`v.b` is read before it is written",
+        &["v := mut r, v.a.p.k = 4, u := v.b"],
     );
 }
 
@@ -19942,6 +19958,26 @@ fn a_record_that_starts_with_its_defaults_is_freed_once() {
         defs,
         "`v.next` is read before it is written",
         &["v := mut l, print «{v.next.n}»"],
+    );
+}
+
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a default is a write, so the
+/// `free` of a value that starts with one runs at its end, whether or not a line wrote the rest.
+#[test]
+fn a_value_that_starts_with_a_default_is_freed_though_a_field_is_unwritten() {
+    assert_runs_on_both_tiers(
+        "s := type ( k := pub mut i32, n := pub mut i32 7, free := static pub fn () -> void ( print «free {n} {k}» ) )",
+        &[
+            ("v := mut s, print «end»", "end\nfree 7 0\n"),
+            ("v := mut s, v = s (4, 5), print «end»", "free 7 0\nend\nfree 5 4\n"),
+            ("v := mut s, v.k = 3, print «end»", "end\nfree 7 3\n"),
+            ("v := mut s, if v.n == 7 ( v.k = 3 ), print «end»", "end\nfree 7 3\n"),
+            ("v := mut s, if v.n == 8 ( v.k = 3 ), print «end»", "end\nfree 7 0\n"),
+            ("v := mut s, if v.n == 7 ( v = s (4, 5) ), print «end»", "free 7 0\nend\nfree 5 4\n"),
+            ("v := mut s, v.free(), print «end»", "free 7 0\nend\n"),
+            ("v := mut vec i32, print «end»", "end\n"),
+            ("v := mut array i32, print «end»", "end\n"),
+        ],
     );
 }
 
