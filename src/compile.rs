@@ -615,23 +615,22 @@ impl<'a> Lowerer<'a, '_> {
         }
     }
 
-    /// Lower the scope `node`'s `lines` as a value, as its run does: the value is the one the
+    /// Lower the scope `node`'s lines as a value, as its run does: the value is the one the
     /// first of its lines that gives one gives, `None` for a scope of prose alone.
     ///
     /// # Safety
-    /// `node` must be a scope node from the store and `lines` its reduced lines.
+    /// `node` must be a closed scope node from the store.
     pub(crate) unsafe fn lower_scope(
         &mut self,
         node: DyadPtr,
-        lines: &[DyadPtr],
     ) -> Result<Option<Value>, CompileError> {
         self.open_target();
-        let lowered = self.lower_scope_given(node, lines)?;
+        let lowered = self.lower_scope_given(node)?;
         let value = self.close_target();
         Ok(lowered.then_some(value))
     }
 
-    /// Lower the scope `node`'s `lines`, then its end, as its run does: a line stands at its
+    /// Lower the scope `node`'s lines, then its end, as its run does: a line stands at its
     /// index, which a `return` in it ends the scope at, and a value a line gives passes out to
     /// the innermost target, ending the scope at that line (›A scope's value is what it
     /// evaluates to, and `return` is an optional early exit from the enclosing function‹
@@ -639,11 +638,7 @@ impl<'a> Lowerer<'a, '_> {
     ///
     /// # Safety
     /// As [`Self::lower_scope`].
-    pub(crate) unsafe fn lower_scope_given(
-        &mut self,
-        node: DyadPtr,
-        lines: &[DyadPtr],
-    ) -> Result<bool, CompileError> {
+    pub(crate) unsafe fn lower_scope_given(&mut self, node: DyadPtr) -> Result<bool, CompileError> {
         use crate::identities::flow;
         let at = self.unwind.len();
         let id = self.open_scope(crate::identities::scope::exit_items(node), at);
@@ -658,7 +653,9 @@ impl<'a> Lowerer<'a, '_> {
         self.plans.push(plan);
         let mut lowered = false;
         let mut ended = false;
-        for (line, &expr) in lines.iter().enumerate() {
+        let mut reached = 0;
+        for (line, expr) in crate::identities::scope::lines_run(node).enumerate() {
+            reached = line + 1;
             if flow::is_prose(self.types, expr) {
                 continue;
             }
@@ -681,7 +678,7 @@ impl<'a> Lowerer<'a, '_> {
             self.unwind.truncate(at);
             Ok(())
         } else {
-            self.unwind.set(at, Unwind::Scope { id, line: lines.len() });
+            self.unwind.set(at, Unwind::Scope { id, line: reached });
             self.end_to(at)
         };
         let filled = ended.and_then(|()| self.fill_pads(id));

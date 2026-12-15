@@ -2387,9 +2387,10 @@ impl<'a> Parser<'a> {
     /// calls; stand-in for #602.
     ///
     /// # Errors
-    /// As [`Self::handed_type`] for a bracket right after `type`. For a block: `SlotInBlock` for a
-    /// line that declares a slot, which only a bracket right after `type` builds;
-    /// `FieldsNeedFree` for a field that owns what it holds, which only a `free` frees.
+    /// As [`Self::handed_type`] for a bracket right after `type`. `BodyInBraces` for a `{ … }`
+    /// (›Brackets divide by role‹ [[R204]]). For a block: `SlotInBlock` for a line that declares a
+    /// slot, which only a bracket right after `type` builds; `FieldsNeedFree` for a field that owns
+    /// what it holds, which only a `free` frees.
     ///
     /// # Safety
     /// `body` must be a scope from the store.
@@ -2397,6 +2398,9 @@ impl<'a> Parser<'a> {
         use crate::identities::{array, declare, gate, hole, meta};
         if let Some(read) = self.handed_bodies.remove(&body) {
             return self.handed_type(read);
+        }
+        if !crate::identities::scope::kept_by(body).is_null() {
+            return Err(ParseError::BodyInBraces);
         }
         let types = self.types;
         let lines = crate::identities::scope::exprs_of(body).unwrap_or(&[]).to_vec();

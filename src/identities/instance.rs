@@ -154,42 +154,17 @@ pub(crate) unsafe fn kept_names(types: &Core, scope: DyadPtr) -> Vec<DyadPtr> {
         .collect()
 }
 
-/// The record `line` makes a value of, when `line` makes a `{ … }`'s value.
-///
-/// # Safety
-/// `line` must be a node from the store.
-unsafe fn made_by(types: &Core, line: DyadPtr) -> Option<DyadPtr> {
-    if dyad::ty(line) != types.construct_ {
-        return None;
-    }
-    let ty = *(dyad::value(line) as *const DyadPtr).add(1);
-    keeps_scope(types, ty).then_some(ty)
-}
-
-/// The line that makes a `{ … }`'s value, when `scope` is that `{ … }`'s block: the parse adds it
-/// after every line written there.
-///
-/// # Safety
-/// `scope` must be a node from the store.
-pub(crate) unsafe fn kept_line(types: &Core, scope: DyadPtr) -> Option<DyadPtr> {
-    if dyad::ty(scope) != types.scope {
-        return None;
-    }
-    let kept_as = super::scope::kept_as(scope);
-    let line = super::scope::exprs_of(scope)?.last().copied()?;
-    (!kept_as.is_null() && made_by(types, line) == Some(kept_as)).then_some(line)
-}
-
-/// The names a `{ … }` value keeps and the line that makes the value, when `node` is one: the
-/// block, or that line alone, an empty `{ }`'s, which keeps no name.
+/// Whether `node` is a `{ … }`'s block whose value is of the record its names lay out, which no
+/// word took the names of to make another value there.
 ///
 /// # Safety
 /// `node` must be a node from the store.
-pub(crate) unsafe fn kept_value(types: &Core, node: DyadPtr) -> Option<(Vec<DyadPtr>, DyadPtr)> {
-    if dyad::ty(node) == types.scope {
-        return kept_line(types, node).map(|line| (kept_names(types, node), line));
+pub(crate) unsafe fn gives_kept(types: &Core, node: DyadPtr) -> bool {
+    if dyad::ty(node) != types.scope {
+        return false;
     }
-    made_by(types, node).map(|_| (Vec::new(), node))
+    let line = super::scope::kept_by(node);
+    !line.is_null() && dyad::ty(line) == types.construct_
 }
 
 /// Whether `ty` is a record a `{ … }` lays out: its body is the block of the `{ … }` that made

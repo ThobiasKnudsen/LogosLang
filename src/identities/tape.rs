@@ -1365,8 +1365,8 @@ fn run_cell_node(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// builds a bracket by that parse.
 /// `None` for any other value, and for a place no whole value moves into or a `dyad` one, which
 /// [`super::land`] decides. ›A tape read checked against a number type reads as that number‹
-/// [[R229]], ›What `=` does is decided by the type of the place on its left‹ [[R192]], ›An array
-/// expression is a node of `array`, and its run makes the value‹ [[R224]].
+/// [[R229]], ›`=` sits beside `:=`, and returns nothing‹ [[R277]], ›An array expression is a node
+/// of `array`, and its run makes the value‹ [[R224]].
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store; `ty` null or a type node.

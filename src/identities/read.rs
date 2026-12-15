@@ -708,18 +708,17 @@ unsafe fn call_tail(types: &Core, node: DyadPtr) -> Option<CallTail> {
     }
     let body = types.through(body);
     let (tail, line) = if dyad::ty(body) == types.scope {
-        let lines = super::scope::exprs_of(body)?;
         if super::drop_model::any_held_somewhere(super::scope::exit_items(body)) {
             return None;
         }
         // The one line that gives the body's value, every line before it giving none.
-        let i = lines
-            .iter()
-            .position(|&e| super::flow::of(types, e) != super::flow::Flow::STATEMENT)?;
-        if super::flow::of(types, lines[i]) != super::flow::Flow::VALUE {
+        let (i, line) = super::scope::lines_run(body)
+            .enumerate()
+            .find(|&(_, e)| super::flow::of(types, e) != super::flow::Flow::STATEMENT)?;
+        if super::flow::of(types, line) != super::flow::Flow::VALUE {
             return None;
         }
-        (types.through(lines[i]), Some(i))
+        (types.through(line), Some(i))
     } else {
         (body, None)
     };

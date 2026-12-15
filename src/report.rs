@@ -1050,6 +1050,9 @@ pub fn parse_message(e: &ParseError) -> String {
              yet: only the bracket right after `type` declares one",
             kind.spelling()
         ),
+        ParseError::BodyInBraces => {
+            "a type's body is written in `( … )`; a `{ … }` is a scope kept as a value".into()
+        }
     }
 }
 

@@ -576,6 +576,8 @@ pub enum ParseError {
     TypeFieldDiffers(Box<FieldDiffers>),
     /// A line of a block a Logos parse stamps a type over declares a slot.
     SlotInBlock(SlotKind),
+    /// A Logos parse stamps a type over a `{ … }`.
+    BodyInBraces,
 }
 
 /// The field a parse writes, the number it writes and the one the seed's layout gives.

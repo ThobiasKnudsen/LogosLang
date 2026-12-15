@@ -3,10 +3,10 @@
 
 //! `scope`: the type of a scope node, the parser's membership marker and, for
 //! a block, the sequence node itself: `[exprs, op, parent, exit, held, flow, kept_as, as_line,
-//! depth, fence, moved, value, kept]`, the parent link and the numbers read off it set at
-//! [`mint`], the expressions (the `dyads` field) pushed as each line completes, the op set at
-//! [`fill`] when the block closes, and the exit, what the scope's end runs, and what its lines'
-//! ends free, set when it closes.
+//! depth, fence, moved, value, kept, section, kept_by]`, the parent link and the numbers read off
+//! it set at [`mint`], the expressions (the `dyads` field) pushed as each line completes, the op
+//! set at [`fill`] when the block closes, and the exit, what the scope's end runs, and what its
+//! lines' ends free, set when it closes.
 //! DESIGN ›Meta-navigation walks the graph; the scope stack is the graph's own spine‹
 
 use cranelift_codegen::ir::Value;
@@ -64,8 +64,8 @@ unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunEr
 }
 
 /// The slots of a scope node's value, `[exprs, op, parent, exit, held, flow, kept_as, as_line,
-/// depth, fence, moved, value, kept, section]`. A `square_brackets` node holds as many, laid out
-/// alike but for slot 2.
+/// depth, fence, moved, value, kept, section, kept_by]`. A `square_brackets` node holds as many,
+/// laid out alike but for slot 2.
 const EXPRS: usize = 0;
 const OP: usize = 1;
 /// Slot 2, which each bracket kind uses for its own thing: a scope's [`PARENT`], a
@@ -110,7 +110,10 @@ const MADE_SHIFT: u32 = 2;
 /// Null, or the section a scope two or more inside the outermost stands in, once [`section_of`]
 /// asked for it or [`mark_section`] made the scope one.
 const SECTION: usize = 13;
-pub(crate) const SLOTS: usize = SECTION + 1;
+/// Null, or for the block of a `{ … }` the line that makes its value. It runs after every line
+/// written in the block and is none of them, so `dyads` leaves it out.
+const KEPT_BY: usize = 14;
+pub(crate) const SLOTS: usize = KEPT_BY + 1;
 /// The slots that hold a number, never an address.
 pub(crate) const NUMBERS: [usize; 5] = [FLOW, AS_LINE, DEPTH, FENCE, KEPT];
 
@@ -165,6 +168,22 @@ pub(crate) unsafe fn kept_as(node: DyadPtr) -> DyadPtr {
 /// `node` must be a scope node from the store and `ty` a record type node.
 pub(crate) unsafe fn set_kept_as(node: DyadPtr, ty: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(KEPT_AS) = ty;
+}
+
+/// The line that makes the value of the block `node`, when it is a `{ … }`'s; null otherwise.
+///
+/// # Safety
+/// `node` must be a scope node from the store.
+pub(crate) unsafe fn kept_by(node: DyadPtr) -> DyadPtr {
+    *(dyad::value(node) as *const DyadPtr).add(KEPT_BY)
+}
+
+/// `line` makes the value of the block `node`, a `{ … }`'s.
+///
+/// # Safety
+/// `node` must be a scope node from the store and `line` a reduced dyad.
+pub(crate) unsafe fn set_kept_by(node: DyadPtr, line: DyadPtr) {
+    *(dyad::value(node) as *mut DyadPtr).add(KEPT_BY) = line;
 }
 
 /// How the closed block `node`'s lines end, if a walk has read it.
@@ -375,7 +394,30 @@ pub(crate) unsafe fn exprs_of<'a>(node: DyadPtr) -> Option<&'a [DyadPtr]> {
     }
 }
 
-/// A closed sequence with `node`'s op and parent running `exprs` instead.
+/// The slots of the lines `node` runs, in order: each line written in it, then the one that makes
+/// a `{ … }`'s value.
+///
+/// # Safety
+/// `node` must be a scope node from the store, its lines unchanged in number while the slots are
+/// read.
+pub(crate) unsafe fn run_slots(node: DyadPtr) -> impl DoubleEndedIterator<Item = *mut DyadPtr> {
+    let written = exprs_array(node);
+    let (len, lines) =
+        if written.is_null() { (0, std::ptr::null()) } else { array::parts(written) };
+    let made = (dyad::value(node) as *mut DyadPtr).add(KEPT_BY);
+    (0..len).map(move |i| lines.cast_mut().add(i)).chain((!(*made).is_null()).then_some(made))
+}
+
+/// The lines in [`run_slots`].
+///
+/// # Safety
+/// As [`run_slots`].
+pub(crate) unsafe fn lines_run(node: DyadPtr) -> impl DoubleEndedIterator<Item = DyadPtr> {
+    run_slots(node).map(|line| *line)
+}
+
+/// A closed sequence with `node`'s op and parent running `exprs` instead of the lines written in
+/// it.
 ///
 /// # Safety
 /// `node` must be a closed sequence node from the store; `exprs` reduced dyads.
@@ -385,7 +427,7 @@ pub(crate) unsafe fn with_exprs(
     node: DyadPtr,
     exprs: &[DyadPtr],
 ) -> DyadPtr {
-    rebuilt(store, types, node, exprs, &[OP, PARENT, EXIT, HELD, DEPTH, FENCE])
+    rebuilt(store, types, node, exprs, &[OP, PARENT, EXIT, HELD, DEPTH, FENCE, KEPT_BY])
 }
 
 /// A bracket of `bracket`'s kind holding `lines`: it keeps its [`BY_KIND`] slot and a scope's
@@ -659,11 +701,11 @@ pub(super) unsafe fn run_given(rt: &mut Runtime, node: DyadPtr) -> Result<Option
     if line != node {
         return rt.run_line(line);
     }
-    let Some(exprs) = exprs_of(node) else {
+    if exprs_array(node).is_null() {
         return Err(RunError::EmptyScope);
-    };
+    }
     rt.push_plan(held_of(node));
-    let ran = run_lines(rt, node, exprs);
+    let ran = run_lines(rt, node);
     rt.pop_plan();
     ran
 }
@@ -671,25 +713,25 @@ pub(super) unsafe fn run_given(rt: &mut Runtime, node: DyadPtr) -> Result<Option
 /// The scope's lines from its cursor, each ended as it completes, then its end.
 ///
 /// # Safety
-/// `node` must be a sequence node from the store and `exprs` its lines.
-unsafe fn run_lines(
-    rt: &mut Runtime,
-    node: DyadPtr,
-    exprs: &[DyadPtr],
-) -> Result<Option<i64>, RunError> {
+/// `node` must be a sequence node from the store.
+unsafe fn run_lines(rt: &mut Runtime, node: DyadPtr) -> Result<Option<i64>, RunError> {
     let start = rt.take_cursor(node);
     // The pass ran the line that gave the value in this frame already.
     if let Some(value) = start.given {
         run_exit(rt, node, start.at + 1)?;
         return Ok(Some(value));
     }
-    for (i, &expr) in exprs.iter().enumerate().skip(start.at) {
+    let mut reached = start.at;
+    for (i, expr) in lines_run(node).enumerate().skip(start.at) {
         // A line's scratch is freed with the line; a value given is handed on with its own.
         let mark = rt.stack_mark();
         let held = rt.line_mark();
         let ran = rt.run_line(expr);
         match super::drop_model::end_line(rt, held, ran) {
-            Ok(None) => rt.stack_release(mark),
+            Ok(None) => {
+                rt.stack_release(mark);
+                reached = i + 1;
+            }
             // The line that gave the value completed and ends the scope.
             Ok(Some(value)) => {
                 run_exit(rt, node, i + 1)?;
@@ -709,7 +751,7 @@ unsafe fn run_lines(
             }
         }
     }
-    run_exit(rt, node, exprs.len())?;
+    run_exit(rt, node, reached)?;
     Ok(None)
 }
 
@@ -720,10 +762,10 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         if line != node {
             return lw.lower(line);
         }
-        let Some(exprs) = exprs_of(node) else {
+        if exprs_array(node).is_null() {
             return Err(CompileError::EmptyScope);
-        };
-        lw.lower_scope(node, exprs)?.ok_or(CompileError::EmptyScope)
+        }
+        lw.lower_scope(node)?.ok_or(CompileError::EmptyScope)
     }
 }
 
@@ -736,8 +778,8 @@ pub(super) unsafe fn lower_given(lw: &mut Lowerer, node: DyadPtr) -> Result<(), 
     if line != node {
         return super::flow::lower_line(lw, line);
     }
-    let Some(exprs) = exprs_of(node) else {
+    if exprs_array(node).is_null() {
         return Err(CompileError::EmptyScope);
-    };
-    lw.lower_scope_given(node, exprs).map(|_| ())
+    }
+    lw.lower_scope_given(node).map(|_| ())
 }

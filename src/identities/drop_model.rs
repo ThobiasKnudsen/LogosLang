@@ -1677,14 +1677,13 @@ unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<DyadPtr>> {
     if nodes | lines == 0 {
         return None;
     }
-    let mut operands = Vec::new();
-    for k in (0..u8::BITS as usize).filter(|&k| (nodes | lines) & 1 << k != 0) {
-        let operand = *(dyad::value(node) as *const DyadPtr).add(k);
-        if lines & 1 << k != 0 {
-            operands.extend(super::flow::giving_lines(types, operand));
-        } else if !operand.is_null() {
-            operands.push(operand);
-        }
+    let mut operands: Vec<DyadPtr> = (0..u8::BITS as usize)
+        .filter(|&k| nodes & 1 << k != 0)
+        .map(|k| *(dyad::value(node) as *const DyadPtr).add(k))
+        .filter(|operand| !operand.is_null())
+        .collect();
+    if lines != 0 {
+        operands.extend(super::flow::giving_lines(types, node));
     }
     Some(operands)
 }
