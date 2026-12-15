@@ -158,7 +158,7 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
     }
     // A plain record's value is its bytes; a node of any other record holds the node each field
     // was filled with, one word per field.
-    if meta::is_record_type(logos) && !crate::identities::this::is_plain(types, logos) {
+    if meta::is_record_type(logos) && !crate::identities::this::is_plain(logos) {
         let value = dyad::value(node) as *const DyadPtr;
         let bindings = crate::identities::array::items(meta::record_field_bindings_of(logos));
         let slots = bindings
@@ -174,7 +174,7 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
             size: meta::block_bytes_of(logos) as usize,
         };
     }
-    if dyad::ty(logos) == types.fn_type {
+    if meta::is_function(logos) {
         return Shape::Call {
             callee: logos,
             args: crate::parse::null_terminated(dyad::value(node) as *const DyadPtr).to_vec(),
@@ -396,7 +396,11 @@ mod tests {
             // SAFETY: a resolved identity carries its record.
             unsafe {
                 assert_eq!(meta::parse_rank_of(id), parse_rank, "parse_rank of {spelling}");
-                assert_eq!(dyad::ty(meta::constructor_of(id)), core.fn_type, "parse of {spelling}");
+                assert_eq!(
+                    crate::identities::mint::origin(dyad::ty(meta::constructor_of(id))),
+                    core.fn_type,
+                    "parse of {spelling}"
+                );
             }
         }
     }
@@ -472,7 +476,7 @@ mod tests {
 
     #[test]
     fn the_effect_slot_marks_a_body_whose_run_a_caller_sees() {
-        let (_store, core, roots) = parse_all(&[
+        let (_store, _core, roots) = parse_all(&[
             "n := mut i32 0",
             "p := fn () -> i32 ( print «p», 1 )",
             "fn () -> i32 ( y := mut i32 0, y = 2, y )",
@@ -486,7 +490,7 @@ mod tests {
         ]);
         // SAFETY: each root from the third is the fn value just parsed.
         let effects: Vec<u64> =
-            roots[2..].iter().map(|&f| unsafe { crate::parse::fn_effect(&core, f) }).collect();
+            roots[2..].iter().map(|&f| unsafe { crate::parse::fn_effect(f) }).collect();
         let (runs, unseen) = (crate::parse::EFFECT_RUNS, crate::parse::EFFECT_UNSEEN);
         assert_eq!(effects, [0, 0, runs, runs, runs, runs, 0, unseen]);
     }

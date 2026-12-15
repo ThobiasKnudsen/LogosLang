@@ -1126,7 +1126,7 @@ impl<'a> Runtime<'a> {
         let Some(lower) = self.compiler else {
             return Err(RunError::CompilerUnavailable);
         };
-        if dyad::ty(fn_node) != self.types.fn_type {
+        if !crate::identities::meta::is_function(fn_node) {
             return Err(RunError::NotAFunction(fn_node));
         }
         crate::compile::compile_into(self.store, lower, self.types, fn_node, code_leaf)

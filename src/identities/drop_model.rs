@@ -471,7 +471,7 @@ pub(crate) unsafe fn only_borrows(types: &Core, holder: DyadPtr) -> bool {
     if numtype::is_pointer_type(ty) {
         return meta::destructor_of(ty).is_null();
     }
-    if !named || !meta::is_node_valued(ty, types.fn_type) {
+    if !named || !meta::is_node_valued(ty) {
         return false;
     }
     if Binding::read(holder).is_field() {
@@ -775,7 +775,7 @@ fn lower_displace(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError
 /// # Safety
 /// `callee` must be a reduced dyad from the store.
 pub(crate) unsafe fn param_holds(types: &Core, callee: DyadPtr, i: usize) -> bool {
-    if dyad::ty(callee) != types.fn_type {
+    if !super::meta::is_function(callee) {
         return false;
     }
     let input = *(dyad::value(callee) as *const DyadPtr).add(crate::parse::FN_INPUT);
@@ -1653,7 +1653,7 @@ unsafe fn moved_out_at(
         }
         // The callee's result type alone says it: an owning `@T`, a type whose values have an
         // end, or a `dyad`, a node the callee made or copied for its caller.
-        if dyad::ty(f) == types.fn_type {
+        if super::meta::is_function(f) {
             let result = *fields.add(crate::parse::FN_OUTPUT);
             return (teardown_of_type(types, result) != Teardown::Nothing).then_some(node);
         }
@@ -1793,9 +1793,9 @@ pub(crate) unsafe fn teardown_of_type(types: &Core, t: DyadPtr) -> Teardown {
     // A record whose node runs is a call, which leaves no value of its own to end.
     if !meta::is_record_type(t) || meta::instances_free_of(t).is_null() {
         Teardown::Nothing
-    } else if meta::is_node_valued(t, types.fn_type) {
+    } else if meta::is_node_valued(t) {
         Teardown::Node(meta::instances_free_of(t))
-    } else if super::this::is_plain(types, t) {
+    } else if super::this::is_plain(t) {
         Teardown::Behind(t)
     } else {
         Teardown::Nothing

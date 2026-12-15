@@ -504,6 +504,14 @@ pub(crate) unsafe fn values_are_called(t: DyadPtr) -> bool {
     kind_of(t).is_some() && *dyad::head(t).add(VALUES_CALLED_OFF) != 0
 }
 
+/// Whether `x` is a function: a value of a type whose values are called, its signature.
+///
+/// # Safety
+/// `x` must be null or a valid dyad from the store.
+pub(crate) unsafe fn is_function(x: DyadPtr) -> bool {
+    !x.is_null() && values_are_called(dyad::ty(x))
+}
+
 /// Keeps in `record` the entries its bytes give, after a write of what decides them.
 ///
 /// # Safety
@@ -638,6 +646,25 @@ pub(crate) unsafe fn mint_record(
     op: DyadPtr,
     key: DyadPtr,
 ) -> *mut u8 {
+    alloc_record(store, &mut mint_blob(origin, output_type, op, key))
+}
+
+/// A signature's record (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
+/// body the value‹ [[R199]]): a mint of `origin`, `fn`, under `key`, whose values are its
+/// functions' nodes, a word each.
+///
+/// # Safety
+/// As [`mint_record`].
+pub(crate) unsafe fn signature_record(store: &mut Store, origin: DyadPtr, key: DyadPtr) -> *mut u8 {
+    let mut blob = mint_blob(origin, std::ptr::null_mut(), std::ptr::null_mut(), key);
+    blob[NODE_VALUE_OFF] = 1;
+    put_extent(&mut blob, NODE_ADDRESS);
+    alloc_record(store, &mut blob)
+}
+
+/// # Safety
+/// As [`mint_record`].
+unsafe fn mint_blob(origin: DyadPtr, output_type: DyadPtr, op: DyadPtr, key: DyadPtr) -> Vec<u8> {
     let kind = kind_of(origin).expect("a mint's origin carries a record");
     debug_assert_eq!(kind, TUPLE_TAG, "a built-in's mint's nodes are fixed operand runs");
     let mut blob = header(kind, Assoc::Left, prec::INERT).to_vec();
@@ -655,7 +682,7 @@ pub(crate) unsafe fn mint_record(
     for word in [output_type, op, key] {
         blob.extend_from_slice(&(word as usize).to_ne_bytes());
     }
-    alloc_record(store, &mut blob)
+    blob
 }
 
 /// A machine instruction's record: a mint's, ranked as application, so its name reads the bracket
@@ -1077,10 +1104,10 @@ pub(crate) unsafe fn constructor_of(id: DyadPtr) -> DyadPtr {
 /// native leaf or nothing.
 ///
 /// # Safety
-/// `id` must carry a record; `fn_type` is the `fn` identity.
-pub(crate) unsafe fn written_parse_of(id: DyadPtr, fn_type: DyadPtr) -> DyadPtr {
+/// `id` must carry a record.
+pub(crate) unsafe fn written_parse_of(id: DyadPtr) -> DyadPtr {
     let parse = constructor_of(id);
-    if !parse.is_null() && dyad::ty(parse) == fn_type {
+    if is_function(parse) {
         parse
     } else {
         std::ptr::null_mut()
@@ -1256,9 +1283,9 @@ pub(crate) unsafe fn is_record_type(id: DyadPtr) -> bool {
 /// Logos `parse` travels as a pointer‹.
 ///
 /// # Safety
-/// `id` must be null or a valid dyad from the store; `fn_type` the `fn` identity.
-pub(crate) unsafe fn is_node_valued(id: DyadPtr, fn_type: DyadPtr) -> bool {
-    is_record_type(id) && run_body_of(id).is_null() && !written_parse_of(id, fn_type).is_null()
+/// `id` must be null or a valid dyad from the store.
+pub(crate) unsafe fn is_node_valued(id: DyadPtr) -> bool {
+    is_record_type(id) && run_body_of(id).is_null() && !written_parse_of(id).is_null()
 }
 
 /// Whether a value of `id` is its node's address, eight bytes in a place: the type's definition
@@ -1266,12 +1293,12 @@ pub(crate) unsafe fn is_node_valued(id: DyadPtr, fn_type: DyadPtr) -> bool {
 /// as `kind_of` is.
 ///
 /// # Safety
-/// `id` must be null or a valid dyad from the store; `fn_type` the `fn` identity.
-pub(crate) unsafe fn value_is_node(id: DyadPtr, fn_type: DyadPtr) -> bool {
+/// `id` must be null or a valid dyad from the store.
+pub(crate) unsafe fn value_is_node(id: DyadPtr) -> bool {
     if id.is_null() || kind_of(id).is_none() {
         return false;
     }
-    *dyad::head(id).add(NODE_VALUE_OFF) != 0 || is_node_valued(id, fn_type)
+    *dyad::head(id).add(NODE_VALUE_OFF) != 0 || is_node_valued(id)
 }
 
 /// Where a node of a type carries the `own` mark a type's `run` gets at its close: what the node

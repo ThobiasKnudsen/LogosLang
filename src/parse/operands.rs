@@ -1390,7 +1390,7 @@ impl<'a> Parser<'a> {
                 .is_some_and(|&f| takes_the_node(types, hole::type_in(f), Holder::Nobody));
         }
         let f = types.through(callee);
-        if f.is_null() || dyad::ty(f) != types.fn_type {
+        if !meta::is_function(f) {
             return false;
         }
         let input = *(dyad::value(f) as *const DyadPtr).add(super::FN_INPUT);
@@ -2190,7 +2190,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `callee` must be null or a dyad from the store.
     pub(crate) unsafe fn note_call_effect(&mut self, callee: DyadPtr) {
-        let bits = fn_effect(self.types, callee);
+        let bits = fn_effect(callee);
         self.note_effect_bits(bits);
         self.hear_call(callee);
     }
@@ -2259,7 +2259,7 @@ impl<'a> Parser<'a> {
             self.note_frames_read(binding);
         }
         // SAFETY: as this function's.
-        let unknown = unsafe { fn_unknown(self.types, callee) };
+        let unknown = unsafe { fn_unknown(callee) };
         if !unknown.is_null() {
             // SAFETY: a function's `FN_UNKNOWN` is an `unwritten` node.
             unsafe { self.note_unwritten(unknown) }?;
@@ -2290,7 +2290,7 @@ impl<'a> Parser<'a> {
             return Ok(&[]);
         }
         // SAFETY: `callee` is a dyad from the store.
-        if unsafe { dyad::ty(callee) } != self.types.fn_type {
+        if !unsafe { crate::identities::meta::is_function(callee) } {
             return Ok(&[]);
         }
         // SAFETY: `callee` is a function node; its list holds binding dyads.
@@ -2372,7 +2372,7 @@ impl<'a> Parser<'a> {
             .iter()
             .find_map(|&arg| unsafe { crate::identities::flow::first_unwritten(types, arg) });
         // SAFETY: as above.
-        let node = given.unwrap_or_else(|| unsafe { fn_unknown(types, callee) });
+        let node = given.unwrap_or_else(|| unsafe { fn_unknown(callee) });
         if node.is_null() {
             return Ok(());
         }

@@ -89,9 +89,7 @@ pub(crate) unsafe fn includes(types: &Core, a: DyadPtr, b: DyadPtr) -> Option<bo
     if is_pointer_type(a) && is_pointer_type(b) {
         return Some(super::pointer::lands_in(a, b));
     }
-    if super::meta::is_node_valued(a, types.fn_type)
-        || super::meta::is_node_valued(b, types.fn_type)
-    {
+    if super::meta::is_node_valued(a) || super::meta::is_node_valued(b) {
         return Some(false);
     }
     let number = |t: DyadPtr| {

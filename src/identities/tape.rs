@@ -1385,7 +1385,7 @@ pub(crate) unsafe fn build_cell_into(
     if let Read::Container(t) = place_layout(types, ty)?.0 {
         // A `dyad` place holds the line itself (›Holding is decided at the binding site,
         // parameters included‹ [[R61]]).
-        if t != types.type_ && !meta::is_node_valued(t, types.fn_type) {
+        if t != types.type_ && !meta::is_node_valued(t) {
             return None;
         }
     }
@@ -1400,7 +1400,7 @@ fn run_cell_into(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let ops = dyad::value(node) as *const DyadPtr;
         let mut line = value_target(rt, ops)?;
         let ty = *ops.add(3);
-        if !super::meta::is_node_valued(ty, rt.types().fn_type) {
+        if !super::meta::is_node_valued(ty) {
             if let Some((from, carry)) = made_value(rt.types(), line, ty) {
                 let v = super::assign::take(rt, carry, line)?;
                 if from == ty {
@@ -1530,7 +1530,7 @@ pub(crate) unsafe fn checked_type(types: &Core, read: DyadPtr) -> Option<DyadPtr
         return None;
     }
     let checked = *(dyad::value(read) as *const DyadPtr).add(3);
-    (!meta::is_node_valued(checked, types.fn_type)).then_some(checked)
+    (!meta::is_node_valued(checked)).then_some(checked)
 }
 
 /// A bracket a type's `parse` hands to the call it places is the list the new value is built

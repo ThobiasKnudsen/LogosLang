@@ -1,10 +1,10 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! `fn`: the type whose values are functions, the record
+//! `fn`: the former of every signature type, whose values are functions, the record
 //! `[input, output, body, bcode, frame, outer]`. The surface parse lives in
 //! [`crate::parse::Parser::parse_fn`]; here the identity, its construct, the
-//! `->` arrow, and the `compile` member.
+//! `->` arrow, the signature mint, and the `compile` member.
 
 use super::callable::{self, Callables};
 use super::{meta, Cx};
@@ -78,7 +78,7 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
         dyad::set_head(cx.fn_type, record);
         meta::keep_node_words(cx.fn_type, crate::parse::FN_SLOTS);
         meta::keep_extent(cx.fn_type, meta::NODE_ADDRESS);
-        // Every function is a value of `fn`, the one signature type: stand-in for #474.
+        // Each signature minted under `fn` copies it, so a call reads its callee by its type.
         meta::keep_values_called(cx.fn_type);
     }
 
@@ -87,6 +87,33 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     let arrow = cx.store.alloc_head(cx.type_, record);
     cx.declare("->", arrow);
     arrow
+}
+
+/// The signature type of a function over the parameter record `input` giving `output`, minted
+/// under `fn` by its parameters' types in order and its output (›`fn` is not a primitive:
+/// `fn (…) -> T` is a function's type, and its body the value‹ [[R199]]); `fn` itself where a
+/// parameter's type or the output is not known.
+///
+/// # Safety
+/// `input` must be a record node and `output` null or a type node, both from the store.
+pub(crate) unsafe fn signature(
+    store: &mut Store,
+    types: &crate::Core,
+    input: DyadPtr,
+    output: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let fields = super::array::items(meta::record_fields_of(input));
+    let mut key: Vec<DyadPtr> = fields.iter().map(|&f| super::hole::gated_type_in(f)).collect();
+    key.push(output);
+    if key.iter().any(|t| t.is_null()) {
+        return Ok(types.fn_type);
+    }
+    let made = super::type_mint::mint_of(store, types, types.fn_type, &key, |store| {
+        let key = super::array::build(store, types.array_, &key);
+        let record = meta::signature_record(store, types.fn_type, key);
+        Ok(Some(store.alloc_head(types.type_, record)))
+    })?;
+    Ok(made.expect("a signature is made"))
 }
 
 /// `f.compile()`: lower `f`'s body into the `code` leaf, minted at parse since

@@ -281,7 +281,7 @@ impl<'a> Parser<'a> {
         member: DyadPtr,
     ) -> Result<(), ParseError> {
         let f = self.types.through(member);
-        if fn_receiver(self.types, f) & RECEIVER_WRITES == 0 {
+        if fn_receiver(f) & RECEIVER_WRITES == 0 {
             return Ok(());
         }
         let path = self.path_of(receiver);
@@ -887,7 +887,7 @@ impl<'a> Parser<'a> {
         };
         if ty == types.type_ {
             tape::build_cell_value(self.rt.store, types, read)
-        } else if crate::identities::meta::is_node_valued(ty, types.fn_type) {
+        } else if crate::identities::meta::is_node_valued(ty) {
             tape::build_cell_node(self.rt.store, types, read, ty)
         } else {
             tape::build_cell_number(self.rt.store, types, read, ty)
@@ -1274,7 +1274,7 @@ impl<'a> Parser<'a> {
             return Err(self.fail_at(at, ParseError::ResultPlaceOfVoid));
         }
         // SAFETY: a function's result is a type node from the store.
-        if unsafe { crate::identities::meta::is_node_valued(output, types.fn_type) } {
+        if unsafe { crate::identities::meta::is_node_valued(output) } {
             return Err(self.fail_at(at, ParseError::ResultPlaceOfNode));
         }
         if !frame.result.is_null() {
@@ -1868,8 +1868,7 @@ impl<'a> Parser<'a> {
             std::ptr::null_mut()
         };
         Ok({
-            let empty_node =
-                hole && crate::identities::meta::is_node_valued(declared, self.types.fn_type);
+            let empty_node = hole && crate::identities::meta::is_node_valued(declared);
             if empty_node {
                 // `v := T ?` of a type whose values are nodes: a new empty node each time the
                 // declaration runs, its fields filled one by one as a parse fills `tape[0]`.
@@ -1941,6 +1940,12 @@ impl<'a> Parser<'a> {
                 // number of times‹ [[R291]]), and so does a gated type, `type mut i32`, since a
                 // gate node where the binding points is the name's own.
                 self.cx.scopes.rebind(binding, read);
+                read
+            } else if crate::identities::meta::is_function(read) {
+                // A function held by a name: the name is another spelling of it, so a call
+                // through it is the function's own (›`fn` is not a primitive: `fn (…) -> T` is a
+                // function's type, and its body the value‹ [[R199]]).
+                Binding::set_dyad(binding, read);
                 read
             } else if let Some(t) = crate::identities::node_output(self.types, value) {
                 if crate::identities::read::read_kind(self.types, read)

@@ -2251,7 +2251,7 @@ impl<'a> Parser<'a> {
                     Some(at) => whole(ty, at, &mut c, rank),
                     None => c.no_key(),
                 }
-            } else if dyad::ty(held) == types.fn_type {
+            } else if crate::identities::meta::is_function(held) {
                 c.key.push(KeyPart::Node(types.fn_type));
                 if self.written_in(held, def) {
                     c.written_here = true;
@@ -2643,7 +2643,7 @@ impl<'a> Parser<'a> {
         let reader = self.cx.reader;
         if crate::identities::meta::is_record_type(reader)
             && !crate::identities::meta::run_body_of(reader).is_null()
-            && crate::identities::meta::is_node_valued(ty, self.types.fn_type)
+            && crate::identities::meta::is_node_valued(ty)
             && crate::identities::meta::is_record_type(ty)
         {
             crate::identities::meta::install_bracket_builder(ty, reader);
@@ -2711,8 +2711,12 @@ impl<'a> Parser<'a> {
         // through a value; stand-in for #219.
         words[FN_RECEIVER] = self.rt.store.alloc_blob(u64_ty, &RECEIVER_READS.to_ne_bytes());
         let node = self.rt.store.alloc_words(fn_type, &words);
-        // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
-        unsafe { self.cx.scopes.publish(binding, node) };
+        // SAFETY: `input` is a record node (the caller's contract), `output` a type node, and
+        // `binding` a binding dyad from the store.
+        unsafe {
+            self.type_by_signature(node, input, output)?;
+            self.cx.scopes.publish(binding, node);
+        }
         self.hold_run_body()?;
         self.slot_built(node, output_type);
         Ok(node)
@@ -3005,7 +3009,7 @@ impl<'a> Parser<'a> {
         let out = *(dyad::value(spec) as *const DyadPtr).add(FN_OUTPUT);
         let numeric = crate::identities::is_numtype_node(types, out);
         // A run that may reach a `?` written in place of code runs where its line runs.
-        if !numeric && out != types.rational || !fn_unknown(types, spec).is_null() {
+        if !numeric && out != types.rational || !fn_unknown(spec).is_null() {
             return Ok(None);
         }
         let failed = |e: crate::run::RunError| {

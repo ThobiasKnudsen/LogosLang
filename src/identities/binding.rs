@@ -190,7 +190,7 @@ impl Binding {
             None
         } else if self.frame == types.root_scope {
             Some(Frame::Root)
-        } else if dyad::ty(self.frame) == types.fn_type {
+        } else if crate::identities::meta::is_function(self.frame) {
             Some(Frame::Call(self.frame))
         } else {
             None

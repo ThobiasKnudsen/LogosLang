@@ -296,7 +296,7 @@ impl<'a> Walk<'a> {
             return self.node_words(v, 2);
         }
         // A call: its arguments, null-terminated. stand-in for identities/fn.logos.
-        if dyad::ty(t) == types.fn_type {
+        if meta::is_function(t) {
             return self.null_terminated(v);
         }
         // A value a relation node marks: the node it holds. stand-in for identities/relation.logos.
@@ -312,7 +312,7 @@ impl<'a> Walk<'a> {
         match kind {
             meta::TYPEREC_TAG => self.record(p),
             meta::RELATION_TAG => self.relation(v),
-            meta::RECORD_TAG if this::is_plain(types, t) => self.place(t, v),
+            meta::RECORD_TAG if this::is_plain(t) => self.place(t, v),
             // A node of a Logos-written type that runs or that `parse` builds: a node per field,
             // then the run's tail. stand-in for identities/run_body.logos.
             meta::RECORD_TAG => {

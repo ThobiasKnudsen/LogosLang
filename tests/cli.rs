@@ -4929,7 +4929,7 @@ fn a_static_member_is_read_through_a_node_and_through_the_type() {
               tape.is_constructed[0] = true, tape.remove(1) ) )";
     let out = logos().args([&format!("{sq}, r := sq.run, sq.run")]).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "dyad");
 }
 
 #[test]
@@ -11253,7 +11253,7 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
     for (defs, out, named, unnamed, want) in [
         (a, "i32", "t := type a:type, t 3", "a:type 3", "3"),
         (f, "bool", "t := type f:type, t == f:type", "f:type == f:type", "true"),
-        (f, "bool", "t := type f:type, t == fn", "f:type == fn", "true"),
+        (f, "bool", "t := type f:type, t == fn", "f:type == fn", "false"),
         (f, "bool", "t := type f:type, t == i32", "f:type == i32", "false"),
         (c, "bool", if_named.as_str(), if_unnamed.as_str(), "true"),
         (
@@ -11283,21 +11283,24 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
         assert_eq!(line(&src), line(word), "{src}");
     }
     // Before the body of a complete condition, and after `->`, it stands; a `-` after it negates.
-    assert_eq!(line(&format!("{f}, if (f:type == fn) ( print «fn» )")), "fn");
+    assert_eq!(line(&format!("{f}, if (f:type == f:type) ( print «fn» )")), "fn");
     assert_eq!(line(&format!("{f}, g := f, if g:type == f:type ( print «same» )")), "same");
-    assert_eq!(line(&format!("{f}, g := fn () -> f:type ( f ), h := g(), h:type == fn")), "true");
+    assert_eq!(
+        line(&format!("{f}, g := fn () -> f:type ( f ), h := g(), h:type == f:type")),
+        "true"
+    );
     assert_eq!(line("x := mut i32 3, if -x < 0 ( print «neg» )"), "neg");
     // Where its syntax has started, or something else stands to its right, it keeps its error.
-    for src in [
-        "fn (a := i32) -> i32".to_string(),
-        "fn 3".into(),
-        "fn -> i32 ( 1 )".into(),
-        format!("{f}, t := type f:type, t 3"),
-    ] {
+    for src in ["fn (a := i32) -> i32".to_string(), "fn 3".into(), "fn -> i32 ( 1 )".into()] {
         let (code, _, stderr) = run_line(&src);
         assert_eq!(code, Some(1), "{src}: {stderr}");
         assert!(stderr.contains("expected a `(` here"), "{src}: {stderr}");
     }
+    // A function's type is its signature, not `fn`, so a value to its right is one more.
+    let src = format!("{f}, t := type f:type, t 3");
+    let (code, _, stderr) = run_line(&src);
+    assert_eq!(code, Some(1), "{src}: {stderr}");
+    assert!(stderr.contains("expected one expression, found more"), "{src}: {stderr}");
 }
 
 #[test]
@@ -27262,7 +27265,7 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "k := mut i32 0, f := fn () -> i32 ( k = k + 1, k ), b := f(), n := b.:start.rhs, \
              print «{b.:start.rhs:type} {n:type} {b.:start.rhs:gives} {n:gives} {k}»"
                 .into(),
-            "0 0 i32 i32 1\n",
+            "dyad dyad i32 i32 1\n",
         ),
         (
             "pt := type ( a := pub i32, c := pub i32 ), b := pt(1, 2), n := b.:start.rhs, \
@@ -27275,7 +27278,7 @@ fn a_node_reached_by_path_is_the_node_itself() {
              s := b.:start.rhs.dyads[0], \
              print «{b.:start.rhs.dyads[0]:type} {s:type} {b.:start.rhs.dyads[0]:gives == void} {k}»"
                 .into(),
-            "0 0 true 1\n",
+            "dyad dyad true 1\n",
         ),
     ];
     let twice = |head: &str, f: &str| {
@@ -27343,7 +27346,7 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "k := mut i32 0, g := fn () -> i32 ( k = k + 1, k )",
             "fn () -> i32 ( b := g(), n := b.:start.rhs, \
              print «{b.:start.rhs:type} {n:type} {b.:start.rhs:gives} {n:gives}», k )",
-            "0 0 i32 i32\n1\n0 0 i32 i32\n2\n",
+            "dyad dyad i32 i32\n1\ndyad dyad i32 i32\n2\n",
         ),
         (
             "pt := type ( a := pub i32, c := pub i32 )",
@@ -27355,7 +27358,7 @@ fn a_node_reached_by_path_is_the_node_itself() {
             "k := mut i32 0, g := fn () -> void ( k = k + 1 )",
             "fn () -> i32 ( b := ( g(), i32 1 ), s := b.:start.rhs.dyads[0], \
              print «{b.:start.rhs.dyads[0]:type} {s:type} {s:gives == void}», k )",
-            "0 0 true\n1\n0 0 true\n2\n",
+            "dyad dyad true\n1\ndyad dyad true\n2\n",
         ),
     ] {
         cases.push((twice(head, f), want));

@@ -2130,7 +2130,7 @@ unsafe fn compile_fn_body(
     types: &Core,
     fn_node: DyadPtr,
 ) -> Result<Option<Artifact>, CompileError> {
-    let unknown = crate::parse::fn_unknown(types, fn_node);
+    let unknown = crate::parse::fn_unknown(fn_node);
     if !unknown.is_null() {
         let place = crate::identities::unwritten::place_of(unknown);
         return Err(CompileError::Unwritten(Box::new(place)));

@@ -44,7 +44,7 @@ pub mod error;
 pub mod file;
 pub(crate) mod flow;
 #[path = "fn.rs"]
-mod fn_mod;
+pub(crate) mod fn_mod;
 #[path = "for.rs"]
 mod for_mod;
 pub(crate) mod fresh;
@@ -1362,7 +1362,7 @@ pub(crate) unsafe fn node_output(types: &Core, node: DyadPtr) -> Option<DyadPtr>
         return None;
     }
     let t = read::output_type(types, node);
-    meta::is_node_valued(t, types.fn_type).then_some(t)
+    meta::is_node_valued(t).then_some(t)
 }
 
 /// The type `node` gives back when a value of it is its node's address, text included, a hole's
@@ -1375,7 +1375,7 @@ pub(crate) unsafe fn node_value_output(types: &Core, node: DyadPtr) -> Option<Dy
         return None;
     }
     let t = read::output_type(types, node);
-    meta::value_is_node(t, types.fn_type).then_some(t)
+    meta::value_is_node(t).then_some(t)
 }
 
 /// A `-> type` call's argument the pass can run now: a type, a literal, or [`no_value`].
@@ -1650,7 +1650,7 @@ pub(crate) unsafe fn commit_call_args(
     callee: DyadPtr,
     args: &mut [DyadPtr],
 ) -> Result<(), ParseError> {
-    let params = if dyad::ty(callee) == types.fn_type {
+    let params = if meta::is_function(callee) {
         let input = *(dyad::value(callee) as *const DyadPtr).add(crate::parse::FN_INPUT);
         array::items(meta::record_fields_of(input))
     } else {

@@ -310,7 +310,7 @@ impl<'a> Parser<'a> {
         if !self.takes_this(f) {
             return Ok(args);
         }
-        if is_teardown(self.types, f) {
+        if is_teardown(f) {
             return Err(ParseError::TeardownUse);
         }
         if let Some(receiver) = self.open_scope_receiver(f, cell)? {
@@ -318,7 +318,7 @@ impl<'a> Parser<'a> {
             with.extend(args);
             return Ok(with);
         }
-        let bits = fn_receiver(self.types, f);
+        let bits = fn_receiver(f);
         let receiver = match self.about_value_mut() {
             Some(def) if !def.in_parse => {
                 def.note_receiver_use(bits);
@@ -370,7 +370,7 @@ impl<'a> Parser<'a> {
         if self.about_value().is_some_and(|d| d.block.0 == scope) {
             return Ok(None);
         }
-        if fn_receiver(self.types, f) != 0 {
+        if fn_receiver(f) != 0 {
             if depth != (self.cx.frames.len(), self.cx.definitions.len()) {
                 return self.on_no_value(f, cell.spelling(), false).map(Some);
             }
@@ -395,7 +395,7 @@ impl<'a> Parser<'a> {
         name: &str,
         member: bool,
     ) -> Result<DyadPtr, ParseError> {
-        if fn_receiver(self.types, f) != 0 {
+        if fn_receiver(f) != 0 {
             let name = Box::new(name.to_string());
             return Err(ParseError::StaticFnNeedsValue { name, member });
         }
@@ -433,10 +433,10 @@ impl<'a> Parser<'a> {
     ) -> Result<Option<DyadPtr>, ParseError> {
         let types = self.types;
         let f = types.through(member);
-        if f.is_null() || dyad::ty(f) != types.fn_type {
+        if !crate::identities::meta::is_function(f) {
             return Ok(None);
         }
-        if is_teardown(types, f) {
+        if is_teardown(f) {
             return Err(ParseError::TeardownUse);
         }
         let mut with = Vec::with_capacity(args.len() + 1);
@@ -450,14 +450,14 @@ impl<'a> Parser<'a> {
                 Receiver::Value(value) => {
                     self.check_receiver_write(left, member)?;
                     let output = crate::identities::read::output_type(types, value);
-                    let writes = fn_receiver(types, f) & RECEIVER_WRITES != 0;
+                    let writes = fn_receiver(f) & RECEIVER_WRITES != 0;
                     if writes && crate::identities::this::receives_block(types, value) {
                         let block =
                             crate::identities::this::build_block(self.rt.store, types, value);
                         crate::identities::by_copy::build_out(self.rt.store, types, block)
                     } else if types.is_storage(value)
                         || dyad::ty(value) == types.deref_
-                        || crate::identities::this::is_plain(types, output)
+                        || crate::identities::this::is_plain(output)
                     {
                         crate::identities::by_copy::build_out(self.rt.store, types, value)
                     } else {
@@ -988,7 +988,7 @@ impl<'a> Parser<'a> {
         };
         if let Some(args) = call {
             let receiver =
-                if this::is_plain(types, t) { Receiver::Value(lhs) } else { Receiver::Node(lhs) };
+                if this::is_plain(t) { Receiver::Value(lhs) } else { Receiver::Node(lhs) };
             if let Some(call) = self.call_member(tape, member, name, &left, receiver, args)? {
                 return Ok(Some((call, 1)));
             }
@@ -1388,7 +1388,7 @@ impl<'a> Parser<'a> {
             // function application‹); the name-compare stands in for resolution
             // through the type's scope. The leaf is minted now, entry zero; the run patches it in.
             if &self.cx.source[nstart..nstart + nlen] == "compile"
-                && dyad::ty(lhs) == self.types.fn_type
+                && crate::identities::meta::is_function(lhs)
             {
                 if !unit_call {
                     return Err(ParseError::ExpectedOpen);
@@ -1509,7 +1509,7 @@ impl<'a> Parser<'a> {
         let storage = self.types.is_storage(lhs);
         if (!storage || behind(self.types, self.types.type_of(lhs))) && !self.types.is_hole(lhs) {
             let t = crate::identities::read::output_type(self.types, lhs);
-            if crate::identities::this::is_plain(self.types, t)
+            if crate::identities::this::is_plain(t)
                 && crate::identities::read::carry_of(self.types, t).is_some()
             {
                 let name = &self.cx.source[nstart..nstart + nlen];
@@ -2222,7 +2222,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `callee` must be a resolved dyad from the store.
     pub(super) unsafe fn returns_type(&self, callee: DyadPtr) -> bool {
-        if callee.is_null() || dyad::ty(callee) != self.types.fn_type {
+        if !crate::identities::meta::is_function(callee) {
             return false;
         }
         *(dyad::value(callee) as *const DyadPtr).add(FN_OUTPUT) == self.types.type_
@@ -2321,7 +2321,7 @@ impl<'a> Parser<'a> {
                 // address: stand-in for #731.
                 None if named
                     && (crate::identities::is_type_value(types, node)
-                        || dyad::ty(node) == types.fn_type) =>
+                        || crate::identities::meta::is_function(node)) =>
                 {
                     self.address_value(types.dyad_, node)?
                 }
@@ -2989,7 +2989,7 @@ impl<'a> Parser<'a> {
                 if c.is_null() {
                     return Err(ParseError::BadReflectRead);
                 }
-                if dyad::ty(c) == self.types.fn_type {
+                if meta::is_function(c) {
                     return Ok(c);
                 }
                 Ok(self.rt.store.alloc_head(self.types.dyad_, c as *mut u8))

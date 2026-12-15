@@ -39,7 +39,7 @@ pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section
     unsafe {
         let made_by_at = carried::name_in(trie, meta::record_body_of(pointer), FILE, MADE_BY_AT);
         let f = made_by_at.identity;
-        assert!(dyad::ty(f) == core.fn_type, "{}: `{MADE_BY_AT}` is no function", FILE.path);
+        assert!(meta::is_function(f), "{}: `{MADE_BY_AT}` is no function", FILE.path);
         let slots = dyad::value(f) as *mut DyadPtr;
         let entry = pointer_made_by_at as *const () as usize;
         *slots.add(FN_BCODE) = callable::mint(store, core.callable_, entry, core.conv_container);
