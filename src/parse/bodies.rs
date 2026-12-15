@@ -1277,7 +1277,8 @@ impl<'a> Parser<'a> {
             binding, kept, member, slot, input, params, output, output_type, result, ..
         } = head;
         if !member {
-            // SAFETY: `input`, `params`, `output` and `binding` are those `parse_fn_head` read.
+            // SAFETY: `signature` is the one `fn`'s parse found for this head; `input`, `params`,
+            // `output` and `binding` are those `parse_fn_head` read.
             return unsafe {
                 let spec = std::ptr::null_mut();
                 self.fn_over_body(signature, input, &params, output, Some(result), spec, binding)
@@ -1477,9 +1478,10 @@ impl<'a> Parser<'a> {
     /// a type's `run` body, which writes none.
     ///
     /// # Safety
-    /// `input` must be a record node and `params` the bindings of its fields in order; `spec` null
-    /// or a `fn` node minted with `FN_SLOTS` words, null but for [`FN_TEARDOWN`]; `binding` null or
-    /// a binding dyad from the store.
+    /// `signature` must be a function's type, `fn` itself where a parameter's or the output is not
+    /// known; `input` a record node and `params` the bindings of its fields in order; `spec` null or
+    /// a `fn` node minted with `FN_SLOTS` words, null but for [`FN_TEARDOWN`]; `binding` null or a
+    /// binding dyad from the store.
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn fn_over_body(
         &mut self,

@@ -24,7 +24,7 @@ fn = pub type (
                 p := dyad tape[1].dyads[k],
                 place = type_mint.step_name(place, p.lhs.:name),
                 place = type_mint.step(place, p.rhs.:type),
-                place = type_mint.step(place, p.rhs:type)
+                place = type_mint.step(place, p.rhs:gives)
             ),
             place = type_mint.step(place, tape[3]),
             mint := mut type type_mint.kept(place),

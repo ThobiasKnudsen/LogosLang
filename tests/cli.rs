@@ -11514,7 +11514,8 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
     // Where its syntax has started, or something else stands to its right, it keeps its error;
     // with no body, `fn (a := i32) -> i32` is a signature type, which shows as one.
     assert_eq!(line("fn (a := i32) -> i32"), line("i32:type"));
-    for src in ["fn 3", "fn -> i32 ( 1 )"] {
+    let member = "p := type ( x := pub i32 ?, m := static fn () -> i32 ), print «ok»";
+    for src in ["fn 3", "fn -> i32 ( 1 )", member] {
         let (code, _, stderr) = run_line(src);
         assert_eq!(code, Some(1), "{src}: {stderr}");
         assert!(stderr.contains("expected a `(` here"), "{src}: {stderr}");
@@ -11590,6 +11591,25 @@ fn a_parameter_takes_a_function_of_its_signature() {
     }
     assert_eq!(line(&format!("{defs}, sq:type == fn (x := f64) -> f64")), "true");
     assert_eq!(line(&format!("{defs}, cube:type == fn (x := f64) -> f64")), "false");
+}
+
+/// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹
+/// [[R381]]: a mark under a parameter's pointer is part of the signature, so a function that writes
+/// there is handed to no place for one that reads.
+#[test]
+fn a_function_that_writes_through_its_pointer_is_handed_to_no_parameter_that_reads() {
+    let reads = "r := fn (p := @i32) -> void ( print «{p@}» )";
+    let writes = "w := fn (p := @mut i32) -> void ( p@ = 9 )";
+    let calls = "h := fn (f := fn (p := @i32) -> void, n := @i32) -> void ( f(n) )";
+    for [first, second] in [[reads, writes], [writes, reads]] {
+        let defs = format!("{first}, {second}, {calls}");
+        assert_runs_on_both_tiers(&defs, &[("a := i32 1, h(r, &a)", "1\n")]);
+        assert_refused_on_both_tiers(
+            &defs,
+            "these types do not match",
+            &["a := i32 1, h(r, &a), h(w, &a), print «{a}»"],
+        );
+    }
 }
 
 #[test]

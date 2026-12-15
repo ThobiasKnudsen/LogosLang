@@ -934,6 +934,9 @@ fn what_fn_logos_builds_runs_alike_at_the_top_and_on_both_tiers() {
         (two("(x := i32) -> i32 ( x )", "(x := i32) -> i32 ( x + 1 )"), 1),
         (two("(x := i32) -> i32 ( x )", "(y := i32) -> i32 ( y )"), 0),
         (two("(x := i32) -> i32 ( x )", "(x := mut i32) -> i32 ( x )"), 0),
+        (two("(x := @i32) -> void ( )", "(x := @mut i32) -> void ( )"), 0),
+        (two("(x := @mut i32) -> void ( )", "(x := @mut i32) -> void ( )"), 1),
+        (two("(x := @@i32) -> void ( )", "(x := @@mut i32) -> void ( )"), 0),
         (two("(x := i32) -> i32 ( x )", "(x := i32) -> i64 ( i64 x )"), 0),
     ] {
         assert_eq!(over_start_file("", &body), vec![Ok(value); 3], "{body}");
@@ -946,9 +949,9 @@ fn what_fn_logos_builds_runs_alike_at_the_top_and_on_both_tiers() {
     assert_eq!(gives, vec![Ok(6); 3]);
 }
 
-/// The signature of a function Rust's `fn` built, before identities/fn.logos was read, is the one
-/// `fn` gives for the same parameters and output from then on (›A dependency cycle among core
-/// identities is broken with native versions first‹ [[R16]]).
+/// The signature of a function Rust's `fn` built, before identities/fn.logos was read, or `extern`
+/// builds, is the one `fn` gives for the same parameters and output from then on (›A dependency
+/// cycle among core identities is broken with native versions first‹ [[R16]]).
 #[test]
 fn a_signature_rust_built_is_the_one_fn_logos_gives() {
     let same = "h := i64 0, if type_mint.step:type == (fn (at := u64, argument := type) -> u64) \
@@ -956,6 +959,22 @@ fn a_signature_rust_built_is_the_one_fn_logos_gives() {
     let other = "h := i64 0, if type_mint.step:type == (fn (at := u64, other := type) -> u64) \
                  ( i64 1 ) else ( h )";
     assert_eq!(after_start(&[same, other]), [Ok(1), Ok(0)]);
+    for [read, written] in [["@i32", "@mut i32"], ["@@i32", "@@mut i32"]] {
+        let takes = |ty: &str| format!("fn (to := {ty}, value := i32) -> void");
+        let defs = format!(
+            "reads := pub extern «logos_test_fill» {},\n\
+             writes := pub extern «logos_test_fill» {}",
+            takes(read),
+            takes(written)
+        );
+        let is = |name: &str, ty: &str| {
+            format!("(if {name}:type == ({}) ( i64 1 ) else ( i64 0 ))", takes(ty))
+        };
+        let own = format!("{} * 1000 + {} * 100", is("reads", read), is("writes", written));
+        let other = format!("{} * 10 + {}", is("reads", written), is("writes", read));
+        let body = format!("{own} + {other}");
+        assert_eq!(over_start_file(&defs, &body), vec![Ok(1100); 3], "{body}");
+    }
 }
 
 /// The Rust steps of `fn`'s parse run in their order, on the tape their parse was handed: a
