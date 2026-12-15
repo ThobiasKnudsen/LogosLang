@@ -583,8 +583,9 @@ thread_local! {
     pub(crate) static SECTION_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether `node` is a section: the scope of its chain just inside the outermost, each text being
-/// read in one of its own there.
+/// Whether `node` is the scope of its chain just inside the outermost, where the section a
+/// program's text is read in stands. `Core::start_scope` stands there too, and no text is read in
+/// it: a file the start reads has its section one scope further in, made one by [`mark_section`].
 ///
 /// # Safety
 /// `node` must be a scope node from the store.

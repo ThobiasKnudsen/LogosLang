@@ -16344,6 +16344,34 @@ fn a_number_field_of_the_parse_node_holds_the_node_placed_into_it() {
 }
 
 #[test]
+fn a_text_key_a_parse_hands_to_at_is_read_where_the_call_runs() {
+    let worded = "worded := type ( n := pub mut i32 7, \
+                  at := pub static fn (wanted := string) -> i32 ( print «key {wanted}», n ), \
+                  associativity := static pub left, \
+                  parse := static pub fn (tape := parsing_tape) -> void! ( \
+                  if (tape[0]:type != type and tape[1]:type == square_brackets) ( \
+                  tape[0] = tape[0].at(tape[1].dyads[0]), tape.remove(1) ), \
+                  tape.is_constructed[0] = true ) ), v := mut worded, v.n = 7";
+    for (body, call, want) in [
+        ("g := fn () -> i32 ( v[«a»] )", "g()", "key a\n7\n"),
+        ("g := fn (k := string) -> i32 ( v[k] + v[«z»] )", "g(«a»)", "key a\nkey z\n14\n"),
+        ("g := fn (b := bool) -> i32 ( v[if b («a») else («b»)] )", "g(false)", "key b\n7\n"),
+        ("t := fn () -> string ( «c» ), g := fn () -> i32 ( v[t()] )", "g()", "key c\n7\n"),
+    ] {
+        for compiled in ["", "g.compile(), "] {
+            let src = format!("{worded}, {body}, {compiled}print «{{{call}}}»");
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(0), want), "{src}: stderr: {stderr}");
+        }
+    }
+    for key in ["5", "k", "i32"] {
+        let (code, stdout, stderr) = run_line(&format!("{worded}, k := i32 5, v[{key}]"));
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "v[{key}]: stderr: {stderr}");
+        assert!(stderr.contains("these types do not match"), "v[{key}]: stderr: {stderr}");
+    }
+}
+
+#[test]
 fn a_node_a_parse_places_inside_a_function_reads_that_functions_frame() {
     // A parse runs in a call of its own, and `f`'s body runs the node the parse built: what read
     // the parse's own names was run as it was placed, and what reads `f`'s reads `f`'s frame.
