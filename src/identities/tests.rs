@@ -1181,8 +1181,15 @@ fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
         "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
          parse := static pub fn (tape := parsing_tape) -> void! (\n        \
          if tape.is_constructed[1] (\n            \
-         if tape[1]:type == scope ( tape[0].type = type )\n            \
-         else if tape[1]:type == type ( tape[0] = dyad type tape[1] ),\n            \
+         if tape[1]:type == scope (\n                \
+         tape[0].type = type,\n                at := mut u64 0,\n                \
+         for k in 0..tape[1].dyads.size (\n                    \
+         f := dyad tape[1].dyads[k],\n                    \
+         if not (f.rhs is static) (\n                        \
+         tape[1].dyads[k].rhs = offset at f.rhs,\n                        \
+         at = at + 8\n                    )\n                ),\n                \
+         tape[0].size_bytes = at,\n                tape[0].align_bytes = 8\n            \
+         ) else if tape[1]:type == type ( tape[0] = dyad type tape[1] ),\n            \
          if tape[1]:type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
          )\n    ),",
     );
@@ -1330,15 +1337,19 @@ fn a_parse_writes_the_body_of_the_type_it_stamps_and_reads_it_there() {
              associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
              tape[0].type = type,\n        \
-             {lines}\
+             for k in 0..tape[1].dyads.size (\n            \
+             f := dyad tape[1].dyads[k],\n            \
+             tape[1].dyads[k].rhs = offset (k * 4) f.rhs\n        ),\n        \
+             tape[0].align_bytes = 4,\n        \
+             {lines},\n        \
              tape.is_constructed[0] = true,\n        \
              tape.remove(1)\n    )\n),\n"
         )
     };
     let written = "tape[0].body = tape[1],\n        t := type tape[0],\n        \
-                   tape[0].size_bytes = 6 + t.body.dyads.size,\n        ";
+                   tape[0].size_bytes = 6 + t.body.dyads.size";
     let read = "x := mk ( a := pub i32, b := pub u8 ),\nx.size_bytes * 10 + x.body.dyads.size";
-    for lines in [written, ""] {
+    for lines in [written, "tape[0].size_bytes = 8"] {
         let programs = at_top_and_on_both_tiers(&mk(lines), read);
         let gives = after_start_file(type_written_by(""), &programs);
         assert_eq!(gives, Ok(vec![Ok(82); 3]), "{lines}");
@@ -1368,6 +1379,8 @@ fn a_held_line_of_a_parse_reads_the_type_it_stamps_twice() {
               if f.rhs is static ( s := 0 ) else (\n                \
               if tape[0].body == tape[0].body ( read = 7 )\n            \
               )\n        ),\n        \
+              tape[1].dyads[0].rhs = offset 0 tape[1].dyads[0].rhs,\n        \
+              tape[0].size_bytes = 4,\n        tape[0].align_bytes = 4,\n        \
               tape.is_constructed[0] = true,\n        \
               tape.remove(1)\n    )\n),\n";
     let programs = at_top_and_on_both_tiers(mk, "x := mk ( a := pub i32 ),\nread");
@@ -1714,6 +1727,10 @@ fn a_type_names_itself_in_its_own_body_whatever_builds_it() {
               associativity := static pub right,\n    \
               parse := static pub fn (tape := parsing_tape) -> void! (\n        \
               tape[0].type = type,\n        \
+              for k in 0..tape[1].dyads.size (\n            \
+              f := dyad tape[1].dyads[k],\n            \
+              tape[1].dyads[k].rhs = offset (k * 8) f.rhs\n        ),\n        \
+              tape[0].size_bytes = 16,\n        tape[0].align_bytes = 8,\n        \
               tape.is_constructed[0] = true,\n        \
               tape.remove(1)\n    )\n),\n";
     let list = |name: &str, former: &str| {

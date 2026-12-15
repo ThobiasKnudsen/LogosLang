@@ -1047,6 +1047,12 @@ pub fn parse_message(e: &ParseError) -> String {
             "this type is refused: the right side its parse writes into the line `{name}` after \
              `tape[0].type = type` changes whether that line declares a field"
         ),
+        ParseError::TypeFieldsUnwritten(left) => format!(
+            "this type is refused: its parse stamps `tape[0].type = type` over a bracket and ends \
+             before it writes {}; a parse that wants the bytes `type` gives hands its bracket on \
+             instead, `tape[0] = tape[1]`, and is used as `type mk ( … )`",
+            left.join(", ")
+        ),
         ParseError::TypeAlignedAtZero => {
             "this type is refused: its parse writes 0 into `align_bytes`, and no byte is a multiple \
              of 0"

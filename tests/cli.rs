@@ -1622,9 +1622,8 @@ fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_its_extent() 
     }
     let src = over("tape[0].size_bytes = 4");
     let (code, _, stderr) = run_line(&src);
-    let refused =
-        "this type is refused: its parse writes 4 into `size_bytes`, where a place of it \
-                   needs at least 5";
+    let refused = "this type is refused: its parse writes 4 into `size_bytes`, where a place of \
+                   it needs at least 5";
     assert!(code != Some(0) && stderr.contains(refused), "{src}: stderr: {stderr}");
     for (src, printed) in [
         ("print «{i32.origin == ?} {i32.body.dyads.size} {type.body == ?}»".into(), "true 3 false"),
@@ -3000,15 +2999,27 @@ fn stamper(ty: &str) -> String {
     word("mk", &format!("tape[0].type = {ty}, tape.is_constructed[0] = true, tape.remove(1)"))
 }
 
+/// `mk`'s parse stamps its node with `type`, lays the type out where a bracket stands right of it
+/// and takes that operand.
+fn former() -> String {
+    word(
+        "mk",
+        &format!(
+            "tape[0].type = type, if tape[1]:type == scope ( {LAY_OUT} ), \
+             tape.is_constructed[0] = true, tape.remove(1)"
+        ),
+    )
+}
+
 /// The new node a parse's `tape[0].type = type` makes is a value, so a name holds it with `type`
 /// written first or without it (›`?` is one value, the unknown; `key := T` declares without a
-/// value, and `key := T ?` is refused‹ [[R103]]). Over a type body it is the type the seed builds
-/// of that body, its fields laid out as C lays them out, its `static` members read through it and
-/// its values made by `type`'s derived parse; over anything else, a type with nothing in it (›A
-/// dependency cycle among core identities is broken with native versions first‹ [[R16]]).
+/// value, and `key := T ?` is refused‹ [[R103]]). Over a type body it is the type of that body's
+/// fields, each at the byte the parse writes, its `static` members read through it and its values
+/// made by `type`'s derived parse; over anything else, a type with nothing in it (›A dependency
+/// cycle among core identities is broken with native versions first‹ [[R16]]).
 #[test]
 fn a_parse_stamps_its_node_with_type_and_makes_the_type_its_body_declares() {
-    let mk = stamper("type");
+    let mk = former();
     for made in ["type mk", "mk"] {
         let size = format!("fn () -> u64 ( t := {made} ( a := pub i32 ), t.size_bytes )");
         let typed = format!("fn () -> bool ( t := {made} 1, t:type == type )");
@@ -3060,7 +3071,7 @@ fn a_parse_stamps_its_node_with_type_and_makes_the_type_its_body_declares() {
 /// describes one level‹ [[R222]]); a record still reads a function through its value.
 #[test]
 fn a_type_a_parse_stamps_holds_only_the_static_lines_as_its_members() {
-    let mk = stamper("type");
+    let mk = former();
     let place = |name: &str| {
         format!(
             "`{name}` is a place in each node, not stored with the type: read it through a node"
@@ -3178,9 +3189,8 @@ fn a_bracket_handed_to_type_declares_the_fields_its_lines_hold() {
             ),
         )
     };
-    let both =
-        "num := type un ( i := pub mut i32, f := pub mut f64 ), g := fn (w := f64) -> f64 ( \
-                v := mut num ?, v.i = 5, v.f = w, f64 v.i * 100.0 + v.f )";
+    let both = "num := type un ( i := pub mut i32, f := pub mut f64 ), g := fn (w := f64) -> \
+                f64 ( v := mut num ?, v.i = 5, v.f = w, f64 v.i * 100.0 + v.f )";
     let gated = "num := type un ( i := mut i32 ), g := fn (w := f64) -> i32 ( v := mut num ?, \
                  v.i = 5, v.i + 1 )";
     for (marked, rest, want) in [
@@ -3342,13 +3352,12 @@ fn a_write_of_a_cell_keeps_whether_it_holds_a_type_as_a_value() {
 
 /// A Logos parse keeps the type it builds in `type_mint` under the key the seed reads from its
 /// body, each field's byte with it as the parse laid it out, walked from the place the parse starts
-/// at, `type_mint.contents_key(at, tape[1])`: from
-/// the parse's own first step, `type_mint.step(0, ch)`, equal contents are one type and
-/// `type ( … )` keeps a place of its own; from `type_mint.step(0, type)`, where
-/// identities/type.logos's parse starts, they reach `type ( … )`'s place, whatever comments stand
-/// between the lines. A writable `static`, a float, a function written in the body, a field the
-/// seed's body refuses, as `x := mut type i32`, or a read that
-/// now holds another value give a new one (›Every type is minted by its contents through
+/// at, `type_mint.contents_key(at, tape[1])`: from the parse's own first step,
+/// `type_mint.step(0, ch)`, equal contents are one type and `type ( … )` keeps a place of its own;
+/// from `type_mint.step(0, type)`, where identities/type.logos's parse starts, they reach
+/// `type ( … )`'s place, whatever comments stand between the lines. A writable `static`, a float,
+/// a function written in the body, a field the seed's body refuses, as `x := mut type i32`, or a
+/// read that now holds another value give a new one (›Every type is minted by its contents through
 /// `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]);
 /// stand-in for #668.
 #[test]
@@ -3529,6 +3538,63 @@ fn a_type_the_seed_built_is_not_found_by_the_type_the_start_reads() {
     }
 }
 
+/// A parse that stamps `tape[0].type = type` over a bracket lays the type out itself: what it leaves
+/// unwritten of a field's `offset N`, `size_bytes` and `align_bytes` is refused by name when it
+/// ends. Over no bracket there is nothing to lay out, and a parse that wants the bytes `type` gives
+/// hands its bracket on (›A dependency cycle among core identities is broken with native versions
+/// first‹ [[R16]]).
+#[test]
+fn a_parse_that_stamps_type_over_a_bracket_writes_its_bytes() {
+    let mk = |lines: &[&str]| {
+        let lines: String = lines.iter().map(|line| format!("{line}, ")).collect();
+        word("mk", &format!("{lines}tape.is_constructed[0] = true, tape.remove(1)"))
+    };
+    let stamp = "tape[0].type = type";
+    let a = "tape[1].dyads[0].rhs = offset 0 tape[1].dyads[0].rhs";
+    let b = "tape[1].dyads[1].rhs = offset 4 tape[1].dyads[1].rhs";
+    let (size, align) = ("tape[0].size_bytes = 8", "tape[0].align_bytes = 4");
+    let left = "ends before it writes ";
+    for (lines, unwritten) in [
+        (vec![stamp], "the `offset N` of `a`, the `offset N` of `b`, `size_bytes`, `align_bytes`;"),
+        (vec![stamp, a, size, align], "the `offset N` of `b`;"),
+        (vec![stamp, a, b, align], "`size_bytes`;"),
+        (vec![stamp, a, b, size], "`align_bytes`;"),
+    ] {
+        for made in ["mk", "type mk"] {
+            let t = format!("t := {made} ( a := pub i32, b := pub i32 )");
+            for src in [
+                format!("{}, {t}, 0", mk(&lines)),
+                format!("{}, f := fn () -> u64 ( {t}, t.size_bytes ), f()", mk(&lines)),
+            ] {
+                let (code, _, stderr) = run_line(&src);
+                let want = format!("{left}{unwritten}");
+                assert!(code != Some(0) && stderr.contains(&want), "{src}: stderr: {stderr}");
+            }
+        }
+    }
+    let stamps = mk(&[stamp]);
+    for body in ["( )", "( 1 )", "( k := static pub i32 5 )"] {
+        let src = format!("{stamps}, t := mk {body}, 0");
+        let (code, _, stderr) = run_line(&src);
+        let want = format!("{left}`size_bytes`, `align_bytes`;");
+        assert!(code != Some(0) && stderr.contains(&want), "{src}: stderr: {stderr}");
+    }
+    let hands_on = mk(&["tape[0] = tape[1]"]);
+    let pair = "a := pub i32, b := pub u8, k := static pub i32 5";
+    let sum = format!("( t := type mk ( {pair} ), v := t (3, 4), v.a + i32 v.b + t.k )");
+    for (src, want) in [
+        (format!("{stamps}, t := mk 1, print «{{t.size_bytes}} {{t.align_bytes}}»"), "0 1"),
+        (format!("{stamps}, t := type mk 1, v := t (), print «{{v:type == t}}»"), "true"),
+        (format!("{stamps}, f := fn () -> u64 ( t := mk 1, t.size_bytes ), f.compile(), f()"), "0"),
+        (format!("{hands_on}, t := type mk ( {pair} ), print «{{t.size_bytes}}»"), "8"),
+        (format!("{hands_on}, f := fn () -> i32 {sum}, f()"), "12"),
+        (format!("{hands_on}, f := fn () -> i32 {sum}, f.compile(), f()"), "12"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+}
+
 /// A Logos parse gives the name that holds its line a dyad of its own over the mint its contents
 /// found, `type_mint.named(found, tape[0])`, as the seed's own `type` gives it: two names of equal
 /// contents are equal but not one address, at the top and in a function on both tiers, and a value
@@ -3541,10 +3607,13 @@ fn a_type_the_seed_built_is_not_found_by_the_type_the_start_reads() {
 fn a_parse_gives_the_name_that_holds_its_line_a_dyad_of_its_own() {
     let ch = word(
         "ch",
-        "tape[0].type = type, k := type_mint.contents_key(type_mint.step(0, ch), tape[1]), \
-         found := type type_mint.kept(k), if found == ? ( type_mint.keep(k, tape[0]) ), \
-         tape[0] = type_mint.named(type_mint.kept(k), tape[0]), tape.is_constructed[0] = true, \
-         tape.remove(1)",
+        &format!(
+            "tape[0].type = type, {LAY_OUT}, \
+             k := type_mint.contents_key(type_mint.step(0, ch), tape[1]), \
+             found := type type_mint.kept(k), if found == ? ( type_mint.keep(k, tape[0]) ), \
+             tape[0] = type_mint.named(type_mint.kept(k), tape[0]), \
+             tape.is_constructed[0] = true, tape.remove(1)"
+        ),
     );
     let on_its_word = "ch := type ( tag := static pub i32 42, parse_rank := static pub \
                        fn.parse_rank, associativity := static pub right, parse := static pub fn \
@@ -3669,16 +3738,16 @@ fn a_parse_that_writes_dyad_of_a_type_makes_its_line_hold_the_type() {
 fn a_parse_reached_as_a_member_of_a_file_gives_what_it_wrote() {
     let import = "import file «./tests/fixtures/stamp_type.logos»";
     let file = "m := logos file «./tests/fixtures/stamp_type.logos»";
-    let typed = |made: &str| format!("fn () -> bool ( t := {made} (1), t:type == type )");
+    let typed = |made: &str| format!("fn () -> bool ( t := {made} 1, t:type == type )");
     for (src, want) in [
-        (format!("{import}, t := mk (1), t"), "type"),
-        (format!("{file}, t := m.mk (1), t"), "type"),
-        (format!("{file}, t := type m.mk (1), t"), "type"),
+        (format!("{import}, t := mk 1, t"), "type"),
+        (format!("{file}, t := m.mk 1, t"), "type"),
+        (format!("{file}, t := type m.mk 1, t"), "type"),
         (format!("{import}, f := {}, f.compile(), f()", typed("mk")), "true"),
         (format!("{file}, f := {}, f()", typed("m.mk")), "true"),
         (format!("{file}, f := {}, f.compile(), f()", typed("m.mk")), "true"),
-        (format!("{import}, t := mut mk (1), t = i32, t"), "i32"),
-        (format!("{file}, t := mut m.mk (1), t = i32, t"), "i32"),
+        (format!("{import}, t := mut mk 1, t = i32, t"), "i32"),
+        (format!("{file}, t := mut m.mk 1, t = i32, t"), "i32"),
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
@@ -29727,7 +29796,7 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
             format!(
                 "{}, t := mk ( a := pub i32 5, b := pub u8 ), v := t (3, 4), \
                  print «{{t.size_bytes}} {{v.a}} {{v.b}}»",
-                stamper("type")
+                former()
             ),
             "8 3 4\n",
         ),

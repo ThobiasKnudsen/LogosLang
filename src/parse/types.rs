@@ -2447,9 +2447,9 @@ impl<'a> Parser<'a> {
     /// stamped over no bracket has no fields, and keeps what its parse leaves unwritten.
     ///
     /// # Errors
+    /// `TypeFieldsUnwritten` where the parse leaves a byte or a size unwritten over a bracket,
     /// `TypeTooSmall` where a place of the size written holds no whole value, `FieldLineChanged`
-    /// where the lines hold other fields than they did at the stamp; otherwise as
-    /// [`Self::give_offsets`].
+    /// where the lines hold other fields than they did at the stamp; otherwise as [`field_end`].
     ///
     /// # Safety
     /// `fresh` must be what the runtime kept of the new node of a parse that has ended.
@@ -2457,7 +2457,7 @@ impl<'a> Parser<'a> {
         &mut self,
         fresh: crate::run::Fresh,
     ) -> Result<(), ParseError> {
-        use crate::identities::{array, hole, meta, read, scope};
+        use crate::identities::{array, gate, hole, meta, read, scope};
         let (types, ty, written) = (self.types, fresh.node, fresh.extent);
         if !fresh.stamped || dyad::ty(ty) != types.type_ {
             return Ok(());
@@ -2480,27 +2480,37 @@ impl<'a> Parser<'a> {
             let longer = if spelled.len() > now.len() { spelled } else { now };
             return Err(ParseError::FieldLineChanged(Box::new(longer[i].clone())));
         }
-        for (&field, line) in fields.iter().zip(&lines) {
-            hole::set_type(field, line.ty);
-        }
-        let holder = bindings.first().map_or(ty, |&binding| Binding::read(binding).frame);
-        let laid = self.give_offsets(holder, &fields, &bindings)?;
+        let mut unwritten = Vec::new();
         let mut end = 0;
-        for (&field, &binding) in fields.iter().zip(&bindings) {
-            let byte = Binding::read(binding).offset as u64;
+        for ((&field, &binding), line) in fields.iter().zip(&bindings).zip(&lines) {
+            let Some(byte) = gate::byte_of(types, line.ty) else {
+                unwritten.push(format!("the `offset N` of `{}`", Binding::spelling(binding)));
+                continue;
+            };
+            hole::set_type(field, line.ty);
             end = end.max(field_end(types, hole::type_in(field), byte)?);
+            Binding::set_field_offset(binding, Binding::read(binding).frame, byte as usize);
         }
+        for (name, word) in
+            [("size_bytes", written.size_bytes), ("align_bytes", written.align_bytes)]
+        {
+            if word.is_none() {
+                unwritten.push(format!("`{name}`"));
+            }
+        }
+        let (Some(size_bytes), Some(align), []) =
+            (written.size_bytes, written.align_bytes, unwritten.as_slice())
+        else {
+            return Err(ParseError::TypeFieldsUnwritten(unwritten));
+        };
         meta::keep_block_bytes(ty, end as u64);
         let by_address = read::holds_address(types, ty);
-        let unwritten = if by_address { meta::NODE_ADDRESS } else { laid };
-        let size_bytes = written.size_bytes.unwrap_or(unwritten.size_bytes);
-        let align = written.align_bytes.map_or(unwritten.align, |align| align as usize);
         let needs = if by_address { meta::NODE_ADDRESS.size_bytes } else { end as u64 };
         if size_bytes < needs {
             let small = crate::parse::error::TooSmall { written: size_bytes, needs };
             return Err(ParseError::TypeTooSmall(Box::new(small)));
         }
-        meta::keep_extent(ty, meta::Extent { size_bytes, align });
+        meta::keep_extent(ty, meta::Extent { size_bytes, align: align as usize });
         if !by_address {
             meta::keep_block_bytes(ty, size_bytes);
         }

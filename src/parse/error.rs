@@ -575,6 +575,9 @@ pub enum ParseError {
     /// A parse that has stamped its node with `type` writes a line of the type's body into a field,
     /// or out of one; carries the line's name.
     FieldLineChanged(Box<String>),
+    /// A parse that stamps its node with `type` over a bracket ends and has left these unwritten: a
+    /// field's `offset N`, `size_bytes`, `align_bytes`.
+    TypeFieldsUnwritten(Vec<String>),
     /// A parse writes 0 into the `align_bytes` of the type it makes.
     TypeAlignedAtZero,
     /// A parse writes a `size_bytes` its type's fields reach past.
