@@ -881,9 +881,6 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             dyad::set_head(own, dyad::head(fresh));
         }
         let new_type = dyad::ty(fresh) == (*types).type_;
-        if new_type {
-            super::type_mod::give_empty_lists(rt.store(), &*types, fresh)?;
-        }
         if !(*tape).set_dyad(k, fresh, new_type) {
             return Err(RunError::OffTape);
         }
