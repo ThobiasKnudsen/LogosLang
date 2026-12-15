@@ -1895,7 +1895,7 @@ impl<'a> Parser<'a> {
         let mut instances_free = std::ptr::null_mut();
         for &line in &def.slot_lines {
             // SAFETY: `node` was just given its record layout; a slot line's binding is a binding
-            // dyad of the body, its value built by `parse_fn` or landed by `slot_value`.
+            // dyad of the body, its value built by `fn` or landed by `slot_value`.
             let kind = unsafe { self.check_slot(node, line) }?;
             // SAFETY: `node` was just built; nothing has read its slots.
             unsafe {
@@ -2687,16 +2687,15 @@ impl<'a> Parser<'a> {
     }
 
     /// The `fn` of a `run` line, over its parameters `input` and giving `output`, held by
-    /// `binding` and typed by the signature over `written`, its parameters as written: its body at
-    /// the cursor is held as text, lexed once and built once per set of what a node's fields
-    /// supply, so the `fn` itself has no body.
+    /// `binding` and typed by `signature`: its body at the cursor is held as text, lexed once and
+    /// built once per set of what a node's fields supply, so the `fn` itself has no body.
     ///
     /// # Safety
-    /// `input` and `written` must be record nodes and `binding` a binding dyad from the store.
+    /// `input` must be a record node and `binding` a binding dyad from the store.
     pub(super) unsafe fn run_member(
         &mut self,
-        fn_type: DyadPtr,
-        (input, written): (DyadPtr, DyadPtr),
+        signature: DyadPtr,
+        input: DyadPtr,
         output: DyadPtr,
         output_type: bool,
         binding: DyadPtr,
@@ -2704,14 +2703,13 @@ impl<'a> Parser<'a> {
         let mut words = [std::ptr::null_mut(); FN_SLOTS];
         words[FN_INPUT] = input;
         words[FN_OUTPUT] = output;
-        let node = self.rt.store.alloc_words(fn_type, &words);
-        // SAFETY: `input` and `written` are record nodes (the caller's contract), `output` a type
-        // node, `binding` a binding dyad from the store, and `node` a function's.
+        let node = self.rt.store.alloc_words(signature, &words);
+        // SAFETY: `binding` is a binding dyad from the store (the caller's contract), and `node` a
+        // function's.
         unsafe {
             // The body, held as text, is not known to use no field, so a call reaches `run` only
             // through a value; stand-in for #219.
             self.note_takes_value(node, RECEIVER_READS);
-            self.type_by_signature(node, written, output)?;
             self.cx.scopes.publish(binding, node);
         }
         self.hold_run_body()?;
@@ -2744,17 +2742,12 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Before the body of a member `fn` of `fn_type` over `params`, the receiver first, read as
-    /// the slot `slot`'s: a parse reads its `tape` and the node `tape[0]` reaches, a free the
-    /// value an owner's teardown hands in, a `read` or `write` the value one of whose fields is
-    /// read or written from outside. Gives the node a free's `fn` is built on, naming the
+    /// Before the body of a member `fn` over `params`, the receiver first, read as the slot
+    /// `slot`'s: a parse reads its `tape` and the node `tape[0]` reaches, a free the value an
+    /// owner's teardown hands in, a `read` or `write` the value one of whose fields is read or
+    /// written from outside. Gives the node a free's `fn` is built on, naming the
     /// type it tears down; null for any other.
-    pub(super) fn slot_opens(
-        &mut self,
-        fn_type: DyadPtr,
-        slot: Option<SlotKind>,
-        params: &[DyadPtr],
-    ) -> DyadPtr {
+    pub(super) fn slot_opens(&mut self, slot: Option<SlotKind>, params: &[DyadPtr]) -> DyadPtr {
         let def = self.cx.definitions.last_mut().expect("a member `fn` is read in a type body");
         match slot {
             Some(SlotKind::Parse) => {
@@ -2766,7 +2759,7 @@ impl<'a> Parser<'a> {
                 def.in_free = true;
                 let mut words = [std::ptr::null_mut(); FN_SLOTS];
                 words[FN_TEARDOWN] = def.self_type;
-                self.rt.store.alloc_words(fn_type, &words)
+                self.rt.store.alloc_words(self.types.fn_type, &words)
             }
             Some(SlotKind::Read | SlotKind::Write) => {
                 def.in_access = true;

@@ -1771,6 +1771,7 @@ impl<'a> Parser<'a> {
             body_type: Self::body_type_host,
             own_type: Self::own_type_host,
             named: Self::named_host,
+            fn_step: Self::fn_step_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
     }
@@ -1882,6 +1883,21 @@ impl<'a> Parser<'a> {
         let p = &mut *parser.cast::<Self>();
         let named = p.on_tape_host(|p| p.named_line_type(found, cell));
         named.map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+    }
+
+    /// The runtime's way back into the parser running it: what the running parse of `fn` leaves to
+    /// Rust, done in the parse its tape belongs to.
+    ///
+    /// # Safety
+    /// As `mint_host`; a tape of `step` the running constructor's, and its nodes from the store.
+    unsafe fn fn_step_host(parser: *mut (), step: FnStep) -> Result<i64, crate::run::RunError> {
+        let p = &mut *parser.cast::<Self>();
+        let done = p.on_tape_host(|p| match step {
+            FnStep::Head(tape) => p.fn_head(&mut *tape).map(i64::from),
+            FnStep::Signature(tape) => p.fn_signature(&*tape).map(|signature| signature as i64),
+            FnStep::Body { tape, signature } => p.fn_body(&mut *tape, signature).map(i64::from),
+        });
+        done.map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
     /// The runtime's way back into the parser running it: parse what waits for the run.

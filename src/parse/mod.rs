@@ -100,9 +100,12 @@ struct Context<'a> {
     source: &'a str,
     pos: usize,
     scopes: ScopeStack,
-    /// The binding of the declaration awaiting its value, or null: `parse_fn` points it at
-    /// the `fn` node before the body parses, so a recursive self-call resolves its types.
+    /// The binding of the declaration awaiting its value, or null: a function's points at its
+    /// node before the body parses, so a recursive self-call resolves its types.
     pending_binding: DyadPtr,
+    /// The `fn` whose parse is running: the lines its parameters stand as on the tape, and its head,
+    /// until its body is read ([`Parser::fn_head`]).
+    fn_head: Option<(DyadPtr, bodies::FnHead<'a>)>,
     /// The binding of the name left of the `.` being constructed, or null.
     member_root: DyadPtr,
     /// The bindings the member read under construction reaches, root first: what `.` writes
@@ -273,6 +276,7 @@ impl<'a> Context<'a> {
             pos: 0,
             scopes,
             pending_binding: std::ptr::null_mut(),
+            fn_head: None,
             member_root: std::ptr::null_mut(),
             member_path: Vec::new(),
             member_type_value: false,

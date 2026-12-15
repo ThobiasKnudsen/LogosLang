@@ -64,6 +64,9 @@ pub enum RunError {
     NotOneNode(usize),
     /// `tape.construct` over a tape no running constructor was handed.
     ConstructOffPass,
+    /// A part of `fn`'s parse that is Rust's, on a tape no running constructor was handed, or over
+    /// parameters that were not the last it read.
+    FnOffPass,
     /// `tape.construct` from a node at or left of the parse's own; the `from` given.
     ConstructFrom(i64),
     /// The receiver holds no node, or the node has no slots.
@@ -554,6 +557,8 @@ pub(crate) struct Host {
     pub(crate) own_type: unsafe fn(*mut (), crate::parse::Cell) -> DyadPtr,
     /// [`crate::identities::type_mint::NAMED`]; stand-in for #902.
     pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
+    /// Does what `fn`'s own parse leaves to the parser.
+    pub(crate) fn_step: unsafe fn(*mut (), crate::parse::FnStep) -> Result<i64, RunError>,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -951,6 +956,24 @@ impl<'a> Runtime<'a> {
         };
         // SAFETY: as `mint_held`.
         (host.named)(host.parser, found, cell)
+    }
+
+    /// What `fn`'s own parse leaves to the parser running the pass, on the tape that parse was
+    /// handed alone.
+    ///
+    /// # Safety
+    /// The nodes of `step` must be dyads from the store.
+    pub(crate) unsafe fn fn_step(&mut self, step: crate::parse::FnStep) -> Result<i64, RunError> {
+        use crate::parse::FnStep;
+        let (FnStep::Head(tape) | FnStep::Signature(tape) | FnStep::Body { tape, .. }) = step;
+        if self.ctor_tape != Some(tape) {
+            return Err(RunError::FnOffPass);
+        }
+        let Some(host) = self.lexer.and_then(|l| l.host) else {
+            return Err(RunError::NoParser);
+        };
+        // SAFETY: as `reach`.
+        (host.fn_step)(host.parser, step)
     }
 
     /// Parse `node`, a line that waits for the run, through the parser running the pass.

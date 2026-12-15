@@ -195,11 +195,14 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
         }
         meta::CONVENTION_TAG => Shape::Convention { name: dyad::head(node).cast() },
         meta::FRACTION_TAG => Shape::Fraction,
-        meta::TYPEREC_TAG => Shape::LogosNode {
-            kind: meta::kind_of(node).unwrap_or(meta::TOKEN_TAG),
-            parse_rank: meta::parse_rank_of(node),
-            constructor: meta::constructor_of(node),
-            destructor: meta::destructor_of(node),
+        meta::TYPEREC_TAG => match meta::kind_of(node) {
+            Some(kind) => Shape::LogosNode {
+                kind,
+                parse_rank: meta::parse_rank_of(node),
+                constructor: meta::constructor_of(node),
+                destructor: meta::destructor_of(node),
+            },
+            None => Shape::Undefined, // a type with no record yet
         },
         meta::TUPLE_TAG | meta::LIST_TAG => operands_of(logos, node),
         _ => Shape::Undefined, // a TOKEN-kinded logos has no values
@@ -333,7 +336,6 @@ mod tests {
             ("return", prec::RETURN, true),
             ("logos", prec::READER, true),
             ("language", prec::INERT, false),
-            ("fn", prec::ONE_RANK, true),
             ("if", prec::READER, true),
             ("not", prec::NOT, true),
             ("⊆", prec::COMPARE, true),
@@ -387,6 +389,7 @@ mod tests {
         // The identities written in Logos: each parse is a function.
         for (spelling, parse_rank) in [
             ("type", prec::ONE_RANK),
+            ("fn", prec::ONE_RANK),
             ("+", prec::ADDITIVE),
             ("*", prec::MULTIPLICATIVE),
             ("/", prec::MULTIPLICATIVE),
