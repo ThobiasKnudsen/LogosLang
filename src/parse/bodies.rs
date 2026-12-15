@@ -850,7 +850,7 @@ impl<'a> Parser<'a> {
         let (cells, origin) = (tape.held_cells(), tape.written_at());
         // The type's own scope over what encloses its fields', whose names the run's parameters
         // are: a hole stands where the fields' scope does.
-        let mut chain = vec![crate::identities::meta::record_body_of(ty)];
+        let mut chain = vec![crate::identities::meta::body_of(ty)];
         let mut scope =
             crate::identities::scope::parent_of(crate::identities::meta::record_scope_of(ty));
         while !scope.is_null() {
@@ -1000,7 +1000,7 @@ impl<'a> Parser<'a> {
     /// `ty` must be a record type from the store.
     pub(super) unsafe fn declared_output_type(&self, ty: DyadPtr) -> Option<DyadPtr> {
         use crate::identities::mint::STATIC_FIELD;
-        let body = crate::identities::meta::record_body_of(ty);
+        let body = crate::identities::meta::body_of(ty);
         if body.is_null() {
             return None;
         }
@@ -1036,7 +1036,7 @@ impl<'a> Parser<'a> {
         let binding = self.mint_binding(output, scope, STATIC_FIELD.as_bytes());
         let binding = self.declare_member(scope, STATIC_FIELD, binding, 0)?;
         let mut members = ScopeStack::new();
-        members.push(crate::identities::meta::record_body_of(mint));
+        members.push(crate::identities::meta::body_of(mint));
         if let (Ok(origin), Some(feed)) =
             (members.resolve(self.trie, STATIC_FIELD), self.cx.feed.as_mut())
         {

@@ -603,9 +603,7 @@ pub unsafe fn carry_of(types: &Core, t: DyadPtr) -> Option<Carry> {
         Read::Scalar(nt) => Carry::Word(nt),
         Read::Pointer(_) | Read::Container(_) | Read::Behind(_) => Carry::Word(NumType::U64),
         Read::Rational => Carry::Bytes(width),
-        Read::Aggregate if !meta::record_body_of(type_under(types, t)?).is_null() => {
-            Carry::Bytes(width)
-        }
+        Read::Aggregate if meta::defined(type_under(types, t)?) => Carry::Bytes(width),
         _ => return None,
     };
     if width == 0 {

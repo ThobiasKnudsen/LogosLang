@@ -201,7 +201,7 @@ pub(crate) unsafe fn keeps_scope(types: &Core, ty: DyadPtr) -> bool {
     if !meta::is_record_type(ty) {
         return false;
     }
-    let body = meta::record_body_of(ty);
+    let body = meta::body_of(ty);
     !body.is_null() && dyad::ty(body) == types.scope && super::scope::kept_as(body) == ty
 }
 

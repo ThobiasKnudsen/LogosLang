@@ -118,7 +118,7 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
     let keeper = carried::name_in(trie, section, FILE, NAME);
     // SAFETY: the file declared `type_mint` as a type with a body.
-    let body = unsafe { meta::record_body_of(keeper.identity) };
+    let body = unsafe { meta::body_of(keeper.identity) };
     let member = |name: &str| {
         let f = carried::name_in(trie, body, FILE, name).identity;
         // SAFETY: `f` is the dyad a name of the body holds.

@@ -260,7 +260,7 @@ pub enum SlotKind {
 }
 
 impl SlotKind {
-    const ALL: [SlotKind; 7] = [
+    pub(super) const ALL: [SlotKind; 7] = [
         SlotKind::ParseRank,
         SlotKind::Associativity,
         SlotKind::Parse,

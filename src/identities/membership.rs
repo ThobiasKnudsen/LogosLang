@@ -37,7 +37,7 @@ pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section
     let pointer = carried::name_in(trie, section, FILE, "pointer").identity;
     // SAFETY: the file declared `pointer` as a type with a body, and `made_by_at` a function in it.
     unsafe {
-        let made_by_at = carried::name_in(trie, meta::record_body_of(pointer), FILE, MADE_BY_AT);
+        let made_by_at = carried::name_in(trie, meta::body_of(pointer), FILE, MADE_BY_AT);
         let f = made_by_at.identity;
         assert!(meta::is_function(f), "{}: `{MADE_BY_AT}` is no function", FILE.path);
         let slots = dyad::value(f) as *mut DyadPtr;
