@@ -278,6 +278,14 @@ pub enum ParseError {
     ImportTakesFile,
     /// A `file «…»` address holding a `{…}`: an address computed when the program runs.
     AddressNotPlain,
+    /// An `extern «…»` name holding a `{…}`.
+    ExternNotPlain,
+    /// An `extern «name»` where the seed exports no Rust function as `name`; carries the name.
+    NoExported(Box<String>),
+    /// An `extern «name»` was not followed by `fn (…) -> T`.
+    ExternTakesSignature,
+    /// A body written after `extern «name» fn (…) -> T`.
+    ExternBody,
     /// A file read from inside a project names a file outside its project's folder.
     FileOutsideProject {
         /// The path as written.
@@ -292,7 +300,7 @@ pub enum ParseError {
     NotPub(Box<String>),
     /// A `regex` was not followed by a `«…»` quote.
     ExpectedPattern,
-    /// A `lex`, `print`, `abort` or a category's `:=` was not followed by a `«…»` quote;
+    /// A `lex`, `print`, `abort`, `extern` or a category's `:=` was not followed by a `«…»` quote;
     /// carries the word.
     ExpectedQuote(&'static str),
     /// `error` with something to its right that names no category.

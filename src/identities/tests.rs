@@ -8070,3 +8070,239 @@ fn a_bracket_or_extent_declared_again_is_logged() {
     assert!(declared("(", opener), "a bracket");
     assert!(declared("#", core.hash_), "the comment mark");
 }
+
+/// What `body` gives, an `i64`, over a start that read `defs`: at a program's top, then in a
+/// function, called as written and called compiled.
+fn over_start_file(defs: &str, body: &str) -> Vec<Result<i64, String>> {
+    let g = format!("g := fn () -> i64 (\n{body}\n),\n");
+    let programs =
+        [body.to_string(), format!("{g}g()"), format!("{g}g.compile(),\ng()")].map(|s| &*s.leak());
+    let file = carried::File::plain("start.logos", defs.to_string().leak());
+    after_start_file(file, &programs).expect("the file reads")
+}
+
+/// A file the start reads declares functions whose bodies are Rust functions of the seed, and each
+/// gives the same answer wherever it is called from (›Foreign code is a declaration, and the C ABI
+/// is the common language‹ [[R186]]).
+#[test]
+fn an_extern_function_runs_alike_at_the_top_and_on_both_tiers() {
+    let defs = "digits := pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) -> i64,\n\
+                again := pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) -> i64,\n\
+                seven := pub extern «logos_test_seven» fn () -> i64,\n\
+                half := pub extern «logos_test_half» fn (x := f64) -> f64,\n\
+                fill := pub extern «logos_test_fill» fn (to := @mut i64, value := i64) -> void,\n\
+                points := pub extern «logos_pointer_made_by_at» fn (t := type) -> bool,\n\
+                doubled := pub fn (n := i64) -> i64 ( seven() * n * 2 ),\n\
+                holder := pub type (\n    \
+                n := pub i64,\n    \
+                f := static pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) -> i64,\n    \
+                g := static pub fn (a := i64) -> i64 ( f(a, a, a) )\n\
+                ),\n\
+                box_of := pub fn (t := type) -> type ( type (\n    \
+                v := pub t,\n    \
+                f := static pub extern «logos_test_digits» fn (a := t, b := i64, c := t) -> i64\n\
+                ) )";
+    for (body, value) in [
+        ("digits(4, 5, 6)", 456),
+        ("digits(4, 5, 6) * 10 + seven()", 4567),
+        ("again(1, 2, 3) + digits(1, 2, 3)", 246),
+        ("if half(5.0) == 2.5 ( i64 1 ) else ( i64 0 )", 1),
+        ("n := mut i64 0, fill(&n, 9), n", 9),
+        ("if points(@i32) ( i64 1 ) else ( i64 0 )", 1),
+        ("if points(i32) ( i64 1 ) else ( i64 0 )", 0),
+        ("doubled(3)", 42),
+        ("holder.f(7, 8, 9)", 789),
+        ("v := holder(1), v.f(7, 8, 9)", 789),
+        ("holder.g(5)", 555),
+        ("v := holder(1), v.g(5)", 555),
+        ("b := type box_of(i64), c := type box_of(i32), b.f(1, 2, 3) + c.f(4, 5, 6)", 579),
+    ] {
+        assert_eq!(over_start_file(defs, body), vec![Ok(value); 3], "{body}");
+    }
+    let compiled = over_start_file(defs, "digits.compile(), digits(3, 2, 1)");
+    assert_eq!(compiled[0], Ok(321), "its body is machine code already");
+}
+
+/// A function with a Rust body written in a type or a `{ … }` has the signature written for it, and
+/// is handed its value's word before the written arguments through every door (›`fn` is not a
+/// primitive: `fn (…) -> T` is a function's type, and its body the value‹ [[R199]]).
+#[test]
+fn an_extern_member_is_handed_its_value_s_word_through_every_door() {
+    let defs = "digits := pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) -> i64,\n\
+                words := pub extern «logos_test_words» fn (a := i64) -> i64,\n\
+                holder := pub type (\n    \
+                n := pub i64,\n    \
+                f := static pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) -> i64,\n    \
+                words := static pub extern «logos_test_words» fn (a := i64) -> i64\n\
+                ),\n\
+                kept := pub { words := pub extern «logos_test_words» fn (a := i64) -> i64 },\n\
+                through := pub fn (f := fn (a := i64, b := i64, c := i64) -> i64) -> i64 ( f(7, 8, 9) ),\n\
+                count := pub fn (f := fn (a := i64) -> i64) -> i64 ( f(5) )";
+    let place = "h := mut fn (a := i64, b := i64, c := i64) -> i64, h =";
+    let counted = "h := mut fn (a := i64) -> i64, h =";
+    let same = "fn (a := i64, b := i64, c := i64) -> i64";
+    let through = "through(holder.f) + through(digits)";
+    let count = "count(holder.words) * 100 + count(kept.words) * 10 + count(words)";
+    for (body, value) in [
+        (format!("{place} holder.f, h(7, 8, 9)"), 789),
+        (format!("{place} holder.f, h = digits, h(7, 8, 9)"), 789),
+        (through.into(), 2 * 789),
+        ("v := holder(1), v.words(5) * 10 + holder.words(5)".into(), 22),
+        ("kept.words(5) * 10 + words(5)".into(), 21),
+        (format!("{counted} holder.words, a := h(5), h = words, a * 10 + h(5)"), 21),
+        (format!("{counted} kept.words, h(5)"), 2),
+        (count.into(), 221),
+        (format!("s := holder.f:type == {same}, if s ( i64 1 ) else ( i64 0 )"), 1),
+        ("if holder.f:type == digits:type ( i64 1 ) else ( i64 0 )".into(), 1),
+        ("if kept.words:type == words:type ( i64 1 ) else ( i64 0 )".into(), 1),
+        ("if holder.f:type == words:type ( i64 1 ) else ( i64 0 )".into(), 0),
+    ] {
+        assert_eq!(over_start_file(defs, &body), vec![Ok(value); 3], "{body}");
+    }
+    for (body, value) in [
+        (format!("through.compile(), {through}"), 2 * 789),
+        (format!("count.compile(), {count}"), 221),
+    ] {
+        assert_eq!(over_start_file(defs, &body)[0], Ok(value), "{body}");
+    }
+}
+
+/// An error and a panic of the Rust function reach its caller as errors, whichever tier calls
+/// (›Logos calls native code as black-box C-ABI calls; it does not host other languages‹
+/// [[R138]]).
+#[test]
+fn an_extern_function_s_error_and_panic_never_cross_into_machine_code() {
+    let defs = "breaks := pub extern «logos_test_panic» fn () -> i64,\n\
+                refuses := pub extern «logos_test_refuse» fn () -> i64";
+    let missing = crate::report::run_message(&crate::run::RunError::MissingKey);
+    for (body, message) in [
+        (
+            "breaks() + 1",
+            "the interpreter stopped inside compiled code: the tested function panics",
+        ),
+        ("refuses() + 1", &missing),
+    ] {
+        assert_eq!(over_start_file(defs, body), vec![Err(message.to_string()); 3], "{body}");
+    }
+}
+
+/// What an `extern` line lacks is refused at that line, as the start reads it (›Foreign code is a
+/// declaration, and the C ABI is the common language‹ [[R186]]).
+#[test]
+fn an_extern_line_that_reaches_no_rust_function_stops_the_start_at_the_line() {
+    let takes_signature = "`extern «name»` is followed by the function's signature: write \
+                           `extern «name» fn (…) -> T`";
+    for (line, at, message) in [
+        (
+            "f := extern «logos_no_such» fn () -> i64",
+            "2:13",
+            "`extern «logos_no_such»` names no Rust function this seed exports",
+        ),
+        (
+            "f := extern «» fn () -> i64",
+            "2:13",
+            "`extern «»` names no Rust function this seed exports",
+        ),
+        (
+            "f := extern «logos_{1}» fn () -> i64",
+            "2:13",
+            "the name in `extern «…»` is written as plain text: the seed looks it up as it reads \
+             the line",
+        ),
+        ("f := extern «logos_test_seven»", "2:31", takes_signature),
+        ("f := extern «logos_test_seven» i64", "2:32", takes_signature),
+        (
+            "f := extern «logos_test_seven» fn () -> i64 ( 7 )",
+            "2:45",
+            "a function declared with `extern` has no body here: its body is the Rust function it \
+             names",
+        ),
+        ("f := extern logos_test_seven", "2:13", "`extern` must be followed by a «…» quote"),
+        (
+            "f := extern «logos_test_seven» fn () -> i64, f := extern «logos_test_seven» fn () -> i64",
+            "2:46",
+            "`f` is already declared in this scope and still live; a scope declares a spelling once \
+             (a name ended by `free f` may be declared again), and a scope inside this one may \
+             declare it again",
+        ),
+        (
+            "t := type ( run := static extern «logos_test_fill» fn () -> void )",
+            "2:13",
+            "the slot `run` is declared `run := static fn () -> output_type ( … )`, or `-> void` \
+             for a type with no `output_type`",
+        ),
+    ] {
+        let (mut store, mut trie, core) = new_core();
+        let source = format!("before := i32 1,\n{line}").leak();
+        let report = carried::read_text_after_start(&mut store, &mut trie, &core, source);
+        let report = report.expect_err(line);
+        let want = format!("identities/after_start.logos:{at}: error: {message}");
+        assert_eq!(report.lines().next(), Some(&*want), "{line}");
+    }
+}
+
+/// `made_by_at` of identities/collections.logos written with `extern` answers as the one the seed
+/// gives machine code, whether the seed still gives it that or not.
+#[test]
+fn pointer_tells_a_pointer_type_where_its_made_by_at_is_an_extern_function() {
+    let written = include_str!("../../identities/collections.logos");
+    let pointer = &written[written.find("pointer := pub type (").expect("the file declares it")..];
+    let stand_in = "made_by_at := static fn (t := type) -> bool ( false )";
+    assert_eq!(pointer.matches(stand_in).count(), 1, "the line that changes");
+    let line = "made_by_at := static extern «logos_pointer_made_by_at» fn (t := type) -> bool";
+    let source = pointer.replace(stand_in, line).replace("pointer := pub", "pointer :=");
+    let source = format!("{source},\nreference := pub type pointer").leak();
+    let bits = "fn (b := bool) -> i64 ( if b ( i64 1 ) else ( i64 0 ) )";
+    let programs = [
+        format!("n := {bits}, n((@i32) is reference) * 10 + n(i32 is reference)"),
+        format!(
+            "n := {bits}, g := fn (t := type) -> i64 ( n(t is reference) ), g(@i32) * 10 + g(i32)"
+        ),
+    ]
+    .map(|s| &*s.leak());
+    for after in [None, Some(super::membership::read as _)] {
+        let mut file = carried::File::plain("start.logos", source);
+        file.after = after;
+        assert_eq!(after_start_file(file, &programs), Ok(vec![Ok(10); 2]));
+    }
+}
+
+/// Only the files the start reads see `extern`: a program has no such name, one it declares itself
+/// is its own, and a start file's private names stay its own too (›Effect identities are
+/// fail-closed; pure computation is ambient‹ [[R89]]).
+#[test]
+fn a_program_sees_no_extern() {
+    let file = || carried::File::plain("start.logos", "hidden := i32 1, shown := pub i32 2");
+    let unknown = |name: &str| Err(format!("unknown name `{name}`"));
+    let programs = [
+        "f := extern «logos_test_seven» fn () -> i64, f()",
+        "f := fn () -> i64 ( g := extern «logos_test_seven» fn () -> i64, g() ), f()",
+        "hidden",
+        "extern := i32 5, extern + shown",
+    ];
+    let gives = after_start_file(file(), &programs).expect("the file reads");
+    assert_eq!(gives, [unknown("extern"), unknown("extern"), unknown("hidden"), Ok(7)]);
+    let (mut store, mut trie, core) = new_core();
+    let other = carried::File::plain("other.logos", "x := hidden");
+    let report = carried::read_after_start(&mut store, &mut trie, &core, &[file(), other]);
+    let report = report.expect_err("the name is the first file's own");
+    assert!(report.starts_with("other.logos:1:6: error: unknown name `hidden`"), "{report}");
+}
+
+/// The bits a caller reads of a Rust function are the ones its row gives.
+#[test]
+fn an_extern_function_carries_the_effect_of_its_rust_code() {
+    let (mut store, mut trie, core) = new_core();
+    let source =
+        "fill := pub extern «logos_test_fill» fn (to := @mut i64, value := i64) -> void,\n\
+                  seven := pub extern «logos_test_seven» fn () -> i64";
+    carried::read_text_after_start(&mut store, &mut trie, &core, source).expect("the file reads");
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let effect = |name: &str| {
+        let f = scopes.resolve(&trie, name).expect("the name is the root's").identity;
+        // SAFETY: the name denotes the function just read.
+        unsafe { crate::parse::fn_effect(f) }
+    };
+    assert_eq!((effect("fill"), effect("seven")), (crate::parse::EFFECT_RUNS, 0));
+}
