@@ -9,8 +9,9 @@
 //!
 //! ```text
 //! TYPE_FIELDS, laid out as C lays out a struct:
-//!   static_fields   word  the type's `vec dyad` of its `static` members, or 0
-//!   dynamic_fields  word  its `vec dyad` of its values' fields, or 0
+//!   body            word  the scope the type was written with, its lines the type's fields
+//!                         (`defined` below); for a type the seed builds itself the scope that
+//!                         holds the lines its Rust declares, 0 until a read asks for one
 //!   size_bytes      u64   the bytes a value of the type takes, written once where the type is
 //!                         built; 0 for a type whose fields take none
 //!   origin          word  the type this one is a mint of, or 0
@@ -27,9 +28,6 @@
 //!                         or 0
 //! chooser           word  a `seed-choose` callable leaf that makes a built-in operation's mint
 //!                         for a set of field types, or 0
-//! body              word  the scope the type's members are declared in, its `static` slots
-//!                         among them: its definition body's, else one the first read of a slot
-//!                         gives it; 0 until then
 //! node value        u8   1 where the type's definition says a value of it is its node's address
 //! own               u8    where its nodes carry the `own` mark: `EVERY_NODE` here for every
 //!                         node, else the slot of each node that holds it, the `own` word or
@@ -53,7 +51,7 @@
 //! values called     u8    1 where a node whose type word is a value of the type calls it
 //! defined           u8    1 where the record was laid out with a body, the one its definition
 //!                         gave it; 0 where it was laid out with none, whose body, if any,
-//!                         holds only the slots a read gave it
+//!                         holds the lines a read gave it: the fields and slots Rust declares
 //! copy keeps        u8    1 where a copy keeps an attribute of this type, 0 where it drops it
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
@@ -115,8 +113,7 @@ const WORD: usize = std::mem::size_of::<DyadPtr>();
 /// What a place of a field of [`TYPE_FIELDS`] holds, as the seed lays out its declared type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeField {
-    /// A node's address, 0 for none: a `vec dyad`'s (›A value of a type built by a Logos
-    /// `parse` travels as a pointer‹ [[R225]]) or a `type`'s.
+    /// A node's address, 0 for none: a `scope`'s or a `type`'s.
     Node,
     U64,
 }
@@ -133,9 +130,8 @@ impl TypeField {
 
 /// The fields identities/type.logos declares first in `type`'s body, in its order: every record
 /// starts with them.
-pub(crate) const TYPE_FIELDS: [(&str, TypeField); 5] = [
-    ("static_fields", TypeField::Node),
-    ("dynamic_fields", TypeField::Node),
+pub(crate) const TYPE_FIELDS: [(&str, TypeField); 4] = [
+    ("body", TypeField::Node),
     ("size_bytes", TypeField::U64),
     ("origin", TypeField::Node),
     ("align_bytes", TypeField::U64),
@@ -189,19 +185,13 @@ pub(crate) unsafe fn type_field_word(id: DyadPtr, at: usize) -> u64 {
     std::ptr::read_unaligned(dyad::head(id).add(at) as *const u64)
 }
 
-/// # Safety
-/// As [`type_field_word`], the record one no value of which is laid out yet.
-pub(crate) unsafe fn put_type_field_word(id: DyadPtr, at: usize, word: u64) {
-    std::ptr::write_unaligned(dyad::head(id).add(at) as *mut u64, word);
-    keep_entries(id);
-}
-
 /// Where [`TYPE_FIELDS`] end, and the seed's own words begin.
 const TYPE_FIELDS_END: usize = {
     let last = TYPE_FIELDS.len() - 1;
     (type_field_offset(last) + TYPE_FIELDS[last].1.bytes()).next_multiple_of(WORD)
 };
 
+const BODY_OFF: usize = type_field_at("body");
 const SIZE_OFF: usize = type_field_at("size_bytes");
 /// The type this one is a mint of, which `origin` reads.
 const ORIGIN_OFF: usize = type_field_at("origin");
@@ -217,9 +207,7 @@ const DTOR_OFF: usize = CTOR_OFF + WORD;
 const RUN_BODY_OFF: usize = DTOR_OFF + WORD;
 const EXTENT_OFF: usize = RUN_BODY_OFF + WORD;
 const CHOOSER_OFF: usize = EXTENT_OFF + WORD;
-/// The scope the type's members are declared in, its `static` slots among them.
-const BODY_OFF: usize = CHOOSER_OFF + WORD;
-const NODE_VALUE_OFF: usize = BODY_OFF + WORD;
+const NODE_VALUE_OFF: usize = CHOOSER_OFF + WORD;
 const OWN_OFF: usize = NODE_VALUE_OFF + 1;
 const HANDS_ON_OFF: usize = OWN_OFF + 1;
 const HANDS_ON_LINES_OFF: usize = HANDS_ON_OFF + 1;
@@ -941,7 +929,7 @@ pub(crate) unsafe fn record_words(id: DyadPtr) -> (usize, Vec<usize>) {
     let header = (0..TYPE_FIELDS.len())
         .filter(|&k| TYPE_FIELDS[k].1 == TypeField::Node)
         .map(type_field_offset)
-        .chain([CTOR_OFF, DTOR_OFF, RUN_BODY_OFF, EXTENT_OFF, CHOOSER_OFF, BODY_OFF, PLACE_OFF]);
+        .chain([CTOR_OFF, DTOR_OFF, RUN_BODY_OFF, EXTENT_OFF, CHOOSER_OFF, PLACE_OFF]);
     let words = |from: usize, to: usize| (from..to).step_by(WORD);
     let (len, payload): (usize, Vec<usize>) = match kind_in(dyad::head(id)) {
         TUPLE_TAG | LIST_TAG | TOKEN_TAG => {
@@ -1041,8 +1029,8 @@ pub(crate) unsafe fn give_body(id: DyadPtr, body: DyadPtr) {
     std::ptr::write_unaligned(dyad::head(id).add(BODY_OFF) as *mut DyadPtr, body);
 }
 
-/// Whether `id`'s record was laid out with a body, which a body given later for its slots leaves
-/// as it was.
+/// Whether `id`'s record was laid out with a body, which a body given later for the lines Rust
+/// declares leaves as it was.
 ///
 /// # Safety
 /// `id` must carry a record.
@@ -1108,8 +1096,8 @@ fn header(kind: u8, assoc: Assoc, parse_rank: f64) -> [u8; PAYLOAD_OFF] {
     h[OWN_OFF] = NO_SLOT;
     h[PLACE_SLOT_OFF] = NO_SLOT;
     put_extent(&mut h, native_extent(kind));
-    // The two lists, the origin and the slots from CTOR_OFF on stay zero until their writers
-    // fill them.
+    // The body, the origin and the slots from CTOR_OFF on stay zero until their writers fill
+    // them.
     h
 }
 

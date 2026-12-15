@@ -11,8 +11,9 @@ use crate::start_graph::{Carry, In, Out};
 /// A node a path reached (›Reading a path runs nothing‹ [[R273]]), with the last scope item the
 /// path went through and that item's scope, which answer the node's `.:start`, `.:end` and
 /// `.:scope` (›A constructed node's scope, start and end are facts of the path it was reached by‹
-/// [[R320]]); `item` and `scope` are null where the path went through no item, and every field is
-/// null where no path reached the node.
+/// [[R320]]); `item` and `scope` are null where the path went through no item, `item` alone where
+/// the run picks which line of `scope` it goes through, and every field is null where no path
+/// reached the node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reached {
     pub node: DyadPtr,
@@ -29,6 +30,10 @@ impl Reached {
 
     pub fn is_null(&self) -> bool {
         self.node.is_null()
+    }
+
+    pub fn item_picked_at_run(&self) -> bool {
+        self.item.is_null() && !self.scope.is_null()
     }
 }
 
