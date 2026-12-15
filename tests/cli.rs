@@ -7789,6 +7789,207 @@ fn a_held_line_checks_the_gates_of_what_it_writes_where_it_is_written() {
     }
 }
 
+/// A type `w` whose `parse` runs `body` over the bracket it takes and leaves a type.
+fn over_bracket(body: &str) -> String {
+    format!(
+        "w := type ( parse := static pub fn (tape := parsing_tape) -> void! ( {body}, \
+         tape[0] = i64, tape.is_constructed[0] = true, tape.remove(1) ) )"
+    )
+}
+
+/// `w` over three lines, two of them `i32`, running the line `held` once for each of them.
+fn over_three_lines(held: &str) -> String {
+    let w = over_bracket(&format!("for i in 0..tape[1].dyads.size ( {held} )"));
+    format!("{w}, x := w ( a := pub i32, b := pub f64, c := pub i32 )")
+}
+
+/// ›A type known only when the program runs still works; what needs it is parsed when its line
+/// runs‹ [[R377]]: a line run again gives what a new parse of it gives.
+#[test]
+fn a_held_line_gives_at_each_run_what_a_new_parse_gives() {
+    let is_i32 = "tape[1].dyads[i].rhs:type == i32";
+    for (held, want) in [
+        (format!("if {is_i32} ( print «i32» ) else ( print «other» )"), "i32\nother\ni32"),
+        (
+            "p := dyad tape[1].dyads[i], if p.rhs:type == i32 ( print «i32» ) \
+             else ( print «other» )"
+                .into(),
+            "i32\nother\ni32",
+        ),
+        ("print «{tape[1].dyads[i].lhs.:name}»".into(), "a\nb\nc"),
+        ("p := dyad tape[1].dyads[i], print «{p.lhs.:name}»".into(), "a\nb\nc"),
+        ("t := type tape[1].dyads[i].rhs:type, print «{t.size_bytes}»".into(), "4\n8\n4"),
+        (format!("if {is_i32} ( k := mut u64 i, k = k + 1, print «{{k}}» )"), "1\n3"),
+    ] {
+        let src = format!("{}, print «ok»", over_three_lines(&held));
+        assert_eq!(line(&src), format!("{want}\nok"), "{src}");
+    }
+    // The line fails in the round whose node does not fit it, after the rounds before ran.
+    let src = over_three_lines("print «{i}», if i == 1 ( n := tape[1].dyads[i].rhs.nothere )");
+    let (code, stdout, stderr) = run_line(&src);
+    assert_eq!((code, stdout.as_str()), (Some(1), "0\n1\n"), "{src}: stderr: {stderr}");
+    assert!(stderr.contains("held line"), "{src}: stderr: {stderr}");
+    // The node a step gives is another one, of the same type.
+    let w = over_bracket(
+        "for i in 0..2 ( p := dyad tape[1].dyads[0], print «{p.rhs:type} {p.rhs}», \
+         tape[1].dyads[0].rhs = i32 5 )",
+    );
+    let src = format!("{w}, x := w ( a := pub i32 ), print «ok»");
+    assert_eq!(line(&src), "i32 dyad\ni32 5\nok", "{src}");
+}
+
+/// A `parse` a program wrote runs at each run of the line it stands in, whatever it does there
+/// [[R377]].
+#[test]
+fn a_parse_a_program_wrote_runs_at_each_run_of_the_held_line_it_stands_in() {
+    let loud = |does: &str| {
+        format!(
+            "cnt := mut i64 0, loud := type ( parse := static pub fn (tape := parsing_tape) \
+             -> void! ( {does}, tape[0] = i64 5, tape.is_constructed[0] = true ) )"
+        )
+    };
+    let rounds = |held: &str| {
+        let w = over_bracket(&format!("n := mut i64 0, for i in 0..3 ( {held} ), print «{{n}}»"));
+        format!("{w}, x := w ( a := pub i32, b := pub i32, c := pub i32 ), print «{{cnt}}»")
+    };
+    let body = rounds("if tape[1].dyads[i].rhs:type == i32 ( n = n + loud )");
+    let src = format!("{}, {body}", loud("print «parsed»"));
+    assert_eq!(line(&src), "parsed\nparsed\nparsed\n15\n0", "{src}");
+    let src = format!("{}, {body}", loud("cnt = cnt + 1"));
+    assert_eq!(line(&src), "15\n3", "{src}");
+    // Reached through a function the `parse` calls.
+    let src = format!("note := fn () -> void ( print «noted» ), {}, {body}", loud("note()"));
+    assert_eq!(line(&src), "noted\nnoted\nnoted\n15\n0", "{src}");
+}
+
+/// What picks the node a held line reads runs once in each run of the line [[R377]].
+#[test]
+fn a_call_in_what_a_held_line_reads_runs_once_in_each_run() {
+    let at = "hits := mut u64 0, at := fn () -> u64 ( hits = hits + 1, \
+              if hits == 2 ( return u64 1 ), u64 0 )";
+    for held in [
+        "if tape[1].dyads[at()].rhs:type == i32 ( print «i32» ) else ( print «other» )",
+        "p := dyad tape[1].dyads[at()], if p.rhs:type == i32 ( print «i32» ) \
+         else ( print «other» )",
+    ] {
+        let w = over_bracket(&format!("for i in 0..3 ( {held} )"));
+        let src = format!("{at}, {w}, x := w ( a := pub i32, b := pub f64 ), print «{{hits}}»");
+        assert_eq!(line(&src), "i32\nother\ni32\n3", "{src}");
+    }
+    // A `static`'s value is made where its line is parsed, so in each run of a held one.
+    let cnt = "hits := mut i32 0, cnt := fn () -> i32 ( hits = hits + 1, hits )";
+    for held in [
+        "t := type ( a := pub i32 ?, c := static pub i32 (cnt()) ), print «{t.c} {hits}»",
+        "c := static i32 (cnt()), print «{c} {hits}»",
+    ] {
+        let held = format!("if tape[1].dyads[i].rhs:type == i32 ( {held} )");
+        let src = format!("{cnt}, {}, print «ok»", over_three_lines(&held));
+        assert_eq!(line(&src), "1 1\n2 2\nok", "{src}");
+    }
+}
+
+/// What a program writes between two runs of a held line, the second one reads [[R377]].
+#[test]
+fn a_held_line_reads_what_was_written_since_its_last_run() {
+    for (before, held, between, want) in [
+        (
+            "b := mut type i32, ",
+            "if tape[1].dyads[0].rhs:type == b ( print «same» ) else ( print «other» )",
+            "b = f64, ",
+            "same\nother",
+        ),
+        (
+            "b := mut type i32, ",
+            "if tape[1].dyads[0].rhs:type == i32 ( z := b 5, print «{b.size_bytes}» )",
+            "b = i64, ",
+            "4\n8",
+        ),
+        (
+            "v := mut i64 1, ",
+            "if tape[1].dyads[0].rhs:type == i32 ( print «{v}» )",
+            "v = 2, ",
+            "1\n2",
+        ),
+        (
+            "t := type ( a := pub i32 ?, c := pub mut static i64 0 ), ",
+            "if tape[1].dyads[0].rhs:type == i32 ( print «{t.c}» )",
+            "t.c = 11, ",
+            "0\n11",
+        ),
+        (
+            "t := type ( a := pub i32 ? ), ",
+            "if tape[1].dyads[0].rhs:type == i32 ( r := t (4), print «{t.:lex_rank} {r.a}» )",
+            "t.:lex_rank = 5.0, ",
+            "0.0 4\n5.0 4",
+        ),
+    ] {
+        let use_of = |x: &str| format!("{x} := w ( a := pub i32 )");
+        let src = format!(
+            "{before}{}, {}, {between}{}, print «ok»",
+            over_bracket(held),
+            use_of("x"),
+            use_of("y")
+        );
+        assert_eq!(line(&src), format!("{want}\nok"), "{src}");
+    }
+}
+
+/// Two runs of a held line make two of what the line makes, each with an address of its own
+/// [[R377]].
+#[test]
+fn two_runs_of_a_held_line_make_two_of_what_it_makes() {
+    for (before, held, want) in [
+        (
+            "zero := mut u64 7, first := mut @u64 &zero, ",
+            "k := mut u64 i, if i == 0 ( first = &k ), print «{first@}»",
+            "0\n0",
+        ),
+        (
+            "z := fn () -> i64 ( 1 ), keep := mut @dyad &z, ",
+            "g := fn () -> i64 ( 5 ), if i == 0 ( keep = &g ), print «{keep == &g}»",
+            "true\nfalse",
+        ),
+        (
+            "pt := type ( v := pub mut i64 ), first := mut dyad, first = dyad (pt (1)), ",
+            "n := mut dyad, n = dyad (pt (3)), if i == 0 ( first = n ), if i == 2 ( n.v = 9 ), \
+             print «{first.v} {n.v}»",
+            "3 3\n3 9",
+        ),
+    ] {
+        let held = format!("if tape[1].dyads[i].rhs:type == i32 ( {held} )");
+        let src = format!("{before}{}, print «ok»", over_three_lines(&held));
+        assert_eq!(line(&src), format!("{want}\nok"), "{src}");
+    }
+    // The line runs again inside its own run, whose `k` stays what it was.
+    let src = "go := fn (d := dyad ?, n := i64 ?) -> i64 ( if d:type == i64 ( k := mut i64 n, \
+               if n < 2 ( go(d, n + 1).free() ), print «{k}» ), 1 ), \
+               go(dyad (i64 5), 0).free(), print «ok»";
+    assert_eq!(line(src), "2\n1\n0\nok", "{src}");
+}
+
+/// What a held line owns ends once in each run, also where the run leaves early [[R377]].
+#[test]
+fn what_a_held_line_owns_ends_once_in_each_run() {
+    let defs = "error.odd := «an odd one», r := type ( n := pub i64 ?, \
+                free := static pub fn () -> void ( print «freed {n}» ) ), \
+                even := fn (n := i64) -> i64! ( if n == 1 ( error.odd «one» ), n )";
+    let all = "0\nfreed 0\ngives 1\n1\nfreed 1\ngives 1\n2\nfreed 2\ngives 1";
+    let leaves = all.replace("1\nfreed 1\ngives 1\n", "freed 1\ngives -1\n");
+    for (then, want) in [
+        ("", all.to_string()),
+        ("if n == 1 ( error.odd «one» ), ", leaves.clone()),
+        ("m := try even(n), ", leaves),
+    ] {
+        let src = format!(
+            "{defs}, go := fn (d := dyad ?, n := i64 ?) -> i64! ( \
+             if d:type == i64 ( k := r(n), {then}print «{{k.n}}» ), 1 ), \
+             for i in 0..3 ( g := go(dyad (i64 5), i) catch 0 - 1, print «gives {{g}}» ), \
+             print «ok»"
+        );
+        assert_eq!(line(&src), format!("{want}\nok"), "{src}");
+    }
+}
+
 #[test]
 fn a_held_line_is_the_first_write_of_a_valueless_place_and_meets_its_read_veto_where_written() {
     let pt = "pt := type ( x := pub mut i32, y := pub mut i32 ), ";
