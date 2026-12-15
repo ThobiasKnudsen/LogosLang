@@ -11593,6 +11593,95 @@ fn a_call_through_a_place_uses_the_outer_names_of_every_function_written_into_it
 }
 
 #[test]
+fn a_place_written_with_another_whole_may_hold_what_is_written_into_that_one_later() {
+    let v = "v := mut i32 3, rd := fn () -> i32 ( v ), z := fn () -> i32 ( 0 ), \
+             apply := fn (f := fn () -> i32) -> i32 ( f() ), h := mut fn () -> i32, h = z, \
+             g := mut fn () -> i32, g = z";
+    let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
+               n := bag(1), climb := fn () -> i32 ( n.n ), z := fn () -> i32 ( 0 ), \
+               h := mut fn () -> i32, h = z, g := mut fn () -> i32, g = z";
+    let copy = "copy := fn () -> i32 ( g = h, 0 ), k := fn () -> i32 ( g() )";
+    // `g = h` runs after `h` takes the function that reads the name, so `g` holds it at the last
+    // call, after the name ended.
+    for compile in ["", "copy.compile(), k.compile(), "] {
+        for (src, read) in [
+            (
+                format!(
+                    "{v}, {copy}, {compile}h = rd, print «{{copy()}}», m := move v, \
+                     print «{{k()}}»"
+                ),
+                "`rd`",
+            ),
+            (
+                format!(
+                    "{bag}, {copy}, {compile}h = climb, print «{{copy()}}», n.free(), \
+                     print «{{k()}}»"
+                ),
+                "`climb`",
+            ),
+            (
+                format!(
+                    "{bag}, {copy}, {compile}h = climb, print «{{copy()}}», m := move n, \
+                     print «{{k()}}»"
+                ),
+                "`climb`",
+            ),
+        ] {
+            let (code, _, stderr) = run_line(&src);
+            assert_eq!(code, Some(1), "{src}: {stderr}");
+            let says = format!("`h` may hold {read}, written into it at");
+            assert!(stderr.contains(&says), "{src}: {stderr}");
+            assert!(stderr.contains("is dead here"), "{src}: {stderr}");
+        }
+    }
+    for compile in ["", "apply.compile(), "] {
+        let src = format!(
+            "{v}, {compile}i := mut i32 0, while i < 2 ( g = h, h = rd, i = i + 1 ), \
+             m := move v, print «{{apply(g)}}»"
+        );
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        let says = "`h` may hold `rd`, written into it at 1:217, which reads `v`, and `v` is dead";
+        let says = if compile.is_empty() { says.to_string() } else { says.replace("217", "234") };
+        assert!(stderr.contains(&says), "{src}: {stderr}");
+    }
+    // A call before the name ends runs what each place holds then.
+    for compile in ["", "k.compile(), "] {
+        let src = format!(
+            "{v}, k := fn () -> i32 ( g() + h() ), {compile}g = h, h = rd, \
+             print «{{g()}} {{h()}} {{k()}}»"
+        );
+        assert_eq!(line(&src), "0 3 3");
+    }
+}
+
+#[test]
+fn a_function_a_parameter_received_does_not_leave_through_a_place_written_with_its_place() {
+    let z = "v := mut i32 3, rd := fn () -> i32 ( v ), z := fn () -> i32 ( 0 ), \
+             g := mut fn () -> i32, g = z";
+    let lp = "h := mut fn () -> i32, h = z, i := mut i32 0, \
+              while i < 2 ( g = h, h = f, i = i + 1 )";
+    for f in [
+        format!("c := fn (f := fn () -> i32) -> i32 ( {lp}, 0 )"),
+        format!(
+            "c := fn (f := fn () -> i32) -> (fn () -> i32) ( g := mut fn () -> i32, g = z, {lp}, g )"
+        ),
+    ] {
+        let src = format!("{z}, {f}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("a function a parameter received"), "{src}: {stderr}");
+    }
+    let apply = format!(
+        "{z}, apply := fn (f := fn () -> i32) -> i32 ( k := mut fn () -> i32, k = z, \
+         h := mut fn () -> i32, h = f, k = h, k() )"
+    );
+    for compile in ["", "apply.compile(), "] {
+        assert_eq!(line(&format!("{apply}, {compile}print «{{apply(rd)}}»")), "3");
+    }
+}
+
+#[test]
 fn the_repl_keeps_what_a_place_holds_from_line_to_line() {
     let (echoes, stderr) = repl(
         "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
