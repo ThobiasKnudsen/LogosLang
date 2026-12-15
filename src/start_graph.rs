@@ -903,7 +903,12 @@ mod tests {
     #[test]
     fn an_extern_function_runs_over_the_carried_graph() {
         let source = "digits := pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) \
-                      -> i64, seven := pub extern «logos_test_seven» fn () -> i64";
+                      -> i64, seven := pub extern «logos_test_seven» fn () -> i64, \
+                      holder := pub type ( n := pub i64, \
+                      words := static pub extern «logos_test_words» fn (a := i64) -> i64 )";
+        let through = "ap := fn (f := fn (a := i64) -> i64) -> i64 ( f(5) )";
+        let place = "c := fn () -> i64 ( h := mut fn (a := i64) -> i64, h = holder.words, h(5) )";
+        let same = "fn (a := i64, b := i64, c := i64) -> i64";
         let mut built = reading(source.into());
         let image = write(&built).expect("a start that read `extern` writes its graph");
         assert!(write(&reading(source.into())).expect("it writes again") == image);
@@ -914,6 +919,12 @@ mod tests {
             ("digits(1, 2, seven())", Ok("127")),
             ("g := fn () -> i64 ( digits(4, 5, 6) + seven() ), g.compile(), g()", Ok("463")),
             ("h := extern «logos_test_seven» fn () -> i64, h()", Err("unknown name `extern`")),
+            (&format!("{through}, ap(holder.words)"), Ok("2")),
+            (&format!("{through}, ap.compile(), ap(holder.words)"), Ok("2")),
+            (&format!("{place}, c()"), Ok("2")),
+            (&format!("{place}, c.compile(), c()"), Ok("2")),
+            (&format!("digits:type == {same}"), Ok("true")),
+            ("holder.words:type == fn (a := i64) -> i64", Ok("true")),
         ] {
             let shows = shows.map(String::from).map_err(String::from);
             assert_eq!(given(&mut built, program), shows, "{program}");
@@ -944,6 +955,41 @@ mod tests {
         for (program, shows) in programs {
             assert_eq!(shown(&mut built, &program), shows, "{program}");
             assert_eq!(shown(&mut loaded, &program), shows, "{program}");
+        }
+    }
+
+    /// A signature the start minted is carried with its parameter record, so a call through a
+    /// parameter or a place of it reads its arguments over the carried start as over the built
+    /// one, on both tiers.
+    #[test]
+    fn a_signature_the_start_minted_is_carried_with_its_parameters() {
+        let image = write_built().expect("a start writes its graph");
+        let mut loaded = load(&image).expect("this build reads the graph it wrote");
+        let mut built = build().expect("the start reads every carried file");
+        let programs = [
+            (
+                "k := fn () -> u64 ( 5 ), each := fn (f := fn () -> u64) -> u64 ( f() ), each(k)",
+                "5",
+            ),
+            (
+                "k := fn () -> void ( ), \
+                 c := fn () -> i32 ( h := mut fn () -> void, h = k, h(), 1 ), c.compile(), c()",
+                "1",
+            ),
+            (
+                "t := type ( x := pub i32, n := pub static fn () -> u64 ( 3 ) ), \
+                 c := fn () -> u64 ( h := mut fn () -> u64, h = t.n, h() ), c()",
+                "3",
+            ),
+            (
+                "a := fn (t := type) -> bool ( true ), \
+                 ap := fn (f := fn (t := type) -> bool) -> bool ( f(i32) ), ap.compile(), ap(a)",
+                "true",
+            ),
+        ];
+        for (program, shows) in programs {
+            assert_eq!(shown(&mut built, program), shows, "{program}");
+            assert_eq!(shown(&mut loaded, program), shows, "{program}");
         }
     }
 

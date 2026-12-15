@@ -308,13 +308,9 @@ impl<'a> Parser<'a> {
     ) -> Result<Vec<DyadPtr>, ParseError> {
         let f = self.types.through(callee);
         if !self.takes_this(f) {
-            // A call through a place has no value to hand on; what was written into the place
-            // or handed to it uses none ([`Parser::refuse_needs_value`]).
-            if crate::identities::fn_mod::place_takes_value(self.types, callee) {
-                let mut with = vec![crate::identities::no_value(self.rt.store, self.types)];
-                with.extend(args);
-                return Ok(with);
-            }
+            // A call through a place has no value to hand on: the call hands the held function
+            // the no-value word where it takes one, and what was written into the place or
+            // handed to it uses none ([`Parser::refuse_needs_value`]).
             return Ok(args);
         }
         if is_teardown(f) {

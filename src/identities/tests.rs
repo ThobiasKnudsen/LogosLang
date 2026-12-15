@@ -8111,6 +8111,50 @@ fn an_extern_function_runs_alike_at_the_top_and_on_both_tiers() {
     assert_eq!(compiled[0], Ok(321), "its body is machine code already");
 }
 
+/// A function with a Rust body written in a type or a `{ … }` has the signature written for it, and
+/// is handed its value's word before the written arguments through every door (›`fn` is not a
+/// primitive: `fn (…) -> T` is a function's type, and its body the value‹ [[R199]]).
+#[test]
+fn an_extern_member_is_handed_its_value_s_word_through_every_door() {
+    let defs = "digits := pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) -> i64,\n\
+                words := pub extern «logos_test_words» fn (a := i64) -> i64,\n\
+                holder := pub type (\n    \
+                n := pub i64,\n    \
+                f := static pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) -> i64,\n    \
+                words := static pub extern «logos_test_words» fn (a := i64) -> i64\n\
+                ),\n\
+                kept := pub { words := pub extern «logos_test_words» fn (a := i64) -> i64 },\n\
+                through := pub fn (f := fn (a := i64, b := i64, c := i64) -> i64) -> i64 ( f(7, 8, 9) ),\n\
+                count := pub fn (f := fn (a := i64) -> i64) -> i64 ( f(5) )";
+    let place = "h := mut fn (a := i64, b := i64, c := i64) -> i64, h =";
+    let counted = "h := mut fn (a := i64) -> i64, h =";
+    let same = "fn (a := i64, b := i64, c := i64) -> i64";
+    let through = "through(holder.f) + through(digits)";
+    let count = "count(holder.words) * 100 + count(kept.words) * 10 + count(words)";
+    for (body, value) in [
+        (format!("{place} holder.f, h(7, 8, 9)"), 789),
+        (format!("{place} holder.f, h = digits, h(7, 8, 9)"), 789),
+        (through.into(), 2 * 789),
+        ("v := holder(1), v.words(5) * 10 + holder.words(5)".into(), 22),
+        ("kept.words(5) * 10 + words(5)".into(), 21),
+        (format!("{counted} holder.words, a := h(5), h = words, a * 10 + h(5)"), 21),
+        (format!("{counted} kept.words, h(5)"), 2),
+        (count.into(), 221),
+        (format!("s := holder.f:type == {same}, if s ( i64 1 ) else ( i64 0 )"), 1),
+        ("if holder.f:type == digits:type ( i64 1 ) else ( i64 0 )".into(), 1),
+        ("if kept.words:type == words:type ( i64 1 ) else ( i64 0 )".into(), 1),
+        ("if holder.f:type == words:type ( i64 1 ) else ( i64 0 )".into(), 0),
+    ] {
+        assert_eq!(over_start_file(defs, &body), vec![Ok(value); 3], "{body}");
+    }
+    for (body, value) in [
+        (format!("through.compile(), {through}"), 2 * 789),
+        (format!("count.compile(), {count}"), 221),
+    ] {
+        assert_eq!(over_start_file(defs, &body)[0], Ok(value), "{body}");
+    }
+}
+
 /// An error and a panic of the Rust function reach its caller as errors, whichever tier calls
 /// (›Logos calls native code as black-box C-ABI calls; it does not host other languages‹
 /// [[R138]]).

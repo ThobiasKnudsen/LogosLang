@@ -803,7 +803,8 @@ fn lower_hold(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
 }
 
 /// Ends the values `call`'s hold arguments passed, last first: each one's word in `values`, or
-/// its bytes there for a record, run through the `free` slot of its type.
+/// its bytes there for a record, run through the `free` slot of its type. The first `hidden`
+/// parameters of `f` took no argument of `call`.
 ///
 /// # Safety
 /// `call` must be a call of the `fn` `f` and `values` the argument block it ran with, its
@@ -811,6 +812,7 @@ fn lower_hold(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
 pub(crate) unsafe fn end_held_args(
     rt: &mut Runtime,
     f: DyadPtr,
+    hidden: usize,
     call: DyadPtr,
     values: &mut [i64],
     filled: usize,
@@ -820,7 +822,7 @@ pub(crate) unsafe fn end_held_args(
     if !args[..filled].iter().any(|&a| dyad::ty(a) == hold) {
         return Ok(());
     }
-    let slots: Vec<_> = super::by_copy::slots(rt.types(), f).collect();
+    let slots: Vec<_> = super::by_copy::slots(rt.types(), f).skip(hidden).collect();
     for (&arg, slot) in args.iter().zip(slots).take(filled).rev() {
         if dyad::ty(arg) != hold {
             continue;

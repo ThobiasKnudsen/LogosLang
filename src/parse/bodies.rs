@@ -51,8 +51,11 @@ struct FnHead<'a> {
     member: bool,
     /// The slot whose line the function stands on.
     slot: Option<SlotKind>,
+    /// The record of every parameter, the value first where the function takes one.
     input: DyadPtr,
-    /// The parameters' bindings, in order.
+    /// The record of the parameters as written ([`Parser::parse_record_taking`]).
+    written: DyadPtr,
+    /// The bindings of `input`'s fields, in order.
     params: Vec<DyadPtr>,
     output: DyadPtr,
     /// Whether `ret` is a `run` line's `output_type`.
@@ -486,7 +489,8 @@ pub const FN_FRAME: usize = 4;
 pub const FN_OUTER: usize = 5;
 
 /// A `u64` leaf of [`RECEIVER_READS`] and [`RECEIVER_WRITES`] bits: whether a
-/// `static` function's body reads or writes a field of its value; null for neither.
+/// `static` function's body reads or writes a field of its value; null for a function whose
+/// first parameter is no such value ([`takes_value`]).
 pub const FN_RECEIVER: usize = 6;
 
 /// A `u64` leaf of [`EFFECT_RUNS`] and [`EFFECT_UNSEEN`] bits; null for neither. The seed's own
@@ -735,6 +739,16 @@ pub(crate) unsafe fn fn_receiver(f: DyadPtr) -> u64 {
     } else {
         std::ptr::read_unaligned(dyad::value(leaf) as *const u64)
     }
+}
+
+/// Whether the built function `f` takes the value it works on as a first parameter the
+/// signature leaves out, which a call through a place hands the no-value word: its
+/// [`FN_RECEIVER`] leaf is set, as [`Parser::note_takes_value`] sets it.
+///
+/// # Safety
+/// `f` must be a function node from the store.
+pub(crate) unsafe fn takes_value(f: DyadPtr) -> bool {
+    !(*(dyad::value(f) as *const DyadPtr).add(FN_RECEIVER)).is_null()
 }
 
 /// The [`FN_EFFECT`] bits, with [`EFFECT_RUNS`] where a `static` function writes its value;
@@ -992,7 +1006,8 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        self.fn_over_body(types.fn_type, input, &places, output, None, spec, std::ptr::null_mut())
+        let records = (input, input);
+        self.fn_over_body(types.fn_type, records, &places, output, None, spec, std::ptr::null_mut())
     }
 
     /// Which of `ty`'s fields is its `type` field `output_type`, where each node's parse writes the
@@ -1089,7 +1104,7 @@ impl<'a> Parser<'a> {
         fn_type: DyadPtr,
         binding: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
-        let FnHead { kept, member, slot, input, params, output, output_type, result } =
+        let FnHead { kept, member, slot, input, written, params, output, output_type, result } =
             self.parse_fn_head(binding)?;
         // With no body, `fn (…) -> T` is the signature type, as `i32` is a type: a parameter's or
         // an empty place's (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
@@ -1106,7 +1121,7 @@ impl<'a> Parser<'a> {
             return unsafe {
                 self.fn_over_body(
                     fn_type,
-                    input,
+                    (input, written),
                     &params,
                     output,
                     Some(result),
@@ -1117,7 +1132,9 @@ impl<'a> Parser<'a> {
         }
         if slot == Some(SlotKind::Run) {
             // SAFETY: as above.
-            return unsafe { self.run_member(fn_type, input, output, output_type, binding) };
+            return unsafe {
+                self.run_member(fn_type, (input, written), output, output_type, binding)
+            };
         }
         // The value is the first parameter, the unnamed receiver.
         let this = params[0];
@@ -1131,7 +1148,8 @@ impl<'a> Parser<'a> {
         let spec = self.slot_opens(fn_type, slot, &params);
         // SAFETY: as above; `spec` is null or a `fn` node of `FN_SLOTS` words.
         let f = unsafe {
-            self.fn_over_body(fn_type, input, &params, output, Some(result), spec, binding)
+            let records = (input, written);
+            self.fn_over_body(fn_type, records, &params, output, Some(result), spec, binding)
         };
         self.slot_closes(slot, &f);
         let def = self.cx.definitions.last_mut().expect("still open");
@@ -1148,11 +1166,9 @@ impl<'a> Parser<'a> {
                 kept.readers.push((binding, def.block.1));
             }
         }
-        if let (Ok(&f), true) = (f.as_ref(), receiver != 0) {
-            let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
-            let leaf = self.rt.store.alloc_blob(u64_ty, &receiver.to_ne_bytes());
+        if let Ok(&f) = f.as_ref() {
             // SAFETY: `f` is the node `fn_over_body` just built over its `FN_SLOTS` words.
-            unsafe { *(dyad::value(f) as *mut DyadPtr).add(FN_RECEIVER) = leaf };
+            unsafe { self.note_takes_value(f, receiver) };
         }
         f
     }
@@ -1169,7 +1185,8 @@ impl<'a> Parser<'a> {
                 && self.cx.member_fn_depth == Some(self.cx.frames.len())
                 && self.cx.definitions.last().is_some_and(|d| d.this_param.is_null());
         let slot = if member { self.slot_read(binding) } else { None };
-        let (input, params) = self.parse_record_taking(member.then_some(self.types.dyad_))?;
+        let (input, written, params) =
+            self.parse_record_taking(member.then_some(self.types.dyad_))?;
         self.expect_arrow()?;
         self.skip_whitespace();
         let start = self.cx.pos;
@@ -1195,7 +1212,7 @@ impl<'a> Parser<'a> {
         };
         let source = self.cx.source;
         let result = source[start..self.cx.pos].trim_end();
-        Ok(FnHead { kept, member, slot, input, params, output, output_type, result })
+        Ok(FnHead { kept, member, slot, input, written, params, output, output_type, result })
     }
 
     /// `fn ( params ) -> ret` after `extern «name»`: the function whose body is `exported`, its
@@ -1210,7 +1227,7 @@ impl<'a> Parser<'a> {
             return Err(ParseError::ExternTakesSignature);
         }
         // A slot's line is checked where the type closes, which takes no `extern` function there.
-        let FnHead { input, output, .. } = self.parse_fn_head(binding)?;
+        let FnHead { input, written, output, .. } = self.parse_fn_head(binding)?;
         if self.at_open() {
             return Err(ParseError::ExternBody);
         }
@@ -1220,8 +1237,13 @@ impl<'a> Parser<'a> {
         words[FN_BCODE] = crate::identities::extern_mod::code(self.rt.store, types, exported);
         words[FN_EFFECT] = self.effect_leaf(exported.effect);
         let node = self.rt.store.alloc_words(types.fn_type, &words);
-        // SAFETY: `input` was just built by `parse_fn_head` and `output` is a type node.
-        unsafe { self.type_by_signature(node, input, output)? };
+        // SAFETY: `input` and `written` were just built by `parse_fn_head`, `output` is a type
+        // node, and `node` holds `FN_SLOTS` words.
+        unsafe {
+            self.type_by_signature(node, written, output)?;
+            // The Rust function reads no value (`exported!`).
+            self.note_takes_value(node, 0);
+        }
         Ok(node)
     }
 
@@ -1232,6 +1254,21 @@ impl<'a> Parser<'a> {
         }
         let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
         self.rt.store.alloc_blob(u64_ty, &effect.to_ne_bytes())
+    }
+
+    /// The function `f` takes the value it works on, its body using it as `bits` say, where its
+    /// first parameter is that value: its [`FN_RECEIVER`] leaf, the one fact [`takes_value`]
+    /// reads at a call.
+    ///
+    /// # Safety
+    /// `f` must be a function node of `FN_SLOTS` words from the store, its input a record.
+    pub(super) unsafe fn note_takes_value(&mut self, f: DyadPtr, bits: u64) {
+        if !crate::identities::is_receiver(f, 0) {
+            return;
+        }
+        let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
+        let leaf = self.rt.store.alloc_blob(u64_ty, &bits.to_ne_bytes());
+        *(dyad::value(f) as *mut DyadPtr).add(FN_RECEIVER) = leaf;
     }
 
     /// The `{ … }` a `fn` declared as `binding` is written in, as the definition its body is read
@@ -1265,17 +1302,19 @@ impl<'a> Parser<'a> {
     /// body parsed deferred with the parameter scope reopened. The node is `spec`, a run
     /// body's node minted for its set, or fresh; its signature is on it, and `binding`
     /// points at it, before the body parses, so a recursive self-call resolves its types.
+    /// The parameters are `input`, the signature's those of `written`, which leaves out a first
+    /// one that is the value the function works on ([`Parser::parse_record_taking`]).
     /// `result` is the source after `->`, `None` for a type's `run` body, which writes none.
     ///
     /// # Safety
-    /// `input` must be a record node and `params` its fields' bindings in order; `spec`
-    /// null or a `fn` node minted with `FN_SLOTS` words, null but for [`FN_TEARDOWN`];
-    /// `binding` null or a binding dyad from the store.
+    /// `input` and `written` must be record nodes and `params` the bindings of `input`'s fields
+    /// in order; `spec` null or a `fn` node minted with `FN_SLOTS` words, null but for
+    /// [`FN_TEARDOWN`]; `binding` null or a binding dyad from the store.
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn fn_over_body(
         &mut self,
         fn_type: DyadPtr,
-        input: DyadPtr,
+        (input, written): (DyadPtr, DyadPtr),
         params: &[DyadPtr],
         output: DyadPtr,
         result: Option<&str>,
@@ -1296,9 +1335,9 @@ impl<'a> Parser<'a> {
             }
             spec
         };
-        // SAFETY: `input` is a record node and `output` a type node (the caller's contract), and
+        // SAFETY: `written` is a record node and `output` a type node (the caller's contract), and
         // `node` holds `FN_SLOTS` words, as every signature's value does.
-        unsafe { self.type_by_signature(node, input, output) }?;
+        unsafe { self.type_by_signature(node, written, output) }?;
         if !binding.is_null() {
             // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
             unsafe { self.cx.scopes.publish(binding, node) };
@@ -1408,7 +1447,7 @@ impl<'a> Parser<'a> {
             // type node.
             unsafe {
                 *(dyad::value(node) as *mut DyadPtr).add(FN_OUTPUT) = owned;
-                self.type_by_signature(node, input, owned)?;
+                self.type_by_signature(node, written, owned)?;
             }
             owned
         } else {

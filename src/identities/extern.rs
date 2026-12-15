@@ -56,6 +56,8 @@ const EXPORTED: &[Exported] = &[
     #[cfg(test)]
     exported!("logos_test_seven", tested::seven, 0),
     #[cfg(test)]
+    exported!("logos_test_words", tested::words, 0),
+    #[cfg(test)]
     exported!("logos_test_half", tested::half, 0),
     #[cfg(test)]
     exported!("logos_test_fill", tested::fill, crate::parse::EFFECT_RUNS),
@@ -99,6 +101,11 @@ mod tested {
     /// `() -> i64`.
     pub(super) unsafe fn seven(_: &mut Runtime, _: &[i64]) -> Result<i64, RunError> {
         Ok(7)
+    }
+
+    /// `(…) -> i64`, how many words the call hands it.
+    pub(super) unsafe fn words(_: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+        Ok(args.len() as i64)
     }
 
     /// `(x := f64) -> f64`.
