@@ -1739,8 +1739,8 @@ impl<'a> Parser<'a> {
             self.cx.built_contents = contents.clone();
         }
         let node = self.close_type(&def, &fields, &bindings, field_scope, extent)?;
-        // `type_mint` itself is built before it keeps anything.
-        if !keys || !self.types.type_mint.get().is_read() {
+        // A body that is never shared, as type_mint.logos's own, asks nothing of `type_mint`.
+        if !keys {
             return Ok(node);
         }
         // The seed's key starts at its own constructor, not at `type`, which identities/type.logos
@@ -1752,7 +1752,7 @@ impl<'a> Parser<'a> {
             let types = self.types;
             let (place, kept) =
                 type_mint::find(self.rt.store, types, types.conv_seed_parse, &contents)
-                    .map_err(ParseError::Run)?;
+                    .map_err(|e| self.fail_at(opened_at - 1, ParseError::Run(e)))?;
             let mint = match kept {
                 Some(mint) => mint,
                 None => {
