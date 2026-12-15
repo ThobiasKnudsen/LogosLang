@@ -2378,11 +2378,11 @@ unsafe fn build_pass(
         let faults_at = std::mem::offset_of!(crate::run::Context, faults) as i32;
         let faults_seen = builder.ins().load(types::I64, MemFlagsData::new(), run_ctx, faults_at);
 
-        // The activation record, 8-byte aligned; a frameless function gets none.
-        let frame_size = if self_fn.is_null() { 0 } else { fn_frame_size(self_fn) };
-        let frame_slot = (frame_size > 0).then(|| {
+        // The activation record, 8-byte aligned; one of no bytes still gives a local of a type
+        // without fields its address.
+        let frame_slot = (!self_fn.is_null()).then(|| {
             // Whole i64 words, so the zeroing below covers it.
-            let size = (frame_size as u32).next_multiple_of(8);
+            let size = (fn_frame_size(self_fn) as u32).next_multiple_of(8);
             let slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 size,
