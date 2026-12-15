@@ -6,6 +6,7 @@
 //! the graph; parse and run behaviour ride the graph as callable leaves, and only
 //! the Cranelift lowering is still a native table.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::binding::Binding;
@@ -223,11 +224,11 @@ pub struct Core {
     pub unknown_name: DyadPtr,
     pub tape: tape::TapeIds,
     pub hashmap: hashmap::HashmapIds,
-    pub type_mint: type_mint::Members,
+    pub type_mint: Cell<type_mint::Members>,
     /// The section each file the seed carries was read into, whose names live for the run.
     pub carried: carried::Sections,
     /// The operations written in Logos, each with the native version whose name it took.
-    pub written: written::Written,
+    pub written: Cell<written::Written>,
     pub(crate) instructions: instruction::Instructions,
     pub held_type: held_type::HeldTypeIds,
     pub this: this::ThisIds,
@@ -236,7 +237,7 @@ pub struct Core {
     pub print: print::PrintIds,
     pub inline: inline::InlineIds,
     pub macro_: DyadPtr,
-    pub error: error::ErrorIds,
+    pub error: Cell<error::ErrorIds>,
     pub abort: abort::AbortIds,
     pub union: union::UnionIds,
     pub slots: slots::SlotIds,
@@ -591,7 +592,7 @@ impl Core {
         drop(extents);
         drop(choosers);
         drop(placings);
-        let mut core = Core {
+        let core = Core {
             type_,
             logos,
             scope: scope_,
@@ -672,9 +673,9 @@ impl Core {
             unknown_name,
             tape,
             hashmap,
-            type_mint: type_mint::Members::unread(),
+            type_mint: Cell::new(type_mint::Members::unread()),
             carried: carried::unread(),
-            written: written::unread(),
+            written: Cell::new(written::unread()),
             instructions,
             held_type,
             this,
@@ -683,7 +684,7 @@ impl Core {
             print,
             inline,
             macro_,
-            error,
+            error: Cell::new(error),
             abort,
             union,
             slots,
@@ -726,21 +727,17 @@ impl Core {
             ops: op_leaves,
             lower,
         };
-        core.error = error::native(store, &core);
-        core.type_mint = type_mint::load(store, trie, &mut core);
-        type_mint::keep_early(store, &core);
-        core.error = error::load(store, trie, &mut core);
-        carried::read(store, trie, &mut core, &carried::VEC);
-        membership::load(store, trie, &mut core);
-        core.written = written::load(store, trie, &mut core);
-        carried::read(store, trie, &mut core, &carried::TYPE);
+        core.error.set(error::native(store, &core));
+        carried::read_all(store, trie, &core);
         core
     }
 
     /// The native version whose name the operation `written`, written in Logos, took; `None` for
-    /// any other identity.
+    /// any other identity, null among them.
     pub(crate) fn native_of(&self, written: DyadPtr) -> Option<DyadPtr> {
-        self.written.iter().find(|r| r.written == written).map(|r| r.native)
+        let replaced = self.written.get();
+        let found = replaced.iter().find(|r| !written.is_null() && r.written == written);
+        found.map(|r| r.native)
     }
 
     /// Each opener with the closer that ends its bracket: `( )`, `[ ]` and `{ }`, one mechanism

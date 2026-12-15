@@ -75,16 +75,13 @@ const FILE: &carried::File = &carried::ERROR;
 const OUT_OF_MEMORY: &str = "error.out_of_memory";
 const NO_WHOLE_NUMBER: &str = "error.no_whole_number";
 
-/// Reads identities/error.logos, after the array it is built from: the error value's type, its
-/// element's, the function that makes the value of one raise, and the categories the seed raises,
-/// of an `alloc` that gets no memory and of a float with no whole number, which the root is given.
+/// Finds in `section`, identities/error.logos's: the error value's type, its element's, the
+/// function that makes the value of one raise, and the categories the seed raises, of an `alloc`
+/// that gets no memory and of a float with no whole number, which the root is given.
 ///
 /// # Panics
-/// Where a file the seed was built with does not parse or run: a defect of the seed.
-pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> ErrorIds {
-    carried::read(store, trie, core, &carried::ARRAY);
-    let section = carried::read(store, trie, core, FILE);
-    let core = &*core;
+/// Where the file the seed was built with lacks one of them: a defect of the seed.
+pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
     let ty = |name| {
         let named = carried::name_in(trie, section, FILE, name);
         // SAFETY: a binding of the section is a binding dyad from the store.
@@ -105,7 +102,7 @@ pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> 
         out_of_memory: carried::name_in(trie, section, FILE, OUT_OF_MEMORY).binding,
         no_whole_number: carried::name_in(trie, section, FILE, NO_WHOLE_NUMBER).binding,
         passed: function("passed"),
-        ..core.error
+        ..core.error.get()
     };
     // The seed hands every program the categories it raises, which their file cannot write `pub`:
     // stand-in for #463.
@@ -114,7 +111,7 @@ pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> 
         (NO_WHOLE_NUMBER.to_string(), ids.no_whole_number),
     ];
     carried::publish(store, trie, core, FILE, &published);
-    ids
+    core.error.set(ids);
 }
 
 /// At the rank `lex` and `print` have: a word that reads its own right side at discovery.
@@ -234,13 +231,14 @@ pub(super) fn native(store: &mut Store, core: &Core) -> ErrorIds {
     // SAFETY: `block` is the type node just made.
     let value = unsafe { super::pointer::make_pointer_type(store, core, block) }
         .expect("a type minted before `type_mint` stands is noted, and noting cannot fail");
-    ErrorIds { value, native: value, ..core.error }
+    ErrorIds { value, native: value, ..core.error.get() }
 }
 
 /// Whether `t` is the error value's type: error.logos's `hops`, or the native type that stands
 /// for it in the `T!`s made before error.logos is read.
 pub(crate) fn is_value(types: &Core, t: DyadPtr) -> bool {
-    t == types.error.value || t == types.error.native
+    let ids = types.error.get();
+    t == ids.value || t == ids.native
 }
 
 /// A raise of `category`, the binding record its declaration made.
@@ -251,7 +249,8 @@ pub(crate) fn build(
     category: DyadPtr,
 ) -> DyadPtr {
     let parts = super::array::build(store, types.array_, parts);
-    store.alloc_words(types.error.error, &[parts, types.error.leaf, types.void_, category])
+    let ids = types.error.get();
+    store.alloc_words(ids.error, &[parts, ids.leaf, types.void_, category])
 }
 
 /// A raise of `category` read as the error value it makes where it runs: an array of one hop,
@@ -264,8 +263,8 @@ pub(crate) fn build_raised(
     category: DyadPtr,
 ) -> DyadPtr {
     let parts = super::array::build(store, types.array_, parts);
-    let words = [parts, types.error.raised_leaf, types.error.value, category];
-    store.alloc_words(types.error.raised, &words)
+    let ids = types.error.get();
+    store.alloc_words(ids.raised, &[parts, ids.raised_leaf, ids.value, category])
 }
 
 /// The error value the raised node `node` makes with `message`: error.logos's `one_hop` of the
@@ -291,7 +290,7 @@ unsafe fn hop(
     // SAFETY: the runtime borrows the core, so the store's growth leaves it where it is.
     let types = &*types;
     let text = super::string::build_text(rt.store(), types.string_, message);
-    rt.apply_values(types.error.one_hop, &[category as i64, text as i64, at as i64])
+    rt.apply_values(types.error.get().one_hop, &[category as i64, text as i64, at as i64])
 }
 
 fn run_raised(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
@@ -340,7 +339,8 @@ pub(crate) unsafe fn handed_on(rt: &mut Runtime, value: DyadPtr) -> Result<RunEr
 
 /// A `try` at the top level handing `source`, the error value it was handed, to the command line.
 pub(crate) fn build_handed(store: &mut Store, types: &Core, source: DyadPtr) -> DyadPtr {
-    store.alloc_words(types.error.handed, &[source, types.error.handed_leaf, types.void_])
+    let ids = types.error.get();
+    store.alloc_words(ids.handed, &[source, ids.handed_leaf, types.void_])
 }
 
 fn run_handed(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
@@ -365,12 +365,12 @@ pub(crate) unsafe fn build_refusable(
     alloc: DyadPtr,
     [fallible, value, err]: [DyadPtr; 3],
 ) -> DyadPtr {
+    let ids = types.error.get();
     let given = union::build_fill(store, types, alloc, fallible, value);
-    let made =
-        store.alloc_words(types.error.refused, &[types.error.refused_leaf, hole::type_in(err)]);
+    let made = store.alloc_words(ids.refused, &[ids.refused_leaf, hole::type_in(err)]);
     let refused = union::build_fill(store, types, made, fallible, err);
-    let words = [given, refused, types.error.refusable_leaf, fallible];
-    store.alloc_words(types.error.refusable, &words)
+    let words = [given, refused, ids.refusable_leaf, fallible];
+    store.alloc_words(ids.refusable, &words)
 }
 
 fn run_refusable(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
@@ -391,7 +391,7 @@ fn run_refusable(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// is read where it runs, since the `alloc`s of the files read before error.logos are built before
 /// it is declared; an `alloc` that gets no memory then stops the run.
 fn run_refused(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    let category = rt.types().error.out_of_memory;
+    let category = rt.types().error.get().out_of_memory;
     if category.is_null() {
         return Err(RunError::OutOfMemory);
     }
@@ -403,7 +403,7 @@ fn run_refused(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// of a float converted into an integer type that has no whole number. Before error.logos is
 /// read the conversion stops the run.
 pub(crate) fn no_whole_number(rt: &mut Runtime, at: DyadPtr) -> Result<i64, RunError> {
-    let category = rt.types().error.no_whole_number;
+    let category = rt.types().error.get().no_whole_number;
     if category.is_null() {
         return Err(RunError::NoWholeNumber);
     }
@@ -424,7 +424,8 @@ unsafe fn first_hop(
     let types: *const Core = rt.types();
     // SAFETY: the runtime borrows the core, so the store's growth leaves it where it is.
     let types = &*types;
-    let (hops, hop) = (types.error.value, types.error.hop);
+    let ids = types.error.get();
+    let (hops, hop) = (ids.value, ids.hop);
     let field = |ty: DyadPtr, name: &str| {
         let bindings = super::array::items(meta::record_field_bindings_of(ty));
         let k = bindings.iter().position(|&b| Binding::spelling(b) == name);
@@ -454,8 +455,8 @@ pub(crate) fn build_passing(
     source: DyadPtr,
     location: DyadPtr,
 ) -> DyadPtr {
-    let words = [source, types.error.passing_leaf, types.error.value, location];
-    store.alloc_words(types.error.passing, &words)
+    let ids = types.error.get();
+    store.alloc_words(ids.passing, &[source, ids.passing_leaf, ids.value, location])
 }
 
 /// error.logos's `passed` of `below`, the error value a passing node `node` was handed, with the
@@ -464,7 +465,7 @@ pub(crate) fn build_passing(
 /// # Safety
 /// `node` must be a node [`build_passing`] built, `below` a value of the error value's type.
 unsafe fn passed_on(rt: &mut Runtime, node: DyadPtr, below: i64) -> Result<i64, RunError> {
-    let passed = rt.types().error.passed;
+    let passed = rt.types().error.get().passed;
     let location = *(dyad::value(node) as *const DyadPtr).add(LOCATION);
     rt.apply_values(passed, &[below, location as i64])
 }
@@ -507,14 +508,15 @@ unsafe extern "C" fn compiled_passing(
 /// `binding` must be null or a binding dyad from the store.
 pub(crate) unsafe fn is_category(types: &Core, binding: DyadPtr) -> bool {
     !binding.is_null()
-        && Binding::read(binding).dyad == types.error.error
+        && Binding::read(binding).dyad == types.error.get().error
         && Binding::spelling(binding).starts_with("error.")
 }
 
 /// Whether a node of type `ty` ends the run where it runs: a raise, an `abort`, or an error a
 /// `try` hands to the command line.
 pub(crate) fn ends_run(types: &Core, ty: DyadPtr) -> bool {
-    ty == types.error.error || ty == types.abort.abort || ty == types.error.handed
+    let ids = types.error.get();
+    ty == ids.error || ty == types.abort.abort || ty == ids.handed
 }
 
 /// # Safety
@@ -560,7 +562,8 @@ mod tests {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
         let core = Core::build(&mut store, &mut trie);
-        let (native, hops) = (core.error.native, core.error.value);
+        let ids = core.error.get();
+        let (native, hops) = (ids.native, ids.value);
         assert_ne!(native, hops, "error.logos's `hops` replaces the native type");
         // SAFETY: both are type nodes `Core::build` made, `native` a pointer type.
         unsafe {
@@ -584,8 +587,9 @@ mod tests {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
         let core = Core::build(&mut store, &mut trie);
-        assert!(is_value(&core, core.error.value));
-        assert!(is_value(&core, core.error.native));
-        assert!(!is_value(&core, core.error.hop));
+        let ids = core.error.get();
+        assert!(is_value(&core, ids.value));
+        assert!(is_value(&core, ids.native));
+        assert!(!is_value(&core, ids.hop));
     }
 }

@@ -965,9 +965,9 @@ mod tests {
 
     #[test]
     fn a_word_its_holder_types_as_an_address_of_no_part_of_the_start_is_refused() {
-        let mut start = build();
+        let start = build();
         let last = start.2.carried.len() - 1;
-        start.2.carried[last] = crate::stack::here() as DyadPtr;
+        start.2.carried[last].set(crate::stack::here() as DyadPtr);
         let refused = write(&start).expect_err("an address of the stack is refused");
         assert!(refused.contains("an address in no part of the start"), "{refused}");
     }

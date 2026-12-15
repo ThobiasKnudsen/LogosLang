@@ -3,6 +3,8 @@
 # cell a node of its `check`, whose `run` asks the type it holds. `==` reads a gated type as the
 # type it gates, so `mut i32` is a number type too.
 
+import file «./type_mint.logos»,
+
 number := pub type (
     check := static type (
         t := pub type,

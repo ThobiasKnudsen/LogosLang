@@ -8,7 +8,7 @@
 //! bodies, quotes, waiting.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::binding::Binding;
 use crate::dyad::DyadPtr;
@@ -71,10 +71,10 @@ pub struct Parser<'a> {
     /// import's runtime so `f.compile()` at an imported top level works as at
     /// the driver's own.
     lower: Option<&'a crate::compile::LowerTable>,
-    /// Whether the text is a file the start reads, the one place a name Rust made is written
+    /// The start, where the text is a file it reads: the one place a name Rust made is written
     /// (›Sections, the arche, and effect identities: kernel access is a position, not a mode‹
-    /// [[R88]]).
-    reads_start: bool,
+    /// [[R88]]), and a `file «…»` reaches only the files it reads.
+    start: Option<&'a crate::identities::carried::Start<'a>>,
     /// What each group a line built runs as before a point after it, for `taken` or not, kept so
     /// a later point does not walk its members again (›Reading a program takes time in step with
     /// its size; no walk runs once per path‹ [[R170]]).
@@ -439,21 +439,27 @@ impl<'a> Parser<'a> {
             types,
             imports: Imports::default(),
             lower: None,
-            reads_start: false,
+            start: None,
             group_standing: std::cell::RefCell::default(),
             ended_held: HashSet::new(),
             handed_bodies: HashMap::new(),
         }
     }
 
-    /// A parse of a file the start reads.
-    pub(crate) fn reading_start(mut self) -> Self {
-        self.reads_start = true;
+    /// A parse of the file at `path`, a path of the repository, that `start` reads: what it reaches
+    /// is found from the file's folder.
+    pub(crate) fn reading_start(
+        mut self,
+        start: &'a crate::identities::carried::Start<'a>,
+        path: &str,
+    ) -> Self {
+        self.start = Some(start);
+        self.cx.dir = Path::new(path).parent().map(Into::into).unwrap_or_default();
         self
     }
 
     pub(crate) fn reads_start(&self) -> bool {
-        self.reads_start
+        self.start.is_some()
     }
 
     /// Drive a sub-parse under `cx`; the guard puts the interrupted context back when it drops.

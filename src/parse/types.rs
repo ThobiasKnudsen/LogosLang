@@ -845,7 +845,7 @@ impl<'a> Parser<'a> {
         let own = [
             (crate::identities::union::TAG_LINE, u8_),
             ("value", value),
-            ("err", self.types.error.value),
+            ("err", self.types.error.get().value),
         ];
         // Its lines meet only one another, so a kept mint needs them declared no more.
         // SAFETY: each line's type is a type node.
@@ -1740,7 +1740,7 @@ impl<'a> Parser<'a> {
         }
         let node = self.close_type(&def, &fields, &bindings, field_scope, extent)?;
         // `type_mint` itself is built before it keeps anything.
-        if !keys || !self.types.type_mint.is_read() {
+        if !keys || !self.types.type_mint.get().is_read() {
             return Ok(node);
         }
         // The seed's key starts at its own constructor, not at `type`, which identities/type.logos

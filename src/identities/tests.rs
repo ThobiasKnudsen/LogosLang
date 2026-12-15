@@ -622,7 +622,7 @@ fn type_written_by(more: &str) -> carried::File {
          size_bytes := pub u64,\n    origin := pub type,\n    align_bytes := pub u64,\n{more}\n    \
          free := static fn () -> void ( static_fields.free(), dynamic_fields.free() )\n)"
     );
-    carried::File { path: "start.logos", source: source.leak() }
+    carried::File::plain("start.logos", source.leak())
 }
 
 /// A file the start reads writes the node Rust made for `type` in place: the `type` it holds builds
@@ -633,13 +633,13 @@ fn type_written_by(more: &str) -> carried::File {
 /// effect identities: kernel access is a position, not a mode‹ [[R88]]).
 #[test]
 fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
-    let (mut store, mut trie, mut core) = new_core();
+    let (mut store, mut trie, core) = new_core();
     // SAFETY: `core.type_` carries its record.
     let (parse, assoc) = unsafe { (meta::constructor_of(core.type_), meta::assoc_of(core.type_)) };
     let file = type_written_by(
         "    width := static fn () -> u64 ( 8 ),\n    parse_rank := static pub 82.5,",
     );
-    carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
+    carried::read_after_start(&mut store, &mut trie, &core, &[file]).unwrap();
     // SAFETY: as above.
     unsafe {
         assert_eq!(meta::parse_rank_of(core.type_), 82.5, "a slot the body declares is written");
@@ -669,12 +669,12 @@ fn a_start_file_writes_type_in_place_and_every_type_sees_its_lists() {
 /// dependency cycle among core identities is broken with native versions first‹ [[R16]]).
 #[test]
 fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
-    let (mut store, mut trie, mut core) = new_core();
+    let (mut store, mut trie, core) = new_core();
     let file = type_written_by(
         "    parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1], \
          tape.is_constructed[0] = true, tape.remove(1) ),",
     );
-    carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
+    carried::read_after_start(&mut store, &mut trie, &core, &[file]).unwrap();
     // SAFETY: `core.type_` carries its record.
     let parse = unsafe { meta::constructor_of(core.type_) };
     // SAFETY: the slot holds a node from the store.
@@ -696,7 +696,7 @@ fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
 /// are one identity, `type`‹ [[R209]]).
 #[test]
 fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
-    let (mut store, mut trie, mut core) = new_core();
+    let (mut store, mut trie, core) = new_core();
     let file = type_written_by(
         "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
          parse := static pub fn (tape := parsing_tape) -> void! (\n        \
@@ -704,7 +704,7 @@ fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
          n := mut u64 tape[1].dyads.size,\n            tape[0].size_bytes = n * 4\n        ),\n        \
          tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
     );
-    carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
+    carried::read_after_start(&mut store, &mut trie, &core, &[file]).unwrap();
     let mut run = |src: &str| {
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
@@ -734,7 +734,7 @@ fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
 #[test]
 fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
     let message = on_work_stack(|| {
-        let (mut store, mut trie, mut core) = new_core();
+        let (mut store, mut trie, core) = new_core();
         let file = type_written_by(
             "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
@@ -743,7 +743,7 @@ fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
              ) else if tape[1]:type == type (\n            tape[0] = dyad type tape[1]\n        ),\n        \
              tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
         );
-        carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
+        carried::read_after_start(&mut store, &mut trie, &core, &[file]).unwrap();
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let src = "pt := type ( a := pub i32, b := pub u8 ), pt.size_bytes";
@@ -763,7 +763,7 @@ fn a_held_line_of_a_start_file_s_type_parse_does_not_wake_that_parse() {
 fn a_held_line_of_a_start_file_s_type_parse_reads_type_as_it_stood_there() {
     let gives = |arm: &'static str| {
         on_work_stack(move || {
-            let (mut store, mut trie, mut core) = new_core();
+            let (mut store, mut trie, core) = new_core();
             let source = type_written_by(
                 "    parse_rank := static pub f64 fn.parse_rank,\n    \
                  associativity := static pub right,\n    \
@@ -774,8 +774,8 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_type_as_it_stood_there() {
             )
             .source
             .replace("ARM", arm);
-            let file = carried::File { path: "start.logos", source: source.leak() };
-            carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap();
+            let file = carried::File::plain("start.logos", source.leak());
+            carried::read_after_start(&mut store, &mut trie, &core, &[file]).unwrap();
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
             let src = "(type ( a := pub i64 )) == i64";
@@ -793,6 +793,34 @@ fn a_held_line_of_a_start_file_s_type_parse_reads_type_as_it_stood_there() {
     let kept = "key := u64 0,\n            found := type type_mint.kept(key),\n            \
                 tape[0] = i64";
     assert_eq!(gives(kept), Ok(1), "a call over a local, parsed in the pass");
+}
+
+/// The start reads a file an `import` reaches where the import stands, before the rest of its
+/// reader, whatever their order in the list, and once (›Importing is dropping the text there,
+/// wrapped in its own scope‹ [[R306]]).
+#[test]
+fn the_start_reads_the_file_an_import_reaches_first_and_once() {
+    let reader = carried::File::plain(
+        "reader.logos",
+        "import file «./reached.logos»,\ndoubled := pub i32 (answer * 2),",
+    );
+    let reached = carried::File::plain("reached.logos", "answer := pub i32 21,");
+    let gives = after_start_files(vec![reader, reached], &["doubled + answer"]);
+    assert_eq!(gives, Ok(vec![Ok(63)]));
+}
+
+/// Files the start reads whose imports close a cycle stop the start, the report naming both
+/// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+#[test]
+fn files_the_start_reads_that_import_each_other_stop_it_naming_both() {
+    let a = carried::File::plain("a.logos", "import file «./b.logos»,\nx := pub i32 1,");
+    let b = carried::File::plain("b.logos", "import file «./a.logos»,\ny := pub i32 2,");
+    let (mut store, mut trie, core) = new_core();
+    let report = carried::read_after_start(&mut store, &mut trie, &core, &[a, b]).unwrap_err();
+    let (outer, inner) = report.split_once("\nb.logos:1:").unwrap_or_else(|| panic!("{report}"));
+    assert!(outer.starts_with("a.logos:1:"), "{report}");
+    assert!(outer.contains("error: reading `./b.logos` as Logos failed:"), "{report}");
+    assert!(inner.contains("error: reading `./a.logos` as Logos here closes a cycle"), "{report}");
 }
 
 /// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
@@ -821,10 +849,9 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
         ("i32 = type ( x := pub i32 )", "of those only `type` yet, not `i32`"),
         ("type = i32", "takes a type body, `type = type ( … )`"),
     ] {
-        let (mut store, mut trie, mut core) = new_core();
-        let file = carried::File { path: "start.logos", source };
-        let report =
-            carried::read_after_start(&mut store, &mut trie, &mut core, &file).unwrap_err();
+        let (mut store, mut trie, core) = new_core();
+        let file = carried::File::plain("start.logos", source);
+        let report = carried::read_after_start(&mut store, &mut trie, &core, &[file]).unwrap_err();
         assert!(report.contains(want), "{source}: {report}");
     }
 }
@@ -1124,7 +1151,7 @@ fn a_start_file_s_type_parse_reads_the_names_at_the_file_s_top() {
              tape[1], tape.is_constructed[0] = true, tape.remove(1) ),"
         );
         let source = format!("error.p := «p»,\n{top}{}", type_written_by(&more).source);
-        let file = carried::File { path: "start.logos", source: source.leak() };
+        let file = carried::File::plain("start.logos", source.leak());
         after_start_file(file, &["(type f64) == f64", "t := type 5, 0"]).unwrap()
     };
     let refused =
@@ -1148,7 +1175,7 @@ fn a_start_file_s_type_parse_reads_the_names_at_the_file_s_top() {
 /// and run in the one pass, as the command line runs it, so a `type ( … )` built when its body runs
 /// reaches the parser.
 fn after_start(programs: &[&'static str]) -> Vec<Result<i64, String>> {
-    after_start_reading(None, programs).expect("the start reads no file more")
+    after_start_files(Vec::new(), programs).expect("the start reads no file more")
 }
 
 /// What each of `programs` gives, as [`after_start`] gives it, on a core that has read `file` as a
@@ -1158,11 +1185,12 @@ fn after_start_file(
     file: carried::File,
     programs: &[&'static str],
 ) -> Result<Vec<Result<i64, String>>, String> {
-    after_start_reading(Some(file), programs)
+    after_start_files(vec![file], programs)
 }
 
-fn after_start_reading(
-    file: Option<carried::File>,
+/// As [`after_start_file`], on a core that has read `files` so.
+fn after_start_files(
+    files: Vec<carried::File>,
     programs: &[&'static str],
 ) -> Result<Vec<Result<i64, String>>, String> {
     let programs = programs.to_vec();
@@ -1173,10 +1201,8 @@ fn after_start_reading(
         };
         let mut gives = Vec::new();
         for src in programs {
-            let (mut store, mut trie, mut core) = new_core();
-            if let Some(file) = &file {
-                carried::read_after_start(&mut store, &mut trie, &mut core, file)?;
-            }
+            let (mut store, mut trie, core) = new_core();
+            carried::read_after_start(&mut store, &mut trie, &core, &files)?;
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
             // SAFETY: the open scope is the root, a scope node from the store.
@@ -1258,7 +1284,7 @@ fn a_stamped_type_gets_lists_only_in_the_node_fields_every_record_starts_with() 
               tape.remove(1)\n    )\n),\n";
     let size_as_list =
         type_written_by("").source.replace("size_bytes := pub u64", "size_bytes := pub vec dyad");
-    let size_as_list = carried::File { path: "start.logos", source: size_as_list.leak() };
+    let size_as_list = carried::File::plain("start.logos", size_as_list.leak());
     let value = format!("{mk}x := mk ( a := pub i32 ),\nv := x (7),\nv.a");
     assert_eq!(after_start_file(size_as_list, &[value.leak()]), Ok(vec![Ok(7)]));
     let size_written =
@@ -1274,7 +1300,7 @@ fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
         assert!(source.contains(from), "identities/type.logos no longer holds {from:?}");
         source = source.replace(from, to);
     }
-    carried::File { path: "identities/type.logos", source: source.leak() }
+    carried::File::plain("identities/type.logos", source.leak())
 }
 
 /// type.logos's parse writes the `align_bytes` of each type it lays out, the widest of its fields',
@@ -2020,13 +2046,12 @@ fn a_result_type_a_relation_marks_is_laid_out_as_the_type_it_marks() {
 /// The bytes are ones no carried file lays a field at, so none is kept before.
 #[test]
 fn an_offset_made_before_type_mint_stands_is_kept_once_it_stands() {
-    let (mut store, _trie, mut core) = new_core();
-    let members = core.type_mint;
-    core.type_mint = type_mint::Members::unread();
+    let (mut store, _trie, core) = new_core();
+    let members = core.type_mint.replace(type_mint::Members::unread());
     let early = gate::offset(&mut store, &core, 1_000_003);
     assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
     assert_ne!(gate::offset(&mut store, &core, 1_000_007), early);
-    core.type_mint = members;
+    core.type_mint.set(members);
     type_mint::keep_early(&mut store, &core);
     assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
 }

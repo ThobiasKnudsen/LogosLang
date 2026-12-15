@@ -4,6 +4,8 @@
 # (›A raise is `error.X «message»`; the error value is an array with one element per hop‹ [[R144]]).
 # `error`, with no `.X` after it where a type is wanted, names `hops`.
 
+import file «./array.logos»,
+
 hop := type (
     category := pub @binding,
     message := pub string,

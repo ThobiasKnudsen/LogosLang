@@ -110,14 +110,12 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// Reads the file, and finds in `type_mint` the type itself and the functions the formers written
-/// in the seed call.
+/// Finds in `section`, the file's, `type_mint` itself and the functions the formers written in the
+/// seed call, then hands it the mints made before.
 ///
 /// # Panics
-/// Where the file the seed was built with does not parse or run, or lacks a function the seed
-/// calls: a defect of the seed.
-pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> Members {
-    let section = carried::read(store, trie, core, FILE);
+/// Where the file the seed was built with lacks a function the seed calls: a defect of the seed.
+pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
     let keeper = carried::name_in(trie, section, FILE, NAME);
     // SAFETY: the file declared `type_mint` as a type with a body.
     let body = unsafe { meta::record_body_of(keeper.identity) };
@@ -127,14 +125,15 @@ pub(super) fn load(store: &mut Store, trie: &mut RegexTrie, core: &mut Core) -> 
         assert!(unsafe { dyad::ty(f) } == core.fn_type, "{}: `{name}` is no function", FILE.path);
         f
     };
-    Members {
+    core.type_mint.set(Members {
         identity: keeper.identity,
         step: member("step"),
         step_name: member("step_name"),
         step_word: member("step_word"),
         kept: member("kept"),
         keep: member("keep"),
-    }
+    });
+    keep_early(store, core);
 }
 
 /// One argument of a mint's key.
@@ -224,7 +223,7 @@ pub(crate) unsafe fn mint_of_parts(
     key: &[KeyPart],
     make: impl FnOnce(&mut Store) -> Result<Option<DyadPtr>, RunError>,
 ) -> Result<Option<DyadPtr>, RunError> {
-    if !types.type_mint.is_read() {
+    if !types.type_mint.get().is_read() {
         let former = if former == types.at_ { std::ptr::null_mut() } else { former };
         return early(store, former, key, make);
     }
@@ -265,7 +264,7 @@ pub(crate) unsafe fn early(
 ///
 /// # Panics
 /// Where `type_mint`'s own functions fail, before any program runs: a defect of the file the seed
-/// was built with, as [`load`] says.
+/// was built with, as [`read`] says.
 pub(super) fn keep_early(store: &mut Store, types: &Core) {
     let early = store.take_early_mints();
     let mut keeper = Keeper::over(store, types);
@@ -293,7 +292,7 @@ impl Drop for Keeper<'_> {
 
 impl<'a> Keeper<'a> {
     fn over(store: &'a mut Store, types: &'a Core) -> Self {
-        assert!(types.type_mint.is_read(), "a type is minted before `type_mint` stands");
+        assert!(types.type_mint.get().is_read(), "a type is minted before `type_mint` stands");
         Keeper { rt: Runtime::for_a_call(types, store) }
     }
 
@@ -314,7 +313,7 @@ impl<'a> Keeper<'a> {
     /// # Safety
     /// `former` and each node of `key` must be dyads from the store.
     unsafe fn place(&mut self, former: DyadPtr, key: &[KeyPart]) -> Result<u64, RunError> {
-        let first = self.call(self.rt.types().type_mint.step, &[0, former as i64])?;
+        let first = self.call(self.rt.types().type_mint.get().step, &[0, former as i64])?;
         self.walk(first as u64, key)
     }
 
@@ -323,7 +322,7 @@ impl<'a> Keeper<'a> {
     /// # Safety
     /// As [`walk`].
     unsafe fn walk(&mut self, at: u64, key: &[KeyPart]) -> Result<u64, RunError> {
-        let members = self.rt.types().type_mint;
+        let members = self.rt.types().type_mint.get();
         let mut place = at as i64;
         for part in key {
             place = match part {
@@ -344,7 +343,7 @@ impl<'a> Keeper<'a> {
     /// # Safety
     /// `place` must be a place [`Self::place`] gave.
     unsafe fn kept(&mut self, place: u64) -> Result<Option<DyadPtr>, RunError> {
-        let (kept, unknown) = (self.rt.types().type_mint.kept, self.rt.types().unknown);
+        let (kept, unknown) = (self.rt.types().type_mint.get().kept, self.rt.types().unknown);
         let kept = self.call(kept, &[place as i64])? as usize as DyadPtr;
         Ok((!kept.is_null() && kept != unknown).then_some(kept))
     }
@@ -354,7 +353,7 @@ impl<'a> Keeper<'a> {
     /// # Safety
     /// As [`Self::kept`]; `made` must be a type node from the store.
     unsafe fn keep(&mut self, place: u64, made: DyadPtr) -> Result<(), RunError> {
-        let keep = self.rt.types().type_mint.keep;
+        let keep = self.rt.types().type_mint.get().keep;
         self.call(keep, &[place as i64, made as i64]).map(|_| ())
     }
 }
