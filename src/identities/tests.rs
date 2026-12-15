@@ -6820,6 +6820,47 @@ fn a_tape_line_no_check_narrowed_is_checked_where_a_type_is_wanted_when_the_pars
     }
 }
 
+#[test]
+fn a_tape_line_of_text_or_a_function_is_taken_by_a_place_of_its_type() {
+    // While the parse runs, `=` and a call it runs take the constant the line holds.
+    let start =
+        "f := fn (x := i32) -> i32 ( x ), ap := fn (g := fn (x := i32) -> i32) -> i32 ( g(4) ), ";
+    let constant = "but it holds no literal or constant of it";
+    for (place, show) in [
+        ("g := mut f, g = tape[1].dyads[0]", "g(4)"),
+        ("p := try alloc 1 of mut (fn (x := i32) -> i32) ?, p@ = tape[1].dyads[0]", "ap(p@)"),
+        ("n := mut i32 0, n = ap(tape[1].dyads[0])", "n"),
+    ] {
+        let q = format!(
+            "{start}{}",
+            tape_line_q(&format!("{place}, w := u64 lossy ({show}), tape[0].v = w"))
+        );
+        for (line, want) in [
+            ("fn (x := i32) -> i32 ( x * 2 )", 8),
+            // Another name for the parameter is the same type.
+            ("fn (y := i32) -> i32 ( y * 3 )", 12),
+        ] {
+            assert_eq!(run_script(&format!("{q}, x := q [{line}], x.v")), want, "{place}: {line}");
+        }
+        for line in ["fn (x := i64) -> i64 ( x )", "5", "«a»", "i32"] {
+            assert!(
+                matches!(script_parse_err(&format!("{q}, x := q [{line}]")),
+                    ParseError::ConstructorFailed(e) if e.contains(constant)),
+                "{place}: q [{line}]"
+            );
+        }
+    }
+    let q = tape_line_q("s := mut «b», s = tape[1].dyads[0], tape[0].v = 1");
+    assert_eq!(run_script(&format!("{q}, x := q [«a»], x.v")), 1);
+    for line in ["5", "i32", "m"] {
+        assert!(
+            matches!(script_parse_err(&format!("{q}, m := «c», x := q [{line}]")),
+                ParseError::ConstructorFailed(e) if e.contains(constant)),
+            "q [{line}]"
+        );
+    }
+}
+
 fn not_pub(name: &str) -> ParseError {
     ParseError::NotPub(Box::new(name.into()))
 }
