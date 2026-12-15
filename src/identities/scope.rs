@@ -108,7 +108,7 @@ const KEPT_MOVED: usize = 1;
 const KEPT_VALUE: usize = 2;
 const MADE_SHIFT: u32 = 2;
 /// Null, or the section a scope two or more inside the outermost stands in, once [`section_of`]
-/// asked for it.
+/// asked for it or [`mark_section`] made the scope one.
 const SECTION: usize = 13;
 pub(crate) const SLOTS: usize = SECTION + 1;
 /// The slots that hold a number, never an address.
@@ -591,6 +591,15 @@ thread_local! {
 unsafe fn is_section(node: DyadPtr) -> bool {
     let parent = parent_of(node);
     !parent.is_null() && parent_of(parent).is_null()
+}
+
+/// Makes `node` a section where it stands further in than one: the walk of [`section_of`] stops at
+/// a scope that keeps an answer.
+///
+/// # Safety
+/// `node` must be a scope node from the store.
+pub(crate) unsafe fn mark_section(node: DyadPtr) {
+    *(dyad::value(node) as *mut DyadPtr).add(SECTION) = node;
 }
 
 /// The section `node` stands in. None for a scope with no parent: the root, or a member scope Rust

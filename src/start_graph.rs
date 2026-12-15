@@ -897,6 +897,30 @@ mod tests {
         }
     }
 
+    /// A function whose body is Rust code is found again at that code's address in a carried
+    /// start, however often the graph is written, and the word that declares one stays out of
+    /// reach.
+    #[test]
+    fn an_extern_function_runs_over_the_carried_graph() {
+        let source = "digits := pub extern «logos_test_digits» fn (a := i64, b := i64, c := i64) \
+                      -> i64, seven := pub extern «logos_test_seven» fn () -> i64";
+        let mut built = reading(source.into());
+        let image = write(&built).expect("a start that read `extern` writes its graph");
+        assert!(write(&reading(source.into())).expect("it writes again") == image);
+        let mut loaded = load(&image).expect("this build reads the graph it wrote");
+        let again = write(&loaded).expect("a carried start writes its graph");
+        assert!(again == image, "the carried start writes the graph it was read from");
+        for (program, shows) in [
+            ("digits(1, 2, seven())", Ok("127")),
+            ("g := fn () -> i64 ( digits(4, 5, 6) + seven() ), g.compile(), g()", Ok("463")),
+            ("h := extern «logos_test_seven» fn () -> i64, h()", Err("unknown name `extern`")),
+        ] {
+            let shows = shows.map(String::from).map_err(String::from);
+            assert_eq!(given(&mut built, program), shows, "{program}");
+            assert_eq!(given(&mut loaded, program), shows, "{program}");
+        }
+    }
+
     /// A type the start holds is carried with the place entry its record keeps, so a place of it
     /// reads over the carried start as over the built one, at the top and in a compiled function:
     /// a number, a record, one kept behind a pointer for its `free`, and one a `parse` line
