@@ -799,9 +799,14 @@ pub fn parse_message(e: &ParseError) -> String {
              gives"
                 .into()
         }
-        ParseError::ReadEndsFirst { read, place } => format!(
+        ParseError::ReadEndsFirst { read, place, holder: None } => format!(
             "this writes into `{place}` a function that reads `{read}`, but `{read}` ends before \
              `{place}` does; declare `{place}` where `{read}` is, or call the function here"
+        ),
+        ParseError::ReadEndsFirst { read, place, holder: Some(holder) } => format!(
+            "this writes into `{place}` a function that reads `{read}`, and a call through \
+             `{holder}` may run what `{place}` holds, but `{read}` ends before `{holder}` does; \
+             declare `{holder}` where `{read}` is, or call the function here"
         ),
         ParseError::DeadThroughPlace(t) => {
             let function = t.function.as_ref().map_or("a function".into(), |f| format!("`{f}`"));

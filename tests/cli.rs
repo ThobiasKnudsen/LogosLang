@@ -11721,6 +11721,56 @@ fn a_function_a_parameter_received_stays_in_the_call_through_a_place() {
 }
 
 #[test]
+fn a_write_into_a_place_is_checked_against_every_place_that_may_run_what_it_holds() {
+    let z = "z := fn () -> i32 ( 0 ), g := mut fn () -> i32, g = z";
+    let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), ";
+    // On the second turn `g = h` hands `g` the function that reads `m`, and the next turn's call
+    // through `g` runs after `m` ended.
+    for (head, call, m, read) in [
+        ("", "g()", "mut i32 10 + j", "m"),
+        ("k := fn () -> i32 ( g() ), k.compile(), ", "k()", "mut i32 10 + j", "m"),
+        (bag, "g()", "bag(10 + j)", "m.n"),
+    ] {
+        let src = format!(
+            "{z}, {head}j := mut i32 0, while j < 3 ( print «{{{call}}}», b := ( m := {m}, \
+             h := mut fn () -> i32, h = z, i := mut i32 0, \
+             while i < 2 ( g = h, h = fn () -> i32 ( {read} ), i = i + 1 ), 0 ), j = j + 1 )"
+        );
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        let says = "a call through `g` may run what `h` holds, but `m` ends before `g` does";
+        assert!(stderr.contains(says), "{src}: {stderr}");
+    }
+    // A place that ends with `m`, or before it, never runs the function past `m`.
+    for compile in ["", "c.compile(), "] {
+        let src = format!(
+            "z := fn () -> i32 ( 0 ), b := ( m := mut i32 7, h := mut fn () -> i32, h = z, \
+             ( g := mut fn () -> i32, g = h ), k := mut fn () -> i32, k = h, \
+             c := fn () -> i32 ( h() + k() ), {compile}h = fn () -> i32 ( m ), print «{{c()}}», 0 ), \
+             print «{{b}}»"
+        );
+        assert_eq!(line(&src), "7\n0");
+    }
+    // A place written with a function that calls through `h` may run what `h` holds later.
+    let climb = format!(
+        "{bag}n := bag(1), climb := fn () -> i32 ( n.n ), {z}, h := mut fn () -> i32, h = z, \
+         p := mut fn () -> i32, p = z"
+    );
+    for then in [
+        "p = fn () -> i32 ( h() ), h = climb, n.free(), print «{p()}»",
+        "p = fn () -> i32 ( h() ), g = p, h = climb, n.free(), print «{g()}»",
+        "k := fn () -> i32 ( g() ), k.compile(), p = fn () -> i32 ( h() ), g = p, h = climb, \
+         n.free(), print «{k()}»",
+    ] {
+        let src = format!("{climb}, {then}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("`h` may hold `climb`, written into it at"), "{src}: {stderr}");
+        assert!(stderr.contains("`n` is dead here"), "{src}: {stderr}");
+    }
+}
+
+#[test]
 fn a_parse_written_in_logos_that_finds_nothing_to_consume_declines() {
     // A parse checks what stands beside it. Where it builds nothing it leaves the tape untouched,
     // or sets the flag on its untouched cell, and its type stands as its own value; where it

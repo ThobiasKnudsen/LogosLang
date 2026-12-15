@@ -17,26 +17,39 @@ thread_local! {
 
 /// What the functions written into each place of a signature read, gathered as the writes are
 /// read: a call through the place uses all of it (›A call is a use of every outer name the
-/// callee's body reads‹ [[R71]]). One per run, so the REPL hands it from line to line.
+/// callee's body reads‹ [[R71]]). One per run, so the REPL hands it from line to line. Each place
+/// keeps its whole answer, what reaches it through other places included, and a write hands what
+/// it adds on to every place that may come to run it, so no call walks the places again
+/// (›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]).
 #[derive(Debug, Default)]
 pub struct PlaceFunctions {
     held: HashMap<DyadPtr, Held>,
-    /// Each place, with the places written with it whole, each once: the other way along
-    /// [`Held::links`].
-    linked_by: HashMap<DyadPtr, Vec<DyadPtr>>,
+    /// Each place, with the places that may come to run what it holds, each once: written with it
+    /// whole, `g = h` (`true`), or with a function that reads it.
+    holders: HashMap<DyadPtr, Vec<(DyadPtr, bool)>>,
+    edges: HashSet<(DyadPtr, DyadPtr, bool)>,
 }
 
 #[derive(Debug)]
 struct Held {
-    /// Each name holding bytes that a function written here reads, once.
+    /// Each name holding bytes that a function this place may run reads, once.
     reads: Vec<HeldRead>,
+    names: HashSet<DyadPtr>,
     /// The first `?` written in place of code that one of them may reach; null for none.
     unknown: DyadPtr,
-    /// A function a parameter received was written here.
+    /// A function a parameter received was written here, or into a place written here whole.
     received: bool,
-    /// Each place of a signature written here whole, `g = h`: whatever is written into it, before
-    /// or after, may reach here, so a call walks its list as it stands then.
-    links: Vec<DyadPtr>,
+}
+
+impl Held {
+    fn new() -> Self {
+        Held {
+            reads: Vec::new(),
+            names: HashSet::new(),
+            unknown: std::ptr::null_mut(),
+            received: false,
+        }
+    }
 }
 
 /// A name a function written into a place reads, with where that function was written, for a
@@ -53,36 +66,15 @@ impl PlaceFunctions {
     /// Whether a function a parameter received was written into `place`, or into a place written
     /// into it whole.
     pub(crate) fn received(&self, place: DyadPtr) -> bool {
-        let (mut through, mut seen) = (vec![place], vec![place]);
-        while let Some(p) = through.pop() {
-            let Some(held) = self.held.get(&p) else { continue };
-            if held.received {
-                return true;
-            }
-            for &l in &held.links {
-                if !seen.contains(&l) {
-                    seen.push(l);
-                    through.push(l);
-                }
-            }
-        }
-        false
+        self.held.get(&place).is_some_and(|held| held.received)
     }
 
-    /// `place` and every place that may come to hold what it holds, written with it whole, or
-    /// with such a place, each once.
-    fn holding_with(&self, place: DyadPtr) -> Vec<DyadPtr> {
-        let mut seen = vec![place];
-        let mut i = 0;
-        while let Some(&p) = seen.get(i) {
-            for &q in self.linked_by.get(&p).into_iter().flatten() {
-                if !seen.contains(&q) {
-                    seen.push(q);
-                }
-            }
-            i += 1;
-        }
-        seen
+    fn holds(&self, place: DyadPtr, name: DyadPtr) -> bool {
+        self.held.get(&place).is_some_and(|held| held.names.contains(&name))
+    }
+
+    fn holders(&self, place: DyadPtr) -> &[(DyadPtr, bool)] {
+        self.holders.get(&place).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -2238,6 +2230,22 @@ impl<'a> Parser<'a> {
         unsafe { self.cx.scopes.position(Binding::read(binding).scope) }.unwrap_or(0)
     }
 
+    /// Where the scope `binding` was declared in stands, as [`Self::scope_depth`] reads it, or
+    /// `None` once that scope has closed: a place of a closed scope lies inside the open scope of
+    /// the place it came to run what it holds through, whose test covers it.
+    fn open_depth(&self, binding: DyadPtr) -> Option<usize> {
+        if self.imports.is_file_name(self.types, binding) {
+            return Some(0);
+        }
+        // SAFETY: a binding from a place's list; its scope is null or a scope node.
+        let scope = unsafe { Binding::read(binding).scope };
+        // SAFETY: as above.
+        let open = |scopes: &ScopeStack| unsafe { scopes.is_open(scope) };
+        // SAFETY: as above.
+        unsafe { self.cx.scopes.position(scope) }
+            .or_else(|| self.outer.iter().any(|c| open(&c.scopes)).then_some(0))
+    }
+
     /// The code being read does what a caller of the innermost open function sees: that
     /// function's [`EFFECT_RUNS`].
     pub(crate) fn note_effect(&mut self) {
@@ -2373,9 +2381,11 @@ impl<'a> Parser<'a> {
 
     /// `value`, written at `at`, is written into `place`, a name of a signature: the write is a
     /// call of each function it hands over, checked as one, and refused where that function reads
-    /// a name declared inside the place's scope, which ends first; what each reads stays in use for
-    /// every later call through the place. A function a parameter received stays in its call, so
-    /// only a place of the callee's own frame takes it.
+    /// a name declared inside the scope of `place`, or of a place that may come to run what
+    /// `place` holds, which ends first; what each reads stays in use for every later call through
+    /// those places. A function a parameter received stays in its call, so only a place of the
+    /// callee's own frame takes it, and only where every place written with it whole is one too.
+    /// Nothing is kept of a write that is refused.
     ///
     /// # Safety
     /// `place` must be a binding dyad, and `value` a reduced dyad, from the store.
@@ -2395,17 +2405,34 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's.
         let received =
             unsafe { drop_model::hands_on_received(types, value, &|b| places.received(b)) };
-        let own = |p: DyadPtr| {
-            self.cx.frames.last().is_some_and(|frame| {
-                // SAFETY: `place`, and each place written with one whole, is a binding dyad.
-                unsafe {
-                    Binding::read(p).storage(types)
-                        == Some(crate::binding::Frame::Call(frame.frame))
+        let mut takes_received = Vec::new();
+        if received {
+            let own = |p: DyadPtr| {
+                self.cx.frames.last().is_some_and(|frame| {
+                    // SAFETY: `place`, and each place written with one whole, is a binding dyad.
+                    unsafe {
+                        Binding::read(p).storage(types)
+                            == Some(crate::binding::Frame::Call(frame.frame))
+                    }
+                })
+            };
+            let (mut through, mut seen) = (vec![place], HashSet::from([place]));
+            while let Some(p) = through.pop() {
+                if !own(p) {
+                    return Err(ParseError::ReceivedFunctionLeaves);
                 }
-            })
-        };
-        if received && !self.places.holding_with(place).into_iter().all(own) {
-            return Err(ParseError::ReceivedFunctionLeaves);
+                // A place that holds one already passed this test with every place written with
+                // it whole, and each of those holds it too.
+                if self.places.received(p) {
+                    continue;
+                }
+                takes_received.push(p);
+                for &(holder, whole) in self.places.holders(p) {
+                    if whole && seen.insert(holder) {
+                        through.push(holder);
+                    }
+                }
+            }
         }
         let mut leaves = Vec::new();
         // SAFETY: as this function's.
@@ -2414,20 +2441,32 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's.
         let into: Rc<str> = unsafe { Binding::spelling(place) }.into();
         let at: Rc<str> = self.place_text(at).into();
-        let mut reads: Vec<HeldRead> = Vec::new();
-        let mut links: Vec<DyadPtr> = Vec::new();
+        // SAFETY: a list, and a place's, holds binding dyads from the store.
+        let no_place = |name: DyadPtr| unsafe {
+            !Binding::read(name).is_storage() || gate::name_has(types, name, types.static_)
+        };
+        let ends_first = |read: DyadPtr, holder: Option<DyadPtr>| ParseError::ReadEndsFirst {
+            // SAFETY: as above.
+            read: unsafe { Binding::spelling(read) }.into(),
+            place: into.to_string().into(),
+            // SAFETY: a holder is a binding dyad from the store.
+            holder: holder.map(|h| unsafe { Binding::spelling(h) }.into()),
+        };
+        // Each name a place takes from this write, with where the function that reads it was
+        // written, `place`'s first; each place and name once.
+        let mut pending: Vec<(DyadPtr, HeldRead)> = Vec::new();
+        let mut added: HashSet<(DyadPtr, DyadPtr)> = HashSet::new();
+        // Each place `place` comes to run what it holds through: written whole, or read.
+        let mut sources: Vec<(DyadPtr, bool)> = Vec::new();
         let mut unknown: DyadPtr = std::ptr::null_mut();
         for written in leaves {
             // SAFETY: a leaf is a reduced dyad from the store.
             unsafe { self.refuse_needs_value(written, &into) }?;
             let leaf = types.through(written);
             // SAFETY: as above.
-            let linked = leaf != place
+            let whole = leaf != place
                 && dyad::ty(leaf) == types.binding_
                 && unsafe { fn_mod::place_signature(types, leaf) }.is_some();
-            if linked && !links.contains(&leaf) {
-                links.push(leaf);
-            }
             // SAFETY: a leaf is a dyad from the store, a name's a binding dyad.
             let function = unsafe {
                 (dyad::ty(written) == types.binding_).then(|| Binding::spelling(written).into())
@@ -2439,64 +2478,80 @@ impl<'a> Parser<'a> {
             }
             for &name in names.iter() {
                 self.note_frames_read(name);
-                // SAFETY: a list holds binding dyads from the store.
-                let no_place = unsafe {
-                    !Binding::read(name).is_storage() || gate::name_has(types, name, types.static_)
-                };
-                if no_place || reads.iter().any(|r| r.name == name) {
+            }
+            // SAFETY: a leaf is a dyad from the store.
+            let own = if whole { &[] } else { unsafe { Self::own_reads(leaf) }.0 };
+            if whole {
+                sources.push((leaf, true));
+            }
+            for &b in own {
+                // SAFETY: as above.
+                if b != place && unsafe { fn_mod::place_signature(types, b) }.is_some() {
+                    sources.push((b, false));
+                }
+            }
+            // Its body's names come from this write; a place's keep where their function was
+            // written.
+            let kept = own.iter().chain([&leaf]).filter_map(|b| self.places.held.get(b));
+            let reached = own
+                .iter()
+                .map(|&name| (name, None))
+                .chain(kept.flat_map(|held| held.reads.iter().map(|read| (read.name, Some(read)))));
+            for (name, from) in reached {
+                if no_place(name) || self.places.holds(place, name) || !added.insert((place, name))
+                {
                     continue;
                 }
                 if self.scope_depth(name) > depth {
-                    // SAFETY: as above.
-                    let read = unsafe { Binding::spelling(name) };
-                    return Err(ParseError::ReadEndsFirst {
-                        read: read.into(),
-                        place: into.to_string().into(),
-                    });
+                    return Err(ends_first(name, None));
                 }
-                if linked {
+                pending.push((
+                    place,
+                    from.cloned().unwrap_or_else(|| HeldRead {
+                        name,
+                        place: into.clone(),
+                        function: function.clone(),
+                        at: at.clone(),
+                    }),
+                ));
+            }
+        }
+        let mut i = 0;
+        while let Some((p, name)) = pending.get(i).map(|(p, read)| (*p, read.name)) {
+            for &(holder, _) in self.places.holders(p) {
+                if self.places.holds(holder, name) || !added.insert((holder, name)) {
                     continue;
                 }
-                // A name a place written here holds keeps where its function was written.
-                // SAFETY: `leaf` is a dyad from the store.
-                let from = unsafe { self.read_origin(leaf, name) }.cloned();
-                reads.push(from.unwrap_or_else(|| HeldRead {
-                    name,
-                    place: into.clone(),
-                    function: function.clone(),
-                    at: at.clone(),
-                }));
+                if self.open_depth(holder).is_some_and(|d| self.scope_depth(name) > d) {
+                    return Err(ends_first(name, Some(holder)));
+                }
+                let read = pending[i].1.clone();
+                pending.push((holder, read));
+            }
+            i += 1;
+        }
+        for (from, whole) in sources {
+            if self.places.edges.insert((from, place, whole)) {
+                self.places.holders.entry(from).or_default().push((place, whole));
             }
         }
-        if reads.is_empty() && links.is_empty() && unknown.is_null() && !received {
-            return Ok(());
-        }
-        for &link in &links {
-            let by = self.places.linked_by.entry(link).or_default();
-            if !by.contains(&place) {
-                by.push(place);
-            }
-        }
-        let held = self.places.held.entry(place).or_insert_with(|| Held {
-            reads: Vec::new(),
-            unknown: std::ptr::null_mut(),
-            received: false,
-            links: Vec::new(),
-        });
-        for read in reads {
-            if !held.reads.iter().any(|r| r.name == read.name) {
+        for (p, read) in pending {
+            let held = self.places.held.entry(p).or_insert_with(Held::new);
+            if held.names.insert(read.name) {
                 held.reads.push(read);
             }
         }
-        for link in links {
-            if !held.links.contains(&link) {
-                held.links.push(link);
+        for p in takes_received {
+            self.places.held.entry(p).or_insert_with(Held::new).received = true;
+        }
+        let mut through = if unknown.is_null() { Vec::new() } else { vec![place] };
+        while let Some(p) = through.pop() {
+            let held = self.places.held.entry(p).or_insert_with(Held::new);
+            if held.unknown.is_null() {
+                held.unknown = unknown;
+                through.extend(self.places.holders(p).iter().map(|&(holder, _)| holder));
             }
         }
-        if held.unknown.is_null() {
-            held.unknown = unknown;
-        }
-        held.received |= received;
         Ok(())
     }
 
@@ -2567,86 +2622,58 @@ impl<'a> Parser<'a> {
     }
 
     /// The outer names a call of `callee` uses, its body's, and, through each place it is or its
-    /// body reads, those of every function written there or into a place written there whole,
-    /// each once; with the first `?` written in place of code one of them may reach.
+    /// body reads, what that place keeps of every function it may run, each once; with the first
+    /// `?` written in place of code one of them may reach.
     ///
     /// # Safety
     /// `callee` must be null or a dyad from the store.
     unsafe fn reached_reads<'l>(&self, callee: DyadPtr) -> (Cow<'l, [DyadPtr]>, DyadPtr) {
-        if callee.is_null() {
-            return (Cow::Borrowed(&[]), std::ptr::null_mut());
-        }
-        // SAFETY: `callee` is a dyad from the store.
-        let (own, unknown): (&'l [DyadPtr], DyadPtr) =
-            if unsafe { crate::identities::meta::is_function(callee) } {
-                // SAFETY: `callee` is a function node; its list holds binding dyads.
-                unsafe { (fn_outer(callee), fn_unknown(callee)) }
-            } else {
-                (&[], std::ptr::null_mut())
-            };
+        // SAFETY: as this function's.
+        let (own, mut unknown) = unsafe { Self::own_reads(callee) };
         let held = &self.places.held;
-        let mut through: Vec<DyadPtr> =
-            own.iter().chain([&callee]).copied().filter(|b| held.contains_key(b)).collect();
-        if through.is_empty() {
+        let mut kept = own.iter().chain([&callee]).filter_map(|b| held.get(b)).peekable();
+        if kept.peek().is_none() {
             return (Cow::Borrowed(own), unknown);
         }
-        let mut seen = through.clone();
+        let mut seen: HashSet<DyadPtr> = own.iter().copied().collect();
         let mut reads = own.to_vec();
-        let mut unknown = unknown;
-        while let Some(place) = through.pop() {
-            let place = &held[&place];
+        for place in kept {
             if unknown.is_null() {
                 unknown = place.unknown;
             }
-            for b in place.reads.iter().map(|r| r.name) {
-                if !reads.contains(&b) {
-                    reads.push(b);
-                }
-            }
-            for b in place.reads.iter().map(|r| r.name).chain(place.links.iter().copied()) {
-                if held.contains_key(&b) && !seen.contains(&b) {
-                    seen.push(b);
-                    through.push(b);
-                }
-            }
+            reads.extend(place.reads.iter().map(|r| r.name).filter(|&b| seen.insert(b)));
         }
         (Cow::Owned(reads), unknown)
     }
 
-    /// Where `name` reaches a call of `callee` from, when no body reached without a place reads
-    /// it: the function written into a place, as [`Self::reached_reads`] walks them, that reads it.
+    /// The outer names `callee`'s body reads, with the first `?` written in place of code it may
+    /// reach; none for anything but a function.
+    ///
+    /// # Safety
+    /// `callee` must be null or a dyad from the store.
+    unsafe fn own_reads<'l>(callee: DyadPtr) -> (&'l [DyadPtr], DyadPtr) {
+        // SAFETY: as this function's.
+        if callee.is_null() || !unsafe { crate::identities::meta::is_function(callee) } {
+            return (&[], std::ptr::null_mut());
+        }
+        // SAFETY: `callee` is a function node; its list holds binding dyads.
+        unsafe { (fn_outer(callee), fn_unknown(callee)) }
+    }
+
+    /// Where `name` reaches a call of `callee` from, when its body does not read it: the
+    /// function, written into a place [`Self::reached_reads`] reads, that reads it.
     ///
     /// # Safety
     /// `callee` must be a dyad from the store.
     unsafe fn read_origin(&self, callee: DyadPtr, name: DyadPtr) -> Option<&HeldRead> {
         // SAFETY: as this function's.
-        let own: &[DyadPtr] = unsafe {
-            if crate::identities::meta::is_function(callee) {
-                fn_outer(callee)
-            } else {
-                &[]
-            }
-        };
+        let (own, _) = unsafe { Self::own_reads(callee) };
         if own.contains(&name) {
             return None;
         }
         let held = &self.places.held;
-        let mut through: Vec<DyadPtr> =
-            own.iter().chain([&callee]).copied().filter(|b| held.contains_key(b)).collect();
-        let mut seen = through.clone();
-        while let Some(place) = through.pop() {
-            let place = &held[&place];
-            if let Some(r) = place.reads.iter().find(|r| r.name == name) {
-                return Some(r);
-            }
-            for b in place.reads.iter().map(|r| r.name).chain(place.links.iter().copied()) {
-                if held.contains_key(&b) && !seen.contains(&b) {
-                    seen.push(b);
-                    through.push(b);
-                }
-            }
-        }
-        None
+        let mut kept = own.iter().chain([&callee]).filter_map(|b| held.get(b));
+        kept.find(|place| place.names.contains(&name))?.reads.iter().find(|r| r.name == name)
     }
 
     /// The line being read may reach `node`, a `?` written in place of code. Inside a function

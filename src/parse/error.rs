@@ -468,8 +468,9 @@ pub enum ParseError {
     /// received, which is a borrow of its call.
     ReceivedFunctionLeaves,
     /// A function written into the place `place` reads `read`, declared in a scope inside the
-    /// place's own, which ends first.
-    ReadEndsFirst { read: Box<String>, place: Box<String> },
+    /// place's own, or inside that of `holder`, a place a call through which may run what `place`
+    /// holds; that scope ends first.
+    ReadEndsFirst { read: Box<String>, place: Box<String>, holder: Option<Box<String>> },
     /// A call through a place may run a function written into it that reads a name dead here.
     DeadThroughPlace(Box<ThroughPlace>),
     /// A type body whose fields, named here, own what they hold, and no `free` to free it.
