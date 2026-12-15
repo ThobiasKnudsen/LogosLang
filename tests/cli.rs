@@ -1783,6 +1783,28 @@ fn every_type_answers_its_align_bytes_as_c_aligns_it() {
     );
 }
 
+/// identities/type.logos keys every static a body fills by its name, one whose name holds a type
+/// among them, so a body that fills `free` or `parse` beside such a static still answers
+/// `size_bytes` 8, the node's address, where one that fills neither answers its fields' 4
+/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+#[test]
+fn a_static_type_beside_free_or_parse_leaves_the_size_of_the_node_s_address() {
+    let fields = "n := pub mut i32, m := static pub type ( k := static pub i32 2 )";
+    for (filled, printed) in [
+        (", free := static pub fn () -> void ( )", "8\n"),
+        (
+            ", parse := static pub fn (tape := parsing_tape) -> void! ( \
+             if tape[1]:type == scope ( tape.remove(1) ), tape.is_constructed[0] = true )",
+            "8\n",
+        ),
+        ("", "4\n"),
+    ] {
+        let src = format!("r := type ( {fields}{filled} ), print «{{r.size_bytes}}»");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
+    }
+}
+
 /// A member a tape read does not answer itself is the member of the node the tape holds when the
 /// parse runs, so its line waits for the run, as a name's does (›`.` reads the fields a value's
 /// type declares and `:type` its type, each with every mark seen through; `.:` follows the graph
@@ -28258,6 +28280,50 @@ fn two_names_a_path_reached_read_as_the_nodes_they_hold() {
         format!("{program_types}, {}", compiled("print «{p.:start.lhs == q.:start.lhs} {p == q}»")),
         "true true\n".repeat(2),
     ));
+    let cases: Vec<(String, &str)> = cases.iter().map(|(p, o)| (p.clone(), o.as_str())).collect();
+    assert_runs(&cases);
+}
+
+/// A name a path reached stays the binding the path reached where its value's type has a parse
+/// that finds `.:` right of it and declines, so its `.:name` is the name: in the lines a parse
+/// holds, whether the name holds a type, a number or a `fn`, and read off a name's `.:start`, in
+/// the program and in a body. A `fn` holding a type does not compile yet, so that body runs
+/// interpreted (›A constructor's outcome is read off its own node; no holding, no re-invocation‹
+/// [[R261]], ›A `:=` node's fields are `lhs` and `rhs`‹ [[R274]]).
+#[test]
+fn a_binding_a_path_reached_keeps_its_name_where_its_value_s_parse_declines() {
+    let mk = "mk := type ( parse_rank := static pub fn.parse_rank, \
+              parse := static pub fn (tape := parsing_tape) -> void! ( \
+              if tape[1]:type == scope ( for k in 0..tape[1].dyads.size ( \
+              f := dyad tape[1].dyads[k], print «{f.lhs.:name}» ) ), \
+              tape.remove(1), tape.is_constructed[0] = true ) )";
+    let mut cases = Vec::new();
+    for line in [
+        "m := static pub type ( k := static pub i32 2 )",
+        "m := static pub i32 2",
+        "m := static pub fn () -> i32 ( 3 )",
+    ] {
+        cases.push((format!("{mk}, mk ( a := pub i32, {line} )"), "a\nm\ntype\n".to_string()));
+    }
+    cases.push((
+        format!(
+            "pt := type ( a := pub mut i32 ), {mk}, mk ( a := pub i32, e := pub static type pt )"
+        ),
+        "a\ne\ntype\n".into(),
+    ));
+    // The parse runs where its line is parsed, once, on either tier.
+    let held = format!(
+        "{mk}, g := fn () -> void ( x := mk ( a := pub i32, m := static pub type ( k := static pub i32 2 ) ) )"
+    );
+    cases.push((format!("{held}, g()"), "a\nm\n".into()));
+    cases.push((format!("{held}, g(), g.compile(), g()"), "a\nm\n".into()));
+    let typed = "t := type ( k := pub i32 ), print «{t.:start.lhs.:name}»";
+    cases.push((typed.into(), "t\n".into()));
+    cases.push((format!("g := fn () -> void ( {typed} ), g()"), "t\n".into()));
+    let number = "x := i32 1, print «{x.:start.lhs.:name}»";
+    cases.push((number.into(), "x\n".into()));
+    cases
+        .push((format!("g := fn () -> void ( {number} ), g(), g.compile(), g()"), "x\nx\n".into()));
     let cases: Vec<(String, &str)> = cases.iter().map(|(p, o)| (p.clone(), o.as_str())).collect();
     assert_runs(&cases);
 }
