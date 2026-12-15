@@ -8423,3 +8423,201 @@ fn an_extern_function_carries_the_effect_of_its_rust_code() {
     };
     assert_eq!((effect("fill"), effect("seven")), (crate::parse::EFFECT_RUNS, 0));
 }
+
+/// What `call` gives, an `i64`, over a start that read tests/fixtures/owned_map.logos and `made`,
+/// which makes an empty map of `key`s and `value`s: with the function `g := g_text` and the map's
+/// own interpreted, then compiled. A `bag` owns memory, and `freed` sums the `n` of each one freed.
+fn over_owned_map(key: &str, value: &str, g: &str, call: &str) -> Vec<Result<i64, String>> {
+    let defs = format!(
+        "{map},\n\
+         freed := pub mut i64 0,\n\
+         bag := pub type (\n    \
+         n := pub mut i64 ?,\n    \
+         free := static pub fn () -> void ( freed = freed + n )\n\
+         ),\n\
+         map := pub type map_of({key}, {value}),\n\
+         made := pub fn () -> map (\n    \
+         v := mut map,\n    \
+         p := (alloc 0 of mut map.entry ?).value,\n    \
+         q := (alloc 0 of mut {value} ?).value,\n    \
+         v.entries = move p,\n    \
+         v.values = move q,\n    \
+         v.size = 0,\n    \
+         v.capacity = 0,\n    \
+         move v\n\
+         )",
+        map = include_str!("../../tests/fixtures/owned_map.logos").trim_end(),
+    );
+    let compile = "map.slot.compile(),\nmap.at.compile(),\nmap.put.compile(),\ng.compile(),\n";
+    let programs =
+        [format!("g := {g},\n{call}"), format!("g := {g},\n{compile}{call}")].map(|s| &*s.leak());
+    let file = carried::File::plain("start.logos", defs.leak());
+    after_start_file(file, &programs).expect("the file reads")
+}
+
+/// A map written in Logos finds each type of key a `hashmap` takes: a text by what it says, any
+/// other key by its bits (›An identity whose work is still done in Rust is written in Logos and
+/// calls Rust over the C ABI‹ [[R410]]).
+#[test]
+fn a_map_written_in_logos_finds_every_type_of_key() {
+    let mut rows: Vec<(&str, String, &str, i64)> = Vec::new();
+    for (key, far) in [
+        ("i8", "-1"),
+        ("i16", "-1"),
+        ("i32", "-1"),
+        ("i64", "-1"),
+        ("u8", "255"),
+        ("u16", "65535"),
+        ("u32", "4294967295"),
+        ("u64", "9223372036854775807"),
+    ] {
+        let body = format!(
+            "m := mut made(), m.put({far}, 1), m.put(0, 2), m.put({far}, 3), \
+             if (m.slot(1) < 0) ( m.at({far}) * 100 + m.at(0) * 10 + i64 lossy (m.size) ) else ( 0 )"
+        );
+        rows.push((key, format!("fn () -> i64 ( {body} )"), "g()", 322));
+    }
+    let texts = "m := mut made(), m.put(«one», 1), m.put(«», 2), m.put(«one», 3), \
+                 m.put(«longer than one word», 4), \
+                 if (m.slot(«on») < 0) ( m.at(«one») * 100 + m.at(«») * 10 + m.at(«longer than one word») ) \
+                 else ( 0 )";
+    rows.push(("string", format!("fn () -> i64 ( {texts} )"), "g()", 324));
+    let types = "m := mut made(), m.put(i32, 1), m.put(string, 2), m.put(i32, 3), \
+                 if (m.slot(i64) < 0) ( m.at(i32) * 10 + m.at(string) ) else ( 0 )";
+    rows.push(("type", format!("fn () -> i64 ( {types} )"), "g()", 32));
+    let nodes = "m := mut made(), m.put(a, 1), m.put(b, 2), m.put(a, 3), \
+                 if (m.slot(c) < 0) ( m.at(a) * 10 + m.at(b) ) else ( 0 )";
+    let nodes = format!("fn (a := dyad, b := dyad, c := dyad) -> i64 ( {nodes} )");
+    rows.push(("dyad", nodes, "g(1 + 2, 3 * 4, 1 + 2)", 32));
+    for (key, g, call, value) in rows {
+        assert_eq!(over_owned_map(key, "i64", &g, call), vec![Ok(value); 2], "{key}: {g}");
+    }
+}
+
+/// A map written in Logos grows as `vec` does, and gives every key it was given and no other: keys
+/// that start at one slot, the last of the block, and two keys of one hash included.
+#[test]
+fn a_map_written_in_logos_keeps_every_key_as_it_grows() {
+    let missing = || Err("error.missing_key: the map holds no such key".to_string());
+    for (body, gives) in [
+        (
+            "for i in 0..100 ( m.put(i, i * 2) ), s := mut i64 0, \
+             for i in 0..100 ( if (m.at(i) == i * 2) ( s = s + 1 ) ), \
+             s * 1000 + i64 lossy (m.capacity)",
+            Ok(100_256),
+        ),
+        ("for i in 0..100 ( m.put(i, i) ), m.at(100)", missing()),
+        ("m.at(0)", missing()),
+        (
+            "m.put(0, 1), m.put(9, 2), m.put(17, 3), \
+             if (m.slot(21) < 0) ( m.slot(0) * 100 + m.slot(9) * 10 + m.slot(17) ) else ( -1 )",
+            Ok(301),
+        ),
+        (
+            "m.put(-7046029254386353131, 1), m.put(602011719280736711, 2), \
+             m.at(-7046029254386353131) * 100 + m.at(602011719280736711) * 10 \
+             + i64 lossy (m.size)",
+            Ok(122),
+        ),
+    ] {
+        let g = format!("fn () -> i64 ( m := mut made(), {body} )");
+        assert_eq!(over_owned_map("i64", "i64", &g, "g()"), vec![gives; 2], "{body}");
+    }
+}
+
+/// A map written in Logos says nothing of how it is copied, and neither of two copies sees what the
+/// other is given (›Every type's copy is made from its fields, the same way for every type: a type
+/// writes no copy of its own‹ [[R107]]), an empty map and one of values that own memory included.
+#[test]
+fn a_copied_map_written_in_logos_is_a_map_of_its_own() {
+    let apart = "if (m.slot(3) < 0 and n.slot(2) < 0)";
+    for (value, body, gives) in [
+        (
+            "i64",
+            format!(
+                "m.put(1, 4), n := mut m, m.put(1, 5), m.put(2, 6), n.put(1, 7), n.put(3, 8), \
+                 {apart} ( m.at(1) * 1000 + m.at(2) * 100 + n.at(1) * 10 + n.at(3) ) else ( 0 )"
+            ),
+            5678,
+        ),
+        (
+            "i64",
+            format!(
+                "n := mut m, m.put(2, 6), n.put(3, 8), \
+                 {apart} ( m.at(2) * 10 + n.at(3) ) else ( 0 )"
+            ),
+            68,
+        ),
+        (
+            "bag",
+            format!(
+                "a := bag (4), m.put(1, move a), n := mut m, b := bag (5), m.put(2, move b), \
+                 c := bag (6), n.put(1, move c), d := bag (7), n.put(3, move d), {apart} ( \
+                 (m.values + m.slot(1))@.n * 1000 + (m.values + m.slot(2))@.n * 100 \
+                 + (n.values + n.slot(1))@.n * 10 + (n.values + n.slot(3))@.n ) else ( 0 )"
+            ),
+            4567,
+        ),
+    ] {
+        let g = format!("fn () -> i64 ( m := mut made(), {body} )");
+        assert_eq!(over_owned_map("i64", value, &g, "g()"), vec![Ok(gives); 2], "{body}");
+    }
+}
+
+/// A map written in Logos frees each value it owns once: one it was given, one another was written
+/// over, one it moved as it grew, and one of a copy. `put` is handed a value and keeps a copy of it,
+/// so a value put once is freed twice.
+#[test]
+fn a_map_written_in_logos_frees_each_value_once() {
+    let five = "for i in 0..5 ( b := bag (place), m.put(i, move b), place = place * 10 )";
+    for (body, freed) in [
+        ("m.size = 0".into(), 0),
+        ("b := bag (1), m.put(1, move b)".into(), 2),
+        ("b := bag (1), m.put(1, move b), c := bag (10), m.put(1, move c)".into(), 22),
+        (five.into(), 22222),
+        (format!("{five}, n := mut m"), 33333),
+        (format!("{five}, n := mut m, b := bag (100000), n.put(0, move b)"), 233_333),
+    ] {
+        let g = format!("fn () -> void ( m := mut made(), place := mut i64 1, {body} )");
+        assert_eq!(over_owned_map("i64", "bag", &g, "g(), freed"), vec![Ok(freed); 2], "{body}");
+    }
+}
+
+/// The search of a block of entries reads a key's own bytes and no padding behind them, takes two
+/// nodes of one text as one key, and says where it read no entry at all.
+#[test]
+fn a_block_of_entries_is_searched_by_a_key_s_own_bytes() {
+    let (mut store, _trie, core) = new_core();
+    let one = string::build_text(&mut store, core.string_, b"one text");
+    let same = string::build_text(&mut store, core.string_, b"one text");
+    let other = string::build_text(&mut store, core.string_, b"one texu");
+    assert_ne!(one, same, "two nodes");
+    let i8_ = core.numtypes[NumType::I8 as usize];
+    let i64_ = core.numtypes[NumType::I64 as usize];
+    let mut rt = Runtime::new(&core, &mut store);
+    let mut hash = |t: DyadPtr, key: i64| {
+        // SAFETY: `key` is a key of the type `t`.
+        unsafe { entries::key_hash(&mut rt, &[t as i64, key]) }.expect("a hash")
+    };
+    assert_eq!(hash(i8_, -1), hash(i8_, 0xff), "a byte, however wide its word");
+    assert_eq!(hash(core.string_, one as i64), hash(core.string_, same as i64), "one text");
+    assert_ne!(hash(core.string_, one as i64), hash(core.string_, other as i64), "two texts");
+    let (zero, byte) = (-7_046_029_254_386_353_131, hash(i8_, -1));
+    assert_eq!(hash(i64_, zero), 1, "a hash of 0 would mark an empty slot");
+    let text = hash(core.string_, one as i64);
+    let mut slot = |block: &[[i64; 2]], t: DyadPtr, hash: i64, key: i64| {
+        let at = if block.is_empty() { 0 } else { block.as_ptr() as i64 };
+        let words = [at, 16, block.len() as i64, t as i64, hash, key];
+        // SAFETY: `block` is entries of sixteen bytes, each a hash and a key of the type `t`.
+        unsafe { entries::key_slot(&mut rt, &words) }.expect("a slot")
+    };
+    let padded = 0x5555_5555_5555_55ff;
+    assert_eq!(slot(&[[byte, padded]], i8_, byte, -1), 0);
+    assert_eq!(slot(&[[text, one as i64]], core.string_, text, same as i64), 0);
+    assert_eq!(slot(&[[text, other as i64]], core.string_, text, same as i64), -2, "a full block");
+    assert_eq!(slot(&[[5, 1], [0, 0], [0, 0], [5, 2]], i64_, 5, 2), -2, "stops at an empty slot");
+    assert_eq!(slot(&[[0, 0], [5, 1], [5, 2], [0, 0]], i64_, 5, 2), 2);
+    assert_eq!(slot(&[[7, 4], [0, 0], [3, 1], [7, 3]], i64_, 7, 4), 0, "round the end");
+    assert_eq!(slot(&[[7, 4], [0, 0], [3, 1], [7, 3]], i64_, 7, 5), -2, "round the end");
+    assert_eq!(slot(&[], i64_, 5, 2), -1, "no block");
+}
