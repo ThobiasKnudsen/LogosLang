@@ -51,8 +51,8 @@ pub(crate) struct Written {
 /// at its address, so every type built before sees it (›A dependency cycle among core identities
 /// is broken with native versions first‹ [[R16]], ›`=` sits beside `:=`, and returns nothing‹
 /// [[R277]]): its two lists, the fields the body declares and its `static` members, each the node
-/// of its name, and the slots the body declares. First, the fields are checked against those
-/// every record starts with.
+/// of its name, the body itself, and the slots it declares. First, the fields are checked against
+/// those every record starts with.
 ///
 /// # Safety
 /// `written.made` must be a record type a type body built.
@@ -74,6 +74,9 @@ pub(crate) unsafe fn write_in_place(
             .ok_or_else(|| ParseError::TypeListNotDyads(Box::new(name.into())))?;
         meta::put_type_field_word(types.type_, at, list as u64);
     }
+    // `type`'s members are the ones its body declares from now on, the slots a read gave it
+    // before left behind.
+    meta::give_body(types.type_, meta::body_of(made));
     if written.parse {
         meta::install_constructor(types.type_, meta::constructor_of(made));
     }
@@ -203,6 +206,34 @@ pub(crate) unsafe fn give_empty_lists(
         if let Some(list) = list_of(store, types, super::gate::under(declared), &[])? {
             meta::put_type_field_word(ty, at, list as u64);
         }
+    }
+    Ok(())
+}
+
+/// The list type `type`'s body declares `static_fields` with; `None` where no file has written
+/// `type` yet.
+///
+/// # Safety
+/// `types.type_` must carry its record.
+pub(crate) unsafe fn static_fields_type(types: &Core) -> Option<DyadPtr> {
+    declared_field(types, types.type_, "static_fields").map(|t| super::gate::under(t))
+}
+
+/// Gives `ty` a `static_fields` of `list_type` holding `entries`, in their order.
+///
+/// # Safety
+/// `ty` must be a type node carrying a record, `list_type` what [`static_fields_type`] gave and
+/// `entries` nodes from the store.
+pub(crate) unsafe fn give_static_fields(
+    store: &mut Store,
+    types: &Core,
+    ty: DyadPtr,
+    list_type: DyadPtr,
+    entries: &[DyadPtr],
+) -> Result<(), RunError> {
+    let (_, at) = meta::type_field("static_fields").expect("a field every record starts with");
+    if let Some(list) = list_of(store, types, list_type, entries)? {
+        meta::put_type_field_word(ty, at, list as u64);
     }
     Ok(())
 }

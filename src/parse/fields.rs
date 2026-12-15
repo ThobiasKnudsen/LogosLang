@@ -2935,9 +2935,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The shared metadata stored once per type: the fields of `type` its record starts with,
-    /// `.arity`, `.roles[i]`, `.parse_rank`, `.associativity`, `.parse`, `.run`, a `static`
-    /// member, `.scope`; a null slot is the honest undefined and errors until `?`
-    /// exists.
+    /// a `static` member, its slots among them, `.arity`, `.roles[i]`, `.scope`.
     ///
     /// # Safety
     /// `logos` must be a type identity node from the store.
@@ -2959,6 +2957,9 @@ impl<'a> Parser<'a> {
         }
         let operand_kind = matches!(meta::kind_of(logos), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         if let Some((holds, at)) = meta::type_field(name) {
+            if name == "static_fields" && meta::type_field_word(logos, at) == 0 {
+                self.give_slot_list(logos)?;
+            }
             return self.type_field_value(logos, holds, at);
         }
         // A member the type's body declares, its slots among them, is read as it is written.
@@ -2974,38 +2975,9 @@ impl<'a> Parser<'a> {
                 let slot = meta::field_slots(logos).nth(i).ok_or(ParseError::BadReflectRead)?;
                 Ok(meta::role_of(logos, slot))
             }
-            "parse_rank" => {
-                Ok(self.scalar_value(NumType::F64, meta::parse_rank_of(logos).to_bits() as i64))
-            }
-            // `lex_rank` is the name's binding's, not the type's, so it falls to
-            // the unknown-member error below.
-            "associativity" => Ok(match meta::assoc_of(logos) {
-                Assoc::Left => self.types.left_,
-                Assoc::Right => self.types.right_,
-            }),
-            // The Logos function a body filled the slot with, or the view of a native leaf.
-            "parse" => {
-                let c = meta::constructor_of(logos);
-                if c.is_null() {
-                    return Err(ParseError::BadReflectRead);
-                }
-                if dyad::ty(c) == self.types.fn_type {
-                    return Ok(c);
-                }
-                Ok(self.rt.store.alloc_head(self.types.dyad_, c as *mut u8))
-            }
             // A built-in operation's chooser, a native leaf read as `.parse` reads one.
             _ if name == crate::identities::mint::MEMBER && !meta::chooser_of(logos).is_null() => {
                 Ok(self.rt.store.alloc_head(self.types.dyad_, meta::chooser_of(logos) as *mut u8))
-            }
-            // The held body is no function until a node's field types construct
-            // it, so it is read through a view, as `.parse` reads a native leaf.
-            "run" => {
-                let held = meta::run_body_of(logos);
-                if held.is_null() {
-                    return Err(ParseError::BadReflectRead);
-                }
-                Ok(self.rt.store.alloc_head(self.types.dyad_, held as *mut u8))
             }
             "scope" if meta::is_record_type(logos) => Ok(self
                 .rt
@@ -3128,7 +3100,11 @@ impl<'a> Parser<'a> {
                 return Ok(Some(self.path_operand(output)));
             }
         }
-        let Some((identity, binding)) = self.static_member_of(logos, name)? else {
+        let found = match self.static_member_of(logos, name)? {
+            Some(found) => Some(found),
+            None => self.declare_slot(logos, name)?,
+        };
+        let Some((identity, binding)) = found else {
             return Ok(None);
         };
         self.read_gate(binding)?;
@@ -3175,8 +3151,9 @@ impl<'a> Parser<'a> {
         crate::identities::is_type_value(self.types, element).then_some(element)
     }
 
-    /// The identity and binding of `logos`'s `static` member `name`, declared
-    /// in the definition body's scope, as [`Self::member_in`] gives it.
+    /// The identity and binding of `logos`'s `static` member `name`, declared in its body's
+    /// scope, as [`Self::member_in`] gives it (›A type keeps its fields as `dynamic_fields` and
+    /// `static_fields`, each a `vec dyad` in written order; no spelling keys them‹ [[R392]]).
     ///
     /// # Safety
     /// `logos` must be a valid dyad from the store.
@@ -3186,14 +3163,95 @@ impl<'a> Parser<'a> {
         name: &str,
     ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
         use crate::identities::meta;
-        if !meta::is_record_type(logos) {
+        if logos.is_null() || meta::kind_of(logos).is_none() {
             return Ok(None);
         }
-        let body = meta::record_body_of(logos);
+        let body = meta::body_of(logos);
         if body.is_null() {
             return Ok(None);
         }
         self.member_in(&[body], name)
+    }
+
+    /// `logos`'s `static_fields`, where it holds none and the seed built `logos` itself: its slots,
+    /// each declared as [`Self::declare_slot`] declares it, in the order `SlotKind::ALL` gives
+    /// (›A type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in
+    /// written order; no spelling keys them‹ [[R392]]); none until a file writes `type`.
+    ///
+    /// # Safety
+    /// `logos` must be a type identity node carrying a record.
+    unsafe fn give_slot_list(&mut self, logos: DyadPtr) -> Result<(), ParseError> {
+        use crate::identities::{meta, type_mod};
+        let Some(list_type) = type_mod::static_fields_type(self.types) else { return Ok(()) };
+        if meta::defined(logos) {
+            return Ok(());
+        }
+        let mut entries = Vec::new();
+        for kind in SlotKind::ALL {
+            let found = match self.static_member_of(logos, kind.spelling())? {
+                Some(found) => Some(found),
+                None => self.declare_slot(logos, kind.spelling())?,
+            };
+            entries.extend(found.map(|(_, binding)| binding));
+        }
+        type_mod::give_static_fields(self.rt.store, self.types, logos, list_type, &entries)
+            .map_err(ParseError::Run)
+    }
+
+    /// The slot `name` of `logos`, a type whose body does not declare it, declared there now as
+    /// a `static pub` member holding what the type's record keeps for it, in a body made for it
+    /// where the type has none (›Every type declares its own slots as `static` fields; `type`'s
+    /// parse checks the mandatory ones‹ [[R219]]); `None` where `name` is no such slot or the
+    /// record keeps nothing for it.
+    ///
+    /// # Safety
+    /// `logos` must be a type identity node carrying a record.
+    unsafe fn declare_slot(
+        &mut self,
+        logos: DyadPtr,
+        name: &str,
+    ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
+        use crate::identities::numtype::NumType;
+        use crate::identities::{gate, meta, scope, string};
+        let types = self.types;
+        let view = |p: &mut Self, held: DyadPtr| p.rt.store.alloc_head(types.dyad_, held.cast());
+        let value = match SlotKind::named(name) {
+            Some(SlotKind::ParseRank) => {
+                self.scalar_value(NumType::F64, meta::parse_rank_of(logos).to_bits() as i64)
+            }
+            Some(SlotKind::Associativity) => match meta::assoc_of(logos) {
+                Assoc::Left => types.left_,
+                Assoc::Right => types.right_,
+            },
+            // The Logos function a body filled the slot with, or the view of a native leaf.
+            Some(SlotKind::Parse) => match meta::constructor_of(logos) {
+                c if c.is_null() => return Ok(None),
+                c if dyad::ty(c) == types.fn_type => c,
+                c => view(self, c),
+            },
+            // The held body is no function until a node's field types construct it, so it is
+            // read through a view, as a native leaf is.
+            Some(SlotKind::Run) => match meta::run_body_of(logos) {
+                held if held.is_null() => return Ok(None),
+                held => view(self, held),
+            },
+            _ => return Ok(None),
+        };
+        let mut body = meta::body_of(logos);
+        if body.is_null() {
+            body = scope::mint(self.rt.store, types.scope, std::ptr::null_mut(), 0, 0);
+            meta::give_body(logos, body);
+        }
+        // The record's word is the slot's one source: a slot is declared and never filled with
+        // `=`, so this binding, made from it once, and the word cannot drift apart.
+        let spelling = string::build_text(self.rt.store, types.string_, name.as_bytes());
+        let rec = Binding::new(value, body, spelling);
+        let binding = Binding::alloc(self.rt.store, types.binding_, rec);
+        self.trie.insert(&rec.key(name), body, binding).expect("a slot's spelling is a literal");
+        let gates = gate::of_words(self.rt.store, types, &[types.pub_, types.static_])
+            .map_err(ParseError::Run)?;
+        gate::add_to_name(self.rt.store, types, binding, gates).map_err(ParseError::Run)?;
+        Ok(Some((value, binding)))
     }
 
     /// The identity and binding of the member `name` declared in `scopes`, innermost last,
