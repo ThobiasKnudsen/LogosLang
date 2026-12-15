@@ -827,6 +827,28 @@ fn files_the_start_reads_that_import_each_other_stop_it_naming_both() {
     assert!(inner.contains("error: reading `./a.logos` as Logos here closes a cycle"), "{report}");
 }
 
+/// A file the start reads that mints a type before identities/type_mint.logos is read stops the
+/// start, the report naming the file and the import it lacks; with that import it reads
+/// (›Importing is dropping the text there, wrapped in its own scope‹ [[R306]]).
+#[test]
+fn a_file_the_start_reads_that_mints_before_type_mint_stops_it_naming_the_import() {
+    let read = |source: &'static str| {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::before_carried(&mut store, &mut trie);
+        let file = carried::File::plain("identities/mints.logos", source);
+        carried::read_first(&mut store, &mut trie, &core, &file)
+    };
+    let mints = "f := fn () -> i32! ( 1 ),";
+    let report = read(mints).unwrap_err();
+    assert!(report.starts_with("identities/mints.logos:1:"), "{report}");
+    let lacks =
+        "before identities/type_mint.logos is read, and `type_mint` keeps every mint: import \
+                 it at the top of this file, `import file «./type_mint.logos»,`";
+    assert!(report.contains(lacks), "{report}");
+    assert_eq!(read(format!("import file «./type_mint.logos»,\n{mints}").leak()), Ok(()));
+}
+
 /// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
 /// are not those every record starts with, at their bytes (›A dependency cycle among core
 /// identities is broken with native versions first‹ [[R16]]), and a start file writes no other

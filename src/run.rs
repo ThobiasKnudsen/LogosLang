@@ -150,6 +150,9 @@ pub enum RunError {
     StoodTaken,
     /// A read of the value a line holds for a node, where no line holds one.
     NotKept,
+    /// A type minted through `type_mint` before the start read the file that declares it; that
+    /// file's path.
+    TypeMintUnread(&'static str),
 }
 
 /// What compiled code reaches the run through, its first argument. The fields

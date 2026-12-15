@@ -293,6 +293,13 @@ pub struct Core {
 
 impl Core {
     pub fn build(store: &mut Store, trie: &mut RegexTrie) -> Core {
+        let core = Self::before_carried(store, trie);
+        carried::read_all(store, trie, &core);
+        core
+    }
+
+    /// The core as it stands before the start reads the files the seed carries.
+    fn before_carried(store: &mut Store, trie: &mut RegexTrie) -> Core {
         // Foundations first; everything below references them.
         let type_ = type_mod::register_root(store);
         let scope_ = scope::register(store, type_);
@@ -547,7 +554,7 @@ impl Core {
 
         // Every constructor, extent reader, chooser and placing moves onto a callable leaf in its
         // record; the tables drop before any parsing runs.
-        let Cx { store, trie, metas, extents, choosers, placings, lower, .. } = cx;
+        let Cx { store, metas, extents, choosers, placings, lower, .. } = cx;
         // SAFETY: every key in `metas`, `extents`, `choosers` and `placings` has its record built,
         // and each entry is a `ConstructFn`, an `ExtentFn`, a `ChooseFn` or a `PlaceFn`.
         unsafe {
@@ -728,7 +735,6 @@ impl Core {
             lower,
         };
         core.error.set(error::native(store, &core));
-        carried::read_all(store, trie, &core);
         core
     }
 

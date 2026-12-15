@@ -10,7 +10,7 @@ import file «./arithmetic.logos»,
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
 
-type = type (
+type = pub type (
     static_fields := pub mut vec dyad,
     dynamic_fields := pub mut vec dyad,
     size_bytes := pub u64,
