@@ -5,7 +5,7 @@
 //! constructing its cells highest parse_rank first (DESIGN ›The scope's constructor is the
 //! driver‹). This file holds the parser and the context a sub-parse pushes; each job is the
 //! file beside it: tape, scopes, error, lex, driver, operands, declare, fields, types, mint_key,
-//! bodies, quotes, waiting.
+//! bodies, exit_list, quotes, waiting.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ mod bodies;
 mod declare;
 mod driver;
 mod error;
+mod exit_list;
 mod fields;
 mod lex;
 mod mint_key;
@@ -33,6 +34,8 @@ mod waiting;
 pub use bodies::*;
 pub use driver::*;
 pub use error::*;
+#[cfg(test)]
+pub(crate) use exit_list::HOLD_STEPS;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
 pub use operands::PlaceFunctions;
