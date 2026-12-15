@@ -44,7 +44,7 @@ pub mod error;
 pub mod file;
 pub(crate) mod flow;
 #[path = "fn.rs"]
-mod fn_mod;
+pub(crate) mod fn_mod;
 #[path = "for.rs"]
 mod for_mod;
 pub(crate) mod fresh;
@@ -1316,7 +1316,8 @@ unsafe fn land_leaf(
         read::Read::Container(t) if t == types.dyad_ => {
             return dyad_place::land(store, types, value, how.holder);
         }
-        read::Read::Container(t) => node_value_output(types, value) == Some(t),
+        read::Read::Container(t) => node_value_output(types, value)
+            .is_some_and(|out| out == t || subset::includes(types, out, t) == Some(true)),
         read::Read::Rational => plain_number || rational::is_rational_value(types, value),
         read::Read::Aggregate | read::Read::Behind(_) => from == ty,
         _ => false,
@@ -1368,7 +1369,7 @@ pub(crate) unsafe fn node_output(types: &Core, node: DyadPtr) -> Option<DyadPtr>
         return None;
     }
     let t = read::output_type(types, node);
-    meta::is_node_valued(t, types.fn_type).then_some(t)
+    meta::is_node_valued(t).then_some(t)
 }
 
 /// The type `node` gives back when a value of it is its node's address, text included, a hole's
@@ -1381,7 +1382,7 @@ pub(crate) unsafe fn node_value_output(types: &Core, node: DyadPtr) -> Option<Dy
         return None;
     }
     let t = read::output_type(types, node);
-    meta::value_is_node(t, types.fn_type).then_some(t)
+    meta::value_is_node(t).then_some(t)
 }
 
 /// A `-> type` call's argument the pass can run now: a type, a literal, or [`no_value`].
@@ -1656,11 +1657,9 @@ pub(crate) unsafe fn commit_call_args(
     callee: DyadPtr,
     args: &mut [DyadPtr],
 ) -> Result<(), ParseError> {
-    let params = if dyad::ty(callee) == types.fn_type {
-        let input = *(dyad::value(callee) as *const DyadPtr).add(crate::parse::FN_INPUT);
-        array::items(meta::record_fields_of(input))
-    } else {
-        &[]
+    let params = match fn_mod::call_parts(types, callee) {
+        Some((input, _)) => array::items(meta::record_fields_of(input)),
+        None => &[],
     };
     for (i, arg) in args.iter_mut().enumerate() {
         // A bracket parameter accepts any dyad.
@@ -1689,11 +1688,15 @@ pub(crate) unsafe fn param_holder(types: &Core, callee: DyadPtr, i: usize) -> dy
 }
 
 /// Whether parameter `i` of the `fn` `callee` is its receiver: the value a `static` function is
-/// reached through, which the call reads and writes where it stands.
+/// reached through, which the call reads and writes where it stands. A call through a place
+/// reaches its function through no value.
 ///
 /// # Safety
-/// `callee` must be a `fn` node from the store whose input is a record.
+/// `callee` must be a dyad from the store, a `fn` node's input a record.
 pub(crate) unsafe fn is_receiver(callee: DyadPtr, i: usize) -> bool {
+    if !meta::is_function(callee) {
+        return false;
+    }
     let input = *(dyad::value(callee) as *const DyadPtr).add(crate::parse::FN_INPUT);
     array::items(meta::record_field_bindings_of(input))
         .get(i)

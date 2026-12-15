@@ -5,12 +5,185 @@
 //! `=`, a prefix word's operand, and the capture and liveness checks on a name's use.
 
 use super::*;
+use crate::binding::ends_written;
 use crate::dyad;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[cfg(test)]
 thread_local! {
     /// How many times [`Parser::standing`] read a group's members on this thread.
     pub(crate) static GROUP_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What the functions written into each place of a signature read, gathered as the writes are
+/// read: a call through the place uses all of it (›A call is a use of every outer name the
+/// callee's body reads‹ [[R71]]). One per run, so the REPL hands it from line to line. Each place
+/// keeps what the functions written into it read and the places it runs what they hold through;
+/// every name that may reach a call through a place lies no deeper than any place that may come
+/// to run what it holds, so a place that is open reaches only open names.
+#[derive(Debug, Default)]
+pub struct PlaceFunctions {
+    held: HashMap<DyadPtr, Held>,
+    edges: HashSet<(DyadPtr, DyadPtr, bool)>,
+    /// Each place a call went through, with the read through it of a name that has ended, as
+    /// they stood at the [`ends_written`] stamp given.
+    ended: RefCell<HashMap<DyadPtr, (u64, Option<KeptRead>)>>,
+}
+
+/// A read a place keeps: the place, and where in its list.
+type KeptRead = (DyadPtr, usize);
+
+#[derive(Debug)]
+struct Held {
+    /// Each name holding bytes that a function written here reads, once.
+    reads: Vec<HeldRead>,
+    names: HashSet<DyadPtr>,
+    /// The places whose functions this one may come to run: written into it whole, or read by a
+    /// function written into it.
+    sources: Vec<DyadPtr>,
+    /// The places that may come to run what this one holds, each once: written with it whole,
+    /// `g = h` (`true`), or with a function that reads it.
+    holders: Vec<(DyadPtr, bool)>,
+    /// The least depth of this place and of every place that may come to run what it holds, with
+    /// the place at that depth.
+    shallow: (usize, DyadPtr),
+    /// The greatest depth of a name that may reach a call through it, with that name.
+    deep: Option<(usize, DyadPtr)>,
+    /// The first `?` written in place of code that one of them may reach; null for none.
+    unknown: DyadPtr,
+    /// A function a parameter received was written here, or into a place written here whole.
+    received: bool,
+}
+
+impl Held {
+    fn new(place: DyadPtr, depth: usize) -> Self {
+        Held {
+            reads: Vec::new(),
+            names: HashSet::new(),
+            sources: Vec::new(),
+            holders: Vec::new(),
+            shallow: (depth, place),
+            deep: None,
+            unknown: std::ptr::null_mut(),
+            received: false,
+        }
+    }
+}
+
+/// A name a function written into a place reads, with where that function was written, for a
+/// refusal to name.
+#[derive(Debug, Clone)]
+struct HeldRead {
+    name: DyadPtr,
+    place: Rc<str>,
+    function: Option<Rc<str>>,
+    at: Rc<str>,
+}
+
+/// The deeper of two names that may reach a call, `a` where they lie as deep.
+fn deeper(a: Option<(usize, DyadPtr)>, b: Option<(usize, DyadPtr)>) -> Option<(usize, DyadPtr)> {
+    match (a, b) {
+        (Some((d, _)), Some((e, _))) if e > d => b,
+        (None, _) => b,
+        _ => a,
+    }
+}
+
+impl PlaceFunctions {
+    /// Whether a function a parameter received was written into `place`, or into a place written
+    /// into it whole.
+    pub(crate) fn received(&self, place: DyadPtr) -> bool {
+        self.held.get(&place).is_some_and(|held| held.received)
+    }
+
+    fn holds(&self, place: DyadPtr, name: DyadPtr) -> bool {
+        self.held.get(&place).is_some_and(|held| held.names.contains(&name))
+    }
+
+    fn holders(&self, place: DyadPtr) -> &[(DyadPtr, bool)] {
+        self.held.get(&place).map_or(&[], |held| held.holders.as_slice())
+    }
+
+    fn entry(&mut self, place: DyadPtr) -> &mut Held {
+        self.held.get_mut(&place).expect("a place is entered at its first write or link")
+    }
+
+    /// A name at `deep` may reach a call through `place`, and so through every place that may
+    /// come to run what it holds.
+    fn deepen(&mut self, place: DyadPtr, deep: Option<(usize, DyadPtr)>) {
+        let Some((depth, _)) = deep else { return };
+        let mut through = vec![place];
+        while let Some(p) = through.pop() {
+            let held = self.entry(p);
+            if held.deep.is_some_and(|(d, _)| d >= depth) {
+                continue;
+            }
+            held.deep = deep;
+            through.extend(held.holders.iter().map(|&(holder, _)| holder));
+        }
+    }
+
+    /// A place at `shallow` may come to run what `place` holds, and so what every place `place`
+    /// runs what another holds through holds.
+    fn shallow_to(&mut self, place: DyadPtr, shallow: (usize, DyadPtr)) {
+        let mut through = vec![place];
+        while let Some(p) = through.pop() {
+            let held = self.entry(p);
+            if held.shallow.0 <= shallow.0 {
+                continue;
+            }
+            held.shallow = shallow;
+            through.extend(held.sources.iter().copied());
+        }
+    }
+
+    /// A read, through `place` or a place it runs what another holds through, of a name that is
+    /// dead or has a path ended. Each answer stands until a name dies or lives again; one that
+    /// finds none answers for every place its walk passed: stand-in for #1042.
+    ///
+    /// # Safety
+    /// Every name a place keeps must be a binding dyad from the store.
+    unsafe fn ended_read(&self, place: DyadPtr) -> Option<&HeldRead> {
+        let stamp = ends_written();
+        let mut known = self.ended.borrow_mut();
+        let judged = |known: &HashMap<_, (u64, _)>, p| {
+            known.get(&p).filter(|(at, _)| *at == stamp).map(|&(_, read)| read)
+        };
+        let found = match judged(&known, place) {
+            Some(read) => read,
+            None => {
+                let (mut through, mut seen) = (vec![place], HashSet::from([place]));
+                let mut found = None;
+                while let Some(p) = through.pop() {
+                    match judged(&known, p) {
+                        Some(None) => continue,
+                        Some(Some(read)) => {
+                            found = Some(read);
+                            break;
+                        }
+                        None => {}
+                    }
+                    let Some(held) = self.held.get(&p) else { continue };
+                    // SAFETY: the caller's contract.
+                    let ended =
+                        |b| unsafe { Binding::read(b).is_dead() || Binding::has_ended_path(b) };
+                    if let Some(i) = held.reads.iter().position(|r| ended(r.name)) {
+                        found = Some((p, i));
+                        break;
+                    }
+                    through.extend(held.sources.iter().copied().filter(|&s| seen.insert(s)));
+                }
+                if found.is_none() {
+                    known.extend(seen.into_iter().map(|p| (p, (stamp, None))));
+                } else {
+                    known.insert(place, (stamp, found));
+                }
+                found
+            }
+        };
+        found.map(|(p, i)| &self.held[&p].reads[i])
+    }
 }
 
 /// What a point where the parse needs a value finds before it in its line, once the pass has
@@ -1390,10 +1563,9 @@ impl<'a> Parser<'a> {
                 .is_some_and(|&f| takes_the_node(types, hole::type_in(f), Holder::Nobody));
         }
         let f = types.through(callee);
-        if f.is_null() || dyad::ty(f) != types.fn_type {
+        let Some((input, _)) = crate::identities::fn_mod::call_parts(types, f) else {
             return false;
-        }
-        let input = *(dyad::value(f) as *const DyadPtr).add(super::FN_INPUT);
+        };
         if !meta::is_record_type(input) {
             return false;
         }
@@ -2147,20 +2319,23 @@ impl<'a> Parser<'a> {
         if binding.is_null() || self.cx.frames.is_empty() {
             return;
         }
-        // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
-        let scope = unsafe { Binding::read(binding).scope };
-        // A file's name lies below every function, wherever its copy stands: stand-in for #692.
-        let depth = if self.imports.is_file_name(self.types, binding) {
-            0
-        } else {
-            // SAFETY: as above; a binding's scope is null or a scope node from the store.
-            unsafe { self.cx.scopes.position(scope) }.unwrap_or(0)
-        };
+        let depth = self.scope_depth(binding);
         for frame in &mut self.cx.frames {
             if depth < frame.below && !frame.outer.contains(&binding) {
                 frame.outer.push(binding);
             }
         }
+    }
+
+    /// Where the scope `binding` was declared in stands on the open stack, `0` for a scope on no
+    /// stack, a section's.
+    fn scope_depth(&self, binding: DyadPtr) -> usize {
+        // A file's name lies below every function, wherever its copy stands: stand-in for #692.
+        if self.imports.is_file_name(self.types, binding) {
+            return 0;
+        }
+        // SAFETY: a binding from the resolver or a list; its scope is null or a scope node.
+        unsafe { self.cx.scopes.position(Binding::read(binding).scope) }.unwrap_or(0)
     }
 
     /// The code being read does what a caller of the innermost open function sees: that
@@ -2185,12 +2360,14 @@ impl<'a> Parser<'a> {
     /// A node built here calls `callee` each time the code being read runs: what the callee does
     /// that a caller sees, or that is known only when it runs, so does that code, and a held
     /// build's recording folds the callee in. A body a parse or a constructor runs while the code
-    /// is read is no such call.
+    /// is read is no such call. A call through a place runs a function known only when it runs.
     ///
     /// # Safety
     /// `callee` must be null or a dyad from the store.
     pub(crate) unsafe fn note_call_effect(&mut self, callee: DyadPtr) {
-        let bits = fn_effect(self.types, callee);
+        let through_place = !callee.is_null()
+            && crate::identities::fn_mod::place_signature(self.types, callee).is_some();
+        let bits = if through_place { EFFECT_RUNS | EFFECT_UNSEEN } else { fn_effect(callee) };
         self.note_effect_bits(bits);
         self.hear_call(callee);
     }
@@ -2255,14 +2432,212 @@ impl<'a> Parser<'a> {
     /// `callee` must be null or a dyad from the store.
     pub(crate) unsafe fn check_call_reads(&mut self, callee: DyadPtr) -> Result<(), ParseError> {
         // SAFETY: as this function's.
-        for &binding in unsafe { self.checked_reads(callee)? } {
+        let (reads, unknown) = unsafe { self.checked_reads(callee) }?;
+        for &binding in reads.iter() {
             self.note_frames_read(binding);
         }
-        // SAFETY: as this function's.
-        let unknown = unsafe { fn_unknown(self.types, callee) };
         if !unknown.is_null() {
-            // SAFETY: a function's `FN_UNKNOWN` is an `unwritten` node.
+            // SAFETY: a function's `FN_UNKNOWN`, and what a place keeps of one, is an
+            // `unwritten` node.
             unsafe { self.note_unwritten(unknown) }?;
+        }
+        Ok(())
+    }
+
+    /// `written` is written into a place, or handed to a parameter, of a signature, so every call
+    /// of it there has no value to work on (›A bare call of a `static` function works on the value
+    /// the calling body is about‹ [[R238]]): a function that uses a field of its value is
+    /// refused, named as `written` spells it, else as `place`.
+    ///
+    /// # Safety
+    /// `written` must be a reduced dyad from the store.
+    pub(crate) unsafe fn refuse_needs_value(
+        &self,
+        written: DyadPtr,
+        place: &str,
+    ) -> Result<(), ParseError> {
+        let types = self.types;
+        // SAFETY: as this function's.
+        unsafe {
+            let f = types.through(written);
+            if !self.takes_this(f) || fn_receiver(f) == 0 {
+                return Ok(());
+            }
+            let named = dyad::ty(written) == types.binding_;
+            let name = if named { Binding::spelling(written) } else { place.into() };
+            // The member itself, `t.k`, is reached through a value as `v.k`; an alias is not.
+            let member = named && crate::identities::gate::name_has(types, written, types.static_);
+            Err(ParseError::StaticFnNeedsValue { name: Box::new(name), member })
+        }
+    }
+
+    /// `value`, written at `at`, is written into `place`, a name of a signature: the write is a
+    /// call of each function it hands over, checked as one, and refused where that function reads
+    /// a name declared inside the scope of `place`, or of a place that may come to run what
+    /// `place` holds, which ends first; what each reads stays in use for every later call through
+    /// those places. A function a parameter received stays in its call, so only a place of the
+    /// callee's own frame takes it, and only where every place written with it whole is one too.
+    /// Nothing is kept of a write that is refused.
+    ///
+    /// # Safety
+    /// `place` must be a binding dyad, and `value` a reduced dyad, from the store.
+    pub(crate) unsafe fn note_function_write(
+        &mut self,
+        place: DyadPtr,
+        value: DyadPtr,
+        at: usize,
+    ) -> Result<(), ParseError> {
+        use crate::identities::{drop_model, fn_mod, gate};
+        let types = self.types;
+        // SAFETY: as this function's.
+        if unsafe { fn_mod::place_signature(types, place) }.is_none() {
+            return Ok(());
+        }
+        let places = &self.places;
+        // SAFETY: as this function's.
+        let received =
+            unsafe { drop_model::hands_on_received(types, value, &|b| places.received(b)) };
+        let mut takes_received = Vec::new();
+        if received {
+            let own = |p: DyadPtr| {
+                self.cx.frames.last().is_some_and(|frame| {
+                    // SAFETY: `place`, and each place written with one whole, is a binding dyad.
+                    unsafe {
+                        Binding::read(p).storage(types)
+                            == Some(crate::binding::Frame::Call(frame.frame))
+                    }
+                })
+            };
+            let (mut through, mut seen) = (vec![place], HashSet::from([place]));
+            while let Some(p) = through.pop() {
+                if !own(p) {
+                    return Err(ParseError::ReceivedFunctionLeaves);
+                }
+                // A place that holds one already passed this test with every place written with
+                // it whole, and each of those holds it too.
+                if self.places.received(p) {
+                    continue;
+                }
+                takes_received.push(p);
+                for &(holder, whole) in self.places.holders(p) {
+                    if whole && seen.insert(holder) {
+                        through.push(holder);
+                    }
+                }
+            }
+        }
+        let mut leaves = Vec::new();
+        // SAFETY: as this function's.
+        unsafe { drop_model::handed_leaves(types, value, &mut leaves) };
+        let (shallow, near) = match self.places.held.get(&place) {
+            Some(held) => held.shallow,
+            None => (self.scope_depth(place), place),
+        };
+        // SAFETY: as this function's.
+        let into: Rc<str> = unsafe { Binding::spelling(place) }.into();
+        let at: Rc<str> = self.place_text(at).into();
+        // SAFETY: a list, and a place's, holds binding dyads from the store.
+        let no_place = |name: DyadPtr| unsafe {
+            !Binding::read(name).is_storage() || gate::name_has(types, name, types.static_)
+        };
+        let ends_first = |read: DyadPtr| ParseError::ReadEndsFirst {
+            // SAFETY: as above.
+            read: unsafe { Binding::spelling(read) }.into(),
+            place: into.to_string().into(),
+            // SAFETY: a place is a binding dyad from the store.
+            holder: (near != place).then(|| unsafe { Binding::spelling(near) }.into()),
+        };
+        // Each name the functions written here read that `place` takes, with its depth.
+        let mut reads: Vec<(HeldRead, usize)> = Vec::new();
+        let mut added: HashSet<DyadPtr> = HashSet::new();
+        // Each place `place` comes to run what it holds through: written whole, or read.
+        let mut sources: Vec<(DyadPtr, bool)> = Vec::new();
+        let mut unknown: DyadPtr = std::ptr::null_mut();
+        for written in leaves {
+            // SAFETY: a leaf is a reduced dyad from the store.
+            unsafe { self.refuse_needs_value(written, &into) }?;
+            let leaf = types.through(written);
+            // SAFETY: as above.
+            let whole = leaf != place
+                && dyad::ty(leaf) == types.binding_
+                && unsafe { fn_mod::place_signature(types, leaf) }.is_some();
+            // SAFETY: a leaf is a dyad from the store, a name's a binding dyad.
+            let function = unsafe {
+                (dyad::ty(written) == types.binding_).then(|| Binding::spelling(written).into())
+            };
+            // SAFETY: a leaf is a dyad from the store.
+            let (own, first) = unsafe { self.checked_reads(leaf) }?;
+            if unknown.is_null() {
+                unknown = first;
+            }
+            for &name in own {
+                self.note_frames_read(name);
+            }
+            if whole {
+                sources.push((leaf, true));
+            }
+            for &name in own {
+                // SAFETY: as above.
+                if name != place && unsafe { fn_mod::place_signature(types, name) }.is_some() {
+                    sources.push((name, false));
+                }
+                if no_place(name) || self.places.holds(place, name) || !added.insert(name) {
+                    continue;
+                }
+                let depth = self.scope_depth(name);
+                if depth > shallow {
+                    return Err(ends_first(name));
+                }
+                let read = HeldRead {
+                    name,
+                    place: into.clone(),
+                    function: function.clone(),
+                    at: at.clone(),
+                };
+                reads.push((read, depth));
+            }
+        }
+        for &(source, _) in &sources {
+            let deep = self.places.held.get(&source).and_then(|held| held.deep);
+            if let Some((_, read)) = deep.filter(|&(depth, _)| depth > shallow) {
+                return Err(ends_first(read));
+            }
+        }
+        let depths: Vec<usize> = sources.iter().map(|&(s, _)| self.scope_depth(s)).collect();
+        let places = &mut self.places;
+        let mut deep = None;
+        let held = places.held.entry(place).or_insert_with(|| Held::new(place, shallow));
+        for (read, depth) in reads {
+            if held.names.insert(read.name) {
+                deep = deeper(deep, Some((depth, read.name)));
+                held.reads.push(read);
+            }
+        }
+        for (source, _) in &sources {
+            deep = deeper(deep, places.held.get(source).and_then(|held| held.deep));
+        }
+        for (&(source, whole), depth) in sources.iter().zip(depths) {
+            if !places.edges.insert((source, place, whole)) {
+                continue;
+            }
+            if !places.edges.contains(&(source, place, !whole)) {
+                places.entry(place).sources.push(source);
+            }
+            let held = places.held.entry(source).or_insert_with(|| Held::new(source, depth));
+            held.holders.push((place, whole));
+            places.shallow_to(source, (shallow, near));
+        }
+        places.deepen(place, deep);
+        for p in takes_received {
+            places.entry(p).received = true;
+        }
+        let mut through = if unknown.is_null() { Vec::new() } else { vec![place] };
+        while let Some(p) = through.pop() {
+            let held = places.entry(p);
+            if held.unknown.is_null() {
+                held.unknown = unknown;
+                through.extend(held.holders.iter().map(|&(holder, _)| holder));
+            }
         }
         Ok(())
     }
@@ -2281,59 +2656,92 @@ impl<'a> Parser<'a> {
         unsafe { self.refuse_unwritten(f, &[]) }
     }
 
-    /// The outer names `callee`'s body reads, each checked as a bare use here would be.
+    /// The outer names `callee`'s body reads, each checked as a bare use here would be, with the
+    /// first `?` written in place of code a call of it may reach; through each place it is or
+    /// its body reads, every name that may reach a call through that place is checked too.
     ///
     /// # Safety
     /// `callee` must be null or a dyad from the store.
-    unsafe fn checked_reads<'l>(&self, callee: DyadPtr) -> Result<&'l [DyadPtr], ParseError> {
-        if callee.is_null() {
-            return Ok(&[]);
-        }
-        // SAFETY: `callee` is a dyad from the store.
-        if unsafe { dyad::ty(callee) } != self.types.fn_type {
-            return Ok(&[]);
-        }
-        // SAFETY: `callee` is a function node; its list holds binding dyads.
-        let outer = unsafe { fn_outer(callee) };
-        for &binding in outer {
+    unsafe fn checked_reads<'l>(
+        &self,
+        callee: DyadPtr,
+    ) -> Result<(&'l [DyadPtr], DyadPtr), ParseError> {
+        // SAFETY: as this function's.
+        let (own, mut unknown) = unsafe { Self::own_reads(callee) };
+        for &binding in own {
             // SAFETY: a function's outer list holds binding dyads from the store.
-            let fields = unsafe { Binding::read(binding) };
-            let name = || {
-                if fields.name.is_null() {
-                    String::new()
-                } else {
-                    // SAFETY: a binding's `name` is a string node.
-                    String::from_utf8_lossy(unsafe { crate::identities::string::text(fields.name) })
-                        .into_owned()
-                }
-            };
-            // A `static` name is one place for the run, reachable wherever its function is, and so
-            // is a name of a `{ … }` that holds no bytes, which reads through its value.
-            // SAFETY: as above; a binding's scope is a scope node from the store.
-            let is_static = unsafe {
-                crate::identities::gate::name_has(self.types, binding, self.types.static_)
-                    || !fields.is_storage()
-                        && !fields.scope.is_null()
-                        && crate::identities::instance::kept_line(self.types, fields.scope)
-                            .is_some()
-            };
-            // A file's name is live wherever its copy was set: stand-in for #692.
+            let name = || unsafe { Binding::spelling(binding) };
             // SAFETY: as above.
-            let open = |scopes: &ScopeStack| unsafe { scopes.is_open(fields.scope) };
-            if !is_static
-                && !open(&self.cx.scopes)
-                && !self.outer.iter().any(|c| open(&c.scopes))
-                && !self.imports.is_file_name(self.types, binding)
-            {
+            if !unsafe { self.in_reach(binding) } {
                 return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));
             }
             // The list names names, not paths: a name with a path ended is refused whole.
             // SAFETY: as above.
-            if fields.is_dead() || unsafe { Binding::has_ended_path(binding) } {
+            if unsafe { Binding::read(binding).is_dead() || Binding::has_ended_path(binding) } {
                 return Err(ParseError::Resolve(ResolveError::Dead(name())));
             }
         }
-        Ok(outer)
+        for &place in own.iter().chain([&callee]) {
+            let Some(held) = self.places.held.get(&place) else { continue };
+            if unknown.is_null() {
+                unknown = held.unknown;
+            }
+            // Every name that may reach it lies in a scope its deepest one lies in.
+            // SAFETY: a place keeps binding dyads from the store.
+            if let Some((_, deepest)) = held.deep.filter(|&(_, b)| !unsafe { self.in_reach(b) }) {
+                // SAFETY: as above.
+                let name = unsafe { Binding::spelling(deepest) };
+                return Err(ParseError::Resolve(ResolveError::OutOfScope(name)));
+            }
+            // SAFETY: as above.
+            if let Some(r) = unsafe { self.places.ended_read(place) } {
+                return Err(ParseError::DeadThroughPlace(Box::new(ThroughPlace {
+                    place: r.place.to_string(),
+                    function: r.function.as_deref().map(str::to_string),
+                    at: r.at.to_string(),
+                    // SAFETY: as above.
+                    read: unsafe { Binding::spelling(r.name) },
+                })));
+            }
+        }
+        Ok((own, unknown))
+    }
+
+    /// Whether a use here may read `binding`: its scope is open, or it is no place of a scope.
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store.
+    unsafe fn in_reach(&self, binding: DyadPtr) -> bool {
+        // SAFETY: as this function's.
+        let fields = unsafe { Binding::read(binding) };
+        // A `static` name is one place for the run, reachable wherever its function is; a name
+        // that holds no bytes is no place, and reads through its value wherever it is read.
+        // SAFETY: as above.
+        let is_static = unsafe {
+            crate::identities::gate::name_has(self.types, binding, self.types.static_)
+                || !fields.is_storage()
+        };
+        // A file's name is live wherever its copy was set: stand-in for #692.
+        // SAFETY: as above; a binding's scope is a scope node from the store.
+        let open = |scopes: &ScopeStack| unsafe { scopes.is_open(fields.scope) };
+        is_static
+            || open(&self.cx.scopes)
+            || self.outer.iter().any(|c| open(&c.scopes))
+            || self.imports.is_file_name(self.types, binding)
+    }
+
+    /// The outer names `callee`'s body reads, with the first `?` written in place of code it may
+    /// reach; none for anything but a function.
+    ///
+    /// # Safety
+    /// `callee` must be null or a dyad from the store.
+    unsafe fn own_reads<'l>(callee: DyadPtr) -> (&'l [DyadPtr], DyadPtr) {
+        // SAFETY: as this function's.
+        if callee.is_null() || !unsafe { crate::identities::meta::is_function(callee) } {
+            return (&[], std::ptr::null_mut());
+        }
+        // SAFETY: `callee` is a function node; its list holds binding dyads.
+        unsafe { (fn_outer(callee), fn_unknown(callee)) }
     }
 
     /// The line being read may reach `node`, a `?` written in place of code. Inside a function
@@ -2372,7 +2780,7 @@ impl<'a> Parser<'a> {
             .iter()
             .find_map(|&arg| unsafe { crate::identities::flow::first_unwritten(types, arg) });
         // SAFETY: as above.
-        let node = given.unwrap_or_else(|| unsafe { fn_unknown(types, callee) });
+        let node = given.unwrap_or_else(|| unsafe { fn_unknown(callee) });
         if node.is_null() {
             return Ok(());
         }

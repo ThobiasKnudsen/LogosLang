@@ -359,9 +359,7 @@ fn value_ends<'c>(types: &Core, before: impl IntoIterator<Item = &'c Cell>) -> b
         // that carries no record, and a record holds its rank and its constructor.
         let (kind, rank, parse) = unsafe {
             match (!id.is_null()).then(|| meta::kind_of(id)).flatten() {
-                Some(kind) => {
-                    (kind, meta::parse_rank_of(id), meta::written_parse_of(id, types.fn_type))
-                }
+                Some(kind) => (kind, meta::parse_rank_of(id), meta::written_parse_of(id)),
                 None => return true,
             }
         };
@@ -1213,9 +1211,10 @@ impl<'a> Parser<'a> {
     /// nothing: a function's return type and body, which its `fn` takes with its parameters. A
     /// return type takes no bracket, so the body is the first `(` after a lexeme of it, one
     /// standing first being part of it (›Inside a right-side read, a `(` after a node that is not
-    /// yet an operand belongs to that node‹ [[R268]]). With no arrow, or no body before the
-    /// segment ends, the cursor stays where it stood.
-    pub(super) fn skip_return_and_body(&mut self) -> Result<(), ParseError> {
+    /// yet an operand belongs to that node‹ [[R268]]). With no arrow the cursor stays where it
+    /// stood; with no body before the segment ends, it stays there too unless the bracket is a
+    /// `fn`'s `signature`, which then ends with its return type.
+    pub(super) fn skip_return_and_body(&mut self, signature: bool) -> Result<(), ParseError> {
         let after = self.cx.pos;
         self.skip_whitespace();
         let at = self.cx.pos;
@@ -1228,7 +1227,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         };
         self.cx.pos += arrow.matched;
-        let mut typed = false;
+        let mut typed = None;
         loop {
             self.skip_whitespace();
             let at = self.cx.pos;
@@ -1240,16 +1239,16 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.cx.pos += r.matched;
-            if r.identity == self.types.open_ && typed {
+            if r.identity == self.types.open_ && typed.is_some() {
                 self.skip_bracket(r.identity)?;
                 return Ok(());
             }
             if self.closer_of(r.identity).is_some() {
                 self.skip_bracket(r.identity)?;
             }
-            typed = true;
+            typed = Some(self.cx.pos);
         }
-        self.cx.pos = after;
+        self.cx.pos = typed.filter(|_| signature).unwrap_or(after);
         Ok(())
     }
 

@@ -103,6 +103,11 @@ pub fn render(file: &str, source: &str, offset: usize, message: &str) -> String 
     out
 }
 
+/// `⊆` met two types neither the seed nor the rules settle, at a parse or at a run.
+const UNSETTLED_INCLUSION: &str = "`⊆` answers only for a type and itself, between pointer \
+     types, between function signatures, or between number types and `bool`; between other \
+     types what each can hold is not settled yet";
+
 pub fn parse_message(e: &ParseError) -> String {
     match e {
         ParseError::Resolve(r) => resolve_message(r),
@@ -405,12 +410,7 @@ pub fn parse_message(e: &ParseError) -> String {
              so read `x.:dyad.type` or `x.:dyad.value`"
                 .into()
         }
-        ParseError::UnsettledInclusion => {
-            "`⊆` answers only for a type and itself, between pointer types, or between number \
-             types and `bool`; \
-             between other types what each can hold is not settled yet"
-                .into()
-        }
+        ParseError::UnsettledInclusion => UNSETTLED_INCLUSION.into(),
         ParseError::CtorArity => {
             "this construction's argument count does not match the fields".into()
         }
@@ -792,6 +792,29 @@ pub fn parse_message(e: &ParseError) -> String {
              last value, and every `return` must do the same; make or move the value, or hand on \
              only borrows, the last value too"
                 .into()
+        }
+        ParseError::ReceivedFunctionLeaves => {
+            "this hands on a function a parameter received, but that function is a borrow of \
+             the call it was handed to and cannot leave it; call it here and hand on what it \
+             gives"
+                .into()
+        }
+        ParseError::ReadEndsFirst { read, place, holder: None } => format!(
+            "this writes into `{place}` a function that reads `{read}`, but `{read}` ends before \
+             `{place}` does; declare `{place}` where `{read}` is, or call the function here"
+        ),
+        ParseError::ReadEndsFirst { read, place, holder: Some(holder) } => format!(
+            "this writes into `{place}` a function that reads `{read}`, and a call through \
+             `{holder}` may run what `{place}` holds, but `{read}` ends before `{holder}` does; \
+             declare `{holder}` where `{read}` is, or call the function here"
+        ),
+        ParseError::DeadThroughPlace(t) => {
+            let function = t.function.as_ref().map_or("a function".into(), |f| format!("`{f}`"));
+            let (place, at, read) = (&t.place, &t.at, &t.read);
+            format!(
+                "`{place}` may hold {function}, written into it at {at}, which reads `{read}`, and \
+                 `{read}` is dead here: it was moved or freed above"
+            )
         }
         ParseError::FieldsNeedFree(fields) => {
             let named = fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
@@ -1187,12 +1210,7 @@ pub fn run_message(e: &RunError) -> String {
         RunError::CallerSpot => {
             "`caller` alone is not a value the seed reads; read `caller.scope`".into()
         }
-        RunError::UnsettledInclusion => {
-            "`⊆` answers only for a type and itself, between pointer types, or between number \
-             types and `bool`; \
-             between other types what each can hold is not settled yet"
-                .into()
-        }
+        RunError::UnsettledInclusion => UNSETTLED_INCLUSION.into(),
         RunError::NullPointer => "this pointer holds nothing yet".into(),
         RunError::UnionHolds(members) => match &**members {
             (Some(held), read) => format!(

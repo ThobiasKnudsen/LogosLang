@@ -91,8 +91,7 @@ pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section
     let function = |name| {
         let f = carried::name_in(trie, section, FILE, name).identity;
         // SAFETY: `f` is the dyad a name of the section holds.
-        let made_by = unsafe { dyad::ty(f) };
-        assert!(made_by == core.fn_type, "{}: `{name}` is no function", FILE.path);
+        assert!(unsafe { super::meta::is_function(f) }, "{}: `{name}` is no function", FILE.path);
         f
     };
     let ids = ErrorIds {

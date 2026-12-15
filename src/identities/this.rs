@@ -238,7 +238,7 @@ pub(crate) unsafe fn empty_node(store: &mut Store, ty: DyadPtr) -> DyadPtr {
 /// # Safety
 /// `ty` must be null or a valid dyad from the store.
 pub(crate) unsafe fn fresh_node(store: &mut Store, types: &Core, ty: DyadPtr) -> Option<DyadPtr> {
-    if meta::is_record_type(ty) && !is_plain(types, ty) {
+    if meta::is_record_type(ty) && !is_plain(ty) {
         return Some(empty_node(store, ty));
     }
     (ty == types.type_).then(|| super::type_mod::empty(store, types))
@@ -249,7 +249,7 @@ pub(crate) unsafe fn fresh_node(store: &mut Store, types: &Core, ty: DyadPtr) ->
 /// # Safety
 /// `ty` must be null or a type node from the store.
 unsafe fn holds_node(types: &Core, ty: DyadPtr) -> bool {
-    matches!(place_layout(types, ty), Some((Read::Container(t), _)) if !meta::is_node_valued(t, types.fn_type))
+    matches!(place_layout(types, ty), Some((Read::Container(t), _)) if !meta::is_node_valued(t))
 }
 
 /// Whether a read of a field declared `declared` moves a whole value of that type: a number, a
@@ -515,7 +515,7 @@ pub(crate) unsafe fn build_write(
     };
     let known = load_type(types, read);
     let lands_in = match known {
-        Some(ty) => meta::is_node_valued(ty, types.fn_type).then_some(ty),
+        Some(ty) => meta::is_node_valued(ty).then_some(ty),
         None if line && owner != types.declare_ => {
             let ty = super::read::output_type(types, read);
             if ty != types.dyad_ && given_at_run(types, value) {
@@ -745,10 +745,10 @@ enum Field {
 ///
 /// # Safety
 /// `owner` must be a type node from the store.
-pub(crate) unsafe fn is_plain(types: &Core, owner: DyadPtr) -> bool {
+pub(crate) unsafe fn is_plain(owner: DyadPtr) -> bool {
     meta::is_record_type(owner)
         && meta::run_body_of(owner).is_null()
-        && !meta::is_node_valued(owner, types.fn_type)
+        && !meta::is_node_valued(owner)
 }
 
 /// A plain record kept in its place's own bytes: one whose type fills no `free`, a `{ … }`'s
@@ -758,7 +758,7 @@ pub(crate) unsafe fn is_plain(types: &Core, owner: DyadPtr) -> bool {
 /// # Safety
 /// `t` must be null or a type node from the store.
 pub(crate) unsafe fn in_bytes(types: &Core, t: DyadPtr) -> bool {
-    is_plain(types, t) && !matches!(teardown_of_type(types, t), Teardown::Behind(_))
+    is_plain(t) && !matches!(teardown_of_type(types, t), Teardown::Behind(_))
 }
 
 /// # Safety
@@ -842,7 +842,7 @@ unsafe fn field_if_held(
 /// # Safety
 /// `this` must be a reduced dyad from the store and `owner` a type node.
 unsafe fn receiver(rt: &mut Runtime, this: DyadPtr, owner: DyadPtr) -> Result<DyadPtr, RunError> {
-    if is_plain(rt.types(), owner) {
+    if is_plain(owner) {
         return super::by_copy::record_addr(rt, this).map(<*mut u8>::cast);
     }
     Ok(rt.run(this)? as DyadPtr)
@@ -857,7 +857,7 @@ unsafe fn lower_receiver(
     this: DyadPtr,
     owner: DyadPtr,
 ) -> Result<Value, CompileError> {
-    if is_plain(lw.types(), owner) {
+    if is_plain(owner) {
         return super::by_copy::lower_record_addr(lw, this);
     }
     lw.lower(this)
@@ -877,7 +877,7 @@ unsafe fn field_at(
     if this.is_null() {
         return own_name(rt, ops, name);
     }
-    if is_plain(rt.types(), owner) {
+    if is_plain(owner) {
         let bytes = this as *mut u8;
         let k = rt.run(*ops.add(1))?;
         let (index, (field, offset)) = usize::try_from(k)
@@ -1198,7 +1198,7 @@ fn run_store(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let carry = carry_of(rt.types(), ty).ok_or(RunError::NoLayout(ty))?;
         // A value moved by its bytes into a node's slot is its node, which runs nothing here.
         let taken = match carry {
-            Carry::Bytes(_) if !is_plain(rt.types(), owner) => None,
+            Carry::Bytes(_) if !is_plain(owner) => None,
             _ => Some(super::assign::take(rt, carry, value)?),
         };
         match (field_to_write(rt, ops, owner, *ops.add(5))?, taken) {
@@ -1225,7 +1225,7 @@ fn lower_store(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         let ops = dyad::value(node) as *const DyadPtr;
         let (this, value, ty) = (*ops, *ops.add(2), *ops.add(3));
         let (owner, binding) = (*ops.add(4), *ops.add(5));
-        if binding.is_null() || !is_plain(lw.types(), owner) {
+        if binding.is_null() || !is_plain(owner) {
             return Err(CompileError::NotLowerable(node));
         }
         let carry = carry_of(lw.types(), ty).ok_or(CompileError::NotLowerable(node))?;
@@ -1313,7 +1313,7 @@ pub(crate) unsafe fn lower_held_slot(
     if dyad::ty(place) == lw.types().this.load {
         let ops = dyad::value(place) as *const DyadPtr;
         let (this, binding, owner) = (*ops, *ops.add(3), *ops.add(5));
-        if !binding.is_null() && is_plain(lw.types(), owner) {
+        if !binding.is_null() && is_plain(owner) {
             let offset = super::instance::field_byte(binding) as i64;
             if in_bytes(lw.types(), owner) {
                 let base = lower_receiver(lw, this, owner)?;

@@ -45,7 +45,7 @@ pub enum Read {
     Behind(DyadPtr),
     /// No whole-value read: an array, a callable, a convention, a parse-only identity.
     Opaque,
-    /// Prose, or a `fn` literal standing as a statement: yields 0.
+    /// Prose, or a function whose signature is not known, typed `fn` alone: yields 0.
     Unit,
     Executable(Dispatch),
     /// A slot marker: a hole, a field node, or no node.
@@ -87,8 +87,11 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
         return Read::Identity;
     }
     let Some(kind) = meta::kind_of(op) else {
-        // A type word that is no type is a value, and its type's record says whether it is called.
-        if meta::values_are_called(dyad::ty(op)) {
+        // A type word that is no type is a value, or a place holding one, and its type's record
+        // says whether it is called.
+        if meta::values_are_called(dyad::ty(op))
+            || super::fn_mod::place_signature(types, op).is_some()
+        {
             return Read::Executable(Dispatch::Call(op));
         }
         // The roots are back-filled in `Core::build`, and holes never stand in a type
@@ -96,7 +99,7 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
         debug_assert!(!dyad::head(op).is_null(), "a type with no record stands in a type slot");
         return Read::Undefined;
     };
-    if holds_nodes(types, op, place_entry(types, op).node) {
+    if holds_nodes(op, place_entry(types, op).node) {
         return Read::Node;
     }
     let leaf = match run_entry(types, op) {
@@ -201,12 +204,12 @@ pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
         return t;
     }
     let op = dyad::ty(node);
-    if dyad::ty(op) == types.fn_type {
-        return *(dyad::value(op) as *const DyadPtr).add(FN_OUTPUT);
+    if let Some((_, output)) = super::fn_mod::call_parts(types, op) {
+        return output;
     }
-    // A function standing as a value is a `fn`; its own `output_type` field is what its calls
-    // give back.
-    if op == types.fn_type {
+    // A function standing as a value is of its signature; its own `output_type` field is what its
+    // calls give back.
+    if meta::values_are_called(op) {
         return op;
     }
     if meta::is_record_type(op) && !meta::run_body_of(op).is_null() {
@@ -490,9 +493,9 @@ unsafe fn place_entry(types: &Core, t: DyadPtr) -> meta::PlaceEntry {
 ///
 /// # Safety
 /// `t` must be a type identity that carries a record.
-unsafe fn holds_nodes(types: &Core, t: DyadPtr, node: u8) -> bool {
+unsafe fn holds_nodes(t: DyadPtr, node: u8) -> bool {
     node & node_read::ALWAYS != 0
-        || node & node_read::PARSE != 0 && !meta::written_parse_of(t, types.fn_type).is_null()
+        || node & node_read::PARSE != 0 && !meta::written_parse_of(t).is_null()
 }
 
 /// What a place of the type `t` reads as where a value of `t` is the address of its node, or
@@ -502,7 +505,7 @@ unsafe fn holds_nodes(types: &Core, t: DyadPtr, node: u8) -> bool {
 /// `t` must be a type identity that carries a record.
 unsafe fn node_read(types: &Core, t: DyadPtr) -> Option<Read> {
     let node = place_entry(types, t).node;
-    if holds_nodes(types, t, node) {
+    if holds_nodes(t, node) {
         return Some(Read::Container(t));
     }
     if node & node_read::FREE == 0 {
@@ -691,7 +694,7 @@ unsafe fn call_tail(types: &Core, node: DyadPtr) -> Option<CallTail> {
     let Read::Executable(Dispatch::Call(callee)) = read_kind(types, node) else {
         return None;
     };
-    if dyad::ty(callee) != types.fn_type {
+    if !meta::is_function(callee) {
         return None;
     }
     let call = types.through(node);
@@ -903,7 +906,7 @@ mod tests {
             assert_eq!(read_kind(types, declared(4)), Read::Identity);
             assert_eq!(read_kind(types, declared(5)), Read::Aggregate);
             let f = declared(6);
-            assert_eq!(read_kind(types, f), Read::Unit);
+            assert_eq!(read_kind(types, f), Read::Node);
             let input = *(dyad::value(f) as *const DyadPtr).add(crate::parse::FN_INPUT);
             let mut params = ScopeStack::new();
             params.push(meta::record_scope_of(input));
@@ -1193,7 +1196,7 @@ mod tests {
         // SAFETY: the declared identities were just parsed.
         unsafe {
             let q = declare::declared_of(exprs[0]);
-            assert!(meta::value_is_node(q, types.fn_type));
+            assert!(meta::value_is_node(q));
             let e = declare::declared_of(exprs[1]);
             for t in [q, e] {
                 assert_eq!(place_layout(types, t), Some((Read::Aggregate, 0)), "{t:p}");
@@ -1265,7 +1268,7 @@ mod tests {
         unsafe {
             let w = declare::declared_of(exprs[0]);
             let f = declare::declared_of(exprs[1]);
-            assert_eq!(dyad::ty(f), core.fn_type);
+            assert_eq!(crate::identities::mint::origin(dyad::ty(f)), core.fn_type);
             assert_eq!(place_layout(types, w), Some((Read::Aggregate, 8)));
             meta::install_constructor(w, f);
             assert_eq!(place_layout(types, w), Some((Read::Container(w), 8)));
@@ -1310,8 +1313,8 @@ mod tests {
         // test lays, `v` a value of it and `node` a node over `v`; no node is run.
         unsafe {
             let f = declare::declared_of(exprs[0]);
-            assert_eq!(dyad::ty(f), core.fn_type);
-            assert_eq!(read_kind(types, f), Read::Unit);
+            assert_eq!(crate::identities::mint::origin(dyad::ty(f)), core.fn_type);
+            assert_eq!(read_kind(types, f), Read::Node);
             assert_eq!(read_kind(types, exprs[1]), Read::Executable(Dispatch::Call(f)));
             let record = meta::record(&mut store, meta::CALLABLE_TAG, meta::prec::INERT);
             let t = store.alloc_head(core.type_, record);

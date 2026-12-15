@@ -295,7 +295,7 @@ impl<'a> Parser<'a> {
             return true;
         }
         // SAFETY: a resolved token's identity is a dyad from the store.
-        let function = unsafe { !prev.is_null() && crate::dyad::ty(prev) == self.types.fn_type };
+        let function = unsafe { crate::identities::meta::is_function(prev) };
         let rank = self.precedence_of_cell(prev);
         let operator =
             self.ctor_of(prev).is_some() && (rank < prec::OPEN || prec::waits_for_reads(rank));
@@ -441,8 +441,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `id` must be null or a dyad from the store.
     unsafe fn gives_dyad(&self, id: DyadPtr) -> bool {
-        !id.is_null()
-            && crate::dyad::ty(id) == self.types.fn_type
+        crate::identities::meta::is_function(id)
             && *(crate::dyad::value(id) as *const DyadPtr).add(FN_OUTPUT) == self.types.dyad_
     }
 
@@ -1236,7 +1235,7 @@ impl<'a> Parser<'a> {
             unsafe {
                 let f = types.through(self.cell_identity(cell));
                 if self.takes_this(f) {
-                    fn_receiver(types, f)
+                    fn_receiver(f)
                 } else {
                     0
                 }

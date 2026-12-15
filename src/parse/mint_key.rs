@@ -107,7 +107,7 @@ impl Recording {
             return false;
         }
         let held = types.through(binding);
-        if !held.is_null() && dyad::ty(held) == types.fn_type {
+        if meta::is_function(held) {
             return self.fold(p, held);
         }
         self.unseen |= !self.known(p, held, built);
@@ -122,7 +122,7 @@ impl Recording {
     /// # Safety
     /// `f` must be a `fn` node from the store.
     unsafe fn fold(&mut self, p: &Parser, f: DyadPtr) -> bool {
-        let bits = fn_effect(p.types, f);
+        let bits = fn_effect(f);
         if p.cx.frames.iter().any(|open| open.frame == f) || bits & EFFECT_UNSEEN != 0 {
             self.unseen = true;
             return false;
@@ -163,7 +163,7 @@ impl Recording {
         if !matches!(teardown_of_type(types, id), Teardown::Nothing | Teardown::Dyad) {
             return false;
         }
-        if written_code(types, id) {
+        if written_code(id) {
             return !built;
         }
         id == types.void_ || place_layout(types, id).is_some()
@@ -230,10 +230,9 @@ fn known_word(t: &Core, id: DyadPtr) -> bool {
 ///
 /// # Safety
 /// `id` must be a type node from the store.
-unsafe fn written_code(types: &Core, id: DyadPtr) -> bool {
+unsafe fn written_code(id: DyadPtr) -> bool {
     meta::is_record_type(id)
-        && (!meta::written_parse_of(id, types.fn_type).is_null()
-            || !meta::run_body_of(id).is_null())
+        && (!meta::written_parse_of(id).is_null() || !meta::run_body_of(id).is_null())
 }
 
 impl<'a> Parser<'a> {
@@ -275,7 +274,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `callee` must be null or a dyad from the store.
     pub(super) unsafe fn hear_call(&mut self, callee: DyadPtr) {
-        if callee.is_null() || dyad::ty(callee) != self.types.fn_type {
+        if !meta::is_function(callee) {
             return;
         }
         // SAFETY: `callee` is a `fn` node.
@@ -371,7 +370,7 @@ impl<'a> Parser<'a> {
             return None;
         }
         if !types.is_storage(held) {
-            let node = is_type_value(types, held) || dyad::ty(held) == types.fn_type;
+            let node = is_type_value(types, held) || meta::is_function(held);
             return node.then_some(KeyPart::Node(held));
         }
         let at = self.rt.place_addr(held)?;
@@ -396,9 +395,9 @@ impl<'a> Parser<'a> {
         let types = self.types;
         let part = self.value_key(binding)?;
         if let KeyPart::Node(node) = part {
-            let code = dyad::ty(node) == types.fn_type
+            let code = meta::is_function(node)
                 || is_type_value(types, node)
-                    && (written_code(types, node)
+                    && (written_code(node)
                         || !matches!(
                             teardown_of_type(types, node),
                             Teardown::Nothing | Teardown::Dyad
