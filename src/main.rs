@@ -33,13 +33,17 @@ struct Engine {
 
 impl Engine {
     /// Never dropped: the process ends with it, and the system takes its memory back at once,
-    /// where dropping it would free the store piece by piece first.
-    fn new() -> &'static mut Engine {
+    /// where dropping it would free the store piece by piece first. Where the start refuses a
+    /// file it carries, its report shows and the process ends.
+    fn new() -> Result<&'static mut Engine, ExitCode> {
         // Its place is read through `black_box`, so the code is the same whatever graph the
         // build put there: its length is read at run time, never an operand of the code.
         let place: &&[u8] = std::hint::black_box(&CARRIED);
-        let ((store, trie, core), carried) = seed::start_graph::start(place);
-        Box::leak(Box::new(Engine { store, trie, core, carried }))
+        let ((store, trie, core), carried) = seed::start_graph::start(place).map_err(|report| {
+            eprintln!("{report}");
+            ExitCode::FAILURE
+        })?;
+        Ok(Box::leak(Box::new(Engine { store, trie, core, carried })))
     }
 }
 
@@ -106,7 +110,10 @@ fn help() -> String {
 /// caret; run errors are message-only, nodes carrying no positions.
 fn run_line(source: &str) -> ExitCode {
     let path = "<command line>";
-    let engine = Engine::new();
+    let engine = match Engine::new() {
+        Ok(engine) => engine,
+        Err(code) => return code,
+    };
     // An environment variable, since the command line takes no flags.
     let core_stats = std::env::var_os("LOGOS_STATS")
         .is_some_and(|v| !v.is_empty())
@@ -245,12 +252,15 @@ fn code_bytes(engine: &mut Engine, text: &str) -> usize {
 /// value ends the session with it, as a program ends with its value; a line that fails reports,
 /// leaves no trace, and the loop continues.
 fn repl() -> ExitCode {
+    let engine = match Engine::new() {
+        Ok(engine) => engine,
+        Err(code) => return code,
+    };
     println!(
         "logos {} — each line is a line of the program, which ends at the first line that gives \
          a value or at ctrl-d",
         env!("CARGO_PKG_VERSION")
     );
-    let engine = Engine::new();
     let mut scopes = ScopeStack::new();
     scopes.push(engine.core.root_scope);
     // The session is its own section, like the command line.

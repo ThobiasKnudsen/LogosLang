@@ -1007,7 +1007,8 @@ mod tests {
                     let src = chain(head, n);
                     let mut store = Store::new();
                     let mut trie = RegexTrie::new();
-                    let core = Core::build(&mut store, &mut trie);
+                    let core = Core::build(&mut store, &mut trie)
+                        .expect("the start reads every carried file");
                     let mut scopes = ScopeStack::new();
                     scopes.push(core.root_scope);
                     let before = lines();

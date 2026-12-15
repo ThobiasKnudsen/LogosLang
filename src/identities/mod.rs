@@ -292,10 +292,14 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn build(store: &mut Store, trie: &mut RegexTrie) -> Core {
+    /// The core, and each file the seed carries read into it.
+    ///
+    /// # Errors
+    /// The report of the first carried file the start refuses.
+    pub fn build(store: &mut Store, trie: &mut RegexTrie) -> Result<Core, String> {
         let core = Self::before_carried(store, trie);
-        carried::read_all(store, trie, &core);
-        core
+        carried::read_all(store, trie, &core)?;
+        Ok(core)
     }
 
     /// The core as it stands before the start reads the files the seed carries.

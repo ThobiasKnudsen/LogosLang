@@ -46,24 +46,30 @@ pub type Start = (Store, RegexTrie, Core);
 /// The start `carried` holds, or a start built from source where it holds none or one another
 /// build wrote; `true` with a carried one. Only the binary that wrote `carried` may hand it
 /// here: its natives are offsets into that binary's code.
-pub fn start(carried: &[u8]) -> (Start, bool) {
+///
+/// # Errors
+/// As [`build`], where the start is built from source.
+pub fn start(carried: &[u8]) -> Result<(Start, bool), String> {
     match load(carried) {
-        Some(start) => (start, true),
-        None => (build(), false),
+        Some(start) => Ok((start, true)),
+        None => Ok((build()?, false)),
     }
 }
 
 /// A start built from source: the core, then each file the seed carries.
-pub fn build() -> Start {
+///
+/// # Errors
+/// The report of the first carried file the start refuses.
+pub fn build() -> Result<Start, String> {
     let mut store = Store::new();
     let mut trie = RegexTrie::new();
-    let core = Core::build(&mut store, &mut trie);
-    (store, trie, core)
+    let core = Core::build(&mut store, &mut trie)?;
+    Ok((store, trie, core))
 }
 
 /// The graph this binary carries: a start built from source.
 pub fn write_built() -> Result<Vec<u8>, String> {
-    write(&build())
+    write(&build()?)
 }
 
 /// The graph `start` leaves: what the walk from its roots reaches, each address it finds written
@@ -789,7 +795,7 @@ mod tests {
 
     /// A start built from source that has then read `source` as a file the start reads.
     fn reading(source: String) -> Start {
-        let mut start = build();
+        let mut start = build().expect("the start reads every carried file");
         read(&mut start, source);
         start
     }
@@ -821,7 +827,7 @@ mod tests {
     fn a_program_runs_alike_over_the_carried_graph_and_the_built_one() {
         let image = write_built().expect("a start writes its graph");
         for program in PROGRAMS {
-            let built = shown(&mut build(), program);
+            let built = shown(&mut build().expect("the start reads every carried file"), program);
             // Two carried starts at once, each fixed up to its own arena.
             let mut first = load(&image).expect("this build reads the graph it wrote");
             let mut second = load(&image).expect("this build reads the graph it wrote");
@@ -846,7 +852,7 @@ mod tests {
     fn a_number_or_a_text_is_carried_as_it_is_whatever_its_value() {
         static IN_THE_BINARY: u8 = 0;
         let on_the_heap = Box::new(0u8);
-        let mut start = build();
+        let mut start = build().expect("the start reads every carried file");
         let in_the_arena = start.0.arena_base() as u64 + 8;
         let words = [
             u64::from_le_bytes(*b"\0below\0\0"),
@@ -965,7 +971,7 @@ mod tests {
 
     #[test]
     fn a_word_its_holder_types_as_an_address_of_no_part_of_the_start_is_refused() {
-        let start = build();
+        let start = build().expect("the start reads every carried file");
         let last = start.2.carried.len() - 1;
         start.2.carried[last].set(crate::stack::here() as DyadPtr);
         let refused = write(&start).expect_err("an address of the stack is refused");
@@ -974,7 +980,7 @@ mod tests {
 
     #[test]
     fn a_start_holding_compiled_code_is_refused() {
-        let mut ran = build();
+        let mut ran = build().expect("the start reads every carried file");
         shown(&mut ran, "f := fn (n := i32) -> i32 ( n + 1 ), f.compile(), f(1)");
         let refused = write(&ran).expect_err("compiled code is refused");
         assert!(refused.contains("compiled code"), "{refused}");

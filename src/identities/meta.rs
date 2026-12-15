@@ -1587,7 +1587,7 @@ mod tests {
     fn a_write_that_keeps_no_entry_fails_at_the_next_read() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let source = "w := type ( y := i64 ),\nw.size_bytes";
@@ -1612,7 +1612,7 @@ mod tests {
     fn a_write_that_keeps_no_run_entry_fails_at_the_next_run() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let source = "w := type ( y := i64 ),\ns := mut i32 0,\ns + s";
@@ -1645,7 +1645,7 @@ mod tests {
     fn a_write_of_values_called_that_keeps_no_run_entry_fails_at_the_next_run() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let source = "w := type ( y := i64 ),\nw.size_bytes";

@@ -13,7 +13,7 @@ use crate::run::Runtime;
 fn new_core() -> (Store, RegexTrie, Core) {
     let mut store = Store::new();
     let mut trie = RegexTrie::new();
-    let core = Core::build(&mut store, &mut trie);
+    let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
     (store, trie, core)
 }
 
@@ -2149,7 +2149,7 @@ fn an_offset_made_before_type_mint_stands_is_kept_once_it_stands() {
     assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
     assert_ne!(gate::offset(&mut store, &core, 1_000_007), early);
     core.type_mint.set(members);
-    type_mint::keep_early(&mut store, &core);
+    type_mint::keep_early(&mut store, &core).expect("`type_mint` keeps the early mints");
     assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
 }
 
@@ -2623,7 +2623,7 @@ fn logical_operators_reject_non_bool_operands() {
     for src in ["true and 1", "1 or false", "not (1)", "1 xor 2", "true implies 1"] {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut s = ScopeStack::new();
         s.push(core.root_scope);
         let mut p = Parser::new(src, &mut store, &mut trie, &core, s);
@@ -2665,7 +2665,7 @@ fn if_over_a_parameter_matches_between_tiers() {
     for (arg, expect) in [(0i64, 100i64), (5, 200)] {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
 
         let func = {
             let mut s = ScopeStack::new();
