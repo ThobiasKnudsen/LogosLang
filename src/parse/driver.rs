@@ -577,6 +577,16 @@ impl<'a> Parser<'a> {
         self.one_of(items)
     }
 
+    /// [`Self::parse_expression_cell`] over the right side of a write that places it
+    /// (`place::build`).
+    pub(crate) fn parse_placed_side(&mut self) -> Result<Cell, ParseError> {
+        let side = self.cx.open.len() - 1;
+        let was = self.cx.placed_side.replace(side);
+        let value = self.parse_expression_cell();
+        self.cx.placed_side = was;
+        value
+    }
+
     /// The segment at the cursor lexed onto `tape` and constructed: what its constructors left,
     /// in order, its comments handed to the line.
     pub(super) fn segment_items(

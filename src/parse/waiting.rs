@@ -224,7 +224,7 @@ impl<'a> Parser<'a> {
     /// pass runs only as far as it must, in order, and never twice‹ [[R288]]). Where something
     /// before it cannot run first, nothing does, and the read refuses.
     pub(super) fn cut_at(&mut self, tape: &mut ParsingTape, at: usize) -> Result<(), ParseError> {
-        if self.cx.each_pass || !self.in_pass_order() {
+        if !self.runs_line_first() {
             return Ok(());
         }
         let Some(k) = self.cx.cuts.iter().position(|&c| c == at) else { return Ok(()) };

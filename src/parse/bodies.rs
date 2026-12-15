@@ -3568,6 +3568,20 @@ impl<'a> Parser<'a> {
         self.cx.feed.as_ref().is_none_or(|f| f.in_run_order) && self.cx.runtime_depth == 0
     }
 
+    /// Whether what stands on the line before a point where the parse needs a value runs there:
+    /// the pass runs the line once, as it parses it, and the line does not place what stands there,
+    /// whose operands run when the placed node does (›A tape read checked against a number type
+    /// reads as that number‹ [[R229]]).
+    pub(super) fn runs_line_first(&self) -> bool {
+        !self.cx.each_pass && self.in_pass_order() && self.cx.placed_side.is_none()
+    }
+
+    /// Whether the pass runs the line being parsed, once, as it parses it, and the line places
+    /// what is being parsed.
+    pub(super) fn places_in_pass(&self) -> bool {
+        !self.cx.each_pass && self.in_pass_order() && self.cx.placed_side.is_some()
+    }
+
     /// Whether a part whose value the parse needs to go on reading runs now, in the pass, its
     /// value standing in for it (›The pass runs only as far as it must, in order, and never twice‹
     /// [[R288]]): outside a body it does, and inside one when everything it reads is known while
@@ -3719,7 +3733,8 @@ impl<'a> Parser<'a> {
                             && ty != self.types.square_brackets
                     }
                 } else {
-                    self.runs_first(depth, &unrun)
+                    let placed = self.cx.placed_side.is_some_and(|side| side < depth);
+                    !placed && self.runs_first(depth, &unrun)
                 };
                 items.push((unrun, runs, depth, part));
             }
