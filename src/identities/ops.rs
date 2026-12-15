@@ -132,15 +132,13 @@ impl OpLeaves {
         self.unknown_cmp.iter().position(|&l| l == leaf).map(|i| i == 1)
     }
 
-    /// What the compiler refuses: every step over rational values.
-    pub(crate) fn is_rational_leaf(&self, leaf: DyadPtr) -> bool {
-        !leaf.is_null()
-            && (self.rational_arith.contains(&leaf)
-                || self.rational_cmp.contains(&leaf)
-                || leaf == self.rational_neg)
+    /// Whether `leaf` compares two rational values.
+    pub(crate) fn is_rational_cmp(&self, leaf: DyadPtr) -> bool {
+        !leaf.is_null() && self.rational_cmp.contains(&leaf)
     }
 
-    /// A step over rational values that gives one, sixteen bytes no node holds.
+    /// A step over rational values that gives one, sixteen bytes no node holds, which the
+    /// compiler refuses.
     pub(crate) fn gives_rational(&self, leaf: DyadPtr) -> bool {
         leaf == self.rational_neg || self.rational_arith_op_of(leaf).is_some()
     }
