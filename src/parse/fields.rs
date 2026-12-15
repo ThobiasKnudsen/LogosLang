@@ -678,9 +678,9 @@ impl<'a> Parser<'a> {
     /// `arr[key]`, `arr` an array of nodes the parse knows, however it was reached (›`a[k]` is an
     /// application, exactly as `a(k)`‹ [[R227]]): the read of its element, run where it stands,
     /// and where the index is a literal, what that run gives, by the one rule both read by
-    /// ([`array::element`]). An element there is a line of the scope `lines_of`, reached as an
-    /// item of it, which only a literal index reads; else its address ([`Self::reach`]). An index
-    /// that is a negative or fractional literal, or no integer, is refused.
+    /// ([`array::element`]). An element a literal index reads is a line of the scope `lines_of`,
+    /// reached as an item of it, or else its address ([`Self::reach`]). An index that is a
+    /// negative or fractional literal, or no integer, is refused.
     ///
     /// # Safety
     /// `arr` must be an `array` node from the store, `key` a reduced dyad from the store, and
@@ -703,13 +703,18 @@ impl<'a> Parser<'a> {
             }
             let u64_ = types.numtypes[NumType::U64 as usize];
             crate::identities::land_rational(self.rt.store, types, key, u64_)?
-        } else if lines_of.is_none() && array::index_sign(types, key).is_some() {
+        } else if array::index_sign(types, key).is_some() {
             key
         } else {
             return Err(ParseError::BadReflectRead);
         };
         let array = self.reach(arr)?;
-        array::build_element(self.rt.store, types, array, index).map_err(ParseError::Run)
+        let element =
+            array::build_element(self.rt.store, types, array, index).map_err(ParseError::Run)?;
+        if let Some(scope) = lines_of {
+            self.cx.member_reached = (element, Reached { scope, ..Reached::NONE });
+        }
+        Ok(element)
     }
 
     /// `value[key]` where `value`, or the name `root`, stands for an array of nodes the parse
@@ -1032,14 +1037,18 @@ impl<'a> Parser<'a> {
 
     /// The node a path reached where `placed`, what a `.` or `.:` read gives, is the value
     /// [`Self::path_operand`] gave for it, else none ([`Cell::reached`]); a step that went
-    /// through no item keeps the item `from`, what the read stepped from, went through. The note
-    /// is spent.
+    /// through no item keeps the item `from`, what the read stepped from, went through, and so does
+    /// every step from a line only the run picks. The note is spent.
     fn reached_by(&mut self, placed: DyadPtr, from: Reached) -> Reached {
         let none = (std::ptr::null_mut(), Reached::NONE);
         let (value, reached) = std::mem::replace(&mut self.cx.member_reached, none);
         if value != placed {
-            Reached::NONE
-        } else if reached.item.is_null() {
+            if from.item_picked_at_run() {
+                Reached { node: std::ptr::null_mut(), ..from }
+            } else {
+                Reached::NONE
+            }
+        } else if reached.scope.is_null() {
             Reached { scope: from.scope, item: from.item, ..reached }
         } else {
             reached
@@ -1558,7 +1567,7 @@ impl<'a> Parser<'a> {
     /// ordinary names (›`{ … }` outside text is a scope kept as a value, read with `.`‹ [[R374]]).
     /// `SlotBehind` where `ty` is no record kept in its bytes; `SlotUnplaced` where `lhs` is
     /// neither a name's place nor a dereference, so has no address a slot runs on;
-    /// `ExpectedField` where `ty`'s `dynamic_fields` lacks the field, so it has no number to give.
+    /// `ExpectedField` where `ty`'s record lacks the field, so it has no number to give.
     ///
     /// # Safety
     /// `lhs` must be a reduced dyad from the store and `ty` its output type.
@@ -1570,7 +1579,7 @@ impl<'a> Parser<'a> {
         nstart: usize,
         nlen: usize,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{gate, hole, instance, meta, this, type_mod};
+        use crate::identities::{array, gate, hole, instance, meta, this};
         let types = self.types;
         if types.is_hole(lhs) || !meta::is_record_type(ty) || instance::keeps_scope(types, ty) {
             return Ok(None);
@@ -1599,7 +1608,8 @@ impl<'a> Parser<'a> {
             let name = Box::new(Binding::spelling(binding));
             return Err(self.fail_at(nstart, ParseError::SlotUnplaced(name)));
         }
-        let Some(member) = type_mod::field_number(types, ty, &Binding::spelling(binding)) else {
+        let fields = array::items(meta::record_field_bindings_of(ty));
+        let Some(member) = fields.iter().position(|&f| f == binding) else {
             return Err(self.fail_at(nstart, ParseError::ExpectedField));
         };
         self.read_gate(binding)?;
@@ -2602,6 +2612,13 @@ impl<'a> Parser<'a> {
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.
         let from = left.reached;
+        // The parse answers a path's item, and here only the run knows it (›A constructed node's
+        // scope, start and end are facts of the path it was reached by‹ [[R320]]).
+        if from.item_picked_at_run()
+            && matches!(&self.cx.source[nstart..nstart + nlen], "scope" | "start" | "end")
+        {
+            return Err(self.fail_at(nstart, ParseError::BadReflectRead));
+        }
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let lhs = if from.is_null()
             && unsafe { crate::identities::array::is_element_read(self.types, lhs) }
@@ -2969,8 +2986,8 @@ impl<'a> Parser<'a> {
                 self.read_gate(binding)?;
                 self.cx.member_path = self.field_path(left, binding);
             }
-            if name == "static_fields" && meta::type_field_word(logos, at) == 0 {
-                self.give_slot_list(logos)?;
+            if name == "body" {
+                self.fill_body(logos)?;
             }
             return self.type_field_value(logos, holds, at);
         }
@@ -3112,14 +3129,13 @@ impl<'a> Parser<'a> {
                 return Ok(Some(self.path_operand(output)));
             }
         }
-        let found = match self.static_member_of(logos, name)? {
-            Some(found) => Some(found),
-            // A body its definition gave the type is kept as written: no read declares in it.
-            None if crate::identities::meta::defined(logos) => {
+        let mut found = self.static_member_of(logos, name)?;
+        if found.is_none() && SlotKind::named(name).is_some() {
+            found = if self.fill_body(logos)? { self.static_member_of(logos, name)? } else { None };
+            if found.is_none() {
                 return Ok(self.recorded_slot(logos, name));
             }
-            None => self.declare_slot(logos, name)?,
-        };
+        }
         let Some((identity, binding)) = found else {
             return Ok(None);
         };
@@ -3168,8 +3184,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The identity and binding of `logos`'s `static` member `name`, declared in its body's
-    /// scope, as [`Self::member_in`] gives it (›A type keeps its fields as `dynamic_fields` and
-    /// `static_fields`, each a `vec dyad` in written order; no spelling keys them‹ [[R392]]).
+    /// scope, as [`Self::member_in`] gives it (›A type keeps its fields in its `body`, the scope it
+    /// was written with, in written order, and no list beside it …‹ [[R392]]).
     ///
     /// # Safety
     /// `logos` must be a valid dyad from the store.
@@ -3178,7 +3194,7 @@ impl<'a> Parser<'a> {
         logos: DyadPtr,
         name: &str,
     ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
-        use crate::identities::meta;
+        use crate::identities::{gate, meta, scope};
         if logos.is_null() || meta::kind_of(logos).is_none() {
             return Ok(None);
         }
@@ -3186,32 +3202,50 @@ impl<'a> Parser<'a> {
         if body.is_null() {
             return Ok(None);
         }
-        self.member_in(&[body], name)
+        // A type body declares the fields each value has in the same scope; a `{ … }`'s entries
+        // are its type's own.
+        let entries = !scope::kept_as(body).is_null();
+        let found = self.member_in(&[body], name)?;
+        Ok(found
+            .filter(|&(_, field)| entries || gate::name_has(self.types, field, self.types.static_)))
     }
 
-    /// `logos`'s `static_fields`, where it holds none and the seed built `logos` itself: its slots,
-    /// each declared as [`Self::declare_slot`] declares it, in the order `SlotKind::ALL` gives
-    /// (›A type keeps its fields as `dynamic_fields` and `static_fields`, each a `vec dyad` in
-    /// written order; no spelling keys them‹ [[R392]]); none until a file writes `type`.
+    /// The body of `logos`, a type the seed built, filled the first time one of its lines or slots
+    /// is read: a `:=` line for each field Rust declares in it, then one for each slot its record
+    /// keeps, in the order `SlotKind::ALL` gives (›A type keeps its fields in its `body`, the
+    /// scope it was written with, in written order, and no list beside it …‹ [[R392]]). Gives
+    /// whether it was filled now: the body of a type a type body built has its lines already, and
+    /// so has that of a `{ … }`'s type.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record.
-    unsafe fn give_slot_list(&mut self, logos: DyadPtr) -> Result<(), ParseError> {
-        use crate::identities::{meta, type_mod};
-        let Some(list_type) = type_mod::static_fields_type(self.types) else { return Ok(()) };
-        if meta::defined(logos) {
-            return Ok(());
+    unsafe fn fill_body(&mut self, logos: DyadPtr) -> Result<bool, ParseError> {
+        use crate::identities::{array, declare, meta, scope};
+        let types = self.types;
+        let body = meta::body_of(logos);
+        if !body.is_null() && (scope::exprs_of(body).is_some() || !scope::kept_as(body).is_null()) {
+            return Ok(false);
         }
-        let mut entries = Vec::new();
+        let body = if body.is_null() {
+            scope::mint(self.rt.store, types.scope, std::ptr::null_mut(), 0, 0)
+        } else {
+            body
+        };
+        let mut lines = Vec::new();
+        if meta::is_record_type(logos) {
+            for &field in array::items(meta::record_field_bindings_of(logos)) {
+                let (rhs, held) = (Binding::gated(field), Binding::read(field).dyad);
+                lines.push(declare::build(self.rt.store, types, field, rhs, held));
+            }
+        }
+        // The record's words stay the slots' one source: these lines are made from them once, and
+        // nothing writes a line of a type's body.
         for kind in SlotKind::ALL {
-            let found = match self.static_member_of(logos, kind.spelling())? {
-                Some(found) => Some(found),
-                None => self.declare_slot(logos, kind.spelling())?,
-            };
-            entries.extend(found.map(|(_, binding)| binding));
+            lines.extend(self.recorded_line(logos, body, kind)?);
         }
-        type_mod::give_static_fields(self.rt.store, self.types, logos, list_type, &entries)
-            .map_err(ParseError::Run)
+        scope::set_dyads(self.rt.store, types.array_, body, &lines);
+        meta::give_body(logos, body);
+        Ok(true)
     }
 
     /// What `logos`'s record keeps for its slot `name`; `None` where `name` is no such slot or
@@ -3248,29 +3282,23 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// The slot `name` of `logos`, a type the seed built whose body does not declare it,
-    /// declared there now as a `static pub` member holding [`Self::recorded_slot`], in a body made
-    /// for it where the type has none (›Every type declares its own slots as `static` fields;
-    /// `type`'s parse checks the mandatory ones‹ [[R219]]); `None` where the record keeps no
-    /// such slot.
+    /// The line of `body`, the body being filled for `logos`, that declares the slot `kind` as a
+    /// `static pub` member holding [`Self::recorded_slot`] (›Every type declares its own slots as
+    /// `static` fields; `type`'s parse checks the mandatory ones‹ [[R219]]); `None` where the
+    /// record keeps no such slot.
     ///
     /// # Safety
-    /// `logos` must be a type identity node carrying a record.
-    unsafe fn declare_slot(
+    /// `logos` must be a type identity node carrying a record and `body` a scope from the store.
+    unsafe fn recorded_line(
         &mut self,
         logos: DyadPtr,
-        name: &str,
-    ) -> Result<Option<(DyadPtr, DyadPtr)>, ParseError> {
-        use crate::identities::{gate, meta, scope, string};
+        body: DyadPtr,
+        kind: SlotKind,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::{declare, gate, string};
         let types = self.types;
+        let name = kind.spelling();
         let Some(value) = self.recorded_slot(logos, name) else { return Ok(None) };
-        let mut body = meta::body_of(logos);
-        if body.is_null() {
-            body = scope::mint(self.rt.store, types.scope, std::ptr::null_mut(), 0, 0);
-            meta::give_body(logos, body);
-        }
-        // The record's word is the slot's one source: a slot is declared and never filled with
-        // `=`, so this binding, made from it once, and the word cannot drift apart.
         let spelling = string::build_text(self.rt.store, types.string_, name.as_bytes());
         let rec = Binding::new(value, body, spelling);
         let binding = Binding::alloc(self.rt.store, types.binding_, rec);
@@ -3278,7 +3306,8 @@ impl<'a> Parser<'a> {
         let gates = gate::of_words(self.rt.store, types, &[types.pub_, types.static_])
             .map_err(ParseError::Run)?;
         gate::add_to_name(self.rt.store, types, binding, gates).map_err(ParseError::Run)?;
-        Ok(Some((value, binding)))
+        let rhs = gate::give(self.rt.store, types, gates, value, true)?;
+        Ok(Some(declare::build(self.rt.store, types, binding, rhs, value)))
     }
 
     /// The identity and binding of the member `name` declared in `scopes`, innermost last,

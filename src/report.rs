@@ -1015,12 +1015,9 @@ pub fn parse_message(e: &ParseError) -> String {
                 d.k + 1
             )
         }
-        ParseError::TypeListNotDyads(name) => {
-            format!("the field `{name}` of this `type` holds a list of nodes, so it is a `vec dyad`")
-        }
         ParseError::TypeFieldWritten(name) => format!(
-            "a parse does not write `{name}`: the seed checks no node written there against the \
-             type it lays out"
+            "this type is refused: its parse writes into `{name}` another node than the one the \
+             seed keeps there"
         ),
         ParseError::TypeFieldDiffers(d) => format!(
             "this type is refused: its parse writes {} into `{}`, where the seed's layout of its \

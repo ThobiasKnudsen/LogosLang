@@ -1,18 +1,16 @@
 # The ground, written in ordinary Logos: `type` is a value of itself, and the word that builds every type,
-# `pt := type ( … )`. Its parse walks the body's lines once: it puts each field in `static_fields` or
-# `dynamic_fields`, gives each plain field its byte as C lays out a struct, and keeps the type in
-# `type_mint`, so two bodies with equal contents give one type.
+# `pt := type ( … )`. Its parse walks the body's lines once, giving each field that is not `static` its
+# byte as C lays out a struct, keeps the body, whose lines are the type's fields, in `body`, and keeps the
+# type in `type_mint`, so two bodies with equal contents give one type.
 
 import file «./type_mint.logos»,
-import file «./vec.logos»,
 import file «./arithmetic.logos»,
 
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
 
 type = pub type (
-    static_fields := pub mut vec dyad,
-    dynamic_fields := pub mut vec dyad,
+    body := pub scope,
     size_bytes := pub u64,
     origin := pub type,
     align_bytes := pub u64,
@@ -39,11 +37,9 @@ type = pub type (
                     f := dyad tape[1].dyads[k],
                     if f:type != lex «:=»
                         error.field_not_declaration «a line of a type body declares nothing»,
-                    entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),
                     if f.rhs is static (
                         if f.rhs is mut ( shared = false ),
-                        filled[f.lhs.:name] = type,
-                        tape[0].static_fields.append(entry)
+                        filled[f.lhs.:name] = type
                     ) else (
                         a := f.rhs:type.align_bytes,
                         start := mut u64 0,
@@ -59,10 +55,10 @@ type = pub type (
                         stop := start + f.rhs:type.size_bytes,
                         if stop > end ( end = stop ),
                         if a > widest ( widest = a ),
-                        at = stop,
-                        tape[0].dynamic_fields.append(entry)
+                        at = stop
                     )
                 ),
+                tape[0].body = tape[1],
                 # A value of a type that fills `free` or `parse`, and no `run`, travels as a pointer,
                 # so a place of one takes the node's address; a type that fills only `parse` and
                 # whose fields take no bytes has none to hold, where one that fills `free` still

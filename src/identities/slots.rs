@@ -3,8 +3,8 @@
 
 //! A field read or written from outside a type that fills `read` or `write` is a dereference of a
 //! `slot` node `[base, read, write, access, member, op, output_type]`, which runs the slot its
-//! access names on the value, given the field's place among `dynamic_fields`, and gives the value's
-//! address; where `read` gives `void!`, a read is a `fails` node `[field, address, op,
+//! access names on the value, given the field's place among the fields each value has, and gives the
+//! value's address; where `read` gives `void!`, a read is a `fails` node `[field, address, op,
 //! output_type]`, which gives `read`'s error or else the field's value, or its address where `&`
 //! takes it, as a `T!`. ›A type may fill the slots `read` and `write`, which run when one of its
 //! fields is read or written from outside; the union fills them‹ [[R389]]
@@ -74,8 +74,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> SlotIds {
 
 /// The field whose binding is `binding`, at byte `offset` and of type `field_type`, of the value
 /// at the place `place` of the type `ty`, whose `read` and `write` functions are `read` and
-/// `write`, either null, and which is the `member`th of `ty`'s `dynamic_fields`: a dereference of
-/// the place's address, reached through a read.
+/// `write`, either null, and which is the `member`th field each value of `ty` has: a dereference
+/// of the place's address, reached through a read.
 ///
 /// # Safety
 /// `place` must be a node from the store, a name's place or a dereference, whose type
