@@ -8043,6 +8043,35 @@ fn a_nest_of_brackets_each_declaring_a_name_reads_each_bracket_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a type starts with is kept, so a chain of types that each hold two of the one before goes over
+/// each type's fields once, whatever number of paths lead to it, and a pass of a loop over none.
+/// Each run on a thread of its own.
+#[test]
+fn what_a_type_starts_with_is_read_off_its_fields_once() {
+    let steps = |src: String| {
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 1, "{src}");
+            super::start::START_STEPS.with(|n| n.get())
+        })
+    };
+    for first in ["n := pub mut i32 7", "n := pub mut i32 7, k := pub mut i32"] {
+        let chain = |levels: usize| {
+            let types: String = (1..=levels)
+                .map(|i| format!("t{i} := type ( a := pub mut t{0}, b := pub mut t{0} ), ", i - 1))
+                .collect();
+            format!("t0 := type ( {first} ), {types}")
+        };
+        let [few, many] = [8, 18].map(|levels| {
+            steps(format!("{}f := fn () -> i32 ( v := mut t{levels}, 1 ), i32 1", chain(levels)))
+        });
+        assert!(many - few <= 2 * 10, "{first}: {few} steps for 8 types, {many} for 18");
+        let [once, often] = [1, 100]
+            .map(|passes| steps(format!("{}for 0..{passes} ( v := mut t3 ), i32 1", chain(3))));
+        assert_eq!(once, often, "{first}: 1 pass, then 100");
+    }
+}
+
 /// What a closed block keeps reads the same off a copy of its node made word for word, as
 /// `p@ = tape[1].dyads[0]` copies a bracket at run, a kept "none" included.
 #[test]

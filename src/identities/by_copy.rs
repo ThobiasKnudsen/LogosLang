@@ -117,8 +117,7 @@ pub(crate) unsafe fn lower_dest_of(lw: &mut Lowerer, node: DyadPtr) -> Result<Va
     let target = *(dyad::value(node) as *const DyadPtr);
     let ty = super::read::output_type(lw.types(), node);
     if let Teardown::Behind(t) = teardown_of_type(lw.types(), ty) {
-        let t = lw.node_addr(t);
-        let block = lw.call_seed(compiled_new_behind as *const () as usize, &[t])?;
+        let block = lower_new_behind(lw, t)?;
         if !target.is_null() {
             lw.write_place(target, cranelift_codegen::ir::types::I64, block)?;
         }
@@ -128,6 +127,15 @@ pub(crate) unsafe fn lower_dest_of(lw: &mut Lowerer, node: DyadPtr) -> Result<Va
         return Ok(lw.scratch_slot(place_width(lw.types(), ty)));
     }
     lw.place_addr(target)
+}
+
+/// The address of a new block for a record of type `t`, kept behind its pointer.
+///
+/// # Safety
+/// `t` must be a type [`teardown_of_type`] answers [`Teardown::Behind`].
+pub(crate) unsafe fn lower_new_behind(lw: &mut Lowerer, t: DyadPtr) -> Result<Value, CompileError> {
+    let t = lw.node_addr(t);
+    lw.call_seed(compiled_new_behind as *const () as usize, &[t])
 }
 
 /// # Safety

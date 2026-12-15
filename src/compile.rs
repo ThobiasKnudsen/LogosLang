@@ -21,6 +21,7 @@ use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::identities::numtype::{is_void_type, of_type_node, ArithOp, CmpOp, LogicOp, NumType};
 use crate::identities::read::{read_kind, Dispatch, Read};
+use crate::identities::start::Starts;
 use crate::identities::{by_copy, mint, operand_of, operands, Operand};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER};
 use crate::Core;
@@ -281,6 +282,7 @@ impl<'a> Open<'a> {
 pub struct Lowerer<'a, 'f> {
     builder: &'a mut FunctionBuilder<'f>,
     lower: &'a LowerTable,
+    starts: &'a Starts,
     ptr_ty: types::Type,
     /// Plain flags: storage is only byte-aligned, so no alignment is assumed.
     flags: MemFlagsData,
@@ -1178,6 +1180,10 @@ impl<'a> Lowerer<'a, '_> {
     /// The core handles, for an identity's lowering to reach the op-leaf table.
     pub(crate) fn types(&self) -> &Core {
         self.types
+    }
+
+    pub(crate) fn starts(&self) -> &Starts {
+        self.starts
     }
 
     pub(crate) fn load_at(&mut self, ct: types::Type, addr: Value, offset: i64) -> Value {
@@ -2178,7 +2184,9 @@ pub unsafe fn compile_fn(
     types: &Core,
     fn_node: DyadPtr,
 ) -> Result<(), CompileError> {
-    let Some(artifact) = compile_fn_body(lower, types, fn_node)? else { return Ok(()) };
+    let Some(artifact) = compile_fn_body(lower, &store.starts, types, fn_node)? else {
+        return Ok(());
+    };
     let bcode_slot = (dyad::value(fn_node) as *mut DyadPtr).add(FN_BCODE);
     if (*bcode_slot).is_null() {
         *bcode_slot =
@@ -2208,6 +2216,7 @@ unsafe fn install(fn_node: DyadPtr, entry: usize) {
 /// As [`compile_fn`].
 unsafe fn compile_fn_body(
     lower: &LowerTable,
+    starts: &Starts,
     types: &Core,
     fn_node: DyadPtr,
 ) -> Result<Option<Artifact>, CompileError> {
@@ -2222,7 +2231,7 @@ unsafe fn compile_fn_body(
         return Ok(None);
     }
     let ret = return_kind(types, *fields.add(FN_OUTPUT))?;
-    compile_body(lower, types, fn_node, body, ret).map(Some)
+    compile_body(lower, starts, types, fn_node, body, ret).map(Some)
 }
 
 /// How the declared output travels in the container, as the interpreter's call carries it: not
@@ -2257,7 +2266,9 @@ pub(crate) unsafe fn compile_into(
     fn_node: DyadPtr,
     code_leaf: DyadPtr,
 ) -> Result<(), CompileError> {
-    let Some(artifact) = compile_fn_body(lower, types, fn_node)? else { return Ok(()) };
+    let Some(artifact) = compile_fn_body(lower, &store.starts, types, fn_node)? else {
+        return Ok(());
+    };
     let bcode_slot = (dyad::value(fn_node) as *mut DyadPtr).add(FN_BCODE);
     if (*bcode_slot).is_null() {
         *bcode_slot = code_leaf;
@@ -2275,7 +2286,8 @@ pub unsafe fn compile_nullary_i32(
     root: DyadPtr,
 ) -> Result<Artifact, CompileError> {
     // No self to recurse into; v1 bare expressions are i32 (or bool, physically i32).
-    compile_body(lower, types, std::ptr::null_mut(), root, Some(NumType::I32))
+    let starts = Starts::default();
+    compile_body(lower, &starts, types, std::ptr::null_mut(), root, Some(NumType::I32))
 }
 
 /// Compile `root` as the body of `self_fn`, each argument copied from the argument
@@ -2288,6 +2300,7 @@ pub unsafe fn compile_nullary_i32(
 /// addresses are baked into the code).
 pub(crate) unsafe fn compile_body(
     lower: &LowerTable,
+    starts: &Starts,
     types: &Core,
     self_fn: DyadPtr,
     root: DyadPtr,
@@ -2297,9 +2310,9 @@ pub(crate) unsafe fn compile_body(
     // every frame place is used; the offsets used only as consistent scalars,
     // address never taken, promote to register variables on the real pass.
     let mut stats = PlaceStats::default();
-    build_pass(lower, types, self_fn, root, ret, Some(&mut stats), &[], false)?;
+    build_pass(lower, starts, types, self_fn, root, ret, Some(&mut stats), &[], false)?;
     let promote = stats.promotable();
-    let compiled = build_pass(lower, types, self_fn, root, ret, None, &promote, true)?;
+    let compiled = build_pass(lower, starts, types, self_fn, root, ret, None, &promote, true)?;
     Ok(compiled.expect("the finishing pass returns the artifact"))
 }
 
@@ -2312,6 +2325,7 @@ pub(crate) unsafe fn compile_body(
 #[allow(clippy::too_many_arguments)]
 unsafe fn build_pass(
     lower: &LowerTable,
+    starts: &Starts,
     types: &Core,
     self_fn: DyadPtr,
     root: DyadPtr,
@@ -2375,11 +2389,11 @@ unsafe fn build_pass(
         let faults_at = std::mem::offset_of!(crate::run::Context, faults) as i32;
         let faults_seen = builder.ins().load(types::I64, MemFlagsData::new(), run_ctx, faults_at);
 
-        // The activation record, 8-byte aligned; a frameless function gets none.
-        let frame_size = if self_fn.is_null() { 0 } else { fn_frame_size(self_fn) };
-        let frame_slot = (frame_size > 0).then(|| {
+        // The activation record, 8-byte aligned; one of no bytes still gives a local of a type
+        // without fields its address.
+        let frame_slot = (!self_fn.is_null()).then(|| {
             // Whole i64 words, so the zeroing below covers it.
-            let size = (frame_size as u32).next_multiple_of(8);
+            let size = (fn_frame_size(self_fn) as u32).next_multiple_of(8);
             let slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 size,
@@ -2460,6 +2474,7 @@ unsafe fn build_pass(
             let mut lw = Lowerer {
                 builder: &mut builder,
                 lower,
+                starts,
                 ptr_ty,
                 flags: MemFlagsData::new(),
                 module: &mut module,
