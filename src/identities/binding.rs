@@ -501,8 +501,16 @@ pub unsafe fn reached_through(types: &Core, mut p: DyadPtr) -> DyadPtr {
 /// # Safety
 /// `p` must be null or a valid dyad from the store.
 pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
-    use super::dyad_place::reached_read;
-    let p = reached_through(types, p);
+    let named = dyad_named(types, reached_through(types, p));
+    super::dyad_place::reached_read(types, named).unwrap_or(named)
+}
+
+/// The dyad the binding `p` names; `p` itself where it is laid out in a frame, and where it is
+/// no binding.
+///
+/// # Safety
+/// As [`through`].
+pub(crate) unsafe fn dyad_named(types: &Core, p: DyadPtr) -> DyadPtr {
     if p.is_null() || dyad::ty(p) != types.binding_ {
         return p;
     }
@@ -510,7 +518,7 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
     if b.storage(types).is_some() {
         p
     } else {
-        reached_read(types, b.dyad).unwrap_or(b.dyad)
+        b.dyad
     }
 }
 

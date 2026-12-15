@@ -780,11 +780,11 @@ impl Core {
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub unsafe fn through(&self, p: DyadPtr) -> DyadPtr {
-        let mut p = binding::through(self, gate::value_under(p));
-        while gate::is_value(p) {
-            p = binding::through(self, gate::value_under(p));
+        let named = binding::dyad_named(self, gate::value_under(p));
+        match dyad_place::reached_read(self, named) {
+            Some(read) => self.through(read),
+            None => named,
         }
-        p
     }
 
     /// Whether `p` holds nothing yet, under every binding, mark and path that leads to it: a node
