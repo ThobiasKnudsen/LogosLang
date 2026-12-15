@@ -54,6 +54,7 @@
 //! defined           u8    1 where the record was laid out with a body, the one its definition
 //!                         gave it; 0 where it was laid out with none, whose body, if any,
 //!                         holds only the slots a read gave it
+//! copy keeps        u8    1 where a copy keeps an attribute of this type, 0 where it drops it
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
@@ -234,7 +235,8 @@ const PLACE_NODE_OFF: usize = PLACE_READ_OFF + 1;
 const RUN_READ_OFF: usize = PLACE_NODE_OFF + 1;
 const VALUES_CALLED_OFF: usize = RUN_READ_OFF + 1;
 const DEFINED_OFF: usize = VALUES_CALLED_OFF + 1;
-pub(crate) const PAYLOAD_OFF: usize = DEFINED_OFF + 1;
+const COPY_KEEPS_OFF: usize = DEFINED_OFF + 1;
+pub(crate) const PAYLOAD_OFF: usize = COPY_KEEPS_OFF + 1;
 
 /// The one parse_rank axis. Higher binds tighter. A constructor at or above `OPEN`
 /// runs at discovery, one below at the segment boundary, highest first, associativity
@@ -1389,6 +1391,23 @@ pub(crate) unsafe fn own_mark_of(id: DyadPtr) -> OwnMark {
         EVERY_NODE => OwnMark::Every,
         slot => OwnMark::Slot(slot as usize),
     }
+}
+
+/// Says that a copy keeps an attribute of `id`, as it keeps `own` (›A type's attributes are one
+/// relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]).
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn mark_copy_keeps(id: DyadPtr) {
+    *dyad::head(id).add(COPY_KEEPS_OFF) = 1;
+}
+
+/// Whether a copy keeps an attribute of `id`; safe on any node, as `kind_of` is.
+///
+/// # Safety
+/// `id` must be null or a valid dyad from the store.
+pub(crate) unsafe fn copy_keeps(id: DyadPtr) -> bool {
+    !id.is_null() && kind_of(id).is_some() && *dyad::head(id).add(COPY_KEEPS_OFF) != 0
 }
 
 /// Says that a node of `id` hands on as its value what its operands `roles` give, every one

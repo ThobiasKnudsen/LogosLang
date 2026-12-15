@@ -567,12 +567,11 @@ pub(crate) unsafe fn value_under(p: DyadPtr) -> DyadPtr {
 /// attributed type, `mut i32`; a value the attribute words gave has its one relation node grow;
 /// any other value, a type `held` as a value of `type` among them, gives `[G | value]`, `G` the
 /// relation node of the attributes over the type the value gives. A name read there is a copy, so
-/// its own attributes are not among them (›A type's attributes are one relation node, its type:
-/// `x := mut i32 5`; the binding holds none‹ [[R381]]). A group's members are marked each (›`and`/
-/// `or` on non-booleans build a group; every operator on a group applies to each member‹ [[R37]]).
-/// No attribute gives `value` as it is. An `offset` is carried wherever the value goes, and only a
-/// type's layout reads it, on a field line (›Inside a type body, a field's byte is its `offset N`
-/// relation: `a := offset 1 mut i32`‹ [[R385]]).
+/// of its own attributes only those a copy keeps are among them ([`kept`]). A group's members are
+/// marked each (›`and`/`or` on non-booleans build a group; every operator on a group applies to
+/// each member‹ [[R37]]). No attribute gives `value` as it is. An `offset` is carried wherever the
+/// value goes, and only a type's layout reads it, on a field line (›Inside a type body, a field's
+/// byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
 ///
 /// # Errors
 /// `DoubleGate` where one of `gates` is among the attributes already, `TypeKnownOnlyAtRun` where
@@ -632,7 +631,8 @@ unsafe fn give_marks(
                 let (under, own) = parts(t);
                 (under, own, true)
             }
-            None => (value, Gates::NONE, false),
+            None if held => (value, Gates::NONE, false),
+            None => (value, kept_by_copy(store, types, value).map_err(ParseError::Run)?, false),
         },
     };
     let had = words_of(own);
@@ -888,6 +888,34 @@ pub(crate) unsafe fn without(
 ) -> Result<Gates, RunError> {
     let instances = attributes(gates.node).iter().copied().filter(|&a| dyad::ty(a) != word);
     carried(store, types, instances.collect())
+}
+
+/// The attributes of `gates` a copy keeps, those whose own type says so (›A type's attributes are
+/// one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]); none where
+/// none is kept.
+///
+/// # Safety
+/// `gates` must be none or a relation node from the store.
+pub(crate) unsafe fn kept(
+    store: &mut Store,
+    types: &Core,
+    gates: Gates,
+) -> Result<Gates, RunError> {
+    let instances = attributes(gates.node).iter().copied();
+    carried(store, types, instances.filter(|&a| meta::copy_keeps(dyad::ty(a))).collect())
+}
+
+/// The attributes a copy of the value `node` keeps of those its type has, as [`kept`] keeps them;
+/// none where that type is known only when the program runs.
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn kept_by_copy(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+) -> Result<Gates, RunError> {
+    of_value(types, node).map_or(Ok(Gates::NONE), |gates| kept(store, types, gates))
 }
 
 /// The type `t` without its attributes of the words `words`, the type it marks where none is
