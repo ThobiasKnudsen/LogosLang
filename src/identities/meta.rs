@@ -16,7 +16,8 @@
 //!                         built; 0 for a type whose fields take none
 //!   origin          word  the type this one is a mint of, or 0
 //!   align_bytes     u64   the byte a place of the type starts at a multiple of, written with
-//!                         `size_bytes`; 1 where that is 0
+//!                         `size_bytes`; 1 where that is 0, and 0 in a type that is not built
+//!                         yet, whose `parse` is still running
 //! kind              u8    the type-tag namespace (see below)
 //! associativity     u8    0 left-to-right, 1 right-to-left
 //! parse_rank        f64
@@ -802,6 +803,29 @@ pub(crate) struct Extent {
 /// What a place holding a node's address takes: one word, aligned as one.
 pub(crate) const NODE_ADDRESS: Extent = Extent { size_bytes: 8, align: 8 };
 
+/// What the record of a type holds until the `parse` that makes it ends, which [`built`] reads.
+pub(crate) const UNBUILT: Extent = Extent { size_bytes: 0, align: 0 };
+
+/// The `size_bytes` and `align_bytes` a `parse` has written into the type it builds, which its
+/// record takes when the parse ends.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct WrittenExtent {
+    pub(crate) size_bytes: Option<u64>,
+    pub(crate) align_bytes: Option<u64>,
+}
+
+impl WrittenExtent {
+    /// What the parse wrote into the `u64` field of `type` at `at`, as [`type_field`] gives it.
+    pub(crate) fn word(&mut self, at: usize) -> &mut Option<u64> {
+        if at == SIZE_OFF {
+            &mut self.size_bytes
+        } else {
+            debug_assert_eq!(at, ALIGN_OFF, "the two `u64` fields of `type`");
+            &mut self.align_bytes
+        }
+    }
+}
+
 /// `bindings` is the array of the fields' bindings, in the order of `fields`; `parse` the
 /// constructor a type body that fills none runs, `type`'s derived one.
 #[allow(clippy::too_many_arguments)]
@@ -961,13 +985,21 @@ pub(crate) unsafe fn record_fields_of(id: DyadPtr) -> DyadPtr {
     std::ptr::read_unaligned(dyad::head(id).add(PAYLOAD_OFF + 8) as *const DyadPtr)
 }
 
-/// The bytes the record type `id`'s own layout gives a value, a heap block's where a place holds
-/// the value's address: its [`size_bytes_of`] wherever a place holds the value itself.
+/// The bytes the fields of the record type `id` take, a heap block's where a place holds the
+/// value's address: its [`size_bytes_of`] wherever a place holds the value itself.
 ///
 /// # Safety
 /// As `record_scope_of`.
 pub(crate) unsafe fn block_bytes_of(id: DyadPtr) -> u64 {
     std::ptr::read_unaligned(dyad::head(id).add(BLOCK_OFF) as *const u64)
+}
+
+/// Writes the record type `id`'s [`block_bytes_of`].
+///
+/// # Safety
+/// `id` must carry a `RECORD_TAG` record no value of which is laid out yet.
+pub(crate) unsafe fn keep_block_bytes(id: DyadPtr, bytes: u64) {
+    std::ptr::write_unaligned(dyad::head(id).add(BLOCK_OFF) as *mut u64, bytes);
 }
 
 /// The bytes a value of the type `id` takes, its `size_bytes` (›`.size_bytes` is a `u64`‹
@@ -1002,6 +1034,14 @@ pub(crate) unsafe fn align_bytes_of(id: DyadPtr) -> u64 {
 /// As [`keep_size_bytes`].
 pub(crate) unsafe fn keep_align_bytes(id: DyadPtr, bytes: u64) {
     std::ptr::write_unaligned(dyad::head(id).add(ALIGN_OFF) as *mut u64, bytes);
+}
+
+/// Whether the `parse` that makes the type `id` has ended: every type built has an alignment.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn built(id: DyadPtr) -> bool {
+    align_bytes_of(id) != 0
 }
 
 /// Writes the type `id`'s `size_bytes` and `align_bytes` together, as the code that builds the

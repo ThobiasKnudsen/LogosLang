@@ -9,6 +9,7 @@
 use crate::dyad;
 use crate::dyad::{Dyad, DyadPtr};
 use crate::identities::by_copy;
+use crate::identities::meta::WrittenExtent;
 use crate::identities::read::{read_kind, Dispatch, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
 
@@ -420,6 +421,21 @@ impl Activation {
     }
 }
 
+/// The fresh node a type's own `parse` is running over.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Fresh {
+    pub node: DyadPtr,
+    /// Whether `tape[0].type = T` has placed it yet.
+    pub stamped: bool,
+    pub extent: WrittenExtent,
+}
+
+impl Fresh {
+    fn unstamped(node: DyadPtr) -> Self {
+        Fresh { node, stamped: false, extent: WrittenExtent::default() }
+    }
+}
+
 /// The frames in flight above `depth`, set aside by [`Runtime::set_aside_frames`].
 pub(crate) struct SetAside {
     depth: usize,
@@ -467,8 +483,8 @@ pub struct Runtime<'a> {
     /// past its frontier lexes on demand (DESIGN ›The scope's constructor is the driver‹).
     ctor_tape: Option<*mut crate::parse::ParsingTape>,
     /// The fresh node a type's own `parse` is running over, whose placed calls take a copy
-    /// of it made each time they run, and whether `tape[0].type = T` has stamped it yet.
-    fresh_this: Option<(DyadPtr, bool)>,
+    /// of it made each time they run.
+    fresh_this: Option<Fresh>,
     /// The nodes whose values the line being run holds to its end, one list per scope or pass
     /// line being run, innermost last: a scope's `held` slot, or the pass's line's.
     plans: Vec<*const [DyadPtr]>,
@@ -976,35 +992,41 @@ impl<'a> Runtime<'a> {
     }
 
     /// Starts the node unstamped and hands back the one it replaces, with its stamp.
-    pub(crate) fn set_fresh_this(&mut self, this: Option<DyadPtr>) -> Option<(DyadPtr, bool)> {
-        std::mem::replace(&mut self.fresh_this, this.map(|t| (t, false)))
+    pub(crate) fn set_fresh_this(&mut self, this: Option<DyadPtr>) -> Option<Fresh> {
+        std::mem::replace(&mut self.fresh_this, this.map(Fresh::unstamped))
     }
 
-    pub(crate) fn restore_fresh_this(&mut self, outer: Option<(DyadPtr, bool)>) {
-        self.fresh_this = outer;
+    /// Puts `outer` back and hands back the node it replaces, with what its parse wrote.
+    pub(crate) fn restore_fresh_this(&mut self, outer: Option<Fresh>) -> Option<Fresh> {
+        std::mem::replace(&mut self.fresh_this, outer)
     }
 
     pub(crate) fn fresh_this(&self) -> Option<DyadPtr> {
-        self.fresh_this.map(|(t, _)| t)
+        self.fresh_this.map(|fresh| fresh.node)
+    }
+
+    /// The extent the running parse has written into the type it builds.
+    pub(crate) fn written_extent(&mut self) -> Option<&mut WrittenExtent> {
+        self.fresh_this.as_mut().map(|fresh| &mut fresh.extent)
     }
 
     /// The fresh node placed on the tape: from here its fields are the node's.
     pub(crate) fn stamp(&mut self, placed: DyadPtr) {
-        if let Some((t, stamped)) = &mut self.fresh_this {
-            *stamped |= *t == placed;
+        if let Some(fresh) = &mut self.fresh_this {
+            fresh.stamped |= fresh.node == placed;
         }
     }
 
     /// `d` is the fresh node, not yet placed: its cell still holds the type.
     pub(crate) fn unstamped(&self, d: DyadPtr) -> bool {
-        self.fresh_this == Some((d, false))
+        self.fresh_this.is_some_and(|fresh| fresh.node == d && !fresh.stamped)
     }
 
     /// The parse placed `node`, a new node of a type it chose as it ran, in place of its fresh
     /// node: from here its fields are this node's.
     pub(crate) fn restamp(&mut self, node: DyadPtr) {
         if let Some(fresh) = &mut self.fresh_this {
-            *fresh = (node, true);
+            *fresh = Fresh { stamped: true, ..Fresh::unstamped(node) };
         }
     }
 
