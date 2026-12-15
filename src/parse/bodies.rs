@@ -1089,7 +1089,7 @@ impl<'a> Parser<'a> {
     pub(super) fn body_text_extent(&mut self) -> Result<(usize, usize), ParseError> {
         self.expect_open()?;
         let start = self.cx.pos;
-        let close = self.skip_bracket(self.types.open_)?;
+        let close = self.read_bracket(self.types.open_)?;
         Ok((start, close - start))
     }
 
@@ -2961,7 +2961,7 @@ impl<'a> Parser<'a> {
             };
             self.cx.pos = lines_at;
             let next = self
-                .skip_bracket(self.types.open_)
+                .read_bracket(self.types.open_)
                 .ok()
                 .and_then(|_| self.next_identity().map(|n| (n, self.cx.pos)));
             if self.takes_the_place(None, next) {

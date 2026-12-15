@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use super::foreseen::{Level, WrittenRank};
 use super::*;
 use crate::regex_trie::Change;
 
@@ -24,7 +25,7 @@ pub type ExtentFn = fn(&str) -> Result<Extent, ResolveError>;
 
 #[cfg(test)]
 thread_local! {
-    /// How many tokens [`Parser::skip_bracket`] lexed on this thread, walking or lexing again.
+    /// How many tokens [`Parser::read_bracket`] lexed on this thread, walking or lexing again.
     pub(crate) static PAIRING_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many entries of [`Pairs::index`] reading changed spellings visited on this thread,
     /// looking a lead up or keying the entries again.
@@ -66,12 +67,16 @@ pub(crate) struct Pairs<'a> {
     unindexed: Vec<(usize, usize)>,
     /// The starts a change read may cut otherwise, lexed again before a pair over them is given.
     moved: BTreeSet<(usize, usize)>,
+    /// Whether a line of the text may write a rank, once asked.
+    ranks: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
 struct Pair {
     closer: usize,
     end: usize,
+    /// The rank its `lex_rank = …` line writes, where it is a type's body.
+    rank: Option<WrittenRank>,
 }
 
 /// A token a walk lexed: its length, and its identity when it opens or closes a bracket.
@@ -93,7 +98,22 @@ impl<'a> Pairs<'a> {
             width: WIDTH,
             unindexed: Vec::new(),
             moved: BTreeSet::new(),
+            ranks: None,
         }
+    }
+
+    /// Whether the plain name `name` a bracket's line declares may cut the text after it
+    /// otherwise: where a spelling starting as it does may be ranked off its default, here or
+    /// further down the text (›Every spelling has a `lex_rank`; rank first, then length‹
+    /// [[R253]]).
+    pub(super) fn name_cuts(&mut self, name: &str) -> bool {
+        let Some(&first) = name.as_bytes().first() else { return false };
+        name.bytes().all(crate::regex_trie::is_word_byte)
+            && (crate::regex_trie::ranked_from(first)
+                || *self.ranks.get_or_insert_with(|| {
+                    let word = super::types::LEX_RANK.as_bytes();
+                    self.text.windows(word.len()).any(|at| at == word)
+                }))
     }
 
     fn drop_all(&mut self) {
@@ -867,6 +887,35 @@ impl<'a> Parser<'a> {
             .map_err(|e| self.lex_error(pos, e))
     }
 
+    /// The token at `at` for a walk that builds nothing, cut as the brackets around it were read: a
+    /// word one of them declares itself, which nothing built knows yet, names nothing.
+    pub(super) fn word_at(&mut self, at: usize) -> Result<Resolved, ParseError> {
+        let kept = self.kept_len(at);
+        let named = self.token_at(at, true);
+        match kept {
+            Some(len) if !matches!(&named, Ok(r) if r.matched == len) => Ok(Resolved::unnamed(len)),
+            _ => named,
+        }
+    }
+
+    /// The length of the token at `at` where a bracket around it was read, lexed again first where
+    /// a change may cut it otherwise.
+    fn kept_len(&mut self, at: usize) -> Option<usize> {
+        if !self.cx.pairs.read_changes() {
+            return None;
+        }
+        let cut = self.cx.source.len();
+        if self.cx.pairs.moved.contains(&(cut, at)) {
+            let pos = self.cx.pos;
+            let stands = self.lex_again(cut, at);
+            self.cx.pos = pos;
+            if !stands {
+                self.cx.pairs.drop_all();
+            }
+        }
+        self.cx.pairs.starts.get(&(cut, at)).map(|start| start.len)
+    }
+
     /// What stands left of the token at `pos`, for a lookup in the source with no cells to ask:
     /// a `.` after a space, an opener, a `,` or nothing stands where no value does and skips one
     /// declaration of the name after it, as [`lex_token`] reads it (›Name resolution: a bare name
@@ -1077,42 +1126,30 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The bracket `opener` opened just behind the cursor, read past its closer and built
-    /// by nothing: token by token through the one door, a quote or a `#` comment being one
-    /// token and an inner bracket read the same way. Gives where the closer stood.
-    pub(super) fn skip_bracket(&mut self, opener: DyadPtr) -> Result<usize, ParseError> {
+    /// The bracket `opener` opened just behind the cursor, read to its closer and built by
+    /// nothing, by the spellings it stands under and those its own lines declare (›How a program
+    /// is parsed, step by step‹ [[R259]]): a quote or a `#` comment is one token and an inner
+    /// bracket is read the same way. Gives where the closer stood; the cursor ends past it.
+    pub(super) fn read_bracket(&mut self, opener: DyadPtr) -> Result<usize, ParseError> {
+        Ok(self.read_pair(opener)?.closer)
+    }
+
+    fn read_pair(&mut self, opener: DyadPtr) -> Result<Pair, ParseError> {
         // Past the whitespace, so a walk's own nested brackets are kept under the key their
         // readers look up.
         self.skip_whitespace();
         let from = self.cx.pos;
         if let Some(pair) = self.kept_pair(from, opener) {
             self.cx.pos = pair.end;
-            return Ok(pair.closer);
+            return Ok(pair);
         }
         self.check_stack()?;
         let walked = (crate::regex_trie::cut_changes(), self.cx.pairs.dropped);
         let mut chain = Vec::new();
-        let closer = loop {
-            self.skip_whitespace();
-            let at = self.cx.pos;
-            if at >= self.cx.source.len() {
-                return Err(ParseError::UnclosedBracket);
-            }
-            let start = self.start_at(at)?;
-            if walked.0.is_some() {
-                chain.push((at, start));
-            }
-            let Some(id) = start.bracket else {
-                self.cx.pos += start.len;
-                continue;
-            };
-            if self.is_closer(id) {
-                self.take_closer(opener)?;
-                break at;
-            }
-            self.cx.pos += start.len;
-            self.skip_bracket(id)?;
-        };
+        let mut level = Level::default();
+        let closer = self.read_level(opener, &mut level, &mut chain);
+        self.leave(&mut level);
+        let pair = Pair { closer: closer?, end: self.cx.pos, rank: level.rank };
         if walked.0.is_some() && walked == (crate::regex_trie::cut_changes(), self.cx.pairs.dropped)
         {
             let cut = self.cx.source.len();
@@ -1120,19 +1157,50 @@ impl<'a> Parser<'a> {
             for (at, start) in chain {
                 pairs.add(cut, at, start);
             }
-            pairs.kept.insert((cut, from, opener), Pair { closer, end: self.cx.pos });
+            pairs.kept.insert((cut, from, opener), pair);
         }
-        Ok(closer)
+        Ok(pair)
     }
 
-    /// The token at `at` as a walk keeps it.
-    fn start_at(&mut self, at: usize) -> Result<Start, ParseError> {
+    /// The text of the bracket `opener` opened, read into `level` token by token, each kept in
+    /// `chain`, to its closer.
+    fn read_level(
+        &mut self,
+        opener: DyadPtr,
+        level: &mut Level,
+        chain: &mut Vec<(usize, Start)>,
+    ) -> Result<usize, ParseError> {
+        loop {
+            self.skip_whitespace();
+            let at = self.cx.pos;
+            if at >= self.cx.source.len() {
+                return Err(ParseError::UnclosedBracket);
+            }
+            let (start, r) = self.start_at(at)?;
+            chain.push((at, start));
+            self.read_in_line(level, at, &r);
+            let Some(id) = start.bracket else {
+                self.cx.pos += start.len;
+                continue;
+            };
+            if self.is_closer(id) {
+                self.take_closer(opener)?;
+                return Ok(at);
+            }
+            self.cx.pos += start.len;
+            let inner = self.read_pair(id)?;
+            self.rank_in_line(level, inner.rank);
+        }
+    }
+
+    /// The token at `at` as a walk keeps it, and as it resolved.
+    fn start_at(&mut self, at: usize) -> Result<(Start, Resolved), ParseError> {
         let r = self.token_at(at, true)?;
         #[cfg(test)]
         PAIRING_STEPS.with(|n| n.set(n.get() + 1));
         let id = r.identity;
         let bracket = self.types.is_bracket(id).then_some(id);
-        Ok(Start { len: r.matched, bracket })
+        Ok((Start { len: r.matched, bracket }, r))
     }
 
     /// The pair kept for the bracket `opener` whose interior starts at `from`, each start in it a
@@ -1162,7 +1230,7 @@ impl<'a> Parser<'a> {
         let Some(&was) = self.cx.pairs.starts.get(&(cut, at)) else {
             return true;
         };
-        let Ok(now) = self.start_at(at) else {
+        let Ok((now, _)) = self.start_at(at) else {
             return false;
         };
         self.cx.pairs.add(cut, at, now);
@@ -1196,7 +1264,7 @@ impl<'a> Parser<'a> {
             if next >= bytes.len() {
                 return false;
             }
-            let Ok(start) = self.start_at(next) else {
+            let Ok((start, _)) = self.start_at(next) else {
                 return false;
             };
             if start.bracket.is_some() {
@@ -1240,11 +1308,11 @@ impl<'a> Parser<'a> {
             }
             self.cx.pos += r.matched;
             if r.identity == self.types.open_ && typed.is_some() {
-                self.skip_bracket(r.identity)?;
+                self.read_bracket(r.identity)?;
                 return Ok(());
             }
             if self.closer_of(r.identity).is_some() {
-                self.skip_bracket(r.identity)?;
+                self.read_bracket(r.identity)?;
             }
             typed = Some(self.cx.pos);
         }

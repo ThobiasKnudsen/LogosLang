@@ -144,6 +144,19 @@ pub fn rank_changed(spelling: Option<&[u8]>, pattern: bool, off_default: bool) {
     });
 }
 
+/// A rank off its default is foreseen for the spelling written `spelling`, a pattern when
+/// `pattern`: [`ranked_met`] may meet it, and no text is cut otherwise for anyone but who foresaw it.
+pub fn rank_foreseen(spelling: &[u8], pattern: bool) {
+    let first = Change::first(&Change::of(spelling, pattern));
+    CUTS.with_borrow_mut(|c| c.ranked.union(first));
+}
+
+/// Whether a spelling ranked off its default may start with `first`, so a plain word that does
+/// cuts text otherwise once it is declared ([`rank_changed`]).
+pub fn ranked_from(first: u8) -> bool {
+    CUTS.with_borrow(|c| c.ranked.contains(first))
+}
+
 /// A byte of a plain word: a match never ends between two of them.
 pub fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
@@ -652,7 +665,7 @@ impl RegexTrie {
     }
 
     /// As [`insert`](Self::insert), logging no change: for a binding the caller knows cuts every
-    /// text as the one it shadows does.
+    /// text as the one it shadows does, or cuts only the text the caller reads.
     pub fn insert_cutting_alike(
         &mut self,
         key: &str,
@@ -779,6 +792,25 @@ impl RegexTrie {
     /// the identity it denoted. A dead binding in the same scope stays, its
     /// range being what reflection reads; a leaf is pruned only when its last binding goes.
     pub fn remove(&mut self, regex_key: &str, scope: DyadPtr) -> Result<DyadPtr, RegexTrieError> {
+        self.take_out(regex_key, scope, true)
+    }
+
+    /// As [`remove`](Self::remove), logging no change: for a binding
+    /// [`insert_cutting_alike`](Self::insert_cutting_alike) entered, which nobody was told of.
+    pub fn remove_cutting_alike(
+        &mut self,
+        key: &str,
+        scope: DyadPtr,
+    ) -> Result<DyadPtr, RegexTrieError> {
+        self.take_out(key, scope, false)
+    }
+
+    fn take_out(
+        &mut self,
+        regex_key: &str,
+        scope: DyadPtr,
+        logged: bool,
+    ) -> Result<DyadPtr, RegexTrieError> {
         debug_assert!(!regex_key.is_empty());
         let paths = regex_splitting(regex_key);
 
@@ -797,7 +829,9 @@ impl RegexTrie {
             }
         }
         let binding = held.ok_or(RegexTrieError::NodeNotFound)?;
-        key_changed(regex_key, &paths);
+        if logged {
+            key_changed(regex_key, &paths);
+        }
 
         for path in &paths {
             let steps = flatten(path);

@@ -381,6 +381,19 @@ impl Binding {
         crate::regex_trie::rank_changed(name, (*f).pattern, off_default);
     }
 
+    /// The rank of a binding entered only while a bracket's text is read, so no other reader is
+    /// told of it.
+    ///
+    /// # Safety
+    /// As `Binding::read`; the binding's `name` must be a string node.
+    pub unsafe fn foresee_lex_rank(dyad: DyadPtr, rank: f64) {
+        let f = Self::shared(dyad);
+        (*f).lex_rank = rank;
+        if rank != DEFAULT_LEX_RANK {
+            crate::regex_trie::rank_foreseen(super::string::text((*f).name), (*f).pattern);
+        }
+    }
+
     /// # Safety
     /// As `Binding::read`.
     pub unsafe fn set_pattern(dyad: DyadPtr, pattern: bool) {

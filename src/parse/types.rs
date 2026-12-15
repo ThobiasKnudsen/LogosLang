@@ -322,7 +322,7 @@ impl Parser<'_> {
 
 /// A `lex_rank = …` line writes the rank onto the binding of the declaration the body is the
 /// value of; stand-in for Question 358.
-const LEX_RANK: &str = "lex_rank";
+pub(super) const LEX_RANK: &str = "lex_rank";
 
 /// What a list of field lines is read for. A parameter takes no `pub`, which a read from outside
 /// asks of a member and a field; only a type body's lines fill slots, declare `static` members
@@ -1629,7 +1629,7 @@ impl<'a> Parser<'a> {
             }
             self.cx.pos += r.matched;
             if self.is_opener(r.identity) {
-                if let Err(e) = self.skip_bracket(r.identity) {
+                if let Err(e) = self.read_bracket(r.identity) {
                     break Err(e);
                 }
             }

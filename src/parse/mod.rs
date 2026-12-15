@@ -22,6 +22,7 @@ mod driver;
 mod error;
 mod exit_list;
 mod fields;
+mod foreseen;
 mod lex;
 mod mint_key;
 mod operands;

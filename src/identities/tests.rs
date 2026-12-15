@@ -8350,3 +8350,92 @@ fn an_extern_function_carries_the_effect_of_its_rust_code() {
     };
     assert_eq!((effect("fill"), effect("seven")), (crate::parse::EFFECT_RUNS, 0));
 }
+
+/// ›Every name of a scope is seen from anywhere in it; written order counts in four cases only‹
+/// [[R372]], case 3: a spelling that holds a closer cuts the bracket that declares it from its
+/// own line on, and every bracket in that one, whether the bracket is built where it stands, held
+/// for a call, or the untaken arm of an `if`.
+#[test]
+fn a_bracket_ends_by_the_spellings_it_declares() {
+    let word = "lex «:)» := i32 7";
+    let ranked = "lex «q)» := type (lex_rank = -0.5)";
+    let rows = [
+        (format!("f := fn () -> i32 ( {word}, :) ), f()"), 7),
+        (format!("f := fn () -> i32 ( {word}, :) ), f.compile(), f()"), 7),
+        ("f := fn () -> i32 ( regex «:[)]» := i32 7, :) ), f()".to_owned(), 7),
+        (format!("y := ( {word}, x := :), x ), y"), 7),
+        (format!("y := i32 ( if true ( {word}, x := :), x ) else ( 3 ) ), y"), 7),
+        (format!("y := i32 ( if false ( {word}, x := :), x ) else ( 3 ) ), y"), 3),
+        (format!("y := i32 ( if false ( {word}, nosuch + :) ) else ( 3 ) ), y"), 3),
+        (
+            format!(
+                "f := fn (n := i32) -> i32 ( if n == 0 ( {word}, :) ) else ( lex «:)» := i32 8, \
+                 :) ) ), f.compile(), f(0) + 10 * f(1)"
+            ),
+            87,
+        ),
+        (format!("y := ( {word}, f := fn () -> i32 ( :) ), f() ), y"), 7),
+        (format!("y := ( {word}, f := fn () -> i32 ( :) ), f.compile(), f() ), y"), 7),
+        (format!("y := ( {word}, ( ( x := ( :) ), x ) ) ), y"), 7),
+        (format!("y := ( {word}, z := ( lex «:))» := i32 8, :)) ), z * 10 + ( :) ) ), y"), 87),
+        (format!("x := ( y := i32 1 + ( {word}, :) ), y ), x"), 8),
+        (format!("y := ( {ranked}, q := i32 3, x := (q), x ), y"), 3),
+        (format!("y := ( q := i32 3, {ranked}, x := (q), x ), y"), 3),
+        (format!("y := ( q := i32 3, z := ( {ranked}, x := (q), x ), z ), y"), 3),
+        (format!("y := ( {ranked}, z := ( q := i32 3, x := (q), x ), z ), y"), 3),
+    ];
+    for (src, value) in rows {
+        assert_eq!(run_in_pass(&src), value, "{src}");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// bracket that declares a spelling holding a closer is read once with it, however many such
+/// brackets stand around it.
+#[test]
+fn a_bracket_that_declares_a_closer_in_a_word_is_read_once() {
+    type Program = fn(usize) -> String;
+    // Each nest with the steps one level of it adds: the tokens of its text, and those of its
+    // declaration's own line again where the build takes them.
+    let nests: [(&str, usize, Program); 4] = [
+        ("plain", 12, |n| {
+            let s = (1..=n).rev().fold("i32 7".to_owned(), |s, k| {
+                format!("( lex «:{k})» := i32 7, y := {s}, :{k}) )")
+            });
+            format!("x := {s}, x")
+        }),
+        ("fn, one word", 24, |n| {
+            let s = (1..=n).rev().fold("7".to_owned(), |s, k| {
+                format!("lex «:)» := i32 7, g{k} := fn () -> i32 ( {s} ), y := g{k}(), :)")
+            });
+            format!("g0 := fn () -> i32 ( {s} ), g0()")
+        }),
+        ("fn, a word each", 23, |n| {
+            let s = (1..=n).rev().fold("7".to_owned(), |s, k| {
+                format!("lex «:{k})» := i32 7, g{k} := fn () -> i32 ( {s} ), y := g{k}(), :{k})")
+            });
+            format!("g0 := fn () -> i32 ( {s} ), g0()")
+        }),
+        ("untaken", 12, |n| {
+            let s = (1..=n).rev().fold("nosuch".to_owned(), |s, k| {
+                format!("if false ( lex «:{k})» := i32 7, {s}, :{k}) )")
+            });
+            format!("{s}, 7")
+        }),
+    ];
+    on_work_stack(move || {
+        let steps = || crate::parse::PAIRING_STEPS.with(|n| n.get());
+        for (nest, level, program) in nests {
+            let [shallow, deep] = [50, 200].map(|n| {
+                let before = steps();
+                assert_eq!(run_in_pass(&program(n)), 7, "{nest} {n}");
+                steps() - before
+            });
+            assert!(
+                deep - shallow <= level * (200 - 50),
+                "{nest}: {} steps added by 150 levels",
+                deep - shallow
+            );
+        }
+    });
+}

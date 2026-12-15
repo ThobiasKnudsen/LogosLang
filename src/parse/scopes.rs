@@ -24,6 +24,14 @@ pub struct Resolved {
     pub scope: DyadPtr,
 }
 
+impl Resolved {
+    /// A word of `matched` bytes that names nothing known here.
+    pub(super) fn unnamed(matched: usize) -> Resolved {
+        let null = std::ptr::null_mut();
+        Resolved { fresh: true, matched, binding: null, identity: null, scope: null }
+    }
+}
+
 /// What stands left of a token: what tells apart the two identities one spelling names in one
 /// scope, the one that reads a value to its left and the one that does not (›`-` negates where a
 /// space stands before it and none after, or no value stands to its left; any other `-`

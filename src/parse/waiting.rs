@@ -212,7 +212,7 @@ impl<'a> Parser<'a> {
         }
         let start = self.cx.pos;
         let mut found = Found::default();
-        let scanned = self.scan_level(0, &mut found);
+        let scanned = self.scan_level(None, &mut found);
         self.cx.cuts_end = self.cx.pos.max(start + 1);
         self.cx.pos = start;
         // A line that does not scan is left to the parse to report where it fails.
@@ -256,7 +256,7 @@ impl<'a> Parser<'a> {
             if at >= self.cx.source.len() {
                 return Ok(None);
             }
-            let r = self.token_at(at, true)?;
+            let r = self.word_at(at)?;
             let id = self.stands_for(r.binding, r.identity);
             if id == types.sep_ || self.is_closer(id) || id == types.else_ {
                 return Ok(None);
@@ -266,7 +266,7 @@ impl<'a> Parser<'a> {
                 if id == types.open_ && self.opens_body(prev) {
                     return Ok((found.call_reads > 0).then_some(at));
                 }
-                self.scan_level(1, &mut found)?;
+                self.scan_bracket(id, &mut found)?;
                 let call_operand = callee.take();
                 after_call = call_operand == Some(false);
                 if call_operand == Some(true) {
@@ -302,14 +302,24 @@ impl<'a> Parser<'a> {
         !function && !operator
     }
 
-    /// One level of the line: at the top the line itself, up to its boundary, left unconsumed;
-    /// below it the lines of a bracket, up to its closer, consumed. Counts each point where the
-    /// parse needs a value, and notes each bracket that holds one.
-    fn scan_level(&mut self, depth: usize, found: &mut Found) -> Result<(), ParseError> {
+    /// [`Self::scan_level`] over the lines of the bracket `opener` opened just behind the cursor,
+    /// read to its closer first. The cursor ends past the closer.
+    fn scan_bracket(&mut self, opener: DyadPtr, found: &mut Found) -> Result<(), ParseError> {
+        let interior = self.cx.pos;
+        let closer = self.read_bracket(opener)?;
+        let end = std::mem::replace(&mut self.cx.pos, interior);
+        self.scan_level(Some(closer), found)?;
+        self.cx.pos = end;
+        Ok(())
+    }
+
+    /// One level of the line: at the top the line itself, up to its boundary, or the lines of a
+    /// bracket up to its `closer`, left unconsumed. Counts each point where the parse needs a
+    /// value, and notes each bracket that holds one.
+    fn scan_level(&mut self, closer: Option<usize>, found: &mut Found) -> Result<(), ParseError> {
         self.check_stack()?;
         let types = self.types;
-        let top = depth == 0;
-        let bare_branch = top && self.in_bare_branch();
+        let bare_branch = closer.is_none() && self.in_bare_branch();
         let (mut prev, mut before_prev): (Option<DyadPtr>, Option<DyadPtr>) = (None, None);
         // After a `fn` or `type`, not a member's name, the rest of the level is a body read where
         // it is built.
@@ -322,28 +332,22 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_whitespace();
             let at = self.cx.pos;
-            let ends_here = at >= self.cx.source.len();
-            let r = if ends_here { None } else { Some(self.token_at(at, true)?) };
-            let id = r.as_ref().map(|r| self.stands_for(r.binding, r.identity));
-            let boundary = ends_here
-                || id.is_some_and(|id| {
-                    id == types.sep_ || self.is_closer(id) || (bare_branch && id == types.else_)
-                });
+            if at >= closer.unwrap_or(self.cx.source.len()) {
+                return Ok(());
+            }
+            let r = self.word_at(at)?;
+            let id = self.stands_for(r.binding, r.identity);
+            let boundary =
+                id == types.sep_ || self.is_closer(id) || (bare_branch && id == types.else_);
+            if boundary && closer.is_none() {
+                return Ok(());
+            }
+            self.cx.pos = at + r.matched;
             if boundary {
-                if top {
-                    return Ok(());
-                }
-                let (Some(r), Some(id)) = (r, id) else { return Err(ParseError::UnclosedBracket) };
-                self.cx.pos = at + r.matched;
-                if self.is_closer(id) {
-                    return Ok(());
-                }
                 (prev, before_prev, skipping) = (None, None, false);
                 (callee, after_call, type_member) = (None, false, false);
                 continue;
             }
-            let (Some(r), Some(id)) = (r, id) else { unreachable!("a boundary at the end") };
-            self.cx.pos = at + r.matched;
             let member_call = std::mem::take(&mut type_member);
             if self.is_opener(id) {
                 if member_call && id == types.open_ {
@@ -351,9 +355,9 @@ impl<'a> Parser<'a> {
                 }
                 let reads_before = found.call_reads + found.needs;
                 if skipping {
-                    self.skip_bracket(id)?;
+                    self.read_bracket(id)?;
                 } else {
-                    self.scan_level(depth + 1, found)?;
+                    self.scan_bracket(id, found)?;
                 }
                 if found.call_reads + found.needs > reads_before {
                     found.cuts.push(at);
@@ -804,7 +808,7 @@ impl<'a> Parser<'a> {
             false => (from, kept),
         };
         self.cx.pos = cut;
-        self.refuse_held_words(end, 0)?;
+        self.refuse_held_words(end, true)?;
         let open = self.cx.open.last_mut().expect("a segment is read in an open scope");
         let notes = open.line_notes_since(mark);
         open.runs.retain(|&s| !(from..end).contains(&s));
@@ -833,7 +837,7 @@ impl<'a> Parser<'a> {
                 self.as_operand(*cell)?;
             }
             self.cx.pos = cell.start;
-            self.refuse_held_words(cell.end(), 0)?;
+            self.refuse_held_words(cell.end(), true)?;
         }
         let kept = Kept { cells: kept, notes };
         let lays_out = value && hole;
@@ -867,7 +871,7 @@ impl<'a> Parser<'a> {
             if at >= self.cx.source.len() {
                 break Ok((at, hole));
             }
-            let r = match self.token_at(at, true) {
+            let r = match self.word_at(at) {
                 Ok(r) => r,
                 Err(e) => break Err(e),
             };
@@ -877,7 +881,7 @@ impl<'a> Parser<'a> {
             hole = r.identity == self.types.unknown;
             self.cx.pos = at + r.matched;
             if self.is_opener(r.identity) {
-                if let Err(e) = self.skip_bracket(r.identity) {
+                if let Err(e) = self.read_bracket(r.identity) {
                     break Err(e);
                 }
             }
@@ -886,13 +890,13 @@ impl<'a> Parser<'a> {
         end
     }
 
-    /// The part of a segment left to the run, from the cursor to `end` at the top (`depth` 0) or
-    /// to its closer inside a bracket, refused where it returns or ends a name, or declares one
-    /// at its top, which a part parsed only when it runs cannot do (›A type known only when the
-    /// program runs still works; what needs it is parsed when its line runs‹ [[R377]]). A
-    /// bracket's own lines declare in the bracket's scope, which ends with it. A `fn` or `type`
-    /// body is read where it is built, so the rest of its level is not looked at.
-    fn refuse_held_words(&mut self, end: usize, depth: usize) -> Result<(), ParseError> {
+    /// The part of a segment left to the run, from the cursor to `end`, or the lines of a bracket
+    /// in it, not `top`, to the closer at `end`, refused where it returns or ends a name, or
+    /// declares one at its top, which a part parsed only when it runs cannot do (›A type known
+    /// only when the program runs still works; what needs it is parsed when its line runs‹
+    /// [[R377]]). A bracket's own lines declare in the bracket's scope, which ends with it. A
+    /// `fn` or `type` body is read where it is built, so the rest of its level is not looked at.
+    fn refuse_held_words(&mut self, end: usize, top: bool) -> Result<(), ParseError> {
         self.check_stack()?;
         let types = self.types;
         let (mut prev, mut prev_at, mut skipping): (Option<DyadPtr>, usize, bool) =
@@ -900,24 +904,23 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_whitespace();
             let at = self.cx.pos;
-            if (depth == 0 && at >= end) || at >= self.cx.source.len() {
+            if at >= end {
                 return Ok(());
             }
-            let r = self.token_at(at, true)?;
+            let r = self.word_at(at)?;
             let id = r.identity;
             self.cx.pos = at + r.matched;
-            if depth > 0 && self.is_closer(id) {
-                return Ok(());
-            }
             if id == types.sep_ {
                 (prev, skipping) = (None, false);
                 continue;
             }
             if self.is_opener(id) {
-                if skipping {
-                    self.skip_bracket(id)?;
-                } else {
-                    self.refuse_held_words(end, depth + 1)?;
+                let interior = self.cx.pos;
+                let closer = self.read_bracket(id)?;
+                if !skipping {
+                    let past = std::mem::replace(&mut self.cx.pos, interior);
+                    self.refuse_held_words(closer, false)?;
+                    self.cx.pos = past;
                 }
                 prev = Some(types.open_);
                 continue;
@@ -931,7 +934,7 @@ impl<'a> Parser<'a> {
             } else {
                 [types.return_, types.free_, types.move_].contains(&id)
             };
-            let declares = !member && depth == 0 && id == types.declare_;
+            let declares = !member && top && id == types.declare_;
             if !skipping && (declares || ends) {
                 self.cx.pos = at;
                 let word = if member { ".free()" } else { &self.cx.source[at..at + r.matched] };
