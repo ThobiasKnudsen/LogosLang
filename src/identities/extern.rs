@@ -5,7 +5,7 @@
 //! seed exports as `name`, called as a compiled function is. Only the files the start reads see
 //! the word. ›Foreign code is a declaration, and the C ABI is the common language‹ [[R186]]
 
-use super::{callable, membership, meta, scope, Cx};
+use super::{callable, entries, membership, meta, scope, Cx};
 use crate::dyad::DyadPtr;
 use crate::parse::Assoc;
 use crate::run::{interpret_step, Context, MachineFn};
@@ -53,6 +53,8 @@ pub(super) const POINTER_MADE_BY_AT: Exported =
 /// Every Rust function `extern` reaches.
 const EXPORTED: &[Exported] = &[
     POINTER_MADE_BY_AT,
+    exported!("logos_key_hash", entries::key_hash, 0),
+    exported!("logos_key_slot", entries::key_slot, 0),
     #[cfg(test)]
     exported!("logos_test_digits", tested::digits, 0),
     #[cfg(test)]
