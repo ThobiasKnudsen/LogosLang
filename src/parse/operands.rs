@@ -2321,7 +2321,7 @@ impl<'a> Parser<'a> {
         }
         let depth = self.scope_depth(binding);
         for frame in &mut self.cx.frames {
-            if depth < frame.below && !frame.outer.contains(&binding) {
+            if depth < frame.below && frame.outer_seen.insert(binding) {
                 frame.outer.push(binding);
             }
         }
