@@ -180,7 +180,11 @@ unsafe fn place_reached(rt: &mut Runtime, reached: DyadPtr, at: At) -> Result<Pl
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-pub(super) unsafe fn place_node(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+pub(super) unsafe fn place_node(
+    rt: &mut Runtime,
+    node: DyadPtr,
+    at: At,
+) -> Result<Placed, RunError> {
     if super::place::reads_running(rt, node) {
         match super::place::place(rt, node, at)? {
             Placed::Kept => {}

@@ -294,7 +294,10 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
         Read::Rational => {
             store.alloc_blob(ty, std::slice::from_raw_parts(bits as usize as *const u8, width))
         }
-        Read::Container(t) if t == types.type_ || at == At::Whole => bits as usize as DyadPtr,
+        Read::Container(t) if t == types.type_ => bits as usize as DyadPtr,
+        _ if at == At::Whole => {
+            return super::dyad_place::place_node(rt, bits as usize as DyadPtr, at)
+        }
         _ => super::tape::node_operand(rt, bits as usize as DyadPtr)?,
     }))
 }
