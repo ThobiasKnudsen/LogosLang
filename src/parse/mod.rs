@@ -35,6 +35,7 @@ pub use driver::*;
 pub use error::*;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
+pub use operands::PlaceFunctions;
 pub(crate) use operands::TapeRead;
 #[cfg(test)]
 pub(crate) use operands::GROUP_WALKS;
@@ -86,6 +87,8 @@ pub struct Parser<'a> {
     /// Each body a bracket right after `type` was read as, by the scope placed for it, until a
     /// stamp of `type` over that scope builds the type from it.
     handed_bodies: HashMap<DyadPtr, types::ReadBody>,
+    /// What each place of a signature holds, as far as a call through it is checked.
+    places: PlaceFunctions,
 }
 
 /// Everything a sub-parse (a held `type (…)`, a run body, an `import`) sets aside and puts
@@ -443,6 +446,7 @@ impl<'a> Parser<'a> {
             group_standing: std::cell::RefCell::default(),
             ended_held: HashSet::new(),
             handed_bodies: HashMap::new(),
+            places: PlaceFunctions::default(),
         }
     }
 
@@ -495,6 +499,16 @@ impl<'a> Parser<'a> {
 
     pub fn take_imports(&mut self) -> Imports {
         std::mem::take(&mut self.imports)
+    }
+
+    /// The REPL's, as [`Parser::with_imports`]: a place written on one line is called on another.
+    pub fn with_places(mut self, places: PlaceFunctions) -> Self {
+        self.places = places;
+        self
+    }
+
+    pub fn take_places(&mut self) -> PlaceFunctions {
+        std::mem::take(&mut self.places)
     }
 
     pub(crate) fn store(&mut self) -> &mut Store {

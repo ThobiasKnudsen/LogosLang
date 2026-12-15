@@ -1358,14 +1358,17 @@ impl<'a> Parser<'a> {
             unsafe { check_handed(self.types, result_type, result, r.made) }
                 .map_err(|e| self.fail_at(r.at, e))?;
         }
-        // SAFETY: `body` and each `r.node` are reduced dyads built in this body.
-        unsafe {
+        {
             use crate::identities::drop_model::hands_on_received;
-            if hands_on_received(self.types, body) {
+            let places = &self.places;
+            let received = |b| places.received(b);
+            // SAFETY: `body` and each `r.node` are reduced dyads built in this body.
+            let leaves = |node| unsafe { hands_on_received(self.types, node, &received) };
+            if leaves(body) {
                 return Err(ParseError::ReceivedFunctionLeaves);
             }
-            if let Some(r) = returns.iter().find(|r| hands_on_received(self.types, r.node)) {
-                return Err(self.fail_at(r.at, ParseError::ReceivedFunctionLeaves));
+            if let Some(at) = returns.iter().find(|r| leaves(r.node)).map(|r| r.at) {
+                return Err(self.fail_at(at, ParseError::ReceivedFunctionLeaves));
             }
         }
         for r in returns {
@@ -2461,8 +2464,8 @@ impl<'a> Parser<'a> {
 
     /// A function handed to a parameter of a signature is called where the parameter is: the
     /// handing call is a use of every outer name its body reads, checked once every argument is
-    /// taken (›A call is a use of every outer name the callee's body reads‹ [[R71]]). A function a
-    /// place holds was checked where it was handed to that place.
+    /// taken (›A call is a use of every outer name the callee's body reads‹ [[R71]]); a place
+    /// handed there, of every outer name the functions written into it read.
     ///
     /// # Safety
     /// `callee` and every `arg` must be dyads from the store.
@@ -2476,11 +2479,8 @@ impl<'a> Parser<'a> {
             return Ok(());
         };
         for (&param, &arg) in array::items(meta::record_fields_of(input)).iter().zip(args) {
-            let f = self.types.through(arg);
-            if meta::is_function(f)
-                && fn_mod::signature_under(self.types, hole::type_in(param)).is_some()
-            {
-                self.check_call_reads(f)?;
+            if fn_mod::signature_under(self.types, hole::type_in(param)).is_some() {
+                self.check_call_reads(self.types.through(arg))?;
             }
         }
         Ok(())

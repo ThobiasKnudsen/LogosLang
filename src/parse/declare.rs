@@ -1851,6 +1851,7 @@ impl<'a> Parser<'a> {
         hole: bool,
         written: bool,
     ) -> Result<DyadPtr, ParseError> {
+        let handed = value;
         let value = if hole {
             value
         } else {
@@ -1994,6 +1995,7 @@ impl<'a> Parser<'a> {
                 // or moved makes the name its owner, as above.
                 let place = self.place_for(binding, ty_node, width);
                 let init = crate::identities::build_init(self.rt.store, self.types, place, value)?;
+                self.note_function_write(binding, handed)?;
                 match teardown_of(self.types, value) {
                     t if t.of_record() => {
                         self.hold_node(binding);

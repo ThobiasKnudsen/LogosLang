@@ -799,6 +799,10 @@ pub fn parse_message(e: &ParseError) -> String {
              gives"
                 .into()
         }
+        ParseError::ReadEndsFirst { read, place } => format!(
+            "this writes into `{place}` a function that reads `{read}`, but `{read}` ends before \
+             `{place}` does; declare `{place}` where `{read}` is, or call the function here"
+        ),
         ParseError::FieldsNeedFree(fields) => {
             let named = fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
             let (which, own, it) = match fields.len() {

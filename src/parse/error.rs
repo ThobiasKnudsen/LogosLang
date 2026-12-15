@@ -467,6 +467,9 @@ pub enum ParseError {
     /// A function hands on, as its value or a `return`'s, a function one of its parameters
     /// received, which is a borrow of its call.
     ReceivedFunctionLeaves,
+    /// A function written into the place `place` reads `read`, declared in a scope inside the
+    /// place's own, which ends first.
+    ReadEndsFirst { read: Box<String>, place: Box<String> },
     /// A type body whose fields, named here, own what they hold, and no `free` to free it.
     FieldsNeedFree(Vec<String>),
     /// A name of a `{ … }` whose value its scope's end runs a teardown for, or that does not

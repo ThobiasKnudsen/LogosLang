@@ -1938,29 +1938,54 @@ pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<b
 }
 
 /// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a
-/// function a parameter received, directly or through a name bound to one: such a function is a
-/// borrow of the call it was handed to and cannot leave it (›A function written inside another
-/// takes each outer name it reads at the line where it is written‹ [[R395]]).
+/// function a parameter received, directly or through a name bound to one, or a place `received`
+/// says one was written into: such a function is a borrow of the call it was handed to and cannot
+/// leave it (›A function written inside another takes each outer name it reads at the line where
+/// it is written‹ [[R395]]).
 ///
 /// # Safety
 /// `node` must be null or a reduced dyad from the store.
-pub(crate) unsafe fn hands_on_received(types: &Core, node: DyadPtr) -> bool {
+pub(crate) unsafe fn hands_on_received(
+    types: &Core,
+    node: DyadPtr,
+    received: &dyn Fn(DyadPtr) -> bool,
+) -> bool {
     if node.is_null() {
         return false;
     }
     let d = types.through(node);
     if dyad::ty(d) == types.return_ {
-        return hands_on_received(types, *(dyad::value(d) as *const DyadPtr));
+        return hands_on_received(types, *(dyad::value(d) as *const DyadPtr), received);
     }
     if let Some(ops) = handed_operands(types, d) {
-        return ops.into_iter().any(|o| hands_on_received(types, o));
+        return ops.into_iter().any(|o| hands_on_received(types, o, received));
     }
     if dyad::ty(d) != types.binding_ || super::fn_mod::place_signature(types, d).is_none() {
         return false;
     }
     is_parameter(types, d)
+        || received(d)
         || super::binding::declaring_line(types, d)
-            .is_some_and(|line| hands_on_received(types, super::declare::rhs_of(line)))
+            .is_some_and(|line| hands_on_received(types, super::declare::rhs_of(line), received))
+}
+
+/// The values a path that hands on the value `node` gives ends in, as [`handed_ends`] follows
+/// it, each pushed onto `leaves` as its name reads.
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn handed_leaves(types: &Core, node: DyadPtr, leaves: &mut Vec<DyadPtr>) {
+    if node.is_null() {
+        return;
+    }
+    let d = types.through(node);
+    if dyad::ty(d) == types.return_ {
+        return handed_leaves(types, *(dyad::value(d) as *const DyadPtr), leaves);
+    }
+    match handed_operands(types, d) {
+        Some(ops) => ops.into_iter().for_each(|o| handed_leaves(types, o, leaves)),
+        None => leaves.push(d),
+    }
 }
 
 /// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a
