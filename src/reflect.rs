@@ -249,7 +249,7 @@ mod tests {
     fn parse_all(sources: &[&str]) -> (Store, Core, Vec<DyadPtr>) {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut roots = Vec::new();
         for src in sources {
             let mut scopes = ScopeStack::new();
@@ -310,7 +310,7 @@ mod tests {
     fn every_identity_declares_its_parse_members() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
 
@@ -406,7 +406,7 @@ mod tests {
         // A field is reachable only through the shared index filtered by the record's scope.
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let mut scopes = ScopeStack::new();
         scopes.push(core.root_scope);
         let node = {
@@ -522,7 +522,7 @@ mod tests {
     fn every_core_identity_carries_its_record() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
 
         // SAFETY: all handles are identities Core::build just allocated.
         unsafe {
@@ -587,7 +587,7 @@ mod tests {
     fn parse_members_and_roles_are_graph_data() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
 
         // SAFETY: the handles are identities with records; roles are string nodes.
         unsafe {
@@ -622,7 +622,7 @@ mod tests {
     fn a_slot_a_registration_does_not_name_is_the_seeds_own() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
 
         // SAFETY: the handles are identities with records; roles are string nodes.
         unsafe {

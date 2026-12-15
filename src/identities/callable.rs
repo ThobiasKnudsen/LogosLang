@@ -133,7 +133,7 @@ mod tests {
     fn a_minted_callable_round_trips_entry_and_convention() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
 
         fn probe() {}
         let entry = probe as fn() as usize;
@@ -150,7 +150,7 @@ mod tests {
     fn conventions_are_named_identities_of_the_convention_type() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
 
         // SAFETY: the handles are identities Core::build just allocated.
         unsafe {

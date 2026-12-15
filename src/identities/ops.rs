@@ -468,7 +468,7 @@ mod tests {
     fn every_concrete_op_is_a_seed_native_callable() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
 
         let mut seen = std::collections::HashSet::new();
         let all = core
@@ -513,7 +513,7 @@ mod tests {
     fn the_mints_operation_dispatches_through_the_graph_alone() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let node = sum_node(&mut store, &core);
 
         let mut rt = Runtime::new(&core, &mut store);
@@ -526,7 +526,7 @@ mod tests {
     fn a_leaf_entry_jumps_and_computes() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let node = sum_node(&mut store, &core);
         let leaf = core.ops.arith_leaf(ArithOp::Add, NumType::I32);
 

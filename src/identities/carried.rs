@@ -104,12 +104,11 @@ pub(super) const fn unread() -> Sections {
 
 /// Reads every file the seed carries, as the start reads them.
 ///
-/// # Panics
-/// Where a file the seed was built with does not parse or run, the root refuses one of its `pub`
-/// names, or their imports close a cycle: a defect of the seed.
-pub(super) fn read_all(store: &mut Store, trie: &mut RegexTrie, core: &Core) {
-    let start = Start::new(core, FILES.iter().copied().zip(0..).collect());
-    start.read_unread(store, trie, core).unwrap_or_else(|message| panic!("{message}"));
+/// # Errors
+/// The report of the first file the start refuses: one the seed was built with that does not
+/// parse or run, whose `pub` names the root refuses, or whose imports close a cycle.
+pub(super) fn read_all(store: &mut Store, trie: &mut RegexTrie, core: &Core) -> Result<(), String> {
+    Start::new(core, FILES.iter().copied().zip(0..).collect()).read_unread(store, trie, core)
 }
 
 /// Reads `files` after the start as the start reads the files it carries, each section kept in a

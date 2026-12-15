@@ -561,7 +561,7 @@ mod tests {
     fn the_native_error_value_holds_what_hops_holds() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let ids = core.error.get();
         let (native, hops) = (ids.native, ids.value);
         assert_ne!(native, hops, "error.logos's `hops` replaces the native type");
@@ -586,7 +586,7 @@ mod tests {
     fn either_error_value_type_is_the_error_value() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let ids = core.error.get();
         assert!(is_value(&core, ids.value));
         assert!(is_value(&core, ids.native));

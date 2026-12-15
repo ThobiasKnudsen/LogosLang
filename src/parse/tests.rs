@@ -232,7 +232,8 @@ fn go(
 fn an_import_of_each_carried_file_gives_the_section_the_start_read_it_into() {
     let mut store = crate::store::Store::new();
     let mut trie = crate::regex_trie::RegexTrie::new();
-    let core = crate::identities::Core::build(&mut store, &mut trie);
+    let core = crate::identities::Core::build(&mut store, &mut trie)
+        .expect("the start reads every carried file");
     for (path, text) in crate::identities::carried::files() {
         let (section, _) = crate::identities::carried::section_of(&core, text)
             .unwrap_or_else(|| panic!("{path}: the start never read it"));
@@ -252,7 +253,8 @@ fn an_import_of_each_carried_file_gives_the_section_the_start_read_it_into() {
 fn a_scope_carries_its_enclosing_scope() {
     let mut store = crate::store::Store::new();
     let mut trie = crate::regex_trie::RegexTrie::new();
-    let core = crate::identities::Core::build(&mut store, &mut trie);
+    let core = crate::identities::Core::build(&mut store, &mut trie)
+        .expect("the start reads every carried file");
     let types = &core;
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -274,7 +276,8 @@ fn a_scope_carries_its_enclosing_scope() {
 fn a_scope_built_again_holding_other_lines_keeps_its_enclosing_scope() {
     let mut store = crate::store::Store::new();
     let mut trie = crate::regex_trie::RegexTrie::new();
-    let core = crate::identities::Core::build(&mut store, &mut trie);
+    let core = crate::identities::Core::build(&mut store, &mut trie)
+        .expect("the start reads every carried file");
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
     let mut p = Parser::new("(a := 1, (c := 3, 4))", &mut store, &mut trie, &core, scopes);
@@ -296,7 +299,8 @@ fn a_scope_built_again_holding_other_lines_keeps_its_enclosing_scope() {
 fn a_bracket_is_held_until_a_word_takes_it() {
     let mut store = crate::store::Store::new();
     let mut trie = crate::regex_trie::RegexTrie::new();
-    let core = crate::identities::Core::build(&mut store, &mut trie);
+    let core = crate::identities::Core::build(&mut store, &mut trie)
+        .expect("the start reads every carried file");
     let types = &core;
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -319,7 +323,8 @@ fn a_bracket_is_held_until_a_word_takes_it() {
 fn here_is_where_the_line_is_written() {
     let mut store = crate::store::Store::new();
     let mut trie = crate::regex_trie::RegexTrie::new();
-    let core = crate::identities::Core::build(&mut store, &mut trie);
+    let core = crate::identities::Core::build(&mut store, &mut trie)
+        .expect("the start reads every carried file");
     let types = &core;
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -353,7 +358,7 @@ fn lex_hands_back_the_tape_unconstructed() {
 
     let mut store = Store::new();
     let mut trie = RegexTrie::new();
-    let core = Core::build(&mut store, &mut trie);
+    let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
     let types = &core;
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -473,7 +478,7 @@ fn a_logos_constructor_runs_when_its_identity_appears() {
 
     let mut store = Store::new();
     let mut trie = RegexTrie::new();
-    let core = Core::build(&mut store, &mut trie);
+    let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
     let types = &core;
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -514,7 +519,7 @@ fn every_record_type_runs_the_constructor_its_own_slot_holds() {
 
     let mut store = Store::new();
     let mut trie = RegexTrie::new();
-    let core = Core::build(&mut store, &mut trie);
+    let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
     let types = &core;
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -563,7 +568,7 @@ fn a_function_is_called_by_the_constructor_its_signature_holds() {
 
     let mut store = Store::new();
     let mut trie = RegexTrie::new();
-    let core = Core::build(&mut store, &mut trie);
+    let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
     let types = &core;
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -599,7 +604,7 @@ fn a_constructor_writes_a_cell_from_logos() {
 
     let mut store = Store::new();
     let mut trie = RegexTrie::new();
-    let core = Core::build(&mut store, &mut trie);
+    let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
     let types = &core;
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -655,7 +660,7 @@ fn the_tape_affordances_are_reachable_from_logos() {
 
     let mut store = Store::new();
     let mut trie = RegexTrie::new();
-    let core = Core::build(&mut store, &mut trie);
+    let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
     let types = &core;
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
@@ -1168,7 +1173,8 @@ fn programs_give(programs: &[&'static str]) -> Vec<Result<i64, String>> {
             .map(|src| {
                 let mut store = Store::new();
                 let mut trie = RegexTrie::new();
-                let core = Core::build(&mut store, &mut trie);
+                let core =
+                    Core::build(&mut store, &mut trie).expect("the start reads every carried file");
                 let mut scopes = ScopeStack::new();
                 scopes.push(core.root_scope);
                 // SAFETY: the open scope is the root, a scope node from the store.

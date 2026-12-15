@@ -812,7 +812,7 @@ mod tests {
     fn parse_seq(src: &str) -> (Store, RegexTrie, Core, Vec<DyadPtr>) {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let seq = {
             let mut scopes = ScopeStack::new();
             scopes.push(core.root_scope);
@@ -829,7 +829,7 @@ mod tests {
         // Every root and everything classified by it.
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let types = &core;
         // SAFETY: all handles are identities Core::build just allocated.
         unsafe {
@@ -967,7 +967,7 @@ mod tests {
         use crate::binding::{Binding, Frame};
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let name = crate::identities::string::build_text(&mut store, core.string_, b"n");
         let mut bind = |dyad: DyadPtr| {
             Binding::alloc(&mut store, core.binding_, Binding::new(dyad, core.root_scope, name))
@@ -1032,7 +1032,7 @@ mod tests {
         // word is never followed.
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let bits: *mut u8 = std::ptr::without_provenance_mut((1 << 63) | (1 << 62) | (1 << 47));
         let i64_ = core.numtypes[NumType::I64 as usize];
         let mut marked = |ty: DyadPtr| store.alloc_head(ty, bits);
@@ -1119,7 +1119,7 @@ mod tests {
     fn a_place_of_a_type_is_sized_by_the_same_rule() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let types = &core;
         // SAFETY: all handles are identities Core::build just allocated.
         unsafe {
@@ -1157,7 +1157,7 @@ mod tests {
     fn a_place_of_a_type_no_layout_reads_takes_its_records_extent() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let types = &core;
         // SAFETY: all handles are identities Core::build or this test allocated.
         unsafe {
