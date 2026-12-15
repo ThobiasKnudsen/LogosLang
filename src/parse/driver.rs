@@ -1237,6 +1237,15 @@ impl<'a> Parser<'a> {
             // SAFETY: `scope` is the bracket's node from the store.
             let args = unsafe { self.args_of(scope) };
             let cell = *tape.at(0).expect("the callee's own cell");
+            // A call of the function the pass knows a place holds now is still a call through the
+            // place (›A call is a use of every outer name the callee's body reads‹ [[R71]]).
+            let place = cell.binding(self.types);
+            // SAFETY: `place` is null or the binding the cell was read through.
+            let signed = unsafe { crate::identities::fn_mod::place_signature(self.types, place) };
+            if place != id && signed.is_some() {
+                // SAFETY: as above.
+                unsafe { self.check_call_reads(place) }?;
+            }
             // SAFETY: `id` is the resolved callee, a reduced dyad.
             let args = unsafe { self.with_receiver(id, &cell, args) }?;
             // A call for a type runs where it is built, so what stands before it runs first.

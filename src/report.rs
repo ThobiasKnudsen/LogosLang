@@ -803,6 +803,14 @@ pub fn parse_message(e: &ParseError) -> String {
             "this writes into `{place}` a function that reads `{read}`, but `{read}` ends before \
              `{place}` does; declare `{place}` where `{read}` is, or call the function here"
         ),
+        ParseError::DeadThroughPlace(t) => {
+            let function = t.function.as_ref().map_or("a function".into(), |f| format!("`{f}`"));
+            let (place, at, read) = (&t.place, &t.at, &t.read);
+            format!(
+                "`{place}` may hold {function}, written into it at {at}, which reads `{read}`, and \
+                 `{read}` is dead here: it was moved or freed above"
+            )
+        }
         ParseError::FieldsNeedFree(fields) => {
             let named = fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
             let (which, own, it) = match fields.len() {

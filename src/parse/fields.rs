@@ -308,6 +308,13 @@ impl<'a> Parser<'a> {
     ) -> Result<Vec<DyadPtr>, ParseError> {
         let f = self.types.through(callee);
         if !self.takes_this(f) {
+            // A call through a place has no value to hand on; what was written into the place
+            // or handed to it uses none ([`Parser::refuse_needs_value`]).
+            if crate::identities::fn_mod::place_takes_value(self.types, callee) {
+                let mut with = vec![crate::identities::no_value(self.rt.store, self.types)];
+                with.extend(args);
+                return Ok(with);
+            }
             return Ok(args);
         }
         if is_teardown(f) {
@@ -2445,7 +2452,7 @@ impl<'a> Parser<'a> {
         };
         let scope = self.cx.scopes.current().expect("`&` parses in an open scope");
         let binding = self.mint_binding(std::ptr::null_mut(), scope, b"");
-        let declared = self.land_at_binding(binding, value, false, false)?;
+        let declared = self.land_at_binding(binding, value, false, false, self.offset())?;
         // Only a landing that lays out bytes holds the value, so a refusal here holds nothing.
         if !types.is_storage(binding) {
             return Err(ParseError::BadAddressOf);

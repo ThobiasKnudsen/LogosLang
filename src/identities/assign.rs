@@ -191,6 +191,7 @@ fn write_into(
     let value = p.parse_expression_cell()?;
     let as_value = value.as_value;
     let held_name = value.is_held_name(types);
+    let at = value.start;
     let value = value.value(types);
     let handed = value;
     // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name's
@@ -262,7 +263,7 @@ fn write_into(
     // `handed` the reduced dyad the right side gave.
     unsafe {
         if place.root.is_null() && dyad::ty(target) == types.binding_ {
-            p.note_function_write(target, handed)?;
+            p.note_function_write(target, handed, at)?;
         }
     }
     let node = build_store(p.store(), types, id, target, value, as_value)?;

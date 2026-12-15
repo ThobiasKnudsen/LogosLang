@@ -2465,7 +2465,8 @@ impl<'a> Parser<'a> {
     /// A function handed to a parameter of a signature is called where the parameter is: the
     /// handing call is a use of every outer name its body reads, checked once every argument is
     /// taken (›A call is a use of every outer name the callee's body reads‹ [[R71]]); a place
-    /// handed there, of every outer name the functions written into it read.
+    /// handed there, of every outer name the functions written into it read. Its call there has
+    /// no value to work on ([`Self::refuse_needs_value`]).
     ///
     /// # Safety
     /// `callee` and every `arg` must be dyads from the store.
@@ -2478,8 +2479,13 @@ impl<'a> Parser<'a> {
         let Some((input, _)) = fn_mod::call_parts(self.types, callee) else {
             return Ok(());
         };
-        for (&param, &arg) in array::items(meta::record_fields_of(input)).iter().zip(args) {
+        let names = array::items(meta::record_field_bindings_of(input));
+        for (k, (&param, &arg)) in
+            array::items(meta::record_fields_of(input)).iter().zip(args).enumerate()
+        {
             if fn_mod::signature_under(self.types, hole::type_in(param)).is_some() {
+                let name = names.get(k).map_or(String::new(), |&b| Binding::spelling(b));
+                self.refuse_needs_value(arg, &name)?;
                 self.check_call_reads(self.types.through(arg))?;
             }
         }
@@ -2804,7 +2810,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Where `at` in the source being read is, as a report names it.
-    fn place_text(&self, at: usize) -> String {
+    pub(super) fn place_text(&self, at: usize) -> String {
         self.origin_at(at).place()
     }
 

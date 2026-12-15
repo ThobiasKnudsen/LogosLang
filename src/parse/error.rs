@@ -470,6 +470,8 @@ pub enum ParseError {
     /// A function written into the place `place` reads `read`, declared in a scope inside the
     /// place's own, which ends first.
     ReadEndsFirst { read: Box<String>, place: Box<String> },
+    /// A call through a place may run a function written into it that reads a name dead here.
+    DeadThroughPlace(Box<ThroughPlace>),
     /// A type body whose fields, named here, own what they hold, and no `free` to free it.
     FieldsNeedFree(Vec<String>),
     /// A name of a `{ … }` whose value its scope's end runs a teardown for, or that does not
@@ -573,6 +575,16 @@ pub struct FieldDiffers {
     pub name: String,
     pub written: u64,
     pub laid: u64,
+}
+
+/// A function written into `place` at `at`, spelled `function` where the write names it, and
+/// the name it reads that is dead where the place is called.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThroughPlace {
+    pub place: String,
+    pub function: Option<String>,
+    pub at: String,
+    pub read: String,
 }
 
 /// Where the file's fields of `type` and the seed's record part: the `k`th field each lays out,

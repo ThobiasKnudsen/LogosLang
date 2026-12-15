@@ -1620,8 +1620,11 @@ impl<'a> Parser<'a> {
                 }
                 self.node_view(node)
             }
-            // SAFETY: `binding` is the binding just declared; `value` a reduced dyad from the store.
-            None => unsafe { self.land_at_binding(binding, value, cell.hole, written) }?,
+            None => {
+                // SAFETY: `binding` is the binding just declared; `value` a reduced dyad from
+                // the store.
+                unsafe { self.land_at_binding(binding, value, cell.hole, written, cell.start) }?
+            }
         };
         // SAFETY: `binding` is the binding just declared; `rhs` a reduced dyad from the store.
         unsafe {
@@ -1840,7 +1843,8 @@ impl<'a> Parser<'a> {
     /// Where `value` lands for `binding`, and whether the open scope holds it: the binding
     /// site's one decision, which `:=` and `&` of a value nothing names both ask (DESIGN
     /// ›Holding is decided at the binding site, parameters included‹ [[R61]]). `written` says the
-    /// name's gates let `=` write it after its declaration. Returns what the declare node runs.
+    /// name's gates let `=` write it after its declaration, and `at` is where `value` is written.
+    /// Returns what the declare node runs.
     ///
     /// # Safety
     /// `binding` must be the binding being declared; `value` a reduced dyad from the store.
@@ -1850,6 +1854,7 @@ impl<'a> Parser<'a> {
         value: DyadPtr,
         hole: bool,
         written: bool,
+        at: usize,
     ) -> Result<DyadPtr, ParseError> {
         let handed = value;
         let value = if hole {
@@ -1942,10 +1947,11 @@ impl<'a> Parser<'a> {
                 // gate node where the binding points is the name's own.
                 self.cx.scopes.rebind(binding, read);
                 read
-            } else if crate::identities::meta::is_function(read) {
-                // A function held by a name: the name is another spelling of it, so a call
-                // through it is the function's own (›`fn` is not a primitive: `fn (…) -> T` is a
-                // function's type, and its body the value‹ [[R199]]).
+            } else if crate::identities::meta::is_function(read) && !written {
+                // A function held by a name nothing writes: the name is another spelling of it,
+                // so a call through it is the function's own (›`fn` is not a primitive: `fn (…)
+                // -> T` is a function's type, and its body the value‹ [[R199]]). A `mut` name
+                // holds it in a place of its signature, which `=` writes.
                 Binding::set_dyad(binding, read);
                 read
             } else if let Some(t) = crate::identities::node_output(self.types, value) {
@@ -1995,7 +2001,7 @@ impl<'a> Parser<'a> {
                 // or moved makes the name its owner, as above.
                 let place = self.place_for(binding, ty_node, width);
                 let init = crate::identities::build_init(self.rt.store, self.types, place, value)?;
-                self.note_function_write(binding, handed)?;
+                self.note_function_write(binding, handed, at)?;
                 match teardown_of(self.types, value) {
                     t if t.of_record() => {
                         self.hold_node(binding);

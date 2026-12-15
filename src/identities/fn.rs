@@ -145,6 +145,23 @@ pub(crate) unsafe fn call_parts(
     Some((meta::signature_input_of(s), output))
 }
 
+/// Whether the place `p` names, a parameter or a name, has a signature whose first parameter is
+/// the value its function works on, a `static` function's or a `{ … }` entry's.
+///
+/// # Safety
+/// `p` must be null or a dyad from the store.
+pub(crate) unsafe fn place_takes_value(types: &crate::Core, p: DyadPtr) -> bool {
+    let Some(s) = place_signature(types, p) else {
+        return false;
+    };
+    let input = meta::signature_input_of(s);
+    !input.is_null()
+        && meta::is_record_type(input)
+        && super::array::items(meta::record_field_bindings_of(input))
+            .first()
+            .is_some_and(|&b| !b.is_null() && crate::binding::Binding::read(b).receiver)
+}
+
 /// The signature typing the place `p` names, a parameter or a name, whose function is read
 /// where a call through it runs; `None` for a value and for a place of any other type.
 ///

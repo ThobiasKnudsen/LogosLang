@@ -1970,7 +1970,7 @@ pub(crate) unsafe fn hands_on_received(
 }
 
 /// The values a path that hands on the value `node` gives ends in, as [`handed_ends`] follows
-/// it, each pushed onto `leaves` as its name reads.
+/// it, each pushed onto `leaves` as written there: a name as its binding.
 ///
 /// # Safety
 /// `node` must be null or a reduced dyad from the store.
@@ -1984,7 +1984,7 @@ pub(crate) unsafe fn handed_leaves(types: &Core, node: DyadPtr, leaves: &mut Vec
     }
     match handed_operands(types, d) {
         Some(ops) => ops.into_iter().for_each(|o| handed_leaves(types, o, leaves)),
-        None => leaves.push(d),
+        None => leaves.push(node),
     }
 }
 
