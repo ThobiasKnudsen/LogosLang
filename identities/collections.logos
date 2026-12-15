@@ -26,10 +26,9 @@ number := pub type (
     )
 ),
 
-# Every type with `@` on its front, read under its gates. Logos cannot ask a type what it was made
-# from yet, so the seed gives `made_by_at` a machine-code body in place of this one: stand-in for #549.
+# Every type with `@` on its front, read under its gates.
 pointer := pub type (
-    made_by_at := static fn (t := type) -> bool ( false ),
+    made_by_at := static extern «logos_pointer_made_by_at» fn (t := type) -> bool,
     check := static type (
         t := pub type,
         output_type := static type bool,
