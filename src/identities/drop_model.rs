@@ -117,6 +117,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     // `own` stands only in a type position, `own @T ?` or `-> own @T`: the word makes the hole,
     // or the function's result, an owning one.
     let own_ = super::gate::word(cx, "own");
+    // SAFETY: `own_` carries the record `gate::word` built.
+    unsafe { super::meta::mark_copy_keeps(own_) };
     cx.metas.insert(own_, |p, _id, tape| {
         if !p.finds_right_side(tape) {
             return Ok(crate::parse::Constructed::Decline);

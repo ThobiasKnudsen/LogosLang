@@ -42,9 +42,7 @@ type = pub type (
                     entry := dyad if (f.lhs == ?) (f.rhs) else (f.lhs),
                     if f.rhs is static (
                         if f.rhs is mut ( shared = false ),
-                        # A line whose name holds a type reads as that type here, and a type has
-                        # no `.:name`: stand-in for #949.
-                        if f.lhs:type != type ( filled[f.lhs.:name] = type ),
+                        filled[f.lhs.:name] = type,
                         tape[0].static_fields.append(entry)
                     ) else (
                         a := f.rhs:type.align_bytes,

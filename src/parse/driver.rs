@@ -954,10 +954,9 @@ impl<'a> Parser<'a> {
             self.cx.pos = cell.start;
             return Err(ParseError::CellLeftUnconstructed(Box::new(cell.spelling().to_string())));
         }
-        // The identity stands as its own value: the use of its name, its binding; a gated type,
-        // `mut i32` with nothing after it, is that gated type.
-        let value = self.stand_as_value(tape, id);
-        tape.place(value);
+        // Declined, its frontier untouched: the cell stands as it was, now constructed, so a name's
+        // use stays its binding and a woken node keeps the path that reached it.
+        tape.set_constructed(0, true);
         Ok(())
     }
 

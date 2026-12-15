@@ -7,7 +7,7 @@
 use super::*;
 use crate::dyad;
 use crate::identities::drop_model::{teardown_of, teardown_of_type, ExitItem, Teardown};
-use crate::identities::gate::Gates;
+use crate::identities::gate::{self, Gates};
 
 /// What follows a member in a path, which decides whether the path reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1534,14 +1534,19 @@ impl<'a> Parser<'a> {
         let copied = !value.reached.is_null();
         let cell = if typed_at_run { held } else { self.declared_value(value)? };
         let rhs = cell.value(self.types);
+        let (store, types) = (&mut *self.rt.store, self.types);
+        // A value a path reached, a name read or a call is a copy: its marks were written in
+        // another declaration, so the name keeps only those a copy keeps.
         // SAFETY: a parsed cell holds a reduced dyad from the store.
         let (value, gates) = unsafe {
-            crate::identities::gate::declared_parts(self.rt.store, self.types, rhs, cell.type_value)
-        }
-        .unwrap_or((rhs, held_gates));
-        // A value a path reached is a copy, as a name read is: its marks were written in another
-        // declaration, so the name takes none of them.
-        let gates = if copied { Gates::NONE } else { gates };
+            match gate::declared_parts(store, types, rhs, cell.type_value) {
+                Some((value, marks)) if copied => (value, gate::kept(store, types, marks)),
+                Some((value, written)) => (value, Ok(written)),
+                None if typed_at_run || cell.type_value => (rhs, Ok(held_gates)),
+                None => (rhs, gate::kept_by_copy(store, types, rhs)),
+            }
+        };
+        let gates = gates.map_err(ParseError::Run)?;
         Ok(Settled { cell, rhs, value, gates, typed_at_run, unwritten })
     }
 
