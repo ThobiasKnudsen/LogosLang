@@ -1589,8 +1589,8 @@ fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_only_the_exte
     assert!(code != Some(0) && stderr.contains(refused), "{src}: stderr: {stderr}");
     for (src, printed) in [
         (
-            "print «{i32.origin == ?} {i32.static_fields == ?} {type.dynamic_fields == ?}»".into(),
-            "true true false",
+            "print «{i32.origin == ?} {i32.static_fields.size} {type.dynamic_fields == ?}»".into(),
+            "true 3 false",
         ),
         ("f := fn () -> bool ( i32.origin == ? ), f.compile(), f()".into(), "true"),
         (
