@@ -46,13 +46,9 @@ macro_rules! exported {
     }};
 }
 
-/// `(t := type) -> bool`.
-pub(super) const POINTER_MADE_BY_AT: Exported =
-    exported!("logos_pointer_made_by_at", membership::pointer_made_by_at, 0);
-
 /// Every Rust function `extern` reaches.
 const EXPORTED: &[Exported] = &[
-    POINTER_MADE_BY_AT,
+    exported!("logos_pointer_made_by_at", membership::pointer_made_by_at, 0),
     exported!("logos_key_hash", entries::key_hash, 0),
     exported!("logos_key_slot", entries::key_slot, 0),
     #[cfg(test)]
