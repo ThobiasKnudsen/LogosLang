@@ -880,7 +880,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the cell at `k` of `tape` is `?` alone, built or still to be built.
-    fn is_unknown_at(&self, tape: &ParsingTape, k: isize) -> bool {
+    pub(super) fn is_unknown_at(&self, tape: &ParsingTape, k: isize) -> bool {
         tape.in_reach(k).is_some_and(|cell| {
             if cell.constructed {
                 self.is_bare_unknown(cell)

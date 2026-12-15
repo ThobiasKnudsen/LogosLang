@@ -1313,14 +1313,14 @@ fn after_start_changed(
 }
 
 /// What each of `programs` gives over a start that read tests/fixtures/comparison.logos, so
-/// `<`, `<=`, `>` and `>=` are the operations it writes.
+/// `<`, `<=`, `>`, `>=`, `==` and `!=` are the operations it writes.
 fn over_written_comparisons(programs: &[&'static str]) -> Vec<Result<i64, String>> {
     let maker = carried::File::plain(
         "identities/comparison_maker.logos",
         include_str!("../../tests/fixtures/comparison_maker.logos"),
     );
     let comparison = carried::File {
-        writes: &["<", "<=", ">", ">="],
+        writes: &["<", "<=", ">", ">=", "==", "!="],
         ..carried::File::plain(
             "identities/comparison.logos",
             include_str!("../../tests/fixtures/comparison.logos"),
@@ -1331,8 +1331,9 @@ fn over_written_comparisons(programs: &[&'static str]) -> Vec<Result<i64, String
 
 /// The comparisons written in Logos give what the native ones give, on both tiers: over signed and
 /// unsigned numbers, `nan`, fractions, a plain number beside a typed one and the members of a
-/// group (›Which machine operation an operator is (`+` over `i32` → `add_i32`) is named by its
-/// mint when it is made, through the operand type's own member‹ [[R185]]).
+/// group, and `==` and `!=` over what is no number too (›Which machine operation an operator is
+/// (`+` over `i32` → `add_i32`) is named by its mint when it is made, through the operand type's
+/// own member‹ [[R185]]).
 #[test]
 fn comparisons_written_in_logos_give_what_the_native_ones_give() {
     let rows = [
@@ -1340,9 +1341,12 @@ fn comparisons_written_in_logos_give_what_the_native_ones_give() {
         ("a <= b", true),
         ("a > b", false),
         ("a >= b", false),
+        ("a == b", false),
+        ("a != b", true),
         ("b <= b", true),
         ("b >= b", true),
         ("b < b", false),
+        ("b == b", true),
         ("s < b", true),
         ("s < 1", true),
         ("u > v", true),
@@ -1352,19 +1356,32 @@ fn comparisons_written_in_logos_give_what_the_native_ones_give() {
         ("x < 1", true),
         ("x >= 0.5", true),
         ("x < s", false),
+        ("x == 0.5", true),
         ("n < n", false),
         ("n >= n", false),
+        ("n == n", false),
+        ("n != n", true),
         ("n >= 1", false),
         ("q < 1", true),
         ("q <= 0.5", true),
         ("q >= 1", false),
+        ("q == 0.5", true),
+        ("q != 0.5", false),
         ("1 < 2", true),
         ("0.5 >= 1 / 2", true),
+        ("0.5 == 1 / 2", true),
         ("a < (1 and 2)", true),
         ("b < (1 or 3)", true),
+        ("a == (1 or -1)", true),
+        ("a != (1 and 2)", true),
         ("(a and b) < 3", true),
         ("(a and b) < 2", false),
+        ("i32 == i32", true),
+        ("i32 != i64", true),
+        ("a:type == i32", true),
+        ("(a < b) == true", true),
         ("(a < b) == (b > a)", true),
+        ("(a < b) != (b < a)", true),
     ];
     let counted: String = rows
         .iter()
@@ -1408,16 +1425,34 @@ fn comparisons_written_in_logos_refuse_and_wait_where_the_native_ones_do() {
         "x := i32 1, x < 1 < 2",
         "1 <",
         "< 1",
+        "i64 -1 == u64 1",
+        "rational_number 0.5 != f64 1",
+        "i32 1 == true",
+        "1 == ?",
+        "1 == i32",
+        "x := i32 1, x == 5.5",
+        "x := i32 1, x == 1 == 2",
+        "x := i32 1, x == (i32 or i64)",
+        "1 ==",
+        "== 1",
     ];
     for given in [after_start(&refused), over_written_comparisons(&refused)] {
         for (program, given) in refused.iter().zip(given) {
             assert!(given.is_err(), "{program}: {given:?}");
         }
     }
-    let waits = ["f(i32 2)", "f(u8 200)", "f(f64 2.5)"]
-        .map(|call| &*format!("f := fn (d := dyad) -> bool ( d < 3 ), {call}").leak());
-    for given in [after_start(&waits), over_written_comparisons(&waits)] {
-        assert_eq!(given, [Ok(1), Ok(0), Ok(1)]);
+    let waits = [
+        ("d < 3", "f(i32 2)", 1),
+        ("d < 3", "f(u8 200)", 0),
+        ("d < 3", "f(f64 2.5)", 1),
+        ("d == 3", "f(i32 3)", 1),
+        ("d != 3", "f(f64 3)", 0),
+        ("d == ?", "f(i32 3)", 0),
+    ];
+    let programs = waits
+        .map(|(body, call, _)| &*format!("f := fn (d := dyad) -> bool ( {body} ), {call}").leak());
+    for given in [after_start(&programs), over_written_comparisons(&programs)] {
+        assert_eq!(given, waits.map(|(_, _, gives)| Ok(gives)));
     }
 }
 

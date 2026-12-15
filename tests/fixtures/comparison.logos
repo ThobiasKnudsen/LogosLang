@@ -5,4 +5,6 @@ import file «./comparison_maker.logos»,
 < := pub type comparison.operation(«<», rational_number.lt, 50),
 lex «<=» := pub type comparison.operation(«<=», rational_number.le, 50),
 > := pub type comparison.operation(«>», rational_number.gt, 50),
-lex «>=» := pub type comparison.operation(«>=», rational_number.ge, 50)
+lex «>=» := pub type comparison.operation(«>=», rational_number.ge, 50),
+lex «==» := pub type comparison.operation(«==», rational_number.eq, 50),
+lex «!=» := pub type comparison.operation(«!=», rational_number.ne, 50)
