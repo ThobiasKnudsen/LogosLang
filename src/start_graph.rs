@@ -923,6 +923,41 @@ mod tests {
         }
     }
 
+    /// A signature the start minted is carried with its parameter record, so a call through a
+    /// parameter or a place of it reads its arguments over the carried start as over the built
+    /// one, on both tiers.
+    #[test]
+    fn a_signature_the_start_minted_is_carried_with_its_parameters() {
+        let image = write_built().expect("a start writes its graph");
+        let mut loaded = load(&image).expect("this build reads the graph it wrote");
+        let mut built = build().expect("the start reads every carried file");
+        let programs = [
+            (
+                "k := fn () -> u64 ( 5 ), each := fn (f := fn () -> u64) -> u64 ( f() ), each(k)",
+                "5",
+            ),
+            (
+                "k := fn () -> void ( ), \
+                 c := fn () -> i32 ( h := mut fn () -> void, h = k, h(), 1 ), c.compile(), c()",
+                "1",
+            ),
+            (
+                "t := type ( x := pub i32, n := pub static fn () -> u64 ( 3 ) ), \
+                 c := fn () -> u64 ( h := mut fn () -> u64, h = t.n, h() ), c()",
+                "3",
+            ),
+            (
+                "a := fn (t := type) -> bool ( true ), \
+                 ap := fn (f := fn (t := type) -> bool) -> bool ( f(i32) ), ap.compile(), ap(a)",
+                "true",
+            ),
+        ];
+        for (program, shows) in programs {
+            assert_eq!(shown(&mut built, program), shows, "{program}");
+            assert_eq!(shown(&mut loaded, program), shows, "{program}");
+        }
+    }
+
     /// identities/type.logos read by the start and carried with it: each name that holds a
     /// `type ( … )` holds a dyad of its own over the mint its contents share, read at the top and
     /// in a function on both tiers, over the carried start as over the built one (›Every type is
