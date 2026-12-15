@@ -856,8 +856,8 @@ fn a_file_the_start_reads_that_mints_before_type_mint_stops_it_naming_the_import
 
 /// The start stops with an error at the `=` when the fields `type = type ( … )` declares first
 /// are not those every record starts with, at their bytes (›A dependency cycle among core
-/// identities is broken with native versions first‹ [[R16]]), and where a body written into any
-/// other type Rust laid out declares a field.
+/// identities is broken with native versions first‹ [[R16]]), where a body written into any other
+/// type Rust laid out declares a field or a `run`, and where the name is no such type's.
 #[test]
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
     let swapped = "type = type (\n    dynamic_fields := pub vec dyad,\n    static_fields := pub \
@@ -882,12 +882,118 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
             "this body is written into a type whose values Rust lays out and runs, so it declares \
              no `x`",
         ),
+        (
+            "i32 = type ( run := static fn () -> void ( ) )",
+            "this body is written into a type whose values Rust lays out and runs, so it declares \
+             no `run`",
+        ),
         ("type = i32", "takes a type body, `type = type ( … )`"),
+        (
+            "true = type ( x := pub i32 )",
+            "a file the start reads writes in place only a type Rust laid out, and `true` is none",
+        ),
     ] {
         let (mut store, mut trie, core) = new_core();
         let file = carried::File::plain("start.logos", source);
         let report = carried::read_after_start(&mut store, &mut trie, &core, &[file]).unwrap_err();
         assert!(report.contains(want), "{source}: {report}");
+    }
+}
+
+/// `fn` is the type identities/fn.logos writes into the node Rust made for it, its `parse` a Logos
+/// function (›A dependency cycle among core identities is broken with native versions first‹ [[R16]],
+/// ›An identity whose work is still done in Rust is written in Logos and calls Rust over the C ABI‹
+/// [[R410]]).
+#[test]
+fn fn_is_the_type_fn_logos_writes() {
+    let (_store, _trie, core) = new_core();
+    // SAFETY: `core.fn_type` carries its record.
+    unsafe {
+        assert!(meta::is_function(meta::constructor_of(core.fn_type)));
+        assert_eq!(meta::parse_rank_of(core.fn_type), 82.0);
+        assert_eq!(meta::assoc_of(core.fn_type), crate::parse::Assoc::Right);
+    }
+}
+
+/// A signature alone, a function and a member, each built by identities/fn.logos, run alike at the
+/// top and on both tiers (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body
+/// the value‹ [[R199]]).
+#[test]
+fn what_fn_logos_builds_runs_alike_at_the_top_and_on_both_tiers() {
+    let given = |condition: &str| format!("if {condition} ( i64 1 ) else ( i64 0 )");
+    let two = |f: &str, h: &str| format!("f := fn {f}, h := fn {h}, {}", given("f:type == h:type"));
+    for (body, value) in [
+        (given("fn.parse_rank == 82.0"), 1),
+        ("f := fn (x := i32) -> i32 ( x * 2 ), i64 f(3)".into(), 6),
+        (
+            "f := fn (n := i64) -> i64 ( if n < 2 ( i64 1 ) else ( n * f(n - 1) ) ), f(10)".into(),
+            3_628_800,
+        ),
+        (
+            "f := fn (g := fn (x := i32) -> i32, n := i32) -> i32 ( g(n) ), \
+             i64 f(fn (x := i32) -> i32 ( x * 3 ), 4)"
+                .into(),
+            12,
+        ),
+        (
+            "f := fn (x := i32) -> i32 ( g := fn (y := i32) -> i32 ( y + 1 ), g(x) * 2 ), i64 f(3)"
+                .into(),
+            8,
+        ),
+        (two("(x := i32) -> i32 ( x )", "(x := i32) -> i32 ( x + 1 )"), 1),
+        (two("(x := i32) -> i32 ( x )", "(y := i32) -> i32 ( y )"), 0),
+        (two("(x := i32) -> i32 ( x )", "(x := mut i32) -> i32 ( x )"), 0),
+        (two("(x := i32) -> i32 ( x )", "(x := i32) -> i64 ( i64 x )"), 0),
+    ] {
+        assert_eq!(over_start_file("", &body), vec![Ok(value); 3], "{body}");
+    }
+    let gives = after_start(&[
+        "v := { x := 4, f := pub fn (n := i32) -> i32 ( x + n ) }, i64 v.f(2)",
+        "v := { x := 4, f := pub fn (n := i32) -> i32 ( x + n ) }, v.f.compile(), i64 v.f(2)",
+        "t := type ( x := pub i32, f := static pub fn (n := i32) -> i32 ( n * 3 ) ), i64 t.f(2)",
+    ]);
+    assert_eq!(gives, vec![Ok(6); 3]);
+}
+
+/// The signature of a function Rust's `fn` built, before identities/fn.logos was read, is the one
+/// `fn` gives for the same parameters and output from then on (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]]).
+#[test]
+fn a_signature_rust_built_is_the_one_fn_logos_gives() {
+    let same = "h := i64 0, if type_mint.step:type == (fn (at := u64, argument := type) -> u64) \
+                ( i64 1 ) else ( h )";
+    let other = "h := i64 0, if type_mint.step:type == (fn (at := u64, other := type) -> u64) \
+                 ( i64 1 ) else ( h )";
+    assert_eq!(after_start(&[same, other]), [Ok(1), Ok(0)]);
+}
+
+/// The Rust steps of `fn`'s parse run in their order, on the tape their parse was handed: a
+/// signature and a body are read only over the parameters standing on it.
+#[test]
+fn the_rust_steps_of_fn_s_parse_refuse_any_other_order() {
+    let defs = |parse: &str| {
+        let source = format!(
+            "steps := pub type (\n    \
+             head := static extern «logos_fn_head» fn (tape := @parsing_tape) -> bool,\n    \
+             signature := static extern «logos_fn_signature» fn (tape := @parsing_tape) -> type,\n    \
+             body := static extern «logos_fn_body» fn (tape := @parsing_tape, signature := type) \
+             -> bool,\n    \
+             parse_rank := static pub f64 82.0,\n    \
+             associativity := static pub right,\n    \
+             parse := static pub fn (tape := parsing_tape) -> void! (\n        {parse}\n    )\n)"
+        );
+        carried::File::plain("start.logos", source.leak())
+    };
+    let off = "`fn` reads its parameters, then its body, only on the tape its running parse was \
+               handed";
+    for parse in [
+        "tape[0] = signature(&tape)",
+        "tape.is_constructed[0] = body(&tape, i32)",
+        "if head(&tape) ( tape.remove(1), tape[0] = signature(&tape) )",
+    ] {
+        let gives = after_start_file(defs(parse), &["f := steps (x := i32) -> i32 ( x ), 1"]);
+        let [Err(message)] = &gives.expect("the file reads")[..] else { panic!("{parse}") };
+        assert!(message.contains(off), "{parse}: {message}");
     }
 }
 

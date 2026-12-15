@@ -43,8 +43,8 @@ pub(super) struct OpenFn {
     pub(super) unknown: DyadPtr,
 }
 
-/// What the parse of a `fn` written in Logos, identities/fn.logos, leaves to Rust (›An identity is
-/// moved to Logos one function at a time‹ [[R410]]).
+/// What the parse of a `fn` written in Logos, identities/fn.logos, leaves to Rust (›An identity whose
+/// work is still done in Rust is written in Logos and calls Rust over the C ABI‹ [[R410]]).
 #[derive(Clone, Copy)]
 pub(crate) enum FnStep {
     /// [`Parser::fn_head`].
@@ -1153,7 +1153,8 @@ impl<'a> Parser<'a> {
     /// bracket, held, where one opens. `false`, the tape untouched, where `fn` takes nothing.
     ///
     /// `fn` reads its own bracket: built as any other, its lines would be locals of the scope the
-    /// `fn` stands in (›An identity that declares names reads its own bracket‹ [[R262]]).
+    /// `fn` stands in (›An identity that changes what names mean inside its bracket, or when its
+    /// body runs, reads its own bracket‹ [[R262]]).
     pub(crate) fn fn_head(&mut self, tape: &mut ParsingTape) -> Result<bool, ParseError> {
         let Some(literal) = self.own_bracket(tape) else {
             if !self.finds_right_side(tape) {
@@ -1473,11 +1474,13 @@ impl<'a> Parser<'a> {
     /// frame opened on the `fn` node, the parameters laid out in it on their bindings, the
     /// body parsed deferred with the parameter scope reopened. The node is `spec`, a run
     /// body's node minted for its set, or fresh; `binding` points at it before the body parses,
-    /// so a recursive self-call resolves its types. `result` is the source after `->`, `None` for a type's `run` body, which writes none.
+    /// so a recursive self-call resolves its types. `result` is the source after `->`, `None` for
+    /// a type's `run` body, which writes none.
     ///
     /// # Safety
-    /// `input` must be a record node and `params` the bindings of its fields in order; `spec` null or a `fn` node minted with `FN_SLOTS` words, null but for
-    /// [`FN_TEARDOWN`]; `binding` null or a binding dyad from the store.
+    /// `input` must be a record node and `params` the bindings of its fields in order; `spec` null
+    /// or a `fn` node minted with `FN_SLOTS` words, null but for [`FN_TEARDOWN`]; `binding` null or
+    /// a binding dyad from the store.
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn fn_over_body(
         &mut self,
