@@ -954,7 +954,11 @@ impl<'a> Parser<'a> {
         if self.is_result_place(name) {
             Rc::new(Start::Nothing)
         } else {
-            crate::identities::start::of_type(self.types, self.types.type_of(name))
+            crate::identities::start::of_type(
+                &self.rt.store.starts,
+                self.types,
+                self.types.type_of(name),
+            )
         }
     }
 
@@ -1912,7 +1916,7 @@ impl<'a> Parser<'a> {
                     Teardown::Nothing => {}
                     _ => self.hold(binding),
                 }
-                let start = crate::identities::start::of_type(self.types, t);
+                let start = crate::identities::start::of_type(&self.rt.store.starts, self.types, t);
                 self.leave_unwritten(binding, t, &start);
                 if matches!(*start, Start::Nothing) {
                     return Ok(place);

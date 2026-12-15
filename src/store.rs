@@ -87,6 +87,7 @@ pub struct Store {
     early_mints: Vec<(DyadPtr, Box<[KeyPart]>, DyadPtr)>,
     /// The frame chunk a runtime made for one call into Logos left for the next such runtime.
     frame_chunk: Option<Box<[u8]>>,
+    pub(crate) starts: crate::identities::start::Starts,
     /// The tapes a body lexed once and keeps for the run, each behind the node that holds it.
     #[allow(clippy::vec_box)]
     tapes: Vec<Box<ParsingTape>>,
@@ -196,6 +197,7 @@ impl Store {
             live_jumps: 0,
             early_mints: Vec::new(),
             frame_chunk: None,
+            starts: Default::default(),
             tapes: Vec::new(),
             lines: Vec::new(),
             natives: Vec::new(),

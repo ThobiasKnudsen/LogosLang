@@ -24,15 +24,17 @@ use crate::run::{Context, RunError, Runtime};
 use crate::store::Store;
 use crate::Core;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct StartIds {
     /// What `v := T` runs where a place of `T` starts with something: `[place, type, op]`.
     pub start: DyadPtr,
     pub leaf: DyadPtr,
-    /// [`of_type`]'s answer for each type it was asked of (›Reading a program takes time in step
-    /// with its size; no walk runs once per path‹ [[R170]]).
-    kept: RefCell<HashMap<DyadPtr, Rc<Start>>>,
 }
+
+/// [`of_type`]'s answer for each type it was asked of in a run (›Reading a program takes time in
+/// step with its size; no walk runs once per path‹ [[R170]]).
+#[derive(Default)]
+pub(crate) struct Starts(RefCell<HashMap<DyadPtr, Rc<Start>>>);
 
 pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> StartIds {
     let record = meta::operand_record(
@@ -46,7 +48,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> StartIds {
     let start = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(start, lower);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
-    StartIds { start, leaf, kept: RefCell::default() }
+    StartIds { start, leaf }
 }
 
 /// What a place holds before any write of it.
@@ -131,20 +133,20 @@ unsafe fn defaults(t: DyadPtr) -> impl Iterator<Item = DyadPtr> {
 ///
 /// # Safety
 /// `t` must be a type node from the store.
-pub(crate) unsafe fn of_type(types: &Core, t: DyadPtr) -> Rc<Start> {
-    if let Some(start) = types.start.kept.borrow().get(&t) {
+pub(crate) unsafe fn of_type(starts: &Starts, types: &Core, t: DyadPtr) -> Rc<Start> {
+    if let Some(start) = starts.0.borrow().get(&t) {
         return start.clone();
     }
-    let start = Rc::new(read_off(types, t));
+    let start = Rc::new(read_off(starts, types, t));
     if meta::is_record_type(t) && meta::defined(t) {
-        types.start.kept.borrow_mut().insert(t, start.clone());
+        starts.0.borrow_mut().insert(t, start.clone());
     }
     start
 }
 
 /// # Safety
 /// As [`of_type`].
-unsafe fn read_off(types: &Core, t: DyadPtr) -> Start {
+unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
     #[cfg(test)]
     START_STEPS.with(|n| n.set(n.get() + 1));
     if hashmap::is_hashmap(types, t) {
@@ -161,7 +163,7 @@ unsafe fn read_off(types: &Core, t: DyadPtr) -> Start {
         _ => return Start::Nothing,
     };
     let parts: Vec<Part> = instance::field_offsets(t)
-        .map(|(field, byte)| Part { field, byte, start: of_field(types, t, field) })
+        .map(|(field, byte)| Part { field, byte, start: of_field(starts, types, t, field) })
         .collect();
     if !parts.is_empty() && parts.iter().all(|p| matches!(*p.start, Start::Nothing)) {
         return Start::Nothing;
@@ -176,7 +178,7 @@ unsafe fn read_off(types: &Core, t: DyadPtr) -> Start {
 ///
 /// # Safety
 /// `field` must be the hole of a field of `t` from the store.
-unsafe fn of_field(types: &Core, t: DyadPtr, field: DyadPtr) -> Rc<Start> {
+unsafe fn of_field(starts: &Starts, types: &Core, t: DyadPtr, field: DyadPtr) -> Rc<Start> {
     let (own, default) = (hole::type_in(field), hole::default_in(field));
     if !default.is_null() {
         let carry = carry_of(types, own);
@@ -185,7 +187,7 @@ unsafe fn of_field(types: &Core, t: DyadPtr, field: DyadPtr) -> Rc<Start> {
     if own == t {
         return Rc::new(Start::Nothing);
     }
-    let start = of_type(types, own);
+    let start = of_type(starts, types, own);
     match *start {
         Start::Node(node) if defaults(node).all(|default| default.is_null()) => {
             Rc::new(Start::Nothing)
@@ -218,7 +220,7 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let (place, t) = parts(node);
         let at = rt.place_addr(place).ok_or(RunError::NoActivation)?;
-        let start = of_type(rt.types(), t);
+        let start = of_type(&rt.store.starts, rt.types(), t);
         write(rt, at, &start)?;
     }
     Ok(0)
@@ -256,7 +258,7 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run`].
     unsafe {
         let (place, t) = parts(node);
-        let start = of_type(lw.types(), t);
+        let start = of_type(lw.starts(), lw.types(), t);
         lower_write(lw, At::Place(place), &start)?;
     }
     Ok(lw.const_i32(0))
