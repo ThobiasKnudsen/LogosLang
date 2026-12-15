@@ -11498,7 +11498,7 @@ fn a_mut_name_that_holds_a_function_is_a_place_that_equals_writes() {
 
 #[test]
 fn a_call_through_a_place_or_a_parameter_hands_its_function_no_value() {
-    let t = "t := type ( x := pub i32 ?, k := pub static fn () -> i32 ( 7 ), \
+    let t = "t := type ( x := pub i32, k := pub static fn () -> i32 ( 7 ), \
              j := pub static fn () -> i32 ( 8 ), r := pub static fn () -> i32 ( x ) ), v := t (5)";
     let c = format!("{t}, h := mut t.k, c := fn () -> i32 ( h() )");
     let m = "m := { f := pub fn () -> i32 ( 1 ) }, h := mut m.f, c := fn () -> i32 ( h() )";
