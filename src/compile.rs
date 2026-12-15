@@ -1945,19 +1945,21 @@ impl<'a> Lowerer<'a, '_> {
     /// laid out as the interpreter's: a record copied at its width, anything else
     /// widened into its container; `dest` is the slot a record result is copied
     /// into. The result narrows per the callee's return type. Compile order
-    /// decides the call's shape, never whether it compiles.
+    /// decides the call's shape, never whether it compiles. A call through a place reads the
+    /// function the place holds at the jump, and its leaf with it.
     ///
     /// # Safety
-    /// `callee` must be a `fn` node from the store and `node` a node whose
-    /// value is its null-terminated argument run; `dest` an address of the result's width.
+    /// `callee` must be a `fn` node or a place of a signature, from the store, and `node` a node
+    /// whose value is its null-terminated argument run; `dest` an address of the result's width.
     pub(crate) unsafe fn lower_call_into(
         &mut self,
         callee: DyadPtr,
         node: DyadPtr,
         dest: Option<Value>,
     ) -> Result<Value, CompileError> {
-        let fields = dyad::value(callee) as *const DyadPtr;
-        let ret = return_kind(self.types, *fields.add(FN_OUTPUT))?;
+        let (_, output) = crate::identities::fn_mod::call_parts(self.types, callee)
+            .ok_or(CompileError::NotLowerable(node))?;
+        let ret = return_kind(self.types, output)?;
         let core = self.types;
         let args = crate::parse::null_terminated(dyad::value(node) as *const DyadPtr);
         if args.len() != by_copy::slots(core, callee).count() {
@@ -2011,13 +2013,27 @@ impl<'a> Lowerer<'a, '_> {
             let r = self.builder.inst_results(inst)[0];
             self.leave_at_fault()?;
             r
+        } else if !crate::identities::meta::is_function(callee) {
+            let fn_node = self.read_place(callee, types::I64)?;
+            self.guard_non_null(fn_node, types::I64, |s| {
+                let at = crate::dyad::PAYLOAD_OFFSET + (FN_BCODE * 8) as i64;
+                let leaf = s.load_at(s.ptr_ty, fn_node, at);
+                let zero = s.builder.ins().iconst(s.ptr_ty, 0);
+                let has_leaf = s.icmp(IntCC::NotEqual, leaf, zero);
+                let interpret = |s: &mut Self| s.interpret_call(fn_node, argc, argv);
+                s.branch(
+                    has_leaf,
+                    |s| {
+                        let blob = s.builder.ins().iadd_imm(leaf, crate::dyad::PAYLOAD_OFFSET);
+                        s.call_entry(blob, ctx, argv, argc, interpret)
+                    },
+                    interpret,
+                )
+            })?
         } else {
             let fn_node = self.node_addr(callee);
-            let interpret = |s: &mut Self| -> Result<Value, CompileError> {
-                let entry = crate::run::interpret_call as *const () as usize;
-                s.call_seed(entry, &[fn_node, argc, argv])
-            };
-            let bcode = *fields.add(FN_BCODE);
+            let interpret = |s: &mut Self| s.interpret_call(fn_node, argc, argv);
+            let bcode = *(dyad::value(callee) as *const DyadPtr).add(FN_BCODE);
             if bcode.is_null() {
                 interpret(self)?
             } else {
@@ -2025,26 +2041,7 @@ impl<'a> Lowerer<'a, '_> {
                 // this caller, and a nulled entry sends it to the body-walk.
                 let leaf = self.node_addr(bcode);
                 let blob = self.builder.ins().iadd_imm(leaf, crate::dyad::PAYLOAD_OFFSET);
-                let entry_at = crate::identities::callable::ENTRY_OFF as i64;
-                let entry = self.load_at(self.ptr_ty, blob, entry_at);
-                let zero = self.builder.ins().iconst(self.ptr_ty, 0);
-                let has_code = self.icmp(IntCC::NotEqual, entry, zero);
-                self.branch(
-                    has_code,
-                    |s| {
-                        let mut sig = s.module.make_signature();
-                        sig.params.push(AbiParam::new(s.ptr_ty));
-                        sig.params.push(AbiParam::new(s.ptr_ty));
-                        sig.params.push(AbiParam::new(types::I64));
-                        sig.returns.push(AbiParam::new(types::I64));
-                        let sigref = s.builder.import_signature(sig);
-                        let inst = s.builder.ins().call_indirect(sigref, entry, &[ctx, argv, argc]);
-                        let r = s.builder.inst_results(inst)[0];
-                        s.leave_at_fault()?;
-                        Ok(r)
-                    },
-                    interpret,
-                )?
+                self.call_entry(blob, ctx, argv, argc, interpret)?
             }
         };
         self.end_to(held_from)?;
@@ -2052,6 +2049,52 @@ impl<'a> Lowerer<'a, '_> {
             Some(nt) => narrow_from_i64(self.builder, r, nt),
             None => self.const_i32(0),
         })
+    }
+
+    /// The function at `fn_node` run by the interpreter over the argument block.
+    fn interpret_call(
+        &mut self,
+        fn_node: Value,
+        argc: Value,
+        argv: Value,
+    ) -> Result<Value, CompileError> {
+        let entry = crate::run::interpret_call as *const () as usize;
+        self.call_seed(entry, &[fn_node, argc, argv])
+    }
+
+    /// A `call_indirect` through the entry the code blob at `blob` holds, or `interpret` when
+    /// that entry is zero.
+    fn call_entry<I>(
+        &mut self,
+        blob: Value,
+        ctx: Value,
+        argv: Value,
+        argc: Value,
+        interpret: I,
+    ) -> Result<Value, CompileError>
+    where
+        I: FnOnce(&mut Self) -> Result<Value, CompileError>,
+    {
+        let entry_at = crate::identities::callable::ENTRY_OFF as i64;
+        let entry = self.load_at(self.ptr_ty, blob, entry_at);
+        let zero = self.builder.ins().iconst(self.ptr_ty, 0);
+        let has_code = self.icmp(IntCC::NotEqual, entry, zero);
+        self.branch(
+            has_code,
+            |s| {
+                let mut sig = s.module.make_signature();
+                sig.params.push(AbiParam::new(s.ptr_ty));
+                sig.params.push(AbiParam::new(s.ptr_ty));
+                sig.params.push(AbiParam::new(types::I64));
+                sig.returns.push(AbiParam::new(types::I64));
+                let sigref = s.builder.import_signature(sig);
+                let inst = s.builder.ins().call_indirect(sigref, entry, &[ctx, argv, argc]);
+                let r = s.builder.inst_results(inst)[0];
+                s.leave_at_fault()?;
+                Ok(r)
+            },
+            interpret,
+        )
     }
 }
 

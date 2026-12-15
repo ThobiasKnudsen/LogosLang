@@ -1358,6 +1358,16 @@ impl<'a> Parser<'a> {
             unsafe { check_handed(self.types, result_type, result, r.made) }
                 .map_err(|e| self.fail_at(r.at, e))?;
         }
+        // SAFETY: `body` and each `r.node` are reduced dyads built in this body.
+        unsafe {
+            use crate::identities::drop_model::hands_on_received;
+            if hands_on_received(self.types, body) {
+                return Err(ParseError::ReceivedFunctionLeaves);
+            }
+            if let Some(r) = returns.iter().find(|r| hands_on_received(self.types, r.node)) {
+                return Err(self.fail_at(r.at, ParseError::ReceivedFunctionLeaves));
+            }
+        }
         for r in returns {
             let ends: Vec<DyadPtr> = r
                 .live
@@ -2449,6 +2459,33 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A function handed to a parameter of a signature is called where the parameter is: the
+    /// handing call is a use of every outer name its body reads, checked once every argument is
+    /// taken (›A call is a use of every outer name the callee's body reads‹ [[R71]]). A function a
+    /// place holds was checked where it was handed to that place.
+    ///
+    /// # Safety
+    /// `callee` and every `arg` must be dyads from the store.
+    unsafe fn check_handed_functions(
+        &mut self,
+        callee: DyadPtr,
+        args: &[DyadPtr],
+    ) -> Result<(), ParseError> {
+        use crate::identities::{array, fn_mod, hole, meta};
+        let Some((input, _)) = fn_mod::call_parts(self.types, callee) else {
+            return Ok(());
+        };
+        for (&param, &arg) in array::items(meta::record_fields_of(input)).iter().zip(args) {
+            let f = self.types.through(arg);
+            if meta::is_function(f)
+                && fn_mod::signature_under(self.types, hole::type_in(param)).is_some()
+            {
+                self.check_call_reads(f)?;
+            }
+        }
+        Ok(())
+    }
+
     /// # Safety
     /// As [`Self::build_fn_call`].
     unsafe fn call_over(
@@ -2476,18 +2513,16 @@ impl<'a> Parser<'a> {
                 self.take(*arg);
                 *arg = build_hold(self.rt.store, types, *arg);
             }
+            self.check_handed_functions(callee, &written)?;
         }
         let call = build_call(self.rt.store, callee, &args);
-        // SAFETY: `callee` is a reduced dyad; a `fn` node holds `FN_SLOTS` words.
+        // SAFETY: `callee` is a reduced dyad from the store.
         let record_out = unsafe {
-            if crate::identities::meta::is_function(callee) {
-                let out = *(dyad::value(callee) as *const DyadPtr).add(FN_OUTPUT);
+            crate::identities::fn_mod::call_parts(types, callee).and_then(|(_, out)| {
                 crate::identities::read::carry_of(types, out)
                     .and_then(crate::identities::read::Carry::bytes)
                     .map(|w| (out, w))
-            } else {
-                None
-            }
+            })
         };
         if let Some((out, _)) = record_out {
             // The node that copies the record out stands where the call does, so the call is

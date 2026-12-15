@@ -1657,11 +1657,9 @@ pub(crate) unsafe fn commit_call_args(
     callee: DyadPtr,
     args: &mut [DyadPtr],
 ) -> Result<(), ParseError> {
-    let params = if meta::is_function(callee) {
-        let input = *(dyad::value(callee) as *const DyadPtr).add(crate::parse::FN_INPUT);
-        array::items(meta::record_fields_of(input))
-    } else {
-        &[]
+    let params = match fn_mod::call_parts(types, callee) {
+        Some((input, _)) => array::items(meta::record_fields_of(input)),
+        None => &[],
     };
     for (i, arg) in args.iter_mut().enumerate() {
         // A bracket parameter accepts any dyad.
@@ -1690,11 +1688,15 @@ pub(crate) unsafe fn param_holder(types: &Core, callee: DyadPtr, i: usize) -> dy
 }
 
 /// Whether parameter `i` of the `fn` `callee` is its receiver: the value a `static` function is
-/// reached through, which the call reads and writes where it stands.
+/// reached through, which the call reads and writes where it stands. A call through a place
+/// reaches its function through no value.
 ///
 /// # Safety
-/// `callee` must be a `fn` node from the store whose input is a record.
+/// `callee` must be a dyad from the store, a `fn` node's input a record.
 pub(crate) unsafe fn is_receiver(callee: DyadPtr, i: usize) -> bool {
+    if !meta::is_function(callee) {
+        return false;
+    }
     let input = *(dyad::value(callee) as *const DyadPtr).add(crate::parse::FN_INPUT);
     array::items(meta::record_field_bindings_of(input))
         .get(i)

@@ -775,10 +775,9 @@ fn lower_displace(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError
 /// # Safety
 /// `callee` must be a reduced dyad from the store.
 pub(crate) unsafe fn param_holds(types: &Core, callee: DyadPtr, i: usize) -> bool {
-    if !super::meta::is_function(callee) {
+    let Some((input, _)) = super::fn_mod::call_parts(types, callee) else {
         return false;
-    }
-    let input = *(dyad::value(callee) as *const DyadPtr).add(crate::parse::FN_INPUT);
+    };
     let bindings = super::array::items(meta::record_field_bindings_of(input));
     bindings.get(i).is_some_and(|&b| !b.is_null() && !super::gate::name_has(types, b, types.mut_))
 }
@@ -1644,17 +1643,15 @@ unsafe fn moved_out_at(
     if let super::read::Read::Executable(super::read::Dispatch::Call(f)) =
         super::read::read_kind(types, node)
     {
-        let fields = dyad::value(f) as *const DyadPtr;
-        // A call a type's own `parse` placed on its fresh node, yielding that node.
-        let args = dyad::value(node) as *const DyadPtr;
-        if !(*args).is_null() && dyad::ty(*args) == types.this.copy {
-            let template = *(dyad::value(*args) as *const DyadPtr);
-            return (*fields.add(crate::parse::FN_OUTPUT) == dyad::ty(template)).then_some(node);
-        }
-        // The callee's result type alone says it: an owning `@T`, a type whose values have an
-        // end, or a `dyad`, a node the callee made or copied for its caller.
-        if super::meta::is_function(f) {
-            let result = *fields.add(crate::parse::FN_OUTPUT);
+        if let Some((_, result)) = super::fn_mod::call_parts(types, f) {
+            // A call a type's own `parse` placed on its fresh node, yielding that node.
+            let args = dyad::value(node) as *const DyadPtr;
+            if !(*args).is_null() && dyad::ty(*args) == types.this.copy {
+                let template = *(dyad::value(*args) as *const DyadPtr);
+                return (result == dyad::ty(template)).then_some(node);
+            }
+            // The callee's result type alone says it: an owning `@T`, a type whose values have an
+            // end, or a `dyad`, a node the callee made or copied for its caller.
             return (teardown_of_type(types, result) != Teardown::Nothing).then_some(node);
         }
     }
@@ -1938,6 +1935,32 @@ pub(crate) unsafe fn handed_ends(types: &Core, node: DyadPtr) -> Result<Option<b
         .map_or(t, |(value, _)| super::hole::type_in(value));
     Ok(has_end(types, t)
         .then(|| moves_out(types, node) && teardown_of_type(types, t) != Teardown::Nothing))
+}
+
+/// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a
+/// function a parameter received, directly or through a name bound to one: such a function is a
+/// borrow of the call it was handed to and cannot leave it (›A function written inside another
+/// takes each outer name it reads at the line where it is written‹ [[R395]]).
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn hands_on_received(types: &Core, node: DyadPtr) -> bool {
+    if node.is_null() {
+        return false;
+    }
+    let d = types.through(node);
+    if dyad::ty(d) == types.return_ {
+        return hands_on_received(types, *(dyad::value(d) as *const DyadPtr));
+    }
+    if let Some(ops) = handed_operands(types, d) {
+        return ops.into_iter().any(|o| hands_on_received(types, o));
+    }
+    if dyad::ty(d) != types.binding_ || super::fn_mod::place_signature(types, d).is_none() {
+        return false;
+    }
+    is_parameter(types, d)
+        || super::binding::declaring_line(types, d)
+            .is_some_and(|line| hands_on_received(types, super::declare::rhs_of(line)))
 }
 
 /// Whether a path that hands on the value `node` gives, as [`handed_ends`] follows it, ends in a

@@ -119,10 +119,51 @@ pub(crate) unsafe fn signature(
     parts.push(KeyPart::Node(output));
     let made = super::type_mint::mint_of_parts(store, types, types.fn_type, &parts, |store| {
         let key = super::array::build(store, types.array_, &key);
-        let record = meta::signature_record(store, types.fn_type, key);
+        let record = meta::signature_record(store, types.fn_type, key, input);
         Ok(Some(store.alloc_head(types.type_, record)))
     })?;
     Ok(made.expect("a signature is made"))
+}
+
+/// What a call through `callee` is read by, its parameter record and output type: a function's
+/// own, or, for a place a signature types, the signature's, the body being read where the call
+/// runs (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the value‹
+/// [[R199]]). `None` for anything else.
+///
+/// # Safety
+/// `callee` must be null or a dyad from the store.
+pub(crate) unsafe fn call_parts(
+    types: &crate::Core,
+    callee: DyadPtr,
+) -> Option<(DyadPtr, DyadPtr)> {
+    if meta::is_function(callee) {
+        let fields = dyad::value(callee) as *const DyadPtr;
+        return Some((*fields.add(crate::parse::FN_INPUT), *fields.add(crate::parse::FN_OUTPUT)));
+    }
+    let s = place_signature(types, callee)?;
+    let output = *super::array::items(meta::mint_key_of(s)).last()?;
+    Some((meta::signature_input_of(s), output))
+}
+
+/// The signature typing the place `p` names, a parameter or a name, whose function is read
+/// where a call through it runs; `None` for a value and for a place of any other type.
+///
+/// # Safety
+/// `p` must be null or a dyad from the store.
+pub(crate) unsafe fn place_signature(types: &crate::Core, p: DyadPtr) -> Option<DyadPtr> {
+    signature_under(types, types.storage_type(p)?)
+}
+
+/// The signature `t` is under its gates, `None` for any other type.
+///
+/// # Safety
+/// `t` must be null or a type node from the store.
+pub(crate) unsafe fn signature_under(types: &crate::Core, t: DyadPtr) -> Option<DyadPtr> {
+    if t.is_null() {
+        return None;
+    }
+    let t = super::read::type_under(types, t)?;
+    (t != types.fn_type && super::mint::origin(t) == types.fn_type).then_some(t)
 }
 
 /// `f.compile()`: lower `f`'s body into the `code` leaf, minted at parse since

@@ -655,15 +655,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The record of a function's parameters, which a call through it is read by.
+    /// The parameter record a call through `id` is read by, a function's or a place's signature's.
     ///
     /// # Safety
     /// `id` must be null or a dyad from the store.
     unsafe fn signature_of(&self, id: DyadPtr) -> Option<DyadPtr> {
-        if !crate::identities::meta::is_function(id) {
-            return None;
-        }
-        let record = *(dyad::value(id) as *const DyadPtr).add(super::FN_INPUT);
+        let (record, _) = crate::identities::fn_mod::call_parts(self.types, id)?;
         (!record.is_null()).then_some(record)
     }
 

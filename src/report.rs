@@ -793,6 +793,12 @@ pub fn parse_message(e: &ParseError) -> String {
              only borrows, the last value too"
                 .into()
         }
+        ParseError::ReceivedFunctionLeaves => {
+            "this hands on a function a parameter received, but that function is a borrow of \
+             the call it was handed to and cannot leave it; call it here and hand on what it \
+             gives"
+                .into()
+        }
         ParseError::FieldsNeedFree(fields) => {
             let named = fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
             let (which, own, it) = match fields.len() {

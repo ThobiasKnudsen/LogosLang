@@ -11366,6 +11366,76 @@ fn a_parameter_takes_a_function_of_its_signature() {
 }
 
 #[test]
+fn a_call_through_a_parameter_runs_the_function_it_was_handed() {
+    let defs = "sq := fn (x := f64) -> f64 ( x * x ), cube := fn (t := f64) -> f64 ( t * t * t ), \
+                integral := fn (f := fn (x := f64) -> f64, n := i32) -> f64 ( \
+                d := f64 lossy 0.001, sum := mut f64 0.0, \
+                for k in 0..n ( sum = sum + f(f64 lossy (k) * d) * d ), sum )";
+    for compile in
+        ["", "integral.compile(), ", "integral.compile(), sq.compile(), cube.compile(), "]
+    {
+        let src =
+            format!("{defs}, {compile}print «{{integral(sq, 1000)}} {{integral(cube, 1000)}}»");
+        assert_eq!(line(&src), "0.33283350000000034 0.2495002499999998", "{src}");
+    }
+    // A parameter hands its function on to another call, and a call's argument is a call through
+    // it.
+    let twice = "inc := fn (x := i32) -> i32 ( x + 1 ), \
+                 twice := fn (f := fn (x := i32) -> i32, x := i32) -> i32 ( f(f(x)) ), \
+                 pass := fn (g := fn (x := i32) -> i32) -> i32 ( twice(g, 4) )";
+    for compile in ["", "twice.compile(), ", "pass.compile(), twice.compile(), "] {
+        let src = format!("{twice}, {compile}print «{{twice(inc, 5)}} {{pass(inc)}}»");
+        assert_eq!(line(&src), "7 6", "{src}");
+    }
+    let say = "one := fn () -> i32 ( print «hi», 1 ), \
+               say := fn (f := fn () -> i32) -> i32 ( f() + f() )";
+    for compile in ["", "say.compile(), "] {
+        let src = format!("{say}, {compile}print «{{say(one)}}»");
+        assert_eq!(line(&src), "hi\nhi\n2", "{src}");
+    }
+    let held = "sq := fn (x := f64) -> f64 ( x * x ), h := mut sq, k := fn () -> f64 ( h(3.0) )";
+    for compile in ["", "k.compile(), "] {
+        assert_eq!(line(&format!("{held}, {compile}print «{{k()}} {{h(2.0)}}»")), "9.0 4.0");
+    }
+    let src = "g := fn (f := fn (x := i32) -> i32) -> i32 ( f(true) )";
+    let (code, _, stderr) = run_line(src);
+    assert_eq!(code, Some(1), "{src}: {stderr}");
+    assert!(stderr.contains("these types do not match"), "{src}: {stderr}");
+}
+
+#[test]
+fn a_function_handed_to_a_parameter_is_checked_where_it_is_handed_and_stays_in_the_call() {
+    // Handing `climb` over is a use of `n`, as calling it is.
+    let bag = "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «x» ) ), \
+               n := bag(1), climb := fn () -> i32 ( n.n ), \
+               apply := fn (f := fn () -> i32) -> i32 ( 7 )";
+    for call in ["climb()", "apply(climb)"] {
+        let src = format!("{bag}, n.free(), print «{{{call}}}»");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("`n` is dead here"), "{src}: {stderr}");
+    }
+    assert_eq!(line(&format!("{bag}, print «{{apply(climb)}}»")), "7\nx");
+    // What a parameter received is called inside the call and never handed out of it.
+    let z = "z := fn () -> i32 ( 2 )";
+    for body in [
+        "-> (fn () -> i32) ( f )",
+        "-> (fn () -> i32) ( g := f, g )",
+        "-> (fn () -> i32) ( if c ( return f ), z )",
+        "-> (fn () -> i32) ( if c ( f ) else ( z ) )",
+    ] {
+        let src = format!("{z}, keep := fn (f := fn () -> i32, c := bool) {body}");
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: {stderr}");
+        assert!(stderr.contains("a function a parameter received"), "{src}: {stderr}");
+    }
+    let keep = format!("{z}, keep := fn (f := fn () -> i32) -> i32 ( g := f, g() )");
+    for compile in ["", "keep.compile(), "] {
+        assert_eq!(line(&format!("{keep}, {compile}print «{{keep(z)}}»")), "2");
+    }
+}
+
+#[test]
 fn a_parse_written_in_logos_that_finds_nothing_to_consume_declines() {
     // A parse checks what stands beside it. Where it builds nothing it leaves the tape untouched,
     // or sets the flag on its untouched cell, and its type stands as its own value; where it

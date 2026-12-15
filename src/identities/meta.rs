@@ -651,15 +651,30 @@ pub(crate) unsafe fn mint_record(
 
 /// A signature's record (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
 /// body the value‹ [[R199]]): a mint of `origin`, `fn`, under `key`, whose values are its
-/// functions' nodes, a word each.
+/// functions' nodes, a word each. `input` is the parameter record a call through a place of it
+/// is read by; its key's last type is the output.
 ///
 /// # Safety
-/// As [`mint_record`].
-pub(crate) unsafe fn signature_record(store: &mut Store, origin: DyadPtr, key: DyadPtr) -> *mut u8 {
+/// As [`mint_record`]; `input` must be a record node.
+pub(crate) unsafe fn signature_record(
+    store: &mut Store,
+    origin: DyadPtr,
+    key: DyadPtr,
+    input: DyadPtr,
+) -> *mut u8 {
     let mut blob = mint_blob(origin, std::ptr::null_mut(), std::ptr::null_mut(), key);
+    blob.extend_from_slice(&(input as usize).to_ne_bytes());
     blob[NODE_VALUE_OFF] = 1;
     put_extent(&mut blob, NODE_ADDRESS);
     alloc_record(store, &mut blob)
+}
+
+/// The parameter record a signature keeps, from [`signature_record`].
+///
+/// # Safety
+/// `id` must be a signature, its record from [`signature_record`].
+pub(crate) unsafe fn signature_input_of(id: DyadPtr) -> DyadPtr {
+    mint_word_at(id, SIGNATURE_INPUT).read_unaligned()
 }
 
 /// # Safety
@@ -713,6 +728,7 @@ pub(crate) unsafe fn mint_of(id: DyadPtr) -> DyadPtr {
 const MINT_OUTPUT: usize = 0;
 const MINT_OP: usize = 1;
 const MINT_KEY: usize = 2;
+const SIGNATURE_INPUT: usize = 3;
 
 /// Where the mint's `k`th shared word lies, after its payload.
 ///

@@ -464,6 +464,9 @@ pub enum ParseError {
     /// A `return` in a type's `run` hands on a borrowed pointer, where the `run`'s last value is
     /// a pointer made there and so marks it to hand on what it makes.
     RunReturnBorrows,
+    /// A function hands on, as its value or a `return`'s, a function one of its parameters
+    /// received, which is a borrow of its call.
+    ReceivedFunctionLeaves,
     /// A type body whose fields, named here, own what they hold, and no `free` to free it.
     FieldsNeedFree(Vec<String>),
     /// A name of a `{ … }` whose value its scope's end runs a teardown for, or that does not

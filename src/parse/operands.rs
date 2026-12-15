@@ -1390,10 +1390,9 @@ impl<'a> Parser<'a> {
                 .is_some_and(|&f| takes_the_node(types, hole::type_in(f), Holder::Nobody));
         }
         let f = types.through(callee);
-        if !meta::is_function(f) {
+        let Some((input, _)) = crate::identities::fn_mod::call_parts(types, f) else {
             return false;
-        }
-        let input = *(dyad::value(f) as *const DyadPtr).add(super::FN_INPUT);
+        };
         if !meta::is_record_type(input) {
             return false;
         }
@@ -2185,12 +2184,14 @@ impl<'a> Parser<'a> {
     /// A node built here calls `callee` each time the code being read runs: what the callee does
     /// that a caller sees, or that is known only when it runs, so does that code, and a held
     /// build's recording folds the callee in. A body a parse or a constructor runs while the code
-    /// is read is no such call.
+    /// is read is no such call. A call through a place runs a function known only when it runs.
     ///
     /// # Safety
     /// `callee` must be null or a dyad from the store.
     pub(crate) unsafe fn note_call_effect(&mut self, callee: DyadPtr) {
-        let bits = fn_effect(callee);
+        let through_place = !callee.is_null()
+            && crate::identities::fn_mod::place_signature(self.types, callee).is_some();
+        let bits = if through_place { EFFECT_RUNS | EFFECT_UNSEEN } else { fn_effect(callee) };
         self.note_effect_bits(bits);
         self.hear_call(callee);
     }

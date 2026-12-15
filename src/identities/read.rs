@@ -87,8 +87,11 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
         return Read::Identity;
     }
     let Some(kind) = meta::kind_of(op) else {
-        // A type word that is no type is a value, and its type's record says whether it is called.
-        if meta::values_are_called(dyad::ty(op)) {
+        // A type word that is no type is a value, or a place holding one, and its type's record
+        // says whether it is called.
+        if meta::values_are_called(dyad::ty(op))
+            || super::fn_mod::place_signature(types, op).is_some()
+        {
             return Read::Executable(Dispatch::Call(op));
         }
         // The roots are back-filled in `Core::build`, and holes never stand in a type
@@ -201,8 +204,8 @@ pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
         return t;
     }
     let op = dyad::ty(node);
-    if meta::is_function(op) {
-        return *(dyad::value(op) as *const DyadPtr).add(FN_OUTPUT);
+    if let Some((_, output)) = super::fn_mod::call_parts(types, op) {
+        return output;
     }
     // A function standing as a value is of its signature; its own `output_type` field is what its
     // calls give back.
