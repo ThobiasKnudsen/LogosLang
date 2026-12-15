@@ -1464,6 +1464,7 @@ pub(crate) unsafe fn message_type_name(types: &Core, node: DyadPtr) -> String {
     if numtype::is_pointer_type(node) {
         return format!("@{}", message_type_name(types, numtype::pointee_of(node)));
     }
+    // These two by name: stand-in for #588.
     if node == types.string_ {
         return "string".to_string();
     }

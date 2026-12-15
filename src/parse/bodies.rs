@@ -169,9 +169,9 @@ enum Lines {
     List,
     /// A call's argument list, with its callee where the call knows it before it reads the list.
     Arguments(Option<DyadPtr>),
-    /// A `{…}`'s lines, the scope itself the value: its last line, which the parse adds, makes
-    /// the value of the record its names lay out (›`{ … }` outside text is a scope kept as a
-    /// value, read with `.`‹ [[R374]]).
+    /// A `{…}`'s lines, the scope itself the value: the record its names lay out, made by a line
+    /// the parse keeps beside them (›`{ … }` outside text is a scope kept as a value, read with
+    /// `.`‹ [[R374]]).
     Kept,
 }
 
