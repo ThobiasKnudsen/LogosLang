@@ -24,10 +24,12 @@ pub(crate) struct Exported {
 /// The row of `$work`, an `unsafe fn(&mut Runtime, &[i64]) -> Result<i64, RunError>`, whose error
 /// or panic never crosses into machine code.
 ///
-/// `$work` gets the words a call hands a compiled function, and gives 0 for `void`. A `static`
-/// function's value is a word before the written arguments, and is no value where the function is
-/// reached without one, so `$work` counts its arguments from the last word and reads no value.
-/// Nothing checks the signature a file writes against the words `$work` reads.
+/// `$work` gets the words a call hands a compiled function, and gives 0 for `void`. Where the
+/// function returns a record, the first word is the address of the result's place, which `$work`
+/// fills and gives back. A `static` function's value is a word before the written arguments, and is
+/// no value where the function is reached without one, so `$work` counts its arguments from the
+/// last word and reads no value. Nothing checks the signature a file writes against the words
+/// `$work` reads.
 macro_rules! exported {
     ($name:literal, $work:path, $effect:expr) => {{
         unsafe extern "C" fn entry(ctx: *mut Context, argv: *const i64, argc: usize) -> i64 {
