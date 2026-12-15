@@ -7,7 +7,7 @@
 //! one, and a value passes out through a block, an `if`'s arm and a loop's body standing as a
 //! line.
 
-use super::{array, numtype, read, scope};
+use super::{numtype, read, scope};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -145,7 +145,7 @@ unsafe fn flow_of(
         return Ok(Flow::LEAVES);
     }
     match passing(types, node) {
-        Some(Passing::Lines(lines)) => {
+        Some(Passing::Lines) => {
             if let Some(kept) = scope::kept_flow(node) {
                 let serves = match given.as_mut() {
                     None => true,
@@ -164,7 +164,7 @@ unsafe fn flow_of(
             // A line after a `?` is read as after any line that goes on; the block ends as the
             // last line of its run it reaches ends.
             let mut flow = Flow::STATEMENT;
-            for line in line_slots(lines) {
+            for line in scope::run_slots(node) {
                 if !(*line).is_null() && is_prose(types, *line) {
                     continue;
                 }
@@ -218,8 +218,8 @@ pub(crate) unsafe fn is_prose(types: &Core, node: DyadPtr) -> bool {
 
 /// Where a node a value passes out through holds what gives it.
 enum Passing {
-    /// A block's lines, an `array`; null where it has none.
-    Lines(DyadPtr),
+    /// A block's lines, [`scope::run_slots`].
+    Lines,
     /// An `if`'s arms; `None` for an `else` it does not have.
     Arms(*mut DyadPtr, Option<*mut DyadPtr>),
     /// A loop's body, which may end without running.
@@ -238,8 +238,8 @@ struct Passer {
 }
 
 fn passer(types: &Core, ty: DyadPtr) -> Option<Passer> {
-    unsafe fn lines(node: DyadPtr) -> Passing {
-        Passing::Lines(scope::exprs_array(node))
+    unsafe fn lines(_: DyadPtr) -> Passing {
+        Passing::Lines
     }
     unsafe fn arms(node: DyadPtr) -> Passing {
         let (then, els) = super::if_mod::arm_slots(node);
@@ -281,24 +281,17 @@ unsafe fn passing(types: &Core, node: DyadPtr) -> Option<Passing> {
     passer(types, dyad::ty(node)).map(|p| (p.shape)(node))
 }
 
-/// # Safety
-/// `lines` must be null or an `array` node from the store, unchanged while the slots are read.
-unsafe fn line_slots(lines: DyadPtr) -> impl Iterator<Item = *mut DyadPtr> {
-    let (len, data) = if lines.is_null() { (0, std::ptr::null()) } else { array::parts(lines) };
-    (0..len).map(move |i| data.cast_mut().add(i))
-}
-
-/// The lines of `lines` a value passes out of, up to the one that ends the scope: each that
-/// gives on some path, and the one that ends it, as a `return`.
+/// The lines of the block `node` a value passes out of, up to the one that ends the scope: each
+/// that gives on some path, and the one that ends it, as a `return`.
 ///
 /// # Safety
-/// `lines` must be null or an `array` node of reduced dyads from the store.
-pub(crate) unsafe fn giving_lines(types: &Core, lines: DyadPtr) -> Vec<DyadPtr> {
+/// `node` must be a scope node from the store, its lines reduced dyads.
+pub(crate) unsafe fn giving_lines(types: &Core, node: DyadPtr) -> Vec<DyadPtr> {
     let mut giving = Vec::new();
-    for line in line_slots(lines) {
-        let flow = of(types, *line);
+    for line in scope::lines_run(node) {
+        let flow = of(types, line);
         if flow.gives || flow.ends_scope() {
-            giving.push(*line);
+            giving.push(line);
         }
         if flow.ends_scope() {
             break;
@@ -591,7 +584,7 @@ pub(crate) unsafe fn holds_return(types: &Core, node: DyadPtr) -> bool {
         return true;
     }
     match passing(types, node) {
-        Some(Passing::Lines(lines)) => line_slots(lines).any(|line| holds_return(types, *line)),
+        Some(Passing::Lines) => scope::lines_run(node).any(|line| holds_return(types, line)),
         Some(Passing::Arms(then, els)) => {
             holds_return(types, *then) || els.is_some_and(|els| holds_return(types, *els))
         }

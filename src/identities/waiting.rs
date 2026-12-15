@@ -141,8 +141,7 @@ pub(crate) unsafe fn lands_in(types: &Core, value: DyadPtr, into: DyadPtr) -> bo
 /// # Safety
 /// `scope` must be a scope node from the store.
 pub(crate) unsafe fn last_line(types: &Core, scope: DyadPtr) -> Option<DyadPtr> {
-    let lines = super::scope::exprs_of(scope).unwrap_or_default();
-    lines.iter().rev().copied().find(|&line| !super::flow::is_prose(types, line))
+    super::scope::lines_run(scope).rev().find(|&line| !super::flow::is_prose(types, line))
 }
 
 /// The parts [`build_line`] stored: text, line, scope, the open `fn` nodes, `into`.

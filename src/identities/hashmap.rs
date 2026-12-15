@@ -119,8 +119,8 @@ fn construct(p: &mut Parser, tape: &mut ParsingTape) -> Result<Constructed, Pars
 /// spelling the key and its value converted into `V` (›`{ … }` outside text is a scope kept as a
 /// value, read with `.`‹ [[R374]]). `hashmap` reads the scope from outside, so each name is one
 /// the gate read lets through, a `pub` one; one it refuses is refused at `at`, where the `{ … }`
-/// is written. The scope's last line makes the map in place of its record's value, so its lines
-/// still run first. `None` when `value` is no `{ … }`.
+/// is written. The scope makes the map in place of its record's value, so its lines still run
+/// first. `None` when `value` is no `{ … }`.
 ///
 /// # Safety
 /// `map_ty` must be a mint of `hashmap` and `value` a node from the store.
@@ -131,15 +131,15 @@ unsafe fn from_scope(
     at: usize,
 ) -> Result<Option<DyadPtr>, ParseError> {
     let types = p.types();
-    let Some((names, line)) = super::instance::kept_value(types, value) else {
+    if !super::instance::gives_kept(types, value) {
         return Ok(None);
-    };
+    }
     let (k, v) = params_of(types, map_ty).expect("`map_type` mints a hashmap");
     if k != types.string_ {
         return Err(ParseError::ScopeKeysAreText);
     }
     let mut ops = vec![types.hashmap.entries_leaf, map_ty];
-    for name in names {
+    for name in super::instance::kept_names(types, value) {
         let spelling = crate::binding::Binding::spelling(name);
         if crate::binding::Binding::read(name).pattern {
             return Err(ParseError::PatternIsNoKey(Box::new(spelling)));
@@ -151,12 +151,7 @@ unsafe fn from_scope(
     }
     ops.push(std::ptr::null_mut());
     let map = p.store().alloc_words(types.hashmap.entries, &ops);
-    if line == value {
-        return Ok(Some(map));
-    }
-    let lines = array::items(super::scope::exprs_array(value));
-    let at = lines.iter().rposition(|&l| l == line).expect("`kept_value` found the line in it");
-    super::scope::set_item(value, at, map);
+    super::scope::set_kept_by(value, map);
     super::scope::forget_kept(value);
     Ok(Some(value))
 }

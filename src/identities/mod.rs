@@ -1455,8 +1455,9 @@ unsafe fn type_name(types: &Core, node: DyadPtr) -> String {
 }
 
 /// A type as an error message names it: a pointer type as it is written, `@` before its
-/// pointee, which the echo leaves to the type's `print` slot (›A value is shown as the text its
-/// type's `print` slot gives back‹ [[R305]]); any other type as [`type_name`] spells it.
+/// pointee, and `string` and `regex` by name, which the echo leaves to the type's `print` slot
+/// (›A value is shown as the text its type's `print` slot gives back‹ [[R305]]); any other type as
+/// [`type_name`] spells it.
 ///
 /// # Safety
 /// `node` must be a type identity.
@@ -1466,6 +1467,13 @@ pub(crate) unsafe fn message_type_name(types: &Core, node: DyadPtr) -> String {
     }
     if numtype::is_pointer_type(node) {
         return format!("@{}", message_type_name(types, numtype::pointee_of(node)));
+    }
+    // These two by name: stand-in for #588.
+    if node == types.string_ {
+        return "string".to_string();
+    }
+    if node == types.regex_ {
+        return "regex".to_string();
     }
     type_name(types, node)
 }

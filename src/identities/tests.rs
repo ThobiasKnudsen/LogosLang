@@ -6802,15 +6802,33 @@ fn a_tape_line_of_text_or_a_function_is_taken_by_a_place_of_its_type() {
             );
         }
     }
-    let q = tape_line_q("s := mut «b», s = tape[1].dyads[0], tape[0].v = 1");
-    assert_eq!(run_script(&format!("{q}, x := q [«a»], x.v")), 1);
-    for line in ["5", "i32", "m"] {
+    for (place, show) in [
+        ("s := mut «b», s = tape[1].dyads[0]", "s"),
+        ("p := try alloc 1 of mut string «b», p@ = tape[1].dyads[0]", "p@"),
+    ] {
+        let q = tape_line_q(&format!("{place}, tape[0].v = 1"));
+        assert_eq!(run_script(&format!("{q}, x := q [«a»], x.v")), 1, "{place}");
+        let told = tape_line_q(&format!(
+            "{place}, if (tape[1]:type == square_brackets) abort «got {{{show}}}»"
+        ));
         assert!(
-            matches!(script_parse_err(&format!("{q}, m := «c», x := q [{line}]")),
-                ParseError::ConstructorFailed(e) if e.contains(constant)),
-            "q [{line}]"
+            matches!(script_parse_err(&format!("{told}, x := q [«a»]")),
+                ParseError::ConstructorFailed(e) if e.contains("got a")),
+            "{place}: the text it takes"
         );
+        for line in ["5", "i32", "m"] {
+            assert!(
+                matches!(script_parse_err(&format!("{q}, m := «c», x := q [{line}]")),
+                    ParseError::ConstructorFailed(e)
+                        if e.contains(&format!("this is read as `string`, {constant}"))),
+                "{place}: q [{line}]"
+            );
+        }
     }
+    let q = tape_line_q("s := mut regex «b», s = tape[1].dyads[0], tape[0].v = 1");
+    assert!(matches!(script_parse_err(&format!("{q}, x := q [5]")),
+        ParseError::ConstructorFailed(e)
+            if e.contains(&format!("this is read as `regex`, {constant}"))));
 }
 
 fn not_pub(name: &str) -> ParseError {
