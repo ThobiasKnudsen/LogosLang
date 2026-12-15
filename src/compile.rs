@@ -421,8 +421,8 @@ impl<'a> Lowerer<'a, '_> {
         let op = dyad::ty(node);
         match read_kind(self.types, node) {
             Read::Executable(Dispatch::Call(f)) => self.lower_call_into(f, node, None),
-            // Rational operations and places are interpreted only.
-            Read::Executable(Dispatch::Leaf(leaf)) if self.types.ops.is_rational_leaf(leaf) => {
+            // A step that gives a rational is interpreted only.
+            Read::Executable(Dispatch::Leaf(leaf)) if self.types.ops.gives_rational(leaf) => {
                 Err(CompileError::NotLowerable(node))
             }
             // A mint is lowered by the rule of the type it is a mint of.
@@ -1486,6 +1486,9 @@ impl<'a> Lowerer<'a, '_> {
             let cc = if equal { IntCC::NotEqual } else { IntCC::Equal };
             return Ok(self.icmp(cc, same, zero));
         }
+        if self.types.ops.is_rational_cmp(leaf) {
+            return self.lower_rational_compare(op, lhs, rhs);
+        }
         let Some(logos) = self.types.ops.cmp_nt_of(leaf) else {
             return Err(CompileError::NotLowerable(node));
         };
@@ -1517,6 +1520,27 @@ impl<'a> Lowerer<'a, '_> {
             };
             Ok(self.icmp(cc, l, r))
         }
+    }
+
+    /// `op` over two rationals, each side giving where its sixteen bytes lie: the left fraction is
+    /// read before the right side runs, which may write the place it lies in.
+    ///
+    /// # Safety
+    /// `lhs`/`rhs` must be the operands of a comparison of two rationals.
+    unsafe fn lower_rational_compare(
+        &mut self,
+        op: CmpOp,
+        lhs: DyadPtr,
+        rhs: DyadPtr,
+    ) -> Result<Value, CompileError> {
+        use crate::identities::rational::{compiled_compare, compiled_read};
+        let l = self.lower(lhs)?;
+        let read = self.scratch_slot(16);
+        self.call_seed(compiled_read as *const () as usize, &[l, read])?;
+        let r = self.lower(rhs)?;
+        let op = self.const_i64(op as i64);
+        let holds = self.call_seed(compiled_compare as *const () as usize, &[op, read, r])?;
+        Ok(self.builder.ins().ireduce(types::I32, holds))
     }
 
     /// Where the bytes of the name laid out in a frame that the `dyad` view `side` holds lie, as

@@ -422,14 +422,16 @@ impl Core {
             and_,
             or_,
         } = binary::register_all(&mut cx);
+        let mut numbers = [rational; 11];
+        numbers[..numtypes.len()].copy_from_slice(&numtypes);
         let instructions = instruction::register(
             &mut cx,
             type_,
             array_,
-            &numtypes,
-            rational,
+            numbers,
+            bool_,
             &op_leaves,
-            [plus, minus, times, div_, rem_],
+            [plus, minus, times, div_, rem_, lt, gt, le, ge, eq, ne],
         );
         let (not_, not_leaf) = not::register(&mut cx, &callables);
         op_leaves.not_ = not_leaf;
