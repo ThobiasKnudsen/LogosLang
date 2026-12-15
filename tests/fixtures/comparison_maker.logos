@@ -1,0 +1,67 @@
+# The maker of the comparisons in comparison.logos, beside it, made as identities/arithmetic.logos
+# makes its operations: the operand type's instruction runs, and every mint gives a `bool`. It is a
+# file of its own since its bodies read `==`, which a scope that declares `==` cannot.
+
+import file «./type_mint.logos»,
+import file «./collections.logos»,
+
+error.compared := «a comparison has no result for these operands»,
+
+comparison := pub type (
+    # `t`'s own instruction of the kind `which` names over `rational_number`.
+    instruction := static fn (t := type, which := type) -> type (
+        if which == rational_number.lt (t.lt)
+        else if which == rational_number.le (t.le)
+        else if which == rational_number.gt (t.gt)
+        else if which == rational_number.ge (t.ge)
+        else if which == rational_number.eq (t.eq)
+        else (t.ne)
+    ),
+
+    operation := pub static fn (spelling := string, step_named := type, rank := f64) -> type (
+        type (
+            spelled := static spelling,
+            step_of := static type step_named,
+
+            mint := pub static fn (t := type) -> type (
+                place := type_mint.step(type_mint.step(type_mint.step(0, comparison), step_of), t),
+                made := mut type type_mint.kept(place),
+                if made != ? return made,
+                if not (t is number) abort «`{spelled}` takes numbers, and this type is none»,
+                chosen := type comparison.instruction(t, step_of),
+                made = type (
+                    lhs := pub t,
+                    rhs := pub t,
+                    output_type := pub static type bool,
+                    step := static type chosen,
+                    run := static pub fn () -> output_type ( step(lhs, rhs) )
+                ),
+                type_mint.keep(place, made),
+                made
+            ),
+
+            parse_rank := static pub rank,
+            associativity := static pub left,
+            parse := static pub fn (tape := parsing_tape) -> void! (
+                if (tape[-1]:type == scope) ( if (tape[-1].dyads.size == 1) ( tape[-1] = tape[-1].dyads[0] ) ),
+                if (tape[1]:type == scope) ( if (tape[1].dyads.size == 1) ( tape[1] = tape[1].dyads[0] ) ),
+                l := type tape[-1]:gives,
+                r := type tape[1]:gives,
+                if (l != void or r != void) and l != unknown_name and r != unknown_name (
+                    if l == void or r == void error.compared «`{spelled}` needs a value on each side»,
+                    if not (l is number) or not (r is number) error.compared «`{spelled}` takes numbers, and this type is none»,
+                    plain_l := tape[-1]:type == rational_number,
+                    plain_r := tape[1]:type == rational_number,
+                    if not plain_l and not plain_r and l != r and (l == rational_number or r == rational_number) error.compared «`{spelled}` takes two values of one type»,
+                    t := type if plain_l (r) else if plain_r (l) else if l ⊆ r (r) else (l),
+                    tape[0].type = mint(t),
+                    tape[0].lhs = tape[-1],
+                    tape[0].rhs = tape[1],
+                    tape.is_constructed[0] = true,
+                    tape.remove(1),
+                    tape.remove(-1)
+                )
+            )
+        )
+    )
+)
