@@ -1523,7 +1523,7 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
 /// plain field written after it lies at the next byte its alignment allows after its end, and the
 /// size reaches the end of the field that ends last (›Inside a type body, a field's byte is its
 /// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). The overlay row pins the layout the
-/// seed gives now, until it is ruled whether a field may lie over another.
+/// seed gives now: stand-in for #700.
 #[test]
 fn type_logos_reads_the_byte_a_field_gives_itself() {
     let sizes = [
