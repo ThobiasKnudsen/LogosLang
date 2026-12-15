@@ -43,6 +43,27 @@ pub(super) struct OpenFn {
     pub(super) unknown: DyadPtr,
 }
 
+/// A function's `( params ) -> ret` as read.
+struct FnHead<'a> {
+    /// The `{ … }` the function is written in.
+    kept: Option<OpenType>,
+    /// Whether the function takes the value it is reached through as its first parameter.
+    member: bool,
+    /// The slot whose line the function stands on.
+    slot: Option<SlotKind>,
+    /// The record of every parameter, the value first where the function takes one.
+    input: DyadPtr,
+    /// The record of the parameters as written ([`Parser::parse_record_taking`]).
+    written: DyadPtr,
+    /// The bindings of `input`'s fields, in order.
+    params: Vec<DyadPtr>,
+    output: DyadPtr,
+    /// Whether `ret` is a `run` line's `output_type`.
+    output_type: bool,
+    /// The source after `->`, as an error names the type.
+    result: &'a str,
+}
+
 impl OpenFn {
     /// The frame of `f`, open where a held body was written, as that body is parsed at its run:
     /// a read of `f`'s names is no capture, and nothing is claimed in it.
@@ -1083,46 +1104,8 @@ impl<'a> Parser<'a> {
         fn_type: DyadPtr,
         binding: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
-        // A `static` function reached through a value takes that value
-        // (DESIGN ›The constructor is a field‹): the `fn` takes it first. So does a `fn` written
-        // in a `{ … }`, whose sibling names are the value's.
-        let kept = self.kept_entry(binding);
-        let written_in = match &kept {
-            Some(entry) => Some(entry.scope),
-            None if binding.is_null() || self.cx.member_fn_depth != Some(self.cx.frames.len()) => {
-                None
-            }
-            None => self.cx.definitions.last().filter(|d| d.this_param.is_null()).map(|d| d.scope),
-        };
-        let member = written_in.is_some();
-        let slot = if member { self.slot_read(binding) } else { None };
-        let (input, written, params) = self.parse_record_taking(written_in)?;
-        self.expect_arrow()?;
-        self.skip_whitespace();
-        let start = self.cx.pos;
-        let output_type = slot == Some(SlotKind::Run) && self.arrow_is_output_type();
-        let output = if output_type {
-            // stand-in for #853: the run member is typed by no member yet.
-            self.types.dyad_
-        } else {
-            let was = std::mem::replace(&mut self.cx.result_type, true);
-            let items = self.drive_until_open(RightSide::ReturnType);
-            self.cx.result_type = was;
-            let out =
-                self.one_of(items.map_err(ParseError::refused_now)?).map_err(|e| match e {
-                    ParseError::Empty => ParseError::ExpectedReturnType,
-                    e => e,
-                })?;
-            // The function is built here, so its result type is needed now, and nothing of it
-            // waits for the run (›`fn` is not a primitive: a function is a type in this same
-            // shape‹ [[R199]]).
-            self.operand_dyad(out)
-                .and_then(|d| self.type_known_now(d))
-                .map_err(|e| self.fail_at(start, e.refused_now()))?
-        };
-        let source = self.cx.source;
-        // The source after `->`, as an error names the type.
-        let result = source[start..self.cx.pos].trim_end();
+        let FnHead { kept, member, slot, input, written, params, output, output_type, result } =
+            self.parse_fn_head(binding)?;
         // With no body, `fn (…) -> T` is the signature type, as `i32` is a type: a parameter's or
         // an empty place's (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
         // body the value‹ [[R199]]).
@@ -1188,6 +1171,92 @@ impl<'a> Parser<'a> {
             unsafe { self.note_takes_value(f, receiver) };
         }
         f
+    }
+
+    /// The `( params ) -> ret` of a function declared as `binding`, null where it is declared as
+    /// nothing, up to its body.
+    fn parse_fn_head(&mut self, binding: DyadPtr) -> Result<FnHead<'a>, ParseError> {
+        // A `static` function reached through a value takes that value
+        // (DESIGN ›The constructor is a field‹): the `fn` takes it first. So does a `fn` written
+        // in a `{ … }`, whose sibling names are the value's.
+        let kept = self.kept_entry(binding);
+        let written_in = match &kept {
+            Some(entry) => Some(entry.scope),
+            None if binding.is_null() || self.cx.member_fn_depth != Some(self.cx.frames.len()) => {
+                None
+            }
+            None => self.cx.definitions.last().filter(|d| d.this_param.is_null()).map(|d| d.scope),
+        };
+        let member = written_in.is_some();
+        let slot = if member { self.slot_read(binding) } else { None };
+        let (input, written, params) = self.parse_record_taking(written_in)?;
+        self.expect_arrow()?;
+        self.skip_whitespace();
+        let start = self.cx.pos;
+        let output_type = slot == Some(SlotKind::Run) && self.arrow_is_output_type();
+        let output = if output_type {
+            // stand-in for #853: the run member is typed by no member yet.
+            self.types.dyad_
+        } else {
+            let was = std::mem::replace(&mut self.cx.result_type, true);
+            let items = self.drive_until_open(RightSide::ReturnType);
+            self.cx.result_type = was;
+            let out =
+                self.one_of(items.map_err(ParseError::refused_now)?).map_err(|e| match e {
+                    ParseError::Empty => ParseError::ExpectedReturnType,
+                    e => e,
+                })?;
+            // The function is built here, so its result type is needed now, and nothing of it
+            // waits for the run (›`fn` is not a primitive: a function is a type in this same
+            // shape‹ [[R199]]).
+            self.operand_dyad(out)
+                .and_then(|d| self.type_known_now(d))
+                .map_err(|e| self.fail_at(start, e.refused_now()))?
+        };
+        let source = self.cx.source;
+        let result = source[start..self.cx.pos].trim_end();
+        Ok(FnHead { kept, member, slot, input, written, params, output, output_type, result })
+    }
+
+    /// `fn ( params ) -> ret` after `extern «name»`: the function whose body is `exported`, its
+    /// machine code where a compiled function's stands. `binding` is the declaration's, or null.
+    pub(super) fn parse_extern_fn(
+        &mut self,
+        exported: &crate::identities::extern_mod::Exported,
+        binding: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        let types = self.types;
+        if !self.consume_token(types.fn_type) {
+            return Err(ParseError::ExternTakesSignature);
+        }
+        // A slot's line is checked where the type closes, which takes no `extern` function there.
+        let FnHead { input, written, output, .. } = self.parse_fn_head(binding)?;
+        if self.at_open() {
+            return Err(ParseError::ExternBody);
+        }
+        let mut words = [std::ptr::null_mut(); FN_SLOTS];
+        words[FN_INPUT] = input;
+        words[FN_OUTPUT] = output;
+        words[FN_BCODE] = crate::identities::extern_mod::code(self.rt.store, types, exported);
+        words[FN_EFFECT] = self.effect_leaf(exported.effect);
+        let node = self.rt.store.alloc_words(types.fn_type, &words);
+        // SAFETY: `input` and `written` were just built by `parse_fn_head`, `output` is a type
+        // node, and `node` holds `FN_SLOTS` words.
+        unsafe {
+            self.type_by_signature(node, written, output)?;
+            // The Rust function reads no value (`exported!`).
+            self.note_takes_value(node, 0);
+        }
+        Ok(node)
+    }
+
+    /// The [`FN_EFFECT`] slot of a function whose bits are `effect`.
+    fn effect_leaf(&mut self, effect: u64) -> DyadPtr {
+        if effect == 0 {
+            return std::ptr::null_mut();
+        }
+        let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
+        self.rt.store.alloc_blob(u64_ty, &effect.to_ne_bytes())
     }
 
     /// The function `f` takes the value it works on, its body using it as `bits` say, where its
@@ -1436,12 +1505,7 @@ impl<'a> Parser<'a> {
         } else {
             crate::identities::array::build(self.rt.store, self.types.array_, &outer)
         };
-        let effect = if effect != 0 {
-            let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
-            self.rt.store.alloc_blob(u64_ty, &effect.to_ne_bytes())
-        } else {
-            std::ptr::null_mut()
-        };
+        let effect = self.effect_leaf(effect);
         let statics = if statics.is_empty() {
             std::ptr::null_mut()
         } else {

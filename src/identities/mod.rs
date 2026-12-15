@@ -41,6 +41,8 @@ pub(crate) mod direction;
 pub(crate) mod drop_model;
 pub(crate) mod dyad_place;
 pub mod error;
+#[path = "extern.rs"]
+pub(crate) mod extern_mod;
 pub mod file;
 pub(crate) mod flow;
 #[path = "fn.rs"]
@@ -211,6 +213,9 @@ pub struct Core {
     /// Its node is the trace of the load; running it does nothing.
     pub import_: DyadPtr,
     pub file: DyadPtr,
+    pub extern_: DyadPtr,
+    /// The scope every file the start reads stands in, whose names no program sees.
+    pub start_scope: DyadPtr,
     /// The cell type.
     pub dyad_: DyadPtr,
     pub binding_: DyadPtr,
@@ -465,6 +470,7 @@ impl Core {
         let (import_, import_leaf) = import::register(&mut cx, &callables);
         op_leaves.import_ = import_leaf;
         let file = file::register(&mut cx);
+        let (extern_, start_scope) = extern_mod::register(&mut cx, scope_);
         let dyad_ = dyad::register(&mut cx);
         let (raw_read_, finder_) = colon::register(&mut cx);
         let unknown = hole::register(&mut cx);
@@ -676,6 +682,8 @@ impl Core {
             marks_at_run,
             import_,
             file,
+            extern_,
+            start_scope,
             dyad_,
             binding_,
             raw_read_,
