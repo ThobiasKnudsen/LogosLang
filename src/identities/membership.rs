@@ -16,8 +16,6 @@ use crate::Core;
 /// `pointer`'s member that tells a pointer type, given machine code here.
 const MADE_BY_AT: &str = "made_by_at";
 
-const FILE: &carried::File = &carried::COLLECTIONS;
-
 /// `is` at the rank of `==`, below the words right of it whose parse takes it: an attribute word,
 /// a collection.
 pub(super) fn register(cx: &mut Cx) -> DyadPtr {
@@ -31,20 +29,24 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
 /// Gives `pointer`'s `made_by_at`, in `section`, identities/collections.logos's, its machine-code
 /// body.
 ///
-/// # Panics
-/// Where the file the seed was built with lacks it: a defect of the seed.
-pub(super) fn read(store: &mut Store, trie: &mut RegexTrie, core: &Core, section: DyadPtr) {
-    let pointer = carried::name_in(trie, section, FILE, "pointer").identity;
-    // SAFETY: the file declared `pointer` as a type with a body, and `made_by_at` a function in it.
+/// # Errors
+/// Where the file lacks it, what it lacks.
+pub(super) fn read(
+    store: &mut Store,
+    trie: &mut RegexTrie,
+    core: &Core,
+    section: DyadPtr,
+) -> Result<(), String> {
+    let (_, pointer) = carried::type_in(trie, section, "pointer")?;
+    let f = carried::function_in(trie, pointer, MADE_BY_AT)?;
+    // SAFETY: `f` is a function dyad, whose value holds its slots.
     unsafe {
-        let made_by_at = carried::name_in(trie, meta::body_of(pointer), FILE, MADE_BY_AT);
-        let f = made_by_at.identity;
-        assert!(meta::is_function(f), "{}: `{MADE_BY_AT}` is no function", FILE.path);
         let slots = dyad::value(f) as *mut DyadPtr;
         let entry = pointer_made_by_at as *const () as usize;
         *slots.add(FN_BCODE) = callable::mint(store, core.callable_, entry, core.conv_container);
         *slots.add(FN_BODY) = std::ptr::null_mut();
     }
+    Ok(())
 }
 
 /// `pointer.made_by_at(t)`: whether `t`, under its gates, is a pointer type. Native, since Logos

@@ -265,7 +265,7 @@ mod tests {
     fn a_built_array_grows_when_it_is_full_and_keeps_its_elements_in_order() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let e = elements(&core);
         let node = build(&mut store, core.array_, &e[..3]);
         // SAFETY: `node` is an array node `build` made, its elements nodes of the store.
@@ -287,7 +287,7 @@ mod tests {
     fn an_empty_array_grows_to_the_first_room_then_doubles() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let e = elements(&core);
         let node = build(&mut store, core.array_, &[]);
         // SAFETY: as above.
@@ -309,7 +309,7 @@ mod tests {
     fn a_truncated_array_keeps_its_room() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let e = elements(&core);
         let node = build(&mut store, core.array_, &e[..4]);
         // SAFETY: as above.
@@ -329,7 +329,7 @@ mod tests {
     fn a_full_run_of_one_grows_to_two() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let e = elements(&core);
         let node = build(&mut store, core.array_, &e[..1]);
         // SAFETY: as above.
@@ -344,7 +344,7 @@ mod tests {
     fn the_readers_read_a_static_array_s_two_words() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         let e = elements(&core);
         let mut words = [0u8; STATIC_EXTENT.size_bytes as usize];
         // SAFETY: `words` is a static array's two words, its run `e`, which outlives the read.
@@ -360,7 +360,7 @@ mod tests {
     fn a_node_of_no_growing_array_is_refused() {
         let mut store = Store::new();
         let mut trie = RegexTrie::new();
-        let core = Core::build(&mut store, &mut trie);
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
         // SAFETY: both are nodes of the store, and `push` turns the first away before it writes.
         unsafe { push(&mut store, core.scope, core.void_) };
     }
