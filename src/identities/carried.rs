@@ -132,6 +132,24 @@ pub(super) fn read_after_start(
     Start::new(core, list).read_unread(store, trie, core)
 }
 
+/// Reads `file` as the start reads a file it carries, listed before every one of them, on a core
+/// that has read none yet; the report of the first error.
+///
+/// # Panics
+/// Where the core has read a file already.
+#[cfg(test)]
+pub(super) fn read_first(
+    store: &mut Store,
+    trie: &mut RegexTrie,
+    core: &Core,
+    file: &File,
+) -> Result<(), String> {
+    assert!(core.carried.iter().all(|s| s.get().is_null()), "the start has read no file yet");
+    let mut list = vec![(file, AFTER_START)];
+    list.extend(FILES.iter().copied().zip(0..));
+    Start::new(core, list).read_unread(store, trie, core)
+}
+
 /// Reads `source` after the start as [`read_after_start`] reads a file, one standing beside the
 /// files the seed carries, so an `import` there reaches them.
 ///

@@ -147,20 +147,19 @@ pub(crate) enum KeyPart {
     Word(u64),
 }
 
-/// The place the key `former`, then `key`, reaches in `type_mint`, and the mint kept there.
+/// The place the key `former`, then `key`, reaches in `type_mint`, and the mint kept there;
+/// [`RunError::TypeMintUnread`] before the start has read `type_mint`'s file, as a carried file
+/// that mints without importing it would.
 ///
 /// # Safety
 /// `former` and each node of `key` must be dyads from the store.
-///
-/// # Panics
-/// Before the seed has read `type_mint`'s file: nothing mints through it until then.
 pub(crate) unsafe fn find(
     store: &mut Store,
     types: &Core,
     former: DyadPtr,
     key: &[KeyPart],
 ) -> Result<(u64, Option<DyadPtr>), RunError> {
-    let mut keeper = Keeper::over(store, types);
+    let mut keeper = Keeper::over(store, types)?;
     let place = keeper.place(former, key)?;
     Ok((place, keeper.kept(place)?))
 }
@@ -169,16 +168,13 @@ pub(crate) unsafe fn find(
 ///
 /// # Safety
 /// `at` must be a place `type_mint` gave, and each node of `key` a dyad from the store.
-///
-/// # Panics
-/// As [`find`].
 pub(crate) unsafe fn walk(
     store: &mut Store,
     types: &Core,
     at: u64,
     key: &[KeyPart],
 ) -> Result<u64, RunError> {
-    Keeper::over(store, types).walk(at, key)
+    Keeper::over(store, types)?.walk(at, key)
 }
 
 /// Has `type_mint` keep `made` at `place`.
@@ -191,7 +187,7 @@ pub(crate) unsafe fn keep(
     place: u64,
     made: DyadPtr,
 ) -> Result<(), RunError> {
-    Keeper::over(store, types).keep(place, made)
+    Keeper::over(store, types)?.keep(place, made)
 }
 
 /// The mint under `former` and the nodes of `key`: the one kept, or the one `make` builds the
@@ -263,11 +259,11 @@ pub(crate) unsafe fn early(
 /// Hands `type_mint`, once it stands, the mints the seed made before.
 ///
 /// # Panics
-/// Where `type_mint`'s own functions fail, before any program runs: a defect of the file the seed
-/// was built with, as [`read`] says.
+/// Where `type_mint` does not stand yet, or its own functions fail, before any program runs: a
+/// defect of the file the seed was built with, as [`read`] says.
 pub(super) fn keep_early(store: &mut Store, types: &Core) {
     let early = store.take_early_mints();
-    let mut keeper = Keeper::over(store, types);
+    let mut keeper = Keeper::over(store, types).expect("`type_mint` stands once its file is read");
     for (former, key, mint) in early {
         let former = if former.is_null() { types.at_ } else { former };
         // SAFETY: `former`, the key's nodes and `mint` are what `early` noted.
@@ -291,9 +287,11 @@ impl Drop for Keeper<'_> {
 }
 
 impl<'a> Keeper<'a> {
-    fn over(store: &'a mut Store, types: &'a Core) -> Self {
-        assert!(types.type_mint.get().is_read(), "a type is minted before `type_mint` stands");
-        Keeper { rt: Runtime::for_a_call(types, store) }
+    fn over(store: &'a mut Store, types: &'a Core) -> Result<Self, RunError> {
+        if !types.type_mint.get().is_read() {
+            return Err(RunError::TypeMintUnread(FILE.path));
+        }
+        Ok(Keeper { rt: Runtime::for_a_call(types, store) })
     }
 
     /// `f`, a function of `type_mint`, called through the type as `type_mint.f(…)` is: the value
