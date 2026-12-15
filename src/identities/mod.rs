@@ -40,6 +40,7 @@ pub(crate) mod declare;
 pub(crate) mod direction;
 pub(crate) mod drop_model;
 pub(crate) mod dyad_place;
+mod entries;
 pub mod error;
 #[path = "extern.rs"]
 pub(crate) mod extern_mod;

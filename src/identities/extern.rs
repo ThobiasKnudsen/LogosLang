@@ -5,7 +5,7 @@
 //! seed exports as `name`, called as a compiled function is. Only the files the start reads see
 //! the word. ›Foreign code is a declaration, and the C ABI is the common language‹ [[R186]]
 
-use super::{callable, fn_mod, membership, meta, scope, Cx};
+use super::{callable, entries, fn_mod, membership, meta, scope, Cx};
 use crate::dyad::DyadPtr;
 use crate::parse::{Assoc, EFFECT_RUNS, EFFECT_UNSEEN};
 use crate::run::{interpret_step, Context, MachineFn};
@@ -55,6 +55,8 @@ const EXPORTED: &[Exported] = &[
     exported!("logos_fn_head", fn_mod::head, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_fn_signature", fn_mod::signature_over, 0),
     exported!("logos_fn_body", fn_mod::body, EFFECT_RUNS | EFFECT_UNSEEN),
+    exported!("logos_key_hash", entries::key_hash, 0),
+    exported!("logos_key_slot", entries::key_slot, 0),
     #[cfg(test)]
     exported!("logos_test_digits", tested::digits, 0),
     #[cfg(test)]
