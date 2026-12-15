@@ -1209,6 +1209,13 @@ pub fn run_message(e: &RunError) -> String {
              the `dyad` it held a node of another type"
                 .into()
         }
+        RunError::TypeMintUnread(path) => {
+            let name = path.rsplit_once('/').map_or(*path, |(_, name)| name);
+            format!(
+                "this mints a type before {path} is read, and `type_mint` keeps every mint: \
+                 import it at the top of this file, `import file «./{name}»,`"
+            )
+        }
         RunError::Parse(e) => parse_message(e),
         RunError::Return(_) => "`return` found no function to leave".into(),
         RunError::TooDeep => {
