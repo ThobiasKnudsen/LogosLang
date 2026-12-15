@@ -1180,13 +1180,16 @@ impl<'a> Parser<'a> {
         // (DESIGN ›The constructor is a field‹): the `fn` takes it first. So does a `fn` written
         // in a `{ … }`, whose sibling names are the value's.
         let kept = self.kept_entry(binding);
-        let member = kept.is_some()
-            || !binding.is_null()
-                && self.cx.member_fn_depth == Some(self.cx.frames.len())
-                && self.cx.definitions.last().is_some_and(|d| d.this_param.is_null());
+        let written_in = match &kept {
+            Some(entry) => Some(entry.scope),
+            None if binding.is_null() || self.cx.member_fn_depth != Some(self.cx.frames.len()) => {
+                None
+            }
+            None => self.cx.definitions.last().filter(|d| d.this_param.is_null()).map(|d| d.scope),
+        };
+        let member = written_in.is_some();
         let slot = if member { self.slot_read(binding) } else { None };
-        let (input, written, params) =
-            self.parse_record_taking(member.then_some(self.types.dyad_))?;
+        let (input, written, params) = self.parse_record_taking(written_in)?;
         self.expect_arrow()?;
         self.skip_whitespace();
         let start = self.cx.pos;
