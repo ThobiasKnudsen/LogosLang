@@ -8,8 +8,10 @@
 //! by operand, and stays the graph it was built as where none of them changes.
 
 use super::callable::{self, Callables};
+use super::dyad_place::Holder;
 use super::read::{output_type, place_layout, Read};
 use super::{meta, Cx};
+use crate::binding::Frame;
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::reflect::{describe, Shape};
@@ -57,14 +59,28 @@ pub(crate) unsafe fn build(
     Ok(store.alloc_words(types.place.place, &[value, types.place.place_leaf, output]))
 }
 
+/// Whether a write of `target` places its right side ([`build`]): a cell of the tape, a field the
+/// parse fills, or a field of a type the parse learns as it runs.
+///
+/// # Safety
+/// `target` must be a reduced dyad from the store.
+pub(crate) unsafe fn is_placed_into(types: &Core, target: DyadPtr) -> bool {
+    let target = types.through(target);
+    super::tape::is_cell_read(types, target)
+        || super::this::is_named(types, target)
+        || super::this::is_field_read(types, target) && super::this::is_fill(types, target)
+}
+
 /// What a parse's placed right side makes of a node of one type, held by the type's record
 /// (›A tape read checked against a number type reads as that number‹ [[R229]]).
 pub(crate) type PlaceFn = unsafe fn(&mut Runtime, DyadPtr, At) -> Result<Placed, RunError>;
 
-/// Where a node stands in the right side: the whole of it, or an operand of a node over it.
+/// Where a node stands in the right side: the whole of it, an argument of a call in it, with who
+/// ends what the parameter takes, or an operand of any other node over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum At {
     Whole,
+    Argument(Holder),
     Inside,
 }
 
@@ -135,26 +151,24 @@ pub(crate) unsafe fn operands(
 ) -> Result<Operands, RunError> {
     let types: *const Core = rt.types();
     let types = &*types;
-    let (layout, words) = match describe(types, node) {
-        Shape::Call { args, .. } => (Layout::Call, args),
-        Shape::Tuple { slots } => (Layout::Tuple, slots.iter().map(|s| s.node).collect()),
-        Shape::List { head, tail } => {
-            (Layout::List, head.iter().map(|s| s.node).chain(tail).collect())
-        }
-        _ => return Ok(Operands::Same),
+    let Some((layout, words)) = words_of(types, node) else {
+        return Ok(Operands::Same);
     };
+    let callee = (layout == Layout::Call).then(|| dyad::ty(node));
     let mut placed: Option<Vec<DyadPtr>> = None;
     for (i, &word) in words.iter().enumerate() {
-        let new = match place(rt, word, At::Inside)? {
-            Placed::Kept => continue,
-            Placed::Frame => return Ok(Operands::Ran(run_now(rt, node, at)?)),
+        let stands = match callee {
+            Some(callee) => At::Argument(super::param_holder(types, callee, i)),
+            None => At::Inside,
+        };
+        let new = match (place(rt, word, stands)?, callee) {
+            (Placed::Kept, _) => continue,
+            (Placed::Frame, _) => return Ok(Operands::Ran(run_now(rt, node, at)?)),
             // A bracket handed to a call has its lines run where the call runs.
-            Placed::New(new)
-                if layout == Layout::Call && super::tape::bracket_kind(types, new).is_some() =>
-            {
+            (Placed::New(new), Some(_)) if super::tape::bracket_kind(types, new).is_some() => {
                 super::tape::build_bracket_arg(rt.store(), types, new)?
             }
-            Placed::New(new) => new,
+            (Placed::New(new), _) => new,
         };
         placed.get_or_insert_with(|| words.clone())[i] = new;
     }
@@ -162,6 +176,31 @@ pub(crate) unsafe fn operands(
         Some(words) => Operands::New(Words { layout, words }),
         None => Operands::Same,
     })
+}
+
+/// Whether running `node` reads a place of the running call, which is gone when a placed node
+/// runs. What a block's own lines read is asked where the block runs, as [`whole`] keeps it.
+///
+/// # Safety
+/// `node` must be null or a reduced dyad from the store.
+pub(crate) unsafe fn reads_running(rt: &Runtime, node: DyadPtr) -> bool {
+    use super::{gate::value_under, scope::value_of};
+    let types = rt.types();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut left = vec![node];
+    while let Some(node) = left.pop() {
+        let node = value_under(value_of(types, value_under(node)));
+        if node.is_null() || !seen.insert(node) {
+            continue;
+        }
+        if in_running_call(rt, node) {
+            return true;
+        }
+        if let Some((_, words)) = words_of(types, node) {
+            left.extend(words);
+        }
+    }
+    false
 }
 
 /// The node [`operands`] leaves: itself, what stands for it where it ran, or a new node of its
@@ -202,15 +241,23 @@ pub(crate) unsafe fn whole(_rt: &mut Runtime, _node: DyadPtr, _at: At) -> Result
     Ok(Placed::Kept)
 }
 
-/// A name runs where its bytes lie in the running call's frame, and is kept where they outlive it.
+/// A name runs where its bytes lie in the running call's frame, and is kept where they outlive it,
+/// as another function's do, whose name a line a path reached reads (›Reading a path runs
+/// nothing‹ [[R273]]).
 ///
 /// # Safety
 /// As [`place`].
 pub(crate) unsafe fn by_frame(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
-    match rt.types().frame_of(node) {
-        Some((crate::binding::Frame::Call(_), _)) => run_now(rt, node, at),
-        _ => Ok(Placed::Kept),
+    if in_running_call(rt, node) {
+        return run_now(rt, node, at);
     }
+    Ok(Placed::Kept)
+}
+
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn in_running_call(rt: &Runtime, node: DyadPtr) -> bool {
+    matches!(rt.types().frame_of(node), Some((Frame::Call(_), _))) && rt.place_addr(node).is_some()
 }
 
 /// # Safety
@@ -261,6 +308,21 @@ enum Layout {
     Tuple,
     /// An operand record's roles, then a null-terminated tail.
     List,
+}
+
+/// `node`'s operand words and how it keeps them; `None` for a node that has none.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn words_of(types: &Core, node: DyadPtr) -> Option<(Layout, Vec<DyadPtr>)> {
+    Some(match describe(types, node) {
+        Shape::Call { args, .. } => (Layout::Call, args),
+        Shape::Tuple { slots } => (Layout::Tuple, slots.iter().map(|s| s.node).collect()),
+        Shape::List { head, tail } => {
+            (Layout::List, head.iter().map(|s| s.node).chain(tail).collect())
+        }
+        _ => return None,
+    })
 }
 
 /// A node of `node`'s type keeping `words` the way `node` keeps its own; stand-in for #101.

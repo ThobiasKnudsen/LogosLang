@@ -1024,8 +1024,8 @@ unsafe fn place_field(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed,
     }
     let held = held(rt, read)?;
     Ok(Placed::New(match (at, load_type(types, read)) {
-        (At::Inside, Some(ty)) => super::place::land(rt, held, ty)?,
-        _ => held,
+        (At::Whole, _) | (_, None) => held,
+        (_, Some(ty)) => super::place::land(rt, held, ty)?,
     }))
 }
 

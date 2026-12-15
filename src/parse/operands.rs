@@ -1134,11 +1134,8 @@ impl<'a> Parser<'a> {
         if self.cx.each_pass {
             return Err(self.fail_at(at, ParseError::DyadReadEachPass));
         }
-        self.run_first(tape, at)?;
-        let plan = self.line_made();
-        let depth = self.cx.open.len() - 1;
         // SAFETY: as above.
-        let node = unsafe { self.run_early(depth, at, operand, &plan)? };
+        let node = unsafe { self.run_here(tape, at, operand)? };
         if let Some(handle) = tape.handle_at(k) {
             tape.stand_as_ran(self.types, handle, node);
             self.ran_through(tape, handle);
@@ -1180,11 +1177,8 @@ impl<'a> Parser<'a> {
         if self.takes_the_place(prev, next) {
             return Ok(None);
         }
-        self.run_first(tape, cell.start)?;
-        let plan = self.line_made();
-        let depth = self.cx.open.len() - 1;
         // SAFETY: `node` is a reduced dyad this parser built into its store.
-        let value = unsafe { self.run_early(depth, cell.start, node, &plan)? };
+        let value = unsafe { self.run_here(tape, cell.start, node)? };
         let handle = tape.handle_at(0).expect("the built cell stands at the center");
         tape.stand_as_ran(self.types, handle, value);
         self.ran_through(tape, handle);
@@ -1228,6 +1222,22 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `node`, written at `at` on the line being parsed, runs there, after what stands before it
+    /// ([`Self::run_first`]), giving what stands for it ([`Self::run_early`]).
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad this parser built into its store.
+    pub(super) unsafe fn run_here(
+        &mut self,
+        tape: &mut ParsingTape,
+        at: usize,
+        node: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        self.run_first(tape, at)?;
+        let plan = self.line_made();
+        self.run_early(self.cx.open.len() - 1, at, node, &plan)
+    }
+
     /// A `type ?` box, `id`, read at `at`: what stands before it runs first, as for every box
     /// read. Where a part of its line before it cannot run first, nothing runs, and until that
     /// line closes the box stands for itself, as in a body: read as a value it reads its place
@@ -1253,13 +1263,14 @@ impl<'a> Parser<'a> {
     }
 
     /// What stands before `at` runs first ([`Self::run_before`]); where the line does not run in
-    /// the pass, a `while` condition's or a body's, only the lines before it do.
+    /// the pass, a `while` condition's or a body's, or places what stands there, only the lines
+    /// before it do.
     pub(super) fn ran_first(
         &mut self,
         tape: &mut ParsingTape,
         at: usize,
     ) -> Result<Before, ParseError> {
-        if self.cx.each_pass || !self.in_pass_order() {
+        if !self.runs_line_first() {
             self.drain()?;
             return Ok(Before::Ran);
         }

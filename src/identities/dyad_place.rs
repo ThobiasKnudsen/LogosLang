@@ -13,8 +13,9 @@ use cranelift_codegen::ir::Value;
 use super::assign::{handed_type, load, lower_load, lower_take, put, take};
 use super::callable::{self, Callables};
 use super::drop_model::{
-    end_of_type, heap_alloc, heap_free, teardown_of, teardown_of_type, Teardown,
+    build_hold, end_of_type, heap_alloc, heap_free, teardown_of, teardown_of_type, Teardown,
 };
+use super::place::{At, Placed};
 use super::read::{carry_of, place_layout, Carry, Read};
 use super::{meta, Cx};
 use crate::compile::{CompileError, Lowerer};
@@ -109,6 +110,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         &["node"],
     );
     let reached = cx.store.alloc_head(cx.type_, record);
+    cx.placings.insert(reached, place_reached);
+    cx.placings.insert(copy, place_copy);
     DyadPlaceIds {
         new_node,
         new_node_leaf,
@@ -152,6 +155,37 @@ pub(crate) unsafe fn path_reached(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
 /// As [`path_reached`].
 pub(crate) unsafe fn reached_read(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
     reached_slot(types, p, 1)
+}
+
+/// Placed, a node a path reached is that node, as a `dyad` name bound to it holds it
+/// ([`node_stood_for`]), and none of its operands runs (›Reading a path runs nothing‹ [[R273]]).
+/// What it reads of the running call is gone when the placed node runs, so a node that does is
+/// placed as the same line written in the right side is (›A tape read checked against a number
+/// type reads as that number‹ [[R229]]).
+///
+/// # Safety
+/// `reached` must be a node from [`build_reached`].
+unsafe fn place_reached(rt: &mut Runtime, reached: DyadPtr, at: At) -> Result<Placed, RunError> {
+    let types = rt.types();
+    let node = match at {
+        At::Whole => node_stood_for(types, reached),
+        At::Argument(_) | At::Inside => {
+            reached_read(types, reached).map(|read| super::gate::value_under(read))
+        }
+    };
+    place_node(rt, node.expect("a path reached a node"), at)
+}
+
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn place_node(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+    if super::place::reads_running(rt, node) {
+        match super::place::place(rt, node, at)? {
+            Placed::Kept => {}
+            placed => return Ok(placed),
+        }
+    }
+    Ok(Placed::New(node))
 }
 
 /// Whether `value`, read through, gives what reading `node`, a node a path reached, gives
@@ -485,6 +519,35 @@ unsafe fn is_data(types: &Core, t: DyadPtr) -> bool {
 pub(crate) fn build_copy(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
     let ids = types.dyad_place;
     store.alloc_words(ids.copy, &[node, ids.copy_leaf, types.dyad_])
+}
+
+/// Placed, a copy of a reached node is the copy a name holding it would place. An argument the
+/// call ends is that node landed in its parameter instead, as one written there lands, so it runs
+/// when the call runs (›A tape read checked against a number type reads as that number‹ [[R229]])
+/// and the call ends it (›Holding is decided at the binding site, parameters included‹ [[R61]]);
+/// one that gives no value, a `:=` among them, is handed on as the node it is.
+///
+/// # Safety
+/// `node` must be a node from [`build_copy`].
+unsafe fn place_copy(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+    if at != At::Argument(Holder::Call) {
+        return super::place::run_now(rt, node, at);
+    }
+    let reached = rt.run(*(dyad::value(node) as *const DyadPtr))? as usize as DyadPtr;
+    let Placed::New(line) = place_node(rt, super::gate::value_under(reached), at)? else {
+        return Ok(Placed::Frame);
+    };
+    let types: *const Core = rt.types();
+    let types = &*types;
+    let argument = match land(rt.store(), types, line, Holder::Call) {
+        Ok(argument) => argument,
+        Err(ParseError::DyadTakesNode) => return super::place::run_now(rt, node, at),
+        Err(e) => return Err(RunError::Parse(Box::new(e))),
+    };
+    Ok(Placed::New(match teardown_of(types, argument) {
+        Teardown::Nothing => argument,
+        _ => build_hold(rt.store(), types, argument),
+    }))
 }
 
 fn run_copy(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

@@ -1514,8 +1514,8 @@ pub(crate) unsafe fn slot_cell_of(
 unsafe fn place_line(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
     let line = named_line(rt, read).expect("a read placed as a line names one")?;
     Ok(Placed::New(match (at, checked_type(rt.types(), read)) {
-        (At::Inside, Some(ty)) => super::place::land(rt, line, ty)?,
-        _ => line,
+        (At::Whole, _) | (_, None) => line,
+        (_, Some(ty)) => super::place::land(rt, line, ty)?,
     }))
 }
 
