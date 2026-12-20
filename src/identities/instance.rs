@@ -243,6 +243,9 @@ pub(crate) unsafe fn build_ctor(
     if super::union::is_union(types, record_logos) {
         return Err(ParseError::UnionApplied);
     }
+    if !meta::built(record_logos) {
+        return Err(meta::why_unbuilt(record_logos));
+    }
     let places = places(types, record_logos).ok_or(ParseError::UnsupportedOperands)?;
     if args.len() != places.len() {
         return Err(ParseError::CtorArity);

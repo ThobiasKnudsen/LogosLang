@@ -16,7 +16,8 @@
 //!                         built; 0 for a type whose fields take none
 //!   origin          word  the type this one is a mint of, or 0
 //!   align_bytes     u64   the byte a place of the type starts at a multiple of, written with
-//!                         `size_bytes`; 1 where that is 0
+//!                         `size_bytes`; 1 where that is 0, and 0 in a type that is not built
+//!                         yet, whose `parse` is still running
 //! kind              u8    the type-tag namespace (see below)
 //! associativity     u8    0 left-to-right, 1 right-to-left
 //! parse_rank        f64
@@ -802,6 +803,36 @@ pub(crate) struct Extent {
 /// What a place holding a node's address takes: one word, aligned as one.
 pub(crate) const NODE_ADDRESS: Extent = Extent { size_bytes: 8, align: 8 };
 
+/// What the record of a type holds until the `parse` that makes it ends, which [`built`] reads.
+pub(crate) const UNBUILT: Extent = Extent { size_bytes: 0, align: 0 };
+
+/// What the record of a type holds from when nothing will build it any more, which [`given_up`]
+/// reads: not [`built`] either.
+pub(crate) const GIVEN_UP: Extent = Extent { size_bytes: 1, align: 0 };
+
+/// The words a `parse` has written into the fields of the type it builds, which the type's record
+/// takes when the parse ends.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct WrittenFields {
+    /// The address of a scope.
+    pub(crate) body: Option<u64>,
+    pub(crate) size_bytes: Option<u64>,
+    pub(crate) align_bytes: Option<u64>,
+}
+
+impl WrittenFields {
+    /// The word of the field of `type` at `at`, as [`type_field`] gives it; `None` for `origin`,
+    /// which no parse writes.
+    pub(crate) fn word(&mut self, at: usize) -> Option<&mut Option<u64>> {
+        match at {
+            BODY_OFF => Some(&mut self.body),
+            SIZE_OFF => Some(&mut self.size_bytes),
+            ALIGN_OFF => Some(&mut self.align_bytes),
+            _ => None,
+        }
+    }
+}
+
 /// `bindings` is the array of the fields' bindings, in the order of `fields`; `parse` the
 /// constructor a type body that fills none runs, `type`'s derived one.
 #[allow(clippy::too_many_arguments)]
@@ -845,6 +876,31 @@ fn record_blob(
     blob.extend_from_slice(&0usize.to_ne_bytes());
     blob.extend_from_slice(&0u64.to_ne_bytes());
     blob
+}
+
+/// Fills the record of the type `id`, laid out with nothing in it and still [`UNBUILT`], where it
+/// lies, so every node over that record is the type filled.
+///
+/// # Safety
+/// `id` must carry a record [`record_layout`] laid; the rest as its arguments, `body` no null.
+pub(crate) unsafe fn fill_record(
+    id: DyadPtr,
+    scope: DyadPtr,
+    fields: DyadPtr,
+    bindings: DyadPtr,
+    body: DyadPtr,
+) {
+    debug_assert!(!built(id), "a type is filled once, as the parse that makes it ends");
+    let record = dyad::head(id);
+    for (at, node) in [
+        (BODY_OFF, body),
+        (PAYLOAD_OFF, scope),
+        (PAYLOAD_OFF + 8, fields),
+        (FIELD_BINDINGS_OFF, bindings),
+    ] {
+        std::ptr::write_unaligned(record.add(at) as *mut DyadPtr, node);
+    }
+    *record.add(DEFINED_OFF) = 1;
 }
 
 /// [`record_layout`] of a type the former `former` mints, with the former in its header, which
@@ -961,13 +1017,21 @@ pub(crate) unsafe fn record_fields_of(id: DyadPtr) -> DyadPtr {
     std::ptr::read_unaligned(dyad::head(id).add(PAYLOAD_OFF + 8) as *const DyadPtr)
 }
 
-/// The bytes the record type `id`'s own layout gives a value, a heap block's where a place holds
-/// the value's address: its [`size_bytes_of`] wherever a place holds the value itself.
+/// The bytes the fields of the record type `id` take, a heap block's where a place holds the
+/// value's address: its [`size_bytes_of`] wherever a place holds the value itself.
 ///
 /// # Safety
 /// As `record_scope_of`.
 pub(crate) unsafe fn block_bytes_of(id: DyadPtr) -> u64 {
     std::ptr::read_unaligned(dyad::head(id).add(BLOCK_OFF) as *const u64)
+}
+
+/// Writes the record type `id`'s [`block_bytes_of`].
+///
+/// # Safety
+/// `id` must carry a `RECORD_TAG` record no value of which is laid out yet.
+pub(crate) unsafe fn keep_block_bytes(id: DyadPtr, bytes: u64) {
+    std::ptr::write_unaligned(dyad::head(id).add(BLOCK_OFF) as *mut u64, bytes);
 }
 
 /// The bytes a value of the type `id` takes, its `size_bytes` (›`.size_bytes` is a `u64`‹
@@ -1002,6 +1066,45 @@ pub(crate) unsafe fn align_bytes_of(id: DyadPtr) -> u64 {
 /// As [`keep_size_bytes`].
 pub(crate) unsafe fn keep_align_bytes(id: DyadPtr, bytes: u64) {
     std::ptr::write_unaligned(dyad::head(id).add(ALIGN_OFF) as *mut u64, bytes);
+}
+
+/// Whether the `parse` that makes the type `id` has ended: every type built has an alignment.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn built(id: DyadPtr) -> bool {
+    align_bytes_of(id) != 0
+}
+
+/// Whether the `parse` that stamped the type `id` left it without building it.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn given_up(id: DyadPtr) -> bool {
+    !built(id) && size_bytes_of(id) == GIVEN_UP.size_bytes
+}
+
+/// Why nothing of the type `id`, which is not built, is read: the `parse` that stamped it is still
+/// to build it, or left it.
+///
+/// # Safety
+/// `id` must be a type node.
+pub(crate) unsafe fn why_unbuilt(id: DyadPtr) -> crate::parse::ParseError {
+    if kind_of(id).is_some() && given_up(id) {
+        crate::parse::ParseError::TypeGivenUp
+    } else {
+        crate::parse::ParseError::TypeNotBuilt
+    }
+}
+
+/// Whether the word the field of `type` at `at` holds in the record of `id` is the type's: of one
+/// not built yet, only its `origin` is, since every other field is written by the parse that makes
+/// it.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn settled(id: DyadPtr, at: usize) -> bool {
+    at == ORIGIN_OFF || built(id)
 }
 
 /// Writes the type `id`'s `size_bytes` and `align_bytes` together, as the code that builds the
@@ -1307,14 +1410,25 @@ pub(crate) unsafe fn chooser(id: DyadPtr) -> Option<ChooseFn> {
 ///
 /// # Safety
 /// `id` must be a valid dyad from the store.
+#[inline]
 pub(crate) unsafe fn kind_of(id: DyadPtr) -> Option<u8> {
     let v = dyad::head(id);
     let t = dyad::ty(id);
-    if v.is_null() || (dyad::ty(t) != t && kind_of(t) != Some(TYPEREC_TAG)) {
+    if v.is_null() || (dyad::ty(t) != t && !values_are_types(t)) {
         None
     } else {
         Some(kind_in(v))
     }
+}
+
+/// Whether the values of `t`, no self-typed root, are types. Out of line, so that [`kind_of`] of
+/// a type the root types makes no call.
+///
+/// # Safety
+/// As [`kind_of`].
+#[inline(never)]
+unsafe fn values_are_types(t: DyadPtr) -> bool {
+    kind_of(t) == Some(TYPEREC_TAG)
 }
 
 /// Safe on any node: `kind_of` turns away a node with no record and one that is no type.

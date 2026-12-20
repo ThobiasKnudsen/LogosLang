@@ -71,6 +71,19 @@ impl Settled {
     }
 }
 
+/// Why a place of the type `t` has no layout.
+///
+/// # Safety
+/// `t` must be a type node from the store.
+unsafe fn no_place(t: DyadPtr) -> ParseError {
+    use crate::identities::meta;
+    if meta::kind_of(t).is_some() && !meta::built(t) && !meta::given_up(t) {
+        ParseError::TypeNotBuilt
+    } else {
+        ParseError::NonNumericDeclaredType
+    }
+}
+
 impl<'a> Parser<'a> {
     /// A write into a name is granted by its own binding, and into a place reached by a path by
     /// every binding along it; the constructor's fill of its fresh node is granted; a write of a
@@ -230,17 +243,52 @@ impl<'a> Parser<'a> {
             {
                 return Vec::new();
             }
-            let mut path = Vec::new();
-            let mut at = node;
-            while let Some((into, binding)) = this::field_step(self.types, at) {
-                if !binding.is_null() {
-                    path.push(binding);
-                }
-                at = into;
-            }
-            path.reverse();
-            path
+            self.fields_to(node).1
         }
+    }
+
+    /// The bindings a write into what `node` reads must be granted by: the name it starts at, but
+    /// for the value a body is about, which has none, then each field.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    unsafe fn path_to(&self, node: DyadPtr) -> Vec<DyadPtr> {
+        let (root, mut path) = self.fields_to(node);
+        let about = self.cx.definitions.iter().any(|d| d.this_param == root);
+        if !root.is_null() && dyad::ty(root) == self.types.binding_ && !about {
+            path.insert(0, root);
+        }
+        path
+    }
+
+    /// What the fields `node` is read through start at, and those fields' bindings in order.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    unsafe fn fields_to(&self, node: DyadPtr) -> (DyadPtr, Vec<DyadPtr>) {
+        let (mut at, mut path) = (node, Vec::new());
+        while let Some((into, binding)) = crate::identities::this::field_step(self.types, at) {
+            if !binding.is_null() {
+                path.push(binding);
+            }
+            at = into;
+        }
+        path.reverse();
+        (at, path)
+    }
+
+    /// Whether a line can write the place a path starts at, the name or `static` member `root`,
+    /// after it is declared: without `mut` there, nothing along the path is ever written (›An
+    /// access along a path needs every gate on the path to grant it‹ [[R122]]). A path that
+    /// starts at no name, such as `p@.a`, can be written.
+    ///
+    /// # Safety
+    /// `root` must be null or a dyad from the store.
+    pub(super) unsafe fn place_changes(&self, root: DyadPtr) -> bool {
+        root.is_null()
+            || dyad::ty(root) != self.types.binding_
+            || Binding::read(root).is_field()
+            || crate::identities::gate::name_has(self.types, root, self.types.mut_)
     }
 
     fn check_gates(&self, path: &[DyadPtr]) -> Result<(), ParseError> {
@@ -289,7 +337,10 @@ impl<'a> Parser<'a> {
         if fn_receiver(f) & RECEIVER_WRITES == 0 {
             return Ok(());
         }
-        let path = self.path_of(receiver);
+        let node = receiver.value(self.types);
+        let holder = crate::identities::hashmap::outermost_map(self.types, node);
+        // A map kept in another is written through the place that holds the outer one.
+        let path = if holder == node { self.path_of(receiver) } else { self.path_to(holder) };
         if !path.is_empty() {
             self.check_gates(&path)?;
         } else if !self.cx.member_root.is_null() {
@@ -469,17 +520,11 @@ impl<'a> Parser<'a> {
         Ok(binding)
     }
 
-    /// Whether `d` is a read of a field that owns what it holds (`copy::field_needs_owner`), for
+    /// Whether `d` is a read of a field that owns what it holds (`copy::is_owning_read`), for
     /// `=`, `move` and `free` to consult.
     pub(crate) fn is_owning_read(&self, d: DyadPtr) -> bool {
-        use crate::identities::{copy, this};
-        // SAFETY: `d` is null or a reduced dyad from the store; a field's binding is null or a
-        // binding dyad.
-        unsafe {
-            !d.is_null()
-                && this::field_step(self.types, d)
-                    .is_some_and(|(_, b)| !b.is_null() && copy::field_needs_owner(self.types, b))
-        }
+        // SAFETY: `d` is null or a reduced dyad from the store.
+        !d.is_null() && unsafe { crate::identities::copy::is_owning_read(self.types, d) }
     }
 
     /// Whether the name owns the node it holds, as its binding site decided.
@@ -1600,18 +1645,15 @@ impl<'a> Parser<'a> {
         let types = self.types;
         // SAFETY: a settled value is a reduced dyad from the store, and a hole's type a type node.
         let unplaced = unsafe {
-            types.is_hole(settled.value)
-                && crate::identities::read::place_layout(
-                    types,
-                    crate::identities::gate::under(crate::identities::hole::declared_type(
-                        types.unknown,
-                        settled.value,
-                    )),
-                )
-                .is_none()
+            use crate::identities::{gate, hole, read};
+            types
+                .is_hole(settled.value)
+                .then(|| gate::under(hole::declared_type(types.unknown, settled.value)))
+                .filter(|&t| read::place_layout(types, t).is_none())
+                .map(|t| no_place(t))
         };
-        if unplaced {
-            return Err(self.fail_at(settled.cell.start, ParseError::NonNumericDeclaredType));
+        if let Some(error) = unplaced {
+            return Err(self.fail_at(settled.cell.start, error));
         }
         Ok(())
     }
@@ -1789,7 +1831,7 @@ impl<'a> Parser<'a> {
         // SAFETY: a parsed value is null or a reduced dyad from the store.
         let gives_type = unsafe {
             !value.is_null()
-                && types.through(value) != types.unknown
+                && !dyad::is_unknown(types, types.through(value))
                 && crate::identities::read::output_type(types, value) == types.type_
         };
         if !gives_type {
@@ -1853,7 +1895,8 @@ impl<'a> Parser<'a> {
     /// A declaration's right side is `?` alone, with no type to its left.
     pub(super) fn is_bare_unknown(&self, cell: &Cell) -> bool {
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        !cell.hole && unsafe { self.types.through(cell.value(self.types)) } == self.types.unknown
+        !cell.hole
+            && unsafe { dyad::is_unknown(self.types, self.types.through(cell.value(self.types))) }
     }
 
     /// A new name, field or parameter written without its type, the checked error where it is
@@ -2120,14 +2163,14 @@ impl<'a> Parser<'a> {
         Ok(Constructed::Placed)
     }
 
-    /// `?`'s constructor (›`?` is one value, the unknown; `key := T ?` declares without a value‹
-    /// [[R103]]): with a finished value to its left, which must be a type, that type's valueless
-    /// place, the cell to the left consumed. Otherwise the one unknown stands as its value, and an
-    /// identity to its left still to take its turn takes it as its operand and decides what it is
-    /// there: `x != ?` compares with it, `i32 ?` is `i32`'s place.
+    /// `?`'s constructor (›`?` is one value, the unknown; `key := T` declares without a value, and
+    /// `key := T ?` is refused‹ [[R103]]): with a finished value to its left, which must be a type,
+    /// that type's valueless place, the cell to the left consumed. Otherwise it declines, so the
+    /// unknown, or a place that holds it, stands as it was, and an identity to its left still to
+    /// take its turn takes it as its operand and decides what it is there: `x != ?` compares with
+    /// it, `i32 ?` is `i32`'s place.
     pub(crate) fn construct_hole(
         &mut self,
-        id: DyadPtr,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         let base = match tape.at(-1).copied() {
@@ -2138,11 +2181,7 @@ impl<'a> Parser<'a> {
             }
             _ => None,
         };
-        let Some(t) = base else {
-            let value = self.stand_as_value(tape, id);
-            tape.place(value);
-            return Ok(Constructed::Placed);
-        };
+        let Some(t) = base else { return Ok(Constructed::Decline) };
         // The place of a gated type, `x:type ?`, has that type's gates.
         let node = self.gated_place(t)?;
         tape.remove(-1);
@@ -2197,7 +2236,7 @@ impl<'a> Parser<'a> {
             // width by the reading rule, so allocation and read cannot disagree.
             if crate::identities::read::place_layout(types, under).is_none() && !self.cx.field_hole
             {
-                return Err(ParseError::NonNumericDeclaredType);
+                return Err(no_place(under));
             }
             let hole = crate::identities::hole::build(
                 self.rt.store,

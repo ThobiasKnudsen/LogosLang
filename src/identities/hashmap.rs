@@ -3,13 +3,17 @@
 
 //! `hashmap K -> V`, the native map the seed owes (DESIGN ›The reflection boundary
 //! is callable-versus-data‹): the map type interned per `(K, V)`, whose empty place is the
-//! empty map; `m[k]` read and `m[k] = v` write (›The dyad's read
-//! surface‹). An instance's eight bytes hold its table in the store, null, the
-//! empty map, until the first write, or `?`'s address where the map is the unknown; no
-//! field names them, so no Logos code forges one. The natives run interpreted.
+//! empty map; `m[k]` read, `m[k] = v` over a key that is there, and `m.set(k, v)`, a member of
+//! each map type, which adds one (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]). An
+//! instance's eight bytes hold its table in the store, null, the empty map, until the first
+//! `set`, or `?`'s address where the map is the unknown; no field names them, so no Logos code
+//! forges one. Compiled code calls the Rust functions the interpreter runs.
+
+use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
 use super::{array, meta, Cx};
+use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{Constructed, ParseError, Parser, ParsingTape};
@@ -28,6 +32,9 @@ pub struct HashmapIds {
     /// `m[k] = v`: `[map, key, value, value type, op]`.
     pub put: DyadPtr,
     pub put_leaf: DyadPtr,
+    /// The body of `m.set(k, v)`, its words as [`Self::put`]'s.
+    pub set: DyadPtr,
+    pub set_leaf: DyadPtr,
     /// `hashmap K -> V { … }`: `[op, map type, key, value, …, null]`, a new map of those entries.
     pub entries: DyadPtr,
     pub entries_leaf: DyadPtr,
@@ -54,13 +61,16 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
         (id, leaf)
     };
     let (get, get_leaf) = op(cx, &["map", "key", "op", "output_type"], &["map", "key"], run_get);
-    let (put, put_leaf) =
-        op(cx, &["map", "key", "value", "type", "op"], &["map", "key", "value"], run_put);
-    // SAFETY: both carry the record `op` built above, whose roles name `map`.
-    unsafe {
-        meta::install_place_slot(get, "map");
-        meta::install_place_slot(put, "map");
+    let written = ["map", "key", "value", "type", "op"];
+    let (put, put_leaf) = op(cx, &written, &written[..3], run_put);
+    let (set, set_leaf) = op(cx, &written, &written[..3], run_set);
+    for id in [get, put, set] {
+        // SAFETY: each carries the record `op` built above, whose roles name `map`.
+        unsafe { meta::install_place_slot(id, "map") };
     }
+    cx.lower.insert(get, lower_get);
+    cx.lower.insert(put, lower_put);
+    cx.lower.insert(set, lower_set);
     let record = meta::operand_record(
         cx,
         meta::LIST_TAG,
@@ -72,7 +82,18 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
     let entries = cx.store.alloc_head(cx.type_, record);
     let entries_leaf = callable::mint_native(cx.store, cs.callable, run_entries, cs.seed_native);
     let unknown_bytes = cx.store.alloc_bytes(&(cx.unknown as usize).to_ne_bytes());
-    HashmapIds { hashmap, get, get_leaf, put, put_leaf, entries, entries_leaf, unknown_bytes }
+    HashmapIds {
+        hashmap,
+        get,
+        get_leaf,
+        put,
+        put_leaf,
+        set,
+        set_leaf,
+        entries,
+        entries_leaf,
+        unknown_bytes,
+    }
 }
 
 /// `hashmap K -> V`: consumes the three cells to its right and places the interned map type, of
@@ -158,8 +179,38 @@ fn map_type(p: &mut Parser, tape: &mut ParsingTape) -> Result<DyadPtr, ParseErro
     for _ in 0..3 {
         tape.remove(1);
     }
-    // SAFETY: `key` and `value` are type identities from the store.
-    unsafe { mint(p.store(), types, key, value) }.map_err(ParseError::Run)
+    // SAFETY: `key` and `value` are type identities from the store, and a map type's body is a
+    // scope of its own.
+    unsafe {
+        let map_ty = mint(p.store(), types, key, value).map_err(ParseError::Run)?;
+        let params = [("key", key), ("value", value)];
+        p.declare_writer(map_ty, "set", &params, |store, types, names| {
+            build_set(store, types, names, value)
+        })?;
+        Ok(map_ty)
+    }
+}
+
+/// The body of a map type's `set`, over the bindings `names` of the map it is called on, the key
+/// and the value, a value of the type `v`. A map handed over is the caller's, so the entry keeps
+/// a copy of it, as `=` does.
+///
+/// # Safety
+/// `names` must be three parameter bindings and `v` a type node, from the store.
+unsafe fn build_set(
+    store: &mut Store,
+    types: &Core,
+    names: &[DyadPtr],
+    v: DyadPtr,
+) -> Result<DyadPtr, ParseError> {
+    let &[map, key, value] = names else { unreachable!("`set` takes a map, a key and a value") };
+    let value = if is_hashmap(types, v) {
+        super::mint::node_of_any(store, types, types.copy_, &[v], &[value])
+            .map_err(ParseError::Run)?
+    } else {
+        value
+    };
+    Ok(store.alloc_words(types.hashmap.set, &[map, key, value, v, types.hashmap.set_leaf]))
 }
 
 /// A key or value type: one whose value fits the table's `i64` exactly, so a node
@@ -227,6 +278,19 @@ pub(crate) unsafe fn is_hashmap(types: &Core, t: DyadPtr) -> bool {
     params_of(types, t).is_some()
 }
 
+/// The map `node` is an entry of, through every map between them: `m` for `m[i][j]`. `node` itself
+/// where it is no entry.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn outermost_map(types: &Core, node: DyadPtr) -> DyadPtr {
+    let mut at = node;
+    while dyad::ty(at) == types.hashmap.get {
+        at = types.through(*(dyad::value(at) as *const DyadPtr));
+    }
+    at
+}
+
 /// `m[k]` when `map` gives a `hashmap`, a name or any other value, else `None` (›`a[k]` is an
 /// application, exactly as `a(k)`‹ [[R227]]).
 ///
@@ -245,9 +309,11 @@ pub(crate) unsafe fn build_get(
     Ok(Some(store.alloc_words(types.hashmap.get, &[map, key, types.hashmap.get_leaf, v])))
 }
 
+/// `m[k] = v`, the place `get` reads written.
+///
 /// # Safety
 /// `get` must be a get node and `value` a reduced dyad from the store.
-pub(crate) unsafe fn build_put(
+pub(crate) unsafe fn build_write(
     store: &mut Store,
     types: &Core,
     get: DyadPtr,
@@ -270,7 +336,7 @@ pub(crate) unsafe fn build_put(
 /// table of the map type `map_ty`.
 ///
 /// # Safety
-/// `table` must be null or a table `run_put` allocated, of a map of type `map_ty`.
+/// `table` must be null or a table [`add`] allocated, of a map of type `map_ty`.
 unsafe fn held_copy(store: &mut Store, types: &Core, table: *mut Table, map_ty: DyadPtr) -> i64 {
     let copy = copy_table(store, types, table, map_ty);
     store.alloc_bytes(&(copy as usize).to_ne_bytes()) as i64
@@ -280,7 +346,7 @@ unsafe fn held_copy(store: &mut Store, types: &Core, table: *mut Table, map_ty: 
 /// of the table they share.
 ///
 /// # Safety
-/// `at` must hold a map of type `map_ty`: null, `?`'s address or a table `run_put` allocated.
+/// `at` must hold a map of type `map_ty`: null, `?`'s address or a table [`add`] allocated.
 pub(crate) unsafe fn deepen(store: &mut Store, types: &Core, map_ty: DyadPtr, at: *mut u8) {
     let table = std::ptr::read_unaligned(at as *const *mut Table);
     let copy = copy_table(store, types, table, map_ty);
@@ -317,21 +383,33 @@ unsafe fn copy_table(
     copy
 }
 
-/// The slot the table pointer of the map `map` gives lives in, and the table there: null for the
-/// empty map; a map that is `?` has none to read or write.
-unsafe fn table_slot(
-    rt: &mut Runtime,
-    map: DyadPtr,
-) -> Result<(*mut *mut Table, *mut Table), RunError> {
-    let addr = super::by_copy::record_addr(rt, map)? as *mut *mut Table;
+/// The table the map at `addr` holds: null for the empty map; a map that is `?` has none to read
+/// or write.
+///
+/// # Safety
+/// `addr` must be null or the address of a map's eight bytes.
+unsafe fn table_at(types: &Core, addr: *const u8) -> Result<*mut Table, RunError> {
     if addr.is_null() {
         return Err(RunError::NullPointer);
     }
-    let table = std::ptr::read_unaligned(addr);
-    if holds_unknown(rt.types(), table) {
+    let table = std::ptr::read_unaligned(addr as *const *mut Table);
+    if holds_unknown(types, table) {
         return Err(RunError::UnknownMap);
     }
-    Ok((addr, table))
+    Ok(table)
+}
+
+/// The entry of the map at `addr` that a read of `m[k]` reads and `m[k] = v` writes; `None` where
+/// the map holds no such key.
+///
+/// # Safety
+/// As [`table_at`]; nothing else may use the table while the entry is held.
+unsafe fn entry<'t>(
+    types: &Core,
+    addr: *const u8,
+    key: i64,
+) -> Result<Option<&'t mut i64>, RunError> {
+    Ok(table_at(types, addr)?.as_mut().and_then(|table| table.get_mut(&key)))
 }
 
 /// Whether a map's eight bytes hold `?` in place of a table.
@@ -339,45 +417,104 @@ fn holds_unknown(types: &Core, table: *mut Table) -> bool {
     std::ptr::eq(table.cast::<dyad::Dyad>(), types.unknown)
 }
 
-/// `key` run, as a table keys it: a text by the one node the store keeps for it, so two nodes of
-/// one text are one key (›A type with a canonical form ships a normalizer; equality there is
-/// identification‹ [[R325]]); any other key by its bits.
+/// `key` run, as a table keys it.
 ///
 /// # Safety
 /// `key` must be a reduced dyad from the store.
 unsafe fn run_key(rt: &mut Runtime, key: DyadPtr) -> Result<i64, RunError> {
     let bits = rt.run(key)?;
-    if super::read::output_type(rt.types(), key) != rt.types().string_ {
-        return Ok(bits);
+    if super::read::output_type(rt.types(), key) == rt.types().string_ {
+        return Ok(text_key(rt, bits));
     }
-    let node = bits as usize as DyadPtr;
-    Ok(rt.store().text_key(super::string::text(node), node) as i64)
+    Ok(bits)
 }
 
-/// A missing key hands back the unknown where the value type's places hold it, and
-/// is the checked error where they do not (›`?` is one value, the unknown; `key := T ?`
-/// declares without a value‹ [[R103]]). A map value is handed back as the address of its eight
-/// bytes, `?`'s for a missing key.
+/// The key of the text whose node is at `text`: the one node the store keeps for it, so two nodes
+/// of one text are one key (›A type with a canonical form ships a normalizer; equality there is
+/// identification‹ [[R325]]). Any other key is its bits.
+///
+/// # Safety
+/// `text` must be the address of a string node from the store.
+unsafe fn text_key(rt: &mut Runtime, text: i64) -> i64 {
+    let node = text as usize as DyadPtr;
+    rt.store().text_key(super::string::text(node), node) as i64
+}
+
+/// [`run_key`]'s compiled half.
+///
+/// # Safety
+/// As [`run_key`].
+unsafe fn lower_key(lw: &mut Lowerer, key: DyadPtr) -> Result<Value, CompileError> {
+    let bits = lw.lower(key)?;
+    let bits = lw.container(key, bits);
+    if super::read::output_type(lw.types(), key) == lw.types().string_ {
+        return lw.call_seed(compiled_text_key as *const () as usize, &[bits]);
+    }
+    Ok(bits)
+}
+
+/// # Safety
+/// Called only by compiled code, with its context and the address of a string node.
+unsafe extern "C" fn compiled_text_key(ctx: *mut crate::run::Context, text: i64) -> i64 {
+    crate::run::interpret_step(ctx, |rt| Ok(text_key(rt, text)))
+}
+
+/// The value the map at `addr` holds at `key`. A missing key hands back the unknown where the
+/// places of the value type `v` hold it, and is the checked error where they do not (›`?` is one
+/// value, the unknown; `key := T ?` declares without a value‹ [[R103]]). A map value is handed
+/// back as the address of its eight bytes, `?`'s for a missing key.
+///
+/// # Safety
+/// As [`table_at`]; `v` must be the map's value type.
+unsafe fn read(types: &Core, addr: *const u8, key: i64, v: DyadPtr) -> Result<i64, RunError> {
+    if let Some(value) = entry(types, addr, key)? {
+        return Ok(*value);
+    }
+    if v == types.type_ || v == types.dyad_ {
+        Ok(types.unknown as i64)
+    } else if is_hashmap(types, v) {
+        Ok(types.hashmap.unknown_bytes as i64)
+    } else {
+        Err(RunError::MissingKey)
+    }
+}
+
 fn run_get(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: `node` is a get node `build_get` built; the slot is an instance's eight
-    // bytes, null, `?` or a table `run_put` allocated in the store.
+    // SAFETY: `node` is a get node `build_get` built, whose map gives the address of its eight
+    // bytes.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let key = run_key(rt, *ops.add(1))?;
-        let (_, table) = table_slot(rt, *ops)?;
-        if let Some(&v) = table.as_ref().and_then(|t| t.get(&key)) {
-            return Ok(v);
-        }
-        let types = rt.types();
-        let v = super::read::output_type(types, node);
-        if v == types.type_ || v == types.dyad_ {
-            Ok(types.unknown as i64)
-        } else if is_hashmap(types, v) {
-            Ok(types.hashmap.unknown_bytes as i64)
-        } else {
-            Err(RunError::MissingKey)
-        }
+        let addr = super::by_copy::record_addr(rt, *ops)?;
+        read(rt.types(), addr, key, *ops.add(3))
     }
+}
+
+fn lower_get(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as [`run_get`].
+    unsafe {
+        let ops = dyad::value(node) as *const DyadPtr;
+        let v = *ops.add(3);
+        let key = lower_key(lw, *ops.add(1))?;
+        let addr = super::by_copy::lower_record_addr(lw, *ops)?;
+        let ty = lw.node_addr(v);
+        let value = lw.call_seed(compiled_read as *const () as usize, &[addr, key, ty])?;
+        if super::is_numtype_node(lw.types(), v) {
+            return Ok(lw.narrow(value, super::numtype::of_type_node(v)));
+        }
+        Ok(value)
+    }
+}
+
+/// # Safety
+/// Called only by compiled code, with its context and the words [`read`] takes.
+unsafe extern "C" fn compiled_read(
+    ctx: *mut crate::run::Context,
+    addr: i64,
+    key: i64,
+    v: DyadPtr,
+) -> i64 {
+    crate::run::interpret_step(ctx, |rt| read(rt.types(), addr as usize as *const u8, key, v))
 }
 
 /// A new table of the entries `from_scope` read, each key and value run in written order, a map
@@ -418,28 +555,150 @@ pub(crate) unsafe fn is_unknown(rt: &mut Runtime, map: DyadPtr) -> Result<bool, 
     Ok(holds_unknown(rt.types(), std::ptr::read_unaligned(addr as *const *mut Table)))
 }
 
-/// The operands run first, so the table is read after anything they write. A map value is
-/// handed over as the address of its eight bytes, a copy `=` took, and kept in eight bytes of
-/// its own.
-fn run_put(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: as `run_get`; a null table is replaced by a fresh one before the insert. A map
-    // value's address is that of a map's eight bytes, null or a table `run_put` allocated.
-    unsafe {
-        let ops = dyad::value(node) as *const DyadPtr;
-        let key = run_key(rt, *ops.add(1))?;
-        let value = if is_hashmap(rt.types(), *ops.add(3)) {
-            let addr = super::by_copy::record_addr(rt, *ops.add(2))?;
-            let table = std::ptr::read_unaligned(addr as *const *mut Table);
-            rt.store().alloc_bytes(&(table as usize).to_ne_bytes()) as i64
-        } else {
-            rt.run(*ops.add(2))?
-        };
-        let (slot, mut table) = table_slot(rt, *ops)?;
-        if table.is_null() {
-            table = rt.store().alloc_table();
-            std::ptr::write_unaligned(slot, table);
-        }
-        (*table).insert(key, value);
-        Ok(0)
+/// `value`, handed over for an entry of the value type `v`, as the table keeps it: a map comes as
+/// the address of its eight bytes, a copy the entry owns, and is kept in eight bytes of its own.
+///
+/// # Safety
+/// `value` must be a word [`run_operands`] or its compiled half gave.
+unsafe fn kept_word(rt: &mut Runtime, value: i64, v: DyadPtr) -> i64 {
+    if !is_hashmap(rt.types(), v) {
+        return value;
     }
+    let table = std::ptr::read_unaligned(value as usize as *const *mut Table);
+    rt.store().alloc_bytes(&(table as usize).to_ne_bytes()) as i64
+}
+
+/// `m[k] = v`: the entry that is there takes the value.
+///
+/// # Safety
+/// As [`table_at`] and [`kept_word`].
+unsafe fn write(
+    rt: &mut Runtime,
+    addr: *mut u8,
+    key: i64,
+    value: i64,
+    v: DyadPtr,
+) -> Result<i64, RunError> {
+    let word = kept_word(rt, value, v);
+    *entry(rt.types(), addr, key)?.ok_or(RunError::MissingKey)? = word;
+    Ok(0)
+}
+
+/// `m.set(k, v)`: the key is added, or the entry that is there takes the value. The empty map gets
+/// its table here.
+///
+/// # Safety
+/// As [`table_at`] and [`kept_word`].
+unsafe fn add(
+    rt: &mut Runtime,
+    addr: *mut u8,
+    key: i64,
+    value: i64,
+    v: DyadPtr,
+) -> Result<i64, RunError> {
+    let mut table = table_at(rt.types(), addr)?;
+    let word = kept_word(rt, value, v);
+    if table.is_null() {
+        table = rt.store().alloc_table();
+        std::ptr::write_unaligned(addr as *mut *mut Table, table);
+    }
+    (*table).insert(key, word);
+    Ok(0)
+}
+
+/// The words a write into a map takes, of a put or a set node: the address of the map's eight
+/// bytes, the key, the value and the value type. The key and the value run first, so the map is
+/// read after anything they write.
+///
+/// # Safety
+/// `node` must be a put or a set node.
+unsafe fn run_operands(
+    rt: &mut Runtime,
+    node: DyadPtr,
+) -> Result<(*mut u8, i64, i64, DyadPtr), RunError> {
+    let ops = dyad::value(node) as *const DyadPtr;
+    let v = *ops.add(3);
+    let key = run_key(rt, *ops.add(1))?;
+    let value = if is_hashmap(rt.types(), v) {
+        super::by_copy::record_addr(rt, *ops.add(2))? as i64
+    } else {
+        rt.run(*ops.add(2))?
+    };
+    Ok((super::by_copy::record_addr(rt, *ops)?, key, value, v))
+}
+
+fn run_put(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is a put node `build_write` built.
+    unsafe {
+        let (addr, key, value, v) = run_operands(rt, node)?;
+        write(rt, addr, key, value, v)
+    }
+}
+
+fn run_set(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is a set node `build_set` built.
+    unsafe {
+        let (addr, key, value, v) = run_operands(rt, node)?;
+        add(rt, addr, key, value, v)
+    }
+}
+
+fn lower_put(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as [`run_put`].
+    unsafe { lower_write(lw, node, compiled_write) }
+}
+
+fn lower_set(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as [`run_set`].
+    unsafe { lower_write(lw, node, compiled_add) }
+}
+
+type CompiledWrite = unsafe extern "C" fn(*mut crate::run::Context, i64, i64, i64, DyadPtr) -> i64;
+
+/// [`run_operands`]'s compiled half, its words handed to `entry`.
+///
+/// # Safety
+/// As [`run_operands`].
+unsafe fn lower_write(
+    lw: &mut Lowerer,
+    node: DyadPtr,
+    entry: CompiledWrite,
+) -> Result<Value, CompileError> {
+    let ops = dyad::value(node) as *const DyadPtr;
+    let (value, v) = (*ops.add(2), *ops.add(3));
+    let key = lower_key(lw, *ops.add(1))?;
+    let word = if is_hashmap(lw.types(), v) {
+        super::by_copy::lower_record_addr(lw, value)?
+    } else {
+        let word = lw.lower(value)?;
+        lw.container(value, word)
+    };
+    let addr = super::by_copy::lower_record_addr(lw, *ops)?;
+    let ty = lw.node_addr(v);
+    lw.call_seed(entry as *const () as usize, &[addr, key, word, ty])?;
+    Ok(lw.const_i32(0))
+}
+
+/// # Safety
+/// Called only by compiled code, with its context and the words [`write`] takes.
+unsafe extern "C" fn compiled_write(
+    ctx: *mut crate::run::Context,
+    addr: i64,
+    key: i64,
+    value: i64,
+    v: DyadPtr,
+) -> i64 {
+    crate::run::interpret_step(ctx, |rt| write(rt, addr as usize as *mut u8, key, value, v))
+}
+
+/// # Safety
+/// Called only by compiled code, with its context and the words [`add`] takes.
+unsafe extern "C" fn compiled_add(
+    ctx: *mut crate::run::Context,
+    addr: i64,
+    key: i64,
+    value: i64,
+    v: DyadPtr,
+) -> i64 {
+    crate::run::interpret_step(ctx, |rt| add(rt, addr as usize as *mut u8, key, value, v))
 }

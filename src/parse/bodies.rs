@@ -1420,6 +1420,75 @@ impl<'a> Parser<'a> {
         Ok(node)
     }
 
+    /// The parameters of the function `f` laid out from the start of its call frame, each binding
+    /// a place of it; the bytes they take.
+    ///
+    /// # Safety
+    /// `f` must be a function node from the store, `input` the record of its parameters and
+    /// `params` their bindings in order.
+    unsafe fn lay_out_parameters(&self, f: DyadPtr, input: DyadPtr, params: &[DyadPtr]) -> usize {
+        use crate::identities::{array, by_copy, hole, meta};
+        let mut size = 0;
+        for (&param, &binding) in array::items(meta::record_fields_of(input)).iter().zip(params) {
+            // Sized by the rule the argument block lays them out by (`by_copy::slots`). The
+            // name's bytes are of the parameter's type as declared, its gate node with it.
+            let width = by_copy::place_width(self.types, hole::type_in(param));
+            Binding::lay_out(binding, hole::gated_type_in(param), f, size);
+            size += width;
+        }
+        size
+    }
+
+    /// The [`FN_FRAME`] slot of a function whose call frame takes `size` bytes.
+    fn frame_leaf(&mut self, size: usize) -> DyadPtr {
+        if size == 0 {
+            return std::ptr::null_mut();
+        }
+        let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
+        self.rt.store.alloc_blob(u64_ty, &(size as u64).to_ne_bytes())
+    }
+
+    /// The type `logos` gets the member `name`, a `pub static` function that writes the value it is
+    /// called on, takes `params` and gives nothing, and whose body is the node `body` builds over
+    /// the bindings of that value and of the parameters. Its line stands last in the type's body
+    /// (›A type keeps its fields in its `body` …‹ [[R392]]). A type that has the member keeps it.
+    ///
+    /// # Safety
+    /// `logos` must be a type identity node carrying a record and each of `params` a spelling and a
+    /// type node, from the store; `body` gives a node from it.
+    pub(crate) unsafe fn declare_writer(
+        &mut self,
+        logos: DyadPtr,
+        name: &str,
+        params: &[(&str, DyadPtr)],
+        body: impl FnOnce(&mut Store, &Core, &[DyadPtr]) -> Result<DyadPtr, ParseError>,
+    ) -> Result<(), ParseError> {
+        use crate::identities::{meta, scope};
+        self.fill_body(logos)?;
+        let owner = meta::body_of(logos);
+        if self.member_in(&[owner], name)?.is_some() {
+            return Ok(());
+        }
+        let types = self.types;
+        let (input, written, bindings) = self.record_over(owner, params)?;
+        let mut words = [std::ptr::null_mut(); FN_SLOTS];
+        words[FN_INPUT] = input;
+        words[FN_OUTPUT] = types.void_;
+        let f = self.rt.store.alloc_words(types.fn_type, &words);
+        self.type_by_signature(f, written, types.void_)?;
+        let frame = self.lay_out_parameters(f, input, &bindings);
+        self.note_takes_value(f, RECEIVER_READS | RECEIVER_WRITES);
+        let body = body(self.rt.store, types, &bindings)?;
+        let slots = dyad::value(f) as *mut DyadPtr;
+        *slots.add(FN_BODY) = body;
+        *slots.add(FN_FRAME) = self.frame_leaf(frame);
+        *slots.add(FN_EFFECT) = self.effect_leaf(EFFECT_RUNS);
+        let line = self.static_line(owner, name, f)?;
+        let lines = [scope::exprs_of(owner).unwrap_or_default(), &[line]].concat();
+        scope::set_dyads(self.rt.store, types.array_, owner, &lines);
+        Ok(())
+    }
+
     /// The [`FN_EFFECT`] slot of a function whose bits are `effect`.
     fn effect_leaf(&mut self, effect: u64) -> DyadPtr {
         if effect == 0 {
@@ -1531,19 +1600,8 @@ impl<'a> Parser<'a> {
             unknown: std::ptr::null_mut(),
         });
         // SAFETY: `input` is the record just built, `params` its bindings.
-        unsafe {
-            let fields = crate::identities::meta::record_fields_of(input);
-            for (&param, &binding) in crate::identities::array::items(fields).iter().zip(params) {
-                // Sized by the rule the argument block lays them out by (`by_copy::slots`). The
-                // name's bytes are of the parameter's type as declared, its gate node with it.
-                let logos = crate::identities::hole::type_in(param);
-                let width = crate::identities::by_copy::place_width(self.types, logos);
-                let gated = crate::identities::hole::gated_type_in(param);
-                let frame = self.cx.frames.last_mut().expect("pushed above");
-                Binding::lay_out(binding, gated, node, frame.size);
-                frame.size += width;
-            }
-        }
+        let size = unsafe { self.lay_out_parameters(node, input, params) };
+        self.cx.frames.last_mut().expect("pushed above").size = size;
 
         // The body is deferred (it runs at calls), so parse-time rebinding is
         // off inside.
@@ -1662,12 +1720,7 @@ impl<'a> Parser<'a> {
             }
         }
 
-        let frame = if frame_size == 0 {
-            std::ptr::null_mut()
-        } else {
-            let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
-            self.rt.store.alloc_blob(u64_ty, &(frame_size as u64).to_ne_bytes())
-        };
+        let frame = self.frame_leaf(frame_size);
         let outer = if outer.is_empty() {
             std::ptr::null_mut()
         } else {
@@ -2936,7 +2989,11 @@ impl<'a> Parser<'a> {
     /// that is `?` alone is code not written yet, and the lines after it are read as usual
     /// (›`undefined`, `?`, `@void` and `native`‹ [[R135]]). `held` marks where the cells this
     /// line holds begin among those held back.
-    fn check_line_runs(&mut self, line: &mut Cell, held: (usize, usize)) -> Result<(), ParseError> {
+    pub(super) fn check_line_runs(
+        &mut self,
+        line: &mut Cell,
+        held: (usize, usize),
+    ) -> Result<(), ParseError> {
         let open = self.cx.open.last().expect("a line is read inside an open scope");
         if !open.own_lines() {
             return Ok(());
@@ -3019,7 +3076,7 @@ impl<'a> Parser<'a> {
     /// alone: code not written yet (›`undefined`, `?`, `@void` and `native`‹ [[R135]]). What is
     /// written decides, not the value the line gives. A quote's `{…}` and a bare branch hold an
     /// expression, not lines, so a `?` there is the value.
-    fn written_alone(&self, line: &Cell) -> bool {
+    pub(super) fn written_alone(&self, line: &Cell) -> bool {
         let bytes = self.cx.source.as_bytes();
         if !self.is_bare_unknown(line) || bytes.get(line.start) != Some(&b'?') {
             return false;
@@ -3614,7 +3671,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         // SAFETY: `value` is a reduced dyad from the store.
-        let node = unsafe { self.types.through(value) };
+        let node = unsafe { crate::binding::maker(self.types, value) };
         // A value the line holds already, as one a block hands on, was checked where it was made.
         if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
             self.check_end_reads(value)?;
@@ -3735,6 +3792,20 @@ impl<'a> Parser<'a> {
     /// parsed when it runs, outside every deferred body.
     pub(crate) fn in_pass_order(&self) -> bool {
         self.cx.feed.as_ref().is_none_or(|f| f.in_run_order) && self.cx.runtime_depth == 0
+    }
+
+    /// Whether what stands on the line before a point where the parse needs a value runs there:
+    /// the pass runs the line once, as it parses it, and the line does not place what stands there,
+    /// whose operands run when the placed node does (›A tape read checked against a number type
+    /// reads as that number‹ [[R229]]).
+    pub(super) fn runs_line_first(&self) -> bool {
+        !self.cx.each_pass && self.in_pass_order() && self.cx.placed_side.is_none()
+    }
+
+    /// Whether the pass runs the line being parsed, once, as it parses it, and the line places
+    /// what is being parsed.
+    pub(super) fn places_in_pass(&self) -> bool {
+        !self.cx.each_pass && self.in_pass_order() && self.cx.placed_side.is_some()
     }
 
     /// Whether a part whose value the parse needs to go on reading runs now, in the pass, its
@@ -3888,7 +3959,8 @@ impl<'a> Parser<'a> {
                             && ty != self.types.square_brackets
                     }
                 } else {
-                    self.runs_first(depth, &unrun)
+                    let placed = self.cx.placed_side.is_some_and(|side| side < depth);
+                    !placed && self.runs_first(depth, &unrun)
                 };
                 items.push((unrun, runs, depth, part));
             }
@@ -3986,7 +4058,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `node` is a reduced dyad from the store; the values since `held` are live, and
         // each stood node is one `ran_value` built.
         unsafe {
-            let path = crate::identities::drop_model::handed_through(self.types, node);
+            let path = crate::identities::drop_model::made_through(self.types, node);
             let left: Vec<DyadPtr> = stood.iter().copied().filter(|s| !path.contains(s)).collect();
             let ended = end_line_giving(&mut self.rt, held, &path);
             ended.and_then(|()| end_stood(&mut self.rt, &left)).map_err(ParseError::Run)?;

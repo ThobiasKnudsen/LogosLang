@@ -679,7 +679,9 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 Ok(held as i64)
             }
             Named::OfType(t, holds, at) => {
-                let word = meta::type_field_word(t, at);
+                let Some(word) = rt.type_word(t, at) else {
+                    return Err(RunError::Parse(Box::new(meta::why_unbuilt(t))));
+                };
                 let types: *const Core = rt.types();
                 Ok(match holds {
                     meta::TypeField::U64 => {
@@ -710,25 +712,26 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                     if reads_whole(&*types, declared) { land(rt, declared)? } else { placed };
                 slot.write_unaligned(value);
             }
-            // The seed keeps the number in the type's own word, so a parse's write only agrees
-            // with it (›A dependency cycle among core identities is broken with native versions
-            // first‹ [[R16]], ›Plain data and hand-written types are one identity, `type`‹ [[R209]]).
-            Named::OfType(t, meta::TypeField::U64, at) => {
+            // Kept as written until the parse ends (`Parser::settle_type`).
+            Named::OfType(_, meta::TypeField::U64, at) => {
                 let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
                 let value = land(rt, u64_)?;
                 let written = rt.run(value)? as u64;
-                let laid = meta::type_field_word(t, at);
-                if written != laid {
-                    let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
-                    let differs = crate::parse::FieldDiffers { name: name.into(), written, laid };
-                    let e = crate::parse::ParseError::TypeFieldDiffers(Box::new(differs));
+                if written > crate::store::ARENA_CAP as u64 {
+                    let e = crate::parse::ParseError::LayoutTooFar;
                     return Err(RunError::Parse(Box::new(e)));
                 }
+                if let Some(fields) = rt.written_fields() {
+                    if let Some(word) = fields.word(at) {
+                        *word = Some(written);
+                    }
+                    if fields.align_bytes == Some(0) {
+                        let e = crate::parse::ParseError::TypeAlignedAtZero;
+                        return Err(RunError::Parse(Box::new(e)));
+                    }
+                }
             }
-            // The seed keeps the node there as it keeps the number, so writing that node agrees;
-            // any other is refused.
-            Named::OfType(t, meta::TypeField::Node, at)
-                if !placed.is_null() && meta::type_field_word(t, at) == placed as u64 => {}
+            Named::OfType(t, meta::TypeField::Node, at) if rt.write_type_node(t, at, placed) => {}
             Named::OfType(_, meta::TypeField::Node, _) => {
                 let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
                 let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
@@ -916,14 +919,11 @@ unsafe fn own_name(
     ops: *const DyadPtr,
     name: DyadPtr,
 ) -> Result<Field, RunError> {
-    if name.is_null() || !rt.types().is_storage(name) {
-        return Err(RunError::NoThis);
-    }
-    let ty = rt.types().type_of(name);
-    let addr = rt.place_addr(name).ok_or(RunError::NoActivation)?;
+    let place = rt.types().denoted(name).storage.ok_or(RunError::NoThis)?;
+    let addr = rt.bytes_of(place).ok_or(RunError::NoActivation)?;
     let k = rt.run(*ops.add(1))?;
     let index = usize::try_from(k).map_err(|_| RunError::BadIndex(k))?;
-    Ok(Field::Bytes(addr, ty, index))
+    Ok(Field::Bytes(addr, place.ty, index))
 }
 
 /// Where the node a field a write reaches holds is kept: a node's slot, or the word a plain
@@ -1031,8 +1031,8 @@ unsafe fn place_field(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed,
     }
     let held = held(rt, read)?;
     Ok(Placed::New(match (at, load_type(types, read)) {
-        (At::Inside, Some(ty)) => super::place::land(rt, held, ty)?,
-        _ => held,
+        (At::Whole, _) | (_, None) => held,
+        (_, Some(ty)) => super::place::land(rt, held, ty)?,
     }))
 }
 
@@ -1317,9 +1317,9 @@ pub(crate) unsafe fn lower_held_slot(
     if lw.types().is_storage(place) {
         return lw.place_addr(place);
     }
-    if dyad::ty(place) == lw.types().this.load {
-        let ops = dyad::value(place) as *const DyadPtr;
-        let (this, binding, owner) = (*ops, *ops.add(3), *ops.add(5));
+    if is_field_read(lw.types(), place) {
+        let this = *(dyad::value(place) as *const DyadPtr);
+        let (binding, owner) = (field_binding_of(lw.types(), place), owner_of(lw.types(), place));
         if !binding.is_null() && is_plain(owner) {
             let offset = super::instance::field_byte(binding) as i64;
             if in_bytes(lw.types(), owner) {

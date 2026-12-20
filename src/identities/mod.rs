@@ -781,18 +781,28 @@ impl Core {
 
     /// A binding yields the dyad it names, and a value an attribute word gave the value it marks,
     /// whose attributes its type alone carries (›A type's attributes are one relation node, its
-    /// type: `x := mut i32 5`; the binding holds none‹ [[R381]]); anything else passes through.
+    /// type: `x := mut i32 5`; the binding holds none‹ [[R381]]), where a path reached that value
+    /// too; anything else passes through.
     ///
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub unsafe fn through(&self, p: DyadPtr) -> DyadPtr {
-        binding::through(self, gate::value_under(p))
+        binding::unmarked(self, p).0
+    }
+
+    /// What one read of `p` asks, its `node` what [`Core::through`] gives, with its storage at the
+    /// walk's end.
+    ///
+    /// # Safety
+    /// As [`Core::through`].
+    #[inline]
+    pub(crate) unsafe fn denoted(&self, p: DyadPtr) -> binding::Denoted {
+        binding::denoted_unmarked(self, p)
     }
 
     /// Whether `p` holds nothing yet, under every binding, mark and path that leads to it: a node
     /// a path reached over `a := pub type` is that field's hole (›Reading a path runs nothing‹
-    /// [[R273]]). Only the question is asked through the marks; `through` keeps the marks a path
-    /// reached for the readers that read them.
+    /// [[R273]]).
     ///
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
@@ -813,19 +823,7 @@ impl Core {
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub(crate) unsafe fn frame_of(&self, p: DyadPtr) -> Option<(binding::Frame, usize)> {
-        if p.is_null() {
-            return None;
-        }
-        if dyad::ty(p) == self.field_ {
-            let (record, field) = instance::field_parts(p);
-            let (frame, base) = self.frame_of(self.through(record))?;
-            return Some((frame, base + instance::field_byte(field)));
-        }
-        if dyad::ty(p) != self.binding_ {
-            return None;
-        }
-        let b = Binding::read(p);
-        b.storage(self).map(|frame| (frame, b.offset))
+        binding::storage_of(self, p).map(|at| (at.frame, at.offset))
     }
 
     /// Whether `p` is storage: bytes reached through a binding, never a value word.
@@ -833,7 +831,7 @@ impl Core {
     /// # Safety
     /// As `frame_of`.
     pub(crate) unsafe fn is_storage(&self, p: DyadPtr) -> bool {
-        self.frame_of(self.through(p)).is_some()
+        self.denoted(p).storage.is_some()
     }
 
     /// The type a storage node's bytes are read by; `None` for what is not storage.
@@ -841,13 +839,7 @@ impl Core {
     /// # Safety
     /// As `frame_of`.
     pub(crate) unsafe fn storage_type(&self, p: DyadPtr) -> Option<DyadPtr> {
-        let p = self.through(p);
-        self.frame_of(p)?;
-        Some(if dyad::ty(p) == self.field_ {
-            hole::type_in(Binding::read(instance::field_parts(p).1).dyad)
-        } else {
-            Binding::read(p).dyad
-        })
+        self.denoted(p).storage.map(|at| at.ty)
     }
 
     /// The field's binding when `p` is a `field` place over a binding's own record, the
@@ -884,14 +876,12 @@ impl Core {
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub unsafe fn type_of(&self, p: DyadPtr) -> DyadPtr {
-        let p = self.through(p);
-        if p.is_null() {
-            return p;
+        let at = self.denoted(p);
+        match at.storage {
+            _ if at.node.is_null() => at.node,
+            Some(storage) => storage.ty,
+            None => self.logos_of(at.node),
         }
-        if let Some(t) = self.storage_type(p) {
-            return t;
-        }
-        self.logos_of(p)
     }
 
     /// The type a node presents: a hole's or a field node's held type, a relation node over an
@@ -1370,12 +1360,8 @@ pub(crate) unsafe fn is_type_value(types: &Core, node: DyadPtr) -> bool {
 /// # Safety
 /// `node` must be null or a valid dyad from the store.
 pub(crate) unsafe fn type_identity_of(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    let node = types.through(node);
-    if read::read_kind(types, node) == read::Read::Identity {
-        Some(node)
-    } else {
-        None
-    }
+    let at = types.denoted(node);
+    (read::denoted_kind(types, at) == read::Read::Identity).then_some(at.node)
 }
 
 /// The type of nodes a Logos `parse` builds that `node` gives back, a hole's excepted: a hole
@@ -1498,14 +1484,15 @@ pub(crate) unsafe fn copy_place(
         return Ok(None);
     }
     let t = read::output_type(types, value);
-    let Some(carry) = read::carry_of(types, t) else {
+    if read::carry_of(types, t).is_none() {
         return Ok(None);
-    };
+    }
+    let width = by_copy::place_width(types, t);
     if numtype::is_pointer_type(t) {
         let pointee = numtype::gated_pointee_of(t);
-        return Ok(Some((pointer::make_pointer_type(store, types, pointee)?, carry.width())));
+        return Ok(Some((pointer::make_pointer_type(store, types, pointee)?, width)));
     }
-    Ok(Some((t, carry.width())))
+    Ok(Some((t, width)))
 }
 
 /// The initializing store of a declaration, the node `=` builds, past `=`'s gates: the
@@ -1594,7 +1581,7 @@ unsafe fn shown(types: &Core, node: DyadPtr, bits: i64) -> String {
 /// `ty` must be a type node and `bits` 0 or the address of a live node.
 unsafe fn display_held(types: &Core, ty: DyadPtr, bits: i64) -> String {
     let held = bits as usize as DyadPtr;
-    if held.is_null() || held == types.unknown {
+    if held.is_null() || dyad::is_unknown(types, held) {
         return if ty == types.type_ { "type ?" } else { "dyad ?" }.to_string();
     }
     if type_identity_of(types, held).is_some() {

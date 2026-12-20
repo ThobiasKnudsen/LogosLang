@@ -38,6 +38,9 @@ pub use error::*;
 pub(crate) use exit_list::HOLD_STEPS;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
+pub(crate) use mint_key::SameRun;
+#[cfg(test)]
+pub(crate) use mint_key::SAME_RUN_READS;
 pub use operands::PlaceFunctions;
 pub(crate) use operands::TapeRead;
 #[cfg(test)]
@@ -99,6 +102,9 @@ pub struct Parser<'a> {
 struct Context<'a> {
     source: &'a str,
     pos: usize,
+    /// Where the word whose `parse` written in Logos runs stands in `source`, innermost; `None`
+    /// where none runs, or none that `source` has a place for.
+    word: Option<usize>,
     scopes: ScopeStack,
     /// The binding of the declaration awaiting its value, or null: a function's points at its
     /// node before the body parses, so a recursive self-call resolves its types.
@@ -220,6 +226,9 @@ struct Context<'a> {
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
+    /// While the right side of a write that places it is read: the index among the open scopes of
+    /// the one the write stands in; each scope open inside it holds a part of what is placed.
+    placed_side: Option<usize>,
     /// While a type body's field declaration reads its type: a hole there names the field's type
     /// and needs no place, so a type without one, `square_brackets ?`, may stand.
     field_hole: bool,
@@ -274,6 +283,7 @@ impl<'a> Context<'a> {
         Context {
             source,
             pos: 0,
+            word: None,
             scopes,
             pending_binding: std::ptr::null_mut(),
             fn_head: None,
@@ -317,6 +327,7 @@ impl<'a> Context<'a> {
             name_next: None,
             member_fn_depth: None,
             once_at: None,
+            placed_side: None,
             field_hole: false,
             macros: 0,
             placed: None,

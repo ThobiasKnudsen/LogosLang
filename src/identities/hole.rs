@@ -61,6 +61,15 @@ pub(crate) unsafe fn set_type(node: DyadPtr, ty: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr) = ty;
 }
 
+/// Writes both words of the hole, as [`build`] does.
+///
+/// # Safety
+/// As [`type_in`].
+pub(crate) unsafe fn rewrite(node: DyadPtr, ty: DyadPtr, default: DyadPtr) {
+    set_type(node, ty);
+    *(dyad::value(node) as *mut DyadPtr).add(1) = default;
+}
+
 /// The node a field starts as; null for none.
 ///
 /// # Safety
@@ -144,6 +153,6 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
     let record = meta::token_record(cx, meta::prec::HOLE, crate::parse::Assoc::Left, &["lhs"]);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare("?", id);
-    cx.metas.insert(id, |p, id, tape| p.construct_hole(id, tape));
+    cx.metas.insert(id, |p, _, tape| p.construct_hole(tape));
     id
 }

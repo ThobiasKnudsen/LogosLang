@@ -626,7 +626,7 @@ unsafe fn give_marks(
         // `?` is a value, the unknown, though the seed spells it as a type node (›`?` is one
         // value, the unknown; `key := T` declares without a value, and `key := T ?` is refused‹
         // [[R103]]).
-        None => match identity.filter(|&t| !held && t != types.unknown) {
+        None => match identity.filter(|&t| !held && !dyad::is_unknown(types, t)) {
             Some(t) => {
                 let (under, own) = parts(t);
                 (under, own, true)
@@ -695,16 +695,19 @@ pub(crate) unsafe fn declared_parts(
     value_parts(node)
 }
 
-/// Whether `p` is a relation node, a node typed `relation`.
+/// Whether `p` is a relation node, a node typed `relation`. Most nodes asked are types the
+/// self-typed root types, which is never `relation`, so the type word alone answers (›The ground
+/// is one identity, spelled `type`; `logos` is a type‹ [[R134]]).
 ///
 /// # Safety
 /// `p` must be null or a dyad from the store.
+#[inline]
 pub(crate) unsafe fn is_node(p: DyadPtr) -> bool {
     if p.is_null() {
         return false;
     }
     let ty = dyad::ty(p);
-    !ty.is_null() && meta::kind_of(ty) == Some(meta::RELATION_TAG)
+    !ty.is_null() && dyad::ty(ty) != ty && meta::kind_of(ty) == Some(meta::RELATION_TAG)
 }
 
 /// The type the relation node `p` marks: `p` itself where it is no relation node.

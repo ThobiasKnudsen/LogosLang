@@ -1,13 +1,16 @@
 # The ground, written in ordinary Logos: `type` is a value of itself, and the word that builds every type,
-# `pt := type ( … )`. Its parse walks the body's lines once, giving each field that is not `static` its
-# byte as C lays out a struct, keeps the body, whose lines are the type's fields, in `body`, and keeps the
-# type in `type_mint`, so two bodies with equal contents give one type.
+# `pt := type ( … )`. Its parse walks the body's lines three times: for a line that declares nothing, which
+# it refuses, for the slots its `static` lines fill, whose form it checks and which say how a value of the
+# type travels, then for the fields, giving each its byte as C lays out a struct. It keeps the body, whose
+# lines are the type's fields, in `body`, and keeps the type in `type_mint`, so two bodies with equal
+# contents give one type.
 
 import file «./type_mint.logos»,
 import file «./arithmetic.logos»,
 
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
+error.slot_form := «a slot is declared in another form than its own»,
 
 type = pub type (
     body := pub scope,
@@ -31,16 +34,50 @@ type = pub type (
                 key := mut u64 type_mint.step(0, type),
                 # A type with a writable static is never merged with another.
                 shared := mut bool true,
+                # The first line that declares nothing, counted from 1, comments left out.
+                stray := mut u64 0,
+                for k in 0..tape[1].dyads.size (
+                    if stray == 0 and tape[1].dyads[k]:type != lex «:=» ( stray = k + 1 )
+                ),
+                if stray == 1
+                    error.field_not_declaration «the body's first line declares nothing: a line declares a field (`x := i32`), a member (`y := static 3`) or a slot (`parse_rank := static 60`)»,
+                if stray > 1 (
+                    before := dyad tape[1].dyads[stray - 2],
+                    error.field_not_declaration «what stands after `{before.lhs.:name}` declares nothing: a line declares a field (`x := i32`), a member (`y := static 3`) or a slot (`parse_rank := static 60`)»
+                ),
                 # The statics the body fills, keyed by their spelling: stand-in for #689.
-                filled := hashmap string -> type,
+                filled := mut hashmap string -> type,
                 for k in 0..tape[1].dyads.size (
                     f := dyad tape[1].dyads[k],
-                    if f:type != lex «:=»
-                        error.field_not_declaration «a line of a type body declares nothing»,
                     if f.rhs is static (
                         if f.rhs is mut ( shared = false ),
-                        filled[f.lhs.:name] = type
-                    ) else (
+                        filled.set(f.lhs.:name, f.rhs:gives)
+                    )
+                ),
+                # Each slot takes and gives what its form says.
+                if filled[«parse»] != ? and filled[«parse»] != (fn (tape := parsing_tape) -> void!)
+                    error.slot_form «the slot `parse` is declared `parse := static fn (tape := parsing_tape) -> void! ( … )`»,
+                if filled[«run»] != ? and filled[«run»] != (fn () -> void) and filled[«run»] != (fn () -> dyad)
+                    error.slot_form «the slot `run` is declared `run := static fn () -> output_type ( … )`, or `-> void` for a type with no `output_type`»,
+                if filled[«free»] != ? and filled[«free»] != (fn () -> void)
+                    error.slot_form «the slot `free` is declared `free := static fn () -> void ( … )`»,
+                if filled[«read»] != ? and filled[«read»] != (fn (member := u64) -> void) and filled[«read»] != (fn (member := u64) -> void!)
+                    error.slot_form «the slot `read` is declared `read := static fn (member := u64) -> void ( … )`, or `read := static fn (member := u64) -> void! ( … )`»,
+                if filled[«write»] != ? and filled[«write»] != (fn (member := u64) -> void)
+                    error.slot_form «the slot `write` is declared `write := static fn (member := u64) -> void ( … )`»,
+                # A value of a type that fills `free` or `parse`, and no `run`, travels as a pointer,
+                # so a place of one takes the node's address, whatever its fields are. It is written
+                # before they are laid out, since one of them may be of the type itself
+                # (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]],
+                # ›`free` and `move` end a name; no drop flag‹ [[R60]]).
+                by_address := filled[«run»] == ? and (filled[«free»] != ? or filled[«parse»] != ?),
+                if by_address (
+                    tape[0].size_bytes = 8,
+                    tape[0].align_bytes = 8
+                ),
+                for k in 0..tape[1].dyads.size (
+                    f := dyad tape[1].dyads[k],
+                    if not (f.rhs is static) (
                         a := f.rhs:type.align_bytes,
                         start := mut u64 0,
                         if f.rhs is offset (
@@ -59,16 +96,9 @@ type = pub type (
                     )
                 ),
                 tape[0].body = tape[1],
-                # A value of a type that fills `free` or `parse`, and no `run`, travels as a pointer,
-                # so a place of one takes the node's address; a type that fills only `parse` and
-                # whose fields take no bytes has none to hold, where one that fills `free` still
-                # keeps its value behind a pointer (›`.size_bytes` is a `u64`, and `.align_bytes`
-                # is a field beside it‹ [[R282]], ›`free` and `move` end a name; no drop flag‹
-                # [[R60]]).
-                if filled[«run»] == ? and (filled[«free»] != ? or (end > 0 and filled[«parse»] != ?)) (
-                    tape[0].size_bytes = 8,
-                    tape[0].align_bytes = 8
-                ) else (
+                # A type whose fields take no bytes has no value to hold, but one that fills `free` keeps
+                # its value behind a pointer all the same.
+                if not by_address or (end == 0 and filled[«free»] == ?) (
                     tape[0].size_bytes = (end + widest - 1) / widest * widest,
                     tape[0].align_bytes = widest
                 ),

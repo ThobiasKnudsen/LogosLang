@@ -95,6 +95,7 @@ fn run_contents_key(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let at = rt.run(*operands)? as u64;
         let read = *operands.add(1);
         let body = super::tape::named_line(rt, read).expect("a read of a tape node names one")?;
+        let body = rt.through(body);
         let cell = super::tape::slot_cell_of(rt, read).transpose()?;
         rt.contents_key(at, body, cell).map(|place| place as i64)
     }
@@ -342,9 +343,9 @@ impl<'a> Keeper<'a> {
     /// # Safety
     /// `place` must be a place [`Self::place`] gave.
     unsafe fn kept(&mut self, place: u64) -> Result<Option<DyadPtr>, RunError> {
-        let (kept, unknown) = (self.rt.types().type_mint.get().kept, self.rt.types().unknown);
+        let kept = self.rt.types().type_mint.get().kept;
         let kept = self.call(kept, &[place as i64])? as usize as DyadPtr;
-        Ok((!kept.is_null() && kept != unknown).then_some(kept))
+        Ok((!kept.is_null() && !dyad::is_unknown(self.rt.types(), kept)).then_some(kept))
     }
 
     /// Keeps `made` at `place`.

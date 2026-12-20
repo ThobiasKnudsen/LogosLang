@@ -11,6 +11,7 @@
 use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
+use super::place::{At, Placed};
 use super::{array, meta, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad::{self, DyadPtr};
@@ -39,8 +40,23 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> WaitingIds {
     );
     let line = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(line, lower_line);
+    cx.placings.insert(line, place);
     let line_leaf = callable::mint_native(cx.store, cs.callable, run_line, cs.seed_native);
     WaitingIds { line, line_leaf }
+}
+
+/// A line is parsed when it runs, and placed it runs as the write does: what stands in its place is
+/// the line the parse makes of it, placed (›A type known only when the program runs still works;
+/// what needs it is parsed when its line runs‹ [[R377]]).
+///
+/// # Safety
+/// `node` must be a node from [`build_line`].
+unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+    let line = rt.parse_waiting(node)?;
+    Ok(match super::place::place(rt, line, at)? {
+        Placed::Kept => Placed::New(line),
+        placed => placed,
+    })
 }
 
 /// Compiled code has baked the decisions a type's fields drive, so it cannot parse a line when it

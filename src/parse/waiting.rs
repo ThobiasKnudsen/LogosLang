@@ -10,6 +10,7 @@
 //! reads a bare `-> dyad` call, found by a scan before it is lexed, is held whole, parsed again
 //! on each pass.
 
+use super::fields::Scanned;
 use super::*;
 use crate::identities::meta::prec;
 use crate::identities::read::{read_kind, Read};
@@ -224,7 +225,7 @@ impl<'a> Parser<'a> {
     /// pass runs only as far as it must, in order, and never twice‹ [[R288]]). Where something
     /// before it cannot run first, nothing does, and the read refuses.
     pub(super) fn cut_at(&mut self, tape: &mut ParsingTape, at: usize) -> Result<(), ParseError> {
-        if self.cx.each_pass || !self.in_pass_order() {
+        if !self.runs_line_first() {
             return Ok(());
         }
         let Some(k) = self.cx.cuts.iter().position(|&c| c == at) else { return Ok(()) };
@@ -302,18 +303,37 @@ impl<'a> Parser<'a> {
         !function && !operator
     }
 
+    /// Whether a `(` after `id` is applied to it: to a function or a type that reads its fields
+    /// there, to a value or a place, or to what a bracket gave. After any other word, `:=`, `->`
+    /// or `mut`, it starts a value of its own.
+    fn takes_bracket(&self, id: DyadPtr) -> bool {
+        id == self.types.open_
+            || self.precedence_of_cell(id) == prec::APPLY
+            || (self.ctor_of(id).is_none() && !self.is_delimiter(id))
+    }
+
     /// One level of the line: at the top the line itself, up to its boundary, left unconsumed;
     /// below it the lines of a bracket, up to its closer, consumed. Counts each point where the
-    /// parse needs a value, and notes each bracket that holds one.
-    fn scan_level(&mut self, depth: usize, found: &mut Found) -> Result<(), ParseError> {
+    /// parse needs a value, and notes each bracket that holds one. Gives what the path of names
+    /// reaches where a bracket holds that path alone.
+    fn scan_level(
+        &mut self,
+        depth: usize,
+        found: &mut Found,
+    ) -> Result<Option<Scanned>, ParseError> {
         self.check_stack()?;
         let types = self.types;
         let top = depth == 0;
         let bare_branch = top && self.in_bare_branch();
-        let (mut prev, mut before_prev): (Option<DyadPtr>, Option<DyadPtr>) = (None, None);
+        // The identity before the cursor, and what the path of names that ends there reaches.
+        let (mut prev, mut path): (Option<DyadPtr>, Option<Scanned>) = (None, None);
+        // Whether the level holds that path alone.
+        let mut lone = true;
         // After a `fn` or `type`, not a member's name, the rest of the level is a body read where
-        // it is built.
-        let mut skipping = false;
+        // it is built, and skipped. A function's head is scanned, its parameters' bracket and its
+        // result type; so is its body where the result type's last word takes no bracket, as `i32`
+        // takes none.
+        let (mut skipping, mut params, mut result_type) = (false, false, false);
         // A `-> dyad` function just scanned, with whether an infix stands before it; and whether
         // the bracket just closed was its call's.
         let (mut callee, mut after_call): (Option<bool>, bool) = (None, false);
@@ -331,14 +351,15 @@ impl<'a> Parser<'a> {
                 });
             if boundary {
                 if top {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let (Some(r), Some(id)) = (r, id) else { return Err(ParseError::UnclosedBracket) };
                 self.cx.pos = at + r.matched;
                 if self.is_closer(id) {
-                    return Ok(());
+                    return Ok(path.filter(|_| lone));
                 }
-                (prev, before_prev, skipping) = (None, None, false);
+                (prev, path, lone) = (None, None, false);
+                (skipping, params, result_type) = (false, false, false);
                 (callee, after_call, type_member) = (None, false, false);
                 continue;
             }
@@ -350,11 +371,16 @@ impl<'a> Parser<'a> {
                     found.needs += 1;
                 }
                 let reads_before = found.call_reads + found.needs;
-                if skipping {
-                    self.skip_bracket(id)?;
-                } else {
-                    self.scan_level(depth + 1, found)?;
+                let called = prev.is_some_and(|p| self.takes_bracket(p));
+                if result_type && called {
+                    (skipping, result_type) = (true, false);
                 }
+                let inner = if skipping {
+                    self.skip_bracket(id)?;
+                    None
+                } else {
+                    self.scan_level(depth + 1, found)?
+                };
                 if found.call_reads + found.needs > reads_before {
                     found.cuts.push(at);
                 }
@@ -363,14 +389,22 @@ impl<'a> Parser<'a> {
                 if call_operand == Some(true) {
                     found.call_reads += 1;
                 }
-                (before_prev, prev) = (prev, Some(types.open_));
+                skipping |= std::mem::take(&mut params);
+                path = inner.filter(|_| id == types.open_ && !called);
+                lone &= prev.is_none() && path.is_some();
+                prev = Some(types.open_);
                 continue;
             }
             if skipping {
+                if id == types.arrow_ {
+                    (skipping, result_type) = (false, true);
+                    (prev, path) = (Some(id), None);
+                }
                 continue;
             }
             if (id == types.fn_type || id == types.type_) && !types.reads_member(prev) {
-                skipping = true;
+                (params, skipping) = (id == types.fn_type, id == types.type_);
+                (prev, path, lone) = (Some(id), None, false);
                 continue;
             }
             // `logos file «…»` reads the file as Logos where it is written.
@@ -379,7 +413,7 @@ impl<'a> Parser<'a> {
                 && self.next_identity() == Some(types.file)
             {
                 found.needs += 1;
-                (before_prev, prev) = (prev, Some(id));
+                (prev, path) = (Some(id), None);
                 continue;
             }
             // A call that gives a `dyad`, read by an infix on either side or a `.` or `:` after it.
@@ -391,18 +425,24 @@ impl<'a> Parser<'a> {
             // SAFETY: a resolved token's identity is a dyad from the store.
             callee = (!types.reads_member(prev) && unsafe { self.gives_dyad(id) })
                 .then(|| prev.is_some_and(|p| self.is_value_infix(p)));
-            // SAFETY: a resolved token's identity is a dyad from the store, and so is the one
-            // before the `.`.
+            // SAFETY: a resolved token's identity and binding are dyads from the store, and so is
+            // what the path before the `.` reaches.
             unsafe {
-                if !types.reads_member(prev) && self.needs_value(id) {
-                    found.needs += 1;
+                if prev == Some(types.dot_) {
+                    path = path.and_then(|owner| self.scanned_member(owner, at, r.matched));
+                    type_member = path.is_some_and(|member| self.returns_type(member.node));
+                    found.needs += usize::from(path.is_some_and(|m| self.scans_type_box(m)));
+                } else if types.reads_member(prev) {
+                    path = None;
+                } else {
+                    found.needs += usize::from(self.needs_value(id));
+                    if id != types.dot_ {
+                        path = Some(Scanned { node: id, root: r.binding });
+                        lone &= prev.is_none();
+                    }
                 }
-                type_member = prev == Some(types.dot_)
-                    && before_prev.is_some_and(|owner| {
-                        self.member_gives_type(owner, &self.cx.source[at..at + r.matched])
-                    });
             }
-            (before_prev, prev) = (prev, Some(id));
+            prev = Some(id);
         }
     }
 
@@ -1297,13 +1337,13 @@ impl<'a> Parser<'a> {
         let end = tape.mark();
         for n in built {
             tape.center_on(n);
-            if let Some(value) = self.run_type_where_built(tape, true)? {
-                // The type it gave reads the value after it with its parse.
-                if self.wakes(value, true) {
-                    tape.set_constructed(0, false);
-                }
-            }
+            let gave =
+                self.run_type_where_built(tape, true)?.is_some() || self.reads_built_box(tape)?;
             let cell = *tape.cell_of(n);
+            // The type it gave reads the value after it with its parse.
+            if gave && self.wakes(cell.value(self.types), true) {
+                tape.set_constructed(0, false);
+            }
             self.note_runs(&cell);
         }
         tape.restore(end);
@@ -1451,9 +1491,10 @@ impl<'a> Parser<'a> {
             if into.is_null() {
                 return Ok(line);
             }
-            if (lays_out || right_side) && types.is_hole(types.through(line)) {
-                let hole = types.through(line);
-                return crate::identities::dyad_place::lay_out(self.rt.store, types, hole);
+            // A path to a place that holds nothing gives that node and declares no place.
+            let made = crate::identities::binding::maker(types, line);
+            if (lays_out || right_side) && types.is_hole(made) {
+                return crate::identities::dyad_place::lay_out(self.rt.store, types, made);
             }
             crate::identities::commit_fn_body(self.rt.store, types, line, into)
         });
@@ -1511,14 +1552,10 @@ impl<'a> Parser<'a> {
     /// itself otherwise.
     pub(super) fn as_held(&self, id: DyadPtr) -> DyadPtr {
         let Some(line) = self.held_line() else { return id };
-        // The name a type is built for may hold a dyad of its own over the record the close wrote
-        // into the type being built, so the record is what is compared.
         // SAFETY: a type kept as being built is a type node from the store, and `id` is null or a
         // dyad from the store.
-        let built_there = |&built: &DyadPtr| unsafe {
-            let record = crate::dyad::head(built);
-            !record.is_null() && !id.is_null() && crate::dyad::head(id) == record
-        };
+        let built_there =
+            |&built: &DyadPtr| !id.is_null() && unsafe { crate::dyad::shares_record(built, id) };
         if line.building.iter().any(built_there) {
             return std::ptr::null_mut();
         }

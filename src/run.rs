@@ -6,10 +6,13 @@
 //! jumps to the callable leaf in its op slot. Scalars ride an `i64` bit-container.
 //! DESIGN ›The callable ground is `@exec`‹.
 
+use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
 use crate::dyad::{Dyad, DyadPtr};
 use crate::identities::by_copy;
-use crate::identities::read::{read_kind, Dispatch, Read};
+use crate::identities::meta::{self, WrittenFields};
+use crate::identities::numtype::NumType;
+use crate::identities::read::{denoted_kind, Dispatch, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
 
 /// What a `seed-native` callable's entry points at: takes the application
@@ -135,8 +138,11 @@ pub enum RunError {
     CallerSpot,
     /// `⊆` over two different types that are not both integer types.
     UnsettledInclusion,
-    /// The parse a `tape[k]` read ran to lex on to its cell failed.
+    /// The parser refused what the code that runs asked of it; the error has no place of its own.
     Parse(Box<crate::parse::ParseError>),
+    /// What a constructor asked for of its tape's line, a cell or a step of `fn`, failed to parse,
+    /// and the parser of that line has placed the error.
+    OnTape(Box<crate::parse::ParseError>),
     /// A `type (…)` held in a body, or a line that waits for the run, ran where no parser is
     /// running the pass.
     NoParser,
@@ -423,6 +429,39 @@ impl Activation {
     }
 }
 
+/// The fresh node a type's own `parse` is running over.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Fresh {
+    pub node: DyadPtr,
+    /// Whether `tape[0].type = T` has placed it yet.
+    pub stamped: bool,
+    /// The bracket `tape[0].type = type` stood over; null where it stood over none.
+    pub over: DyadPtr,
+    pub written: WrittenFields,
+}
+
+impl Fresh {
+    fn unstamped(node: DyadPtr) -> Self {
+        Fresh {
+            node,
+            stamped: false,
+            over: std::ptr::null_mut(),
+            written: WrittenFields::default(),
+        }
+    }
+
+    /// Nothing builds the node any more: a type stamped and not built is `?`, under every node over
+    /// its record, the one `type_mint.named` gives included.
+    ///
+    /// # Safety
+    /// The node must be a dyad from the store.
+    pub(crate) unsafe fn give_up(&self, types: &crate::Core) {
+        if self.stamped && dyad::ty(self.node) == types.type_ && !meta::built(self.node) {
+            meta::keep_extent(self.node, meta::GIVEN_UP);
+        }
+    }
+}
+
 /// The frames in flight above `depth`, set aside by [`Runtime::set_aside_frames`].
 pub(crate) struct SetAside {
     depth: usize,
@@ -470,8 +509,8 @@ pub struct Runtime<'a> {
     /// past its frontier lexes on demand (DESIGN ›The scope's constructor is the driver‹).
     ctor_tape: Option<*mut crate::parse::ParsingTape>,
     /// The fresh node a type's own `parse` is running over, whose placed calls take a copy
-    /// of it made each time they run, and whether `tape[0].type = T` has stamped it yet.
-    fresh_this: Option<(DyadPtr, bool)>,
+    /// of it made each time they run.
+    fresh_this: Option<Fresh>,
     /// The nodes whose values the line being run holds to its end, one list per scope or pass
     /// line being run, innermost last: a scope's `held` slot, or the pass's line's.
     plans: Vec<*const [DyadPtr]>,
@@ -549,9 +588,9 @@ pub(crate) struct Host {
     /// stand-in for #668.
     pub(crate) contents_key:
         unsafe fn(*mut (), u64, DyadPtr, Option<crate::parse::Cell>) -> Result<u64, RunError>,
-    /// The new type a Logos parse's stamp `tape[0].type = type` makes over the type body it is
-    /// handed, as the seed builds that body; stand-in for #602.
-    pub(crate) body_type: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
+    /// The new type, with nothing in it, a Logos parse's stamp `tape[0].type = type` makes over the
+    /// bracket it is handed.
+    pub(crate) empty_type: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
     /// The node a Logos parse's stamp `tape[k].type = type` makes for the line in a tape's cell
     /// before the body right of it is read, where a name holds that line; null where none does.
     pub(crate) own_type: unsafe fn(*mut (), crate::parse::Cell) -> DyadPtr,
@@ -559,6 +598,9 @@ pub(crate) struct Host {
     pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
     /// Does what `fn`'s own parse leaves to the parser.
     pub(crate) fn_step: unsafe fn(*mut (), crate::parse::FnStep) -> Result<i64, RunError>,
+    /// Whether a line written where the running constructor's tape is may read a place, as the
+    /// parse decides a name there.
+    pub(crate) reaches: unsafe fn(*mut (), DyadPtr) -> bool,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -689,6 +731,12 @@ impl<'a> Runtime<'a> {
         self.line_values.split_off(mark)
     }
 
+    /// Something else ends what the nodes of `path` gave since `mark`: their line lets it go.
+    pub(crate) fn take_made(&mut self, mark: usize, path: &[DyadPtr]) {
+        let made = self.take_line_values(mark);
+        self.line_values.extend(made.into_iter().filter(|(node, _)| !path.contains(node)));
+    }
+
     /// `node` stands for a value with an end of its own the pass ran early, which nothing has
     /// taken yet.
     pub(crate) fn stand(&mut self, node: DyadPtr) {
@@ -790,7 +838,7 @@ impl<'a> Runtime<'a> {
         // SAFETY: the host is the parser that owns this runtime and is running it, set by
         // `hosting` for exactly this call; `ctor_tape` is the tape it handed the running
         // constructor, alive until that constructor's run returns.
-        (host.lex_on)(host.parser, tape, k).map_err(|e| RunError::Parse(Box::new(e)))
+        (host.lex_on)(host.parser, tape, k).map_err(|e| RunError::OnTape(Box::new(e)))
     }
 
     /// `tape.is_constructed[k]` for the cell `k` of `tape`: built, or, on the tape the running
@@ -914,17 +962,31 @@ impl<'a> Runtime<'a> {
         (host.contents_key)(host.parser, at, body, cell)
     }
 
-    /// The new type the stamp `tape[0].type = type` makes over the type body `body`, built by the
-    /// parser running the pass.
+    /// The new type the stamp `tape[0].type = type` makes over the bracket `body`, with nothing in
+    /// it, made by the parser running the pass.
     ///
     /// # Safety
-    /// `body` must be a dyad from the store.
-    pub(crate) unsafe fn body_type(&mut self, body: DyadPtr) -> Result<DyadPtr, RunError> {
+    /// `body` must be a scope from the store.
+    pub(crate) unsafe fn empty_type(&mut self, body: DyadPtr) -> Result<DyadPtr, RunError> {
         let Some(host) = self.lexer.and_then(|l| l.host) else {
             return Err(RunError::NoParser);
         };
         // SAFETY: as `mint_held`.
-        (host.body_type)(host.parser, body)
+        (host.empty_type)(host.parser, body)
+    }
+
+    /// Whether a line placed on the running constructor's tape may read the place `node` when it
+    /// runs: not one in the frame of a function other than the one the tape's line stands in. With
+    /// no parser running the pass there is no such line, and nothing is refused.
+    ///
+    /// # Safety
+    /// `node` must be a dyad from the store.
+    pub(crate) unsafe fn pass_reaches(&mut self, node: DyadPtr) -> bool {
+        let Some(host) = self.lexer.and_then(|l| l.host) else {
+            return true;
+        };
+        // SAFETY: as `mint_held`.
+        (host.reaches)(host.parser, node)
     }
 
     /// The node the stamp `tape[k].type = type` makes for the line in the tape's cell `cell`
@@ -999,35 +1061,79 @@ impl<'a> Runtime<'a> {
     }
 
     /// Starts the node unstamped and hands back the one it replaces, with its stamp.
-    pub(crate) fn set_fresh_this(&mut self, this: Option<DyadPtr>) -> Option<(DyadPtr, bool)> {
-        std::mem::replace(&mut self.fresh_this, this.map(|t| (t, false)))
+    pub(crate) fn set_fresh_this(&mut self, this: Option<DyadPtr>) -> Option<Fresh> {
+        std::mem::replace(&mut self.fresh_this, this.map(Fresh::unstamped))
     }
 
-    pub(crate) fn restore_fresh_this(&mut self, outer: Option<(DyadPtr, bool)>) {
-        self.fresh_this = outer;
+    /// Puts `outer` back and hands back the node it replaces, with what its parse wrote.
+    pub(crate) fn restore_fresh_this(&mut self, outer: Option<Fresh>) -> Option<Fresh> {
+        std::mem::replace(&mut self.fresh_this, outer)
     }
 
     pub(crate) fn fresh_this(&self) -> Option<DyadPtr> {
-        self.fresh_this.map(|(t, _)| t)
+        self.fresh_this.map(|fresh| fresh.node)
+    }
+
+    /// What the running parse has written into the type it builds.
+    pub(crate) fn written_fields(&mut self) -> Option<&mut WrittenFields> {
+        self.fresh_this.as_mut().map(|fresh| &mut fresh.written)
+    }
+
+    /// Writes `node` into the field at `at` of `t`, the type the running parse builds, and gives
+    /// whether the field takes it: `body` takes the bracket the parse stamped `t` over, and a
+    /// field takes the node it holds already.
+    ///
+    /// # Safety
+    /// As [`Self::type_word`], `t` the running parse's node.
+    pub(crate) unsafe fn write_type_node(&mut self, t: DyadPtr, at: usize, node: DyadPtr) -> bool {
+        if node.is_null() {
+            return false;
+        }
+        if let Some(fresh) = self.fresh_this.as_mut().filter(|fresh| fresh.over == node) {
+            if let Some(word) = fresh.written.word(at) {
+                *word = Some(node as u64);
+                return true;
+            }
+        }
+        self.type_word(t, at) == Some(node as u64)
+    }
+
+    /// The word the type `t` holds in its field at `at`: where the running parse builds `t`,
+    /// what that parse has written there, and the record's once `t` is built. `None` while
+    /// nothing has written it.
+    ///
+    /// # Safety
+    /// `t` must carry a record; `at` must be an offset `identities::meta::type_field` gave.
+    pub(crate) unsafe fn type_word(&mut self, t: DyadPtr, at: usize) -> Option<u64> {
+        let building = self.fresh_this.as_mut().filter(|fresh| dyad::shares_record(fresh.node, t));
+        let written = building.and_then(|fresh| *fresh.written.word(at)?);
+        written.or_else(|| meta::settled(t, at).then(|| meta::type_field_word(t, at)))
     }
 
     /// The fresh node placed on the tape: from here its fields are the node's.
     pub(crate) fn stamp(&mut self, placed: DyadPtr) {
-        if let Some((t, stamped)) = &mut self.fresh_this {
-            *stamped |= *t == placed;
+        if let Some(fresh) = &mut self.fresh_this {
+            fresh.stamped |= fresh.node == placed;
         }
     }
 
     /// `d` is the fresh node, not yet placed: its cell still holds the type.
     pub(crate) fn unstamped(&self, d: DyadPtr) -> bool {
-        self.fresh_this == Some((d, false))
+        self.fresh_this.is_some_and(|fresh| fresh.node == d && !fresh.stamped)
     }
 
     /// The parse placed `node`, a new node of a type it chose as it ran, in place of its fresh
-    /// node: from here its fields are this node's.
-    pub(crate) fn restamp(&mut self, node: DyadPtr) {
-        if let Some(fresh) = &mut self.fresh_this {
-            *fresh = (node, true);
+    /// node: from here its fields are this node's, and a type an earlier stamp made is given up.
+    /// `over` is the bracket a new type was stamped over, null for none.
+    ///
+    /// # Safety
+    /// `node` must be a dyad from the store.
+    pub(crate) unsafe fn restamp(&mut self, node: DyadPtr, over: DyadPtr) {
+        let Some(fresh) = &mut self.fresh_this else { return };
+        let left =
+            std::mem::replace(fresh, Fresh { stamped: true, over, ..Fresh::unstamped(node) });
+        if left.node != node {
+            left.give_up(self.types);
         }
     }
 
@@ -1202,15 +1308,34 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// `node` must be a valid place node.
     pub(crate) unsafe fn place_addr(&self, node: DyadPtr) -> Option<*mut u8> {
-        let node = self.through(node);
-        match self.types.frame_of(node) {
-            Some((crate::binding::Frame::Root, off)) => Some(self.store.arena_at(off)),
-            Some((crate::binding::Frame::Call(f), off)) => {
-                let top = self.activations.last().expect("the program frame is never popped");
-                (top.record == frame_record(f)).then(|| top.base.add(off))
-            }
+        self.address_of(self.types.denoted(node))
+    }
+
+    /// [`Runtime::place_addr`] of a place already read through its binding.
+    ///
+    /// # Safety
+    /// As [`Runtime::place_addr`]; `at` must be what [`Core::denoted`] gives now.
+    #[inline]
+    pub(crate) unsafe fn address_of(&self, at: Denoted) -> Option<*mut u8> {
+        match at.storage {
+            Some(place) => self.bytes_of(place),
             // A literal's own bytes.
-            None => Some(dyad::value(node)),
+            None => Some(dyad::value(at.end)),
+        }
+    }
+
+    /// Where the bytes of `place` lie now; the one place the interpreter decodes a frame.
+    ///
+    /// # Safety
+    /// As [`Runtime::place_addr`]; `place` must be what a walk gives now.
+    #[inline]
+    pub(crate) unsafe fn bytes_of(&self, place: Storage) -> Option<*mut u8> {
+        match place.frame {
+            Frame::Root => Some(self.store.arena_at(place.offset)),
+            Frame::Call(f) => {
+                let top = self.activations.last().expect("the program frame is never popped");
+                (top.record == frame_record(f)).then(|| top.base.add(place.offset))
+            }
         }
     }
 
@@ -1252,10 +1377,11 @@ impl<'a> Runtime<'a> {
         dest: Option<*mut u8>,
     ) -> Result<i64, RunError> {
         let (f, hidden) = self.function_in(f)?;
+        let block = by_copy::block(self.types, f);
         let (mut values, mut filled) = (Vec::new(), 0);
         let result = self
-            .eval_args(f, hidden, node, dest, &mut values, &mut filled)
-            .and_then(|()| self.apply_values(f, &values));
+            .eval_args(&block, hidden, node, dest, &mut values, &mut filled)
+            .and_then(|()| self.apply_block(f, &block, &values));
         // A fault in a later argument or in the callee ends what the call holds as its end would.
         let ended = crate::identities::drop_model::end_held_args(
             self,
@@ -1281,20 +1407,33 @@ impl<'a> Runtime<'a> {
         if crate::identities::meta::is_function(f) {
             return Ok((f, 0));
         }
-        match self.read_container(f)? as usize as DyadPtr {
+        match self.read_container(self.types.denoted(f))? as usize as DyadPtr {
             held if held.is_null() => Err(RunError::NullPointer),
             held => Ok((held, usize::from(crate::parse::takes_value(held)))),
         }
     }
 
-    /// Apply `f` to its argument block (the words `by_copy::slots` lays out): jump to
-    /// the installed entry, or claim the callee's zeroed frame, copy the arguments into
-    /// its parameter slots, walk the body, and pop both again.
+    /// Apply `f` to the words of its argument block (`by_copy::block`).
     ///
     /// # Safety
     /// `f` must be a `fn` node from the store; `values` its argument block, whose first
     /// word is a live result slot's address when the result is a record.
     pub unsafe fn apply_values(&mut self, f: DyadPtr, values: &[i64]) -> Result<i64, RunError> {
+        self.apply_block(f, &by_copy::block(self.types, f), values)
+    }
+
+    /// Apply `f` to the words `values` of its argument block `block`: jump to the installed
+    /// entry, or claim the callee's zeroed frame, copy the arguments into its parameter slots,
+    /// walk the body, and pop both again.
+    ///
+    /// # Safety
+    /// As [`Runtime::apply_values`]; `block` must be `f`'s.
+    unsafe fn apply_block(
+        &mut self,
+        f: DyadPtr,
+        block: &by_copy::Block,
+        values: &[i64],
+    ) -> Result<i64, RunError> {
         let fields = dyad::value(f) as *const DyadPtr;
         let bcode = *fields.add(FN_BCODE);
         if !bcode.is_null() {
@@ -1307,7 +1446,7 @@ impl<'a> Runtime<'a> {
         }
         let mark = self.stack.mark();
         let base = self.stack.alloc(fn_frame_size(f));
-        if let Err(e) = self.bind_values(f, base, values) {
+        if let Err(e) = self.bind_values(block, base, values) {
             self.stack.release(mark);
             return Err(e);
         }
@@ -1317,7 +1456,7 @@ impl<'a> Runtime<'a> {
             other => other.map(|given| given.unwrap_or(0)),
         };
         // The body handed back its record's address in this frame, which is still live.
-        if let (Some(width), Ok(src)) = (by_copy::result_width(self.types, f), &result) {
+        if let (Some(width), Ok(src)) = (block.result, &result) {
             let dest = values[0];
             std::ptr::copy(*src as *const u8, dest as *mut u8, width);
             result = Ok(dest);
@@ -1374,10 +1513,11 @@ impl<'a> Runtime<'a> {
         if crate::stack::exhausted(self.ctx.stack_limit) {
             return Err(RunError::TooDeep);
         }
-        let node = self.through(node);
-        let value = self.dispatch(node)?;
-        if self.planned(node) {
-            self.line_values.push((node, value));
+        let at = self.types.denoted(node);
+        let held = self.held_as(node);
+        let value = self.dispatch(at)?;
+        if let Some(maker) = held {
+            self.line_values.push((maker, value));
         }
         Ok(value)
     }
@@ -1403,9 +1543,10 @@ impl<'a> Runtime<'a> {
         if crate::stack::exhausted(self.ctx.stack_limit) {
             return Err(RunError::TooDeep);
         }
+        let held = self.held_as(node);
         let given = run(self, node)?;
-        if let Some(value) = given.filter(|_| self.planned(node)) {
-            self.line_values.push((node, value));
+        if let (Some(value), Some(maker)) = (given, held) {
+            self.line_values.push((maker, value));
         }
         Ok(given)
     }
@@ -1415,10 +1556,20 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn planned(&self, node: DyadPtr) -> bool {
-        let node = self.through(node);
+        self.held_as(node).is_some()
+    }
+
+    /// The node by which the line being run holds the value `node` gives to its end
+    /// ([`crate::binding::maker`]); `None` where it does not.
+    ///
+    /// # Safety
+    /// As [`Runtime::planned`].
+    unsafe fn held_as(&self, node: DyadPtr) -> Option<DyadPtr> {
         // SAFETY: a plan is a scope's `held` array in the store, or the pass's line's list,
         // live until its pop.
-        self.plans.last().is_some_and(|&plan| (*plan).contains(&node))
+        let plan = self.plans.last().map(|&plan| &*plan).filter(|plan| !plan.is_empty())?;
+        let maker = crate::binding::maker(self.types, node);
+        plan.contains(&maker).then_some(maker)
     }
 
     /// The value a line being run holds for `node`, which ran in it before: read again there
@@ -1427,16 +1578,17 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn kept_value(&self, node: DyadPtr) -> Option<i64> {
-        let node = self.through(node);
+        let node = crate::binding::maker(self.types, node);
         self.line_values.iter().rev().find(|&&(made, _)| made == node).map(|&(_, value)| value)
     }
 
-    /// [`Runtime::run`]'s one thing, for `node` read through.
+    /// [`Runtime::run`]'s one thing, for a node read through its binding.
     ///
     /// # Safety
-    /// As [`Runtime::run`].
-    unsafe fn dispatch(&mut self, node: DyadPtr) -> Result<i64, RunError> {
-        match read_kind(self.types, node) {
+    /// As [`Runtime::run`]; `at` must be what [`Core::denoted`] gives now.
+    unsafe fn dispatch(&mut self, at: Denoted) -> Result<i64, RunError> {
+        let node = at.node;
+        match denoted_kind(self.types, at) {
             Read::Executable(Dispatch::Call(f)) => self.apply(f, node),
             Read::Executable(Dispatch::Leaf(leaf)) => {
                 // SAFETY: a seed-native callable's entry is a `RunFn` shim
@@ -1456,15 +1608,10 @@ impl<'a> Runtime<'a> {
             // A view's value is the viewed node's address.
             Read::Address => Ok(dyad::head(node) as i64),
             // A rational value travels as the address of its sixteen bytes.
-            Read::Rational => Ok(self.place_addr(node).ok_or(RunError::NoActivation)? as i64),
-            Read::Container(_) | Read::Behind(_) => self.read_container(node),
-            Read::Scalar(_) | Read::Pointer(_) => {
-                let slot = self.place_addr(node).ok_or(RunError::NoActivation)?;
-                if slot.is_null() {
-                    return Err(RunError::Uninitialized);
-                }
-                Ok(crate::identities::numtype::read_scalar(self.types.type_of(node), slot))
-            }
+            Read::Rational => Ok(self.address_of(at).ok_or(RunError::NoActivation)? as i64),
+            Read::Container(_) | Read::Behind(_) => self.read_container(at),
+            Read::Scalar(nt) => self.read_scalar(at, nt),
+            Read::Pointer(_) => self.read_scalar(at, NumType::U64),
             Read::Aggregate | Read::Opaque | Read::Undefined => Err(RunError::NoWholeRead),
         }
     }
@@ -1473,12 +1620,21 @@ impl<'a> Runtime<'a> {
     /// declared scalar width is stored, in a frame or at top level alike.
     ///
     /// # Safety
-    /// `node` must be a valid dyad from the store; a frame-tagged one must carry
+    /// `at` must be what [`Core::denoted`] gives now; a place in a frame must carry
     /// an offset its function's frame size covers.
-    unsafe fn read_container(&mut self, node: DyadPtr) -> Result<i64, RunError> {
-        let node = self.through(node);
-        let slot = self.place_addr(node).ok_or(RunError::NoActivation)?;
+    unsafe fn read_container(&self, at: Denoted) -> Result<i64, RunError> {
+        let slot = self.address_of(at).ok_or(RunError::NoActivation)?;
         Ok(std::ptr::read_unaligned(slot as *const i64))
+    }
+
+    /// # Safety
+    /// As [`Runtime::read_container`]; the place or literal must hold an `nt`.
+    unsafe fn read_scalar(&self, at: Denoted, nt: NumType) -> Result<i64, RunError> {
+        let slot = self.address_of(at).ok_or(RunError::NoActivation)?;
+        if slot.is_null() {
+            return Err(RunError::Uninitialized);
+        }
+        Ok(crate::identities::numtype::read_scalar_nt(nt, slot))
     }
 
     /// Evaluate a call's arguments in the caller's frame into its argument block `values`: a
@@ -1487,11 +1643,11 @@ impl<'a> Runtime<'a> {
     /// leaves the count of those before it.
     ///
     /// # Safety
-    /// `fn_node` must be a valid function node and `call_node` a valid
-    /// application of it, both from the store; `dest` as for [`Runtime::apply_into`].
+    /// `block` must be a function's and `call_node` a valid application of that function, from
+    /// the store; `dest` as for [`Runtime::apply_into`].
     unsafe fn eval_args(
         &mut self,
-        fn_node: DyadPtr,
+        block: &by_copy::Block,
         hidden: usize,
         call_node: DyadPtr,
         dest: Option<*mut u8>,
@@ -1499,21 +1655,20 @@ impl<'a> Runtime<'a> {
         filled: &mut usize,
     ) -> Result<(), RunError> {
         let args = crate::parse::null_terminated(dyad::value(call_node) as *const DyadPtr);
-        let types = self.types;
-        if hidden + args.len() != by_copy::slots(types, fn_node).count() {
+        if hidden + args.len() != block.slots.len() {
             return Err(RunError::ArityMismatch);
         }
-        *values = vec![0i64; by_copy::words(types, fn_node)];
-        if by_copy::result_width(types, fn_node).is_some() {
+        *values = vec![0i64; block.words];
+        if block.result.is_some() {
             values[0] = dest.ok_or(RunError::NoWholeRead)? as i64;
         }
-        for (i, slot) in by_copy::slots(types, fn_node).skip(hidden).enumerate() {
+        for (i, slot) in block.slots.iter().skip(hidden).enumerate() {
             let arg = args[i];
             match slot.width {
                 Some(width) => {
                     let src = by_copy::record_addr(self, arg)?;
-                    let block = values.as_mut_ptr().add(slot.word).cast::<u8>();
-                    std::ptr::copy_nonoverlapping(src, block, width);
+                    let dst = values.as_mut_ptr().add(slot.word).cast::<u8>();
+                    std::ptr::copy_nonoverlapping(src, dst, width);
                 }
                 None => values[slot.word] = self.run(arg)?,
             }
@@ -1526,18 +1681,18 @@ impl<'a> Runtime<'a> {
     /// record at its width, a scalar at its type's width, any other as the full container.
     ///
     /// # Safety
-    /// `fn_node` must be a valid function node; `base` a frame allocation of
-    /// its frame size, which covers every parameter slot the parser assigned.
+    /// `block` must be a function's; `base` a frame allocation of that function's frame size,
+    /// which covers every parameter slot the parser assigned.
     unsafe fn bind_values(
         &self,
-        fn_node: DyadPtr,
+        block: &by_copy::Block,
         base: *mut u8,
         values: &[i64],
     ) -> Result<(), RunError> {
-        if values.len() != by_copy::words(self.types, fn_node) {
+        if values.len() != block.words {
             return Err(RunError::ArityMismatch);
         }
-        for slot in by_copy::slots(self.types, fn_node) {
+        for slot in &block.slots {
             let dst = base.add(slot.offset);
             let ty = crate::identities::hole::type_in(slot.param);
             let at = values.as_ptr().add(slot.word);
