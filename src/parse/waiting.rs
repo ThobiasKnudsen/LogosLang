@@ -403,6 +403,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if (id == types.fn_type || id == types.type_) && !types.reads_member(prev) {
+                // SAFETY: a resolved token's identity is a dyad from the store.
+                found.needs += usize::from(unsafe { self.needs_value(id) });
                 (params, skipping) = (id == types.fn_type, id == types.type_);
                 (prev, path, lone) = (Some(id), None, false);
                 continue;

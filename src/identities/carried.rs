@@ -58,10 +58,12 @@ pub(super) static VEC: File =
     File::plain("identities/vec.logos", include_str!("../../identities/vec.logos"));
 pub(super) static TYPE: File =
     File::plain("identities/type.logos", include_str!("../../identities/type.logos"));
+pub(super) static FN: File =
+    File::plain("identities/fn.logos", include_str!("../../identities/fn.logos"));
 
 /// Every file the seed carries, read in the order their imports give, and in this order where
 /// they give none.
-static FILES: [&File; 7] = [
+static FILES: [&File; 8] = [
     // stand-in for #1017
     &TYPE_MINT,
     // stand-in for #1016
@@ -72,6 +74,7 @@ static FILES: [&File; 7] = [
     &COLLECTIONS,
     &ARITHMETIC,
     &TYPE,
+    &FN,
 ];
 
 /// Each file of [`FILES`]: its path and its text.
