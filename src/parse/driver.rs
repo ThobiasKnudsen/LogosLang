@@ -1411,8 +1411,9 @@ impl<'a> Parser<'a> {
     /// What the operation `written`, written in Logos, has the seed do around its parse, where
     /// both its operands stand built: over an `and` or `or` group it applies to each member and
     /// the results join (›A conjecture states a boolean, and calling it yields the other side of a
-    /// fact‹ [[R31]]), and a pointer to its left steps through `native`, the version it replaced
-    /// (stand-in for #462). `None` where its own parse runs.
+    /// fact‹ [[R31]]). `native`, the version it replaced, builds the step of a pointer to its left,
+    /// and an `==` or `!=` whose sides are no pair of numbers (stand-in for #462). `None` where its
+    /// own parse runs.
     fn around_written(
         &mut self,
         written: DyadPtr,
@@ -1421,21 +1422,34 @@ impl<'a> Parser<'a> {
     ) -> Result<Option<Constructed>, ParseError> {
         use crate::identities::{group, operand_of, Operand};
         let types = self.types;
-        // Its parse reads the left side's type first, which in a body waits for the run where
-        // that side's type is known only then, before the right side is built.
-        if !self.in_pass_order() {
-            self.read_tape(tape, -1, TapeRead::Type)?;
-        }
-        // Its parse reads the right side this way too.
-        self.cell_at(tape, 1)?;
-        let (Some(l), Some(r)) = (self.operand_now(tape, -1), self.operand_now(tape, 1)) else {
-            return Ok(None);
+        let equality = native == types.eq || native == types.ne;
+        // `== ?` asks nothing of its other side's type.
+        let unknown = equality && [-1, 1].into_iter().any(|k| self.is_unknown_at(tape, k));
+        let sides = if unknown {
+            None
+        } else {
+            self.side_at(tape, -1)?;
+            // Its parse reads the left side's type first, which in a body waits for the run where
+            // that side's type is known only then, before the right side is built.
+            if !self.in_pass_order() {
+                self.read_tape(tape, -1, TapeRead::Type)?;
+            }
+            self.side_at(tape, 1)?;
+            self.operand_now(tape, -1).zip(self.operand_now(tape, 1))
         };
-        // SAFETY: a built cell holds a reduced dyad from the store.
-        if matches!(unsafe { operand_of(types, l) }, Operand::Pointer(_)) {
+        let native_takes = match sides {
+            None => unknown,
+            Some(sides) if equality => !self.compares_numbers(tape, sides),
+            // SAFETY: a built cell holds a reduced dyad from the store.
+            Some((l, _)) => matches!(unsafe { operand_of(types, l) }, Operand::Pointer(_)),
+        };
+        if native_takes {
             let construct = self.construct_of(native).expect("a native version has a constructor");
             return construct(self, native, tape).map(Some);
         }
+        let Some((l, r)) = sides else {
+            return Ok(None);
+        };
         for (k, side) in [(-1, l), (1, r)] {
             // SAFETY: as above.
             let Some((connective, a, b)) = (unsafe { group::members(types, side) }) else {
@@ -1451,6 +1465,28 @@ impl<'a> Parser<'a> {
             return Ok(Some(Constructed::Placed));
         }
         Ok(None)
+    }
+
+    /// Whether `l` and `r`, the sides of the `==` or `!=` at the center of `tape`, are numbers, or
+    /// groups, whose members are asked one by one; two sides that each stand for a node compare the
+    /// nodes, whatever they give (›Reading a path runs nothing‹ [[R273]]).
+    fn compares_numbers(&mut self, tape: &ParsingTape, (l, r): (DyadPtr, DyadPtr)) -> bool {
+        use crate::identities::{group, operand_of, rational, Operand};
+        let types = self.types;
+        let mut nodes = true;
+        for (k, side) in [(-1, l), (1, r)] {
+            // SAFETY: a built cell holds a reduced dyad from the store.
+            let number = unsafe {
+                matches!(operand_of(types, side), Operand::Concrete(_) | Operand::Literal)
+                    || rational::is_rational_value(types, side)
+                    || group::members(types, side).is_some()
+            };
+            if !number {
+                return false;
+            }
+            nodes &= tape.at(k).copied().is_some_and(|cell| self.node_side(&cell, side).is_some());
+        }
+        !nodes
     }
 
     /// `x is c` where `x` is a group: what `c` builds asked of each member, the answers joined
