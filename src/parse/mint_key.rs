@@ -171,12 +171,13 @@ impl Recording {
 }
 
 /// The words the recording knows: those that build from what they are given alone, the machine
-/// instructions and the operations a carried file writes among them, `macro` and `inline`, whose
-/// operands the construction reads as its own lines, and `print`, `alloc`, `=`, `@` and `&`,
-/// whose effect or place the parser reports where it reads them.
+/// instructions and the operations a carried file writes, with their native versions, among them,
+/// `macro` and `inline`, whose operands the construction reads as its own lines, `print`, `alloc`,
+/// `=`, `@` and `&`, whose effect or place the parser reports where it reads them, and `error.X`,
+/// `abort` and `try`, which end the run that reaches them or give what they are given.
 fn known_word(t: &Core, id: DyadPtr) -> bool {
     t.instructions.contains(id)
-        || t.native_of(id).is_some()
+        || t.written.get().iter().any(|both| id == both.written || id == both.native)
         || [
             t.open_,
             t.close_,
@@ -224,6 +225,9 @@ fn known_word(t: &Core, id: DyadPtr) -> bool {
             t.assign,
             t.at_,
             t.amp_,
+            t.error.get().error,
+            t.abort.abort,
+            t.try_.try_,
         ]
         .contains(&id)
 }
@@ -323,6 +327,20 @@ impl<'a> Parser<'a> {
             let frame = Binding::read(root).storage(types);
             rec.unseen |= matches!(frame, Some(Frame::Call(_))) && !rec.inside(p, root);
         });
+    }
+
+    /// Whether a call of the function `f` gives the same value whenever it runs and does nothing a
+    /// caller sees, so it may run while the program is read (›The pass runs only as far as it
+    /// must, in order, and never twice‹ [[R288]]): nothing the recording of a call of it hears can
+    /// change, has an effect or is unseen.
+    ///
+    /// # Safety
+    /// `f` must be a `fn` node from the store.
+    pub(super) unsafe fn same_whenever_run(&self, f: DyadPtr) -> bool {
+        // No scope counts as inside, so a `static` of `f` itself is a read like any other.
+        let mut call = Self::recording(usize::MAX, self.cx.frames.len(), std::ptr::null_mut());
+        let effect = call.fold(self, f);
+        !effect && !call.unseen && call.reads.is_empty()
     }
 
     /// Whether a read of `binding` can give another value at another reach of a `type ( … )` that
