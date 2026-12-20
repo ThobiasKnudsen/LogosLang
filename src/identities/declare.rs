@@ -107,7 +107,10 @@ pub(crate) unsafe fn rewrite(
     if let Some(ty) = valueless_type(types, value) {
         // The name's reads were checked against what its line gave it: stand-in for #885.
         if valueless_type(types, *slot) == Some(ty) {
-            return marked_again(store, types, value, *slot);
+            let kept = marked_again(store, types, value, *slot)?;
+            if holds_type(types, kept) == holds_type(types, *slot) {
+                return Ok(kept);
+            }
         }
         return Err(refused(ParseError::WrittenRhsValueless));
     }
@@ -146,7 +149,8 @@ unsafe fn stands_for(types: &Core, value: DyadPtr, rhs: DyadPtr) -> bool {
 /// What a line whose right side is `rhs` keeps of `value`: where that is a path to `rhs`, the node
 /// itself, the marks over the path joined to its own, the new of one word standing, so a field's
 /// relation node holds its byte beside the marks its line wrote (›Inside a type body, a field's
-/// byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]); `value` otherwise.
+/// byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]); `value` otherwise. The
+/// marks of a line that gives a type as itself, `a := pub i32`, are that type's, as its own are.
 ///
 /// # Safety
 /// As [`stands_for`].
@@ -161,9 +165,26 @@ unsafe fn marked_again(
         return Ok(value);
     }
     let marks = |p| gate::value_parts(p).map_or(gate::Gates::NONE, |(_, marks)| marks);
+    if !gate::is_value(rhs) {
+        if let Some(t) = super::type_identity_of(types, rhs) {
+            let (under, own) = gate::parts(t);
+            let joined = gate::union(store, types, marks(value), own)?;
+            return gate::gated(store, types, joined, under);
+        }
+    }
     let joined = gate::union(store, types, marks(value), marks(rhs))?;
     gate::give(store, types, joined, gate::value_under(rhs), true)
         .map_err(|e| RunError::Parse(Box::new(e)))
+}
+
+/// Whether `rhs`, a right side that declares without a value, gives its name a type to hold, `x :=
+/// mut type i32`, and not the type of what it holds, `x := mut i32`.
+///
+/// # Safety
+/// `rhs` must be a reduced dyad from the store.
+unsafe fn holds_type(types: &Core, rhs: DyadPtr) -> bool {
+    use super::gate;
+    gate::is_value(rhs) && !super::hole::is_hole(types.unknown, gate::value_under(rhs))
 }
 
 /// The type a right side declares without a value, a hole's or a type's, under its gates and

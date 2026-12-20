@@ -16,8 +16,8 @@ use crate::identities::drop_model::{self, Teardown};
 use crate::identities::numtype::{ADDR_TAG, COMMENT_TAG, STRING_TAG, VOID_TAG};
 use crate::identities::read::{self, Read};
 use crate::identities::{
-    array, callable, gate, hashmap, held_type, instance, meta, numtype, run_body, scope, this,
-    union, waiting,
+    array, by_copy, callable, gate, hashmap, held_type, instance, meta, numtype, run_body, scope,
+    this, union, waiting,
 };
 use crate::store::{Sides, Store};
 use crate::Core;
@@ -534,7 +534,10 @@ impl<'a> Walk<'a> {
             return Ok(());
         }
         let len = drop_model::block_size(v as *mut u8);
-        let width = read::carry_of(self.types, pointee).map_or(0, |c| c.width());
+        let width = match read::carry_of(self.types, pointee) {
+            Some(_) => by_copy::place_width(self.types, pointee),
+            None => 0,
+        };
         if width == 0 || !len.is_multiple_of(width) {
             return Err(format!("the block at {v:#x} holds cells the walk reads no layout of"));
         }

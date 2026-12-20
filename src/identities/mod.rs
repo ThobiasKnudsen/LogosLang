@@ -1484,14 +1484,15 @@ pub(crate) unsafe fn copy_place(
         return Ok(None);
     }
     let t = read::output_type(types, value);
-    let Some(carry) = read::carry_of(types, t) else {
+    if read::carry_of(types, t).is_none() {
         return Ok(None);
-    };
+    }
+    let width = by_copy::place_width(types, t);
     if numtype::is_pointer_type(t) {
         let pointee = numtype::gated_pointee_of(t);
-        return Ok(Some((pointer::make_pointer_type(store, types, pointee)?, carry.width())));
+        return Ok(Some((pointer::make_pointer_type(store, types, pointee)?, width)));
     }
-    Ok(Some((t, carry.width())))
+    Ok(Some((t, width)))
 }
 
 /// The initializing store of a declaration, the node `=` builds, past `=`'s gates: the

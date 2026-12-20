@@ -680,6 +680,10 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 let types: *const Core = rt.types();
                 Ok(match holds {
                     meta::TypeField::U64 => {
+                        let Some(word) = rt.type_number(t, at) else {
+                            let e = crate::parse::ParseError::TypeNotBuilt;
+                            return Err(RunError::Parse(Box::new(e)));
+                        };
                         let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
                         rt.store().alloc_blob(u64_, &word.to_ne_bytes()) as i64
                     }
@@ -707,23 +711,25 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                     if reads_whole(&*types, declared) { land(rt, declared)? } else { placed };
                 slot.write_unaligned(value);
             }
-            // The seed keeps the number in the type's own word, so a parse's write only agrees
-            // with it (›A dependency cycle among core identities is broken with native versions
-            // first‹ [[R16]], ›Plain data and hand-written types are one identity, `type`‹ [[R209]]).
-            Named::OfType(t, meta::TypeField::U64, at) => {
+            // Kept as written until the parse ends (`Parser::settle_type`).
+            Named::OfType(_, meta::TypeField::U64, at) => {
                 let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
                 let value = land(rt, u64_)?;
                 let written = rt.run(value)? as u64;
-                let laid = meta::type_field_word(t, at);
-                if written != laid {
-                    let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
-                    let differs = crate::parse::FieldDiffers { name: name.into(), written, laid };
-                    let e = crate::parse::ParseError::TypeFieldDiffers(Box::new(differs));
+                if written > crate::store::ARENA_CAP as u64 {
+                    let e = crate::parse::ParseError::LayoutTooFar;
                     return Err(RunError::Parse(Box::new(e)));
                 }
+                if let Some(extent) = rt.written_extent() {
+                    *extent.word(at) = Some(written);
+                    if extent.align_bytes == Some(0) {
+                        let e = crate::parse::ParseError::TypeAlignedAtZero;
+                        return Err(RunError::Parse(Box::new(e)));
+                    }
+                }
             }
-            // The seed keeps the node there as it keeps the number, so writing that node agrees;
-            // any other is refused.
+            // The stamp puts the bracket's scope there, so writing that node agrees; any other is
+            // refused.
             Named::OfType(t, meta::TypeField::Node, at)
                 if !placed.is_null() && meta::type_field_word(t, at) == placed as u64 => {}
             Named::OfType(_, meta::TypeField::Node, _) => {

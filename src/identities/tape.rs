@@ -855,7 +855,7 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
 /// The cell takes the new node `this::fresh_node` makes of the type, a value of it, so a new node
 /// of `type` is a type held as a value (›`?` is one value, the unknown; `key := T` declares
 /// without a value, and `key := T ?` is refused‹ [[R103]]). A new node of `type` over a type body
-/// is the type the seed builds of that body, beside the one the parse builds; stand-in for #602.
+/// is the type of that body's fields, whose bytes are what the parse writes; stand-in for #602.
 fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a stamp node from `build_stamp`; its type operand gives a type node or
     // null.
