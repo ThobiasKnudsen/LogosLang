@@ -3117,6 +3117,41 @@ mod tests {
         }
     }
 
+    /// ›A value of several fields is filled one field at a time‹ [[R105]]: a default is a write, so
+    /// the value `v := T` starts with its defaults is ended as any other, written whole or not.
+    #[test]
+    fn a_value_that_starts_with_a_default_is_ended_once_and_never_leaks() {
+        let defs = "s := type ( k := pub mut i32, n := pub mut i32 7, \
+                    free := static pub fn () -> void ( print «freed {n}» ) ),\n\
+                    o := type ( p := pub mut s, free := static pub fn () -> void ( p.free() ) ),\n\
+                    g := fn () -> i32 ( abort «stop» ),\n";
+        for body in [
+            "v := mut s, 1",
+            "v := mut s, v.free(), 1",
+            "v := mut s, v = s(4, 5), 1",
+            "v := mut s, v.k = 3, u := move v, 1",
+            "v := mut s, if v.n == 7 ( v = s(4, 5) ), 1",
+            "for 0..3 ( v := mut s ), 1",
+            "v := mut o, 1",
+            "v := mut o, v.p = s(4, 5), 1",
+            "v := mut vec i32, 1",
+            "v := mut vec i32, v = vec i32 [1, 2], 1",
+            "v := mut array i32, 1",
+            "v := mut array i32, v = array i32 [1, 2], 1",
+            "v := mut array s, 1",
+        ] {
+            for c in ["", "f.compile(),\n"] {
+                let src = format!("{defs}f := fn () -> i32 ( {body} ),\n{c}f()");
+                assert_eq!(run(&src), (1, 0), "{body} {c}");
+            }
+        }
+        for c in ["", "f.compile(),\n"] {
+            let (e, live) = fault(&format!("{defs}f := fn () -> i32 ( v := mut o, g() ),\n{c}f()"));
+            assert!(matches!(e, RunError::Aborted(_)), "{c}{e:?}");
+            assert_eq!(live, 0, "{c}");
+        }
+    }
+
     /// `x`, a record with two owning fields, `p` holding 5 and `q` 6.
     const PAIR: &str = "r := type ( p := pub mut own @i32 ?, q := pub mut own @i32 ?, \
         free := static pub fn () -> void ( p.free(), q.free() ), s := static fn () -> i32 ( 2 ) ),\n\

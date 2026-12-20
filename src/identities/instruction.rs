@@ -1,63 +1,75 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The machine instructions, one identity per arithmetic operation and machine type, each named
-//! by its number type as a member, `i32.add`, and applied as a call, `i32.add(lhs, rhs)`. Each is
-//! a mint of the seed's own operation of its family, so a node of it runs and lowers as that
+//! The machine instructions, one identity per operation and machine type, each named by its
+//! number type as a member, `i32.add` or `i32.lt`, and applied as a call, `i32.add(lhs, rhs)`.
+//! Each is a mint of the seed's own operation of its family, so a node of it runs and lowers as that
 //! family's nodes do. A mint whose run is one instruction over its fields keeps it, and its nodes
 //! jump to it. ›Which machine operation an operator is (`+` over `i32` → `add_i32`) is named by
 //! its mint when it is made, through the operand type's own member‹ [[R185]]
 
-use super::numtype::{ArithOp, NumType};
+use super::numtype::{ArithOp, CmpOp, NumType};
 use super::ops::OpLeaves;
 use super::{array, meta, Cx};
 use crate::dyad::{self, DyadPtr};
 use crate::parse::{Constructed, ParseError, Parser, ParsingTape};
 use crate::Core;
 
-/// The member each arithmetic operation's instruction is named by, in `ArithOp`'s order.
-const MEMBERS: [&str; 5] = ["add", "sub", "mul", "div", "rem"];
+/// The member each operation's instruction is named by: `ArithOp`'s, then `CmpOp`'s, each in its
+/// order.
+pub(super) const MEMBERS: [&str; OPERATIONS] =
+    ["add", "sub", "mul", "div", "rem", "lt", "gt", "le", "ge", "eq", "ne"];
+
+/// The arithmetic operations, whose instructions give the operands' own type; a comparison's
+/// gives a `bool`.
+const ARITHMETIC: usize = 5;
+const OPERATIONS: usize = ARITHMETIC + 6;
 
 /// `rational_number`'s column, after the ten number types'.
 const RATIONAL: usize = 10;
 
-/// Each arithmetic instruction, `[ArithOp][NumType]` with `rational_number` last; null where no
-/// machine one exists.
+/// Each instruction, by `MEMBERS`' order and then `NumType`'s with `rational_number` last; null
+/// where no machine one exists.
 #[derive(Debug, Clone, Copy)]
 pub struct Instructions {
-    arith: [[DyadPtr; 11]; 5],
+    of: [[DyadPtr; 11]; OPERATIONS],
 }
 
 impl Instructions {
     /// Whether `id` is one of the instructions.
     pub(crate) fn contains(&self, id: DyadPtr) -> bool {
-        !id.is_null() && self.arith.iter().flatten().any(|&i| i == id)
+        !id.is_null() && self.of.iter().flatten().any(|&i| i == id)
     }
 }
 
-/// `families` holds the seed's operation of each `ArithOp`, in its order.
+/// `numbers` holds the number types in `Instructions`' order, `families` the seed's operation of
+/// each of `MEMBERS`.
 pub(super) fn register(
     cx: &mut Cx,
     type_: DyadPtr,
     array_: DyadPtr,
-    numtypes: &[DyadPtr; 10],
-    rational: DyadPtr,
+    numbers: [DyadPtr; 11],
+    bool_: DyadPtr,
     ops: &OpLeaves,
-    families: [DyadPtr; 5],
+    families: [DyadPtr; OPERATIONS],
 ) -> Instructions {
-    let mut arith = [[std::ptr::null_mut(); 11]; 5];
+    let mut of = [[std::ptr::null_mut(); 11]; OPERATIONS];
     for (o, &family) in families.iter().enumerate() {
-        let op = ArithOp::from_tag(o as u8);
-        for (n, &t) in numtypes.iter().enumerate() {
-            let leaf = ops.arith_leaf(op, NumType::from_tag(n as u8));
+        for (n, &t) in numbers.iter().enumerate() {
+            let nt = (n != RATIONAL).then(|| NumType::from_tag(n as u8));
+            let (leaf, output_type) = if o < ARITHMETIC {
+                let op = ArithOp::from_tag(o as u8);
+                (nt.map_or(ops.rational_arith_leaf(op), |nt| ops.arith_leaf(op, nt)), t)
+            } else {
+                let op = CmpOp::from_tag((o - ARITHMETIC) as u8);
+                (nt.map_or(ops.rational_cmp_leaf(op), |nt| ops.cmp_leaf(op, nt)), bool_)
+            };
             if !leaf.is_null() {
-                arith[o][n] = build(cx, type_, array_, family, t, leaf);
+                of[o][n] = build(cx, type_, array_, family, [t, output_type], leaf);
             }
         }
-        arith[o][RATIONAL] =
-            build(cx, type_, array_, family, rational, ops.rational_arith_leaf(op));
     }
-    Instructions { arith }
+    Instructions { of }
 }
 
 fn build(
@@ -65,12 +77,12 @@ fn build(
     type_: DyadPtr,
     array_: DyadPtr,
     family: DyadPtr,
-    t: DyadPtr,
+    [t, output_type]: [DyadPtr; 2],
     leaf: DyadPtr,
 ) -> DyadPtr {
     let key = array::build(cx.store, array_, &[t, t]);
     // SAFETY: `family` carries its operand record of two roles; `key` was just built.
-    let record = unsafe { meta::instruction_record(cx.store, family, t, leaf, key) };
+    let record = unsafe { meta::instruction_record(cx.store, family, output_type, leaf, key) };
     let id = cx.store.alloc_head(type_, record);
     cx.metas.insert(id, construct);
     id
@@ -90,7 +102,7 @@ pub(crate) unsafe fn member(types: &Core, t: DyadPtr, name: &str) -> Option<Dyad
     } else {
         return None;
     };
-    let id = types.instructions.arith[o][n];
+    let id = types.instructions.of[o][n];
     (!id.is_null()).then_some(id)
 }
 

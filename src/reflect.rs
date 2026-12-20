@@ -202,7 +202,7 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
                 constructor: meta::constructor_of(node),
                 destructor: meta::destructor_of(node),
             },
-            None => Shape::Undefined, // a type with no record yet
+            None => Shape::Undefined, // a type with no record yet, or a hole for a type
         },
         meta::TUPLE_TAG | meta::LIST_TAG => operands_of(logos, node),
         _ => Shape::Undefined, // a TOKEN-kinded logos has no values
@@ -794,6 +794,13 @@ mod tests {
             assert_eq!((kind, parse_rank), (meta::TYPEREC_TAG, meta::prec::ONE_RANK));
             assert!(!constructor.is_null() && destructor.is_null());
         }
+    }
+
+    #[test]
+    fn a_type_with_no_record_yet_describes_as_undefined() {
+        let (mut store, core, _) = parse_all(&[]);
+        let ty = store.alloc_leaf(core.type_);
+        assert_eq!(unsafe { describe(&core, ty) }, Shape::Undefined);
     }
 
     #[test]
