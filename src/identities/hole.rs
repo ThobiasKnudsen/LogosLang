@@ -61,6 +61,15 @@ pub(crate) unsafe fn set_type(node: DyadPtr, ty: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr) = ty;
 }
 
+/// Writes both words of the hole, as [`build`] does.
+///
+/// # Safety
+/// As [`type_in`].
+pub(crate) unsafe fn rewrite(node: DyadPtr, ty: DyadPtr, default: DyadPtr) {
+    set_type(node, ty);
+    *(dyad::value(node) as *mut DyadPtr).add(1) = default;
+}
+
 /// The node a field starts as; null for none.
 ///
 /// # Safety

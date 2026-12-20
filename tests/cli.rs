@@ -3430,6 +3430,70 @@ fn a_line_written_after_the_stamp_is_the_field_the_type_holds() {
     assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
 }
 
+/// `t`, the type a parse stamps over `( a := was )` and lays out once it has written `now` into
+/// that line, whose field `a` takes `size` bytes.
+fn rewritten(was: &str, now: &str, size: u8) -> String {
+    let parse = format!(
+        "tape[0].type = type, tape[1].dyads[0].rhs = {now}, \
+         tape[1].dyads[0].rhs = offset 0 tape[1].dyads[0].rhs, tape[0].body = tape[1], \
+         tape[0].size_bytes = {size}, tape[0].align_bytes = {size}, \
+         tape.is_constructed[0] = true, tape.remove(1)"
+    );
+    format!("{}, t := mk ( a := {was} )", word("mk", &parse))
+}
+
+/// The value a field starts with is the one its line holds once the parse has ended, whatever it
+/// held at the stamp (›A type keeps its fields in its `body`, the scope it was written with, in
+/// written order, and no list beside it …‹ [[R392]]).
+#[test]
+fn a_value_starts_with_the_default_its_line_holds_when_the_parse_ends() {
+    let made = "v := mut t, print «{t.size_bytes} {v.a}»";
+    for (was, now, size, want) in [
+        ("pub mut f64 2.5", "pub mut f32 1.5", 4, "4 1.5\n"),
+        ("pub mut i64 1", "pub mut i32 5", 4, "4 5\n"),
+        ("pub mut i64 1", "pub mut i64 5", 8, "8 5\n"),
+        // A line that had no default gains one.
+        ("pub mut i64", "pub mut i64 5", 8, "8 5\n"),
+    ] {
+        assert_runs_on_both_tiers(&rewritten(was, now, size), &[(made, want)]);
+    }
+    // What stands round a narrower default keeps its bytes: the old one had a digit in each byte.
+    let t = rewritten("pub mut i64 72623859790382856", "pub mut u8 5", 1);
+    let h = "h := type ( x := pub offset 1 mut u8 9, a := pub offset 0 mut t, \
+             y := pub offset 2 mut u8 8 )";
+    assert_runs_on_both_tiers(
+        &format!("{t}, {h}"),
+        &[("v := mut h, print «{h.size_bytes} {v.x} {v.y} {v.a.a}»", "3 9 8 5\n")],
+    );
+    // Beside it, a default that owns memory is ended once.
+    let t = rewritten("pub mut i64 1", "pub mut i64 5", 8);
+    let h =
+        "m := type ( n := pub mut i32 7, free := static pub fn () -> void ( print «free m {n}» \
+             ) ), h := type ( a := pub mut t, q := pub mut m, free := static pub fn () -> void ( \
+             print «free h {a.a}», q.free() ) )";
+    assert_runs_on_both_tiers(
+        &format!("{t}, {h}"),
+        &[("v := mut h, print «{v.a.a} {v.q.n}»", "5 7\nfree h 5\nfree m 7\n")],
+    );
+}
+
+/// No write takes a line's default from it, so a value starts with one wherever its line held one
+/// at the stamp.
+#[test]
+fn a_line_keeps_having_a_default_once_it_has_one() {
+    for now in ["pub mut i64", "pub mut i64 ?", "tape[1].dyads[1].rhs"] {
+        let parse = format!(
+            "tape[0].type = type, tape[1].dyads[0].rhs = {now}, {LAY_OUT}, \
+             tape.is_constructed[0] = true, tape.remove(1)"
+        );
+        assert_refused_on_both_tiers(
+            &word("mk", &parse),
+            "a written hole or type is taken only where the line already declares that one",
+            &["t := mk ( a := pub mut i64 1, b := pub mut i64 ), v := mut t, print «{v.a}»"],
+        );
+    }
+}
+
 #[test]
 fn a_parse_makes_no_new_node_of_union_or_language() {
     let typed = "fn () -> bool ( t := mk 1, v := t (), v:type:type == type )";

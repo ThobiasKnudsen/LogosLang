@@ -2445,12 +2445,12 @@ impl<'a> Parser<'a> {
         Ok(unsafe { self.mint_of(node, named) })
     }
 
-    /// The type a Logos parse stamped, `fresh`, built once that parse has ended: each field's type
-    /// and byte as its line in the `body` holds them, and the `size_bytes` and `align_bytes` the
-    /// parse wrote (›Every type keeps the scope it was written with in one field, `body := pub
-    /// scope`, and the lines of that scope, in written order, are its fields‹ [[R392]]). Nothing
-    /// else lays the type out, so a value's bytes are held to end inside the size written. A type
-    /// stamped over no bracket has no fields, and keeps what its parse leaves unwritten.
+    /// The type a Logos parse stamped, `fresh`, built once that parse has ended: each field's type,
+    /// default and byte as its line in the `body` holds them, and the `size_bytes` and
+    /// `align_bytes` the parse wrote (›A type keeps its fields in its `body`, the scope it was
+    /// written with, in written order, and no list beside it …‹ [[R392]]). Nothing else lays the
+    /// type out, so a value's bytes are held to end inside the size written. A type stamped over no
+    /// bracket has no fields, and keeps what its parse leaves unwritten.
     ///
     /// # Errors
     /// `TypeFieldsUnwritten` where the parse leaves a byte or a size unwritten over a bracket,
@@ -2498,7 +2498,7 @@ impl<'a> Parser<'a> {
                 unwritten.push(format!("the `offset N` of `{}`", Binding::spelling(binding)));
                 continue;
             };
-            hole::set_type(field, line.ty);
+            hole::rewrite(field, line.ty, line.default);
             let t = hole::type_in(field);
             let width = match own {
                 Some(width)

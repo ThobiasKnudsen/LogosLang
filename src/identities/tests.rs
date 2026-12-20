@@ -1641,10 +1641,10 @@ fn a_type_held_by_its_address_takes_the_bytes_type_logos_writes() {
 /// type.logos asks a field line's `rhs` for the attributes written in it (›A `:=` node's fields
 /// are `lhs` and `rhs`‹ [[R274]]): a `static` field takes no byte, a `mut` one among them makes
 /// the type unshared, and an `offset` one gives the field's byte, read on the walk over its
-/// attributes; a field whose default is marked stays a field. A body whose fields take bytes and that fills `free` or a Logos `parse`,
-/// and no `run`, gets the 8 bytes of the node's address, and one whose fields take none keeps 0
-/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]). A branch
-/// nothing else shows is routed to a size no other branch writes.
+/// attributes; a field whose default is marked stays a field. A body whose fields take bytes and
+/// that fills `free` or a Logos `parse`, and no `run`, gets the 8 bytes of the node's address, and
+/// one whose fields take none keeps 0 (›`.size_bytes` is a `u64`, and `.align_bytes` is a field
+/// beside it‹ [[R282]]). A branch nothing else shows is routed to a size no other branch writes.
 #[test]
 fn type_logos_reads_the_attributes_a_field_line_carries() {
     let fixed = "pt := type ( s := static pub i32 7, a := pub i32 ), pt.size_bytes";
