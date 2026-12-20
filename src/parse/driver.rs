@@ -577,6 +577,16 @@ impl<'a> Parser<'a> {
         self.one_of(items)
     }
 
+    /// [`Self::parse_expression_cell`] over the right side of a write that places it
+    /// (`place::build`).
+    pub(crate) fn parse_placed_side(&mut self) -> Result<Cell, ParseError> {
+        let side = self.cx.open.len() - 1;
+        let was = self.cx.placed_side.replace(side);
+        let value = self.parse_expression_cell();
+        self.cx.placed_side = was;
+        value
+    }
+
     /// The segment at the cursor lexed onto `tape` and constructed: what its constructors left,
     /// in order, its comments handed to the line.
     pub(super) fn segment_items(
@@ -1821,6 +1831,7 @@ impl<'a> Parser<'a> {
             empty_type: Self::empty_type_host,
             own_type: Self::own_type_host,
             named: Self::named_host,
+            reaches: Self::reaches_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
     }
@@ -1932,6 +1943,16 @@ impl<'a> Parser<'a> {
         let p = &mut *parser.cast::<Self>();
         let named = p.on_tape_host(|p| p.named_line_type(found, cell));
         named.map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+    }
+
+    /// The runtime's way back into the parser running it: whether a line of the parse the running
+    /// constructor's tape belongs to may read the place `node`.
+    ///
+    /// # Safety
+    /// As `mint_host`; `node` a dyad from the store.
+    unsafe fn reaches_host(parser: *mut (), node: DyadPtr) -> bool {
+        let p = &mut *parser.cast::<Self>();
+        p.on_tape_host(|p| p.check_capture(node).is_ok())
     }
 
     /// The runtime's way back into the parser running it: parse what waits for the run.

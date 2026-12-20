@@ -795,14 +795,40 @@ pub(crate) unsafe fn build_hold(store: &mut Store, types: &Core, value: DyadPtr)
     store.alloc_words(types.hold_, &[value, types.ops.hold_, output])
 }
 
+/// What a call takes over from the line it runs in once its argument `value` has run: the makers
+/// of the value, through a new node that holds it as its own too, so the call alone ends it.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+unsafe fn taken_by_hold(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
+    let mut path = held_through(types, value);
+    if let Some(inner) = super::dyad_place::held_in(types, value) {
+        path.extend(held_through(types, inner));
+    }
+    path
+}
+
 fn run_hold(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a hold node from `build_hold`.
-    unsafe { rt.run(*(dyad::value(node) as *const DyadPtr)) }
+    unsafe {
+        let value = *(dyad::value(node) as *const DyadPtr);
+        let mark = rt.line_mark();
+        let given = rt.run(value)?;
+        if rt.line_mark() > mark {
+            let path = taken_by_hold(rt.types(), value);
+            rt.take_made(mark, &path);
+        }
+        Ok(given)
+    }
 }
 
 fn lower_hold(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as `run_hold`.
-    unsafe { lw.lower(*(dyad::value(node) as *const DyadPtr)) }
+    unsafe {
+        let value = *(dyad::value(node) as *const DyadPtr);
+        let path = taken_by_hold(lw.types(), value);
+        lw.lower_taken(value, &path)
+    }
 }
 
 /// Ends the values `call`'s hold arguments passed, last first: each one's word in `values`, or
@@ -1557,21 +1583,31 @@ unsafe fn moves_out(types: &Core, node: DyadPtr) -> bool {
 /// # Safety
 /// As `moves_out`.
 unsafe fn moved_out(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    moved_out_via(types, node, Reach::Kept, &mut |_| {})
+    moved_out_via(types, node, Reach::Kept, &mut |_, _| {})
 }
 
-/// The nodes `value`'s own value passes through on its way out, `value` first: the ones a
-/// taker of it takes (›Holding is decided at the binding site, parameters included‹ [[R61]]).
+/// The nodes `value`'s own value passes through on its way out, `value` first.
 ///
 /// # Safety
 /// As `moves_out`.
 pub(crate) unsafe fn handed_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
     let mut path = Vec::new();
-    moved_out_via(types, value, Reach::Every, &mut |node| path.push(node));
+    moved_out_via(types, value, Reach::Every, &mut |_, node| path.push(node));
     path
 }
 
-/// [`handed_through`] as far as a line's values may still be held: a closed block that keeps
+/// The maker of each of [`handed_through`]'s nodes: the ones a taker of the value takes (›Holding
+/// is decided at the binding site, parameters included‹ [[R61]]).
+///
+/// # Safety
+/// As `moves_out`.
+pub(crate) unsafe fn made_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
+    let mut path = Vec::new();
+    moved_out_via(types, value, Reach::Every, &mut |maker, _| path.push(maker));
+    path
+}
+
+/// [`made_through`] as far as a line's values may still be held: a closed block that keeps
 /// where its value moves out ends it, since what its lines made is held through it alone or
 /// freed at its lines' ends from when it closed. What the parser holds, and what it takes off
 /// a line's holdings, is read through this.
@@ -1580,7 +1616,7 @@ pub(crate) unsafe fn handed_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr
 /// As `moves_out`.
 pub(crate) unsafe fn held_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
     let mut path = Vec::new();
-    moved_out_via(types, value, Reach::Kept, &mut |node| path.push(node));
+    moved_out_via(types, value, Reach::Kept, &mut |maker, _| path.push(maker));
     path
 }
 
@@ -1591,7 +1627,7 @@ pub(crate) unsafe fn held_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> 
 /// # Safety
 /// `block` must be a closed scope node from the store whose lines are reduced dyads.
 pub(crate) unsafe fn keep_moved(types: &Core, block: DyadPtr) {
-    super::scope::keep_moved(block, moved_out_at(types, block, Reach::Kept, &mut |_| {}));
+    super::scope::keep_moved(block, moved_out_at(types, block, Reach::Kept, &mut |_, _| {}));
 }
 
 /// How far a walk of what a value passes through reads.
@@ -1610,7 +1646,8 @@ thread_local! {
         const { std::cell::Cell::new(0) };
 }
 
-/// [`moved_out`], `visit` given each node it reads on the way, as far as `reach`.
+/// [`moved_out`], `visit` given each node it reads on the way, as far as `reach`, after its maker
+/// ([`crate::binding::maker`]).
 ///
 /// # Safety
 /// As `moves_out`.
@@ -1618,12 +1655,13 @@ unsafe fn moved_out_via(
     types: &Core,
     node: DyadPtr,
     reach: Reach,
-    visit: &mut dyn FnMut(DyadPtr),
+    visit: &mut dyn FnMut(DyadPtr, DyadPtr),
 ) -> Option<DyadPtr> {
     #[cfg(test)]
     MOVED_OUT_VISITS.with(|n| n.set(n.get() + 1));
+    let maker = crate::binding::maker(types, node);
     let node = types.through(node);
-    visit(node);
+    visit(maker, node);
     if reach == Reach::Kept && dyad::ty(node) == types.scope {
         if let Some(moved) = super::scope::kept_moved(node) {
             return moved;
@@ -1640,7 +1678,7 @@ unsafe fn moved_out_at(
     types: &Core,
     node: DyadPtr,
     reach: Reach,
-    visit: &mut dyn FnMut(DyadPtr),
+    visit: &mut dyn FnMut(DyadPtr, DyadPtr),
 ) -> Option<DyadPtr> {
     if marked_own(node) {
         return Some(node);

@@ -571,6 +571,39 @@ impl<'a> Parser<'a> {
         Ok((input, written.unwrap_or(input), bindings))
     }
 
+    /// What [`Self::parse_record_taking`] gives, for parameters no text writes: each of `params`
+    /// its spelling and its type, the unnamed value of the body `owner` before them.
+    ///
+    /// # Safety
+    /// `owner` must be a type's body scope and each type a type node, from the store.
+    pub(super) unsafe fn record_over(
+        &mut self,
+        owner: DyadPtr,
+        params: &[(&str, DyadPtr)],
+    ) -> Result<(DyadPtr, DyadPtr, Vec<DyadPtr>), ParseError> {
+        use crate::identities::{array, hole, scope, string};
+        let (types, null) = (self.types, std::ptr::null_mut());
+        let names = scope::mint(self.rt.store, types.scope, null, 0, 0);
+        let mut fields = Vec::with_capacity(params.len() + 1);
+        let mut bindings = Vec::with_capacity(params.len() + 1);
+        for &(name, ty) in std::iter::once(&("", types.dyad_)).chain(params) {
+            let field = hole::build(self.rt.store, types.unknown, ty, null);
+            let spelling = string::build_text(self.rt.store, types.string_, name.as_bytes());
+            let rec = Binding::new(field, names, spelling);
+            fields.push(field);
+            bindings.push(Binding::alloc(self.rt.store, types.binding_, rec));
+        }
+        Binding::set_receiver(bindings[0], owner);
+        let call = types.call_parse;
+        let listed = array::build(self.rt.store, types.array_, &fields[1..]);
+        let written = self.rt.store.alloc_leaf(types.type_);
+        let written = self.record_node(written, names, listed, &bindings[1..], null, call)?;
+        let listed = array::build(self.rt.store, types.array_, &fields);
+        let input = self.rt.store.alloc_leaf(types.type_);
+        let input = self.record_node(input, names, listed, &bindings, null, call)?;
+        Ok((input, written, bindings))
+    }
+
     /// `input`, a type node with no record yet, made the record node over a field list: its
     /// fields laid out onto their bindings, an `offset` they carry read by none, since a list of
     /// parameters or a `{ … }` is no type body (›Inside a type body, a field's byte is its
@@ -828,9 +861,10 @@ impl<'a> Parser<'a> {
     /// `offset`'s constructor: the byte to its right, a `u64`, then the value after it, given with
     /// `offset` holding that byte among the attributes of its type, as an attribute word gives
     /// one; a byte known only when the line runs is one too, which marks a type when the line
-    /// runs, as `at` is in `tape[1].dyads[k].rhs = offset at f.rhs` (›Inside a type body, a
-    /// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]), and is
-    /// refused over any other value, placed at the byte. With nothing to take it declines, and
+    /// runs, and is refused over any other value, placed at the byte. Where the line places what it
+    /// marks, as `tape[1].dyads[k].rhs = offset at f.rhs` does, the byte is the one the line holds
+    /// as it runs, no operand of the placed node (›Inside a type body, a field's byte is its
+    /// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). With nothing to take it declines, and
     /// `offset` stands as its own value, the type of each `offset N` (›A constructor's outcome is
     /// read off its own node; no holding, no re-invocation‹ [[R261]]).
     pub(crate) fn construct_offset(
@@ -847,11 +881,11 @@ impl<'a> Parser<'a> {
         let Some(byte) = self.type_operand(tape, 1)? else {
             return Err(self.fail_at(word_at, ParseError::OffsetForm));
         };
-        let node = self.as_operand(byte)?;
+        let mut node = self.as_operand(byte)?;
         let types = self.types;
         let u64_ = types.numtypes[crate::identities::NumType::U64 as usize];
         // SAFETY: `node` is a reduced dyad just parsed, and `u64_` a number type node.
-        let (n, gives_u64) = unsafe {
+        let (mut n, gives_u64) = unsafe {
             (
                 crate::identities::tape::constant_value(types, node, u64_),
                 crate::identities::read::output_type(types, node) == u64_,
@@ -859,6 +893,13 @@ impl<'a> Parser<'a> {
         };
         if n.is_err() && !gives_u64 {
             return Err(self.fail_at(byte.start, ParseError::OffsetByte));
+        }
+        if n.is_err() && self.places_in_pass() {
+            // SAFETY: as above, and `run_here` gives a reduced dyad.
+            unsafe {
+                node = self.run_here(tape, byte.start, node)?;
+                n = crate::identities::tape::constant_value(types, node, u64_);
+            }
         }
         tape.remove(1);
         if tape.at(1).is_none() {

@@ -1768,7 +1768,7 @@ fn type_logos_alone_checks_the_lines_of_a_type() {
     let standing = type_logos_with(&[
         ("if stray == 0 and", "if false and"),
         ("if f.rhs is static (", "if f:type == lex «:=» ( if f.rhs is static ("),
-        ("= f.rhs:gives\n                    )", "= f.rhs:gives\n                    ) )"),
+        ("f.rhs:gives)\n                    )", "f.rhs:gives)\n                    ) )"),
         ("if not (f.rhs is static) (", "if f:type == lex «:=» ( if not (f.rhs is static) ("),
         ("at = stop\n                    )", "at = stop\n                    ) )"),
     ]);
@@ -4746,7 +4746,7 @@ fn address_of_what_has_no_address_is_refused() {
         "( x := 1 + 2, &(x) )",
         "( &(i32 ?) )",
         "( x := i32 3, &x.:name )",
-        "( m := hashmap i32 -> i32 ?, m[1] = 2, &(m[1]) )",
+        "( m := mut hashmap i32 -> i32 ?, m.set(1, 2), &(m[1]) )",
     ] {
         assert_eq!(parse_err(src), ParseError::BadAddressOf, "{src}");
     }
@@ -5957,7 +5957,7 @@ fn a_members_gates_are_one_gate_node_in_its_type_however_they_are_written() {
 #[test]
 fn a_static_name_at_top_level_is_one_place_for_the_run() {
     assert_eq!(run_script("n := static mut i32 0,\nn = n + 1,\nn = n + 1,\nn"), 2);
-    assert_eq!(run_script("m := static hashmap i32 -> i32,\nm[2] = 4,\nm[2]"), 4);
+    assert_eq!(run_script("m := static mut hashmap i32 -> i32,\nm.set(2, 4),\nm[2]"), 4);
     // In a loop the line names one place across the passes, made once.
     assert_eq!(
         run_script(
@@ -6023,7 +6023,7 @@ fn a_static_name_in_a_function_is_one_place_across_its_calls() {
     // Without `mut` the name is not written, but a map behind it is.
     assert_eq!(
         run_script(
-            "f := fn (k := i32, put := i32) -> i32 ( m := static hashmap i32 -> i32, if put == 1 ( m[k] = k * k ), m[k] ),\n\
+            "f := fn (k := i32, put := i32) -> i32 ( m := static mut hashmap i32 -> i32, if put == 1 ( m.set(k, k * k) ), m[k] ),\n\
              f(3, 1).free(), f(4, 1).free(), f(3, 0)"
         ),
         9
@@ -7775,14 +7775,14 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         ),
         // A fixed name that holds a map holds entries that can change.
         (
-            "tab := hashmap i32 -> i32, tab[1] = 10, \
+            "tab := mut hashmap i32 -> i32, tab.set(1, 10), \
              mk := fn () -> type ( type ( v := static pub i32 tab[1] ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
                 .to_string(),
             1020,
         ),
         (
-            "tab := hashmap i32 -> i32, tab[1] = 10, get := fn () -> i32 ( tab[1] ), \
+            "tab := mut hashmap i32 -> i32, tab.set(1, 10), get := fn () -> i32 ( tab[1] ), \
              mk := fn () -> type ( type ( v := static pub i32 get() ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
                 .to_string(),
@@ -7790,7 +7790,7 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
         ),
         (
             "get := fn (t := hashmap i32 -> i32 ?) -> i32 ( t[1] ), \
-             tab := hashmap i32 -> i32, tab[1] = 10, \
+             tab := mut hashmap i32 -> i32, tab.set(1, 10), \
              mk := fn () -> type ( type ( v := static pub i32 get(tab) ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), a.v * 100 + b.v"
                 .to_string(),
@@ -9003,7 +9003,7 @@ fn over_owned_map(key: &str, value: &str, g: &str, call: &str) -> Vec<Result<i64
          )",
         map = include_str!("../../tests/fixtures/owned_map.logos").trim_end(),
     );
-    let compile = "map.slot.compile(),\nmap.at.compile(),\nmap.put.compile(),\ng.compile(),\n";
+    let compile = "map.slot.compile(),\nmap.at.compile(),\nmap.set.compile(),\ng.compile(),\n";
     let programs =
         [format!("g := {g},\n{call}"), format!("g := {g},\n{compile}{call}")].map(|s| &*s.leak());
     let file = carried::File::plain("start.logos", defs.leak());
@@ -9027,20 +9027,20 @@ fn a_map_written_in_logos_finds_every_type_of_key() {
         ("u64", "9223372036854775807"),
     ] {
         let body = format!(
-            "m := mut made(), m.put({far}, 1), m.put(0, 2), m.put({far}, 3), \
+            "m := mut made(), m.set({far}, 1), m.set(0, 2), m.set({far}, 3), \
              if (m.slot(1) < 0) ( m.at({far}) * 100 + m.at(0) * 10 + i64 lossy (m.size) ) else ( 0 )"
         );
         rows.push((key, format!("fn () -> i64 ( {body} )"), "g()", 322));
     }
-    let texts = "m := mut made(), m.put(«one», 1), m.put(«», 2), m.put(«one», 3), \
-                 m.put(«longer than one word», 4), \
+    let texts = "m := mut made(), m.set(«one», 1), m.set(«», 2), m.set(«one», 3), \
+                 m.set(«longer than one word», 4), \
                  if (m.slot(«on») < 0) ( m.at(«one») * 100 + m.at(«») * 10 + m.at(«longer than one word») ) \
                  else ( 0 )";
     rows.push(("string", format!("fn () -> i64 ( {texts} )"), "g()", 324));
-    let types = "m := mut made(), m.put(i32, 1), m.put(string, 2), m.put(i32, 3), \
+    let types = "m := mut made(), m.set(i32, 1), m.set(string, 2), m.set(i32, 3), \
                  if (m.slot(i64) < 0) ( m.at(i32) * 10 + m.at(string) ) else ( 0 )";
     rows.push(("type", format!("fn () -> i64 ( {types} )"), "g()", 32));
-    let nodes = "m := mut made(), m.put(a, 1), m.put(b, 2), m.put(a, 3), \
+    let nodes = "m := mut made(), m.set(a, 1), m.set(b, 2), m.set(a, 3), \
                  if (m.slot(c) < 0) ( m.at(a) * 10 + m.at(b) ) else ( 0 )";
     let nodes = format!("fn (a := dyad, b := dyad, c := dyad) -> i64 ( {nodes} )");
     rows.push(("dyad", nodes, "g(1 + 2, 3 * 4, 1 + 2)", 32));
@@ -9056,20 +9056,20 @@ fn a_map_written_in_logos_keeps_every_key_as_it_grows() {
     let missing = || Err("error.missing_key: the map holds no such key".to_string());
     for (body, gives) in [
         (
-            "for i in 0..100 ( m.put(i, i * 2) ), s := mut i64 0, \
+            "for i in 0..100 ( m.set(i, i * 2) ), s := mut i64 0, \
              for i in 0..100 ( if (m.at(i) == i * 2) ( s = s + 1 ) ), \
              s * 1000 + i64 lossy (m.capacity)",
             Ok(100_256),
         ),
-        ("for i in 0..100 ( m.put(i, i) ), m.at(100)", missing()),
+        ("for i in 0..100 ( m.set(i, i) ), m.at(100)", missing()),
         ("m.at(0)", missing()),
         (
-            "m.put(0, 1), m.put(9, 2), m.put(17, 3), \
+            "m.set(0, 1), m.set(9, 2), m.set(17, 3), \
              if (m.slot(21) < 0) ( m.slot(0) * 100 + m.slot(9) * 10 + m.slot(17) ) else ( -1 )",
             Ok(301),
         ),
         (
-            "m.put(-7046029254386353131, 1), m.put(602011719280736711, 2), \
+            "m.set(-7046029254386353131, 1), m.set(602011719280736711, 2), \
              m.at(-7046029254386353131) * 100 + m.at(602011719280736711) * 10 \
              + i64 lossy (m.size)",
             Ok(122),
@@ -9090,7 +9090,7 @@ fn a_copied_map_written_in_logos_is_a_map_of_its_own() {
         (
             "i64",
             format!(
-                "m.put(1, 4), n := mut m, m.put(1, 5), m.put(2, 6), n.put(1, 7), n.put(3, 8), \
+                "m.set(1, 4), n := mut m, m.set(1, 5), m.set(2, 6), n.set(1, 7), n.set(3, 8), \
                  {apart} ( m.at(1) * 1000 + m.at(2) * 100 + n.at(1) * 10 + n.at(3) ) else ( 0 )"
             ),
             5678,
@@ -9098,7 +9098,7 @@ fn a_copied_map_written_in_logos_is_a_map_of_its_own() {
         (
             "i64",
             format!(
-                "n := mut m, m.put(2, 6), n.put(3, 8), \
+                "n := mut m, m.set(2, 6), n.set(3, 8), \
                  {apart} ( m.at(2) * 10 + n.at(3) ) else ( 0 )"
             ),
             68,
@@ -9106,8 +9106,8 @@ fn a_copied_map_written_in_logos_is_a_map_of_its_own() {
         (
             "bag",
             format!(
-                "a := bag (4), m.put(1, move a), n := mut m, b := bag (5), m.put(2, move b), \
-                 c := bag (6), n.put(1, move c), d := bag (7), n.put(3, move d), {apart} ( \
+                "a := bag (4), m.set(1, move a), n := mut m, b := bag (5), m.set(2, move b), \
+                 c := bag (6), n.set(1, move c), d := bag (7), n.set(3, move d), {apart} ( \
                  (m.values + m.slot(1))@.n * 1000 + (m.values + m.slot(2))@.n * 100 \
                  + (n.values + n.slot(1))@.n * 10 + (n.values + n.slot(3))@.n ) else ( 0 )"
             ),
@@ -9120,18 +9120,18 @@ fn a_copied_map_written_in_logos_is_a_map_of_its_own() {
 }
 
 /// A map written in Logos frees each value it owns once: one it was given, one another was written
-/// over, one it moved as it grew, and one of a copy. `put` is handed a value and keeps a copy of it,
-/// so a value put once is freed twice.
+/// over, one it moved as it grew, and one of a copy. `set` is handed a value and keeps a copy of it,
+/// so a value set once is freed twice.
 #[test]
 fn a_map_written_in_logos_frees_each_value_once() {
-    let five = "for i in 0..5 ( b := bag (place), m.put(i, move b), place = place * 10 )";
+    let five = "for i in 0..5 ( b := bag (place), m.set(i, move b), place = place * 10 )";
     for (body, freed) in [
         ("m.size = 0".into(), 0),
-        ("b := bag (1), m.put(1, move b)".into(), 2),
-        ("b := bag (1), m.put(1, move b), c := bag (10), m.put(1, move c)".into(), 22),
+        ("b := bag (1), m.set(1, move b)".into(), 2),
+        ("b := bag (1), m.set(1, move b), c := bag (10), m.set(1, move c)".into(), 22),
         (five.into(), 22222),
         (format!("{five}, n := mut m"), 33333),
-        (format!("{five}, n := mut m, b := bag (100000), n.put(0, move b)"), 233_333),
+        (format!("{five}, n := mut m, b := bag (100000), n.set(0, move b)"), 233_333),
     ] {
         let g = format!("fn () -> void ( m := mut made(), place := mut i64 1, {body} )");
         assert_eq!(over_owned_map("i64", "bag", &g, "g(), freed"), vec![Ok(freed); 2], "{body}");

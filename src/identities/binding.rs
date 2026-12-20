@@ -152,7 +152,7 @@ pub struct Storage {
 /// [[R170]]). It is a copy, good for this one read, until any other node runs or is parsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Denoted {
-    /// What [`through`] gives: the marks a path reached stay on it.
+    /// What the walk's first step gives, that of [`denoted`] or of [`denoted_unmarked`].
     pub node: DyadPtr,
     /// Where the walk ends, under every binding, mark and path: the node that is read.
     pub end: DyadPtr,
@@ -554,7 +554,45 @@ pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
 /// As [`through`].
 #[inline]
 unsafe fn hop(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
-    let p = reached_through(types, p);
+    let (named, storage) = named(types, reached_through(types, p));
+    match super::dyad_place::reached_read(types, named) {
+        Some(read) => (read, None),
+        None => (named, storage),
+    }
+}
+
+/// [`hop`], the marks a path reached taken off too: the walk of [`Core::through`].
+///
+/// # Safety
+/// As [`through`].
+#[inline]
+pub(crate) unsafe fn unmarked(types: &Core, mut p: DyadPtr) -> (DyadPtr, Option<Storage>) {
+    loop {
+        let (named, storage) = named(types, super::gate::value_under(p));
+        match super::dyad_place::reached_read(types, named) {
+            Some(read) => p = read,
+            None => return (named, storage),
+        }
+    }
+}
+
+/// The node that makes what reading `p` gives, by which a line holds it: a path itself, since it
+/// makes its value where it is read and not where the node it reached stands, else what
+/// [`Core::through`] gives.
+///
+/// # Safety
+/// As [`through`].
+pub(crate) unsafe fn maker(types: &Core, p: DyadPtr) -> DyadPtr {
+    named(types, super::gate::value_under(p)).0
+}
+
+/// The dyad the binding `p` names; `p` itself where it is laid out in a frame, with its storage,
+/// and where it is no binding.
+///
+/// # Safety
+/// As [`through`].
+#[inline]
+unsafe fn named(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
     if p.is_null() || dyad::ty(p) != types.binding_ {
         return (p, None);
     }
@@ -562,18 +600,41 @@ unsafe fn hop(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
     if storage.is_some() {
         return (p, storage);
     }
-    let named = super::gate::under(Binding::gated(p));
-    (super::dyad_place::reached_read(types, named).unwrap_or(named), None)
+    (super::gate::under(Binding::gated(p)), None)
 }
 
-/// Everything a read of `p` asks of its bindings, in one walk.
+/// Everything a read of `p` asks of its bindings, in one walk, its `node` what [`through`] gives.
 ///
 /// # Safety
 /// As [`through`].
 #[inline]
 pub(crate) unsafe fn denoted(types: &Core, p: DyadPtr) -> Denoted {
-    let (node, mut storage) = place(types, p);
-    let (mut asked, mut end) = (p, node);
+    to_end(types, p, place(types, p))
+}
+
+/// [`denoted`], its `node` what [`Core::through`] gives.
+///
+/// # Safety
+/// As [`through`].
+#[inline]
+pub(crate) unsafe fn denoted_unmarked(types: &Core, p: DyadPtr) -> Denoted {
+    let p = super::gate::value_under(p);
+    let (node, storage) = unmarked(types, p);
+    to_end(types, p, (node, storage.or_else(|| storage_of(types, node))))
+}
+
+/// The walk from its first step to its end: `asked`, the dyad that step read, and what it gave,
+/// `node` with its storage.
+///
+/// # Safety
+/// As [`through`].
+#[inline]
+unsafe fn to_end(
+    types: &Core,
+    mut asked: DyadPtr,
+    (node, mut storage): (DyadPtr, Option<Storage>),
+) -> Denoted {
+    let mut end = node;
     while storage.is_none() {
         let next = super::gate::value_under(end);
         if next == asked {

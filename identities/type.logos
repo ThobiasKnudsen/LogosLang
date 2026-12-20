@@ -46,12 +46,12 @@ type = pub type (
                     error.field_not_declaration «what stands after `{before.lhs.:name}` declares nothing: a line declares a field (`x := i32`), a member (`y := static 3`) or a slot (`parse_rank := static 60`)»
                 ),
                 # The statics the body fills, keyed by their spelling: stand-in for #689.
-                filled := hashmap string -> type,
+                filled := mut hashmap string -> type,
                 for k in 0..tape[1].dyads.size (
                     f := dyad tape[1].dyads[k],
                     if f.rhs is static (
                         if f.rhs is mut ( shared = false ),
-                        filled[f.lhs.:name] = f.rhs:gives
+                        filled.set(f.lhs.:name, f.rhs:gives)
                     )
                 ),
                 # Each slot takes and gives what its form says.

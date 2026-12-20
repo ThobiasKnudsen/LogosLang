@@ -13,12 +13,14 @@ use crate::start_graph::{Carry, In, Out};
 /// `.:scope` (›A constructed node's scope, start and end are facts of the path it was reached by‹
 /// [[R320]]); `item` and `scope` are null where the path went through no item, `item` alone where
 /// the run picks which line of `scope` it goes through, and every field is null where no path
-/// reached the node.
+/// reached the node. `start` says what the path starts at, as
+/// [`crate::identities::dyad_place::build_reached`] keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reached {
     pub node: DyadPtr,
     pub scope: DyadPtr,
     pub item: DyadPtr,
+    pub start: DyadPtr,
 }
 
 impl Reached {
@@ -26,6 +28,7 @@ impl Reached {
         node: std::ptr::null_mut(),
         scope: std::ptr::null_mut(),
         item: std::ptr::null_mut(),
+        start: std::ptr::null_mut(),
     };
 
     pub fn is_null(&self) -> bool {
@@ -1007,6 +1010,7 @@ impl Carry for Cell {
         root.carry(out);
         (hole, type_value, as_value).carry(out);
         (reached.node, reached.scope, reached.item).carry(out);
+        reached.start.carry(out);
         (ran, held_name).carry(out);
     }
 
@@ -1020,7 +1024,7 @@ impl Carry for Cell {
         let root = DyadPtr::uncarry(inp);
         let (hole, type_value, as_value) = <(bool, bool, bool)>::uncarry(inp);
         let (node, scope, item) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
-        let reached = Reached { node, scope, item };
+        let reached = Reached { node, scope, item, start: DyadPtr::uncarry(inp) };
         let (ran, held_name) = <(DyadPtr, DyadPtr)>::uncarry(inp);
         Cell {
             dyad,
