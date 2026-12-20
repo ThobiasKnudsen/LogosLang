@@ -3599,9 +3599,12 @@ fn a_line_written_after_the_stamp_is_the_field_the_type_holds() {
     };
     let both = "v := t (2.5, 4), print «{t.size_bytes} {v.a} {v.b}»";
     let one = "v := t (4), print «{t.size_bytes} {v.b} {t.body.dyads.size}»";
-    for (written, read, want) in
-        [("pub f32 1.5", both, "8 2.5 4"), ("pub f64 1.5", both, "16 2.5 4"), ("5.0", one, "1 4 2")]
-    {
+    for (written, read, want) in [
+        ("pub f32 1.5", both, "8 2.5 4"),
+        ("pub f64 1.5", both, "16 2.5 4"),
+        // The parse's own loop counts the 16 bytes of `5.0`, and the size it writes is kept.
+        ("5.0", one, "24 4 2"),
+    ] {
         let src = program(written, read);
         assert_eq!(line(&src), want, "{src}");
     }
@@ -4051,8 +4054,8 @@ fn a_kept_type_whose_parse_never_built_it_is_made_anew() {
         (mk(body, named, raise), "no"),
     ] {
         let lines = format!(
-            "error.no := «no»\nn := mut i32 0\n{made}\nt := mk ( a := pub i32 )\n\
-             t := mk ( a := pub i32 )\nv := t (3)\nt.size_bytes * 10 + u64 v.a\n"
+            "error.no := «no»\nn := mut i32 0\n{made}\nt := mk ( a := pub u32 )\n\
+             t := mk ( a := pub u32 )\nv := t (3)\nt.size_bytes * 10 + u64 v.a\n"
         );
         let (echoes, stderr) = repl(&lines);
         assert_eq!(echoes.last().map(String::as_str), Some("43"), "{lines}: stderr: {stderr}");
