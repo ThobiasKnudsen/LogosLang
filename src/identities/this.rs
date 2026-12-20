@@ -917,7 +917,7 @@ unsafe fn own_name(
     ops: *const DyadPtr,
     name: DyadPtr,
 ) -> Result<Field, RunError> {
-    let place = rt.types().place(name).ok_or(RunError::NoThis)?;
+    let place = rt.types().denoted(name).storage.ok_or(RunError::NoThis)?;
     let addr = rt.bytes_of(place).ok_or(RunError::NoActivation)?;
     let k = rt.run(*ops.add(1))?;
     let index = usize::try_from(k).map_err(|_| RunError::BadIndex(k))?;

@@ -794,23 +794,13 @@ impl Core {
     }
 
     /// What one read of `p` asks, with its storage at the walk's end, under any mark a path
-    /// reached; [`Core::place`] stops one step in.
+    /// reached.
     ///
     /// # Safety
     /// As [`Core::through`].
     #[inline]
     pub(crate) unsafe fn denoted(&self, p: DyadPtr) -> binding::Denoted {
         binding::denoted(self, gate::value_under(p))
-    }
-
-    /// The storage of the node [`Core::through`] gives, one step in: `None` where that node is a
-    /// mark a path reached over a place, which [`Core::denoted`] follows to its end.
-    ///
-    /// # Safety
-    /// As [`Core::through`].
-    #[inline]
-    pub(crate) unsafe fn place(&self, p: DyadPtr) -> Option<binding::Storage> {
-        binding::place(self, gate::value_under(p)).1
     }
 
     /// Whether `p` holds nothing yet, under every binding, mark and path that leads to it: a node
@@ -845,7 +835,7 @@ impl Core {
     /// # Safety
     /// As `frame_of`.
     pub(crate) unsafe fn is_storage(&self, p: DyadPtr) -> bool {
-        self.place(p).is_some()
+        self.denoted(p).storage.is_some()
     }
 
     /// The type a storage node's bytes are read by; `None` for what is not storage.
@@ -853,7 +843,7 @@ impl Core {
     /// # Safety
     /// As `frame_of`.
     pub(crate) unsafe fn storage_type(&self, p: DyadPtr) -> Option<DyadPtr> {
-        self.place(p).map(|at| at.ty)
+        self.denoted(p).storage.map(|at| at.ty)
     }
 
     /// The field's binding when `p` is a `field` place over a binding's own record, the

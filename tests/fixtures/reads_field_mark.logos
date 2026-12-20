@@ -1,0 +1,12 @@
+# What a field starts with, read under the mark its line gives it: `[pub i32 | 5]`.
+pt := type (
+    x := pub i32 5
+),
+f := fn () -> i32 (
+    x := mut i32 1,
+    x = pt.body.dyads[0].rhs,
+    x
+),
+print «{f()}»,
+f.compile(),
+print «{f()}»

@@ -1494,7 +1494,8 @@ impl<'a> Runtime<'a> {
         self.plan_holds(self.through(node))
     }
 
-    /// [`Runtime::planned`] of a node already read through its binding.
+    /// [`Runtime::planned`] of a node already read through its binding: a plan lists the node a
+    /// line made, one step in, so it is asked for [`Denoted::node`].
     fn plan_holds(&self, node: DyadPtr) -> bool {
         // SAFETY: a plan is a scope's `held` array in the store, or the pass's line's list,
         // live until its pop.
