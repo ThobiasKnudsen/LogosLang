@@ -45,37 +45,59 @@ pub(crate) fn empty_record(
     meta::record_layout(store, body, none, none, extent, body, rank, assoc, parse)
 }
 
-/// The type the right side of `type = type ( … )` built, and which of the slots `parse`,
-/// `parse_rank` and `associativity` its body declares.
+/// The type the right side of `x = type ( … )` built for a type `x` Rust made, and which of the
+/// slots `parse`, `run`, `parse_rank` and `associativity` its body declares.
 pub(crate) struct Written {
     pub(crate) made: DyadPtr,
     pub(crate) parse: bool,
+    pub(crate) run: bool,
     pub(crate) rank: bool,
     pub(crate) assoc: bool,
 }
 
-/// What `type = type ( … )` in a file the start reads writes into the node Rust made for `type`,
-/// at its address, so every type built before sees it (›A dependency cycle among core identities
-/// is broken with native versions first‹ [[R16]], ›`=` sits beside `:=`, and returns nothing‹
-/// [[R277]]): its body, and the slots it declares. First, the fields are checked against those
-/// every record starts with.
+/// Whether `native` is a type Rust laid out, which a file the start reads writes in place.
 ///
 /// # Safety
-/// `written.made` must be a record type a type body built.
-pub(crate) unsafe fn write_in_place(types: &Core, written: Written) -> Result<(), ParseError> {
+/// `native` must be null or a dyad from the store.
+pub(crate) unsafe fn is_native(types: &Core, native: DyadPtr) -> bool {
+    !native.is_null()
+        && dyad::ty(native) == types.type_
+        && meta::kind_of(native).is_some()
+        && !meta::defined(native)
+}
+
+/// What `x = type ( … )` in a file the start reads writes into `native`, the node Rust made for
+/// `x`, at its address, so everything built before sees it (›A dependency cycle among core
+/// identities is broken with native versions first‹ [[R16]], ›`=` sits beside `:=`, and returns
+/// nothing‹ [[R277]]): its body, and the slots it declares. First, the body is checked against
+/// what Rust lays out, `type`'s fields and no other type's.
+///
+/// # Safety
+/// `native` must be one [`is_native`] takes and `written.made` a record type a type body built.
+pub(crate) unsafe fn write_in_place(
+    types: &Core,
+    native: DyadPtr,
+    written: Written,
+) -> Result<(), ParseError> {
     let made = written.made;
     let fields: Vec<(DyadPtr, DyadPtr)> = super::copy::fields(made).collect();
-    check_fields(types, &fields)?;
-    // `type`'s members are the ones its body declares from now on, the slots a read gave it
-    // before left behind.
-    meta::give_body(types.type_, meta::body_of(made));
-    if written.parse {
-        meta::install_constructor(types.type_, meta::constructor_of(made));
+    if native == types.type_ {
+        check_fields(types, &fields)?;
+    } else if let Some(&(field, _)) = fields.first() {
+        return Err(ParseError::NativeLaidOut(Box::new(Binding::spelling(field))));
     }
-    let rank =
-        if written.rank { meta::parse_rank_of(made) } else { meta::parse_rank_of(types.type_) };
-    let assoc = if written.assoc { meta::assoc_of(made) } else { meta::assoc_of(types.type_) };
-    meta::keep_rank(types.type_, rank, assoc);
+    if written.run {
+        return Err(ParseError::NativeLaidOut(Box::new("run".into())));
+    }
+    // Its members are the ones its body declares from now on, the slots a read gave it before
+    // left behind.
+    meta::give_body(native, meta::body_of(made));
+    if written.parse {
+        meta::install_constructor(native, meta::constructor_of(made));
+    }
+    let rank = meta::parse_rank_of(if written.rank { made } else { native });
+    let assoc = meta::assoc_of(if written.assoc { made } else { native });
+    meta::keep_rank(native, rank, assoc);
     Ok(())
 }
 
