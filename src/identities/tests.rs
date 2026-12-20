@@ -1174,25 +1174,30 @@ fn type_logos_builds_a_held_type_from_its_bracket_by_its_former_s_parse() {
 /// that decide how a program groups, a `parse` that builds the node, and a `free` that runs at a
 /// value's end, also in a compiled function; a slot not in its form is refused as there (›Every
 /// type declares its own slots as `static` fields; `type`'s parse checks the mandatory ones‹
-/// [[R219]]).
+/// [[R219]]). A parse that reads on to the right before it has written the type groups no program
+/// otherwise.
 #[test]
 fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
-    let file = type_written_by(
-        "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
-         parse := static pub fn (tape := parsing_tape) -> void! (\n        \
-         if tape.is_constructed[1] (\n            \
-         if tape[1]:type == scope (\n                \
-         tape[0].type = type,\n                at := mut u64 0,\n                \
-         for k in 0..tape[1].dyads.size (\n                    \
-         f := dyad tape[1].dyads[k],\n                    \
-         if not (f.rhs is static) (\n                        \
-         tape[1].dyads[k].rhs = offset at f.rhs,\n                        \
-         at = at + 8\n                    )\n                ),\n                \
-         tape[0].size_bytes = at,\n                tape[0].align_bytes = 8\n            \
-         ) else if tape[1]:type == type ( tape[0] = dyad type tape[1] ),\n            \
-         if tape[1]:type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
-         )\n    ),",
-    );
+    let file = |reads_on: &str| {
+        type_written_by(&format!(
+            "    parse_rank := static pub f64 fn.parse_rank,\n    \
+             associativity := static pub right,\n    \
+             parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+             if tape.is_constructed[1] (\n            \
+             if tape[1]:type == scope (\n                \
+             tape[0].type = type,\n                {reads_on}at := mut u64 0,\n                \
+             for k in 0..tape[1].dyads.size (\n                    \
+             f := dyad tape[1].dyads[k],\n                    \
+             if not (f.rhs is static) (\n                        \
+             tape[1].dyads[k].rhs = offset at f.rhs,\n                        \
+             at = at + 8\n                    )\n                ),\n                \
+             tape[0].body = tape[1],\n                \
+             tape[0].size_bytes = at,\n                tape[0].align_bytes = 8\n            \
+             ) else if tape[1]:type == type ( tape[0] = dyad type tape[1] ),\n            \
+             if tape[1]:type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
+             )\n    ),"
+        ))
+    };
     let sq = |rank: &str| {
         format!(
             "sqr := type ( a := pub i32, output_type := static type i32, run := static fn () -> \
@@ -1224,14 +1229,18 @@ fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
         format!("{idq}, (idq f64) == f64"),
         format!("{counted}, ( v := r (2) ), p@"),
         format!("{counted}, f := fn () -> i32 ( v := r (4), 0 ), f.compile(), f().free(), p@"),
+        format!("{idq}, type ( a := pub i32, {} == i32", &idq["idq := type ( ".len()..]),
         "t := type ( run := static pub 5 ), 0".into(),
     ];
     let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
-    let gives = after_start_file(file, &programs).unwrap();
-    let built = [Ok(5), Ok(9), Ok(9), Ok(5), Ok(11), Ok(11), Ok(1), Ok(2), Ok(4)];
-    assert_eq!(gives[..9], built, "{gives:?}");
-    let refused = gives[9].as_ref().unwrap_err();
-    assert!(refused.contains("the slot `run` is declared `run := static fn () ->"), "{refused}");
+    for reads_on in ["", "if tape[2]:type == void ( n := 1 ),\n                "] {
+        let gives = after_start_file(file(reads_on), &programs).unwrap();
+        let built = [Ok(5), Ok(9), Ok(9), Ok(5), Ok(11), Ok(11), Ok(1), Ok(2), Ok(4), Ok(0)];
+        assert_eq!(gives[..10], built, "{reads_on}: {gives:?}");
+        let refused = gives[10].as_ref().unwrap_err();
+        let want = "the slot `run` is declared `run := static fn () ->";
+        assert!(refused.contains(want), "{reads_on}: {refused}");
+    }
 }
 
 /// A file a test reads after the start is a file section as one the start reads is, so the `parse`
@@ -1471,9 +1480,9 @@ fn comparisons_written_in_logos_refuse_and_wait_where_the_native_ones_do() {
 }
 
 /// A parse that stamps `tape[0].type = type` writes the bracket it was handed into the new type's
-/// `body` and reads it there through the type; a parse that writes none leaves the type the same
-/// one (›A type keeps its fields in its `body`, the scope it was written with, in written order,
-/// and no list beside it …‹ [[R392]]).
+/// `body` and reads it there through the type; a parse that writes none is refused when it ends
+/// (›A type keeps its fields in its `body`, the scope it was written with, in written order, and
+/// no list beside it …‹ [[R392]]).
 #[test]
 fn a_parse_writes_the_body_of_the_type_it_stamps_and_reads_it_there() {
     let mk = |lines: &str| {
@@ -1494,10 +1503,14 @@ fn a_parse_writes_the_body_of_the_type_it_stamps_and_reads_it_there() {
     let written = "tape[0].body = tape[1],\n        t := type tape[0],\n        \
                    tape[0].size_bytes = 6 + t.body.dyads.size";
     let read = "x := mk ( a := pub i32, b := pub u8 ),\nx.size_bytes * 10 + x.body.dyads.size";
-    for lines in [written, "tape[0].size_bytes = 8"] {
+    let gives = |lines: &str| {
         let programs = at_top_and_on_both_tiers(&mk(lines), read);
-        let gives = after_start_file(type_written_by(""), &programs);
-        assert_eq!(gives, Ok(vec![Ok(82); 3]), "{lines}");
+        after_start_file(type_written_by(""), &programs)
+    };
+    assert_eq!(gives(written), Ok(vec![Ok(82); 3]));
+    for given in gives("tape[0].size_bytes = 8").unwrap() {
+        let refused = given.unwrap_err();
+        assert!(refused.contains("ends before it writes `body`;"), "{refused}");
     }
 }
 
@@ -1518,7 +1531,7 @@ fn a_held_line_of_a_parse_reads_the_type_it_stamps_twice() {
               parse_rank := static pub fn.parse_rank,\n    \
               associativity := static pub right,\n    \
               parse := static pub fn (tape := parsing_tape) -> void! (\n        \
-              tape[0].type = type,\n        \
+              tape[0].type = type,\n        tape[0].body = tape[1],\n        \
               if tape[1]:type == scope (\n            \
               f := dyad tape[1].dyads[0],\n            \
               if f.rhs is static ( s := 0 ) else (\n                \
@@ -1875,6 +1888,7 @@ fn a_type_names_itself_in_its_own_body_whatever_builds_it() {
               for k in 0..tape[1].dyads.size (\n            \
               f := dyad tape[1].dyads[k],\n            \
               tape[1].dyads[k].rhs = offset (k * 8) f.rhs\n        ),\n        \
+              tape[0].body = tape[1],\n        \
               tape[0].size_bytes = 16,\n        tape[0].align_bytes = 8,\n        \
               tape.is_constructed[0] = true,\n        \
               tape.remove(1)\n    )\n),\n";

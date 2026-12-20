@@ -342,9 +342,9 @@ impl<'a> Keeper<'a> {
     /// # Safety
     /// `place` must be a place [`Self::place`] gave.
     unsafe fn kept(&mut self, place: u64) -> Result<Option<DyadPtr>, RunError> {
-        let (kept, unknown) = (self.rt.types().type_mint.get().kept, self.rt.types().unknown);
+        let kept = self.rt.types().type_mint.get().kept;
         let kept = self.call(kept, &[place as i64])? as usize as DyadPtr;
-        Ok((!kept.is_null() && kept != unknown).then_some(kept))
+        Ok((!kept.is_null() && !dyad::is_unknown(self.rt.types(), kept)).then_some(kept))
     }
 
     /// Keeps `made` at `place`.

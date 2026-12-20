@@ -806,22 +806,29 @@ pub(crate) const NODE_ADDRESS: Extent = Extent { size_bytes: 8, align: 8 };
 /// What the record of a type holds until the `parse` that makes it ends, which [`built`] reads.
 pub(crate) const UNBUILT: Extent = Extent { size_bytes: 0, align: 0 };
 
-/// The `size_bytes` and `align_bytes` a `parse` has written into the type it builds, which its
-/// record takes when the parse ends.
+/// What the record of a type holds from when nothing will build it any more, which [`given_up`]
+/// reads: not [`built`] either.
+pub(crate) const GIVEN_UP: Extent = Extent { size_bytes: 1, align: 0 };
+
+/// The words a `parse` has written into the fields of the type it builds, which the type's record
+/// takes when the parse ends.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct WrittenExtent {
+pub(crate) struct WrittenFields {
+    /// The address of a scope.
+    pub(crate) body: Option<u64>,
     pub(crate) size_bytes: Option<u64>,
     pub(crate) align_bytes: Option<u64>,
 }
 
-impl WrittenExtent {
-    /// What the parse wrote into the `u64` field of `type` at `at`, as [`type_field`] gives it.
-    pub(crate) fn word(&mut self, at: usize) -> &mut Option<u64> {
-        if at == SIZE_OFF {
-            &mut self.size_bytes
-        } else {
-            debug_assert_eq!(at, ALIGN_OFF, "the two `u64` fields of `type`");
-            &mut self.align_bytes
+impl WrittenFields {
+    /// The word of the field of `type` at `at`, as [`type_field`] gives it; `None` for `origin`,
+    /// which no parse writes.
+    pub(crate) fn word(&mut self, at: usize) -> Option<&mut Option<u64>> {
+        match at {
+            BODY_OFF => Some(&mut self.body),
+            SIZE_OFF => Some(&mut self.size_bytes),
+            ALIGN_OFF => Some(&mut self.align_bytes),
+            _ => None,
         }
     }
 }
@@ -869,6 +876,32 @@ fn record_blob(
     blob.extend_from_slice(&0usize.to_ne_bytes());
     blob.extend_from_slice(&0u64.to_ne_bytes());
     blob
+}
+
+/// Fills the record of the type `id`, laid out with nothing in it and still [`UNBUILT`], where it
+/// lies, so every node over that record is the type filled.
+///
+/// # Safety
+/// `id` must carry a record [`record_layout`] laid; the rest as its arguments, `body` no null.
+pub(crate) unsafe fn fill_record(
+    id: DyadPtr,
+    scope: DyadPtr,
+    fields: DyadPtr,
+    bindings: DyadPtr,
+    body: DyadPtr,
+) {
+    debug_assert!(!built(id), "a type is filled once, as the parse that makes it ends");
+    let record = dyad::head(id);
+    for (at, node) in [
+        (BODY_OFF, body),
+        (PAYLOAD_OFF, scope),
+        (PAYLOAD_OFF + 8, fields),
+        (FIELD_BINDINGS_OFF, bindings),
+    ] {
+        std::ptr::write_unaligned(record.add(at) as *mut DyadPtr, node);
+    }
+    *record.add(DEFINED_OFF) = 1;
+    keep_entries(id);
 }
 
 /// [`record_layout`] of a type the former `former` mints, with the former in its header, which
@@ -1042,6 +1075,24 @@ pub(crate) unsafe fn keep_align_bytes(id: DyadPtr, bytes: u64) {
 /// `id` must carry a record.
 pub(crate) unsafe fn built(id: DyadPtr) -> bool {
     align_bytes_of(id) != 0
+}
+
+/// Whether the `parse` that stamped the type `id` left it without building it.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn given_up(id: DyadPtr) -> bool {
+    !built(id) && size_bytes_of(id) == GIVEN_UP.size_bytes
+}
+
+/// Whether the word the field of `type` at `at` holds in the record of `id` is the type's: of one
+/// not built yet, only its `origin` is, since every other field is written by the parse that makes
+/// it.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn settled(id: DyadPtr, at: usize) -> bool {
+    at == ORIGIN_OFF || built(id)
 }
 
 /// Writes the type `id`'s `size_bytes` and `align_bytes` together, as the code that builds the

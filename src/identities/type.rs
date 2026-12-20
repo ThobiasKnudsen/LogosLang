@@ -29,11 +29,20 @@ pub(super) fn register_root(store: &mut Store) -> DyadPtr {
 /// through `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]).
 pub(super) fn empty(store: &mut Store, types: &Core) -> DyadPtr {
     let scope = super::scope::mint(store, types.scope, std::ptr::null_mut(), 0, 0);
-    let none = super::array::build(store, types.array_, &[]);
-    let extent = meta::Extent { size_bytes: 0, align: 1 };
-    let (rank, assoc, parse) = (meta::prec::APPLY, crate::parse::Assoc::Left, types.derived_parse);
-    let record = meta::record_layout(store, scope, none, none, extent, scope, rank, assoc, parse);
+    let record = empty_record(store, types, scope, meta::Extent { size_bytes: 0, align: 1 });
     store.alloc_head(types.type_, record)
+}
+
+/// The record of a type with nothing in it, `body` null until the parse that makes the type ends.
+pub(crate) fn empty_record(
+    store: &mut Store,
+    types: &Core,
+    body: DyadPtr,
+    extent: meta::Extent,
+) -> *mut u8 {
+    let none = super::array::build(store, types.array_, &[]);
+    let (rank, assoc, parse) = (meta::prec::APPLY, crate::parse::Assoc::Left, types.derived_parse);
+    meta::record_layout(store, body, none, none, extent, body, rank, assoc, parse)
 }
 
 /// The type the right side of `type = type ( … )` built, and which of the slots `parse`,
