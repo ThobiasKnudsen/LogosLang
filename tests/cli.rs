@@ -30663,6 +30663,73 @@ fn assert_runs_on_both_tiers(defs: &str, cases: &[(&str, &str)]) {
     assert_runs(&runs);
 }
 
+/// ›A scope lays out its declarations; a use reaches the offset through its binding‹ [[R294]]: a
+/// name reads the bytes its place holds at that read, whatever ran since the one before it.
+#[test]
+fn each_read_of_a_name_reaches_the_bytes_its_place_holds_then() {
+    let defs = "p := type ( a := pub mut i32, b := pub mut i32 ), \
+                q := type ( w := pub i32, i := pub mut p ), \
+                t := type ( x := pub i32, n := pub static mut i32 2 ), \
+                h := fn (n := i32) -> i32 ( if n < 1 ( 0 ) else ( n + h(n - 1) ) )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            // A name beside the same value unnamed.
+            ("x := mut i32 5, print «{x + 1} {i32 5 + 1}»", "6 6\n"),
+            ("v := mut q(1, p(2, 3)), v.i.b = 7, print «{v.i.a} {v.i.b} {v.w}»", "2 7 1\n"),
+            ("v := q(1, p(4, 5)), c := mut v, print «{c.i.a + 1} {v.i.a}»", "5 4\n"),
+            ("x := mut i32 5, x = x + 1, print «{x} {x is mut} {x:type == i32}»", "6 true true\n"),
+            // The attributes join the type `y` gave the name.
+            (
+                "y := i32 5, x := mut pub y, x = x + 1, \
+                 print «{x} {y} {x is mut} {x is pub} {y is mut}»",
+                "6 5 true true false\n",
+            ),
+            ("x := mut p(5, 0), r := &x, r@.a = 7, print «{x.a} {r@.a}»", "7 7\n"),
+            ("v := t(1), t.n = 5, print «{v.n} {t.n}»", "5 5\n"),
+            // A call, and a write, between two reads of one place in one line.
+            ("x := mut i32 1, x = x + h(3) + x, print «{x}»", "8\n"),
+            ("x := mut i32 1, y := x + ( x = 5, x ) + x, print «{y} {x}»", "11 5\n"),
+            ("x := mut i32 1, x = ( x = 5, x + 1 ), print «{x}»", "6\n"),
+            ("v := mut p(1, 0), v.a = v.a + ( v.a = 5, v.a ) + v.a, print «{v.a}»", "11\n"),
+            // A counter over calls, and one inside a pass of another of its name.
+            ("s := mut i32 0, for i in 0..4 ( s = s * 10 + i + h(i) ), print «{s}»", "259\n"),
+            (
+                "s := mut i32 0, \
+                 for i in 0..9..4 ( for i in 0..2 ( s = s + i ), s = s * 10 + i ), print «{s}»",
+                "1158\n",
+            ),
+        ],
+    );
+    // A name read under the mark a path reached, `[mut i32 | x]`.
+    assert_runs(&[(
+        "x := mut i32 5, y := mut x, n := y.:start.rhs, x = 6, print «{n} {y}»".to_string(),
+        "6 5\n",
+    )]);
+}
+
+/// A parse that gives its node another type reads the new one at the next read, and what runs is
+/// the type the node has then.
+#[test]
+fn a_node_whose_type_a_parse_changes_reads_by_the_new_type() {
+    let of = |name: &str, add: u8| {
+        format!(
+            "{name} := type ( v := pub i32, output_type := static type i32, \
+             run := static pub fn () -> output_type ( v + {add} ) )"
+        )
+    };
+    let defs = format!(
+        "{}, {}, q := type ( parse_rank := static pub 60, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( \
+         tape[0].type = a, print «{{tape[0]:type == a}}», \
+         tape[0].type = b, print «{{tape[0]:type == a}}», \
+         tape[0].v = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) )",
+        of("a", 1),
+        of("b", 2)
+    );
+    assert_runs_on_both_tiers(&defs, &[("print «{q i32 5}»", "true\nfalse\n7\n")]);
+}
+
 /// ›A type may fill the slots `read` and `write`, which run when one of its fields is read or
 /// written from outside; the union fills them‹ [[R389]]
 #[test]

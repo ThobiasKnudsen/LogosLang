@@ -84,10 +84,10 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe { run_given(rt, node).map(|given| given.unwrap_or(0)) }
 }
 
-/// A named counter lives in its binding's place, read back each pass since the body may
-/// write it; a nameless one is this run's own. Each pass runs the body as a line: a value it
-/// gives ends the loop and passes out (›A scope's value is what it evaluates to, and `return` is
-/// an optional early exit from the enclosing function‹ [[R207]]).
+/// A named counter is written to its binding's place, which the body reads and cannot write; a
+/// nameless one is this run's own. Each pass runs the body as a line: a value it gives ends the
+/// loop and passes out (›A scope's value is what it evaluates to, and `return` is an optional
+/// early exit from the enclosing function‹ [[R207]]).
 ///
 /// # Safety
 /// `node` must be a `for` node built by [`crate::parse::Parser::parse_for`].
@@ -109,9 +109,6 @@ pub(super) unsafe fn run_given(rt: &mut Runtime, node: DyadPtr) -> Result<Option
     }
     let mark = rt.stack_mark();
     loop {
-        if named {
-            v = numtype::read_scalar_nt(nt, counter(rt)?);
-        }
         if numtype::apply_compare(CmpOp::Lt, nt, v, e) == 0 {
             break;
         }

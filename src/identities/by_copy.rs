@@ -10,7 +10,7 @@ use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
 use super::drop_model::{teardown_of_type, Teardown};
-use super::read::{carry_of, read_kind, record_extent, Carry, Dispatch, Read};
+use super::read::{carry_of, read_kind, record_extent, step_kind, Carry, Dispatch, Read};
 use super::{array, meta, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
@@ -232,10 +232,11 @@ pub(crate) unsafe fn words(types: &Core, f: DyadPtr) -> usize {
 /// `node` must be a valid dyad from the store whose type is a plain record or moves as its bytes.
 pub(crate) unsafe fn record_addr(rt: &mut Runtime, node: DyadPtr) -> Result<*mut u8, RunError> {
     let node = super::scope::value_node(rt.types(), node);
-    match read_kind(rt.types(), node) {
+    let at = rt.types().denoted(node);
+    match step_kind(rt.types(), at) {
         // No whole read of a record place: its bytes are where it lies.
         Read::Aggregate => {
-            let addr = rt.place_addr(node).ok_or(RunError::NoActivation)?;
+            let addr = rt.address_of(at).ok_or(RunError::NoActivation)?;
             if addr.is_null() {
                 return Err(RunError::Uninitialized);
             }
@@ -259,8 +260,9 @@ pub(crate) unsafe fn lower_record_addr(
     node: DyadPtr,
 ) -> Result<Value, CompileError> {
     let node = super::scope::value_node(lw.types(), node);
-    match read_kind(lw.types(), node) {
-        Read::Aggregate => lw.place_addr(node),
+    let at = lw.types().denoted(node);
+    match step_kind(lw.types(), at) {
+        Read::Aggregate => lw.addr_at(at),
         Read::Behind(_) => {
             let addr = lw.lower(node)?;
             lw.guard_non_null(addr, cranelift_codegen::ir::types::I64, |_| Ok(addr))
