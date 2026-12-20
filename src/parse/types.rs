@@ -2548,7 +2548,7 @@ impl<'a> Parser<'a> {
         // Where a value travels as its address, its fields do not decide the size written, so one of
         // them may be of the type itself (›`.size_bytes` is a `u64`, and `.align_bytes` is a field
         // beside it‹ [[R282]]).
-        let own = Some(size_bytes).filter(|_| read::travels_by_address(types, ty));
+        let own = read::travels_by_address(types, ty).then_some(size_bytes);
         let bindings = array::items(meta::record_field_bindings_of(ty)).to_vec();
         let mut end = 0;
         for (binding, byte) in bindings.into_iter().zip(bytes.into_iter().flatten()) {
