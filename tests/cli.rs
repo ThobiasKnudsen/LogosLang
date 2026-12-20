@@ -1287,6 +1287,126 @@ fn a_carried_files_pub_names_are_ambient_and_reading_it_again_gives_the_starts_s
     assert!(stderr.contains("unknown name `hops`"), "{stderr}");
 }
 
+/// Each number type and `rational_number` names its comparisons as members, which give a `bool`,
+/// take both sides in their own type and are types a type may keep (›Which machine operation an
+/// operator is (`+` over `i32` → `add_i32`) is named by its mint when it is made, through the
+/// operand type's own member‹ [[R185]]).
+#[test]
+fn a_number_type_names_its_comparisons_as_members() {
+    let all = |t: &str| {
+        ["lt", "le", "gt", "ge", "eq", "ne"].map(|m| format!("{{{t}.{m}(a, b)}}")).join(" ")
+    };
+    let (less, greater, equal) = (
+        "true true false false false true",
+        "false false true true false true",
+        "false true false true true false",
+    );
+    let unordered = "false false false false false true";
+    let rows = [
+        ("i8", "-128", "127", less),
+        ("i16", "-1", "1", less),
+        ("i32", "-1", "1", less),
+        ("i64", "-1", "1", less),
+        ("u8", "200", "100", greater),
+        ("u16", "65535", "1", greater),
+        ("u32", "4294967295", "1", greater),
+        ("u64", "((u64 9223372036854775807) * 2)", "1", greater),
+        ("f32", "0.5", "0.25", greater),
+        ("f64", "-0.0", "0", equal),
+        ("f64", "(f64 0.0 / 0.0)", "1", unordered),
+        ("f64", "1", "(f64 0.0 / 0.0)", unordered),
+        ("rational_number", "(1 / 3)", "(1 / 2)", less),
+        ("rational_number", "(2 / 4)", "(1 / 2)", equal),
+    ];
+    for compile in [false, true] {
+        let calls = rows.iter().enumerate().map(|(i, (t, a, b, _))| {
+            let compiled = if compile { format!("f{i}.compile(), ") } else { String::new() };
+            let f = format!("f{i} := fn (a := {t}, b := {t}) -> void ( print «{}» )", all(t));
+            format!("{f}, {compiled}f{i}({a}, {b})")
+        });
+        let src = calls.collect::<Vec<_>>().join(", ");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!(code, Some(0), "{src}: stderr: {stderr}");
+        assert_eq!(stdout.lines().count(), rows.len(), "{stdout}");
+        for (gives, (t, a, b, want)) in stdout.lines().zip(rows) {
+            assert_eq!(gives, want, "{t}: {a}, {b}, compiled: {compile}");
+        }
+    }
+    let below =
+        "below := type ( lhs := pub u8, rhs := pub u8, output_type := static pub type bool, \
+                 step := static type u8.lt, \
+                 run := static pub fn () -> output_type ( step(lhs, rhs) ) ), \
+                 q := type ( parse_rank := static pub 50, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = below, \
+                 tape[0].lhs = tape[-1], tape[0].rhs = tape[1], tape.is_constructed[0] = true, \
+                 tape.remove(1), tape.remove(-1) ) ), f := fn (a := u8, b := u8) -> bool ( a q b )";
+    assert_runs(&[
+        (format!("{below}, print «{{f(200, 100)}} {{f(100, 200)}}»"), "false true\n"),
+        (format!("{below}, f.compile(), print «{{f(200, 100)}} {{f(100, 200)}}»"), "false true\n"),
+        ("print «{i32.lt(1, 2):gives} {i32.lt:type}»".into(), "bool type\n"),
+        (
+            "print «{i32.lt == i32.lt} {i32.lt == i32.le} {i32.lt == u32.lt}»".into(),
+            "true false false\n",
+        ),
+    ]);
+    let count = "this construction's argument count does not match the fields";
+    assert_refused(&[
+        ("i32.lt(1)", count),
+        ("i32.lt(1, 2, 3)", count),
+        ("i32.lt(i32 1, i64 2)", "1:21: error: these types do not match"),
+        ("i32.lt(i32 1, true)", "1:20: error: these types do not match"),
+        ("bool.eq", "this read does not fit the node's type"),
+    ]);
+}
+
+/// Compiled code compares two fractions as the interpreter does, the left one read before the
+/// right side runs.
+#[test]
+fn compiled_code_compares_two_rational_numbers() {
+    let f = "f := fn (a := rational_number, b := rational_number) -> void ( \
+             print «{a < b} {a <= b} {a > b} {a >= b} {a == b} {a != b}» )";
+    let calls = "f(1 / 3, 1 / 2), f(1 / 2, 1 / 3), f(2 / 4, 1 / 2)";
+    let printed = "true true false false false true\nfalse false true true false true\n\
+                   false true false true true false\n";
+    let moved = "x := mut rational_number 1, bump := fn () -> rational_number ( x = 2, 2 ), \
+                 g := fn () -> bool ( x == bump() )";
+    let counted = "h := fn (n := rational_number) -> i32 ( i := mut rational_number 0, \
+                   s := mut i32 0, while i < n ( i = 5, s = s + 1 ), s )";
+    assert_runs(&[
+        (format!("{f}, {calls}"), printed),
+        (format!("{f}, f.compile(), {calls}"), printed),
+        (format!("{moved}, g()"), "false\n"),
+        (format!("{moved}, g.compile(), g()"), "false\n"),
+        (format!("{counted}, h(9 / 2)"), "1\n"),
+        (format!("{counted}, h.compile(), h(9 / 2)"), "1\n"),
+    ]);
+}
+
+/// A node is built ahead of its run where its fields hold literals and types known now, so one
+/// over a `type` parameter waits for the call, and a condition that is known picks its arm
+/// (›Deferral is authored, and unfinished work is visible‹ [[R298]]).
+#[test]
+fn a_node_over_a_type_is_folded_where_the_type_is_known() {
+    let sized = "sized := type ( node := static type ( t := pub type, \
+                 output_type := static type i32, \
+                 run := static fn () -> output_type ( if t == i32 ( 4 ) else ( 8 ) ) ), \
+                 parse_rank := static pub type.parse_rank, associativity := static pub right, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = node, \
+                 tape[0].t = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+                 f := fn (t := type) -> i32 ( sized t )";
+    assert_runs(&[
+        (format!("{sized}, print «{{sized i32}} {{sized i64}}»"), "4 8\n"),
+        (format!("{sized}, print «{{f(i32)}} {{f(i64)}}»"), "4 8\n"),
+        (format!("{sized}, f.compile(), print «{{f(i32)}} {{f(i64)}}»"), "4 8\n"),
+        ("if i32 is number ( 1 ) else ( «a» )".into(), "1\n"),
+        ("f := fn () -> i32 ( if i32 is number ( 1 ) else ( «a» ) ), f()".into(), "1\n"),
+        (
+            "f := fn () -> i32 ( if i32 is number ( 1 ) else ( «a» ) ), f.compile(), f()".into(),
+            "1\n",
+        ),
+    ]);
+}
+
 #[test]
 fn logos_with_a_bracket_is_the_plain_group_and_type_reads_no_file() {
     assert_eq!(line("x := logos (1 + 2), x"), "3");

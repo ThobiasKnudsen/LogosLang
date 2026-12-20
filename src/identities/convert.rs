@@ -244,14 +244,7 @@ pub(crate) unsafe fn converted(
     }
     let to = of_type_node(to);
     if from == types.rational {
-        let p = v as usize as *const u8;
-        if p.is_null() {
-            return Err(RunError::Uninitialized);
-        }
-        let (num, den) = super::rational::read_at(p);
-        if den == 0 {
-            return Err(RunError::Uninitialized);
-        }
+        let (num, den) = super::rational::written_at(v as usize as *const u8)?;
         return Ok(super::rational::cast_pair(num, den, to));
     }
     apply_cast(of_type_node(from), to, v).ok_or(RunError::NoWholeNumber)
