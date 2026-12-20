@@ -644,16 +644,6 @@ impl<'a> Parser<'a> {
         matches!(self.peek_token(), Some((n, _)) if n == self.types.raw_read_ || self.types.reads_member(Some(n)))
     }
 
-    /// What a constructor places when it "stands as its own value" (DESIGN
-    /// ›The scope's constructor is the driver‹): the use of the name, its
-    /// binding, when the cell was lexed; the bare identity for a minted token.
-    pub(crate) fn stand_as_value(&self, tape: &ParsingTape, id: DyadPtr) -> DyadPtr {
-        match tape.at(0).map(|c| c.binding(self.types)) {
-            Some(binding) if !binding.is_null() => binding,
-            _ => id,
-        }
-    }
-
     /// `as_operand` read through the reading rule, for the constructors that
     /// inspect or bind the value itself rather than store a use of it.
     pub(crate) fn operand_dyad(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {

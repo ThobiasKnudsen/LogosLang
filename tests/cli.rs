@@ -21725,8 +21725,49 @@ fn what_stands_before_a_bracket_that_reads_a_held_type_runs_first() {
     }
     for (place, at) in &places[..8] {
         let change = format!("c := fn () -> i32 ( {at} = f64, print «c», 1 )");
+        let defs = format!("{place}, {defs}, {change}");
         let line = format!("print «{{c() + (z := mut {at} ?, z = 4, z)}}»");
-        runs.push((format!("{place}, {change}, {line}"), "c\n5.0\n"));
+        runs.push((format!("{defs}, {line}"), "c\n5.0\n"));
+        let head = format!("(q := fn (x := {at}) -> i32 ( print «{{x:type}}», 2 ), q(4))");
+        runs.push((format!("{defs}, print «{{c() + {head}}}»"), "c\nf64\n3\n"));
+
+        let refused = format!("{defs}, print «{{c() + h(fn () -> {at} ( 2 ))}}»");
+        let (code, stdout, stderr) = run_line(&refused);
+        assert_eq!((code, stdout.as_str()), (Some(1), "c\n"), "{refused}: stderr: {stderr}");
+        assert!(stderr.contains("these types do not match"), "{refused}: stderr: {stderr}");
+    }
+    assert_runs(&runs);
+}
+
+/// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
+/// refused‹ [[R103]]: a `type` place that holds `?` stays that place where it is read, over a name
+/// and over a member, so it takes a type as any other place does.
+#[test]
+fn a_type_place_that_holds_the_unknown_takes_a_type() {
+    let r = "r := type ( t := pub mut type )";
+    let mut runs: Vec<(String, &str)> = Vec::new();
+    for (place, at) in [
+        ("a := mut type i32, a = ?".to_string(), "a"),
+        ("s := type ( t := pub static mut type i32 ), s.t = ?".into(), "s.t"),
+        ("n := mut { t := pub mut type i32 }, n.t = ?".into(), "n.t"),
+        (format!("{r}, w := mut r (?)"), "w.t"),
+        (format!("{r}, w := mut r (i32), w.t = ?"), "w.t"),
+    ] {
+        for (line, want) in [
+            ("print «{@}»", "type ?\n"),
+            ("@ = u8, print «{@}»", "u8\n"),
+            ("(@) = u8, print «{@}»", "u8\n"),
+            ("p := &(@), p@ = u8, print «{@}»", "u8\n"),
+            ("@ = @, @ = i64, x := @ 5, print «{x} {x:type}»", "5 i64\n"),
+        ] {
+            // `p@` is the pointer's own read.
+            let line = line.replace("p@", "#").replace('@', at).replace('#', "p@");
+            runs.push((format!("{place}, {line}"), want));
+        }
+        let refused = format!("{place}, x := i32 {at}");
+        let (code, stdout, stderr) = run_line(&refused);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{refused}: stderr: {stderr}");
+        assert!(stderr.contains("these types do not match"), "{refused}: stderr: {stderr}");
     }
     assert_runs(&runs);
 }

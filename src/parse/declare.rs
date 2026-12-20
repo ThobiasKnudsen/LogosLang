@@ -2144,14 +2144,14 @@ impl<'a> Parser<'a> {
         Ok(Constructed::Placed)
     }
 
-    /// `?`'s constructor (›`?` is one value, the unknown; `key := T ?` declares without a value‹
-    /// [[R103]]): with a finished value to its left, which must be a type, that type's valueless
-    /// place, the cell to the left consumed. Otherwise the one unknown stands as its value, and an
-    /// identity to its left still to take its turn takes it as its operand and decides what it is
-    /// there: `x != ?` compares with it, `i32 ?` is `i32`'s place.
+    /// `?`'s constructor (›`?` is one value, the unknown; `key := T` declares without a value, and
+    /// `key := T ?` is refused‹ [[R103]]): with a finished value to its left, which must be a type,
+    /// that type's valueless place, the cell to the left consumed. Otherwise it declines, so the
+    /// unknown, or a place that holds it, stands as it was, and an identity to its left still to
+    /// take its turn takes it as its operand and decides what it is there: `x != ?` compares with
+    /// it, `i32 ?` is `i32`'s place.
     pub(crate) fn construct_hole(
         &mut self,
-        id: DyadPtr,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
         let base = match tape.at(-1).copied() {
@@ -2162,11 +2162,7 @@ impl<'a> Parser<'a> {
             }
             _ => None,
         };
-        let Some(t) = base else {
-            let value = self.stand_as_value(tape, id);
-            tape.place(value);
-            return Ok(Constructed::Placed);
-        };
+        let Some(t) = base else { return Ok(Constructed::Decline) };
         // The place of a gated type, `x:type ?`, has that type's gates.
         let node = self.gated_place(t)?;
         tape.remove(-1);
