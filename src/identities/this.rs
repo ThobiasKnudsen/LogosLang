@@ -919,14 +919,11 @@ unsafe fn own_name(
     ops: *const DyadPtr,
     name: DyadPtr,
 ) -> Result<Field, RunError> {
-    if name.is_null() || !rt.types().is_storage(name) {
-        return Err(RunError::NoThis);
-    }
-    let ty = rt.types().type_of(name);
-    let addr = rt.place_addr(name).ok_or(RunError::NoActivation)?;
+    let place = rt.types().place(name).ok_or(RunError::NoThis)?;
+    let addr = rt.bytes_of(place).ok_or(RunError::NoActivation)?;
     let k = rt.run(*ops.add(1))?;
     let index = usize::try_from(k).map_err(|_| RunError::BadIndex(k))?;
-    Ok(Field::Bytes(addr, ty, index))
+    Ok(Field::Bytes(addr, place.ty, index))
 }
 
 /// Where the node a field a write reaches holds is kept: a node's slot, or the word a plain

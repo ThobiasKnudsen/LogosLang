@@ -111,13 +111,53 @@ pub enum Bound {
     NodeReadAtRun,
 }
 
-/// Where a storage binding's bytes lie, with the offset into it.
+/// The frame a place's bytes lie in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Frame {
     /// The program's one frame, based at the store's arena.
     Root,
     /// A call of the `fn` node, based at the activation.
     Call(DyadPtr),
+}
+
+impl Frame {
+    /// The frame the record's `frame` word names, the root scope's or a `fn` node's; `None` for
+    /// a type, which lays a field out inside each value, and where no frame is given.
+    ///
+    /// # Safety
+    /// `frame` must be null or a dyad from the store.
+    unsafe fn of(types: &Core, frame: DyadPtr) -> Option<Frame> {
+        if frame.is_null() {
+            None
+        } else if frame == types.root_scope {
+            Some(Frame::Root)
+        } else if crate::identities::meta::is_function(frame) {
+            Some(Frame::Call(frame))
+        } else {
+            None
+        }
+    }
+}
+
+/// Where the bytes of a place lie and the type they are read by, as its binding says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Storage {
+    pub frame: Frame,
+    pub offset: usize,
+    pub ty: DyadPtr,
+}
+
+/// What reading a node leads to: the one walk whose answer every question of one read of the node
+/// takes (›Reading a program takes time in step with its size; no walk runs once per path‹
+/// [[R170]]). It is a copy, good for this one read, until any other node runs or is parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Denoted {
+    /// What [`through`] gives: the marks a path reached stay on it.
+    pub node: DyadPtr,
+    /// Where the walk ends, under every binding, mark and path: the node that is read.
+    pub end: DyadPtr,
+    /// Where `end` lies, where it is a place.
+    pub storage: Option<Storage>,
 }
 
 impl Binding {
@@ -197,15 +237,18 @@ impl Binding {
     /// # Safety
     /// `frame` must be null or a dyad from the store.
     pub unsafe fn storage(&self, types: &Core) -> Option<Frame> {
-        if self.frame.is_null() {
-            None
-        } else if self.frame == types.root_scope {
-            Some(Frame::Root)
-        } else if crate::identities::meta::is_function(self.frame) {
-            Some(Frame::Call(self.frame))
-        } else {
-            None
-        }
+        Frame::of(types, self.frame)
+    }
+
+    /// Where the bytes of the name `dyad` lie, read from its record's own words; `None` where the
+    /// name is laid out in no frame.
+    ///
+    /// # Safety
+    /// As [`Binding::read`].
+    unsafe fn laid_out(types: &Core, dyad: DyadPtr) -> Option<Storage> {
+        let rec = Self::shared(dyad);
+        let frame = Frame::of(types, (*rec).frame)?;
+        Some(Storage { frame, offset: (*rec).offset, ty: super::gate::under((*rec).dyad) })
     }
 
     /// Lay the name out: its bytes are `T` at `offset` in `frame`.
@@ -501,16 +544,80 @@ pub unsafe fn reached_through(types: &Core, mut p: DyadPtr) -> DyadPtr {
 /// # Safety
 /// `p` must be null or a valid dyad from the store.
 pub unsafe fn through(types: &Core, p: DyadPtr) -> DyadPtr {
-    use super::dyad_place::reached_read;
+    hop(types, p).0
+}
+
+/// [`through`], with the storage of a name laid out in a frame, which the hop reads to know that
+/// the name stands.
+///
+/// # Safety
+/// As [`through`].
+#[inline]
+unsafe fn hop(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
     let p = reached_through(types, p);
     if p.is_null() || dyad::ty(p) != types.binding_ {
-        return p;
+        return (p, None);
     }
-    let b = Binding::read(p);
-    if b.storage(types).is_some() {
-        p
+    let storage = Binding::laid_out(types, p);
+    if storage.is_some() {
+        return (p, storage);
+    }
+    let named = super::gate::under(Binding::gated(p));
+    (super::dyad_place::reached_read(types, named).unwrap_or(named), None)
+}
+
+/// Everything a read of `p` asks of its bindings, in one walk.
+///
+/// # Safety
+/// As [`through`].
+#[inline]
+pub(crate) unsafe fn denoted(types: &Core, p: DyadPtr) -> Denoted {
+    let (node, mut storage) = place(types, p);
+    let mut end = node;
+    while storage.is_none() {
+        let (next, under) = place(types, super::gate::value_under(end));
+        if next == end {
+            break;
+        }
+        (end, storage) = (next, under);
+    }
+    Denoted { node, end, storage }
+}
+
+/// [`through`] with the storage of the node it gives, one read of `p` and no mark under it taken
+/// off.
+///
+/// # Safety
+/// As [`through`].
+#[inline]
+pub(crate) unsafe fn place(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
+    let (node, storage) = hop(types, p);
+    (node, storage.or_else(|| storage_of(types, node)))
+}
+
+/// The storage of `p`, a binding laid out in a frame or a `field` node over a place, not read
+/// through; `None` for a definition, a field's binding, a literal, any other node.
+///
+/// # Safety
+/// `p` must be null or a valid dyad from the store.
+#[inline]
+pub(crate) unsafe fn storage_of(types: &Core, p: DyadPtr) -> Option<Storage> {
+    if p.is_null() {
+        return None;
+    }
+    let ty = dyad::ty(p);
+    if ty == types.binding_ {
+        Binding::laid_out(types, p)
+    } else if ty == types.field_ {
+        let (record, field) = super::instance::field_parts(p);
+        let base = types.place(record)?;
+        Some(Storage {
+            frame: base.frame,
+            offset: base.offset + super::instance::field_byte(field),
+            ty: super::hole::type_in(Binding::read(field).dyad),
+        })
     } else {
-        reached_read(types, b.dyad).unwrap_or(b.dyad)
+        None
     }
 }
 

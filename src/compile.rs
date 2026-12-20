@@ -17,10 +17,11 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
 
+use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::identities::numtype::{is_void_type, of_type_node, ArithOp, CmpOp, LogicOp, NumType};
-use crate::identities::read::{read_kind, Dispatch, Read};
+use crate::identities::read::{denoted_kind, Dispatch, Read};
 use crate::identities::start::Starts;
 use crate::identities::{by_copy, mint, operand_of, operands, Operand};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER};
@@ -350,10 +351,10 @@ impl<'a> Lowerer<'a, '_> {
         if crate::stack::exhausted(crate::stack::limit()) {
             return Err(CompileError::TooDeep);
         }
-        let node = self.through(node);
-        let value = self.lower_node(node)?;
-        if self.planned(node) {
-            self.hold_to_line_end(node, value)?;
+        let at = self.types.denoted(node);
+        let value = self.lower_node(at)?;
+        if self.plan_holds(at.node) {
+            self.hold_to_line_end(at.node, value)?;
         }
         Ok(value)
     }
@@ -364,7 +365,11 @@ impl<'a> Lowerer<'a, '_> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn planned(&self, node: DyadPtr) -> bool {
-        let node = self.through(node);
+        self.plan_holds(self.through(node))
+    }
+
+    /// [`Self::planned`] of a node already read through its binding.
+    fn plan_holds(&self, node: DyadPtr) -> bool {
         self.plans.iter().any(|plan| plan.contains(&node))
     }
 
@@ -415,13 +420,14 @@ impl<'a> Lowerer<'a, '_> {
         Ok(value)
     }
 
-    /// [`Self::lower`]'s dispatch, for `node` read through.
+    /// [`Self::lower`]'s dispatch, for a node read through its binding.
     ///
     /// # Safety
-    /// As [`Self::lower`].
-    unsafe fn lower_node(&mut self, node: DyadPtr) -> Result<Value, CompileError> {
+    /// As [`Self::lower`]; `at` must be what [`Core::denoted`] gives now.
+    unsafe fn lower_node(&mut self, at: Denoted) -> Result<Value, CompileError> {
+        let node = at.node;
         let op = dyad::ty(node);
-        match read_kind(self.types, node) {
+        match denoted_kind(self.types, at) {
             Read::Executable(Dispatch::Call(f)) => self.lower_call_into(f, node, None),
             // A step that gives a rational is interpreted only.
             Read::Executable(Dispatch::Leaf(leaf)) if self.types.ops.gives_rational(leaf) => {
@@ -439,11 +445,11 @@ impl<'a> Lowerer<'a, '_> {
             Read::Identity | Read::Node => Ok(self.node_addr(node)),
             // A view's value is the viewed node.
             Read::Address => Ok(self.node_addr(dyad::head(node).cast())),
-            Read::Container(_) | Read::Behind(_) => self.read_place(node, types::I64),
+            Read::Container(_) | Read::Behind(_) => self.read_at(at, types::I64),
             // A rational travels as the address of its sixteen bytes; only its steps refuse.
-            Read::Rational => self.place_addr(node),
-            Read::Scalar(nt) => self.read_place(node, nt.cranelift_type()),
-            Read::Pointer(_) => self.read_place(node, NumType::U64.cranelift_type()),
+            Read::Rational => self.addr_at(at),
+            Read::Scalar(nt) => self.read_at(at, nt.cranelift_type()),
+            Read::Pointer(_) => self.read_at(at, NumType::U64.cranelift_type()),
             Read::Aggregate | Read::Opaque | Read::Undefined => Err(CompileError::NotLowerable(op)),
         }
     }
@@ -478,36 +484,38 @@ impl<'a> Lowerer<'a, '_> {
     /// `node` must be a valid place node; a frame-relative one only appears in a
     /// function whose [`compile_body`] created a `frame_slot`.
     pub(crate) unsafe fn place_addr(&mut self, node: DyadPtr) -> Result<Value, CompileError> {
-        let node = self.through(node);
-        let (offset, logos) = (self.frame_offset(node), self.types.type_of(node));
-        if let Some(stats) = self.collect.as_deref_mut() {
-            if let Some(off) = offset {
-                if crate::identities::numtype::is_scalar_type(logos) {
-                    stats.dirty.push((off, of_type_node(logos).bytes()));
-                } else {
-                    // Unknown extent: promote nothing in this function.
-                    stats.kill = true;
-                }
+        self.addr_at(self.types.denoted(node))
+    }
+
+    /// [`Self::place_addr`] of a place already read through its binding.
+    ///
+    /// # Safety
+    /// As [`Self::place_addr`]; `at` must be what [`Core::denoted`] gives now.
+    pub(crate) unsafe fn addr_at(&mut self, at: Denoted) -> Result<Value, CompileError> {
+        let own = at.storage.filter(|s| self.lies_in_own_frame(s));
+        if let (Some(stats), Some(place)) = (self.collect.as_deref_mut(), own) {
+            if crate::identities::numtype::is_scalar_type(place.ty) {
+                stats.dirty.push((place.offset, of_type_node(place.ty).bytes()));
+            } else {
+                // Unknown extent: promote nothing in this function.
+                stats.kill = true;
             }
         }
         debug_assert!(
-            self.frame_offset(node).is_none_or(|off| !self.promoted.contains_key(&off)),
+            own.is_none_or(|place| !self.promoted.contains_key(&place.offset)),
             "a promoted place's address must never be taken (the analysis pass keeps them apart)"
         );
-        self.place_addr_raw(node)
+        self.addr_at_raw(at)
     }
 
-    /// The offset of a place of the compiled function's own frame in this call's activation
-    /// record, what promotion keys on; `None` for a program-frame place, another function's
-    /// place and a literal's bytes.
+    /// Whether `place` lies in the compiled function's own frame, where its offset in this
+    /// call's activation record is what promotion keys on; not so for a program-frame place and
+    /// another function's.
     ///
     /// # Safety
-    /// `node` must be a valid dyad from the store.
-    unsafe fn frame_offset(&self, node: DyadPtr) -> Option<usize> {
-        match self.types.frame_of(node) {
-            Some((crate::binding::Frame::Call(f), off)) if self.is_own_frame(f) => Some(off),
-            Some(_) | None => None,
-        }
+    /// `place` must be what [`Core::denoted`] gives now.
+    unsafe fn lies_in_own_frame(&self, place: &Storage) -> bool {
+        matches!(place.frame, Frame::Call(f) if self.is_own_frame(f))
     }
 
     /// Whether a place of `f`'s frame lies in this call's: the two instance one record.
@@ -519,26 +527,26 @@ impl<'a> Lowerer<'a, '_> {
             && crate::run::frame_record(f) == crate::run::frame_record(self.self_fn)
     }
 
-    /// [`Self::place_addr`] without the analysis bookkeeping; the one place the
+    /// [`Self::addr_at`] without the analysis bookkeeping; the one place the
     /// compiler decodes a place's frame.
-    unsafe fn place_addr_raw(&mut self, node: DyadPtr) -> Result<Value, CompileError> {
-        let node = self.through(node);
-        match self.types.frame_of(node) {
-            Some((crate::binding::Frame::Root, off)) => {
-                let at = std::mem::offset_of!(crate::run::Context, root) as i64;
-                let base = self.load_at(self.ptr_ty, self.ctx, at);
-                Ok(self.builder.ins().iadd_imm(base, off as i64))
+    unsafe fn addr_at_raw(&mut self, at: Denoted) -> Result<Value, CompileError> {
+        let Some(place) = at.storage else {
+            // A literal's own bytes: an immediate, since literals and the code are both per-run.
+            let bytes = dyad::value(at.end) as usize as i64;
+            return Ok(self.builder.ins().iconst(self.ptr_ty, bytes));
+        };
+        match (place.frame, self.frame_slot) {
+            (Frame::Root, _) => {
+                let root = std::mem::offset_of!(crate::run::Context, root) as i64;
+                let base = self.load_at(self.ptr_ty, self.ctx, root);
+                Ok(self.builder.ins().iadd_imm(base, place.offset as i64))
+            }
+            (Frame::Call(f), Some(slot)) if self.is_own_frame(f) => {
+                Ok(self.builder.ins().stack_addr(self.ptr_ty, slot, place.offset as i32))
             }
             // A place of another function's frame, or of none under this code: the checked
             // error the interpreter gives for the same shape, not a panic.
-            Some((crate::binding::Frame::Call(f), off)) => match self.frame_slot {
-                Some(slot) if self.is_own_frame(f) => {
-                    Ok(self.builder.ins().stack_addr(self.ptr_ty, slot, off as i32))
-                }
-                _ => Err(CompileError::NoActivation),
-            },
-            // A literal's own bytes: an immediate, since literals and the code are both per-run.
-            None => Ok(self.builder.ins().iconst(self.ptr_ty, dyad::value(node) as usize as i64)),
+            (Frame::Call(_), _) => Err(CompileError::NoActivation),
         }
     }
 
@@ -552,18 +560,36 @@ impl<'a> Lowerer<'a, '_> {
         node: DyadPtr,
         ct: types::Type,
     ) -> Result<Value, CompileError> {
-        let node = self.through(node);
-        if let Some(off) = self.frame_offset(node) {
-            if let Some(&(var, vct)) = self.promoted.get(&off) {
-                debug_assert_eq!(vct, ct, "a promoted place is used at one type");
-                return Ok(self.builder.use_var(var));
-            }
-            if let Some(stats) = self.collect.as_deref_mut() {
-                stats.record_use(off, ct);
-            }
+        self.read_at(self.types.denoted(node), ct)
+    }
+
+    /// [`Self::read_place`] of a place already read through its binding.
+    ///
+    /// # Safety
+    /// As [`Self::read_place`]; `at` must be what [`Core::denoted`] gives now.
+    unsafe fn read_at(&mut self, at: Denoted, ct: types::Type) -> Result<Value, CompileError> {
+        if let Some(var) = self.register_at(at, ct) {
+            return Ok(self.builder.use_var(var));
         }
-        let addr = self.place_addr_raw(node)?;
+        let addr = self.addr_at_raw(at)?;
         Ok(self.load_at(ct, addr, 0))
+    }
+
+    /// The register variable a promoted place is kept in; the analysis pass records the use of
+    /// one that is not promoted.
+    ///
+    /// # Safety
+    /// As [`Self::read_at`].
+    unsafe fn register_at(&mut self, at: Denoted, ct: types::Type) -> Option<Variable> {
+        let place = at.storage.filter(|s| self.lies_in_own_frame(s))?;
+        if let Some(&(var, vct)) = self.promoted.get(&place.offset) {
+            debug_assert_eq!(vct, ct, "a promoted place is used at one type");
+            return Some(var);
+        }
+        if let Some(stats) = self.collect.as_deref_mut() {
+            stats.record_use(place.offset, ct);
+        }
+        None
     }
 
     /// The dual of [`Self::read_place`].
@@ -576,19 +602,13 @@ impl<'a> Lowerer<'a, '_> {
         ct: types::Type,
         v: Value,
     ) -> Result<(), CompileError> {
-        let node = self.through(node);
-        if let Some(off) = self.frame_offset(node) {
-            if let Some(&(var, vct)) = self.promoted.get(&off) {
-                debug_assert_eq!(vct, ct, "a promoted place is used at one type");
-                self.builder.def_var(var, v);
-                self.note_write(off);
-                return Ok(());
-            }
-            if let Some(stats) = self.collect.as_deref_mut() {
-                stats.record_use(off, ct);
-            }
+        let at = self.types.denoted(node);
+        if let (Some(var), Some(place)) = (self.register_at(at, ct), at.storage) {
+            self.builder.def_var(var, v);
+            self.note_write(place.offset);
+            return Ok(());
         }
-        let addr = self.place_addr_raw(node)?;
+        let addr = self.addr_at_raw(at)?;
         self.store_at(ct, addr, 0, v);
         Ok(())
     }
@@ -709,9 +729,10 @@ impl<'a> Lowerer<'a, '_> {
             let var = if dyad::ty(item.what) == self.types.defer_ {
                 None
             } else {
-                let place = self.through(item.what);
-                let off = self.frame_offset(place);
-                off.and_then(|off| self.promoted.get(&off).map(|&(var, _)| (var, off)))
+                let place = self.types.denoted(item.what).storage;
+                place
+                    .filter(|s| self.lies_in_own_frame(s))
+                    .and_then(|s| self.promoted.get(&s.offset).map(|&(var, _)| (var, s.offset)))
             };
             if let Some((_, off)) = var {
                 let before = self.owners.insert(off, (id, k));
@@ -1556,9 +1577,9 @@ impl<'a> Lowerer<'a, '_> {
     /// `side` must be a valid dyad from the store.
     unsafe fn viewed_place(&mut self, side: DyadPtr) -> Result<Value, CompileError> {
         if dyad::ty(side) == self.types.dyad_ {
-            let node = dyad::head(side).cast::<dyad::Dyad>();
-            if self.types.storage_type(node).is_some() {
-                return self.place_addr(node);
+            let at = self.types.denoted(dyad::head(side).cast());
+            if at.storage.is_some() {
+                return self.addr_at(at);
             }
         }
         Ok(self.builder.ins().iconst(self.ptr_ty, 0))
