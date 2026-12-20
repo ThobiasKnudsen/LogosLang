@@ -296,7 +296,8 @@ unsafe fn ask(
 }
 
 /// The slot the node `node` runs on the value at `at`, then `at`: the one step both tiers take.
-/// A `read` whose error nothing reads, which the parse never leaves, stops the run with it.
+/// An error the slot gives that no read of the node hands on, as a `write`'s is, stops the run
+/// with it.
 ///
 /// # Safety
 /// `node` must be a slot node from [`build_field`], `at` null or the address of a value of the
