@@ -244,7 +244,7 @@ pub(crate) unsafe fn build_ctor(
         return Err(ParseError::UnionApplied);
     }
     if !meta::built(record_logos) {
-        return Err(ParseError::TypeNotBuilt);
+        return Err(meta::why_unbuilt(record_logos));
     }
     let places = places(types, record_logos).ok_or(ParseError::UnsupportedOperands)?;
     if args.len() != places.len() {

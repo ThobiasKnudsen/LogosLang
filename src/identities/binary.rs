@@ -521,7 +521,7 @@ unsafe fn build_unknown_compare(
         Some(_) => lhs,
         None => return Ok(None),
     };
-    if types.through(unknown) != types.unknown {
+    if !dyad::is_unknown(types, types.through(unknown)) {
         return Ok(None);
     }
     mint::node(store, types, op, &key, &[lhs, rhs]).map(Some)
