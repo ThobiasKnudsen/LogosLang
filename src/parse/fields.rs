@@ -3253,10 +3253,11 @@ impl<'a> Parser<'a> {
     }
 
     /// The body of `logos`, a type the seed built with no fields, filled the first time one of its
-    /// lines or slots is read, or that of a function's parameters, which begins with a `:=` line
-    /// for each (›A type keeps its fields in its `body`, the scope it was written with, in written
-    /// order, and no list beside it …‹ [[R392]]). Gives whether it was filled now: the body of any
-    /// other type with fields has its lines since the type was built.
+    /// lines or slots is read or a member is added ([`Self::declare_writer`]), or that of a
+    /// function's parameters, which begins with a `:=` line for each (›A type keeps its fields in
+    /// its `body`, the scope it was written with, in written order, and no list beside it …‹
+    /// [[R392]]). Gives whether it was filled now: the body of any other type with fields has its
+    /// lines since the type was built.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record.
