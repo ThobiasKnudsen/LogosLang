@@ -576,14 +576,14 @@ pub(crate) unsafe fn unmarked(types: &Core, mut p: DyadPtr) -> (DyadPtr, Option<
     }
 }
 
-/// Whether `p` is a path to a node, under the name and the marks over it: what reads it reads that
-/// node, made where it stands and not here.
+/// The node that makes what reading `p` gives, by which a line holds it: a path itself, since it
+/// makes its value where it is read and not where the node it reached stands, else what
+/// [`Core::through`] gives.
 ///
 /// # Safety
 /// As [`through`].
-pub(crate) unsafe fn is_path(types: &Core, p: DyadPtr) -> bool {
-    let (named, _) = named(types, super::gate::value_under(p));
-    super::dyad_place::path_reached(types, named).is_some()
+pub(crate) unsafe fn maker(types: &Core, p: DyadPtr) -> DyadPtr {
+    named(types, super::gate::value_under(p)).0
 }
 
 /// The dyad the binding `p` names; `p` itself where it is laid out in a frame, with its storage,
@@ -609,7 +609,7 @@ unsafe fn named(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
 /// As [`through`].
 #[inline]
 pub(crate) unsafe fn denoted(types: &Core, p: DyadPtr) -> Denoted {
-    to_end(types, hop(types, p))
+    to_end(types, place(types, p))
 }
 
 /// [`denoted`], its `node` what [`Core::through`] gives.
@@ -618,26 +618,36 @@ pub(crate) unsafe fn denoted(types: &Core, p: DyadPtr) -> Denoted {
 /// As [`through`].
 #[inline]
 pub(crate) unsafe fn denoted_unmarked(types: &Core, p: DyadPtr) -> Denoted {
-    to_end(types, unmarked(types, p))
+    let (node, storage) = unmarked(types, p);
+    to_end(types, (node, storage.or_else(|| storage_of(types, node))))
 }
 
-/// The walk from its first step, `node` with the storage the step read, to its end.
+/// The walk from its first step, `node` with its storage, to its end.
 ///
 /// # Safety
 /// As [`through`].
 #[inline]
-unsafe fn to_end(types: &Core, (node, storage): (DyadPtr, Option<Storage>)) -> Denoted {
+unsafe fn to_end(types: &Core, (node, mut storage): (DyadPtr, Option<Storage>)) -> Denoted {
     let mut end = node;
-    let mut storage = storage.or_else(|| storage_of(types, end));
     while storage.is_none() {
-        let (next, under) = unmarked(types, end);
+        let (next, under) = place(types, super::gate::value_under(end));
         if next == end {
             break;
         }
-        end = next;
-        storage = under.or_else(|| storage_of(types, end));
+        (end, storage) = (next, under);
     }
     Denoted { node, end, storage }
+}
+
+/// [`through`] with the storage of the node it gives, one read of `p` and no mark under it taken
+/// off.
+///
+/// # Safety
+/// As [`through`].
+#[inline]
+pub(crate) unsafe fn place(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
+    let (node, storage) = hop(types, p);
+    (node, storage.or_else(|| storage_of(types, node)))
 }
 
 /// The storage of `p`, a binding laid out in a frame or a `field` node over a place, not read

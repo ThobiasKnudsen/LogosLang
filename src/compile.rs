@@ -353,8 +353,9 @@ impl<'a> Lowerer<'a, '_> {
         }
         let at = self.types.denoted(node);
         let value = self.lower_node(at)?;
-        if self.plan_holds(at.node) {
-            self.hold_to_line_end(at.node, value)?;
+        let maker = crate::binding::maker(self.types, node);
+        if self.plan_holds(maker) {
+            self.hold_to_line_end(maker, value)?;
         }
         Ok(value)
     }
@@ -365,10 +366,10 @@ impl<'a> Lowerer<'a, '_> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn planned(&self, node: DyadPtr) -> bool {
-        self.plan_holds(self.through(node))
+        self.plan_holds(crate::binding::maker(self.types, node))
     }
 
-    /// [`Self::planned`] of a node already read through its binding.
+    /// [`Self::planned`] of the node that makes the value.
     fn plan_holds(&self, node: DyadPtr) -> bool {
         self.plans.iter().any(|plan| plan.contains(&node))
     }
@@ -379,7 +380,7 @@ impl<'a> Lowerer<'a, '_> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn kept_value(&mut self, node: DyadPtr) -> Option<Value> {
-        let node = self.through(node);
+        let node = crate::binding::maker(self.types, node);
         let var = *self.planned.get(&node)?;
         Some(self.builder.use_var(var))
     }

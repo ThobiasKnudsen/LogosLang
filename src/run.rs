@@ -1396,9 +1396,10 @@ impl<'a> Runtime<'a> {
             return Err(RunError::TooDeep);
         }
         let at = self.types.denoted(node);
+        let held = self.held_as(node);
         let value = self.dispatch(at)?;
-        if self.plan_holds(at.node) {
-            self.line_values.push((at.node, value));
+        if let Some(maker) = held {
+            self.line_values.push((maker, value));
         }
         Ok(value)
     }
@@ -1424,9 +1425,10 @@ impl<'a> Runtime<'a> {
         if crate::stack::exhausted(self.ctx.stack_limit) {
             return Err(RunError::TooDeep);
         }
+        let held = self.held_as(node);
         let given = run(self, node)?;
-        if let Some(value) = given.filter(|_| self.plan_holds(node)) {
-            self.line_values.push((node, value));
+        if let (Some(value), Some(maker)) = (given, held) {
+            self.line_values.push((maker, value));
         }
         Ok(given)
     }
@@ -1436,14 +1438,20 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn planned(&self, node: DyadPtr) -> bool {
-        self.plan_holds(self.through(node))
+        self.held_as(node).is_some()
     }
 
-    /// [`Runtime::planned`] of a node already read through its binding.
-    fn plan_holds(&self, node: DyadPtr) -> bool {
+    /// The node by which the line being run holds the value `node` gives to its end
+    /// ([`crate::binding::maker`]); `None` where it does not.
+    ///
+    /// # Safety
+    /// As [`Runtime::planned`].
+    unsafe fn held_as(&self, node: DyadPtr) -> Option<DyadPtr> {
         // SAFETY: a plan is a scope's `held` array in the store, or the pass's line's list,
         // live until its pop.
-        self.plans.last().is_some_and(|&plan| unsafe { (*plan).contains(&node) })
+        let plan = self.plans.last().map(|&plan| &*plan).filter(|plan| !plan.is_empty())?;
+        let maker = crate::binding::maker(self.types, node);
+        plan.contains(&maker).then_some(maker)
     }
 
     /// The value a line being run holds for `node`, which ran in it before: read again there
@@ -1452,7 +1460,7 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn kept_value(&self, node: DyadPtr) -> Option<i64> {
-        let node = self.through(node);
+        let node = crate::binding::maker(self.types, node);
         self.line_values.iter().rev().find(|&&(made, _)| made == node).map(|&(_, value)| value)
     }
 

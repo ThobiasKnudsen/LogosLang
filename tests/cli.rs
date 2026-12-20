@@ -17355,6 +17355,129 @@ fn a_line_that_frees_is_ended_once_by_the_placed_call_it_is_handed_to() {
     assert_runs(&cases);
 }
 
+/// What a path makes where it is read belongs to the call that takes it there and ends with that
+/// call, beside the value the name's own line made, in an arm of an `if` too and on both tiers
+/// (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]). A path nothing
+/// takes a value from runs nothing and ends nothing (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn what_a_path_makes_is_ended_once_by_the_call_that_takes_it() {
+    let defs = "bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «freed {n}» ) ), \
+                kb := fn (x := bag) -> i32 ( print «kb {x.n}», 6 ), \
+                kbb := fn (x := bag, y := bag) -> i32 ( print «kbb {x.n} {y.n}», 6 ), \
+                kp := fn (d := dyad) -> i32 ( print «in», 7 ), m := i32 4, made := mut i32 0, \
+                mk := fn () -> bag ( made = made + 1, bag(made) )";
+    let mut cases = Vec::new();
+    let mut add = |defs: &str, lines: &str, want: &'static str| {
+        cases.push((format!("{defs}, {lines}, print «after»"), want));
+        for compiled in ["", "f.compile(), "] {
+            let f = format!("f := fn () -> void ( {lines}, print «after» ), {compiled}f()");
+            cases.push((format!("{defs}, {f}"), want));
+        }
+    };
+    let path = "a.:start.rhs";
+    for (read, want) in [
+        (format!("print «{{kb({path})}}»"), "kb 2\nfreed 2\n6\nafter\nfreed 1\n"),
+        (format!("{path}.free()"), "freed 2\nafter\nfreed 1\n"),
+        (
+            format!("print «{{kb(if m == 4 ( {path} ) else ( mk() ))}}»"),
+            "kb 2\nfreed 2\n6\nafter\nfreed 1\n",
+        ),
+        (
+            format!("print «{{kb(if m == 3 ( {path} ) else ( mk() ))}}»"),
+            "kb 2\nfreed 2\n6\nafter\nfreed 1\n",
+        ),
+        (
+            format!("print «{{kbb({path}, {path})}}»"),
+            "kbb 2 3\nfreed 3\nfreed 2\n6\nafter\nfreed 1\n",
+        ),
+        (
+            format!("for i in 0..2 ( print «{{kb({path})}}» )"),
+            "kb 2\nfreed 2\n6\nkb 3\nfreed 3\n6\nafter\nfreed 1\n",
+        ),
+        (format!("p := {path}, print «{{kb(p)}}»"), "kb 2\nfreed 2\n6\nafter\nfreed 1\n"),
+        (format!("p := a.:start, print «{{kb(p.rhs)}}»"), "kb 2\nfreed 2\n6\nafter\nfreed 1\n"),
+        (format!("d := {path}"), "after\nfreed 1\n"),
+        (format!("d := dyad {path}"), "after\nfreed 1\n"),
+        (format!("print «{{kp({path})}}»"), "in\n7\nafter\nfreed 1\n"),
+    ] {
+        add(defs, &format!("a := mk(), {read}"), want);
+    }
+    let path = "tape[1].dyads[0].rhs";
+    for (body, want) in [
+        (format!("kb({path})"), "kb 1\nfreed 1\n6\nafter\n"),
+        (format!("kb({path}) + 0"), "kb 1\nfreed 1\n6\nafter\n"),
+        (format!("kbb({path}, {path})"), "kbb 1 2\nfreed 2\nfreed 1\n6\nafter\n"),
+        (format!("kp({path})"), "in\n7\nafter\n"),
+    ] {
+        let placed = format!("{defs}, {}", placer(&format!("tape[0] = {body}")));
+        add(&placed, "print «{s ( a := mk() )}»", want);
+    }
+    // A line handed on as its node keeps what its own step made beside the value it gives.
+    let placed = format!("{defs}, {}", placer("tape[0] = kp(tape[1].dyads[0])"));
+    let line = "print «{s ( bag(mk().n + 1) )}»";
+    add(&placed, line, "in\nfreed 2\n7\nfreed 1\nafter\n");
+    assert_runs(&cases);
+}
+
+/// A tape cell written with a path to a place that holds nothing yet keeps the path: a name given
+/// that line is bound to the node the path reached, whose type it answers, and the declaration
+/// runs nothing (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn a_name_given_a_placed_line_that_holds_nothing_is_bound_to_its_node() {
+    let s = placer("tape[0] = tape[1].dyads[0].rhs");
+    let mut cases = Vec::new();
+    for (line, want) in [("a := i32", "i32\nafter\n"), ("a := bool", "bool\nafter\n")] {
+        let lines = format!("r := s ( {line}, i32 1 ), print «{{r:type}}», print «after»");
+        cases.push((format!("{s}, {lines}"), want));
+        for compiled in ["", "f.compile(), "] {
+            cases.push((format!("{s}, f := fn () -> void ( {lines} ), {compiled}f()"), want));
+        }
+    }
+    assert_runs(&cases);
+}
+
+/// A cell written with a path to a marked right side takes the value under the marks, so the name
+/// given the placed line carries its own marks and no other, on both tiers (›Reading a path runs
+/// nothing‹ [[R273]]).
+#[test]
+fn a_marked_name_takes_the_value_a_placed_path_reaches_under_a_mark() {
+    let s = placer("tape[0] = tape[1].dyads[0].rhs");
+    let mut cases = Vec::new();
+    for (lines, want) in [
+        ("r := pub s ( a := pub i32 4 ), print «{r:type} {r}»", "i32 4\n"),
+        ("r := pub s ( a := mut i32 4 ), print «{r:type} {r}»", "i32 4\n"),
+        ("r := mut s ( a := mut i32 4 ), r = i32 9, print «{r}»", "9\n"),
+        ("r := mut s ( a := pub i32 4 ), r = i32 9, print «{r}»", "9\n"),
+    ] {
+        cases.push((format!("{s}, {lines}"), want));
+        for compiled in ["", "f.compile(), "] {
+            cases.push((format!("{s}, f := fn () -> void ( {lines} ), {compiled}f()"), want));
+        }
+    }
+    assert_runs(&cases);
+}
+
+/// A name in a parse bound to a path to a place that holds nothing yet stands for that node as the
+/// path does, marked or not: it answers the node's type and gives no value to count with
+/// (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn a_name_bound_to_a_path_that_holds_nothing_stands_for_its_node() {
+    let mut refused = Vec::new();
+    let mut runs = Vec::new();
+    for line in ["a := i32", "a := mut i32"] {
+        let program = |read: &str| {
+            let body = format!("d := tape[1].dyads[0].rhs, {read}, tape[0] = i32 5");
+            format!("{}, print «{{s ( {line}, i32 1 )}}»", placer(&body))
+        };
+        runs.push((program("print «{d:type}»"), "i32\n5\n"));
+        refused.push(program("x := d + 1, print «{x}»"));
+    }
+    assert_runs(&runs);
+    let hole = "a record or hole is not read as one value";
+    assert_refused(&refused.iter().map(|src| (src.as_str(), hole)).collect::<Vec<_>>());
+}
+
 /// A path that begins on the tape of a parse through a name's start goes on to the node it
 /// reaches there, as the same path kept in a name does (›Reading a path runs nothing‹ [[R273]]).
 #[test]
@@ -17403,12 +17526,13 @@ fn a_call_reached_under_a_mark_is_written_into_a_name() {
     assert_runs(&cases);
 }
 
-/// A path to a node reads it, so it makes nothing its reader ends, whatever marks the name it goes
-/// through (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]).
+/// A path whose value no call takes ends nothing of the name it goes through, whatever marks that
+/// name (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]).
 #[test]
 fn a_path_through_a_marked_name_ends_nothing_it_reads() {
     let defs = "bag := type ( n := pub mut i32, \
-                free := static pub fn () -> void ( print «freed {n}» ) )";
+                free := static pub fn () -> void ( print «freed {n}» ) ), \
+                made := mut i32 0, mk := fn () -> bag ( made = made + 1, bag(made) )";
     let mut cases = Vec::new();
     for (mark, ty) in [("", "i32"), ("mut ", "type"), ("pub ", "type"), ("pub mut ", "type")] {
         for (read, want) in [
@@ -17421,8 +17545,8 @@ fn a_path_through_a_marked_name_ends_nothing_it_reads() {
         let read = "d := dyad b.:start.rhs, print «x»";
         cases.push((format!("b := {mark}bag(1), {read}"), "x\nfreed 1\nafter\n".into()));
         let write = "c := mut bag(3), c = b.:start.rhs, print «{c.n}»";
-        let want = "freed 3\n1\nfreed 1\nfreed 1\nafter\n";
-        cases.push((format!("b := {mark}bag(1), {write}"), want.into()));
+        let want = "freed 3\n2\nfreed 2\nfreed 1\nafter\n";
+        cases.push((format!("b := {mark}mk(), {write}"), want.into()));
     }
     let mut runs = Vec::new();
     for (body, want) in &cases {
@@ -30666,6 +30790,10 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
             "g := fn () -> void ( x := mut i32 5, n := mut x.:start.rhs, print «{n:type} {n + 1}» ), \
              g(), g.compile(), g()",
             "1:75: error: which type this is is known only when the program runs, and this needs it now",
+        ),
+        (
+            "f := fn () -> void ( t := mut type i32, b := t 1, print «{b.:start.rhs is pub}» ), f()",
+            "1:9: error: which type this is is known only when the program runs, and this needs it now",
         ),
     ]);
 }

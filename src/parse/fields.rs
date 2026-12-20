@@ -725,8 +725,7 @@ impl<'a> Parser<'a> {
         let element =
             array::build_element(self.rt.store, types, array, index).map_err(ParseError::Run)?;
         if let Some(scope) = lines_of {
-            let start = self.cx.member_reached.1.start;
-            self.cx.member_reached = (element, Reached { scope, start, ..Reached::NONE });
+            self.cx.member_reached = (element, Reached { scope, ..Reached::NONE });
         }
         Ok(element)
     }
@@ -1043,14 +1042,11 @@ impl<'a> Parser<'a> {
         if node.is_null() {
             return node;
         }
+        let start = self.cx.member_reached.1.start;
         // SAFETY: a node a path reached is a dyad from the store.
-        let (value, node, start) = unsafe {
-            // A path written in the line this one goes through starts where it says itself.
-            let (node, start) = match dyad_place::path_reached(self.types, node) {
-                Some(reached) => (reached, dyad_place::path_start(self.types, node)),
-                None => (node, self.cx.member_reached.1.start),
-            };
-            (dyad_place::build_reached(self.rt.store, self.types, node, start), node, start)
+        let (value, node) = unsafe {
+            let node = dyad_place::path_reached(self.types, node).unwrap_or(node);
+            (dyad_place::build_reached(self.rt.store, self.types, node, start), node)
         };
         let reached = match scope {
             Some(scope) => Reached { node, scope, item: node, start },

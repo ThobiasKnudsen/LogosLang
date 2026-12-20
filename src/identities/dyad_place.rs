@@ -214,9 +214,8 @@ pub(super) unsafe fn place_given(
 
 /// Whether a local of the running function that the node `value` gives reads is taken for the
 /// innermost call's. A node off the tape was there before that call began, so a path from one is
-/// not; a name's node may be any call's, unless its line gives it by a path from a name's own line
-/// and no `=` moves the name. Nothing in a node tells two calls of one function apart:
-/// stand-in for #924.
+/// not; a name's node may be any call's, unless its line gives it by a path from a name's own
+/// line. Nothing in a node tells two calls of one function apart: stand-in for #924.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -224,9 +223,8 @@ unsafe fn gives_innermost_calls(types: &Core, value: DyadPtr) -> bool {
     if path_reached(types, value).is_some() {
         return path_start(types, value) != types.tape.parsing_tape;
     }
-    !node_read_at_run(types, value)
-        && super::binding::declaring_line(types, value)
-            .is_some_and(|line| path_start(types, super::declare::rhs_of(line)) == types.binding_)
+    super::binding::declaring_line(types, value)
+        .is_some_and(|line| path_start(types, super::declare::rhs_of(line)) == types.binding_)
 }
 
 /// `node`, which a placed right side gives as a node, standing as one a path reached: a cell
@@ -573,14 +571,9 @@ fn build_copy(store: &mut Store, types: &Core, node: DyadPtr, start: DyadPtr) ->
     store.alloc_words(ids.copy, &[node, ids.copy_leaf, types.dyad_, start])
 }
 
-/// Placed, a copy of a reached node is a new copy, standing as one a path reached, so an argument a
-/// path steps into a line for is a copy of the node there (›Reading a path runs nothing‹
-/// [[R273]]). A whole line off the tape, as an argument the call ends, is that line landed in its
-/// parameter instead, as one written there lands, so it runs when the call runs (›A tape read
-/// checked against a number type reads as that number‹ [[R229]]) and the call ends what it makes,
-/// not the line it was written in (›Holding is decided at the binding site, parameters included‹
-/// [[R61]]); one that gives no value, a hole or a `:=`, or reads a call that is gone when the
-/// placed call runs, is handed on as the node it is.
+/// Placed, a copy of a reached node is a new copy (›Reading a path runs nothing‹ [[R273]]), save a
+/// whole line off the tape as an argument the call ends: it lands in its parameter as one written
+/// there does, or goes on as its node where it gives no value or reads a call that is gone.
 ///
 /// # Safety
 /// `node` must be a node from [`build_copy`].

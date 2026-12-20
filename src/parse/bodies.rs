@@ -3445,7 +3445,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         // SAFETY: `value` is a reduced dyad from the store.
-        let node = unsafe { self.types.through(value) };
+        let node = unsafe { crate::binding::maker(self.types, value) };
         // A value the line holds already, as one a block hands on, was checked where it was made.
         if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
             self.check_end_reads(value)?;
@@ -3832,7 +3832,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `node` is a reduced dyad from the store; the values since `held` are live, and
         // each stood node is one `ran_value` built.
         unsafe {
-            let path = crate::identities::drop_model::handed_through(self.types, node);
+            let path = crate::identities::drop_model::made_through(self.types, node);
             let left: Vec<DyadPtr> = stood.iter().copied().filter(|s| !path.contains(s)).collect();
             let ended = end_line_giving(&mut self.rt, held, &path);
             ended.and_then(|()| end_stood(&mut self.rt, &left)).map_err(ParseError::Run)?;

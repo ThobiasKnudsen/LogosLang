@@ -852,8 +852,12 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let placed = rt.run(*ops.add(2))? as DyadPtr;
-        let dyad = super::dyad_place::path_reached(rt.types(), placed)
-            .map_or(placed, |node| super::gate::value_under(node));
+        let types = rt.types();
+        // A place that holds nothing has no value to give, so it stays a node a path reached.
+        let dyad = super::dyad_place::path_reached(types, placed)
+            .map(|node| super::gate::value_under(node))
+            .filter(|&node| !types.is_hole(node))
+            .unwrap_or(placed);
         let held = as_value || (*tape).in_reach(k).is_some_and(|c| c.type_value);
         if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);
