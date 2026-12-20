@@ -306,10 +306,12 @@ impl SlotKind {
     }
 
     /// What the seed hands the slot's `fn` beside the value it works on, and reads from it, as an
-    /// error says it.
+    /// error says it; only asked of a slot that holds a `fn`.
     pub fn call(self) -> &'static str {
         match self {
-            SlotKind::ParseRank | SlotKind::Associativity => "reads as a value",
+            SlotKind::ParseRank | SlotKind::Associativity => {
+                unreachable!("a rank or a side is a value, which nothing calls")
+            }
             SlotKind::Parse => "hands a `parsing_tape` and reads a `void!` from",
             SlotKind::Run => {
                 "hands nothing and reads an `output_type` from, or nothing where the type has none"
