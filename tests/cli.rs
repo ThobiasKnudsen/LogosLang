@@ -1950,6 +1950,50 @@ fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_its_extent() 
     }
 }
 
+/// The body of a type Rust builds says each field's byte in the field's line, as the body of a type
+/// a program writes does, and no `static` line says one (›Inside a type body, a field's byte is its
+/// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]], ›A type keeps its fields in its `body`,
+/// the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
+#[test]
+fn a_type_rust_builds_says_each_field_s_byte_in_its_line() {
+    let pt = "t := type ( x := pub i32 ?, n := static pub i32 5, y := pub f64 ? ), ";
+    for (def, t, fields, statics) in [
+        (pt, "t", "x y", 1),
+        ("t := type union ( i := i32, f := f64 ), ", "t", "tag i f", 3),
+        ("t := type i32!, ", "t", "tag value err", 3),
+        ("t := type vec i32, ", "t", "ptr size capacity", 7),
+        ("t := type array i32, ", "t", "ptr size", 7),
+        ("", "error", "ptr size", 7),
+        ("", "type", "body size_bytes origin align_bytes", 4),
+        ("", "parsing_tape", "cells", 3),
+        ("", "binding", "dyad scope start end name lex_rank frame offset", 3),
+    ] {
+        let src = format!(
+            "{def}for k in 0..{t}.body.dyads.size ( l := dyad {t}.body.dyads[k], \
+             if l.rhs is static ( print «static {{l.rhs is offset}}» ) \
+             else ( print «{{l.lhs.:name}} {{l.rhs is offset}}» ) )"
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!(code, Some(0), "{src}: stderr: {stderr}");
+        let (said, rest): (Vec<&str>, Vec<&str>) =
+            stdout.lines().partition(|line| !line.starts_with("static "));
+        let want: Vec<String> = fields.split(' ').map(|name| format!("{name} true")).collect();
+        assert_eq!(said, want, "{src}");
+        assert_eq!(rest, vec!["static false"; statics], "{src}");
+    }
+}
+
+/// The type a function's parameters make has a body too: the parameter's line, then the three
+/// slots its record holds.
+#[test]
+fn a_function_s_parameter_type_has_its_parameter_in_its_body() {
+    let (code, stdout, stderr) = run_line(
+        "f := fn (x := i32) -> i32 ( x ), b := f.input.body, \
+         print «{b.dyads.size} {(dyad b.dyads[0]).lhs.:name}»",
+    );
+    assert_eq!((code, stdout.as_str()), (Some(0), "4 x\n"), "stderr: {stderr}");
+}
+
 /// A type's fields are the lines of its `body`, in written order, the `static` ones among them: each
 /// line gives its name, its type and every mark written on it, its default where it has one, and is
 /// one node whether a literal or the run picks it (›A type keeps its fields in its `body`, the scope

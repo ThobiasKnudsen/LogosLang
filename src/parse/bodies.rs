@@ -573,7 +573,10 @@ impl PointerResult {
         let (member, pointer) = match union::fallible_members(types, under) {
             Some((value, _)) => {
                 let t = hole::gated_type_in(value);
-                (Some(gate::set_of(t)), gate::under(t))
+                let mut words = gate::set_of(t);
+                // The union's parse gives `offset`; a written result never says it.
+                words.retain(|&word| word != types.offset);
+                (Some(words), gate::under(t))
             }
             None => (None, under),
         };

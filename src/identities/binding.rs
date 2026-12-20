@@ -667,22 +667,18 @@ pub unsafe fn building(types: &Core, p: DyadPtr) -> bool {
     !p.is_null() && dyad::ty(p) == types.binding_ && Binding::read(p).building
 }
 
-/// Give the `binding` type its layout and spelling at the end of the build: its fields
-/// wait for `dyad`, `@`, and `array` to exist. Each is read from outside, so each is `pub`,
-/// its type a relation node holding `pub_gates`.
+/// Give the `binding` type its fields and spelling at the end of the build, since the fields wait
+/// for `dyad` and `@` to exist. Each is read from outside, so each is `pub`, its type a relation
+/// node holding `pub_gates`.
 pub(super) fn register_type(
     cx: &mut Cx,
     scope_ty: DyadPtr,
-    array_ty: DyadPtr,
     dyad_ty: DyadPtr,
     f64_ty: DyadPtr,
     u64_ty: DyadPtr,
     pub_gates: super::gate::Gates,
 ) {
     let binding_ = cx.binding_;
-    let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut(), 0, 0);
-    let mut fields = Vec::with_capacity(8);
-    let mut bindings = Vec::with_capacity(8);
     // SAFETY: `dyad_ty` is the type node `Core::build` minted.
     let at_dyad = unsafe { super::pointer::early_pointer_type(cx, dyad_ty) };
     // `name` is a place of type `string`: eight bytes holding the string node's address.
@@ -696,33 +692,12 @@ pub(super) fn register_type(
         ("frame", at_dyad),
         ("offset", u64_ty),
     ];
-    for (i, (name, ty)) in typed.into_iter().enumerate() {
-        // SAFETY: `pub_gates` is what `gate::early_gates` gave, and `ty` a type node.
-        let gated = unsafe { super::gate::early_over(cx.store, pub_gates, ty) };
-        let field = super::hole::build(cx.store, cx.unknown, gated, std::ptr::null_mut());
-        let binding = cx.declare_in(scope, name, field);
-        // SAFETY: `binding` was just minted by `declare_in`; `binding_` is the type node.
-        unsafe { Binding::set_field_offset(binding, binding_, i * 8) };
-        fields.push(field);
-        bindings.push(binding);
-    }
     // The Logos-visible fields come first and are each one word; the rest is the seed's.
-    debug_assert_eq!(fields.len() * 8, std::mem::offset_of!(Binding, unwritten));
-    let fields_arr = super::array::build(cx.store, array_ty, &fields);
-    let bindings = super::array::build(cx.store, array_ty, &bindings);
-    let layout = super::meta::record_layout(
-        cx.store,
-        scope,
-        fields_arr,
-        bindings,
-        super::meta::Extent { size_bytes: (fields.len() * 8) as u64, align: 8 },
-        std::ptr::null_mut(),
-        super::meta::prec::APPLY,
-        crate::parse::Assoc::Left,
-        cx.derived_parse,
-    );
-    // SAFETY: `binding_` is the type node minted at the head of the build.
-    unsafe { dyad::set_head(binding_, layout) };
+    debug_assert_eq!(typed.len() * 8, std::mem::offset_of!(Binding, unwritten));
+    // SAFETY: `pub_gates` is what `gate::early_gates` gave, and each `ty` a type node.
+    let gated =
+        typed.map(|(name, ty)| (name, unsafe { super::gate::early_over(cx.store, pub_gates, ty) }));
+    cx.declare_fields(binding_, scope_ty, &gated);
     cx.declare("binding", binding_);
     cx.placings.insert(binding_, super::place::by_frame);
 }

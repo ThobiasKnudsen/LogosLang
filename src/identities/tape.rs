@@ -116,29 +116,13 @@ pub(super) fn register(
     cx: &mut Cx,
     cs: &Callables,
     scope_ty: DyadPtr,
-    array_ty: DyadPtr,
     void_ty: DyadPtr,
     pub_gates: super::gate::Gates,
 ) -> TapeIds {
-    let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut(), 0, 0);
     // SAFETY: `void_ty` is the type node `Core::build` minted.
     let at_void = unsafe { super::pointer::early_pointer_type(cx, void_ty) };
-    let cells = super::hole::build(cx.store, cx.unknown, at_void, std::ptr::null_mut());
-    let binding = cx.declare_in(scope, "cells", cells);
-    let fields = super::array::build(cx.store, array_ty, &[cells]);
-    let bindings = super::array::build(cx.store, array_ty, &[binding]);
-    let layout = meta::record_layout(
-        cx.store,
-        scope,
-        fields,
-        bindings,
-        meta::Extent { size_bytes: 8, align: 8 },
-        std::ptr::null_mut(),
-        meta::prec::APPLY,
-        crate::parse::Assoc::Left,
-        cx.derived_parse,
-    );
-    let parsing_tape = cx.store.alloc_head(cx.type_, layout);
+    let parsing_tape = cx.store.alloc_leaf(cx.type_);
+    let scope = cx.declare_fields(parsing_tape, scope_ty, &[("cells", at_void)]);
     cx.declare("parsing_tape", parsing_tape);
 
     let node = |cx: &mut Cx, fields: &[&str], trailing: &[&str], run: crate::run::RunFn| {

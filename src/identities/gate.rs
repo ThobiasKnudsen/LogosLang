@@ -786,15 +786,36 @@ unsafe fn node_over(
     x: DyadPtr,
     instances: &[DyadPtr],
 ) -> Result<DyadPtr, RunError> {
+    let words: Vec<DyadPtr> = instances.iter().map(|&a| dyad::ty(a)).collect();
+    let byte = instances.iter().find(|&&a| dyad::ty(a) == types.offset).map(|&a| byte_in(a));
+    kept_node(store, types, x, &words, byte, |_| Ok(instances.to_vec()))
+}
+
+/// [`node_over`] for `words`, the words of the attributes in their one order, and `byte`, the one
+/// an `offset` among them holds; `instances` gives the attributes themselves where no node of
+/// these stands yet.
+///
+/// # Safety
+/// As [`node_over`], for what `instances` gives.
+unsafe fn kept_node(
+    store: &mut Store,
+    types: &Core,
+    x: DyadPtr,
+    words: &[DyadPtr],
+    byte: Option<u64>,
+    instances: impl FnOnce(&mut Store) -> Result<Vec<DyadPtr>, RunError>,
+) -> Result<DyadPtr, RunError> {
     debug_assert!(!is_node(x), "relation nodes never nest");
     let relation = types.relation;
-    let byte = instances.iter().find(|&&a| dyad::ty(a) == types.offset).map(|&a| byte_in(a));
-    let key: Vec<KeyPart> = std::iter::once(x)
-        .chain(instances.iter().map(|&a| dyad::ty(a)))
-        .map(KeyPart::Node)
+    let key: Vec<KeyPart> = std::iter::once(&x)
+        .chain(words)
+        .map(|&node| KeyPart::Node(node))
         .chain(byte.map(KeyPart::Word))
         .collect();
-    let make = |store: &mut Store| Ok(Some(made(store, relation, x, instances)));
+    let make = |store: &mut Store| {
+        let instances = instances(store)?;
+        Ok(Some(made(store, relation, x, &instances)))
+    };
     let node = type_mint::mint_of_parts(store, types, relation, &key, make)?;
     Ok(node.expect("a relation node is made"))
 }
@@ -859,6 +880,28 @@ pub(crate) unsafe fn gated(
     let (t, own) = parts(t);
     let gates = union(store, types, own, gates)?;
     over(store, types, gates, t)
+}
+
+/// The type `t` with `offset`, holding the byte `byte`, among its own attributes: what [`gated`]
+/// gives for [`offset`], asked of `type_mint` once where the node stands already.
+///
+/// # Safety
+/// `t` must be a type node from the store with no `offset` among its attributes.
+pub(crate) unsafe fn at_byte(
+    store: &mut Store,
+    types: &Core,
+    byte: u64,
+    t: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let (t, own) = parts(t);
+    let own = attributes(own.node);
+    let mut words: Vec<DyadPtr> = own.iter().map(|&a| dyad::ty(a)).collect();
+    words.push(types.offset);
+    words.sort();
+    kept_node(store, types, t, &words, Some(byte), |store| {
+        let at = offset_instance(store, types, byte)?;
+        Ok(ordered(own.iter().copied().chain([at]).collect()))
+    })
 }
 
 /// The attributes `a` and `b` together, none where neither has one; where both hold one word,
