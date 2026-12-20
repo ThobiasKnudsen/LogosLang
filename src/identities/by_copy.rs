@@ -193,35 +193,51 @@ pub(crate) unsafe fn place_width(types: &Core, t: DyadPtr) -> usize {
     record_extent(types, t).0
 }
 
-/// `f`'s parameters in order, each at its word in the argument block and its offset in the
-/// frame: the parameters come first, packed by `place_width`, as the parser laid them out.
+/// A call's argument block: the width of a result that is its bytes, whose slot address rides the
+/// first word, the parameters in order, and the block's length in words.
+pub(crate) struct Block {
+    pub(crate) result: Option<usize>,
+    pub(crate) slots: Vec<Slot>,
+    pub(crate) words: usize,
+}
+
+/// The argument block of a call of `f`, each parameter at its word in it and its offset in the
+/// frame: the parameters come first there, packed by `place_width`, as the parser laid them out.
 ///
 /// # Safety
 /// As [`result_width`].
-pub(crate) unsafe fn slots<'a>(types: &'a Core, f: DyadPtr) -> impl Iterator<Item = Slot> + 'a {
-    let params = array::items(meta::record_fields_of(parts(types, f).0));
-    let mut word = usize::from(result_width(types, f).is_some());
+pub(crate) unsafe fn block(types: &Core, f: DyadPtr) -> Block {
+    let (input, output) = parts(types, f);
+    let result = carry_of(types, output).and_then(Carry::bytes);
+    let params = array::items(meta::record_fields_of(input));
+    let mut slots = Vec::with_capacity(params.len());
+    let mut words = usize::from(result.is_some());
     let mut offset = 0;
-    params.iter().map(move |&param| {
-        // SAFETY: each parameter is a dyad from the store.
-        let (width, own) = unsafe {
-            let ty = super::hole::type_in(param);
-            (carry_of(types, ty).and_then(Carry::bytes), place_width(types, ty))
-        };
-        let slot = Slot { param, word, width, offset, own };
-        word += width.map_or(1, |w| w.div_ceil(8));
+    for &param in params {
+        let ty = super::hole::type_in(param);
+        let width = carry_of(types, ty).and_then(Carry::bytes);
+        let own = place_width(types, ty);
+        slots.push(Slot { param, word: words, width, offset, own });
+        words += width.map_or(1, |w| w.div_ceil(8));
         offset += own;
-        slot
-    })
+    }
+    Block { result, slots, words }
 }
 
-/// The argument block's length in words.
+/// The parameters of [`block`].
 ///
 /// # Safety
-/// As [`slots`].
+/// As [`result_width`].
+pub(crate) unsafe fn slots(types: &Core, f: DyadPtr) -> impl Iterator<Item = Slot> {
+    block(types, f).slots.into_iter()
+}
+
+/// The length of [`block`] in words.
+///
+/// # Safety
+/// As [`result_width`].
 pub(crate) unsafe fn words(types: &Core, f: DyadPtr) -> usize {
-    let first = usize::from(result_width(types, f).is_some());
-    slots(types, f).last().map_or(first, |s| s.word + s.width.map_or(1, |w| w.div_ceil(8)))
+    block(types, f).words
 }
 
 /// Evaluate `node`, whose value is a record's bytes, and yield their address: a record place's

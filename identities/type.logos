@@ -33,14 +33,14 @@ type = pub type (
                 # A type with a writable static is never merged with another.
                 shared := mut bool true,
                 # The statics the body fills, keyed by their spelling: stand-in for #689.
-                filled := hashmap string -> type,
+                filled := mut hashmap string -> type,
                 for k in 0..tape[1].dyads.size (
                     f := dyad tape[1].dyads[k],
                     if f:type != lex «:=»
                         error.field_not_declaration «a line of a type body declares nothing»,
                     if f.rhs is static (
                         if f.rhs is mut ( shared = false ),
-                        filled[f.lhs.:name] = type
+                        filled.set(f.lhs.:name, type)
                     )
                 ),
                 # A value of a type that fills `free` or `parse`, and no `run`, travels as a pointer,

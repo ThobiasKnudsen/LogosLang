@@ -1134,9 +1134,7 @@ pub fn run_message(e: &RunError) -> String {
         RunError::NoTape => "there is no tape behind this receiver".into(),
         RunError::OffTape => "this index is off the tape".into(),
         RunError::MissingKey => {
-            "the map holds no value at this key, and a value of its value type cannot be the \
-             unknown `?`"
-                .into()
+            "the map holds no value at this key: `m.set(k, v)` adds one".into()
         }
         RunError::UnknownMap => {
             "this map is the unknown `?`, so no map stands here to read or write: write one \

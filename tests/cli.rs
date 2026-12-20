@@ -2007,7 +2007,7 @@ fn a_type_s_fields_are_the_lines_of_its_body() {
              {(type hashmap i32 -> i32).body.dyads.size} {(type vec i32).body.dyads.size} \
              {(type ( )).body.dyads.size}»"
                 .into(),
-            "3 3 3 3 10 0\n",
+            "3 3 3 4 10 0\n",
         ),
         (
             format!("{pt}, f := fn () -> u64 ( pt.body.dyads.size ), f.compile(), print «{{f()}}»"),
@@ -5798,9 +5798,9 @@ fn a_static_name_in_a_function_is_made_once_at_the_definition() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "made\ndefined\n5\n");
     // A type built per call reads the name, and the second call finds the first's.
     let src =
-        "get := fn (t := type) -> type ( m := static hashmap type -> type, r := mut type m[t], \
+        "get := fn (t := type) -> type ( m := static mut hashmap type -> type, r := mut type m[t], \
                if r != ? return r, print «miss», r = type ( x := t, seen := static m ), \
-               m[t] = r, r ), get(i32) == get(i32)";
+               m.set(t, r), r ), get(i32) == get(i32)";
     let out = logos().arg(src).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "miss\ntrue\n");
@@ -7267,7 +7267,7 @@ fn a_value_lands_unwritten_only_in_a_type_that_holds_every_value_of_it() {
     }
     for (src, printed) in [
         ("rec := type ( a := i64, b := pub f64 ), v := rec (i32 3, i32 4), v.b", "4.0"),
-        ("m := hashmap i64 -> i64 ?, m[i32 3] = i16 4, m[3]", "4"),
+        ("m := mut hashmap i64 -> i64 ?, m.set(i32 3, i16 4), m[3]", "4"),
         ("x := i32 3, x pt", "6"),
     ] {
         let out = logos().arg(format!("{pt}, {src}")).output().unwrap();
@@ -7285,6 +7285,7 @@ fn a_value_lands_unwritten_only_in_a_type_that_holds_every_value_of_it() {
         "a := mut i32 0, p := &a, p@ = i64 5",
         "rec := type ( a := i64, b := f64 ), v := rec (i32 3, i64 4)",
         "m := hashmap i32 -> i32 ?, m[i64 3] = 4",
+        "m := mut hashmap i32 -> i32 ?, m.set(i64 3, 4)",
         "x := f64 3.5, x pt",
         "g := fn (b := dyad) -> i32 ( x := mut i32 0, x = b, x ), g(f64 2.5)",
         "g := fn (b := dyad) -> i32 ( h := fn (a := i32) -> i32 ( a ), h(b) ), g(i64 5)",
@@ -8755,15 +8756,15 @@ fn a_parse_body_checks_that_an_index_type_fits_the_size_type() {
 #[test]
 fn a_hashmap_is_read_and_written_by_key() {
     let (echoes, stderr) = repl(
-        "m := hashmap i32 -> i64\n\
-          m[3] = 40\n\
-          m[-1] = 3000000000\n\
+        "m := mut hashmap i32 -> i64\n\
+          m.set(3, 40)\n\
+          m.set(-1, 3000000000)\n\
           print «{m[3] + 2}»\n\
           print «{m[-1]}»\n\
           x := i32 3\n\
           m[x] = m[x] * 2\n\
           print «{m[3]}»\n\
-          f := fn (n := i64) -> i64 ( w := hashmap u8 -> i64, w[1] = n, w[1] + w[1] )\n\
+          f := fn (n := i64) -> i64 ( w := mut hashmap u8 -> i64, w.set(1, n), w[1] + w[1] )\n\
           print «{f(5)}»\n\
           print «{f(7)}»\n\
           print «{(hashmap i32 -> i64) == m:type}»\n\
@@ -8772,7 +8773,7 @@ fn a_hashmap_is_read_and_written_by_key() {
     assert_eq!(echoes, ["42", "3000000000", "80", "10", "14", "true", "false"], "stderr: {stderr}");
 
     // A number cannot be the unknown, so a missing key of a number-valued map is the checked error.
-    let (echoes, stderr) = repl(b"m := hashmap i32 -> i64\nm[1] = 1\nm[2]\nm[1]\n");
+    let (echoes, stderr) = repl(b"m := mut hashmap i32 -> i64\nm.set(1, 1)\nm[2]\nm[1]\n");
     assert_eq!(echoes, ["1"], "stderr: {stderr}");
     assert!(stderr.contains("the map holds no value at this key"), "stderr: {stderr}");
 }
@@ -8780,14 +8781,14 @@ fn a_hashmap_is_read_and_written_by_key() {
 #[test]
 fn a_hashmap_of_types_hands_back_the_unknown_for_a_missing_key() {
     let (echoes, stderr) = repl(
-        "mints := hashmap type -> type\n\
-          mints[i32] = f64\n\
+        "mints := mut hashmap type -> type\n\
+          mints.set(i32, f64)\n\
           t := mut type\n\
           t = mints[i32]\n\
           print «{t == f64}»\n\
           t = mints[u8]\n\
           print «{t}»\n\
-          mints[mints[i32]] = i8\n\
+          mints.set(mints[i32], i8)\n\
           u := mut type mints[f64]\n\
           u == i8\n",
     );
@@ -8802,9 +8803,9 @@ fn a_declared_hashmap_is_empty_and_readable_at_once() {
           u := mut type\n\
           u = m[i32]\n\
           print «{u}»\n\
-          n := hashmap i32 -> i64 ?\n\
+          n := mut hashmap i32 -> i64 ?\n\
           n[1]\n\
-          n[1] = 2\n\
+          n.set(1, 2)\n\
           print «{n[1]}»\n\
           f := fn (w := hashmap i32 -> i64 ?) -> i64 ( 1 )\n",
     );
@@ -8822,18 +8823,18 @@ fn a_map_type_alone_declares_a_name_a_field_and_a_parameter() {
     let param = "f := fn (m := hashmap i32 -> i32) -> void ( print «ok» ), ";
     let given = "m := hashmap i32 -> i32, f(m)";
     assert_runs(&[
-        ("m := hashmap i32 -> i32, m[1] = 5, print «{m[1]} {m == ?}»".into(), "5 false\n"),
+        ("m := mut hashmap i32 -> i32, m.set(1, 5), print «{m[1]} {m == ?}»".into(), "5 false\n"),
         ("pt := type ( a := u8, m := hashmap i32 -> i32 ), print «{pt.size_bytes}»".into(), "16\n"),
         (format!("{named}f()"), "ok\n"),
         (format!("{named}f.compile(), f()"), "ok\n"),
         (
-            "f := fn () -> i32 ( m := hashmap i32 -> i32, m[1] = 5, m[1] ), print «{f()}»".into(),
+            "f := fn () -> i32 ( m := mut hashmap i32 -> i32, m.set(1, 5), m[1] ), print «{f()}»".into(),
             "5\n",
         ),
         (format!("{param}{given}"), "ok\n"),
         (format!("{param}f.compile(), {given}"), "ok\n"),
         (
-            "f := fn (m := hashmap i32 -> i32) -> i32 ( m[1] ), m := hashmap i32 -> i32, m[1] = 7, \
+            "f := fn (m := hashmap i32 -> i32) -> i32 ( m[1] ), m := mut hashmap i32 -> i32, m.set(1, 7), \
              print «{f(m)}»"
                 .into(),
             "7\n",
@@ -8846,8 +8847,9 @@ fn a_map_type_alone_declares_a_name_a_field_and_a_parameter() {
 /// declared once, so it keeps its entries across calls.
 #[test]
 fn a_map_is_empty_each_time_its_line_runs() {
-    let counts =
-        |decl: &str| format!("for 0..3 ( m := {decl}, if m[i8] == ? ( n = n + 1 ), m[i8] = i8 )");
+    let counts = |decl: &str| {
+        format!("for 0..3 ( m := {decl}, if m[i8] == ? ( n = n + 1 ), m.set(i8, i8) )")
+    };
     let declared = "f := fn () -> void ( for 0..3 ( m := hashmap i32 -> i32 ), print «ok» ), ";
     assert_runs(&[
         (format!("n := mut i64 0, {}, print «{{n}}»", counts("mut hashmap type -> type")), "3\n"),
@@ -8878,13 +8880,13 @@ fn a_map_is_empty_each_time_its_line_runs() {
 /// interpreted.
 #[test]
 fn a_type_known_only_at_run_declares_the_empty_place() {
-    let param = "f := fn (k := type) -> i64 ( m := mut hashmap k -> i64, m[1] = 5, m[1] )";
+    let param = "f := fn (k := type) -> i64 ( m := mut hashmap k -> i64, m.set(1, 5), m[1] )";
     let looped = "f := fn (k := type) -> i64 ( n := mut i64 0, \
-                  for 0..3 ( m := mut hashmap k -> type, if m[1] == ? ( n = n + 1 ), m[1] = i8 ), n )";
+                  for 0..3 ( m := mut hashmap k -> type, if m[1] == ? ( n = n + 1 ), m.set(1, i8) ), n )";
     assert_runs(&[
         (format!("{param}, print «{{f(i64)}}»"), "5\n"),
         (
-            "k := mut type i64, f := fn () -> i64 ( m := mut hashmap k -> i64, m[1] = 5, m[1] ), \
+            "k := mut type i64, f := fn () -> i64 ( m := mut hashmap k -> i64, m.set(1, 5), m[1] ), \
              print «{f()}»"
                 .into(),
             "5\n",
@@ -8908,26 +8910,26 @@ fn a_type_known_only_at_run_declares_the_empty_place() {
 #[test]
 fn a_hashmap_holds_maps_as_copies_of_their_own() {
     let (echoes, stderr) = repl(
-        "pm := hashmap type -> hashmap type -> type\n\
+        "pm := mut hashmap type -> hashmap type -> type\n\
           row := mut hashmap type -> type\n\
-          row[i64] = f32\n\
-          pm[i32] = row\n\
+          row.set(i64, f32)\n\
+          pm.set(i32, row)\n\
           row[i64] = f64\n\
           back := mut pm[i32]\n\
           print «{back[i64] == f32}»\n\
           empty := mut hashmap type -> type\n\
-          pm[u8] = empty\n\
-          empty[i64] = f32\n\
+          pm.set(u8, empty)\n\
+          empty.set(i64, f32)\n\
           none := mut pm[u8]\n\
           print «{none[i64] == ?}»\n\
-          keep := fn (l := type, r := type) -> i32 ( m := mut hashmap type -> type, m[r] = f64, pm[l] = m, 0 )\n\
+          keep := fn (l := type, r := type) -> i32 ( m := mut hashmap type -> type, m.set(r, f64), pm.set(l, m), 0 )\n\
           print «{keep(i16, i8)}»\n\
           kept := mut pm[i16]\n\
           print «{kept[i8] == f64}»\n\
-          deep := hashmap type -> hashmap type -> hashmap type -> type\n\
+          deep := mut hashmap type -> hashmap type -> hashmap type -> type\n\
           b := mut hashmap type -> hashmap type -> type\n\
-          b[u16] = row\n\
-          deep[u32] = b\n\
+          b.set(u16, row)\n\
+          deep.set(u32, b)\n\
           b2 := mut deep[u32]\n\
           a2 := mut b2[u16]\n\
           a2[i64] == f64\n",
@@ -8935,13 +8937,108 @@ fn a_hashmap_holds_maps_as_copies_of_their_own() {
     assert_eq!(echoes, ["true", "true", "0", "true", "true"], "stderr: {stderr}");
 }
 
+/// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]: `m.set(k, v)` adds the key or gives one
+/// that is there a new value, `m[k] = v` writes one that is there, on both tiers.
+#[test]
+fn set_adds_a_key_and_an_index_writes_one_that_is_there() {
+    assert_runs_on_both_tiers(
+        "e := dyad 3",
+        &[
+            (
+                "m := mut hashmap string -> i32, m.set(«oslo», 700000), m[«oslo»] = 800000, \
+                 print «{m[«oslo»]}», m.set(«oslo», 5), print «{m[«oslo»]}»",
+                "800000\n5\n",
+            ),
+            (
+                "m := mut hashmap i64 -> u8, m.set(-3, 200), m.set(4, 1), m[4] = 7, \
+                 print «{m[-3]} {m[4]}»",
+                "200 7\n",
+            ),
+            (
+                "m := mut hashmap type -> type, m.set(i32, f64), m[i32] = u16, print «{m[i32]}»",
+                "u16\n",
+            ),
+            (
+                "m := mut hashmap i32 -> i32, for i in (i32 0)..(i32 100) ( m.set(i, i * 2) ), \
+                 print «{m[0]} {m[99]}»",
+                "0 198\n",
+            ),
+            (
+                "pm := mut hashmap i32 -> hashmap i32 -> i32, row := mut hashmap i32 -> i32, \
+                 row.set(1, 4), pm.set(0, row), pm[0].set(2, 9), pm[0][1] = 7, \
+                 print «{pm[0][1]} {pm[0][2]} {row[1]}»",
+                "7 9 4\n",
+            ),
+        ],
+    );
+    let nodes = "f := fn () -> dyad ( e := dyad 3, v := dyad 4, m := mut hashmap dyad -> dyad, \
+                 m.set(e, v), m[e] = e, m[e] )";
+    assert_prints(&[
+        (&format!("{nodes}, f()"), "3"),
+        (&format!("{nodes}, f.compile(), f()"), "3"),
+        // The member stands in the type's body, beside its slots.
+        ("(hashmap i32 -> i32).body.dyads.size", "4"),
+    ]);
+}
+
+/// ›A declared hashmap is the empty map: `m := hashmap K -> V`‹ [[R17]]: `m[k] = v` adds no key.
+#[test]
+fn an_index_write_adds_no_key() {
+    let entry = "the map holds no value at this key: `m.set(k, v)` adds one";
+    let map = "this map is the unknown `?`";
+    for (body, want) in [
+        ("m := hashmap string -> i32, m[«bergen»] = 300000", entry),
+        ("m := mut hashmap i32 -> i32, m.set(1, 2), m[3] = 4", entry),
+        ("m := hashmap type -> type, m[i32] = i64", entry),
+        ("pm := hashmap i32 -> hashmap i32 -> i32, r := hashmap i32 -> i32, pm[0] = r", entry),
+        ("pm := mut hashmap i32 -> hashmap i32 -> i32, pm[0][1] = 2", map),
+        ("pm := mut hashmap i32 -> hashmap i32 -> i32, pm[0].set(1, 2)", map),
+    ] {
+        assert_refused(&[
+            (body, want),
+            (&format!("f := fn () -> void ( {body} ), f.compile(), f()"), want),
+        ]);
+    }
+}
+
+/// ›Two muts, and the storage partition‹ [[R129]]: a map a name without `mut` holds takes no new
+/// key, nor does one kept in it; its entries are written.
+#[test]
+fn a_key_is_added_only_to_a_map_declared_mut() {
+    let pm = "pm := mut hashmap i32 -> hashmap i32 -> i32, r := hashmap i32 -> i32, pm.set(0, r)";
+    let held = |gates: &str| {
+        format!(
+            "{pm}, t := type ( h := {gates} hashmap i32 -> hashmap i32 -> i32, \
+             f := pub static fn () -> void ( h[0].set(1, 5) ) ), v := mut t (pm)"
+        )
+    };
+    assert_refused(&[
+        ("m := hashmap string -> i32, m.set(«oslo», 1)", "`m` is not `mut`"),
+        (&format!("{pm}, n := pm, n[0].set(1, 2)"), "`n` is not `mut`"),
+        (
+            "n := hashmap i32 -> hashmap i32 -> hashmap i32 -> i32, n[0][1].set(1, 2)",
+            "`n` is not `mut`",
+        ),
+        ("m := mut { h := pub hashmap i32 -> i32 }, m.h.set(1, 2)", "`h` is not `mut`"),
+        (
+            "m := mut { h := pub hashmap i32 -> hashmap i32 -> i32 }, (m.h)[0].set(1, 2)",
+            "`h` is not `mut`",
+        ),
+        (&held("pub"), "`h` is not `mut`"),
+    ]);
+    assert_prints(&[
+        (&format!("{pm}, pm[0].set(1, 2), n := pm, n[0][1] = 3, n[0][1]"), "3"),
+        (&format!("{}, v.f(), (v.h)[0][1]", held("pub mut")), "5"),
+    ]);
+}
+
 /// ›`:=` decides nothing about copy or reference; the type's reading rule does‹: a map named
 /// by `:=` or written by `=` is a copy of its own, its maps copied too.
 #[test]
 fn a_map_is_copied_by_declaration_and_assignment() {
-    let m = "m := hashmap i32 -> i32, m[1] = i32 5";
-    let pm = "pm := hashmap i32 -> hashmap i32 -> i32, r := hashmap i32 -> i32, r[2] = i32 5, \
-              pm[1] = r";
+    let m = "m := mut hashmap i32 -> i32, m.set(1, i32 5)";
+    let pm = "pm := mut hashmap i32 -> hashmap i32 -> i32, r := mut hashmap i32 -> i32, \
+              r.set(2, i32 5), pm.set(1, r)";
     assert_runs(&[
         (format!("{m}, n := mut m, n[1] = i32 6, m[1]"), "5\n"),
         (format!("{m}, n := mut m, n[1] = i32 6, n[1]"), "6\n"),
@@ -8958,37 +9055,37 @@ fn a_map_is_copied_by_declaration_and_assignment() {
 /// map another map gives is read and written by key as one a name holds is, in place.
 #[test]
 fn a_map_given_by_an_expression_is_read_and_written_by_key() {
-    let m =
-        "m := hashmap i32 -> hashmap i32 -> i32, r := mut hashmap i32 -> i32, r[1] = 7, m[2] = r";
+    let m = "m := mut hashmap i32 -> hashmap i32 -> i32, r := mut hashmap i32 -> i32, \
+             r.set(1, 7), m.set(2, r)";
     assert_runs(&[
         (format!("{m}, print «{{m[2][1]}}»"), "7\n"),
         (
-            format!("{m}, m[2][1] = 8, m[2][3] = 9, print «{{m[2][1]}} {{m[2][3]}} {{r[1]}}»"),
+            format!("{m}, m[2][1] = 8, m[2].set(3, 9), print «{{m[2][1]}} {{m[2][3]}} {{r[1]}}»"),
             "8 9 7\n",
         ),
         (
-            "m := hashmap i32 -> hashmap i32 -> i32, r := mut hashmap i32 -> i32, m[2] = r, \
-          m[2][1] = 7, m[2][1]"
+            "m := mut hashmap i32 -> hashmap i32 -> i32, r := mut hashmap i32 -> i32, \
+             m.set(2, r), m[2].set(1, 7), m[2][1]"
                 .into(),
             "7\n",
         ),
         (
-            "pm := hashmap type -> hashmap type -> type, row := mut hashmap type -> type, \
-             row[i64] = f32, pm[i32] = row, print «{pm[i32][i64] == f32} {pm[i32][i8] == ?}»"
+            "pm := mut hashmap type -> hashmap type -> type, row := mut hashmap type -> type, \
+             row.set(i64, f32), pm.set(i32, row), print «{pm[i32][i64] == f32} {pm[i32][i8] == ?}»"
                 .into(),
             "true true\n",
         ),
         (
-            "deep := hashmap i32 -> hashmap i32 -> hashmap i32 -> i32, \
-             b := mut hashmap i32 -> hashmap i32 -> i32, c := mut hashmap i32 -> i32, b[2] = c, \
-             deep[1] = b, deep[1][2][3] = 9, deep[1][2][3]"
+            "deep := mut hashmap i32 -> hashmap i32 -> hashmap i32 -> i32, \
+             b := mut hashmap i32 -> hashmap i32 -> i32, c := mut hashmap i32 -> i32, b.set(2, c), \
+             deep.set(1, b), deep[1][2].set(3, 9), deep[1][2][3]"
                 .into(),
             "9\n",
         ),
-        ("m := mut { h := pub mut hashmap u64 -> u64 }, (m.h)[0] = 5, (m.h)[0]".into(), "5\n"),
+        ("m := mut { h := pub mut hashmap u64 -> u64 }, m.h.set(0, 5), (m.h)[0]".into(), "5\n"),
         (
-            "f := fn (k := u64) -> u64 ( m := hashmap u64 -> hashmap u64 -> u64, \
-             r := mut hashmap u64 -> u64, m[k] = r, m[k][k] = 8, m[k][k] ), f(2)"
+            "f := fn (k := u64) -> u64 ( m := mut hashmap u64 -> hashmap u64 -> u64, \
+             r := mut hashmap u64 -> u64, m.set(k, r), m[k].set(k, 8), m[k][k] ), f(2)"
                 .into(),
             "8\n",
         ),
@@ -8997,6 +9094,7 @@ fn a_map_given_by_an_expression_is_read_and_written_by_key() {
     // K -> V`‹ [[R17]]).
     for src in [
         "m := hashmap i32 -> hashmap i32 -> i32, m[2][1] = 7",
+        "m := mut hashmap i32 -> hashmap i32 -> i32, m[2].set(1, 7)",
         "m := hashmap i32 -> hashmap i32 -> i32, m[2][1]",
     ] {
         let (code, _, stderr) = run_line(src);
@@ -9030,48 +9128,48 @@ fn a_map_a_dyad_place_holds_is_read_and_written_by_key() {
     let e = "e := mut hashmap u64 -> u64";
     assert_runs(&[
         (
-            "f := fn (a := dyad) -> u64 ( m := hashmap dyad -> hashmap u64 -> u64, \
-             e := hashmap u64 -> u64, n := mut m[a], if n == ? ( n = e ), n[0] = 5, n[0] ), f(i32)"
+            "f := fn (a := dyad) -> u64 ( m := mut hashmap dyad -> hashmap u64 -> u64, \
+             e := hashmap u64 -> u64, n := mut m[a], if n == ? ( n = e ), n.set(0, 5), n[0] ), f(i32)"
                 .into(),
             "5\n",
         ),
         (
-            "f := fn (a := dyad) -> u64 ( m := hashmap dyad -> hashmap u64 -> u64, \
-             e := hashmap u64 -> u64, n := mut m[a], if n == ? ( n = e ), n[0] = 5, m[a] = n, \
+            "f := fn (a := dyad) -> u64 ( m := mut hashmap dyad -> hashmap u64 -> u64, \
+             e := hashmap u64 -> u64, n := mut m[a], if n == ? ( n = e ), n.set(0, 5), m.set(a, n), \
              m[a][0] ), f(i32)"
                 .into(),
             "5\n",
         ),
         (
-            format!("{e}, n := mut dyad, n = e, n[0] = 5, n[1] = 6, print «{{n[0]}} {{n[1]}}»"),
+            format!("{e}, n := mut dyad, n = e, n.set(0, 5), n.set(1, 6), print «{{n[0]}} {{n[1]}}»"),
             "5 6\n",
         ),
         // The name holds a copy of its own, so the map it was written from keeps its value.
         (
-            format!("{e}, e[0] = 1, n := mut dyad, n = e, n[0] = 5, print «{{n[0]}} {{e[0]}}»"),
+            format!("{e}, e.set(0, 1), n := mut dyad, n = e, n[0] = 5, print «{{n[0]}} {{e[0]}}»"),
             "5 1\n",
         ),
-        (format!("{e}, f := fn () -> u64 ( n := mut dyad, n = e, n[0] = 5, n[0] ), f()"), "5\n"),
-        (format!("{e}, e[0] = 7, f := fn (a := dyad) -> u64 ( a[0] ), f(e)"), "7\n"),
+        (format!("{e}, f := fn () -> u64 ( n := mut dyad, n = e, n.set(0, 5), n[0] ), f()"), "5\n"),
+        (format!("{e}, e.set(0, 7), f := fn (a := dyad) -> u64 ( a[0] ), f(e)"), "7\n"),
         (
             format!(
                 "{e}, f := fn (a := dyad) -> u64 ( n := mut a, i := mut u64 0, \
-                 while i < 3 ( n[i] = i, i = i + 1 ), n[2] ), f(e)"
+                 while i < 3 ( n.set(i, i), i = i + 1 ), n[2] ), f(e)"
             ),
             "2\n",
         ),
         (
             format!(
-                "{e}, e[0] = 1, d := mut dyad, d = e, s := mut u64 0, \
+                "{e}, e.set(0, 1), d := mut dyad, d = e, s := mut u64 0, \
                  while d[0] < 3 ( d[0] = d[0] + 1, s = s + 1 ), s"
             ),
             "2\n",
         ),
-        (format!("{e}, m := mut {{ d := pub dyad (mut e) }}, (m.d)[0] = 5, (m.d)[0]"), "5\n"),
+        (format!("{e}, m := mut {{ d := pub dyad (mut e) }}, (m.d).set(0, 5), (m.d)[0]"), "5\n"),
         // The right side runs first, so a map it puts in the `dyad` is the one written.
         (
             format!(
-                "{e}, d := mut dyad, d = e, o := mut hashmap u64 -> u64, o[1] = 4, \
+                "{e}, d := mut dyad, d = e, o := mut hashmap u64 -> u64, o.set(0, 3), o.set(1, 4), \
                  g := fn () -> u64 ( d = o, 5 ), d[0] = g(), print «{{d[0]}} {{d[1]}}»"
             ),
             "5 4\n",
@@ -9085,7 +9183,7 @@ fn a_map_a_dyad_place_holds_is_read_and_written_by_key() {
         (format!("{e}, n := mut dyad, n = e, n[0]"), "the map holds no value at this key"),
         // The write lands in the map the name holds, never in the empty map a new one starts as.
         (
-            format!("{e}, d := mut dyad, d = e, d[0] = 5, x := hashmap u64 -> u64, x[0]"),
+            format!("{e}, d := mut dyad, d = e, d.set(0, 5), x := hashmap u64 -> u64, x[0]"),
             "the map holds no value at this key",
         ),
         ("d := mut dyad, d = i64 3, d[0]".into(), "expected one expression, found more"),
@@ -9108,27 +9206,27 @@ fn a_map_a_dyad_place_holds_is_read_and_written_by_key() {
 
 #[test]
 fn a_maps_places_hold_the_unknown() {
-    let memo = "pm := hashmap type -> hashmap type -> type, row := mut pm[i32]";
+    let memo = "pm := mut hashmap type -> hashmap type -> type, row := mut pm[i32]";
     for (src, want) in [
         (format!("{memo}, print «{{row == ?}} {{row != ?}} {{? == pm[i8]}}»"), "true false true"),
         ("r := mut hashmap type -> type, print «{r == ?} {r != ?}»".to_string(), "false true"),
         (
             format!(
-                "{memo}, e := hashmap type -> type, if row == ? ( row = e ), row[i64] = f32, \
-                 pm[i32] = row, back := mut pm[i32], print «{{back == ?}} {{back[i64] == f32}}»"
+                "{memo}, e := hashmap type -> type, if row == ? ( row = e ), row.set(i64, f32), \
+                 pm.set(i32, row), back := mut pm[i32], print «{{back == ?}} {{back[i64] == f32}}»"
             ),
             "false true",
         ),
-        (format!("{memo}, pm[u8] = row, kept := mut pm[u8], print «{{kept == ?}}»"), "true"),
+        (format!("{memo}, pm.set(u8, row), kept := mut pm[u8], print «{{kept == ?}}»"), "true"),
         (
-            "a := mut hashmap type -> type, a[i32] = f64, e := hashmap type -> type, a = e, \
+            "a := mut hashmap type -> type, a.set(i32, f64), e := hashmap type -> type, a = e, \
              print «{a[i32] == ?}»"
                 .to_string(),
             "true",
         ),
         (
             "n := mut i64 0, for 0..3 ( m := mut hashmap type -> type, if m[i8] == ? ( n = n + 1 ), \
-             m[i8] = i8 ), print «{n}»"
+             m.set(i8, i8) ), print «{n}»"
                 .to_string(),
             "3",
         ),
@@ -10066,8 +10164,8 @@ fn a_type_returning_function_hands_back_a_type_box() {
     let (echoes, stderr) = repl(
         "f := fn (t := type) -> type ( x := mut type t, x )\nprint «{f(i32) == i32}»\n\
           y := type f(f64)\nz := y 5\nprint «{z}»\n\
-          mints := hashmap type -> type\n\
-          get := fn (t := type) -> type ( m := mut type mints[t], if m != ? return m, m = t, mints[t] = m, m )\n\
+          mints := mut hashmap type -> type\n\
+          get := fn (t := type) -> type ( m := mut type mints[t], if m != ? return m, m = t, mints.set(t, m), m )\n\
           print «{get(i32) == get(i32)}»\nprint «{get(i32) == get(f64)}»\nu := mut type\nu = mints[u8]\nu == ?\n",
     );
     assert_eq!(echoes, ["true", "5.0", "true", "false", "true"], "stderr: {stderr}");
@@ -10177,9 +10275,9 @@ fn a_type_body_in_a_function_is_built_per_call_and_minted_by_its_contents() {
         "mk := fn (t := type) -> type ( type ( e := pub static type t ) )\n\
           a := type mk(i32)\nb := type mk(f64)\nc := type mk(i32)\n\
           print «{a.e == i32}»\nprint «{b.e == f64}»\nprint «{a == b}»\nprint «{a == c}»\n\
-          mints := hashmap type -> type\n\
+          mints := mut hashmap type -> type\n\
           get := fn (t := type) -> type ( m := mut type mints[t], if m != ? return m, \
-          m = type ( e := pub static type t ), mints[t] = m, m )\n\
+          m = type ( e := pub static type t ), mints.set(t, m), m )\n\
           print «{get(i32) == get(i32)}»\nprint «{get(i32) == get(f64)}»\nprint «{get(u8).e == u8}»\n\
           g := fn (n := i32) -> type ( type (parse_rank := static pub n) )\nt := type g(3)\nt.parse_rank\n",
     );
@@ -10362,7 +10460,7 @@ fn what_needs_a_type_known_only_at_run_is_parsed_when_its_line_runs() {
 fn a_type_any_node_gives_at_run_is_used_in_a_body_as_one_known_in_the_pass_is() {
     let pick = "pick := fn (n := i32) -> type ( if n == 1 (i64) else (i32) )";
     let k = "k := fn (a := i64) -> i64 ( a )";
-    let map = "m := hashmap type -> type, m[i32] = i64";
+    let map = "m := mut hashmap type -> type, m.set(i32, i64)";
     for (src, want) in [
         // A value read after the type, the type a call, a bracket, a map read, an `if`, a box
         // or a pointer's target gives.
@@ -12614,7 +12712,7 @@ fn a_member_is_called_on_no_value_still_unwritten() {
         ],
     );
     // A map with nothing written is the empty map.
-    assert_prints(&[("v := mut hashmap i32 -> i32, v[1] = 2, print «{v[1]}»", "2")]);
+    assert_prints(&[("v := mut hashmap i32 -> i32, v.set(1, 2), print «{v[1]}»", "2")]);
 }
 
 #[test]
@@ -19062,24 +19160,24 @@ fn a_place_a_word_after_it_reads_where_it_lives_runs_with_its_line() {
             "true\ntrue\n",
         ),
         (
-            "m := mut hashmap u64 -> u64, tt := mut type, tt = u64, (m)[tt 4] = 5, print «{m[4]}»"
+            "m := mut hashmap u64 -> u64, tt := mut type, tt = u64, m.set(4, 1), (m)[tt 4] = 5, print «{m[4]}»"
                 .to_string(),
             "5\n",
         ),
         (
-            "m := mut { h := pub mut hashmap u64 -> u64 }, (m.h)[2 ^ 2] = 5, (m.h)[0] = 2 ^ 2, \
+            "m := mut { h := pub mut hashmap u64 -> u64 }, m.h.set(4, 1), m.h.set(0, 1), (m.h)[2 ^ 2] = 5, (m.h)[0] = 2 ^ 2, \
              print «{(m.h)[4]} {(m.h)[0]}»"
                 .to_string(),
             "5 4\n",
         ),
         (
-            "m := mut hashmap u64 -> u64, k := fn () -> u64 ( (m)[2 ^ 2] = 5, (m)[4] ), \
+            "m := mut hashmap u64 -> u64, k := fn () -> u64 ( m.set(4, 1), (m)[2 ^ 2] = 5, (m)[4] ), \
              print «{k()}»"
                 .to_string(),
             "5\n",
         ),
         (
-            "f := fn (a := dyad) -> u64 ( m := hashmap dyad -> u64, (m)[a] = 5, (m)[a] ), \
+            "f := fn (a := dyad) -> u64 ( m := mut hashmap dyad -> u64, m.set(a, 1), (m)[a] = 5, (m)[a] ), \
              g := fn () -> u64 ( f(i32) ), print «{f(i32)}», g.compile(), print «{g()}»"
                 .to_string(),
             "5\n5\n",
@@ -20958,12 +21056,12 @@ fn a_records_map_node_and_union_fields_start_as_a_name_of_the_type_does() {
                 un := type union ( a := mut i32, b := mut f64 ), \
                 hu := type ( n := pub mut i32 2, p := pub mut un )";
     assert_runs(&[
-        (format!("{defs}, v := mut pt, (v.m)[3] = 4, print «{{(v.m)[3]}}»"), "4\n"),
+        (format!("{defs}, v := mut pt, v.m.set(3, 4), print «{{(v.m)[3]}}»"), "4\n"),
         (format!("{defs}, v := mut hn, v.p.a = 5, print «{{v.p.a}}»"), "5\n"),
         // Each time the line runs.
         (
             format!(
-                "{defs}, for 0..2 ( v := mut ty, if (v.m)[i8] == ? ( print «empty» ), (v.m)[i8] = i8 )"
+                "{defs}, for 0..2 ( v := mut ty, if (v.m)[i8] == ? ( print «empty» ), v.m.set(i8, i8) )"
             ),
             "empty\nempty\n",
         ),
@@ -21839,8 +21937,12 @@ fn type_takes_its_whole_right_side() {
         ("a := i32 5, t := type a:type, t 3".into(), "3"),
         ("f := fn () -> i32 ( a := i32 5, t := type a:type, t 3 ), f.compile(), f()".into(), "3"),
         ("n := i32 1, x := type if n == 1 (i32) else (i64), x".into(), "i32"),
-        ("m := hashmap type -> type, m[i32] = i64, x := type m[i32], x".into(), "i64"),
-        ("m := hashmap type -> type, m[i32] = i64, x := mut type m[i32], x = f64, x".into(), "f64"),
+        ("m := mut hashmap type -> type, m.set(i32, i64), x := type m[i32], x".into(), "i64"),
+        (
+            "m := mut hashmap type -> type, m.set(i32, i64), x := mut type m[i32], x = f64, x"
+                .into(),
+            "f64",
+        ),
         ("k := fn (t := type) -> type ( t ), x := type k(type i64), x".into(), "i64"),
         ("f := fn (t := type) -> i32 ( x := type t, y := x 5, y ), f(i32)".into(), "5"),
         // Inside a condition the value is the one lexeme before the body's bracket.
@@ -21861,7 +21963,7 @@ fn type_takes_its_whole_right_side() {
 /// [[R383]]).
 #[test]
 fn a_mut_name_that_holds_a_type_is_written() {
-    let map = "m := mut hashmap type -> type, m[i32] = i64";
+    let map = "m := mut hashmap type -> type, m.set(i32, i64)";
     let mk = "mk := fn () -> type ( i64 )";
     let branch = "f := fn (c := bool) -> type ( x := mut type i32, if c ( x = f64 ), x )";
     for (src, want) in [
@@ -22107,7 +22209,7 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
         ("f := fn () -> i32 ( a := i32 5, t := a:type, t 3 ), f.compile(), f()".into(), "t"),
         (format!("{pick}, f := fn (n := i32) -> i32 ( u := pick(n), u ), 0"), "u"),
         ("f := fn (t := type) -> i32 ( x := t, x ), 0".into(), "x"),
-        ("m := hashmap type -> type, m[i32] = i64, x := m[i32], x".into(), "x"),
+        ("m := mut hashmap type -> type, m.set(i32, i64), x := m[i32], x".into(), "x"),
         ("c := true, x := if c (i32) else (i64), x".into(), "x"),
         ("p := try alloc 1 of mut type ?, p@ = i32, t := p@, t".into(), "t"),
         ("x := i32, x".into(), "x"),
@@ -22144,7 +22246,10 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
         (format!("{back}, t := mut r 1, t = 5, t:type"), "i32"),
         ("x := mut (if true (i32) else (i64)), x = 3, x".into(), "3"),
         ("c := true, x := mut (if c (i32) else (i64)), x = 3, x:type".into(), "i32"),
-        ("m := hashmap type -> type, m[i32] = i64, x := mut m[i32], x = 5, x:type".into(), "i64"),
+        (
+            "m := mut hashmap type -> type, m.set(i32, i64), x := mut m[i32], x = 5, x:type".into(),
+            "i64",
+        ),
         ("p := try alloc 1 of mut type ?, p@ = i32, t := mut p@, t = 7, t:type".into(), "i32"),
         // A type known only when its line runs: the place is laid out then.
         (format!("{run_pick}, print «{{f(1)}} {{f(0)}}»"), "i64 i32"),
@@ -22180,7 +22285,7 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
         ("g := fn (t := type) -> type ( t ), g(i32)", "i32"),
         ("x := (type i32), x", "i32"),
         ("f := fn (x := i32) -> i32 ( x + 1 ), g := f, g(2)", "3"),
-        ("m := hashmap i32 -> i32, m[1] = 2, m[1]", "2"),
+        ("m := mut hashmap i32 -> i32, m.set(1, 2), m[1]", "2"),
         // A `dyad` holding a type is copied.
         ("f := fn (a := dyad) -> type ( x := a, x:type ), f(i32)", "type"),
     ] {
@@ -22239,7 +22344,7 @@ fn a_type_a_line_computes_declares_a_place_of_it() {
 /// still works; what needs it is parsed when its line runs‹ [[R377]]).
 #[test]
 fn a_node_that_gives_a_type_runs_where_the_pass_builds_it() {
-    let m = "m := mut hashmap type -> type, m[i32] = i64";
+    let m = "m := mut hashmap type -> type, m.set(i32, i64)";
     let p = "p := try alloc 1 of mut type ?, p@ = i32";
     let pk = "pk := fn () -> bool ( print «pk», true )";
     for (src, want) in [
@@ -25613,7 +25718,7 @@ fn a_dot_reads_a_field_of_a_record_no_name_holds() {
 fn a_hashmap_reads_a_curly_bracket_each_name_s_spelling_a_text_key() {
     for (src, printed) in [
         ("h := mut hashmap string -> i32 { a := pub 1, b := pub 2 }, h[«a»]", "1"),
-        ("h := mut hashmap string -> i32 { a := pub 1, b := pub 2 }, h[«new york»] = 3, h[«new york»] + h[«b»]", "5"),
+        ("h := mut hashmap string -> i32 { a := pub 1, b := pub 2 }, h.set(«new york», 3), h[«new york»] + h[«b»]", "5"),
         ("h := hashmap string -> i32 { a := pub 1, b := pub (a + 1) }, h[«b»]", "2"),
         ("h := hashmap string -> i32 { }, h == ?", "false"),
         ("h := hashmap string -> type { t := pub type i32, u := pub type f64 }, h[«u»] == f64", "true"),
@@ -25621,7 +25726,7 @@ fn a_hashmap_reads_a_curly_bracket_each_name_s_spelling_a_text_key() {
         ("h := hashmap string -> hashmap string -> i32 { a := pub hashmap string -> i32 { x := pub 7 } }, r := h[«a»], r[«x»]", "7"),
         ("f := fn (k := i32) -> i32 ( h := hashmap string -> i32 { a := pub k, b := pub (k * 2) }, h[«b»] ), f(4)", "8"),
         ("h := mut hashmap string -> i32 { a := pub 1 }, n := mut h, n[«a»] = 9, h[«a»]", "1"),
-        ("h := mut hashmap string -> i32, h[«x»] = 4, k := «x», h[k]", "4"),
+        ("h := mut hashmap string -> i32, h.set(«x», 4), k := «x», h[k]", "4"),
     ] {
         assert_eq!(run_line(src), (Some(0), format!("{printed}\n"), String::new()), "{src}");
     }
@@ -25767,7 +25872,7 @@ fn two_names_of_one_mint_read_the_same_and_differ_by_address() {
         (
             format!(
                 "{defs}, a := meters(1.0), b := seconds(2.0), m := mut hashmap type -> i32, \
-                 m[meters] = 1, m[seconds] = 2, print «{{m[a:type]}} {{m[b:type]}} {{a.v}} {{b.v}}»"
+                 m.set(meters, 1), m.set(seconds, 2), print «{{m[a:type]}} {{m[b:type]}} {{a.v}} {{b.v}}»"
             ),
             "1 2 1.0 2.0\n",
         ),
@@ -25862,7 +25967,7 @@ fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
     let defs = "meters := type ( v := pub f64 ), seconds := type ( v := pub f64 )";
     let keys = "h := mut hashmap type -> i32";
     let minted = |body: &str| format!("m := type ( {body} ), m");
-    let twice = "x := type f(), y := type f(), h[x] = 1, h[y] = 2, print «{h[x]} {h[y]}»";
+    let twice = "x := type f(), y := type f(), h.set(x, 1), h.set(y, 2), print «{h[x]} {h[y]}»";
     let mut cases = vec![
         (format!("f := fn () -> bool ( {defs}, &meters == &seconds ), f()"), "false\n"),
         (format!("f := fn () -> bool ( {defs}, &meters == &meters ), f()"), "true\n"),
@@ -25881,7 +25986,7 @@ fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
             format!(
                 "f := fn () -> type ( {defs}, meters ), \
                  g := fn () -> type ( meters := type ( v := pub f64 ), meters ), \
-                 {keys}, h[f()] = 1, h[g()] = 2, print «{{h[f()]}} {{h[g()]}}»"
+                 {keys}, h.set(f(), 1), h.set(g(), 2), print «{{h[f()]}} {{h[g()]}}»"
             ),
             "1 2\n",
         ),
@@ -25895,7 +26000,7 @@ fn a_name_in_a_body_holds_one_dyad_per_mint_found_again_at_the_next_run() {
         // One name, a mint per argument: one dyad for each.
         (
             format!(
-                "mk := fn (t := type) -> type ( {} ), {keys}, h[mk(i32)] = 1, h[mk(f64)] = 2, \
+                "mk := fn (t := type) -> type ( {} ), {keys}, h.set(mk(i32), 1), h.set(mk(f64), 2), \
                  print «{{h[mk(i32)]}} {{h[mk(f64)]}}»",
                 minted("e := pub static type t")
             ),
@@ -26092,7 +26197,7 @@ fn an_operation_s_mint_and_a_map_s_type_are_one_per_key_on_both_tiers() {
     // A map of maps is read back whole through its one type.
     cases.push((
         "outer := mut hashmap string -> hashmap u64 -> i32, inner := mut hashmap u64 -> i32, \
-         inner[1] = 7, outer[«a»] = inner, back := outer[«a»], print «{back[1]}»"
+         inner.set(1, 7), outer.set(«a», inner), back := outer[«a»], print «{back[1]}»"
             .into(),
         "7\n",
     ));
@@ -26659,7 +26764,7 @@ fn a_type_s_build_records_what_its_construction_reads() {
             "41 42\n",
         ),
         (
-            "tab := hashmap i32 -> i32, tab[1] = 10, \
+            "tab := mut hashmap i32 -> i32, tab.set(1, 10), \
              mk := fn () -> type ( type ( v := static pub i32 tab[1] ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), print «{a.v} {b.v}»"
                 .to_string(),
@@ -26667,7 +26772,7 @@ fn a_type_s_build_records_what_its_construction_reads() {
         ),
         (
             "get := fn (t := hashmap i32 -> i32 ?) -> i32 ( t[1] ), \
-             tab := hashmap i32 -> i32, tab[1] = 10, \
+             tab := mut hashmap i32 -> i32, tab.set(1, 10), \
              mk := fn () -> type ( type ( v := static pub i32 get(tab) ) ), \
              a := type mk(), tab[1] = 20, b := type mk(), print «{a.v} {b.v}»"
                 .to_string(),
@@ -28052,7 +28157,7 @@ fn what_holds_a_question_mark_in_place_of_code_is_defined() {
                 .into(),
             "true\n",
         ),
-        ("m := mut hashmap i32 -> type, m[1] = ?, m[1]".into(), "type ?\n"),
+        ("m := mut hashmap i32 -> type, m.set(1, ?), m[1]".into(), "type ?\n"),
         (format!("{lines}, first (?, 8)"), "type ?\n"),
         (format!("{lines}, last (8, ?)"), "type ?\n"),
         (
@@ -29129,7 +29234,7 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
     let map_line = |k: usize| {
         hand_on(
             &format!("tape[1].dyads[{k}].map = hashmap i32 -> i64"),
-            "f := fn () -> i64 ( wl ( m := mut hashmap i32 -> i64, m[3] = 40, m[3] ) ), \
+            "f := fn () -> i64 ( wl ( m := mut hashmap i32 -> i64, m.set(3, 40), m[3] = 50, m[3] ) ), \
              print «{f()}»",
         )
     };
@@ -29162,8 +29267,8 @@ fn a_parse_writes_a_line_of_the_bracket_it_takes() {
         (field_line(receiver, "b.n = i32 5, ", "").as_str(), target),
         (field_line(receiver, "", "").as_str(), target),
         (field_line(receiver, "", "f.compile(), ").as_str(), target),
-        (map_line(1).as_str(), target),
         (map_line(2).as_str(), target),
+        (map_line(3).as_str(), target),
         (made_once(counter, "").as_str(), made),
         (made_once(counter, "f.compile(), ").as_str(), made),
         (made_once("a := static mut i32, a = 1, a", "").as_str(), made),

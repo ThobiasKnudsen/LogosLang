@@ -544,6 +544,39 @@ impl<'a> Parser<'a> {
         Ok((input, written.unwrap_or(input), bindings))
     }
 
+    /// What [`Self::parse_record_taking`] gives, for parameters no text writes: each of `params`
+    /// its spelling and its type, the unnamed value of the body `owner` before them.
+    ///
+    /// # Safety
+    /// `owner` must be a type's body scope and each type a type node, from the store.
+    pub(super) unsafe fn record_over(
+        &mut self,
+        owner: DyadPtr,
+        params: &[(&str, DyadPtr)],
+    ) -> Result<(DyadPtr, DyadPtr, Vec<DyadPtr>), ParseError> {
+        use crate::identities::{array, hole, scope, string};
+        let (types, null) = (self.types, std::ptr::null_mut());
+        let names = scope::mint(self.rt.store, types.scope, null, 0, 0);
+        let mut fields = Vec::with_capacity(params.len() + 1);
+        let mut bindings = Vec::with_capacity(params.len() + 1);
+        for &(name, ty) in std::iter::once(&("", types.dyad_)).chain(params) {
+            let field = hole::build(self.rt.store, types.unknown, ty, null);
+            let spelling = string::build_text(self.rt.store, types.string_, name.as_bytes());
+            let rec = Binding::new(field, names, spelling);
+            fields.push(field);
+            bindings.push(Binding::alloc(self.rt.store, types.binding_, rec));
+        }
+        Binding::set_receiver(bindings[0], owner);
+        let call = types.call_parse;
+        let listed = array::build(self.rt.store, types.array_, &fields[1..]);
+        let written = self.rt.store.alloc_leaf(types.type_);
+        let written = self.record_node(written, names, listed, &bindings[1..], null, call)?;
+        let listed = array::build(self.rt.store, types.array_, &fields);
+        let input = self.rt.store.alloc_leaf(types.type_);
+        let input = self.record_node(input, names, listed, &bindings, null, call)?;
+        Ok((input, written, bindings))
+    }
+
     /// `input`, a type node with no record yet, made the record node over a field list: its
     /// fields laid out onto their bindings, an `offset` they carry read by none, since a list of
     /// parameters or a `{ … }` is no type body (›Inside a type body, a field's byte is its

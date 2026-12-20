@@ -3246,7 +3246,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record.
-    unsafe fn fill_body(&mut self, logos: DyadPtr) -> Result<bool, ParseError> {
+    pub(super) unsafe fn fill_body(&mut self, logos: DyadPtr) -> Result<bool, ParseError> {
         use crate::identities::{array, declare, meta, scope};
         let types = self.types;
         let body = meta::body_of(logos);
@@ -3322,24 +3322,38 @@ impl<'a> Parser<'a> {
         body: DyadPtr,
         kind: SlotKind,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{declare, gate, string};
-        let types = self.types;
         let name = kind.spelling();
         let Some(value) = self.recorded_slot(logos, name) else { return Ok(None) };
+        self.static_line(body, name, value).map(Some)
+    }
+
+    /// The line `name := static pub value` of the type body `body`, for a member the seed makes:
+    /// its name entered in that scope, where a read of the member finds it.
+    ///
+    /// # Safety
+    /// `body` must be a type's body scope and `value` a node, from the store.
+    pub(super) unsafe fn static_line(
+        &mut self,
+        body: DyadPtr,
+        name: &str,
+        value: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        use crate::identities::{declare, gate, string};
+        let types = self.types;
         let spelling = string::build_text(self.rt.store, types.string_, name.as_bytes());
         let rec = Binding::new(value, body, spelling);
         let binding = Binding::alloc(self.rt.store, types.binding_, rec);
-        self.trie.insert(&rec.key(name), body, binding).expect("a slot's spelling is a literal");
+        self.trie.insert(&rec.key(name), body, binding).expect("a member's spelling is a literal");
         let gates = gate::of_words(self.rt.store, types, &[types.pub_, types.static_])
             .map_err(ParseError::Run)?;
         gate::add_to_name(self.rt.store, types, binding, gates).map_err(ParseError::Run)?;
         let rhs = gate::give(self.rt.store, types, gates, value, true)?;
-        Ok(Some(declare::build(self.rt.store, types, binding, rhs, value)))
+        Ok(declare::build(self.rt.store, types, binding, rhs, value))
     }
 
     /// The identity and binding of the member `name` declared in `scopes`, innermost last,
     /// resolved there alone; one still building its value is refused, as any read of it is.
-    fn member_in(
+    pub(super) fn member_in(
         &self,
         scopes: &[DyadPtr],
         name: &str,

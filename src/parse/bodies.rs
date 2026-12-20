@@ -1249,6 +1249,75 @@ impl<'a> Parser<'a> {
         Ok(node)
     }
 
+    /// The parameters of the function `f` laid out from the start of its call frame, each binding
+    /// a place of it; the bytes they take.
+    ///
+    /// # Safety
+    /// `f` must be a function node from the store, `input` the record of its parameters and
+    /// `params` their bindings in order.
+    unsafe fn lay_out_parameters(&self, f: DyadPtr, input: DyadPtr, params: &[DyadPtr]) -> usize {
+        use crate::identities::{array, by_copy, hole, meta};
+        let mut size = 0;
+        for (&param, &binding) in array::items(meta::record_fields_of(input)).iter().zip(params) {
+            // Sized by the rule the argument block lays them out by (`by_copy::slots`). The
+            // name's bytes are of the parameter's type as declared, its gate node with it.
+            let width = by_copy::place_width(self.types, hole::type_in(param));
+            Binding::lay_out(binding, hole::gated_type_in(param), f, size);
+            size += width;
+        }
+        size
+    }
+
+    /// The [`FN_FRAME`] slot of a function whose call frame takes `size` bytes.
+    fn frame_leaf(&mut self, size: usize) -> DyadPtr {
+        if size == 0 {
+            return std::ptr::null_mut();
+        }
+        let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
+        self.rt.store.alloc_blob(u64_ty, &(size as u64).to_ne_bytes())
+    }
+
+    /// The type `logos` gets the member `name`, a `pub static` function that writes the value it is
+    /// called on, takes `params` and gives nothing, and whose body is the node `body` builds over
+    /// the bindings of that value and of the parameters. Its line stands last in the type's body
+    /// (›A type keeps its fields in its `body` …‹ [[R392]]). A type that has the member keeps it.
+    ///
+    /// # Safety
+    /// `logos` must be a type identity node carrying a record and each of `params` a spelling and a
+    /// type node, from the store; `body` gives a node from it.
+    pub(crate) unsafe fn declare_writer(
+        &mut self,
+        logos: DyadPtr,
+        name: &str,
+        params: &[(&str, DyadPtr)],
+        body: impl FnOnce(&mut Store, &Core, &[DyadPtr]) -> Result<DyadPtr, ParseError>,
+    ) -> Result<(), ParseError> {
+        use crate::identities::{meta, scope};
+        self.fill_body(logos)?;
+        let owner = meta::body_of(logos);
+        if self.member_in(&[owner], name)?.is_some() {
+            return Ok(());
+        }
+        let types = self.types;
+        let (input, written, bindings) = self.record_over(owner, params)?;
+        let mut words = [std::ptr::null_mut(); FN_SLOTS];
+        words[FN_INPUT] = input;
+        words[FN_OUTPUT] = types.void_;
+        let f = self.rt.store.alloc_words(types.fn_type, &words);
+        self.type_by_signature(f, written, types.void_)?;
+        let frame = self.lay_out_parameters(f, input, &bindings);
+        self.note_takes_value(f, RECEIVER_READS | RECEIVER_WRITES);
+        let body = body(self.rt.store, types, &bindings)?;
+        let slots = dyad::value(f) as *mut DyadPtr;
+        *slots.add(FN_BODY) = body;
+        *slots.add(FN_FRAME) = self.frame_leaf(frame);
+        *slots.add(FN_EFFECT) = self.effect_leaf(EFFECT_RUNS);
+        let line = self.static_line(owner, name, f)?;
+        let lines = [scope::exprs_of(owner).unwrap_or_default(), &[line]].concat();
+        scope::set_dyads(self.rt.store, types.array_, owner, &lines);
+        Ok(())
+    }
+
     /// The [`FN_EFFECT`] slot of a function whose bits are `effect`.
     fn effect_leaf(&mut self, effect: u64) -> DyadPtr {
         if effect == 0 {
@@ -1362,19 +1431,8 @@ impl<'a> Parser<'a> {
             unknown: std::ptr::null_mut(),
         });
         // SAFETY: `input` is the record just built, `params` its bindings.
-        unsafe {
-            let fields = crate::identities::meta::record_fields_of(input);
-            for (&param, &binding) in crate::identities::array::items(fields).iter().zip(params) {
-                // Sized by the rule the argument block lays them out by (`by_copy::slots`). The
-                // name's bytes are of the parameter's type as declared, its gate node with it.
-                let logos = crate::identities::hole::type_in(param);
-                let width = crate::identities::by_copy::place_width(self.types, logos);
-                let gated = crate::identities::hole::gated_type_in(param);
-                let frame = self.cx.frames.last_mut().expect("pushed above");
-                Binding::lay_out(binding, gated, node, frame.size);
-                frame.size += width;
-            }
-        }
+        let size = unsafe { self.lay_out_parameters(node, input, params) };
+        self.cx.frames.last_mut().expect("pushed above").size = size;
 
         // The body is deferred (it runs at calls), so parse-time rebinding is
         // off inside.
@@ -1493,12 +1551,7 @@ impl<'a> Parser<'a> {
             }
         }
 
-        let frame = if frame_size == 0 {
-            std::ptr::null_mut()
-        } else {
-            let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
-            self.rt.store.alloc_blob(u64_ty, &(frame_size as u64).to_ne_bytes())
-        };
+        let frame = self.frame_leaf(frame_size);
         let outer = if outer.is_empty() {
             std::ptr::null_mut()
         } else {
