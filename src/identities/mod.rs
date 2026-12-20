@@ -787,6 +787,26 @@ impl Core {
         binding::through(self, gate::value_under(p))
     }
 
+    /// What one read of `p` asks, with its storage at the walk's end, under any mark a path
+    /// reached; [`Core::place`] stops one step in.
+    ///
+    /// # Safety
+    /// As [`Core::through`].
+    #[inline]
+    pub(crate) unsafe fn denoted(&self, p: DyadPtr) -> binding::Denoted {
+        binding::denoted(self, gate::value_under(p))
+    }
+
+    /// The storage of the node [`Core::through`] gives, one step in: `None` where that node is a
+    /// mark a path reached over a place, which [`Core::denoted`] follows to its end.
+    ///
+    /// # Safety
+    /// As [`Core::through`].
+    #[inline]
+    pub(crate) unsafe fn place(&self, p: DyadPtr) -> Option<binding::Storage> {
+        binding::place(self, gate::value_under(p)).1
+    }
+
     /// Whether `p` holds nothing yet, under every binding, mark and path that leads to it: a node
     /// a path reached over `a := pub type` is that field's hole (›Reading a path runs nothing‹
     /// [[R273]]). Only the question is asked through the marks; `through` keeps the marks a path
@@ -811,19 +831,7 @@ impl Core {
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub(crate) unsafe fn frame_of(&self, p: DyadPtr) -> Option<(binding::Frame, usize)> {
-        if p.is_null() {
-            return None;
-        }
-        if dyad::ty(p) == self.field_ {
-            let (record, field) = instance::field_parts(p);
-            let (frame, base) = self.frame_of(self.through(record))?;
-            return Some((frame, base + instance::field_byte(field)));
-        }
-        if dyad::ty(p) != self.binding_ {
-            return None;
-        }
-        let b = Binding::read(p);
-        b.storage(self).map(|frame| (frame, b.offset))
+        binding::storage_of(self, p).map(|at| (at.frame, at.offset))
     }
 
     /// Whether `p` is storage: bytes reached through a binding, never a value word.
@@ -831,7 +839,7 @@ impl Core {
     /// # Safety
     /// As `frame_of`.
     pub(crate) unsafe fn is_storage(&self, p: DyadPtr) -> bool {
-        self.frame_of(self.through(p)).is_some()
+        self.place(p).is_some()
     }
 
     /// The type a storage node's bytes are read by; `None` for what is not storage.
@@ -839,13 +847,7 @@ impl Core {
     /// # Safety
     /// As `frame_of`.
     pub(crate) unsafe fn storage_type(&self, p: DyadPtr) -> Option<DyadPtr> {
-        let p = self.through(p);
-        self.frame_of(p)?;
-        Some(if dyad::ty(p) == self.field_ {
-            hole::type_in(Binding::read(instance::field_parts(p).1).dyad)
-        } else {
-            Binding::read(p).dyad
-        })
+        self.place(p).map(|at| at.ty)
     }
 
     /// The field's binding when `p` is a `field` place over a binding's own record, the
@@ -882,14 +884,12 @@ impl Core {
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub unsafe fn type_of(&self, p: DyadPtr) -> DyadPtr {
-        let p = self.through(p);
-        if p.is_null() {
-            return p;
+        let at = self.denoted(p);
+        match at.storage {
+            _ if at.node.is_null() => at.node,
+            Some(storage) => storage.ty,
+            None => self.logos_of(at.node),
         }
-        if let Some(t) = self.storage_type(p) {
-            return t;
-        }
-        self.logos_of(p)
     }
 
     /// The type a node presents: a hole's or a field node's held type, a relation node over an
@@ -1368,12 +1368,8 @@ pub(crate) unsafe fn is_type_value(types: &Core, node: DyadPtr) -> bool {
 /// # Safety
 /// `node` must be null or a valid dyad from the store.
 pub(crate) unsafe fn type_identity_of(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    let node = types.through(node);
-    if read::read_kind(types, node) == read::Read::Identity {
-        Some(node)
-    } else {
-        None
-    }
+    let at = types.denoted(node);
+    (read::denoted_kind(types, at) == read::Read::Identity).then_some(at.node)
 }
 
 /// The type of nodes a Logos `parse` builds that `node` gives back, a hole's excepted: a hole

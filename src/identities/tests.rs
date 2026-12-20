@@ -6146,6 +6146,56 @@ fn signed_vs_unsigned_comparison_matches_between_tiers() {
     diff_typed_call("fn (x := u8) -> i32 ( if (x < 1) (100) else (200) )", "f(255)", 200);
 }
 
+/// What a place's binding says is asked at every read: two names over one offset read and write
+/// the same bytes, and a name laid out anew, in a frame no call of its function holds, is the
+/// checked error on both tiers (›A scope lays out its declarations; a use reaches the offset
+/// through its binding‹ [[R294]]).
+#[test]
+fn a_place_is_where_its_binding_says_at_each_read() {
+    use crate::run::RunError;
+    let (mut store, mut trie, core) = new_core();
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let (a, bytes) = place(&mut store, &core, core.i32_, &5i32.to_ne_bytes());
+    let b = test_binding(&mut store, core.binding_, std::ptr::null_mut());
+    // SAFETY: both bindings were just built into the store.
+    unsafe {
+        let over = Binding::read(a);
+        Binding::lay_out(b, core.i32_, over.frame, over.offset);
+        scopes.declare(&mut trie, "a", a).unwrap();
+        scopes.declare(&mut trie, "b", b).unwrap();
+    }
+    let mut p = Parser::new("fn () -> i32 ( a = a + b, b )", &mut store, &mut trie, &core, scopes);
+    let func = p.parse_expression().unwrap();
+    let elsewhere = {
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let mut p = Parser::new("fn (n := i32) -> i32 ( n )", &mut store, &mut trie, &core, scopes);
+        p.parse_expression().unwrap()
+    };
+    let call = store.alloc_leaf(func);
+    let mut rt = Runtime::new(&core, &mut store);
+    // SAFETY: every node was built in `store`, which outlives the runs; `bytes` is four arena
+    // bytes.
+    unsafe {
+        assert_eq!(rt.run(call), Ok(10));
+        assert_eq!(*(bytes as *const i32), 10);
+        // The frame of a function that is not the innermost call's, between two runs of one node.
+        let over = Binding::read(a);
+        Binding::lay_out(a, core.i32_, elsewhere, 0);
+        assert_eq!(rt.run(call), Err(RunError::NoActivation));
+        assert_eq!(
+            compile_fn(rt.store, &core.lower, &core, func).err(),
+            Some(crate::compile::CompileError::NoActivation)
+        );
+        Binding::lay_out(a, core.i32_, over.frame, over.offset);
+        assert_eq!(rt.run(call), Ok(20));
+        compile_fn(rt.store, &core.lower, &core, func).unwrap();
+        assert_eq!(rt.run(call), Ok(40));
+        assert_eq!(*(bytes as *const i32), 40);
+    }
+}
+
 /// Diff a nullary fn between tiers, its body reading an enclosing variable `a` of
 /// type `nt` initialised to the low bytes of `init`. Floats cannot ride the
 /// argument path, so a float operand must be a stored variable.

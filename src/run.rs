@@ -6,10 +6,12 @@
 //! jumps to the callable leaf in its op slot. Scalars ride an `i64` bit-container.
 //! DESIGN ›The callable ground is `@exec`‹.
 
+use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
 use crate::dyad::{Dyad, DyadPtr};
 use crate::identities::by_copy;
-use crate::identities::read::{read_kind, Dispatch, Read};
+use crate::identities::numtype::NumType;
+use crate::identities::read::{denoted_kind, Dispatch, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
 
 /// What a `seed-native` callable's entry points at: takes the application
@@ -1179,15 +1181,34 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// `node` must be a valid place node.
     pub(crate) unsafe fn place_addr(&self, node: DyadPtr) -> Option<*mut u8> {
-        let node = self.through(node);
-        match self.types.frame_of(node) {
-            Some((crate::binding::Frame::Root, off)) => Some(self.store.arena_at(off)),
-            Some((crate::binding::Frame::Call(f), off)) => {
-                let top = self.activations.last().expect("the program frame is never popped");
-                (top.record == frame_record(f)).then(|| top.base.add(off))
-            }
+        self.address_of(self.types.denoted(node))
+    }
+
+    /// [`Runtime::place_addr`] of a place already read through its binding.
+    ///
+    /// # Safety
+    /// As [`Runtime::place_addr`]; `at` must be what [`Core::denoted`] gives now.
+    #[inline]
+    pub(crate) unsafe fn address_of(&self, at: Denoted) -> Option<*mut u8> {
+        match at.storage {
+            Some(place) => self.bytes_of(place),
             // A literal's own bytes.
-            None => Some(dyad::value(node)),
+            None => Some(dyad::value(at.end)),
+        }
+    }
+
+    /// Where the bytes of `place` lie now; the one place the interpreter decodes a frame.
+    ///
+    /// # Safety
+    /// As [`Runtime::place_addr`]; `place` must be what a walk gives now.
+    #[inline]
+    pub(crate) unsafe fn bytes_of(&self, place: Storage) -> Option<*mut u8> {
+        match place.frame {
+            Frame::Root => Some(self.store.arena_at(place.offset)),
+            Frame::Call(f) => {
+                let top = self.activations.last().expect("the program frame is never popped");
+                (top.record == frame_record(f)).then(|| top.base.add(place.offset))
+            }
         }
     }
 
@@ -1258,7 +1279,7 @@ impl<'a> Runtime<'a> {
         if crate::identities::meta::is_function(f) {
             return Ok((f, 0));
         }
-        match self.read_container(f)? as usize as DyadPtr {
+        match self.read_container(self.types.denoted(f))? as usize as DyadPtr {
             held if held.is_null() => Err(RunError::NullPointer),
             held => Ok((held, usize::from(crate::parse::takes_value(held)))),
         }
@@ -1351,10 +1372,10 @@ impl<'a> Runtime<'a> {
         if crate::stack::exhausted(self.ctx.stack_limit) {
             return Err(RunError::TooDeep);
         }
-        let node = self.through(node);
-        let value = self.dispatch(node)?;
-        if self.planned(node) {
-            self.line_values.push((node, value));
+        let at = self.types.denoted(node);
+        let value = self.dispatch(at)?;
+        if self.plan_holds(at.node) {
+            self.line_values.push((at.node, value));
         }
         Ok(value)
     }
@@ -1381,7 +1402,7 @@ impl<'a> Runtime<'a> {
             return Err(RunError::TooDeep);
         }
         let given = run(self, node)?;
-        if let Some(value) = given.filter(|_| self.planned(node)) {
+        if let Some(value) = given.filter(|_| self.plan_holds(node)) {
             self.line_values.push((node, value));
         }
         Ok(given)
@@ -1392,10 +1413,14 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn planned(&self, node: DyadPtr) -> bool {
-        let node = self.through(node);
+        self.plan_holds(self.through(node))
+    }
+
+    /// [`Runtime::planned`] of a node already read through its binding.
+    fn plan_holds(&self, node: DyadPtr) -> bool {
         // SAFETY: a plan is a scope's `held` array in the store, or the pass's line's list,
         // live until its pop.
-        self.plans.last().is_some_and(|&plan| (*plan).contains(&node))
+        self.plans.last().is_some_and(|&plan| unsafe { (*plan).contains(&node) })
     }
 
     /// The value a line being run holds for `node`, which ran in it before: read again there
@@ -1408,12 +1433,13 @@ impl<'a> Runtime<'a> {
         self.line_values.iter().rev().find(|&&(made, _)| made == node).map(|&(_, value)| value)
     }
 
-    /// [`Runtime::run`]'s one thing, for `node` read through.
+    /// [`Runtime::run`]'s one thing, for a node read through its binding.
     ///
     /// # Safety
-    /// As [`Runtime::run`].
-    unsafe fn dispatch(&mut self, node: DyadPtr) -> Result<i64, RunError> {
-        match read_kind(self.types, node) {
+    /// As [`Runtime::run`]; `at` must be what [`Core::denoted`] gives now.
+    unsafe fn dispatch(&mut self, at: Denoted) -> Result<i64, RunError> {
+        let node = at.node;
+        match denoted_kind(self.types, at) {
             Read::Executable(Dispatch::Call(f)) => self.apply(f, node),
             Read::Executable(Dispatch::Leaf(leaf)) => {
                 // SAFETY: a seed-native callable's entry is a `RunFn` shim
@@ -1433,15 +1459,10 @@ impl<'a> Runtime<'a> {
             // A view's value is the viewed node's address.
             Read::Address => Ok(dyad::head(node) as i64),
             // A rational value travels as the address of its sixteen bytes.
-            Read::Rational => Ok(self.place_addr(node).ok_or(RunError::NoActivation)? as i64),
-            Read::Container(_) | Read::Behind(_) => self.read_container(node),
-            Read::Scalar(_) | Read::Pointer(_) => {
-                let slot = self.place_addr(node).ok_or(RunError::NoActivation)?;
-                if slot.is_null() {
-                    return Err(RunError::Uninitialized);
-                }
-                Ok(crate::identities::numtype::read_scalar(self.types.type_of(node), slot))
-            }
+            Read::Rational => Ok(self.address_of(at).ok_or(RunError::NoActivation)? as i64),
+            Read::Container(_) | Read::Behind(_) => self.read_container(at),
+            Read::Scalar(nt) => self.read_scalar(at, nt),
+            Read::Pointer(_) => self.read_scalar(at, NumType::U64),
             Read::Aggregate | Read::Opaque | Read::Undefined => Err(RunError::NoWholeRead),
         }
     }
@@ -1450,12 +1471,21 @@ impl<'a> Runtime<'a> {
     /// declared scalar width is stored, in a frame or at top level alike.
     ///
     /// # Safety
-    /// `node` must be a valid dyad from the store; a frame-tagged one must carry
+    /// `at` must be what [`Core::denoted`] gives now; a place in a frame must carry
     /// an offset its function's frame size covers.
-    unsafe fn read_container(&mut self, node: DyadPtr) -> Result<i64, RunError> {
-        let node = self.through(node);
-        let slot = self.place_addr(node).ok_or(RunError::NoActivation)?;
+    unsafe fn read_container(&self, at: Denoted) -> Result<i64, RunError> {
+        let slot = self.address_of(at).ok_or(RunError::NoActivation)?;
         Ok(std::ptr::read_unaligned(slot as *const i64))
+    }
+
+    /// # Safety
+    /// As [`Runtime::read_container`]; the place or literal must hold an `nt`.
+    unsafe fn read_scalar(&self, at: Denoted, nt: NumType) -> Result<i64, RunError> {
+        let slot = self.address_of(at).ok_or(RunError::NoActivation)?;
+        if slot.is_null() {
+            return Err(RunError::Uninitialized);
+        }
+        Ok(crate::identities::numtype::read_scalar_nt(nt, slot))
     }
 
     /// Evaluate a call's arguments in the caller's frame into its argument block `values`: a
