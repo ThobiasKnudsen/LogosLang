@@ -2088,7 +2088,7 @@ fn run_alloc(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         }
         let init = *slots.add(ALLOC_INIT);
         let carry = super::read::carry_of(rt.types(), pointee).ok_or(RunError::NotDerefable)?;
-        let width = carry.width();
+        let width = super::by_copy::place_width(rt.types(), pointee);
         let Ok(count) = usize::try_from(count as u64) else {
             return Err(RunError::OutOfMemory);
         };

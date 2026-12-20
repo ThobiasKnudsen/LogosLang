@@ -46,6 +46,15 @@ pub unsafe fn head(p: DyadPtr) -> *mut u8 {
     *(value(p) as *const *mut u8)
 }
 
+/// Whether the type nodes `a` and `b` are one type: the name a type is built for may hold a dyad
+/// of its own over the record of the type, so the record is what is compared.
+///
+/// # Safety
+/// `a` and `b` must be valid dyads from the store.
+pub(crate) unsafe fn shares_record(a: DyadPtr, b: DyadPtr) -> bool {
+    !head(a).is_null() && head(a) == head(b)
+}
+
 /// # Safety
 /// As [`head`].
 pub unsafe fn set_head(p: DyadPtr, v: *mut u8) {

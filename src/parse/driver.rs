@@ -1664,7 +1664,7 @@ impl<'a> Parser<'a> {
         };
         self.tape_hosts.pop();
         let written = self.rt.swap_written_lines(outer_written);
-        self.rt.restore_fresh_this(outer_fresh);
+        let inner_fresh = self.rt.restore_fresh_this(outer_fresh);
         self.rt.leave_constructor(outer);
         // The tape lives for the call alone: once it returns, the handle names none, so the
         // store keeps no address of the parser's stack.
@@ -1684,6 +1684,11 @@ impl<'a> Parser<'a> {
         if constructed.is_ok() && unsafe { self.wrote_untaken(tape, own, &written) } {
             self.cx.pos = own_start.unwrap_or(self.cx.pos);
             return Err(ParseError::LineOfUntakenBracket);
+        }
+        if let (Ok(_), Some(fresh)) = (&constructed, inner_fresh) {
+            // SAFETY: the parse that stamped `fresh` has just returned.
+            unsafe { self.settle_type(fresh) }
+                .map_err(|e| self.fail_at(own_start.unwrap_or(self.cx.pos), e))?;
         }
         constructed
     }

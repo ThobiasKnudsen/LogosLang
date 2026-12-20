@@ -1,7 +1,8 @@
 # The ground, written in ordinary Logos: `type` is a value of itself, and the word that builds every type,
-# `pt := type ( … )`. Its parse walks the body's lines once, giving each field that is not `static` its
-# byte as C lays out a struct, keeps the body, whose lines are the type's fields, in `body`, and keeps the
-# type in `type_mint`, so two bodies with equal contents give one type.
+# `pt := type ( … )`. Its parse walks the body's lines twice: for the slots its `static` lines fill, which
+# say how a value of the type travels, then for the fields, giving each its byte as C lays out a struct. It
+# keeps the body, whose lines are the type's fields, in `body`, and keeps the type in `type_mint`, so two
+# bodies with equal contents give one type.
 
 import file «./type_mint.logos»,
 import file «./arithmetic.logos»,
@@ -40,7 +41,21 @@ type = pub type (
                     if f.rhs is static (
                         if f.rhs is mut ( shared = false ),
                         filled[f.lhs.:name] = type
-                    ) else (
+                    )
+                ),
+                # A value of a type that fills `free` or `parse`, and no `run`, travels as a pointer,
+                # so a place of one takes the node's address, whatever its fields are. It is written
+                # before they are laid out, since one of them may be of the type itself
+                # (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]],
+                # ›`free` and `move` end a name; no drop flag‹ [[R60]]).
+                by_address := filled[«run»] == ? and (filled[«free»] != ? or filled[«parse»] != ?),
+                if by_address (
+                    tape[0].size_bytes = 8,
+                    tape[0].align_bytes = 8
+                ),
+                for k in 0..tape[1].dyads.size (
+                    f := dyad tape[1].dyads[k],
+                    if not (f.rhs is static) (
                         a := f.rhs:type.align_bytes,
                         start := mut u64 0,
                         if f.rhs is offset (
@@ -59,16 +74,9 @@ type = pub type (
                     )
                 ),
                 tape[0].body = tape[1],
-                # A value of a type that fills `free` or `parse`, and no `run`, travels as a pointer,
-                # so a place of one takes the node's address; a type that fills only `parse` and
-                # whose fields take no bytes has none to hold, where one that fills `free` still
-                # keeps its value behind a pointer (›`.size_bytes` is a `u64`, and `.align_bytes`
-                # is a field beside it‹ [[R282]], ›`free` and `move` end a name; no drop flag‹
-                # [[R60]]).
-                if filled[«run»] == ? and (filled[«free»] != ? or (end > 0 and filled[«parse»] != ?)) (
-                    tape[0].size_bytes = 8,
-                    tape[0].align_bytes = 8
-                ) else (
+                # A type whose fields take no bytes has no value to hold, but one that fills `free` keeps
+                # its value behind a pointer all the same.
+                if not by_address or (end == 0 and filled[«free»] == ?) (
                     tape[0].size_bytes = (end + widest - 1) / widest * widest,
                     tape[0].align_bytes = widest
                 ),

@@ -985,7 +985,7 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::LayoutTooFar => format!(
-            "a field ends past byte {}, the store's whole room, which no value outgrows",
+            "a value of this type ends past byte {}, the store's whole room, which no value outgrows",
             crate::store::ARENA_CAP
         ),
         ParseError::UnionMemberUnkept(name) => format!(
@@ -1037,10 +1037,31 @@ pub fn parse_message(e: &ParseError) -> String {
             "this type is refused: its parse writes into `{name}` another node than the one the \
              seed keeps there"
         ),
-        ParseError::TypeFieldDiffers(d) => format!(
-            "this type is refused: its parse writes {} into `{}`, where the seed's layout of its \
-             fields gives {}",
-            d.written, d.name, d.laid
+        ParseError::TypeNotBuilt => {
+            "the `parse` that makes this type has not ended, so the type has no size yet: nothing \
+             reads its `size_bytes` or `align_bytes` before that `parse` writes them, and no value \
+             of it is made before it ends"
+                .into()
+        }
+        ParseError::FieldLineChanged(name) => format!(
+            "this type is refused: the right side its parse writes into the line `{name}` after \
+             `tape[0].type = type` changes whether that line declares a field"
+        ),
+        ParseError::TypeFieldsUnwritten(left) => format!(
+            "this type is refused: its parse stamps `tape[0].type = type` over a bracket and ends \
+             before it writes {}; a parse that wants the bytes `type` gives hands its bracket on \
+             instead, `tape[0] = tape[1]`, and is used as `type mk ( … )`",
+            left.join(", ")
+        ),
+        ParseError::TypeAlignedAtZero => {
+            "this type is refused: its parse writes 0 into `align_bytes`, and no byte is a multiple \
+             of 0"
+                .into()
+        }
+        ParseError::TypeTooSmall(d) => format!(
+            "this type is refused: its parse writes {} into `size_bytes`, where a place of it needs \
+             at least {}",
+            d.written, d.needs
         ),
         ParseError::SlotInBlock(kind) => format!(
             "the slot `{}` is declared in a bracket read as a block, where the seed builds no slot \
