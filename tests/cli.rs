@@ -22007,6 +22007,184 @@ fn a_mut_name_that_holds_a_type_is_written() {
     assert!(stderr.contains(message), "stderr: {stderr}");
 }
 
+/// ›A name of a type with an instances' `parse` wakes it, as the instance does, and so does any
+/// expression of the type‹ [[R230]]: a member or a field that holds a type reads the value after
+/// it as a name that holds one does, where the pass runs the line and where the line waits
+/// (›A type known only when the program runs still works; what needs it is parsed when its line
+/// runs‹ [[R377]]).
+#[test]
+fn a_place_that_holds_a_type_reads_the_value_after_it() {
+    let places = [
+        ("a := mut type i32", "a"),
+        ("t := type ( a := pub static mut type i32 )", "t.a"),
+        ("t := type ( a := pub static mut type ? ), t.a = i32", "t.a"),
+        ("t := type ( a := pub static mut type i32 ), s := pub static t", "s.a"),
+        ("r := type ( a := pub mut type ), v := mut r(i32)", "v.a"),
+    ];
+    let bodies = [
+        ("x := @ 5, print «{x} {x:type == i32}»", "5 true\n"),
+        ("x := @ 5, @ = f64, y := @ 5, print «{x} {y}»", "5 5.0\n"),
+        ("x := mut @ 5, x = 6, print «{x}»", "6\n"),
+        ("x := mut @ ?, x = 5, print «{x}»", "5\n"),
+        ("x := (@) 5, y := @ (5), print «{x} {y}»", "5 5\n"),
+        ("x := @ 5 + @ 6 * 2, print «{x}»", "17\n"),
+        ("g := fn (n := i32) -> i32 ( n * 2 ), x := g(@ 5), print «{x}»", "10\n"),
+        ("print «{@ 5} {@}»", "5 i32\n"),
+        ("for i in 0..2 ( print «{@ i}», @ = f64 )", "0\n1.0\n"),
+    ];
+    let mut runs: Vec<(String, &str)> = Vec::new();
+    for (place, at) in places {
+        for (body, want) in bodies {
+            let body = body.replace('@', at);
+            runs.push((format!("{place}, {body}"), want));
+            runs.push((format!("{place}, f := fn () -> void ( {body} ), f()"), want));
+        }
+    }
+    assert_runs(&runs);
+    // What stands before it in its line, and may write the place, runs first.
+    let before = "h := fn () -> i32 ( @ = f64, 1 ), x := h() + @ 5, print «{x}»";
+    // Compiled code cannot parse, so a function with such a line stays interpreted.
+    let compiled = "f := fn () -> i32 ( x := @ 5, x ), f.compile()";
+    for (place, at) in places {
+        assert_eq!(line(&format!("{place}, {}", before.replace('@', at))), "6.0", "{place}");
+        let (code, stdout, stderr) = run_line(&format!("{place}, {}", compiled.replace('@', at)));
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{place}: {stderr}");
+        let message = "compile() failed: a line of this function is parsed only when it runs";
+        assert!(stderr.contains(message), "{place}: {stderr}");
+    }
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: a place that holds
+/// a type, given as an argument, is read after the arguments before it have run, for a name, a
+/// member and a field, in the pass's own line and in a body, as a place that holds a number is.
+#[test]
+fn an_argument_is_read_after_what_stands_before_it_has_run() {
+    let types = [
+        ("a := mut type i32", "a"),
+        ("t := type ( a := pub static mut type i32 )", "t.a"),
+        ("r := type ( a := pub mut type ), v := mut r(i32)", "v.a"),
+    ];
+    let numbers = [
+        ("a := mut i32 1", "a"),
+        ("t := type ( a := pub static mut i32 1 )", "t.a"),
+        ("r := type ( a := pub mut i32 ), v := mut r(1)", "v.a"),
+    ];
+    let mut runs: Vec<(String, &str)> = Vec::new();
+    for (places, of, new, want) in
+        [(types, "type", "f64", "h\nf64\n"), (numbers, "i32", "2", "h\n2\n")]
+    {
+        for (place, at) in places {
+            let defs = format!(
+                "{place}, h := fn () -> i32 ( {at} = {new}, print «h», 1 ), \
+                 k := fn (n := i32, b := {of}) -> {of} ( b ), q := type ( n := pub i32, b := pub {of} )"
+            );
+            for given in [format!("h(), {at}"), format!("h() + 1, ({at})")] {
+                runs.push((format!("{defs}, print «{{k({given})}}»"), want));
+                runs.push((format!("{defs}, w := q({given}), print «{{w.b}}»"), want));
+                runs.push((
+                    format!("{defs}, f := fn () -> {of} ( k({given}) ), print «{{f()}}»"),
+                    want,
+                ));
+            }
+        }
+    }
+    assert_runs(&runs);
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: in a bracket that
+/// reads the type a place holds, the part of the line before the bracket runs first, however the
+/// place is reached, and the type read is the one the place holds then. A place nothing can write
+/// after its line is read the same.
+#[test]
+fn what_stands_before_a_bracket_that_reads_a_held_type_runs_first() {
+    let places = [
+        ("a := mut type i32", "a"),
+        ("t := type ( a := pub static mut type i32 )", "t.a"),
+        ("t := type ( a := pub static mut type i32 )", "(t).a"),
+        ("t := type ( a := pub static mut type i32 ), s := type ( m := pub static t )", "s.m.a"),
+        ("n := mut { a := pub mut type i32 }", "n.a"),
+        ("r := type ( a := pub mut type ), v := mut r(i32)", "v.a"),
+        ("r := type ( a := pub mut type ), v := mut r(i32)", "(v).a"),
+        (
+            "r := type ( a := pub mut type ), w := type ( q := pub mut r ), v := mut w(r(i32))",
+            "v.q.a",
+        ),
+        ("t := type ( a := pub static type i32 )", "t.a"),
+        ("r := type ( a := pub type ), v := r(i32)", "v.a"),
+    ];
+    let defs = "g := fn () -> i32 ( print «g», 1 ), k := fn (b := type) -> i32 ( 1 ), \
+                h := fn (f := fn () -> i32) -> i32 ( f() )";
+    // With whether a function's body reads the line too.
+    let brackets = [
+        ("(@ 4)", "g\n5\n", true),
+        ("(1 + @ 4)", "g\n6\n", true),
+        ("k(@!)", "g\n2\n", true),
+        ("(z := mut @ ?, z = 4, z)", "g\n5\n", false),
+        ("k(union ( m := @ ))", "g\n2\n", false),
+        ("k(fn () -> @)", "g\n2\n", false),
+        ("h(fn () -> @ ( 2 ))", "g\n3\n", false),
+        ("k(fn (x := @, y := @) -> i32)", "g\n2\n", false),
+        ("(q := fn (x := @) -> (@) ( x + 1 ), q(4))", "g\n6\n", false),
+    ];
+    let mut runs: Vec<(String, &str)> = Vec::new();
+    for (place, at) in places {
+        for (bracket, want, in_body) in brackets {
+            let line = format!("print «{{g() + {}}}»", bracket.replace('@', at));
+            runs.push((format!("{place}, {defs}, {line}"), want));
+            if in_body {
+                runs.push((format!("{place}, {defs}, f := fn () -> void ( {line} ), f()"), want));
+            }
+        }
+    }
+    for (place, at) in &places[..8] {
+        let change = format!("c := fn () -> i32 ( {at} = f64, print «c», 1 )");
+        let defs = format!("{place}, {defs}, {change}");
+        let line = format!("print «{{c() + (z := mut {at} ?, z = 4, z)}}»");
+        runs.push((format!("{defs}, {line}"), "c\n5.0\n"));
+        let head = format!("(q := fn (x := {at}) -> i32 ( print «{{x:type}}», 2 ), q(4))");
+        runs.push((format!("{defs}, print «{{c() + {head}}}»"), "c\nf64\n3\n"));
+
+        let refused = format!("{defs}, print «{{c() + h(fn () -> {at} ( 2 ))}}»");
+        let (code, stdout, stderr) = run_line(&refused);
+        assert_eq!((code, stdout.as_str()), (Some(1), "c\n"), "{refused}: stderr: {stderr}");
+        assert!(stderr.contains("these types do not match"), "{refused}: stderr: {stderr}");
+    }
+    assert_runs(&runs);
+}
+
+/// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
+/// refused‹ [[R103]]: a `type` place that holds `?` stays that place where it is read, over a name
+/// and over a member, so it takes a type as any other place does.
+#[test]
+fn a_type_place_that_holds_the_unknown_takes_a_type() {
+    let r = "r := type ( t := pub mut type )";
+    let mut runs: Vec<(String, &str)> = Vec::new();
+    for (place, at) in [
+        ("a := mut type i32, a = ?".to_string(), "a"),
+        ("s := type ( t := pub static mut type i32 ), s.t = ?".into(), "s.t"),
+        ("n := mut { t := pub mut type i32 }, n.t = ?".into(), "n.t"),
+        (format!("{r}, w := mut r (?)"), "w.t"),
+        (format!("{r}, w := mut r (i32), w.t = ?"), "w.t"),
+    ] {
+        for (line, want) in [
+            ("print «{@}»", "type ?\n"),
+            ("@ = u8, print «{@}»", "u8\n"),
+            ("(@) = u8, print «{@}»", "u8\n"),
+            ("p := &(@), p@ = u8, print «{@}»", "u8\n"),
+            ("@ = @, @ = i64, x := @ 5, print «{x} {x:type}»", "5 i64\n"),
+        ] {
+            // `p@` is the pointer's own read.
+            let line = line.replace("p@", "#").replace('@', at).replace('#', "p@");
+            runs.push((format!("{place}, {line}"), want));
+        }
+        let refused = format!("{place}, x := i32 {at}");
+        let (code, stdout, stderr) = run_line(&refused);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{refused}: stderr: {stderr}");
+        assert!(stderr.contains("these types do not match"), "{refused}: stderr: {stderr}");
+    }
+    assert_runs(&runs);
+}
+
 /// ›`?` is one value, the unknown; `key := T` declares without a value‹ [[R103]]: a right side
 /// that gives a type, with nothing after it, declares the place `T ?` makes of that type, however
 /// the type is written, a type a parse hands back with `tape[0] = T` among them, for a name, a
@@ -30932,6 +31110,33 @@ fn each_read_of_a_name_reaches_the_bytes_its_place_holds_then() {
         "x := mut i32 5, y := mut x, n := y.:start.rhs, x = 6, print «{n} {y}»".to_string(),
         "6 5\n",
     )]);
+}
+
+/// ›Reading a path runs nothing‹ [[R273]]: the node a path reaches stays under the mark its line
+/// gives it, `[pub i32 | 5]`, and a read of it goes on to the value, on both tiers.
+#[test]
+fn a_value_is_read_under_the_mark_a_path_reached() {
+    let out = logos().arg("import file «tests/fixtures/reads_field_mark.logos»").output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "5\n5\n", "stderr: {stderr}");
+    assert!(out.status.success(), "stderr: {stderr}");
+}
+
+/// ›A scope lays out its declarations; a use reaches the offset through its binding‹ [[R294]]: a
+/// path may reach another function's local, which lies in no call's frame here, so both tiers
+/// refuse it.
+#[test]
+fn another_functions_local_reached_by_a_path_is_refused() {
+    let defs = "g := fn (y := i32) -> i32 ( z := mut y, z ), \
+                f := fn () -> i32 ( x := mut i32 1, x = g.body.dyads[0].rhs, x )";
+    for (call, want) in [
+        ("f()", "run error: a function's local was read outside any call"),
+        ("f.compile()", "compile() failed: a function's local is compiled outside any call"),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{defs}, {call}"));
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+        assert!(stderr.contains(want), "stderr: {stderr}");
+    }
 }
 
 /// A parse that gives its node another type reads the new one at the next read, and what runs is
