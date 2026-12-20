@@ -30,8 +30,10 @@ const ALLOC_INIT: usize = 1;
 /// `move` is `[place]`, `free` `[place, pointee, op]`.
 const TEARDOWN_PLACE: usize = 0;
 const TEARDOWN_POINTEE: usize = 1;
-/// `defer` is `[inner, op]`.
+/// `defer` is `[inner, op, held]`, `held` as [`super::scope::held_list`] makes it: what `inner`
+/// frees at its end, whenever the scope's end runs it.
 const DEFER_INNER: usize = 0;
+const DEFER_HELD: usize = 2;
 
 pub(super) struct DropModel {
     pub alloc_: DyadPtr,
@@ -205,8 +207,13 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     let free_leaf = callable::mint_native(cx.store, cs.callable, run_free, cs.seed_native);
 
     // Its run native is a no-op: a scope's end runs the inner, never the defer node.
-    let defer_ =
-        keyword(cx, "defer", meta::prec::READER, &["inner", "op"], &["inner"], |p, _id, tape| {
+    let defer_ = keyword(
+        cx,
+        "defer",
+        meta::prec::READER,
+        &["inner", "op", "held"],
+        &["inner"],
+        |p, _, tape| {
             if !p.finds_right_side(tape) {
                 return Ok(crate::parse::Constructed::Decline);
             }
@@ -215,7 +222,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             let node = build_defer(p.store(), types, inner);
             tape.place(node);
             Ok(crate::parse::Constructed::Placed)
-        });
+        },
+    );
     let defer_leaf = callable::mint_native(cx.store, cs.callable, run_defer_noop, cs.seed_native);
 
     let record = meta::operand_record(
@@ -1272,7 +1280,27 @@ fn lower_move(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
 }
 
 pub(crate) fn build_defer(store: &mut Store, types: &Core, inner: DyadPtr) -> DyadPtr {
-    store.alloc_words(types.defer_, &[inner, types.ops.defer_])
+    store.alloc_words(types.defer_, &[inner, types.ops.defer_, std::ptr::null_mut()])
+}
+
+/// The end of what `node` defers frees `made`, the nodes whose values it makes and nothing takes.
+///
+/// # Safety
+/// `node` must be a `defer` node from `build_defer`; `made` reduced dyads.
+pub(crate) unsafe fn hold_deferred(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+    made: &[DyadPtr],
+) {
+    let held = super::scope::held_list(store, types.array_, made);
+    *(dyad::value(node) as *mut DyadPtr).add(DEFER_HELD) = held;
+}
+
+/// # Safety
+/// As [`deferred_inner_of`]; the store must outlive the returned slice.
+unsafe fn deferred_held_of<'a>(node: DyadPtr) -> &'a [DyadPtr] {
+    super::scope::items_or_none(*(dyad::value(node) as *const DyadPtr).add(DEFER_HELD))
 }
 
 /// # Safety
@@ -1345,7 +1373,9 @@ impl ExitItem {
         if dyad::ty(self.what) == rt.types().defer_ {
             // A `defer` line runs here, and ends what it made here.
             let mark = rt.line_mark();
+            rt.push_plan(deferred_held_of(self.what));
             let ran = rt.run(deferred_inner_of(self.what));
+            rt.pop_plan();
             end_line(rt, mark, ran).map(|_| ())
         } else {
             end_held(rt, self.what)
@@ -1358,7 +1388,10 @@ impl ExitItem {
     /// As [`Self::run`].
     pub(crate) unsafe fn lower(&self, lw: &mut Lowerer) -> Result<(), CompileError> {
         if dyad::ty(self.what) == lw.types().defer_ {
-            lw.lower_line(deferred_inner_of(self.what)).map(|_| ())
+            lw.with_plan(deferred_held_of(self.what), |lw| {
+                // SAFETY: a `defer`'s inner is a valid dyad from the store.
+                unsafe { lw.lower_line(deferred_inner_of(self.what)) }.map(|_| ())
+            })
         } else {
             lower_end_held(lw, self.what)
         }
@@ -1620,6 +1653,36 @@ pub(crate) unsafe fn held_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> 
     path
 }
 
+/// A `parse` wrote a side of `written`, which may run from here what any line of the closed
+/// `scope` makes: where `written` is a line of it, that line's end frees that too, but for what
+/// the line gives the scope.
+///
+/// # Safety
+/// `scope` must be a closed scope or `square_brackets` node from the store, its lines reduced
+/// dyads.
+pub(crate) unsafe fn hold_written(
+    store: &mut Store,
+    types: &Core,
+    scope: DyadPtr,
+    written: DyadPtr,
+) {
+    let lists = super::scope::held_lines(scope);
+    let lines = super::scope::exprs_of(scope).unwrap_or(&[]);
+    let Some(line) = lines.iter().position(|&l| l == written).filter(|_| !lists.is_empty()) else {
+        return;
+    };
+    let given = (super::flow::giving_lines(types, scope).into_iter())
+        .find(|&(i, _)| i == line)
+        .map_or_else(Vec::new, |(_, giving)| held_through(types, giving));
+    let mut seen = std::collections::HashSet::new();
+    let reached = lists.each().map(|(_, made)| (line, made));
+    let held: Vec<(usize, DyadPtr)> = reached
+        .filter(|(_, made)| !given.contains(made) && seen.insert(*made))
+        .chain(lists.each().filter(|&(i, _)| i != line))
+        .collect();
+    super::scope::set_held(store, types.array_, scope, &held);
+}
+
 /// The closed block `block`, of its own lines, keeps the node its value moves out at, read
 /// through what each block among its lines keeps (›Reading a program takes time in step with
 /// its size; no walk runs once per path‹ [[R170]]).
@@ -1745,7 +1808,7 @@ unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<DyadPtr>> {
         .filter(|operand| !operand.is_null())
         .collect();
     if lines != 0 {
-        operands.extend(super::flow::giving_lines(types, node));
+        operands.extend(super::flow::giving_lines(types, node).into_iter().map(|(_, line)| line));
     }
     Some(operands)
 }

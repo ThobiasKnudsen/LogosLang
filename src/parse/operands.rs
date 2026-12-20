@@ -1636,9 +1636,9 @@ impl<'a> Parser<'a> {
         let value = self.run_early(depth, self.cx.pos, node, plan)?;
         let open = &mut self.cx.open[depth];
         open.stand(line, value);
-        open.held.retain(|m| !plan.contains(m));
+        open.held.retain(|&(made_in, _)| made_in != line);
         if teardown_of(self.types, value) != Teardown::Nothing {
-            open.held.push(value);
+            open.held.push((line, value));
         }
         Ok(())
     }

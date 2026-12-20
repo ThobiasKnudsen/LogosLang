@@ -1382,8 +1382,10 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let ops = dyad::value(node) as *const DyadPtr;
         let value = rt.run(*ops.add(2))? as DyadPtr;
         let (owner, binding) = (*ops.add(3), *ops.add(4));
+        let mut written = None;
         let (slot, k) = if binding.is_null() {
             let line = receiver(rt, *ops, owner)?;
+            written = rt.bracket_of_line(line).map(|bracket| (bracket, line));
             rt.note_line_written(line);
             slot_at(rt, line, ops, owner, binding)?
         } else {
@@ -1396,6 +1398,9 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             value
         };
         slot.write_unaligned(kept);
+        if let Some((bracket, line)) = written {
+            super::drop_model::hold_written(rt.store(), types, bracket, line);
+        }
         Ok(0)
     }
 }

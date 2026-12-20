@@ -921,7 +921,6 @@ impl<'a> Parser<'a> {
                 // SAFETY: the file's top level held the place, a dyad from the store.
                 unsafe { program.exit.push(types, ExitItem { from, ..item }) };
             }
-            program.held.extend(top.held);
         }
         g.0.outer.last_mut().expect("pushed by enter").open = std::mem::take(&mut g.0.cx.open);
         drop(g);
