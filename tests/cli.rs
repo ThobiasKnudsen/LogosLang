@@ -1607,7 +1607,7 @@ fn logos_with_a_bracket_is_the_plain_group_and_type_reads_no_file() {
     assert_eq!(line(&format!("f := logos (file «{prints}»), print «{{f.path}}»")), prints);
     let (code, _, stderr) = run_line(&format!("type file «{prints}»"));
     assert_eq!(code, Some(1), "stderr: {stderr}");
-    assert!(stderr.contains(&format!("1:44: error: {NOT_TYPE}")), "{stderr}");
+    assert!(stderr.contains(&format!("1:1: error: {NOT_TYPE}")), "{stderr}");
 }
 
 /// A node the parse knows by its address, the file `file «…»` places among them, comes to a parse
@@ -16504,7 +16504,7 @@ fn a_parse_gives_void_bang_so_its_raise_or_try_stops_the_parse_with_that_error()
         (
             format!("{check}, k := type ( parse := static pub fn (tape := parsing_tape) -> void! ( v := try check(5), {placed} ) ), k"),
             "",
-            "1:235: error: this identity's constructor failed while parsing: error.p: 5 is too big",
+            "1:234: error: this identity's constructor failed while parsing: error.p: 5 is too big",
         ),
         (
             format!("{bag}, k := type ( parse := static pub fn (tape := parsing_tape) -> void! ( b := bag(1), error.p «x {{b.n}}» ) ), k"),
@@ -17562,7 +17562,8 @@ fn a_text_key_a_parse_hands_to_at_is_read_where_the_call_runs() {
     for key in ["5", "k", "i32"] {
         // The refusal stands where the call does, not in the parse that placed it.
         let src = format!("{worded}, k := i32 5, v[{key}]");
-        let want = format!("1:{}: error: these types do not match", src.chars().count() + 1);
+        let call = src.chars().count() - key.len() - 2;
+        let want = format!("1:{}: error: these types do not match", call);
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "v[{key}]: stderr: {stderr}");
         assert!(stderr.contains(&want), "v[{key}]: stderr: {stderr}");
@@ -23103,7 +23104,7 @@ fn a_type_alone_after_colon_equals_declares_a_place_of_it() {
     for (src, at, message) in [
         ("x := i32, x", "1:11", "`x` is read before it is written"),
         ("x := (i32), x", "1:13", "`x` is read before it is written"),
-        ("x := type 5", "1:12", NOT_TYPE),
+        ("x := type 5", "1:6", NOT_TYPE),
     ] {
         let (code, stdout, stderr) = run_line(src);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
@@ -23153,7 +23154,175 @@ fn type_takes_its_whole_right_side() {
     }
     let (code, stdout, stderr) = run_line("x := type i32 5, x");
     assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
-    assert!(stderr.contains(&format!("1:16: error: {NOT_TYPE}")), "stderr: {stderr}");
+    assert!(stderr.contains(&format!("1:6: error: {NOT_TYPE}")), "stderr: {stderr}");
+}
+
+/// Asserts that each one-line program is refused with its message where its last `word` stands.
+fn assert_refused_at(cases: &[(String, &str, &str)]) {
+    for (src, word, message) in cases {
+        let column =
+            src[..src.rfind(word).expect("the program holds the word")].chars().count() + 1;
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        let want = format!("<command line>:1:{column}: error: {message}");
+        assert!(stderr.contains(&want), "{src}: want {want}: stderr: {stderr}");
+    }
+}
+
+/// What a parse written in Logos that raises `error.odd «no»` is refused with, the error, `v`, a
+/// word that raises it, and `check`, a function that does.
+const ODD: &str = "this identity's constructor failed while parsing: error.odd: no";
+fn odd() -> String {
+    let v = word("v", "error.odd «no»");
+    let check = "check := fn (n := i32) -> i32! ( if n > 0 ( error.odd «no» ), n )";
+    format!("error.odd := «odd», {v}, {check}")
+}
+
+/// ›Target: a constructor returns `void!`, so a user's syntax error is a recoverable value‹
+/// [[R142]]: the diagnostic the driver records of a `parse` written in Logos stands at the word
+/// whose parse failed, whichever way the error left its body, on both tiers.
+#[test]
+fn an_error_of_a_logos_parse_stands_at_its_word() {
+    let odd = odd();
+    let failed = "this identity's constructor failed while parsing: ";
+    let infix = |body: &str| word("w", body).replace("fn.parse_rank", "60");
+    let raises = word("w", "error.odd «no»");
+    let (aborts, stop) = (word("w", "abort «stop»"), format!("{failed}stop"));
+    let off = format!("{failed}this index is off the tape");
+    let instance = raises.replace("parse_rank :=", "a := pub i32, parse_rank :=");
+    let array = "import file «identities/array.logos»";
+    let arithmetic = "import file «identities/arithmetic.logos»";
+    let element = format!("{failed}error.element_type: ");
+    let operands = format!("{failed}error.operands: ");
+    let division = format!("{failed}this arithmetic on `rational_number` values has no value");
+    assert_refused_at(&[
+        (format!("{odd}, {raises}, w 5, 0"), "w 5", ODD),
+        (format!("{odd}, {}, 4 w 5, 0", infix("error.odd «no»")), "w 5", ODD),
+        (format!("{odd}, {}, 4 w, 0", infix("error.odd «no»")), "w, 0", ODD),
+        (format!("{odd}, {instance}, x := w 5, 0"), "w 5", ODD),
+        (format!("{odd}, {}, w 5, 0", word("w", "x := try check(1)")), "w 5", ODD),
+        (format!("{aborts}, w 5, 0"), "w 5", &stop),
+        (format!("{}, w 5, 0", word("w", "tape.construct(1, 9)")), "w 5", &off),
+        (
+            format!(
+                "{}, t := w ( a := pub i32 ), 0",
+                word("w", "tape[0].type = type, tape[0].align_bytes = 0")
+            ),
+            "w (",
+            "this type is refused: its parse writes 0 into `align_bytes`",
+        ),
+        ("x := i32 1, t := type «some text that is no type», 0".into(), "type «", NOT_TYPE),
+        ("f := fn () -> i32 ( t := type «none», 1 ), f()".into(), "type", NOT_TYPE),
+        (format!("{array}, a := array i32 [1, 2.5], 0"), "array i32", &element),
+        (format!("{arithmetic}, x := 1 + «a», 0"), "+", &operands),
+        (format!("{arithmetic}, x := 1 / 0, 0"), "/ 0", &division),
+        (format!("{odd}, {raises}, w.parse.compile(), w 5, 0"), "w 5", ODD),
+        (format!("{aborts}, w.parse.compile(), w 5, 0"), "w 5", &stop),
+        (format!("{odd}, check.compile(), {}, w 5, 0", word("w", "x := try check(1)")), "w 5", ODD),
+    ]);
+}
+
+/// The innermost word whose parse failed is the place, however the parse around it came to it
+/// (›A `tape[k]` read past the lexed frontier lexes on demand for every constructor‹ [[R231]]). A
+/// word a parse writes into its tape stands nowhere in the program, so its error stands at the
+/// word of the parse that runs around it.
+#[test]
+fn an_error_of_a_logos_parse_inside_another_stands_at_the_inner_word() {
+    let odd = odd();
+    let lines = word("w", "if tape[1].dyads.size == 9 ( abort «nine» )");
+    let reads = word("w", "if tape[1]:type == scope ( abort «a scope» )");
+    let builds = word("w", "tape.construct(1, 3)");
+    let inserts = word("w", "tape.insert(1, lex «v 2»), tape.construct(1, 3)");
+    assert_refused_at(&[
+        (format!("{odd}, {lines}, w ( 1, v 2, 3 ), 0"), "v 2", ODD),
+        (format!("{odd}, {reads}, w v 2, 0"), "v 2", ODD),
+        (format!("{odd}, {builds}, w v 2, 0"), "v 2", ODD),
+        (format!("{odd}, t := type ( x := i32, v 2 ), 0"), "v 2", ODD),
+        (format!("{odd}, f := fn () -> i32 ( v 2, 1 ), 0"), "v 2", ODD),
+        (format!("{odd}, {inserts}, w 5, 0"), "w 5", ODD),
+    ]);
+}
+
+/// An error the parser gives a place keeps it while a `parse` written in Logos runs, and after it.
+#[test]
+fn an_error_with_a_place_of_its_own_keeps_it_in_a_logos_parse() {
+    let lines = word("w", "if tape[1].dyads.size == 9 ( abort «nine» )");
+    let reads = word("w", "if tape[2]:type == scope ( abort «a scope» )");
+    let unknown = "unknown name `nope`";
+    let slot = "the slot `free` is declared `free := static fn () -> void ( … )`";
+    assert_refused_at(&[
+        (format!("{lines}, w ( 1, nope, 2 ), 0"), "nope", unknown),
+        (format!("{reads}, w 5 (nope), 0"), "nope", unknown),
+        ("t := type ( a := pub i32, free := 5 ), 0".into(), "free", slot),
+    ]);
+    // The word is built after the parse that wrote it has ended: no word of the program stands
+    // for it, and the error stands where reading stopped.
+    let leaves = word("w", "tape.insert(1, lex «v 2»), tape.remove(0)");
+    assert_refused_at(&[(format!("{}, {leaves}, w 5, 0", odd()), ", 0", ODD)]);
+}
+
+/// What a parse leaves out of the type it stamps, and what it stamps that cannot stand, is refused
+/// at its word as it ends (›How a Logos constructor builds its node‹ [[R362]]); a refusal that
+/// names a line of the bracket stands at that line.
+#[test]
+fn a_refusal_of_the_type_a_parse_stamped_stands_at_its_word() {
+    let mk = word("mk", "tape[0].type = type, tape[0].body = tape[1], tape.remove(1)");
+    let owns = "s := type ( a := pub i32, free := static fn () -> void ( ) )";
+    let unfreed = "the field `a` owns what it holds, so it must be freed by the type's own `free`";
+    let nameless = "lex_rank is the name's: write it in a declaration";
+    let in_block = "the slot `parse` is declared in a bracket read as a block";
+    let unlaid = "this type is refused: each `tape[0].type = type` makes a type with nothing in it";
+    let elsewhere = "the slot `free` works on a value of the type, which only a `fn` written in";
+    assert_refused_at(&[
+        (format!("{owns}, t := type ( a := s ), 0"), "type (", unfreed),
+        (format!("{mk}, {owns}, t := mk ( a := s ), 0"), "mk (", unfreed),
+        (format!("{mk}, t := mk ( parse := fn () -> i32 ( 1 ) ), 0"), "mk (", in_block),
+        ("print «{type ( x := pub i32, lex_rank = 2 )}», 0".into(), "type (", nameless),
+        (format!("{mk}, t := mk ( a := pub i32 ), 0"), "mk (", unlaid),
+        ("h := fn () -> void ( ), t := type ( free := static h ), 0".into(), "free", elsewhere),
+    ]);
+}
+
+/// A parse that runs with a line or a type that waited for the run counts its place in that
+/// text: the word of a line stands in it, the word before a type's bracket does not. Where the
+/// line waits in the body of another parse, the whole stands at that parse's word.
+#[test]
+fn an_error_of_a_logos_parse_that_waited_stands_in_its_own_text() {
+    let odd = odd();
+    let waits = "this identity's constructor failed while parsing: a line that needs a type known \
+                 only when it runs is parsed then, and here it failed:";
+    let line = format!("held line:1:6: error: {ODD}");
+    let held = format!("{odd}, f := fn (d := dyad) -> void ( x := d + (v 2) )");
+    let own = word("w", "d := mut dyad ?, d = tape[1], x := d + (v 2)");
+    for (src, word) in [
+        (format!("{odd}, {own}, w 5, 0"), "w 5"),
+        (format!("{held}, {}, w 5, 0", word("w", "f(i32 3)")), "w 5"),
+    ] {
+        assert_refused_at(&[(src.clone(), word, waits)]);
+        let (_, _, stderr) = run_line(&src);
+        assert!(stderr.contains(&line), "{src}: stderr: {stderr}");
+    }
+    let mint = "f := fn () -> i32 ( t := type ( a := pub u8, 5 ), 1 ), print «{f()}»";
+    let bracket = "type body:1:1: error: this identity's constructor failed while parsing: \
+                   error.field_not_declaration: ";
+    for (src, want) in [(format!("{held}, f(i32 3)"), line.as_str()), (mint.into(), bracket)] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
+#[test]
+fn an_error_of_a_logos_parse_stands_at_its_word_in_a_file_and_in_the_repl() {
+    let file = "tests/fixtures/refused_by_its_parse.logos";
+    let (code, _, stderr) = run_line(&format!("import file «{file}»"));
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    let want = format!(
+        "{file}:11:3: error: this identity's constructor failed while parsing: error.odd: two lines"
+    );
+    assert!(stderr.contains(&want), "stderr: {stderr}");
+    let (_, stderr) = repl("x := i32 1\nt := type «none»\n");
+    assert!(stderr.contains(&format!("<repl>:1:6: error: {NOT_TYPE}")), "stderr: {stderr}");
 }
 
 /// ›A `type ?` place is a box, written any number of times‹ [[R291]]: a `mut` name declared with a
@@ -25483,7 +25652,7 @@ fn offset_with_nothing_to_take_stands_as_its_own_value() {
     ]);
     for (src, want) in [
         ("print «{offset [1]}»", "1:9: error: `offset` takes the byte, then the value it marks"),
-        ("print «{offset + 1}»", "1:19: error: this identity's constructor failed while parsing: error.operands: `+` takes numbers, and this type is none"),
+        ("print «{offset + 1}»", "1:16: error: this identity's constructor failed while parsing: error.operands: `+` takes numbers, and this type is none"),
         ("x := offset, print «{x}»", "1:6: error: declarations of non-numeric types"),
     ] {
         let (code, _, stderr) = run_line(src);

@@ -102,6 +102,9 @@ pub struct Parser<'a> {
 struct Context<'a> {
     source: &'a str,
     pos: usize,
+    /// Where the word whose `parse` written in Logos runs stands in `source`, innermost; `None`
+    /// where none runs, or none that `source` has a place for.
+    word: Option<usize>,
     scopes: ScopeStack,
     /// The binding of the declaration awaiting its value, or null: `parse_fn` points it at
     /// the `fn` node before the body parses, so a recursive self-call resolves its types.
@@ -277,6 +280,7 @@ impl<'a> Context<'a> {
         Context {
             source,
             pos: 0,
+            word: None,
             scopes,
             pending_binding: std::ptr::null_mut(),
             member_root: std::ptr::null_mut(),

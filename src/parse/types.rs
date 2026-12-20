@@ -2502,8 +2502,8 @@ impl<'a> Parser<'a> {
     /// ended: its fields, slots and `static` members from the lines of the `body` it wrote, and the
     /// `size_bytes` and `align_bytes` it wrote (›A type keeps its fields in its `body`, the scope it
     /// was written with, in written order, and no list beside it …‹ [[R392]]). A type stamped over
-    /// no bracket has no fields, and keeps what its parse leaves unwritten. A refusal of what the
-    /// parse wrote or left out stands at `at`, where the line it built starts.
+    /// no bracket has no fields, and keeps what its parse leaves unwritten. A refusal that names no
+    /// line of the body stands at the parser's position, which the caller puts at the parse's word.
     ///
     /// # Errors
     /// As [`Self::fill_type`] and [`Self::lay_out`].
@@ -2513,7 +2513,6 @@ impl<'a> Parser<'a> {
     pub(super) unsafe fn settle_type(
         &mut self,
         fresh: crate::run::Fresh,
-        at: usize,
     ) -> Result<(), ParseError> {
         use crate::identities::{meta, scope};
         let (ty, written) = (fresh.node, fresh.written);
@@ -2532,7 +2531,7 @@ impl<'a> Parser<'a> {
         if written.body.is_some() {
             self.fill_type(ty, fresh.over, &lines, &fields)?;
         }
-        self.lay_out(ty, &fields, written).map_err(|e| self.fail_at(at, e))
+        self.lay_out(ty, &fields, written)
     }
 
     /// Fills the record of `ty`, stamped with nothing in it, from its `body`: a field of each line
@@ -3129,7 +3128,7 @@ impl<'a> Parser<'a> {
     /// The run of a node whose type holds its `run` as a lexed body (›Deferral is authored, and
     /// unfinished work is visible‹ [[R298]]): the function for its field-type set, found on
     /// the type or built now, held in the node; a field whose type is unknown leaves it
-    /// unresolved.
+    /// unresolved. The line the node stands in starts at `at`, the word that built it at `word`.
     ///
     /// # Safety
     /// `node` must be the node `run_logos_ctor` minted for a type whose record carries a run
@@ -3139,6 +3138,7 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
         at: usize,
         spelling: &str,
+        word: usize,
     ) -> Result<Option<DyadPtr>, ParseError> {
         use crate::identities::{meta, run_body};
         let ty = dyad::ty(node);
@@ -3166,7 +3166,7 @@ impl<'a> Parser<'a> {
             return Err(e);
         }
         self.note_call_effect(spec);
-        if let Some(folded) = self.fold_comptime_node(ty, node, spec)? {
+        if let Some(folded) = self.fold_comptime_node(ty, node, spec, word)? {
             return Ok(Some(folded));
         }
         // A run whose result is copied out is copied where it runs: into the name that
@@ -3190,7 +3190,7 @@ impl<'a> Parser<'a> {
     /// A node whose fields hold literals and types known now, and whose function is
     /// [`Parser::same_whenever_run`], is comptime, its constructor a partial evaluator (›Deferral
     /// is authored, and unfinished work is visible‹ [[R298]]): it runs now and its literal stands
-    /// in its place, so the result molds where it lands.
+    /// in its place, so the result molds where it lands. A refusal stands at `word`.
     ///
     /// # Safety
     /// As `resolve_specialization`; `spec` the node's function.
@@ -3199,6 +3199,7 @@ impl<'a> Parser<'a> {
         ty: DyadPtr,
         node: DyadPtr,
         spec: DyadPtr,
+        word: usize,
     ) -> Result<Option<DyadPtr>, ParseError> {
         use crate::identities::read::{read_kind, Read};
         let types = self.types;
@@ -3249,9 +3250,8 @@ impl<'a> Parser<'a> {
             // A rational result is copied out: here into a buffer, then a literal. Where it lands
             // converts that value while the program is read, so a fault refuses the program.
             let mut bytes = [0u8; 16];
-            self.run_on_pass_into(spec, node, bytes.as_mut_ptr()).map_err(|e| {
-                ParseError::ConstructorFailed(Box::new(crate::report::run_message(&e)))
-            })?;
+            self.run_on_pass_into(spec, node, bytes.as_mut_ptr())
+                .map_err(|e| self.fail_at(word, super::driver::failed(&e)))?;
             let (num, den) = crate::identities::rational::read_at(bytes.as_ptr());
             crate::identities::rational::build_literal(self.rt.store, types.rational, num, den)
         };
