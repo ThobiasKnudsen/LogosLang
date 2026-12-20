@@ -21,6 +21,7 @@ use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::identities::numtype::{is_void_type, of_type_node, ArithOp, CmpOp, LogicOp, NumType};
 use crate::identities::read::{read_kind, Dispatch, Read};
+use crate::identities::start::Starts;
 use crate::identities::{by_copy, mint, operand_of, operands, Operand};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER};
 use crate::Core;
@@ -281,6 +282,7 @@ impl<'a> Open<'a> {
 pub struct Lowerer<'a, 'f> {
     builder: &'a mut FunctionBuilder<'f>,
     lower: &'a LowerTable,
+    starts: &'a Starts,
     ptr_ty: types::Type,
     /// Plain flags: storage is only byte-aligned, so no alignment is assumed.
     flags: MemFlagsData,
@@ -421,8 +423,8 @@ impl<'a> Lowerer<'a, '_> {
         let op = dyad::ty(node);
         match read_kind(self.types, node) {
             Read::Executable(Dispatch::Call(f)) => self.lower_call_into(f, node, None),
-            // Rational operations and places are interpreted only.
-            Read::Executable(Dispatch::Leaf(leaf)) if self.types.ops.is_rational_leaf(leaf) => {
+            // A step that gives a rational is interpreted only.
+            Read::Executable(Dispatch::Leaf(leaf)) if self.types.ops.gives_rational(leaf) => {
                 Err(CompileError::NotLowerable(node))
             }
             // A mint is lowered by the rule of the type it is a mint of.
@@ -1180,6 +1182,10 @@ impl<'a> Lowerer<'a, '_> {
         self.types
     }
 
+    pub(crate) fn starts(&self) -> &Starts {
+        self.starts
+    }
+
     pub(crate) fn load_at(&mut self, ct: types::Type, addr: Value, offset: i64) -> Value {
         self.builder.ins().load(ct, self.flags, addr, offset as i32)
     }
@@ -1486,6 +1492,9 @@ impl<'a> Lowerer<'a, '_> {
             let cc = if equal { IntCC::NotEqual } else { IntCC::Equal };
             return Ok(self.icmp(cc, same, zero));
         }
+        if self.types.ops.is_rational_cmp(leaf) {
+            return self.lower_rational_compare(op, lhs, rhs);
+        }
         let Some(logos) = self.types.ops.cmp_nt_of(leaf) else {
             return Err(CompileError::NotLowerable(node));
         };
@@ -1517,6 +1526,27 @@ impl<'a> Lowerer<'a, '_> {
             };
             Ok(self.icmp(cc, l, r))
         }
+    }
+
+    /// `op` over two rationals, each side giving where its sixteen bytes lie: the left fraction is
+    /// read before the right side runs, which may write the place it lies in.
+    ///
+    /// # Safety
+    /// `lhs`/`rhs` must be the operands of a comparison of two rationals.
+    unsafe fn lower_rational_compare(
+        &mut self,
+        op: CmpOp,
+        lhs: DyadPtr,
+        rhs: DyadPtr,
+    ) -> Result<Value, CompileError> {
+        use crate::identities::rational::{compiled_compare, compiled_read};
+        let l = self.lower(lhs)?;
+        let read = self.scratch_slot(16);
+        self.call_seed(compiled_read as *const () as usize, &[l, read])?;
+        let r = self.lower(rhs)?;
+        let op = self.const_i64(op as i64);
+        let holds = self.call_seed(compiled_compare as *const () as usize, &[op, read, r])?;
+        Ok(self.builder.ins().ireduce(types::I32, holds))
     }
 
     /// Where the bytes of the name laid out in a frame that the `dyad` view `side` holds lie, as
@@ -2178,7 +2208,9 @@ pub unsafe fn compile_fn(
     types: &Core,
     fn_node: DyadPtr,
 ) -> Result<(), CompileError> {
-    let Some(artifact) = compile_fn_body(lower, types, fn_node)? else { return Ok(()) };
+    let Some(artifact) = compile_fn_body(lower, &store.starts, types, fn_node)? else {
+        return Ok(());
+    };
     let bcode_slot = (dyad::value(fn_node) as *mut DyadPtr).add(FN_BCODE);
     if (*bcode_slot).is_null() {
         *bcode_slot =
@@ -2208,6 +2240,7 @@ unsafe fn install(fn_node: DyadPtr, entry: usize) {
 /// As [`compile_fn`].
 unsafe fn compile_fn_body(
     lower: &LowerTable,
+    starts: &Starts,
     types: &Core,
     fn_node: DyadPtr,
 ) -> Result<Option<Artifact>, CompileError> {
@@ -2222,7 +2255,7 @@ unsafe fn compile_fn_body(
         return Ok(None);
     }
     let ret = return_kind(types, *fields.add(FN_OUTPUT))?;
-    compile_body(lower, types, fn_node, body, ret).map(Some)
+    compile_body(lower, starts, types, fn_node, body, ret).map(Some)
 }
 
 /// How the declared output travels in the container, as the interpreter's call carries it: not
@@ -2257,7 +2290,9 @@ pub(crate) unsafe fn compile_into(
     fn_node: DyadPtr,
     code_leaf: DyadPtr,
 ) -> Result<(), CompileError> {
-    let Some(artifact) = compile_fn_body(lower, types, fn_node)? else { return Ok(()) };
+    let Some(artifact) = compile_fn_body(lower, &store.starts, types, fn_node)? else {
+        return Ok(());
+    };
     let bcode_slot = (dyad::value(fn_node) as *mut DyadPtr).add(FN_BCODE);
     if (*bcode_slot).is_null() {
         *bcode_slot = code_leaf;
@@ -2275,7 +2310,8 @@ pub unsafe fn compile_nullary_i32(
     root: DyadPtr,
 ) -> Result<Artifact, CompileError> {
     // No self to recurse into; v1 bare expressions are i32 (or bool, physically i32).
-    compile_body(lower, types, std::ptr::null_mut(), root, Some(NumType::I32))
+    let starts = Starts::default();
+    compile_body(lower, &starts, types, std::ptr::null_mut(), root, Some(NumType::I32))
 }
 
 /// Compile `root` as the body of `self_fn`, each argument copied from the argument
@@ -2288,6 +2324,7 @@ pub unsafe fn compile_nullary_i32(
 /// addresses are baked into the code).
 pub(crate) unsafe fn compile_body(
     lower: &LowerTable,
+    starts: &Starts,
     types: &Core,
     self_fn: DyadPtr,
     root: DyadPtr,
@@ -2297,9 +2334,9 @@ pub(crate) unsafe fn compile_body(
     // every frame place is used; the offsets used only as consistent scalars,
     // address never taken, promote to register variables on the real pass.
     let mut stats = PlaceStats::default();
-    build_pass(lower, types, self_fn, root, ret, Some(&mut stats), &[], false)?;
+    build_pass(lower, starts, types, self_fn, root, ret, Some(&mut stats), &[], false)?;
     let promote = stats.promotable();
-    let compiled = build_pass(lower, types, self_fn, root, ret, None, &promote, true)?;
+    let compiled = build_pass(lower, starts, types, self_fn, root, ret, None, &promote, true)?;
     Ok(compiled.expect("the finishing pass returns the artifact"))
 }
 
@@ -2312,6 +2349,7 @@ pub(crate) unsafe fn compile_body(
 #[allow(clippy::too_many_arguments)]
 unsafe fn build_pass(
     lower: &LowerTable,
+    starts: &Starts,
     types: &Core,
     self_fn: DyadPtr,
     root: DyadPtr,
@@ -2375,11 +2413,11 @@ unsafe fn build_pass(
         let faults_at = std::mem::offset_of!(crate::run::Context, faults) as i32;
         let faults_seen = builder.ins().load(types::I64, MemFlagsData::new(), run_ctx, faults_at);
 
-        // The activation record, 8-byte aligned; a frameless function gets none.
-        let frame_size = if self_fn.is_null() { 0 } else { fn_frame_size(self_fn) };
-        let frame_slot = (frame_size > 0).then(|| {
+        // The activation record, 8-byte aligned; one of no bytes still gives a local of a type
+        // without fields its address.
+        let frame_slot = (!self_fn.is_null()).then(|| {
             // Whole i64 words, so the zeroing below covers it.
-            let size = (frame_size as u32).next_multiple_of(8);
+            let size = (fn_frame_size(self_fn) as u32).next_multiple_of(8);
             let slot = builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 size,
@@ -2460,6 +2498,7 @@ unsafe fn build_pass(
             let mut lw = Lowerer {
                 builder: &mut builder,
                 lower,
+                starts,
                 ptr_ty,
                 flags: MemFlagsData::new(),
                 module: &mut module,

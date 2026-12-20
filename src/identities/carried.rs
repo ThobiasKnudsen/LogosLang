@@ -17,25 +17,24 @@ use crate::regex_trie::RegexTrie;
 use crate::store::Store;
 use crate::Core;
 
-/// What the seed does with the core before a carried file's lines are read.
-type Before = fn(&mut Store, &mut RegexTrie, &Core);
 /// What the seed takes from the section a carried file was read into; where the file lacks it,
 /// what it lacks.
 type After = fn(&mut Store, &mut RegexTrie, &Core, DyadPtr) -> Result<(), String>;
 
 /// A file the seed carries: its path in the repository, which a report names and an `import`
-/// reaches it by, its text, and what the seed does around its read.
+/// reaches it by, its text, the operations it writes in place of their native versions, and what
+/// the seed takes from it.
 pub(super) struct File {
     pub(super) path: &'static str,
     pub(super) source: &'static str,
-    before: Option<Before>,
-    pub(super) after: Option<After>,
+    pub(super) writes: &'static [&'static str],
+    after: Option<After>,
 }
 
 impl File {
     /// A file the seed reads and does nothing more around.
     pub(super) const fn plain(path: &'static str, source: &'static str) -> Self {
-        File { path, source, before: None, after: None }
+        File { path, source, writes: &[], after: None }
     }
 }
 
@@ -49,16 +48,10 @@ pub(super) static ERROR: File = File {
     after: Some(super::error::read),
     ..File::plain("identities/error.logos", include_str!("../../identities/error.logos"))
 };
-pub(super) static COLLECTIONS: File = File {
-    after: Some(super::membership::read),
-    ..File::plain(
-        "identities/collections.logos",
-        include_str!("../../identities/collections.logos"),
-    )
-};
+pub(super) static COLLECTIONS: File =
+    File::plain("identities/collections.logos", include_str!("../../identities/collections.logos"));
 pub(super) static ARITHMETIC: File = File {
-    before: Some(super::written::take_names),
-    after: Some(super::written::read),
+    writes: &["+", "*", "/", "%"],
     ..File::plain("identities/arithmetic.logos", include_str!("../../identities/arithmetic.logos"))
 };
 pub(super) static VEC: File =
@@ -252,12 +245,12 @@ impl<'f> Start<'f> {
     ) -> Result<DyadPtr, String> {
         let (file, at) = self.files[i];
         self.marks[i].set(Mark::Reading);
-        if let Some(before) = file.before {
-            before(store, trie, core);
-        }
+        let natives = super::written::take(trie, core, file);
         let section = read_at(store, trie, core, self, at, file)?;
+        let lacking = |lacks: String| format!("{}: {lacks}", file.path);
+        super::written::find(trie, core, section, file, natives).map_err(lacking)?;
         if let Some(after) = file.after {
-            after(store, trie, core, section).map_err(|lacks| format!("{}: {lacks}", file.path))?;
+            after(store, trie, core, section).map_err(lacking)?;
         }
         self.marks[i].set(Mark::Read);
         Ok(section)
@@ -402,14 +395,14 @@ mod tests {
     #[test]
     fn a_file_the_start_reads_that_lacks_what_the_seed_takes_stops_it_naming_both() {
         for (source, want) in [
-            ("x := i32 1", "declares no `pointer`, which the seed reads"),
+            ("x := i32 1", "declares no `type_mint`, which the seed reads"),
             (
-                "pointer := i32 1",
-                "`pointer` is no type with members, and the seed reads its members",
+                "type_mint := i32 1",
+                "`type_mint` is no type with members, and the seed reads its members",
             ),
             (
-                "pointer := type ( made_by_at := static pub i32 1 )",
-                "`made_by_at` is no function, and the seed calls it",
+                "type_mint := type ( step := static pub i32 1 )",
+                "`step` is no function, and the seed calls it",
             ),
         ] {
             let mut store = Store::new();
@@ -417,7 +410,7 @@ mod tests {
             let core =
                 Core::build(&mut store, &mut trie).expect("the start reads every carried file");
             let file = File {
-                after: Some(super::super::membership::read),
+                after: Some(super::super::type_mint::read),
                 ..File::plain("identities/after_start.logos", source)
             };
             let report = read_after_start(&mut store, &mut trie, &core, &[file]);

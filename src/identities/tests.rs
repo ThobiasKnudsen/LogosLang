@@ -1312,6 +1312,151 @@ fn after_start_changed(
     })
 }
 
+/// What each of `programs` gives over a start that read tests/fixtures/comparison.logos, so
+/// `<`, `<=`, `>`, `>=`, `==` and `!=` are the operations it writes.
+fn over_written_comparisons(programs: &[&'static str]) -> Vec<Result<i64, String>> {
+    let maker = carried::File::plain(
+        "identities/comparison_maker.logos",
+        include_str!("../../tests/fixtures/comparison_maker.logos"),
+    );
+    let mut comparison = carried::File::plain(
+        "identities/comparison.logos",
+        include_str!("../../tests/fixtures/comparison.logos"),
+    );
+    comparison.writes = &["<", "<=", ">", ">=", "==", "!="];
+    after_start_files(vec![maker, comparison], programs).expect("the files read")
+}
+
+/// The comparisons written in Logos give what the native ones give, on both tiers: over signed and
+/// unsigned numbers, `nan`, fractions, a plain number beside a typed one and the members of a
+/// group, and `==` and `!=` over what is no number too (›Which machine operation an operator is
+/// (`+` over `i32` → `add_i32`) is named by its mint when it is made, through the operand type's
+/// own member‹ [[R185]]).
+#[test]
+fn comparisons_written_in_logos_give_what_the_native_ones_give() {
+    let rows = [
+        ("a < b", true),
+        ("a <= b", true),
+        ("a > b", false),
+        ("a >= b", false),
+        ("a == b", false),
+        ("a != b", true),
+        ("b <= b", true),
+        ("b >= b", true),
+        ("b < b", false),
+        ("b == b", true),
+        ("s < b", true),
+        ("s < 1", true),
+        ("u > v", true),
+        ("u < v", false),
+        ("w > 100", true),
+        ("100 >= w", false),
+        ("x < 1", true),
+        ("x >= 0.5", true),
+        ("x < s", false),
+        ("x == 0.5", true),
+        ("n < n", false),
+        ("n >= n", false),
+        ("n == n", false),
+        ("n != n", true),
+        ("n >= 1", false),
+        ("q < 1", true),
+        ("q <= 0.5", true),
+        ("q >= 1", false),
+        ("q == 0.5", true),
+        ("q != 0.5", false),
+        ("1 < 2", true),
+        ("0.5 >= 1 / 2", true),
+        ("0.5 == 1 / 2", true),
+        ("a < (1 and 2)", true),
+        ("b < (1 or 3)", true),
+        ("a == (1 or -1)", true),
+        ("a != (1 and 2)", true),
+        ("(a and b) < 3", true),
+        ("(a and b) < 2", false),
+        ("i32 == i32", true),
+        ("i32 != i64", true),
+        ("a:type == i32", true),
+        ("(a < b) == true", true),
+        ("(a < b) == (b > a)", true),
+        ("(a < b) != (b < a)", true),
+        ("true == not (b < a)", true),
+        ("is == is", true),
+        ("type == i32:type", true),
+    ];
+    let counted: String = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (compared, _))| format!("    if ({compared}) ( m = m + {} ),\n", 1i64 << i))
+        .collect();
+    let f = format!(
+        "f := fn () -> i64 (\n    a := i32 -1,\n    b := i32 2,\n    s := i8 -128,\n    \
+         u := (u64 9223372036854775807) * 2,\n    v := u64 1,\n    w := u8 200,\n    x := f64 0.5,\n    \
+         n := f64 0.0 / 0.0,\n    q := rational_number 0.5,\n    m := mut i64 0,\n{counted}    m\n)"
+    );
+    let want: i64 = rows.iter().enumerate().map(|(i, &(_, holds))| i64::from(holds) << i).sum();
+    let programs = [format!("{f},\nf()"), format!("{f},\nf.compile(),\nf()")].map(|s| &*s.leak());
+    for given in [after_start(&programs), over_written_comparisons(&programs)] {
+        for given in given {
+            let given = given.unwrap_or_else(|e| panic!("{f}: {e}"));
+            let wrong: Vec<&str> = (0..rows.len())
+                .filter(|i| (given ^ want) >> i & 1 == 1)
+                .map(|i| rows[i].0)
+                .collect();
+            assert!(wrong.is_empty(), "wrong: {wrong:?}");
+        }
+    }
+}
+
+/// The comparisons written in Logos refuse the pairs the native ones refuse, and wait where a
+/// side's type is not known yet (›Deferral is authored, and unfinished work is visible‹
+/// [[R298]]).
+#[test]
+fn comparisons_written_in_logos_refuse_and_wait_where_the_native_ones_do() {
+    let refused = [
+        "i64 -1 < u64 1",
+        "u32 1 >= i32 1",
+        "rational_number 0.5 < f64 1",
+        "true < false",
+        "1 < ?",
+        "i32 <= i64",
+        "«a» > «b»",
+        "x := i32 1, p := & x, p < p",
+        "x := i32 1, x < 5.5",
+        "x := i32 1, x < 1 < 2",
+        "1 <",
+        "< 1",
+        "i64 -1 == u64 1",
+        "rational_number 0.5 != f64 1",
+        "i32 1 == true",
+        "1 == ?",
+        "1 == i32",
+        "x := i32 1, x == 5.5",
+        "x := i32 1, x == 1 == 2",
+        "x := i32 1, x == (i32 or i64)",
+        "1 ==",
+        "== 1",
+    ];
+    for given in [after_start(&refused), over_written_comparisons(&refused)] {
+        for (program, given) in refused.iter().zip(given) {
+            assert!(given.is_err(), "{program}: {given:?}");
+        }
+    }
+    let waits = [
+        ("d < 3", "f(i32 2)", 1),
+        ("d < 3", "f(u8 200)", 0),
+        ("d < 3", "f(f64 2.5)", 1),
+        ("d == 3", "f(i32 3)", 1),
+        ("d != 3", "f(f64 3)", 0),
+        ("d == ?", "f(i32 3)", 0),
+    ];
+    let programs = waits
+        .map(|(body, call, _)| &*format!("f := fn (d := dyad) -> bool ( {body} ), {call}").leak());
+    for given in [after_start(&programs), over_written_comparisons(&programs)] {
+        assert_eq!(given, waits.map(|(_, _, gives)| Ok(gives)));
+    }
+}
+
 /// A parse that stamps `tape[0].type = type` writes the bracket it was handed into the new type's
 /// `body` and reads it there through the type; a parse that writes none leaves the type the same
 /// one (›A type keeps its fields in its `body`, the scope it was written with, in written order,
@@ -7002,6 +7147,15 @@ fn a_held_type_is_found_again_by_its_place_and_its_reads_that_can_change() {
             ),
             121,
         ),
+        // An operation a carried file writes in place of its native version.
+        (
+            format!(
+                "{same}, mk := fn (x := i32) -> type ( type ( n := static pub i32 (x + 3), {k} ) ), \
+                 a := type mk(1), b := type mk(2), c := type mk(1), \
+                 same(a, c) * 100 + b.n * 10 + c.n"
+            ),
+            154,
+        ),
         // A `mut` name, read in the type and through a call.
         (
             format!(
@@ -8043,6 +8197,35 @@ fn a_nest_of_brackets_each_declaring_a_name_reads_each_bracket_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a type starts with is kept, so a chain of types that each hold two of the one before goes over
+/// each type's fields once, whatever number of paths lead to it, and a pass of a loop over none.
+/// Each run on a thread of its own.
+#[test]
+fn what_a_type_starts_with_is_read_off_its_fields_once() {
+    let steps = |src: String| {
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 1, "{src}");
+            super::start::START_STEPS.with(|n| n.get())
+        })
+    };
+    for first in ["n := pub mut i32 7", "n := pub mut i32 7, k := pub mut i32"] {
+        let chain = |levels: usize| {
+            let types: String = (1..=levels)
+                .map(|i| format!("t{i} := type ( a := pub mut t{0}, b := pub mut t{0} ), ", i - 1))
+                .collect();
+            format!("t0 := type ( {first} ), {types}")
+        };
+        let [few, many] = [8, 18].map(|levels| {
+            steps(format!("{}f := fn () -> i32 ( v := mut t{levels}, 1 ), i32 1", chain(levels)))
+        });
+        assert!(many - few <= 2 * 10, "{first}: {few} steps for 8 types, {many} for 18");
+        let [once, often] = [1, 100]
+            .map(|passes| steps(format!("{}for 0..{passes} ( v := mut t3 ), i32 1", chain(3))));
+        assert_eq!(once, often, "{first}: 1 pass, then 100");
+    }
+}
+
 /// What a closed block keeps reads the same off a copy of its node made word for word, as
 /// `p@ = tape[1].dyads[0]` copies a bracket at run, a kept "none" included.
 #[test]
@@ -8329,32 +8512,6 @@ fn an_extern_line_that_reaches_no_rust_function_stops_the_start_at_the_line() {
         let report = report.expect_err(line);
         let want = format!("identities/after_start.logos:{at}: error: {message}");
         assert_eq!(report.lines().next(), Some(&*want), "{line}");
-    }
-}
-
-/// `made_by_at` of identities/collections.logos written with `extern` answers as the one the seed
-/// gives machine code, whether the seed still gives it that or not.
-#[test]
-fn pointer_tells_a_pointer_type_where_its_made_by_at_is_an_extern_function() {
-    let written = include_str!("../../identities/collections.logos");
-    let pointer = &written[written.find("pointer := pub type (").expect("the file declares it")..];
-    let stand_in = "made_by_at := static fn (t := type) -> bool ( false )";
-    assert_eq!(pointer.matches(stand_in).count(), 1, "the line that changes");
-    let line = "made_by_at := static extern «logos_pointer_made_by_at» fn (t := type) -> bool";
-    let source = pointer.replace(stand_in, line).replace("pointer := pub", "pointer :=");
-    let source = format!("{source},\nreference := pub type pointer").leak();
-    let bits = "fn (b := bool) -> i64 ( if b ( i64 1 ) else ( i64 0 ) )";
-    let programs = [
-        format!("n := {bits}, n((@i32) is reference) * 10 + n(i32 is reference)"),
-        format!(
-            "n := {bits}, g := fn (t := type) -> i64 ( n(t is reference) ), g(@i32) * 10 + g(i32)"
-        ),
-    ]
-    .map(|s| &*s.leak());
-    for after in [None, Some(super::membership::read as _)] {
-        let mut file = carried::File::plain("start.logos", source);
-        file.after = after;
-        assert_eq!(after_start_file(file, &programs), Ok(vec![Ok(10); 2]));
     }
 }
 

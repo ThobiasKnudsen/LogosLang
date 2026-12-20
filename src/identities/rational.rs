@@ -466,7 +466,17 @@ pub(crate) unsafe fn value_of(rt: &mut Runtime, node: DyadPtr) -> Result<(i64, i
     if is_literal(rt.types().rational, read) {
         return Ok(read_fraction(read));
     }
-    let addr = rt.run(node)? as usize as *const u8;
+    written_at(rt.run(node)? as usize as *const u8)
+}
+
+/// The fraction written at `addr`.
+///
+/// # Errors
+/// `Uninitialized` where none is.
+///
+/// # Safety
+/// `addr` must be null or the address of a rational place's sixteen bytes.
+pub(crate) unsafe fn written_at(addr: *const u8) -> Result<(i64, i64), RunError> {
     if addr.is_null() {
         return Err(RunError::Uninitialized);
     }
@@ -515,6 +525,43 @@ unsafe fn compare_at_run(rt: &mut Runtime, node: DyadPtr, op: CmpOp) -> Result<i
     let l = value_of(rt, *ops)?;
     let r = value_of(rt, *ops.add(1))?;
     Ok(i64::from(compare_pair(op, l, r)))
+}
+
+/// The fraction written at `from`, copied to `to`, where compiled code reads a comparison's left
+/// side.
+///
+/// # Safety
+/// Called only by compiled code, with its context, `from` as [`written_at`] takes it and `to`
+/// sixteen writable bytes.
+pub(crate) unsafe extern "C" fn compiled_read(
+    ctx: *mut crate::run::Context,
+    from: *const u8,
+    to: *mut u8,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    crate::run::interpret_step(ctx, |_| unsafe {
+        let (num, den) = written_at(from)?;
+        write_at(to, num, den);
+        Ok(0)
+    })
+}
+
+/// [`compare_at_run`] for compiled code: the `bool` of the [`CmpOp`] tagged `op` over the
+/// fractions at `l` and `r`.
+///
+/// # Safety
+/// Called only by compiled code, with its context, a `CmpOp`'s tag, and `l` and `r` as
+/// [`written_at`] takes them.
+pub(crate) unsafe extern "C" fn compiled_compare(
+    ctx: *mut crate::run::Context,
+    op: i64,
+    l: *const u8,
+    r: *const u8,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    crate::run::interpret_step(ctx, |_| unsafe {
+        Ok(i64::from(compare_pair(CmpOp::from_tag(op as u8), written_at(l)?, written_at(r)?)))
+    })
 }
 
 macro_rules! rational_cmp {
