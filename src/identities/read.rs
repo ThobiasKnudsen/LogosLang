@@ -11,6 +11,7 @@
 use super::callable;
 use super::meta::{self, node_read, PlaceRead, RunRead};
 use super::numtype::{self, NumType, ADDR_TAG};
+use crate::binding::{Denoted, Storage};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::run::RunError;
@@ -67,24 +68,40 @@ pub enum Dispatch {
 /// `node` must be null or a valid dyad from the store; every identity standing in a
 /// type slot carries its record.
 pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
-    let node = types.through(node);
+    step_kind(types, types.denoted(node))
+}
+
+/// [`read_kind`] of a node already walked: a mark a path reached over a value is not looked under.
+///
+/// # Safety
+/// As [`read_kind`]; `at` must be what [`Core::denoted`] gives now.
+pub(crate) unsafe fn step_kind(types: &Core, at: Denoted) -> Read {
+    kind_in(types, at.storage, at.node)
+}
+
+/// The kind of what a run of the node reads, under every mark.
+///
+/// # Safety
+/// As [`step_kind`].
+pub(crate) unsafe fn denoted_kind(types: &Core, at: Denoted) -> Read {
+    kind_in(types, at.storage, at.end)
+}
+
+/// # Safety
+/// As [`step_kind`], of the `storage` and one of the nodes of its `at`.
+unsafe fn kind_in(types: &Core, storage: Option<Storage>, node: DyadPtr) -> Read {
+    // Storage is known by having come through a binding, never by a mark on the value word.
+    if let Some(storage) = storage {
+        return place_kind(types, storage.ty);
+    }
     if node.is_null() {
         return Read::Undefined;
-    }
-    // Storage is known by having come through a binding, never by a mark on the value word.
-    if let Some(t) = types.storage_type(node) {
-        return place_kind(types, t);
     }
     let op = dyad::ty(node);
     let value = dyad::value(node);
     // A hole or a field node holds nothing.
     if op == types.unknown {
         return Read::Undefined;
-    }
-    // A gated type is a type, `mut i32` as `i32` (›Gates are type nodes: `x := mut i32 5`; the
-    // record holds no gates‹ [[R381]]).
-    if super::gate::is_node(node) && read_kind(types, super::gate::under(node)) == Read::Identity {
-        return Read::Identity;
     }
     let Some(kind) = meta::kind_of(op) else {
         // A type word that is no type is a value, or a place holding one, and its type's record
@@ -99,6 +116,11 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
         debug_assert!(!dyad::head(op).is_null(), "a type with no record stands in a type slot");
         return Read::Undefined;
     };
+    // A gated type is a type, `mut i32` as `i32` (›Gates are type nodes: `x := mut i32 5`; the
+    // record holds no gates‹ [[R381]]).
+    if kind == meta::RELATION_TAG && read_kind(types, super::gate::under(node)) == Read::Identity {
+        return Read::Identity;
+    }
     if holds_nodes(op, place_entry(types, op).node) {
         return Read::Node;
     }
@@ -192,16 +214,16 @@ pub unsafe fn output_type(types: &Core, node: DyadPtr) -> DyadPtr {
 /// As [`output_type`].
 pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
     use crate::parse::FN_OUTPUT;
-    let node = crate::binding::through(types, node);
-    if super::gate::is_value(node) {
-        return dyad::ty(node);
+    let at = crate::binding::denoted(types, node);
+    if super::gate::is_value(at.node) {
+        return dyad::ty(at.node);
     }
-    let node = types.through(node);
+    if let Some(storage) = at.storage {
+        return storage.ty;
+    }
+    let node = at.end;
     if node.is_null() {
         return node;
-    }
-    if let Some(t) = types.storage_type(node) {
-        return t;
     }
     let op = dyad::ty(node);
     if let Some((_, output)) = super::fn_mod::call_parts(types, op) {
@@ -241,9 +263,7 @@ pub(crate) unsafe fn given_type(types: &Core, node: DyadPtr) -> DyadPtr {
 /// # Safety
 /// `node` must be null or a dyad from the store, read through its binding.
 pub(crate) unsafe fn stores_no_output(types: &Core, node: DyadPtr) -> bool {
-    !node.is_null()
-        && types.storage_type(node).is_none()
-        && (dyad::ty(node) == types.if_ || dyad::ty(node) == types.scope)
+    !node.is_null() && (dyad::ty(node) == types.if_ || dyad::ty(node) == types.scope)
 }
 
 /// The type `node` gives where its value is used, or the error that says why it gives none.
@@ -257,7 +277,7 @@ pub(crate) unsafe fn value_type(
 ) -> Result<DyadPtr, crate::parse::ParseError> {
     let d = types.through(node);
     let unwritten = !d.is_null() && dyad::ty(d) == types.unwritten.unwritten;
-    if stores_no_output(types, d) || (unwritten && types.storage_type(d).is_none()) {
+    if stores_no_output(types, d) || unwritten {
         return super::flow::value_type(types, d);
     }
     if returns_nothing(types, node) {
