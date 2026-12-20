@@ -105,6 +105,16 @@ unsafe fn role_index(ty: DyadPtr, name: &str) -> Option<usize> {
         .find(|&i| crate::reflect::text_of(meta::role_of(ty, i)) == name.as_bytes())
 }
 
+/// What a path of names reaches, as the scan of a line follows it before the line is parsed.
+#[derive(Clone, Copy)]
+pub(super) struct Scanned {
+    /// The dyad the path's last name yields.
+    pub(super) node: DyadPtr,
+    /// The binding of the name or `static` member whose place the path lies in; null where the
+    /// path starts at no name.
+    pub(super) root: DyadPtr,
+}
+
 impl<'a> Parser<'a> {
     /// The cell before is an unbuilt `.`, `:` or `.:`, whose right side is a spelling.
     pub(super) fn after_tight_read(&self, tape: &ParsingTape) -> bool {
@@ -3345,21 +3355,46 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Whether `name` read after `owner`, a name as a line's scan resolves it, is a `static`
-    /// function whose result is a type, of the type `owner` names or holds a value of: a call of
-    /// it runs where it is built, as [`Self::call_member`] does.
+    /// What the `.` before the name at `at`, `len` bytes long, reaches from `owner`: a member of
+    /// the type `owner` names or holds a value of, or a field of that value.
     ///
     /// # Safety
-    /// `owner` must be null or a resolved dyad from the store.
-    pub(super) unsafe fn member_gives_type(&self, owner: DyadPtr, name: &str) -> bool {
+    /// `owner` must hold dyads from the store.
+    pub(super) unsafe fn scanned_member(
+        &self,
+        owner: Scanned,
+        at: usize,
+        len: usize,
+    ) -> Option<Scanned> {
+        use crate::identities::{gate, meta, type_identity_of};
         let types = self.types;
-        if owner.is_null() {
-            return false;
+        let named = type_identity_of(types, self.settled_type(types.through(owner.node)));
+        let t = gate::under(named.unwrap_or_else(|| types.type_of(owner.node)));
+        if let Some((node, line)) = self.static_member_of(t, &self.cx.source[at..at + len]).ok()? {
+            let root = if gate::name_has(types, line, types.static_) { line } else { owner.root };
+            return Some(Scanned { node, root });
         }
-        let held = self.settled_type(types.through(owner));
-        let t = crate::identities::type_identity_of(types, held)
-            .unwrap_or_else(|| types.type_of(owner));
-        matches!(self.static_member_of(t, name), Ok(Some((member, _))) if self.returns_type(member))
+        if named.is_some() || !meta::is_record_type(t) {
+            return None;
+        }
+        let (node, _) = self.find_field(t, at, len).ok()?;
+        Some(Scanned { node, root: owner.root })
+    }
+
+    /// Whether the parse needs the type the member `scanned` holds where it is read, so what
+    /// stands before it runs first ([`Self::reads_built_box`]).
+    ///
+    /// # Safety
+    /// `scanned` must be what [`Self::scanned_member`] gave.
+    pub(super) unsafe fn scans_type_box(&self, scanned: Scanned) -> bool {
+        use crate::identities::{hole, read};
+        let types = self.types;
+        let holds_type = if types.is_hole(scanned.node) {
+            hole::type_in(scanned.node) == types.type_
+        } else {
+            read::read_kind(types, scanned.node) == read::Read::Container(types.type_)
+        };
+        holds_type && self.place_changes(scanned.root)
     }
 
     /// # Safety

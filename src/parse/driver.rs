@@ -685,7 +685,7 @@ impl<'a> Parser<'a> {
     pub(super) fn wakes(&self, value: DyadPtr, gave: bool) -> bool {
         // SAFETY: `value` is null or a reduced dyad from the store, and so is what a name holds.
         let (named, head) = unsafe {
-            let named = self.types.through(value);
+            let named = self.settled_type(self.types.through(value));
             (named, self.identity_head(named))
         };
         self.is_awake_instance(value) || (gave && head.is_some() && self.ctor_of(named).is_some())
@@ -920,6 +920,9 @@ impl<'a> Parser<'a> {
             let reparsed =
                 !ran && built && self.awake_type(value) == Some(unsafe { dyad::ty(value) });
             let gave = ran || matches!(outcome, Constructed::Gave);
+            if gave && !ran {
+                self.reads_built_box(tape)?;
+            }
             // A value a gate word read whole has had its turn, and so has a type held as a value.
             // SAFETY: a constructed cell's dyad is null or a node from the store.
             let gated =

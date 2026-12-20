@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use super::*;
+use crate::binding::{Denoted, Frame, Storage};
 use crate::regex_trie::Change;
 
 /// The `{…}` scopes a token opened, each the byte range of an interior.
@@ -575,7 +576,8 @@ impl<'a> Parser<'a> {
         } else if matches!(kind, Read::Container(t) if !t.is_null()) {
             self.drain()?;
         }
-        if !dyad_box && self.is_live_call_slot(id) {
+        // SAFETY: as above.
+        if !dyad_box && self.is_live_call_slot(unsafe { self.types.denoted(id) }) {
             // The running call's slot is that call's value (DESIGN ›A type is a comptime
             // value‹): a use of it in the held body is the type it holds.
             let held = self.settled_type(id);
@@ -662,11 +664,11 @@ impl<'a> Parser<'a> {
         Ok(Some(held))
     }
 
-    /// A slot of the call a held `type (…)` is being built in, which is live: a name of the
-    /// innermost function open where the body was written, with no function opened since.
-    fn is_live_call_slot(&self, id: DyadPtr) -> bool {
-        // SAFETY: `id` is null or a resolved dyad from the store.
-        let Some((crate::binding::Frame::Call(f), _)) = (unsafe { self.types.frame_of(id) }) else {
+    /// Whether `at` is a slot of the call a held `type (…)` is being built in, which is live: a
+    /// name of the innermost function open where the body was written, with no function opened
+    /// since.
+    fn is_live_call_slot(&self, at: Denoted) -> bool {
+        let Some(Storage { frame: Frame::Call(f), .. }) = at.storage else {
             return false;
         };
         self.cx.held_depth > 0
@@ -674,9 +676,10 @@ impl<'a> Parser<'a> {
             && self.cx.frames.last().is_some_and(|open| open.frame == f)
             // A field read is reached through its record's name, and the value the call works on
             // through its fields.
-            // SAFETY: a dyad with a frame is a binding or a field read.
+            // SAFETY: the end of a walk that has storage is a binding or a field read.
             && unsafe {
-                crate::dyad::ty(id) != self.types.binding_ || Binding::read(id).receiver.is_null()
+                crate::dyad::ty(at.end) != self.types.binding_
+                    || Binding::read(at.end).receiver.is_null()
             }
     }
 
@@ -691,19 +694,16 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: `id` is null or a resolved dyad from the store; the read is of a place this parser allocated, eight bytes wide.
         unsafe {
-            if id.is_null() {
-                return id;
-            }
+            let at = self.types.denoted(id);
             // `type ?` and `dyad ?` both store a node's address, so both are
             // read the same way.
-            let ty = match crate::identities::read::read_kind(self.types, id) {
+            let ty = match crate::identities::read::step_kind(self.types, at) {
                 crate::identities::read::Read::Container(t) if !t.is_null() => t,
                 _ => return id,
             };
-            use crate::binding::Frame;
-            let addr = match self.types.frame_of(id) {
+            let addr = match at.storage.map(|place| (place.frame, place.offset)) {
                 Some((Frame::Root, off)) => self.rt.store.arena_at(off),
-                Some((Frame::Call(_), _)) if self.is_live_call_slot(id) => {
+                Some((Frame::Call(_), _)) if self.is_live_call_slot(at) => {
                     match self.rt.place_addr(id) {
                         Some(addr) => addr,
                         None => return id,
