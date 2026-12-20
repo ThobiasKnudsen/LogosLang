@@ -467,14 +467,15 @@ unsafe fn lay_out_fields(
 /// The bytes a field of type `t` takes.
 ///
 /// # Errors
-/// `TypeNotBuilt` where `t` has none yet, as the type whose field it is.
+/// [`meta::why_unbuilt`](crate::identities::meta::why_unbuilt) where `t` has none, as the type whose
+/// field it is.
 ///
 /// # Safety
 /// `t` must be null or a type node from the store.
 unsafe fn field_width(types: &Core, t: DyadPtr) -> Result<u64, ParseError> {
-    use crate::identities::read::{is_built, type_under};
-    if type_under(types, t).is_some_and(|t| !is_built(t)) {
-        return Err(ParseError::TypeNotBuilt);
+    use crate::identities::{meta, read};
+    if let Some(unbuilt) = read::type_under(types, t).filter(|&t| !read::is_built(t)) {
+        return Err(meta::why_unbuilt(unbuilt));
     }
     Ok(crate::identities::by_copy::place_width(types, t) as u64)
 }

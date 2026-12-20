@@ -3050,9 +3050,9 @@ impl<'a> Parser<'a> {
         holds: crate::identities::meta::TypeField,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::meta::TypeField;
+        use crate::identities::meta::{self, TypeField};
         use crate::identities::numtype::NumType;
-        let word = self.rt.type_word(logos, at).ok_or(ParseError::TypeNotBuilt)?;
+        let word = self.rt.type_word(logos, at).ok_or_else(|| meta::why_unbuilt(logos))?;
         match holds {
             TypeField::U64 => Ok(self.scalar_value(NumType::U64, word as i64)),
             TypeField::Node if word == 0 => Ok(self.types.unknown),
@@ -3137,7 +3137,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Option<DyadPtr>, ParseError> {
         use crate::identities::{meta, mint};
         if meta::kind_of(logos).is_some() && !meta::built(logos) {
-            return Err(ParseError::TypeNotBuilt);
+            return Err(meta::why_unbuilt(logos));
         }
         // A built-in operation's mint, a stand-in for [[R301]], keeps its one member in its record,
         // with no scope to resolve it in.

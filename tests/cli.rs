@@ -4112,6 +4112,24 @@ fn a_type_its_parse_gave_up_reads_as_the_unknown_everywhere() {
     }
 }
 
+/// A type given up has no field, no slot and no value, and the refusal says why rather than that its
+/// parse is still running.
+#[test]
+fn a_type_its_parse_gave_up_has_nothing_to_read() {
+    let says = "the `parse` that stamped this type ended, or stamped another, without building it";
+    let defs = gives_up_its_first();
+    for body in [
+        "print «{kept[0].size_bytes}»",
+        "print «{kept[0].parse_rank}»",
+        "v := kept[0] (3), print «{v.a}»",
+    ] {
+        let held = format!("f := fn () -> void ( {body} ), f()");
+        for src in [format!("{defs}, {body}"), format!("{defs}, {held}")] {
+            assert_refused(&[(&src, says)]);
+        }
+    }
+}
+
 /// The seed's own walk of the mints takes a type given up as none kept, so the operator's type is
 /// made as if the place were empty.
 #[test]

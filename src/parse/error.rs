@@ -572,6 +572,9 @@ pub enum ParseError {
     /// The `body`, `size_bytes` or `align_bytes` of a type read before the `parse` that makes it has
     /// written it, or a line of its body, a slot or a value of it before that `parse` has ended.
     TypeNotBuilt,
+    /// A field, a member or a value of a type that the `parse` which stamped it left without building
+    /// it.
+    TypeGivenUp,
     /// A parse that stamps its node with `type` over a bracket ends and has left these unwritten
     /// since its last stamp: `body`, a field's `offset N`, `size_bytes`, `align_bytes`.
     TypeFieldsUnwritten(Vec<String>),
