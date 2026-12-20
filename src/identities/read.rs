@@ -71,7 +71,7 @@ pub unsafe fn read_kind(types: &Core, node: DyadPtr) -> Read {
     step_kind(types, types.denoted(node))
 }
 
-/// [`read_kind`] of a node already walked: a mark a path reached over a value is not looked under.
+/// [`read_kind`] of a node already walked: a mark a name holds over a value is not looked under.
 ///
 /// # Safety
 /// As [`read_kind`]; `at` must be what [`Core::denoted`] gives now.

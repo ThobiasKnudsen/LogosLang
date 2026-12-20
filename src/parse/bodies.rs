@@ -3502,7 +3502,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         // SAFETY: `value` is a reduced dyad from the store.
-        let node = unsafe { self.types.through(value) };
+        let node = unsafe { crate::binding::maker(self.types, value) };
         // A value the line holds already, as one a block hands on, was checked where it was made.
         if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
             self.check_end_reads(value)?;
@@ -3623,6 +3623,20 @@ impl<'a> Parser<'a> {
     /// parsed when it runs, outside every deferred body.
     pub(crate) fn in_pass_order(&self) -> bool {
         self.cx.feed.as_ref().is_none_or(|f| f.in_run_order) && self.cx.runtime_depth == 0
+    }
+
+    /// Whether what stands on the line before a point where the parse needs a value runs there:
+    /// the pass runs the line once, as it parses it, and the line does not place what stands there,
+    /// whose operands run when the placed node does (›A tape read checked against a number type
+    /// reads as that number‹ [[R229]]).
+    pub(super) fn runs_line_first(&self) -> bool {
+        !self.cx.each_pass && self.in_pass_order() && self.cx.placed_side.is_none()
+    }
+
+    /// Whether the pass runs the line being parsed, once, as it parses it, and the line places
+    /// what is being parsed.
+    pub(super) fn places_in_pass(&self) -> bool {
+        !self.cx.each_pass && self.in_pass_order() && self.cx.placed_side.is_some()
     }
 
     /// Whether a part whose value the parse needs to go on reading runs now, in the pass, its
@@ -3776,7 +3790,8 @@ impl<'a> Parser<'a> {
                             && ty != self.types.square_brackets
                     }
                 } else {
-                    self.runs_first(depth, &unrun)
+                    let placed = self.cx.placed_side.is_some_and(|side| side < depth);
+                    !placed && self.runs_first(depth, &unrun)
                 };
                 items.push((unrun, runs, depth, part));
             }
@@ -3874,7 +3889,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `node` is a reduced dyad from the store; the values since `held` are live, and
         // each stood node is one `ran_value` built.
         unsafe {
-            let path = crate::identities::drop_model::handed_through(self.types, node);
+            let path = crate::identities::drop_model::made_through(self.types, node);
             let left: Vec<DyadPtr> = stood.iter().copied().filter(|s| !path.contains(s)).collect();
             let ended = end_line_giving(&mut self.rt, held, &path);
             ended.and_then(|()| end_stood(&mut self.rt, &left)).map_err(ParseError::Run)?;

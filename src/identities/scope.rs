@@ -328,6 +328,16 @@ pub(crate) unsafe fn value_node(types: &Core, node: DyadPtr) -> DyadPtr {
     types.through(value_of(types, types.through(node)))
 }
 
+/// The line `node` hands on where it is taken whole: [`value_of`] it, with the marks on the block
+/// and on the line taken off.
+///
+/// # Safety
+/// As [`value_of`].
+pub(crate) unsafe fn whole_line(types: &Core, node: DyadPtr) -> DyadPtr {
+    use super::gate::value_under;
+    value_under(value_of(types, value_under(node)))
+}
+
 /// The line the block `node` stands for, where [`fill_as_line`] closed it; `None` for a block of
 /// its own.
 ///

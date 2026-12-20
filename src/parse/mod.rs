@@ -220,6 +220,9 @@ struct Context<'a> {
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
+    /// While the right side of a write that places it is read: the index among the open scopes of
+    /// the one the write stands in; each scope open inside it holds a part of what is placed.
+    placed_side: Option<usize>,
     /// While a type body's field declaration reads its type: a hole there names the field's type
     /// and needs no place, so a type without one, `square_brackets ?`, may stand.
     field_hole: bool,
@@ -316,6 +319,7 @@ impl<'a> Context<'a> {
             name_next: None,
             member_fn_depth: None,
             once_at: None,
+            placed_side: None,
             field_hole: false,
             macros: 0,
             placed: None,

@@ -836,9 +836,10 @@ impl<'a> Parser<'a> {
     /// `offset`'s constructor: the byte to its right, a `u64`, then the value after it, given with
     /// `offset` holding that byte among the attributes of its type, as an attribute word gives
     /// one; a byte known only when the line runs is one too, which marks a type when the line
-    /// runs, as `at` is in `tape[1].dyads[k].rhs = offset at f.rhs` (›Inside a type body, a
-    /// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]), and is
-    /// refused over any other value, placed at the byte. With nothing to take it declines, and
+    /// runs, and is refused over any other value, placed at the byte. Where the line places what it
+    /// marks, as `tape[1].dyads[k].rhs = offset at f.rhs` does, the byte is the one the line holds
+    /// as it runs, no operand of the placed node (›Inside a type body, a field's byte is its
+    /// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). With nothing to take it declines, and
     /// `offset` stands as its own value, the type of each `offset N` (›A constructor's outcome is
     /// read off its own node; no holding, no re-invocation‹ [[R261]]).
     pub(crate) fn construct_offset(
@@ -855,11 +856,11 @@ impl<'a> Parser<'a> {
         let Some(byte) = self.type_operand(tape, 1)? else {
             return Err(self.fail_at(word_at, ParseError::OffsetForm));
         };
-        let node = self.as_operand(byte)?;
+        let mut node = self.as_operand(byte)?;
         let types = self.types;
         let u64_ = types.numtypes[crate::identities::NumType::U64 as usize];
         // SAFETY: `node` is a reduced dyad just parsed, and `u64_` a number type node.
-        let (n, gives_u64) = unsafe {
+        let (mut n, gives_u64) = unsafe {
             (
                 crate::identities::tape::constant_value(types, node, u64_),
                 crate::identities::read::output_type(types, node) == u64_,
@@ -867,6 +868,13 @@ impl<'a> Parser<'a> {
         };
         if n.is_err() && !gives_u64 {
             return Err(self.fail_at(byte.start, ParseError::OffsetByte));
+        }
+        if n.is_err() && self.places_in_pass() {
+            // SAFETY: as above, and `run_here` gives a reduced dyad.
+            unsafe {
+                node = self.run_here(tape, byte.start, node)?;
+                n = crate::identities::tape::constant_value(types, node, u64_);
+            }
         }
         tape.remove(1);
         if tape.at(1).is_none() {

@@ -225,7 +225,7 @@ impl<'a> Parser<'a> {
     /// pass runs only as far as it must, in order, and never twice‹ [[R288]]). Where something
     /// before it cannot run first, nothing does, and the read refuses.
     pub(super) fn cut_at(&mut self, tape: &mut ParsingTape, at: usize) -> Result<(), ParseError> {
-        if self.cx.each_pass || !self.in_pass_order() {
+        if !self.runs_line_first() {
             return Ok(());
         }
         let Some(k) = self.cx.cuts.iter().position(|&c| c == at) else { return Ok(()) };
@@ -1491,9 +1491,10 @@ impl<'a> Parser<'a> {
             if into.is_null() {
                 return Ok(line);
             }
-            if (lays_out || right_side) && types.is_hole(types.through(line)) {
-                let hole = types.through(line);
-                return crate::identities::dyad_place::lay_out(self.rt.store, types, hole);
+            // A path to a place that holds nothing gives that node and declares no place.
+            let made = crate::identities::binding::maker(types, line);
+            if (lays_out || right_side) && types.is_hole(made) {
+                return crate::identities::dyad_place::lay_out(self.rt.store, types, made);
             }
             crate::identities::commit_fn_body(self.rt.store, types, line, into)
         });

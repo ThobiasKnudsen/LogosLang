@@ -187,7 +187,12 @@ fn write_into(
     let into_cell = unsafe { super::tape::is_stamp_place(types, target) };
     p.check_write(place)?;
     p.write_waits(place)?;
-    let value = p.parse_expression_cell()?;
+    // SAFETY: as above.
+    let value = if unsafe { super::place::is_placed_into(types, target) } {
+        p.parse_placed_side()?
+    } else {
+        p.parse_expression_cell()?
+    };
     let as_value = value.as_value;
     let held_name = value.is_held_name(types);
     let at = value.start;

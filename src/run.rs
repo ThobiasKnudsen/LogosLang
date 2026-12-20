@@ -590,6 +590,9 @@ pub(crate) struct Host {
     pub(crate) own_type: unsafe fn(*mut (), crate::parse::Cell) -> DyadPtr,
     /// [`crate::identities::type_mint::NAMED`]; stand-in for #902.
     pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
+    /// Whether a line written where the running constructor's tape is may read a place, as the
+    /// parse decides a name there.
+    pub(crate) reaches: unsafe fn(*mut (), DyadPtr) -> bool,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -718,6 +721,12 @@ impl<'a> Runtime<'a> {
     /// The values made since `mark`, in the order they were made, which their line now ends.
     pub(crate) fn take_line_values(&mut self, mark: usize) -> Vec<(DyadPtr, i64)> {
         self.line_values.split_off(mark)
+    }
+
+    /// Something else ends what the nodes of `path` gave since `mark`: their line lets it go.
+    pub(crate) fn take_made(&mut self, mark: usize, path: &[DyadPtr]) {
+        let made = self.take_line_values(mark);
+        self.line_values.extend(made.into_iter().filter(|(node, _)| !path.contains(node)));
     }
 
     /// `node` stands for a value with an end of its own the pass ran early, which nothing has
@@ -956,6 +965,20 @@ impl<'a> Runtime<'a> {
         };
         // SAFETY: as `mint_held`.
         (host.empty_type)(host.parser, body)
+    }
+
+    /// Whether a line placed on the running constructor's tape may read the place `node` when it
+    /// runs: not one in the frame of a function other than the one the tape's line stands in. With
+    /// no parser running the pass there is no such line, and nothing is refused.
+    ///
+    /// # Safety
+    /// `node` must be a dyad from the store.
+    pub(crate) unsafe fn pass_reaches(&mut self, node: DyadPtr) -> bool {
+        let Some(host) = self.lexer.and_then(|l| l.host) else {
+            return true;
+        };
+        // SAFETY: as `mint_held`.
+        (host.reaches)(host.parser, node)
     }
 
     /// The node the stamp `tape[k].type = type` makes for the line in the tape's cell `cell`
@@ -1465,9 +1488,10 @@ impl<'a> Runtime<'a> {
             return Err(RunError::TooDeep);
         }
         let at = self.types.denoted(node);
+        let held = self.held_as(node);
         let value = self.dispatch(at)?;
-        if self.plan_holds(at.node) {
-            self.line_values.push((at.node, value));
+        if let Some(maker) = held {
+            self.line_values.push((maker, value));
         }
         Ok(value)
     }
@@ -1493,9 +1517,10 @@ impl<'a> Runtime<'a> {
         if crate::stack::exhausted(self.ctx.stack_limit) {
             return Err(RunError::TooDeep);
         }
+        let held = self.held_as(node);
         let given = run(self, node)?;
-        if let Some(value) = given.filter(|_| self.plan_holds(node)) {
-            self.line_values.push((node, value));
+        if let (Some(value), Some(maker)) = (given, held) {
+            self.line_values.push((maker, value));
         }
         Ok(given)
     }
@@ -1505,15 +1530,20 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn planned(&self, node: DyadPtr) -> bool {
-        self.plan_holds(self.through(node))
+        self.held_as(node).is_some()
     }
 
-    /// [`Runtime::planned`] of a node already read through its binding: a plan lists the node a
-    /// line made, one step in, so it is asked for [`Denoted::node`].
-    fn plan_holds(&self, node: DyadPtr) -> bool {
+    /// The node by which the line being run holds the value `node` gives to its end
+    /// ([`crate::binding::maker`]); `None` where it does not.
+    ///
+    /// # Safety
+    /// As [`Runtime::planned`].
+    unsafe fn held_as(&self, node: DyadPtr) -> Option<DyadPtr> {
         // SAFETY: a plan is a scope's `held` array in the store, or the pass's line's list,
         // live until its pop.
-        self.plans.last().is_some_and(|&plan| unsafe { (*plan).contains(&node) })
+        let plan = self.plans.last().map(|&plan| &*plan).filter(|plan| !plan.is_empty())?;
+        let maker = crate::binding::maker(self.types, node);
+        plan.contains(&maker).then_some(maker)
     }
 
     /// The value a line being run holds for `node`, which ran in it before: read again there
@@ -1522,7 +1552,7 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn kept_value(&self, node: DyadPtr) -> Option<i64> {
-        let node = self.through(node);
+        let node = crate::binding::maker(self.types, node);
         self.line_values.iter().rev().find(|&&(made, _)| made == node).map(|&(_, value)| value)
     }
 

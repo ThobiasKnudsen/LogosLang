@@ -781,28 +781,28 @@ impl Core {
 
     /// A binding yields the dyad it names, and a value an attribute word gave the value it marks,
     /// whose attributes its type alone carries (›A type's attributes are one relation node, its
-    /// type: `x := mut i32 5`; the binding holds none‹ [[R381]]); anything else passes through.
+    /// type: `x := mut i32 5`; the binding holds none‹ [[R381]]), where a path reached that value
+    /// too; anything else passes through.
     ///
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
     pub unsafe fn through(&self, p: DyadPtr) -> DyadPtr {
-        binding::through(self, gate::value_under(p))
+        binding::unmarked(self, p).0
     }
 
-    /// What one read of `p` asks, with its storage at the walk's end, under any mark a path
-    /// reached.
+    /// What one read of `p` asks, its `node` what [`Core::through`] gives, with its storage at the
+    /// walk's end.
     ///
     /// # Safety
     /// As [`Core::through`].
     #[inline]
     pub(crate) unsafe fn denoted(&self, p: DyadPtr) -> binding::Denoted {
-        binding::denoted(self, gate::value_under(p))
+        binding::denoted_unmarked(self, p)
     }
 
     /// Whether `p` holds nothing yet, under every binding, mark and path that leads to it: a node
     /// a path reached over `a := pub type` is that field's hole (›Reading a path runs nothing‹
-    /// [[R273]]). Only the question is asked through the marks; `through` keeps the marks a path
-    /// reached for the readers that read them.
+    /// [[R273]]).
     ///
     /// # Safety
     /// `p` must be null or a valid dyad from the store.
