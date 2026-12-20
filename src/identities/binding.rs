@@ -573,13 +573,14 @@ unsafe fn hop(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
 #[inline]
 pub(crate) unsafe fn denoted(types: &Core, p: DyadPtr) -> Denoted {
     let (node, mut storage) = place(types, p);
-    let mut end = node;
+    let (mut asked, mut end) = (p, node);
     while storage.is_none() {
-        let (next, under) = place(types, super::gate::value_under(end));
-        if next == end {
+        let next = super::gate::value_under(end);
+        if next == asked {
             break;
         }
-        (end, storage) = (next, under);
+        asked = next;
+        (end, storage) = place(types, asked);
     }
     Denoted { node, end, storage }
 }
