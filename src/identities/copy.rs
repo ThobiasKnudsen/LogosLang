@@ -133,6 +133,15 @@ pub(crate) unsafe fn field_needs_owner(types: &Core, binding: DyadPtr) -> bool {
     !matches!(field_owned(types, binding, types.type_of(binding)), None | Some(Owned::Map(_)))
 }
 
+/// Whether `node` reads a field that [`field_needs_owner`].
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn is_owning_read(types: &Core, node: DyadPtr) -> bool {
+    super::this::field_step(types, node)
+        .is_some_and(|(_, b)| !b.is_null() && field_needs_owner(types, b))
+}
+
 /// The bindings of the fields of the record type `ty` whose values its own `free` must free
 /// (›A type whose fields carry teardowns must write its own destructor‹ [[R59]]).
 ///

@@ -1317,9 +1317,9 @@ pub(crate) unsafe fn lower_held_slot(
     if lw.types().is_storage(place) {
         return lw.place_addr(place);
     }
-    if dyad::ty(place) == lw.types().this.load {
-        let ops = dyad::value(place) as *const DyadPtr;
-        let (this, binding, owner) = (*ops, *ops.add(3), *ops.add(5));
+    if is_field_read(lw.types(), place) {
+        let this = *(dyad::value(place) as *const DyadPtr);
+        let (binding, owner) = (field_binding_of(lw.types(), place), owner_of(lw.types(), place));
         if !binding.is_null() && is_plain(owner) {
             let offset = super::instance::field_byte(binding) as i64;
             if in_bytes(lw.types(), owner) {
