@@ -4064,6 +4064,54 @@ fn a_kept_type_whose_parse_never_built_it_is_made_anew() {
     }
 }
 
+/// `mk` keeps the type it stamps first in `kept[0]` and gives it up with a second stamp, which it
+/// keeps in `kept[1]` and builds as `t`. Nothing writes `kept[9]`.
+fn gives_up_its_first() -> String {
+    let parse = word(
+        "mk",
+        &format!(
+            "tape[0].type = type, kept[0] = tape[0], tape[0].type = type, {LAY_OUT}, \
+             kept[1] = tape[0], tape.is_constructed[0] = true, tape.remove(1)"
+        ),
+    );
+    format!("kept := hashmap u64 -> type, {parse}, t := mk ( a := pub i32 )")
+}
+
+/// A type its parse gave up is `?` wherever one is read, as the place nothing wrote is, and the type
+/// built after it is not (›`?` is one value, the unknown; `key := T` declares without a value, and
+/// `key := T ?` is refused‹ [[R103]]).
+#[test]
+fn a_type_its_parse_gave_up_reads_as_the_unknown_everywhere() {
+    let defs = gives_up_its_first();
+    for (body, unknown, built) in [
+        ("print «{k} {k == ?} {k != ?}»", "type ? true false\n", "type false true\n"),
+        ("q := mut type ?, q = k, print «{q} {q == ?}»", "type ? true\n", "type false\n"),
+        ("w := v (k), print «{w.a == ?}»", "true\n", "false\n"),
+    ] {
+        for (at, want) in [(0, unknown), (9, unknown), (1, built)] {
+            let defs =
+                format!("{defs}, k := mut type ?, k = kept[{at}], v := type ( a := pub type )");
+            assert_runs_on_both_tiers(&defs, &[(body, want)]);
+        }
+    }
+    let takes = format!(
+        "{defs}, f := fn (x := type) -> bool ( (type x) == ? ), g := fn (x := type) -> void ( \
+         print «{{x}}» )"
+    );
+    for compiled in ["", "f.compile(), g.compile(), "] {
+        for (k, want) in [(0, "true type ?"), (9, "true type ?"), (1, "false type")] {
+            let src = format!("{takes}, {compiled}print «{{f(kept[{k}])}} », g(kept[{k}])");
+            assert_eq!(line(&src).split_whitespace().collect::<Vec<_>>().join(" "), want, "{src}");
+        }
+    }
+    let no_place = "declarations of non-numeric types are not in the seed yet";
+    for k in [0, 9] {
+        for declared in ["q := ", "q := mut "] {
+            assert_refused(&[(&format!("{defs}, {declared}kept[{k}] ?, 0"), no_place)]);
+        }
+    }
+}
+
 /// A Logos parse gives the name that holds its line a dyad of its own over the mint its contents
 /// found, `type_mint.named(found, tape[0])`, as the seed's own `type` gives it: two names of equal
 /// contents are equal but not one address, at the top and in a function on both tiers, and a value

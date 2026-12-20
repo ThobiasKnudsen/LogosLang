@@ -626,7 +626,7 @@ unsafe fn give_marks(
         // `?` is a value, the unknown, though the seed spells it as a type node (›`?` is one
         // value, the unknown; `key := T` declares without a value, and `key := T ?` is refused‹
         // [[R103]]).
-        None => match identity.filter(|&t| !held && t != types.unknown) {
+        None => match identity.filter(|&t| !held && !dyad::is_unknown(types, t)) {
             Some(t) => {
                 let (under, own) = parts(t);
                 (under, own, true)
