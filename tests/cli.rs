@@ -20623,6 +20623,72 @@ fn a_record_that_starts_with_its_defaults_is_freed_once() {
     );
 }
 
+/// ›A type whose fields carry teardowns must write its own destructor‹ [[R59]]: `free` of a field
+/// runs that field's teardown, the one of the type being written as any other type's, outside in
+/// and once each.
+#[test]
+fn a_types_own_free_frees_a_field_of_the_type_itself() {
+    let chain = "v := mut l, v.next.n = 3, v.next.next.n = 4, print «{v.next.next.n}»";
+    for (free, ended) in [
+        ("print «free {n}», next.free()", "free 7\nfree 3\nfree 4\n"),
+        ("next.free(), print «free {n}»", "free 4\nfree 3\nfree 7\n"),
+        ("defer next.free(), print «free {n}»", "free 7\nfree 3\nfree 4\n"),
+        ("print «free {n}», next.free(), next.free()", "free 7\nfree 3\nfree 4\n"),
+        ("print «free {n}», if n == 7 ( next.free() )", "free 7\nfree 3\n"),
+        // A field that owns nothing has nothing to end.
+        ("n.free(), print «free {n}», next.free()", "free 7\nfree 3\nfree 4\n"),
+    ] {
+        for next in ["l", "l ?"] {
+            assert_runs_on_both_tiers(
+                &format!(
+                    "l := type ( n := pub mut i32 7, next := pub mut {next}, \
+                     free := static pub fn () -> void ( {free} ) )"
+                ),
+                &[
+                    (chain, &format!("4\n{ended}")),
+                    ("v := mut l, print «{v.n}»", "7\nfree 7\n"),
+                    (
+                        "v := mut l, v.n = 7, v.next.n = 3, v.free(), print «end»",
+                        &format!("{}end\n", ended.replace("free 4\n", "")),
+                    ),
+                ],
+            );
+        }
+    }
+    // The `free` itself compiled: `s` gets one digit per value freed.
+    for (line, ended) in [("next.free()", "734"), ("if n == 7 ( next.free() )", "73")] {
+        for compiled in ["", "l.free.compile(), "] {
+            assert_runs_on_both_tiers(
+                &format!(
+                    "s := mut i32 0, l := type ( n := pub mut i32 7, next := pub mut l, \
+                     free := static pub fn () -> void ( s = s * 10 + n, {line} ) ), {compiled}\
+                     g := fn () -> i32 ( v := mut l, v.next.n = 3, v.next.next.n = 4, v.n )"
+                ),
+                &[("print «{g()} {s}»", &format!("7 {ended}\n"))],
+            );
+        }
+    }
+    // A type that fills `parse` too, its values nodes: a field nothing wrote ends nothing. No
+    // function that holds such a value compiles in the seed.
+    let parse =
+        "parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )";
+    let free = "free := static pub fn () -> void ( print «free {n}», next.free() )";
+    let end = "free := static pub fn () -> void ( print «free m {n}» )";
+    let defs = format!(
+        "m := type ( n := pub mut i32 7, {parse}, {end} ), \
+         l := type ( n := pub mut i32 7, next := pub mut l, {parse}, {free} ), \
+         o := type ( n := pub mut i32 7, next := pub mut m, {parse}, {free} )"
+    );
+    let own = "v := mut l, v.n = 1, print «{v.n}»";
+    let other = "v := mut o, v.n = 1, w := mut m, w.n = 2, v.next = move w, print «{v.next.n}»";
+    assert_runs(&[
+        (format!("{defs}, {own}"), "1\nfree 1\n"),
+        (format!("{defs}, f := fn () -> void ( {own} ), f()"), "1\nfree 1\n"),
+        (format!("{defs}, {other}"), "2\nfree 1\nfree m 2\n"),
+        (format!("{defs}, f := fn () -> void ( {other} ), f()"), "2\nfree 1\nfree m 2\n"),
+    ]);
+}
+
 /// ›A value of several fields is filled one field at a time‹ [[R105]]: a default is a write, so the
 /// `free` of a value that starts with one runs at its end, whether or not a line wrote the rest.
 #[test]
