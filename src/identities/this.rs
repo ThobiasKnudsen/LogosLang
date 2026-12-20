@@ -510,7 +510,7 @@ pub(crate) unsafe fn build_write(
     let fill = is_fill(types, read);
     let line = is_line_side(types, read);
     let write = |store: &mut Store, value: DyadPtr| {
-        let value = if fill { super::place::build(store, types, value)? } else { value };
+        let value = if fill { super::place::build_field(store, types, value)? } else { value };
         Ok(act(store, types.this.write, types.this.write_leaf, &[this, k, value, owner, binding]))
     };
     let known = load_type(types, read);
@@ -552,7 +552,7 @@ pub(crate) unsafe fn build_write(
         }
     }
     super::read::value_type(types, value)?;
-    let value = super::place::build(store, types, value)?;
+    let value = super::place::build_field(store, types, value)?;
     Ok(act(store, types.this.write, types.this.write_leaf, &[this, k, value, owner, binding]))
 }
 
@@ -605,7 +605,7 @@ pub(crate) unsafe fn build_named_write(
         Err(e) => return Err(e),
     }
     let ops = dyad::value(read) as *const DyadPtr;
-    let value = super::place::build(store, types, value)?;
+    let value = super::place::build_field(store, types, value)?;
     let ops = [*ops, *ops.add(1), *ops.add(2), value];
     Ok(act(store, types.this.named_write, types.this.named_write_leaf, &ops))
 }
@@ -1027,9 +1027,9 @@ unsafe fn place_field(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed,
         return super::place::run_now(rt, read, at);
     }
     let held = held(rt, read)?;
-    Ok(Placed::New(match (at, load_type(types, read)) {
-        (At::Whole, _) | (_, None) => held,
-        (_, Some(ty)) => super::place::land(rt, held, ty)?,
+    Ok(Placed::New(match load_type(types, read) {
+        Some(ty) if !at.is_whole() => super::place::land(rt, held, ty)?,
+        _ => held,
     }))
 }
 

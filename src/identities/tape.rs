@@ -360,7 +360,7 @@ pub(crate) unsafe fn build_write(
 ) -> Result<DyadPtr, ParseError> {
     let ops = dyad::value(slot) as *const DyadPtr;
     let (recv, k) = (*ops, *ops.add(1));
-    let cell = super::place::build(store, types, cell)?;
+    let cell = super::place::build_cell(store, types, cell)?;
     let leaf = if as_value { types.tape.write_value_leaf } else { types.tape.write_leaf };
     Ok(act(store, types.tape.write, leaf, &[recv, k, cell]))
 }
@@ -1529,9 +1529,9 @@ pub(crate) unsafe fn slot_cell_of(
 /// `read` must be a reduced dyad from the store, of a read [`named_line`] names a line of.
 unsafe fn place_line(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
     let line = named_line(rt, read).expect("a read placed as a line names one")?;
-    Ok(Placed::New(match (at, checked_type(rt.types(), read)) {
-        (At::Whole, _) | (_, None) => line,
-        (_, Some(ty)) => super::place::land(rt, line, ty)?,
+    Ok(Placed::New(match checked_type(rt.types(), read) {
+        Some(ty) if !at.is_whole() => super::place::land(rt, line, ty)?,
+        _ => line,
     }))
 }
 

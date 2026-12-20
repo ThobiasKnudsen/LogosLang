@@ -134,7 +134,7 @@ fn run_element(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// # Safety
 /// `node` must be a node from [`build_element`].
 unsafe fn place_element(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
-    if at == At::Whole {
+    if at.is_whole() {
         let element = rt.run(node)? as usize as DyadPtr;
         return Ok(super::dyad_place::as_reached(rt, super::gate::value_under(element)));
     }

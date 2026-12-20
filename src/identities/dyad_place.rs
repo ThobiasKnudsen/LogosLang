@@ -578,7 +578,7 @@ fn build_copy(store: &mut Store, types: &Core, node: DyadPtr, start: DyadPtr) ->
 /// # Safety
 /// `node` must be a node from [`build_copy`].
 unsafe fn place_copy(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
-    if at == At::Whole {
+    if at.is_whole() {
         let copied = rt.run(node)? as usize as DyadPtr;
         return Ok(as_reached(rt, copied));
     }

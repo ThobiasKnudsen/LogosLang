@@ -33,6 +33,9 @@ pub enum RunError {
     Uninitialized,
     /// A record instance or hole read as one value.
     NoWholeRead,
+    /// A parse placed into a tape cell a value that is freed as the parse ends; the name that
+    /// owns it, where one does.
+    EndsWithParse(Option<Box<String>>),
     /// `lex` handed something other than a string.
     NotText,
     /// `print` failed to write stdout; the I/O error's sentence.
@@ -1494,6 +1497,28 @@ impl<'a> Runtime<'a> {
             self.line_values.push((maker, value));
         }
         Ok(value)
+    }
+
+    /// [`Runtime::run`], the line being run holding the values the nodes `also` give to its end
+    /// too.
+    ///
+    /// # Safety
+    /// As [`Runtime::run`]; each of `also` must be a dyad from the store.
+    pub(crate) unsafe fn run_holding(
+        &mut self,
+        node: DyadPtr,
+        also: &[DyadPtr],
+    ) -> Result<i64, RunError> {
+        if also.is_empty() {
+            return self.run(node);
+        }
+        // SAFETY: as [`Runtime::held_as`].
+        let mut plan = self.plans.last().map_or_else(Vec::new, |&plan| (*plan).to_vec());
+        plan.extend_from_slice(also);
+        self.push_plan(&plan);
+        let given = self.run(node);
+        self.pop_plan();
+        given
     }
 
     /// Run `node` as a line of a scope: the value it gives the scope, `None` where it goes on

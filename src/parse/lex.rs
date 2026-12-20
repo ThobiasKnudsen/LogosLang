@@ -595,11 +595,20 @@ impl<'a> Parser<'a> {
     /// Whether `id` names a box, a `type ?` or `dyad ?` place, read for the identity it holds
     /// (›A `type ?` place is a box, written any number of times‹ [[R291]]).
     pub(super) fn is_box(&self, id: DyadPtr) -> bool {
-        use crate::identities::read::{read_kind, Read};
         // SAFETY: `id` is null or a resolved dyad from the store.
-        match unsafe { read_kind(self.types, id) } {
-            Read::Container(t) => t == self.types.type_ || t == self.types.dyad_,
-            _ => false,
+        unsafe { self.box_type(self.types.denoted(id)) }.is_some()
+    }
+
+    /// The type of the box `at` is, `type` or `dyad`; `None` for any other place, one whose value
+    /// is a node's address included, such as an array's.
+    ///
+    /// # Safety
+    /// `at` must be what [`crate::identities::Core::denoted`] gives now.
+    unsafe fn box_type(&self, at: Denoted) -> Option<DyadPtr> {
+        use crate::identities::read::{step_kind, Read};
+        match step_kind(self.types, at) {
+            Read::Container(t) if t == self.types.type_ || t == self.types.dyad_ => Some(t),
+            _ => None,
         }
     }
 
@@ -683,7 +692,7 @@ impl<'a> Parser<'a> {
             }
     }
 
-    /// A place holding a type denotes the type it holds, since lexing a box's
+    /// A box ([`Self::is_box`]) denotes what it holds, since lexing its
     /// cell first ran everything before it (DESIGN ›A type is a comptime
     /// value‹); in a deferred body, or a frame slot, the place denotes itself,
     /// except a slot of the call a held `type (…)` is being built in, which is live; so does
@@ -695,12 +704,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `id` is null or a resolved dyad from the store; the read is of a place this parser allocated, eight bytes wide.
         unsafe {
             let at = self.types.denoted(id);
-            // `type ?` and `dyad ?` both store a node's address, so both are
-            // read the same way.
-            let ty = match crate::identities::read::step_kind(self.types, at) {
-                crate::identities::read::Read::Container(t) if !t.is_null() => t,
-                _ => return id,
-            };
+            let Some(ty) = self.box_type(at) else { return id };
             let addr = match at.storage.map(|place| (place.frame, place.offset)) {
                 Some((Frame::Root, off)) => self.rt.store.arena_at(off),
                 Some((Frame::Call(_), _)) if self.is_live_call_slot(at) => {
