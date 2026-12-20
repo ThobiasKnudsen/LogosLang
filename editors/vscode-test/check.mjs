@@ -30,7 +30,7 @@ const grammar = await registry.loadGrammar('source.logos');
 const manifest = JSON.parse(await readFile(new URL('package.json', extension), 'utf8'));
 const rules = manifest.contributes.configurationDefaults[
   'editor.tokenColorCustomizations'
-].textMateRules.map((rule) => ({
+]['[*Dark*]'].textMateRules.map((rule) => ({
   group: rule.name.replace(/^Logos: /, ''),
   selectors: [rule.scope].flat(),
 }));
@@ -61,38 +61,38 @@ const show = (tokens) => tokens.map((t) => `${t.text}⟨${t.group}⟩`).join(' '
 const C = 'comment', K = 'control flow', B = 'bracket', O = 'operator', T = 'type', A = 'edge attribute';
 const L = 'literal', S = 'string', N = 'new word', R = 'read again';
 const cases = [
-  ['x := mut i32 5,', [['x', N], [':=', O], ['mut', A], ['i32', T], ['5', L], [',', K]]],
+  ['x := mut i32 5,', [['x', N], [':=', O], ['mut', A], ['i32', T], ['5', L], [',', B]]],
   ['print «{x.type} ok»,', [
-    ['print', R], ['«', S], ['{', B], ['x', R], ['.', O], ['type', R], ['}', B], ['ok', S],
-    ['»', S], [',', K],
+    ['print', R], ['«', S], ['{', B], ['x', R], ['.', B], ['type', R], ['}', B], ['ok', S],
+    ['»', S], [',', B],
   ]],
   ['f := fn (a := i32) -> i32 ( a + 1 )', [
-    ['f', N], [':=', O], ['fn', T], ['(', B], ['a', N], [':=', O], ['i32', T],
-    [')', B], ['->', O], ['i32', T], ['(', B], ['a', R], ['+', O], ['1', L], [')', B],
+    ['f', N], [':=', O], ['fn', K], ['(', B], ['a', N], [':=', O], ['i32', T],
+    [')', B], ['->', B], ['i32', T], ['(', B], ['a', R], ['+', O], ['1', L], [')', B],
   ]],
   ['# comment', [['# comment', C]]],
-  ['v.x', [['v', R], ['.', O], ['x', R]]],
+  ['v.x', [['v', R], ['.', B], ['x', R]]],
   ['for i in 0..n ( if not i and b ( i ) ), for 0..n ( b )', [
-    ['for', K], ['i', N], ['in', O], ['0', L], ['..', O], ['n', R], ['(', B], ['if', K],
+    ['for', K], ['i', N], ['in', O], ['0', L], ['..', B], ['n', R], ['(', B], ['if', K],
     ['not', O], ['i', R], ['and', O], ['b', R], ['(', B], ['i', R], [')', B], [')', B],
-    [',', K], ['for', K], ['0', L], ['..', O], ['n', R], ['(', B], ['b', R], [')', B],
+    [',', B], ['for', K], ['0', L], ['..', B], ['n', R], ['(', B], ['b', R], [')', B],
   ]],
   ['print «{1 # note}», print «after»\ny := 2', [
-    ['print', R], ['«', S], ['{', B], ['1', L], ['#', C], ['note', C], ['}', B], ['»', S], [',', K],
+    ['print', R], ['«', S], ['{', B], ['1', L], ['#', C], ['note', C], ['}', B], ['»', S], [',', B],
     ['print', R], ['«', S], ['after', S], ['»', S], ['y', N], [':=', O], ['2', L],
   ]],
   ['^ := type ( parse_rank = *.parse_rank + 1 ),', [
-    ['^', N], [':=', O], ['type', T], ['(', B], ['parse_rank', R], ['=', O], ['*.', O],
-    ['parse_rank', R], ['+', O], ['1', L], [')', B], [',', K],
+    ['^', N], [':=', O], ['type', K], ['(', B], ['parse_rank', R], ['=', O], ['*', O],
+    ['.', B], ['parse_rank', R], ['+', O], ['1', L], [')', B], [',', B],
   ]],
   ['error.not_whole := «a power is \\{not\\} «whole {x}»»', [
-    ['error', T], ['.', O], ['not_whole', N], [':=', O], ['«', S], ['a power is', S],
+    ['error', O], ['.', B], ['not_whole', N], [':=', O], ['«', S], ['a power is', S],
     ['\\{', S], ['not', S], ['\\}', S], ['«', S], ['whole {x}', S], ['»', S], ['»', S],
   ]],
   ['p := (alloc n of mut v.t ?).value, free p, move q, import file «a.logos»', [
     ['p', N], [':=', O], ['(', B], ['alloc', R], ['n', R], ['of', R], ['mut', A], ['v', R],
-    ['.', O], ['t', R], ['?', L], [')', B], ['.', O], ['value', R], [',', K], ['free', K],
-    ['p', R], [',', K], ['move', K], ['q', R], [',', K], ['import', K], ['file', T],
+    ['.', B], ['t', R], ['?', L], [')', B], ['.', B], ['value', R], [',', B], ['free', K],
+    ['p', R], [',', B], ['move', K], ['q', R], [',', B], ['import', K], ['file', T],
     ['«', S], ['a.logos', S], ['»', S],
   ]],
   ['x := -1.5 # «a comment\nover two lines» y', [
@@ -100,10 +100,10 @@ const cases = [
     ['over two lines', C], ['»', C], ['y', R],
   ]],
   ['( := type (\n) := type', [
-    ['(', N], [':=', O], ['type', T], ['(', B], [')', N], [':=', O], ['type', T],
+    ['(', N], [':=', O], ['type', K], ['(', B], [')', N], [':=', O], ['type', T],
   ]],
   ['print «a \\{ b», k := ) 4', [
-    ['print', R], ['«', S], ['a', S], ['\\{', S], ['b', S], ['»', S], [',', K], ['k', N],
+    ['print', R], ['«', S], ['a', S], ['\\{', S], ['b', S], ['»', S], [',', B], ['k', N],
     [':=', O], [')', B], ['4', L],
   ]],
   ['print «{f({1 # x})}» y\nz := 1', [
@@ -112,7 +112,7 @@ const cases = [
   ]],
   ['print «{1 # a {2} c}», print «{1 # a «b } c» d}»', [
     ['print', R], ['«', S], ['{', B], ['1', L], ['#', C], ['a', C], ['{', C], ['2', C], ['}', C],
-    ['c', C], ['}', B], ['»', S], [',', K], ['print', R], ['«', S], ['{', B], ['1', L], ['#', C],
+    ['c', C], ['}', B], ['»', S], [',', B], ['print', R], ['«', S], ['{', B], ['1', L], ['#', C],
     ['a', C], ['«', C], ['b } c', C], ['»', C], ['d', C], ['}', B], ['»', S],
   ]],
   ['n := 1e3 + 0x1f + 2.5', [
@@ -120,17 +120,38 @@ const cases = [
   ]],
   ['r := half(300) catch (e) ( 0 ), v := vec i32 ?, g := relation', [
     ['r', N], [':=', O], ['half', R], ['(', B], ['300', L], [')', B], ['catch', K], ['(', B],
-    ['e', R], [')', B], ['(', B], ['0', L], [')', B], [',', K], ['v', N], [':=', O], ['vec', T],
-    ['i32', T], ['?', L], [',', K], ['g', N], [':=', O], ['relation', T],
+    ['e', R], [')', B], ['(', B], ['0', L], [')', B], [',', B], ['v', N], [':=', O], ['vec', T],
+    ['i32', T], ['?', L], [',', B], ['g', N], [':=', O], ['relation', T],
   ]],
   ['f := fn () -> error ( x.error )', [
-    ['f', N], [':=', O], ['fn', T], ['(', B], [')', B], ['->', O], ['error', T], ['(', B],
-    ['x', R], ['.', O], ['error', R], [')', B],
+    ['f', N], [':=', O], ['fn', K], ['(', B], [')', B], ['->', B], ['error', O], ['(', B],
+    ['x', R], ['.', B], ['error', R], [')', B],
+  ]],
+  ['g := fn (t := type) -> type ( type t ), u := type union ( a := i32 )', [
+    ['g', N], [':=', O], ['fn', K], ['(', B], ['t', N], [':=', O], ['type', T], [')', B],
+    ['->', B], ['type', T], ['(', B], ['type', K], ['t', R], [')', B], [',', B], ['u', N],
+    [':=', O], ['type', K], ['union', K], ['(', B], ['a', N], [':=', O], ['i32', T], [')', B],
+  ]],
+  ['if t != type and type is number, hashmap type -> type @t', [
+    ['if', K], ['t', R], ['!=', O], ['type', T], ['and', O], ['type', T], ['is', O],
+    ['number', T], [',', B], ['hashmap', T], ['type', T], ['->', B], ['type', K], ['@', O],
+    ['t', R],
   ]],
   ['(a, b ) := 1, x[0 ] := 5, f( ) := 4, [ := type', [
-    ['(', B], ['a', R], [',', K], ['b', R], [')', B], [':=', O], ['1', L], [',', K], ['x', R],
-    ['[', B], ['0', L], [']', B], [':=', O], ['5', L], [',', K], ['f', R], ['(', B], [')', B],
-    [':=', O], ['4', L], [',', K], ['[', N], [':=', O], ['type', T],
+    ['(', B], ['a', R], [',', B], ['b', R], [')', B], [':=', O], ['1', L], [',', B], ['x', R],
+    ['[', B], ['0', L], [']', B], [':=', O], ['5', L], [',', B], ['f', R], ['(', B], [')', B],
+    [':=', O], ['4', L], [',', B], ['[', N], [':=', O], ['type', T],
+  ]],
+  ['if f:type != f.lhs.:name ( (p + i)@.free() )', [
+    ['if', K], ['f', R], [':', B], ['type', R], ['!=', O], ['f', R], ['.', B], ['lhs', R],
+    ['.:', B], ['name', R], ['(', B], ['(', B], ['p', R], ['+', O], ['i', R], [')', B], ['@', O],
+    ['.', B], ['free', R], ['(', B], [')', B], [')', B],
+  ]],
+  ['x::dyad.:type', [
+    ['x', R], ['::', B], ['dyad', R], ['.:', B], ['type', R],
+  ]],
+  ['a <-> b, x:=-y', [
+    ['a', R], ['<->', O], ['b', R], [',', B], ['x', N], [':=-', O], ['y', R],
   ]],
 ];
 

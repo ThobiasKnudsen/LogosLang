@@ -1,6 +1,6 @@
 # Logos for VS Code
 
-Colors `.logos` files by the groups below. The extension sets the colors itself, so they are the same whatever color theme is on, and no theme makes a word bold or italic.
+Colors `.logos` files by the groups below. The extension sets the colors itself in every theme with `Dark` in its name, so they are the same in all of those, and none makes a word bold or italic. They are made for a dark background: in any other theme each group takes the color that theme gives its kind of word.
 
 ## Install
 
@@ -12,7 +12,7 @@ Colors `.logos` files by the groups below. The extension sets the colors itself,
    ```
 4. Run **Developer: Reload Window**.
 
-The command stores the folder's path and uses the extension where it stands, not copied. So an edit here shows after a reload, and the extension is gone when the folder is.
+The command stores the folder's path and uses the extension where it stands, not copied. So an edit of the grammar here shows after a reload, an edit of `package.json` after two (see [Change a color](#change-a-color)), and the extension is gone when the folder is.
 
 Linking this folder into `~/.vscode/extensions/` (VSCodium: `~/.vscode-oss/extensions/`) is not enough once that folder holds an `extensions.json`: VSCodium 1.143 then knows only the extensions that file lists (`codium --list-extensions` leaves a linked folder out), and the command above is what adds one to it.
 
@@ -21,21 +21,21 @@ Linking this folder into `~/.vscode/extensions/` (VSCodium: `~/.vscode-oss/exten
 | Group | Color | What gets it |
 |---|---|---|
 | comment | gray `#7F848E` | `# …` to the line's end, and `# «…»` to its closing `»` |
-| control flow | lavender `#ca99ff` | `if else for while return break defer try catch abort move free import`, and `,` |
-| bracket | pale lavender `#dfcdff` | `( ) [ ] { }`, the `{` `}` that open code in a quote included |
-| operator | red `#d16e6e` | every run of symbols (`= := + - * / % ^ == != < > <= >= : . .. -> ⊆ @ & !`, and any other a program writes), and `and or xor implies not is in holds` |
-| type | blue `#7189db` | the seed's types, `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 void bool string type dyad scope fn union direction language rational_number unknown_name binding square_brackets parsing_tape hashmap regex file relation`, and those `identities/*.logos` declares, `array number pointer proof hop hops type_mint arithmetic vec error` |
-| edge attribute | salmon `#ff918b` | `pub mut static lossy own offset` |
-| string | green `#88be52` | a text `«…»`, its `«` `»` and its escapes `\« \» \{ \} \\` included |
-| literal | light blue `#88d1e1` | numbers such as `12` and `2.5`, and `true false left right ?` |
-| new word | off-white `#f6f5e6` | the name left of `:=` (a parameter in `fn (…)` too), a bracket left of `:=` at the start of a line or after `,` (the `(` of `( := type (`), and the name a `for` declares, the `i` of `for i in 0..n` |
-| read again | pale yellow `#e2e9a5` | every other name, a word that starts with a digit (`1e3`, `0x1f`: the seed reads them as names), a member after `.` or `:`, and `alloc of print lex macro` |
+| control flow | purple `#e27efe` | `if else for while return break defer try catch abort move free import`, the words that need a scope of code of their own, `fn union`, and `type` where it takes what follows it, as in `type ( … )` and `type array i32` |
+| bracket | white `#FFFFFF` | `( ) [ ] { }`, the `{` `}` that open code in a quote included, `,`, and the signs that only join: `.`, `..`, `:`, `::`, `.:` and `->` |
+| operator | red `#ff6e6e` | every other run of symbols (`= := + - * / % ^ == != < > <= >= ⊆ @ & !`, and any other a program writes), and `and or xor implies not is in holds error` |
+| type | blue `#69adff` | the seed's types, `i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 void bool string dyad scope direction language rational_number unknown_name binding square_brackets parsing_tape hashmap regex file relation`, and those `identities/*.logos` declares, `array number pointer proof hop hops type_mint arithmetic vec`, and `type` where it stands alone, as in `t := type` and `-> type ( … )` |
+| edge attribute | orange `#f7973d` | `pub mut static lossy own offset` |
+| string | green `#34d15b` | a text `«…»`, its `«` `»` and its escapes `\« \» \{ \} \\` included |
+| literal | light blue `#7ff4ff` | numbers such as `12` and `2.5`, and `true false left right ?` |
+| new word | off-white `#f3f2d5` | the name left of `:=` (a parameter in `fn (…)` too), a bracket left of `:=` at the start of a line or after `,` (the `(` of `( := type (`), and the name a `for` declares, the `i` of `for i in 0..n` |
+| read again | yellow `#f6cf88` | every other name, a word that starts with a digit (`1e3`, `0x1f`: the seed reads them as names), a member after `.` or `:`, and `alloc of print lex macro` |
 
 Inside `«…»`, a `{…}` is code again and gets the same groups. A `#` comment in it ends at the `}` that closes that code, so `{…}` and `«…»` inside the comment are part of it, as the seed reads them: in `print «{1 # a {2} c}»`, all of `# a {2} c` is gray.
 
 ```logos
-f := fn (a := mut i32) -> i32 ( a + 1 ),   # f and a off-white, the brackets pale lavender, fn and i32 blue, mut salmon, 1 light blue
-print «{f(2).type} ok»                     # print pale yellow, the quote marks and ok green, the braces pale lavender
+f := fn (a := mut i32) -> i32 ( a + 1 ),   # f and a off-white, the brackets, -> and , white, fn purple, i32 blue, mut orange, 1 light blue
+print «{f(2).type} ok»                     # print, f and type yellow, the quote marks and ok green, the braces and . white
 ```
 
 ## Brackets
@@ -48,9 +48,9 @@ A bracket left of `:=` and an escape `\{` `\}` in a quote are no brackets to the
 
 ## Change a color
 
-Each group is one rule in `package.json`, under `contributes.configurationDefaults`, named `Logos: <group>`. Change its `foreground` and reload.
+Each group is one rule in `package.json`, under `contributes.configurationDefaults` and there `[*Dark*]`, named `Logos: <group>`. Change its `foreground` and run **Developer: Reload Window** twice: VSCodium 1.143 starts from a saved copy of each extension's `package.json`, and the first reload is what finds that copy old and deletes it. `[*Dark*]` is every theme whose name holds `Dark`; a list beside it, such as `[*Light*]`, colors other themes.
 
-To change a color for yourself only, copy the whole `textMateRules` list into `editor.tokenColorCustomizations` in your `settings.json` and change it there. Copy all of it: VS Code merges an object setting with its default but replaces an array, so your list replaces the extension's whole list.
+To change a color for yourself only, copy the whole `"[*Dark*]"` entry into `editor.tokenColorCustomizations` in your `settings.json` and change it there, where a change shows as soon as you save. Copy all of it: VS Code merges an object setting with its default but replaces an array, so your list replaces the extension's whole list.
 
 **Developer: Inspect Editor Tokens and Scopes** shows the scope of the word under the cursor.
 
@@ -62,7 +62,7 @@ A color theme of its own would also work, but it recolors everything else as wel
 
 ## Weak point
 
-The grammar reads spelling, not the program. A type a program declares, `pt := type ( … )`, looks like any other name where it is read again, and a word the seed declares keeps its group even where a program uses it as a plain name. The exact coloring reads the Logic Graph, as the parser does; ›The Logic Graph contains everything, the compiler and itself included‹ puts highlighting under its "Later, the IDE" line.
+The grammar reads spelling, not the program. A type a program declares, `pt := type ( … )`, looks like any other name where it is read again, and a word the seed declares keeps its group even where a program uses it as a plain name. It reads one line at a time, so a `type` whose `(` stands on the next line is colored as one that stands alone. An operator a program declares with a `.` or a `:` in it, such as `.+`, shows that sign white and the rest red. The exact coloring reads the Logic Graph, as the parser does; ›The Logic Graph contains everything, the compiler and itself included‹ puts highlighting under its "Later, the IDE" line.
 
 ## Check the grammar
 
