@@ -1191,6 +1191,31 @@ impl<'a> Parser<'a> {
         Ok(Some(value))
     }
 
+    /// Whether the built cell at the center of `tape` is a `type ?` place, such as the member
+    /// `t.a`, which is then read as a name's box is where it is lexed ([`Self::read_type_box`]),
+    /// so the type it holds may take the value after it (›A name of a type with an instances'
+    /// `parse` wakes it, as the instance does, and so does any expression of the type‹ [[R230]]).
+    /// Nothing runs first for a place that holds its type already and cannot change.
+    pub(super) fn reads_built_box(&mut self, tape: &mut ParsingTape) -> Result<bool, ParseError> {
+        use crate::identities::read::{read_kind, Read};
+        if !self.in_pass_order() {
+            return Ok(false);
+        }
+        let built = |c: &&Cell| c.constructed && !c.type_value;
+        let Some(cell) = tape.at(0).filter(built).copied() else { return Ok(false) };
+        let place = cell.identity(self.types);
+        // SAFETY: a constructed cell's dyad is null or a node from the store.
+        if unsafe { read_kind(self.types, place) } != Read::Container(self.types.type_) {
+            return Ok(false);
+        }
+        let root = self.path_of(&cell).first().copied().unwrap_or(place);
+        // SAFETY: a path holds binding dyads, and `place` is a node from the store.
+        if unsafe { self.place_changes(root) } || self.settled_type(place) == place {
+            self.read_type_box(tape, place, cell.start)?;
+        }
+        Ok(true)
+    }
+
     /// Whether the operand between `prev` and `next`, the identity after it and where it is
     /// written, stands for its place, not for what it gives: what `=` writes, `&` points at,
     /// `.free()` and `move` end.

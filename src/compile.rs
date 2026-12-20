@@ -368,7 +368,8 @@ impl<'a> Lowerer<'a, '_> {
         self.plan_holds(self.through(node))
     }
 
-    /// [`Self::planned`] of a node already read through its binding.
+    /// [`Self::planned`] of a node already read through its binding: a plan lists the node a line
+    /// made, one step in, so it is asked for [`Denoted::node`].
     fn plan_holds(&self, node: DyadPtr) -> bool {
         self.plans.iter().any(|plan| plan.contains(&node))
     }
@@ -492,7 +493,7 @@ impl<'a> Lowerer<'a, '_> {
     /// # Safety
     /// As [`Self::place_addr`]; `at` must be what [`Core::denoted`] gives now.
     pub(crate) unsafe fn addr_at(&mut self, at: Denoted) -> Result<Value, CompileError> {
-        let own = at.storage.filter(|s| self.lies_in_own_frame(s));
+        let own = at.storage.filter(lies_in_a_frame);
         if let (Some(stats), Some(place)) = (self.collect.as_deref_mut(), own) {
             if crate::identities::numtype::is_scalar_type(place.ty) {
                 stats.dirty.push((place.offset, of_type_node(place.ty).bytes()));
@@ -508,16 +509,6 @@ impl<'a> Lowerer<'a, '_> {
         self.addr_at_raw(at)
     }
 
-    /// Whether `place` lies in the compiled function's own frame, where its offset in this
-    /// call's activation record is what promotion keys on; not so for a program-frame place and
-    /// another function's.
-    ///
-    /// # Safety
-    /// `place` must be what [`Core::denoted`] gives now.
-    unsafe fn lies_in_own_frame(&self, place: &Storage) -> bool {
-        matches!(place.frame, Frame::Call(f) if self.is_own_frame(f))
-    }
-
     /// Whether a place of `f`'s frame lies in this call's: the two instance one record.
     ///
     /// # Safety
@@ -529,6 +520,9 @@ impl<'a> Lowerer<'a, '_> {
 
     /// [`Self::addr_at`] without the analysis bookkeeping; the one place the
     /// compiler decodes a place's frame.
+    ///
+    /// # Safety
+    /// `at` must be what [`Core::denoted`] gives now.
     unsafe fn addr_at_raw(&mut self, at: Denoted) -> Result<Value, CompileError> {
         let Some(place) = at.storage else {
             // A literal's own bytes: an immediate, since literals and the code are both per-run.
@@ -581,7 +575,7 @@ impl<'a> Lowerer<'a, '_> {
     /// # Safety
     /// As [`Self::read_at`].
     unsafe fn register_at(&mut self, at: Denoted, ct: types::Type) -> Option<Variable> {
-        let place = at.storage.filter(|s| self.lies_in_own_frame(s))?;
+        let place = at.storage.filter(lies_in_a_frame)?;
         if let Some(&(var, vct)) = self.promoted.get(&place.offset) {
             debug_assert_eq!(vct, ct, "a promoted place is used at one type");
             return Some(var);
@@ -731,7 +725,7 @@ impl<'a> Lowerer<'a, '_> {
             } else {
                 let place = self.types.denoted(item.what).storage;
                 place
-                    .filter(|s| self.lies_in_own_frame(s))
+                    .filter(lies_in_a_frame)
                     .and_then(|s| self.promoted.get(&s.offset).map(|&(var, _)| (var, s.offset)))
             };
             if let Some((_, off)) = var {
@@ -2576,6 +2570,13 @@ unsafe fn build_pass(
     let ptr = module.get_finalized_function(func_id);
 
     Ok(Some(Artifact { module: Some(module), ptr }))
+}
+
+/// Whether `place` lies in a call's activation record, where its offset is what promotion keys on.
+/// Whose call needs no asking here: [`Lowerer::addr_at_raw`] refuses a place of another function's
+/// frame in the analysis pass, before any offset is promoted.
+fn lies_in_a_frame(place: &Storage) -> bool {
+    matches!(place.frame, Frame::Call(_))
 }
 
 /// The inverse of [`widen_to_i64`]: integers reduce to their width; floats

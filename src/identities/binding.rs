@@ -610,7 +610,7 @@ pub(crate) unsafe fn storage_of(types: &Core, p: DyadPtr) -> Option<Storage> {
         Binding::laid_out(types, p)
     } else if ty == types.field_ {
         let (record, field) = super::instance::field_parts(p);
-        let base = types.place(record)?;
+        let base = types.denoted(record).storage?;
         Some(Storage {
             frame: base.frame,
             offset: base.offset + super::instance::field_byte(field),

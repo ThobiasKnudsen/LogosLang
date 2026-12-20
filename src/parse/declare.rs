@@ -243,6 +243,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether a line can write the place a path starts at, the name or `static` member `root`,
+    /// after it is declared: without `mut` there, nothing along the path is ever written (›An
+    /// access along a path needs every gate on the path to grant it‹ [[R122]]). A path that
+    /// starts at no name, such as `p@.a`, can be written.
+    ///
+    /// # Safety
+    /// `root` must be null or a dyad from the store.
+    pub(super) unsafe fn place_changes(&self, root: DyadPtr) -> bool {
+        root.is_null()
+            || dyad::ty(root) != self.types.binding_
+            || Binding::read(root).is_field()
+            || crate::identities::gate::name_has(self.types, root, self.types.mut_)
+    }
+
     fn check_gates(&self, path: &[DyadPtr]) -> Result<(), ParseError> {
         // The body writes its own result, and a member of a `T!` one, which no caller may, but
         // not its tag (›A scope's value is what it evaluates to, and `return` is an optional early
