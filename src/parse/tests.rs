@@ -1233,3 +1233,63 @@ fn a_type_a_logos_parse_holds_as_a_value_is_checked_where_it_is_declared() {
         );
     }
 }
+
+/// What [`Parser::same_whenever_run`] keeps of a function is final: a no stands only while what
+/// it names does, and no function that calls back one still being asked is kept as a yes.
+#[test]
+fn a_function_is_kept_as_the_same_whenever_run_only_once_that_is_final() {
+    use crate::identities::{array, declare, scope, Core};
+    use crate::regex_trie::RegexTrie;
+    use crate::store::Store;
+
+    let mut store = Store::new();
+    let mut trie = RegexTrie::new();
+    let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
+    let mut scopes = ScopeStack::new();
+    scopes.push(core.root_scope);
+    let mut p = Parser::new(
+        "( n := mut i32 0, g := fn () -> i32 ( 1 ), f := fn () -> i32 ( g() ), \
+         a := fn () -> i32 ( 1 ), b := fn () -> i32 ( 1 ), \
+         c := fn () -> i32 ( 1 ), d := fn () -> i32 ( 1 ), 1 )",
+        &mut store,
+        &mut trie,
+        &core,
+        scopes,
+    );
+    let root = p.parse_expression().expect("the program parses");
+    // SAFETY: `root` is the scope just parsed, whose members are the names declared in it; each
+    // but `n` holds a function of `FN_SLOTS` words.
+    unsafe {
+        let lines = scope::exprs_of(root).expect("a sequence");
+        let name = |spelling: &str| {
+            let mut names = lines.iter().take(7).map(|&line| declare::binding_of(line));
+            names.find(|&name| Binding::spelling(name) == spelling).expect("a declared name")
+        };
+        let function = |spelling: &str| core.through(name(spelling));
+        let slot =
+            |spelling: &str, at: usize| (dyad::value(function(spelling)) as *mut DyadPtr).add(at);
+
+        // `g`'s body is still being read when `f`, which calls it, is asked.
+        let body = std::ptr::replace(slot("g", FN_BODY), std::ptr::null_mut());
+        assert!(!p.same_whenever_run(function("f")));
+        *slot("g", FN_BODY) = body;
+        assert!(p.same_whenever_run(function("f")));
+        let reads = || SAME_RUN_READS.with(|reads| reads.get());
+        let before = reads();
+        assert!(p.same_whenever_run(function("f")) && p.same_whenever_run(function("g")));
+        assert_eq!(reads(), before, "a kept answer is not asked again");
+
+        // `a` calls `b`, which calls `a` back, and reads `n` only after it.
+        let mut reads_names = |of: &str, read: &[&str]| {
+            let read: Vec<DyadPtr> = read.iter().map(|spelling| name(spelling)).collect();
+            *slot(of, FN_OUTER) = array::build(p.rt.store, core.array_, &read);
+        };
+        reads_names("a", &["b", "n"]);
+        reads_names("b", &["a"]);
+        reads_names("c", &["d"]);
+        reads_names("d", &["c"]);
+        for (asked, same) in [("a", false), ("b", false), ("c", true), ("d", true)] {
+            assert_eq!(p.same_whenever_run(function(asked)), same, "{asked}");
+        }
+    }
+}
