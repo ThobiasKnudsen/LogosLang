@@ -330,8 +330,9 @@ impl<'a> Parser<'a> {
         // Whether the level holds that path alone.
         let mut lone = true;
         // After a `fn` or `type`, not a member's name, the rest of the level is a body read where
-        // it is built, but for a function's head: its parameters' bracket and its result type,
-        // between the `->` and the body's bracket.
+        // it is built, and skipped. A function's head is scanned, its parameters' bracket and its
+        // result type; so is its body where the result type's last word takes no bracket, as `i32`
+        // takes none.
         let (mut skipping, mut params, mut result_type) = (false, false, false);
         // A `-> dyad` function just scanned, with whether an infix stands before it; and whether
         // the bracket just closed was its call's.

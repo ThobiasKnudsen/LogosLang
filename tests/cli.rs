@@ -3544,6 +3544,34 @@ fn a_type_has_no_size_before_its_parse_writes_it() {
     }
 }
 
+/// The type of a node says whether the node is marked, whatever state that type is in: a function,
+/// as a call's is, a type its `parse` has not written yet, and one its `parse` left for another
+/// (›The dyad's read surface: two fields, and the type answers the rest‹ [[R278]]).
+#[test]
+fn a_node_is_marked_or_not_whatever_state_its_type_is_in() {
+    assert_runs_on_both_tiers(
+        "g := fn (n := i32) -> i32 ( n + 1 )",
+        &[(
+            "x := g(2), y := mut g(x), print «{x} {y} {y:type == i32} {x is mut} {y is mut}»",
+            "3 4 true false true\n",
+        )],
+    );
+    let stamp = "tape[0].type = type";
+    for (left, want) in [
+        (String::new(), "false true false\n3 true 4\n"),
+        (format!("{stamp}, "), "true true false\n3 true 4\n"),
+    ] {
+        let parse = format!(
+            "{stamp}, t := type tape[0], {left}print «{{t == ?}} {{t:type == type}} {{t == i32}}», \
+             {LAY_OUT}, tape.is_constructed[0] = true, tape.remove(1)"
+        );
+        assert_runs_on_both_tiers(
+            &format!("{}, t := mk ( a := pub i32 )", word("mk", &parse)),
+            &[("v := mut t (3), print «{v.a} {v is mut} {t.size_bytes}»", want)],
+        );
+    }
+}
+
 /// A place of a type that fills `free` or `parse` takes the address of a node, so the type may have
 /// a field of itself, wherever its lines stand; one whose values lie in their place's own bytes
 /// may not (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).

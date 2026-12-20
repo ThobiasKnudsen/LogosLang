@@ -9084,3 +9084,41 @@ fn a_block_of_entries_is_searched_by_a_key_s_own_bytes() {
     assert_eq!(slot(&[[7, 4], [0, 0], [3, 1], [7, 3]], i64_, 7, 5), -2, "round the end");
     assert_eq!(slot(&[], i64_, 5, 2), -1, "no block");
 }
+
+/// A node is a relation node exactly where its type word is the one `relation`, also where the node
+/// is null, has no type word, or is typed by a type with no record (›The dyad's read surface: two
+/// fields, and the type answers the rest‹ [[R278]]).
+#[test]
+fn a_node_is_a_relation_node_exactly_where_its_type_is_relation() {
+    use crate::identities::gate::{is_node, is_value, value_under};
+    use crate::identities::meta::kind_of;
+    let (mut store, mut trie, core) = new_core();
+    let mut s = ScopeStack::new();
+    s.push(core.root_scope);
+    let source = "f := fn (a := i32) -> i32 ( a + 1 ),\nx := mut i32 5,\ny := mut f(x)";
+    let mut p = Parser::new(source, &mut store, &mut trie, &core, s);
+    p.parse_sequence().expect("the program reads");
+    let null = std::ptr::null_mut();
+    let untyped = store.alloc_leaf(null);
+    let no_record = store.alloc_leaf(core.type_);
+    let of_no_record = store.alloc_leaf(no_record);
+    // SAFETY: every node is null or from the store.
+    unsafe {
+        for node in [null, untyped, no_record, of_no_record] {
+            assert!(!is_node(node) && !is_value(node) && value_under(node) == node);
+        }
+        assert_eq!(kind_of(no_record), None);
+
+        let (mut relations, mut marked, mut calls) = (0, 0, 0);
+        for node in store.iter() {
+            let ty = dyad::ty(node);
+            assert_eq!(is_node(node), ty == core.relation, "{node:?}");
+            let over = if ty.is_null() { null } else { dyad::ty(ty) };
+            assert_eq!(is_value(node), !over.is_null() && over == core.relation, "{node:?}");
+            relations += usize::from(is_node(node));
+            marked += usize::from(is_value(node));
+            calls += usize::from(!ty.is_null() && kind_of(ty).is_none());
+        }
+        assert!(relations > 0 && marked > 0 && calls > 0, "{relations} {marked} {calls}");
+    }
+}
