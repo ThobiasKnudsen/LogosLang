@@ -246,6 +246,7 @@ impl<'a> Parser<'a> {
         self.run_first(tape, at)?;
         let held = crate::identities::tape::held_now(&mut self.rt, lhs).map_err(ParseError::Run)?;
         self.cx.each_pass_read |= self.cx.each_pass;
+        self.path_starts_at(self.types.tape.parsing_tape);
         Ok(Some(self.path_operand(held)))
     }
 
@@ -724,7 +725,8 @@ impl<'a> Parser<'a> {
         let element =
             array::build_element(self.rt.store, types, array, index).map_err(ParseError::Run)?;
         if let Some(scope) = lines_of {
-            self.cx.member_reached = (element, Reached { scope, ..Reached::NONE });
+            let start = self.cx.member_reached.1.start;
+            self.cx.member_reached = (element, Reached { scope, start, ..Reached::NONE });
         }
         Ok(element)
     }
@@ -1030,19 +1032,29 @@ impl<'a> Parser<'a> {
         self.reached_in(item, Some(scope))
     }
 
+    /// Clears the note a step of a path leaves ([`Self::reached_by`]) but for what the path starts
+    /// at ([`Reached::start`]).
+    fn path_starts_at(&mut self, start: DyadPtr) {
+        self.cx.member_reached = (std::ptr::null_mut(), Reached { start, ..Reached::NONE });
+    }
+
     fn reached_in(&mut self, node: DyadPtr, scope: Option<DyadPtr>) -> DyadPtr {
         use crate::identities::dyad_place;
         if node.is_null() {
             return node;
         }
         // SAFETY: a node a path reached is a dyad from the store.
-        let (value, node) = unsafe {
-            let node = dyad_place::path_reached(self.types, node).unwrap_or(node);
-            (dyad_place::build_reached(self.rt.store, self.types, node), node)
+        let (value, node, start) = unsafe {
+            // A path written in the line this one goes through starts where it says itself.
+            let (node, start) = match dyad_place::path_reached(self.types, node) {
+                Some(reached) => (reached, dyad_place::path_start(self.types, node)),
+                None => (node, self.cx.member_reached.1.start),
+            };
+            (dyad_place::build_reached(self.rt.store, self.types, node, start), node, start)
         };
         let reached = match scope {
-            Some(scope) => Reached { node, scope, item: node },
-            None => Reached { node, ..Reached::NONE },
+            Some(scope) => Reached { node, scope, item: node, start },
+            None => Reached { node, start, ..Reached::NONE },
         };
         self.cx.member_reached = (value, reached);
         value
@@ -1880,7 +1892,7 @@ impl<'a> Parser<'a> {
             writes_line,
             stamps,
         };
-        self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
+        self.path_starts_at(left.reached.start);
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };
         // A member the gate read refuses, or one still building its value, is refused where its
@@ -2622,10 +2634,10 @@ impl<'a> Parser<'a> {
         let dotted = self.cell_at(tape, 2)?.is_some_and(|c| {
             !c.constructed && self.types.reads_member(Some(self.cell_identity(&c)))
         });
-        self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.
         let from = left.reached;
+        self.path_starts_at(from.start);
         // The parse answers a path's item, and here only the run knows it (›A constructed node's
         // scope, start and end are facts of the path it was reached by‹ [[R320]]).
         if from.item_picked_at_run()
@@ -2745,6 +2757,10 @@ impl<'a> Parser<'a> {
         // like any other (DESIGN ›The dyad's read surface‹).
         let binding = Binding::read(lhs);
         if name == "start" && !binding.start.is_null() {
+            // A line that binds a node gives that node, which may be another call's.
+            if binding.bound == crate::identities::binding::Bound::Nothing {
+                self.path_starts_at(types.binding_);
+            }
             return Ok(self.path_item(binding.start, binding.scope));
         }
         // The binding is a value of type `binding` laid out in the store's arena, the

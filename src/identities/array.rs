@@ -136,7 +136,7 @@ fn run_element(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 unsafe fn place_element(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
     if at == At::Whole {
         let element = rt.run(node)? as usize as DyadPtr;
-        return super::dyad_place::place_node(rt, super::gate::value_under(element), at);
+        return Ok(super::dyad_place::as_reached(rt, super::gate::value_under(element)));
     }
     let operands = super::place::operands(rt, node, at)?;
     super::place::finish(rt, node, at, operands)

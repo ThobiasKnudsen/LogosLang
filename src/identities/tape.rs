@@ -842,7 +842,9 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
-        let dyad = rt.run(*ops.add(2))? as DyadPtr;
+        let placed = rt.run(*ops.add(2))? as DyadPtr;
+        let dyad = super::dyad_place::path_reached(rt.types(), placed)
+            .map_or(placed, |node| super::gate::value_under(node));
         let held = as_value || (*tape).in_reach(k).is_some_and(|c| c.type_value);
         if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);

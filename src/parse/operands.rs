@@ -599,8 +599,10 @@ impl<'a> Parser<'a> {
         if unsafe { crate::dyad::ty(held) } == self.types.binding_ {
             let types = self.types;
             // SAFETY: as above.
-            let reached =
-                unsafe { crate::identities::dyad_place::build_reached(self.rt.store, types, held) };
+            let reached = unsafe {
+                let start = std::ptr::null_mut();
+                crate::identities::dyad_place::build_reached(self.rt.store, types, held, start)
+            };
             return Ok(Some(reached));
         }
         Ok(Some(held))

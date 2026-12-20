@@ -104,9 +104,11 @@ fn run_place(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
+/// `node` placed: a read in it of a local of the running function is read in its innermost call,
+/// so it must be one that call wrote.
+///
 /// # Safety
-/// `node` must be null or a reduced dyad from the store, and a read of a call frame in it a read
-/// of the running call's.
+/// `node` must be null or a reduced dyad from the store.
 pub(crate) unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
     if node.is_null() {
         return Ok(Placed::Kept);
@@ -241,19 +243,30 @@ pub(crate) unsafe fn whole(_rt: &mut Runtime, _node: DyadPtr, _at: At) -> Result
     Ok(Placed::Kept)
 }
 
-/// A name runs where its bytes lie in the running call's frame, and is kept where they outlive it,
-/// as another function's do, whose name a line a path reached reads (›Reading a path runs
-/// nothing‹ [[R273]]).
+/// A name whose bytes lie in a frame of the running function is read in its innermost call, and
+/// any other is kept (›Reading a path runs nothing‹ [[R273]]). The node a name gives as the whole
+/// right side is placed in turn ([`super::dyad_place::place_given`]).
 ///
 /// # Safety
 /// As [`place`].
 pub(crate) unsafe fn by_frame(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
-    if in_running_call(rt, node) {
-        return run_now(rt, node, at);
+    if !in_running_call(rt, node) {
+        return Ok(Placed::Kept);
     }
-    Ok(Placed::Kept)
+    let placed = run_now(rt, node, at)?;
+    let Placed::New(given) = placed else { return Ok(placed) };
+    if at != At::Whole {
+        return Ok(placed);
+    }
+    Ok(match super::dyad_place::place_given(rt, node, given, at)? {
+        Placed::Kept => Placed::New(given),
+        placed => placed,
+    })
 }
 
+/// Whether `node`'s bytes lie in a frame of the running function: its innermost call answers the
+/// read, whichever of its calls `node` was written in.
+///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 unsafe fn in_running_call(rt: &Runtime, node: DyadPtr) -> bool {
@@ -295,9 +308,7 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
             store.alloc_blob(ty, std::slice::from_raw_parts(bits as usize as *const u8, width))
         }
         Read::Container(t) if t == types.type_ => bits as usize as DyadPtr,
-        _ if at == At::Whole => {
-            return super::dyad_place::place_node(rt, bits as usize as DyadPtr, at)
-        }
+        _ if at == At::Whole => bits as usize as DyadPtr,
         _ => super::tape::node_operand(rt, bits as usize as DyadPtr)?,
     }))
 }
