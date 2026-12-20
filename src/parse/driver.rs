@@ -1119,12 +1119,17 @@ impl<'a> Parser<'a> {
             && crate::identities::is_receiver(f, 0)
     }
 
-    /// A `fn` node in the constructor slot: judged by the flag alone.
+    /// A `fn` node in the constructor slot: judged by the slot alone, whatever the type's kind.
     pub(super) fn is_logos_ctor(&self, id: DyadPtr) -> bool {
         use crate::identities::meta;
         self.is_awake_instance(id)
-            // SAFETY: `id` is a resolved dyad from the store; the slot is read only where a record head exists.
-            || unsafe { meta::is_record_type(id) && !meta::written_parse_of(id).is_null() }
+            // SAFETY: `id` is null or a resolved dyad from the store; the slot is read only where a
+            // record head exists.
+            || unsafe {
+                !id.is_null()
+                    && meta::kind_of(id).is_some()
+                    && !meta::written_parse_of(id).is_null()
+            }
     }
 
     /// An identity a cell may be handed on to: a function value, or a type

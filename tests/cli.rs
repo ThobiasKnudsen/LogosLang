@@ -23538,6 +23538,45 @@ fn what_stands_before_a_bracket_that_reads_a_held_type_runs_first() {
     assert_runs(&runs);
 }
 
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: what stands left of
+/// an operator runs first, and once, where a bracket at its right holds a `fn` or a `type`, whose
+/// parses are written in Logos; a body that holds one runs only where the program reaches it.
+#[test]
+fn what_stands_left_of_an_operator_runs_before_a_fn_or_type_at_its_right() {
+    let defs = "g := fn () -> i32 ( print «g», 1 ), k := fn (t := type) -> i32 ( print «k», 2 ), \
+                h := fn (f := fn () -> i32) -> i32 ( print «h», f() ), x := i32 3, r := &x, \
+                a := mut i32 1, b := mut i32 2";
+    let array = "import file «./identities/array.logos», v := array i32 [1, 2]";
+    let mut runs: Vec<(String, &str)> = Vec::new();
+    for (line, want) in [
+        ("print «{g() + k(type ( q := pub i32 ))}»", "g\nk\n3\n"),
+        ("print «{g() == k(type ( q := pub i32 ))}»", "g\nk\nfalse\n"),
+        ("if g() < k(type ( q := pub i32 )) ( print «less» )", "g\nk\nless\n"),
+        ("print «{k(type ( q := pub i32 )) + k(type ( s := pub i32 ))}»", "k\nk\n4\n"),
+        ("print «{r@ + k(type ( q := pub i32 ))}»", "k\n5\n"),
+        ("print «{a < b and (a:type == type)}»", "false\n"),
+        ("print «{g() + h(fn () -> i32 ( 5 ))}»", "g\nh\n6\n"),
+        ("print «{h(fn () -> i32 ( 5 )) + h(fn () -> i32 ( 6 ))}»", "h\nh\n11\n"),
+        ("print «{r@ + h(fn () -> i32 ( 5 ))}»", "h\n8\n"),
+        ("print «{a < b and (a:type == fn)}»", "false\n"),
+        ("print «{g() + ( f := fn () -> i32 ( 5 ), f() ) + g()}»", "g\ng\n7\n"),
+        ("if g() == 1 ( t := type ( q := pub i32 ), print «{(t (4)).q}» )", "g\n4\n"),
+        ("if g() == 2 ( t := type ( q := pub i32 ), print «yes» ) else ( print «no» )", "g\nno\n"),
+        ("if g() == 2 ( f := fn () -> i32 ( 5 ), print «{f()}» ) else ( print «no» )", "g\nno\n"),
+        ("while g() > a ( f := fn () -> i32 ( 5 ), print «{f()}» ), print «end»", "g\nend\n"),
+        ("while a < 3 and ( f := fn () -> bool ( true ), f() ) ( a = a + 1 ), print «{a}»", "3\n"),
+        ("for 0..g() + 1 ( f := fn () -> i32 ( 5 ), print «{f()}» )", "g\n5\n5\n"),
+    ] {
+        runs.push((format!("{defs}, {line}"), want));
+        if !line.contains("for 0..") {
+            runs.push((format!("{defs}, m := fn () -> void ( {line} ), m()"), want));
+        }
+    }
+    runs.push((format!("{array}, {defs}, print «{{v[0] + k(type ( q := pub i32 ))}}»"), "k\n3\n"));
+    runs.push((format!("{array}, {defs}, print «{{v[0] + h(fn () -> i32 ( 5 ))}}»"), "h\n6\n"));
+    assert_runs(&runs);
+}
+
 /// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
 /// refused‹ [[R103]]: a `type` place that holds `?` stays that place where it is read, over a name
 /// and over a member, so it takes a type as any other place does.
