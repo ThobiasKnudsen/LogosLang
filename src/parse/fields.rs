@@ -2982,7 +2982,7 @@ impl<'a> Parser<'a> {
         index: Option<usize>,
     ) -> Result<DyadPtr, ParseError> {
         use crate::identities::numtype::NumType;
-        use crate::identities::{instruction, meta, type_mod};
+        use crate::identities::{cranelift, instruction, meta, type_mod};
         if meta::kind_of(logos).is_none() {
             // A type whose body is open here has no record to read through yet, and a member it
             // is still building is refused, as any read of it is.
@@ -3028,6 +3028,9 @@ impl<'a> Parser<'a> {
                 .alloc_head(self.types.dyad_, meta::record_scope_of(logos) as *mut u8)),
             _ => {
                 if let Some(step) = instruction::member(self.types, logos, name) {
+                    return Ok(step);
+                }
+                if let Some(step) = cranelift::member(self.rt.store, self.types, logos, name)? {
                     return Ok(step);
                 }
                 if self.per_node_field_of(logos, name) {

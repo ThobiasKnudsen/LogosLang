@@ -13,9 +13,10 @@ use cranelift_codegen::ir::{
     StackSlotKind, Value,
 };
 use cranelift_codegen::settings::{self, Configurable};
+use cranelift_codegen::{CodegenError, CompiledCode, Context, FinalizedRelocTarget};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
+use cranelift_module::{default_libcall_names, FuncId, Linkage, Module, ModuleError};
 
 use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
@@ -341,7 +342,7 @@ struct Target {
     ty: Option<types::Type>,
 }
 
-impl<'a> Lowerer<'a, '_> {
+impl<'a, 'f> Lowerer<'a, 'f> {
     /// Dispatch to the node's lowering rule, asking the reading rule the same
     /// question `run` asks, in the same order.
     ///
@@ -1418,6 +1419,11 @@ impl<'a> Lowerer<'a, '_> {
         })
     }
 
+    /// The function being built, for a backend's instruction, which builds itself.
+    pub(crate) fn builder(&mut self) -> &mut FunctionBuilder<'f> {
+        self.builder
+    }
+
     /// `ineg` or `fneg` at the operand's width.
     ///
     /// # Safety
@@ -2195,6 +2201,11 @@ pub struct Artifact {
 }
 
 impl Artifact {
+    /// The address a jump enters the code at.
+    pub(crate) fn entry(&self) -> usize {
+        self.ptr as usize
+    }
+
     /// Call the compiled function with no arguments under `rt`; the raw `i64` container.
     ///
     /// # Safety
@@ -2379,26 +2390,8 @@ unsafe fn build_pass(
     promote: &[(usize, types::Type)],
     finish: bool,
 ) -> Result<Option<Artifact>, CompileError> {
-    let mut flags = settings::builder();
-    flags.set("use_colocated_libcalls", "false").map_err(cl)?;
-    flags.set("is_pic", "false").map_err(cl)?;
-    let isa = cranelift_native::builder()
-        .map_err(|e| CompileError::Cranelift(e.to_string()))?
-        .finish(settings::Flags::new(flags))
-        .map_err(cl)?;
-    let ptr_ty = isa.pointer_type();
-
-    let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
-    let mut ctx = module.make_context();
-    // The one compiled signature, `(context, argv, argc) -> i64` (`crate::run::MachineFn`).
-    ctx.func.signature.params.push(AbiParam::new(ptr_ty));
-    ctx.func.signature.params.push(AbiParam::new(ptr_ty));
-    ctx.func.signature.params.push(AbiParam::new(types::I64));
-    ctx.func.signature.returns.push(AbiParam::new(types::I64));
-
-    // Declared before the body lowers, so a self-call can reference its id.
-    let func_id =
-        module.declare_function("main", Linkage::Export, &ctx.func.signature).map_err(cl)?;
+    let (mut module, mut ctx, func_id) = machine_fn()?;
+    let ptr_ty = module.isa().pointer_type();
 
     let mut fctx = FunctionBuilderContext::new();
     {
@@ -2572,10 +2565,83 @@ unsafe fn build_pass(
     });
     module.define_function(func_id, &mut ctx).map_err(cl)?;
     module.clear_context(&mut ctx);
+    finished(module, func_id).map(Some)
+}
+
+/// A module for this processor, and a context over a function of the one compiled signature,
+/// `(context, argv, argc) -> i64` (`crate::run::MachineFn`), declared before its body is lowered,
+/// so a self-call can reference its id.
+fn machine_fn() -> Result<(JITModule, Context, FuncId), CompileError> {
+    let mut flags = settings::builder();
+    flags.set("use_colocated_libcalls", "false").map_err(cl)?;
+    flags.set("is_pic", "false").map_err(cl)?;
+    let isa = cranelift_native::builder()
+        .map_err(|e| CompileError::Cranelift(e.to_string()))?
+        .finish(settings::Flags::new(flags))
+        .map_err(cl)?;
+    let ptr_ty = isa.pointer_type();
+
+    let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+    let mut ctx = module.make_context();
+    ctx.func.signature.params.push(AbiParam::new(ptr_ty));
+    ctx.func.signature.params.push(AbiParam::new(ptr_ty));
+    ctx.func.signature.params.push(AbiParam::new(types::I64));
+    ctx.func.signature.returns.push(AbiParam::new(types::I64));
+    let func_id =
+        module.declare_function("main", Linkage::Export, &ctx.func.signature).map_err(cl)?;
+    Ok((module, ctx, func_id))
+}
+
+/// The machine code of `func_id`, which `module` defines.
+fn finished(mut module: JITModule, func_id: FuncId) -> Result<Artifact, CompileError> {
     module.finalize_definitions().map_err(cl)?;
     let ptr = module.get_finalized_function(func_id);
+    Ok(Artifact { module: Some(module), ptr })
+}
 
-    Ok(Some(Artifact { module: Some(module), ptr }))
+/// A function of `params` giving the `output` that `build` makes of them, called as every compiled
+/// function is; `None` where Cranelift has no machine code of its own on this processor for what
+/// `build` builds, a call of a library's function among them.
+pub(crate) fn piece(
+    params: &[NumType],
+    output: NumType,
+    build: impl FnOnce(&mut FunctionBuilder, &[Value]) -> Value,
+) -> Result<Option<Artifact>, CompileError> {
+    let (mut module, mut ctx, func_id) = machine_fn()?;
+    let mut fctx = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+    let entry = builder.create_block();
+    builder.append_block_params_for_function_params(entry);
+    builder.switch_to_block(entry);
+    builder.seal_block(entry);
+    let argv = builder.block_params(entry)[1];
+    let mut args = Vec::with_capacity(params.len());
+    for (i, &nt) in params.iter().enumerate() {
+        let at = (i * size_of::<i64>()) as i32;
+        let v = builder.ins().load(types::I64, MemFlagsData::new(), argv, at);
+        args.push(narrow_from_i64(&mut builder, v, nt));
+    }
+    let value = build(&mut builder, &args);
+    let given = widen_to_i64(&mut builder, value, output);
+    builder.ins().return_(&[given]);
+    builder.finalize();
+    let defined = match module.define_function(func_id, &mut ctx) {
+        Ok(()) => Ok(!ctx.compiled_code().is_some_and(calls_out)),
+        Err(ModuleError::Compilation(CodegenError::Unsupported(_))) => Ok(false),
+        Err(e) => Err(cl(e)),
+    };
+    if !matches!(defined, Ok(true)) {
+        // SAFETY: the module was never finalized, so nothing holds an address in it.
+        unsafe { module.free_memory() };
+        return defined.map(|_| None);
+    }
+    module.clear_context(&mut ctx);
+    finished(module, func_id).map(Some)
+}
+
+/// Whether `code` reaches for anything outside itself.
+fn calls_out(code: &CompiledCode) -> bool {
+    code.buffer.relocs().iter().any(|r| matches!(r.target, FinalizedRelocTarget::ExternalName(_)))
 }
 
 /// The inverse of [`widen_to_i64`]: integers reduce to their width; floats
@@ -2627,7 +2693,7 @@ fn widen_to_i64(b: &mut FunctionBuilder, v: Value, nt: NumType) -> Value {
 
 /// A same-size scalar reinterpret is byte-order independent, so a fixed
 /// `Little` is correct on any host.
-fn bitcast_flags() -> MemFlagsData {
+pub(crate) fn bitcast_flags() -> MemFlagsData {
     MemFlagsData::new().with_endianness(Endianness::Little)
 }
 

@@ -36,6 +36,7 @@ mod colon;
 mod comment;
 pub(crate) mod convert;
 pub(crate) mod copy;
+pub(crate) mod cranelift;
 pub(crate) mod declare;
 pub(crate) mod direction;
 pub(crate) mod drop_model;
@@ -237,6 +238,7 @@ pub struct Core {
     /// The operations written in Logos, each with the native version whose name it took.
     pub written: Cell<written::Written>,
     pub(crate) instructions: instruction::Instructions,
+    pub(crate) cranelift: cranelift::Backend,
     pub held_type: held_type::HeldTypeIds,
     pub this: this::ThisIds,
     pub place: place::PlaceIds,
@@ -436,6 +438,7 @@ impl Core {
             &op_leaves,
             [plus, minus, times, div_, rem_, lt, gt, le, ge, eq, ne],
         );
+        let cranelift = cranelift::register(&mut cx, &callables);
         let (not_, not_leaf) = not::register(&mut cx, &callables);
         op_leaves.not_ = not_leaf;
         let (subset, subset_leaf) = subset::register(&mut cx, &callables);
@@ -702,6 +705,7 @@ impl Core {
             carried: carried::unread(),
             written: Cell::new(written::unread()),
             instructions,
+            cranelift,
             held_type,
             this,
             place,

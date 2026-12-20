@@ -718,6 +718,34 @@ pub(crate) unsafe fn instruction_record(
     record
 }
 
+/// The record of one instruction of the backend `origin`, named by `key`: a mint whose own mints'
+/// nodes are a run of `roles`, ranked as [`instruction_record`]'s is.
+///
+/// # Safety
+/// `origin` must be a type identity, `string_` the `string` type and `key` an array node.
+pub(crate) unsafe fn family_record(
+    store: &mut Store,
+    string_: DyadPtr,
+    origin: DyadPtr,
+    roles: &[&str],
+    key: DyadPtr,
+) -> *mut u8 {
+    let mut blob = header(TUPLE_TAG, Assoc::Left, prec::APPLY).to_vec();
+    put_origin(&mut blob, origin);
+    blob[NODE_WORDS_OFF..NODE_WORDS_OFF + WORD]
+        .copy_from_slice(&(roles.len() as u64).to_ne_bytes());
+    blob.extend_from_slice(&[roles.len() as u8, NO_SLOT, NO_SLOT]);
+    blob.extend_from_slice(&0u64.to_ne_bytes());
+    for role in roles {
+        let name = string::build_text(store, string_, role.as_bytes());
+        blob.extend_from_slice(&(name as usize).to_ne_bytes());
+    }
+    for word in [0, 0, key as usize] {
+        blob.extend_from_slice(&word.to_ne_bytes());
+    }
+    alloc_record(store, &mut blob)
+}
+
 /// The type `id` is a mint of; null for a type that is no mint.
 ///
 /// # Safety

@@ -683,6 +683,7 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::RunBodyFailed { name, rendered } => {
             format!("the run body of `{name}` could not be constructed for these field types:\n{rendered}")
         }
+        ParseError::Instruction(why) => why.to_string(),
         ParseError::PerNodeThroughType(name) => format!(
             "`{name}` is a place in each node, not stored with the type: read it through a node"
         ),

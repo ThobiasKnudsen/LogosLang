@@ -54,6 +54,9 @@ pub enum ParseError {
     TeardownUse,
     /// `t.x` where `x` is a place per node, not stored with the type.
     PerNodeThroughType(String),
+    /// A backend's instruction written where the backend's own description of it refuses it; holds
+    /// the whole message.
+    Instruction(Box<String>),
     /// A binding in a type body inserted a teardown, which no scope exit runs.
     DeferInTypeBody,
     /// A type body's own declaration failed while running at the definition;
