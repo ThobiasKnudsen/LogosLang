@@ -959,7 +959,7 @@ fn a_signature_rust_built_is_the_one_fn_logos_gives() {
     let other = "h := i64 0, if type_mint.step:type == (fn (at := u64, other := type) -> u64) \
                  ( i64 1 ) else ( h )";
     assert_eq!(after_start(&[same, other]), [Ok(1), Ok(0)]);
-    for [read, written] in [["@i32", "@mut i32"], ["@@i32", "@@mut i32"]] {
+    for [read, written] in [["@i32", "@mut i32"], ["@@i32", "@@mut i32"], ["i32", "mut i32"]] {
         let takes = |ty: &str| format!("fn (to := {ty}, value := i32) -> void");
         let defs = format!(
             "reads := pub extern «logos_test_fill» {},\n\
