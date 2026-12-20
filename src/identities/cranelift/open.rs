@@ -184,7 +184,11 @@ pub(crate) struct State {
     functions: HashMap<DyadPtr, FuncId>,
     /// The leaf that a call from Logos enters through, by the function whose code goes there.
     entries: HashMap<FuncId, DyadPtr>,
-    pending: Vec<Piece>,
+    /// The pieces that wait, each under one name that its code leads to and that has no definition
+    /// or waits itself.
+    waiting: HashMap<Name, Vec<Piece>>,
+    /// The name that each piece of `waiting` is under.
+    waits_for: HashMap<Name, Name>,
     finished: HashSet<Name>,
     module: ManuallyDrop<JITModule>,
 }
@@ -236,7 +240,8 @@ pub(super) fn state(store: &mut Store) -> Result<&mut State, RunError> {
             signatures: Vec::new(),
             functions: HashMap::new(),
             entries: HashMap::new(),
-            pending: Vec::new(),
+            waiting: HashMap::new(),
+            waits_for: HashMap::new(),
             finished: HashSet::new(),
             module,
         }));
@@ -303,8 +308,9 @@ impl State {
         data.set_align(align);
         self.module.define_data(id, &data).map_err(says)?;
         self.module.finalize_definitions().map_err(says)?;
-        self.finished.insert((1, id.as_u32()));
-        self.settle()
+        let name = (1, id.as_u32());
+        self.finished.insert(name);
+        self.settle(name, None)
     }
 
     /// The data `id` in the innermost open function, reached as [`State::refer`] reaches a
@@ -325,12 +331,11 @@ impl State {
     /// defined now.
     fn define(&mut self, id: FuncId, open: Open) -> Result<(), RunError> {
         let name = function_name(id);
-        if self.finished.contains(&name) || self.pending.iter().any(|p| p.id == id) {
+        if self.finished.contains(&name) || self.waits_for.contains_key(&name) {
             return Err(says(ModuleError::DuplicateDefinition(id.to_string())));
         }
         let piece = guarded(|| open.compiled(self.module.isa(), id))??;
-        self.pending.push(piece);
-        self.settle()
+        self.settle(name, Some(piece))
     }
 
     /// Define `id` by what `build` writes into it.
@@ -351,26 +356,69 @@ impl State {
         self.define(id, open)
     }
 
-    fn settle(&mut self) -> Result<(), RunError> {
-        let mut ready: HashSet<Name> = self.pending.iter().map(|p| function_name(p.id)).collect();
-        loop {
-            let before = ready.len();
-            for piece in &self.pending {
-                if piece.names().any(|n| !self.finished.contains(&n) && !ready.contains(&n)) {
-                    ready.remove(&function_name(piece.id));
+    /// The name without a definition that `name` waits for, or `name` where it does not wait.
+    fn undefined(&self, mut name: Name) -> Name {
+        while let Some(&next) = self.waits_for.get(&name) {
+            name = next;
+        }
+        name
+    }
+
+    fn wait(&mut self, missing: Name, piece: Piece) {
+        self.waits_for.insert(function_name(piece.id), missing);
+        self.waiting.entry(missing).or_default().push(piece);
+    }
+
+    /// `name` has a definition now, `piece` or data: give the module each piece that waited for
+    /// it and leads to nothing undefined any more, and let the others wait for what they lack.
+    fn settle(&mut self, name: Name, piece: Option<Piece>) -> Result<(), RunError> {
+        let mut pieces = Vec::new();
+        if let Some(piece) = piece {
+            let mut names = piece.names().filter(|n| !self.finished.contains(n));
+            let lacks = names.find_map(|n| Some(self.undefined(n)).filter(|n| *n != name));
+            drop(names);
+            if let Some(missing) = lacks {
+                self.wait(missing, piece);
+                return Ok(());
+            }
+            pieces.push(piece);
+        }
+        let mut reached = vec![name];
+        while let Some(name) = reached.pop() {
+            self.waits_for.remove(&name);
+            let waited = self.waiting.remove(&name).unwrap_or_default();
+            reached.extend(waited.iter().map(|p| function_name(p.id)));
+            pieces.extend(waited);
+        }
+        let places: HashMap<Name, usize> =
+            pieces.iter().enumerate().map(|(i, p)| (function_name(p.id), i)).collect();
+        let mut named_by = vec![Vec::new(); pieces.len()];
+        let mut lacking = Vec::new();
+        for (i, piece) in pieces.iter().enumerate() {
+            for name in piece.names().filter(|n| !self.finished.contains(n)) {
+                match places.get(&name) {
+                    Some(&named) => named_by[named].push(i),
+                    None => lacking.push((i, self.undefined(name))),
                 }
             }
-            if ready.len() == before {
-                break;
+        }
+        let mut lacks = vec![None; pieces.len()];
+        while let Some((i, missing)) = lacking.pop() {
+            if lacks[i].is_none() {
+                lacks[i] = Some(missing);
+                lacking.extend(named_by[i].iter().map(|&by| (by, missing)));
             }
         }
-        if ready.is_empty() {
+        let mut now = Vec::new();
+        for (piece, missing) in pieces.into_iter().zip(lacks) {
+            match missing {
+                Some(missing) => self.wait(missing, piece),
+                None => now.push(piece),
+            }
+        }
+        if now.is_empty() {
             return Ok(());
         }
-        let (now, later): (Vec<Piece>, Vec<Piece>) = std::mem::take(&mut self.pending)
-            .into_iter()
-            .partition(|p| ready.contains(&function_name(p.id)));
-        self.pending = later;
         guarded(|| {
             for piece in &now {
                 let Piece { id, alignment, code, relocs } = piece;

@@ -387,6 +387,67 @@ const RECORDS: Program = Program {
     calls: &[("q := f(pair(1, 2)), q.a * 10 + q.b", 21)],
 };
 
+/// `low` and `high` call each other and `low` calls `last`, which is defined after both.
+const WAITING: Program = Program {
+    before: "first := cr.declare_function(fn (n := i32) -> i32),
+        low := cr.declare_function(fn (n := i32) -> i32),
+        high := cr.declare_function(fn (n := i32) -> i32),
+        last := cr.declare_function(fn (n := i32) -> i32),
+        calls := fn (of := cr.FuncRef, less := i64, more := i64) -> void (
+            p := cr.block_params(cr.current_block()),
+            c := cr.call(of, array cr.Value [cr.iadd_imm(p[0], less), p[1]]),
+            r := cr.inst_results(c),
+            cr.return(array cr.Value [cr.iadd_imm(r[0], more)])
+        ),
+        start := fn () -> void (
+            b := cr.create_block(),
+            cr.append_block_params_for_function_params(b),
+            cr.switch_to_block(b)
+        ),
+        low_body := fn () -> void (
+            start(),
+            p := cr.block_params(cr.current_block()),
+            more := cr.create_block(),
+            done := cr.create_block(),
+            cr.brif(p[0], more, array cr.Value [], done, array cr.Value []),
+            cr.switch_to_block(more),
+            c := cr.call(cr.declare_func_in_func(high), p),
+            cr.return(cr.inst_results(c)),
+            cr.switch_to_block(done),
+            end := cr.call(cr.declare_func_in_func(last), p),
+            cr.return(cr.inst_results(end))
+        ),
+        high_body := fn () -> void ( start(), calls(cr.declare_func_in_func(low), -1, 1) ),
+        last_body := fn () -> void (
+            start(),
+            cr.return(array cr.Value [cr.iconst(cr.I32, 100)])
+        ),
+        cr.define_function(first, high_body),
+        cr.define_function(low, low_body),
+        cr.define_function(high, high_body),
+        cr.define_function(last, last_body),",
+    shape: "fn (n := i32) -> i32",
+    body: "cr.return(cr.inst_results(cr.call(cr.declare_func_in_func(first), p)))",
+    gives: "i32",
+    calls: &[("f(3)", 103), ("f(1)", 101)],
+};
+
+const DATA_LATER: Program = Program {
+    before: "table := cr.declare_data(false),
+        reads := cr.function(fn () -> i64, fn () -> void (
+            b := cr.create_block(),
+            cr.append_block_params_for_function_params(b),
+            cr.switch_to_block(b),
+            at := cr.symbol_value(cr.I64, cr.declare_data_in_func(table)),
+            cr.return(array cr.Value [cr.uload8(cr.I64, «», at, 0)])
+        )),
+        cr.define_data(table, array u8 [42], 1),",
+    shape: "fn () -> i64",
+    body: "cr.return(cr.inst_results(cr.call(cr.declare_func_in_func(reads), p)))",
+    gives: "i64",
+    calls: &[("f()", 42)],
+};
+
 const PINNED: Program = Program {
     before: "",
     shape: "fn (a := i64) -> i64",
@@ -450,6 +511,8 @@ const PROGRAMS: &[(&str, Program)] = &[
     ("128 bits and two results", WIDE),
     ("a function built while another is open", NESTED),
     ("records", RECORDS),
+    ("functions that wait for one another", WAITING),
+    ("a function that waits for data", DATA_LATER),
     ("the pinned register", PINNED),
     ("a division that never traps", SAFE_DIVISION),
 ];
