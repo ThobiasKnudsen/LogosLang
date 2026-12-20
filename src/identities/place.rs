@@ -11,7 +11,7 @@ use super::binding::Binding;
 use super::callable::{self, Callables};
 use super::dyad_place::Holder;
 use super::read::{output_type, place_layout, Read};
-use super::{meta, Cx};
+use super::{gate, meta, Cx};
 use crate::binding::Frame;
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -242,16 +242,17 @@ pub(crate) unsafe fn operands(
         return Ok(Operands::Same);
     };
     let callee = (layout == Layout::Call).then(|| dyad::ty(node));
+    let under = if layout == Layout::Mark { at } else { At::Inside };
     let mut placed: Option<Vec<DyadPtr>> = None;
     for (i, &word) in words.iter().enumerate() {
         let stands = match callee {
             Some(callee) => At::Argument(super::param_holder(types, callee, i)),
-            None => At::Inside,
+            None => under,
         };
         let new = match (place(rt, word, stands)?, callee) {
             (Placed::Kept, _) => continue,
             (Placed::Frame(due), _) => {
-                let due = over(rt, node, layout, placed.unwrap_or(words), i, due);
+                let due = over(rt, node, layout, placed.unwrap_or(words), i, due)?;
                 return Ok(Operands::Ran(run_due(rt, due, at)?));
             }
             // A bracket handed to a call has its lines run where the call runs.
@@ -280,18 +281,18 @@ unsafe fn over(
     mut words: Vec<DyadPtr>,
     at: usize,
     due: Due,
-) -> Due {
+) -> Result<Due, RunError> {
     words[at] = due.node;
     let types: *const Core = rt.types();
     if words_of(&*types, node).is_some_and(|(_, own)| own == words) {
-        return Due { node, held: due.held };
+        return Ok(Due { node, held: due.held });
     }
-    let copy = rebuild(rt.store(), node, layout, &words);
+    let copy = rebuild(rt.store(), &*types, node, layout, &words)?;
     let mut held = due.held;
     if rt.planned(node) {
         held.push(copy);
     }
-    Due { node: copy, held }
+    Ok(Due { node: copy, held })
 }
 
 /// Whether running `node` reads a place of the running call, which is gone when a placed node
@@ -353,7 +354,7 @@ pub(crate) unsafe fn finish(
     };
     let types: *const Core = rt.types();
     let types = &*types;
-    let copy = rebuild(rt.store(), node, layout, &words);
+    let copy = rebuild(rt.store(), types, node, layout, &words)?;
     // ›Inside a body, a `-> type` call may take an argument known only at run‹ [[R296]].
     if layout == Layout::Call
         && output_type(types, node) == types.type_
@@ -475,6 +476,9 @@ enum Layout {
     Tuple,
     /// An operand record's roles, then a null-terminated tail.
     List,
+    /// The value under marks, which stand over what comes of it (›A gate word reads the nearest
+    /// value to its right and gives it with its type gated‹ [[R102]]).
+    Mark,
 }
 
 /// `node`'s operand words and how it keeps them; `None` for a node that has none.
@@ -482,6 +486,9 @@ enum Layout {
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 unsafe fn words_of(types: &Core, node: DyadPtr) -> Option<(Layout, Vec<DyadPtr>)> {
+    if gate::is_value(node) {
+        return Some((Layout::Mark, vec![gate::value_under(node)]));
+    }
     Some(match describe(types, node) {
         Shape::Call { args, .. } => (Layout::Call, args),
         Shape::Tuple { slots } => (Layout::Tuple, slots.iter().map(|s| s.node).collect()),
@@ -493,19 +500,28 @@ unsafe fn words_of(types: &Core, node: DyadPtr) -> Option<(Layout, Vec<DyadPtr>)
 }
 
 /// A node of `node`'s type keeping `words` the way `node` keeps its own; stand-in for #101.
-fn rebuild(store: &mut Store, node: DyadPtr, layout: Layout, words: &[DyadPtr]) -> DyadPtr {
-    // SAFETY: `node` is the dyad `describe` read the words of.
-    let ty = unsafe { dyad::ty(node) };
+///
+/// # Safety
+/// `layout` must be how [`words_of`] read `node`, and `words` as many reduced dyads as it gave.
+unsafe fn rebuild(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+    layout: Layout,
+    words: &[DyadPtr],
+) -> Result<DyadPtr, RunError> {
+    if let Some((_, marks)) = gate::value_parts(node) {
+        return gate::joined_onto(store, types, marks, words[0]);
+    }
+    let ty = dyad::ty(node);
     let mut words = words.to_vec();
     if layout != Layout::Tuple {
         words.push(std::ptr::null_mut());
     }
-    // SAFETY: `ty` is a type node; a record whose node `describe` reads slots of is not plain, so
-    // the node is laid out with the words after its fields.
-    unsafe {
-        if meta::is_record_type(ty) {
-            words.extend_from_slice(super::run_body::tail_of(node));
-        }
+    // A record whose node `describe` reads slots of is not plain, so the node is laid out with the
+    // words after its fields.
+    if meta::is_record_type(ty) {
+        words.extend_from_slice(super::run_body::tail_of(node));
     }
-    store.alloc_words(ty, &words)
+    Ok(store.alloc_words(ty, &words))
 }

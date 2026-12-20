@@ -209,7 +209,7 @@ pub(super) unsafe fn place_given(
     if !gives_innermost_calls(rt.types(), value) || !super::place::reads_running(rt, node) {
         return Ok(Placed::Kept);
     }
-    super::place::place(rt, super::gate::value_under(node), at)
+    super::place::place(rt, node, at)
 }
 
 /// Whether a local of the running function that the node `value` gives reads is taken for the
@@ -344,7 +344,8 @@ pub(crate) unsafe fn reached_copy(
         let view = store.alloc_head(types.dyad_, node.cast());
         return Ok(Some(build_copy(store, types, view, path_start(types, value))));
     }
-    Ok(reaches_at_run(types, value).then(|| build_copy(store, types, value, std::ptr::null_mut())))
+    Ok(reaches_at_run(types, value)
+        .then(|| build_copy(store, types, super::gate::value_under(value), std::ptr::null_mut())))
 }
 
 /// `dyad` over `value`, which gives what other nodes give, as an `if` gives what its arms give,
@@ -406,11 +407,13 @@ unsafe fn stands_for_node(types: &Core, value: DyadPtr) -> bool {
 }
 
 /// Whether `value` gives the address of a node only its run reaches: one off the tape a parse runs
-/// on, or the element of an array of nodes at an index known only then: stand-in for #970.
+/// on, or the element of an array of nodes at an index known only then, every mark seen through:
+/// stand-in for #970.
 ///
 /// # Safety
 /// `value` must be null or a valid dyad from the store.
 unsafe fn reaches_at_run(types: &Core, value: DyadPtr) -> bool {
+    let value = super::gate::value_under(value);
     !value.is_null()
         && (super::array::is_element_read(types, value) || super::tape::is_line_read(types, value))
 }

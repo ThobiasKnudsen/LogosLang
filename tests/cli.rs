@@ -18326,6 +18326,118 @@ fn a_field_of_the_parse_node_takes_a_value_of_the_parses_own() {
     assert_runs(&cases);
 }
 
+/// ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]]: a
+/// value under a mark is placed as the value alone is, so a name of the parse's own under one is
+/// read as it is placed, and the mark stands over what comes of it.
+#[test]
+fn a_value_under_a_mark_is_placed_as_the_value_is() {
+    let mut cases = Vec::new();
+    for (body, want) in [
+        ("x := i64 3, tape[0] = i32 lossy (x) + 1", "4\n"),
+        ("x := i64 3, tape[0] = i32 lossy (x)", "3\n"),
+        ("x := i64 3, tape[0] = i32 lossy x", "3\n"),
+        ("x := i64 3, tape[0] = i32 lossy (x + 1)", "4\n"),
+        ("x := i32 3, tape[0] = pub x", "3\n"),
+        ("x := i32 3, tape[0] = mut x", "3\n"),
+        ("x := i32 3, tape[0] = pub (x + 1)", "4\n"),
+        ("x := i32 3, tape[0] = k(pub x)", "k\n30\n"),
+        ("x := array i64 [1, 2, 3], tape[0] = i32 lossy (x[1])", "2\n"),
+        ("x := array i32 [1, 2, 3], tape[0] = pub (x[1] + 1)", "3\n"),
+        ("x := i8 3, tape[0] = i32 (x) + 1", "4\n"),
+        ("x := i64 3, y := i32 lossy (x), tape[0] = y + 1", "4\n"),
+    ] {
+        let read = "s ( a := i32 1 )";
+        cases.push((format!("{TENFOLD}, {}, print «{{{read}}}»", placer(body)), want.to_string()));
+        for src in placed_in_a_function(&format!("{TENFOLD}, "), body, read) {
+            cases.push((src, format!("end\n{}", want.repeat(2))));
+        }
+    }
+    for write in ["tape[1].dyads[0].rhs + i32 lossy (x)", "i32 lossy (x) + tape[1].dyads[0].rhs"] {
+        let body = format!("x := i64 3, tape[0] = {write}");
+        let read = "s ( a := pub n, i32 1 )";
+        let s = placer(&body);
+        cases.push((format!("n := i32 4, {s}, print «{{{read}}}»"), "7\n".into()));
+        for src in placed_in_a_function("n := i32 4, ", &body, read) {
+            cases.push((src, "end\n7\n7\n".into()));
+        }
+        let g = format!("g := fn (n := i32) -> i32 ( {read} )");
+        cases.push((format!("{s}, {g}, {ON_BOTH_TIERS}"), "go\n7\n9\n".into()));
+    }
+    let defs = "m := i32 4, kd := fn (d := dyad) -> i32 ( i32 d ), \
+                kn := fn (d := dyad) -> i32 ( print «{d:gives}», 1 ), ";
+    for mark in ["", "pub ", "mut ", "pub mut "] {
+        for src in placed_in_a_function(defs, &format!("tape[0] = kd({mark}tape[1])"), "s (m + 1)")
+        {
+            cases.push((src, "end\n5\n5\n".into()));
+        }
+        for src in placed_in_a_function(defs, &format!("tape[0] = kn({mark}tape[1])"), "s i32 5") {
+            cases.push((src, "end\ni32\n1\ni32\n1\n".into()));
+        }
+    }
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs(&cases);
+}
+
+/// ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]]:
+/// the name that takes a placed value under a mark has the mark, and what outlives the parse is
+/// read under it each time the placed node runs.
+#[test]
+fn a_mark_stands_over_what_comes_of_the_value_under_it() {
+    let mut cases = Vec::new();
+    for value in ["mut x", "mut (x + 1)", "pub mut x"] {
+        let body = format!("x := i32 3, tape[0] = {value}");
+        for src in placed_in_a_function("", &body, "y := s ( a := i32 1 ), y = 5, y") {
+            cases.push((src, "end\n5\n5\n"));
+        }
+    }
+    let m = "m := mut i64 2";
+    for (body, want) in [
+        ("x := i64 2, tape[0] = i32 lossy (m + x)", "4\n9\n"),
+        ("tape[0] = i32 lossy (m)", "2\n7\n"),
+    ] {
+        for compile in ["", "f.compile(), "] {
+            cases.push((
+                format!(
+                    "{m}, {}, f := fn () -> i32 ( s ( b := i32 1 ) ), {compile}print «{{f()}}», \
+                     m = 7, print «{{f()}}»",
+                    placer(body)
+                ),
+                want,
+            ));
+        }
+    }
+    assert_runs(&cases);
+    let unmarked = format!("{}, y := s ( a := i32 1 ), y = 5", placer("x := i32 3, tape[0] = x"));
+    assert_refused(&[(&unmarked, "`y` is not `mut`")]);
+}
+
+/// ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]]: a
+/// cell written with a mark over a line of the tape takes that line under the mark, so the name
+/// that takes it owns what the line makes and ends it once, as it does without the mark.
+#[test]
+fn a_mark_over_a_line_of_the_tape_keeps_what_the_line_makes() {
+    let mut cases = Vec::new();
+    for mark in ["", "pub ", "mut "] {
+        let s = placer(&format!("tape[0] = {mark}tape[1].dyads[0].rhs"));
+        let read = "x := s ( a := bag (3) ), print «{x.n}»";
+        cases.push((format!("{PRINTING_BAG}, {s}, {read}, print «after»"), "3\nafter\nfreed 3\n"));
+        cases.push((
+            format!("{PRINTING_BAG}, {s}, x := s ( a := bag (3) ), y := move x, print «{{y.n}}»"),
+            "3\nfreed 3\n",
+        ));
+        for compile in ["", "f.compile(), "] {
+            cases.push((
+                format!(
+                    "{PRINTING_BAG}, {s}, f := fn () -> void ( {read} ), {compile}f(), f(), \
+                     print «after»"
+                ),
+                "3\nfreed 3\n3\nfreed 3\nafter\n",
+            ));
+        }
+    }
+    assert_runs(&cases);
+}
+
 /// What a placed call hands its `dyad` parameter: a whole line of the tape is the operand itself,
 /// and a path with any step after the line is a new copy of the node it reaches, nothing run
 /// (›Reading a path runs nothing‹ [[R273]]), the same through a name and through `tape@`.

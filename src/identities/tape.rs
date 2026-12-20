@@ -853,12 +853,7 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let placed = rt.run(*ops.add(2))? as DyadPtr;
-        let types = rt.types();
-        // A place that holds nothing has no value to give, so it stays a node a path reached.
-        let dyad = super::dyad_place::path_reached(types, placed)
-            .map(|node| super::gate::value_under(node))
-            .filter(|&node| !types.is_hole(node))
-            .unwrap_or(placed);
+        let dyad = cell_takes(rt, placed)?;
         let held = as_value || (*tape).in_reach(k).is_some_and(|c| c.type_value);
         if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);
@@ -866,6 +861,28 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
         rt.stamp(dyad);
         Ok(0)
     }
+}
+
+/// What a cell takes of `placed`: the node a path reached, under the marks over the path (›A gate
+/// word reads the nearest value to its right and gives it with its type gated‹ [[R102]]). A place
+/// that holds nothing has no value to give, so it stays a node a path reached.
+///
+/// # Safety
+/// `placed` must be a reduced dyad from the store.
+unsafe fn cell_takes(rt: &mut Runtime, placed: DyadPtr) -> Result<DyadPtr, RunError> {
+    let types: *const Core = rt.types();
+    let (path, marks) =
+        super::gate::value_parts(placed).unwrap_or((placed, super::gate::Gates::NONE));
+    let Some(node) = super::dyad_place::path_reached(&*types, path)
+        .map(|node| super::gate::value_under(node))
+        .filter(|&node| !(*types).is_hole(node))
+    else {
+        return Ok(placed);
+    };
+    if marks.is_none() {
+        return Ok(node);
+    }
+    super::gate::joined_onto(rt.store(), &*types, marks, node)
 }
 
 /// The cell takes the new node `this::fresh_node` makes of the type, a value of it, so a new node
