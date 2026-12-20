@@ -204,11 +204,10 @@ pub(crate) unsafe fn reads_gone(rt: &mut Runtime, node: DyadPtr) -> bool {
 /// # Safety
 /// As [`reads_running`].
 unsafe fn reads(types: &Core, node: DyadPtr, mut asked: impl FnMut(DyadPtr) -> bool) -> bool {
-    use super::{gate::value_under, scope::value_of};
     let mut seen = std::collections::BTreeSet::new();
     let mut left = vec![node];
     while let Some(node) = left.pop() {
-        let node = value_under(value_of(types, value_under(node)));
+        let node = super::scope::whole_line(types, node);
         if node.is_null() || !seen.insert(node) {
             continue;
         }

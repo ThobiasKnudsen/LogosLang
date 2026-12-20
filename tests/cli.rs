@@ -18033,6 +18033,95 @@ fn what_a_path_makes_is_ended_once_by_the_call_that_takes_it() {
     assert_runs(&cases);
 }
 
+/// A whole bracket of one line handed to a `dyad` parameter is that line, whatever the line gives,
+/// as the same call written in place is handed it (›A tape read checked against a number type reads
+/// as that number‹ [[R229]]); an empty bracket is the bracket.
+#[test]
+fn a_whole_bracket_handed_to_a_dyad_parameter_is_its_one_line() {
+    let defs = "say := fn (d := dyad) -> i32 ( print «{d} {d:type == scope}», 7 ), \
+                which := fn (d := dyad) -> i32 ( print «{d == i32} {d:type == scope}», 7 ), \
+                kind := fn (d := dyad) -> i32 ( print «{d:type == scope}», 7 ), m := i32 4, \
+                ar := array i32 [1, 2], st := string «a», mt := mut type i32";
+    let mut cases = Vec::new();
+    for (call, line, in_place, want) in [
+        ("say", "i32 4", true, "4 false\n7\n"),
+        ("say", "m + 1", true, "5 false\n7\n"),
+        ("say", "i32", true, "i32 false\n7\n"),
+        ("say", "mt", true, "i32 false\n7\n"),
+        ("say", "( i32 )", true, "i32 false\n7\n"),
+        ("say", "mut i32", true, "mut i32 false\n7\n"),
+        ("say", "«a»", true, "a false\n7\n"),
+        ("say", "st", true, "a false\n7\n"),
+        ("which", "i32", true, "true false\n7\n"),
+        ("kind", "ar", true, "false\n7\n"),
+        ("kind", "fn (x := i32) -> i32 ( x )", true, "false\n7\n"),
+        ("kind", "", false, "true\n7\n"),
+    ] {
+        let defs = format!("{defs}, {}", placer(&format!("tape[0] = {call}(tape[1])")));
+        let placed = Some(format!("s ( {line} )"));
+        let in_place = in_place.then(|| format!("{call}(( {line} ))"));
+        for written in placed.into_iter().chain(in_place) {
+            cases.push((format!("{defs}, print «{{{written}}}»"), want));
+            for compiled in ["", "f.compile(), "] {
+                let f = format!("f := fn () -> i32 ( {written} )");
+                cases.push((format!("{defs}, {f}, {compiled}print «{{f()}}»"), want));
+            }
+        }
+    }
+    assert_runs(&cases);
+}
+
+/// The value a line makes that is itself a path is ended once by the placed call that takes it:
+/// each number printed as it is made is printed as freed once, however the line reaches the path
+/// and the call the line, where the line runs again and in an arm, and on both tiers (›A filled
+/// `free` is the value's teardown; one name owns each value‹ [[R65]]). A call that takes the line
+/// as a `dyad` runs nothing of it.
+#[test]
+fn a_line_that_is_a_path_is_ended_once_by_the_placed_call_that_takes_it() {
+    let defs = "bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «freed {n}» ) ), made := mut i32 0, \
+                next := fn () -> i32 ( made = made + 1, print «made {made}», made ), \
+                mk := fn () -> bag ( bag(next()) ), m := i32 4, \
+                kb := fn (x := bag) -> i32 ( print «kb {x.n}», 6 ), \
+                kf := fn (x := bag) -> i32! ( print «kb {x.n}», 6 ), \
+                kp := fn (d := dyad) -> i32 ( print «in», 6 )";
+    let once = "made 1\nmade 2\nkb 2\n6\nfreed 2\nend\nfreed 1\n";
+    let before = "made 1\nmade 2\nkb 2\nfreed 2\n6\nend\nfreed 1\n";
+    let handed = "made 1\nin\n6\nend\nfreed 1\n";
+    let thrice = "made 1\nmade 2\nkb 2\n6\nfreed 2\nmade 3\nkb 3\n6\nfreed 3\n\
+                  made 4\nkb 4\n6\nfreed 4\nend\nfreed 1\n";
+    let path = "a.:start.rhs";
+    let line = "tape[1].dyads[0]";
+    let s = placer(&format!("tape[0] = kb({line})"));
+    let named = format!("a := mk(), y := {path}, print «{{s ( y )}}», print «end»");
+    let mut cases = vec![(format!("{defs}, {s}, {named}"), once)];
+    for (taken, lines, want) in [
+        (format!("kb({line})"), format!("print «{{s ( {path} )}}»"), once),
+        (format!("kb({line})"), format!("for i in 0..3 ( print «{{s ( {path} )}}» )"), thrice),
+        (format!("kb({line})"), format!("if m == 4 ( print «{{s ( {path} )}}» )"), once),
+        (
+            format!("kb({line})"),
+            format!("print «{{if m == 4 ( s ( {path} ) ) else ( i32 0 )}}»"),
+            once,
+        ),
+        (format!("kb({line}) + 0"), format!("print «{{s ( {path} )}}»"), once),
+        (format!("kb({line})"), format!("print «{{s ( pub mut {path} )}}»"), once),
+        (format!("kf({line})"), format!("print «{{s ( {path} ) catch 0}}»"), once),
+        ("kb(tape[1])".into(), format!("print «{{s {path}}}»"), once),
+        ("kb(tape[1])".into(), format!("for i in 0..3 ( print «{{s {path}}}» )"), thrice),
+        (line.into(), format!("print «{{kb(s ( {path} ))}}»"), before),
+        ("kp(tape[1])".into(), format!("print «{{s ( {path} )}}»"), handed),
+    ] {
+        let defs = format!("{defs}, {}", placer(&format!("tape[0] = {taken}")));
+        let lines = format!("a := mk(), {lines}, print «end»");
+        cases.push((format!("{defs}, {lines}"), want));
+        for compiled in ["", "f.compile(), "] {
+            cases.push((format!("{defs}, f := fn () -> void ( {lines} ), {compiled}f()"), want));
+        }
+    }
+    assert_runs(&cases);
+}
+
 /// A tape cell written with a path to a place that holds nothing yet keeps the path: a name given
 /// that line is bound to the node the path reached, whose type it answers, and the declaration
 /// runs nothing (›Reading a path runs nothing‹ [[R273]]).

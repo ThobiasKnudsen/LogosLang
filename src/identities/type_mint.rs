@@ -95,6 +95,7 @@ fn run_contents_key(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let at = rt.run(*operands)? as u64;
         let read = *operands.add(1);
         let body = super::tape::named_line(rt, read).expect("a read of a tape node names one")?;
+        let body = rt.through(body);
         let cell = super::tape::slot_cell_of(rt, read).transpose()?;
         rt.contents_key(at, body, cell).map(|place| place as i64)
     }

@@ -589,7 +589,7 @@ unsafe fn place_copy(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, 
         return super::place::run_now(rt, node, at);
     }
     let reached = rt.run(read)? as usize as DyadPtr;
-    let line = super::gate::value_under(reached);
+    let line = super::scope::whole_line(types, reached);
     let landed = if types.is_hole(types.through(line)) || super::place::reads_gone(rt, line) {
         Err(ParseError::DyadTakesNode)
     } else {
@@ -598,7 +598,7 @@ unsafe fn place_copy(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, 
     let argument = match landed {
         Ok(argument) => argument,
         Err(ParseError::DyadTakesNode) => {
-            let copied = copy_reached(rt, reached)? as usize as DyadPtr;
+            let copied = copy_reached(rt, line)? as usize as DyadPtr;
             return super::tape::node_operand(rt, copied).map(Placed::New);
         }
         Err(e) => return Err(RunError::Parse(Box::new(e))),
