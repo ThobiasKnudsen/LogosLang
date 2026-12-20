@@ -12,7 +12,7 @@ use crate::binding::Binding;
 use crate::compile::Artifact;
 use crate::dyad::{Dyad, DyadPtr};
 use crate::identities::type_mint::KeyPart;
-use crate::parse::{HeldLine, ParsingTape};
+use crate::parse::{HeldLine, ParsingTape, SameRun};
 
 /// One span reserved up front and never grown, so a bump never moves what came
 /// before, which every in-place writer relies on.
@@ -78,6 +78,9 @@ pub struct Store {
     texts: HashMap<Box<[u8]>, DyadPtr>,
     /// The compiled code each fn node owns (DESIGN ›The executing primitive has two paths‹).
     artifacts: HashMap<DyadPtr, Artifact>,
+    /// What each function a fold asked of, and each name it reads, was found to be. Neither is
+    /// ever freed nor its address given to another, so no answer outlives what it is of.
+    pub(crate) same_run: HashMap<DyadPtr, SameRun>,
     /// Retired while a jump was live; freed when the last jump returns.
     retired: Vec<Artifact>,
     /// Jumps into machine code in flight: a compiled frame is live only under one.
@@ -193,6 +196,7 @@ impl Store {
             tables: Vec::new(),
             texts: HashMap::new(),
             artifacts: HashMap::new(),
+            same_run: HashMap::new(),
             retired: Vec::new(),
             live_jumps: 0,
             early_mints: Vec::new(),
