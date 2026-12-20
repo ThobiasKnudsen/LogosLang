@@ -1410,14 +1410,25 @@ pub(crate) unsafe fn chooser(id: DyadPtr) -> Option<ChooseFn> {
 ///
 /// # Safety
 /// `id` must be a valid dyad from the store.
+#[inline]
 pub(crate) unsafe fn kind_of(id: DyadPtr) -> Option<u8> {
     let v = dyad::head(id);
     let t = dyad::ty(id);
-    if v.is_null() || (dyad::ty(t) != t && kind_of(t) != Some(TYPEREC_TAG)) {
+    if v.is_null() || (dyad::ty(t) != t && !values_are_types(t)) {
         None
     } else {
         Some(kind_in(v))
     }
+}
+
+/// Whether the values of `t`, no self-typed root, are types. Out of line, so that [`kind_of`] of
+/// a type the root types makes no call.
+///
+/// # Safety
+/// As [`kind_of`].
+#[inline(never)]
+unsafe fn values_are_types(t: DyadPtr) -> bool {
+    kind_of(t) == Some(TYPEREC_TAG)
 }
 
 /// Safe on any node: `kind_of` turns away a node with no record and one that is no type.
