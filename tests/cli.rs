@@ -16973,10 +16973,7 @@ fn a_line_of_a_call_the_pass_cannot_tell_is_never_read_in_another() {
         );
         cases.push(format!("{rec}, {}", placer(calls)));
     }
-    let own = "x := i32 7, q := x + 1";
-    cases.push(placer(&format!("{own}, d := mut dyad q.:start.rhs, tape[0] = d")));
-    let given = placer(&format!("{own}, tape[0] = id(q.:start.rhs)"));
-    cases.push(format!("id := fn (d := dyad) -> dyad ( d ), {given}"));
+    cases.push(placer("x := i32 7, q := x + 1, d := mut dyad q.:start.rhs, tape[0] = d"));
     for defs in cases {
         assert_refused(&[(&format!("{defs}, print «{{s ( a := i32 1 )}}»"), outside)]);
     }
@@ -17007,6 +17004,44 @@ fn a_path_handed_to_a_dyad_parameter_runs_once_and_hands_on_its_node() {
     }
     for s in handed("keep", "tape[1].dyads[0].rhs") {
         cases.push((format!("{keep}, {s}, print «{{s ( a := pub i32, 1 )}}»"), "7\n"));
+    }
+    assert_runs(&cases);
+}
+
+/// ›Reading a path runs nothing‹ [[R273]]: a line that reads a call which is gone when the placed
+/// call runs, the `parse`'s own, its helper's or one that ended, is handed to a `dyad` parameter as
+/// the node it is, however its path was held; a line of the function the bracket stands in is
+/// still read there.
+#[test]
+fn a_line_of_a_call_that_is_gone_is_handed_on_as_its_node() {
+    let keep = "keep := fn (d := dyad) -> i32 ( print «keep», 7 ), \
+                same := fn (d := dyad) -> dyad ( d ), \
+                made := fn () -> dyad ( x := i32 3, q := (x + 1) * 2, q.:start.rhs ), \
+                put := fn (t := @parsing_tape, d := dyad) -> void ( t@[0] = keep(d.lhs) ), \
+                pass := fn (t := @parsing_tape, d := dyad) -> void ( put(t, d) )";
+    let mut cases = Vec::new();
+    for body in [
+        "tape[0] = keep(q.:start.rhs)",
+        "tape[0] = keep(q.:start.rhs.lhs)",
+        "d := dyad q.:start.rhs, tape[0] = keep(d.lhs)",
+        "d := mut dyad q.:start.rhs, tape[0] = keep(d.lhs)",
+        "d := same(q.:start.rhs), tape[0] = keep(d.lhs)",
+        "d := made(), tape[0] = keep(d.lhs)",
+        "put(&tape, q.:start.rhs)",
+        "pass(&tape, q.:start.rhs)",
+    ] {
+        let s = placer(&format!("x := i32 3, q := (x + 1) * 2, {body}"));
+        cases.push((format!("{keep}, {s}, print «{{s ( a := i32 1 )}}»"), "keep\n7\n"));
+        let g = "g := fn (n := i32) -> i32 ( s ( a := n + 1 ) )";
+        cases.push((format!("{keep}, {s}, {g}, {ON_BOTH_TIERS}"), "go\nkeep\n7\nkeep\n7\n"));
+    }
+    let s = placer("x := i32 3, q := (x + 1) * 2, tape[0] = same(q.:start.rhs)");
+    cases.push((format!("{keep}, {s}, print «{{s ( a := i32 1 )}}»"), "dyad\n"));
+    let twice = "twice := fn (v := i32) -> i32 ( v * 2 ), \
+                 put := fn (t := @parsing_tape, d := dyad) -> void ( t@[0] = twice(d.rhs) )";
+    for body in ["tape[0] = twice(tape[1].dyads[0].rhs)", "put(&tape, tape[1].dyads[0])"] {
+        let g = "g := fn (n := i32) -> i32 ( m := n + 1, s ( a := m + n ) )";
+        cases.push((format!("{twice}, {}, {g}, {ON_BOTH_TIERS}", placer(body)), "go\n18\n26\n"));
     }
     assert_runs(&cases);
 }

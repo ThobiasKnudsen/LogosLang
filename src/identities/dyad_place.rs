@@ -581,7 +581,8 @@ fn build_copy(store: &mut Store, types: &Core, node: DyadPtr, start: DyadPtr) ->
 /// call ends is that node landed in its parameter instead, as one written there lands, so it runs
 /// when the call runs (›A tape read checked against a number type reads as that number‹ [[R229]])
 /// and the call ends it (›Holding is decided at the binding site, parameters included‹ [[R61]]);
-/// one that gives no value, a hole or a `:=`, is handed on as the node it is.
+/// one that gives no value, a hole or a `:=`, or reads a call that is gone when the placed call
+/// runs, is handed on as the node it is.
 ///
 /// # Safety
 /// `node` must be a node from [`build_copy`].
@@ -598,7 +599,7 @@ unsafe fn place_copy(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, 
     let types: *const Core = rt.types();
     let types = &*types;
     let line = super::gate::value_under(reached);
-    let landed = if types.is_hole(types.through(line)) {
+    let landed = if types.is_hole(types.through(line)) || super::place::reads_gone(rt, line) {
         Err(ParseError::DyadTakesNode)
     } else {
         land(rt.store(), types, line, Holder::Call)

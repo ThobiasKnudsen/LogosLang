@@ -1817,6 +1817,7 @@ impl<'a> Parser<'a> {
             body_type: Self::body_type_host,
             own_type: Self::own_type_host,
             named: Self::named_host,
+            reaches: Self::reaches_host,
         };
         self.rt.hosting(&self.cx.scopes, self.trie, Some(host), f)
     }
@@ -1928,6 +1929,16 @@ impl<'a> Parser<'a> {
         let p = &mut *parser.cast::<Self>();
         let named = p.on_tape_host(|p| p.named_line_type(found, cell));
         named.map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+    }
+
+    /// The runtime's way back into the parser running it: whether a line of the parse the running
+    /// constructor's tape belongs to may read the place `node`.
+    ///
+    /// # Safety
+    /// As `mint_host`; `node` a dyad from the store.
+    unsafe fn reaches_host(parser: *mut (), node: DyadPtr) -> bool {
+        let p = &mut *parser.cast::<Self>();
+        p.on_tape_host(|p| p.check_capture(node).is_ok())
     }
 
     /// The runtime's way back into the parser running it: parse what waits for the run.

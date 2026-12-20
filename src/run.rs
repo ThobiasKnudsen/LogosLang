@@ -554,6 +554,9 @@ pub(crate) struct Host {
     pub(crate) own_type: unsafe fn(*mut (), crate::parse::Cell) -> DyadPtr,
     /// [`crate::identities::type_mint::NAMED`]; stand-in for #902.
     pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
+    /// Whether a line written where the running constructor's tape is may read a place, as the
+    /// parse decides a name there.
+    pub(crate) reaches: unsafe fn(*mut (), DyadPtr) -> bool,
 }
 
 /// Puts back the lexer a [`Runtime::hosting`] call found, by return or by unwinding.
@@ -920,6 +923,20 @@ impl<'a> Runtime<'a> {
         };
         // SAFETY: as `mint_held`.
         (host.body_type)(host.parser, body)
+    }
+
+    /// Whether a line placed on the running constructor's tape may read the place `node` when it
+    /// runs: not one in the frame of a function other than the one the tape's line stands in. With
+    /// no parser running the pass there is no such line, and nothing is refused.
+    ///
+    /// # Safety
+    /// `node` must be a dyad from the store.
+    pub(crate) unsafe fn pass_reaches(&mut self, node: DyadPtr) -> bool {
+        let Some(host) = self.lexer.and_then(|l| l.host) else {
+            return true;
+        };
+        // SAFETY: as `mint_held`.
+        (host.reaches)(host.parser, node)
     }
 
     /// The node the stamp `tape[k].type = type` makes for the line in the tape's cell `cell`

@@ -186,8 +186,25 @@ pub(crate) unsafe fn operands(
 /// # Safety
 /// `node` must be null or a reduced dyad from the store.
 pub(crate) unsafe fn reads_running(rt: &Runtime, node: DyadPtr) -> bool {
+    reads(rt.types(), node, |place| in_running_call(rt, place))
+}
+
+/// Whether running `node` where the tape's line runs reads a place that is gone there: one of the
+/// running call, or of any other call that line stands outside of, a caller's or one that ended.
+///
+/// # Safety
+/// As [`reads_running`].
+pub(crate) unsafe fn reads_gone(rt: &mut Runtime, node: DyadPtr) -> bool {
+    let types: *const Core = rt.types();
+    reads(&*types, node, |place| in_running_call(rt, place) || !rt.pass_reaches(place))
+}
+
+/// Whether running `node` reads a place `asked` answers.
+///
+/// # Safety
+/// As [`reads_running`].
+unsafe fn reads(types: &Core, node: DyadPtr, mut asked: impl FnMut(DyadPtr) -> bool) -> bool {
     use super::{gate::value_under, scope::value_of};
-    let types = rt.types();
     let mut seen = std::collections::BTreeSet::new();
     let mut left = vec![node];
     while let Some(node) = left.pop() {
@@ -195,7 +212,7 @@ pub(crate) unsafe fn reads_running(rt: &Runtime, node: DyadPtr) -> bool {
         if node.is_null() || !seen.insert(node) {
             continue;
         }
-        if in_running_call(rt, node) {
+        if asked(node) {
             return true;
         }
         if let Some((_, words)) = words_of(types, node) {
