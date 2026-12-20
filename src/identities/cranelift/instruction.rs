@@ -17,7 +17,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FuncInstBuilder, FunctionBuilder};
 
 use super::kinds::{Args, At, Form, Given, Kind, Passed, Written};
-use super::open::{says, state};
+use super::open::{cannot, state};
 use crate::run::{RunError, Runtime};
 
 /// What an instruction gives the program.
@@ -143,7 +143,7 @@ fn after_type<A: Args>() -> Vec<String> {
 /// The bytes of a constant, as many as it has.
 fn bytes<const N: usize>(given: Vec<u8>) -> Result<[u8; N], RunError> {
     let size = given.len();
-    given.try_into().map_err(|_| says(format!("the constant has {N} bytes, not {size}")))
+    given.try_into().map_err(|_| cannot(format!("the constant has {N} bytes, not {size}")))
 }
 
 /// The signature of `op`, as a call of it is written.

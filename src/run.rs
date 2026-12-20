@@ -10,6 +10,7 @@ use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
 use crate::dyad::{Dyad, DyadPtr};
 use crate::identities::by_copy;
+use crate::identities::cranelift::way_out::WayOut;
 use crate::identities::meta::{self, WrittenFields};
 use crate::identities::numtype::NumType;
 use crate::identities::read::{denoted_kind, Dispatch, Read};
@@ -115,6 +116,8 @@ pub enum RunError {
     Faulted(Box<String>),
     /// Cranelift refused a call that the program made of it, in these words of its own.
     Cranelift(Box<String>),
+    /// A call under `cr`, or of a function built there, that the seed cannot make, and why.
+    NotCallable(Box<String>),
     /// The run nested deeper than its stack holds: calls, or nodes inside one call.
     TooDeep,
     /// Not an error: `return X` on its way out to the call it leaves, which
@@ -181,6 +184,9 @@ pub struct Context {
     /// The runtime this context belongs to, for a step compiled code hands
     /// back to the seed; set at every jump, since a runtime may move between them.
     runtime: *mut Runtime<'static>,
+    /// Where a run error under code a program built leaves that code; written only by the entries
+    /// of such code, and read only below one.
+    pub(crate) way_out: *const WayOut,
 }
 
 impl Context {
@@ -191,6 +197,7 @@ impl Context {
             faults: 0,
             pending: None,
             runtime: std::ptr::null_mut(),
+            way_out: std::ptr::null(),
         }
     }
 }

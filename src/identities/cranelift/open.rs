@@ -29,6 +29,7 @@ use cranelift_module::{
 use super::super::numtype::{is_void_type, NumType};
 use super::super::read::{carry_of, Carry};
 use super::super::{array, by_copy, callable, fn_mod, hole, meta};
+use super::way_out;
 use crate::compile::{emit_copy, host_builder, narrow_from_i64, widen_to_i64};
 use crate::dyad::DyadPtr;
 use crate::parse::{
@@ -56,6 +57,11 @@ pub(super) fn says(what: impl std::fmt::Display) -> RunError {
     RunError::Cranelift(Box::new(what.to_string()))
 }
 
+/// What the seed itself cannot do, in its own words.
+pub(super) fn cannot(why: impl Into<String>) -> RunError {
+    RunError::NotCallable(Box::new(why.into()))
+}
+
 thread_local! {
     /// Whether this thread is in a call of Cranelift's, whose panic is told as a run error.
     static TOLD: Cell<bool> = const { Cell::new(false) };
@@ -81,8 +87,7 @@ pub(super) fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, RunError> {
 
 /// A function under construction.
 struct Open {
-    /// Borrows the two below, so it goes before them; `None` once Cranelift has refused a call by
-    /// panicking in it, or the program has finished it.
+    /// Borrows the two below, so it goes before them; `None` once the program has finished it.
     builder: Option<FunctionBuilder<'static>>,
     context: *mut Context,
     scratch: *mut FunctionBuilderContext,
@@ -231,9 +236,13 @@ fn in_c_mathematics(name: &str) -> Option<*const u8> {
 /// The state of `store`, made the first time a program calls Cranelift.
 pub(super) fn state(store: &mut Store) -> Result<&mut State, RunError> {
     if store.cranelift.is_none() {
-        let mut builder = host_builder(&SETTINGS).map_err(says)?;
+        let builder = host_builder(&SETTINGS).map_err(says)?;
         #[cfg(target_os = "linux")]
-        builder.symbol_lookup_fn(Box::new(in_c_mathematics));
+        let builder = {
+            let mut builder = builder;
+            builder.symbol_lookup_fn(Box::new(in_c_mathematics));
+            builder
+        };
         let module = ManuallyDrop::new(JITModule::new(builder));
         store.cranelift = Some(Box::new(State {
             open: Vec::new(),
@@ -253,19 +262,12 @@ impl State {
     /// The innermost open function's builder.
     pub(super) fn builder(&mut self) -> Result<&mut FunctionBuilder<'static>, RunError> {
         let open = self.open.last_mut().and_then(|open| open.builder.as_mut());
-        open.ok_or_else(|| says("no function is open: `cr.function` opens one for its `build`"))
+        open.ok_or_else(|| cannot("no function is open: `cr.function` opens one for its `build`"))
     }
 
     /// What the handles made in the innermost open function stand for.
     pub(super) fn lists(&mut self) -> &mut Lists {
         &mut self.open.last_mut().expect("no function is open").lists
-    }
-
-    /// The innermost open function takes no more calls: Cranelift left one half done.
-    pub(super) fn abandon(&mut self) {
-        if let Some(open) = self.open.last_mut() {
-            open.builder = None;
-        }
     }
 
     /// End the building of the innermost open function, as `FunctionBuilder::finalize` does.
@@ -509,10 +511,10 @@ impl Passing {
         signature
     }
 
-    /// A call of `body`, a function of [`Passing::signature`], from the one compiled convention:
-    /// `(context, argv, argc) -> i64` ([`run::MachineFn`]).
+    /// A call of `body`, a function of [`Passing::signature`], with the arguments that lie in the
+    /// block at `argv`: what [`way_out::enter`] calls.
     fn unpack(&self, b: &mut FunctionBuilder, body: FuncRef, params: &[Value]) {
-        let &[context, argv, _] = params else { unreachable!("the compiled convention") };
+        let &[context, argv] = params else { unreachable!("`unpacked` has two parameters") };
         let flags = MemFlagsData::new();
         let mut args = Vec::with_capacity(self.params.len() + 2);
         if self.gives_bytes() {
@@ -528,10 +530,7 @@ impl Passing {
             });
         }
         args.push(context);
-        // Rust keeps a value of its own in the pinned register, and the built code may write it.
-        let kept = b.ins().get_pinned_reg(types::I64);
         let call = b.ins().call(body, &args);
-        b.ins().set_pinned_reg(kept);
         let given = match self.output {
             None => b.ins().iconst(types::I64, 0),
             Some(Carry::Bytes(_)) => args[0],
@@ -574,7 +573,7 @@ impl Passing {
         signature.params = vec![AbiParam::new(types::I64); 4];
         signature.returns = vec![AbiParam::new(types::I64)];
         let signature = b.import_signature(signature);
-        let entry = run::interpret_call as *const () as i64;
+        let entry = way_out::call_logos as *const () as i64;
         let [entry, f, words] =
             [entry, f as i64, self.words as i64].map(|n| b.ins().iconst(types::I64, n));
         let call = b.ins().call_indirect(signature, entry, &[context, f, words, argv]);
@@ -624,14 +623,22 @@ pub(super) unsafe fn declare_logos(rt: &mut Runtime, shape: DyadPtr) -> Result<D
     let call_conv = state.module.isa().default_call_conv();
     let body = state.declare(&passing.signature(call_conv))?;
     state.functions.insert(f, body);
-    let mut entry = Signature::new(call_conv);
-    entry.params = vec![AbiParam::new(types::I64); 3];
-    entry.returns = vec![AbiParam::new(types::I64)];
-    let entry = state.declare(&entry)?;
+    let of_words = |call_conv, params| {
+        let mut signature = Signature::new(call_conv);
+        signature.params = vec![AbiParam::new(types::I64); params];
+        signature.returns = vec![AbiParam::new(types::I64)];
+        signature
+    };
+    let unpacked = state.declare(&of_words(CallConv::Tail, 2))?;
+    let entry = state.declare(&of_words(call_conv, 3))?;
     state.entries.insert(entry, leaf);
-    state.write(entry, |b, module, params| {
+    state.write(unpacked, |b, module, params| {
         let body = function_in(module, b.func, body);
         passing.unpack(b, body, params);
+    })?;
+    state.write(entry, |b, module, params| {
+        let unpacked = function_in(module, b.func, unpacked);
+        way_out::enter(b, unpacked, params);
     })?;
     Ok(f)
 }
@@ -639,7 +646,7 @@ pub(super) unsafe fn declare_logos(rt: &mut Runtime, shape: DyadPtr) -> Result<D
 /// Where a call enters a function before its body is defined.
 unsafe extern "C" fn undefined(ctx: *mut run::Context, _: *const i64, _: usize) -> i64 {
     interpret_step(ctx, |_| {
-        Err(says("this function, or one that it names, is declared and not defined"))
+        Err(cannot("this function, or one that it names, is declared and not defined"))
     })
 }
 

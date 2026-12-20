@@ -387,6 +387,31 @@ const RECORDS: Program = Program {
     calls: &[("q := f(pair(1, 2)), q.a * 10 + q.b", 21)],
 };
 
+/// Values in the types of a Logos function that built code calls, each with its sign.
+const PACKED: Program = Program {
+    before: "low := fn (a := i8, b := i16, c := i32, d := u8) -> i16 (
+            if a < 0 and b < 0 and c < 0 and d > 199 ( b ) else ( 7 )
+        ),",
+    shape: "fn (a := i8, b := i16, c := i32, d := u8) -> i16",
+    body: "cr.return(cr.inst_results(cr.call(cr.declare_func_in_func(low), p)))",
+    gives: "i16",
+    calls: &[("f(-1, -2, -3, 200)", -2), ("f(-1, -2, 3, 200)", 7)],
+};
+
+const PACKED_RECORDS: Program = Program {
+    before: "pair := type ( a := pub i32, b := pub i32 ),
+        turn := fn (x := pair, by := i8, n := i64) -> pair (
+            if by < 0 and n == 4000000000 ( pair(x.b, x.a) ) else ( x )
+        ),",
+    shape: "fn (x := pair, by := i8, n := i64) -> pair",
+    body: "cr.return(cr.inst_results(cr.call(cr.declare_func_in_func(turn), p)))",
+    gives: "i32",
+    calls: &[
+        ("q := f(pair(1, 2), -3, 4000000000), q.a * 10 + q.b", 21),
+        ("q := f(pair(1, 2), 3, 4000000000), q.a * 10 + q.b", 12),
+    ],
+};
+
 /// `low` and `high` call each other and `low` calls `last`, which is defined after both.
 const WAITING: Program = Program {
     before: "first := cr.declare_function(fn (n := i32) -> i32),
@@ -446,6 +471,61 @@ const DATA_LATER: Program = Program {
     body: "cr.return(cr.inst_results(cr.call(cr.declare_func_in_func(reads), p)))",
     gives: "i64",
     calls: &[("f()", 42)],
+};
+
+const ATOMICS: Program = Program {
+    before: "",
+    shape: "fn (a := i32) -> i32",
+    body: "slot := cr.create_sized_stack_slot(«explicit_slot», 4, 2),
+        at := cr.stack_addr(cr.I64, slot, 0),
+        cr.stack_store(p[0], slot, 0),
+        first := cr.atomic_rmw(cr.I32, «», «sub», at, cr.iconst(cr.I32, 30)),
+        second := cr.atomic_cas(«», at, cr.iconst(cr.I32, 70), cr.iconst(cr.I32, 5)),
+        both := cr.iadd(cr.imul_imm(first, 1000), second),
+        cr.return(array cr.Value [cr.iadd(cr.imul_imm(both, 10), cr.stack_load(cr.I32, slot, 0))])",
+    gives: "i32",
+    calls: &[("f(100)", 1_000_705)],
+};
+
+const LANES: Program = Program {
+    before: "",
+    shape: "fn (a := i8, b := i8) -> i32",
+    body: "ones := cr.splat(cr.I8X16, p[0]),
+        marked := cr.insertlane(ones, p[1], 2),
+        mixed := cr.shuffle(marked, cr.splat(cr.I8X16, cr.iconst(cr.I8, 4)), array u8 [
+            2, 31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]),
+        lane := fn (of := cr.Value, n := u8) -> cr.Value (
+            cr.uextend(cr.I32, cr.extractlane(of, n))
+        ),
+        left := cr.iadd(cr.imul_imm(lane(marked, 1), 1000), cr.imul_imm(lane(marked, 2), 100)),
+        right := cr.iadd(cr.imul_imm(lane(mixed, 0), 10), lane(mixed, 1)),
+        cr.return(array cr.Value [cr.iadd(left, right)])",
+    gives: "i32",
+    calls: &[("f(1, 2)", 1224)],
+};
+
+const ORDER: Program = Program {
+    before: "",
+    shape: "fn (a := i64, b := i64) -> i8",
+    body: "slot := cr.create_sized_stack_slot(«explicit_slot», 16, 3),
+        cr.stack_store(p[0], slot, 0),
+        cr.stack_store(p[1], slot, 8),
+        x := cr.stack_addr(cr.I64, slot, 0),
+        y := cr.stack_addr(cr.I64, slot, 8),
+        order := cr.call_memcmp(x, y, cr.iconst(cr.I64, 1)),
+        cr.return(array cr.Value [cr.icmp_imm(«slt», order, 0)])",
+    gives: "i8",
+    calls: &[("f(1, 2)", 1), ("f(2, 1)", 0), ("f(1, 1)", 0)],
+};
+
+const WITHOUT_SIGN: Program = Program {
+    before: "",
+    shape: "fn (a := i32) -> i32",
+    body: "high := cr.ushr_imm(p[0], 28),
+        cr.return(array cr.Value [cr.iadd(high, cr.udiv_imm(p[0], 1000000000))])",
+    gives: "i32",
+    calls: &[("f(-1)", 19)],
 };
 
 const PINNED: Program = Program {
@@ -511,39 +591,67 @@ const PROGRAMS: &[(&str, Program)] = &[
     ("128 bits and two results", WIDE),
     ("a function built while another is open", NESTED),
     ("records", RECORDS),
+    ("a call of a Logos function with small numbers", PACKED),
+    ("a call of a Logos function with records", PACKED_RECORDS),
     ("functions that wait for one another", WAITING),
     ("a function that waits for data", DATA_LATER),
+    ("atomic instructions", ATOMICS),
+    ("the lanes of a vector", LANES),
+    ("the order of two places in memory", ORDER),
+    ("a negative number read without its sign", WITHOUT_SIGN),
     ("the pinned register", PINNED),
     ("a division that never traps", SAFE_DIVISION),
 ];
 
-#[test]
-fn a_built_function_runs_as_written() {
-    let mut fixture = Fixture::new();
+/// What `program` gives wrongly behind `before`, its building function and the one that calls `f`
+/// interpreted and compiled.
+fn wrong(fixture: &mut Fixture, name: &str, before: &str, program: &Program) -> Vec<String> {
+    let Program { shape, body, gives, calls, .. } = program;
+    let build = building(body);
     let mut wrong = Vec::new();
-    for (name, program) in PROGRAMS {
-        let Program { before, shape, body, gives, calls } = program;
-        let build = building(body);
-        for &(call, right) in *calls {
-            for (compiled_build, compiled_call) in [
-                ("", ""),
-                ("", "g.compile(),"),
-                ("build.compile(),", ""),
-                ("build.compile(),", "g.compile(),"),
-            ] {
-                let src = format!(
-                    "{before}\nbuild := {build},\n{compiled_build}\nf := cr.function({shape}, build),\n\
-                     g := fn () -> {gives} ( {call} ),\n{compiled_call}\ng()"
-                );
-                let given = fixture.number(&src);
-                if given != Ok(right) {
-                    wrong.push(format!(
-                        "{name}, {compiled_build}{compiled_call} {call}: {given:?}, not {right}"
-                    ));
-                }
+    for &(call, right) in *calls {
+        for (compiled_build, compiled_call) in [
+            ("", ""),
+            ("", "g.compile(),"),
+            ("build.compile(),", ""),
+            ("build.compile(),", "g.compile(),"),
+        ] {
+            let src = format!(
+                "{before}\nbuild := {build},\n{compiled_build}\nf := cr.function({shape}, build),\n\
+                 g := fn () -> {gives} ( {call} ),\n{compiled_call}\ng()"
+            );
+            let given = fixture.number(&src);
+            if given != Ok(right) {
+                wrong.push(format!(
+                    "{name}, {compiled_build}{compiled_call} {call}: {given:?}, not {right}"
+                ));
             }
         }
     }
+    wrong
+}
+
+#[test]
+fn a_built_function_runs_as_written() {
+    let mut fixture = Fixture::new();
+    let wrong: Vec<String> = PROGRAMS
+        .iter()
+        .flat_map(|(name, program)| wrong(&mut fixture, name, program.before, program))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_built_function_calls_a_compiled_logos_function() {
+    let mut fixture = Fixture::new();
+    let wrong: Vec<String> =
+        [("twice", LOOP_AND_CALL), ("twice", TRY_CALL), ("low", PACKED), ("turn", PACKED_RECORDS)]
+            .iter()
+            .flat_map(|(callee, program)| {
+                let before = format!("{}\n{callee}.compile(),", program.before);
+                wrong(&mut fixture, callee, &before, program)
+            })
+            .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -552,6 +660,10 @@ const DYNAMIC: &str = "lanes := cr.create_global_value(cr.DynScaleTargetConst(cr
     slot := cr.create_dynamic_stack_slot(«explicit_dynamic_slot», ty),
     at := cr.dynamic_stack_addr(cr.I64, slot),
     cr.return(array cr.Value [cr.ireduce(cr.I32, at)])";
+
+/// A built function of a Logos signature has the machine's own convention.
+const LAST_CALL: &str = "same := fn (a := i32) -> i32 ( a ),
+    cr.return_call(cr.declare_func_in_func(same), p)";
 
 const INNER: &str = "cr.function(fn () -> i8, fn () -> void (
         b := cr.create_block(),
@@ -576,19 +688,31 @@ const REFUSED: &[(&str, &str)] = &[
     ),
     ("cr.use_var(cr.Variable(9)).free(), abort «went on»", "variable var9 is used"),
     ("cr.try_use_var(cr.Variable(9)).free()", "variable 9 was used before it was defined"),
-    ("cr.return(array cr.Value [cr.icmp(«less», p[0], p[0])])", "`less` is no IntCC"),
     (
         "cr.emit_small_memory_compare(«slt», p[1], p[1], 8, 8, 8, «»).free()",
         "Signed comparison slt",
+    ),
+    (LAST_CALL, "does not support tail calls"),
+    (INNER, "result 0 has type i32, must match function signature of i8"),
+    (DYNAMIC, "Unsupported feature"),
+    ("cr.define_data(cr.declare_data(false), array u8 [1], 3)", "align.is_power_of_two()"),
+];
+
+/// The same with words that are not Cranelift's, and so do not stand as its own.
+const REFUSED_HERE: &[(&str, &str)] = &[
+    ("cr.return(array cr.Value [cr.icmp(«less», p[0], p[0])])", "`less` is no IntCC"),
+    ("cr.load(cr.I32, «fast», p[1], 0).free()", "`fast` is no flag of a memory access"),
+    ("cr.f128const(array u8 [1, 2]).free()", "the constant has 16 bytes, not 2"),
+    (
+        "cr.emit_small_memory_compare(«eq», p[1], p[1], 8, 0, 8, «»).free()",
+        "an alignment is never 0",
     ),
     (
         "cr.return(p), cr.seal_all_blocks(), cr.finalize(), cr.create_block().free()",
         "no function is open",
     ),
     ("abort «stop»", "stop"),
-    (INNER, "result 0 has type i32, must match function signature of i8"),
     (INNER_STOPS, "stop"),
-    (DYNAMIC, "Unsupported feature"),
 ];
 
 /// The same on an `i64`: what computes a wrong value where cranelift-frontend is built without
@@ -665,7 +789,9 @@ const MISUSED: &[(&str, &str)] = &[
 #[test]
 fn a_refusal_ends_the_program_and_the_next_builds() {
     let mut fixture = Fixture::new();
-    for (of, rows) in [("i32", REFUSED), ("i64", MISUSED)] {
+    for (of, rows, cranelifts) in
+        [("i32", REFUSED, true), ("i64", MISUSED, true), ("i32", REFUSED_HERE, false)]
+    {
         for &(body, words) in rows {
             for compiled in ["", "build.compile(),"] {
                 let build = building(body);
@@ -674,6 +800,7 @@ fn a_refusal_ends_the_program_and_the_next_builds() {
                 );
                 let why = fixture.function(&src).expect_err(&src);
                 assert!(why.contains(words), "{src}\ngives: {why}");
+                assert_eq!(why.contains("Cranelift: "), cranelifts, "{src}\ngives: {why}");
                 let why = fixture.number("cr.create_block().n").expect_err("no function is open");
                 assert!(why.contains("no function is open"), "after {src}: {why}");
                 let whole = building("cr.return(array cr.Value [cr.iadd_imm(p[0], 1)])");
@@ -694,6 +821,7 @@ fn a_refusal_ends_the_program_and_the_next_builds() {
     ] {
         let why = fixture.number(src).expect_err(src);
         assert!(why.contains(words), "{src}: {why}");
+        assert_eq!(why.contains("Cranelift: "), words == "Duplicate definition", "{src}: {why}");
     }
 }
 

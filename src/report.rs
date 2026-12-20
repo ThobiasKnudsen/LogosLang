@@ -1212,6 +1212,7 @@ pub fn run_message(e: &RunError) -> String {
         RunError::CompileFailed(msg) => format!("compile() failed: {msg}"),
         RunError::Faulted(msg) => format!("the interpreter stopped inside compiled code: {msg}"),
         RunError::Cranelift(msg) => format!("Cranelift: {msg}"),
+        RunError::NotCallable(msg) => msg.to_string(),
         RunError::NoLexer => "`lex` can run only where the parser runs it".into(),
         RunError::NoParser => {
             "a `type (…)` in a body, and a line that reads a `dyad` value, are parsed when they \

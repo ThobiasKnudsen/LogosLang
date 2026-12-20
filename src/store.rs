@@ -252,7 +252,8 @@ impl Store {
     /// The store's other parts, for a start graph; refused while it holds compiled code, a jump in
     /// flight or a mint not yet handed to `type_mint`, which no start leaves.
     pub(crate) fn sides(&self) -> Result<Sides<'_>, &'static str> {
-        if !self.artifacts.is_empty() || !self.retired.is_empty() || self.live_jumps != 0 {
+        let built = self.cranelift.is_some();
+        if built || !self.artifacts.is_empty() || !self.retired.is_empty() || self.live_jumps != 0 {
             return Err("the store holds compiled code");
         }
         if !self.early_mints.is_empty() {

@@ -24,7 +24,7 @@ use cranelift_module::{DataId, FuncId};
 use super::super::numtype::NumType;
 use super::super::type_mint::{self, KeyPart};
 use super::super::{array, by_copy, drop_model, hole, instance, meta, string, this};
-use super::open::{guarded, says, state, State};
+use super::open::{cannot, guarded, says, state, State};
 use crate::binding::Binding;
 use crate::dyad::{self, DyadPtr};
 use crate::run::{interpret_step, Context, RunError, Runtime};
@@ -98,18 +98,9 @@ impl At<'_, '_> {
         })
     }
 
-    /// The call `form`, whose `work` is Cranelift's. What it refuses leaves the open function half
-    /// built.
+    /// The call `form`, whose `work` is Cranelift's.
     pub(super) fn guarded(self, form: &Form, work: Work) -> Result<i64, RunError> {
-        self.call(form, &|rt, words, place| {
-            let done = guarded(|| work(rt, words, place)).and_then(|done| done);
-            if done.is_err() {
-                if let Some(state) = rt.store().cranelift.as_mut() {
-                    state.abandon();
-                }
-            }
-            done
-        })
+        self.call(form, &|rt, words, place| guarded(|| work(rt, words, place))?)
     }
 
     fn call(self, form: &Form, work: Work) -> Result<i64, RunError> {
@@ -586,7 +577,7 @@ impl Kind for NonZeroU8 {
     }
 
     unsafe fn read(_: &mut Runtime, word: i64) -> Result<Self, RunError> {
-        NonZeroU8::new(word as u8).ok_or_else(|| says("an alignment is never 0"))
+        NonZeroU8::new(word as u8).ok_or_else(|| cannot("an alignment is never 0"))
     }
 }
 
@@ -634,7 +625,7 @@ macro_rules! named {
                     let text = <String as Kind>::read(rt, word)?;
                     let $text = text.as_str();
                     let read: Option<$ty> = $read;
-                    read.ok_or_else(|| says(&format!("`{text}` is no {}", stringify!($ty))))
+                    read.ok_or_else(|| cannot(format!("`{text}` is no {}", stringify!($ty))))
                 }
             }
         )*
@@ -669,7 +660,7 @@ impl Kind for MemFlagsData {
             if let Some(n) = word.strip_prefix("region").and_then(|n| n.parse().ok()) {
                 flags.set_alias_region(Some(AliasRegion::from_u32(n)));
             } else if !flags.set_by_name(word).map_err(says)? {
-                return Err(says(format!("`{word}` is no flag of a memory access")));
+                return Err(cannot(format!("`{word}` is no flag of a memory access")));
             }
         }
         Ok(flags)

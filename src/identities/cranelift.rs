@@ -18,6 +18,7 @@ mod kinds;
 mod open;
 #[cfg(test)]
 mod tests;
+pub(crate) mod way_out;
 
 pub(crate) use open::State;
 
