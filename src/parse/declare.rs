@@ -243,17 +243,38 @@ impl<'a> Parser<'a> {
             {
                 return Vec::new();
             }
-            let mut path = Vec::new();
-            let mut at = node;
-            while let Some((into, binding)) = this::field_step(self.types, at) {
-                if !binding.is_null() {
-                    path.push(binding);
-                }
-                at = into;
-            }
-            path.reverse();
-            path
+            self.fields_to(node).1
         }
+    }
+
+    /// The bindings a write into what `node` reads must be granted by: the name it starts at, but
+    /// for the value a body is about, which has none, then each field.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    unsafe fn path_to(&self, node: DyadPtr) -> Vec<DyadPtr> {
+        let (root, mut path) = self.fields_to(node);
+        let about = self.cx.definitions.iter().any(|d| d.this_param == root);
+        if !root.is_null() && dyad::ty(root) == self.types.binding_ && !about {
+            path.insert(0, root);
+        }
+        path
+    }
+
+    /// What the fields `node` is read through start at, and those fields' bindings in order.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    unsafe fn fields_to(&self, node: DyadPtr) -> (DyadPtr, Vec<DyadPtr>) {
+        let (mut at, mut path) = (node, Vec::new());
+        while let Some((into, binding)) = crate::identities::this::field_step(self.types, at) {
+            if !binding.is_null() {
+                path.push(binding);
+            }
+            at = into;
+        }
+        path.reverse();
+        (at, path)
     }
 
     /// Whether a line can write the place a path starts at, the name or `static` member `root`,
@@ -316,7 +337,10 @@ impl<'a> Parser<'a> {
         if fn_receiver(f) & RECEIVER_WRITES == 0 {
             return Ok(());
         }
-        let path = self.path_of(receiver);
+        let node = receiver.value(self.types);
+        let holder = crate::identities::hashmap::outermost_map(self.types, node);
+        // A map kept in another is written through the place that holds the outer one.
+        let path = if holder == node { self.path_of(receiver) } else { self.path_to(holder) };
         if !path.is_empty() {
             self.check_gates(&path)?;
         } else if !self.cx.member_root.is_null() {

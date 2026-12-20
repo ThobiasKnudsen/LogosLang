@@ -1328,10 +1328,11 @@ impl<'a> Runtime<'a> {
         dest: Option<*mut u8>,
     ) -> Result<i64, RunError> {
         let (f, hidden) = self.function_in(f)?;
+        let block = by_copy::block(self.types, f);
         let (mut values, mut filled) = (Vec::new(), 0);
         let result = self
-            .eval_args(f, hidden, node, dest, &mut values, &mut filled)
-            .and_then(|()| self.apply_values(f, &values));
+            .eval_args(&block, hidden, node, dest, &mut values, &mut filled)
+            .and_then(|()| self.apply_block(f, &block, &values));
         // A fault in a later argument or in the callee ends what the call holds as its end would.
         let ended = crate::identities::drop_model::end_held_args(
             self,
@@ -1363,14 +1364,27 @@ impl<'a> Runtime<'a> {
         }
     }
 
-    /// Apply `f` to its argument block (the words `by_copy::slots` lays out): jump to
-    /// the installed entry, or claim the callee's zeroed frame, copy the arguments into
-    /// its parameter slots, walk the body, and pop both again.
+    /// Apply `f` to the words of its argument block (`by_copy::block`).
     ///
     /// # Safety
     /// `f` must be a `fn` node from the store; `values` its argument block, whose first
     /// word is a live result slot's address when the result is a record.
     pub unsafe fn apply_values(&mut self, f: DyadPtr, values: &[i64]) -> Result<i64, RunError> {
+        self.apply_block(f, &by_copy::block(self.types, f), values)
+    }
+
+    /// Apply `f` to the words `values` of its argument block `block`: jump to the installed
+    /// entry, or claim the callee's zeroed frame, copy the arguments into its parameter slots,
+    /// walk the body, and pop both again.
+    ///
+    /// # Safety
+    /// As [`Runtime::apply_values`]; `block` must be `f`'s.
+    unsafe fn apply_block(
+        &mut self,
+        f: DyadPtr,
+        block: &by_copy::Block,
+        values: &[i64],
+    ) -> Result<i64, RunError> {
         let fields = dyad::value(f) as *const DyadPtr;
         let bcode = *fields.add(FN_BCODE);
         if !bcode.is_null() {
@@ -1383,7 +1397,7 @@ impl<'a> Runtime<'a> {
         }
         let mark = self.stack.mark();
         let base = self.stack.alloc(fn_frame_size(f));
-        if let Err(e) = self.bind_values(f, base, values) {
+        if let Err(e) = self.bind_values(block, base, values) {
             self.stack.release(mark);
             return Err(e);
         }
@@ -1393,7 +1407,7 @@ impl<'a> Runtime<'a> {
             other => other.map(|given| given.unwrap_or(0)),
         };
         // The body handed back its record's address in this frame, which is still live.
-        if let (Some(width), Ok(src)) = (by_copy::result_width(self.types, f), &result) {
+        if let (Some(width), Ok(src)) = (block.result, &result) {
             let dest = values[0];
             std::ptr::copy(*src as *const u8, dest as *mut u8, width);
             result = Ok(dest);
@@ -1573,11 +1587,11 @@ impl<'a> Runtime<'a> {
     /// leaves the count of those before it.
     ///
     /// # Safety
-    /// `fn_node` must be a valid function node and `call_node` a valid
-    /// application of it, both from the store; `dest` as for [`Runtime::apply_into`].
+    /// `block` must be a function's and `call_node` a valid application of that function, from
+    /// the store; `dest` as for [`Runtime::apply_into`].
     unsafe fn eval_args(
         &mut self,
-        fn_node: DyadPtr,
+        block: &by_copy::Block,
         hidden: usize,
         call_node: DyadPtr,
         dest: Option<*mut u8>,
@@ -1585,21 +1599,20 @@ impl<'a> Runtime<'a> {
         filled: &mut usize,
     ) -> Result<(), RunError> {
         let args = crate::parse::null_terminated(dyad::value(call_node) as *const DyadPtr);
-        let types = self.types;
-        if hidden + args.len() != by_copy::slots(types, fn_node).count() {
+        if hidden + args.len() != block.slots.len() {
             return Err(RunError::ArityMismatch);
         }
-        *values = vec![0i64; by_copy::words(types, fn_node)];
-        if by_copy::result_width(types, fn_node).is_some() {
+        *values = vec![0i64; block.words];
+        if block.result.is_some() {
             values[0] = dest.ok_or(RunError::NoWholeRead)? as i64;
         }
-        for (i, slot) in by_copy::slots(types, fn_node).skip(hidden).enumerate() {
+        for (i, slot) in block.slots.iter().skip(hidden).enumerate() {
             let arg = args[i];
             match slot.width {
                 Some(width) => {
                     let src = by_copy::record_addr(self, arg)?;
-                    let block = values.as_mut_ptr().add(slot.word).cast::<u8>();
-                    std::ptr::copy_nonoverlapping(src, block, width);
+                    let dst = values.as_mut_ptr().add(slot.word).cast::<u8>();
+                    std::ptr::copy_nonoverlapping(src, dst, width);
                 }
                 None => values[slot.word] = self.run(arg)?,
             }
@@ -1612,18 +1625,18 @@ impl<'a> Runtime<'a> {
     /// record at its width, a scalar at its type's width, any other as the full container.
     ///
     /// # Safety
-    /// `fn_node` must be a valid function node; `base` a frame allocation of
-    /// its frame size, which covers every parameter slot the parser assigned.
+    /// `block` must be a function's; `base` a frame allocation of that function's frame size,
+    /// which covers every parameter slot the parser assigned.
     unsafe fn bind_values(
         &self,
-        fn_node: DyadPtr,
+        block: &by_copy::Block,
         base: *mut u8,
         values: &[i64],
     ) -> Result<(), RunError> {
-        if values.len() != by_copy::words(self.types, fn_node) {
+        if values.len() != block.words {
             return Err(RunError::ArityMismatch);
         }
-        for slot in by_copy::slots(self.types, fn_node) {
+        for slot in &block.slots {
             let dst = base.add(slot.offset);
             let ty = crate::identities::hole::type_in(slot.param);
             let at = values.as_ptr().add(slot.word);

@@ -360,7 +360,7 @@ pub(super) fn build_store(
     }
     if lhs_ty == types.hashmap.get {
         // SAFETY: `lhs_d` is a get node, `rhs` a reduced dyad.
-        return unsafe { super::hashmap::build_put(store, types, lhs_d, rhs) };
+        return unsafe { super::hashmap::build_write(store, types, lhs_d, rhs) };
     }
     if lhs_ty == types.tape.is_constructed {
         if arms_differ {
