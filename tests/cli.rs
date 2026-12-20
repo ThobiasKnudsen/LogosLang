@@ -1421,6 +1421,183 @@ fn a_node_over_a_type_is_folded_where_the_type_is_known() {
     ]);
 }
 
+/// `q`, which builds a node of `plus` over the `i32`s on its two sides, whose `run` is `run` and
+/// gives an `out`.
+fn over_literals(out: &str, run: &str) -> String {
+    format!(
+        "plus := type ( lhs := pub i32, rhs := pub i32, output_type := static pub type {out}, \
+         run := static pub fn () -> output_type ( {run} ) ), \
+         q := type ( parse_rank := static pub 50, parse := static pub fn (tape := parsing_tape) \
+         -> void! ( tape[0].type = plus, tape[0].lhs = tape[-1], tape[0].rhs = tape[1], \
+         tape.is_constructed[0] = true, tape.remove(1), tape.remove(-1) ) )"
+    )
+}
+
+/// A node over literals runs while the program is read only where its `run` gives the same value
+/// whenever it runs and does nothing a caller sees (›The pass runs only as far as it must, in
+/// order, and never twice‹ [[R288]]).
+#[test]
+fn a_node_over_literals_waits_for_the_run_where_its_run_reads_or_does_what_can_change() {
+    let twice = "n = 5, print «{f()}», n = 0, print «{f()}»";
+    let thrice = "print «{f()}», print «{f()}», print «{f()}»";
+    let number = "n := mut i32 0";
+    let read = "r := fn () -> i32 ( n )";
+    let count = "c := static mut i32 0, c = c + 1, c";
+    // `w`, an operation like `q` whose `run` is `run`, for `q`'s own `run` to use.
+    let inner = |run: &str| {
+        let made = over_literals("i32", run).replace("plus", "inner").replace("q := ", "w := ");
+        made.replace("parse_rank := static pub 50", "parse_rank := static pub 60")
+    };
+    let mut cases = Vec::new();
+    for (before, out, run, calls, want) in [
+        (number.into(), "i32", "lhs + n", twice, "6\n1\n"),
+        (number.into(), "bool", "lhs < n", twice, "true\nfalse\n"),
+        ("n := mut rational_number 0".into(), "rational_number", "n + 1", twice, "6\n1\n"),
+        (number.into(), "i32", "print «ran», lhs", thrice, "ran\n1\nran\n1\nran\n1\n"),
+        // Through the functions and the operations the `run` calls.
+        (format!("{number}, {read}"), "i32", "lhs + r()", twice, "6\n1\n"),
+        (
+            format!("{number}, {read}, s := fn () -> i32 ( r() )"),
+            "i32",
+            "lhs + s()",
+            twice,
+            "6\n1\n",
+        ),
+        (
+            "r := fn () -> i32 ( print «ran», 3 )".into(),
+            "i32",
+            "r()",
+            thrice,
+            "ran\n3\nran\n3\nran\n3\n",
+        ),
+        (format!("{number}, {}", inner("lhs + n")), "i32", "lhs w rhs", twice, "6\n1\n"),
+        (format!("{number}, {}", inner("lhs + n")), "i32", "1 w 2", twice, "6\n1\n"),
+        // A writable `static`.
+        (number.into(), "i32", count, thrice, "1\n2\n3\n"),
+        (format!("r := fn () -> i32 ( {count} )"), "i32", "r()", thrice, "1\n2\n3\n"),
+        (inner(count), "i32", "lhs w rhs", thrice, "1\n2\n3\n"),
+        (
+            "t := type ( x := pub i32, c := pub static mut i32 0 )".into(),
+            "i32",
+            "lhs + t.c",
+            "t.c = 5, print «{f()}», t.c = 0, print «{f()}»",
+            "6\n1\n",
+        ),
+        // A place that changes, through a pointer that does not, and a function in a `mut` name.
+        (format!("{number}, p := &n"), "i32", "lhs + p@", twice, "6\n1\n"),
+        (
+            "g := mut fn () -> i32 ( 1 )".into(),
+            "i32",
+            "lhs + g()",
+            "print «{f()}», g = fn () -> i32 ( 5 ), print «{f()}»",
+            "2\n6\n",
+        ),
+    ] {
+        let defs = format!("{before}, {}, f := fn () -> {out} ( 1 q 2 )", over_literals(out, run));
+        cases.push((format!("{defs}, {calls}"), want));
+        cases.push((format!("{defs}, f.compile(), {calls}"), want));
+    }
+    // In a branch, run or not, and in a loop.
+    for out in ["i32", "bool"] {
+        let run = if out == "i32" { "print «ran», lhs + n" } else { "print «ran», lhs < n" };
+        let defs = format!("{number}, {}", over_literals(out, run));
+        cases.push((format!("{defs}, c := mut false, if c ( print «{{1 q 2}}» )"), ""));
+    }
+    let prints = over_literals("i32", "print «ran», lhs");
+    let branch = format!("{prints}, f := fn (c := bool) -> i32 ( if c ( 1 q 2 ) else ( 9 ) )");
+    let counts = over_literals("i32", count);
+    let looped = format!("{counts}, f := fn () -> void ( for i in 0..3 ( print «{{1 q 2}}» ) )");
+    for compile in ["", ", f.compile()"] {
+        let calls = "print «{f(false)}», print «{f(true)}»";
+        cases.push((format!("{branch}{compile}, {calls}"), "9\nran\n1\n"));
+        cases.push((format!("{looped}{compile}, f()"), "1\n2\n3\n"));
+    }
+    assert_runs(&cases);
+}
+
+/// What such a `run` reads that cannot change keeps its node folded: the literal stands in the
+/// node's place (›Deferral is authored, and unfinished work is visible‹ [[R298]]).
+#[test]
+fn a_node_over_literals_whose_run_reads_nothing_that_can_change_is_folded() {
+    let stands = "a := 1 q 2, print «{a} {a.:start.rhs.:type == plus}»";
+    let mut cases = Vec::new();
+    for (before, run, want) in [
+        ("n := i32 7", "lhs + n", "8 false\n"),
+        ("n := i32 7, r := fn (a := i32) -> i32 ( a + n )", "r(lhs)", "8 false\n"),
+        ("n := i32 7", "k := mut i32 0, k = lhs + rhs, k", "3 false\n"),
+        // A raise or an abort the run does not reach, and a `T!` whose error it frees.
+        ("error.bad := «bad»", "if lhs < 0 error.bad «below», lhs", "1 false\n"),
+        ("n := i32 7", "if lhs < 0 abort «below», lhs", "1 false\n"),
+        ("r := fn (a := i32) -> i32! ( a )", "r(rhs).value", "2 false\n"),
+        (
+            "r := fn (a := i32) -> i32! ( a ), s := fn (a := i32) -> i32! ( 1 + try r(a) )",
+            "s(rhs).value",
+            "3 false\n",
+        ),
+        // A function that a function inside it calls.
+        (
+            "r := fn (a := i32) -> i32 ( \
+             s := fn (b := i32) -> i32 ( if b == 0 ( 1 ) else ( r(b - 1) ) ), s(a) )",
+            "r(lhs)",
+            "1 false\n",
+        ),
+        (
+            "n := mut i32 7, r := fn (a := i32) -> i32 ( \
+             s := fn (b := i32) -> i32 ( if b == 0 ( 1 ) else ( r(b - 1) ) ), \
+             if a == 5 ( n ) else ( s(a) ) )",
+            "r(lhs)",
+            "1 true\n",
+        ),
+        ("n := i32 7", "(i32 lossy (f64 lossy (rhs))).value", "2 false\n"),
+        ("n := mut i32 7", "lhs + n", "8 true\n"),
+    ] {
+        cases.push((format!("{before}, {}, {stands}", over_literals("i32", run)), want));
+    }
+    let compares = over_literals("bool", "i32.lt(rhs, lhs)");
+    for (before, line, ty, want) in [
+        ("", "2 + 3", "rational_number", "5 true\n"),
+        (&format!("{compares}, "), "1 q 2", "bool", "false true\n"),
+    ] {
+        let reads = format!("print «{{a}} {{a.:start.rhs.:type == {ty}}}»");
+        cases.push((format!("{before}a := {line}, {reads}"), want));
+    }
+    let power = "import file «identities/power.logos»";
+    // The file prints its own `f(2)`, 9.
+    let literal = "a := 2 ^ 3, print «{a} {a.:start.rhs.:type == rational_number}»";
+    cases.push((format!("{power}, {literal}"), "9\n8 true\n"));
+    cases.push((format!("{power}, f := fn () -> i32 ( 2 ^ 3 + 1 ), print «{{f()}}»"), "9\n9\n"));
+    assert_runs(&cases);
+}
+
+/// A raise and an abort are done by the run that reaches them, so a node over literals whose
+/// `run` ends in one waits for it, where the parse does not need the value.
+#[test]
+fn a_node_over_literals_whose_run_ends_in_a_fault_faults_where_it_runs() {
+    let raises = over_literals("i32", "if lhs > 0 error.bad «above», lhs");
+    let raises = format!("error.bad := «bad», {raises}");
+    let aborts = over_literals("bool", "if lhs > 0 abort «above», true");
+    let power = "import file «identities/power.logos»";
+    for (defs, node, first, message) in [
+        (raises.as_str(), "1 q 2", "", "error.bad: above"),
+        (aborts.as_str(), "1 q 2", "", "above"),
+        (power, "i32 2 ^ -1", "9\n", "error.not_whole"),
+    ] {
+        let branch = format!("{defs}, c := mut false, if c ( print «{{{node}}}» ), print «end»");
+        assert_runs(&[(branch, &format!("{first}end\n"))]);
+        for compile in ["", "f.compile(), "] {
+            let f = format!("f := fn () -> void ( print «{{{node}}}» )");
+            let (code, stdout, stderr) =
+                run_line(&format!("{defs}, {f}, {compile}print «before», f(), print «after»"));
+            assert_eq!((code, stdout), (Some(1), format!("{first}before\n")), "{node}: {stderr}");
+            assert!(stderr.contains(message), "{node}: {stderr}");
+        }
+    }
+    // A plain number is converted where it lands as the program is read, which needs its value.
+    let (code, stdout, stderr) = run_line("f := fn () -> i32 ( 1 / 0 )");
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    assert!(stderr.contains("has no value: a division by zero"), "{stderr}");
+}
+
 #[test]
 fn logos_with_a_bracket_is_the_plain_group_and_type_reads_no_file() {
     assert_eq!(line("x := logos (1 + 2), x"), "3");
@@ -26618,6 +26795,16 @@ fn a_called_function_s_writable_static_is_read_by_the_construction() {
                 "one := fn () -> i32 ( k := static i32 4, k ), {}mk := fn () -> type ( type ( \
                  g := static pub i32 one(), f := static pub f64 0.5 ) ), print «{{mk() == mk()}}»",
                 tier(&["one"])
+            ),
+            "true\n",
+        ));
+        // A raise the line's call does not reach does nothing the key would miss.
+        cases.push((
+            format!(
+                "error.bad := «bad», g := fn () -> i32 ( n := i32 1, if n == 3 error.bad «no», n ), \
+                 {}mk := fn () -> type ( type ( s := static pub i32 g(), z := static f64 1.0 ) ), \
+                 print «{{mk() == mk()}}»",
+                tier(&["g"])
             ),
             "true\n",
         ));

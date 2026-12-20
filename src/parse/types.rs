@@ -3060,9 +3060,10 @@ impl<'a> Parser<'a> {
         )))
     }
 
-    /// A node whose fields hold literals and types known now is comptime, its constructor a partial
-    /// evaluator (›Deferral is authored, and unfinished work is visible‹ [[R298]]): it runs now and
-    /// its literal stands in its place, so the result molds where it lands.
+    /// A node whose fields hold literals and types known now, and whose function is
+    /// [`Parser::same_whenever_run`], is comptime, its constructor a partial evaluator (›Deferral
+    /// is authored, and unfinished work is visible‹ [[R298]]): it runs now and its literal stands
+    /// in its place, so the result molds where it lands.
     ///
     /// # Safety
     /// As `resolve_specialization`; `spec` the node's function.
@@ -3103,19 +3104,27 @@ impl<'a> Parser<'a> {
         if !numeric && out != types.bool_ && out != types.rational || !fn_unknown(spec).is_null() {
             return Ok(None);
         }
-        let failed = |e: crate::run::RunError| {
-            ParseError::ConstructorFailed(Box::new(crate::report::run_message(&e)))
-        };
+        if !self.same_whenever_run(spec) {
+            return Ok(None);
+        }
+        // A number or `bool` whose run ends in a fault is not folded: the fault is the run's.
         let folded = if numeric {
-            let bits = self.run_on_pass(node).map_err(failed)?;
+            let Ok(bits) = self.run_on_pass(node) else {
+                return Ok(None);
+            };
             self.scalar_value(crate::identities::numtype::of_type_node(out), bits)
         } else if out == types.bool_ {
-            let holds = self.run_on_pass(node).map_err(failed)? != 0;
-            crate::identities::bool_mod::literal_node(self.rt.store, types.bool_, holds)
+            let Ok(holds) = self.run_on_pass(node) else {
+                return Ok(None);
+            };
+            crate::identities::bool_mod::literal_node(self.rt.store, types.bool_, holds != 0)
         } else {
-            // A rational result is copied out: here into a buffer, then a literal.
+            // A rational result is copied out: here into a buffer, then a literal. Where it lands
+            // converts that value while the program is read, so a fault refuses the program.
             let mut bytes = [0u8; 16];
-            self.run_on_pass_into(spec, node, bytes.as_mut_ptr()).map_err(failed)?;
+            self.run_on_pass_into(spec, node, bytes.as_mut_ptr()).map_err(|e| {
+                ParseError::ConstructorFailed(Box::new(crate::report::run_message(&e)))
+            })?;
             let (num, den) = crate::identities::rational::read_at(bytes.as_ptr());
             crate::identities::rational::build_literal(self.rt.store, types.rational, num, den)
         };

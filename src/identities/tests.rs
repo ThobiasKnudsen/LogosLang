@@ -7985,6 +7985,52 @@ fn a_token_lexed_again_shorter_keeps_the_brackets_around_it() {
     assert!(deep - shallow <= tokens * (400 - 50), "{shallow} then {deep} steps");
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a fold asks of a function is kept, so the names asked of grow with the functions a `run`
+/// reaches and not with the operations over literals that run it. Each run on a thread of its own.
+#[test]
+fn operations_over_literals_ask_each_function_their_run_reaches_once() {
+    let chain: fn(usize) -> (String, String) = |k| {
+        let rest = (1..k).map(|i| {
+            format!(
+                "step_{i} := fn (a := i32) -> i32 ( if a == 0 ( step_{}(a) ) else ( a ) ), ",
+                i - 1
+            )
+        });
+        let first = "step_0 := fn (a := i32) -> i32 ( a ), ".to_string();
+        (first + &rest.collect::<String>(), format!("step_{}(lhs)", k - 1))
+    };
+    let apart: fn(usize) -> (String, String) = |k| {
+        let functions = (0..k).map(|i| format!("step_{i} := fn (a := i32) -> i32 ( a ), "));
+        let calls: Vec<String> = (0..k).map(|i| format!("step_{i}(lhs)")).collect();
+        (functions.collect(), calls.join(" + "))
+    };
+    for (shape, program, gives) in [("chain", chain, false), ("apart", apart, true)] {
+        let asked = |n: usize, k: usize| {
+            let (functions, run) = program(k);
+            let operations: String = (0..n).map(|i| format!("a{i} := 1 q 2, ")).collect();
+            let src = format!(
+                "{functions}plus := type ( lhs := pub i32, rhs := pub i32, \
+                 output_type := static pub type i32, run := static pub fn () -> output_type ( {run} ) ), \
+                 q := type ( parse_rank := static pub 50, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape[0].type = plus, tape[0].lhs = tape[-1], tape[0].rhs = tape[1], \
+                 tape.is_constructed[0] = true, tape.remove(1), tape.remove(-1) ) ), \
+                 {operations}a{}",
+                n - 1
+            );
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), if gives { k as i64 } else { 1 }, "{src}");
+                crate::parse::SAME_RUN_READS.with(|reads| reads.get())
+            })
+        };
+        let (few, more) = (asked(50, 50), asked(50, 100));
+        assert!(few >= 50, "{shape}: {few} names asked of 50 functions");
+        assert!(more - few <= 2 * (100 - 50), "{shape}: {few} then {more}");
+        assert_eq!(asked(200, 50), few, "{shape}: more operations");
+    }
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
 /// name declared in each of many brackets, under a spelling ranked off its default that starts as
 /// the name does (›Every spelling has a `lex_rank`; rank first, then length‹ [[R253]]), visits the
