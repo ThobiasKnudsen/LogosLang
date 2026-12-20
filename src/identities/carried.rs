@@ -17,25 +17,24 @@ use crate::regex_trie::RegexTrie;
 use crate::store::Store;
 use crate::Core;
 
-/// What the seed does with the core before a carried file's lines are read.
-type Before = fn(&mut Store, &mut RegexTrie, &Core);
 /// What the seed takes from the section a carried file was read into; where the file lacks it,
 /// what it lacks.
 type After = fn(&mut Store, &mut RegexTrie, &Core, DyadPtr) -> Result<(), String>;
 
 /// A file the seed carries: its path in the repository, which a report names and an `import`
-/// reaches it by, its text, and what the seed does around its read.
+/// reaches it by, its text, the operations it writes in place of their native versions, and what
+/// the seed takes from it.
 pub(super) struct File {
     pub(super) path: &'static str,
     pub(super) source: &'static str,
-    before: Option<Before>,
+    pub(super) writes: &'static [&'static str],
     after: Option<After>,
 }
 
 impl File {
     /// A file the seed reads and does nothing more around.
     pub(super) const fn plain(path: &'static str, source: &'static str) -> Self {
-        File { path, source, before: None, after: None }
+        File { path, source, writes: &[], after: None }
     }
 }
 
@@ -52,8 +51,7 @@ pub(super) static ERROR: File = File {
 pub(super) static COLLECTIONS: File =
     File::plain("identities/collections.logos", include_str!("../../identities/collections.logos"));
 pub(super) static ARITHMETIC: File = File {
-    before: Some(super::written::take_names),
-    after: Some(super::written::read),
+    writes: &["+", "*", "/", "%"],
     ..File::plain("identities/arithmetic.logos", include_str!("../../identities/arithmetic.logos"))
 };
 pub(super) static VEC: File =
@@ -247,12 +245,12 @@ impl<'f> Start<'f> {
     ) -> Result<DyadPtr, String> {
         let (file, at) = self.files[i];
         self.marks[i].set(Mark::Reading);
-        if let Some(before) = file.before {
-            before(store, trie, core);
-        }
+        let natives = super::written::take(trie, core, file);
         let section = read_at(store, trie, core, self, at, file)?;
+        let lacking = |lacks: String| format!("{}: {lacks}", file.path);
+        super::written::find(trie, core, section, file, natives).map_err(lacking)?;
         if let Some(after) = file.after {
-            after(store, trie, core, section).map_err(|lacks| format!("{}: {lacks}", file.path))?;
+            after(store, trie, core, section).map_err(lacking)?;
         }
         self.marks[i].set(Mark::Read);
         Ok(section)

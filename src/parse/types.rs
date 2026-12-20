@@ -3060,7 +3060,7 @@ impl<'a> Parser<'a> {
         )))
     }
 
-    /// A node every value field of which is a literal is comptime, its constructor a partial
+    /// A node whose fields hold literals and types known now is comptime, its constructor a partial
     /// evaluator (›Deferral is authored, and unfinished work is visible‹ [[R298]]): it runs now and
     /// its literal stands in its place, so the result molds where it lands.
     ///
@@ -3078,6 +3078,9 @@ impl<'a> Parser<'a> {
         let slots = dyad::value(node) as *const DyadPtr;
         for (i, &field) in fields.iter().enumerate() {
             if crate::identities::hole::type_in(field) == types.type_ {
+                if !crate::identities::is_type_value(types, *slots.add(i)) {
+                    return Ok(None);
+                }
                 continue;
             }
             let slot = crate::identities::scope::value_node(types, *slots.add(i));
@@ -3097,7 +3100,7 @@ impl<'a> Parser<'a> {
         let out = *(dyad::value(spec) as *const DyadPtr).add(FN_OUTPUT);
         let numeric = crate::identities::is_numtype_node(types, out);
         // A run that may reach a `?` written in place of code runs where its line runs.
-        if !numeric && out != types.rational || !fn_unknown(spec).is_null() {
+        if !numeric && out != types.bool_ && out != types.rational || !fn_unknown(spec).is_null() {
             return Ok(None);
         }
         let failed = |e: crate::run::RunError| {
@@ -3106,6 +3109,9 @@ impl<'a> Parser<'a> {
         let folded = if numeric {
             let bits = self.run_on_pass(node).map_err(failed)?;
             self.scalar_value(crate::identities::numtype::of_type_node(out), bits)
+        } else if out == types.bool_ {
+            let holds = self.run_on_pass(node).map_err(failed)? != 0;
+            crate::identities::bool_mod::literal_node(self.rt.store, types.bool_, holds)
         } else {
             // A rational result is copied out: here into a buffer, then a literal.
             let mut bytes = [0u8; 16];
