@@ -5102,6 +5102,14 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
              run := static pub fn () -> output_type! ( a ))",
             SlotKind::Run,
         ),
+        ("t := type (a := pub i32, run := static fn () -> void! ( ))", SlotKind::Run),
+        ("t := type (a := pub i32, run := static fn () -> i32 ( 3 ))", SlotKind::Run),
+        ("t := type (a := pub i32, read := static fn (m := u64) -> void ( ))", SlotKind::Read),
+        ("t := type (a := pub i32, write := static fn (m := u64) -> void ( ))", SlotKind::Write),
+        (
+            "t := type (a := pub i32, write := static fn (member := mut u64) -> void ( ))",
+            SlotKind::Write,
+        ),
     ] {
         assert_eq!(parse_err(wrong), wrong_form(kind), "{wrong}");
     }

@@ -3009,7 +3009,7 @@ impl<'a> Parser<'a> {
             return Ok(kind);
         }
         let held = types.through(Binding::read(line.binding).names(line.binding));
-        if line.built.is_null() || held != line.built {
+        if held != line.built {
             return Err(self.fail_at(line.at, ParseError::SlotFnElsewhere(kind)));
         }
         let parts = dyad::value(held) as *const DyadPtr;

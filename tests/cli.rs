@@ -3653,6 +3653,46 @@ fn a_line_that_declares_nothing_is_refused_and_never_runs() {
     }
 }
 
+/// What the parse ran early in a refused line ends with the line, so the value it made is freed
+/// before the refusal (›A value's teardown runs where its life ends; the ending identity reads the
+/// type's `free` slot‹ [[R57]]).
+#[test]
+fn what_a_refused_line_of_a_type_made_early_is_freed() {
+    let defs =
+        "bag := type ( n := pub i32, free := static pub fn () -> void ( print «free {n}» ) ), \
+                mk := fn () -> bag ( bag (7) )";
+    for (item, says) in [
+        ("macro mk().n", "what stands after `a` declares nothing"),
+        ("(macro mk().n) + nowhere", "error: "),
+    ] {
+        let src = format!("{defs}, t := type ( a := pub i32, {item} )");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), "free 7\n"), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(says), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A declaration inside a bracket is no line of the body, so it makes no field of the type.
+#[test]
+fn a_declaration_inside_a_bracket_of_a_type_body_is_refused() {
+    assert_refused(&[(
+        "t := type ( a := pub i32, (b := 5) ), print «{t.body.dyads.size} {t.size_bytes}»",
+        ":1:27: error: a type body line declares a field (`x := i32`)",
+    )]);
+}
+
+/// A slot runs the `fn` written in its own line: one among the line's other nodes is refused, and
+/// the one the line gives is never taken for it.
+#[test]
+fn a_slot_whose_line_gives_another_fn_than_the_one_written_in_it_is_refused() {
+    assert_refused(&[(
+        "h := fn () -> void ( ), \
+         t := type ( a := pub i32, free := static (fn () -> void ( ), h) ), print «{t.size_bytes}»",
+        ":1:51: error: the slot `free` works on a value of the type, which only a `fn` written in \
+         the slot's own line takes",
+    )]);
+}
+
 /// A refused type leaves nothing behind in a REPL session: its name is free, a value the line
 /// named is still its owner's, and the next lines read as ever.
 #[test]
