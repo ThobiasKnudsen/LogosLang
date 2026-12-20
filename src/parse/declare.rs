@@ -77,7 +77,7 @@ impl Settled {
 /// `t` must be a type node from the store.
 unsafe fn no_place(t: DyadPtr) -> ParseError {
     use crate::identities::meta;
-    if meta::kind_of(t).is_some() && !meta::built(t) {
+    if meta::kind_of(t).is_some() && !meta::built(t) && !meta::given_up(t) {
         ParseError::TypeNotBuilt
     } else {
         ParseError::NonNumericDeclaredType
@@ -1807,7 +1807,7 @@ impl<'a> Parser<'a> {
         // SAFETY: a parsed value is null or a reduced dyad from the store.
         let gives_type = unsafe {
             !value.is_null()
-                && types.through(value) != types.unknown
+                && !dyad::is_unknown(types, types.through(value))
                 && crate::identities::read::output_type(types, value) == types.type_
         };
         if !gives_type {
@@ -1871,7 +1871,8 @@ impl<'a> Parser<'a> {
     /// A declaration's right side is `?` alone, with no type to its left.
     pub(super) fn is_bare_unknown(&self, cell: &Cell) -> bool {
         // SAFETY: a parsed cell holds a reduced dyad from the store.
-        !cell.hole && unsafe { self.types.through(cell.value(self.types)) } == self.types.unknown
+        !cell.hole
+            && unsafe { dyad::is_unknown(self.types, self.types.through(cell.value(self.types))) }
     }
 
     /// A new name, field or parameter written without its type, the checked error where it is

@@ -901,7 +901,6 @@ pub(crate) unsafe fn fill_record(
         std::ptr::write_unaligned(record.add(at) as *mut DyadPtr, node);
     }
     *record.add(DEFINED_OFF) = 1;
-    keep_entries(id);
 }
 
 /// [`record_layout`] of a type the former `former` mints, with the former in its header, which
@@ -1083,6 +1082,19 @@ pub(crate) unsafe fn built(id: DyadPtr) -> bool {
 /// `id` must carry a record.
 pub(crate) unsafe fn given_up(id: DyadPtr) -> bool {
     !built(id) && size_bytes_of(id) == GIVEN_UP.size_bytes
+}
+
+/// Why nothing of the type `id`, which is not built, is read: the `parse` that stamped it is still
+/// to build it, or left it.
+///
+/// # Safety
+/// `id` must be a type node.
+pub(crate) unsafe fn why_unbuilt(id: DyadPtr) -> crate::parse::ParseError {
+    if kind_of(id).is_some() && given_up(id) {
+        crate::parse::ParseError::TypeGivenUp
+    } else {
+        crate::parse::ParseError::TypeNotBuilt
+    }
 }
 
 /// Whether the word the field of `type` at `at` holds in the record of `id` is the type's: of one

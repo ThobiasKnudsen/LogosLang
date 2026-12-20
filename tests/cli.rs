@@ -3585,6 +3585,67 @@ fn a_type_whose_values_travel_as_a_pointer_has_a_field_of_itself() {
     }
 }
 
+/// A line of a type body that declares nothing is read as a block's line is and kept, for
+/// identities/type.logos to refuse, and nothing runs it (›Every type declares its own slots as
+/// `static` fields; `type`'s parse checks the mandatory ones‹ [[R219]]): what it would print stays
+/// unprinted and what it would make is never made.
+#[test]
+fn a_line_that_declares_nothing_is_refused_and_never_runs() {
+    let bag = "bag := type ( n := pub i32, free := static pub fn () -> void ( print «free {n}» ) )";
+    let first = "error.field_not_declaration: the body's first line declares nothing";
+    let after_a = "error.field_not_declaration: what stands after `a` declares nothing";
+    for (body, says) in [
+        ("5, a := pub i32", first),
+        ("# the fields\n5, a := pub i32", first),
+        ("?, a := pub i32", first),
+        ("a := pub i32, ?", after_a),
+        ("a := pub i32, 5", after_a),
+        ("a := pub i32, bag(1)", after_a),
+        ("a := pub i32, print «x»", after_a),
+        ("a := pub i32, pub i32", after_a),
+        ("a := pub i32, macro 5", after_a),
+        ("a := pub i32, 5, bag(2), b := pub i32", after_a),
+    ] {
+        for src in [
+            format!("{bag}, t := type ( {body} ), 1"),
+            format!("{bag}, f := fn () -> i32 ( t := type ( {body} ), 1 ), f()"),
+            format!(
+                "{bag}, f := fn (u := type) -> type ( type ( c := pub u, {body} ) ), f(i32), 1"
+            ),
+        ] {
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+            let says = if src.contains("c := pub u") {
+                says.replace("the body's first line", "what stands after `c`")
+            } else {
+                says.to_string()
+            };
+            assert!(stderr.contains(&says), "{src}: stderr: {stderr}");
+        }
+    }
+}
+
+/// A refused type leaves nothing behind in a REPL session: its name is free, a value the line
+/// named is still its owner's, and the next lines read as ever.
+#[test]
+fn a_type_refused_for_a_line_that_declares_nothing_leaves_the_session_whole() {
+    let (echoes, stderr) = repl(
+        "bag := type ( n := pub i32, free := static pub fn () -> void ( print «free {n}» ) )\n\
+         b := bag(1)\n\
+         t := type ( a := pub i32, bag(2) )\n\
+         t := type ( a := pub i32, print «x» )\n\
+         t := type ( a := pub i32, move b )\n\
+         print «{b.n}»\n\
+         t := type ( a := pub i32 )\n\
+         v := t (3)\n\
+         print «{v.a}»\n",
+    );
+    assert_eq!(echoes, ["1", "3", "free 1"], "stderr: {stderr}");
+    let refused = stderr.matches("what stands after `a` declares nothing").count();
+    assert_eq!(refused, 3, "stderr: {stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 3, "stderr: {stderr}");
+}
+
 /// What a parse writes into a line after it has stamped its node is what the line is when the parse
 /// ends, whether it declares a field then among it (›A type keeps its fields in its `body`, the
 /// scope it was written with, in written order, and no list beside it …‹ [[R392]]).
@@ -4062,6 +4123,115 @@ fn a_kept_type_whose_parse_never_built_it_is_made_anew() {
         assert!(stderr.contains(refused), "{lines}: stderr: {stderr}");
         assert_eq!(stderr.matches("error: ").count(), 1, "{lines}: stderr: {stderr}");
     }
+}
+
+/// `mk` keeps the type it stamps first in `kept[0]` and gives it up with a second stamp, which it
+/// keeps in `kept[1]` and builds as `t`. Nothing writes `kept[9]`.
+fn gives_up_its_first() -> String {
+    let parse = word(
+        "mk",
+        &format!(
+            "tape[0].type = type, kept[0] = tape[0], tape[0].type = type, {LAY_OUT}, \
+             kept[1] = tape[0], tape.is_constructed[0] = true, tape.remove(1)"
+        ),
+    );
+    format!("kept := hashmap u64 -> type, {parse}, t := mk ( a := pub i32 )")
+}
+
+/// A type its parse gave up is `?` wherever one is read, as the place nothing wrote is, and the type
+/// built after it is not (›`?` is one value, the unknown; `key := T` declares without a value, and
+/// `key := T ?` is refused‹ [[R103]]).
+#[test]
+fn a_type_its_parse_gave_up_reads_as_the_unknown_everywhere() {
+    let defs = gives_up_its_first();
+    for (body, unknown, built) in [
+        ("print «{k} {k == ?} {k != ?}»", "type ? true false\n", "type false true\n"),
+        ("q := mut type ?, q = k, print «{q} {q == ?}»", "type ? true\n", "type false\n"),
+        ("w := v (k), print «{w.a == ?}»", "true\n", "false\n"),
+    ] {
+        for (at, want) in [(0, unknown), (9, unknown), (1, built)] {
+            let defs =
+                format!("{defs}, k := mut type ?, k = kept[{at}], v := type ( a := pub type )");
+            assert_runs_on_both_tiers(&defs, &[(body, want)]);
+        }
+    }
+    let takes = format!(
+        "{defs}, f := fn (x := type) -> bool ( (type x) == ? ), g := fn (x := type) -> void ( \
+         print «{{x}}» )"
+    );
+    for compiled in ["", "f.compile(), g.compile(), "] {
+        for (k, want) in [(0, "true type ?"), (9, "true type ?"), (1, "false type")] {
+            let src = format!("{takes}, {compiled}print «{{f(kept[{k}])}} », g(kept[{k}])");
+            assert_eq!(line(&src).split_whitespace().collect::<Vec<_>>().join(" "), want, "{src}");
+        }
+    }
+    let no_place = "declarations of non-numeric types are not in the seed yet";
+    for k in [0, 9] {
+        for declared in ["q := ", "q := mut "] {
+            assert_refused(&[(&format!("{defs}, {declared}kept[{k}] ?, 0"), no_place)]);
+        }
+    }
+}
+
+/// A type given up has no field, no slot and no value, and the refusal says why rather than that its
+/// parse is still running.
+#[test]
+fn a_type_its_parse_gave_up_has_nothing_to_read() {
+    let says = "the `parse` that stamped this type ended, or stamped another, without building it";
+    let defs = gives_up_its_first();
+    for body in [
+        "print «{kept[0].size_bytes}»",
+        "print «{kept[0].parse_rank}»",
+        "v := kept[0] (3), print «{v.a}»",
+    ] {
+        let held = format!("f := fn () -> void ( {body} ), f()");
+        for src in [format!("{defs}, {body}"), format!("{defs}, {held}")] {
+            assert_refused(&[(&src, says)]);
+        }
+    }
+}
+
+/// The seed's own walk of the mints takes a type given up as none kept, so the operator's type is
+/// made as if the place were empty.
+#[test]
+fn a_mint_kept_where_the_seed_keeps_its_own_is_passed_over_once_given_up() {
+    let place = "type_mint.step(type_mint.step(type_mint.step(0, <), i8), i8)";
+    let mk = word(
+        "mk",
+        &format!(
+            "tape[0].type = type, type_mint.keep({place}, tape[0]), tape[0].type = type, \
+             {LAY_OUT}, tape.is_constructed[0] = true, tape.remove(1)"
+        ),
+    );
+    let less = "x := i8 1, y := i8 2, print «{x < y} {y < x}»";
+    assert_runs_on_both_tiers(
+        &format!("{mk}, t := mk ( a := pub i32 )"),
+        &[(less, "true false\n")],
+    );
+}
+
+/// A second stamp takes the node the name holds as the first did, so a member that names its own
+/// type holds the type built; and the word read off a type whose parse runs is that of its `origin`,
+/// which the stamp itself gives.
+#[test]
+fn a_second_stamp_makes_the_names_own_type_and_origin_is_read_before_the_parse_ends() {
+    let mk = |first: &str| {
+        word(
+            "mk",
+            &format!(
+                "tape[0].type = type, {first}, {LAY_OUT}, tape.is_constructed[0] = true, \
+                 tape.remove(1)"
+            ),
+        )
+    };
+    assert_runs_on_both_tiers(
+        &mk("tape[0].type = type"),
+        &[("t := mk ( a := pub i32, s := static pub type t ), print «{t.s == t}»", "true\n")],
+    );
+    assert_runs_on_both_tiers(
+        &mk("q := type tape[0], o := q.origin"),
+        &[("t := mk ( a := pub i32 ), print «{t.size_bytes}»", "4\n")],
+    );
 }
 
 /// A Logos parse gives the name that holds its line a dyad of its own over the mint its contents
@@ -6638,14 +6808,16 @@ fn a_rank_or_side_that_runs_runs_once() {
 fn a_type_body_refuses_what_is_not_its_own() {
     for (src, expect) in [
         (&b"t := type (parse_rank := 5)\n"[..], "the slot `parse_rank` is declared"),
-        (b"g := type (static)\n", "it stands right of `:=`"),
+        (b"g := type (static)\n", "the body's first line declares nothing"),
         (b"f := fn (a := static i32) -> void ( a )\n", "never on a parameter"),
         // A slot is a member of the type that declares it, a name nowhere else.
         (b"parse_rank = 3\n", "unknown name `parse_rank`"),
         (b"t := type (share y := 3)\n", "unknown name `share`"),
         (b"d := i32 5\nfree = 3\n", "is no place to write"),
         (b"t := type (parse := static pub fn (tape := parsing_tape) -> void! ( parse_rank = 3 ))\n", "unknown name `parse_rank`"),
-        (b"t := type (static parse := static pub fn (tape := parsing_tape) -> void! ( 1 ))\n", "it stands right of `:=`"),
+        (b"t := type (static parse := static pub fn (tape := parsing_tape) -> void! ( ))\n", "it stands right of `:=`"),
+        // Such a line is read whole before its gate word is refused, so an error in it comes first.
+        (b"t := type (static parse := static pub fn (tape := parsing_tape) -> void! ( 1 ))\n", "this line gives a value"),
         (b"t := type (parse)\n", "a type body line"),
         (b"x := 1\nt := type (x = 5)\n", "a type body line"),
         (b"t := type (fields = (a := i32))\n", "a type body line"),
@@ -6663,7 +6835,7 @@ fn a_type_body_refuses_what_is_not_its_own() {
         (b"p := type (y := i32, y := static 3)\n", "already declared in this scope"),
         (b"p := type (y := static 3, y := i32)\n", "already declared in this scope"),
         (b"t := type (static := i32)\n", "it stands right of `:=`"),
-        (b"t := type (5)\n", "a type body line"),
+        (b"t := type (5)\n", "the body's first line declares nothing"),
         (b"t := type (parse = fn (a := mut i32) -> void ( a = 1 ))\n", "`parse := static fn (tape := parsing_tape) -> void! ( … )`"),
         (b"t := type (parse = 5)\n", "`parse := static fn (tape := parsing_tape) -> void! ( … )`"),
         (b"t := type (run = 5)\n", "`run := static fn () -> output_type ( … )`"),
@@ -26412,7 +26584,7 @@ fn a_macro_or_inline_out_of_its_place_is_refused() {
             "t := type ( macro if true ( inline 5 ) ), 1",
             "1:36: error: `inline` must be followed by a «…» quote",
         ),
-        ("t := type ( x := pub u8, macro 5 ), 1", "1:26: error: a type body line declares"),
+        ("t := type ( x := pub u8, macro 5 ), 1", "what stands after `x` declares nothing"),
         (
             unmade,
             "error: a `macro` runs while the pass builds what holds it, \

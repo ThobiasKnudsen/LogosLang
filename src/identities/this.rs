@@ -677,8 +677,7 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             }
             Named::OfType(t, holds, at) => {
                 let Some(word) = rt.type_word(t, at) else {
-                    let e = crate::parse::ParseError::TypeNotBuilt;
-                    return Err(RunError::Parse(Box::new(e)));
+                    return Err(RunError::Parse(Box::new(meta::why_unbuilt(t))));
                 };
                 let types: *const Core = rt.types();
                 Ok(match holds {
