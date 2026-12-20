@@ -901,7 +901,6 @@ pub(crate) unsafe fn fill_record(
         std::ptr::write_unaligned(record.add(at) as *mut DyadPtr, node);
     }
     *record.add(DEFINED_OFF) = 1;
-    keep_entries(id);
 }
 
 /// [`record_layout`] of a type the former `former` mints, with the former in its header, which
