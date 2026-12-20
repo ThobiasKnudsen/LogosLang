@@ -123,6 +123,11 @@ pub(crate) fn derived_parse(
     p.construct_application(id, tape, Parser::build_instance)
 }
 
+/// The error of a `parse` written in Logos whose run ended in `e`.
+pub(super) fn failed(e: &crate::run::RunError) -> ParseError {
+    ParseError::ConstructorFailed(Box::new(crate::report::run_message(e)))
+}
+
 impl<'a> Parser<'a> {
     /// Every cell up to the next `,`, `)`, or the end of input, none consumed,
     /// constructing at discovery each cell whose identity sits at or above `(`
@@ -842,6 +847,8 @@ impl<'a> Parser<'a> {
         let own = tape.mark();
         let edits = tape.edits();
         let taken = tape.taken_mark();
+        // An infix parse moves its cell's start to its left operand.
+        let word = tape.at(0).and_then(|c| self.word_at(c));
         // Dispatching the cell's identity is the body's read of its name: a
         // callee, an operator, a keyword alike.
         if let Some(c) = tape.at(0) {
@@ -895,9 +902,11 @@ impl<'a> Parser<'a> {
                 logos && record && unsafe { !self.types.is_storage(cell.value(self.types)) };
             if logos && record && (instance || built) {
                 let spelling = cell.spelling().to_string();
+                let word = word.unwrap_or(self.cx.pos);
                 // SAFETY: the node is the one `run_logos_ctor` minted for `id`, or its mint's.
                 let folded = unsafe {
-                    self.resolve_specialization(cell.value(self.types), cell.start, &spelling)?
+                    let node = cell.value(self.types);
+                    self.resolve_specialization(node, cell.start, &spelling, word)?
                 };
                 if let Some(lit) = folded {
                     let lit = self.gate_built(gates, lit, false, cell.start)?;
@@ -1635,12 +1644,10 @@ impl<'a> Parser<'a> {
         // operand, which it reads as written (›How a Logos constructor builds its node‹ [[R362]]).
         let from = tape.at(-1).or(tape.at(0)).map_or(self.cx.pos, |c| c.start);
         self.run_first(tape, from)?;
+        let word = tape.at(0).and_then(|c| self.word_at(c));
         // Its run is a call here: a use of every outer name its body reads.
         if let Err(e) = self.check_reads_now(f) {
-            if let Some(c) = tape.at(0) {
-                self.cx.pos = c.start;
-            }
-            return Err(e);
+            return Err(self.fail_at(word.unwrap_or(self.cx.pos), e));
         }
         let handle = self.scalar_value(
             crate::identities::numtype::NumType::U64,
@@ -1660,7 +1667,8 @@ impl<'a> Parser<'a> {
             unsafe { crate::identities::meta::size_bytes_of(output) as usize }
         });
         let mut given = vec![0u64; width.div_ceil(8)];
-        let (own, own_start) = (tape.handle_at(0), tape.at(0).map(|c| c.start));
+        let own = tape.handle_at(0);
+        let outer_word = std::mem::replace(&mut self.cx.word, word);
         // Inside the call, `caller.scope` reads the pass's position.
         let outer = self.rt.enter_constructor(tape);
         let outer_fresh = self.rt.set_fresh_this(fresh);
@@ -1679,37 +1687,55 @@ impl<'a> Parser<'a> {
         let written = self.rt.swap_written_lines(outer_written);
         let inner_fresh = self.rt.restore_fresh_this(outer_fresh);
         self.rt.leave_constructor(outer);
+        self.cx.word = outer_word;
         // The tape lives for the call alone: once it returns, the handle names none, so the
         // store keeps no address of the parser's stack.
         // SAFETY: `handle` is the `u64` node just built, its value eight bytes.
         unsafe { std::ptr::write_unaligned(crate::dyad::value(handle) as *mut u64, 0) };
-        let constructed = match out {
-            // SAFETY: `given` holds the `void!` the call gave.
-            Ok(_) if fallible.is_some() => unsafe {
-                self.read_given(output, given.as_ptr().cast())
-            },
-            Ok(_) => Ok(Constructed::Placed),
-            // A cell lexed on demand failed to parse: its own error, where it stands.
-            Err(crate::run::RunError::Parse(e)) => Err(*e),
-            Err(e) => Err(ParseError::ConstructorFailed(Box::new(crate::report::run_message(&e)))),
+        let ended = match out {
+            Err(crate::run::RunError::OnTape(e)) => Err(*e),
+            out => {
+                // A report stands at the parser's position: what has no place of its own, at the word.
+                let end = self.cx.pos;
+                self.cx.pos = word.unwrap_or(end);
+                let ended = match out {
+                    // SAFETY: `given` holds the `void!` the call gave.
+                    Ok(_) if fallible.is_some() => unsafe {
+                        self.read_given(output, given.as_ptr().cast())
+                    },
+                    Ok(_) => Ok(Constructed::Placed),
+                    Err(crate::run::RunError::Parse(e)) => Err(*e),
+                    Err(e) => Err(failed(&e)),
+                };
+                let settled = ended.and_then(|constructed| {
+                    // SAFETY: the tape's cells hold dyads from the store.
+                    if unsafe { self.wrote_untaken(tape, own, &written) } {
+                        return Err(ParseError::LineOfUntakenBracket);
+                    }
+                    if let Some(fresh) = inner_fresh {
+                        // SAFETY: the parse that stamped `fresh` has just returned.
+                        unsafe { self.settle_type(fresh) }?;
+                    }
+                    Ok(constructed)
+                });
+                if settled.is_ok() {
+                    self.cx.pos = end;
+                }
+                settled
+            }
         };
-        let ended = constructed.and_then(|constructed| {
-            let at = own_start.unwrap_or(self.cx.pos);
-            // SAFETY: the tape's cells hold dyads from the store.
-            if unsafe { self.wrote_untaken(tape, own, &written) } {
-                return Err(self.fail_at(at, ParseError::LineOfUntakenBracket));
-            }
-            if let Some(fresh) = inner_fresh {
-                // SAFETY: the parse that stamped `fresh` has just returned.
-                unsafe { self.settle_type(fresh, at) }?;
-            }
-            Ok(constructed)
-        });
         if let (Err(_), Some(fresh)) = (&ended, inner_fresh) {
             // SAFETY: the fresh node is a dyad from the store.
             unsafe { fresh.give_up(self.types) };
         }
         ended
+    }
+
+    /// Where the word `cell` stands in the text being parsed: where it was lexed, or, for a cell
+    /// written into the tape or built at run, which has no place in that text, where the word
+    /// whose parse runs around it stands.
+    pub(super) fn word_at(&self, cell: &Cell) -> Option<usize> {
+        cell.span_in(self.cx.source).map(|(start, _)| start).or(self.cx.word)
     }
 
     /// Whether a line in `written` is a line of a bracket still on the tape, but in the parse's
@@ -1758,8 +1784,7 @@ impl<'a> Parser<'a> {
             crate::identities::drop_model::end_of_type(rt, types.error.get().value, value)?;
             shown
         });
-        let message = crate::report::run_message(&shown.unwrap_or_else(|e| e));
-        Err(ParseError::ConstructorFailed(Box::new(message)))
+        Err(failed(&shown.unwrap_or_else(|e| e)))
     }
 
     /// A Logos constructor's read past the frontier: the driver lexes on, as for a
@@ -1798,7 +1823,7 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's own contract.
         let (parser, tape) = unsafe { (&mut *(parser as *mut Self), &mut *tape) };
         let node = parser.on_tape_host(|p| p.read_tape(tape, k, read));
-        node.map(|d| d as i64).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+        node.map(|d| d as i64).map_err(|e| crate::run::RunError::OnTape(Box::new(e)))
     }
 
     /// `f` in the sub-parse and the frame the running constructor's tape was handed out in: a
@@ -2034,7 +2059,7 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's own contract.
         let (parser, tape) = unsafe { (&mut *(parser as *mut Self), &mut *tape) };
         let built = parser.on_tape_host(|p| p.construct_range(tape, from, to));
-        built.map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+        built.map_err(|e| crate::run::RunError::OnTape(Box::new(e)))
     }
 
     /// The nodes `from` up to, not including, `to` right of `tape`'s center, lexed already, built
