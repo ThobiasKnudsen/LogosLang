@@ -17242,6 +17242,226 @@ fn a_placed_value_that_frees_is_freed_once() {
     assert_runs(&cases);
 }
 
+/// What a placed call hands its `dyad` parameter: a whole line of the tape is the operand itself,
+/// and a path with any step after the line is a new copy of the node it reaches, nothing run
+/// (›Reading a path runs nothing‹ [[R273]]), the same through a name and through `tape@`.
+#[test]
+fn a_placed_call_is_handed_a_whole_line_as_it_is_and_any_further_path_as_its_node() {
+    let isi = "isi := fn (d := dyad) -> bool ( d:type == i32 )";
+    let placed = |defs: &str, body: &str, over: &str| {
+        let s = placer(body);
+        let names = "m := i32 4, n := i32 5";
+        format!("{TENFOLD}, {defs}, {s}, {names}, r := s ( {over} ), print «{{r}}»")
+    };
+    let line = "tape[1].dyads[0]";
+    let mut cases = Vec::new();
+    for (step, over, want) in [
+        (".rhs", "a := 5", "false\n"),
+        (".rhs", "a := n", "true\n"),
+        (".rhs", "a := m", "true\n"),
+        (".rhs", "a := i32 5", "true\n"),
+        (".rhs", "a := m + 1", "false\n"),
+        (".rhs", "a := k(m)", "true\n"),
+        (".lhs", "(m + 1) * 2", "false\n"),
+        (".lhs.lhs", "(m + 1) * 2", "true\n"),
+    ] {
+        for body in [
+            format!("tape[0] = isi({line}{step})"),
+            format!("d := dyad {line}{step}, tape[0] = isi(d)"),
+        ] {
+            cases.push((placed(isi, &body, over), want));
+        }
+        let w =
+            format!("w := fn (t := @parsing_tape) -> void ( t@[0] = isi(t@[1].dyads[0]{step}) )");
+        cases.push((placed(&format!("{isi}, {w}"), "w(&tape)", over), want));
+    }
+    for whole in [line, "tape[1].dyads[at]", "tape[1]"] {
+        let body = format!("at := u64 0, tape[0] = isi({whole})");
+        cases.push((placed(isi, &body, "m + 1"), "true\n"));
+    }
+    let left = "left := fn (d := dyad) -> i32 ( i32 d.lhs )";
+    let kp = "kp := fn (d := dyad) -> i32 ( print «in», 7 )";
+    let third = "third := fn (x := i32) -> i32 ( x * 3 )";
+    for (defs, body, over, want) in [
+        (left, "tape[0] = left(tape[1].dyads[0].rhs)", "a := m + 1, i32 1", "4\n"),
+        (left, "tape[0] = left(tape[1].dyads[0].rhs) + 0", "a := m + 1, i32 1", "4\n"),
+        (kp, "tape[0] = kp(tape[1].dyads[0].rhs)", "a := k(m)", "in\n7\n"),
+        (third, "tape[0] = third(tape[1].dyads[0].rhs)", "a := m + 1", "15\n"),
+    ] {
+        cases.push((placed(defs, body, over), want));
+    }
+    assert_runs(&cases);
+}
+
+/// A value a whole line makes goes to the placed call that takes it and ends once, whatever else
+/// reads the line: a call placed there before, an arm that does not run, or the bracket the line
+/// stands in, however often the line runs and on both tiers (›Holding is decided at the binding
+/// site, parameters included‹ [[R61]]).
+#[test]
+fn a_line_that_frees_is_ended_once_by_the_placed_call_it_is_handed_to() {
+    let defs = "bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «freed {n}» ) ), \
+                kp := fn (d := dyad) -> i32 ( print «in», 7 ), \
+                kt := fn (d := dyad) -> bool ( print «in», d:type == bag ), \
+                kb := fn (x := bag) -> i32 ( print «kb {x.n}», 6 ), m := i32 4";
+    let mut cases = Vec::new();
+    let mut add = |body: &str, lines: &str, want: &'static str| {
+        let defs = format!("{defs}, {}", placer(body));
+        cases.push((format!("{defs}, {lines}, print «after»"), want));
+        for compiled in ["", "f.compile(), "] {
+            let f = format!("f := fn () -> void ( {lines}, print «after» ), {compiled}f()");
+            cases.push((format!("{defs}, {f}"), want));
+        }
+    };
+    let shown = |over: &str| {
+        let made = if over.contains("move b") { "b := mut bag(1), " } else { "" };
+        format!("{made}print «{{s {over}}}»")
+    };
+    let line = "tape[1].dyads[0]";
+    for (taken, over) in [
+        (line, "( bag(1) )"),
+        (line, "( move b )"),
+        (line, "[ bag(1) ]"),
+        (line, "( bag(1), i32 2 )"),
+        (line, "[ bag(1), bag(2) ]"),
+        ("tape[1]", "( bag(1) )"),
+        ("tape[1]", "( move b )"),
+    ] {
+        add(&format!("tape[0] = kp({taken})"), &shown(over), "in\nfreed 1\n7\nafter\n");
+        add(&format!("tape[0] = kt({taken})"), &shown(over), "in\nfreed 1\ntrue\nafter\n");
+    }
+    for over in ["( bag(1) )", "( move b )"] {
+        add(&format!("tape[0] = kb({line})"), &shown(over), "kb 1\n6\nfreed 1\nafter\n");
+    }
+    let one = shown("( bag(1) )");
+    let (kp, kb) = (format!("kp({line})"), format!("kb({line})"));
+    let passes = format!("for i in 0..2 ( {one} )");
+    add(&format!("tape[0] = {kp}"), &passes, "in\nfreed 1\n7\nin\nfreed 1\n7\nafter\n");
+    for kb in [kb.clone(), format!("if m == 3 ( {kp} ) else ( {kb} )")] {
+        add(&format!("tape[0] = {kb}"), &passes, "kb 1\n6\nfreed 1\nkb 1\n6\nfreed 1\nafter\n");
+    }
+    for (body, want) in [
+        (format!("{kp} + {kp}"), "in\nfreed 1\nin\nfreed 1\n14\nafter\n"),
+        (format!("{kb} + {kp}"), "kb 1\nin\nfreed 1\n13\nfreed 1\nafter\n"),
+        (format!("{kp} + {kb}"), "in\nfreed 1\nkb 1\n13\nfreed 1\nafter\n"),
+        (format!("{kp}, tape[0] = {kb}"), "kb 1\n6\nfreed 1\nafter\n"),
+        (format!("if m == 4 ( {kp} ) else ( {kb} )"), "in\nfreed 1\n7\nafter\n"),
+        (format!("if m == 3 ( {kp} ) else ( {kb} )"), "kb 1\n6\nfreed 1\nafter\n"),
+        (format!("if m == 4 ( {kb} ) else ( {kp} )"), "kb 1\n6\nfreed 1\nafter\n"),
+        (format!("if m == 3 ( {kb} ) else ( {kp} )"), "in\nfreed 1\n7\nafter\n"),
+    ] {
+        add(&format!("tape[0] = {body}"), &one, want);
+    }
+    assert_runs(&cases);
+}
+
+/// A path that begins on the tape of a parse through a name's start goes on to the node it
+/// reaches there, as the same path kept in a name does (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn a_tape_path_through_a_start_places_the_node_it_reaches() {
+    let inner = "inner := type ( parse_rank := static pub fn.parse_rank, \
+                 associativity := static pub right, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 if tape[1]:type == scope ( place(&tape, i32, 0), tape.remove(1) ), \
+                 tape.is_constructed[0] = true ) )";
+    let mut cases = Vec::new();
+    for (step, want) in [("", "402\n5\n"), (".lhs", "201\n5\n")] {
+        let path = format!("tape@[1].dyads[0].rhs.:start.rhs{step}");
+        for write in [format!("tape@[0] = {path}"), format!("d := dyad {path}, tape@[0] = d")] {
+            let place = format!(
+                "place := fn (tape := @parsing_tape, S := type, n := i32) -> void ( x := n * 100, \
+                 if n == 0 ( {write} ) \
+                 else ( q := (x + 1) * 2, y := S ( a := q, a ), print «{{y}}» ) )"
+            );
+            let s = placer("place(&tape, inner, 2), tape[0] = i32 5");
+            cases.push((format!("{place}, {inner}, {s}, print «{{s ( a := i32 1 )}}»"), want));
+        }
+    }
+    assert_runs(&cases);
+}
+
+/// The call a marked name was given, reached by a path and written into another name, runs there as
+/// the unmarked name's does (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn a_call_reached_under_a_mark_is_written_into_a_name() {
+    let mk = "mk := fn (n := i32) -> i32 ( print «mk {n}», n ), seven := fn () -> i32 ( 7 )";
+    let mut cases = Vec::new();
+    for mark in ["", "mut ", "pub mut "] {
+        for (call, want) in [("seven()", "7\n"), ("mk(i32 5)", "mk 5\nmk 5\n5\n")] {
+            let lines =
+                format!("b := {mark}{call}, c := mut i32 3, c = b.:start.rhs, print «{{c}}»");
+            cases.push((format!("{mk}, {lines}"), want));
+            for compiled in ["", "f.compile(), "] {
+                let f = format!("f := fn () -> void ( {lines} ), {compiled}f()");
+                cases.push((format!("{mk}, {f}"), want));
+            }
+        }
+        let g = format!("g := fn () -> i32 ( b := {mark}seven(), b )");
+        let read = "c := mut i32 3, c = g.body.dyads[0].rhs, print «{c}»";
+        cases.push((format!("{mk}, {g}, {read}"), "7\n"));
+    }
+    assert_runs(&cases);
+}
+
+/// A path to a node reads it, so it makes nothing its reader ends, whatever marks the name it goes
+/// through (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]).
+#[test]
+fn a_path_through_a_marked_name_ends_nothing_it_reads() {
+    let defs = "bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «freed {n}» ) )";
+    let mut cases = Vec::new();
+    for (mark, ty) in [("", "i32"), ("mut ", "type"), ("pub ", "type"), ("pub mut ", "type")] {
+        for (read, want) in [
+            ("d := dyad b.:start.rhs", "x\nafter\n".to_string()),
+            ("d := b.:start.rhs", "x\nafter\n".to_string()),
+            ("print «{b.:start.rhs:type}»", format!("{ty}\nx\nafter\n")),
+        ] {
+            cases.push((format!("q := i32 4 + 1, b := {mark}dyad q, {read}, print «x»"), want));
+        }
+        let read = "d := dyad b.:start.rhs, print «x»";
+        cases.push((format!("b := {mark}bag(1), {read}"), "x\nfreed 1\nafter\n".into()));
+        let write = "c := mut bag(3), c = b.:start.rhs, print «{c.n}»";
+        let want = "freed 3\n1\nfreed 1\nfreed 1\nafter\n";
+        cases.push((format!("b := {mark}bag(1), {write}"), want.into()));
+    }
+    let mut runs = Vec::new();
+    for (body, want) in &cases {
+        for compiled in ["", "f.compile(), "] {
+            let f = format!("f := fn () -> void ( {body} ), {compiled}f(), print «after»");
+            runs.push((format!("{defs}, {f}"), want.as_str()));
+        }
+    }
+    let held = "t := mut type i32, a := t 1";
+    for read in [
+        "r := a.:start.rhs",
+        "d := dyad a.:start.rhs",
+        "print «{a.:start.rhs}»",
+        "b := a + 1, r := b.:start.rhs",
+    ] {
+        let want = if read.starts_with("print") { "1\nafter\n" } else { "after\n" };
+        runs.push((format!("f := fn () -> void ( {held}, {read} ), f(), print «after»"), want));
+    }
+    for (body, want) in [
+        ("t := dyad (1 + 2), print «{t.:start.rhs}»", "3\nafter\n"),
+        ("t := mut dyad (1 + 2), print «{t.:start.rhs}»", "3\nafter\n"),
+        ("t := pub dyad (1 + 2), print «{t.:start.rhs is pub} {t.:start.rhs}»", "true 3\nafter\n"),
+        ("pt := type ( x := pub i32 ? ), a := pt(1), r := a.:start.rhs", "after\n"),
+        ("pt := type ( x := pub i32 ? ), p := pt(1).x, print «{p.:start.rhs}»", "1\nafter\n"),
+    ] {
+        runs.push((format!("f := fn () -> void ( {body} ), f(), print «after»"), want));
+    }
+    let plus =
+        "plus := type ( lhs := pub i32, rhs := pub i32, output_type := static pub type i32, \
+                run := static pub fn () -> output_type ( lhs + 3 ) ), \
+                q := type ( parse_rank := static pub 50, \
+                parse := static pub fn (tape := parsing_tape) -> void! ( \
+                tape[0].type = plus, tape[0].lhs = tape[-1], tape[0].rhs = tape[1], \
+                tape.is_constructed[0] = true, tape.remove(1), tape.remove(-1) ) )";
+    let read = "a := 1 q 2, print «{a.:start.rhs.:type == plus}»";
+    runs.push((format!("b := mut bool true, if b ( {plus}, {read} ), print «ok»"), "false\nok\n"));
+    assert_runs(&runs);
+}
+
 /// A type whose `parse` keeps its bracket in a field and whose `run` reads the right side of a line
 /// of it: at the top that line's names and calls are read as it runs.
 #[test]
@@ -30388,6 +30608,19 @@ fn a_declarations_rhs_carries_the_attributes_written_in_it() {
         (
             "x := pub i32 5, n := mut x.:start.rhs, print «{n is pub} {n is mut}»".into(),
             "false true\n",
+        ),
+        (
+            "x := pub dyad (1 + 2), print «{x.:start.rhs is pub} {x.:start.rhs is mut}»".into(),
+            "true false\n",
+        ),
+        (
+            "f := fn () -> void ( x := mut dyad (1 + 2), print «{x.:start.rhs is mut}» ), f()"
+                .into(),
+            "true\n",
+        ),
+        (
+            "x := pub dyad (1 + 2), n := pub x.:start.rhs, print «{n.:start.rhs is pub}»".into(),
+            "true\n",
         ),
         (format!("{x}, d := b.:start, e := pub d, print «{{e.rhs.lhs}}»"), "2\n"),
         (format!("{x}, n := b.:start.rhs, e := pub n, print «{{e.lhs}}»"), "2\n"),

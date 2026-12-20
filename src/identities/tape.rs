@@ -536,6 +536,15 @@ pub(crate) unsafe fn node_read(
     (ty == types.tape.cell_type || ty == types.tape.cell_gives).then_some(NodeRead::Type)
 }
 
+/// Whether `node` reads a whole line the tape holds, a cell or a line of one, the index written or
+/// known only at run.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn is_line_read(types: &Core, node: DyadPtr) -> bool {
+    matches!(node_read(types, node, || false), Some(NodeRead::Node { .. }))
+}
+
 /// What answers `.name` after a read of a tape node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NodeMember {

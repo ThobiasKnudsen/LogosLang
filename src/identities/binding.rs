@@ -576,6 +576,16 @@ pub(crate) unsafe fn unmarked(types: &Core, mut p: DyadPtr) -> (DyadPtr, Option<
     }
 }
 
+/// Whether `p` is a path to a node, under the name and the marks over it: what reads it reads that
+/// node, made where it stands and not here.
+///
+/// # Safety
+/// As [`through`].
+pub(crate) unsafe fn is_path(types: &Core, p: DyadPtr) -> bool {
+    let (named, _) = named(types, super::gate::value_under(p));
+    super::dyad_place::path_reached(types, named).is_some()
+}
+
 /// The dyad the binding `p` names; `p` itself where it is laid out in a frame, with its storage,
 /// and where it is no binding.
 ///

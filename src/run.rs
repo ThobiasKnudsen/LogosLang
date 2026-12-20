@@ -689,6 +689,12 @@ impl<'a> Runtime<'a> {
         self.line_values.split_off(mark)
     }
 
+    /// Something else ends what the nodes of `path` gave since `mark`: their line lets it go.
+    pub(crate) fn take_made(&mut self, mark: usize, path: &[DyadPtr]) {
+        let made = self.take_line_values(mark);
+        self.line_values.extend(made.into_iter().filter(|(node, _)| !path.contains(node)));
+    }
+
     /// `node` stands for a value with an end of its own the pass ran early, which nothing has
     /// taken yet.
     pub(crate) fn stand(&mut self, node: DyadPtr) {

@@ -794,14 +794,41 @@ pub(crate) unsafe fn build_hold(store: &mut Store, types: &Core, value: DyadPtr)
     store.alloc_words(types.hold_, &[value, types.ops.hold_, output])
 }
 
+/// The nodes the value `value` gives moves out of, through a new node that holds it as its own
+/// too. One the line being run holds as well, as a line of a bracket does that a `parse` handed to
+/// more than one reader, is the call's once the call's argument is run: the one that ran it ends it.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+unsafe fn taken_by_hold(types: &Core, value: DyadPtr) -> Vec<DyadPtr> {
+    let mut path = held_through(types, value);
+    if let Some(inner) = super::dyad_place::held_in(types, value) {
+        path.extend(held_through(types, inner));
+    }
+    path
+}
+
 fn run_hold(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a hold node from `build_hold`.
-    unsafe { rt.run(*(dyad::value(node) as *const DyadPtr)) }
+    unsafe {
+        let value = *(dyad::value(node) as *const DyadPtr);
+        let mark = rt.line_mark();
+        let given = rt.run(value)?;
+        if rt.line_mark() > mark {
+            let path = taken_by_hold(rt.types(), value);
+            rt.take_made(mark, &path);
+        }
+        Ok(given)
+    }
 }
 
 fn lower_hold(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as `run_hold`.
-    unsafe { lw.lower(*(dyad::value(node) as *const DyadPtr)) }
+    unsafe {
+        let value = *(dyad::value(node) as *const DyadPtr);
+        let path = taken_by_hold(lw.types(), value);
+        lw.lower_taken(value, &path)
+    }
 }
 
 /// Ends the values `call`'s hold arguments passed, last first: each one's word in `values`, or
@@ -1598,6 +1625,10 @@ unsafe fn moved_out_via(
 ) -> Option<DyadPtr> {
     #[cfg(test)]
     MOVED_OUT_VISITS.with(|n| n.set(n.get() + 1));
+    if crate::binding::is_path(types, node) {
+        visit(node);
+        return None;
+    }
     let node = types.through(node);
     visit(node);
     if reach == Reach::Kept && dyad::ty(node) == types.scope {

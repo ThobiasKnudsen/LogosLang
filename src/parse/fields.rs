@@ -2757,8 +2757,11 @@ impl<'a> Parser<'a> {
         // like any other (DESIGN ›The dyad's read surface‹).
         let binding = Binding::read(lhs);
         if name == "start" && !binding.start.is_null() {
-            // A line that binds a node gives that node, which may be another call's.
-            if binding.bound == crate::identities::binding::Bound::Nothing {
+            // A line that binds a node gives that node, which may be another call's, and a path
+            // that started on the tape goes on from there.
+            if binding.bound == crate::identities::binding::Bound::Nothing
+                && from.start != types.tape.parsing_tape
+            {
                 self.path_starts_at(types.binding_);
             }
             return Ok(self.path_item(binding.start, binding.scope));
@@ -3131,7 +3134,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let &[at, body] = args else { return Err(ParseError::ContentsKeyTakesBody) };
-        if !matches!(tape::node_read(types, body, || false), Some(tape::NodeRead::Node { .. })) {
+        if !tape::is_line_read(types, body) {
             return Err(ParseError::ContentsKeyTakesBody);
         }
         let u64_ = types.numtypes[NumType::U64 as usize];

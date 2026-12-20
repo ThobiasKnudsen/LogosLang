@@ -946,6 +946,9 @@ impl<'a> Parser<'a> {
                 {
                     Some(name)
                 }
+                // Reading a node a path reached through to its value leaves the marks on the node.
+                // SAFETY: as above.
+                Ok(_) if taker == Taker::Path && unsafe { self.reaches_marks(name) } => Some(name),
                 Ok(_) => None,
                 Err(e) if taker == Taker::Parse && crate::identities::read::gives_nothing(&e) => {
                     Some(types.tape.nothing)
@@ -963,6 +966,15 @@ impl<'a> Parser<'a> {
             };
         }
         Ok(true)
+    }
+
+    /// Whether `side` is a path to a node an attribute word marked.
+    ///
+    /// # Safety
+    /// `side` must be a reduced dyad from the store.
+    unsafe fn reaches_marks(&self, side: DyadPtr) -> bool {
+        crate::identities::dyad_place::path_reached(self.types, side)
+            .is_some_and(|node| crate::identities::gate::is_value(node))
     }
 
     /// The side `cell` as `== ?` takes it, where it is not read through: a `dyad` name stands as
