@@ -353,7 +353,7 @@ impl Instruction {
         let named = shape.names_type.then(&mut next);
         let constant =
             if shape.values == 0 { dyad::value(next()).cast::<i64>().read_unaligned() } else { 0 };
-        let by = named.or_else(|| shape.sets.map(|i| (0..=i).map(|_| next()).last()).flatten());
+        let by = named.or_else(|| shape.sets.and_then(|i| (0..=i).map(|_| next()).last()));
         let control = by.map_or(types::INVALID, |t| of_type_node(t).cranelift_type());
         Instruction { op, code, constant, control }
     }
