@@ -23575,6 +23575,17 @@ fn what_stands_left_of_an_operator_runs_before_a_fn_or_type_at_its_right() {
     runs.push((format!("{array}, {defs}, print «{{v[0] + k(type ( q := pub i32 ))}}»"), "k\n3\n"));
     runs.push((format!("{array}, {defs}, print «{{v[0] + h(fn () -> i32 ( 5 ))}}»"), "h\n6\n"));
     assert_runs(&runs);
+    // A group asked by `is` of a type whose parse is written in Logos: what stands before the group
+    // runs first, then `type`, which checks no `is`, refuses it.
+    let line = "y := g() + 1 and ((i32 or bool) is type)";
+    for (src, want) in [
+        (format!("{defs}, {line}"), "g\n"),
+        (format!("{defs}, m := fn () -> void ( {line} ), m()"), ""),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), want), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("nothing to the right of `is` checks the left side"), "{stderr}");
+    }
 }
 
 /// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
