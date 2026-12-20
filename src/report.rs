@@ -1283,7 +1283,7 @@ pub fn run_message(e: &RunError) -> String {
                  import it at the top of this file, `import file «./{name}»,`"
             )
         }
-        RunError::Parse(e) => parse_message(e),
+        RunError::Parse(e) | RunError::OnTape(e) => parse_message(e),
         RunError::Return(_) => "`return` found no function to leave".into(),
         RunError::TooDeep => {
             format!(

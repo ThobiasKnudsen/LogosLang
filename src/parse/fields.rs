@@ -2276,7 +2276,9 @@ impl<'a> Parser<'a> {
         // What stands before the call runs first, so the call reads committed state.
         self.drain()?;
         let bits = self.run_on_pass(call).map_err(|e| match e {
-            crate::run::RunError::Parse(refused) => *refused,
+            crate::run::RunError::Parse(refused) | crate::run::RunError::OnTape(refused) => {
+                *refused
+            }
             crate::run::RunError::MintFailed(_)
             | crate::run::RunError::Raised(_)
             | crate::run::RunError::Aborted(_)

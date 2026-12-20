@@ -135,8 +135,11 @@ pub enum RunError {
     CallerSpot,
     /// `⊆` over two different types that are not both integer types.
     UnsettledInclusion,
-    /// The parse a `tape[k]` read ran to lex on to its cell failed.
+    /// The parser refused what the code that runs asked of it; the error has no place of its own.
     Parse(Box<crate::parse::ParseError>),
+    /// A cell of its tape's line that a constructor asked for failed to parse, and the parser of
+    /// that line has placed the error.
+    OnTape(Box<crate::parse::ParseError>),
     /// A `type (…)` held in a body, or a line that waits for the run, ran where no parser is
     /// running the pass.
     NoParser,
@@ -821,7 +824,7 @@ impl<'a> Runtime<'a> {
         // SAFETY: the host is the parser that owns this runtime and is running it, set by
         // `hosting` for exactly this call; `ctor_tape` is the tape it handed the running
         // constructor, alive until that constructor's run returns.
-        (host.lex_on)(host.parser, tape, k).map_err(|e| RunError::Parse(Box::new(e)))
+        (host.lex_on)(host.parser, tape, k).map_err(|e| RunError::OnTape(Box::new(e)))
     }
 
     /// `tape.is_constructed[k]` for the cell `k` of `tape`: built, or, on the tape the running
