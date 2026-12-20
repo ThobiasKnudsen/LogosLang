@@ -31462,3 +31462,38 @@ fn a_read_or_write_slot_is_given_the_fields_place_and_a_failing_read_makes_the_r
         "error: the field `q` has an end, and its type's `read` gives `void!`",
     )]);
 }
+
+/// A word whose own parse makes a type, as identities/type.logos does, may take a `write` that
+/// gives `void!`. What such a write gives is open; the seed stops the run with the error.
+#[test]
+fn a_write_slot_that_raises_stops_the_run_where_another_words_parse_made_the_type() {
+    let hi = "hi := type ( parse_rank := static pub (fn.parse_rank + 1), \
+         associativity := static pub right, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( \
+         seen := dyad tape[2], tape.remove(1), tape[0].type = type, \
+         at := mut u64 0, widest := mut u64 1, \
+         for k in 0..tape[1].dyads.size ( f := dyad tape[1].dyads[k], \
+         if f:type == lex «:=» ( if not (f.rhs is static) ( a := f.rhs:type.align_bytes, \
+         at = (at + a - 1) / a * a, tape[1].dyads[k].rhs = offset at f.rhs, \
+         at = at + f.rhs:type.size_bytes, if a > widest ( widest = a ) ) ) ), \
+         tape[0].body = tape[1], tape[0].size_bytes = (at + widest - 1) / widest * widest, \
+         tape[0].align_bytes = widest, tape.is_constructed[0] = true, tape.remove(1) ) )";
+    let made = |write: &str| {
+        format!(
+            "{hi}, error.big := «a big value», t := hi type ( n := pub mut i32, \
+             write := static fn (member := u64) -> void! ( {write} ) )"
+        )
+    };
+    let body = "x := mut t (1), x.n = 3, print «after {x.n}»";
+    assert_runs_on_both_tiers(&made("print «write asked»"), &[(body, "write asked\nafter 3\n")]);
+    let raises = made("print «write asked», error.big «field {member} is too big»");
+    for src in [
+        format!("{raises}, {body}"),
+        format!("{raises}, f := fn () -> void ( {body} ), f.compile(), f()"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), "write asked\n"), "{src}: stderr: {stderr}");
+        let says = "run error: error.big: field 0 is too big";
+        assert!(stderr.contains(says), "{src}: stderr: {stderr}");
+    }
+}
