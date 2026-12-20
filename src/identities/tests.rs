@@ -1238,7 +1238,8 @@ fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
         let built = [Ok(5), Ok(9), Ok(9), Ok(5), Ok(11), Ok(11), Ok(1), Ok(2), Ok(4), Ok(0)];
         assert_eq!(gives[..10], built, "{reads_on}: {gives:?}");
         let refused = gives[10].as_ref().unwrap_err();
-        let want = "the slot `run` is declared `run := static fn () ->";
+        let want = "the slot `run` works on a value of the type, which only a `fn` written in the \
+                    slot's own line takes";
         assert!(refused.contains(want), "{reads_on}: {refused}");
     }
 }
@@ -1522,6 +1523,13 @@ fn at_top_and_on_both_tiers(defs: &str, body: &str) -> [&'static str; 3] {
         .map(|s| &*s.leak())
 }
 
+/// `body` after `defs` at a program's top, then as the body of `g := fn () -> u64`, called as
+/// written: for a `body` that builds a type, which no compiled function does yet.
+fn at_top_and_in_a_function(defs: &str, body: &str) -> [&'static str; 2] {
+    let [top, in_g, _] = at_top_and_on_both_tiers(defs, body);
+    [top, in_g]
+}
+
 /// A line of a parse that waits for the run reads the type the parse stamps as often as it names
 /// it: what of the line runs before a value's own parse runs over the new node, never over the
 /// value (›The pass runs only as far as it must, in order, and never twice‹ [[R288]]).
@@ -1641,6 +1649,121 @@ fn a_mark_type_logos_writes_on_a_fields_line_is_the_fields() {
     let got = after_start_file(type_logos_with(&[]), &programs);
     let refused = |r: &Result<i64, String>| matches!(r, Err(e) if e.contains("not `mut`"));
     assert!(got.as_ref().is_ok_and(|got| got.iter().all(refused)), "{got:?}");
+}
+
+/// A check of a type's lines is identities/type.logos's own: one it makes of itself refuses a type
+/// as any of them does, and a line or a slot's form it lets stand stands, no line of the seed
+/// saying otherwise (›Every type declares its own slots as `static` fields; `type`'s parse checks
+/// the mandatory ones‹ [[R219]], ›A type body describes one level‹ [[R222]]).
+#[test]
+fn type_logos_alone_checks_the_lines_of_a_type() {
+    let walk = "                # The statics the body fills";
+    let check = format!(
+        "                for k in 0..tape[1].dyads.size (\n                    \
+         f := dyad tape[1].dyads[k],\n                    \
+         if not (f.rhs is static) and f.rhs:type == f64\n                        \
+         error.not_type «no field is an `f64` here»\n                ),\n{walk}"
+    );
+    let programs: Vec<&'static str> = ["a := pub i32", "a := pub i32, b := f64"]
+        .into_iter()
+        .flat_map(|lines| at_top_and_in_a_function("", &format!("t := type ( {lines} ),\nu64 1")))
+        .collect();
+    let own = after_start_file(type_logos_with(&[(walk, &check)]), &programs).unwrap();
+    assert_eq!(own[..2], [Ok(1), Ok(1)]);
+    for given in &own[2..] {
+        let refused = given.as_ref().unwrap_err();
+        assert!(refused.contains("error.not_type: no field is an `f64` here"), "{refused}");
+    }
+
+    // Lines that declare nothing, let stand: they are lines of the body, and none of them runs.
+    let stray = at_top_and_on_both_tiers(
+        "n := mut u64 0,\nh := fn () -> u64 ( n = n + 1, 5 ),\n\
+         t := type ( 5, a := pub u8, h(), b := pub u8 ),\n",
+        "v := t (2, 3),\nt.body.dyads.size * 1000 + n * 100 + u64 v.a * 10 + u64 v.b",
+    );
+    let standing = type_logos_with(&[
+        ("if stray == 0 and", "if false and"),
+        ("if f.rhs is static (", "if f:type == lex «:=» ( if f.rhs is static ("),
+        ("= f.rhs:gives\n                    )", "= f.rhs:gives\n                    ) )"),
+        ("if not (f.rhs is static) (", "if f:type == lex «:=» ( if not (f.rhs is static) ("),
+        ("at = stop\n                    )", "at = stop\n                    ) )"),
+    ]);
+    assert_eq!(after_start_file(standing, &stray), Ok(vec![Ok(4023); 3]));
+    for given in after_start(&stray) {
+        let refused = given.unwrap_err();
+        assert!(refused.contains("the body's first line declares nothing"), "{refused}");
+    }
+
+    let seven = at_top_and_on_both_tiers(
+        "s := type ( parse := static pub fn (t := parsing_tape) -> void! (\n    \
+         t[0] = u64 7,\n    t.is_constructed[0] = true\n) ),\n",
+        "s",
+    );
+    assert_eq!(after_start_file(type_logos_of_any_form(), &seven), Ok(vec![Ok(7); 3]));
+    for given in after_start(&seven) {
+        let refused = given.unwrap_err();
+        assert!(refused.contains("error.slot_form: the slot `parse` is declared"), "{refused}");
+    }
+}
+
+/// identities/type.logos with none of its checks of a slot's form.
+fn type_logos_of_any_form() -> carried::File {
+    type_logos_with(&[("] != ? and filled[", "] != ? and false and filled[")])
+}
+
+/// A slot works on a value of its type, which only a `fn` written in the slot's own line takes, and
+/// the seed runs no other, whatever identities/type.logos lets pass (›Every type declares its own
+/// slots as `static` fields; `type`'s parse checks the mandatory ones‹ [[R219]], ›`fn` is not a
+/// primitive: `fn (…) -> T` is a function's type, and its body the value‹ [[R199]]).
+#[test]
+fn a_slot_takes_the_value_it_works_on_whatever_type_logos_lets_pass() {
+    let slots = [
+        (SlotKind::Parse, "fn (tape := parsing_tape) -> void! ( )"),
+        (SlotKind::Run, "fn () -> void ( )"),
+        (SlotKind::Free, "fn () -> void ( )"),
+        (SlotKind::Read, "fn (member := u64) -> void ( )"),
+        (SlotKind::Write, "fn (member := u64) -> void ( )"),
+    ];
+    let elsewhere: Vec<(&'static str, SlotKind)> = slots
+        .into_iter()
+        .flat_map(|(kind, f)| {
+            let body =
+                format!("t := type ( a := pub i32, {} := static h ),\nu64 1", kind.spelling());
+            at_top_and_in_a_function(&format!("h := {f},\n"), &body).map(|src| (src, kind))
+        })
+        .collect();
+    let programs: Vec<&'static str> = elsewhere.iter().map(|&(src, _)| src).collect();
+    for given in
+        [after_start(&programs), after_start_file(type_logos_of_any_form(), &programs).unwrap()]
+    {
+        for ((src, kind), given) in elsewhere.iter().zip(given) {
+            let want = crate::report::parse_message(&ParseError::SlotFnElsewhere(*kind));
+            let refused = given.unwrap_err();
+            assert!(refused.contains(&want), "{src}: {refused}");
+        }
+    }
+
+    let uncallable = [
+        (SlotKind::Parse, "fn () -> void! ( )"),
+        (SlotKind::Parse, "fn (tape := i32) -> void! ( )"),
+        (SlotKind::Parse, "fn (tape := parsing_tape) -> void ( )"),
+        (SlotKind::Run, "fn (x := i32) -> void ( )"),
+        (SlotKind::Run, "fn () -> i32 ( 1 )"),
+        (SlotKind::Free, "fn (x := i32) -> void ( )"),
+        (SlotKind::Free, "fn () -> void! ( )"),
+        (SlotKind::Read, "fn () -> void ( )"),
+        (SlotKind::Read, "fn (member := i32) -> void ( )"),
+        (SlotKind::Read, "fn (member := u64) -> i32 ( 1 )"),
+        (SlotKind::Write, "fn (member := u64, n := u64) -> void ( )"),
+    ];
+    let programs = uncallable.map(|(kind, f)| {
+        &*format!("t := type ( a := pub i32, {} := static {f} ),\n1", kind.spelling()).leak()
+    });
+    let given = after_start_file(type_logos_of_any_form(), &programs).unwrap();
+    for ((kind, f), given) in uncallable.iter().zip(given) {
+        let want = crate::report::parse_message(&ParseError::SlotCall(*kind));
+        assert_eq!(given, Err(want), "{}: {f}", kind.spelling());
+    }
 }
 
 /// A type whose values travel as a pointer is laid beside its neighbours at the size
@@ -4937,6 +5060,15 @@ fn a_node_of_a_run_type_compiles_as_a_call_of_its_function() {
     );
 }
 
+/// What identities/type.logos raises for a slot declared in another form than its own.
+fn wrong_form(kind: SlotKind) -> ParseError {
+    ParseError::ConstructorFailed(Box::new(format!(
+        "error.slot_form: the slot `{}` is declared `{}`",
+        kind.spelling(),
+        kind.form()
+    )))
+}
+
 #[test]
 fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
     // ›Every type declares its own slots as `static` fields; `type`'s parse checks the mandatory
@@ -4953,19 +5085,35 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
         parse_err("t := type (parse_rank = *.parse_rank + 1)"),
         ParseError::SlotFilled(SlotKind::ParseRank, Box::new("(*.parse_rank + 1)".into()))
     );
-    for wrong in [
-        "t := type (run := static pub 5)",
-        "t := type (parse := static pub fn (tape := parsing_tape) -> void ( tape.recenter(0) ))",
-        "t := type (parse := static pub fn (t := parsing_tape) -> void! ( t.recenter(0) ))",
-        "t := type (parse := pub fn (tape := parsing_tape) -> void! ( tape.recenter(0) ))",
-        "t := type (free := static pub fn (x := i32) -> void ( print «x» ))",
-        "t := type (free := static pub fn () -> void! ( print «x» ))",
-        "t := type (parse_rank := pub 60)",
-        "t := type (associativity := right)",
-        "t := type (a := i32, output_type := static type i32, \
-         run := static pub fn () -> output_type! ( a ))",
+    for (wrong, kind) in [
+        ("t := type (run := static pub 5)", SlotKind::Run),
+        (
+            "t := type (parse := static pub fn (tape := parsing_tape) -> void ( tape.recenter(0) ))",
+            SlotKind::Parse,
+        ),
+        (
+            "t := type (parse := static pub fn (t := parsing_tape) -> void! ( t.recenter(0) ))",
+            SlotKind::Parse,
+        ),
+        ("t := type (free := static pub fn (x := i32) -> void ( print «x» ))", SlotKind::Free),
+        ("t := type (free := static pub fn () -> void! ( print «x» ))", SlotKind::Free),
+        (
+            "t := type (a := i32, output_type := static type i32, \
+             run := static pub fn () -> output_type! ( a ))",
+            SlotKind::Run,
+        ),
     ] {
-        assert!(matches!(parse_err(wrong), ParseError::SlotForm(_)), "{wrong}");
+        assert_eq!(parse_err(wrong), wrong_form(kind), "{wrong}");
+    }
+    for (wrong, kind) in [
+        (
+            "t := type (parse := pub fn (tape := parsing_tape) -> void! ( tape.recenter(0) ))",
+            SlotKind::Parse,
+        ),
+        ("t := type (parse_rank := pub 60)", SlotKind::ParseRank),
+        ("t := type (associativity := right)", SlotKind::Associativity),
+    ] {
+        assert_eq!(parse_err(wrong), ParseError::SlotForm(kind), "{wrong}");
     }
     // A slot's `fn` is read as any member's, so a body that fails is refused before its form.
     for wrong in [
@@ -5141,17 +5289,18 @@ fn a_read_or_write_slot_is_declared_in_its_form() {
         ("t := type (read := static fn (member := i32) -> void ( ))", SlotKind::Read),
         ("t := type (read := static fn (member := u64, n := u64) -> void ( ))", SlotKind::Read),
         ("t := type (read := static fn (member := u64) -> i32 ( 1 ))", SlotKind::Read),
-        ("t := type (read := pub i32)", SlotKind::Read),
-        ("t := type (write := pub fn (member := u64) -> void ( ))", SlotKind::Write),
         ("t := type (write := static fn () -> void ( ))", SlotKind::Write),
         ("t := type (write := static fn (member := u64) -> i32 ( 1 ))", SlotKind::Write),
+        ("t := type (write := static fn (member := u64) -> void! ( ))", SlotKind::Write),
+    ] {
+        assert_eq!(parse_err(wrong), wrong_form(kind), "{wrong}");
+    }
+    for (wrong, kind) in [
+        ("t := type (read := pub i32)", SlotKind::Read),
+        ("t := type (write := pub fn (member := u64) -> void ( ))", SlotKind::Write),
     ] {
         assert_eq!(parse_err(wrong), ParseError::SlotForm(kind), "{wrong}");
     }
-    assert_eq!(
-        parse_err("t := type (write := static fn (member := u64) -> void! ( ))"),
-        ParseError::WriteSlotFails
-    );
     // A field read off another type's field holds no address its slots could run on.
     assert_eq!(
         parse_err(
@@ -8684,8 +8833,9 @@ fn an_extern_line_that_reaches_no_rust_function_stops_the_start_at_the_line() {
         (
             "t := type ( run := static extern «logos_test_fill» fn () -> void )",
             "2:13",
-            "the slot `run` is declared `run := static fn () -> output_type ( … )`, or `-> void` \
-             for a type with no `output_type`",
+            "the slot `run` works on a value of the type, which only a `fn` written in the slot's \
+             own line takes: write the `fn` there, `run := static fn () -> output_type ( … )`, or \
+             `-> void` for a type with no `output_type`",
         ),
     ] {
         let (mut store, mut trie, core) = new_core();

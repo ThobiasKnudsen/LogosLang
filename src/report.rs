@@ -574,9 +574,18 @@ pub fn parse_message(e: &ParseError) -> String {
             }
         ),
         ParseError::SlotForm(kind) => format!("the slot `{}` is declared `{}`", kind.spelling(), kind.form()),
-        ParseError::WriteSlotFails => "the slot `write` gives `void`, not `void!`: no rule says yet what \
-             a write whose slot fails gives"
-            .to_string(),
+        ParseError::SlotFnElsewhere(kind) => format!(
+            "the slot `{}` works on a value of the type, which only a `fn` written in the slot's own \
+             line takes: write the `fn` there, `{}`",
+            kind.spelling(),
+            kind.form()
+        ),
+        ParseError::SlotCall(kind) => format!(
+            "the seed cannot run this as the slot `{}`, which it {}: declare it `{}`",
+            kind.spelling(),
+            kind.call(),
+            kind.form()
+        ),
         ParseError::SlotUnplaced(name) => format!(
             "the field `{name}` belongs to a type that declares `read` or `write`, and is read here \
              off a value no name or pointer holds: the seed runs those slots only on a field of a \

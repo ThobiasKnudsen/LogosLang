@@ -90,10 +90,13 @@ pub enum ParseError {
     LexRankDeclared,
     /// A rank or a side whose `static` gates only part of its value.
     SlotNotWhole(SlotKind),
-    /// A slot declared with other gate words, parameters or arrow than its own.
+    /// A slot declared with other gate words than its own.
     SlotForm(SlotKind),
-    /// A `write` slot whose arrow is `void!`: what a write gives when its slot fails is not said.
-    WriteSlotFails,
+    /// A slot that holds no `fn` written in its own line, so none that takes the value the slot
+    /// works on.
+    SlotFnElsewhere(SlotKind),
+    /// A slot's `fn` that takes or gives something else than the seed hands it and reads.
+    SlotCall(SlotKind),
     /// A field of a type that declares `read` or `write`, read off a value that is neither a
     /// name's place nor a dereference, so has no address the slot runs on.
     SlotUnplaced(Box<String>),
