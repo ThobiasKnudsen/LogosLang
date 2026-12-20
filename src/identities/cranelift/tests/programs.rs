@@ -518,28 +518,105 @@ const REFUSED: &[(&str, &str)] = &[
         "cr.emit_small_memory_compare(«slt», p[1], p[1], 8, 8, 8, «»).free()",
         "Signed comparison slt",
     ),
-    ("cr.return(p), cr.finalize(), cr.create_block().free()", "no function is open"),
+    (
+        "cr.return(p), cr.seal_all_blocks(), cr.finalize(), cr.create_block().free()",
+        "no function is open",
+    ),
     ("abort «stop»", "stop"),
     (INNER, "result 0 has type i32, must match function signature of i8"),
     (INNER_STOPS, "stop"),
     (DYNAMIC, "Unsupported feature"),
 ];
 
+/// The same on an `i64`: what computes a wrong value where cranelift-frontend is built without
+/// its debug assertions.
+const MISUSED: &[(&str, &str)] = &[
+    (
+        "v := cr.declare_var(cr.I64),
+        cr.def_var(v, cr.iconst(cr.I64, 10)),
+        next := cr.create_block(),
+        cr.jump(next, array cr.Value [p[0]]),
+        cr.switch_to_block(next),
+        ten := cr.use_var(v),
+        q := cr.append_block_param(next, cr.I64),
+        cr.return(array cr.Value [cr.isub(q, ten)])",
+        "You can't add block parameters after adding any instruction",
+    ),
+    (
+        "v := cr.declare_var(cr.I64),
+        cr.def_var(v, cr.iconst(cr.I64, 10)),
+        next := cr.create_block(),
+        cr.jump(next, array cr.Value [p[0]]),
+        cr.switch_to_block(next),
+        ten := cr.use_var(v),
+        cr.append_block_params_for_function_returns(next),
+        q := cr.block_params(next),
+        cr.return(array cr.Value [cr.isub(q[1], ten)])",
+        "You can't add block parameters after adding any instruction",
+    ),
+    (
+        "v := cr.declare_var(cr.I64),
+        cr.def_var(v, cr.iconst(cr.I64, 10)),
+        next := cr.create_block(),
+        cr.jump(next, p),
+        cr.switch_to_block(next),
+        ten := cr.use_var(v),
+        cr.append_block_params_for_function_params(next),
+        cr.return(array cr.Value [ten])",
+        "block parameters for function parameters should only be added to the entry block",
+    ),
+    (
+        "v := cr.declare_var(cr.I64),
+        cr.def_var(v, cr.iconst(cr.I64, 1)),
+        other := cr.create_block(),
+        join := cr.create_block(),
+        cr.brif(p[0], join, array cr.Value [], other, array cr.Value []),
+        cr.seal_block(join),
+        cr.switch_to_block(other),
+        cr.def_var(v, cr.iconst(cr.I64, 2)),
+        cr.jump(join, array cr.Value []),
+        cr.switch_to_block(join),
+        cr.return(array cr.Value [cr.use_var(v)])",
+        "assertion failed: !self.is_sealed(block)",
+    ),
+    (
+        "v := cr.declare_var(cr.I64),
+        cr.def_var(v, cr.iconst(cr.I64, 1)),
+        other := cr.create_block(),
+        away := cr.create_block(),
+        join := cr.create_block(),
+        cr.brif(p[0], join, array cr.Value [], other, array cr.Value []),
+        cr.switch_to_block(other),
+        cr.def_var(v, cr.iconst(cr.I64, 2)),
+        cr.jump(away, array cr.Value []),
+        cr.switch_to_block(away),
+        cr.return(array cr.Value [cr.iconst(cr.I64, 9)]),
+        cr.switch_to_block(join),
+        cr.return(array cr.Value [cr.use_var(v)]),
+        cr.seal_all_blocks(),
+        cr.change_jump_destination(cr.last_inst(other), away, join)",
+        "assertion failed: !self.is_sealed(block)",
+    ),
+];
+
 #[test]
 fn a_refusal_ends_the_program_and_the_next_builds() {
     let mut fixture = Fixture::new();
-    for &(body, words) in REFUSED {
-        for compiled in ["", "build.compile(),"] {
-            let build = building(body);
-            let src =
-                format!("build := {build},\n{compiled}\ncr.function(fn (a := i32) -> i32, build)");
-            let why = fixture.function(&src).expect_err(&src);
-            assert!(why.contains(words), "{src}\ngives: {why}");
-            let why = fixture.number("cr.create_block().n").expect_err("no function is open");
-            assert!(why.contains("no function is open"), "after {src}: {why}");
-            let whole = building("cr.return(array cr.Value [cr.iadd_imm(p[0], 1)])");
-            let src = format!("f := cr.function(fn (a := i32) -> i32, {whole}), f(41)");
-            assert_eq!(fixture.number(&src), Ok(42), "after {body}");
+    for (of, rows) in [("i32", REFUSED), ("i64", MISUSED)] {
+        for &(body, words) in rows {
+            for compiled in ["", "build.compile(),"] {
+                let build = building(body);
+                let src = format!(
+                    "build := {build},\n{compiled}\ncr.function(fn (a := {of}) -> {of}, build)"
+                );
+                let why = fixture.function(&src).expect_err(&src);
+                assert!(why.contains(words), "{src}\ngives: {why}");
+                let why = fixture.number("cr.create_block().n").expect_err("no function is open");
+                assert!(why.contains("no function is open"), "after {src}: {why}");
+                let whole = building("cr.return(array cr.Value [cr.iadd_imm(p[0], 1)])");
+                let src = format!("f := cr.function(fn (a := i32) -> i32, {whole}), f(41)");
+                assert_eq!(fixture.number(&src), Ok(42), "after {body}");
+            }
         }
     }
     let defined = building("cr.return(array cr.Value [p[0]])");

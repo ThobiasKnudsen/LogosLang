@@ -32,3 +32,7 @@ regex-syntax = "0.8"
 # Faster debug tests. `debug-assertions` and `overflow-checks` are `dev` settings of their own, so both stay on.
 [profile.dev]
 opt-level = 1
+
+# Cranelift's own checks on how its builder is used. Without them some misuse gives a function that computes a wrong value.
+[profile.release.package.cranelift-frontend]
+debug-assertions = true
