@@ -103,6 +103,8 @@ pub struct Store {
     /// The `copy` nodes built while a constructor runs, for the parse to check where they are
     /// made; `None` while none runs.
     copies: Option<Vec<DyadPtr>>,
+    /// What the program's calls of Cranelift build in, `None` until the first.
+    pub(crate) cranelift: Option<Box<crate::identities::cranelift::State>>,
     /// Last, so it is dropped after every field that points into it.
     arena: Arena,
 }
@@ -206,6 +208,7 @@ impl Store {
             lines: Vec::new(),
             natives: Vec::new(),
             copies: None,
+            cranelift: None,
         }
     }
 

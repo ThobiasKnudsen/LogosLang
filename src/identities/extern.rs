@@ -15,7 +15,7 @@ use crate::Core;
 /// A Rust function that `extern` reaches by `name`.
 pub(crate) struct Exported {
     name: &'static str,
-    entry: MachineFn,
+    pub(crate) entry: MachineFn,
     /// The [`EFFECT_RUNS`](crate::parse::EFFECT_RUNS) and
     /// [`EFFECT_UNSEEN`](crate::parse::EFFECT_UNSEEN) bits of the Rust code.
     pub(crate) effect: u64,
@@ -73,9 +73,9 @@ pub(crate) fn find(name: &str) -> Option<&'static Exported> {
     EXPORTED.iter().find(|e| e.name == name)
 }
 
-/// The machine code of a function whose body is `exported`.
-pub(crate) fn code(store: &mut Store, core: &Core, exported: &Exported) -> DyadPtr {
-    callable::mint(store, core.callable_, exported.entry as usize, core.conv_container)
+/// The machine code of a function whose body is the Rust function behind `entry`.
+pub(crate) fn code(store: &mut Store, core: &Core, entry: MachineFn) -> DyadPtr {
+    callable::mint(store, core.callable_, entry as usize, core.conv_container)
 }
 
 /// The word, and the scope that holds it alone, which only a file the start reads stands in

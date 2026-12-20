@@ -113,6 +113,8 @@ pub enum RunError {
     /// The interpreter panicked under compiled code; the panic's message,
     /// carried back across the machine-code boundary as a checked error.
     Faulted(Box<String>),
+    /// Cranelift refused a call that the program made of it, in these words of its own.
+    Cranelift(Box<String>),
     /// The run nested deeper than its stack holds: calls, or nodes inside one call.
     TooDeep,
     /// Not an error: `return X` on its way out to the call it leaves, which
@@ -271,16 +273,18 @@ pub(crate) unsafe fn interpret_step(
         }
         Err(panic) => {
             restore();
-            let msg = panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_else(|| "unknown panic".to_string());
+            let msg = panic_text(panic.as_ref());
             // SAFETY: as above.
             unsafe { park(ctx, RunError::Faulted(Box::new(msg))) };
             0
         }
     }
+}
+
+/// What a caught panic says.
+pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    text.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("unknown panic").to_string()
 }
 
 /// The fault a compiled read or write through a null pointer raises: parked

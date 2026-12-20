@@ -58,9 +58,6 @@ pub struct Cell {
     pub start: usize,
     /// Byte length of that spelling.
     pub len: usize,
-    /// Where the cells to its left that a constructor took into it start, as `S` of a step `S.T`,
-    /// which stands at its `.`; `None` where it took none.
-    from: Option<usize>,
     /// The bindings a field place was reached through, root first, an `array` node; null
     /// for a cell reached no such way. What a write into the place must be granted by.
     pub path: DyadPtr,
@@ -184,7 +181,6 @@ impl Cell {
             text: Some(std::ptr::NonNull::from(text)),
             start,
             len,
-            from: None,
             path,
             target,
             root,
@@ -209,7 +205,6 @@ impl Cell {
             text: None,
             start: 0,
             len: 0,
-            from: None,
             path,
             target,
             root,
@@ -231,7 +226,6 @@ impl Cell {
         if self.text.is_some() {
             self.text = Some(std::ptr::NonNull::from(text));
             self.start -= shift;
-            self.from = self.from.map(|from| from - shift);
             self.held = self.held.map(|end| end - shift);
         }
         self
@@ -245,11 +239,6 @@ impl Cell {
             Some(p) => unsafe { p.as_ref() }.get(self.start..self.end()).unwrap_or(""),
             None => "",
         }
-    }
-
-    /// Where what the cell holds starts in its text, the cells it took to its left included.
-    pub(super) fn text_start(&self) -> usize {
-        self.from.unwrap_or(self.start)
     }
 
     /// One past the cell's last byte.
@@ -876,11 +865,6 @@ impl ParsingTape {
         if self.center == Some(n) {
             self.center = next;
         }
-        if offset == -1 {
-            if let Some(center) = self.at_mut(0).filter(|center| center.text == cell.text) {
-                center.from = Some(cell.text_start());
-            }
-        }
         let node = self.node_mut(n);
         (node.prev, node.next, node.linked) = (None, None, false);
         self.len -= 1;
@@ -1003,7 +987,6 @@ impl Carry for Cell {
             text,
             start,
             len,
-            from,
             path,
             target,
             root,
@@ -1020,7 +1003,6 @@ impl Carry for Cell {
         held.carry(out);
         text.carry(out);
         (start, len).carry(out);
-        from.carry(out);
         (path, target.0, target.1).carry(out);
         root.carry(out);
         (hole, type_value, as_value).carry(out);
@@ -1034,7 +1016,6 @@ impl Carry for Cell {
         let held = Option::<usize>::uncarry(inp);
         let text = Carry::uncarry(inp);
         let (start, len) = <(usize, usize)>::uncarry(inp);
-        let from = Option::<usize>::uncarry(inp);
         let (path, t0, t1) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
         let root = DyadPtr::uncarry(inp);
         let (hole, type_value, as_value) = <(bool, bool, bool)>::uncarry(inp);
@@ -1049,7 +1030,6 @@ impl Carry for Cell {
             text,
             start,
             len,
-            from,
             path,
             target: (t0, t1),
             root,

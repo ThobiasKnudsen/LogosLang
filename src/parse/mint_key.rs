@@ -469,7 +469,7 @@ impl<'a> Parser<'a> {
         if !is_type_value(types, id) {
             return self.holds_no_address(dyad::ty(id));
         }
-        if self.is_gate_word(id) || known_word(types, id) || types.cranelift.holds(id) {
+        if self.is_gate_word(id) || known_word(types, id) {
             return true;
         }
         if !matches!(teardown_of_type(types, id), Teardown::Nothing | Teardown::Dyad) {

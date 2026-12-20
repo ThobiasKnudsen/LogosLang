@@ -1394,7 +1394,12 @@ impl<'a> Parser<'a> {
                         if let Some(mint) = self.chosen_mint(t, name, &args)? {
                             return Ok((mint, 1));
                         }
-                        if let Some(member) = self.static_member_read(t, name)? {
+                        let member = if t == self.types.cranelift {
+                            self.cranelift_called(name, &args)?
+                        } else {
+                            self.static_member_read(t, name)?
+                        };
+                        if let Some(member) = member {
                             let called = self.call_member(tape, member, name, &left, None, args)?;
                             if let Some(call) = called {
                                 return Ok((call, 1));
@@ -2992,7 +2997,7 @@ impl<'a> Parser<'a> {
         index: Option<usize>,
     ) -> Result<DyadPtr, ParseError> {
         use crate::identities::numtype::NumType;
-        use crate::identities::{cranelift, instruction, meta, type_mod};
+        use crate::identities::{instruction, meta, type_mod};
         if meta::kind_of(logos).is_none() {
             // A type whose body is open here has no record to read through yet, and a member it
             // is still building is refused, as any read of it is.
@@ -3040,8 +3045,9 @@ impl<'a> Parser<'a> {
                 if let Some(step) = instruction::member(self.types, logos, name) {
                     return Ok(step);
                 }
-                if let Some(step) = cranelift::member(self.rt.store, self.types, logos, name)? {
-                    return Ok(step);
+                if logos == self.types.cranelift {
+                    let member = self.cranelift_member(name, None)?;
+                    return member.ok_or_else(|| ParseError::NotInCranelift(name.to_string()));
                 }
                 if self.per_node_field_of(logos, name) {
                     return Err(ParseError::PerNodeThroughType(name.to_string()));
@@ -3093,6 +3099,27 @@ impl<'a> Parser<'a> {
         let key = args.iter().map(|&a| self.type_known_now(a)).collect::<Result<Vec<_>, _>>()?;
         let mint = mint::of(self.rt.store, self.types, t, &key).map_err(ParseError::Run)?;
         mint.map(Some).ok_or(ParseError::NoMint)
+    }
+
+    /// The member `name` of `cr` for a call of it on `args`: where the first is a Logos signature
+    /// or a function of one, and the member takes either, the one that does.
+    ///
+    /// # Safety
+    /// As [`Self::chosen_mint`].
+    unsafe fn cranelift_called(
+        &mut self,
+        name: &str,
+        args: &[DyadPtr],
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::{cranelift, fn_mod, read};
+        let types = self.types;
+        let mut given = None;
+        if let Some(&first) = args.first().filter(|_| cranelift::takes_logos(name)) {
+            let of = read::output_type(types, first);
+            let of = if of == types.type_ { self.type_known_now(first)? } else { of };
+            given = fn_mod::signature_under(types, of);
+        }
+        self.cranelift_member(name, given)
     }
 
     /// A call of a member of `type_mint` that the seed answers itself. `type_mint.contents_key(at,

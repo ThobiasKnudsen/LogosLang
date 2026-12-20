@@ -142,17 +142,12 @@ pub(crate) unsafe fn operation_of(t: DyadPtr) -> Option<DyadPtr> {
 }
 
 /// The type whose lowering rule lowers a node of `t`: the instruction's family for a mint made in
-/// Logos that keeps one, else what `t` is at last a mint of, the backend for one of its
-/// instructions.
+/// Logos that keeps one, else what `t` is a mint of.
 ///
 /// # Safety
 /// As `is_mint`.
 pub(crate) unsafe fn lowered_as(t: DyadPtr) -> DyadPtr {
-    let mut t = kept_instruction(t).unwrap_or(t);
-    while is_mint(t) {
-        t = meta::mint_of(t);
-    }
-    t
+    origin(kept_instruction(t).unwrap_or(t))
 }
 
 /// # Safety

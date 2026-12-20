@@ -727,7 +727,7 @@ impl<'a> Parser<'a> {
 
     /// The constructor that `before` saw start on `tape` found that its segment waits for the run
     /// ([`ParseError::WaitsForRun`]): the segment is held from the tape as it stood then, from
-    /// where that constructor's text starts, keeping what stood before it, or, where it was built
+    /// where that constructor's cell starts, keeping what stood before it, or, where it was built
     /// at the segment's end with nothing more to lex, from that end, keeping every cell. `place` is
     /// the place an `=` there writes. Where the constructor left the parse otherwise than it
     /// found it, the failure stands.
@@ -754,7 +754,7 @@ impl<'a> Parser<'a> {
             Some(end) if !discovery && tape.sealed => end,
             _ => {
                 kept.truncate(own);
-                tape.cell_of(before.own).text_start()
+                tape.cell_of(before.own).start
             }
         };
         // The place an `=` read stands as it read it here, where what reaches it is known, in
