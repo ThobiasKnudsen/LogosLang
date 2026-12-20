@@ -336,7 +336,6 @@ mod tests {
             ("return", prec::RETURN, true),
             ("logos", prec::READER, true),
             ("language", prec::INERT, false),
-            ("fn", prec::ONE_RANK, true),
             ("if", prec::READER, true),
             ("not", prec::NOT, true),
             ("⊆", prec::COMPARE, true),
@@ -390,6 +389,7 @@ mod tests {
         // The identities written in Logos: each parse is a function.
         for (spelling, parse_rank) in [
             ("type", prec::ONE_RANK),
+            ("fn", prec::ONE_RANK),
             ("+", prec::ADDITIVE),
             ("*", prec::MULTIPLICATIVE),
             ("/", prec::MULTIPLICATIVE),

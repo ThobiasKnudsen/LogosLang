@@ -2007,7 +2007,7 @@ fn a_type_s_fields_are_the_lines_of_its_body() {
              {(type hashmap i32 -> i32).body.dyads.size} {(type vec i32).body.dyads.size} \
              {(type ( )).body.dyads.size}»"
                 .into(),
-            "3 3 3 4 10 0\n",
+            "3 7 3 4 10 0\n",
         ),
         (
             format!("{pt}, f := fn () -> u64 ( pt.body.dyads.size ), f.compile(), print «{{f()}}»"),
@@ -12536,7 +12536,8 @@ fn a_word_that_finds_nothing_to_its_right_stands_as_its_own_value() {
     // Where its syntax has started, or something else stands to its right, it keeps its error;
     // with no body, `fn (a := i32) -> i32` is a signature type, which shows as one.
     assert_eq!(line("fn (a := i32) -> i32"), line("i32:type"));
-    for src in ["fn 3", "fn -> i32 ( 1 )"] {
+    let member = "p := type ( x := pub i32 ?, m := static fn () -> i32 ), print «ok»";
+    for src in ["fn 3", "fn -> i32 ( 1 )", member] {
         let (code, _, stderr) = run_line(src);
         assert_eq!(code, Some(1), "{src}: {stderr}");
         assert!(stderr.contains("expected a `(` here"), "{src}: {stderr}");
@@ -12612,6 +12613,25 @@ fn a_parameter_takes_a_function_of_its_signature() {
     }
     assert_eq!(line(&format!("{defs}, sq:type == fn (x := f64) -> f64")), "true");
     assert_eq!(line(&format!("{defs}, cube:type == fn (x := f64) -> f64")), "false");
+}
+
+/// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹
+/// [[R381]]: a mark under a parameter's pointer is part of the signature, so a function that writes
+/// there is handed to no place for one that reads.
+#[test]
+fn a_function_that_writes_through_its_pointer_is_handed_to_no_parameter_that_reads() {
+    let reads = "r := fn (p := @i32) -> void ( print «{p@}» )";
+    let writes = "w := fn (p := @mut i32) -> void ( p@ = 9 )";
+    let calls = "h := fn (f := fn (p := @i32) -> void, n := @i32) -> void ( f(n) )";
+    for [first, second] in [[reads, writes], [writes, reads]] {
+        let defs = format!("{first}, {second}, {calls}");
+        assert_runs_on_both_tiers(&defs, &[("a := i32 1, h(r, &a)", "1\n")]);
+        assert_refused_on_both_tiers(
+            &defs,
+            "these types do not match",
+            &["a := i32 1, h(r, &a), h(w, &a), print «{a}»"],
+        );
+    }
 }
 
 #[test]
@@ -23254,6 +23274,10 @@ fn an_error_with_a_place_of_its_own_keeps_it_in_a_logos_parse() {
         (format!("{lines}, w ( 1, nope, 2 ), 0"), "nope", unknown),
         (format!("{reads}, w 5 (nope), 0"), "nope", unknown),
         ("t := type ( a := pub i32, free := 5 ), 0".into(), "free", slot),
+        ("f := fn (x := nope) -> i32 ( 1 ), 0".into(), "nope", unknown),
+        ("f := fn () -> nope ( 1 ), 0".into(), "nope", unknown),
+        ("f := fn () -> i32 ( 1, nope ), 0".into(), "nope", unknown),
+        ("f := fn i32, 0".into(), "i32", "expected a `(` here"),
     ]);
     // The word is built after the parse that wrote it has ended: no word of the program stands
     // for it, and the error stands where reading stopped.
@@ -23512,6 +23536,56 @@ fn what_stands_before_a_bracket_that_reads_a_held_type_runs_first() {
         assert!(stderr.contains("these types do not match"), "{refused}: stderr: {stderr}");
     }
     assert_runs(&runs);
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: what stands left of
+/// an operator runs first, and once, where a bracket at its right holds a `fn` or a `type`, whose
+/// parses are written in Logos; a body that holds one runs only where the program reaches it.
+#[test]
+fn what_stands_left_of_an_operator_runs_before_a_fn_or_type_at_its_right() {
+    let defs = "g := fn () -> i32 ( print «g», 1 ), k := fn (t := type) -> i32 ( print «k», 2 ), \
+                h := fn (f := fn () -> i32) -> i32 ( print «h», f() ), x := i32 3, r := &x, \
+                a := mut i32 1, b := mut i32 2";
+    let array = "import file «./identities/array.logos», v := array i32 [1, 2]";
+    let mut runs: Vec<(String, &str)> = Vec::new();
+    for (line, want) in [
+        ("print «{g() + k(type ( q := pub i32 ))}»", "g\nk\n3\n"),
+        ("print «{g() == k(type ( q := pub i32 ))}»", "g\nk\nfalse\n"),
+        ("if g() < k(type ( q := pub i32 )) ( print «less» )", "g\nk\nless\n"),
+        ("print «{k(type ( q := pub i32 )) + k(type ( s := pub i32 ))}»", "k\nk\n4\n"),
+        ("print «{r@ + k(type ( q := pub i32 ))}»", "k\n5\n"),
+        ("print «{a < b and (a:type == type)}»", "false\n"),
+        ("print «{g() + h(fn () -> i32 ( 5 ))}»", "g\nh\n6\n"),
+        ("print «{h(fn () -> i32 ( 5 )) + h(fn () -> i32 ( 6 ))}»", "h\nh\n11\n"),
+        ("print «{r@ + h(fn () -> i32 ( 5 ))}»", "h\n8\n"),
+        ("print «{a < b and (a:type == fn)}»", "false\n"),
+        ("print «{g() + ( f := fn () -> i32 ( 5 ), f() ) + g()}»", "g\ng\n7\n"),
+        ("if g() == 1 ( t := type ( q := pub i32 ), print «{(t (4)).q}» )", "g\n4\n"),
+        ("if g() == 2 ( t := type ( q := pub i32 ), print «yes» ) else ( print «no» )", "g\nno\n"),
+        ("if g() == 2 ( f := fn () -> i32 ( 5 ), print «{f()}» ) else ( print «no» )", "g\nno\n"),
+        ("while g() > a ( f := fn () -> i32 ( 5 ), print «{f()}» ), print «end»", "g\nend\n"),
+        ("while a < 3 and ( f := fn () -> bool ( true ), f() ) ( a = a + 1 ), print «{a}»", "3\n"),
+        ("for 0..g() + 1 ( f := fn () -> i32 ( 5 ), print «{f()}» )", "g\n5\n5\n"),
+    ] {
+        runs.push((format!("{defs}, {line}"), want));
+        if !line.contains("for 0..") {
+            runs.push((format!("{defs}, m := fn () -> void ( {line} ), m()"), want));
+        }
+    }
+    runs.push((format!("{array}, {defs}, print «{{v[0] + k(type ( q := pub i32 ))}}»"), "k\n3\n"));
+    runs.push((format!("{array}, {defs}, print «{{v[0] + h(fn () -> i32 ( 5 ))}}»"), "h\n6\n"));
+    assert_runs(&runs);
+    // A group asked by `is` of a type whose parse is written in Logos: what stands before the group
+    // runs first, then `type`, which checks no `is`, refuses it.
+    let line = "y := g() + 1 and ((i32 or bool) is type)";
+    for (src, want) in [
+        (format!("{defs}, {line}"), "g\n"),
+        (format!("{defs}, m := fn () -> void ( {line} ), m()"), ""),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), want), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("nothing to the right of `is` checks the left side"), "{stderr}");
+    }
 }
 
 /// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
