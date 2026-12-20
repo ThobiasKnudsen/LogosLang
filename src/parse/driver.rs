@@ -695,7 +695,7 @@ impl<'a> Parser<'a> {
     pub(super) fn wakes(&self, value: DyadPtr, gave: bool) -> bool {
         // SAFETY: `value` is null or a reduced dyad from the store, and so is what a name holds.
         let (named, head) = unsafe {
-            let named = self.types.through(value);
+            let named = self.settled_type(self.types.through(value));
             (named, self.identity_head(named))
         };
         self.is_awake_instance(value) || (gave && head.is_some() && self.ctor_of(named).is_some())
@@ -930,6 +930,9 @@ impl<'a> Parser<'a> {
             let reparsed =
                 !ran && built && self.awake_type(value) == Some(unsafe { dyad::ty(value) });
             let gave = ran || matches!(outcome, Constructed::Gave);
+            if gave && !ran {
+                self.reads_built_box(tape)?;
+            }
             // A value a gate word read whole has had its turn, and so has a type held as a value.
             // SAFETY: a constructed cell's dyad is null or a node from the store.
             let gated =
@@ -1674,7 +1677,7 @@ impl<'a> Parser<'a> {
         };
         self.tape_hosts.pop();
         let written = self.rt.swap_written_lines(outer_written);
-        self.rt.restore_fresh_this(outer_fresh);
+        let inner_fresh = self.rt.restore_fresh_this(outer_fresh);
         self.rt.leave_constructor(outer);
         // The tape lives for the call alone: once it returns, the handle names none, so the
         // store keeps no address of the parser's stack.
@@ -1690,12 +1693,23 @@ impl<'a> Parser<'a> {
             Err(crate::run::RunError::Parse(e)) => Err(*e),
             Err(e) => Err(ParseError::ConstructorFailed(Box::new(crate::report::run_message(&e)))),
         };
-        // SAFETY: the tape's cells hold dyads from the store.
-        if constructed.is_ok() && unsafe { self.wrote_untaken(tape, own, &written) } {
-            self.cx.pos = own_start.unwrap_or(self.cx.pos);
-            return Err(ParseError::LineOfUntakenBracket);
+        let ended = constructed.and_then(|constructed| {
+            let at = own_start.unwrap_or(self.cx.pos);
+            // SAFETY: the tape's cells hold dyads from the store.
+            if unsafe { self.wrote_untaken(tape, own, &written) } {
+                return Err(self.fail_at(at, ParseError::LineOfUntakenBracket));
+            }
+            if let Some(fresh) = inner_fresh {
+                // SAFETY: the parse that stamped `fresh` has just returned.
+                unsafe { self.settle_type(fresh, at) }?;
+            }
+            Ok(constructed)
+        });
+        if let (Err(_), Some(fresh)) = (&ended, inner_fresh) {
+            // SAFETY: the fresh node is a dyad from the store.
+            unsafe { fresh.give_up(self.types) };
         }
-        constructed
+        ended
     }
 
     /// Whether a line in `written` is a line of a bracket still on the tape, but in the parse's
@@ -1814,7 +1828,7 @@ impl<'a> Parser<'a> {
             read_tape: Self::read_tape_host,
             construct_tape: Self::construct_tape_host,
             contents_key: Self::contents_key_host,
-            body_type: Self::body_type_host,
+            empty_type: Self::empty_type_host,
             own_type: Self::own_type_host,
             named: Self::named_host,
             reaches: Self::reaches_host,
@@ -1892,16 +1906,16 @@ impl<'a> Parser<'a> {
     }
 
     /// The runtime's way back into the parser running it: the new type a stamp makes over the
-    /// type body `body`.
+    /// bracket `body`.
     ///
     /// # Safety
     /// As `mint_host`; `body` a scope from the store.
-    unsafe fn body_type_host(
+    unsafe fn empty_type_host(
         parser: *mut (),
         body: DyadPtr,
     ) -> Result<DyadPtr, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.body_type(body).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+        p.empty_type(body).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
     /// The runtime's way back into the parser running it: the node a stamp of `type` makes for

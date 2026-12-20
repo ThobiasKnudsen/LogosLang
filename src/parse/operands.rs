@@ -646,16 +646,6 @@ impl<'a> Parser<'a> {
         matches!(self.peek_token(), Some((n, _)) if n == self.types.raw_read_ || self.types.reads_member(Some(n)))
     }
 
-    /// What a constructor places when it "stands as its own value" (DESIGN
-    /// ›The scope's constructor is the driver‹): the use of the name, its
-    /// binding, when the cell was lexed; the bare identity for a minted token.
-    pub(crate) fn stand_as_value(&self, tape: &ParsingTape, id: DyadPtr) -> DyadPtr {
-        match tape.at(0).map(|c| c.binding(self.types)) {
-            Some(binding) if !binding.is_null() => binding,
-            _ => id,
-        }
-    }
-
     /// `as_operand` read through the reading rule, for the constructors that
     /// inspect or bind the value itself rather than store a use of it.
     pub(crate) fn operand_dyad(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
@@ -1197,6 +1187,31 @@ impl<'a> Parser<'a> {
         tape.stand_as_ran(self.types, handle, value);
         self.ran_through(tape, handle);
         Ok(Some(value))
+    }
+
+    /// Whether the built cell at the center of `tape` is a `type ?` place, such as the member
+    /// `t.a`, which is then read as a name's box is where it is lexed ([`Self::read_type_box`]),
+    /// so the type it holds may take the value after it (›A name of a type with an instances'
+    /// `parse` wakes it, as the instance does, and so does any expression of the type‹ [[R230]]).
+    /// Nothing runs first for a place that holds its type already and cannot change.
+    pub(super) fn reads_built_box(&mut self, tape: &mut ParsingTape) -> Result<bool, ParseError> {
+        use crate::identities::read::{read_kind, Read};
+        if !self.in_pass_order() {
+            return Ok(false);
+        }
+        let built = |c: &&Cell| c.constructed && !c.type_value;
+        let Some(cell) = tape.at(0).filter(built).copied() else { return Ok(false) };
+        let place = cell.identity(self.types);
+        // SAFETY: a constructed cell's dyad is null or a node from the store.
+        if unsafe { read_kind(self.types, place) } != Read::Container(self.types.type_) {
+            return Ok(false);
+        }
+        let root = self.path_of(&cell).first().copied().unwrap_or(place);
+        // SAFETY: a path holds binding dyads, and `place` is a node from the store.
+        if unsafe { self.place_changes(root) } || self.settled_type(place) == place {
+            self.read_type_box(tape, place, cell.start)?;
+        }
+        Ok(true)
     }
 
     /// Whether the operand between `prev` and `next`, the identity after it and where it is

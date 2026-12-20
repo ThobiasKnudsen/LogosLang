@@ -687,19 +687,23 @@ fn a_start_file_s_type_parse_is_what_type_runs_after_it() {
 }
 
 /// Once a start file writes `type` in place, its `parse` stamps each new type over the body it is
-/// handed, as identities/type.logos does, and the seed builds that body beside it: the type's
-/// values are made and read as the seed lays them out, and the size the parse works out is kept
-/// where it agrees with that layout and refused where it does not (›A dependency cycle among core
-/// identities is broken with native versions first‹ [[R16]], ›Plain data and hand-written types
-/// are one identity, `type`‹ [[R209]]).
+/// handed, as identities/type.logos does: the type's values are made and read at the bytes the
+/// parse writes into the body's lines, and the size it works out is kept as written (›A dependency
+/// cycle among core identities is broken with native versions first‹ [[R16]], ›Plain data and
+/// hand-written types are one identity, `type`‹ [[R209]]).
 #[test]
-fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
+fn a_start_file_s_type_parse_lays_out_the_types_it_builds() {
     let (mut store, mut trie, core) = new_core();
     let file = type_written_by(
         "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
          parse := static pub fn (tape := parsing_tape) -> void! (\n        \
          if tape[1]:type == scope (\n            tape[0].type = type,\n            \
-         n := mut u64 tape[1].dyads.size,\n            tape[0].size_bytes = n * 4\n        ),\n        \
+         n := mut u64 tape[1].dyads.size,\n            \
+         for k in 0..tape[1].dyads.size (\n                \
+         f := dyad tape[1].dyads[k],\n                \
+         tape[1].dyads[k].rhs = offset (k * 4) f.rhs\n            ),\n            \
+         tape[0].body = tape[1],\n            tape[0].size_bytes = n * 4,\n            \
+         tape[0].align_bytes = 4\n        ),\n        \
          tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
     );
     carried::read_after_start(&mut store, &mut trie, &core, &[file]).unwrap();
@@ -716,11 +720,13 @@ fn a_start_file_s_type_parse_builds_a_type_the_seed_lays_out_beside_it() {
     assert_eq!(run(&format!("{pair}, pt.size_bytes")), Ok(8));
     assert_eq!(run(&format!("{pair}, v := pt (7, 2), v.a")), Ok(7));
     assert_eq!(run(&format!("{pair}, v := pt (7, 2), v.b")), Ok(2));
-    let refused = run("t := type ( a := pub i32, b := pub u8, c := pub u8 ), 0").unwrap_err();
+    let triple = "t := type ( a := pub i32, b := pub u8, c := pub u8 )";
+    assert_eq!(run(&format!("{triple}, t.size_bytes")), Ok(12));
+    assert_eq!(run(&format!("{triple}, v := t (7, 2, 3), v.c")), Ok(3));
+    let refused = run("t := type ( a := pub i32, b := pub i64 ), 0").unwrap_err();
     let message = crate::report::parse_message(&refused);
     assert!(
-        message
-            .contains("writes 12 into `size_bytes`, where the seed's layout of its fields gives 8"),
+        message.contains("writes 8 into `size_bytes`, where a place of it needs at least 12"),
         "{message}"
     );
 }
@@ -1168,18 +1174,30 @@ fn type_logos_builds_a_held_type_from_its_bracket_by_its_former_s_parse() {
 /// that decide how a program groups, a `parse` that builds the node, and a `free` that runs at a
 /// value's end, also in a compiled function; a slot not in its form is refused as there (›Every
 /// type declares its own slots as `static` fields; `type`'s parse checks the mandatory ones‹
-/// [[R219]]).
+/// [[R219]]). A parse that reads on to the right before it has written the type groups no program
+/// otherwise.
 #[test]
 fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
-    let file = type_written_by(
-        "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
-         parse := static pub fn (tape := parsing_tape) -> void! (\n        \
-         if tape.is_constructed[1] (\n            \
-         if tape[1]:type == scope ( tape[0].type = type )\n            \
-         else if tape[1]:type == type ( tape[0] = dyad type tape[1] ),\n            \
-         if tape[1]:type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
-         )\n    ),",
-    );
+    let file = |reads_on: &str| {
+        type_written_by(&format!(
+            "    parse_rank := static pub f64 fn.parse_rank,\n    \
+             associativity := static pub right,\n    \
+             parse := static pub fn (tape := parsing_tape) -> void! (\n        \
+             if tape.is_constructed[1] (\n            \
+             if tape[1]:type == scope (\n                \
+             tape[0].type = type,\n                {reads_on}at := mut u64 0,\n                \
+             for k in 0..tape[1].dyads.size (\n                    \
+             f := dyad tape[1].dyads[k],\n                    \
+             if not (f.rhs is static) (\n                        \
+             tape[1].dyads[k].rhs = offset at f.rhs,\n                        \
+             at = at + 8\n                    )\n                ),\n                \
+             tape[0].body = tape[1],\n                \
+             tape[0].size_bytes = at,\n                tape[0].align_bytes = 8\n            \
+             ) else if tape[1]:type == type ( tape[0] = dyad type tape[1] ),\n            \
+             if tape[1]:type != void ( tape.is_constructed[0] = true, tape.remove(1) )\n        \
+             )\n    ),"
+        ))
+    };
     let sq = |rank: &str| {
         format!(
             "sqr := type ( a := pub i32, output_type := static type i32, run := static fn () -> \
@@ -1211,14 +1229,18 @@ fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
         format!("{idq}, (idq f64) == f64"),
         format!("{counted}, ( v := r (2) ), p@"),
         format!("{counted}, f := fn () -> i32 ( v := r (4), 0 ), f.compile(), f().free(), p@"),
+        format!("{idq}, type ( a := pub i32, {} == i32", &idq["idq := type ( ".len()..]),
         "t := type ( run := static pub 5 ), 0".into(),
     ];
     let programs: Vec<&'static str> = programs.into_iter().map(|p| &*p.leak()).collect();
-    let gives = after_start_file(file, &programs).unwrap();
-    let built = [Ok(5), Ok(9), Ok(9), Ok(5), Ok(11), Ok(11), Ok(1), Ok(2), Ok(4)];
-    assert_eq!(gives[..9], built, "{gives:?}");
-    let refused = gives[9].as_ref().unwrap_err();
-    assert!(refused.contains("the slot `run` is declared `run := static fn () ->"), "{refused}");
+    for reads_on in ["", "if tape[2]:type == void ( n := 1 ),\n                "] {
+        let gives = after_start_file(file(reads_on), &programs).unwrap();
+        let built = [Ok(5), Ok(9), Ok(9), Ok(5), Ok(11), Ok(11), Ok(1), Ok(2), Ok(4), Ok(0)];
+        assert_eq!(gives[..10], built, "{reads_on}: {gives:?}");
+        let refused = gives[10].as_ref().unwrap_err();
+        let want = "the slot `run` is declared `run := static fn () ->";
+        assert!(refused.contains(want), "{reads_on}: {refused}");
+    }
 }
 
 /// A file a test reads after the start is a file section as one the start reads is, so the `parse`
@@ -1458,9 +1480,9 @@ fn comparisons_written_in_logos_refuse_and_wait_where_the_native_ones_do() {
 }
 
 /// A parse that stamps `tape[0].type = type` writes the bracket it was handed into the new type's
-/// `body` and reads it there through the type; a parse that writes none leaves the type the same
-/// one (›A type keeps its fields in its `body`, the scope it was written with, in written order,
-/// and no list beside it …‹ [[R392]]).
+/// `body` and reads it there through the type; a parse that writes none is refused when it ends
+/// (›A type keeps its fields in its `body`, the scope it was written with, in written order, and
+/// no list beside it …‹ [[R392]]).
 #[test]
 fn a_parse_writes_the_body_of_the_type_it_stamps_and_reads_it_there() {
     let mk = |lines: &str| {
@@ -1469,18 +1491,26 @@ fn a_parse_writes_the_body_of_the_type_it_stamps_and_reads_it_there() {
              associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
              tape[0].type = type,\n        \
-             {lines}\
+             for k in 0..tape[1].dyads.size (\n            \
+             f := dyad tape[1].dyads[k],\n            \
+             tape[1].dyads[k].rhs = offset (k * 4) f.rhs\n        ),\n        \
+             tape[0].align_bytes = 4,\n        \
+             {lines},\n        \
              tape.is_constructed[0] = true,\n        \
              tape.remove(1)\n    )\n),\n"
         )
     };
     let written = "tape[0].body = tape[1],\n        t := type tape[0],\n        \
-                   tape[0].size_bytes = 6 + t.body.dyads.size,\n        ";
+                   tape[0].size_bytes = 6 + t.body.dyads.size";
     let read = "x := mk ( a := pub i32, b := pub u8 ),\nx.size_bytes * 10 + x.body.dyads.size";
-    for lines in [written, ""] {
+    let gives = |lines: &str| {
         let programs = at_top_and_on_both_tiers(&mk(lines), read);
-        let gives = after_start_file(type_written_by(""), &programs);
-        assert_eq!(gives, Ok(vec![Ok(82); 3]), "{lines}");
+        after_start_file(type_written_by(""), &programs)
+    };
+    assert_eq!(gives(written), Ok(vec![Ok(82); 3]));
+    for given in gives("tape[0].size_bytes = 8").unwrap() {
+        let refused = given.unwrap_err();
+        assert!(refused.contains("ends before it writes `body`;"), "{refused}");
     }
 }
 
@@ -1501,12 +1531,14 @@ fn a_held_line_of_a_parse_reads_the_type_it_stamps_twice() {
               parse_rank := static pub fn.parse_rank,\n    \
               associativity := static pub right,\n    \
               parse := static pub fn (tape := parsing_tape) -> void! (\n        \
-              tape[0].type = type,\n        \
+              tape[0].type = type,\n        tape[0].body = tape[1],\n        \
               if tape[1]:type == scope (\n            \
               f := dyad tape[1].dyads[0],\n            \
               if f.rhs is static ( s := 0 ) else (\n                \
               if tape[0].body == tape[0].body ( read = 7 )\n            \
               )\n        ),\n        \
+              tape[1].dyads[0].rhs = offset 0 tape[1].dyads[0].rhs,\n        \
+              tape[0].size_bytes = 4,\n        tape[0].align_bytes = 4,\n        \
               tape.is_constructed[0] = true,\n        \
               tape.remove(1)\n    )\n),\n";
     let programs = at_top_and_on_both_tiers(mk, "x := mk ( a := pub i32 ),\nread");
@@ -1555,12 +1587,11 @@ fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
 }
 
 /// type.logos's parse writes the `align_bytes` of each type it lays out, the widest of its fields',
-/// or 8 for one whose values travel as a pointer, and the write is kept only where it agrees with
-/// the seed's layout of the type: written otherwise, the type is refused (›`.size_bytes` is a
-/// `u64`, and `.align_bytes` is a field beside it‹ [[R282]], ›A dependency cycle among core
-/// identities is broken with native versions first‹ [[R16]]).
+/// or 8 for one whose values travel as a pointer, and the type keeps what is written
+/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]], ›A dependency
+/// cycle among core identities is broken with native versions first‹ [[R16]]).
 #[test]
-fn type_logos_writes_the_align_bytes_the_seed_lays_out() {
+fn a_type_keeps_the_align_bytes_type_logos_writes() {
     let record = "pt := type ( a := pub i32, b := pub i64 ), pt.align_bytes";
     let behind = "bx := type ( x := pub i32, free := static fn () -> void ( ) ), bx.align_bytes";
     for (program, (from, to), written) in [
@@ -1569,23 +1600,64 @@ fn type_logos_writes_the_align_bytes_the_seed_lays_out() {
     ] {
         let kept = after_start_file(type_logos_with(&[]), &[program]);
         assert_eq!(kept, Ok(vec![Ok(8)]), "{program}");
-        let refused = format!(
-            "this type is refused: its parse writes {written} into `align_bytes`, where the seed's \
-             layout of its fields gives 8"
-        );
         let got = after_start_file(type_logos_with(&[(from, to)]), &[program]);
-        assert_eq!(got, Ok(vec![Err(refused)]), "{program}");
+        assert_eq!(got, Ok(vec![Ok(written)]), "{program}");
     }
 }
 
+/// identities/type.logos alone lays a type out: with the room it gives a field changed, the types
+/// it builds have that layout, their values read and written there on both tiers, and no line of
+/// the seed says otherwise (›A dependency cycle among core identities is broken with native
+/// versions first‹ [[R16]], ›Plain data and hand-written types are one identity, `type`‹
+/// [[R209]]).
+#[test]
+fn type_logos_alone_lays_out_a_type() {
+    let pair = "t := type ( a := pub mut u8, b := pub mut u8 ),\n";
+    let sum = "v := mut t (5, 7),\nv.b = u8 9,\nv.a = u8 6,\nu64 v.a * 10 + u64 v.b";
+    let programs: Vec<&'static str> =
+        ["t.size_bytes", "t.body.dyads[1].rhs:attributes[2].byte", sum]
+            .into_iter()
+            .flat_map(|body| at_top_and_on_both_tiers(pair, body))
+            .collect();
+    let roomy = ("stop := start + f.rhs:type.size_bytes", "stop := start + 16");
+    for (edits, size, byte) in [(&[][..], 2, 1), (&[roomy][..], 32, 16)] {
+        let got = after_start_file(type_logos_with(edits), &programs);
+        let want = [size, byte, 69].into_iter().flat_map(|v| [v; 3]).map(Ok).collect();
+        assert_eq!(got, Ok(want), "{edits:?}");
+    }
+}
+
+/// A type whose values travel as a pointer is laid beside its neighbours at the size
+/// identities/type.logos writes, and refused where the pointer does not fit in it (›`.size_bytes`
+/// is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+#[test]
+fn a_type_held_by_its_address_takes_the_bytes_type_logos_writes() {
+    let freed = "r := type ( n := pub mut u64, free := static pub fn () -> void ( ) ),\n";
+    let listed = "v := array r [r (3), r (4)],\nv[0].n * 10 + v[1].n";
+    let programs: Vec<&'static str> = ["r.size_bytes", listed]
+        .into_iter()
+        .flat_map(|body| at_top_and_on_both_tiers(freed, body))
+        .collect();
+    let written = |size: &str| {
+        type_logos_with(&[("tape[0].size_bytes = 8", &format!("tape[0].size_bytes = {size}"))])
+    };
+    for (size, bytes) in [("8", 8), ("24", 24)] {
+        let want = [bytes, 34].into_iter().flat_map(|v| [v; 3]).map(Ok).collect();
+        assert_eq!(after_start_file(written(size), &programs), Ok(want), "{size}");
+    }
+    let refused = "this type is refused: its parse writes 7 into `size_bytes`, where a place of \
+                   it needs at least 8";
+    let got = after_start_file(written("7"), &programs[..1]);
+    assert_eq!(got, Ok(vec![Err(refused.to_string())]));
+}
+
 /// type.logos asks a field line's `rhs` for the attributes written in it (›A `:=` node's fields
-/// are `lhs` and `rhs`‹ [[R274]]): a `static` field takes no byte, as the seed's own
-/// layout of the type confirms, a `mut` one among them makes the type unshared, and an `offset`
-/// one gives the field's byte, read on the walk over its attributes; a field whose default is
-/// marked stays a field. A body whose fields take bytes and that fills `free` or a Logos `parse`,
-/// and no `run`, gets the 8 bytes of the node's address, and one whose fields take none keeps 0
-/// (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]). A branch
-/// nothing else shows is routed to a size the layout refuses.
+/// are `lhs` and `rhs`‹ [[R274]]): a `static` field takes no byte, a `mut` one among them makes
+/// the type unshared, and an `offset` one gives the field's byte, read on the walk over its
+/// attributes; a field whose default is marked stays a field. A body whose fields take bytes and
+/// that fills `free` or a Logos `parse`, and no `run`, gets the 8 bytes of the node's address, and
+/// one whose fields take none keeps 0 (›`.size_bytes` is a `u64`, and `.align_bytes` is a field
+/// beside it‹ [[R282]]). A branch nothing else shows is routed to a size no other branch writes.
 #[test]
 fn type_logos_reads_the_attributes_a_field_line_carries() {
     let fixed = "pt := type ( s := static pub i32 7, a := pub i32 ), pt.size_bytes";
@@ -1593,12 +1665,6 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     let plain = "pt := type ( a := pub mut i32, b := pub u8 ), pt.size_bytes";
     let defaulted = "pt := type ( a := pub i32 5, b := pub u8 ), v := pt (3, 4), v.a + i32 v.b";
     let offset = "pt := type ( o := offset 4 pub i32 ), pt.size_bytes";
-    let refused = |writes: u64, gives: u64| {
-        Err(format!(
-            "this type is refused: its parse writes {writes} into `size_bytes`, where the seed's \
-             layout of its fields gives {gives}"
-        ))
-    };
     let got = after_start_file(type_logos_with(&[]), &[fixed, written, plain, defaulted]);
     assert_eq!(got, Ok(vec![Ok(4), Ok(4), Ok(8), Ok(7)]));
     let freed = "r := type ( n := pub mut i32, free := static pub fn () -> void ( ) ),";
@@ -1621,10 +1687,10 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     assert_eq!(got, Ok(vec![Ok(8), Ok(8), Ok(8), Ok(16), Ok(0)]));
     let unshared = ("if f.rhs is mut ( shared = false )", "if f.rhs is mut ( end = 96 )");
     let got = after_start_file(type_logos_with(&[unshared]), &[fixed, written]);
-    assert_eq!(got, Ok(vec![Ok(4), refused(96, 4)]));
+    assert_eq!(got, Ok(vec![Ok(4), Ok(96)]));
     let walked = ("start = f.rhs:attributes[j].byte", "start = f.rhs:attributes[j].byte + 96");
     let got = after_start_file(type_logos_with(&[walked]), &[offset, plain]);
-    assert_eq!(got, Ok(vec![refused(104, 8), Ok(8)]));
+    assert_eq!(got, Ok(vec![Ok(104), Ok(8)]));
 }
 
 /// type.logos reads the byte a field gives itself by walking its `rhs:attributes` for the element
@@ -1819,6 +1885,11 @@ fn a_type_names_itself_in_its_own_body_whatever_builds_it() {
               associativity := static pub right,\n    \
               parse := static pub fn (tape := parsing_tape) -> void! (\n        \
               tape[0].type = type,\n        \
+              for k in 0..tape[1].dyads.size (\n            \
+              f := dyad tape[1].dyads[k],\n            \
+              tape[1].dyads[k].rhs = offset (k * 8) f.rhs\n        ),\n        \
+              tape[0].body = tape[1],\n        \
+              tape[0].size_bytes = 16,\n        tape[0].align_bytes = 8,\n        \
               tape.is_constructed[0] = true,\n        \
               tape.remove(1)\n    )\n),\n";
     let list = |name: &str, former: &str| {
@@ -7688,19 +7759,18 @@ fn a_start_file_s_type_parse_writes_each_field_s_byte_into_its_line() {
              tape[1].dyads[k].rhs = offset {byte} f.rhs,\n                at = at + 4\n            ),\n            \
              if (dyad tape[1].dyads[1]).rhs is offset {read} (\n                \
              tape[0].size_bytes = at\n            ) else (\n                \
-             tape[0].size_bytes = at + 1\n            )\n        ),\n        \
+             tape[0].size_bytes = at + 1\n            ),\n            \
+             tape[0].body = tape[1],\n            tape[0].align_bytes = 4\n        ),\n        \
              tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),"
         ))
     };
     let declared = "pt := type ( a := pub i32, b := pub i32 ), ";
     let programs = [format!("{declared}pt.size_bytes"), format!("{declared}v := pt (3, 4), v.b")];
     let programs = programs.map(|p| &*p.leak());
-    let unread = "this type is refused: its parse writes 9 into `size_bytes`, where the seed's \
-                  layout of its fields gives 8";
     for (byte, read, gives) in [
         ("at", "4", Ok(vec![Ok(8), Ok(4)])),
         ("4", "4", Ok(vec![Ok(8), Ok(4)])),
-        ("at", "0", Ok(vec![Err(unread.to_string()), Err(unread.to_string())])),
+        ("at", "0", Ok(vec![Ok(9), Ok(4)])),
     ] {
         assert_eq!(after_start_file(written(byte, read), &programs), gives, "{byte} {read}");
     }
@@ -7927,6 +7997,52 @@ fn a_token_lexed_again_shorter_keeps_the_brackets_around_it() {
         })
     });
     assert!(deep - shallow <= tokens * (400 - 50), "{shallow} then {deep} steps");
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
+/// a fold asks of a function is kept, so the names asked of grow with the functions a `run`
+/// reaches and not with the operations over literals that run it. Each run on a thread of its own.
+#[test]
+fn operations_over_literals_ask_each_function_their_run_reaches_once() {
+    let chain: fn(usize) -> (String, String) = |k| {
+        let rest = (1..k).map(|i| {
+            format!(
+                "step_{i} := fn (a := i32) -> i32 ( if a == 0 ( step_{}(a) ) else ( a ) ), ",
+                i - 1
+            )
+        });
+        let first = "step_0 := fn (a := i32) -> i32 ( a ), ".to_string();
+        (first + &rest.collect::<String>(), format!("step_{}(lhs)", k - 1))
+    };
+    let apart: fn(usize) -> (String, String) = |k| {
+        let functions = (0..k).map(|i| format!("step_{i} := fn (a := i32) -> i32 ( a ), "));
+        let calls: Vec<String> = (0..k).map(|i| format!("step_{i}(lhs)")).collect();
+        (functions.collect(), calls.join(" + "))
+    };
+    for (shape, program, gives) in [("chain", chain, false), ("apart", apart, true)] {
+        let asked = |n: usize, k: usize| {
+            let (functions, run) = program(k);
+            let operations: String = (0..n).map(|i| format!("a{i} := 1 q 2, ")).collect();
+            let src = format!(
+                "{functions}plus := type ( lhs := pub i32, rhs := pub i32, \
+                 output_type := static pub type i32, run := static pub fn () -> output_type ( {run} ) ), \
+                 q := type ( parse_rank := static pub 50, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape[0].type = plus, tape[0].lhs = tape[-1], tape[0].rhs = tape[1], \
+                 tape.is_constructed[0] = true, tape.remove(1), tape.remove(-1) ) ), \
+                 {operations}a{}",
+                n - 1
+            );
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), if gives { k as i64 } else { 1 }, "{src}");
+                crate::parse::SAME_RUN_READS.with(|reads| reads.get())
+            })
+        };
+        let (few, more) = (asked(50, 50), asked(50, 100));
+        assert!(few >= 50, "{shape}: {few} names asked of 50 functions");
+        assert!(more - few <= 2 * (100 - 50), "{shape}: {few} then {more}");
+        assert_eq!(asked(200, 50), few, "{shape}: more operations");
+    }
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a

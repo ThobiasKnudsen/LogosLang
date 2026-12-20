@@ -672,8 +672,8 @@ pub(crate) fn free_operand(
 }
 
 /// What `free` of the place runs: a name that holds its value (`holder`) or an entry of a
-/// `{ … }` value its teardown, an owning field or a cell the teardown of what it holds, emptying
-/// a slot that holds an address, and anything else the inert `free`.
+/// `{ … }` value its teardown, a field or a cell the teardown of what it holds, emptying a slot
+/// that holds an address, and anything else the inert `free`.
 ///
 /// # Safety
 /// `place` must be a reduced dyad from the store.
@@ -691,8 +691,9 @@ pub(crate) unsafe fn build_place_free(
         build_held_free(p.store(), types, place)
     } else if is_owning_place(types, place) {
         build_block_free(p.store(), types, place)
-    } else if p.is_owning_read(place) {
-        // An owning field reads a node or a record of a type whose body fills `free`.
+    } else if super::this::field_step(types, place).is_some() {
+        // The run and the lowering ask what the field owns: the body of a type's own `free` is
+        // parsed before that type has one.
         build_instance_free(p.store(), types, place)
     } else if let Some(teardown) = cell_teardown(types, place) {
         match teardown {
@@ -889,8 +890,17 @@ unsafe fn end_value(rt: &mut Runtime, node: DyadPtr, this: i64) -> Result<(), Ru
 /// # Safety
 /// `this` must be a live value of `ty`, or 0.
 pub(crate) unsafe fn end_of_type(rt: &mut Runtime, ty: DyadPtr, this: i64) -> Result<(), RunError> {
+    let teardown = teardown_of_type(rt.types(), ty);
+    end_as(rt, teardown, this)
+}
+
+/// [`end_of_type`] of a value `teardown` ends.
+///
+/// # Safety
+/// `this` must be a live value of the type `teardown` was read off, or 0.
+unsafe fn end_as(rt: &mut Runtime, teardown: Teardown, this: i64) -> Result<(), RunError> {
     let types = rt.types();
-    walk_end(types, teardown_of_type(types, ty), this, &mut |step, this| match step {
+    walk_end(types, teardown, this, &mut |step, this| match step {
         EndStep::Free(free) => rt.apply_values(free, &[this]).map(|_| ()),
         EndStep::Block => {
             heap_free(this as u64 as *mut u8);
@@ -1040,8 +1050,9 @@ fn build_held_free(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr {
     free_node(store, types, [place, std::ptr::null_mut(), types.ops.held_free_])
 }
 
-/// `free` of an owning field's node or record, or a cell's: `[place, null, op]`, the slot emptied,
-/// then what it held ended by its type.
+/// `free` of a field, or of a cell holding a node or a record: `[place, null, op]`, the slot
+/// emptied, then what it held ended by its type, or the inert `free` where [`place_teardown`]
+/// finds nothing to end.
 fn build_instance_free(store: &mut Store, types: &Core, place: DyadPtr) -> DyadPtr {
     free_node(store, types, [place, std::ptr::null_mut(), types.ops.instance_free_])
 }
@@ -1058,6 +1069,18 @@ pub(crate) unsafe fn cell_teardown(types: &Core, place: DyadPtr) -> Option<Teard
         return None;
     }
     Some(teardown_of_type(types, super::read::output_type(types, place))).filter(|t| t.of_record())
+}
+
+/// What ends the value of type `ty` that `place` holds, a field or a cell, once `ty` is built:
+/// [`Teardown::Nothing`] where the place does not own it, as a record's `dyad` field.
+///
+/// # Safety
+/// `place` must be a reduced dyad from the store and `ty` its output type.
+unsafe fn place_teardown(types: &Core, place: DyadPtr, ty: DyadPtr) -> Teardown {
+    match teardown_of_type(types, ty) {
+        Teardown::Dyad if !super::copy::is_owning_read(types, place) => Teardown::Nothing,
+        teardown => teardown,
+    }
 }
 
 /// Whether `place` is an entry of a `{ … }` value whose value has an end: the value holds it as
@@ -1177,11 +1200,12 @@ fn lower_free(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         unsafe { lower_end_held(lw, place) }?;
         return Ok(lw.const_i32(0));
     }
-    if op == core.ops.instance_free_ {
-        // SAFETY: `place` is a reduced dyad; its output type is null or a type node.
-        let ty = unsafe { super::read::output_type(core, place) };
-        // SAFETY: as above.
-        if !matches!(unsafe { teardown_of_type(core, ty) }, Teardown::Behind(_)) {
+    // SAFETY: `place` is a reduced dyad; its output type is null or a type node.
+    let ty = unsafe { super::read::output_type(core, place) };
+    // SAFETY: as above.
+    let teardown = unsafe { place_teardown(core, place, ty) };
+    if op == core.ops.instance_free_ && teardown != Teardown::Nothing {
+        if !matches!(teardown, Teardown::Behind(_)) {
             return Err(CompileError::NotLowerable(node));
         }
         let t = lw.node_addr(ty);
@@ -2126,7 +2150,7 @@ fn run_alloc(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         }
         let init = *slots.add(ALLOC_INIT);
         let carry = super::read::carry_of(rt.types(), pointee).ok_or(RunError::NotDerefable)?;
-        let width = carry.width();
+        let width = super::by_copy::place_width(rt.types(), pointee);
         let Ok(count) = usize::try_from(count as u64) else {
             return Err(RunError::OutOfMemory);
         };
@@ -2220,13 +2244,17 @@ fn run_held_free(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// A slot holding a node or a record's address is emptied before the body runs, so the free of
 /// what holds it finds nothing.
 fn run_instance_free(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
-    // SAFETY: `node` is a `[place, null, op]` node from `build_instance_free`, over a cell or an
-    // owning field's slot, whose type's teardown runs `free`.
+    // SAFETY: `node` is a `[place, null, op]` node from `build_instance_free`, over a cell or a
+    // field's slot; where the place owns nothing, the null marks the inert form.
     unsafe {
         let place = *(dyad::value(node) as *const DyadPtr).add(TEARDOWN_PLACE);
         let ty = super::read::output_type(rt.types(), place);
+        let teardown = place_teardown(rt.types(), place, ty);
+        if teardown == Teardown::Nothing {
+            return run_free(rt, node);
+        }
         let this = take_held(rt, place, ty)?;
-        end_of_type(rt, ty, this)?;
+        end_as(rt, teardown, this)?;
         Ok(0)
     }
 }

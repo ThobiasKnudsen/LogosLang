@@ -513,7 +513,7 @@ pub enum ParseError {
     OffsetByte,
     /// `offset` over a value, its byte known only when the line runs.
     OffsetByteAtRun,
-    /// A field that would end past the store's whole room, which no value outgrows.
+    /// A type whose values would end past the store's whole room, which no value outgrows.
     LayoutTooFar,
     /// `holds` after a value that is no union.
     HoldsNeedsUnion,
@@ -567,23 +567,29 @@ pub enum ParseError {
     /// with.
     TypeFieldsDiffer(Box<FieldsDiffer>),
     /// A parse writes a node into one of the fields every record starts with that is not the one
-    /// the seed keeps there; carries the field's name.
+    /// the seed takes there; carries the field's name.
     TypeFieldWritten(Box<String>),
-    /// A parse writes a number into one of the fields every record starts with that is not the
-    /// one the seed's layout of the type gives.
-    TypeFieldDiffers(Box<FieldDiffers>),
+    /// The `body`, `size_bytes` or `align_bytes` of a type read before the `parse` that makes it has
+    /// written it, or a line of its body, a slot or a value of it before that `parse` has ended.
+    TypeNotBuilt,
+    /// A parse that stamps its node with `type` over a bracket ends and has left these unwritten
+    /// since its last stamp: `body`, a field's `offset N`, `size_bytes`, `align_bytes`.
+    TypeFieldsUnwritten(Vec<String>),
+    /// A parse writes 0 into the `align_bytes` of the type it makes.
+    TypeAlignedAtZero,
+    /// A parse writes a `size_bytes` its type's fields reach past.
+    TypeTooSmall(Box<TooSmall>),
     /// A line of a block a Logos parse stamps a type over declares a slot.
     SlotInBlock(SlotKind),
     /// A Logos parse stamps a type over a `{ … }`.
     BodyInBraces,
 }
 
-/// The field a parse writes, the number it writes and the one the seed's layout gives.
+/// The `size_bytes` a parse writes, and the bytes a place of the type needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldDiffers {
-    pub name: String,
+pub struct TooSmall {
     pub written: u64,
-    pub laid: u64,
+    pub needs: u64,
 }
 
 /// A function written into `place` at `at`, spelled `function` where the write names it, and

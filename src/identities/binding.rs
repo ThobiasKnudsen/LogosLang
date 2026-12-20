@@ -609,7 +609,7 @@ unsafe fn named(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
 /// As [`through`].
 #[inline]
 pub(crate) unsafe fn denoted(types: &Core, p: DyadPtr) -> Denoted {
-    to_end(types, place(types, p))
+    to_end(types, p, place(types, p))
 }
 
 /// [`denoted`], its `node` what [`Core::through`] gives.
@@ -618,23 +618,30 @@ pub(crate) unsafe fn denoted(types: &Core, p: DyadPtr) -> Denoted {
 /// As [`through`].
 #[inline]
 pub(crate) unsafe fn denoted_unmarked(types: &Core, p: DyadPtr) -> Denoted {
+    let p = super::gate::value_under(p);
     let (node, storage) = unmarked(types, p);
-    to_end(types, (node, storage.or_else(|| storage_of(types, node))))
+    to_end(types, p, (node, storage.or_else(|| storage_of(types, node))))
 }
 
-/// The walk from its first step, `node` with its storage, to its end.
+/// The walk from its first step to its end: `asked`, the dyad that step read, and what it gave,
+/// `node` with its storage.
 ///
 /// # Safety
 /// As [`through`].
 #[inline]
-unsafe fn to_end(types: &Core, (node, mut storage): (DyadPtr, Option<Storage>)) -> Denoted {
+unsafe fn to_end(
+    types: &Core,
+    mut asked: DyadPtr,
+    (node, mut storage): (DyadPtr, Option<Storage>),
+) -> Denoted {
     let mut end = node;
     while storage.is_none() {
-        let (next, under) = place(types, super::gate::value_under(end));
-        if next == end {
+        let next = super::gate::value_under(end);
+        if next == asked {
             break;
         }
-        (end, storage) = (next, under);
+        asked = next;
+        (end, storage) = place(types, asked);
     }
     Denoted { node, end, storage }
 }
@@ -665,7 +672,7 @@ pub(crate) unsafe fn storage_of(types: &Core, p: DyadPtr) -> Option<Storage> {
         Binding::laid_out(types, p)
     } else if ty == types.field_ {
         let (record, field) = super::instance::field_parts(p);
-        let base = types.place(record)?;
+        let base = types.denoted(record).storage?;
         Some(Storage {
             frame: base.frame,
             offset: base.offset + super::instance::field_byte(field),

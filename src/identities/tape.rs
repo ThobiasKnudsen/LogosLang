@@ -869,8 +869,8 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
 
 /// The cell takes the new node `this::fresh_node` makes of the type, a value of it, so a new node
 /// of `type` is a type held as a value (›`?` is one value, the unknown; `key := T` declares
-/// without a value, and `key := T ?` is refused‹ [[R103]]). A new node of `type` over a type body
-/// is the type the seed builds of that body, beside the one the parse builds; stand-in for #602.
+/// without a value, and `key := T ?` is refused‹ [[R103]]). A new node of `type` over a bracket is
+/// a type with nothing in it, which is what the parse has written once the parse ends.
 fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a stamp node from `build_stamp`; its type operand gives a type node or
     // null.
@@ -883,7 +883,7 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let own = if of_type { rt.own_type(cell_on(rt, tape, k)) } else { std::ptr::null_mut() };
         let body = if of_type { body_right_of(rt, tape, k)? } else { None };
         let fresh = match body {
-            Some(body) => rt.body_type(body)?,
+            Some(body) => rt.empty_type(body)?,
             None => super::this::fresh_node(rt.store(), &*types, ty)
                 .ok_or(RunError::StampNotANodeType)?,
         };
@@ -899,7 +899,7 @@ fn run_stamp(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         if !(*tape).set_dyad(k, fresh, new_type) {
             return Err(RunError::OffTape);
         }
-        rt.restamp(fresh);
+        rt.restamp(fresh, body.unwrap_or(std::ptr::null_mut()));
         Ok(0)
     }
 }
