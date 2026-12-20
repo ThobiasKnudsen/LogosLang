@@ -2820,7 +2820,11 @@ impl<'a> Parser<'a> {
     /// that is `?` alone is code not written yet, and the lines after it are read as usual
     /// (›`undefined`, `?`, `@void` and `native`‹ [[R135]]). `held` marks where the cells this
     /// line holds begin among those held back.
-    fn check_line_runs(&mut self, line: &mut Cell, held: (usize, usize)) -> Result<(), ParseError> {
+    pub(super) fn check_line_runs(
+        &mut self,
+        line: &mut Cell,
+        held: (usize, usize),
+    ) -> Result<(), ParseError> {
         let open = self.cx.open.last().expect("a line is read inside an open scope");
         if !open.own_lines() {
             return Ok(());
@@ -2903,7 +2907,7 @@ impl<'a> Parser<'a> {
     /// alone: code not written yet (›`undefined`, `?`, `@void` and `native`‹ [[R135]]). What is
     /// written decides, not the value the line gives. A quote's `{…}` and a bare branch hold an
     /// expression, not lines, so a `?` there is the value.
-    fn written_alone(&self, line: &Cell) -> bool {
+    pub(super) fn written_alone(&self, line: &Cell) -> bool {
         let bytes = self.cx.source.as_bytes();
         if !self.is_bare_unknown(line) || bytes.get(line.start) != Some(&b'?') {
             return false;

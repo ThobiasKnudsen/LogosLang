@@ -1581,7 +1581,7 @@ unsafe fn shown(types: &Core, node: DyadPtr, bits: i64) -> String {
 /// `ty` must be a type node and `bits` 0 or the address of a live node.
 unsafe fn display_held(types: &Core, ty: DyadPtr, bits: i64) -> String {
     let held = bits as usize as DyadPtr;
-    if held.is_null() || held == types.unknown {
+    if held.is_null() || dyad::is_unknown(types, held) {
         return if ty == types.type_ { "type ?" } else { "dyad ?" }.to_string();
     }
     if type_identity_of(types, held).is_some() {
