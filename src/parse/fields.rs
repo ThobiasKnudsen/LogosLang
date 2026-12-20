@@ -3000,7 +3000,7 @@ impl<'a> Parser<'a> {
                 self.read_gate(binding)?;
                 self.cx.member_path = self.field_path(left, binding);
             }
-            if name == "body" && meta::built(logos) {
+            if name == "body" {
                 self.fill_body(logos)?;
             }
             return self.type_field_value(logos, holds, at);

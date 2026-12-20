@@ -4112,6 +4112,49 @@ fn a_type_its_parse_gave_up_reads_as_the_unknown_everywhere() {
     }
 }
 
+/// The seed's own walk of the mints takes a type given up as none kept, so the operator's type is
+/// made as if the place were empty.
+#[test]
+fn a_mint_kept_where_the_seed_keeps_its_own_is_passed_over_once_given_up() {
+    let place = "type_mint.step(type_mint.step(type_mint.step(0, <), i8), i8)";
+    let mk = word(
+        "mk",
+        &format!(
+            "tape[0].type = type, type_mint.keep({place}, tape[0]), tape[0].type = type, \
+             {LAY_OUT}, tape.is_constructed[0] = true, tape.remove(1)"
+        ),
+    );
+    let less = "x := i8 1, y := i8 2, print «{x < y} {y < x}»";
+    assert_runs_on_both_tiers(
+        &format!("{mk}, t := mk ( a := pub i32 )"),
+        &[(less, "true false\n")],
+    );
+}
+
+/// A second stamp takes the node the name holds as the first did, so a member that names its own
+/// type holds the type built; and the word read off a type whose parse runs is that of its `origin`,
+/// which the stamp itself gives.
+#[test]
+fn a_second_stamp_makes_the_names_own_type_and_origin_is_read_before_the_parse_ends() {
+    let mk = |first: &str| {
+        word(
+            "mk",
+            &format!(
+                "tape[0].type = type, {first}, {LAY_OUT}, tape.is_constructed[0] = true, \
+                 tape.remove(1)"
+            ),
+        )
+    };
+    assert_runs_on_both_tiers(
+        &mk("tape[0].type = type"),
+        &[("t := mk ( a := pub i32, s := static pub type t ), print «{t.s == t}»", "true\n")],
+    );
+    assert_runs_on_both_tiers(
+        &mk("q := type tape[0], o := q.origin"),
+        &[("t := mk ( a := pub i32 ), print «{t.size_bytes}»", "4\n")],
+    );
+}
+
 /// A Logos parse gives the name that holds its line a dyad of its own over the mint its contents
 /// found, `type_mint.named(found, tape[0])`, as the seed's own `type` gives it: two names of equal
 /// contents are equal but not one address, at the top and in a function on both tiers, and a value

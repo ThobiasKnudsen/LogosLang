@@ -1627,6 +1627,22 @@ fn type_logos_alone_lays_out_a_type() {
     }
 }
 
+/// A mark the `parse` that lays a type out writes on a field's line is the field's, as one written
+/// there is (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut
+/// i32`‹ [[R385]]).
+#[test]
+fn a_mark_type_logos_writes_on_a_fields_line_is_the_fields() {
+    let programs = at_top_and_on_both_tiers(
+        "t := type ( a := pub u32 ),\n",
+        "v := mut t (3),\nv.a = 5,\nu64 v.a",
+    );
+    let marked = ("rhs = offset at f.rhs", "rhs = offset at mut f.rhs");
+    assert_eq!(after_start_file(type_logos_with(&[marked]), &programs), Ok(vec![Ok(5); 3]));
+    let got = after_start_file(type_logos_with(&[]), &programs);
+    let refused = |r: &Result<i64, String>| matches!(r, Err(e) if e.contains("not `mut`"));
+    assert!(got.as_ref().is_ok_and(|got| got.iter().all(refused)), "{got:?}");
+}
+
 /// A type whose values travel as a pointer is laid beside its neighbours at the size
 /// identities/type.logos writes, and refused where the pointer does not fit in it (›`.size_bytes`
 /// is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
