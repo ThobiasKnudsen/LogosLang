@@ -19102,26 +19102,68 @@ fn try_reads_the_value_of_its_own_run() {
     }
 }
 
-/// A path read in a line parsed only when it runs reads the line's value once, and a function
-/// that holds such a line stays interpreted (›A type known only when the program runs still works;
-/// what needs it is parsed when its line runs‹ [[R377]]).
+/// A call read as a place runs its body with the address in place of the line that gives it, and
+/// that line ends what the former one made, once (›A value's teardown runs where its life ends;
+/// the ending identity reads the type's `free` slot‹ [[R57]]).
+#[test]
+fn a_call_read_as_a_place_ends_what_its_changed_line_makes_once() {
+    let defs = "bag := type ( n := pub mut u64, free := static pub fn () -> void ( print «freed {n}» ) ), \
+                p := try alloc 2 of i32 4";
+    for (g, want) in [
+        ("g := fn (q := @i32, i := u64) -> i32 ( (q + bag(i).n)@ )", "freed 1|3"),
+        (
+            "g := fn (q := @i32, i := u64) -> i32 ( print «{bag(u64 9).n}», (q + bag(i).n)@ )",
+            "9|freed 9|freed 1|3",
+        ),
+    ] {
+        let defs = format!("{defs}, {g}");
+        assert_runs_in_every_scope(&defs, &[("g(p, 1) = 3, print «{(p + 1)@}»", want)]);
+    }
+}
+
+/// A path read in a line parsed only when it runs, or through a record of a type the function
+/// declares, reads the line's value once, and the function stays interpreted (›A type known only
+/// when the program runs still works; what needs it is parsed when its line runs‹ [[R377]]).
 #[test]
 fn a_path_in_a_line_parsed_when_it_runs_is_read_once() {
     let t = "t := mut type i32";
+    let pt = "pt := type ( x := pub i32 ? )";
+    let parsed = "a line of this function is parsed only when it runs";
     let reads = [
-        format!("{t}, g := fn () -> void ( a := t 1, r := a.:start.rhs, print «{{r}}» )"),
-        format!("g := fn () -> void ( {t}, a := t 1, r := a.:start.rhs, print «{{r}}» )"),
-        format!("{t}, g := fn () -> void ( a := t 1, r := a.:start.rhs, s := r, print «{{s}}» )"),
+        (
+            format!("{t}, g := fn () -> void ( a := t 1, r := a.:start.rhs, print «{{r}}» )"),
+            "1\nok\n",
+            parsed,
+        ),
+        (
+            format!("g := fn () -> void ( {t}, a := t 1, r := a.:start.rhs, print «{{r}}» )"),
+            "1\nok\n",
+            parsed,
+        ),
+        (
+            format!(
+                "{t}, g := fn () -> void ( a := t 1, r := a.:start.rhs, s := r, print «{{s}}» )"
+            ),
+            "1\nok\n",
+            parsed,
+        ),
+        (
+            format!("{t}, g := fn () -> void ( a := t 1, r := dyad a.:start.rhs, print «{{r}}» )"),
+            "dyad\nok\n",
+            parsed,
+        ),
+        (
+            format!("g := fn () -> void ( {pt}, a := pt(1), r := a.:start.rhs, print «{{r}}» )"),
+            "dyad\nok\n",
+            "this cannot be compiled yet",
+        ),
     ];
     let cases: Vec<(String, &str)> =
-        reads.iter().map(|g| (format!("{g}, g(), print «ok»"), "1\nok\n")).collect();
+        reads.iter().map(|(g, want, _)| (format!("{g}, g(), print «ok»"), *want)).collect();
     assert_runs(&cases);
-    for g in &reads {
+    for (g, _, refused) in &reads {
         let compiled = format!("{g}, g.compile(), g()");
-        assert_refused(&[(
-            compiled.as_str(),
-            "a line of this function is parsed only when it runs",
-        )]);
+        assert_refused(&[(compiled.as_str(), refused)]);
     }
 }
 
