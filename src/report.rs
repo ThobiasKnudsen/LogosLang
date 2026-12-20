@@ -1035,22 +1035,19 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::TypeFieldWritten(name) => format!(
             "this type is refused: its parse writes into `{name}` another node than the one the \
-             seed keeps there"
+             seed takes there"
         ),
         ParseError::TypeNotBuilt => {
             "the `parse` that makes this type has not ended, so the type has no size yet: nothing \
-             reads its `size_bytes` or `align_bytes` before that `parse` writes them, and no value \
-             of it is made before it ends"
+             reads its `body`, `size_bytes` or `align_bytes` before that `parse` writes them, and \
+             no slot or line of it is read, and no value of it made, before it ends"
                 .into()
         }
-        ParseError::FieldLineChanged(name) => format!(
-            "this type is refused: the right side its parse writes into the line `{name}` after \
-             `tape[0].type = type` changes whether that line declares a field"
-        ),
         ParseError::TypeFieldsUnwritten(left) => format!(
-            "this type is refused: its parse stamps `tape[0].type = type` over a bracket and ends \
-             before it writes {}; a parse that wants the bytes `type` gives hands its bracket on \
-             instead, `tape[0] = tape[1]`, and is used as `type mk ( … )`",
+            "this type is refused: each `tape[0].type = type` makes a type with nothing in it, and \
+             after the last one its parse ends before it writes {}; a parse that wants the bytes \
+             `type` gives hands its bracket on instead, `tape[0] = tape[1]`, and is used as `type \
+             mk ( … )`",
             left.join(", ")
         ),
         ParseError::TypeAlignedAtZero => {

@@ -10,7 +10,7 @@ use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
 use crate::dyad::{Dyad, DyadPtr};
 use crate::identities::by_copy;
-use crate::identities::meta::{self, WrittenExtent};
+use crate::identities::meta::{self, WrittenFields};
 use crate::identities::numtype::NumType;
 use crate::identities::read::{denoted_kind, Dispatch, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
@@ -429,12 +429,30 @@ pub(crate) struct Fresh {
     pub node: DyadPtr,
     /// Whether `tape[0].type = T` has placed it yet.
     pub stamped: bool,
-    pub extent: WrittenExtent,
+    /// The bracket `tape[0].type = type` stood over; null where it stood over none.
+    pub over: DyadPtr,
+    pub written: WrittenFields,
 }
 
 impl Fresh {
     fn unstamped(node: DyadPtr) -> Self {
-        Fresh { node, stamped: false, extent: WrittenExtent::default() }
+        Fresh {
+            node,
+            stamped: false,
+            over: std::ptr::null_mut(),
+            written: WrittenFields::default(),
+        }
+    }
+
+    /// Nothing builds the node any more: a type stamped and not built is `?`, under every node over
+    /// its record, the one `type_mint.named` gives included.
+    ///
+    /// # Safety
+    /// The node must be a dyad from the store.
+    pub(crate) unsafe fn give_up(&self, types: &crate::Core) {
+        if self.stamped && dyad::ty(self.node) == types.type_ && !meta::built(self.node) {
+            meta::keep_extent(self.node, meta::GIVEN_UP);
+        }
     }
 }
 
@@ -564,9 +582,9 @@ pub(crate) struct Host {
     /// stand-in for #668.
     pub(crate) contents_key:
         unsafe fn(*mut (), u64, DyadPtr, Option<crate::parse::Cell>) -> Result<u64, RunError>,
-    /// The new type a Logos parse's stamp `tape[0].type = type` makes over the type body it is
-    /// handed, as the seed builds that body; stand-in for #602.
-    pub(crate) body_type: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
+    /// The new type, with nothing in it, a Logos parse's stamp `tape[0].type = type` makes over the
+    /// bracket it is handed.
+    pub(crate) empty_type: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
     /// The node a Logos parse's stamp `tape[k].type = type` makes for the line in a tape's cell
     /// before the body right of it is read, where a name holds that line; null where none does.
     pub(crate) own_type: unsafe fn(*mut (), crate::parse::Cell) -> DyadPtr,
@@ -927,17 +945,17 @@ impl<'a> Runtime<'a> {
         (host.contents_key)(host.parser, at, body, cell)
     }
 
-    /// The new type the stamp `tape[0].type = type` makes over the type body `body`, built by the
-    /// parser running the pass.
+    /// The new type the stamp `tape[0].type = type` makes over the bracket `body`, with nothing in
+    /// it, made by the parser running the pass.
     ///
     /// # Safety
-    /// `body` must be a dyad from the store.
-    pub(crate) unsafe fn body_type(&mut self, body: DyadPtr) -> Result<DyadPtr, RunError> {
+    /// `body` must be a scope from the store.
+    pub(crate) unsafe fn empty_type(&mut self, body: DyadPtr) -> Result<DyadPtr, RunError> {
         let Some(host) = self.lexer.and_then(|l| l.host) else {
             return Err(RunError::NoParser);
         };
         // SAFETY: as `mint_held`.
-        (host.body_type)(host.parser, body)
+        (host.empty_type)(host.parser, body)
     }
 
     /// The node the stamp `tape[k].type = type` makes for the line in the tape's cell `cell`
@@ -1007,22 +1025,40 @@ impl<'a> Runtime<'a> {
         self.fresh_this.map(|fresh| fresh.node)
     }
 
-    /// The extent the running parse has written into the type it builds.
-    pub(crate) fn written_extent(&mut self) -> Option<&mut WrittenExtent> {
-        self.fresh_this.as_mut().map(|fresh| &mut fresh.extent)
+    /// What the running parse has written into the type it builds.
+    pub(crate) fn written_fields(&mut self) -> Option<&mut WrittenFields> {
+        self.fresh_this.as_mut().map(|fresh| &mut fresh.written)
     }
 
-    /// The number the type `t` holds in its field at `at`: where the running parse builds `t`,
+    /// Writes `node` into the field at `at` of `t`, the type the running parse builds, and gives
+    /// whether the field takes it: `body` takes the bracket the parse stamped `t` over, and a
+    /// field takes the node it holds already.
+    ///
+    /// # Safety
+    /// As [`Self::type_word`], `t` the running parse's node.
+    pub(crate) unsafe fn write_type_node(&mut self, t: DyadPtr, at: usize, node: DyadPtr) -> bool {
+        if node.is_null() {
+            return false;
+        }
+        if let Some(fresh) = self.fresh_this.as_mut().filter(|fresh| fresh.over == node) {
+            if let Some(word) = fresh.written.word(at) {
+                *word = Some(node as u64);
+                return true;
+            }
+        }
+        self.type_word(t, at) == Some(node as u64)
+    }
+
+    /// The word the type `t` holds in its field at `at`: where the running parse builds `t`,
     /// what that parse has written there, and the record's once `t` is built. `None` while
     /// nothing has written it.
     ///
     /// # Safety
-    /// `t` must carry a record; `at` must be the offset of a `u64` field
-    /// `identities::meta::type_field` gave.
-    pub(crate) unsafe fn type_number(&mut self, t: DyadPtr, at: usize) -> Option<u64> {
+    /// `t` must carry a record; `at` must be an offset `identities::meta::type_field` gave.
+    pub(crate) unsafe fn type_word(&mut self, t: DyadPtr, at: usize) -> Option<u64> {
         let building = self.fresh_this.as_mut().filter(|fresh| dyad::shares_record(fresh.node, t));
-        let written = building.and_then(|fresh| *fresh.extent.word(at));
-        written.or_else(|| meta::built(t).then(|| meta::type_field_word(t, at)))
+        let written = building.and_then(|fresh| *fresh.written.word(at)?);
+        written.or_else(|| meta::settled(t, at).then(|| meta::type_field_word(t, at)))
     }
 
     /// The fresh node placed on the tape: from here its fields are the node's.
@@ -1038,10 +1074,17 @@ impl<'a> Runtime<'a> {
     }
 
     /// The parse placed `node`, a new node of a type it chose as it ran, in place of its fresh
-    /// node: from here its fields are this node's.
-    pub(crate) fn restamp(&mut self, node: DyadPtr) {
-        if let Some(fresh) = &mut self.fresh_this {
-            *fresh = Fresh { stamped: true, ..Fresh::unstamped(node) };
+    /// node: from here its fields are this node's, and a type an earlier stamp made is given up.
+    /// `over` is the bracket a new type was stamped over, null for none.
+    ///
+    /// # Safety
+    /// `node` must be a dyad from the store.
+    pub(crate) unsafe fn restamp(&mut self, node: DyadPtr, over: DyadPtr) {
+        let Some(fresh) = &mut self.fresh_this else { return };
+        let left =
+            std::mem::replace(fresh, Fresh { stamped: true, over, ..Fresh::unstamped(node) });
+        if left.node != node {
+            left.give_up(self.types);
         }
     }
 
