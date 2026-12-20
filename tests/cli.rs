@@ -18267,6 +18267,15 @@ fn a_line_that_is_a_path_is_ended_once_by_the_placed_call_that_takes_it() {
     let s = placer(&format!("tape[0] = kb({line})"));
     let named = format!("a := mk(), y := {path}, print «{{s ( y )}}», print «end»");
     let mut cases = vec![(format!("{defs}, {s}, {named}"), once)];
+    // A node that keeps the bracket runs its lines where the node runs.
+    let kept = "pk := type ( written := scope, output_type := type, \
+                run := static pub fn () -> output_type ( print «in», 6 ), \
+                associativity := static pub left, \
+                parse := static pub fn (tape := parsing_tape) -> void! ( \
+                tape[0].type = pk, tape[0].written = tape[1], tape[0].output_type = i32, \
+                tape.remove(1), tape.is_constructed[0] = true ) )";
+    let in_kept = "made 1\nmade 2\nin\n6\nfreed 2\nend\nfreed 1\n";
+    let mut made = vec![(kept.to_string(), format!("print «{{pk ( {path} )}}»"), in_kept)];
     for (taken, lines, want) in [
         (format!("kb({line})"), format!("print «{{s ( {path} )}}»"), once),
         (format!("kb({line})"), format!("for i in 0..3 ( print «{{s ( {path} )}}» )"), thrice),
@@ -18284,7 +18293,10 @@ fn a_line_that_is_a_path_is_ended_once_by_the_placed_call_that_takes_it() {
         (line.into(), format!("print «{{kb(s ( {path} ))}}»"), before),
         ("kp(tape[1])".into(), format!("print «{{s ( {path} )}}»"), handed),
     ] {
-        let defs = format!("{defs}, {}", placer(&format!("tape[0] = {taken}")));
+        made.push((placer(&format!("tape[0] = {taken}")), lines, want));
+    }
+    for (s, lines, want) in made {
+        let defs = format!("{defs}, {s}");
         let lines = format!("a := mk(), {lines}, print «end»");
         cases.push((format!("{defs}, {lines}"), want));
         for compiled in ["", "f.compile(), "] {
