@@ -18248,6 +18248,39 @@ fn an_operand_that_ran_as_it_was_placed_runs_once() {
     assert_runs(&cases);
 }
 
+/// A `try` in a parse runs as it is placed and reads the value its own line kept, over the parse's
+/// own local or a constant line; over a line that makes its value, the line is never run while the
+/// parse runs, and the narrowed read is the checked error (›A tape read checked against a number
+/// type reads as that number‹ [[R229]]).
+#[test]
+fn a_try_placed_in_a_parse_reads_what_its_line_kept() {
+    let defs = "kf := fn (x := i32) -> i32! ( print «kf {x}», x + 1 ), \
+                mk := fn () -> i32 ( print «mk», 5 ), ";
+    let mut cases = Vec::new();
+    for (body, read, want) in [
+        ("n := i32 3, tape[0] = try kf(n)", "s ( a := i32 1 )", "kf 3\nend\n4\n4\n"),
+        (
+            "n := i32 3, tape[0] = try kf(n) + try kf(n)",
+            "s ( a := i32 1 )",
+            "kf 3\nkf 3\nend\n8\n8\n",
+        ),
+        ("tape[0] = try kf(tape[1].dyads[0])", "s ( 5 )", "kf 5\nend\n6\n6\n"),
+    ] {
+        for src in placed_in_a_function(defs, body, read) {
+            cases.push((src, want));
+        }
+    }
+    assert_runs(&cases);
+    for src in placed_in_a_function(defs, "tape[0] = try kf(tape[1].dyads[0])", "s ( mk() )") {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(
+            stderr.contains("this is read as `i32`, but it holds no literal or constant of it"),
+            "{src}: stderr: {stderr}"
+        );
+    }
+}
+
 /// A value the parse's own name owns ends with the parse, so a cell refuses it, named or moved,
 /// and takes the line that makes it, which makes one value on each run (›A filled `free` is the
 /// value's teardown; one name owns each value‹ [[R65]]).

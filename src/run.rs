@@ -520,6 +520,10 @@ pub struct Runtime<'a> {
     /// The values with an end of their own the pass ran early that nothing has taken yet, each
     /// as the node standing in its place (`identities::ran`).
     stood: Vec<DyadPtr>,
+    /// The nodes that ran as the right sides being placed were walked, each with the depth of the
+    /// call it ran in and the value it gave, innermost placing's last: a node over one of them
+    /// that runs as that side is placed reads that value, and never runs it twice.
+    placed: Vec<(DyadPtr, usize, i64)>,
     /// The brackets whose lines a refusal waits on, until a reader takes them as data.
     unread_lines: Vec<DyadPtr>,
     /// The lines that are `?` alone of brackets a reader may yet take as data, each the bracket's
@@ -628,6 +632,7 @@ impl<'a> Runtime<'a> {
             plans: Vec::new(),
             line_values: Vec::new(),
             stood: Vec::new(),
+            placed: Vec::new(),
             unread_lines: Vec::new(),
             unwritten_lines: Vec::new(),
             written_lines: Vec::new(),
@@ -1493,6 +1498,9 @@ impl<'a> Runtime<'a> {
         if crate::stack::exhausted(self.ctx.stack_limit) {
             return Err(RunError::TooDeep);
         }
+        if let Some(value) = self.placed_value(node) {
+            return Ok(value);
+        }
         let at = self.types.denoted(node);
         let held = self.held_as(node);
         let value = self.dispatch(at)?;
@@ -1502,26 +1510,25 @@ impl<'a> Runtime<'a> {
         Ok(value)
     }
 
-    /// [`Runtime::run`], the line being run holding the values the nodes `also` give to its end
-    /// too.
-    ///
-    /// # Safety
-    /// As [`Runtime::run`]; each of `also` must be a dyad from the store.
-    pub(crate) unsafe fn run_holding(
-        &mut self,
-        node: DyadPtr,
-        also: &[DyadPtr],
-    ) -> Result<i64, RunError> {
-        if also.is_empty() {
-            return self.run(node);
-        }
-        // SAFETY: as [`Runtime::held_as`].
-        let mut plan = self.plans.last().map_or_else(Vec::new, |&plan| (*plan).to_vec());
-        plan.extend_from_slice(also);
-        self.push_plan(&plan);
-        let given = self.run(node);
-        self.pop_plan();
-        given
+    /// Where the nodes the placing about to start runs begin.
+    pub(crate) fn placed_mark(&self) -> usize {
+        self.placed.len()
+    }
+
+    /// `node` ran in the running call as the right side holding it was placed, and gave `value`.
+    pub(crate) fn note_placed(&mut self, node: DyadPtr, value: i64) {
+        self.placed.push((node, self.activations.len(), value));
+    }
+
+    /// The placing that began at `mark` is done: what its nodes gave is no longer theirs.
+    pub(crate) fn end_placing(&mut self, mark: usize) {
+        self.placed.truncate(mark);
+    }
+
+    /// The value `node` gave as the placing being run ran it, in the call it ran in.
+    fn placed_value(&self, node: DyadPtr) -> Option<i64> {
+        let depth = self.activations.len();
+        self.placed.iter().rev().find(|&&(n, d, _)| n == node && d == depth).map(|&(_, _, v)| v)
     }
 
     /// Run `node` as a line of a scope: the value it gives the scope, `None` where it goes on

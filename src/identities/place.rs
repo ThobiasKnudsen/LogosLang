@@ -127,17 +127,7 @@ pub(crate) enum Placed {
     Kept,
     New(DyadPtr),
     /// It needs the running call and gives nothing a node can hold: the node over it runs.
-    Frame(Due),
-}
-
-/// A node still to run in the running call.
-pub(crate) struct Due {
-    /// The node, or where a word of it ran as it was placed, a copy of it over what stands for
-    /// each word, so that none runs twice.
-    node: DyadPtr,
-    /// The copies among it that stand for nodes whose values the line holds to its end, as it then
-    /// holds theirs.
-    held: Vec<DyadPtr>,
+    Frame,
 }
 
 fn run_cell(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
@@ -153,13 +143,16 @@ fn run_place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<i64, RunError> {
     // SAFETY: `node` is a place node from `build`, whose value is a reduced dyad.
     unsafe {
         let value = *(dyad::value(node) as *const DyadPtr);
-        match place(rt, value, at)? {
+        let mark = rt.placed_mark();
+        let placed = place(rt, value, at);
+        rt.end_placing(mark);
+        match placed? {
             Placed::Kept => Ok(value as i64),
             Placed::New(placed) => Ok(placed as i64),
-            Placed::Frame(_) if at == At::Cell && owns(rt.types(), value) => {
+            Placed::Frame if at == At::Cell && owns(rt.types(), value) => {
                 Err(RunError::EndsWithParse(owner_in(rt, value).map(Box::new)))
             }
-            Placed::Frame(_) => Err(RunError::NoWholeRead),
+            Placed::Frame => Err(RunError::NoWholeRead),
         }
     }
 }
@@ -251,10 +244,7 @@ pub(crate) unsafe fn operands(
         };
         let new = match (place(rt, word, stands)?, callee) {
             (Placed::Kept, _) => continue,
-            (Placed::Frame(due), _) => {
-                let due = over(rt, node, layout, placed.unwrap_or(words), i, due)?;
-                return Ok(Operands::Ran(run_due(rt, due, at)?));
-            }
+            (Placed::Frame, _) => return Ok(Operands::Ran(run_now(rt, node, at)?)),
             // A bracket handed to a call has its lines run where the call runs.
             (Placed::New(new), Some(_)) if super::tape::bracket_kind(types, new).is_some() => {
                 super::tape::build_bracket_arg(rt.store(), types, new)?
@@ -267,32 +257,6 @@ pub(crate) unsafe fn operands(
         Some(words) => Operands::New(Words { layout, words }),
         None => Operands::Same,
     })
-}
-
-/// `node` over `words`, the placed ones among them, the word `at` standing as `due`: `node` itself
-/// where that changes none of them.
-///
-/// # Safety
-/// As [`place`]; `layout` how `node` keeps its words.
-unsafe fn over(
-    rt: &mut Runtime,
-    node: DyadPtr,
-    layout: Layout,
-    mut words: Vec<DyadPtr>,
-    at: usize,
-    due: Due,
-) -> Result<Due, RunError> {
-    words[at] = due.node;
-    let types: *const Core = rt.types();
-    if words_of(&*types, node).is_some_and(|(_, own)| own == words) {
-        return Ok(Due { node, held: due.held });
-    }
-    let copy = rebuild(rt.store(), &*types, node, layout, &words)?;
-    let mut held = due.held;
-    if rt.planned(node) {
-        held.push(copy);
-    }
-    Ok(Due { node: copy, held })
 }
 
 /// Whether running `node` reads a place of the running call, which is gone when a placed node
@@ -419,29 +383,23 @@ pub(crate) unsafe fn land(
 /// stands in: a number or rational as a constant, a type as itself, and a node as itself, or
 /// inside the right side as [`super::tape::node_operand`] hands it on. A value of any other type,
 /// one that ends before the placed node runs, and a node that gives none, is [`Placed::Frame`],
-/// and never runs here.
+/// and never runs here. A node over it that runs as this right side is placed reads the value it
+/// gave there, and does not run it twice.
 ///
 /// # Safety
 /// As [`place`].
 pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
-    run_due(rt, Due { node, held: Vec::new() }, at)
-}
-
-/// [`run_now`] of a node whose words may stand as they were placed.
-///
-/// # Safety
-/// As [`place`]; `due` what [`over`] gave, or a node of its own.
-unsafe fn run_due(rt: &mut Runtime, due: Due, at: At) -> Result<Placed, RunError> {
     let types: *const Core = rt.types();
     let types = &*types;
-    let ty = output_type(types, due.node);
+    let ty = output_type(types, node);
     let (read, width) = match place_layout(types, ty) {
         Some((Read::Pointer(p), width)) if p == types.dyad_ => (Read::Container(p), width),
         Some(layout @ (Read::Scalar(_) | Read::Rational, _)) => layout,
-        Some(layout @ (Read::Container(_), _)) if outlives(types, due.node, at) => layout,
-        _ => return Ok(Placed::Frame(due)),
+        Some(layout @ (Read::Container(_), _)) if outlives(types, node, at) => layout,
+        _ => return Ok(Placed::Frame),
     };
-    let bits = rt.run_holding(due.node, &due.held)?;
+    let bits = rt.run(node)?;
+    rt.note_placed(node, bits);
     let store = rt.store();
     Ok(Placed::New(match read {
         Read::Scalar(_) => store.alloc_blob(ty, &bits.to_ne_bytes()[..width]),
