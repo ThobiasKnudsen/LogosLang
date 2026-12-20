@@ -561,11 +561,15 @@ pub enum ParseError {
     /// `move` or `free` of a name the run starts with (`i32`), which every section reads;
     /// carries the name.
     EndsPrimordialName(Box<String>),
-    /// A file the start reads writes a name Rust made other than `type` with `=`; carries the
+    /// A file the start reads writes with `=` a name that holds no type Rust laid out; carries the
     /// name.
-    WrittenInPlaceOnlyType(Box<String>),
-    /// `type = …` in a file the start reads with a right side that is no type body.
-    TypeWrittenByBody,
+    WrittenInPlaceNoNative(Box<String>),
+    /// `x = …` in a file the start reads, for a type Rust laid out, with a right side that is no
+    /// type body; carries the name.
+    NativeWrittenByBody(Box<String>),
+    /// The body written for a type Rust laid out declares a field or a `run` of its own; carries
+    /// the line's name.
+    NativeLaidOut(Box<String>),
     /// The fields `type = type ( … )` declares first differ from those every record starts
     /// with.
     TypeFieldsDiffer(Box<FieldsDiffer>),

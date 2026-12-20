@@ -218,11 +218,14 @@ pub(crate) unsafe fn build_copy(store: &mut Store, types: &Core, template: DyadP
 }
 
 /// A node of `ty` with each field at its default or null, then the words `run_body::TAIL_LEN`
-/// counts.
+/// counts; every word null for a type that Rust laid out.
 ///
 /// # Safety
-/// `ty` must be a record type from the store.
+/// `ty` must be a type node from the store whose values are nodes.
 pub(crate) unsafe fn empty_node(store: &mut Store, ty: DyadPtr) -> DyadPtr {
+    if !meta::is_record_type(ty) {
+        return store.alloc_words(ty, &vec![std::ptr::null_mut(); meta::node_words_of(ty)]);
+    }
     let mut slots: Vec<DyadPtr> = super::array::items(meta::record_fields_of(ty))
         .iter()
         .map(|&field| super::hole::default_in(field))
