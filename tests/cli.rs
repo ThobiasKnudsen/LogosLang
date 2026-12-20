@@ -3506,9 +3506,10 @@ fn a_bracket_handed_to_type_declares_the_fields_its_lines_hold() {
     }
 }
 
-/// A type has no size until the parse that makes it has written one, so nothing lays a value of it
-/// out before; a pointer to it and the lines of its body need none (›Every name of a scope is seen
-/// from anywhere in it; written order counts in four cases only‹ [[R372]]).
+/// A type has nothing in it until the parse that makes it has written it, so nothing lays a value
+/// of it out before, and no field or slot of it is read; a pointer to it needs none, and what the
+/// parse has written is read at once (›Every name of a scope is seen from anywhere in it; written
+/// order counts in four cases only‹ [[R372]]).
 #[test]
 fn a_type_has_no_size_before_its_parse_writes_it() {
     let program = |used: &str| {
@@ -3518,11 +3519,15 @@ fn a_type_has_no_size_before_its_parse_writes_it() {
         );
         format!("{}, t := mk ( a := pub i32 ), print «{{t.size_bytes}}»", word("mk", &parse))
     };
-    for used in ["p := @t ?", "a := type ( a := pub @t )", "n := t.body.dyads.size"] {
+    for used in
+        ["p := @t ?", "a := type ( a := pub @t )", "tape[0].body = tape[1], n := t.body.dyads.size"]
+    {
         let src = program(used);
         assert_eq!(line(&src), "4", "{src}");
     }
     for used in [
+        "n := t.body.dyads.size",
+        "n := t.parse_rank",
         "n := tape[0].size_bytes",
         "n := t.size_bytes",
         "n := t.align_bytes",
@@ -3580,31 +3585,29 @@ fn a_type_whose_values_travel_as_a_pointer_has_a_field_of_itself() {
     }
 }
 
-/// What a parse writes into a field's line after it has stamped its node is what the field is, and
-/// a line that declared a field then declares it still (›A type keeps its fields in its `body`,
-/// the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
+/// What a parse writes into a line after it has stamped its node is what the line is when the parse
+/// ends, whether it declares a field then among it (›A type keeps its fields in its `body`, the
+/// scope it was written with, in written order, and no list beside it …‹ [[R392]]).
 #[test]
 fn a_line_written_after_the_stamp_is_the_field_the_type_holds() {
-    let program = |written: &str| {
+    let program = |written: &str, read: &str| {
         let parse = format!(
             "tape[0].type = type, tape[1].dyads[0].rhs = {written}, {LAY_OUT}, \
              tape.is_constructed[0] = true, tape.remove(1)"
         );
-        format!(
-            "{}, t := mk ( a := pub f64, b := pub u8 ), v := t (2.5, 4), \
-             print «{{t.size_bytes}} {{v.a}} {{v.b}}»",
-            word("mk", &parse)
-        )
+        format!("{}, t := mk ( a := pub f64, b := pub u8 ), {read}", word("mk", &parse))
     };
-    for (written, want) in [("pub f32 1.5", "8 2.5 4"), ("pub f64 1.5", "16 2.5 4")] {
-        let src = program(written);
+    let both = "v := t (2.5, 4), print «{t.size_bytes} {v.a} {v.b}»";
+    let one = "v := t (4), print «{t.size_bytes} {v.b} {t.body.dyads.size}»";
+    for (written, read, want) in [
+        ("pub f32 1.5", both, "8 2.5 4"),
+        ("pub f64 1.5", both, "16 2.5 4"),
+        // The parse's own loop counts the 16 bytes of `5.0`, and the size it writes is kept.
+        ("5.0", one, "24 4 2"),
+    ] {
+        let src = program(written, read);
         assert_eq!(line(&src), want, "{src}");
     }
-    let src = program("5.0");
-    let (code, _, stderr) = run_line(&src);
-    let want = "writes into the line `a` after `tape[0].type = type` changes whether that line \
-                declares a field";
-    assert!(code != Some(0) && stderr.contains(want), "{src}: stderr: {stderr}");
 }
 
 /// `t`, the type a parse stamps over `( a := was )` and lays out once it has written `now` into
@@ -3941,10 +3944,10 @@ fn a_type_the_seed_built_is_not_found_by_the_type_the_start_reads() {
 }
 
 /// A parse that stamps `tape[0].type = type` over a bracket lays the type out itself: what it leaves
-/// unwritten of a field's `offset N`, `size_bytes` and `align_bytes` is refused by name when it
-/// ends. Over no bracket there is nothing to lay out, and a parse that wants the bytes `type` gives
-/// hands its bracket on (›A dependency cycle among core identities is broken with native versions
-/// first‹ [[R16]]).
+/// unwritten of `body`, a field's `offset N`, `size_bytes` and `align_bytes` is refused by name when
+/// it ends. Over no bracket there is nothing to lay out, and a parse that wants the bytes `type`
+/// gives hands its bracket on (›A dependency cycle among core identities is broken with native
+/// versions first‹ [[R16]]).
 #[test]
 fn a_parse_that_stamps_type_over_a_bracket_writes_its_bytes() {
     let mk = |lines: &[&str]| {
@@ -3954,13 +3957,20 @@ fn a_parse_that_stamps_type_over_a_bracket_writes_its_bytes() {
     let stamp = "tape[0].type = type";
     let a = "tape[1].dyads[0].rhs = offset 0 tape[1].dyads[0].rhs";
     let b = "tape[1].dyads[1].rhs = offset 4 tape[1].dyads[1].rhs";
+    let body = "tape[0].body = tape[1]";
     let (size, align) = ("tape[0].size_bytes = 8", "tape[0].align_bytes = 4");
     let left = "ends before it writes ";
     for (lines, unwritten) in [
-        (vec![stamp], "the `offset N` of `a`, the `offset N` of `b`, `size_bytes`, `align_bytes`;"),
-        (vec![stamp, a, size, align], "the `offset N` of `b`;"),
-        (vec![stamp, a, b, align], "`size_bytes`;"),
-        (vec![stamp, a, b, size], "`align_bytes`;"),
+        (
+            vec![stamp],
+            "`body`, the `offset N` of `a`, the `offset N` of `b`, `size_bytes`, `align_bytes`;",
+        ),
+        (vec![stamp, a, b, size, align], "`body`;"),
+        (vec![stamp, a, body, size, align], "the `offset N` of `b`;"),
+        (vec![stamp, a, b, body, align], "`size_bytes`;"),
+        (vec![stamp, a, b, body, size], "`align_bytes`;"),
+        // A second stamp makes another type, and what was written before it was the first one's.
+        (vec![stamp, a, b, body, size, align, stamp], "`body`, `size_bytes`, `align_bytes`;"),
     ] {
         for made in ["mk", "type mk"] {
             let t = format!("t := {made} ( a := pub i32, b := pub i32 )");
@@ -3978,8 +3988,18 @@ fn a_parse_that_stamps_type_over_a_bracket_writes_its_bytes() {
     for body in ["( )", "( 1 )", "( k := static pub i32 5 )"] {
         let src = format!("{stamps}, t := mk {body}, 0");
         let (code, _, stderr) = run_line(&src);
-        let want = format!("{left}`size_bytes`, `align_bytes`;");
+        let want = format!("{left}`body`, `size_bytes`, `align_bytes`;");
         assert!(code != Some(0) && stderr.contains(&want), "{src}: stderr: {stderr}");
+    }
+    let twice = mk(&[stamp, a, b, body, size, align, stamp, body, size, align]);
+    // A parse writes on after it has said that its node is built.
+    let said_first = mk(&[stamp, "tape.is_constructed[0] = true", a, b, body, size, align]);
+    for made in [twice, said_first] {
+        let src = format!(
+            "{made}, t := mk ( a := pub i32, b := pub i32 ), v := t (4, 7), \
+             print «{{t.size_bytes}} {{v.a}} {{v.b}} {{t.body.dyads.size}}»"
+        );
+        assert_eq!(line(&src), "8 4 7 2", "{src}");
     }
     let hands_on = mk(&["tape[0] = tape[1]"]);
     let pair = "a := pub i32, b := pub u8, k := static pub i32 5";
@@ -4000,6 +4020,47 @@ fn a_parse_that_stamps_type_over_a_bracket_writes_its_bytes() {
     ] {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A type kept by a parse that does not build it, refused when it ends or left with an error, is
+/// `?` from then on, whichever of its nodes was kept, so the same line typed again makes the type
+/// (›Every type is minted by its contents through `type_mints`; the place a `type ( … )` is written
+/// gives it its identity‹ [[R383]]).
+#[test]
+fn a_kept_type_whose_parse_never_built_it_is_made_anew() {
+    let mk = |body: &str, node: &str, kept: &str| {
+        word(
+            "mk",
+            &format!(
+                "tape[0].type = type, tape[1].dyads[0].rhs = offset 0 tape[1].dyads[0].rhs, \
+                 n = n + 1, {body}, tape[0].size_bytes = 4, tape[0].align_bytes = 4, \
+                 m := type tape[0], \
+                 k := type_mint.contents_key(type_mint.step(0, mk), tape[1]), \
+                 found := type type_mint.kept(k), if found == ? ( type_mint.keep(k, {node}) ), \
+                 {kept}tape[0] = type_mint.named(type_mint.kept(k), tape[0]), \
+                 tape.is_constructed[0] = true, tape.remove(1)"
+            ),
+        )
+    };
+    let (stamped, named) = ("tape[0]", "type_mint.named(m, tape[0])");
+    let body = "tape[0].body = tape[1]";
+    let late = format!("if n > 1 ( {body} )");
+    let raise = "if n == 1 error.no «no», ";
+    for (made, refused) in [
+        (mk(&late, stamped, ""), "ends before it writes `body`;"),
+        (mk(&late, named, ""), "ends before it writes `body`;"),
+        (mk(body, stamped, raise), "no"),
+        (mk(body, named, raise), "no"),
+    ] {
+        let lines = format!(
+            "error.no := «no»\nn := mut i32 0\n{made}\nt := mk ( a := pub u32 )\n\
+             t := mk ( a := pub u32 )\nv := t (3)\nt.size_bytes * 10 + u64 v.a\n"
+        );
+        let (echoes, stderr) = repl(&lines);
+        assert_eq!(echoes.last().map(String::as_str), Some("43"), "{lines}: stderr: {stderr}");
+        assert!(stderr.contains(refused), "{lines}: stderr: {stderr}");
+        assert_eq!(stderr.matches("error: ").count(), 1, "{lines}: stderr: {stderr}");
     }
 }
 
@@ -20798,6 +20859,72 @@ fn a_record_that_starts_with_its_defaults_is_freed_once() {
         "`v.next` is read before it is written",
         &["v := mut l, print «{v.next.n}»"],
     );
+}
+
+/// ›A type whose fields carry teardowns must write its own destructor‹ [[R59]]: `free` of a field
+/// runs that field's teardown, the one of the type being written as any other type's, outside in
+/// and once each.
+#[test]
+fn a_types_own_free_frees_a_field_of_the_type_itself() {
+    let chain = "v := mut l, v.next.n = 3, v.next.next.n = 4, print «{v.next.next.n}»";
+    for (free, ended) in [
+        ("print «free {n}», next.free()", "free 7\nfree 3\nfree 4\n"),
+        ("next.free(), print «free {n}»", "free 4\nfree 3\nfree 7\n"),
+        ("defer next.free(), print «free {n}»", "free 7\nfree 3\nfree 4\n"),
+        ("print «free {n}», next.free(), next.free()", "free 7\nfree 3\nfree 4\n"),
+        ("print «free {n}», if n == 7 ( next.free() )", "free 7\nfree 3\n"),
+        // A field that owns nothing has nothing to end.
+        ("n.free(), print «free {n}», next.free()", "free 7\nfree 3\nfree 4\n"),
+    ] {
+        for next in ["l", "l ?"] {
+            assert_runs_on_both_tiers(
+                &format!(
+                    "l := type ( n := pub mut i32 7, next := pub mut {next}, \
+                     free := static pub fn () -> void ( {free} ) )"
+                ),
+                &[
+                    (chain, &format!("4\n{ended}")),
+                    ("v := mut l, print «{v.n}»", "7\nfree 7\n"),
+                    (
+                        "v := mut l, v.n = 7, v.next.n = 3, v.free(), print «end»",
+                        &format!("{}end\n", ended.replace("free 4\n", "")),
+                    ),
+                ],
+            );
+        }
+    }
+    // The `free` itself compiled: `s` gets one digit per value freed.
+    for (line, ended) in [("next.free()", "734"), ("if n == 7 ( next.free() )", "73")] {
+        for compiled in ["", "l.free.compile(), "] {
+            assert_runs_on_both_tiers(
+                &format!(
+                    "s := mut i32 0, l := type ( n := pub mut i32 7, next := pub mut l, \
+                     free := static pub fn () -> void ( s = s * 10 + n, {line} ) ), {compiled}\
+                     g := fn () -> i32 ( v := mut l, v.next.n = 3, v.next.next.n = 4, v.n )"
+                ),
+                &[("print «{g()} {s}»", &format!("7 {ended}\n"))],
+            );
+        }
+    }
+    // A type that fills `parse` too, its values nodes: a field nothing wrote ends nothing. No
+    // function that holds such a value compiles in the seed.
+    let parse =
+        "parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )";
+    let free = "free := static pub fn () -> void ( print «free {n}», next.free() )";
+    let end = "free := static pub fn () -> void ( print «free m {n}» )";
+    let defs = format!(
+        "m := type ( n := pub mut i32 7, {parse}, {end} ), \
+         l := type ( n := pub mut i32 7, next := pub mut l, {parse}, {free} ), \
+         o := type ( n := pub mut i32 7, next := pub mut m, {parse}, {free} )"
+    );
+    let own = "v := mut l, v.n = 1, print «{v.n}»";
+    let other = "v := mut o, v.n = 1, w := mut m, w.n = 2, v.next = move w, print «{v.next.n}»";
+    assert_runs(&[
+        (format!("{defs}, {own}"), "1\nfree 1\n"),
+        (format!("{defs}, f := fn () -> void ( {own} ), f()"), "1\nfree 1\n"),
+        (format!("{defs}, {other}"), "2\nfree 1\nfree m 2\n"),
+        (format!("{defs}, f := fn () -> void ( {other} ), f()"), "2\nfree 1\nfree m 2\n"),
+    ]);
 }
 
 /// ›A value of several fields is filled one field at a time‹ [[R105]]: a default is a write, so the

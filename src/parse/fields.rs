@@ -3000,7 +3000,7 @@ impl<'a> Parser<'a> {
                 self.read_gate(binding)?;
                 self.cx.member_path = self.field_path(left, binding);
             }
-            if name == "body" {
+            if name == "body" && meta::built(logos) {
                 self.fill_body(logos)?;
             }
             return self.type_field_value(logos, holds, at);
@@ -3053,14 +3053,11 @@ impl<'a> Parser<'a> {
         holds: crate::identities::meta::TypeField,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::meta::{self, TypeField};
+        use crate::identities::meta::TypeField;
         use crate::identities::numtype::NumType;
-        let word = meta::type_field_word(logos, at);
+        let word = self.rt.type_word(logos, at).ok_or(ParseError::TypeNotBuilt)?;
         match holds {
-            TypeField::U64 => {
-                let number = self.rt.type_number(logos, at).ok_or(ParseError::TypeNotBuilt)?;
-                Ok(self.scalar_value(NumType::U64, number as i64))
-            }
+            TypeField::U64 => Ok(self.scalar_value(NumType::U64, word as i64)),
             TypeField::Node if word == 0 => Ok(self.types.unknown),
             TypeField::Node => Ok(self.path_operand(word as usize as DyadPtr)),
         }
@@ -3141,7 +3138,10 @@ impl<'a> Parser<'a> {
         logos: DyadPtr,
         name: &str,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::mint;
+        use crate::identities::{meta, mint};
+        if meta::kind_of(logos).is_some() && !meta::built(logos) {
+            return Err(ParseError::TypeNotBuilt);
+        }
         // A built-in operation's mint, a stand-in for [[R301]], keeps its one member in its record,
         // with no scope to resolve it in.
         if name == mint::STATIC_FIELD {

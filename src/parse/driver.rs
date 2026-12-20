@@ -1680,17 +1680,23 @@ impl<'a> Parser<'a> {
             Err(crate::run::RunError::Parse(e)) => Err(*e),
             Err(e) => Err(ParseError::ConstructorFailed(Box::new(crate::report::run_message(&e)))),
         };
-        // SAFETY: the tape's cells hold dyads from the store.
-        if constructed.is_ok() && unsafe { self.wrote_untaken(tape, own, &written) } {
-            self.cx.pos = own_start.unwrap_or(self.cx.pos);
-            return Err(ParseError::LineOfUntakenBracket);
+        let ended = constructed.and_then(|constructed| {
+            let at = own_start.unwrap_or(self.cx.pos);
+            // SAFETY: the tape's cells hold dyads from the store.
+            if unsafe { self.wrote_untaken(tape, own, &written) } {
+                return Err(self.fail_at(at, ParseError::LineOfUntakenBracket));
+            }
+            if let Some(fresh) = inner_fresh {
+                // SAFETY: the parse that stamped `fresh` has just returned.
+                unsafe { self.settle_type(fresh, at) }?;
+            }
+            Ok(constructed)
+        });
+        if let (Err(_), Some(fresh)) = (&ended, inner_fresh) {
+            // SAFETY: the fresh node is a dyad from the store.
+            unsafe { fresh.give_up(self.types) };
         }
-        if let (Ok(_), Some(fresh)) = (&constructed, inner_fresh) {
-            // SAFETY: the parse that stamped `fresh` has just returned.
-            unsafe { self.settle_type(fresh) }
-                .map_err(|e| self.fail_at(own_start.unwrap_or(self.cx.pos), e))?;
-        }
-        constructed
+        ended
     }
 
     /// Whether a line in `written` is a line of a bracket still on the tape, but in the parse's
@@ -1809,7 +1815,7 @@ impl<'a> Parser<'a> {
             read_tape: Self::read_tape_host,
             construct_tape: Self::construct_tape_host,
             contents_key: Self::contents_key_host,
-            body_type: Self::body_type_host,
+            empty_type: Self::empty_type_host,
             own_type: Self::own_type_host,
             named: Self::named_host,
         };
@@ -1886,16 +1892,16 @@ impl<'a> Parser<'a> {
     }
 
     /// The runtime's way back into the parser running it: the new type a stamp makes over the
-    /// type body `body`.
+    /// bracket `body`.
     ///
     /// # Safety
     /// As `mint_host`; `body` a scope from the store.
-    unsafe fn body_type_host(
+    unsafe fn empty_type_host(
         parser: *mut (),
         body: DyadPtr,
     ) -> Result<DyadPtr, crate::run::RunError> {
         let p = &mut *parser.cast::<Self>();
-        p.body_type(body).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+        p.empty_type(body).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
     /// The runtime's way back into the parser running it: the node a stamp of `type` makes for

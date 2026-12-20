@@ -482,17 +482,11 @@ impl<'a> Parser<'a> {
         Ok(binding)
     }
 
-    /// Whether `d` is a read of a field that owns what it holds (`copy::field_needs_owner`), for
+    /// Whether `d` is a read of a field that owns what it holds (`copy::is_owning_read`), for
     /// `=`, `move` and `free` to consult.
     pub(crate) fn is_owning_read(&self, d: DyadPtr) -> bool {
-        use crate::identities::{copy, this};
-        // SAFETY: `d` is null or a reduced dyad from the store; a field's binding is null or a
-        // binding dyad.
-        unsafe {
-            !d.is_null()
-                && this::field_step(self.types, d)
-                    .is_some_and(|(_, b)| !b.is_null() && copy::field_needs_owner(self.types, b))
-        }
+        // SAFETY: `d` is null or a reduced dyad from the store.
+        !d.is_null() && unsafe { crate::identities::copy::is_owning_read(self.types, d) }
     }
 
     /// Whether the name owns the node it holds, as its binding site decided.

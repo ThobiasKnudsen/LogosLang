@@ -676,14 +676,13 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 Ok(held as i64)
             }
             Named::OfType(t, holds, at) => {
-                let word = meta::type_field_word(t, at);
+                let Some(word) = rt.type_word(t, at) else {
+                    let e = crate::parse::ParseError::TypeNotBuilt;
+                    return Err(RunError::Parse(Box::new(e)));
+                };
                 let types: *const Core = rt.types();
                 Ok(match holds {
                     meta::TypeField::U64 => {
-                        let Some(word) = rt.type_number(t, at) else {
-                            let e = crate::parse::ParseError::TypeNotBuilt;
-                            return Err(RunError::Parse(Box::new(e)));
-                        };
                         let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
                         rt.store().alloc_blob(u64_, &word.to_ne_bytes()) as i64
                     }
@@ -720,18 +719,17 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                     let e = crate::parse::ParseError::LayoutTooFar;
                     return Err(RunError::Parse(Box::new(e)));
                 }
-                if let Some(extent) = rt.written_extent() {
-                    *extent.word(at) = Some(written);
-                    if extent.align_bytes == Some(0) {
+                if let Some(fields) = rt.written_fields() {
+                    if let Some(word) = fields.word(at) {
+                        *word = Some(written);
+                    }
+                    if fields.align_bytes == Some(0) {
                         let e = crate::parse::ParseError::TypeAlignedAtZero;
                         return Err(RunError::Parse(Box::new(e)));
                     }
                 }
             }
-            // The stamp puts the bracket's scope there, so writing that node agrees; any other is
-            // refused.
-            Named::OfType(t, meta::TypeField::Node, at)
-                if !placed.is_null() && meta::type_field_word(t, at) == placed as u64 => {}
+            Named::OfType(t, meta::TypeField::Node, at) if rt.write_type_node(t, at, placed) => {}
             Named::OfType(_, meta::TypeField::Node, _) => {
                 let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
                 let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
@@ -1317,9 +1315,9 @@ pub(crate) unsafe fn lower_held_slot(
     if lw.types().is_storage(place) {
         return lw.place_addr(place);
     }
-    if dyad::ty(place) == lw.types().this.load {
-        let ops = dyad::value(place) as *const DyadPtr;
-        let (this, binding, owner) = (*ops, *ops.add(3), *ops.add(5));
+    if is_field_read(lw.types(), place) {
+        let this = *(dyad::value(place) as *const DyadPtr);
+        let (binding, owner) = (field_binding_of(lw.types(), place), owner_of(lw.types(), place));
         if !binding.is_null() && is_plain(owner) {
             let offset = super::instance::field_byte(binding) as i64;
             if in_bytes(lw.types(), owner) {

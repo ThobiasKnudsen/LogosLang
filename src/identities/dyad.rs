@@ -55,6 +55,16 @@ pub(crate) unsafe fn shares_record(a: DyadPtr, b: DyadPtr) -> bool {
     !head(a).is_null() && head(a) == head(b)
 }
 
+/// Whether `p` is `?`: the one dyad of it, or a type its `parse` left without building it, so what
+/// kept that type meanwhile, as `type_mint` does under its contents, holds no type there.
+///
+/// # Safety
+/// `p` must be null or a dyad from the store.
+pub(crate) unsafe fn is_unknown(types: &Core, p: DyadPtr) -> bool {
+    p == types.unknown
+        || (!p.is_null() && ty(p) == types.type_ && !head(p).is_null() && meta::given_up(p))
+}
+
 /// # Safety
 /// As [`head`].
 pub unsafe fn set_head(p: DyadPtr, v: *mut u8) {
@@ -75,8 +85,8 @@ pub unsafe fn set_ty(p: DyadPtr, t: DyadPtr) {
 /// node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]). Each side is the node
 /// [`stands_for`] gives; a name laid out in a frame that stays one is read by its declared type
 /// from the bytes `place` finds for it, and `place`'s error is the read's. Against `?`, each side
-/// is what [`Core::through`] gives, compared by address, so no frame is read (›`?` is one value,
-/// the unknown; `key := T` declares without a value, and `key := T ?` is refused‹ [[R103]]).
+/// is what [`Core::through`] gives, so no frame is read (›`?` is one value, the unknown;
+/// `key := T` declares without a value, and `key := T ?` is refused‹ [[R103]]).
 ///
 /// # Safety
 /// `l` and `r` must each be null or a dyad from the store, a node a `dyad` holds as much as a type;
@@ -95,9 +105,10 @@ pub unsafe fn read_the_same<E>(
         return Ok(false);
     }
     let as_it_stands = |p: DyadPtr| super::gate::under(types.through(p));
-    let (l_stands, r_stands) = (as_it_stands(l), as_it_stands(r));
-    if l_stands == types.unknown || r_stands == types.unknown {
-        return Ok(l_stands == r_stands);
+    let l_unknown = is_unknown(types, as_it_stands(l));
+    let r_unknown = is_unknown(types, as_it_stands(r));
+    if l_unknown || r_unknown {
+        return Ok(l_unknown && r_unknown);
     }
     let (l, l_framed) = stands_for(types, l, &place)?;
     let (r, r_framed) = stands_for(types, r, &place)?;
