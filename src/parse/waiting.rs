@@ -1511,14 +1511,10 @@ impl<'a> Parser<'a> {
     /// itself otherwise.
     pub(super) fn as_held(&self, id: DyadPtr) -> DyadPtr {
         let Some(line) = self.held_line() else { return id };
-        // The name a type is built for may hold a dyad of its own over the record the close wrote
-        // into the type being built, so the record is what is compared.
         // SAFETY: a type kept as being built is a type node from the store, and `id` is null or a
         // dyad from the store.
-        let built_there = |&built: &DyadPtr| unsafe {
-            let record = crate::dyad::head(built);
-            !record.is_null() && !id.is_null() && crate::dyad::head(id) == record
-        };
+        let built_there =
+            |&built: &DyadPtr| !id.is_null() && unsafe { crate::dyad::shares_record(built, id) };
         if line.building.iter().any(built_there) {
             return std::ptr::null_mut();
         }

@@ -680,13 +680,9 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 let types: *const Core = rt.types();
                 Ok(match holds {
                     meta::TypeField::U64 => {
-                        let written = rt.written_extent().and_then(|extent| *extent.word(at));
-                        let word = match written.or(meta::built(t).then_some(word)) {
-                            Some(word) => word,
-                            None => {
-                                let e = crate::parse::ParseError::TypeNotBuilt;
-                                return Err(RunError::Parse(Box::new(e)));
-                            }
+                        let Some(word) = rt.type_number(t, at) else {
+                            let e = crate::parse::ParseError::TypeNotBuilt;
+                            return Err(RunError::Parse(Box::new(e)));
                         };
                         let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
                         rt.store().alloc_blob(u64_, &word.to_ne_bytes()) as i64

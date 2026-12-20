@@ -435,7 +435,7 @@ unsafe fn field_default(types: &Core, held: DyadPtr) -> Option<DyadPtr> {
 /// a `u64`‹ [[R282]]).
 ///
 /// # Errors
-/// As [`field_end`].
+/// As [`field_width`] and [`field_end`].
 ///
 /// # Safety
 /// `fields` must be field holes from the store.
@@ -455,7 +455,7 @@ unsafe fn lay_out_fields(
             Some(byte) => (byte, true),
             None => (end.next_multiple_of(field_align) as u64, false),
         };
-        end = field_end(types, t, byte)?;
+        end = field_end(byte, field_width(types, t)?)?;
         size = size.max(end);
         align = align.max(field_align);
         laid.push(Laid { byte: byte as usize, given });
@@ -464,22 +464,28 @@ unsafe fn lay_out_fields(
     Ok((laid, crate::identities::meta::Extent { size_bytes, align }))
 }
 
-/// The byte a field of type `t` that starts at `byte` ends at.
+/// The bytes a field of type `t` takes.
 ///
 /// # Errors
-/// `LayoutTooFar` past the store's whole room, which no value outgrows; `TypeNotBuilt` where `t`
-/// has no bytes yet, as the type whose field it is.
+/// `TypeNotBuilt` where `t` has none yet, as the type whose field it is.
 ///
 /// # Safety
 /// `t` must be null or a type node from the store.
-unsafe fn field_end(types: &Core, t: DyadPtr, byte: u64) -> Result<usize, ParseError> {
+unsafe fn field_width(types: &Core, t: DyadPtr) -> Result<u64, ParseError> {
     use crate::identities::read::{is_built, type_under};
     if type_under(types, t).is_some_and(|t| !is_built(t)) {
         return Err(ParseError::TypeNotBuilt);
     }
-    usize::try_from(byte)
-        .ok()
-        .and_then(|byte| byte.checked_add(crate::identities::by_copy::place_width(types, t)))
+    Ok(crate::identities::by_copy::place_width(types, t) as u64)
+}
+
+/// The byte a field of `width` bytes that starts at `byte` ends at.
+///
+/// # Errors
+/// `LayoutTooFar` past the store's whole room, which no value outgrows.
+fn field_end(byte: u64, width: u64) -> Result<usize, ParseError> {
+    byte.checked_add(width)
+        .and_then(|end| usize::try_from(end).ok())
         .filter(|&end| end <= crate::store::ARENA_CAP)
         .ok_or(ParseError::LayoutTooFar)
 }
@@ -2449,7 +2455,8 @@ impl<'a> Parser<'a> {
     /// # Errors
     /// `TypeFieldsUnwritten` where the parse leaves a byte or a size unwritten over a bracket,
     /// `TypeTooSmall` where a place of the size written holds no whole value, `FieldLineChanged`
-    /// where the lines hold other fields than they did at the stamp; otherwise as [`field_end`].
+    /// where the lines hold other fields than they did at the stamp; otherwise as [`field_width`]
+    /// and [`field_end`].
     ///
     /// # Safety
     /// `fresh` must be what the runtime kept of the new node of a parse that has ended.
@@ -2480,6 +2487,10 @@ impl<'a> Parser<'a> {
             let longer = if spelled.len() > now.len() { spelled } else { now };
             return Err(ParseError::FieldLineChanged(Box::new(longer[i].clone())));
         }
+        // Where a value travels as its address, its fields do not decide the size written, so one of
+        // them may be of the type itself (›`.size_bytes` is a `u64`, and `.align_bytes` is a field
+        // beside it‹ [[R282]]).
+        let own = written.size_bytes.filter(|_| read::travels_by_address(types, ty));
         let mut unwritten = Vec::new();
         let mut end = 0;
         for ((&field, &binding), line) in fields.iter().zip(&bindings).zip(&lines) {
@@ -2488,7 +2499,16 @@ impl<'a> Parser<'a> {
                 continue;
             };
             hole::set_type(field, line.ty);
-            end = end.max(field_end(types, hole::type_in(field), byte)?);
+            let t = hole::type_in(field);
+            let width = match own {
+                Some(width)
+                    if read::type_under(types, t).is_some_and(|t| dyad::shares_record(t, ty)) =>
+                {
+                    width
+                }
+                _ => field_width(types, t)?,
+            };
+            end = end.max(field_end(byte, width)?);
             Binding::set_field_offset(binding, Binding::read(binding).frame, byte as usize);
         }
         for (name, word) in

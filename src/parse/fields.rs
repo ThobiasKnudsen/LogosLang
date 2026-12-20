@@ -3054,8 +3054,10 @@ impl<'a> Parser<'a> {
         use crate::identities::numtype::NumType;
         let word = meta::type_field_word(logos, at);
         match holds {
-            TypeField::U64 if !meta::built(logos) => Err(ParseError::TypeNotBuilt),
-            TypeField::U64 => Ok(self.scalar_value(NumType::U64, word as i64)),
+            TypeField::U64 => {
+                let number = self.rt.type_number(logos, at).ok_or(ParseError::TypeNotBuilt)?;
+                Ok(self.scalar_value(NumType::U64, number as i64))
+            }
             TypeField::Node if word == 0 => Ok(self.types.unknown),
             TypeField::Node => Ok(self.path_operand(word as usize as DyadPtr)),
         }

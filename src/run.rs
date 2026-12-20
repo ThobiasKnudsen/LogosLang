@@ -9,7 +9,7 @@
 use crate::dyad;
 use crate::dyad::{Dyad, DyadPtr};
 use crate::identities::by_copy;
-use crate::identities::meta::WrittenExtent;
+use crate::identities::meta::{self, WrittenExtent};
 use crate::identities::read::{read_kind, Dispatch, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
 
@@ -1008,6 +1008,19 @@ impl<'a> Runtime<'a> {
     /// The extent the running parse has written into the type it builds.
     pub(crate) fn written_extent(&mut self) -> Option<&mut WrittenExtent> {
         self.fresh_this.as_mut().map(|fresh| &mut fresh.extent)
+    }
+
+    /// The number the type `t` holds in its field at `at`: where the running parse builds `t`,
+    /// what that parse has written there, and the record's once `t` is built. `None` while
+    /// nothing has written it.
+    ///
+    /// # Safety
+    /// `t` must carry a record; `at` must be the offset of a `u64` field
+    /// `identities::meta::type_field` gave.
+    pub(crate) unsafe fn type_number(&mut self, t: DyadPtr, at: usize) -> Option<u64> {
+        let building = self.fresh_this.as_mut().filter(|fresh| dyad::shares_record(fresh.node, t));
+        let written = building.and_then(|fresh| *fresh.extent.word(at));
+        written.or_else(|| meta::built(t).then(|| meta::type_field_word(t, at)))
     }
 
     /// The fresh node placed on the tape: from here its fields are the node's.

@@ -3242,6 +3242,47 @@ fn a_type_has_no_size_before_its_parse_writes_it() {
     }
 }
 
+/// A place of a type that fills `free` or `parse` takes the address of a node, so the type may have
+/// a field of itself, wherever its lines stand; one whose values lie in their place's own bytes
+/// may not (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+#[test]
+fn a_type_whose_values_travel_as_a_pointer_has_a_field_of_itself() {
+    let free = "free := static pub fn () -> void ( print «free» )";
+    let parse =
+        "parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )";
+    let extent = "print «{t.size_bytes} {t.align_bytes}»";
+    for body in [
+        format!("next := pub mut t, {free}"),
+        format!("n := pub mut i32, next := pub mut t, {free}"),
+        format!("{free}, n := pub mut i32, next := pub mut t"),
+        format!("n := pub mut i32, next := pub mut t, {parse}"),
+        format!("next := pub mut t, {parse}"),
+    ] {
+        assert_runs_on_both_tiers(&format!("t := type ( {body} )"), &[(extent, "8 8\n")]);
+    }
+    // The fields round it lie clear of its 8 bytes, and a type with such a field takes 8 for it.
+    let defs = format!(
+        "t := type ( a := pub mut u8 1, next := pub mut t, b := pub mut u8 2, {free} ), \
+         h := type ( a := pub u8, b := pub mut t, free := static pub fn () -> void ( b.free() ) )"
+    );
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            (
+                "v := mut t, print «{v.a is offset 0} {v.b is offset 16} {v.a} {v.b}»",
+                "true true 1 2\nfree\n",
+            ),
+            ("print «{h.size_bytes} {h.align_bytes}»", "8 8\n"),
+        ],
+    );
+    let unbuilt = "the `parse` that makes this type has not ended, so the type has no size yet";
+    for body in
+        ["n := pub i32, next := pub mut t", "next := pub t, run := static pub fn () -> void ( )"]
+    {
+        assert_refused(&[(&format!("t := type ( {body} )"), unbuilt)]);
+    }
+}
+
 /// What a parse writes into a field's line after it has stamped its node is what the field is, and
 /// a line that declared a field then declares it still (›A type keeps its fields in its `body`,
 /// the scope it was written with, in written order, and no list beside it …‹ [[R392]]).

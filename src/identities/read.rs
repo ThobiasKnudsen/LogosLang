@@ -566,7 +566,15 @@ pub(crate) unsafe fn keep_place_extent(types: &Core, t: DyadPtr) {
 /// `t` must be a record type, its slots installed and its [`meta::block_bytes_of`] written.
 pub(crate) unsafe fn holds_address(types: &Core, t: DyadPtr) -> bool {
     let holds = meta::block_bytes_of(t) != 0 || !meta::instances_free_of(t).is_null();
-    holds && node_read(types, t).is_some()
+    holds && travels_by_address(types, t)
+}
+
+/// Whether a value of the record type `t` travels as its address, whatever its fields are.
+///
+/// # Safety
+/// `t` must be a record type, its slots installed.
+pub(crate) unsafe fn travels_by_address(types: &Core, t: DyadPtr) -> bool {
+    node_read(types, t).is_some()
 }
 
 /// The byte a place of `t` starts at a multiple of, as C aligns it (›Foreign code is a
