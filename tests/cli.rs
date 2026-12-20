@@ -3807,7 +3807,13 @@ fn a_parse_that_stamps_type_over_a_bracket_writes_its_bytes() {
     let hands_on = mk(&["tape[0] = tape[1]"]);
     let pair = "a := pub i32, b := pub u8, k := static pub i32 5";
     let sum = format!("( t := type mk ( {pair} ), v := t (3, 4), v.a + i32 v.b + t.k )");
+    let sized = mk(&[stamp, "tape[0].size_bytes = 16", "tape[0].align_bytes = 8"]);
+    let extent = "( t := mk 1, t.size_bytes * 100 + t.align_bytes )";
     for (src, want) in [
+        // Over no bracket a parse may leave the size out, and the one it writes is kept.
+        (format!("{sized}, t := mk 1, print «{{t.size_bytes}} {{t.align_bytes}}»"), "16 8"),
+        (format!("{sized}, f := fn () -> u64 {extent}, f()"), "1608"),
+        (format!("{sized}, f := fn () -> u64 {extent}, f.compile(), f()"), "1608"),
         (format!("{stamps}, t := mk 1, print «{{t.size_bytes}} {{t.align_bytes}}»"), "0 1"),
         (format!("{stamps}, t := type mk 1, v := t (), print «{{v:type == t}}»"), "true"),
         (format!("{stamps}, f := fn () -> u64 ( t := mk 1, t.size_bytes ), f.compile(), f()"), "0"),
@@ -23626,6 +23632,13 @@ fn a_field_s_offset_gate_gives_it_its_byte() {
         ("t := type ( a := offset 1073741821 i32 ), 0".to_string(), "the store's whole room"),
         (
             "t := type ( a := offset 9223372036854775800 i32 ), 0".to_string(),
+            "the store's whole room",
+        ),
+        // The field's end is past the last `u64`.
+        (
+            "t := type ( a := offset (u64 9223372036854775807 + u64 9223372036854775807 + u64 1) \
+             u8 ), 0"
+                .to_string(),
             "the store's whole room",
         ),
         (
