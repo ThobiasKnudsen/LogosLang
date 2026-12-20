@@ -38,6 +38,9 @@ pub use error::*;
 pub(crate) use exit_list::HOLD_STEPS;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
+pub(crate) use mint_key::SameRun;
+#[cfg(test)]
+pub(crate) use mint_key::SAME_RUN_READS;
 pub use operands::PlaceFunctions;
 pub(crate) use operands::TapeRead;
 #[cfg(test)]

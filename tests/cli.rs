@@ -1515,6 +1515,25 @@ fn a_node_over_literals_whose_run_reads_nothing_that_can_change_is_folded() {
         ("error.bad := «bad»", "if lhs < 0 error.bad «below», lhs", "1 false\n"),
         ("n := i32 7", "if lhs < 0 abort «below», lhs", "1 false\n"),
         ("r := fn (a := i32) -> i32! ( a )", "r(rhs).value", "2 false\n"),
+        (
+            "r := fn (a := i32) -> i32! ( a ), s := fn (a := i32) -> i32! ( 1 + try r(a) )",
+            "s(rhs).value",
+            "3 false\n",
+        ),
+        // A function that a function inside it calls.
+        (
+            "r := fn (a := i32) -> i32 ( \
+             s := fn (b := i32) -> i32 ( if b == 0 ( 1 ) else ( r(b - 1) ) ), s(a) )",
+            "r(lhs)",
+            "1 false\n",
+        ),
+        (
+            "n := mut i32 7, r := fn (a := i32) -> i32 ( \
+             s := fn (b := i32) -> i32 ( if b == 0 ( 1 ) else ( r(b - 1) ) ), \
+             if a == 5 ( n ) else ( s(a) ) )",
+            "r(lhs)",
+            "1 true\n",
+        ),
         ("n := i32 7", "(i32 lossy (f64 lossy (rhs))).value", "2 false\n"),
         ("n := mut i32 7", "lhs + n", "8 true\n"),
     ] {
@@ -26403,6 +26422,16 @@ fn a_called_function_s_writable_static_is_read_by_the_construction() {
                 "one := fn () -> i32 ( k := static i32 4, k ), {}mk := fn () -> type ( type ( \
                  g := static pub i32 one(), f := static pub f64 0.5 ) ), print «{{mk() == mk()}}»",
                 tier(&["one"])
+            ),
+            "true\n",
+        ));
+        // A raise the line's call does not reach does nothing the key would miss.
+        cases.push((
+            format!(
+                "error.bad := «bad», g := fn () -> i32 ( n := i32 1, if n == 3 error.bad «no», n ), \
+                 {}mk := fn () -> type ( type ( s := static pub i32 g(), z := static f64 1.0 ) ), \
+                 print «{{mk() == mk()}}»",
+                tier(&["g"])
             ),
             "true\n",
         ));

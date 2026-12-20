@@ -1,10 +1,13 @@
 // Copyright 2026 Thobias Melfjord Knudsen
 // SPDX-License-Identifier: Apache-2.0
 
-//! A held `type ( … )`'s key in `type_mint` (›Every type is minted by its contents through
-//! `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]): each build
-//! records the reads in its construction that can change, kept at its place, and a reach finds a
-//! mint by a record whose reads hold its values and by what its lines with an effect built.
+//! What code reads from outside it, and whether that can change ([`Parser::outer_read`]), asked
+//! for two things. A held `type ( … )`'s key in `type_mint` (›Every type is minted by its contents
+//! through `type_mint`; the name that holds a `type ( … )` gives it its identity‹ [[R383]]): each
+//! build records the reads in its construction that can change, kept at its place, and a reach
+//! finds a mint by a record whose reads hold its values and by what its lines with an effect built.
+//! And whether a function gives the same value whenever it runs ([`Parser::same_whenever_run`]),
+//! so that a node over literals may run while the program is read.
 
 use std::collections::HashMap;
 
@@ -27,6 +30,38 @@ pub(super) enum PlaceKey {
     Pending { stop: usize, key: Vec<KeyPart> },
     /// The mint kept for the key at this place, so the rest of the body is not built.
     Found(u64, DyadPtr),
+}
+
+/// What a name declared outside some code is to the code that reads it.
+enum OuterRead {
+    /// A read that can give another value at another time.
+    Changes,
+    /// What the parser knows: a value that cannot change and holds no address, or a word or a type
+    /// that does nothing it does not hear.
+    Known,
+    /// A function, whose body is asked in turn.
+    Calls(DyadPtr),
+    /// Anything else.
+    Unseen,
+}
+
+/// What the store keeps of [`Parser::same_whenever_run`] for a function, and for a name a body
+/// reads once it is the first: the list of a function holds its callees' names too.
+#[derive(Clone, Copy)]
+pub(crate) enum SameRun {
+    /// Nothing a call of it, or a read of the name, reads or does can change.
+    Same,
+    /// What stands against that, a binding its body reads or a function it calls, perhaps itself:
+    /// the answer holds while that does.
+    Not(DyadPtr),
+    /// Being asked, its place among the functions asked with it.
+    Asked(usize),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many outer names [`Parser::same_whenever_run`] asked of on this thread.
+    pub(crate) static SAME_RUN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What a build of a held `type ( … )` hears of its construction while the parser reads it: the
@@ -81,49 +116,38 @@ impl Recording {
     }
 
     /// A name declared outside the type, read where it is built (`built`) or in the body of a
-    /// function the construction calls: a read where it can change; where it cannot, a value with
-    /// no address, a function whose body is folded in, or what [`Self::known`] knows. Anything
-    /// else is unseen. True where it has an effect.
+    /// function the construction calls: a read where it can change, a function folded in, or
+    /// unseen. True where it has an effect.
     ///
     /// # Safety
     /// `binding` must be a binding dyad from the store, its place readable by the innermost call.
     unsafe fn outer(&mut self, p: &Parser, binding: DyadPtr, built: bool) -> bool {
-        let types = p.types;
-        if p.can_change(binding) {
-            if !self.reads.contains(&binding) {
-                match p.read_value_key(binding) {
-                    Some(part) => {
-                        self.reads.push(binding);
-                        self.values.push(part);
-                        self.late |= self.effect.is_some();
-                    }
-                    None => self.unseen = true,
+        match p.outer_read(binding, built) {
+            OuterRead::Known => {}
+            OuterRead::Calls(f) => return self.fold(p, f),
+            OuterRead::Unseen => self.unseen = true,
+            OuterRead::Changes if self.reads.contains(&binding) => {}
+            OuterRead::Changes => match p.read_value_key(binding) {
+                Some(part) => {
+                    self.reads.push(binding);
+                    self.values.push(part);
+                    self.late |= self.effect.is_some();
                 }
-            }
-            return false;
+                None => self.unseen = true,
+            },
         }
-        if types.is_storage(binding) {
-            self.unseen |= !p.holds_no_address(types.type_of(binding));
-            return false;
-        }
-        let held = types.through(binding);
-        if meta::is_function(held) {
-            return self.fold(p, held);
-        }
-        self.unseen |= !self.known(p, held, built);
         false
     }
 
     /// A call of the function `f`: the outer names its body reads and the writable `static`s it
     /// declares are the construction's, each read as [`Self::outer`] reads one in a body it
-    /// calls, and its effect is the line's. A function whose body is still being read, or does or
-    /// reads what the parser does not record, is unseen.
+    /// calls, and its effect is the line's.
     ///
     /// # Safety
     /// `f` must be a `fn` node from the store.
     unsafe fn fold(&mut self, p: &Parser, f: DyadPtr) -> bool {
-        let bits = fn_effect(f);
-        if p.cx.frames.iter().any(|open| open.frame == f) || bits & EFFECT_UNSEEN != 0 {
+        let bits = call_effect(f);
+        if bits & EFFECT_UNSEEN != 0 {
             self.unseen = true;
             return false;
         }
@@ -140,37 +164,23 @@ impl Recording {
         self.folded.insert(f, effect);
         effect
     }
+}
 
-    /// Whether the recording knows what `id`, held by a name that cannot change, does where it is
-    /// read: a value with no address, a word [`known_word`] names, or a type whose values run no
-    /// code written in Logos there. In a body the construction calls (`!built`), a type with a
-    /// `parse` or a `run` written in Logos is known too: the `parse` ran when the body was read,
-    /// and the `run` is a call the function's slots hold.
-    ///
-    /// # Safety
-    /// `id` must be null or a dyad from the store.
-    unsafe fn known(&self, p: &Parser, id: DyadPtr, built: bool) -> bool {
-        let types = p.types;
-        if id.is_null() {
-            return false;
-        }
-        if !is_type_value(types, id) {
-            return p.holds_no_address(dyad::ty(id));
-        }
-        if p.is_gate_word(id) || known_word(types, id) {
-            return true;
-        }
-        if !matches!(teardown_of_type(types, id), Teardown::Nothing | Teardown::Dyad) {
-            return false;
-        }
-        if written_code(id) {
-            return !built;
-        }
-        id == types.void_ || place_layout(types, id).is_some()
+/// The [`fn_effect`] bits of a call of `f`, unseen while `f` has no code: its other slots are
+/// filled when its body has been read.
+///
+/// # Safety
+/// `f` must be a `fn` node from the store.
+unsafe fn call_effect(f: DyadPtr) -> u64 {
+    let slots = dyad::value(f) as *const DyadPtr;
+    if (*slots.add(FN_BODY)).is_null() && (*slots.add(FN_BCODE)).is_null() {
+        EFFECT_UNSEEN
+    } else {
+        fn_effect(f)
     }
 }
 
-/// The words the recording knows: those that build from what they are given alone, the machine
+/// The words [`Parser::known`] knows: those that build from what they are given alone, the machine
 /// instructions and the operations a carried file writes, with their native versions, among them,
 /// `macro` and `inline`, whose operands the construction reads as its own lines, `print`, `alloc`,
 /// `=`, `@` and `&`, whose effect or place the parser reports where it reads them, and `error.X`,
@@ -331,21 +341,149 @@ impl<'a> Parser<'a> {
 
     /// Whether a call of the function `f` gives the same value whenever it runs and does nothing a
     /// caller sees, so it may run while the program is read (›The pass runs only as far as it
-    /// must, in order, and never twice‹ [[R288]]): nothing the recording of a call of it hears can
-    /// change, has an effect or is unseen.
+    /// must, in order, and never twice‹ [[R288]]): neither it nor a function it calls has an
+    /// effect, is unseen, or reads what can change. Each function's answer is kept, so a later
+    /// question asks it again only once what stood against it no longer does.
     ///
     /// # Safety
     /// `f` must be a `fn` node from the store.
-    pub(super) unsafe fn same_whenever_run(&self, f: DyadPtr) -> bool {
-        // No scope counts as inside, so a `static` of `f` itself is a read like any other.
-        let mut call = Self::recording(usize::MAX, self.cx.frames.len(), std::ptr::null_mut());
-        let effect = call.fold(self, f);
-        !effect && !call.unseen && call.reads.is_empty()
+    pub(super) unsafe fn same_whenever_run(&mut self, f: DyadPtr) -> bool {
+        // The functions asked and not answered: each is on `path`, or calls back one that is, and
+        // so shares its answer. `path` holds the place of each in `asked`, the lowest place it
+        // reaches, and the names left to ask of.
+        let mut asked: Vec<DyadPtr> = Vec::new();
+        let mut path = Vec::new();
+        let mut next = f;
+        let against = 'ask: loop {
+            match self.rt.store.same_run.get(&next).copied() {
+                Some(SameRun::Same) => {}
+                Some(SameRun::Asked(place)) => {
+                    let (_, lowest, _) = path.last_mut().expect("a function asked is on the path");
+                    *lowest = place.min(*lowest);
+                }
+                Some(SameRun::Not(against)) if self.stands_against(against) => break Some(against),
+                _ => {
+                    let place = asked.len();
+                    self.rt.store.same_run.insert(next, SameRun::Asked(place));
+                    asked.push(next);
+                    if call_effect(next) != 0 {
+                        break Some(next);
+                    }
+                    path.push((place, place, fn_outer(next).iter().chain(fn_statics(next))));
+                }
+            }
+            next = loop {
+                let Some((place, lowest, names)) = path.last_mut() else {
+                    break 'ask None;
+                };
+                if let Some(&binding) = names.next() {
+                    if self.same_kept(binding) {
+                        continue;
+                    }
+                    #[cfg(test)]
+                    SAME_RUN_READS.with(|n| n.set(n.get() + 1));
+                    match self.outer_read(binding, false) {
+                        OuterRead::Known => {}
+                        OuterRead::Calls(g) if self.same_kept(g) => {}
+                        OuterRead::Calls(g) => break g,
+                        OuterRead::Changes | OuterRead::Unseen => break 'ask Some(binding),
+                    }
+                    self.rt.store.same_run.insert(binding, SameRun::Same);
+                    continue;
+                }
+                let (place, lowest) = (*place, *lowest);
+                path.pop();
+                if lowest == place {
+                    for g in asked.drain(place..) {
+                        self.rt.store.same_run.insert(g, SameRun::Same);
+                    }
+                } else if let Some((_, under, _)) = path.last_mut() {
+                    *under = lowest.min(*under);
+                }
+            };
+        };
+        if let Some(against) = against {
+            for g in asked {
+                self.rt.store.same_run.insert(g, SameRun::Not(against));
+            }
+        }
+        against.is_none()
     }
 
-    /// Whether a read of `binding` can give another value at another reach of a `type ( … )` that
-    /// reads it from outside: a parameter, local or loop variable of an enclosing body, a `mut`
-    /// name, or one not yet written.
+    /// Whether the function or the name `asked` is kept as [`SameRun::Same`].
+    fn same_kept(&self, asked: DyadPtr) -> bool {
+        matches!(self.rt.store.same_run.get(&asked), Some(SameRun::Same))
+    }
+
+    /// Whether `against`, which a [`SameRun::Not`] names, still has an effect, is unseen or can
+    /// change: a body is read to its end, and a name is written, after a function is asked.
+    ///
+    /// # Safety
+    /// `against` must be a `fn` node or a binding dyad from the store.
+    unsafe fn stands_against(&self, against: DyadPtr) -> bool {
+        if meta::is_function(against) {
+            return call_effect(against) != 0;
+        }
+        matches!(self.outer_read(against, false), OuterRead::Changes | OuterRead::Unseen)
+    }
+
+    /// What `binding`, declared outside the code that reads it, is to that code: a held type's
+    /// construction (`built`), or the body of a function called.
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store.
+    unsafe fn outer_read(&self, binding: DyadPtr, built: bool) -> OuterRead {
+        let types = self.types;
+        if self.can_change(binding) {
+            return OuterRead::Changes;
+        }
+        let known = if types.is_storage(binding) {
+            self.holds_no_address(types.type_of(binding))
+        } else {
+            let held = types.through(binding);
+            if meta::is_function(held) {
+                return OuterRead::Calls(held);
+            }
+            self.known(held, built)
+        };
+        if known {
+            OuterRead::Known
+        } else {
+            OuterRead::Unseen
+        }
+    }
+
+    /// Whether the parser knows what `id`, held by a name that cannot change, does where it is
+    /// read: a value with no address, a word [`known_word`] names, or a type whose values run no
+    /// code written in Logos there. In the body of a function called (`!built`), a type with a
+    /// `parse` or a `run` written in Logos is known too: the `parse` ran when the body was read,
+    /// and the `run` is a call the function's slots hold.
+    ///
+    /// # Safety
+    /// `id` must be null or a dyad from the store.
+    unsafe fn known(&self, id: DyadPtr, built: bool) -> bool {
+        let types = self.types;
+        if id.is_null() {
+            return false;
+        }
+        if !is_type_value(types, id) {
+            return self.holds_no_address(dyad::ty(id));
+        }
+        if self.is_gate_word(id) || known_word(types, id) {
+            return true;
+        }
+        if !matches!(teardown_of_type(types, id), Teardown::Nothing | Teardown::Dyad) {
+            return false;
+        }
+        if written_code(id) {
+            return !built;
+        }
+        id == types.void_ || place_layout(types, id).is_some()
+    }
+
+    /// Whether a read of `binding` from outside the code that declares it can give another value at
+    /// another time: a parameter, local or loop variable of an enclosing body, a `mut` name, or one
+    /// not yet written.
     ///
     /// # Safety
     /// `binding` must be a binding dyad from the store.
