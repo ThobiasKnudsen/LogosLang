@@ -349,7 +349,7 @@ pub(super) fn build_store(
         });
     }
     // SAFETY: `lhs` is a reduced dyad from the store.
-    if unsafe { unheld(types, lhs) }.is_some() {
+    if unsafe { unheld(&mut store.ends, types, lhs) }.is_some() {
         return Err(ParseError::UnheldTarget);
     }
     // A tape's cell and its flag take the value as it stands, landing it nowhere.

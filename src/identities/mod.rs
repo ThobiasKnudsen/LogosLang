@@ -1799,9 +1799,7 @@ pub(crate) unsafe fn commit_fn_body(
     // A record result is handed back as the address of its bytes, which the call copies.
     let by_bytes = read::carry_of(types, output).and_then(read::Carry::bytes).is_some();
     // What a call gives is its caller's, so a value the body only borrows is handed back as its
-    // copy (›A last value moves out‹ [[R66]]). A pointer's type says itself whether it owns, and
-    // a `dyad` place copies the node it takes.
-    let takes_node = drop_model::teardown_of_type(types, output) == drop_model::Teardown::Dyad;
+    // copy (›A last value moves out‹ [[R66]]). A pointer's type says itself whether it owns.
     let flow = flow::rewrite_given(types, slot, &mut |leaf| {
         // A line held for the run lands in the result when it runs; an `out` already hands back
         // its bytes.
@@ -1809,7 +1807,7 @@ pub(crate) unsafe fn commit_fn_body(
         if out || dyad::ty(leaf) == types.waiting.line {
             return Ok(leaf);
         }
-        let leaf = if takes_node || numtype::is_pointer_type(read::output_type(types, leaf)) {
+        let leaf = if numtype::is_pointer_type(read::output_type(types, leaf)) {
             leaf
         } else {
             copy::taken(store, types, leaf).map_err(ParseError::Run)?

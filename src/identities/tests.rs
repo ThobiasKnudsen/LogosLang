@@ -8814,6 +8814,41 @@ fn what_a_type_starts_with_is_read_off_its_fields_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// write through a chain of functions, each ending in a call of the one before, reads each body
+/// once for what holds its place, and a write after it reads none again. Each run on a thread of
+/// its own.
+#[test]
+fn a_write_through_a_chain_of_calls_reads_each_body_once() {
+    let steps = |first: &str, ends: &str, functions: usize, writes: usize| {
+        let chain: String = (1..=functions)
+            .map(|i| {
+                let ends = ends.replace("before", &format!("way{}", i - 1));
+                format!("way{i} := fn (q := @mut p, c := bool) -> @mut p ( {ends} ), ")
+            })
+            .collect();
+        let src = format!(
+            "p := type ( x := pub mut i32 ), a := mut p (1), \
+             way0 := fn (q := @mut p, c := bool) -> @mut p ( {first} ), {chain}\
+             w := fn () -> void ( {}a.x = 1 ), a.x",
+            format!("way{functions}(&a, true)@.x = 5, ").repeat(writes)
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 1, "{src}");
+            super::read::UNHELD_STEPS.with(|n| n.get())
+        })
+    };
+    for first in ["q", "way0(q, c)"] {
+        for ends in ["before(q, c)", "if c ( before(q, c) ) else ( before(q, c) )"] {
+            let [few, many] = [10, 40].map(|functions| steps(first, ends, functions, 1));
+            assert!(many - few <= 8 * 30, "{first}, {ends}: {few} steps for 10, {many} for 40");
+            let [near, far] =
+                [10, 40].map(|functions| steps(first, ends, functions, 50)).map(|n| n / 50);
+            assert!(far <= near + 8, "{first}, {ends}: {near} steps a write for 10, {far} for 40");
+        }
+    }
+}
+
 /// What a closed block keeps reads the same off a copy of its node made word for word, as
 /// `p@ = tape[1].dyads[0]` copies a bracket at run, a kept "none" included.
 #[test]

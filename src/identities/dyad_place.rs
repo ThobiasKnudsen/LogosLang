@@ -857,12 +857,14 @@ pub(crate) unsafe fn build_reach(
     store.alloc_words(ids.reach, &[place, ty, ids.reach_leaf, ty])
 }
 
-/// The `dyad` place the reach `node` ([`build_reach`]) goes through; `None` for any other node.
+/// The `dyad` place whose node the reach ([`build_reach`]) or the read ([`read_through`]) `node`
+/// goes through; `None` for any other node.
 ///
 /// # Safety
 /// `node` must be a dyad from the store.
 pub(crate) unsafe fn reached_place(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    (dyad::ty(node) == types.dyad_place.reach).then(|| parts(node).0)
+    let (ty, ids) = (dyad::ty(node), types.dyad_place);
+    (ty == ids.reach || ty == ids.read).then(|| parts(node).0)
 }
 
 /// The expression the argument `node` of a call hands on, seen through the `dyad` a value given by
@@ -876,9 +878,7 @@ pub(crate) unsafe fn quoted(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
         return Some(node);
     }
     let quoted = dyad::head(node) as DyadPtr;
-    let stands =
-        super::read::read_kind(types, quoted) == Read::Node && dyad::ty(quoted) != types.binding_;
-    (!stands).then_some(quoted)
+    (super::read::read_kind(types, quoted) != Read::Node).then_some(quoted)
 }
 
 /// The line is built for a node of its `type`, so a node of another type, which a write into the

@@ -336,7 +336,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `member` must be a reduced dyad from the store.
     pub(super) unsafe fn check_receiver_write(
-        &self,
+        &mut self,
         receiver: &Cell,
         member: DyadPtr,
     ) -> Result<(), ParseError> {
@@ -347,7 +347,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         let node = receiver.path_node(self.types);
-        match unheld(self.types, node) {
+        match unheld(&mut self.rt.store.ends, self.types, node) {
             Some(Unheld::Within) => return Err(ParseError::UnheldTarget),
             Some(Unheld::Value)
                 if gate::has(gate::marked_type(self.types, node), self.types.mut_) =>

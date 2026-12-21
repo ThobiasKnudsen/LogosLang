@@ -310,7 +310,7 @@ pub fn parse_message(e: &ParseError) -> String {
             "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
         }
         ParseError::MadeNotMutable => {
-            "this value is not `mut`, and the function called on it writes it: make it `mut`, as `mut pt (1, 2)`, or let what gives it give a `mut` type, as `-> mut pt`".into()
+            "this value is not `mut`, and the function called on it writes it: give it a `mut` name of its own first, as `v := mut …`, or make it `mut` where it is made, as `mut T (…)` or a result `-> mut T`".into()
         }
         ParseError::Unwritten(name) => format!(
             "`{name}` is read before it is written: give it a value with `{name} = …` in the same block first"
