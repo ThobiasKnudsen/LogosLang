@@ -528,6 +528,17 @@ const WITHOUT_SIGN: Program = Program {
     calls: &[("f(-1)", 19)],
 };
 
+const WITH_A_NUMBER: Program = Program {
+    before: "",
+    shape: "fn (a := i32) -> i32",
+    body: "rest := cr.urem_imm(p[0], 3),
+        bits := cr.isub(cr.bor_imm(p[0], 3), cr.bxor_imm(p[0], 3)),
+        moved := cr.iadd(cr.ishl_imm(p[0], 3), cr.sshr_imm(p[0], 3)),
+        cr.return(array cr.Value [cr.iadd(rest, cr.iadd(bits, moved))])",
+    gives: "i32",
+    calls: &[("f(-7)", -56)],
+};
+
 const PINNED: Program = Program {
     before: "",
     shape: "fn (a := i64) -> i64",
@@ -599,6 +610,7 @@ const PROGRAMS: &[(&str, Program)] = &[
     ("the lanes of a vector", LANES),
     ("the order of two places in memory", ORDER),
     ("a negative number read without its sign", WITHOUT_SIGN),
+    ("instructions with a written number", WITH_A_NUMBER),
     ("the pinned register", PINNED),
     ("a division that never traps", SAFE_DIVISION),
 ];
