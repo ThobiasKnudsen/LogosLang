@@ -19847,6 +19847,13 @@ fn a_line_ends_its_values_the_last_made_first() {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout), (Some(0), want.clone()), "{src}: stderr: {stderr}");
     }
+    // A line parsed only when it runs is one line, its value refused once it has ended.
+    let held = "t := mut type bag, t(mk().n + mk().n), print «end»";
+    let src = format!("{NUMBERED}, f := fn () -> void ( {held} ), f()");
+    let (code, stdout, stderr) = run_line(&src);
+    let want = printed("made 1|made 2|freed 3|freed 2|freed 1");
+    assert_eq!((code, stdout), (Some(1), want), "{src}: stderr: {stderr}");
+    assert!(stderr.contains("held line"), "{src}: {stderr}");
 }
 
 /// A function hands out the value an arm gives, and its line ends nothing of it, where the arm
@@ -31147,6 +31154,10 @@ fn a_group_before_what_runs_early_runs_first_in_written_order() {
         (
             format!("{bag}, x := kk((mk(4) or mk(5)), i32 is number) == 4, print «{{x}}», print «end»"),
             "mk 4\nmk 5\nfreed 4\nfreed 5\ntrue\nend\n",
+        ),
+        (
+            format!("{bag}, x := kk((mk(4) and mk(5)), i32 is number) == 4, print «{{x}}», print «end»"),
+            "mk 4\nmk 5\nfreed 4\nfreed 5\nfalse\nend\n",
         ),
         (
             format!("{bag}, x := kk((mk(4) or mk(5)), @i32 is pointer) == 4, print «{{x}}», print «end»"),

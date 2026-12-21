@@ -1471,7 +1471,7 @@ impl<'a> Parser<'a> {
             kept: Some(line.kept.clone()),
             definitions: line.definitions.clone(),
             run_fields: line.run_fields.clone(),
-            next_block: if into.is_null() { BlockValue::Thrown } else { BlockValue::Returned },
+            next_block: if into.is_null() { BlockValue::Used } else { BlockValue::Returned },
             origin,
             pairs: line.take_pairs(text),
             ..Context::nested(&self.cx, text, nested)

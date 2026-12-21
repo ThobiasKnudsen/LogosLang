@@ -162,9 +162,6 @@ pub(super) enum BlockValue {
     /// A loop's body: a value it gives ends the loop and passes out to the loop's line, and
     /// each pass ends what it made that nothing took.
     Body,
-    /// Thrown away, a line held for the run that no value lands from: its last line's end frees
-    /// what that line made.
-    Thrown,
     /// A `-> void` function's body, none of whose lines may give a value.
     Void,
     /// A function's body, whose value the call hands to the line the call stands in.
