@@ -67,8 +67,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         &["value"],
     );
     let new_node = cx.store.alloc_head(cx.type_, record);
-    // SAFETY: `new_node` carries the record built above.
-    unsafe { meta::mark_own(new_node) };
+    // SAFETY: `new_node` carries the record built above, whose roles name `value`.
+    unsafe {
+        meta::mark_own(new_node);
+        meta::install_takes(new_node, &["value"]);
+    }
     cx.lower.insert(new_node, lower_new_node);
     let new_node_leaf = callable::mint_native(cx.store, cs.callable, run_new_node, cs.seed_native);
     let record = meta::operand_record(
@@ -80,6 +83,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         &["value", "into"],
     );
     let read = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: as above.
+    unsafe { meta::install_takes_when_taken(read, &["value"]) };
     cx.lower.insert(read, lower_read);
     let read_leaf = callable::mint_native(cx.store, cs.callable, run_read, cs.seed_native);
     let record = meta::operand_record(
@@ -898,7 +903,7 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         if held.is_null() {
             return Err(RunError::NullPointer);
         }
-        let read = read_held(rt, held, into, lossy);
+        let read = read_held(rt, held, into, lossy, ends);
         if !ends || rt.planned(value) {
             return read;
         }
@@ -921,7 +926,7 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// refused as the parse error it is where it cannot. A node whose reading would run code gives
 /// none, so reading the place runs nothing (›Reading a path runs nothing‹ [[R273]]). One handed
 /// on by its bytes' address is copied into the line's scratch, so it outlives `held`, which may
-/// end first.
+/// end first. What the read makes is the line's, but for its value where that moves out, `ends`.
 ///
 /// # Safety
 /// `held` must be a live node; `into` a type node.
@@ -930,6 +935,7 @@ unsafe fn read_held(
     held: DyadPtr,
     into: DyadPtr,
     lossy: bool,
+    ends: bool,
 ) -> Result<i64, RunError> {
     let types: *const Core = rt.types();
     let carry = carry_of(&*types, into);
@@ -944,10 +950,15 @@ unsafe fn read_held(
             }
             let landed = super::land_read(rt.store(), &*types, node, into, lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;
-            match carry {
-                Some(bytes @ Carry::Bytes(_)) => take(rt, bytes, landed)?,
-                _ => rt.run(landed)?,
-            }
+            // Only this run knows the node, so no line's plan names what it makes.
+            let made = super::drop_model::makes(&*types, landed, ends);
+            rt.push_plan(&made);
+            let value = match carry {
+                Some(bytes @ Carry::Bytes(_)) => take(rt, bytes, landed),
+                _ => rt.run(landed),
+            };
+            rt.pop_plan();
+            value?
         }
     };
     let Some(Carry::Bytes(width)) = carry else {

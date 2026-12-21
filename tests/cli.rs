@@ -19081,6 +19081,11 @@ fn try_reads_the_value_of_its_own_run() {
             "made 1|kb 1|freed 1|made 2|kb 2|freed 2|12|end",
         ),
         (
+            "a := try kt(), y := a.:start.rhs, \
+             z := ki(( y ), ( print «{ki(( y ), 1)}», i32 3 )), print «{z}», print «end»",
+            "made 1|made 2|made 3|ki 3 1|freed 3|1|ki 2 3|freed 2|3|end|freed 1",
+        ),
+        (
             "i := mut i32 0, \
              while i < 3 ( print «{if i == 1 ( kb(try kt()) ) else ( i32 0 )}», i = i + 1 ), \
              print «end»",
@@ -19119,6 +19124,408 @@ fn a_call_read_as_a_place_ends_what_its_changed_line_makes_once() {
         let defs = format!("{defs}, {g}");
         assert_runs_in_every_scope(&defs, &[("g(p, 1) = 3, print «{(p + 1)@}»", want)]);
     }
+}
+
+/// A value made inside the node a path reaches is ended by the line that runs the path, whatever
+/// the node is and wherever that line stands (›A filled `free` is the value's teardown; one name
+/// owns each value‹ [[R65]]).
+#[test]
+fn a_value_made_inside_the_node_a_path_reaches_is_ended_once() {
+    let one = "a := mk().n + 0, y := a.:start.rhs";
+    let rows = [
+        (format!("{one}, print «{{( y )}}», print «end»"), "made 1|freed 1|made 2|2|freed 2|end"),
+        (
+            "a := mk().n + mk().n, y := a.:start.rhs, print «{( y )}», print «end»".into(),
+            "made 1|made 2|freed 2|freed 1|made 3|made 4|7|freed 4|freed 3|end",
+        ),
+        (
+            format!("{one}, print «{{( y ) + ( y )}}», print «end»"),
+            "made 1|freed 1|made 2|made 3|5|freed 3|freed 2|end",
+        ),
+        (
+            "a := ki(mk(), 2) + 0, y := a.:start.rhs, print «{( y )}», print «end»".into(),
+            "made 1|ki 1 2|freed 1|made 2|ki 2 2|freed 2|2|end",
+        ),
+        (
+            "a := if m == 4 ( mk().n ) else ( i32 2 ), y := a.:start.rhs, print «{( y )}», \
+             print «end»"
+                .into(),
+            "made 1|freed 1|made 2|2|freed 2|end",
+        ),
+        (
+            format!("if m == 4 ( {one}, print «{{( y )}}», print «in» ), print «end»"),
+            "made 1|freed 1|made 2|2|freed 2|in|end",
+        ),
+        (
+            format!("{one}, if m == 4 ( print «{{( y )}}», print «in» ), print «end»"),
+            "made 1|freed 1|made 2|2|freed 2|in|end",
+        ),
+        (
+            format!("for i in 0..2 ( {one}, print «{{( y )}}», print «in» ), print «end»"),
+            "made 1|freed 1|made 2|2|freed 2|in|made 3|freed 3|made 4|4|freed 4|in|end",
+        ),
+        (
+            format!("{one}, defer print «{{( y )}}», print «end»"),
+            "made 1|freed 1|end|made 2|2|freed 2",
+        ),
+        (
+            format!("{one}, defer ( print «{{( y )}}», print «out» ), print «end»"),
+            "made 1|freed 1|end|made 2|2|freed 2|out",
+        ),
+        (
+            "a := kt() catch bag(0), y := a.:start.rhs, print «{ki(( y ), 7)}», print «end»".into(),
+            "made 1|made 2|ki 2 7|freed 2|7|end|freed 1",
+        ),
+        (
+            "a := kt() catch ( bag(mk().n) ), y := a.:start.rhs, print «{ki(( y ), 7)}», \
+             print «end»"
+                .into(),
+            "made 1|made 2|ki 2 7|freed 2|7|end|freed 1",
+        ),
+        // One line ends a run of the node, a line inside it gives another away.
+        (
+            "a := mk(), y := a.:start.rhs, b := mut mk(), z := ( y ).n + ( b = ( y ), i32 3 ), \
+             print «{z}», print «end»"
+                .into(),
+            "made 1|made 2|made 3|made 4|freed 2|freed 3|6|end|freed 4|freed 1",
+        ),
+    ];
+    assert_runs_in_every_scope(NUMBERED, &rows);
+    // Of two runs in one line, one taken, the line ends neither.
+    let both = "a := mk(), y := a.:start.rhs, p := (alloc ( y ).n of ( y )).value, print «end», \
+                p@.free(), p.free()";
+    let want = printed("made 1|made 2|made 3|end|freed 3|freed 1");
+    assert_runs(&[
+        (format!("{NUMBERED}, {both}"), want.as_str()),
+        (format!("{NUMBERED}, f := fn () -> void ( {both} ), f()"), want.as_str()),
+    ]);
+}
+
+/// A line ends its values the last made first, one the pass or a block made in the middle of the
+/// line in its place among them (›A value's teardown runs where its life ends; the ending
+/// identity reads the type's `free` slot‹ [[R57]]).
+#[test]
+fn a_line_ends_its_values_the_last_made_first() {
+    let rows = [
+        (
+            "print «{mk().n} {mk().n} {mk().n}», print «end»",
+            "made 1|made 2|made 3|1 2 3|freed 3|freed 2|freed 1|end",
+        ),
+        (
+            "print «{mk().n + ki(mk(), 5) + mk().n}», print «end»",
+            "made 1|made 2|ki 2 5|freed 2|made 3|9|freed 3|freed 1|end",
+        ),
+        (
+            "print «{mk().n + ( print «in», mk().n ) + mk().n}», print «end»",
+            "made 1|in|made 2|freed 2|made 3|6|freed 3|freed 1|end",
+        ),
+        (
+            "print «{ki(bag(mk().n + mk().n), 1)}», print «end»",
+            "made 1|made 2|ki 3 1|freed 3|1|freed 2|freed 1|end",
+        ),
+    ];
+    assert_runs_in_every_scope(NUMBERED, &rows);
+    let early = "print «{mk().n + h(type ( y := pub i32 ? )) + mk().n + mk().n}», print «end»";
+    let want = printed("made 1|made 2|made 3|8|freed 3|freed 2|freed 1|end");
+    let defs = format!("{NUMBERED}, h := fn (t := type) -> i32 ( 2 )");
+    for src in [format!("{defs}, {early}"), format!("{defs}, f := fn () -> void ( {early} ), f()")]
+    {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout), (Some(0), want.clone()), "{src}: stderr: {stderr}");
+    }
+    let block = "z := mk().n + ( u := mk().n, u + 1 ) + mk().n, print «{z}», print «end»";
+    let want = printed("made 1|made 2|freed 2|made 3|freed 3|freed 1|7|end");
+    for src in [
+        format!("{NUMBERED}, {block}"),
+        format!("{NUMBERED}, f := fn () -> void ( {block} ), f()"),
+        format!("{NUMBERED}, f := fn () -> void ( {block} ), f.compile(), f()"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout), (Some(0), want.clone()), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A function hands out the value an arm gives, and its line ends nothing of it, where the arm
+/// beside it leaves, runs a statement or is not there (›A scope's value is what it evaluates to,
+/// and `return` is an optional early exit from the enclosing function‹ [[R207]]). Each row is the
+/// function's body, then what `n` 3 and 1 print.
+#[test]
+fn an_arm_that_gives_no_value_leaves_the_other_arms_its_own() {
+    let bodies = [
+        (
+            "b := bag(9), if n > 2 ( return b ) else ( mk() )",
+            "9|end|freed 9",
+            "made 1|freed 9|1|end|freed 1",
+        ),
+        (
+            "b := bag(9), if n > 2 ( return mk() ) else ( mk() )",
+            "made 1|freed 9|1|end|freed 1",
+            "made 1|freed 9|1|end|freed 1",
+        ),
+        (
+            "if n > 2 ( if mk().n > 0 ( return mk() ) else ( mk() ) ) else ( mk() )",
+            "made 1|freed 1|made 2|2|end|freed 2",
+            "made 1|1|end|freed 1",
+        ),
+        (
+            "if n > 2 ( mk() ) else ( print «x» ), mk()",
+            "made 1|1|end|freed 1",
+            "x|made 1|1|end|freed 1",
+        ),
+        (
+            "if n > 2 ( mk() ) else if n > 0 ( print «x» ) else ( mk() ), mk()",
+            "made 1|1|end|freed 1",
+            "x|made 1|1|end|freed 1",
+        ),
+        ("if n > 2 ( mk() ), mk()", "made 1|1|end|freed 1", "made 1|1|end|freed 1"),
+        (
+            "( print «a», if n > 2 ( return bag(5) ) else ( mk() ) )",
+            "a|5|end|freed 5",
+            "a|made 1|1|end|freed 1",
+        ),
+        (
+            "for i in 0..n ( if i > 1 ( mk() ) else ( print «x» ) ), mk()",
+            "x|x|made 1|1|end|freed 1",
+            "x|made 1|1|end|freed 1",
+        ),
+        (
+            "while made < 2 ( if n > 2 ( mk() ) else ( print «y», made = 5 ) ), mk()",
+            "made 1|1|end|freed 1",
+            "y|made 6|6|end|freed 6",
+        ),
+    ];
+    for (body, of_3, of_1) in bodies {
+        for (output, catch) in [("bag", ""), ("bag!", " catch ( bag(0) )")] {
+            let defs = format!("{NUMBERED}, f := fn (n := i32) -> {output} ( {body} )");
+            for (n, want) in [(3, of_3), (1, of_1)] {
+                let used = format!("COMPILE x := f({n}){catch}, print «{{x.n}}», print «end»");
+                assert_runs_compiled_or_not(&defs, &[(&used, want)]);
+            }
+        }
+    }
+}
+
+/// The value a program's last line gives ends with that line, though it cannot be shown whole,
+/// where an `if` with no `else` or a loop gives it as where a call does (›A value's teardown runs
+/// where its life ends; the ending identity reads the type's `free` slot‹ [[R57]]).
+#[test]
+fn a_programs_value_is_ended_whatever_gives_it() {
+    for (line, want) in [
+        ("mk()", "made 1|freed 1"),
+        ("( print «a», mk() )", "a|made 1|freed 1"),
+        ("if m > 2 ( mk() )", "made 1|freed 1"),
+        ("if m > 2 ( mk() ) else ( mk() )", "made 1|freed 1"),
+        ("if m > 2 ( mk() ) else ( print «x» )", "made 1|freed 1"),
+        ("if m > 2 ( print «a», if m > 3 ( mk() ) )", "a|made 1|freed 1"),
+        ("if m > 2 ( b := mk(), b )", "made 1|freed 1"),
+        ("for i in 0..3 ( mk() )", "made 1|freed 1"),
+        ("while made < 3 ( print «a», mk() )", "a|made 1|freed 1"),
+    ] {
+        let src = format!("{NUMBERED}, {line}");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout), (Some(1), printed(want)), "{src}: stderr: {stderr}");
+        assert!(stderr.contains("a record or hole is not read as one value"), "{src}: {stderr}");
+    }
+}
+
+/// A value passed straight to a parameter is ended once: by the call where the parameter holds it,
+/// by the line where it does not, and by `.free()` or `&` where one of them takes it (›Holding is
+/// decided at the binding site, parameters included‹ [[R61]]).
+#[test]
+fn a_value_passed_straight_is_ended_once_by_what_holds_it() {
+    let defs = format!(
+        "{NUMBERED}, kn := fn (n := i32) -> i32 ( print «kn {{n}}», n ), \
+         kp := fn (d := dyad) -> i32 ( print «kp», 6 ), \
+         ka := fn (q := @bag) -> i32 ( print «ka {{q@.n}}», 6 ), \
+         gv := fn (x := bag) -> bag ( print «gv {{x.n}}», bag(x.n * 10) )"
+    );
+    let rows = [
+        (
+            "print «{ki(mk(), kn(mk().n)) + kn(mk().n)}», print «end»",
+            "made 1|made 2|kn 2|ki 1 2|freed 1|made 3|kn 3|5|freed 3|freed 2|end",
+        ),
+        (
+            "print «{mk().n + kp(mk()) + kb(mk())}», print «end»",
+            "made 1|made 2|kp|freed 2|made 3|kb 3|freed 3|13|freed 1|end",
+        ),
+        (
+            "print «{mk().n + ka(&mk()) + mk().n}», print «end»",
+            "made 1|made 2|ka 2|made 3|freed 3|freed 1|freed 2|10|end",
+        ),
+        ("mk().free(), print «end»", "made 1|freed 1|end"),
+        ("gv(mk()).free(), print «end»", "made 1|gv 1|freed 1|freed 10|end"),
+    ];
+    assert_runs_in_every_scope(&defs, &rows);
+}
+
+/// A line whose side a `parse` wrote ends what it makes from then on: a node that makes a value,
+/// written into a second line, by one `parse`, by two over the same bracket, or in a bracket that
+/// stands inside another one a `parse` wrote. The lines that share the node each end the value
+/// their own run made (›A value's teardown runs where its life ends; the ending identity reads the
+/// type's `free` slot‹ [[R57]]).
+#[test]
+fn a_line_a_parse_wrote_ends_what_it_makes_from_then_on() {
+    let copies = |name: &str, to: usize, from: usize| {
+        placer(&format!("tape[1].dyads[{to}].rhs = tape[1].dyads[{from}].rhs, tape[0] = tape[1]"))
+            .replacen("s := ", &format!("{name} := "), 1)
+    };
+    let defs = format!("{NUMBERED}, {}, {}", copies("s", 1, 0), copies("w", 2, 1));
+    let one = "s ( a := mk().n + 0, b := i32 3, print «{a} {b}» )";
+    let ends = "made 1|freed 1|made 2|freed 2|1 2";
+    let rows = [
+        (format!("{one}, print «end»"), format!("{ends}|end")),
+        (
+            format!("for i in 0..2 ( {one} ), print «end»"),
+            format!("{ends}|made 3|freed 3|made 4|freed 4|3 4|end"),
+        ),
+        (format!("if m == 4 ( {one}, print «in» ), print «end»"), format!("{ends}|in|end")),
+        (
+            "s ( a := mk().n + mk().n, b := i32 3, print «{a} {b}» ), print «end»".into(),
+            "made 1|made 2|freed 2|freed 1|made 3|made 4|freed 4|freed 3|3 7|end".into(),
+        ),
+        (
+            "w s ( a := mk().n + 0, b := i32 3, c := i32 4, print «{a} {b} {c}» ), print «end»"
+                .into(),
+            "made 1|freed 1|made 2|freed 2|made 3|freed 3|1 2 3|end".into(),
+        ),
+    ];
+    assert_runs_in_every_scope(&defs, &rows);
+    let nested = "f := fn () -> void ( s ( a := mk().n + 0, b := i32 3, \
+                  s ( c := mk().n + 0, d := i32 4, print «{c} {d}» ), print «{a} {b}» ), \
+                  print «end» ), COMPILE f()";
+    let want = "made 1|freed 1|made 2|freed 2|made 3|freed 3|made 4|freed 4|3 4|1 2|end";
+    assert_runs_compiled_or_not(&defs, &[(nested, want)]);
+}
+
+/// What a parse's cell runs of a line read off the tape is ended once, whether the line stands
+/// alone in its bracket or among others, in `( … )` or `[ … ]`, and where a bare name reaches it
+/// (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]).
+#[test]
+fn a_line_read_off_the_tape_ends_its_value_however_it_stands_there() {
+    let line = "tape[1].dyads[0]";
+    let one = "made 1|kb 1|6|freed 1|end";
+    let two = "made 1|kb 1|made 2|kb 2|12|freed 2|freed 1|end";
+    let cells = [
+        (
+            format!("kb({line})"),
+            vec![
+                ("s ( mk() )", one),
+                ("s ( mk(), i32 1 )", one),
+                ("s [ mk() ]", one),
+                ("s [ mk(), i32 1 ]", one),
+            ],
+        ),
+        (
+            line.into(),
+            vec![
+                ("( s ( bag(mk().n + 1) ) ).n", "made 1|2|freed 2|freed 1|end"),
+                ("( s ( bag(mk().n + 1), i32 1 ) ).n", "made 1|2|freed 2|freed 1|end"),
+            ],
+        ),
+        (
+            format!("i32 {line}"),
+            vec![
+                ("s ( mk().n + 1 )", "made 1|2|freed 1|end"),
+                ("s ( mk().n + 1, i32 1 )", "made 1|2|freed 1|end"),
+            ],
+        ),
+        (
+            format!("kb({line}) + kb({line})"),
+            vec![("s ( mk() )", two), ("s ( mk(), i32 1 )", two), ("s [ mk(), i32 1 ]", two)],
+        ),
+        (
+            format!("kb({line}.rhs)"),
+            vec![
+                ("s ( a := bag(mk().n + 1) )", "made 1|kb 2|freed 2|6|freed 1|end"),
+                ("s ( a := bag(mk().n + 1), i32 1 )", "made 1|kb 2|freed 2|6|freed 1|end"),
+            ],
+        ),
+    ];
+    for (cell, lines) in cells {
+        let defs = format!("{NUMBERED}, {}", placer(&format!("tape[0] = {cell}")));
+        let rows: Vec<_> = (lines.into_iter())
+            .map(|(line, want)| (format!("print «{{{line}}}», print «end»"), want))
+            .collect();
+        assert_runs_in_every_scope(&defs, &rows);
+    }
+    let named = "made 1|made 2|kb 2|6|freed 2|end|freed 1";
+    let rows = [
+        ("a := mk(), print «{s a.:start.rhs}», print «end»", named),
+        ("a := mk(), y := a.:start.rhs, print «{s y}», print «end»", named),
+    ];
+    let defs = format!("{NUMBERED}, {}", placer("tape[0] = kb(tape[1])"));
+    assert_runs_in_every_scope(&defs, &rows);
+    // A `dyad` read as the parameter's type runs a node only that read knows.
+    let read = "a := mk(), y := a.:start.rhs, print «{s ( y )}», print «end»";
+    for cell in
+        ["tape[0] = kb(dyad tape[1].dyads[0])", "p := dyad tape[1].dyads[0], tape[0] = kb(p)"]
+    {
+        let defs = format!("{NUMBERED}, {}", placer(cell));
+        for body in [read.into(), format!("f := fn () -> void ( {read} ), f()")] {
+            let (code, stdout, stderr) = run_line(&format!("{defs}, {body}"));
+            assert_eq!((code, stdout), (Some(0), printed(named)), "{cell}: {body}: {stderr}");
+        }
+    }
+}
+
+/// A bracket a node keeps for its `run` gives it each line's value, which the line around ends no
+/// more; what a line makes inside that value the line around still ends (›A value owns what its
+/// elements hold and frees it‹ [[R226]], ›A bracket goes to the call whole‹ [[R228]]).
+#[test]
+fn a_run_that_takes_the_lines_of_its_bracket_owns_each_value() {
+    let list = "bags := type array bag, lst := type ( elements := KIND, output_type := type, \
+                run := static pub fn () -> output_type ( v := mut output_type, \
+                p := (alloc elements.dyads.size of mut v.element_type ?).value, w := p + 0, \
+                v.ptr = move p, for i in 0..elements.dyads.size ( \
+                (w + i)@ = elements.dyads[i], v.size = i + 1 ), move v ), \
+                associativity := static pub left, \
+                parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = lst, \
+                tape[0].elements = tape[1], tape[0].output_type = bags, tape.remove(1), \
+                tape.is_constructed[0] = true ) )";
+    let defs = format!("import file «./identities/array.logos», {NUMBERED}");
+    let square = format!("{defs}, {}", list.replace("KIND", "square_brackets"));
+    let round = format!("{defs}, {}", list.replace("KIND", "scope"));
+    let two = ("mk(), mk()", "made 1|made 2|2|end|freed 1|freed 2");
+    let inner = ("bag(mk().n + 10), mk()", "made 1|made 2|freed 1|2|end|freed 11|freed 2");
+    let named = ("b := bag(9)", "mk(), move b", "made 1|9|end|freed 1|freed 9");
+    for (defs, open, close) in
+        [(&defs, "array bag [", "]"), (&square, "lst [", "]"), (&round, "lst (", ")")]
+    {
+        let line = |cells| format!("l := {open}{cells}{close}, print «{{l[1].n}}», print «end»");
+        let rows = [
+            (line(two.0), two.1),
+            (line(inner.0), inner.1),
+            (format!("{}, {}", named.0, line(named.1)), named.2),
+        ];
+        assert_runs_in_every_scope(defs, &rows);
+    }
+    let one = [("l := array bag [mk()], print «{l[0].n}», print «end»", "made 1|1|end|freed 1")];
+    assert_runs_in_every_scope(&defs, &one);
+    let nest = |last| {
+        format!(
+            "l := array array bag [[mk(), bag(mk().n + 10)], [bag({last})]], \
+             print «{{l[0][0].n}} {{l[0][1].n}} {{l[1][0].n}}», print «end»"
+        )
+    };
+    let ends = "made 1|made 2|freed 2|1 12 9|end|freed 1|freed 12|freed 9";
+    assert_runs_in_every_scope(&defs, &[(nest("9"), ends)]);
+    // A `run` that takes no line's value leaves the one of a `( )` of one line to the line around.
+    let keeps = format!(
+        "{NUMBERED}, pk := type ( written := scope, output_type := type, \
+         run := static pub fn () -> output_type ( print «in», 6 ), associativity := static pub left, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = pk, \
+         tape[0].written = tape[1], tape[0].output_type = i32, tape.remove(1), \
+         tape.is_constructed[0] = true ) )"
+    );
+    let row = [("print «{pk ( mk() )}», print «end»", "made 1|in|6|freed 1|end")];
+    assert_runs_in_every_scope(&keeps, &row);
+    // `tt 9` has the lists inside the list run before the line does, where no function holds it.
+    let defs = format!("{defs}, tt := mut type, tt = i32");
+    let (early, want) = (nest("tt 9"), printed(ends));
+    assert_runs(&[
+        (format!("{defs}, {early}"), want.as_str()),
+        (format!("{defs}, ( {early} )"), want.as_str()),
+    ]);
 }
 
 /// A path read in a line parsed only when it runs, or through a record of a type the function
@@ -33164,6 +33571,8 @@ fn making_a_value_uses_every_outer_name_its_free_reads() {
         (format!("{pt}, m := {{ a := pt(1) }}, print «made»"), "made\npt 1\n"),
         (format!("x := ( {pt}, p := pt(1), i32 0 ), print «made {{x}}»"), "pt 1\nmade 0\n"),
         (format!("m := {{ {pt}, a := pt(1) }}, print «made»"), "made\npt 1\n"),
+        (format!("x := mut ( {pt}, pt(1) ), print «made»"), "made\npt 1\n"),
+        (format!("( {pt}, pt(1) ).free(), print «made»"), "pt 1\nmade\n"),
         (
             format!("{pt}, {u}, {mka}, x := ( v := mk(), print «in», i32 0 ), print «out {{x}}»"),
             "in\npt 1\nout 0\n",

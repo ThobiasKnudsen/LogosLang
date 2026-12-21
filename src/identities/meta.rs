@@ -36,6 +36,9 @@
 //! hands on          u8    the slots whose node a node of this type hands on as its value, one
 //!                         bit each
 //! hands on lines    u8    the slots whose lines it hands on the last of, one bit each
+//! takes             u8    the slots whose operand's value it takes, one bit each
+//! takes when taken  u8    the slots whose operand's value it takes where its own is taken
+//! takes items       u8    whether it takes the value of each item of its tail
 //! place slot        u8    the slot where a node of this type takes a place, `NO_SLOT` for none
 //! placing           word  a `seed-place` callable leaf saying what a parse's placed right side
 //!                         makes of a node of this type, or 0 for a node placed operand by operand
@@ -212,7 +215,10 @@ const NODE_VALUE_OFF: usize = CHOOSER_OFF + WORD;
 const OWN_OFF: usize = NODE_VALUE_OFF + 1;
 const HANDS_ON_OFF: usize = OWN_OFF + 1;
 const HANDS_ON_LINES_OFF: usize = HANDS_ON_OFF + 1;
-const PLACE_SLOT_OFF: usize = HANDS_ON_LINES_OFF + 1;
+const TAKES_OFF: usize = HANDS_ON_LINES_OFF + 1;
+const TAKES_WHEN_TAKEN_OFF: usize = TAKES_OFF + 1;
+const TAKES_ITEMS_OFF: usize = TAKES_WHEN_TAKEN_OFF + 1;
+const PLACE_SLOT_OFF: usize = TAKES_ITEMS_OFF + 1;
 const PLACE_OFF: usize = PLACE_SLOT_OFF + 1;
 /// The `node words` of the layout above.
 const NODE_WORDS_OFF: usize = PLACE_OFF + WORD;
@@ -1519,17 +1525,73 @@ pub(crate) unsafe fn copy_keeps(id: DyadPtr) -> bool {
 /// # Safety
 /// `id` must carry an operand record whose roles name each of `roles` and `lines`.
 pub(crate) unsafe fn install_hands_on(id: DyadPtr, roles: &[&str], lines: &[&str]) {
-    let bits = |names: &[&str]| {
-        names.iter().fold(0u8, |bits, name| {
-            let slot = (0..arity_of(id))
-                .find(|&i| crate::reflect::text_of(role_of(id, i)) == name.as_bytes())
-                .expect("the record names each role it hands on");
-            debug_assert!(slot < 8, "one bit per slot");
-            bits | 1 << slot
-        })
-    };
-    *dyad::head(id).add(HANDS_ON_OFF) = bits(roles);
-    *dyad::head(id).add(HANDS_ON_LINES_OFF) = bits(lines);
+    *dyad::head(id).add(HANDS_ON_OFF) = slot_bits(id, roles);
+    *dyad::head(id).add(HANDS_ON_LINES_OFF) = slot_bits(id, lines);
+}
+
+/// The slots of a node of `id` that `roles` name, one bit each.
+///
+/// # Safety
+/// As [`install_hands_on`].
+unsafe fn slot_bits(id: DyadPtr, roles: &[&str]) -> u8 {
+    roles.iter().fold(0, |bits, name| {
+        let slot = (0..arity_of(id))
+            .find(|&i| crate::reflect::text_of(role_of(id, i)) == name.as_bytes())
+            .expect("the record names each role");
+        assert!(slot < u8::BITS as usize, "one bit per slot");
+        bits | 1 << slot
+    })
+}
+
+/// Which operands' values a node takes, a name, a place, the caller or an end of its own holding
+/// each from there on (›Holding is decided at the binding site, parameters included‹ [[R61]]):
+/// the slots it takes every time and those it takes where its own value is taken, one bit each,
+/// and whether it takes the items of its tail.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Takes {
+    pub(crate) always: u8,
+    pub(crate) when_taken: u8,
+    pub(crate) items: bool,
+}
+
+/// Says that a node of `id` takes what its operands `roles` give ([`Takes`]).
+///
+/// # Safety
+/// `id` must carry an operand record whose roles name each of `roles`.
+pub(crate) unsafe fn install_takes(id: DyadPtr, roles: &[&str]) {
+    *dyad::head(id).add(TAKES_OFF) = slot_bits(id, roles);
+}
+
+/// Says that a node of `id` takes what its operands `roles` give where its own value is taken.
+///
+/// # Safety
+/// As [`install_takes`].
+pub(crate) unsafe fn install_takes_when_taken(id: DyadPtr, roles: &[&str]) {
+    *dyad::head(id).add(TAKES_WHEN_TAKEN_OFF) = slot_bits(id, roles);
+}
+
+/// Says that a node of `id` takes what each item of its tail gives.
+///
+/// # Safety
+/// `id` must carry a list record.
+pub(crate) unsafe fn install_takes_items(id: DyadPtr) {
+    *dyad::head(id).add(TAKES_ITEMS_OFF) = 1;
+}
+
+/// What a node of `id` takes. Safe on any node, as `kind_of` is.
+///
+/// # Safety
+/// `id` must be null or a valid dyad from the store.
+pub(crate) unsafe fn takes_of(id: DyadPtr) -> Takes {
+    if id.is_null() || kind_of(id).is_none() {
+        return Takes::default();
+    }
+    let h = dyad::head(id);
+    Takes {
+        always: *h.add(TAKES_OFF),
+        when_taken: *h.add(TAKES_WHEN_TAKEN_OFF),
+        items: *h.add(TAKES_ITEMS_OFF) != 0,
+    }
 }
 
 /// The slots of a node of `id` whose operands it hands on as its value, one bit each, as

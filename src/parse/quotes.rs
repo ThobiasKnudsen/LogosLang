@@ -676,8 +676,9 @@ impl<'a> Parser<'a> {
     /// Whether `operand` is a value its line makes and holds, which runs once and is read again
     /// where the line holds it, rather than a place read where it is needed.
     pub(super) fn line_keeps(&self, operand: DyadPtr) -> bool {
+        use crate::identities::drop_model::{teardown_of, Teardown};
         // SAFETY: `operand` is a reduced dyad from the store.
-        self.line_made().contains(&unsafe { self.types.through(operand) })
+        unsafe { teardown_of(self.types, operand) != Teardown::Nothing }
     }
 
     /// The `«…»` to the right of `print`, `abort` or a raise, read into its parts: text runs, and
@@ -698,7 +699,6 @@ impl<'a> Parser<'a> {
             return Err(e);
         }
         self.hand_on_notes(&mut closed);
-        self.hand_on_held(&mut closed);
         let mut parts = closed.quote.take().expect("a quote's scope holds its parts");
         if parts.is_empty() {
             parts.push(crate::identities::string::build_text(
@@ -730,7 +730,7 @@ impl<'a> Parser<'a> {
                     if unsafe {
                         crate::identities::waiting::lands_in(self.types, part, self.types.dyad_)
                     } {
-                        self.note_made(part).map_err(|e| self.fail_at(inner.start, e))?;
+                        self.check_end_reads(part).map_err(|e| self.fail_at(inner.start, e))?;
                     }
                     // SAFETY: as above.
                     if let Err(e) = unsafe { crate::identities::read::value_type(self.types, part) }

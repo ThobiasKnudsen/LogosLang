@@ -38,8 +38,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
         &["lhs", "rhs"],
     );
     let declare = cx.store.alloc_head(cx.type_, record);
-    // SAFETY: `declare` carries the record built above, which names `lhs`.
-    unsafe { meta::install_place_slot(declare, "lhs") };
+    // SAFETY: `declare` carries the record built above, which names each.
+    unsafe {
+        meta::install_place_slot(declare, "lhs");
+        meta::install_takes(declare, &["rhs", "declared"]);
+    }
     let spelling = cx.declare(":=", declare);
     cx.metas.insert(declare, |p, _id, tape| p.construct_decl(tape));
     cx.lower.insert(declare, lower);

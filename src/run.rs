@@ -692,26 +692,9 @@ impl<'a> Runtime<'a> {
         self.unwritten_lines.len() != before
     }
 
-    /// The running parse wrote a side of `line`, a line of a tape cell.
+    /// The running parse wrote a side of `line`, a line of a tape cell or a node inside one.
     pub(crate) fn note_line_written(&mut self, line: DyadPtr) {
         self.written_lines.push(line);
-    }
-
-    /// The bracket on the tape the running constructor was handed that holds `line` as a line.
-    pub(crate) fn bracket_of_line(&self, line: DyadPtr) -> Option<DyadPtr> {
-        let types = self.types();
-        // SAFETY: `ctor_tape` is the tape the running constructor was handed, alive until its run
-        // returns, its cells null or dyads from the store.
-        unsafe {
-            (*self.ctor_tape?).iter().find_map(|(_, cell)| {
-                let node = cell.node();
-                let node = if node.is_null() { node } else { self.through(node) };
-                let bracket = !node.is_null()
-                    && (dyad::ty(node) == types.scope || dyad::ty(node) == types.square_brackets);
-                let lines = if bracket { crate::identities::scope::exprs_of(node) } else { None };
-                lines.filter(|lines| lines.contains(&line)).map(|_| node)
-            })
-        }
     }
 
     /// The lines noted since the last swap, replaced by `outer`: a parse starts with none and,

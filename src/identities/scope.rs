@@ -74,15 +74,10 @@ const BY_KIND: usize = 2;
 const PARENT: usize = BY_KIND;
 /// Null, or an `array` of exit items (`drop_model::exit_item`) in line order.
 const EXIT: usize = 3;
-/// Null where no line holds a value, or an `array` whose item `i` is line `i`'s own: null, or an
-/// `array` of the nodes whose values that line makes and nothing takes, which its end frees (›A
-/// value's teardown runs where its life ends; the ending identity reads the type's `free` slot‹
-/// [[R57]]).
-///
-/// A list is found by its line's number in [`run_slots`] alone, so the lines of a closed scope
-/// keep their numbers: [`push_item`] adds one after the others, which holds nothing,
-/// [`set_item`] and [`with_exprs`] put one that makes what the former made in its place, and no
-/// line joins a block with a [`KEPT_BY`], whose number is the one after the written lines.
+/// Null until [`held_lines`] reads the lines, then `void` where no line holds a value, else an
+/// `array` whose item `i` is line `i`'s own: null, or an `array` of the nodes whose values that
+/// line makes and nothing takes, which its end frees (›A value's teardown runs where its life
+/// ends; the ending identity reads the type's `free` slot‹ [[R57]]).
 const HELD: usize = 4;
 /// How a closed block's lines end, once a walk has read it: null before, else a word,
 /// `1 + gives + 2 * falls`, never an address.
@@ -278,14 +273,14 @@ unsafe fn set_kept_word(node: DyadPtr, word: usize) {
     *(dyad::value(node) as *mut DyadPtr).add(KEPT) = std::ptr::without_provenance_mut(word);
 }
 
-/// Drops what [`keep_flow`], [`keep_moved`] and [`keep_value`] kept, once a line of `node`, or a
-/// node that gives its value, changed.
+/// Drops what [`keep_flow`], [`keep_moved`], [`keep_value`] and [`held_lines`] kept, once a line
+/// of `node`, or a node that gives its value, changed.
 ///
 /// # Safety
 /// `node` must be a scope node from the store.
 pub(crate) unsafe fn forget_kept(node: DyadPtr) {
     let slots = dyad::value(node) as *mut DyadPtr;
-    for slot in [FLOW, MOVED, VALUE, KEPT] {
+    for slot in [FLOW, MOVED, VALUE, KEPT, HELD] {
         *slots.add(slot) = std::ptr::null_mut();
     }
 }
@@ -456,7 +451,7 @@ pub(crate) unsafe fn with_exprs(
     node: DyadPtr,
     exprs: &[DyadPtr],
 ) -> DyadPtr {
-    rebuilt(store, types, node, exprs, &[OP, PARENT, EXIT, HELD, DEPTH, FENCE, KEPT_BY])
+    rebuilt(store, types, node, exprs, &[OP, PARENT, EXIT, DEPTH, FENCE, KEPT_BY])
 }
 
 /// A bracket of `bracket`'s kind holding `lines`: it keeps its [`BY_KIND`] slot and a scope's
@@ -503,50 +498,54 @@ impl<'a> HeldLines<'a> {
         self.0.is_empty()
     }
 
-    /// Each line's number with each node whose value its end frees.
-    pub(crate) fn each(self) -> impl Iterator<Item = (usize, DyadPtr)> + 'a {
-        (0..self.0.len()).flat_map(move |i| self.at(i).iter().map(move |&made| (i, made)))
-    }
-
     /// The nodes whose values line `i` frees at its end.
     pub(crate) fn at(self, i: usize) -> &'a [DyadPtr] {
-        // SAFETY: an item of a `HELD` array is a list [`held_list`] made.
+        // SAFETY: an item of a `HELD` array is null or an array [`plans_at`] made.
         self.0.get(i).map_or(&[], |&list| unsafe { items_or_none(list) })
     }
 }
 
-/// # Safety
-/// `node` must be a scope node from the store; the store must outlive what is returned.
-pub(crate) unsafe fn held_lines<'a>(node: DyadPtr) -> HeldLines<'a> {
-    HeldLines(items_or_none(*(dyad::value(node) as *const DyadPtr).add(HELD)))
-}
-
-/// Line by line, the scope's ends free `held`, each a line's number and a node whose value it
-/// makes; nothing is made for a scope whose lines hold nothing.
+/// [`HELD`], read off the lines ([`super::drop_model::made_by_line`]) when the scope first runs. A
+/// `parse` writes the lines of the brackets on its own tape alone, which have not run yet.
 ///
 /// # Safety
-/// `node` must be a scope node from the store; `held` the numbers of its lines and reduced dyads.
-pub(crate) unsafe fn set_held(
+/// `node` must be a closed scope node from the store; the store must outlive what is returned.
+pub(crate) unsafe fn held_lines<'a>(
     store: &mut Store,
-    array_ty: DyadPtr,
+    types: &Core,
     node: DyadPtr,
-    held: &[(usize, DyadPtr)],
-) {
-    let mut lists = vec![Vec::new(); held.iter().map(|&(line, _)| line + 1).max().unwrap_or(0)];
-    for &(line, made) in held {
-        lists[line].push(made);
-    }
-    let lists: Vec<DyadPtr> = lists.iter().map(|list| held_list(store, array_ty, list)).collect();
-    *(dyad::value(node) as *mut DyadPtr).add(HELD) = held_list(store, array_ty, &lists);
+) -> HeldLines<'a> {
+    let held = (dyad::value(node) as *mut DyadPtr).add(HELD);
+    plans_at(store, types, held, || super::drop_model::made_by_line(types, node))
 }
 
-/// The list of one line that frees `made` at its end, null for nothing.
-pub(crate) fn held_list(store: &mut Store, array_ty: DyadPtr, made: &[DyadPtr]) -> DyadPtr {
-    if made.is_empty() {
-        std::ptr::null_mut()
-    } else {
-        array::build(store, array_ty, made)
+/// The lists `held` keeps, one a line, as [`HELD`] does; `read` gives them where it is null.
+///
+/// # Safety
+/// `held` must be a slot of a node from the store, which must outlive what is returned, null
+/// before the first call.
+pub(super) unsafe fn plans_at<'a>(
+    store: &mut Store,
+    types: &Core,
+    held: *mut DyadPtr,
+    read: impl FnOnce() -> Vec<Vec<DyadPtr>>,
+) -> HeldLines<'a> {
+    if (*held).is_null() {
+        let lists = read();
+        *held = if lists.iter().all(Vec::is_empty) {
+            types.void_
+        } else {
+            let lists: Vec<DyadPtr> = lists
+                .iter()
+                .map(|made| match made.is_empty() {
+                    true => std::ptr::null_mut(),
+                    false => array::build(store, types.array_, made),
+                })
+                .collect();
+            array::build(store, types.array_, &lists)
+        };
     }
+    HeldLines(if *held == types.void_ { &[] } else { array::items(*held) })
 }
 
 /// The items of `array`, none where it is null.
@@ -759,7 +758,8 @@ unsafe fn run_lines(rt: &mut Runtime, node: DyadPtr) -> Result<Option<i64>, RunE
         return Ok(Some(value));
     }
     let mut reached = start.at;
-    let lists = held_lines(node);
+    let types = rt.types();
+    let lists = held_lines(rt.store(), types, node);
     for (i, expr) in lines_run(node).enumerate().skip(start.at) {
         if !lists.is_empty() {
             rt.set_plan(lists.at(i));

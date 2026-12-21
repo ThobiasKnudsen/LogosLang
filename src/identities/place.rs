@@ -36,6 +36,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> PlaceIds {
         &["value"],
     );
     let place = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `place` carries the record just built, whose roles name `value`.
+    unsafe { meta::install_takes(place, &["value"]) };
     let place_leaf = callable::mint_native(cx.store, cs.callable, run_place, cs.seed_native);
     PlaceIds { place, place_leaf }
 }

@@ -171,7 +171,7 @@ pub(crate) unsafe fn run_unlanded(
     node: DyadPtr,
 ) -> Result<Option<i64>, RunError> {
     let built = rt.parse_waiting(node)?;
-    if rt.run_line(built)?.is_none() {
+    if line_ended(rt, built, false, |rt| rt.run_line(built))?.is_none() {
         return Ok(None);
     }
     let (text, line, ..) = line_parts(node);
@@ -188,6 +188,27 @@ fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `build_line`, whose op slot holds this leaf.
     unsafe {
         let built = rt.parse_waiting(node)?;
-        rt.run(built)
+        line_ended(rt, built, true, |rt| rt.run(built))
     }
+}
+
+/// `run`, a run of `built` whose own value something takes where `taken`, and then the end of
+/// each value it made that nothing took (›A value's teardown runs where its life ends; the ending
+/// identity reads the type's `free` slot‹ [[R57]]).
+///
+/// # Safety
+/// `built` must be a reduced dyad from `rt`'s store.
+unsafe fn line_ended<T>(
+    rt: &mut Runtime,
+    built: DyadPtr,
+    taken: bool,
+    run: impl FnOnce(&mut Runtime) -> Result<T, RunError>,
+) -> Result<T, RunError> {
+    use super::drop_model::{end_line, makes};
+    let made = makes(rt.types(), built, taken);
+    let mark = rt.line_mark();
+    rt.push_plan(&made);
+    let ran = run(rt);
+    rt.pop_plan();
+    end_line(rt, mark, ran)
 }

@@ -324,7 +324,7 @@ pub struct Lowerer<'a, 'f> {
     owners: HashMap<usize, (usize, usize)>,
     /// The nodes whose values the line being lowered holds to its end, one list per scope or
     /// `defer` line being lowered, innermost last.
-    plans: Vec<&'a [DyadPtr]>,
+    plans: Vec<Vec<DyadPtr>>,
     /// How many values each line holds at most, as the analysis pass counted them; empty there.
     held: &'a HashMap<DyadPtr, usize>,
     /// The lines being lowered, innermost last.
@@ -397,7 +397,7 @@ impl<'a> Lowerer<'a, '_> {
     /// Lowers with `plan` as what the line being lowered holds to its end.
     pub(crate) fn with_plan<T>(
         &mut self,
-        plan: &'a [DyadPtr],
+        plan: Vec<DyadPtr>,
         lower: impl FnOnce(&mut Self) -> Result<T, CompileError>,
     ) -> Result<T, CompileError> {
         self.plans.push(plan);
@@ -775,7 +775,7 @@ impl<'a> Lowerer<'a, '_> {
         let at = self.unwind.len();
         let id = self.open_scope(crate::identities::scope::exit_items(node), at);
         self.unwind.push(Unwind::Scope { id, line: 0 });
-        let lists = crate::identities::scope::held_lines(node);
+        let mut made = crate::identities::drop_model::made_by_line(self.types, node);
         let mut lowered = false;
         let mut ended = false;
         let mut reached = 0;
@@ -788,7 +788,7 @@ impl<'a> Lowerer<'a, '_> {
             self.settle(id, line);
             lowered = true;
             let flow = flow::of(self.types, expr);
-            self.with_plan(lists.at(line), |lw| {
+            self.with_plan(std::mem::take(&mut made[line]), |lw| {
                 // SAFETY: `expr` is a line of the scope, a valid dyad from the store.
                 unsafe {
                     if flow.gives {

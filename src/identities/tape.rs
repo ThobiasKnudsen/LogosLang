@@ -162,6 +162,8 @@ pub(super) fn register(
     let write_value_leaf =
         callable::mint_native(cx.store, cs.callable, run_write_value, cs.seed_native);
     let (stamp, stamp_leaf) = op(cx, &["tape", "k", "type"], run_stamp);
+    // SAFETY: `write` carries the record `op` built, whose roles name `cell`.
+    unsafe { meta::install_takes(write, &["cell"]) };
     let (is_constructed, is_constructed_leaf) = read(cx, &["tape", "k"], run_is_constructed);
     let (flag_write, flag_write_leaf) = op(cx, &["tape", "k", "flag"], run_flag_write);
     let (spelling, spelling_leaf) = read(cx, &["tape", "k"], run_spelling);
