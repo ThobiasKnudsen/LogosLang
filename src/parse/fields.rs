@@ -3254,17 +3254,17 @@ impl<'a> Parser<'a> {
             .filter(|&(_, field)| entries || gate::name_has(self.types, field, self.types.static_)))
     }
 
-    /// The body of `logos`, a type the seed built, filled the first time one of its lines or slots
-    /// is read: a `:=` line for each field Rust declares in it, then one for each slot its record
-    /// keeps, in the order `SlotKind::ALL` gives (›A type keeps its fields in its `body`, the
-    /// scope it was written with, in written order, and no list beside it …‹ [[R392]]). Gives
-    /// whether it was filled now: the body of a type a type body built has its lines already, and
-    /// so has that of a `{ … }`'s type.
+    /// The body of `logos`, a type the seed built with no fields, filled the first time one of its
+    /// lines or slots is read or a member is added ([`Self::declare_writer`]), or that of a
+    /// function's parameters, which begins with a `:=` line for each (›A type keeps its fields in
+    /// its `body`, the scope it was written with, in written order, and no list beside it …‹
+    /// [[R392]]). Gives whether it was filled now: the body of any other type with fields has its
+    /// lines since the type was built.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record.
     pub(super) unsafe fn fill_body(&mut self, logos: DyadPtr) -> Result<bool, ParseError> {
-        use crate::identities::{array, declare, meta, scope};
+        use crate::identities::{array, meta, scope};
         let types = self.types;
         let body = meta::body_of(logos);
         if !body.is_null() && (scope::exprs_of(body).is_some() || !scope::kept_as(body).is_null()) {
@@ -3277,19 +3277,47 @@ impl<'a> Parser<'a> {
         };
         let mut lines = Vec::new();
         if meta::is_record_type(logos) {
-            for &field in array::items(meta::record_field_bindings_of(logos)) {
-                let (rhs, held) = (Binding::gated(field), Binding::read(field).dyad);
-                lines.push(declare::build(self.rt.store, types, field, rhs, held));
-            }
+            lines = self.declared_lines(array::items(meta::record_field_bindings_of(logos)));
         }
-        // The record's words stay the slots' one source: these lines are made from them once, and
-        // nothing writes a line of a type's body.
-        for kind in SlotKind::ALL {
-            lines.extend(self.recorded_line(logos, body, kind)?);
-        }
-        scope::set_dyads(self.rt.store, types.array_, body, &lines);
+        self.write_body(logos, body, lines)?;
         meta::give_body(logos, body);
         Ok(true)
+    }
+
+    /// A `:=` line for each of `fields`, the bindings of the fields Rust declares in a type.
+    ///
+    /// # Safety
+    /// Each of `fields` must be the binding of a hole.
+    pub(super) unsafe fn declared_lines(&mut self, fields: &[DyadPtr]) -> Vec<DyadPtr> {
+        let line = |&field: &DyadPtr| {
+            let (rhs, held) = (Binding::gated(field), Binding::read(field).dyad);
+            crate::identities::declare::build(self.rt.store, self.types, field, rhs, held)
+        };
+        fields.iter().map(line).collect()
+    }
+
+    /// Writes the lines of `body`, the body of the type `logos` Rust builds: `lines`, those of its
+    /// fields, then one for each slot its record keeps, in the order `SlotKind::ALL` gives. The
+    /// record's words stay the slots' one source: their lines are made from them here, once.
+    ///
+    /// # Errors
+    /// The run error of a mint.
+    ///
+    /// # Safety
+    /// `logos` must be a type identity node carrying a record, and `body` a scope from the store
+    /// with no lines.
+    pub(super) unsafe fn write_body(
+        &mut self,
+        logos: DyadPtr,
+        body: DyadPtr,
+        mut lines: Vec<DyadPtr>,
+    ) -> Result<(), ParseError> {
+        let gates = self.member_gates()?;
+        for kind in SlotKind::ALL {
+            lines.extend(self.recorded_line(logos, body, kind, gates)?);
+        }
+        crate::identities::scope::set_dyads(self.rt.store, self.types.array_, body, &lines);
+        Ok(())
     }
 
     /// What `logos`'s record keeps for its slot `name`; `None` where `name` is no such slot or
@@ -3327,9 +3355,9 @@ impl<'a> Parser<'a> {
     }
 
     /// The line of `body`, the body being filled for `logos`, that declares the slot `kind` as a
-    /// `static pub` member holding [`Self::recorded_slot`] (›Every type declares its own slots as
-    /// `static` fields; `type`'s parse checks the mandatory ones‹ [[R219]]); `None` where the
-    /// record keeps no such slot.
+    /// member with `gates`, `static pub`, holding [`Self::recorded_slot`] (›Every type declares its
+    /// own slots as `static` fields; `type`'s parse checks the mandatory ones‹ [[R219]]); `None`
+    /// where the record keeps no such slot.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record and `body` a scope from the store.
@@ -3338,14 +3366,26 @@ impl<'a> Parser<'a> {
         logos: DyadPtr,
         body: DyadPtr,
         kind: SlotKind,
+        gates: crate::identities::gate::Gates,
     ) -> Result<Option<DyadPtr>, ParseError> {
         let name = kind.spelling();
         let Some(value) = self.recorded_slot(logos, name) else { return Ok(None) };
-        self.static_line(body, name, value).map(Some)
+        self.static_line(body, name, value, gates).map(Some)
     }
 
-    /// The line `name := static pub value` of the type body `body`, for a member the seed makes:
-    /// its name entered in that scope, where a read of the member finds it.
+    /// The attributes `static pub`, those of each member the seed makes.
+    pub(super) fn member_gates(&mut self) -> Result<crate::identities::gate::Gates, ParseError> {
+        let types = self.types;
+        // SAFETY: both words are attribute words of the core.
+        unsafe {
+            crate::identities::gate::of_words(self.rt.store, types, &[types.pub_, types.static_])
+        }
+        .map_err(ParseError::Run)
+    }
+
+    /// The line of the type body `body` that declares `name` as `value` with `gates`, those
+    /// [`Self::member_gates`] gives, for a member the seed makes: its name entered in that scope,
+    /// where a read of the member finds it.
     ///
     /// # Safety
     /// `body` must be a type's body scope and `value` a node, from the store.
@@ -3354,6 +3394,7 @@ impl<'a> Parser<'a> {
         body: DyadPtr,
         name: &str,
         value: DyadPtr,
+        gates: crate::identities::gate::Gates,
     ) -> Result<DyadPtr, ParseError> {
         use crate::identities::{declare, gate, string};
         let types = self.types;
@@ -3361,8 +3402,6 @@ impl<'a> Parser<'a> {
         let rec = Binding::new(value, body, spelling);
         let binding = Binding::alloc(self.rt.store, types.binding_, rec);
         self.trie.insert(&rec.key(name), body, binding).expect("a member's spelling is a literal");
-        let gates = gate::of_words(self.rt.store, types, &[types.pub_, types.static_])
-            .map_err(ParseError::Run)?;
         gate::add_to_name(self.rt.store, types, binding, gates).map_err(ParseError::Run)?;
         let rhs = gate::give(self.rt.store, types, gates, value, true)?;
         Ok(declare::build(self.rt.store, types, binding, rhs, value))

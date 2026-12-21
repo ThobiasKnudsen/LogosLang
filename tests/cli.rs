@@ -1950,6 +1950,50 @@ fn a_type_s_first_fields_are_read_in_its_record_and_a_parse_writes_its_extent() 
     }
 }
 
+/// The body of a type Rust builds says each field's byte in the field's line, as the body of a type
+/// a program writes does, and no `static` line says one (›Inside a type body, a field's byte is its
+/// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]], ›A type keeps its fields in its `body`,
+/// the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
+#[test]
+fn a_type_rust_builds_says_each_field_s_byte_in_its_line() {
+    let pt = "t := type ( x := pub i32 ?, n := static pub i32 5, y := pub f64 ? ), ";
+    for (def, t, fields, statics) in [
+        (pt, "t", "x y", 1),
+        ("t := type union ( i := i32, f := f64 ), ", "t", "tag i f", 3),
+        ("t := type i32!, ", "t", "tag value err", 3),
+        ("t := type vec i32, ", "t", "ptr size capacity", 7),
+        ("t := type array i32, ", "t", "ptr size", 7),
+        ("", "error", "ptr size", 7),
+        ("", "type", "body size_bytes origin align_bytes", 4),
+        ("", "parsing_tape", "cells", 3),
+        ("", "binding", "dyad scope start end name lex_rank frame offset", 3),
+    ] {
+        let src = format!(
+            "{def}for k in 0..{t}.body.dyads.size ( l := dyad {t}.body.dyads[k], \
+             if l.rhs is static ( print «static {{l.rhs is offset}}» ) \
+             else ( print «{{l.lhs.:name}} {{l.rhs is offset}}» ) )"
+        );
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!(code, Some(0), "{src}: stderr: {stderr}");
+        let (said, rest): (Vec<&str>, Vec<&str>) =
+            stdout.lines().partition(|line| !line.starts_with("static "));
+        let want: Vec<String> = fields.split(' ').map(|name| format!("{name} true")).collect();
+        assert_eq!(said, want, "{src}");
+        assert_eq!(rest, vec!["static false"; statics], "{src}");
+    }
+}
+
+/// The type a function's parameters make has a body too: the parameter's line, then the three
+/// slots its record holds.
+#[test]
+fn a_function_s_parameter_type_has_its_parameter_in_its_body() {
+    let (code, stdout, stderr) = run_line(
+        "f := fn (x := i32) -> i32 ( x ), b := f.input.body, \
+         print «{b.dyads.size} {(dyad b.dyads[0]).lhs.:name}»",
+    );
+    assert_eq!((code, stdout.as_str()), (Some(0), "4 x\n"), "stderr: {stderr}");
+}
+
 /// A type's fields are the lines of its `body`, in written order, the `static` ones among them: each
 /// line gives its name, its type and every mark written on it, its default where it has one, and is
 /// one node whether a literal or the run picks it (›A type keeps its fields in its `body`, the scope
@@ -3651,6 +3695,46 @@ fn a_line_that_declares_nothing_is_refused_and_never_runs() {
             assert!(stderr.contains(&says), "{src}: stderr: {stderr}");
         }
     }
+}
+
+/// What the parse ran early in a refused line ends with the line, so the value it made is freed
+/// before the refusal (›A value's teardown runs where its life ends; the ending identity reads the
+/// type's `free` slot‹ [[R57]]).
+#[test]
+fn what_a_refused_line_of_a_type_made_early_is_freed() {
+    let defs =
+        "bag := type ( n := pub i32, free := static pub fn () -> void ( print «free {n}» ) ), \
+                mk := fn () -> bag ( bag (7) )";
+    for (item, says) in [
+        ("macro mk().n", "what stands after `a` declares nothing"),
+        ("(macro mk().n) + nowhere", "error: "),
+    ] {
+        let src = format!("{defs}, t := type ( a := pub i32, {item} )");
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), "free 7\n"), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(says), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A declaration inside a bracket is no line of the body, so it makes no field of the type.
+#[test]
+fn a_declaration_inside_a_bracket_of_a_type_body_is_refused() {
+    assert_refused(&[(
+        "t := type ( a := pub i32, (b := 5) ), print «{t.body.dyads.size} {t.size_bytes}»",
+        ":1:27: error: a type body line declares a field (`x := i32`)",
+    )]);
+}
+
+/// A slot runs the `fn` written in its own line: one among the line's other nodes is refused, and
+/// the one the line gives is never taken for it.
+#[test]
+fn a_slot_whose_line_gives_another_fn_than_the_one_written_in_it_is_refused() {
+    assert_refused(&[(
+        "h := fn () -> void ( ), \
+         t := type ( a := pub i32, free := static (fn () -> void ( ), h) ), print «{t.size_bytes}»",
+        ":1:51: error: the slot `free` works on a value of the type, which only a `fn` written in \
+         the slot's own line takes",
+    )]);
 }
 
 /// A refused type leaves nothing behind in a REPL session: its name is free, a value the line
@@ -32854,4 +32938,39 @@ fn a_read_or_write_slot_is_given_the_fields_place_and_a_failing_read_makes_the_r
          x := mut p ?, x.q = &c, y := x.q catch &c",
         "error: the field `q` has an end, and its type's `read` gives `void!`",
     )]);
+}
+
+/// A word whose own parse makes a type, as identities/type.logos does, may take a `write` that
+/// gives `void!`. What such a write gives is open; the seed stops the run with the error.
+#[test]
+fn a_write_slot_that_raises_stops_the_run_where_another_words_parse_made_the_type() {
+    let hi = "hi := type ( parse_rank := static pub (fn.parse_rank + 1), \
+         associativity := static pub right, \
+         parse := static pub fn (tape := parsing_tape) -> void! ( \
+         seen := dyad tape[2], tape.remove(1), tape[0].type = type, \
+         at := mut u64 0, widest := mut u64 1, \
+         for k in 0..tape[1].dyads.size ( f := dyad tape[1].dyads[k], \
+         if f:type == lex «:=» ( if not (f.rhs is static) ( a := f.rhs:type.align_bytes, \
+         at = (at + a - 1) / a * a, tape[1].dyads[k].rhs = offset at f.rhs, \
+         at = at + f.rhs:type.size_bytes, if a > widest ( widest = a ) ) ) ), \
+         tape[0].body = tape[1], tape[0].size_bytes = (at + widest - 1) / widest * widest, \
+         tape[0].align_bytes = widest, tape.is_constructed[0] = true, tape.remove(1) ) )";
+    let made = |write: &str| {
+        format!(
+            "{hi}, error.big := «a big value», t := hi type ( n := pub mut i32, \
+             write := static fn (member := u64) -> void! ( {write} ) )"
+        )
+    };
+    let body = "x := mut t (1), x.n = 3, print «after {x.n}»";
+    assert_runs_on_both_tiers(&made("print «write asked»"), &[(body, "write asked\nafter 3\n")]);
+    let raises = made("print «write asked», error.big «field {member} is too big»");
+    for src in [
+        format!("{raises}, {body}"),
+        format!("{raises}, f := fn () -> void ( {body} ), f.compile(), f()"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), "write asked\n"), "{src}: stderr: {stderr}");
+        let says = "run error: error.big: field 0 is too big";
+        assert!(stderr.contains(says), "{src}: stderr: {stderr}");
+    }
 }
