@@ -839,12 +839,28 @@ pub(crate) unsafe fn build_reach(
     store.alloc_words(ids.reach, &[place, ty, ids.reach_leaf, ty])
 }
 
-/// Whether `node` is what [`build_reach`] built: what a `dyad` place holds, reached through it.
+/// The `dyad` place the reach `node` ([`build_reach`]) goes through; `None` for any other node.
 ///
 /// # Safety
 /// `node` must be a dyad from the store.
-pub(crate) unsafe fn is_reach(types: &Core, node: DyadPtr) -> bool {
-    dyad::ty(node) == types.dyad_place.reach
+pub(crate) unsafe fn reached_place(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (dyad::ty(node) == types.dyad_place.reach).then(|| parts(node).0)
+}
+
+/// The expression the argument `node` of a call hands on, seen through the `dyad` a value given by
+/// its node goes in; `None` where that node is its own value, which a method's receiver is handed
+/// as whether a name was declared over it or not.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn quoted(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    if dyad::ty(node) != types.dyad_ {
+        return Some(node);
+    }
+    let quoted = dyad::head(node) as DyadPtr;
+    let stands =
+        super::read::read_kind(types, quoted) == Read::Node && dyad::ty(quoted) != types.binding_;
+    (!stands).then_some(quoted)
 }
 
 /// The line is built for a node of its `type`, so a node of another type, which a write into the

@@ -256,15 +256,17 @@ pub(crate) unsafe fn build_ctor(
     ops.push(types.ops.construct_);
     ops.push(record_logos);
     let fields = super::array::items(meta::record_fields_of(record_logos));
-    let bindings = super::array::items(meta::record_field_bindings_of(record_logos));
-    for ((&arg, &field), &binding) in args.iter().zip(fields).zip(bindings) {
+    for (&arg, &field) in args.iter().zip(fields) {
         let ty = super::hole::type_in(field);
         let landed = super::land_held(store, types, arg, ty, holder)?;
         // A field that owns what it holds takes a copy of a value it would only borrow, as a
         // name does (›A filled `static free` is the value's teardown; one name owns each value‹
         // [[R65]]); a `dyad` field's node is the holder's to copy.
-        let owns = ty != types.dyad_ && super::copy::field_needs_owner(types, binding);
-        let held = if owns { super::copy::taken(store, types, landed) } else { Ok(landed) };
+        let held = if super::copy::owns(types, ty) {
+            super::copy::taken(store, types, landed)
+        } else {
+            Ok(landed)
+        };
         ops.push(held.map_err(ParseError::Run)?);
     }
     ops.push(std::ptr::null_mut());

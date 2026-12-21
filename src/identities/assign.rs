@@ -12,7 +12,7 @@ use cranelift_codegen::ir::Value;
 
 use super::numtype::{read_scalar_nt, write_scalar_nt, NumType};
 use super::read::{
-    call_place, carry_of, is_lex_rank_field, place_of, read_kind, Carry, Place, Read,
+    call_place, carry_of, is_lex_rank_field, place_of, read_kind, unheld, Carry, Place, Read,
 };
 use super::{meta, mint, operands, Cx};
 use crate::compile::{CompileError, Lowerer};
@@ -230,6 +230,7 @@ fn write_into(
     // SAFETY: `target` and `value` are reduced dyads from the store.
     let value = unsafe {
         let holds_node = into_cell
+            || super::tape::is_cell_read(types, target)
             // stand-in for #947
             || super::this::is_field_read(types, target)
                 && super::this::is_line_side(types, target);
@@ -346,6 +347,10 @@ pub(super) fn build_store(
         } else {
             ParseError::BadAssignTarget
         });
+    }
+    // SAFETY: `lhs` is a reduced dyad from the store.
+    if unsafe { unheld(types, lhs) }.is_some() {
+        return Err(ParseError::BadAssignTarget);
     }
     // A tape's cell and its flag take the value as it stands, landing it nowhere.
     // SAFETY: `lhs_d` is a reduced dyad from the store.

@@ -851,10 +851,8 @@ impl<'a> Parser<'a> {
         let word = tape.at(0).and_then(|c| self.word_at(c));
         // Dispatching the cell's identity is the body's read of its name: a
         // callee, an operator, a keyword alike.
-        if let Some(c) = tape.at(0) {
-            let binding = c.binding(self.types);
-            self.note_outer_read(binding);
-        }
+        let name = tape.at(0).map_or(std::ptr::null_mut(), |c| c.binding(self.types));
+        self.note_outer_read(name);
         let was = std::mem::replace(&mut self.cx.discovering, discovery);
         let reader = std::mem::replace(&mut self.cx.reader, built_as);
         let asked = self.asked_of_each(construct, id, tape).transpose();
@@ -877,6 +875,11 @@ impl<'a> Parser<'a> {
         let same = self.cell_identity(&cell) == id;
         if cell.constructed {
             let instance = same && self.is_awake_instance(built_as);
+            if instance && !name.is_null() {
+                // A parse that wrote its instance back leaves the name that holds it standing.
+                cell.ran = name;
+                tape.at_mut(0).expect("the cell stands at its mark").ran = name;
+            }
             if same && !instance {
                 // The flag set on the untouched cell: the identity stands as its own value, and a
                 // `?` it left to its right makes its place (›`array` is a chooser‹ [[R223]]).

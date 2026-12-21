@@ -274,6 +274,8 @@ pub enum ParseError {
     /// `p@ = …` through a pointer whose target type is not `mut`, an `@i32`, or `a[0] = …` into
     /// the element of an `array i32`, which such a pointer reaches.
     PointeeNotMutable,
+    /// A `static` function that writes its value, called on one just made whose type is not `mut`.
+    MadeNotMutable,
     /// `x.:lex_rank = …` written outside the scope that declares `x`; carries the name.
     LexOutsideScope(Box<String>),
     /// A read of a name declared `T ?` before a sibling write filled it; carries the name.

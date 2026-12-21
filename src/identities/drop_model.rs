@@ -1573,7 +1573,7 @@ unsafe fn owning_pointee(ty: DyadPtr) -> Option<DyadPtr> {
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-unsafe fn moves_out(types: &Core, node: DyadPtr) -> bool {
+pub(crate) unsafe fn moves_out(types: &Core, node: DyadPtr) -> bool {
     moved_out(types, node).is_some()
 }
 
@@ -1707,9 +1707,11 @@ unsafe fn moved_out_at(
                 let template = *(dyad::value(*args) as *const DyadPtr);
                 return (result == dyad::ty(template)).then_some(node);
             }
-            // The callee's result type alone says it: an owning `@T`, a type whose values have an
-            // end, or a `dyad`, a node the callee made or copied for its caller.
-            return (teardown_of_type(types, result) != Teardown::Nothing).then_some(node);
+            // The callee's result type alone says it: a type whose values own memory, or a
+            // `dyad`, a node the callee made or copied for its caller.
+            let made = teardown_of_type(types, result) != Teardown::Nothing
+                || super::copy::owns(types, super::gate::under(result));
+            return made.then_some(node);
         }
     }
     None
@@ -1734,7 +1736,7 @@ unsafe fn marked_own(node: DyadPtr) -> bool {
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<DyadPtr>> {
+pub(crate) unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<DyadPtr>> {
     let (nodes, lines) = meta::hands_on_of(dyad::ty(node));
     if nodes | lines == 0 {
         return None;

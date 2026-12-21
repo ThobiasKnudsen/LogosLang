@@ -1001,17 +1001,15 @@ impl<'a> Parser<'a> {
             self.cx.member_path = self.field_path(&left, binding);
             let k = self.scalar_value(crate::identities::numtype::NumType::U64, i as i64);
             let ty = crate::identities::hole::type_in(items[i]);
-            let node = this::build_field_read(
-                self.rt.store,
-                types,
-                lhs,
-                k,
-                ty,
-                binding,
-                std::ptr::null_mut(),
-                t,
-            )
-            .map_err(ParseError::Run)?;
+            // Where the left is a name or a path that settled to the node it holds, the read keeps
+            // the name or path: that is what holds the node a write goes into. A `dyad` place
+            // holds the node behind one more step, which only a reach takes.
+            let stood = left.path_node(types);
+            let settled = self.settled_dyad(stood) == lhs && !self.is_dyad_place(stood);
+            let from = if settled { stood } else { lhs };
+            let null = std::ptr::null_mut();
+            let node = this::build_field_read(self.rt.store, types, from, k, ty, binding, null, t)
+                .map_err(ParseError::Run)?;
             return Ok(Some((node, 0)));
         }
         let Some(member) = self.static_member_read(t, name)? else {
@@ -1798,22 +1796,24 @@ impl<'a> Parser<'a> {
         );
         let source = self.cx.source;
         let stamps = writes && &source[nstart..nstart + nlen] == "type";
-        // A name its value's parse woke stands constructed and still holds its binding.
+        // A name its value's parse woke stands constructed, and is what the cell stands for.
         let woke = tape
             .at(-1)
             .filter(|c| c.constructed)
-            .map(|c| c.read_node(self.types))
+            .map(|c| c.path_node(self.types))
             .filter(|d| !d.is_null());
         // SAFETY: a constructed cell's dyad is a dyad from the store.
         let named = woke.filter(|&d| unsafe { dyad::ty(d) } == self.types.binding_).unwrap_or(root);
         let path_root = if named.is_null() { left.root } else { named };
-        // A `dyad` name stands as its place, which the read below goes through, not as the node
-        // `operand_dyad` settled it to.
-        // SAFETY: `named` is null or a binding dyad from the store.
+        // A `dyad` name or field stands as its place, which the read below goes through, not as the
+        // node `settled_dyad` settled it to.
+        // SAFETY: `named` is null or a binding dyad from the store, `read` a reduced dyad.
         let place = unsafe {
             let place = self.types.through(named);
             if !named.is_null() && self.is_dyad_place(place) {
                 place
+            } else if self.is_dyad_place(read) {
+                read
             } else {
                 lhs
             }
@@ -2203,6 +2203,10 @@ impl<'a> Parser<'a> {
             let get =
                 unsafe { crate::identities::hashmap::build_get(self.rt.store, types, map, key) }?;
             if let Some(node) = get {
+                // SAFETY: `node` is the get node just built.
+                if unsafe { crate::identities::hashmap::map_of(node) } != map {
+                    self.take(map);
+                }
                 tape.remove(-1);
                 tape.place(node);
                 return Ok(Constructed::Placed);

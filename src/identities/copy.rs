@@ -9,7 +9,7 @@
 use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
-use super::drop_model::{teardown_of, teardown_of_type, Teardown};
+use super::drop_model::{moves_out, teardown_of_type, Teardown};
 use super::read::{carry_of, Carry};
 use super::{array, meta, Cx};
 use crate::binding::Binding;
@@ -179,7 +179,7 @@ pub(crate) unsafe fn taken(
     value: DyadPtr,
 ) -> Result<DyadPtr, RunError> {
     let ty = super::read::output_type(types, value);
-    if owned(types, ty).is_none() || teardown_of(types, value) != Teardown::Nothing {
+    if owned(types, ty).is_none() || moves_out(types, value) {
         return Ok(value);
     }
     let copy = super::mint::node_of_any(store, types, types.copy_, &[ty], &[value])?;

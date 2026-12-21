@@ -673,21 +673,34 @@ pub enum Place {
     Call(CallTail),
 }
 
-/// A call whose callee is a `fn` whose body ends in a dereference.
+/// A call whose callee is a `fn`, and the value its body ends in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallTail {
     call: DyadPtr,
     callee: DyadPtr,
     body: DyadPtr,
     tail: DyadPtr,
-    /// The body line the dereference stands on; `None` when the body is the dereference.
+    /// The body line the value stands on; `None` when the body is the value.
     line: Option<usize>,
 }
 
 impl CallTail {
-    /// The dereference the callee's body ends in, the place the call stands for.
+    /// The value the callee's body ends in: of a [`Place::Call`] the dereference, the place the
+    /// call stands for.
     pub fn tail(&self) -> DyadPtr {
         self.tail
+    }
+
+    /// Each parameter's binding, with the argument the call hands it.
+    ///
+    /// # Safety
+    /// `self` must come from [`place_of`] or [`call_end`].
+    unsafe fn handed_in(&self, types: &Core) -> Vec<(DyadPtr, DyadPtr)> {
+        let args = crate::parse::null_terminated(dyad::value(self.call) as *const DyadPtr);
+        let params = super::fn_mod::call_parts(types, self.callee).map_or(&[][..], |(input, _)| {
+            super::array::items(meta::record_field_bindings_of(input))
+        });
+        params.iter().copied().zip(args.iter().copied()).collect()
     }
 }
 
@@ -738,15 +751,29 @@ unsafe fn is_owning_slot(node: DyadPtr) -> bool {
     meta::kind_of(ty) == Some(ADDR_TAG) && !meta::destructor_of(ty).is_null()
 }
 
-/// The call is reached through the copy that carries its record result. A body holding a `return`
-/// could leave with a value where the place owes an address, and one whose end runs something, a
-/// name of its own or a parameter holding what the call passed it, would free what the address
-/// points at before the place is used (›Holding is decided at the binding site, parameters
-/// included‹ [[R61]]).
+/// The call that ends in a dereference `node` is, if it is one.
 ///
 /// # Safety
 /// As `place_of`.
 unsafe fn call_tail(types: &Core, node: DyadPtr) -> Option<CallTail> {
+    let end = call_end(types, node)?;
+    // A record is handed back as its bytes, and a dereference of a value with an end as its copy;
+    // the place is what these read (›A last value moves out‹ [[R66]]).
+    let tail = types.through(super::by_copy::handed(types, types.through(end.tail)));
+    let tail = super::copy::copied(types, tail).map_or(tail, |copied| types.through(copied));
+    (dyad::ty(tail) == types.deref_).then_some(CallTail { tail, ..end })
+}
+
+/// The call `node` is, with the one value its body ends in, as written there; `None` where that is
+/// not known, and for any other node. The call is reached through the copy that carries its record
+/// result. A body holding a `return` could leave with a value where the place owes an address, and
+/// one whose end runs something, a name of its own or a parameter holding what the call passed it,
+/// would free what the address points at before the place is used (›Holding is decided at the
+/// binding site, parameters included‹ [[R61]]).
+///
+/// # Safety
+/// As `place_of`.
+unsafe fn call_end(types: &Core, node: DyadPtr) -> Option<CallTail> {
     let node = super::by_copy::carried(types, node);
     let Read::Executable(Dispatch::Call(callee)) = read_kind(types, node) else {
         return None;
@@ -775,15 +802,125 @@ unsafe fn call_tail(types: &Core, node: DyadPtr) -> Option<CallTail> {
         if super::flow::of(types, line) != super::flow::Flow::VALUE {
             return None;
         }
-        (types.through(line), Some(i))
+        (line, Some(i))
     } else {
         (body, None)
     };
-    // A record is handed back as its bytes, and a dereference of a value with an end as its copy;
-    // the place is what these read (›A last value moves out‹ [[R66]]).
-    let tail = types.through(super::by_copy::handed(types, tail));
-    let tail = super::copy::copied(types, tail).map_or(tail, |copied| types.through(copied));
-    (dyad::ty(tail) == types.deref_).then_some(CallTail { call, callee, body, tail, line })
+    Some(CallTail { call, callee, body, tail, line })
+}
+
+/// A value nothing holds, which a place is or is read out of: a call's result, a value an
+/// application made, a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unheld {
+    /// The node is the value itself.
+    Value,
+    /// The node is a field, an element or a dereference that lies in the value, which ends with
+    /// its line, or an owning pointer's cell, which ends with the pointer (›An access along a path
+    /// needs every gate on the path to grant it‹ [[R122]]).
+    Within,
+}
+
+/// Whether nothing holds what `node` is read from, the one question a write asks of its place:
+/// [`place_of`] asked of the node, then of what each step to it is read from, down to a name, a
+/// cell or a borrowed pointer's target, which hold it, or to a value that is no place, which
+/// nothing holds (›The checker reads a fact base the graph provides; the rules over it are
+/// user-definable‹ [[R78]]); a value that gives a pointer it only borrows reaches what is held
+/// elsewhere. A step into a call that ends in a dereference goes on in its body, and from a
+/// parameter there to what the call hands it. `None` too where the steps end in what the parse
+/// cannot follow: a callee's own name, a callee known only when the call runs.
+///
+/// # Safety
+/// As `place_of`.
+pub(crate) unsafe fn unheld(types: &Core, node: DyadPtr) -> Option<Unheld> {
+    unheld_from(types, node, Vec::new(), Unheld::Value)
+}
+
+/// [`unheld`] of `node`, met in the body of the last of `calls`, each the parameters and
+/// arguments of a call the steps went into; `end` is the answer where `node` is no place.
+///
+/// # Safety
+/// As `place_of`.
+unsafe fn unheld_from(
+    types: &Core,
+    node: DyadPtr,
+    mut calls: Vec<Vec<(DyadPtr, DyadPtr)>>,
+    mut end: Unheld,
+) -> Option<Unheld> {
+    let mut at = node;
+    loop {
+        if at.is_null() {
+            return None;
+        }
+        if dyad::ty(at) == types.binding_ {
+            let args = calls.pop()?;
+            let &(_, arg) = args.iter().find(|&&(param, _)| param == at)?;
+            at = super::dyad_place::quoted(types, super::by_copy::handed(types, arg))?;
+            continue;
+        }
+        at = types.through(at);
+        match place_of(types, at) {
+            Some(Place::Itself) => at = read_from(types, at, &mut calls)?,
+            Some(Place::Call(call)) => {
+                calls.push(call.handed_in(types));
+                at = call.tail;
+                continue;
+            }
+            None => {
+                if let Some(place) = super::dyad_place::reached_place(types, at) {
+                    at = place;
+                } else if super::drop_model::only_borrows(types, at) {
+                    return None;
+                } else {
+                    // The value a branch, a bracket or a `try` hands on is what its operand gives.
+                    return match super::drop_model::handed_operands(types, at) {
+                        Some(operands) => operands
+                            .into_iter()
+                            .find_map(|o| unheld_from(types, o, calls.clone(), end)),
+                        None => Some(end),
+                    };
+                }
+            }
+        }
+        end = Unheld::Within;
+    }
+}
+
+/// What the place `at` is read from, where something else holds it: a field's value, an entry's
+/// map, the owning pointer a dereference goes through; `None` where the place holds itself, its
+/// pointer only borrows, or it is a slot a parse fills, whose node the tape holds. `calls` is then
+/// left as it stands.
+///
+/// # Safety
+/// `at` must be a node [`place_of`] answers [`Place::Itself`].
+unsafe fn read_from(
+    types: &Core,
+    at: DyadPtr,
+    calls: &mut Vec<Vec<(DyadPtr, DyadPtr)>>,
+) -> Option<DyadPtr> {
+    if super::this::is_field_read(types, at) && super::this::is_fill(types, at) {
+        return None;
+    }
+    if let Some(from) = super::slots::read_from(types, at) {
+        return Some(from);
+    }
+    if dyad::ty(at) == types.hashmap.get {
+        return Some(super::hashmap::map_of(at));
+    }
+    if dyad::ty(at) != types.deref_ {
+        return None;
+    }
+    let mut pointer = super::pointer::deref_parts(at).0;
+    loop {
+        pointer = super::binary::step_base(types, pointer);
+        if super::drop_model::is_owning_place(types, pointer) {
+            return Some(pointer);
+        }
+        // The place of a call that ends in a dereference is reached by a call that gives its address.
+        let call = call_end(types, pointer)?;
+        calls.push(call.handed_in(types));
+        pointer = call.tail;
+    }
 }
 
 /// The node every word meets a place as: `node` itself, or for a call that ends in a
@@ -825,7 +962,7 @@ pub unsafe fn on_path(store: &mut Store, types: &Core, node: DyadPtr) -> Result<
 /// check included, and the place is where its dereference points.
 ///
 /// # Safety
-/// `call` must come from `place_of`.
+/// `call` must come from [`place_of`].
 pub unsafe fn call_place(
     store: &mut Store,
     types: &Core,

@@ -330,8 +330,8 @@ impl<'a> Parser<'a> {
     }
 
     /// A `static` function that writes a field of its value meets the gates `receiver.f = …`
-    /// would (›A `static` function writes the value it is called on, and respects `mut`‹
-    /// [[R239]]).
+    /// would, and one called on a value just made the gates of that value's type (›A `static`
+    /// function writes the value it is called on, and respects `mut`‹ [[R239]]).
     ///
     /// # Safety
     /// `member` must be a reduced dyad from the store.
@@ -340,12 +340,28 @@ impl<'a> Parser<'a> {
         receiver: &Cell,
         member: DyadPtr,
     ) -> Result<(), ParseError> {
+        use crate::identities::gate;
+        use crate::identities::read::{self, unheld, Unheld};
         let f = self.types.through(member);
         if fn_receiver(f) & RECEIVER_WRITES == 0 {
             return Ok(());
         }
-        let node = receiver.value(self.types);
+        let node = receiver.path_node(self.types);
+        match unheld(self.types, node) {
+            Some(Unheld::Within) => return Err(ParseError::BadAssignTarget),
+            Some(Unheld::Value)
+                if gate::has(gate::marked_type(self.types, node), self.types.mut_) =>
+            {
+                return Ok(())
+            }
+            Some(Unheld::Value) => return Err(ParseError::MadeNotMutable),
+            None => {}
+        }
         let holder = crate::identities::hashmap::outermost_map(self.types, node);
+        // stand-in for #1153
+        if holder != node && read::output_type(self.types, node) == self.types.dyad_ {
+            return Err(ParseError::BadAssignTarget);
+        }
         // A map kept in another is written through the place that holds the outer one.
         let path = if holder == node { self.path_of(receiver) } else { self.path_to(holder) };
         if !path.is_empty() {

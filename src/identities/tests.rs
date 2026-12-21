@@ -8749,6 +8749,42 @@ fn a_nest_of_brackets_each_declaring_a_name_reads_each_bracket_once() {
     }
 }
 
+/// ›A last value moves out‹ [[R66]]: a map a function only borrows is copied where the function
+/// hands it on and nowhere after, so a name takes the copy it was handed, and a read that goes on
+/// along the path copies none.
+#[test]
+fn a_map_a_function_hands_on_is_copied_once() {
+    let made = |body: &str| {
+        let src = format!(
+            "h := type hashmap i32 -> i32, e := mut h, e.set(1, 1), a := array mut h [e], \
+             same := fn (m := h) -> h ( m ), at_one := fn (m := h) -> i32 ( m[1] ), {body}"
+        );
+        let (mut store, mut trie, core) = new_core();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let mut p = Parser::new(&src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+        p.read_lines(crate::parse::LinesEnd::TextEnd).unwrap();
+        assert_eq!(p.finish().unwrap().expect("the program gives a value").1, 1, "{src}");
+        p.end_tail().unwrap();
+        drop(p);
+        store.sides().unwrap().tables.len()
+    };
+    let each = |read: &str| made(&format!("n := mut i32 0, for i in 0..9 ( n = {read} ), n"));
+    assert_eq!(each("a[0][1]"), each("e[1]"), "a read in a loop");
+    let before = made("e[1]");
+    for (body, copies) in [
+        ("a[0][1]", 0),
+        ("at_one(e)", 0),
+        ("at_one(a[0])", 1),
+        ("at_one(same(e))", 1),
+        ("x := e, x[1]", 1),
+        ("x := a[0], x[1]", 1),
+        ("x := same(e), x[1]", 1),
+    ] {
+        assert_eq!(made(body) - before, copies, "{body}");
+    }
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: what
 /// a type starts with is kept, so a chain of types that each hold two of the one before goes over
 /// each type's fields once, whatever number of paths lead to it, and a pass of a loop over none.
