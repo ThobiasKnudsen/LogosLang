@@ -36,6 +36,7 @@ mod colon;
 mod comment;
 pub(crate) mod convert;
 pub(crate) mod copy;
+pub(crate) mod cranelift;
 pub(crate) mod declare;
 pub(crate) mod direction;
 pub(crate) mod drop_model;
@@ -237,6 +238,7 @@ pub struct Core {
     /// The operations written in Logos, each with the native version whose name it took.
     pub written: Cell<written::Written>,
     pub(crate) instructions: instruction::Instructions,
+    pub(crate) cranelift: DyadPtr,
     pub held_type: held_type::HeldTypeIds,
     pub this: this::ThisIds,
     pub place: place::PlaceIds,
@@ -333,6 +335,7 @@ impl Core {
             unknown: std::ptr::null_mut(),
             pointer_ctor: std::ptr::null_mut(),
             derived_parse: std::ptr::null_mut(),
+            natives: Vec::new(),
             metas: BTreeMap::new(),
             extents: BTreeMap::new(),
             choosers: BTreeMap::new(),
@@ -436,6 +439,7 @@ impl Core {
             &op_leaves,
             [plus, minus, times, div_, rem_, lt, gt, le, ge, eq, ne],
         );
+        let cranelift = cranelift::register(&mut cx);
         let (not_, not_leaf) = not::register(&mut cx, &callables);
         op_leaves.not_ = not_leaf;
         let (subset, subset_leaf) = subset::register(&mut cx, &callables);
@@ -530,7 +534,7 @@ impl Core {
             dm.hold_,
             dm.of_,
         );
-        let tape = tape::register(&mut cx, &callables, scope_, array_, void, pub_gates);
+        let tape = tape::register(&mut cx, &callables, scope_, void, pub_gates);
         let hashmap = hashmap::register(&mut cx, &callables);
         let held_type = held_type::register(&mut cx, &callables);
         let this = this::register(&mut cx, &callables);
@@ -560,7 +564,6 @@ impl Core {
         binding::register_type(
             &mut cx,
             scope_,
-            array_,
             dyad_,
             numtypes[NumType::F64 as usize],
             numtypes[NumType::U64 as usize],
@@ -570,7 +573,7 @@ impl Core {
 
         // Every constructor, extent reader, chooser and placing moves onto a callable leaf in its
         // record; the tables drop before any parsing runs.
-        let Cx { store, metas, extents, choosers, placings, lower, .. } = cx;
+        let Cx { store, trie, natives, metas, extents, choosers, placings, lower, .. } = cx;
         // SAFETY: every key in `metas`, `extents`, `choosers` and `placings` has its record built,
         // and each entry is a `ConstructFn`, an `ExtentFn`, a `ChooseFn` or a `PlaceFn`.
         unsafe {
@@ -702,6 +705,7 @@ impl Core {
             carried: carried::unread(),
             written: Cell::new(written::unread()),
             instructions,
+            cranelift,
             held_type,
             this,
             place,
@@ -754,6 +758,11 @@ impl Core {
             lower,
         };
         core.error.set(error::native(store, &core));
+        for native in &natives {
+            // SAFETY: `Cx::declare_fields` made `native`, and nothing has built it since.
+            unsafe { carried::root_parser(store, trie, &core).build_native(native) }
+                .expect("the fields Rust declares are laid out, each of a type that has a width");
+        }
         core
     }
 
@@ -933,6 +942,8 @@ pub(crate) struct Cx<'a> {
     pointer_ctor: DyadPtr,
     /// `Core::derived_parse`; null until the callables are registered.
     derived_parse: DyadPtr,
+    /// The types whose fields Rust declares, each built once the core stands.
+    natives: Vec<type_mod::Native>,
     /// Ordered by address, so the leaves are minted in one order wherever the arena lies, and
     /// two starts lay out one graph (›The seed carries its start graph inside its binary‹ [[R386]]).
     metas: BTreeMap<DyadPtr, ConstructFn>,
@@ -953,6 +964,39 @@ impl Cx<'_> {
     /// spelling enters the index as a literal key, as a declared name does.
     pub(crate) fn declare_in(&mut self, scope: DyadPtr, spelling: &str, id: DyadPtr) -> DyadPtr {
         self.enter(scope, spelling, false, id)
+    }
+
+    /// Declares the `fields` of `ty`, each a name and its type with its gates, in a scope of their
+    /// own, which it gives. `ty` gets a record with nothing in it, which
+    /// [`crate::parse::Parser::build_native`] fills.
+    fn declare_fields(
+        &mut self,
+        ty: DyadPtr,
+        scope_ty: DyadPtr,
+        fields: &[(&str, DyadPtr)],
+    ) -> DyadPtr {
+        let null = std::ptr::null_mut();
+        let scope = scope::mint(self.store, scope_ty, null, 0, 0);
+        let mut bindings = Vec::with_capacity(fields.len());
+        for &(name, gated) in fields {
+            let field = hole::build(self.store, self.unknown, gated, null);
+            bindings.push(self.declare_in(scope, name, field));
+        }
+        let record = meta::record_layout(
+            self.store,
+            null,
+            null,
+            null,
+            meta::UNBUILT,
+            null,
+            meta::prec::APPLY,
+            Assoc::Left,
+            self.derived_parse,
+        );
+        // SAFETY: `ty` is a type node its register minted with no record.
+        unsafe { dyad::set_head(ty, record) };
+        self.natives.push(type_mod::Native { ty, scope, bindings });
+        scope
     }
 
     /// Declare `pattern` at the root scope, entered as the recognizer it is.
@@ -1342,7 +1386,9 @@ unsafe fn land_leaf(
 /// # Safety
 /// `node` must be null or a valid dyad from the store.
 pub(crate) unsafe fn is_numtype_node(types: &Core, node: DyadPtr) -> bool {
-    let node = types.through(node);
+    // ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+    // none‹ [[R381]]: `mut i32` reads as `i32`.
+    let node = gate::under(types.through(node));
     types.numtypes.iter().any(|&t| !t.is_null() && t == node)
 }
 

@@ -306,10 +306,12 @@ impl SlotKind {
     }
 
     /// What the seed hands the slot's `fn` beside the value it works on, and reads from it, as an
-    /// error says it.
+    /// error says it; only asked of a slot that holds a `fn`.
     pub fn call(self) -> &'static str {
         match self {
-            SlotKind::ParseRank | SlotKind::Associativity => "reads as a value",
+            SlotKind::ParseRank | SlotKind::Associativity => {
+                unreachable!("a rank or a side is a value, which nothing calls")
+            }
             SlotKind::Parse => "hands a `parsing_tape` and reads a `void!` from",
             SlotKind::Run => {
                 "hands nothing and reads an `output_type` from, or nothing where the type has none"
@@ -423,12 +425,20 @@ struct BodyLines {
     declares: bool,
 }
 
-/// A field as its line gives it: its name, its type with its attributes, its byte among them once
-/// one is written there, and the value each new node starts with in it, null for none.
+/// A field as its `line` gives it: its type with its attributes, its byte among them once one is
+/// written there, and the value each new node starts with in it, null for none.
 struct LineField {
-    binding: DyadPtr,
+    line: DyadPtr,
     ty: DyadPtr,
     default: DyadPtr,
+}
+
+impl LineField {
+    /// # Safety
+    /// The field's line must be in the store.
+    unsafe fn name(&self) -> DyadPtr {
+        crate::identities::declare::binding_of(self.line)
+    }
 }
 
 /// The value a field line writes for the field to start as, `size := u64 0`: a whole value, which
@@ -454,19 +464,19 @@ unsafe fn field_default(types: &Core, held: DyadPtr) -> Option<DyadPtr> {
 /// As [`field_width`] and [`field_end`].
 ///
 /// # Safety
-/// `fields` must be field holes from the store.
+/// `fields` must be the fields' types from the store, each with its attributes.
 unsafe fn lay_out_fields(
     types: &Core,
     fields: &[DyadPtr],
     reads_offset: bool,
 ) -> Result<(Vec<Laid>, crate::identities::meta::Extent), ParseError> {
-    use crate::identities::{gate, hole};
+    use crate::identities::gate;
     let (mut end, mut size, mut align) = (0usize, 0usize, 1);
     let mut laid = Vec::with_capacity(fields.len());
     for &field in fields {
-        let t = hole::type_in(field);
+        let t = gate::under(field);
         let field_align = crate::identities::read::place_align(types, t);
-        let given = reads_offset.then(|| gate::byte_of(types, hole::gated_type_in(field)));
+        let given = reads_offset.then(|| gate::byte_of(types, field));
         let (byte, given) = match given.flatten() {
             Some(byte) => (byte, true),
             None => (end.next_multiple_of(field_align) as u64, false),
@@ -610,8 +620,12 @@ impl<'a> Parser<'a> {
         parse: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         // SAFETY: `fields` holds the field holes just built.
-        let (laid, extent) =
-            unsafe { lay_out_fields(self.types, crate::identities::array::items(fields), false) }?;
+        let (laid, extent) = unsafe {
+            use crate::identities::{array, hole};
+            let fields: Vec<DyadPtr> =
+                array::items(fields).iter().map(|&field| hole::gated_type_in(field)).collect();
+            lay_out_fields(self.types, &fields, false)
+        }?;
         for (&binding, at) in bindings.iter().zip(laid) {
             // SAFETY: the bindings were just minted for these fields; `input` is the record node.
             unsafe { Binding::set_field_offset(binding, input, at.byte) };
@@ -633,38 +647,49 @@ impl<'a> Parser<'a> {
         Ok(input)
     }
 
-    /// The fields of a type body laid out in each value of `ty`, as the holder's parse gives them:
-    /// a field whose type gives no byte gets its `offset N` relation at the byte it is laid at, so
-    /// each field's relation node holds its byte (›Inside a type body, a field's byte is its
-    /// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]), and its binding has the byte; the
-    /// value's extent.
+    /// The fields of a type body laid out in each value of their type, as the holder's parse gives
+    /// them: a field whose line gives no byte gets its `offset N` relation there, at the byte it is
+    /// laid at, so each field's relation node holds its byte (›Inside a type body, a field's byte is
+    /// its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]); the value's extent.
     ///
     /// # Errors
     /// As [`lay_out_fields`], and the run error of a mint.
     ///
     /// # Safety
-    /// `ty` must be a type node, `fields` its field holes and `bindings` their bindings in the
-    /// same order.
+    /// `fields` must be what [`Self::body_lines`] took from the body's lines.
     unsafe fn give_offsets(
         &mut self,
-        ty: DyadPtr,
-        fields: &[DyadPtr],
-        bindings: &[DyadPtr],
+        fields: &mut [LineField],
     ) -> Result<crate::identities::meta::Extent, ParseError> {
-        use crate::identities::{gate, hole};
-        let (laid, extent) = lay_out_fields(self.types, fields, true)?;
-        for ((&field, &binding), at) in fields.iter().zip(bindings).zip(laid) {
-            if !at.given {
-                let offset = gate::offset(self.rt.store, self.types, at.byte as u64)
-                    .map_err(ParseError::Run)?;
-                let t = hole::gated_type_in(field);
-                let t =
-                    gate::gated(self.rt.store, self.types, offset, t).map_err(ParseError::Run)?;
-                hole::set_type(field, t);
-            }
-            Binding::set_field_offset(binding, ty, at.byte);
+        let types: Vec<DyadPtr> = fields.iter().map(|field| field.ty).collect();
+        let (laid, extent) = lay_out_fields(self.types, &types, true)?;
+        for (field, at) in fields.iter_mut().zip(laid).filter(|(_, at)| !at.given) {
+            self.give_offset(field, at.byte as u64).map_err(ParseError::Run)?;
         }
         Ok(extent)
+    }
+
+    /// `offset N` for `byte` on the line of `field`.
+    ///
+    /// # Errors
+    /// The run error of a mint.
+    ///
+    /// # Safety
+    /// As [`Self::give_offsets`].
+    unsafe fn give_offset(
+        &mut self,
+        field: &mut LineField,
+        byte: u64,
+    ) -> Result<(), crate::run::RunError> {
+        use crate::identities::{declare, gate};
+        let [was, now] = declare::give_byte(self.rt.store, self.types, field.line, byte)?;
+        // A hole's own type may hold marks the line's right side does not.
+        field.ty = if field.ty == was {
+            now
+        } else {
+            gate::at_byte(self.rt.store, self.types, byte, field.ty)?
+        };
+        Ok(())
     }
 
     /// The record a `{ … }` is a value of: each live name of `scope` that holds bytes a field of
@@ -1048,7 +1073,9 @@ impl<'a> Parser<'a> {
     }
 
     /// The union of `lines`, declared in `scope` by `bindings` with `body` below them, made and
-    /// kept at `place`.
+    /// kept at `place`: the lines of `body` first, the tag's at byte 0 and each member's at the one
+    /// byte they share (›Inside a type body, a field's byte is its `offset N` relation: `a :=
+    /// offset 1 mut i32`‹ [[R385]]), then the record from them ([`Self::fill_type`]).
     ///
     /// # Safety
     /// As [`Self::mint_union`]; `place` must be the place [`Self::find_union`] gave for these
@@ -1061,22 +1088,31 @@ impl<'a> Parser<'a> {
         lines: &[DyadPtr],
         bindings: &[DyadPtr],
     ) -> Result<DyadPtr, ParseError> {
-        let types = self.types;
-        let mint = self.rt.store.alloc_leaf(types.type_);
-        let extent = crate::identities::union::lay_out(types, mint, lines, bindings);
-        let lines = crate::identities::array::build(self.rt.store, types.array_, lines);
-        let bindings = crate::identities::array::build(self.rt.store, types.array_, bindings);
-        let record = crate::identities::meta::formed_record(
+        use crate::identities::{meta, union};
+        let (types, null) = (self.types, std::ptr::null_mut());
+        let (members_at, extent) = union::lay_out(types, &lines[1..]);
+        let written = self.declared_lines(bindings);
+        let mut fields = self.body_lines(&written).map_err(ParseError::Run)?.fields;
+        debug_assert_eq!(fields.len(), lines.len(), "each line of a union declares a field");
+        for (i, field) in fields.iter_mut().enumerate() {
+            let byte = if i == 0 { 0 } else { members_at };
+            self.give_offset(field, byte).map_err(ParseError::Run)?;
+        }
+        let (former, parse) = (types.union.union, types.derived_parse);
+        let record = meta::formed_record(
             self.rt.store,
-            types.union.union,
-            scope,
-            lines,
-            bindings,
-            extent,
+            former,
+            null,
+            null,
+            null,
+            meta::UNBUILT,
             body,
-            types.derived_parse,
+            parse,
         );
-        dyad::set_head(mint, record.cast());
+        let mint = self.rt.store.alloc_head(types.type_, record);
+        self.write_body(mint, body, written)?;
+        self.fill_type(mint, body, scope, mint, &fields)?;
+        meta::keep_whole_extent(mint, extent);
         type_mint::keep(self.rt.store, types, place, mint).map_err(ParseError::Run)?;
         Ok(mint)
     }
@@ -1856,17 +1892,25 @@ impl<'a> Parser<'a> {
                 BodyRead::Found(kept) => return Ok(kept),
             };
         self.expect_close()?;
-        // SAFETY: the fields were just built, their bindings minted for them.
-        let extent = unsafe { self.give_offsets(def.self_type, &fields, &bindings) }
-            .map_err(|e| self.fail_at(opened_at, e))?;
-        let written = self.written_at(opened_at - 1);
-        // SAFETY: `def` was just closed over these fields and their names.
-        let (contents, keys) = unsafe { self.type_contents(&def, &fields, &bindings, written) };
+        use crate::identities::{meta, type_mod};
+        let (node, null) = (def.self_type, std::ptr::null_mut());
+        // SAFETY: `node` was minted at the open with no record, and nothing reads one until now;
+        // `def` was just closed over these fields and their names, and no value is laid out yet.
+        let (contents, keys) = unsafe {
+            let mut lines = self.body_lines(&def.lines).map_err(ParseError::Run)?.fields;
+            let extent = self.give_offsets(&mut lines).map_err(|e| self.fail_at(opened_at, e))?;
+            let record = type_mod::empty_record(self.rt.store, self.types, null, meta::UNBUILT);
+            dyad::set_head(node, record.cast());
+            self.fill_type(node, def.scope, field_scope, node, &lines)?;
+            meta::keep_whole_extent(node, extent);
+            let written = self.written_at(opened_at - 1);
+            self.type_contents(&def, &fields, &bindings, written)
+        };
         #[cfg(test)]
         {
             self.cx.built_contents = contents.clone();
         }
-        let node = self.close_type(&def, &fields, &bindings, field_scope, extent)?;
+        self.fill_slots(node, &def)?;
         // SAFETY: `node`'s slots are installed, and no value of it is laid out yet.
         unsafe { crate::identities::read::keep_place_extent(self.types, node) };
         // A body that is never shared, as type_mint.logos's own, asks nothing of `type_mint`.
@@ -1974,42 +2018,6 @@ impl<'a> Parser<'a> {
             crate::identities::scope::set_dyads(self.rt.store, array, scope, &def.lines);
         }
         Ok(BodyRead::Lines(Box::new(ReadBody { def, fields, bindings, field_scope, named: false })))
-    }
-
-    /// `def.self_type` made of the body read into `def`: its record, with `fields` taking
-    /// `extent` in each value and named by `bindings` in `field_scope`, its `static` members read
-    /// in `def.scope`, and `type`'s derived constructor at a call's rank; then what its slot lines
-    /// fill ([`Self::fill_slots`]).
-    ///
-    /// # Errors
-    /// As [`Self::fill_slots`].
-    fn close_type(
-        &mut self,
-        def: &OpenType,
-        fields: &[DyadPtr],
-        bindings: &[DyadPtr],
-        field_scope: DyadPtr,
-        extent: crate::identities::meta::Extent,
-    ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::{array, meta};
-        let fields = array::build(self.rt.store, self.types.array_, fields);
-        let bindings = array::build(self.rt.store, self.types.array_, bindings);
-        let layout = meta::record_layout(
-            self.rt.store,
-            field_scope,
-            fields,
-            bindings,
-            extent,
-            def.scope,
-            meta::prec::APPLY,
-            Assoc::Left,
-            self.types.derived_parse,
-        );
-        let node = def.self_type;
-        // SAFETY: `node` was minted at the open with no record; nothing reads one until now.
-        unsafe { dyad::set_head(node, layout.cast()) };
-        self.fill_slots(node, def)?;
-        Ok(node)
     }
 
     /// What the slot lines of the body read into `def` fill in the record of `node`, the type made
@@ -2459,7 +2467,7 @@ impl<'a> Parser<'a> {
         let mut def = OpenType::kept(body, Vec::new(), std::ptr::null_mut());
         let BodyLines { statics, fields, declares } = self.body_lines(&lines)?;
         def.statics = statics;
-        let bindings: Vec<DyadPtr> = fields.iter().map(|f| f.binding).collect();
+        let bindings: Vec<DyadPtr> = fields.iter().map(|f| f.name()).collect();
         let holes: Vec<DyadPtr> = fields
             .iter()
             .map(|f| hole::build(self.rt.store, types.unknown, f.ty, f.default))
@@ -2519,21 +2527,19 @@ impl<'a> Parser<'a> {
         if meta::built(ty) {
             let size_bytes = written.size_bytes.unwrap_or_else(|| meta::size_bytes_of(ty));
             let align = written.align_bytes.unwrap_or_else(|| meta::align_bytes_of(ty)) as usize;
-            meta::keep_extent(ty, meta::Extent { size_bytes, align });
-            meta::keep_block_bytes(ty, size_bytes);
+            meta::keep_whole_extent(ty, meta::Extent { size_bytes, align });
             return Ok(());
         }
         let lines = scope::exprs_of(fresh.over).unwrap_or(&[]).to_vec();
         let fields = self.body_lines(&lines).map_err(ParseError::Run)?.fields;
         if written.body.is_some() {
-            self.fill_type(ty, fresh.over, &lines, &fields)?;
+            self.fill_stamped(ty, fresh.over, &lines, &fields)?;
         }
         self.lay_out(ty, &fields, written)
     }
 
-    /// Fills the record of `ty`, stamped with nothing in it, from its `body`: a field of each line
-    /// in `fields`, which [`Self::body_lines`] took from the body's `lines`, and its slots. A
-    /// bracket right after `type` was read as `type`'s own body
+    /// Fills the record of `ty`, stamped with nothing in it, from its `body` ([`Self::fill_type`])
+    /// and its slots. A bracket right after `type` was read as `type`'s own body
     /// ([`Self::construct_type_body`]), so its fields and slot lines are the ones read there. Any
     /// other bracket is a block: each field takes a hole and a binding of its own in a scope of its
     /// own, so the block's lines stay as written.
@@ -2544,44 +2550,68 @@ impl<'a> Parser<'a> {
     /// for a field that owns what it holds, which only a `free` frees.
     ///
     /// # Safety
-    /// `ty` must be a type node carrying an empty record, `body` a scope from the store and `lines`
-    /// its lines.
-    unsafe fn fill_type(
+    /// As [`Self::fill_type`], and `lines` must be the lines of `body`.
+    unsafe fn fill_stamped(
         &mut self,
         ty: DyadPtr,
         body: DyadPtr,
         lines: &[DyadPtr],
         fields: &[LineField],
     ) -> Result<(), ParseError> {
-        use crate::identities::{array, declare, hole, meta};
+        use crate::identities::declare;
         let types = self.types;
-        let read = self.handed_bodies.remove(&body);
-        if read.is_none() {
-            for &line in lines.iter().filter(|&&line| dyad::ty(line) == types.declare_) {
-                if let Some(kind) = SlotKind::named(&Binding::spelling(declare::binding_of(line))) {
-                    return Err(ParseError::SlotInBlock(kind));
-                }
+        if let Some(read) = self.handed_bodies.remove(&body) {
+            let own = read.def.self_type;
+            self.fill_type(ty, body, read.field_scope, own, fields)?;
+            return self.fill_slots(ty, &read.def);
+        }
+        for &line in lines.iter().filter(|&&line| dyad::ty(line) == types.declare_) {
+            if let Some(kind) = SlotKind::named(&Binding::spelling(declare::binding_of(line))) {
+                return Err(ParseError::SlotInBlock(kind));
             }
         }
-        let (field_scope, own, known) = match &read {
-            Some(read) => (read.field_scope, read.def.self_type, read.bindings.as_slice()),
-            None => {
-                let field_scope = self.open_scope();
-                self.cx.scopes.pop();
-                (field_scope, ty, &[][..])
-            }
-        };
+        let field_scope = self.open_scope();
+        self.cx.scopes.pop();
+        self.fill_type(ty, body, field_scope, ty, fields)?;
+        check_fields_free(types, ty)
+    }
+
+    /// Fills the record of `ty`, which has nothing in it, from its `body`: for each line in
+    /// `fields`, which [`Self::body_lines`] took from it, a hole and a binding in `field_scope`, the
+    /// line's own where it was declared there, at the byte the line gives it in a value of `own`,
+    /// the node the body's lines name the type by.
+    ///
+    /// # Errors
+    /// As [`Self::declare_field_name`] for a field declared in another scope.
+    ///
+    /// # Safety
+    /// `ty` must be a type node carrying an empty record, `body` a scope from the store or null
+    /// where the caller gives it after, and each field declared in `field_scope` the binding of a
+    /// hole.
+    unsafe fn fill_type(
+        &mut self,
+        ty: DyadPtr,
+        body: DyadPtr,
+        field_scope: DyadPtr,
+        own: DyadPtr,
+        fields: &[LineField],
+    ) -> Result<(), ParseError> {
+        use crate::identities::{array, gate, hole, meta};
+        let types = self.types;
         self.cx.scopes.push(field_scope);
         let (mut holes, mut bindings) = (Vec::new(), Vec::new());
         let declared = fields.iter().try_for_each(|line| {
-            let binding = if known.contains(&line.binding) {
-                hole::rewrite(Binding::read(line.binding).dyad, line.ty, line.default);
-                line.binding
+            let name = line.name();
+            let binding = if Binding::read(name).scope == field_scope {
+                hole::rewrite(Binding::read(name).dyad, line.ty, line.default);
+                name
             } else {
                 let field = hole::build(self.rt.store, types.unknown, line.ty, line.default);
-                self.declare_field_name(&Binding::spelling(line.binding), field, self.cx.pos)?
+                self.declare_field_name(&Binding::spelling(name), field, self.cx.pos)?
             };
-            Binding::set_field_offset(binding, own, 0);
+            // A line no byte was written into is refused as the type is laid out.
+            let byte = gate::byte_of(types, line.ty).unwrap_or(0);
+            Binding::set_field_offset(binding, own, byte as usize);
             holes.push(Binding::read(binding).dyad);
             bindings.push(binding);
             Ok(())
@@ -2591,10 +2621,33 @@ impl<'a> Parser<'a> {
         let holes = array::build(self.rt.store, types.array_, &holes);
         let bindings = array::build(self.rt.store, types.array_, &bindings);
         meta::fill_record(ty, field_scope, holes, bindings, body);
-        match &read {
-            Some(read) => self.fill_slots(ty, &read.def),
-            None => check_fields_free(types, ty),
-        }
+        Ok(())
+    }
+
+    /// Builds `native`, a type whose fields Rust declares: the lines of its body first, each with
+    /// the byte its field is laid at, then its record from them ([`Self::fill_type`]). The record
+    /// stays one no body defined ([`crate::identities::meta::defined`]).
+    ///
+    /// # Errors
+    /// As [`Self::give_offsets`].
+    ///
+    /// # Safety
+    /// `native` must be what `Cx::declare_fields` made, not yet built.
+    pub(crate) unsafe fn build_native(
+        &mut self,
+        native: &crate::identities::type_mod::Native,
+    ) -> Result<(), ParseError> {
+        use crate::identities::{meta, scope};
+        let (ty, null) = (native.ty, std::ptr::null_mut());
+        let written = self.declared_lines(&native.bindings);
+        let mut fields = self.body_lines(&written).map_err(ParseError::Run)?.fields;
+        let extent = self.give_offsets(&mut fields)?;
+        let body = scope::mint(self.rt.store, self.types.scope, null, 0, 0);
+        self.write_body(ty, body, written)?;
+        self.fill_type(ty, null, native.scope, ty, &fields)?;
+        meta::give_body(ty, body);
+        meta::keep_whole_extent(ty, extent);
+        Ok(())
     }
 
     /// Lays `ty` out as its parse wrote it: each field at the byte its line in `fields` holds, and
@@ -2628,7 +2681,7 @@ impl<'a> Parser<'a> {
                 left.push("`body`".to_string());
             }
             for (field, _) in fields.iter().zip(&bytes).filter(|(_, byte)| byte.is_none()) {
-                left.push(format!("the `offset N` of `{}`", Binding::spelling(field.binding)));
+                left.push(format!("the `offset N` of `{}`", Binding::spelling(field.name())));
             }
             if written.size_bytes.is_none() {
                 left.push("`size_bytes`".to_string());
@@ -2655,7 +2708,6 @@ impl<'a> Parser<'a> {
                 _ => field_width(types, t)?,
             };
             end = end.max(field_end(byte, width)?);
-            Binding::set_field_offset(binding, Binding::read(binding).frame, byte as usize);
         }
         meta::keep_block_bytes(ty, end as u64);
         let by_address = read::holds_address(types, ty);
@@ -2718,7 +2770,7 @@ impl<'a> Parser<'a> {
                 read.declares = false;
                 continue;
             };
-            read.fields.push(LineField { binding: name, ty, default });
+            read.fields.push(LineField { line, ty, default });
         }
         Ok(read)
     }
@@ -3037,7 +3089,7 @@ impl<'a> Parser<'a> {
             return Ok(kind);
         }
         let held = types.through(Binding::read(line.binding).names(line.binding));
-        if line.built.is_null() || held != line.built {
+        if held != line.built {
             return Err(self.fail_at(line.at, ParseError::SlotFnElsewhere(kind)));
         }
         let parts = dyad::value(held) as *const DyadPtr;

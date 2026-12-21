@@ -142,11 +142,14 @@ impl<'a> Parser<'a> {
     /// A write into a place a path reaches from a dereference, `p@ = …` or `p@.f.g = …`, is
     /// granted by what the pointer points at, as each field after it grants its own step
     /// (›An access along a path needs every gate on the path to grant it‹ [[R122]]), but for the
-    /// first write of the cell past a type's last element ([`Self::is_slot_past_size`]).
+    /// first write of the cell past a type's last element ([`Self::is_slot_past_size`]). A call
+    /// that ends in a dereference, `a[0]`, is that dereference (›`a[k]` is an application,
+    /// exactly as `a(k)`‹ [[R227]]).
     ///
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
     unsafe fn check_through_pointer(&self, node: DyadPtr) -> Result<(), ParseError> {
+        use crate::identities::read::{place_of, Place};
         use crate::identities::{pointer, this};
         let types = self.types;
         let mut at = node;
@@ -154,6 +157,10 @@ impl<'a> Parser<'a> {
             // A field reached through its type's slots lies in the place the path names.
             if let Some(place) = crate::identities::slots::place_beneath(types, at) {
                 at = place;
+                continue;
+            }
+            if let Some(Place::Call(call)) = place_of(types, at) {
+                at = call.tail();
                 continue;
             }
             if dyad::ty(at) == types.deref_ {

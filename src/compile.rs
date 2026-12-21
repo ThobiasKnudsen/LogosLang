@@ -2471,6 +2471,21 @@ pub(crate) unsafe fn compile_body(
     Ok(compiled.expect("the finishing pass returns the artifact"))
 }
 
+/// The builder of a module for machine code of this computer's, with Cranelift's settings `also`
+/// beside those every module has.
+pub(crate) fn host_builder(
+    also: &[(&str, &str)],
+) -> Result<JITBuilder, Box<dyn std::error::Error>> {
+    let mut flags = settings::builder();
+    for (name, value) in
+        [("use_colocated_libcalls", "false"), ("is_pic", "false")].iter().chain(also)
+    {
+        flags.set(name, value)?;
+    }
+    let isa = cranelift_native::builder()?.finish(settings::Flags::new(flags))?;
+    Ok(JITBuilder::with_isa(isa, default_libcall_names()))
+}
+
 /// One pass of [`compile_body`]: analysis (`collect` set, `finish` false, the
 /// function discarded) or the real build. `promote` lists the frame offsets to
 /// place in register variables, with their types, `held` how many values each line holds.
@@ -2490,16 +2505,8 @@ unsafe fn build_pass(
     held: &HashMap<DyadPtr, usize>,
     finish: bool,
 ) -> Result<Option<Artifact>, CompileError> {
-    let mut flags = settings::builder();
-    flags.set("use_colocated_libcalls", "false").map_err(cl)?;
-    flags.set("is_pic", "false").map_err(cl)?;
-    let isa = cranelift_native::builder()
-        .map_err(|e| CompileError::Cranelift(e.to_string()))?
-        .finish(settings::Flags::new(flags))
-        .map_err(cl)?;
-    let ptr_ty = isa.pointer_type();
-
-    let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+    let mut module = JITModule::new(host_builder(&[]).map_err(cl)?);
+    let ptr_ty = module.isa().pointer_type();
     let mut ctx = module.make_context();
     // The one compiled signature, `(context, argv, argc) -> i64` (`crate::run::MachineFn`).
     ctx.func.signature.params.push(AbiParam::new(ptr_ty));
@@ -2699,7 +2706,7 @@ fn lies_in_a_frame(place: &Storage) -> bool {
 
 /// The inverse of [`widen_to_i64`]: integers reduce to their width; floats
 /// reinterpret the container's bits (`f64` the whole 64, `f32` the low 32).
-fn narrow_from_i64(b: &mut FunctionBuilder, v: Value, nt: NumType) -> Value {
+pub(crate) fn narrow_from_i64(b: &mut FunctionBuilder, v: Value, nt: NumType) -> Value {
     match nt {
         NumType::F64 => b.ins().bitcast(types::F64, bitcast_flags(), v),
         NumType::F32 => {
@@ -2718,7 +2725,13 @@ fn narrow_from_i64(b: &mut FunctionBuilder, v: Value, nt: NumType) -> Value {
 }
 
 /// `width` bytes from `src` to `dst`, widest loads first, no alignment assumed.
-fn emit_copy(b: &mut FunctionBuilder, flags: MemFlagsData, dst: Value, src: Value, width: usize) {
+pub(crate) fn emit_copy(
+    b: &mut FunctionBuilder,
+    flags: MemFlagsData,
+    dst: Value,
+    src: Value,
+    width: usize,
+) {
     let mut at = 0;
     for (ty, size) in [(types::I64, 8), (types::I32, 4), (types::I16, 2), (types::I8, 1)] {
         while width - at >= size {
@@ -2731,7 +2744,7 @@ fn emit_copy(b: &mut FunctionBuilder, flags: MemFlagsData, dst: Value, src: Valu
 
 /// Sign-extend signed integers, zero-extend unsigned, reinterpret float bits,
 /// matching `read_scalar`.
-fn widen_to_i64(b: &mut FunctionBuilder, v: Value, nt: NumType) -> Value {
+pub(crate) fn widen_to_i64(b: &mut FunctionBuilder, v: Value, nt: NumType) -> Value {
     match nt {
         NumType::F64 => b.ins().bitcast(types::I64, bitcast_flags(), v),
         NumType::F32 => {

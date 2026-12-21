@@ -45,6 +45,14 @@ pub(crate) fn empty_record(
     meta::record_layout(store, body, none, none, extent, body, rank, assoc, parse)
 }
 
+/// A type whose fields Rust declares before the core stands: their bindings, in written order, in
+/// the scope `scope`.
+pub(crate) struct Native {
+    pub(crate) ty: DyadPtr,
+    pub(crate) scope: DyadPtr,
+    pub(crate) bindings: Vec<DyadPtr>,
+}
+
 /// The type the right side of `x = type ( … )` built for a type `x` Rust made, and which of the
 /// slots `parse`, `run`, `parse_rank` and `associativity` its body declares.
 pub(crate) struct Written {
@@ -135,8 +143,8 @@ pub(crate) unsafe fn declared_field(types: &Core, ty: DyadPtr, name: &str) -> Op
 
 /// The binding a line of `ty`'s body declares its field `name` with, its gates on it; `None`
 /// where no line but a `static` one declares that name, or the body has no lines yet, as that of
-/// a type the seed builds itself (›A type keeps its fields in its `body`, the scope it was written
-/// with, in written order, and no list beside it …‹ [[R392]]).
+/// a type the seed builds itself with no fields (›A type keeps its fields in its `body`, the scope
+/// it was written with, in written order, and no list beside it …‹ [[R392]]).
 ///
 /// # Safety
 /// As [`declared_field`].

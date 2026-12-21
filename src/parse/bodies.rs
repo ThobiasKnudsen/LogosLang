@@ -549,7 +549,10 @@ impl PointerResult {
         let (member, pointer) = match union::fallible_members(types, under) {
             Some((value, _)) => {
                 let t = hole::gated_type_in(value);
-                (Some(gate::set_of(t)), gate::under(t))
+                let mut words = gate::set_of(t);
+                // The union's parse gives `offset`; a written result never says it.
+                words.retain(|&word| word != types.offset);
+                (Some(words), gate::under(t))
             }
             None => (None, under),
         };
@@ -757,7 +760,7 @@ pub(crate) unsafe fn bool_literal_value(types: &Core, node: DyadPtr) -> Option<b
 }
 
 /// The line a condition's value is read from at parse: past each block whose other lines are
-/// comments and whose end runs nothing, a comment being void (›Text literals are plain values;
+/// comments and that ends no name, a comment being void (›Text literals are plain values;
 /// `#` is the one comment constructor‹ [[R160]]); a block with any other line stays itself, as
 /// a fold would drop what that line runs.
 ///
@@ -765,10 +768,7 @@ pub(crate) unsafe fn bool_literal_value(types: &Core, node: DyadPtr) -> Option<b
 /// `cond` must be a reduced dyad from the store.
 unsafe fn condition_value(types: &Core, mut cond: DyadPtr) -> DyadPtr {
     use crate::identities::{numtype::is_comment_type, scope};
-    while dyad::ty(cond) == types.scope
-        && scope::exit_items(cond).is_empty()
-        && crate::identities::drop_model::made_by_line(types, cond).iter().all(Vec::is_empty)
-    {
+    while dyad::ty(cond) == types.scope && scope::exit_items(cond).is_empty() {
         let mut values = scope::lines_run(cond).filter(|&l| !is_comment_type(dyad::ty(l)));
         match (values.next(), values.next()) {
             (Some(only), None) => cond = only,
@@ -1341,11 +1341,77 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `fn ( params ) -> ret` after `extern «name»`: the function whose body is `exported`, its
-    /// machine code where a compiled function's stands. `binding` is the declaration's, or null.
+    /// The member `name` of `cr`, kept from its first reading on; for a call whose first
+    /// argument is, or has, the Logos signature `given`, the one that takes it. `None` where
+    /// Cranelift has no such name.
+    pub(super) fn cranelift_member(
+        &mut self,
+        name: &str,
+        given: Option<DyadPtr>,
+    ) -> Result<Option<DyadPtr>, ParseError> {
+        use crate::identities::cranelift::{self, Member};
+        use crate::identities::type_mint::{mint_of_parts, KeyPart};
+        let types = self.types;
+        let mut key = vec![KeyPart::Name(name.to_string())];
+        key.extend(given.map(KeyPart::Node));
+        let keep = |p: &mut Self, key: &[KeyPart], made: Option<DyadPtr>| {
+            // SAFETY: `cr` and the signature are from the store, as is what is made of them.
+            unsafe { mint_of_parts(p.rt.store, types, types.cranelift, key, |_| Ok(made)) }
+                .map_err(ParseError::Run)
+        };
+        if let Some(kept) = keep(self, &key, None)? {
+            return Ok(Some(kept));
+        }
+        let member = match given {
+            Some(_) => cranelift::member_of_logos(name),
+            None => cranelift::member(name),
+        };
+        let Some(member) = member else { return Ok(None) };
+        let (Member::Is(text) | Member::Does { text, .. }) = &member;
+        let text =
+            crate::identities::string::build_text(self.rt.store, types.string_, text.as_bytes());
+        // SAFETY: the text was just written from a `&str`, into a store that outlives the parse.
+        let text: &'a str = unsafe {
+            std::str::from_utf8(crate::identities::string::text(text)).expect("written from text")
+        };
+        let mut nested = ScopeStack::new();
+        nested.push(types.root_scope);
+        // SAFETY: the root scope is a scope node from the store.
+        unsafe { nested.open_new(self.rt.store, types.scope) };
+        let cx = Context::nested(&self.cx, text, nested);
+        let g = self.enter(cx);
+        // The text's own names, whatever the program gave them.
+        g.0.declare_name(cranelift::NAME, types.cranelift, 0)?;
+        if let Some(signature) = given {
+            g.0.declare_name(cranelift::GIVEN, signature, 0)?;
+        }
+        let made = match &member {
+            Member::Is(_) => g.0.parse_expression(),
+            Member::Does { entry, .. } => {
+                let effect = crate::parse::EFFECT_RUNS | crate::parse::EFFECT_UNSEEN;
+                g.0.parse_extern_fn(*entry, effect, std::ptr::null_mut())
+            }
+        };
+        drop(g);
+        let made = made?;
+        if let Member::Does { gives, .. } = &member {
+            // The call that fills an `array` reads its type here.
+            if gives.contains(' ') {
+                // SAFETY: `made` is the function just built.
+                let output = unsafe { *(dyad::value(made) as *const DyadPtr).add(FN_OUTPUT) };
+                keep(self, &[KeyPart::Name(gives.clone())], Some(output))?;
+            }
+        }
+        keep(self, &key, Some(made))
+    }
+
+    /// `fn ( params ) -> ret` after `extern «name»`: the function whose body is the Rust function
+    /// behind `entry`, its machine code where a compiled function's stands, and whose effect has
+    /// the bits `effect`. `binding` is the declaration's, or null.
     pub(super) fn parse_extern_fn(
         &mut self,
-        exported: &crate::identities::extern_mod::Exported,
+        entry: crate::run::MachineFn,
+        effect: u64,
         binding: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         let types = self.types;
@@ -1360,8 +1426,8 @@ impl<'a> Parser<'a> {
         let mut words = [std::ptr::null_mut(); FN_SLOTS];
         words[FN_INPUT] = input;
         words[FN_OUTPUT] = output;
-        words[FN_BCODE] = crate::identities::extern_mod::code(self.rt.store, types, exported);
-        words[FN_EFFECT] = self.effect_leaf(exported.effect);
+        words[FN_BCODE] = crate::identities::extern_mod::code(self.rt.store, types, entry);
+        words[FN_EFFECT] = self.effect_leaf(effect);
         let node = self.rt.store.alloc_words(types.fn_type, &words);
         // SAFETY: `input` and `written` were just built by `parse_fn_head`, `output` is a type
         // node, and `node` holds `FN_SLOTS` words.
@@ -1436,7 +1502,8 @@ impl<'a> Parser<'a> {
         *slots.add(FN_BODY) = body;
         *slots.add(FN_FRAME) = self.frame_leaf(frame);
         *slots.add(FN_EFFECT) = self.effect_leaf(EFFECT_RUNS);
-        let line = self.static_line(owner, name, f)?;
+        let gates = self.member_gates()?;
+        let line = self.static_line(owner, name, f, gates)?;
         let lines = [scope::exprs_of(owner).unwrap_or_default(), &[line]].concat();
         scope::set_dyads(self.rt.store, types.array_, owner, &lines);
         Ok(())

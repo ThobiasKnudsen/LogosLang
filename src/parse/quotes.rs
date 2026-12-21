@@ -179,9 +179,9 @@ impl<'a> Parser<'a> {
         // The declaration's binding where the function is its whole value, as for a `fn`.
         let pending = self.take_pending_binding();
         let node = if self.opens_value(tape) {
-            self.parse_extern_fn(exported, pending)
+            self.parse_extern_fn(exported.entry, exported.effect, pending)
         } else {
-            let node = self.parse_extern_fn(exported, std::ptr::null_mut());
+            let node = self.parse_extern_fn(exported.entry, exported.effect, std::ptr::null_mut());
             self.restore_pending_binding(pending);
             node
         }?;

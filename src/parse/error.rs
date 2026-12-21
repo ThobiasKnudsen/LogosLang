@@ -54,6 +54,8 @@ pub enum ParseError {
     TeardownUse,
     /// `t.x` where `x` is a place per node, not stored with the type.
     PerNodeThroughType(String),
+    /// `cr.x` where Cranelift has no `x`.
+    NotInCranelift(String),
     /// A binding in a type body inserted a teardown, which no scope exit runs.
     DeferInTypeBody,
     /// A type body's own declaration failed while running at the definition;
@@ -265,13 +267,14 @@ pub enum ParseError {
     AssignToLiteral(Box<String>),
     /// A gate word (`pub`) where a line's name stands, left of `:=` or of a slot fill.
     GateNeedsValue,
-    /// A value was gated twice by one word (`x := pub pub …`).
+    /// A value given a byte that has one already (`offset 1 offset 2 i32`).
     DoubleGate,
     /// A gate word before a word built after it, which it does not take (`mut try …`, `mut not a`).
     GateBeforeLaterWord,
     /// `x = …` on a name not declared `mut`; carries the name.
     NotMutable(Box<String>),
-    /// `p@ = …` through a pointer whose target type is not `mut`, an `@i32`.
+    /// `p@ = …` through a pointer whose target type is not `mut`, an `@i32`, or `a[0] = …` into
+    /// the element of an `array i32`, which such a pointer reaches.
     PointeeNotMutable,
     /// `x.:lex_rank = …` written outside the scope that declares `x`; carries the name.
     LexOutsideScope(Box<String>),

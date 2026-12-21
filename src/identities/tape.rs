@@ -116,29 +116,13 @@ pub(super) fn register(
     cx: &mut Cx,
     cs: &Callables,
     scope_ty: DyadPtr,
-    array_ty: DyadPtr,
     void_ty: DyadPtr,
     pub_gates: super::gate::Gates,
 ) -> TapeIds {
-    let scope = super::scope::mint(cx.store, scope_ty, std::ptr::null_mut(), 0, 0);
     // SAFETY: `void_ty` is the type node `Core::build` minted.
     let at_void = unsafe { super::pointer::early_pointer_type(cx, void_ty) };
-    let cells = super::hole::build(cx.store, cx.unknown, at_void, std::ptr::null_mut());
-    let binding = cx.declare_in(scope, "cells", cells);
-    let fields = super::array::build(cx.store, array_ty, &[cells]);
-    let bindings = super::array::build(cx.store, array_ty, &[binding]);
-    let layout = meta::record_layout(
-        cx.store,
-        scope,
-        fields,
-        bindings,
-        meta::Extent { size_bytes: 8, align: 8 },
-        std::ptr::null_mut(),
-        meta::prec::APPLY,
-        crate::parse::Assoc::Left,
-        cx.derived_parse,
-    );
-    let parsing_tape = cx.store.alloc_head(cx.type_, layout);
+    let parsing_tape = cx.store.alloc_leaf(cx.type_);
+    let scope = cx.declare_fields(parsing_tape, scope_ty, &[("cells", at_void)]);
     cx.declare("parsing_tape", parsing_tape);
 
     let node = |cx: &mut Cx, fields: &[&str], trailing: &[&str], run: crate::run::RunFn| {
@@ -1268,11 +1252,22 @@ unsafe fn value_target(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr,
     Ok(super::scope::value_node(rt.types(), read))
 }
 
-/// Checked again here: a tape edited between the check and this read may hold another cell.
+/// Checked again here: a tape edited between the check and this read may hold another cell. A cell
+/// of the running constructor's tape is read for the type it names now (`Parser::read_tape`).
 fn run_cell_value(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
-        let cell = value_target(rt, dyad::value(node) as *const DyadPtr)?;
+        let ops = dyad::value(node) as *const DyadPtr;
+        let named = if (*ops.add(1)).is_null() || !(*ops.add(2)).is_null() {
+            None
+        } else {
+            let (tape, k) = tape_at(rt, ops)?;
+            rt.read_on_tape(tape, k, TapeRead::Named)?
+        };
+        let cell = match named {
+            Some(read) => super::scope::value_node(rt.types(), read),
+            None => value_target(rt, ops)?,
+        };
         // A gated type, `mut i32`, is a type (›Gates are type nodes: `x := mut i32 5`; the record
         // holds no gates‹ [[R381]]).
         if dyad::ty(super::gate::under(cell)) == rt.types().type_ {

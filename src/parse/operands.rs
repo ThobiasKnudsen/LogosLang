@@ -254,6 +254,9 @@ pub(crate) enum TapeRead {
     /// The node whose own type `tape[k]:type` is: the name read as for `Cell`, a `dyad` read
     /// through to the node it holds.
     Type,
+    /// The type `type tape[k]` takes: the one the name names now, a `type` place read for what it
+    /// holds ([`Parser::type_known_now`]).
+    Named,
     /// The node whose type `tape[k]:gives` is what it gives: the cell, a bracket too, read as an
     /// operation reads its operand.
     Gives,
@@ -1031,7 +1034,8 @@ impl<'a> Parser<'a> {
     /// when it runs, on any node; `:type` stays the node's own type‹ [[R387]]); otherwise a cell
     /// that is no operand, an identity still to be built, as it stands, and so a bracket, whose
     /// lines it reads, and any other cell as an operation takes its operand, `tape[k]` by its name
-    /// read alone and `tape[k]:type` read through a `dyad` to the node it holds.
+    /// read alone, `tape[k]:type` read through a `dyad` to the node it holds and `type tape[k]` for
+    /// the type it names now.
     pub(crate) fn read_tape(
         &mut self,
         tape: &mut ParsingTape,
@@ -1051,6 +1055,10 @@ impl<'a> Parser<'a> {
             TapeRead::Type => {
                 let name = self.name_read(cell, Taker::Parse)?;
                 self.read_through_value(tape, k, name)
+            }
+            TapeRead::Named => {
+                let name = self.name_read(cell, Taker::Parse)?;
+                self.type_known_now(name)
             }
             TapeRead::Gives => Ok(self
                 .operands(tape, [k], Taker::Parse)?

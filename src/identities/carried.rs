@@ -382,7 +382,11 @@ pub(super) fn publish(
 }
 
 /// A parse that stands in the root and reads nothing, which sets names there.
-fn root_parser<'a>(store: &'a mut Store, trie: &'a mut RegexTrie, core: &'a Core) -> Parser<'a> {
+pub(super) fn root_parser<'a>(
+    store: &'a mut Store,
+    trie: &'a mut RegexTrie,
+    core: &'a Core,
+) -> Parser<'a> {
     let mut root = ScopeStack::new();
     root.push(core.root_scope);
     Parser::new("", store, trie, core, root)
