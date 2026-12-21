@@ -247,7 +247,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     );
     let displace_ = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `displace_` carries the record just built, whose roles name `value`.
-    unsafe { meta::install_takes(displace_, &["value"]) };
+    unsafe { meta::install_hands_on(displace_, &["value"], &[]) };
     cx.lower.insert(displace_, lower_displace);
     let displace_leaf = callable::mint_native(cx.store, cs.callable, run_displace, cs.seed_native);
 

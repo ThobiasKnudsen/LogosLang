@@ -20187,6 +20187,42 @@ fn a_line_read_off_the_tape_ends_its_value_however_it_stands_there() {
     ];
     let defs = format!("{NUMBERED}, {}", placer("tape[0] = kb(tape[1])"));
     assert_runs_in_every_scope(&defs, &rows);
+    // The right side of an `=` hands its value on, once what the name held is freed.
+    let side = "tape[1].dyads[0].rhs";
+    for (cell, rows) in [
+        (
+            format!("kb({side})"),
+            vec![
+                ("s ( b = mk() )", "made 1|made 2|freed 1|kb 2|freed 2|6|end"),
+                ("s ( b = bag(mk().n + 1) )", "made 1|made 2|freed 1|kb 3|freed 3|6|freed 2|end"),
+            ],
+        ),
+        (side.into(), vec![("( s ( b = mk() ) ).n", "made 1|made 2|freed 1|2|freed 2|end")]),
+    ] {
+        let defs = format!("{NUMBERED}, {}", placer(&format!("tape[0] = {cell}")));
+        let rows: Vec<_> = (rows.into_iter())
+            .map(|(line, want)| (format!("b := mut mk(), print «{{{line}}}», print «end»"), want))
+            .collect();
+        assert_runs_in_every_scope(&defs, &rows);
+    }
+    // A `catch` finds its call's value in the line that runs it, written in the cell or reached.
+    let caught = "print «{s ( i32 1 ) + s ( i32 1 )}», print «end»";
+    let reached = [
+        ("x := s ( q := mr(3) catch mk() ), print «{x.n}», print «end»", "3|end|freed 3"),
+        ("x := s ( q := mr(9) catch mk() ), print «{x.n}», print «end»", "made 1|1|end|freed 1"),
+    ];
+    for (cell, rows) in [
+        ("mf(mk()) catch 7", &[(caught, "made 1|freed 1|made 2|freed 2|8|end")][..]),
+        ("tape[1].dyads[0].rhs", &reached),
+    ] {
+        let defs = format!(
+            "{NUMBERED}, error.big := «big», \
+             mf := fn (x := bag) -> i32! ( if x.n > 1 ( error.big «big» ), x.n ), \
+             mr := fn (n := i32) -> bag! ( if n > 5 ( error.big «big» ), bag(n) ), {}",
+            placer(&format!("tape[0] = {cell}"))
+        );
+        assert_runs_in_every_scope(&defs, rows);
+    }
     // A `dyad` read as the parameter's type runs a node only that read knows.
     let read = "a := mk(), y := a.:start.rhs, print «{s ( y )}», print «end»";
     for cell in
