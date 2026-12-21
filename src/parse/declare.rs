@@ -348,7 +348,7 @@ impl<'a> Parser<'a> {
         }
         let node = receiver.path_node(self.types);
         match unheld(self.types, node) {
-            Some(Unheld::Within) => return Err(ParseError::BadAssignTarget),
+            Some(Unheld::Within) => return Err(ParseError::UnheldTarget),
             Some(Unheld::Value)
                 if gate::has(gate::marked_type(self.types, node), self.types.mut_) =>
             {

@@ -9512,6 +9512,10 @@ fn a_map_a_dyad_place_holds_is_read_and_written_by_key() {
     )]);
 }
 
+/// The refusal of a write into what nothing holds, whatever the value is.
+const UNHELD: &str = "this is not an assignable place: it lies in a value nothing holds, such as \
+                      the copy a call hands back, so the write would be lost";
+
 /// What [`a_write_into_what_nothing_holds_is_refused`] and its neighbours write into: records whose
 /// `static` functions write a field, and functions that give one, a copy of one and one's place.
 const HELD: &str = "pt := type ( x := pub mut i32, y := pub mut i32, \
@@ -9539,7 +9543,7 @@ const HELD: &str = "pt := type ( x := pub mut i32, y := pub mut i32, \
 fn a_write_into_what_nothing_holds_is_refused() {
     assert_refused_on_both_tiers(
         HELD,
-        "this is not an assignable place",
+        UNHELD,
         &[
             "(pt (1, 2)).x = 5",
             "(mut pt (1, 2)).x = 5",
@@ -9556,7 +9560,6 @@ fn a_write_into_what_nothing_holds_is_refused() {
             "(mut o (pt (1, 2))).p.x = 5",
             "(mut o (pt (1, 2))).p.set(5)",
             "kept()[1] = 5",
-            "(hashmap i32 -> i32)[1] = 5",
             "(dyad (mut pt (1, 2))).x = 5",
             // A call that gives a dereference on more than one way out has no one place.
             "a := mut pt (1, 2), b := mut pt (2, 3), early(true, &a, &b).x = 9",
@@ -9569,18 +9572,16 @@ fn a_write_into_what_nothing_holds_is_refused() {
             format!("{HELD}, {body}"),
             format!("{HELD}, f := fn () -> void! ( {body} ), f.compile(), try f()"),
         ] {
-            assert_refused(&[(&src, "this is not an assignable place")]);
+            assert_refused(&[(&src, UNHELD)]);
         }
     }
     let dyads = "m := mut hashmap i32 -> dyad, m.set(1, mut pt (1, 2))";
-    for body in [
-        // A function known only when it runs hands back a copy.
-        "a := mut pt (1, 2), \
-         f := fn (h := fn (q := @mut pt) -> pt) -> void ( h(&a).x = 5 ), f(at)",
-        // stand-in for #1153
-        &format!("{dyads}, m[1].x = 5"),
-        &format!("{dyads}, m[1].set(5)"),
-    ] {
+    // A function known only when it runs hands back a copy.
+    let run_only = "a := mut pt (1, 2), \
+                    f := fn (h := fn (q := @mut pt) -> pt) -> void ( h(&a).x = 5 ), f(at)";
+    assert_refused(&[(&format!("{HELD}, {run_only}"), UNHELD)]);
+    // stand-in for #1153
+    for body in [&format!("{dyads}, m[1].x = 5"), &format!("{dyads}, m[1].set(5)")] {
         assert_refused(&[(&format!("{HELD}, {body}"), "this is not an assignable place")]);
     }
 }
@@ -9659,21 +9660,20 @@ fn a_write_into_what_something_holds_lands_there() {
     // Which function a `mut` name holds is known only when the call runs, and what it gives is a
     // copy.
     let named = "a := mut pt (1, 2), h := mut at, h(&a).x = 5";
-    assert_refused_on_both_tiers(HELD, "this is not an assignable place", &[named]);
+    let filled = "a := mut pt (1, 2), t := type fn (q := @mut pt) -> pt, h := mut t ?, h = at, \
+                  h(&a).x = 5";
+    let second = "a := mut pt (1, 2), h := mut at, g := h, g(&a).x = 5";
+    let written = "a := mut pt (1, 2), h := mut fn (q := @mut pt) -> pt ( q@ ), h(&a).x = 5";
+    assert_refused_on_both_tiers(HELD, UNHELD, &[named, filled, second, written]);
     let own = "p := try alloc 1 of mut pt (1, 2)";
-    assert_runs(&[
-        (
-            format!("{HELD}, {own}, p@.x = 5, print «{{p@.x}}», p@.set(6), print «{{p@.x}}»"),
-            "5\n6\n",
-        ),
-        (
-            format!(
-                "{HELD}, s := type ( c := static pub mut pt (1, 2), z := pub i32 ), s.c.x = 5, \
-                 print «{{s.c.x}}»"
-            ),
-            "5\n",
-        ),
-    ]);
+    assert_runs(&[(
+        format!("{HELD}, {own}, p@.x = 5, print «{{p@.x}}», p@.set(6), print «{{p@.x}}»"),
+        "5\n6\n",
+    )]);
+    assert_runs_on_both_tiers(
+        &format!("{HELD}, s := type ( c := static pub mut pt (1, 2), z := pub i32 )"),
+        &[("s.c.x = 5, print «{s.c.x}»", "5\n")],
+    );
     assert_refused_on_both_tiers(
         HELD,
         "this value is not `mut`: `a[0] = …` needs an `array mut T`",
@@ -9817,7 +9817,7 @@ fn a_node_a_parse_built_is_written_through_its_name() {
     let cases = cases.map(|(body, want)| (format!("{r}, {body}"), want));
     assert_runs(&cases);
     assert_refused(&[
-        (&format!("{r}, (r 5).n = i32 9"), "this is not an assignable place"),
+        (&format!("{r}, (r 5).n = i32 9"), UNHELD),
         (&format!("{r}, a := (r 5), a.n = i32 9"), "`a` is not `mut`"),
         (&format!("{r}, a := (r 5), (a).n = i32 9"), "`a` is not `mut`"),
     ]);

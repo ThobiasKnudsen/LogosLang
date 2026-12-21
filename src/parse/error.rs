@@ -235,6 +235,8 @@ pub enum ParseError {
     /// An assignment target that is not a typed numeric variable: a comptime
     /// binding has no machine storage to write.
     BadAssignTarget,
+    /// A write into a field, an element or a pointer's target that lies in a value nothing holds.
+    UnheldTarget,
     /// A parse writes the slot where its line takes a place: what a `:=` or `=` line writes, what
     /// `for` counts in, what `&` points at, what `free` and `move` end.
     LineTargetWritten,

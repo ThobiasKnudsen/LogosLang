@@ -350,7 +350,7 @@ pub(super) fn build_store(
     }
     // SAFETY: `lhs` is a reduced dyad from the store.
     if unsafe { unheld(types, lhs) }.is_some() {
-        return Err(ParseError::BadAssignTarget);
+        return Err(ParseError::UnheldTarget);
     }
     // A tape's cell and its flag take the value as it stands, landing it nowhere.
     // SAFETY: `lhs_d` is a reduced dyad from the store.

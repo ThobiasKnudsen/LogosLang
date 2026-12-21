@@ -252,6 +252,9 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::StatementAsValue => "this gives nothing, and a value is needed here".into(),
         ParseError::BadAssignTarget => "this is not an assignable place".into(),
+        ParseError::UnheldTarget => {
+            "this is not an assignable place: it lies in a value nothing holds, such as the copy a call hands back, so the write would be lost".into()
+        }
         ParseError::LineTargetWritten => {
             "a parse cannot write this side: its line takes a place there".into()
         }
