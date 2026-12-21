@@ -877,13 +877,9 @@ mod tests {
             let once: std::collections::HashSet<_> = lines.iter().collect();
             assert_eq!(once.len(), lines.len(), "each name has one line");
             let names = spelled(&lines);
-            let place = |name: &str| names.iter().position(|n| n == name).expect(name);
-            for name in ["i32", "type", "vec"] {
-                let line = format!("line := dyad logos_v0_1_0.body.dyads[{}]", place(name));
-                assert_eq!(shown(&mut start, &format!("{line}, line.rhs == {name}")), "true");
-            }
             // The word's parse needs the text a program writes, which a line has none of.
-            let quote = format!("line := dyad logos_v0_1_0.body.dyads[{}], line.rhs", place("«"));
+            let at = names.iter().position(|n| n == "«").expect("Rust declares it");
+            let quote = format!("line := dyad logos_v0_1_0.body.dyads[{at}], line.rhs");
             let refused = given(&mut start, &quote).expect_err("no text is written there");
             assert!(refused.contains("this is not a valid literal"), "{refused}");
             names
@@ -911,14 +907,14 @@ mod tests {
         r"[0-9]+(?:\.[0-9]+)?", "«", "#", "=", "-", "-", "not", "else", "in", "..", "->", "(", ")", "return", ":=", ".:", ":", ",", "[A-Za-z_][A-Za-z0-9_]*", r"[^A-Za-z0-9_\s()\[\],«»#]+", ".", "[", "]", "{", "}", "@", "&", "of", "alloc", "move", "free", "hashmap", "holds", "!", "try", "here", "caller", "error.out_of_memory", "error.no_whole_number", "+", "*", "/", "%",
     ];
 
-    /// Every name of the version is one identity, bare and through it, on both tiers (›A version
-    /// of Logos is a type, `logos_v0_1_0`: the core files write its fields inside
-    /// `logos_v0_1_0 ( … )` …‹ [[R408]]).
+    /// Every name of the version is one identity, bare and through it, on both tiers, and its line
+    /// of the version's body holds that identity (›A version of Logos is a type, `logos_v0_1_0`:
+    /// the core files write its fields inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
     #[test]
     fn each_name_of_the_version_is_one_identity_bare_and_through_it() {
         let mut start = build().expect("the start reads every carried file");
         let mut not_compared = Vec::new();
-        for name in spelled(&version_lines(&mut start)) {
+        for (at, name) in spelled(&version_lines(&mut start)).into_iter().enumerate() {
             let through = format!("logos_v0_1_0.{name}");
             let tiers = |sides: String| {
                 let f = format!("f := fn () -> bool ( {sides} )");
@@ -940,6 +936,8 @@ mod tests {
                     assert_eq!(given(&mut start, &src).as_deref(), Ok("true"), "{src}");
                 }
             }
+            let line = format!("line := dyad logos_v0_1_0.body.dyads[{at}], line.rhs == {name}");
+            assert_eq!(given(&mut start, &line).as_deref(), Ok("true"), "{line}");
         }
         assert_eq!(not_compared, NOT_COMPARED);
     }
