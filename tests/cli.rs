@@ -18304,7 +18304,8 @@ fn placed_in_a_function(defs: &str, body: &str, read: &str) -> [String; 2] {
 /// As [`placed_in_a_function`], for a type `q` whose `parse` runs `body` to fill the field `v`, of
 /// type `ty`, which `run` reads.
 fn filled_in_a_function(defs: &str, ty: &str, run: &str, body: &str) -> [String; 2] {
-    let free = if ty == "i32" { "" } else { "free := static pub fn () -> void ( v.free() ), " };
+    let owns = !matches!(ty, "i32" | "dyad");
+    let free = if owns { "free := static pub fn () -> void ( v.free() ), " } else { "" };
     ["", "f.compile(), "].map(|compile| {
         format!(
             "{defs}q := type ( v := pub {ty}, {free}output_type := static pub type i32, \
@@ -18568,6 +18569,8 @@ fn a_refused_cell_names_the_value_it_refuses() {
         ("x := array i32 [1, 2], y := x", "y", y),
         (two, "if x[0] == 1 ( x ) else ( y )", none),
         (of_arrays, "y[x[0]]", none),
+        (of_arrays, "y[(array u64 [1, 0])[0]]", none),
+        ("i := u64 1, x := array (array i32) [array i32 [1, 2], array i32 [3]]", "x[i]", none),
     ] {
         let s = placer(&format!("{names}, tape[0] = {given}"));
         refused.push((format!("{s}, print «{{s ( a := i32 1 )}}»"), says));
@@ -18593,6 +18596,12 @@ fn a_field_of_the_parse_node_takes_a_value_of_the_parses_own() {
         }
     }
     assert_runs(&cases);
+    // A `dyad` field would hold a node of the array itself, which is freed with the parse.
+    let whole = "x := array i32 [1, 2, 3], tape[0].v = x";
+    let refused = filled_in_a_function("", "dyad", "5", whole);
+    assert_refused(
+        &refused.each_ref().map(|src| (src.as_str(), "a record or hole is not read as one value")),
+    );
 }
 
 /// ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]]: a
@@ -18704,7 +18713,49 @@ fn a_mark_over_a_line_of_the_tape_keeps_what_the_line_makes() {
             ));
         }
     }
+    let written = "y := s ( a := bag (2) ), y.n = 9, y.n";
+    for mark in ["mut ", "pub mut "] {
+        let body = format!("tape[0] = {mark}tape[1].dyads[0].rhs");
+        for src in placed_in_a_function(&format!("{PRINTING_BAG}, "), &body, written) {
+            cases.push((src, "end\nfreed 9\n9\nfreed 9\n9\n"));
+        }
+    }
+    // A type under the mark is the type with that mark, so what it makes has it.
+    for src in placed_in_a_function("", "tape[0] = mut tape[1]", "y := (s i32) 5, y = 8, y") {
+        cases.push((src, "end\n8\n8\n"));
+    }
     assert_runs(&cases);
+}
+
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: a field of the parse
+/// node is given whole the line a read reaches, or the copy of one, and the field's own type says
+/// whether it fits, not the type the read was checked against.
+#[test]
+fn a_field_of_the_parse_node_is_given_the_line_itself() {
+    let program = |v: &str, w: &str, body: &str, over: &str, compile: &str| {
+        format!(
+            "q := type ( v := pub {v}, w := pub {w}, output_type := static pub type i32, \
+             run := static pub fn () -> output_type ( print «{{v:gives}}», 1 ), \
+             parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, {body}, \
+             tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             f := fn () -> i32 ( q ( {over} ) ), {compile}print «{{f()}}»"
+        )
+    };
+    let copied = "tape[0].w = dyad tape[1], tape[0].v = pub tape[0].w";
+    let run = ["", "f.compile(), "]
+        .map(|compile| (program("dyad", "dyad", copied, "a := i32 1 + 1", compile), "void\n1\n"));
+    assert_runs(&run);
+    let function = "fn () -> void ( )";
+    let refused = [
+        program("type", "type", "tape[0].v = i32 tape[1]", function, ""),
+        program("type", "i64", "tape[0].w = tape[1], tape[0].v = tape[0].w", function, ""),
+    ];
+    assert_refused(
+        &refused
+            .each_ref()
+            .map(|src| (src.as_str(), "the declared or assigned type must be a type value")),
+    );
 }
 
 /// What a placed call hands its `dyad` parameter: a whole line of the tape is the operand itself,
