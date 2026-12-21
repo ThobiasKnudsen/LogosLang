@@ -1324,6 +1324,18 @@ fn a_program_uses_a_type_through_the_version_as_it_does_bare() {
     );
 }
 
+/// A name a core file declares inside the version's bracket is the start's as any other is, which
+/// every section reads: no program ends it, bare or by the file it stands in.
+#[test]
+fn no_program_ends_a_name_of_the_versions_bracket() {
+    for src in ["free vec", "move vec", "import file «identities/vec.logos», free vec"] {
+        let (code, stdout, stderr) = run_line(src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        let refused = "error: `vec` is a name the run starts with, which every imported file reads";
+        assert!(stderr.contains(refused), "{src}: {stderr}");
+    }
+}
+
 /// Only the files the start reads write the version's fields: a program, a line of the REPL and an
 /// imported file write none, in the bracket or on the version's path.
 #[test]
@@ -1341,6 +1353,24 @@ fn nothing_but_the_files_the_start_reads_writes_the_versions_fields() {
         ("logos_v0_1_0.x".to_string(), "this read does not fit the node's type"),
     ] {
         let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(refused), "{src}: {stderr}");
+    }
+    // Each stands at the word that is wrong, and the version's own word is read as any type's where
+    // no bracket follows it.
+    for (src, refused) in [
+        ("1, logos_v0_1_0 ( a := pub i32 3 )", "1:4: error: `logos_v0_1_0` is built and closed"),
+        (
+            "logos_v0_1_0 + 1",
+            "1:14: error: this identity's constructor failed while parsing: error.operands: `+` \
+             takes numbers, and this type is none",
+        ),
+        (
+            "import file «identities/vec.logos», vec := 3",
+            "1:37: error: `vec` is already declared in this scope and still live",
+        ),
+    ] {
+        let (code, _, stderr) = run_line(src);
         assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
         assert!(stderr.contains(refused), "{src}: {stderr}");
     }

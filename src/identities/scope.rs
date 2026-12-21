@@ -81,8 +81,11 @@ const HELD: usize = 4;
 /// How a closed block's lines end, once a walk has read it: null before, else a word,
 /// `1 + gives + 2 * falls`, never an address.
 const FLOW: usize = 5;
-/// Null, or for the block of a `{ … }` the record its value is of, which other `{ … }` of the same
-/// shape share (›`{ … }` outside text is a scope kept as a value, read with `.`‹ [[R374]]).
+/// Null, or the type whose own names the scope's names are: for the block of a `{ … }` the record
+/// its value is of, which other `{ … }` of the same shape share (›`{ … }` outside text is a scope
+/// kept as a value, read with `.`‹ [[R374]]), and for the root scope and each `logos_v0_1_0 ( … )`
+/// the version (›A version of Logos is a type, `logos_v0_1_0`: the core files write its fields
+/// inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
 const KEPT_AS: usize = 6;
 /// Null, or a word for a block of one line that stands for that line: what the line holds, the
 /// line around the block holds, so the block runs and lowers as its line there.
@@ -154,7 +157,8 @@ pub(crate) unsafe fn fence_of(node: DyadPtr) -> usize {
     (*(dyad::value(node) as *const DyadPtr).add(FENCE)).addr()
 }
 
-/// The record the block `node` is kept as a value of, when it is a `{ … }`'s; null otherwise.
+/// The type whose own names `node`'s names are: the record a `{ … }`'s block is kept as a value
+/// of, or the version, of the root scope and its brackets; null of any other scope.
 ///
 /// # Safety
 /// `node` must be a scope node from the store.
@@ -162,10 +166,10 @@ pub(crate) unsafe fn kept_as(node: DyadPtr) -> DyadPtr {
     *(dyad::value(node) as *const DyadPtr).add(KEPT_AS)
 }
 
-/// The block `node` is a `{ … }`'s, kept as a value of the record `ty`.
+/// The names of `node` are the type `ty`'s own, as [`kept_as`] gives it.
 ///
 /// # Safety
-/// `node` must be a scope node from the store and `ty` a record type node.
+/// `node` must be a scope node from the store and `ty` the record of its `{ … }` or the version.
 pub(crate) unsafe fn set_kept_as(node: DyadPtr, ty: DyadPtr) {
     *(dyad::value(node) as *mut DyadPtr).add(KEPT_AS) = ty;
 }

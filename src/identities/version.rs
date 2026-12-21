@@ -39,10 +39,8 @@ fn construct(
 /// Whether `scope` holds the lines of one of the version's brackets.
 ///
 /// # Safety
-/// `scope` must be null or a scope node from the store.
+/// `scope` must be a scope node from the store.
 pub(crate) unsafe fn is_bracket(types: &Core, scope: DyadPtr) -> bool {
     // SAFETY: the caller's contract.
-    !scope.is_null()
-        && scope != types.root_scope
-        && unsafe { scope::kept_as(scope) } == types.version
+    scope != types.root_scope && unsafe { scope::kept_as(scope) } == types.version
 }

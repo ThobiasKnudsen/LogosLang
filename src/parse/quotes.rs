@@ -923,7 +923,17 @@ impl<'a> Parser<'a> {
         if inner.is_err() {
             g.0.end_after_fault(&top);
         } else {
-            g.0.hold_for_run(top);
+            let types = g.0.types;
+            let program = g.0.cx.open.first_mut().expect("the program's scope is open");
+            let from = program.lines + 1;
+            // A line that gave the file a value ended it: what its later lines hold never was.
+            let ran = top.reached_lines();
+            for item in top.exit.into_iter().filter(|h| h.end.is_none() && h.held_at(ran)) {
+                program.imported.insert(item.what);
+                // SAFETY: the file's top level held the place, a dyad from the store.
+                unsafe { program.exit.push(types, ExitItem { from, ..item }) };
+            }
+            program.held.extend(top.held);
         }
         g.0.outer.last_mut().expect("pushed by enter").open = std::mem::take(&mut g.0.cx.open);
         drop(g);
@@ -944,21 +954,6 @@ impl<'a> Parser<'a> {
                 Ok(section)
             }
         }
-    }
-
-    /// `closed`, whose names live as long as the program, read to its end: what it still holds, and
-    /// its `defer`s, join the program's exit.
-    fn hold_for_run(&mut self, closed: OpenScope) {
-        let program = self.cx.open.first_mut().expect("the program's scope is open");
-        let from = program.lines + 1;
-        // A line that gave the scope a value ended it: what its later lines hold never was.
-        let ran = closed.reached_lines();
-        for item in closed.exit.into_iter().filter(|h| h.end.is_none() && h.held_at(ran)) {
-            program.imported.insert(item.what);
-            // SAFETY: the closed scope held the place, a dyad from the store.
-            unsafe { program.exit.push(self.types, ExitItem { from, ..item }) };
-        }
-        program.held.extend(closed.held);
     }
 
     /// `version ( … )` at the center of `tape`, a line of a file the start reads: its lines read
@@ -985,18 +980,15 @@ impl<'a> Parser<'a> {
             .read_lines(LinesEnd::Closer)
             .and_then(|_| self.check_fallible_names_read())
             .and_then(|()| self.drain());
+        // What the lines hold lives as long as the run, as a carried file's own names do: nothing
+        // ends it here.
         self.cx.scopes.pop();
-        let mut closed = self.cx.open.pop().expect("pushed above");
-        if let Err(e) = read.and_then(|_| self.expect_close()) {
-            self.end_after_fault(&closed);
-            return Err(e);
-        }
-        self.hand_on_notes(&mut closed);
-        self.hold_for_run(closed);
+        self.cx.open.pop();
+        read?;
+        self.expect_close()?;
         // SAFETY: as above; its lines are read, and nothing else reads them yet.
         let names = unsafe {
             scope::dyads(self.rt.store, self.types.array_, bracket);
-            scope::fill(self.types, bracket);
             declared_names(self.types, bracket)
         };
         carried::root_parser(self.rt.store, self.trie, self.types)

@@ -940,6 +940,34 @@ fn every_bracket_of_the_version_continues_its_one_scope() {
     assert_eq!(gives, Ok(want));
 }
 
+/// What a line of the version's bracket makes ends with that line, and what its names hold lives as
+/// long as the run, as at its file's own top level (›Importing is dropping the text there, wrapped
+/// in its own scope‹ [[R306]]).
+#[test]
+fn a_line_of_the_versions_bracket_ends_what_it_made_and_keeps_what_its_name_holds() {
+    let start = "frees := mut i32 0,\n\
+                 bag := type (\n    \
+                     v := pub i32,\n    \
+                     free := static pub fn () -> void ( frees = frees + 1 )\n\
+                 ),\n\
+                 logos_v0_1_0 (\n    \
+                     ended := pub fn () -> i32 ( frees ),\n    \
+                     four := pub i32 bag(4).v,\n    \
+                     by_then := pub i32 frees,\n    \
+                     kept := pub bag(5),\n    \
+                     three := pub i32 bag(3).v\n\
+                 )";
+    let gives = after_start_file(
+        carried::File::plain("start.logos", start),
+        &[
+            "four * 1000 + three * 100 + by_then * 10 + ended()",
+            "kept.v * 10 + ended()",
+            "f := fn () -> i32 ( logos_v0_1_0.kept.v * 10 + ended() ), f.compile(), f()",
+        ],
+    );
+    assert_eq!(gives, Ok(vec![Ok(4312), Ok(52), Ok(52)]));
+}
+
 /// Inside the version's bracket `=` changes a name that was there before and `:=` declares one
 /// that was not; two files declare no name twice, and the bracket is a line of its file's own top
 /// level (›A version of Logos is a type, `logos_v0_1_0`: the core files write its fields inside
@@ -971,6 +999,12 @@ fn a_bracket_of_the_version_that_writes_no_field_of_it_stops_the_start() {
         ("logos_v0_1_0 ( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
         ("y := logos_v0_1_0 ( x := pub i32 5 )", closed),
         ("logos_v0_1_0 ( x := pub i32 5", "this bracket is never closed"),
+        (
+            "error.lost := «a test raises it», \
+             raises := fn (n := i32) -> i32! ( if n == 0 error.lost «lost it», n ), \
+             logos_v0_1_0 ( r := raises(1) )",
+            "`r` holds a value or an error, a `T!`, and nothing reads it",
+        ),
     ];
     let reports = cases.map(|(source, want)| {
         let (mut store, mut trie, core) = new_core();
