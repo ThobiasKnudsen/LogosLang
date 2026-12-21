@@ -217,7 +217,7 @@ pub fn load(image: &[u8]) -> Option<Start> {
     let blocks = (0..inp.usize()).map(|_| (inp.bytes(), inp.sites())).collect::<Vec<_>>();
 
     let mut store = Store::new();
-    let mut tables: Vec<Box<HashMap<i64, i64>>> = (0..tables).map(|_| Box::default()).collect();
+    let mut tables = vec![HashMap::<i64, i64>::new(); tables];
     let mut tapes: Vec<Box<ParsingTape>> = (0..tapes).map(|_| Box::default()).collect();
     let mut lines: Vec<Box<HeldLine>> = (0..lines).map(|_| Box::default()).collect();
     let mut made = Vec::with_capacity(blocks.len());
@@ -236,7 +236,7 @@ pub fn load(image: &[u8]) -> Option<Start> {
     let mut bases = vec![store.arena_base() as usize, anchor()];
     bases.extend(tapes.iter().map(|t| &**t as *const ParsingTape as usize));
     bases.extend(lines.iter().map(|l| &**l as *const HeldLine as usize));
-    bases.extend(tables.iter().map(|t| &**t as *const HashMap<i64, i64> as usize));
+    bases.extend(tables.iter().map(|t| std::ptr::from_ref(t) as usize));
     bases.extend(made.iter().map(|&b| b as usize));
     for (&block, (_, sites)) in made.iter().zip(&blocks) {
         // SAFETY: the block is as long as the part `Targets::offsets` found the sites in, and the
@@ -910,6 +910,45 @@ mod tests {
         let mut loaded = load(&image).expect("this build reads the graph it wrote");
         assert!(tables(&loaded) < tables(&start) - 1, "the start itself leaves some behind");
         assert_eq!(shown(&mut loaded, "m[1]"), "2");
+    }
+
+    /// A start whose last carried table is that of its map `kept`, and a program that makes the
+    /// tables of `m0` to `m129` after it, then sets key 1000 of each to its number and of `kept`
+    /// to 7.
+    fn many_maps() -> (Start, String) {
+        let start = reading("kept := pub mut hashmap i32 -> i32, kept.set(1, 2)".into());
+        let image = write(&start).expect("a start writes its graph");
+        let made = |i| format!("m{i} := mut hashmap i32 -> i32, m{i}.set({i}, 1), ");
+        let later = |i| format!("m{i}.set(1000, {i}), ");
+        let program = (0..130).map(made).chain((0..130).map(later)).collect::<String>();
+        let loaded = load(&image).expect("this build reads the graph it wrote");
+        (loaded, program + "kept.set(1000, 7), ")
+    }
+
+    /// The tables on either side of each chunk's end take a new key where they were made: the
+    /// start's own last, which fills the first chunk, and the program's.
+    #[test]
+    fn a_map_s_table_stays_where_it_was_made() {
+        let (mut start, program) = many_maps();
+        let carried = tables(&start);
+        let read = "kept[1] + kept[1000] + m0[1000] + m63[1000] + m64[1000]";
+        assert_eq!(shown(&mut start, &(program + read)), "136");
+        let tables = start.0.sides().expect("it holds no compiled code").tables;
+        assert_eq!(*tables[carried - 1], HashMap::from([(1, 2), (1000, 7)]));
+        for (i, table) in (0..130).zip(&tables[carried..]) {
+            assert_eq!(**table, HashMap::from([(i, 1), (1000, i)]), "m{i}");
+        }
+    }
+
+    #[test]
+    fn a_compiled_function_writes_each_map_s_table_where_it_was_made() {
+        let (mut start, program) = many_maps();
+        let maps = ["kept", "m0", "m63", "m64", "m127", "m128"];
+        let set = maps.map(|m| format!("{m}.set(n, n), ")).concat();
+        let sum = maps.map(|m| format!("{m}[n] + {m}[1000]")).join(" + ");
+        let f = format!("f := fn (n := i32) -> i32 ( {set}{sum} ), f.compile(), f(2000)");
+        let numbers = 7 + 63 + 64 + 127 + 128;
+        assert_eq!(shown(&mut start, &(program + &f)), (6 * 2000 + numbers).to_string());
     }
 
     /// The address of a table no map holds is in no part of the graph: a word that holds one is
