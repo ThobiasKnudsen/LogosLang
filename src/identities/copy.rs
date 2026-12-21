@@ -182,9 +182,22 @@ pub(crate) unsafe fn taken(
     if owned(types, ty).is_none() || teardown_of(types, value) != Teardown::Nothing {
         return Ok(value);
     }
-    let copy = super::mint::node_of_any(store, types, types.copy_, &[ty], &[value])?;
+    let copy = build(store, types, value)?;
     store.note_copy(copy);
     Ok(copy)
+}
+
+/// A node that gives a new copy of what `value` gives each time it runs.
+///
+/// # Safety
+/// As [`taken`].
+pub(crate) unsafe fn build(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let ty = super::read::output_type(types, value);
+    super::mint::node_of_any(store, types, types.copy_, &[ty], &[value])
 }
 
 /// The value a `copy` node copies; `None` for any other node.

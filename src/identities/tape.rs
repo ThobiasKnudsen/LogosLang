@@ -1517,15 +1517,31 @@ pub(crate) unsafe fn named_line(
     rt: &mut Runtime,
     read: DyadPtr,
 ) -> Option<Result<DyadPtr, RunError>> {
-    let ids = rt.types().tape;
-    let ty = dyad::ty(read);
-    if ty == ids.slot || ty == ids.cell_dyad_at {
+    if !names_line(rt.types(), read) {
+        return None;
+    }
+    if is_line_read(rt.types(), read) && dyad::ty(read) != rt.types().tape.cell_value {
         return Some(rt.run(read).map(|d| crate::binding::maker(rt.types(), d as DyadPtr)));
     }
-    if ty == ids.cell_value || ty == ids.cell_number || ty == ids.cell_node || ty == ids.cell_into {
-        return Some(read_target(rt, dyad::value(read) as *const DyadPtr));
-    }
-    None
+    Some(read_target(rt, dyad::value(read) as *const DyadPtr))
+}
+
+/// Whether `read` is a read [`named_line`] names a line of.
+///
+/// # Safety
+/// `read` must be a valid dyad from the store.
+pub(crate) unsafe fn names_line(types: &Core, read: DyadPtr) -> bool {
+    let (ids, ty) = (types.tape, dyad::ty(read));
+    is_line_read(types, read) || ty == ids.cell_number || ty == ids.cell_node || ty == ids.cell_into
+}
+
+/// Whether finding the line `read` names runs nothing but reads.
+///
+/// # Safety
+/// `read` must be a node [`names_line`] accepts.
+pub(crate) unsafe fn is_named_by_reads(types: &Core, read: DyadPtr) -> bool {
+    let (_, k, i) = read_parts(types, read);
+    [k, i].iter().all(|&index| index.is_null() || !super::read::runs_when_read(types, index))
 }
 
 /// The cell a read `tape[k]` names, as the tape holds it now; `None` for any other node.

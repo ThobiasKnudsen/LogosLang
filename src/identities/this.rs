@@ -1019,13 +1019,27 @@ pub(crate) unsafe fn held_field_addr(
 
 /// Placed, a field of the parse's own node that its `parse` filled is the node the field holds
 /// (›A tape read checked against a number type reads as that number‹ [[R229]]), landed in the
-/// field's type inside the right side; any other field read needs the running call.
+/// field's type inside the right side; a field of what one of the parse's own names holds is read
+/// as it is placed, and one of what another name holds is kept. No line ends a value the placed
+/// node makes, so a field read in one that the parse's own line ends is read as it is placed; any
+/// other field is placed by what it is read in.
 ///
 /// # Safety
 /// `read` must be a reduced node `is_field_read` accepts.
 unsafe fn place_field(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
     if !is_fill(rt.types(), read) {
-        return super::place::run_now(rt, read, at);
+        if reached_by_name(rt.types(), read) {
+            return if super::place::reads_running(rt, read) {
+                super::place::run_now(rt, read, at)
+            } else {
+                Ok(Placed::Kept)
+            };
+        }
+        return if super::place::makes_for_line(rt, *(dyad::value(read) as *const DyadPtr)) {
+            super::place::run_whole(rt, read, at)
+        } else {
+            super::place::by_operands(rt, read, at)
+        };
     }
     Ok(Placed::new(move |rt| {
         let held = held(rt, read)?;

@@ -593,7 +593,8 @@ unsafe fn place_copy(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, 
         }));
     }
     let read = *(dyad::value(node) as *const DyadPtr);
-    if at != At::Argument(Holder::Call) || !super::tape::is_line_read(rt.types(), read) {
+    if !matches!(at, At::Argument(Holder::Call, _)) || !super::tape::is_line_read(rt.types(), read)
+    {
         return super::place::run_now(rt, node, at);
     }
     Ok(Placed::new(move |rt| argument_of_line(rt, read)))

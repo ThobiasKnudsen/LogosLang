@@ -171,10 +171,10 @@ pub(crate) unsafe fn run_unlanded(
     node: DyadPtr,
 ) -> Result<Option<i64>, RunError> {
     let built = rt.parse_waiting(node)?;
-    if rt.run_line(built)?.is_none() {
+    let (text, line, ..) = line_parts(node);
+    if run_built(rt, line, built, |rt| rt.run_line(built))?.is_none() {
         return Ok(None);
     }
-    let (text, line, ..) = line_parts(node);
     let text = std::str::from_utf8(super::string::text(text)).expect("copied from the source text");
     let why = (*line).value_refused().unwrap_or(
         "this line gave a value, which ends its block and passes out of it, and a line parsed \
@@ -188,6 +188,23 @@ fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `build_line`, whose op slot holds this leaf.
     unsafe {
         let built = rt.parse_waiting(node)?;
-        rt.run(built)
+        run_built(rt, line_parts(node).1, built, |rt| rt.run(built))
+    }
+}
+
+/// `run`, which runs `built`, what `line` was parsed as: asked as the node the line stands in was,
+/// where that runs for a line that keeps what it gives.
+///
+/// # Safety
+/// `built` must be a reduced dyad from the store, `line` the held line it was parsed from.
+unsafe fn run_built<T>(
+    rt: &mut Runtime,
+    line: *const HeldLine,
+    built: DyadPtr,
+    run: impl FnOnce(&mut Runtime) -> Result<T, RunError>,
+) -> Result<T, RunError> {
+    match (*line).beside().get() {
+        Some(own) => super::frozen::run_once(rt, built, Some(own), run),
+        None => run(rt),
     }
 }

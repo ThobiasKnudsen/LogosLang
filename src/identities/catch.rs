@@ -45,6 +45,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> CatchIds {
         p.construct_catch(tape)
     });
     cx.lower.insert(catch, lower);
+    cx.placings.insert(catch, super::place::by_arms);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
     CatchIds { catch, leaf }
 }

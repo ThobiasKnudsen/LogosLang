@@ -81,7 +81,7 @@ pub enum Shape {
     },
     /// The callee is the node's type, the arguments its value.
     Call {
-        /// The user function being applied.
+        /// The function being applied, or the name it is read from.
         callee: DyadPtr,
         args: Vec<DyadPtr>,
     },
@@ -174,7 +174,7 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
             size: meta::block_bytes_of(logos) as usize,
         };
     }
-    if meta::is_function(logos) {
+    if crate::identities::fn_mod::call_parts(types, logos).is_some() {
         return Shape::Call {
             callee: logos,
             args: crate::parse::null_terminated(dyad::value(node) as *const DyadPtr).to_vec(),
