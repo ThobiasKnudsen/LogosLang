@@ -396,6 +396,11 @@ impl OpenScope {
         OpenScope { top: true, ..OpenScope::default() }
     }
 
+    /// A block of lines of their own, held by the scope node `scope`.
+    pub(super) fn block(scope: DyadPtr) -> Self {
+        OpenScope { scope: Some(scope), ..OpenScope::default() }
+    }
+
     /// How many of the scope's lines completed when its end is reached, as
     /// [`ExitItem::held_at`] reads it: up to the line that gave it its value, else all.
     pub(super) fn reached_lines(&self) -> usize {
