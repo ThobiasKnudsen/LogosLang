@@ -142,8 +142,7 @@ unsafe fn marks_at_run(
 /// combined as grants and vetoes‹ [[R81]]).
 ///
 /// # Errors
-/// `DoubleGate` where `node` holds an attribute among `gates`, or both give a byte, and the run
-/// error of a mint.
+/// `DoubleGate` where both give a byte, and the run error of a mint.
 ///
 /// # Safety
 /// `node` must be such a node; `byte` null or a node giving a `u64`.
@@ -158,8 +157,7 @@ unsafe fn grown_marks(
     let bytes = [!byte.is_null(), !had_byte.is_null()];
     let offsets =
         [bytes[0] || has(gates.node, types.offset), bytes[1] || has(had.node, types.offset)];
-    let had_words = words_of(had);
-    if (offsets[0] && offsets[1]) || words_of(gates).iter().any(|g| had_words.contains(g)) {
+    if offsets[0] && offsets[1] {
         return Err(ParseError::DoubleGate);
     }
     let byte = if bytes[0] { byte } else { had_byte };
@@ -574,8 +572,9 @@ pub(crate) unsafe fn value_under(p: DyadPtr) -> DyadPtr {
 /// byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
 ///
 /// # Errors
-/// `DoubleGate` where one of `gates` is among the attributes already, `TypeKnownOnlyAtRun` where
-/// the type the value gives is known only when the program runs, and the run error of a mint.
+/// `DoubleGate` where a byte is given and the attributes hold one already, `TypeKnownOnlyAtRun`
+/// where the type the value gives is known only when the program runs, and the run error of a
+/// mint.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -659,9 +658,10 @@ unsafe fn give_marks(
             None => (value, kept_by_copy(store, types, value).map_err(ParseError::Run)?, false),
         },
     };
-    let had = words_of(own);
-    let byte_again = !byte.is_null() && had.contains(&types.offset);
-    if byte_again || words_of(gates).iter().any(|g| had.contains(g)) {
+    // A word the type holds already adds nothing, the attributes being a set, as the run joins
+    // them ([`marked_at_run`]); only two bytes cannot be one.
+    let byte_given = !byte.is_null() || has(gates.node, types.offset);
+    if byte_given && has(own.node, types.offset) {
         return Err(ParseError::DoubleGate);
     }
     let gates = union(store, types, own, gates).map_err(ParseError::Run)?;
@@ -810,15 +810,36 @@ unsafe fn node_over(
     x: DyadPtr,
     instances: &[DyadPtr],
 ) -> Result<DyadPtr, RunError> {
+    let words: Vec<DyadPtr> = instances.iter().map(|&a| dyad::ty(a)).collect();
+    let byte = instances.iter().find(|&&a| dyad::ty(a) == types.offset).map(|&a| byte_in(a));
+    kept_node(store, types, x, &words, byte, |_| Ok(instances.to_vec()))
+}
+
+/// [`node_over`] for `words`, the words of the attributes in their one order, and `byte`, the one
+/// an `offset` among them holds; `instances` gives the attributes themselves where no node of
+/// these stands yet.
+///
+/// # Safety
+/// As [`node_over`], for what `instances` gives.
+unsafe fn kept_node(
+    store: &mut Store,
+    types: &Core,
+    x: DyadPtr,
+    words: &[DyadPtr],
+    byte: Option<u64>,
+    instances: impl FnOnce(&mut Store) -> Result<Vec<DyadPtr>, RunError>,
+) -> Result<DyadPtr, RunError> {
     debug_assert!(!is_node(x), "relation nodes never nest");
     let relation = types.relation;
-    let byte = instances.iter().find(|&&a| dyad::ty(a) == types.offset).map(|&a| byte_in(a));
-    let key: Vec<KeyPart> = std::iter::once(x)
-        .chain(instances.iter().map(|&a| dyad::ty(a)))
-        .map(KeyPart::Node)
+    let key: Vec<KeyPart> = std::iter::once(&x)
+        .chain(words)
+        .map(|&node| KeyPart::Node(node))
         .chain(byte.map(KeyPart::Word))
         .collect();
-    let make = |store: &mut Store| Ok(Some(made(store, relation, x, instances)));
+    let make = |store: &mut Store| {
+        let instances = instances(store)?;
+        Ok(Some(made(store, relation, x, &instances)))
+    };
     let node = type_mint::mint_of_parts(store, types, relation, &key, make)?;
     Ok(node.expect("a relation node is made"))
 }
@@ -883,6 +904,28 @@ pub(crate) unsafe fn gated(
     let (t, own) = parts(t);
     let gates = union(store, types, own, gates)?;
     over(store, types, gates, t)
+}
+
+/// The type `t` with `offset`, holding the byte `byte`, among its own attributes: what [`gated`]
+/// gives for [`offset`], asked of `type_mint` once where the node stands already.
+///
+/// # Safety
+/// `t` must be a type node from the store with no `offset` among its attributes.
+pub(crate) unsafe fn at_byte(
+    store: &mut Store,
+    types: &Core,
+    byte: u64,
+    t: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let (t, own) = parts(t);
+    let own = attributes(own.node);
+    let mut words: Vec<DyadPtr> = own.iter().map(|&a| dyad::ty(a)).collect();
+    words.push(types.offset);
+    words.sort();
+    kept_node(store, types, t, &words, Some(byte), |store| {
+        let at = offset_instance(store, types, byte)?;
+        Ok(ordered(own.iter().copied().chain([at]).collect()))
+    })
 }
 
 /// The attributes `a` and `b` together, none where neither has one; where both hold one word,
@@ -1085,7 +1128,7 @@ pub(crate) unsafe fn within(from: DyadPtr, own: DyadPtr) -> bool {
     false
 }
 
-/// `gates` and the attribute word `word`, `None` where `word` stands among them already.
+/// `gates` and the attribute word `word`.
 ///
 /// # Safety
 /// As [`union`]; `word` an attribute word's identity.
@@ -1094,12 +1137,9 @@ pub(crate) unsafe fn joined(
     types: &Core,
     gates: Gates,
     word: DyadPtr,
-) -> Result<Option<Gates>, RunError> {
-    if has(gates.node, word) {
-        return Ok(None);
-    }
+) -> Result<Gates, RunError> {
     let added = of_words(store, types, &[word])?;
-    union(store, types, gates, added).map(Some)
+    union(store, types, gates, added)
 }
 
 /// The words of the attributes `gates` carries, `offset` among them where it is one.
@@ -1186,8 +1226,12 @@ pub(crate) fn mark(
     if gives_nothing {
         return Err(p.fail_at(right.start, ParseError::StatementAsValue));
     }
-    // The type gated is that of the node a `dyad` gives.
+    // The type gated is that of the node a `dyad` gives, and a name for a type is that type; a
+    // `dyad` name is a place for any node, so the word gates the place.
     let inner = p.read_for_its_type(tape, 1, inner)?;
+    // SAFETY: `inner` is a reduced dyad.
+    let names_type = unsafe { super::read::output_type(types, inner) } == types.type_;
+    let inner = if names_type && !right.type_value { p.held_type_or(inner) } else { inner };
     // Over a node a path reached, the word marks the node itself, read each time the line runs,
     // and the value it gives carries the marks written here (›Reading a path runs nothing‹
     // [[R273]]).

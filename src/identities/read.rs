@@ -684,6 +684,13 @@ pub struct CallTail {
     line: Option<usize>,
 }
 
+impl CallTail {
+    /// The dereference the callee's body ends in, the place the call stands for.
+    pub fn tail(&self) -> DyadPtr {
+        self.tail
+    }
+}
+
 /// Whether `node` is a place, and which; `None` for a value nothing holds. A binding's own
 /// field, `x.:f`, is read at elaboration and is no place.
 ///
@@ -731,14 +738,16 @@ unsafe fn is_owning_slot(node: DyadPtr) -> bool {
     meta::kind_of(ty) == Some(ADDR_TAG) && !meta::destructor_of(ty).is_null()
 }
 
-/// A body holding a `return` could leave with a value where the place owes an address, and
-/// one whose end runs something, a name of its own or a parameter holding what the call passed
-/// it, would free what the address points at before the place is used (›Holding is decided at
-/// the binding site, parameters included‹ [[R61]]).
+/// The call is reached through the copy that carries its record result. A body holding a `return`
+/// could leave with a value where the place owes an address, and one whose end runs something, a
+/// name of its own or a parameter holding what the call passed it, would free what the address
+/// points at before the place is used (›Holding is decided at the binding site, parameters
+/// included‹ [[R61]]).
 ///
 /// # Safety
 /// As `place_of`.
 unsafe fn call_tail(types: &Core, node: DyadPtr) -> Option<CallTail> {
+    let node = super::by_copy::carried(types, node);
     let Read::Executable(Dispatch::Call(callee)) = read_kind(types, node) else {
         return None;
     };
@@ -770,8 +779,9 @@ unsafe fn call_tail(types: &Core, node: DyadPtr) -> Option<CallTail> {
     } else {
         (body, None)
     };
-    // A dereference of a value with an end is handed back as its copy; the place is what the
-    // copy reads (›A last value moves out‹ [[R66]]).
+    // A record is handed back as its bytes, and a dereference of a value with an end as its copy;
+    // the place is what these read (›A last value moves out‹ [[R66]]).
+    let tail = types.through(super::by_copy::handed(types, tail));
     let tail = super::copy::copied(types, tail).map_or(tail, |copied| types.through(copied));
     (dyad::ty(tail) == types.deref_).then_some(CallTail { call, callee, body, tail, line })
 }

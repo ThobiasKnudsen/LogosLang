@@ -596,7 +596,10 @@ impl PointerResult {
         let (member, pointer) = match union::fallible_members(types, under) {
             Some((value, _)) => {
                 let t = hole::gated_type_in(value);
-                (Some(gate::set_of(t)), gate::under(t))
+                let mut words = gate::set_of(t);
+                // The union's parse gives `offset`; a written result never says it.
+                words.retain(|&word| word != types.offset);
+                (Some(words), gate::under(t))
             }
             None => (None, under),
         };
@@ -1483,7 +1486,8 @@ impl<'a> Parser<'a> {
         *slots.add(FN_BODY) = body;
         *slots.add(FN_FRAME) = self.frame_leaf(frame);
         *slots.add(FN_EFFECT) = self.effect_leaf(EFFECT_RUNS);
-        let line = self.static_line(owner, name, f)?;
+        let gates = self.member_gates()?;
+        let line = self.static_line(owner, name, f, gates)?;
         let lines = [scope::exprs_of(owner).unwrap_or_default(), &[line]].concat();
         scope::set_dyads(self.rt.store, types.array_, owner, &lines);
         Ok(())

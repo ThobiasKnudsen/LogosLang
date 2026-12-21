@@ -155,6 +155,19 @@ pub(crate) unsafe fn build_out(store: &mut Store, types: &Core, expr: DyadPtr) -
     store.alloc_words(types.by_copy.out, &[expr, types.by_copy.out_leaf, output])
 }
 
+/// The record expression whose bytes the out node `node` hands back; `node` itself when it is no
+/// out node.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn handed(types: &Core, node: DyadPtr) -> DyadPtr {
+    if dyad::ty(node) == types.by_copy.out {
+        *(dyad::value(node) as *const DyadPtr)
+    } else {
+        node
+    }
+}
+
 /// The width of `f`'s result when it is its bytes, whose slot address rides the block's first
 /// word.
 ///

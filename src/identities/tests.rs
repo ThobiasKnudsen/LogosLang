@@ -1026,6 +1026,90 @@ fn type_logos_read_as_a_start_file_gives_type_the_body_it_writes() {
     assert_eq!(after_start(&[src]), vec![Ok(123488)]);
 }
 
+/// The lines of a type's body that are no `static` one are the fields its record keeps, in order,
+/// and each line's `offset` is the byte its field is laid at: for every type the start builds and
+/// one of each kind a program builds, each known here by its fields' names. A `{ … }`'s lines say
+/// no byte yet, and a function's parameters have no body (›A type keeps its fields in its `body`,
+/// the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
+#[test]
+fn every_type_s_lines_are_the_fields_its_record_keeps() {
+    let src = "t := type ( x := pub i32 ?, n := static pub i32 5, y := pub f64 ? ),\n\
+               u := type union ( i := i32, f := f64 ),\n\
+               o := type vec t,\n\
+               a := type array u,\n\
+               r := type i32!,\n\
+               b := { p := u8 3, q := u64 4 },\n\
+               f := fn ( p := u8, q := u64 ) -> t! ( t ( 1, 2.0 ) ),\n\
+               t.size_bytes";
+    let [agree, braces, parameters] = on_work_stack(move || {
+        let (mut store, mut trie, core) = new_core();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        // SAFETY: the open scope is the root, a scope node from the store.
+        unsafe { scopes.open_new(&mut store, core.scope) };
+        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+        p.read_lines(crate::parse::LinesEnd::TextEnd).expect("the program reads");
+        p.finish().expect("the program runs");
+        drop(p);
+        let [mut agree, mut braces, mut parameters] = [(); 3].map(|()| Vec::new());
+        for ty in store.iter() {
+            // SAFETY: `ty` is a dyad of the store, and what hangs off a built type is too.
+            unsafe {
+                if dyad::ty(ty) != core.type_ || !meta::is_record_type(ty) || !meta::built(ty) {
+                    continue;
+                }
+                let holes = array::items(meta::record_fields_of(ty));
+                let bindings = array::items(meta::record_field_bindings_of(ty));
+                let names: Vec<String> = bindings.iter().map(|&b| Binding::spelling(b)).collect();
+                let shown = names.join(" ");
+                let body = meta::body_of(ty);
+                if body.is_null() {
+                    parameters.push(shown);
+                    continue;
+                }
+                let lines = scope::exprs_of(body).unwrap_or_default().iter().copied();
+                let fields: Vec<DyadPtr> = lines
+                    .filter(|&line| dyad::ty(line) == core.declare_)
+                    .filter(|&line| !gate::name_has(&core, declare::binding_of(line), core.static_))
+                    .collect();
+                assert_eq!(fields.len(), bindings.len(), "{shown}");
+                assert_eq!(holes.len(), bindings.len(), "{shown}");
+                let mut unsaid = 0;
+                for ((&line, &binding), &hole) in fields.iter().zip(bindings).zip(holes) {
+                    let name = Binding::spelling(binding);
+                    assert_eq!(Binding::spelling(declare::binding_of(line)), name, "{shown}");
+                    assert_eq!(Binding::read(binding).dyad, hole, "{shown}: {name}");
+                    let rhs = declare::rhs_of(line);
+                    let given = if gate::is_value(rhs) { dyad::ty(rhs) } else { rhs };
+                    let Some(byte) = gate::byte_of(&core, given) else {
+                        unsaid += 1;
+                        continue;
+                    };
+                    assert_eq!(byte, Binding::read(binding).offset as u64, "{shown}: {name}");
+                }
+                assert!(unsaid == 0 || unsaid == fields.len(), "{shown}");
+                if unsaid == 0 { &mut agree } else { &mut braces }.push(shown);
+            }
+        }
+        [agree, braces, parameters]
+    });
+    // A type body, a union, a `T!`, a `vec`, an `array`, then four the start makes by itself.
+    for fields in [
+        "x y",
+        "tag i f",
+        "tag value err",
+        "ptr size capacity",
+        "ptr size",
+        "body size_bytes origin align_bytes",
+        "cells",
+        "dyad scope start end name lex_rank frame offset",
+    ] {
+        assert!(agree.iter().any(|seen| seen == fields), "{fields}: {agree:?}");
+    }
+    assert_eq!(braces, ["p q"]);
+    assert!(parameters.iter().any(|seen| seen == "p q"), "{parameters:?}");
+}
+
 /// A type the seed builds reads its slots as `static` members of its body, each read the same
 /// whichever of a slot and the body is read first, on both tiers, and through a type known
 /// only when a line runs, one the seed mints then among them (›Every type declares its own slots as
@@ -5231,6 +5315,14 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
              run := static pub fn () -> output_type! ( a ))",
             SlotKind::Run,
         ),
+        ("t := type (a := pub i32, run := static fn () -> void! ( ))", SlotKind::Run),
+        ("t := type (a := pub i32, run := static fn () -> i32 ( 3 ))", SlotKind::Run),
+        ("t := type (a := pub i32, read := static fn (m := u64) -> void ( ))", SlotKind::Read),
+        ("t := type (a := pub i32, write := static fn (m := u64) -> void ( ))", SlotKind::Write),
+        (
+            "t := type (a := pub i32, write := static fn (member := mut u64) -> void ( ))",
+            SlotKind::Write,
+        ),
     ] {
         assert_eq!(parse_err(wrong), wrong_form(kind), "{wrong}");
     }
@@ -6096,7 +6188,6 @@ fn a_name_is_written_only_if_declared_mut() {
         parse_err_after(&["x := i32 5"], "x = nope"),
         ParseError::NotMutable(Box::new("x".into()))
     );
-    assert_eq!(parse_err("x := mut mut 5"), ParseError::DoubleGate);
     // `immut` is no word, so the name it stands before is one nobody declared.
     assert_eq!(
         parse_err("immut x := i32 5"),
@@ -6126,7 +6217,6 @@ fn a_gate_word_reads_the_nearest_value_to_its_right() {
     assert_eq!(run_script("x := mut i32,\nx = 4,\nx"), 4);
     assert_eq!(run_script("x := mut i32,\nx = 4,\nx"), 4);
     assert_eq!(run_script("f := fn (a := mut i32) -> i32 ( a = a + 1, a ),\nf(4)"), 5);
-    assert_eq!(parse_err("x := mut mut i32 5"), ParseError::DoubleGate);
     // With nothing to its right the gate word stands as its own value, a type no place is
     // declared of yet.
     assert_eq!(parse_err("x := mut"), ParseError::NonNumericDeclaredType);
@@ -6149,7 +6239,7 @@ fn a_gate_word_reads_the_nearest_value_to_its_right() {
 /// a field, a call, and a copy a word marks, on both tiers (›A type's attributes are one relation
 /// node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]). A core whose `pub` says a
 /// copy keeps it shows that the type decides, and that a kept attribute written again over the
-/// copy is written twice.
+/// copy adds nothing, the attributes being a set.
 #[test]
 fn a_copy_keeps_the_attributes_whose_own_type_says_so() {
     let (_store, _trie, core) = new_core();
@@ -6184,19 +6274,21 @@ fn a_copy_keeps_the_attributes_whose_own_type_says_so() {
     }
     let again = ["x := pub i32 5,\ny := pub x,\ny"];
     assert_eq!(after_start(&again), vec![Ok(5)]);
-    let changed = after_start_changed(Vec::new(), keeps_pub, &again).expect("the start reads");
-    let refused = changed[0].as_ref().unwrap_err();
-    assert!(refused.contains("this gate word already gates the value"), "{refused}");
+    assert_eq!(after_start_changed(Vec::new(), keeps_pub, &again), Ok(vec![Ok(5)]));
 }
 
+/// A word the type holds already adds nothing, the attributes being a set (›A type's attributes
+/// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]); only two
+/// bytes cannot be one.
 #[test]
-fn double_pub_is_an_error() {
-    let (mut store, mut trie, core) = new_core();
-
-    let mut s = ScopeStack::new();
-    s.push(core.root_scope);
-    let mut p = Parser::new("x := pub pub 5", &mut store, &mut trie, &core, s);
-    assert!(matches!(p.parse_expression(), Err(crate::parse::ParseError::DoubleGate)));
+fn a_word_written_twice_is_written_once() {
+    assert_eq!(run_script("x := pub pub 5,\nx"), 5);
+    assert_eq!(run_script("x := mut mut i32 5,\nx = 6,\nx"), 6);
+    assert_eq!(run_script("t := type mut i32,\nx := mut t 5,\nx = 7,\nx"), 7);
+    assert_eq!(
+        script_parse_err("pt := type ( a := offset 1 offset 2 i32 ),\n0"),
+        ParseError::DoubleGate
+    );
 }
 
 #[test]
@@ -6924,11 +7016,11 @@ fn a_written_conversion_is_checked_as_an_unwritten_one() {
 }
 
 /// `lossy` is a gate word (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹
-/// [[R381]]): it gates a value once, stands as its own value with nothing to its right, and lets a
-/// number type convert only a number with loss; a copy takes no gate.
+/// [[R381]]): written twice it gates a value once, it stands as its own value with nothing to its
+/// right, and it lets a number type convert only a number with loss; a copy takes no gate.
 #[test]
 fn lossy_gates_a_value_once_and_converts_only_numbers() {
-    assert_eq!(script_parse_err("i32 lossy lossy (f64 2.5)"), ParseError::DoubleGate);
+    assert_eq!(run_script("x := i32 lossy lossy (f64 2.5) catch 0,\nx"), 2);
     assert_eq!(script_parse_err("x := i32 lossy, 0"), ParseError::TypeMismatch);
     assert_eq!(parse_err("i32 lossy (true)"), ParseError::TypeMismatch);
     // `lossy`'s bracket is a value it builds, a block, never a conversion's argument list.

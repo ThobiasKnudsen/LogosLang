@@ -695,25 +695,34 @@ impl<'a> Parser<'a> {
     /// A box ([`Self::is_box`]) denotes what it holds, since lexing its
     /// cell first ran everything before it (DESIGN ›A type is a comptime
     /// value‹); in a deferred body, or a frame slot, the place denotes itself,
-    /// except a slot of the call a held `type (…)` is being built in, which is live; so does
-    /// a box read after a part of its line that cannot run first yet.
+    /// except a slot of the call a held `type (…)` is being built in, which is live, and a
+    /// program `type` box of a name nothing writes once its line has filled it, which holds that type
+    /// from then on (›Every type is minted by its contents through `type_mints`; the place a
+    /// `type ( … )` is written gives it its identity‹ [[R383]]); so does a box read after a part of
+    /// its line that cannot run first yet.
     pub(super) fn settled_type(&self, id: DyadPtr) -> DyadPtr {
-        if self.cx.runtime_depth > 0 || self.unsettled_at(id).is_some() {
+        if self.unsettled_at(id).is_some() {
             return id;
         }
+        let deferred = self.cx.runtime_depth > 0;
         // SAFETY: `id` is null or a resolved dyad from the store; the read is of a place this parser allocated, eight bytes wide.
         unsafe {
             let at = self.types.denoted(id);
             let Some(ty) = self.box_type(at) else { return id };
+            let kept_type = || {
+                ty == self.types.type_
+                    && crate::dyad::ty(at.end) == self.types.binding_
+                    && !crate::identities::gate::name_has(self.types, at.end, self.types.mut_)
+            };
             let addr = match at.storage.map(|place| (place.frame, place.offset)) {
-                Some((Frame::Root, off)) => self.rt.store.arena_at(off),
-                Some((Frame::Call(_), _)) if self.is_live_call_slot(at) => {
+                Some((Frame::Root, off)) if !deferred || kept_type() => self.rt.store.arena_at(off),
+                Some((Frame::Call(_), _)) if !deferred && self.is_live_call_slot(at) => {
                     match self.rt.place_addr(id) {
                         Some(addr) => addr,
                         None => return id,
                     }
                 }
-                Some((Frame::Call(_), _)) | None => return id,
+                _ => return id,
             };
             let held = std::ptr::read_unaligned(addr as *const DyadPtr);
             if held.is_null() {

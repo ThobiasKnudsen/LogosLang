@@ -347,23 +347,16 @@ pub(crate) unsafe fn is_union(types: &Core, t: DyadPtr) -> bool {
     !t.is_null() && meta::is_record_type(t) && meta::mint_of(t) == types.union.union
 }
 
-/// Each line's byte in a value of the union `ty`, written onto its binding, as C lays out a
-/// struct of the tag and a C union of the members: the tag at 0, every member at the first byte
-/// after it that the widest member's alignment allows, and the size rounded up to that alignment
-/// (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹
-/// [[R385]]).
+/// The byte every member of the holes `members` starts at in a value of their union, whose tag is
+/// at 0, and the value's extent, as C lays out a struct of the tag and a C union of the members:
+/// the first byte after the tag that the widest member's alignment allows, and the size rounded up
+/// to that alignment.
 ///
 /// # Safety
-/// `ty` must be a type node from the store, `lines` its tag hole and then its member holes, and
-/// `bindings` their bindings in the same order.
-pub(crate) unsafe fn lay_out(
-    types: &Core,
-    ty: DyadPtr,
-    lines: &[DyadPtr],
-    bindings: &[DyadPtr],
-) -> meta::Extent {
+/// `members` must be the member holes of a union.
+pub(crate) unsafe fn lay_out(types: &Core, members: &[DyadPtr]) -> (u64, meta::Extent) {
     let (mut room, mut align) = (0, 1);
-    for &member in &lines[1..] {
+    for &member in members {
         let t = hole::type_in(member);
         if t == types.void_ {
             continue;
@@ -372,11 +365,8 @@ pub(crate) unsafe fn lay_out(
         align = align.max(super::read::place_align(types, t));
     }
     let at = TAG_BYTES.next_multiple_of(align);
-    Binding::set_field_offset(bindings[0], ty, 0);
-    for &binding in &bindings[1..] {
-        Binding::set_field_offset(binding, ty, at);
-    }
-    meta::Extent { size_bytes: (at + room).next_multiple_of(align) as u64, align }
+    let size_bytes = (at + room).next_multiple_of(align) as u64;
+    (at as u64, meta::Extent { size_bytes, align })
 }
 
 /// The member holes of the union `union`, its lines after the tag's.

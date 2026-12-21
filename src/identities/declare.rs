@@ -168,6 +168,38 @@ unsafe fn marked_again(
     gate::joined_onto(store, types, marks, rhs)
 }
 
+/// Writes `offset`, holding `byte`, beside the marks the right side of `line`, a field's line, has
+/// already, so that its relation node holds its byte (›Inside a type body, a field's byte is its
+/// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). Gives the type the right side gave
+/// before, with its marks, and the one it gives now.
+///
+/// # Errors
+/// The run error of a mint.
+///
+/// # Safety
+/// `line` must be a declare node as [`build`] lays it out whose right side, with no `offset`, is a
+/// type, a hole or a number, marked or not.
+pub(crate) unsafe fn give_byte(
+    store: &mut Store,
+    types: &Core,
+    line: DyadPtr,
+    byte: u64,
+) -> Result<[DyadPtr; 2], RunError> {
+    use super::gate;
+    let slot = (dyad::value(line) as *mut DyadPtr).add(DECL_RHS);
+    let rhs = *slot;
+    let identity = if gate::is_value(rhs) { None } else { super::type_identity_of(types, rhs) };
+    let (was, value) = match (identity, gate::value_parts(rhs)) {
+        (Some(t), _) => (t, None),
+        (None, Some((value, _))) => (dyad::ty(rhs), Some(value)),
+        (None, None) => (super::read::output_type(types, rhs), Some(rhs)),
+    };
+    debug_assert!(!was.is_null(), "the type of a field's line is known where the body is read");
+    let now = gate::at_byte(store, types, byte, was)?;
+    *slot = value.map_or(now, |value| store.alloc_head(now, value as *mut u8));
+    Ok([was, now])
+}
+
 /// Whether `rhs`, a right side that declares without a value, gives its name a type to hold, `x :=
 /// mut type i32`, and not the type of what it holds, `x := mut i32`.
 ///

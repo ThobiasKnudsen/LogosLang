@@ -882,7 +882,7 @@ fn record_blob(
 /// lies, so every node over that record is the type filled.
 ///
 /// # Safety
-/// `id` must carry a record [`record_layout`] laid; the rest as its arguments, `body` no null.
+/// `id` must carry a record [`record_layout`] laid; the rest as its arguments.
 pub(crate) unsafe fn fill_record(
     id: DyadPtr,
     scope: DyadPtr,
@@ -900,7 +900,7 @@ pub(crate) unsafe fn fill_record(
     ] {
         std::ptr::write_unaligned(record.add(at) as *mut DyadPtr, node);
     }
-    *record.add(DEFINED_OFF) = 1;
+    *record.add(DEFINED_OFF) = u8::from(!body.is_null());
 }
 
 /// [`record_layout`] of a type the former `former` mints, with the former in its header, which
@@ -1115,6 +1115,15 @@ pub(crate) unsafe fn settled(id: DyadPtr, at: usize) -> bool {
 pub(crate) unsafe fn keep_extent(id: DyadPtr, extent: Extent) {
     keep_size_bytes(id, extent.size_bytes);
     keep_align_bytes(id, extent.align as u64);
+}
+
+/// [`keep_extent`] of a type whose block takes the bytes its value does.
+///
+/// # Safety
+/// As [`keep_extent`].
+pub(crate) unsafe fn keep_whole_extent(id: DyadPtr, extent: Extent) {
+    keep_extent(id, extent);
+    keep_block_bytes(id, extent.size_bytes);
 }
 
 /// The scope the type's members are declared in: a definition body's, or the one its slots were
