@@ -304,7 +304,7 @@ pub fn parse_message(e: &ParseError) -> String {
             "a gate word takes the nearest value to its right, and a word built after it, such as `try`, `not` or a negating `-`, is none: put that word and its value in brackets, as `x := mut (try alloc 1 of i32 5)` or `mut (not a)`".into()
         }
         ParseError::PointeeNotMutable => {
-            "this pointer points at a value that is not `mut`: a write through `@` needs a `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
+            "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
         }
         ParseError::Unwritten(name) => format!(
             "`{name}` is read before it is written: give it a value with `{name} = …` in the same block first"

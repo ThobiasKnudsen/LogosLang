@@ -3632,8 +3632,6 @@ mod tests {
             // `=` frees the array it displaces.
             ("h := mut held, h.items = array i32 [1, 2], h.items = array i32 [3], h.items[0]", 3),
             ("h := mut held, x := array i32 [4], h.items = move x, h.items[0]", 4),
-            // A bare name is copied deep into it, so field and name each free their own array.
-            ("h := mut held, x := array i32 [4], h.items = x, h.items[0] = i32 5, x[0]", 4),
             (
                 "f := fn () -> i32 ( h := mut held, h.items = array i32 [1, 2], h.items[1] ), \
                  f() + f()",
@@ -3642,6 +3640,10 @@ mod tests {
         ] {
             assert_eq!(run(&format!("{HELD}{tail}")), (want, 0), "{tail}");
         }
+        // A bare name is copied deep into it, so field and name each free their own array.
+        let written = HELD.replace("array i32", "array mut i32");
+        let tail = "h := mut held, x := array mut i32 [4], h.items = x, h.items[0] = i32 5, x[0]";
+        assert_eq!(run(&format!("{written}{tail}")), (4, 0), "{tail}");
         // The count sees the array: a free that leaves the field alone leaks its one block.
         let forgetful = HELD.replace(
             "free := static pub fn () -> void ( items.free() )",

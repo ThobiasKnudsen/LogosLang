@@ -1382,7 +1382,9 @@ unsafe fn land_leaf(
 /// # Safety
 /// `node` must be null or a valid dyad from the store.
 pub(crate) unsafe fn is_numtype_node(types: &Core, node: DyadPtr) -> bool {
-    let node = types.through(node);
+    // ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
+    // none‹ [[R381]]: `mut i32` reads as `i32`.
+    let node = gate::under(types.through(node));
     types.numtypes.iter().any(|&t| !t.is_null() && t == node)
 }
 

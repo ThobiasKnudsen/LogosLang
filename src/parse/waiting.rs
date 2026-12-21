@@ -497,7 +497,7 @@ impl<'a> Parser<'a> {
     /// that is none, or a `type ?` box, which a body reads when it runs.
     pub(super) fn gives_type_at_run(&self, cell: &Cell) -> bool {
         let types = self.types;
-        let d = cell.value(types);
+        let d = self.settled_type(cell.value(types));
         if d.is_null() || cell.type_value {
             return false;
         }
@@ -862,8 +862,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: `gate` is a gate word.
                 let joined =
                     unsafe { crate::identities::gate::joined(self.rt.store, types, gates, gate) };
-                let joined = joined.map_err(ParseError::Run)?;
-                gates = joined.ok_or_else(|| self.fail_at(from, ParseError::DoubleGate))?;
+                gates = joined.map_err(ParseError::Run)?;
             }
             kept.retain(|c| c.start >= after);
             (start, cut) = (after, cut.max(after));

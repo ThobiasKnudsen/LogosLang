@@ -5603,7 +5603,11 @@ fn an_array_travels_as_its_address() {
         ("f := fn (p := array i32) -> i32 ( p[1] ), f(a)", "2"),
         ("f := fn (p := array i32) -> i32 ( p[1] + p[2] ), f.compile(), f(a)", "5"),
         ("f := fn (p := array i32) -> u64 ( p.size_bytes() + p.size ), f(a)", "15"),
-        ("f := fn (p := array i32) -> i32 ( p[0] = i32 9, 0 ), f(a).free(), a[0]", "9"),
+        (
+            "b := array mut i32 [1, 2], f := fn (p := array mut i32) -> i32 ( p[0] = i32 9, 0 ), \
+             f(b).free(), b[0]",
+            "9",
+        ),
         (
             "t := type array i32, mk := fn (v := i32) -> t ( c := array i32 [v, 1], c ), \
              m := mk(3), n := mk(4), m[0] + n[0]",
@@ -5637,7 +5641,7 @@ fn an_array_travels_as_its_address() {
     for tail in ["a.ptr@ = i32 9, 0", "b := a, b.ptr@ = i32 9, 0", "(a.ptr + 1)@ = i32 9, 0"] {
         let (code, _, stderr) = run_line(&format!("{array}, {tail}"));
         assert_eq!(code, Some(1), "{tail}: stderr: {stderr}");
-        assert!(stderr.contains("points at a value that is not `mut`"), "{tail}: {stderr}");
+        assert!(stderr.contains("this value is not `mut`"), "{tail}: {stderr}");
     }
 }
 
@@ -5944,7 +5948,7 @@ fn an_empty_node_is_filled_field_by_field() {
 
 #[test]
 fn an_index_of_any_integer_type_reads_inside_the_array() {
-    let array = "import file «./identities/array.logos», a := array i32 [1, 2, 3]";
+    let array = "import file «./identities/array.logos», a := array mut i32 [1, 2, 3]";
     for (tail, printed) in [
         ("s := mut i32 0, for i in (i32 0)..(i32 3) ( s = s + a[i] ), s", "6"),
         ("s := mut i32 0, for i in 0..3 ( s = s + a[i] ), s", "6"),
@@ -5985,7 +5989,7 @@ fn an_index_of_any_integer_type_reads_inside_the_array() {
 
 #[test]
 fn an_array_element_is_written_where_the_read_finds_it() {
-    let array = "import file «./identities/array.logos», a := array i32 [1, 2, 3]";
+    let array = "import file «./identities/array.logos», a := array mut i32 [1, 2, 3]";
     for (tail, printed) in [
         ("a[0] = i32 9, a[0]", "9"),
         ("a[0] = 9, a[0] + a[1]", "11"),
@@ -5995,31 +5999,31 @@ fn an_array_element_is_written_where_the_read_finds_it() {
         ("a.at(1) = 4, a[1]", "4"),
         ("b := a, b[0] = i32 7, a[0]", "1"),
         ("b := a, b[0] = i32 7, b[0]", "7"),
-        ("b := array u8 [1, 2], b[1] = 200, b[1]", "200"),
-        ("f := fn (p := array i32) -> void ( p[1] = 8 ), f(a), a[1]", "8"),
-        ("f := fn (p := array i32) -> void ( p[1] = 8 ), f.compile(), f(a), a[1]", "8"),
+        ("b := array mut u8 [1, 2], b[1] = 200, b[1]", "200"),
+        ("f := fn (p := array mut i32) -> void ( p[1] = 8 ), f(a), a[1]", "8"),
+        ("f := fn (p := array mut i32) -> void ( p[1] = 8 ), f.compile(), f(a), a[1]", "8"),
         ("f := fn (i := u64) -> void ( a[i] = 6 ), f(2), a[2]", "6"),
         ("f := fn (i := u64) -> void ( a[i] = 6 ), f.compile(), f(0), a[0]", "6"),
         (
-            "f := fn (p := array i32, i := u64) -> void ( p[i + 1] = 8 ), f.compile(), \
+            "f := fn (p := array mut i32, i := u64) -> void ( p[i + 1] = 8 ), f.compile(), \
              f(a, 1), a[2]",
             "8",
         ),
         (
-            "f := fn (x := i32) -> i32 ( c := array i32 [x, 2], c[0] = x + 10, c[0] ), \
+            "f := fn (x := i32) -> i32 ( c := array mut i32 [x, 2], c[0] = x + 10, c[0] ), \
              f.compile(), f(5)",
             "15",
         ),
         // Any call whose body ends in a dereference is a place, not only an array's.
         (
-            "p := try alloc 2 of i32 4, g := fn (q := @i32, i := u64) -> i32 ( (q + i)@ ), \
-             g(p, 1) = 3, (p + 1)@",
+            "p := try alloc 2 of mut i32 4, \
+             g := fn (q := @ mut i32, i := u64) -> i32 ( (q + i)@ ), g(p, 1) = 3, (p + 1)@",
             "3",
         ),
         // A name freed before the last line leaves the body's end nothing to run.
         (
-            "p := try alloc 1 of i32 0, \
-             g := fn (r := @i32) -> i32 ( q := dyad (i32 1), q.free(), r@ ), g(p) = 5, p@",
+            "p := try alloc 1 of mut i32 0, \
+             g := fn (r := @ mut i32) -> i32 ( q := dyad (i32 1), q.free(), r@ ), g(p) = 5, p@",
             "5",
         ),
         ("x := u8 3, a[0] = x, a[0]", "3"),
@@ -6034,14 +6038,14 @@ fn an_array_element_is_written_where_the_read_finds_it() {
         ("f := fn (i := u64) -> void ( a[i] = 6 ), f(3)", "error.index_out_of_range"),
         ("f := fn (i := u64) -> void ( a[i] = 6 ), f.compile(), f(5)", "error.index_out_of_range"),
         (
-            "f := fn (i := u64) -> i32 ( c := array i32 [1, 2], c[i] = 9, c[i] ), \
+            "f := fn (i := u64) -> i32 ( c := array mut i32 [1, 2], c[i] = 9, c[i] ), \
              f.compile(), f(2)",
             "error.index_out_of_range",
         ),
         ("a[0] = i64 4", "these types do not match"),
         ("x := u32 3, a[0] = x", "these types do not match"),
         ("a[0] = 1.5", "this literal has no exact value"),
-        ("b := array u8 [1, 2], b[1] = 300", "this literal has no exact value"),
+        ("b := array mut u8 [1, 2], b[1] = 300", "this literal has no exact value"),
         ("a[-1] = 1", "the index type is not within the size type"),
         ("g := fn () -> i32 ( 5 ), g() = 3", "this is not an assignable place"),
         // A call that gives `T!` is no place, so nothing writes the block its body frees.
@@ -8991,6 +8995,9 @@ fn a_pointer_s_right_side_is_built_by_its_own_constructors() {
     for (src, printed) in [
         ("t := type mut i32, p := try alloc 1 of t 5, p@ = 6, p@".to_string(), "6"),
         ("r := try alloc 1 of pub mut i32 4, r@ = 5, r@".into(), "5"),
+        // A word written twice adds nothing.
+        ("r := try alloc 1 of mut mut i32 5, r@ = 6, r@".into(), "6"),
+        ("print «{type @ mut mut i32 == type @ mut i32}»".into(), "true"),
         ("t := type mut i32, a := mut i32 2, p := mut @t, p = &a, p@ = 9, a".into(), "9"),
         (
             "k := fn (t := type) -> type ( t ), x := type k(@ (mut i32)), \
@@ -9003,20 +9010,10 @@ fn a_pointer_s_right_side_is_built_by_its_own_constructors() {
     ] {
         assert_eq!(run_line(&src), (Some(0), format!("{printed}\n"), String::new()), "{src}");
     }
-    for (src, message) in [
-        ("p := @ mut mut i32", "1:8: error: this gate word already gates the value"),
-        (
-            "r := try alloc 1 of mut mut i32 5",
-            "1:21: error: this gate word already gates the value",
-        ),
-        (
-            "a := i32 1, b := mut &a, f := fn (p := @ mut @ i32) -> i32 ( p@@ = 3, 0 ), f(&b)",
-            "points at a value that is not `mut`",
-        ),
-    ] {
-        let (code, _, stderr) = run_line(src);
-        assert!(code == Some(1) && stderr.contains(message), "{src}: stderr: {stderr}");
-    }
+    assert_refused(&[(
+        "a := i32 1, b := mut &a, f := fn (p := @ mut @ i32) -> i32 ( p@@ = 3, 0 ), f(&b)",
+        "this value is not `mut`",
+    )]);
 }
 
 #[test]
@@ -9265,6 +9262,30 @@ fn set_adds_a_key_and_an_index_writes_one_that_is_there() {
     ]);
 }
 
+/// ›A declared hashmap is the empty map: `m := hashmap K -> V`‹ [[R17]]: a key type and a value type
+/// take no gate, written out or held by a name.
+#[test]
+fn a_map_s_key_and_value_types_take_no_gate() {
+    let named = "t := type mut u8, k := type mut i64";
+    for map in [
+        "hashmap i64 -> mut u8",
+        "hashmap i64 -> (mut u8)",
+        "hashmap i64 -> t",
+        "hashmap mut i64 -> u8",
+        "hashmap (mut i64) -> u8",
+        "hashmap k -> u8",
+        "hashmap string -> mut string",
+        "hashmap i64 -> hashmap i64 -> mut u8",
+        "hashmap i64 -> hashmap i64 -> t",
+    ] {
+        assert_refused_on_both_tiers(
+            named,
+            "`hashmap` is followed by `K -> V`",
+            &[&format!("m := mut {map}")],
+        );
+    }
+}
+
 /// ›A declared hashmap is the empty map: `m := hashmap K -> V`‹ [[R17]]: `m[k] = v` adds no key.
 #[test]
 fn an_index_write_adds_no_key() {
@@ -9483,7 +9504,10 @@ fn a_map_a_dyad_place_holds_is_read_and_written_by_key() {
     // An array a `dyad` name holds is still read and written through its own parse.
     let array = "import file «./identities/array.logos»";
     assert_runs(&[(
-        format!("{array}, f := fn (a := dyad) -> i32 ( n := mut a, n[1] = 9, n[1] ), f(array i32 [4, 5])"),
+        format!(
+            "{array}, f := fn (a := dyad) -> i32 ( n := mut a, n[1] = 9, n[1] ), \
+             f(array mut i32 [4, 5])"
+        ),
         "9\n",
     )]);
 }
@@ -10826,17 +10850,7 @@ fn a_type_any_node_gives_at_run_is_used_in_a_body_as_one_known_in_the_pass_is() 
             format!("{pick}, g := fn (n := i32) -> type ( @(pick(n)) ), COMPILE print «{{g(1) == @i64}}»"),
             "true",
         ),
-        // `@` over a name that holds a type with a mark, declared outside the body or in it.
-        (
-            "x := mut i32 1, kk := type mut i32, g := fn () -> i32 ( p := @ kk &x, p@ = 7, x ), \
-             COMPILE g()"
-                .into(),
-            "7",
-        ),
-        (
-            "kk := type pub i32, g := fn () -> bool ( (@ kk) == (@ pub i32) ), COMPILE g()".into(),
-            "true",
-        ),
+        // `@` over a name of the body that holds a type with a mark.
         (
             "g := fn () -> bool ( kk := type mut i32, (@ kk) == (@ mut i32) ), COMPILE g()".into(),
             "true",
@@ -10859,6 +10873,24 @@ fn a_type_any_node_gives_at_run_is_used_in_a_body_as_one_known_in_the_pass_is() 
             "{compiled}: {stderr}"
         );
     }
+    // Declared outside the body and written by nothing, such a name is its type in the pass.
+    let mut known = Vec::new();
+    for compile in ["", "g.compile(), "] {
+        known.push((
+            format!(
+                "x := mut i32 1, kk := type mut i32, \
+                 g := fn () -> i32 ( p := @ kk &x, p@ = 7, x ), {compile}g()"
+            ),
+            "7\n",
+        ));
+        known.push((
+            format!(
+                "kk := type pub i32, g := fn () -> bool ( (@ kk) == (@ pub i32) ), {compile}g()"
+            ),
+            "true\n",
+        ));
+    }
+    assert_runs(&known);
 }
 
 #[test]
@@ -11246,6 +11278,10 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
         ("x := mut i32 5, y := mut x:type, y = 3, y", "3"),
         ("x := mut i32 5, y := mut x:type, y = 3, y", "3"),
         ("p := type ( v := pub mut i32 ), q := p(1), y := mut q.v:type, y = 3, y", "3"),
+        // A word written twice adds nothing: a type's attributes are a set.
+        ("x := mut mut i32 5, x = 6, x", "6"),
+        ("t := type mut i32, x := mut t 5, x = 6, x", "6"),
+        ("t := type pub mut pub i32, print «{t}», t == pub mut i32", "pub mut i32\ntrue"),
     ] {
         assert_eq!(line(src), want, "{src}");
     }
@@ -11255,7 +11291,6 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
         ("x := i32 5, y := x:type, y = 3", "`y` is not `mut`"),
         ("x := mut i32 5, y := x:type, y = 3", "`y` is not `mut`"),
         ("p := type ( v := pub mut i32 ), q := p(1), y := q.v:type, y = 3", "`y` is not `mut`"),
-        ("x := mut mut i32 5", "1:6: error: this gate word already gates the value"),
         ("mut x := i32 5", "1:1: error: a gate word (`pub`, `mut`, `static`) gates the value"),
         ("y := i32 1, pub mut x := i32 5", "1:17: error: a gate word"),
         ("p := type ( pub v := i32 )", "it stands right of `:=`: `x := mut i32 5`"),
@@ -11326,7 +11361,7 @@ s
     );
     assert_eq!(echoes, ["7.0", "5"], "stderr: {stderr}");
     assert_eq!(stderr.matches("not an assignable place").count(), 4, "stderr: {stderr}");
-    assert_eq!(stderr.matches("points at a value that is not `mut`").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("this value is not `mut`").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("error").count(), 5, "stderr: {stderr}");
 }
 
@@ -11669,7 +11704,7 @@ fn a_write_through_a_pointer_needs_mut_on_every_field_after_the_dereference() {
              t := type ( b := pub {b}u ), p := try alloc 1 of mut t (u (5))"
         )
     };
-    let read_only = "points at a value that is not `mut`";
+    let read_only = "this value is not `mut`";
     for (src, expect) in [
         (format!("{}, p := try alloc 1 of mut t (5), p@.n = 7", t("")), "`n` is not `mut`"),
         (format!("{}, v := mut t (5), q := &v, q@.n = 7", t("")), "`n` is not `mut`"),
@@ -11923,7 +11958,7 @@ fn an_element_has_an_address_and_taking_it_checks_the_index() {
     let src = format!("{arr}, a := array i32 [1, 2], p := &(a[1]), p@ = 8, a[1]");
     let (code, _, stderr) = run_line(&src);
     assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
-    assert!(stderr.contains("points at a value that is not `mut`"), "{src}: stderr: {stderr}");
+    assert!(stderr.contains("this value is not `mut`"), "{src}: stderr: {stderr}");
     assert_eq!(line(&format!("{arr}, a := array i32 [1, 2], p := &(a[1]), p@")), "2");
     assert_eq!(
         line(&format!(
@@ -16368,7 +16403,7 @@ fn catch_handles_a_t_bang_on_the_spot_with_its_arm() {
 #[test]
 fn catch_is_refused_over_no_t_bang_and_with_an_arm_that_gives_no_t() {
     let half = "half := fn (n := i32) -> i32! ( n / 2 )";
-    let array = "import file «./identities/array.logos», a := array i32 [1, 2, 3]";
+    let array = "import file «./identities/array.logos», a := array mut i32 [1, 2, 3]";
     let no_t_bang =
         "error: `catch` handles a value or an error, a `T!`, and the value on its left \
                      is none, so it has no error to handle";
@@ -21117,8 +21152,8 @@ fn a_result_whose_type_fills_free_hands_on_what_it_makes_and_a_copy_of_what_it_b
             assert_eq!((code, stdout.as_str()), (Some(0), printed), "{src}: stderr: {stderr}");
         }
         let src = format!(
-            "import file «./identities/array.logos», t := type array i32, \
-             f := fn (q := t) -> t ( q ), {c}a := array i32 [1, 2], b := f(a), b[0] = 5, \
+            "import file «./identities/array.logos», t := type array mut i32, \
+             f := fn (q := t) -> t ( q ), {c}a := array mut i32 [1, 2], b := f(a), b[0] = 5, \
              print «{{a[0]}} {{b[0]}}»"
         );
         let (code, stdout, stderr) = run_line(&src);
@@ -21126,7 +21161,8 @@ fn a_result_whose_type_fills_free_hands_on_what_it_makes_and_a_copy_of_what_it_b
     }
     // A call that ends in a dereference, where it stands as a place, is that place: nothing is
     // copied, and a write reaches the element.
-    let arrays = "import file «./identities/array.logos», a := array array i32 [[1, 2], [3, 4]]";
+    let arrays =
+        "import file «./identities/array.logos», a := array array mut i32 [[1, 2], [3, 4]]";
     for (tail, printed) in [
         ("a[1][1] = 9, a[1][1]", "9"),
         ("a[1].at(0) = 8, a[1][0]", "8"),
@@ -21136,7 +21172,7 @@ fn a_result_whose_type_fills_free_hands_on_what_it_makes_and_a_copy_of_what_it_b
         assert_eq!((code, stdout.trim()), (Some(0), printed), "{tail}: stderr: {stderr}");
     }
     let compiled = "import file «./identities/array.logos», f := fn () -> i32 ( \
-                    a := array array i32 [[1, 2], [3, 4]], a[1][1] = 9, a[1][1] + a[0][0] ), \
+                    a := array array mut i32 [[1, 2], [3, 4]], a[1][1] = 9, a[1][1] + a[0][0] ), \
                     f.compile(), f()";
     let (code, stdout, stderr) = run_line(compiled);
     assert_eq!((code, stdout.trim()), (Some(0), "10"), "stderr: {stderr}");
@@ -21478,9 +21514,8 @@ fn a_line_that_fails_frees_a_node_it_ended_and_did_not_reach() {
 
 #[test]
 fn an_array_holds_arrays_as_their_addresses() {
-    let array =
-        "import file «./identities/array.logos», x := array i32 [1, 2], y := array i32 [3, 4], \
-                 t := type array i32, b := array t [move x, move y]";
+    let array = "import file «./identities/array.logos», x := array mut i32 [1, 2], \
+                 y := array mut i32 [3, 4], t := type array mut i32, b := array t [move x, move y]";
     for (tail, printed) in [
         ("b[1][0]", "3"),
         ("b[0][1] + b[1][1]", "6"),
@@ -21492,10 +21527,10 @@ fn an_array_holds_arrays_as_their_addresses() {
         ("f := fn (p := array t) -> i32 ( p[1][1] ), f.compile(), f(b)", "4"),
         ("u := type array t, u == array t", "true"),
         // A copy is its name's own, so it moves in.
-        ("z := array i32 [5], w := z, c := array t [move w], c[0][0]", "5"),
+        ("z := array mut i32 [5], w := z, c := array t [move w], c[0][0]", "5"),
         // A named line puts a copy in: the outer array and the name each own their own.
-        ("z := array i32 [5], c := array t [z], c[0][0] = i32 9, z[0]", "5"),
-        ("z := array i32 [5], c := array t [z], c[0][0] = i32 9, c[0][0]", "9"),
+        ("z := array mut i32 [5], c := array t [z], c[0][0] = i32 9, z[0]", "5"),
+        ("z := array mut i32 [5], c := array t [z], c[0][0] = i32 9, c[0][0]", "9"),
     ] {
         let (code, stdout, stderr) = run_line(&format!("{array}, {tail}"));
         assert_eq!(code, Some(0), "{tail}: stderr: {stderr}");
@@ -21515,7 +21550,7 @@ fn an_array_holds_arrays_as_their_addresses() {
 /// A value whose field owns an array, built in the array's shape: `holder ()` is a node
 /// whose run makes a new `held`, and `holder` with no bracket is `held`, whose parse
 /// reads nothing.
-const HOLDER: &str = "import file «./identities/array.logos», t := type array i32, \
+const HOLDER: &str = "import file «./identities/array.logos», t := type array mut i32, \
     held := type ( \
         items := pub mut t, \
         count := pub static fn () -> u64 ( items.size ), \
@@ -21524,7 +21559,7 @@ const HOLDER: &str = "import file «./identities/array.logos», t := type array 
         parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true ) ), \
     holder := type ( \
         output_type := type, \
-        run := static pub fn () -> output_type ( v := mut output_type, v.items = array i32 [4, 5, 6], move v ), \
+        run := static pub fn () -> output_type ( v := mut output_type, v.items = array mut i32 [4, 5, 6], move v ), \
         associativity := static pub left, \
         parse := static pub fn (tape := parsing_tape) -> void! ( \
             if (tape[1]:type == scope) ( \
@@ -21566,7 +21601,7 @@ fn a_field_holding_an_array_reads_as_that_array() {
 /// in the array's shape: `bag ()` makes a new `bagged`.
 fn bag_line(tail: &str) -> String {
     format!(
-        "import file «./identities/array.logos», {BOX}, t := type array i32, \
+        "import file «./identities/array.logos», {BOX}, t := type array mut i32, \
          bagged := type ( \
              items := pub mut t, \
              b := pub mut boxed, \
@@ -21576,7 +21611,7 @@ fn bag_line(tail: &str) -> String {
              output_type := type, \
              run := static pub fn () -> output_type ( \
                  v := mut output_type, \
-                 v.items = array i32 [4, 5, 6], v.b = box (7, 1), move v ), \
+                 v.items = array mut i32 [4, 5, 6], v.b = box (7, 1), move v ), \
              associativity := static pub left, \
              parse := static pub fn (tape := parsing_tape) -> void! ( \
                  if (tape[1]:type == scope) ( \
@@ -21715,9 +21750,9 @@ fn an_owning_field_is_freed_once_by_the_owner_s_free() {
         ("g := bag (), g.items[1] + g.items.at(2)", "11"),
         ("g := bag (), g.items[0] = i32 9, g.items[0]", "9"),
         ("f := fn (p := t) -> u64 ( p.size ), g := bag (), f(g.items)", "3"),
-        ("g := mut bag (), x := array i32 [1, 2], g.items = move x, g.items[1]", "2"),
-        ("g := mut bag (), x := array i32 [1], y := x, g.items = move y, g.items[0]", "1"),
-        ("g := mut bag (), x := array i32 [1], g.items = x, g.items[0] = i32 9, x[0]", "1"),
+        ("g := mut bag (), x := array mut i32 [1, 2], g.items = move x, g.items[1]", "2"),
+        ("g := mut bag (), x := array mut i32 [1], y := x, g.items = move y, g.items[0]", "1"),
+        ("g := mut bag (), x := array mut i32 [1], g.items = x, g.items[0] = i32 9, x[0]", "1"),
         ("l := array bagged [bag (), bag ()], l[1].items[0] = i32 8, l[1].items[0]", "8"),
     ] {
         let (code, stdout, stderr) = run_line(&bag_line(tail));
@@ -21727,8 +21762,8 @@ fn an_owning_field_is_freed_once_by_the_owner_s_free() {
     for (tail, expect) in [
         ("f := fn (p := t) -> i32 ( g := mut bag (), g.items = move p, 1 )", "only its owner can"),
         ("nd := type ( items := mut t )", "must be freed by the type's own `free`"),
-        ("g := mut bag (), x := array i32 [1], g.items = own x", "`move x` moves a value"),
-        ("mk := fn () -> own t ( array i32 [1] ), 1", "`own` stands only before a pointer"),
+        ("g := mut bag (), x := array mut i32 [1], g.items = own x", "`move x` moves a value"),
+        ("mk := fn () -> own t ( array mut i32 [1] ), 1", "`own` stands only before a pointer"),
         ("nd := type ( n := mut own i32 ? )", "`own` stands only before a pointer"),
         ("f := fn (p := own t ?) -> i32 ( 1 )", "`own` stands only before a pointer"),
         (
@@ -21771,7 +21806,7 @@ fn a_nested_list_builds_each_element_with_the_element_type() {
         ("a := array array i32 [[1, 2], [3, 4]], a[0][1] + a[1][1]", "6"),
         ("a := array array i32 [[1, 2], [3, 4]], a.size", "2"),
         ("a := array array i32 [[1, 2], [3, 4, 5]], a[1].size", "3"),
-        ("a := array array i32 [[1, 2], [3, 4]], a[0][1] = i32 9, a[0][1] + a[1][0]", "12"),
+        ("a := array array mut i32 [[1, 2], [3, 4]], a[0][1] = i32 9, a[0][1] + a[1][0]", "12"),
         ("a := array (array i32) [[1, 2], [3, 4]], a[1][1]", "4"),
         ("a := array array array i32 [[[1]], [[2, 3]]], a[1][0][1]", "3"),
         ("x := i32 5, a := array array i32 [[x, 2], [3, x]], a[1][1]", "5"),
@@ -24192,13 +24227,15 @@ fn an_assignment_copies_a_value_that_owns_memory() {
         (format!("{r}, f := fn () -> i32 ( {body} ), f.compile(), f()"), freed),
         (
             format!(
-                "{array}, a := array i32 [1, 2], b := mut array i32 [3], b = a, b[0] = i32 9, a[0]"
+                "{array}, a := array mut i32 [1, 2], b := mut array mut i32 [3], b = a, \
+                 b[0] = i32 9, a[0]"
             ),
             "1\n",
         ),
         (
             format!(
-                "{array}, a := array i32 [1, 2], b := mut array i32 [3], b = a, b[0] = i32 9, b[0]"
+                "{array}, a := array mut i32 [1, 2], b := mut array mut i32 [3], b = a, \
+                 b[0] = i32 9, b[0]"
             ),
             "9\n",
         ),
@@ -24214,7 +24251,7 @@ fn an_assignment_copies_a_value_that_owns_memory() {
 /// taking it and every other one owning a copy of its own.
 #[test]
 fn alloc_gives_each_cell_a_value_of_its_own() {
-    let array = "import file «./identities/array.logos», p := try alloc 2 of array i32 [1, 2]";
+    let array = "import file «./identities/array.logos», p := try alloc 2 of array mut i32 [1, 2]";
     let boxes = format!("{BOX}, p := try alloc 2 of box (1, 2), ((p + 1)@.p + 0)@ = i32 9");
     assert_runs(&[
         (format!("{array}, (p + 1)@[0] = i32 9, p@[0]"), "1\n"),
@@ -24223,7 +24260,7 @@ fn alloc_gives_each_cell_a_value_of_its_own() {
         (format!("{boxes}, p@.free(), (p + 1)@.free(), print «freed»"), "free\nfree\nfreed\n"),
         // A named owner is copied into every cell, the first included.
         (
-            "import file «./identities/array.logos», a := array i32 [1, 2], p := try alloc 2 of a, \
+            "import file «./identities/array.logos», a := array mut i32 [1, 2], p := try alloc 2 of a, \
              p@[0] = i32 9, a[0]"
                 .to_string(),
             "1\n",
@@ -24486,15 +24523,13 @@ fn lossy_is_a_gate_word_and_a_number_type_takes_its_value_with_loss() {
     cases.push((joined.to_string(), "f64 true true true true\n"));
     let written = "t := type lossy mut f64, u := type mut lossy f64, print «{t} {u}»";
     cases.push((written.to_string(), "mut lossy f64 mut lossy f64\n"));
+    // Written twice, it lets a value lose once as well.
+    cases.push(("x := i32 lossy lossy (f64 2.5) catch 0, x".to_string(), "2\n"));
     assert_runs(&cases);
-    for (src, want) in [
-        ("y := lossy (f64 2.5), z := y, i32 z", "1:35: error: these types do not match"),
-        ("i32 lossy lossy (f64 2.5)", "1:5: error: this gate word already gates the value"),
-    ] {
-        let (code, stdout, stderr) = run_line(src);
-        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
-        assert!(stderr.contains(want), "{src}: stderr: {stderr}");
-    }
+    assert_refused(&[(
+        "y := lossy (f64 2.5), z := y, i32 z",
+        "1:35: error: these types do not match",
+    )]);
 }
 
 /// ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]],
@@ -24533,7 +24568,6 @@ fn a_gated_value_nobody_names_keeps_its_gate_where_it_lands() {
     assert_runs(&cases);
     for (src, want) in [
         ("x := f64 2.5, i32 f64 lossy (x)", "1:19: error: these types do not match"),
-        ("x := mut mut i32 5", "1:6: error: this gate word already gates the value"),
         ("x := mut ?", "1:1: error: a name needs a type"),
     ] {
         let (code, stdout, stderr) = run_line(src);
@@ -25817,12 +25851,15 @@ fn offset_with_nothing_to_take_stands_as_its_own_value() {
         assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
         assert!(stderr.contains(want), "{src}: stderr: {stderr}");
     }
-    let (code, _, stderr) = run_line(&format!(
-        "{marked}, f := fn () -> bool ( t:attributes[1]:type == offset ), f.compile(), 0"
-    ));
+    // A name nothing writes reads as its type in the pass, so its function compiles; one another
+    // line may write is read when the line runs.
+    let compiled = "f := fn () -> bool ( t:attributes[1]:type == offset ), f.compile(), \
+                    print «{f()}»";
+    assert_runs(&[(format!("{marked}, {compiled}"), "true\n")]);
+    let (code, _, stderr) = run_line(&format!("t := mut type offset 4 pub i32, {compiled}"));
     assert!(
         code != Some(0) && stderr.contains("the function stays interpreted"),
-        "a `t:attributes` line is held, so its function stays interpreted: stderr: {stderr}"
+        "stderr: {stderr}"
     );
 }
 
@@ -27656,7 +27693,7 @@ fn the_address_of_a_name_that_holds_a_type_is_its_place_on_both_tiers() {
     assert_runs(&cases);
     assert_refused(&[(
         "f := fn (t := type) -> bool ( p := &t, p@ = f64, true ), f(i32)",
-        "1:45: error: this pointer points at a value that is not `mut`",
+        "1:45: error: this value is not `mut`",
     )]);
 }
 
@@ -29626,10 +29663,7 @@ fn a_field_read_through_a_pointer_has_its_own_marks() {
             format!("{lossy}, f := fn (r := @pt) -> u8 ( n := u8 r@.b, n ), 0"),
             "these types do not match",
         ),
-        (
-            format!("{}, r := &p@.b, r@ = 8, 0", overlay(a, b)),
-            "points at a value that is not `mut`",
-        ),
+        (format!("{}, r := &p@.b, r@ = 8, 0", overlay(a, b)), "this value is not `mut`"),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
@@ -30040,6 +30074,9 @@ fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
             ),
             ("fn (n := i32) -> type ( mut pick(n) )", "f(1)", "mut i64"),
             ("fn (t := type) -> type ( mut t )", "f(pub i32)", "pub mut i32"),
+            // A word the type holds already adds nothing.
+            ("fn (t := type) -> type ( mut mut t )", "f(i32)", "mut i32"),
+            ("fn (t := type) -> type ( mut t )", "f(mut i32)", "mut i32"),
         ] {
             cases.push((
                 format!("{pick}f := {f}, {compile}print «{{{call}}}»"),
@@ -30084,7 +30121,6 @@ fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
             "f := fn (t := type) -> type ( offset 2 offset 3 t ), print «{f(i32)}»",
             "this gate word already gates the value",
         ),
-        ("f := fn (t := type) -> type ( mut mut t ), 0", "this gate word already gates the value"),
         (
             "f := fn (n := u64, k := i32) -> i32 ( d := dyad (k + 1), offset 2 (offset n d) ), \
              print «{f(4, 9)}»",
@@ -30209,6 +30245,254 @@ fn a_vec_appends_and_grows_with_no_import() {
     ]);
 }
 
+/// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]: an element is written where `mut` stands
+/// in the element type, of an `array` and of a `vec`, whatever the gates of the name that holds
+/// them, over a number, a pointer, a string, a record and a nested array, on both tiers.
+#[test]
+fn the_element_type_decides_whether_an_element_is_written() {
+    let defs = "pt := type ( x := pub mut i32, y := pub i32 ), n := i32 5, m := i32 6";
+    for list in ["array", "vec"] {
+        // `ELEMENT` is where the gate of the element type stands.
+        for (body, want) in [
+            ("a := LIST ELEMENT i32 [1, 2, 3], a[0] = 7, print «{a[0]} {a[1]}»", "7 2\n"),
+            ("a := LIST ELEMENT @i32 [&n, &n], a[1] = &m, print «{a[0]@} {a[1]@}»", "5 6\n"),
+            ("a := LIST ELEMENT string [«a», «b»], a[0] = «c», print «{a[0]}{a[1]}»", "cb\n"),
+            (
+                "a := LIST ELEMENT pt [pt (1, 2), pt (3, 4)], a[1] = pt (7, 8), \
+                 print «{a[0].x} {a[1].x} {a[1].y}»",
+                "1 7 8\n",
+            ),
+            (
+                "a := LIST ELEMENT (array i32) [array i32 [1, 2]], a[0] = array i32 [3, 4], \
+                 print «{a[0][1]}»",
+                "4\n",
+            ),
+        ] {
+            let written = |gate: &str| body.replace("LIST", list).replace("ELEMENT ", gate);
+            assert_runs_on_both_tiers(defs, &[(&written("mut "), want)]);
+            for list_gate in ["", "mut "] {
+                let read_only = written("").replace("a := ", &format!("a := {list_gate}"));
+                assert_refused_on_both_tiers(defs, "this value is not `mut`", &[&read_only]);
+            }
+        }
+    }
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            // The gate that stands before the inner list, and the one before its elements.
+            (
+                "a := array mut array i32 [[1, 2]], a[0] = array i32 [3, 4], print «{a[0][1]}»",
+                "4\n",
+            ),
+            ("a := array array mut i32 [[1, 2]], a[0][1] = 7, print «{a[0][1]}»", "7\n"),
+            ("a := array mut array mut i32 [[1, 2]], a[0][1] = 7, print «{a[0][1]}»", "7\n"),
+            ("a := array pub mut array i32 [[1, 2]], print «{a[0][1]}»", "2\n"),
+            (
+                "v := mut vec mut vec i32 [vec i32 [1]], w := vec i32 [2, 3], v.append(w), \
+                 v[0] = vec i32 [4], v[1].append(5), print «{v[0][0]} {v[1][2]} {w.size}»",
+                "4 5 2\n",
+            ),
+            ("v := vec vec mut i32 [vec mut i32 [1, 2]], v[0][1] = 7, print «{v[0][1]}»", "7\n"),
+            // A list whose elements are read only still grows.
+            (
+                "v := mut vec i32 [1, 2], for k in 0..3 ( v.append(k) ), print «{v[4]} {v.size}»",
+                "2 5\n",
+            ),
+            (
+                "v := mut vec mut i32 [1, 2], v.append(i32 4), v[2] = 9, v[0] = 8, \
+                 print «{v[0]} {v[2]}»",
+                "8 9\n",
+            ),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`",
+        &[
+            "a := array mut array i32 [[1, 2]], a[0][1] = 7",
+            "a := array array mut i32 [[1, 2]], a[0] = array mut i32 [3, 4]",
+            "v := vec mut vec i32 [vec i32 [1, 2]], v[0][1] = 7",
+            "a := array i32 [1, 2], p := &a[1], p@ = 9",
+        ],
+    );
+    assert_refused_at(&[(
+        "a := array i32 [1, 2, 3], a[0] = 7".into(),
+        "7",
+        "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`",
+    )]);
+}
+
+/// ›An access along a path needs every gate on the path to grant it‹ [[R122]]: a record in a list is
+/// written through its field, by a `static` function of its own type and through `&`, in the list
+/// itself, where the element type is `mut`, and nowhere else.
+#[test]
+fn a_record_in_a_list_is_written_where_it_stands() {
+    let pt = "pt := type ( x := pub mut i32, y := pub i32, s := pub mut string, \
+              set := pub static fn (n := i32) -> void ( x = n ) ), \
+              line := type ( p := pub mut pt, w := pub i32 )";
+    let list = "[pt (1, 2, «a»), pt (3, 4, «b»)]";
+    let writes = [
+        ("a[0].x = 7, print «{a[0].x} {a[1].x}»", "7 3\n"),
+        ("a[0].s = «c», print «{a[0].s}{a[1].s}»", "cb\n"),
+        ("a[1].set(7), print «{a[0].x} {a[1].x}»", "1 7\n"),
+        ("p := &a[1], p@.x = 9, print «{a[1].x}»", "9\n"),
+        ("for k in 0..2 ( a[k].set(i32 5) ), print «{a[0].x} {a[1].x}»", "5 5\n"),
+        // A copy is a value of its own.
+        ("b := a[0], a[0].x = 7, print «{b.x} {a[0].x}»", "1 7\n"),
+    ];
+    for kind in ["array", "vec"] {
+        for (write, want) in writes {
+            assert_runs_on_both_tiers(
+                pt,
+                &[(&format!("a := {kind} mut pt {list}, {write}"), want)],
+            );
+            if write.starts_with("b := ") {
+                continue;
+            }
+            let read_only = format!("a := mut {kind} pt {list}, {write}");
+            assert_refused_on_both_tiers(pt, "this value is not `mut`", &[&read_only]);
+        }
+    }
+    assert_runs_on_both_tiers(
+        pt,
+        &[
+            (
+                "a := array mut line [line (pt (1, 2, «a»), 3)], a[0].p.x = 9, \
+                 print «{a[0].p.x} {a[0].w}»",
+                "9 3\n",
+            ),
+            ("a := array pt [pt (1, 2, «a»), pt (3, 4, «b»)], q := &a[1], print «{q@.x}»", "3\n"),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        pt,
+        "`y` is not `mut`",
+        &["a := array mut pt [pt (1, 2, «a»)], a[0].y = 7"],
+    );
+}
+
+/// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]: a `static` function that writes its own
+/// record, called through `[…]` with `try` or without, on a list held by a name or by a field.
+#[test]
+fn a_record_s_own_function_writes_it_inside_a_list() {
+    let node = "error.link := «a link that is none», \
+                node := type ( next := pub mut i32, \
+                set_next := pub static fn (n := i32) -> void! ( \
+                if n < 0 ( error.link «no next {n}» ), next = n ) ), \
+                chain := type ( tape := pub mut vec mut node, \
+                link := pub static fn (k := u64, n := i32) -> void! ( try tape[k].set_next(n) ), \
+                next := pub static fn (k := u64) -> i32 ( tape[k].next ), \
+                free := static pub fn () -> void ( tape.free() ) )";
+    let tape = "tape := mut vec mut node [node (1)], tape.append(node (2)), tape.append(node (3))";
+    let body = format!(
+        "{tape}, for k in 0..3 ( try tape[k].set_next(k + 10) ), \
+         print «{{tape[0].next}} {{tape[1].next}} {{tape[2].next}}»"
+    );
+    let held = "c := mut chain, c.tape = vec mut node [node (1), node (2)]";
+    let through = "try c.link(1, 7), print «{c.next(0)} {c.next(1)}»";
+    assert_runs(&[
+        (format!("{node}, {body}"), "10 11 12\n"),
+        (format!("{node}, f := fn () -> void! ( {body} ), f.compile(), try f()"), "10 11 12\n"),
+        (format!("{node}, {held}, {through}"), "1 7\n"),
+        (format!("{node}, {held}, c.link.compile(), c.next.compile(), {through}"), "1 7\n"),
+    ]);
+    assert_refused(&[
+        (&format!("{node}, {tape}, try tape[1].set_next(-4)"), "run error: error.link: no next -4"),
+        (
+            &format!("{node}, v := mut vec node [node (1)], try v[0].set_next(7)"),
+            "this value is not `mut`",
+        ),
+    ]);
+}
+
+/// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]: any call whose body ends in a dereference
+/// is a place, so what it reaches is written as the pointer's target type says, a record's field
+/// and a whole record too.
+#[test]
+fn a_call_that_ends_in_a_dereference_is_written_by_its_pointer_s_target() {
+    let defs = "pt := type ( x := pub mut i32, y := pub i32 ), \
+                s := mut pt (1, 2), p := &s, c := try alloc 2 of mut i32 4, \
+                at := fn (q := @ mut pt) -> pt ( q@ ), \
+                see := fn (q := @pt) -> pt ( q@ ), \
+                cell := fn (q := @ mut i32, i := u64) -> i32 ( (q + i)@ ), \
+                peek := fn (q := @i32, i := u64) -> i32 ( (q + i)@ )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("at(p).x = 5, print «{s.x} {see(p).x}»", "5 5\n"),
+            ("at(p) = pt (5, 6), print «{s.x} {s.y}»", "5 6\n"),
+            ("cell(c, 1) = 3, print «{c@} {peek(c, 1)}»", "4 3\n"),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        defs,
+        "this value is not `mut`",
+        &["see(p).x = 5", "see(p) = pt (5, 6)", "peek(c, 1) = 3"],
+    );
+}
+
+/// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹
+/// [[R381]]: a name for `mut i32`, a field's and a parameter's too, is that type wherever a list
+/// takes its element type, on both tiers.
+#[test]
+fn a_name_for_a_gated_type_is_that_type_as_an_element_type() {
+    let t = "t := type mut i32";
+    assert_runs_on_both_tiers(
+        t,
+        &[
+            ("print «{t == (mut i32)} {t}»", "true mut i32\n"),
+            ("print «{t:attributes.size} {(mut i32):attributes.size}»", "1 1\n"),
+            ("print «{(array t) == (array mut i32)} {(array t) == (array i32)}»", "true false\n"),
+            ("print «{(vec t) == (vec mut i32)}»", "true\n"),
+            (
+                "a := array t [1, 2], b := array mut i32 [3], a[0] = 5, \
+                 print «{a[0]} {a:type == b:type}»",
+                "5 true\n",
+            ),
+            ("v := mut vec t [1, 2], v.append(i32 3), v[2] = 5, print «{v[2]}»", "5\n"),
+            ("x := mut t 5, x = 8, print «{x}»", "8\n"),
+        ],
+    );
+    assert_runs(&[
+        ("t := mut type i32, a := array t [1, 2], print «{a[1]}»".into(), "2\n"),
+        (
+            "f := fn (t := type) -> i32 ( a := array t [1, 2], a[0] = 5, a[0] ), \
+             print «{f(mut i32)}»"
+                .into(),
+            "5\n",
+        ),
+        (
+            "f := fn (t := type) -> type ( array t ), \
+             print «{f(mut i32) == (array mut i32)} {f(i32) == (array i32)}»"
+                .into(),
+            "true true\n",
+        ),
+        // A `static` field that holds the type, read through a value.
+        (
+            "m := type ( e := pub static type mut i32, x := pub i32 ), \
+             f := fn () -> i32 ( v := m (1), p := (alloc 3 of mut v.e ?).value, \
+             (p + 1)@ = 5, (p + 1)@ ), print «{f()}»"
+                .into(),
+            "5\n",
+        ),
+    ]);
+    assert_refused(&[("t := type ?, a := array t [1]", "`t` is read before it is written")]);
+}
+
+/// ›A value's gates are one ordered set in its type, combined as grants and vetoes‹ [[R81]]: a list
+/// whose element type is written with a repeated gate word is the one written with it once.
+#[test]
+fn a_list_of_a_gate_word_written_twice_is_the_list_of_it_written_once() {
+    assert_runs_on_both_tiers(
+        "t := type mut i32",
+        &[
+            ("print «{(array mut mut i32) == (array mut i32)}»", "true\n"),
+            ("print «{(array mut t) == (array t)} {(vec mut t) == (vec mut i32)}»", "true true\n"),
+            ("a := array mut t [1, 2], a[0] = 7, print «{a[0]}»", "7\n"),
+        ],
+    );
+}
+
 // A field that owns a block of `dyad` cells.
 
 /// A write a type's own code makes when it runs holds what the field's declared type says (›A
@@ -30282,7 +30566,7 @@ fn dot_type_sees_through_every_mark() {
         ("g := fn (d := dyad) -> type ( d:type ), print «{g(mut i32 5)}»".into(), "i32\n"),
     ]);
     assert_refused(&[
-        ("b := i32 5, p := &b, p@ = 6", "this pointer points at a value that is not `mut`"),
+        ("b := i32 5, p := &b, p@ = 6", "this value is not `mut`"),
         ("x := mut pub i32 5, y := x:type 7, y = 8", "`y` is not `mut`"),
     ]);
 }
@@ -31294,7 +31578,7 @@ fn a_name_bound_to_any_node_a_path_reached_stands_for_that_node() {
     let hole_marks = "{c is mut} {c is pub} {d is mut} {d is pub} {e is mut} {e is pub} \
                       {x.:start.rhs is mut} {x.:start.rhs is pub}";
     let truth = "x := mut bool false, b := x and true";
-    let array = "a := mut array i32 [1, 2, 3], w := a";
+    let array = "a := mut array mut i32 [1, 2, 3], w := a";
     let place = "p := i32 5, x := mut dyad ?, x = p.:start, w := x";
     let over = "c := w.:start.rhs, d := w.:start.rhs";
     let one = "c == d and c == w.:start.rhs and c:type == d:type";

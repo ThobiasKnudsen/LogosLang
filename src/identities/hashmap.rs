@@ -214,8 +214,8 @@ unsafe fn build_set(
 }
 
 /// A key or value type: one whose value fits the table's `i64` exactly, so a node
-/// type by identity, text by its node or an integer type by its bits. A map as the value is
-/// [`map_type`]'s.
+/// type by identity, text by its node or an integer type by its bits, and none with an attribute.
+/// A map as the value is [`map_type`]'s.
 fn param(p: &mut Parser, tape: &mut ParsingTape, offset: isize) -> Result<DyadPtr, ParseError> {
     let types = p.types();
     let cell = p.cell_at(tape, offset)?.ok_or(ParseError::HashmapShape)?;
@@ -226,7 +226,7 @@ fn param(p: &mut Parser, tape: &mut ParsingTape, offset: isize) -> Result<DyadPt
         let integer =
             super::is_numtype_node(types, t) && !super::numtype::of_type_node(t).is_float();
         let fits = t == types.type_ || t == types.dyad_ || t == types.string_ || integer;
-        if fits {
+        if fits && !super::gate::is_node(t) {
             Ok(t)
         } else {
             Err(ParseError::HashmapShape)

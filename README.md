@@ -198,11 +198,11 @@ The seed runs:
 - `alloc`, `move`, `free`, `defer`, `own` in a type, and raw pointers;
 - `.compile()` with a deoptimizing JIT;
 - `file «path»`, `import file «path»` and `logos file «path»`, the command line as source, and the REPL;
-- `pub`, `mut` and `static`, written before the value they gate (`x := mut i32 5`) and kept in its type: a name is written after its declaration only where it says `mut`, and a write along a field path needs `mut` on every step.
+- `pub`, `mut` and `static`, written before the value they gate (`x := mut i32 5`) and kept in its type: a name is written after its declaration only where it says `mut`, and a write along a field path needs `mut` on every step. A write through a pointer needs a `mut` target, `@ mut i32`, and a write into an array a `mut` element, `array mut i32`.
 
 Specified in the rules and not yet built:
 
-- **The rest of the gates.** The write permission through pointers (`@ mut i32`) and in an array's elements (`array mut i32`), and one read-or-write rule for visibility, borrowing, and reflection alike.
+- **The rest of the gates.** One read-or-write rule for visibility, borrowing, and reflection alike.
 - **The borrow checker.** Many readers or one writer, checked per place, with lexical lifetimes.
 - **The rest of the error values.** `T!`, `try` (one covers every `T!` on its right in its expression, `x := try half(a) + half(b)`), `error.X «…»` and `holds` work, and `alloc` and a float converted with `lossy` into an integer type give `T!`. A `T!` nothing reads is refused: a line's, `half(8), print «x»`, a name's, `r := half(8), print «x»`, and one thrown away with `.free()`, `half(8).free()`. `catch` handles a `T!` on the spot, `x := half(a) catch 0` or `x := half(a) catch ( return 0 )`, and its arm can name the error, `x := half(a) catch (e) ( print «{e[0].message}», 0 )`, but it does not yet handle a `T!` inside a larger expression (`1 + half(a) catch 0`). An index out of range, a missing key in a map and a power with no whole result still stop the run with one message.
 - **The rewriting engine.** Equality saturation over the graph: one engine for compiler optimization, computer algebra, and your own rewrites, driven by cost functions.
