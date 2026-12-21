@@ -1026,6 +1026,90 @@ fn type_logos_read_as_a_start_file_gives_type_the_body_it_writes() {
     assert_eq!(after_start(&[src]), vec![Ok(123488)]);
 }
 
+/// The lines of a type's body that are no `static` one are the fields its record keeps, in order,
+/// and each line's `offset` is the byte its field is laid at: for every type the start builds and
+/// one of each kind a program builds, each known here by its fields' names. A `{ … }`'s lines say
+/// no byte yet, and a function's parameters have no body (›A type keeps its fields in its `body`,
+/// the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
+#[test]
+fn every_type_s_lines_are_the_fields_its_record_keeps() {
+    let src = "t := type ( x := pub i32 ?, n := static pub i32 5, y := pub f64 ? ),\n\
+               u := type union ( i := i32, f := f64 ),\n\
+               o := type vec t,\n\
+               a := type array u,\n\
+               r := type i32!,\n\
+               b := { p := u8 3, q := u64 4 },\n\
+               f := fn ( p := u8, q := u64 ) -> t! ( t ( 1, 2.0 ) ),\n\
+               t.size_bytes";
+    let [agree, braces, parameters] = on_work_stack(move || {
+        let (mut store, mut trie, core) = new_core();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        // SAFETY: the open scope is the root, a scope node from the store.
+        unsafe { scopes.open_new(&mut store, core.scope) };
+        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+        p.read_lines(crate::parse::LinesEnd::TextEnd).expect("the program reads");
+        p.finish().expect("the program runs");
+        drop(p);
+        let [mut agree, mut braces, mut parameters] = [(); 3].map(|()| Vec::new());
+        for ty in store.iter() {
+            // SAFETY: `ty` is a dyad of the store, and what hangs off a built type is too.
+            unsafe {
+                if dyad::ty(ty) != core.type_ || !meta::is_record_type(ty) || !meta::built(ty) {
+                    continue;
+                }
+                let holes = array::items(meta::record_fields_of(ty));
+                let bindings = array::items(meta::record_field_bindings_of(ty));
+                let names: Vec<String> = bindings.iter().map(|&b| Binding::spelling(b)).collect();
+                let shown = names.join(" ");
+                let body = meta::body_of(ty);
+                if body.is_null() {
+                    parameters.push(shown);
+                    continue;
+                }
+                let lines = scope::exprs_of(body).unwrap_or_default().iter().copied();
+                let fields: Vec<DyadPtr> = lines
+                    .filter(|&line| dyad::ty(line) == core.declare_)
+                    .filter(|&line| !gate::name_has(&core, declare::binding_of(line), core.static_))
+                    .collect();
+                assert_eq!(fields.len(), bindings.len(), "{shown}");
+                assert_eq!(holes.len(), bindings.len(), "{shown}");
+                let mut unsaid = 0;
+                for ((&line, &binding), &hole) in fields.iter().zip(bindings).zip(holes) {
+                    let name = Binding::spelling(binding);
+                    assert_eq!(Binding::spelling(declare::binding_of(line)), name, "{shown}");
+                    assert_eq!(Binding::read(binding).dyad, hole, "{shown}: {name}");
+                    let rhs = declare::rhs_of(line);
+                    let given = if gate::is_value(rhs) { dyad::ty(rhs) } else { rhs };
+                    let Some(byte) = gate::byte_of(&core, given) else {
+                        unsaid += 1;
+                        continue;
+                    };
+                    assert_eq!(byte, Binding::read(binding).offset as u64, "{shown}: {name}");
+                }
+                assert!(unsaid == 0 || unsaid == fields.len(), "{shown}");
+                if unsaid == 0 { &mut agree } else { &mut braces }.push(shown);
+            }
+        }
+        [agree, braces, parameters]
+    });
+    // A type body, a union, a `T!`, a `vec`, an `array`, then four the start makes by itself.
+    for fields in [
+        "x y",
+        "tag i f",
+        "tag value err",
+        "ptr size capacity",
+        "ptr size",
+        "body size_bytes origin align_bytes",
+        "cells",
+        "dyad scope start end name lex_rank frame offset",
+    ] {
+        assert!(agree.iter().any(|seen| seen == fields), "{fields}: {agree:?}");
+    }
+    assert_eq!(braces, ["p q"]);
+    assert!(parameters.iter().any(|seen| seen == "p q"), "{parameters:?}");
+}
+
 /// A type the seed builds reads its slots as `static` members of its body, each read the same
 /// whichever of a slot and the body is read first, on both tiers, and through a type known
 /// only when a line runs, one the seed mints then among them (›Every type declares its own slots as
@@ -5230,6 +5314,14 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
             "t := type (a := i32, output_type := static type i32, \
              run := static pub fn () -> output_type! ( a ))",
             SlotKind::Run,
+        ),
+        ("t := type (a := pub i32, run := static fn () -> void! ( ))", SlotKind::Run),
+        ("t := type (a := pub i32, run := static fn () -> i32 ( 3 ))", SlotKind::Run),
+        ("t := type (a := pub i32, read := static fn (m := u64) -> void ( ))", SlotKind::Read),
+        ("t := type (a := pub i32, write := static fn (m := u64) -> void ( ))", SlotKind::Write),
+        (
+            "t := type (a := pub i32, write := static fn (member := mut u64) -> void ( ))",
+            SlotKind::Write,
         ),
     ] {
         assert_eq!(parse_err(wrong), wrong_form(kind), "{wrong}");
