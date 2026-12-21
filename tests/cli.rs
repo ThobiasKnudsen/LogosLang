@@ -19962,6 +19962,103 @@ fn a_value_passed_straight_is_ended_once_by_what_holds_it() {
     assert_runs_in_every_scope(&defs, &rows);
 }
 
+/// Each identity that takes a value ends it once, where what it wrote the value into ends, and the
+/// line that made the value leaves it alone: a write and a declaration, `return`, the value of a
+/// `!`, an array and a write to its item, a record, a `dyad`, an arm, a bracket, `.free()` and
+/// `alloc … of`, which compiled code refuses (›A value's teardown runs where its life ends; the
+/// ending identity reads the type's `free` slot‹ [[R57]]).
+#[test]
+fn a_value_an_identity_takes_is_ended_once_by_what_it_went_into() {
+    let defs = format!(
+        "import file «./identities/array.logos», {NUMBERED}, \
+         gr := fn () -> bag ( return mk() )"
+    );
+    let rows = [
+        (
+            "x := mut mk(), x = mk(), print «{x.n}», print «end»",
+            "made 1|made 2|freed 1|2|end|freed 2",
+        ),
+        ("x := mut mk(), p := &x, p@ = mk(), print «end»", "made 1|made 2|freed 1|end|freed 2"),
+        ("x := gr(), print «{x.n}», print «end»", "made 1|1|end|freed 1"),
+        ("print «{gr().n}», print «end»", "made 1|1|freed 1|end"),
+        ("x := kt().value, print «{x.n}», print «end»", "made 1|1|end|freed 1"),
+        ("print «{kt().value.n}», print «end»", "made 1|1|freed 1|end"),
+        (
+            "a := array bag [mk(), mk()], print «{a[1].n}», print «end»",
+            "made 1|made 2|2|end|freed 1|freed 2",
+        ),
+        ("c := { b := pub mk() }, print «{c.b.n}», print «end»", "made 1|1|end|freed 1"),
+        ("d := dyad mk(), print «end»", "made 1|end|freed 1"),
+        ("d := mut dyad mk(), d = mk(), print «end»", "made 1|made 2|freed 1|end|freed 2"),
+        (
+            "x := if m == 4 ( mk() ) else ( bag(7) ), print «{x.n}», print «end»",
+            "made 1|1|end|freed 1",
+        ),
+        ("x := ( mk() ), print «{x.n}», print «end»", "made 1|1|end|freed 1"),
+        ("(mk()).free(), print «end»", "made 1|freed 1|end"),
+        (
+            "a := array mut bag [mk(), mk()], a[1].free(), a[1] = mk(), print «{a[1].n}», \
+             print «end»",
+            "made 1|made 2|freed 2|made 3|3|end|freed 1|freed 3",
+        ),
+    ];
+    assert_runs_in_every_scope(&defs, &rows);
+    let body = "p := (alloc 2 of mk()).value, print «{p@.n}», p@.free(), print «end»";
+    for src in [format!("{defs}, {body}"), format!("{defs}, f := fn () -> void ( {body} ), f()")] {
+        let (code, stdout, stderr) = run_line(&src);
+        let want = printed("made 1|1|freed 1|end");
+        assert_eq!((code, stdout), (Some(0), want), "{src}: stderr: {stderr}");
+    }
+}
+
+/// A value moved out of a `dyad` a line makes is a value made for whoever takes it, as a call's result
+/// is: a write, a `return`, the last line of a function, of a block or of an arm, and a parameter,
+/// which ends it as its call ends. A type that ends nothing leaves the `dyad` to the read
+/// (›Holding is decided at the binding site, parameters included‹ [[R61]]).
+#[test]
+fn a_value_moved_out_of_a_dyad_is_ended_once_by_what_takes_it() {
+    let rows = [
+        (
+            "x := mut mk(), x = dyad mk(), print «{x.n}», print «end»",
+            "made 1|made 2|freed 1|2|end|freed 2",
+        ),
+        (
+            "g := fn () -> bag ( d := dyad mk(), d ), print «{g().n}», print «end»",
+            "made 1|1|freed 1|end",
+        ),
+        (
+            "g := fn () -> bag ( d := dyad mk(), move d ), x := g(), print «{x.n}», print «end»",
+            "made 1|1|end|freed 1",
+        ),
+        (
+            "g := fn () -> bag ( print «g», d := dyad mk(), ( print «in», d ) ), \
+             print «{g().n}», print «end»",
+            "g|made 1|in|1|freed 1|end",
+        ),
+        (
+            "g := fn () -> bag ( d := dyad mk(), if m == 4 ( d ) else ( mk() ) ), \
+             print «{g().n}», print «end»",
+            "made 1|1|freed 1|end",
+        ),
+        (
+            "g := fn () -> bag ( return dyad mk() ), print «{g().n}», print «end»",
+            "made 1|1|freed 1|end",
+        ),
+        ("print «{kb(dyad mk())}», print «end»", "made 1|kb 1|freed 1|6|end"),
+        ("print «{kb(( print «in», dyad mk() ))}», print «end»", "in|made 1|kb 1|freed 1|6|end"),
+        (
+            "print «{kb(if m == 4 ( dyad mk() ) else ( mk() ))}», print «end»",
+            "made 1|kb 1|freed 1|6|end",
+        ),
+        (
+            "print «{kbb(dyad mk(), mk())}», print «end»",
+            "made 1|made 2|kbb 1 2|freed 2|freed 1|6|end",
+        ),
+        ("x := mut i32 1, x = dyad (mk().n + 4), print «{x}», print «end»", "made 1|freed 1|5|end"),
+    ];
+    assert_runs_in_every_scope(NUMBERED, &rows);
+}
+
 /// A line whose side a `parse` wrote ends what it makes from then on: a node that makes a value,
 /// written into a second line, by one `parse`, by two over the same bracket, or in a bracket that
 /// stands inside another one a `parse` wrote. The lines that share the node each end the value
