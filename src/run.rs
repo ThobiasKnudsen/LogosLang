@@ -36,6 +36,9 @@ pub enum RunError {
     Uninitialized,
     /// A record instance or hole read as one value.
     NoWholeRead,
+    /// A parse placed into a tape cell a value that is freed as the parse ends; the name that
+    /// owns it, where one does.
+    EndsWithParse(Option<Box<String>>),
     /// `lex` handed something other than a string.
     NotText,
     /// `print` failed to write stdout; the I/O error's sentence.

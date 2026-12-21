@@ -13,7 +13,7 @@ use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
 use super::numtype::{apply_cast, is_pointer_type, of_type_node};
-use super::place::{At, Operands, Placed};
+use super::place::{At, Made, Placed};
 use super::read::output_type;
 use super::{meta, mint, Cx};
 use crate::compile::{CompileError, Lowerer};
@@ -44,14 +44,21 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
 /// # Safety
 /// `node` must be a reduced conversion node from the store.
 unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
-    let operands = super::place::operands(rt, node, at)?;
-    if let Operands::New(words) = &operands {
-        let types = rt.types();
-        if output_type(types, words.first()) == output_type(types, node) {
-            return Ok(Placed::New(words.first()));
+    let make = match super::place::by_operands(rt, node, at)? {
+        Placed::New(make) => make,
+        placed => return Ok(placed),
+    };
+    Ok(Placed::New(Box::new(move |rt| {
+        let made = make(rt)?;
+        let Made::Node(placed) = made else { return Ok(made) };
+        if dyad::ty(placed) == dyad::ty(node) {
+            let operand = *(dyad::value(placed) as *const DyadPtr);
+            if output_type(rt.types(), operand) == output_type(rt.types(), node) {
+                return Ok(Made::Node(operand));
+            }
         }
-    }
-    super::place::finish(rt, node, at, operands)
+        Ok(made)
+    })))
 }
 
 /// The written conversion that may find no value of its target, read as the `T!` it gives,

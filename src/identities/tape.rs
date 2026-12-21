@@ -346,7 +346,7 @@ pub(crate) unsafe fn build_write(
 ) -> Result<DyadPtr, ParseError> {
     let ops = dyad::value(slot) as *const DyadPtr;
     let (recv, k) = (*ops, *ops.add(1));
-    let cell = super::place::build(store, types, cell)?;
+    let cell = super::place::build_cell(store, types, cell)?;
     let leaf = if as_value { types.tape.write_value_leaf } else { types.tape.write_leaf };
     Ok(act(store, types.tape.write, leaf, &[recv, k, cell]))
 }
@@ -847,12 +847,7 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let placed = rt.run(*ops.add(2))? as DyadPtr;
-        let types = rt.types();
-        // A place that holds nothing has no value to give, so it stays a node a path reached.
-        let dyad = super::dyad_place::path_reached(types, placed)
-            .map(|node| super::gate::value_under(node))
-            .filter(|&node| !types.is_hole(node))
-            .unwrap_or(placed);
+        let dyad = cell_takes(rt, placed)?;
         let held = as_value || (*tape).in_reach(k).is_some_and(|c| c.type_value);
         if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);
@@ -860,6 +855,28 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
         rt.stamp(dyad);
         Ok(0)
     }
+}
+
+/// What a cell takes of `placed`: the node a path reached, under the marks over the path (›A gate
+/// word reads the nearest value to its right and gives it with its type gated‹ [[R102]]). A place
+/// that holds nothing has no value to give, so it stays a node a path reached.
+///
+/// # Safety
+/// `placed` must be a reduced dyad from the store.
+unsafe fn cell_takes(rt: &mut Runtime, placed: DyadPtr) -> Result<DyadPtr, RunError> {
+    let types: *const Core = rt.types();
+    let (path, marks) =
+        super::gate::value_parts(placed).unwrap_or((placed, super::gate::Gates::NONE));
+    let Some(node) = super::dyad_place::path_reached(&*types, path)
+        .map(|node| super::gate::value_under(node))
+        .filter(|&node| !(*types).is_hole(node))
+    else {
+        return Ok(placed);
+    };
+    if marks.is_none() {
+        return Ok(node);
+    }
+    super::gate::joined_onto(rt.store(), &*types, marks, node)
 }
 
 /// The cell takes the new node `this::fresh_node` makes of the type, a value of it, so a new node
@@ -1532,11 +1549,13 @@ pub(crate) unsafe fn slot_cell_of(
 ///
 /// # Safety
 /// `read` must be a reduced dyad from the store, of a read [`named_line`] names a line of.
-unsafe fn place_line(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
-    let line = named_line(rt, read).expect("a read placed as a line names one")?;
-    Ok(Placed::New(match (at, checked_type(rt.types(), read)) {
-        (At::Whole, _) | (_, None) => line,
-        (_, Some(ty)) => super::place::land(rt, line, ty)?,
+unsafe fn place_line(_: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
+    Ok(Placed::new(move |rt| {
+        let line = named_line(rt, read).expect("a read placed as a line names one")?;
+        match checked_type(rt.types(), read) {
+            Some(ty) if !at.is_whole() => super::place::land(rt, line, ty),
+            _ => Ok(line),
+        }
     }))
 }
 
