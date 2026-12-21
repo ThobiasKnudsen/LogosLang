@@ -92,10 +92,13 @@ pub enum ParseError {
     LexRankDeclared,
     /// A rank or a side whose `static` gates only part of its value.
     SlotNotWhole(SlotKind),
-    /// A slot declared with other gate words, parameters or arrow than its own.
+    /// A slot declared with other gate words than its own.
     SlotForm(SlotKind),
-    /// A `write` slot whose arrow is `void!`: what a write gives when its slot fails is not said.
-    WriteSlotFails,
+    /// A slot that holds no `fn` written in its own line, so none that takes the value the slot
+    /// works on.
+    SlotFnElsewhere(SlotKind),
+    /// A slot's `fn` that takes or gives something else than the seed hands it and reads.
+    SlotCall(SlotKind),
     /// A field of a type that declares `read` or `write`, read off a value that is neither a
     /// name's place nor a dereference, so has no address the slot runs on.
     SlotUnplaced(Box<String>),
@@ -560,11 +563,15 @@ pub enum ParseError {
     /// `move` or `free` of a name the run starts with (`i32`), which every section reads;
     /// carries the name.
     EndsPrimordialName(Box<String>),
-    /// A file the start reads writes a name Rust made other than `type` with `=`; carries the
+    /// A file the start reads writes with `=` a name that holds no type Rust laid out; carries the
     /// name.
-    WrittenInPlaceOnlyType(Box<String>),
-    /// `type = …` in a file the start reads with a right side that is no type body.
-    TypeWrittenByBody,
+    WrittenInPlaceNoNative(Box<String>),
+    /// `x = …` in a file the start reads, for a type Rust laid out, with a right side that is no
+    /// type body; carries the name.
+    NativeWrittenByBody(Box<String>),
+    /// The body written for a type Rust laid out declares a field or a `run` of its own; carries
+    /// the line's name.
+    NativeLaidOut(Box<String>),
     /// The fields `type = type ( … )` declares first differ from those every record starts
     /// with.
     TypeFieldsDiffer(Box<FieldsDiffer>),
@@ -574,6 +581,9 @@ pub enum ParseError {
     /// The `body`, `size_bytes` or `align_bytes` of a type read before the `parse` that makes it has
     /// written it, or a line of its body, a slot or a value of it before that `parse` has ended.
     TypeNotBuilt,
+    /// A field, a member or a value of a type that the `parse` which stamped it left without building
+    /// it.
+    TypeGivenUp,
     /// A parse that stamps its node with `type` over a bracket ends and has left these unwritten
     /// since its last stamp: `body`, a field's `offset N`, `size_bytes`, `align_bytes`.
     TypeFieldsUnwritten(Vec<String>),

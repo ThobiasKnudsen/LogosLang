@@ -536,6 +536,15 @@ pub(crate) unsafe fn node_read(
     (ty == types.tape.cell_type || ty == types.tape.cell_gives).then_some(NodeRead::Type)
 }
 
+/// Whether `node` reads a whole line the tape holds, a cell or a line of one, the index written or
+/// known only at run.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn is_line_read(types: &Core, node: DyadPtr) -> bool {
+    matches!(node_read(types, node, || false), Some(NodeRead::Node { .. }))
+}
+
 /// What answers `.name` after a read of a tape node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NodeMember {
@@ -571,7 +580,8 @@ pub(crate) unsafe fn held_now(rt: &mut Runtime, read: DyadPtr) -> Result<DyadPtr
     if type_read_of(rt.types(), read).is_some() {
         return run_line_type(rt, read).map(|t| t as DyadPtr);
     }
-    named_line(rt, read).expect("a read of a tape node names one")
+    let line = named_line(rt, read).expect("a read of a tape node names one")?;
+    Ok(rt.through(line))
 }
 
 /// Which line of a cell a read names: none, a literal index, or the place an index is
@@ -787,7 +797,15 @@ unsafe fn tape_at(
 
 /// The instance's address, read for its `cells` handle.
 unsafe fn tape_of(rt: &mut Runtime, recv: DyadPtr) -> Result<*mut ParsingTape, RunError> {
-    let addr = rt.run(recv)? as *const u8;
+    tape_behind(rt.run(recv)?)
+}
+
+/// The tape of the `parsing_tape` the `@parsing_tape` `at` points at.
+///
+/// # Safety
+/// `at` must be null or the address of a `parsing_tape` place.
+pub(super) unsafe fn tape_behind(at: i64) -> Result<*mut ParsingTape, RunError> {
+    let addr = at as *const u8;
     if addr.is_null() {
         return Err(RunError::NoTape);
     }
@@ -842,7 +860,13 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
-        let dyad = rt.run(*ops.add(2))? as DyadPtr;
+        let placed = rt.run(*ops.add(2))? as DyadPtr;
+        let types = rt.types();
+        // A place that holds nothing has no value to give, so it stays a node a path reached.
+        let dyad = super::dyad_place::path_reached(types, placed)
+            .map(|node| super::gate::value_under(node))
+            .filter(|&node| !types.is_hole(node))
+            .unwrap_or(placed);
         let held = as_value || (*tape).in_reach(k).is_some_and(|c| c.type_value);
         if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);
@@ -1069,18 +1093,18 @@ fn run_construct(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The cell, read through a binding to the dyad it names; with no cell index, the bracket
-/// the receiver holds, a bracket handed to a call.
+/// The node by which a line holds the cell's value ([`crate::binding::maker`]); with no cell
+/// index, the bracket the receiver holds, a bracket handed to a call.
 unsafe fn slot_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, RunError> {
     if (*ops.add(1)).is_null() {
         let held = rt.run(*ops)? as DyadPtr;
         if held.is_null() {
             return Err(RunError::NotAScope(held));
         }
-        return Ok(rt.through(held));
+        return Ok(crate::binding::maker(rt.types(), held));
     }
     let cell = read_cell(rt, ops)?;
-    Ok(rt.through(cell.node()))
+    Ok(crate::binding::maker(rt.types(), cell.node()))
 }
 
 /// The identity's name, never the appearance's text (that is `t.spelling[k]`); a cell
@@ -1101,7 +1125,8 @@ fn run_slot_name(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The dyad a `[tape, k, i, …]` read names: the cell, or its line `i` when `i` is not null.
+/// The dyad a `[tape, k, i, …]` read names, as [`slot_cell`] gives it: the cell, or its line `i`
+/// when `i` is not null.
 ///
 /// # Safety
 /// `ops` must be the operands of a read built by `build_cell_type` or its siblings.
@@ -1118,7 +1143,7 @@ pub(crate) unsafe fn read_target(
         return Err(RunError::BadIndex(i));
     }
     match lines.get(i as usize) {
-        Some(&line) => Ok(rt.through(line)),
+        Some(&line) => Ok(crate::binding::maker(rt.types(), line)),
         None => Err(RunError::PastEnd { index: i, size: lines.len() }),
     }
 }
@@ -1215,7 +1240,8 @@ pub(crate) unsafe fn line_of_type_read(
     if is_field_type_read(rt.types(), read) {
         return super::this::held(rt, *(dyad::value(read) as *const DyadPtr));
     }
-    read_target(rt, dyad::value(read) as *const DyadPtr)
+    let line = read_target(rt, dyad::value(read) as *const DyadPtr)?;
+    Ok(rt.through(line))
 }
 
 /// The cell, line or field a `:type` or `:gives` read names, as a check narrows it.
@@ -1408,8 +1434,7 @@ fn run_cell_into(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             return constant_value(rt.types(), line, ty);
         }
         if is_bracket(rt.types(), line) {
-            let built = rt.construct_on_pass(ty, line)? as DyadPtr;
-            line = rt.through(built);
+            line = rt.construct_on_pass(ty, line)? as DyadPtr;
         }
         if super::node_output(rt.types(), line) != Some(ty) {
             return Err(RunError::CellNotANode);
@@ -1443,6 +1468,7 @@ unsafe fn is_bracket(types: &Core, d: DyadPtr) -> bool {
 /// The scope or `square_brackets` the cell holds; both keep their `dyads` first.
 unsafe fn scope_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, RunError> {
     let cell = slot_cell(rt, ops)?;
+    let cell = rt.through(cell);
     let types = rt.types();
     if dyad::ty(cell) != types.scope && dyad::ty(cell) != types.square_brackets {
         return Err(RunError::NotAScope(cell));
@@ -1470,7 +1496,8 @@ fn run_cell_dyads_size(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError>
     unsafe { Ok(cell_lines(rt, dyad::value(node) as *const DyadPtr)?.len() as i64) }
 }
 
-/// The dyad a tape read names, a cell or a line of one; `None` for any other node.
+/// The dyad a tape read names, a cell or a line of one, as [`read_target`] gives it; `None` for
+/// any other node.
 ///
 /// # Safety
 /// `read` must be a reduced dyad from the store.
@@ -1481,7 +1508,7 @@ pub(crate) unsafe fn named_line(
     let ids = rt.types().tape;
     let ty = dyad::ty(read);
     if ty == ids.slot || ty == ids.cell_dyad_at {
-        return Some(rt.run(read).map(|d| rt.through(d as DyadPtr)));
+        return Some(rt.run(read).map(|d| crate::binding::maker(rt.types(), d as DyadPtr)));
     }
     if ty == ids.cell_value || ty == ids.cell_number || ty == ids.cell_node || ty == ids.cell_into {
         return Some(read_target(rt, dyad::value(read) as *const DyadPtr));
@@ -1511,8 +1538,8 @@ pub(crate) unsafe fn slot_cell_of(
 unsafe fn place_line(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
     let line = named_line(rt, read).expect("a read placed as a line names one")?;
     Ok(Placed::New(match (at, checked_type(rt.types(), read)) {
-        (At::Inside, Some(ty)) => super::place::land(rt, line, ty)?,
-        _ => line,
+        (At::Whole, _) | (_, None) => line,
+        (_, Some(ty)) => super::place::land(rt, line, ty)?,
     }))
 }
 
@@ -1646,9 +1673,9 @@ unsafe fn evaluate_bracket(rt: &mut Runtime, bracket: DyadPtr) -> Result<DyadPtr
     let lines = super::scope::exprs_of(bracket).unwrap_or(&[]);
     let mut bits = Vec::with_capacity(lines.len());
     for &line in lines {
-        let line = rt.through(line);
+        let read = rt.through(line);
         bits.push(match evaluated_line(rt.types(), line) {
-            _ if is_bracket(rt.types(), line) => evaluate_bracket(rt, line)? as i64,
+            _ if is_bracket(rt.types(), read) => evaluate_bracket(rt, read)? as i64,
             Some((_, carry)) => super::assign::take(rt, carry, line)?,
             None => 0,
         });
@@ -1674,9 +1701,9 @@ unsafe fn lower_bracket(lw: &mut Lowerer, bracket: DyadPtr) -> Result<Value, Com
     let lines = super::scope::exprs_of(bracket).unwrap_or(&[]);
     let mut bits = Vec::with_capacity(lines.len());
     for &line in lines {
-        let line = lw.through(line);
+        let read = lw.through(line);
         bits.push(match evaluated_line(lw.types(), line) {
-            _ if is_bracket(lw.types(), line) => lower_bracket(lw, line)?,
+            _ if is_bracket(lw.types(), read) => lower_bracket(lw, read)?,
             Some((_, carry @ Carry::Word(nt))) => {
                 let v = super::assign::lower_take(lw, carry, line)?;
                 lw.widen(v, nt)

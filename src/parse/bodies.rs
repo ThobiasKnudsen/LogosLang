@@ -43,8 +43,25 @@ pub(super) struct OpenFn {
     pub(super) unknown: DyadPtr,
 }
 
+/// What the parse of a `fn` written in Logos, identities/fn.logos, leaves to Rust (›An identity whose
+/// work is still done in Rust is written in Logos and calls Rust over the C ABI‹ [[R410]]).
+#[derive(Clone, Copy)]
+pub(crate) enum FnStep {
+    /// [`Parser::fn_head`].
+    Head(*mut ParsingTape),
+    /// [`Parser::fn_signature`].
+    Signature(*mut ParsingTape),
+    /// [`Parser::fn_body`].
+    Body { tape: *mut ParsingTape, signature: DyadPtr },
+}
+
+/// The cells [`Parser::fn_head`] puts right of its `fn`: the parameters, the `->`, the output.
+const FN_HEAD_CELLS: usize = 3;
+
 /// A function's `( params ) -> ret` as read.
-struct FnHead<'a> {
+pub(super) struct FnHead<'a> {
+    /// The binding of the declaration the function is the value of, or null.
+    binding: DyadPtr,
     /// The `{ … }` the function is written in.
     kept: Option<OpenType>,
     /// Whether the function takes the value it is reached through as its first parameter.
@@ -57,11 +74,17 @@ struct FnHead<'a> {
     written: DyadPtr,
     /// The bindings of `input`'s fields, in order.
     params: Vec<DyadPtr>,
+    /// Where the `->` stands.
+    arrow: usize,
     output: DyadPtr,
     /// Whether `ret` is a `run` line's `output_type`.
     output_type: bool,
-    /// The source after `->`, as an error names the type.
+    /// The source after `->`, as an error names the type, and where it starts.
     result: &'a str,
+    result_at: usize,
+    /// Where the head ends, and whether a body opens there.
+    end: usize,
+    open: bool,
 }
 
 impl OpenFn {
@@ -668,7 +691,7 @@ pub const RECEIVER_WRITES: u64 = 2;
 ///
 /// # Safety
 /// `fn_node` must be a function node whose value is the `FN_SLOTS`-word record
-/// `parse_fn` builds.
+/// `fn_over_body` builds.
 pub unsafe fn fn_frame_size(fn_node: DyadPtr) -> usize {
     let frame = *(dyad::value(fn_node) as *const DyadPtr).add(FN_FRAME);
     if frame.is_null() {
@@ -681,7 +704,7 @@ pub unsafe fn fn_frame_size(fn_node: DyadPtr) -> usize {
 /// Empty for a function that reads none, and for one whose body is still being parsed.
 ///
 /// # Safety
-/// `fn_node` must be a function node: the operands `parse_fn` builds, the early
+/// `fn_node` must be a function node: the operands `fn_over_body` builds, the early
 /// signature included.
 pub unsafe fn fn_outer<'a>(fn_node: DyadPtr) -> &'a [DyadPtr] {
     let outer = *(dyad::value(fn_node) as *const DyadPtr).add(FN_OUTER);
@@ -1005,8 +1028,10 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let records = (input, input);
-        self.fn_over_body(types.fn_type, records, &places, output, None, spec, std::ptr::null_mut())
+        let signature =
+            crate::identities::fn_mod::signature(self.rt.store, self.types, input, output)
+                .map_err(ParseError::Run)?;
+        self.fn_over_body(signature, input, &places, output, None, spec, std::ptr::null_mut())
     }
 
     /// Which of `ty`'s fields is its `type` field `output_type`, where each node's parse writes the
@@ -1092,48 +1117,176 @@ impl<'a> Parser<'a> {
         Ok((start, close - start))
     }
 
-    /// `fn ( params ) -> ret ( body )` (DESIGN ›A function's surface‹): the
-    /// node is `[input, output, body, bcode, frame, outer]`. `binding` is the
-    /// declaration's, pointed at the node before the body parses, or null.
-    ///
-    /// # Safety
-    /// `binding` must be null or a binding dyad from the store.
-    pub unsafe fn parse_fn(
+    /// `fn`'s parse in Rust, which builds every `fn` read before identities/fn.logos gives its own
+    /// (›A dependency cycle among core identities is broken with native versions first‹ [[R16]]).
+    pub(crate) fn construct_fn(
         &mut self,
-        fn_type: DyadPtr,
-        binding: DyadPtr,
-    ) -> Result<DyadPtr, ParseError> {
-        let FnHead { kept, member, slot, input, written, params, output, output_type, result } =
-            self.parse_fn_head(binding)?;
-        // With no body, `fn (…) -> T` is the signature type, as `i32` is a type: a parameter's or
-        // an empty place's (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
-        // body the value‹ [[R199]]).
-        if !member && !self.at_open() {
-            // SAFETY: `input` was just built by `parse_record`; `output` is a type node.
-            return unsafe {
-                crate::identities::fn_mod::signature(self.rt.store, self.types, input, output)
-            }
-            .map_err(ParseError::Run);
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
+        if !self.fn_head(tape)? {
+            tape.set_constructed(0, true);
+            return Ok(Constructed::Placed);
         }
+        let (_, head) = self.cx.fn_head.as_ref().expect("read above");
+        // SAFETY: `written` is a record node and `output` a type node, as `fn_head` read them.
+        let signature = unsafe {
+            crate::identities::fn_mod::signature(
+                self.rt.store,
+                self.types,
+                head.written,
+                head.output,
+            )
+        }
+        .map_err(ParseError::Run)?;
+        if !self.fn_body(tape, signature)? {
+            tape.place(signature);
+            for _ in 0..FN_HEAD_CELLS {
+                tape.remove(1);
+            }
+        }
+        Ok(Constructed::Placed)
+    }
+
+    /// The `( params ) -> ret` right of the `fn` at the center, read and put on the tape as a cell
+    /// each: the parameters, a scope of their `x := T` lines, the `->`, the type, then the body's
+    /// bracket, held, where one opens. `false`, the tape untouched, where `fn` takes nothing.
+    ///
+    /// `fn` reads its own bracket: built as any other, its lines would be locals of the scope the
+    /// `fn` stands in (›An identity that changes what names mean inside its bracket, or when its
+    /// body runs, reads its own bracket‹ [[R262]]).
+    pub(crate) fn fn_head(&mut self, tape: &mut ParsingTape) -> Result<bool, ParseError> {
+        let Some(literal) = self.own_bracket(tape) else {
+            if !self.finds_right_side(tape) {
+                return Ok(false);
+            }
+            return match tape.in_reach(1).copied() {
+                Some(other) if self.is_bare_unknown(&other) => Ok(false),
+                Some(other) => Err(self.fail_at(other.start, ParseError::ExpectedOpen)),
+                None => Err(ParseError::ExpectedOpen),
+            };
+        };
+        // The declaration's binding goes to the literal only where it is the whole value, the gate
+        // words that gate it aside; elsewhere it waits for a literal deeper in the value.
+        let claims = self.opens_value(tape);
+        let pending = self.take_pending_binding();
+        let frontier = std::mem::replace(&mut self.cx.pos, literal.start);
+        let head = self.parse_fn_head(if claims { pending } else { std::ptr::null_mut() });
+        if !claims {
+            self.restore_pending_binding(pending);
+        }
+        let head = head?;
+        self.cx.pos = frontier;
+
+        let mut parameters = literal;
+        parameters.set_node(self.parameter_lines(head.written));
+        parameters.constructed = true;
+        parameters.bracket = true;
+        parameters.held = None;
+        let source = self.cx.source;
+        // SAFETY: the parse's source outlives its tape, and both nodes are from the store.
+        let [mut arrow, mut output] = unsafe {
+            [
+                Cell::lexed(self.types.arrow_, source, head.arrow, head.result_at - head.arrow),
+                Cell::lexed(head.output, source, head.result_at, head.result.len()),
+            ]
+        };
+        arrow.constructed = true;
+        output.constructed = true;
+        tape.set_cell(1, parameters);
+        tape.splice(2, vec![arrow, output]);
+        if head.open {
+            let mut body = literal;
+            body.start = head.end;
+            tape.insert(4, body);
+        }
+        self.cx.fn_head = Some((parameters.node(), head));
+        Ok(true)
+    }
+
+    /// The lines `x := T` of the parameters `written`, as a scope that names nothing.
+    fn parameter_lines(&mut self, written: DyadPtr) -> DyadPtr {
+        use crate::identities::{array, declare, gate, hole, meta, scope};
+        let (store, types) = (&mut *self.rt.store, self.types);
+        let lines = scope::mint(store, types.scope, std::ptr::null_mut(), 0, 0);
+        // SAFETY: `written` is the record `parse_record_taking` built, a binding for each field in
+        // order, and `lines` the scope just minted.
+        unsafe {
+            scope::dyads(store, types.array_, lines);
+            let names = array::items(meta::record_field_bindings_of(written));
+            for (&name, &field) in names.iter().zip(array::items(meta::record_fields_of(written))) {
+                let ty = hole::gated_type_in(field);
+                let given =
+                    if gate::is_node(ty) { store.alloc_head(ty, field as *mut u8) } else { field };
+                let line = declare::build(store, types, name, given, field);
+                scope::push_item(store, types.array_, lines, line);
+            }
+        }
+        lines
+    }
+
+    /// A new signature over the head [`Self::fn_head`] put on `tape`, which `type_mint` does not
+    /// keep yet.
+    pub(super) fn fn_signature(&mut self, tape: &ParsingTape) -> Result<DyadPtr, ParseError> {
+        let head = self.head_on(tape)?;
+        let (written, output) = (head.written, head.output);
+        // SAFETY: `written` is a record node and `output` a type node, as `parse_fn_head` read them.
+        Ok(unsafe { crate::identities::fn_mod::unkept(self.rt.store, self.types, written, output) })
+    }
+
+    /// The head [`Self::fn_head`] put on `tape`, which still stands there.
+    fn head_on(&self, tape: &ParsingTape) -> Result<&FnHead<'a>, ParseError> {
+        match &self.cx.fn_head {
+            Some((lines, head)) if tape.in_reach(1).is_some_and(|c| c.node() == *lines) => Ok(head),
+            _ => Err(ParseError::Run(crate::run::RunError::FnOffPass)),
+        }
+    }
+
+    /// The body right of the head [`Self::fn_head`] read last, built as the function's, typed by
+    /// `signature`, which takes the place of the `fn` and of all it read. `false`, the tape
+    /// untouched, where no body opens and none is asked for: `fn (…) -> T` is then the signature,
+    /// as `i32` is a type (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
+    /// body the value‹ [[R199]]).
+    pub(crate) fn fn_body(
+        &mut self,
+        tape: &mut ParsingTape,
+        signature: DyadPtr,
+    ) -> Result<bool, ParseError> {
+        let head = self.head_on(tape)?;
+        if !head.open && !head.member {
+            return Ok(false);
+        }
+        let (_, head) = self.cx.fn_head.take().expect("it stands on the tape");
+        let frontier = std::mem::replace(&mut self.cx.pos, head.end);
+        let pending = self.take_pending_binding();
+        let f = self.fn_of_head(head, signature);
+        self.restore_pending_binding(pending);
+        let f = f?;
+        self.cx.pos = frontier;
+        tape.place(f);
+        for _ in 0..FN_HEAD_CELLS {
+            tape.remove(1);
+        }
+        // The body's bracket.
+        tape.remove(1);
+        Ok(true)
+    }
+
+    /// The function `head` opens, typed by `signature`, its body at the cursor.
+    fn fn_of_head(&mut self, head: FnHead<'a>, signature: DyadPtr) -> Result<DyadPtr, ParseError> {
+        let FnHead {
+            binding, kept, member, slot, input, params, output, output_type, result, ..
+        } = head;
         if !member {
-            // SAFETY: `input` was just built by `parse_record`; `binding` is the caller's.
+            // SAFETY: `signature` is the one `fn`'s parse found for this head; `input`, `params`,
+            // `output` and `binding` are those `parse_fn_head` read.
             return unsafe {
-                self.fn_over_body(
-                    fn_type,
-                    (input, written),
-                    &params,
-                    output,
-                    Some(result),
-                    std::ptr::null_mut(),
-                    binding,
-                )
+                let spec = std::ptr::null_mut();
+                self.fn_over_body(signature, input, &params, output, Some(result), spec, binding)
             };
         }
         if slot == Some(SlotKind::Run) {
             // SAFETY: as above.
-            return unsafe {
-                self.run_member(fn_type, (input, written), output, output_type, binding)
-            };
+            return unsafe { self.run_member(signature, input, output, output_type, binding) };
         }
         // The value is the first parameter, the unnamed receiver.
         let this = params[0];
@@ -1144,11 +1297,10 @@ impl<'a> Parser<'a> {
         def.read_receiver = false;
         def.wrote_receiver = false;
         def.moved_out.clear();
-        let spec = self.slot_opens(fn_type, slot, &params);
+        let spec = self.slot_opens(slot, &params);
         // SAFETY: as above; `spec` is null or a `fn` node of `FN_SLOTS` words.
         let f = unsafe {
-            let records = (input, written);
-            self.fn_over_body(fn_type, records, &params, output, Some(result), spec, binding)
+            self.fn_over_body(signature, input, &params, output, Some(result), spec, binding)
         };
         self.slot_closes(slot, &f);
         let def = self.cx.definitions.last_mut().expect("still open");
@@ -1189,9 +1341,11 @@ impl<'a> Parser<'a> {
         let member = written_in.is_some();
         let slot = if member { self.slot_read(binding) } else { None };
         let (input, written, params) = self.parse_record_taking(written_in)?;
+        self.skip_whitespace();
+        let arrow = self.cx.pos;
         self.expect_arrow()?;
         self.skip_whitespace();
-        let start = self.cx.pos;
+        let result_at = self.cx.pos;
         let output_type = slot == Some(SlotKind::Run) && self.arrow_is_output_type();
         let output = if output_type {
             // stand-in for #853: the run member is typed by no member yet.
@@ -1210,11 +1364,28 @@ impl<'a> Parser<'a> {
             // shape‹ [[R199]]).
             self.operand_dyad(out)
                 .and_then(|d| self.type_known_now(d))
-                .map_err(|e| self.fail_at(start, e.refused_now()))?
+                .map_err(|e| self.fail_at(result_at, e.refused_now()))?
         };
         let source = self.cx.source;
-        let result = source[start..self.cx.pos].trim_end();
-        Ok(FnHead { kept, member, slot, input, written, params, output, output_type, result })
+        let result = source[result_at..self.cx.pos].trim_end();
+        let open = self.at_open();
+        let end = self.cx.pos;
+        Ok(FnHead {
+            binding,
+            kept,
+            member,
+            slot,
+            input,
+            written,
+            params,
+            arrow,
+            output,
+            output_type,
+            result,
+            result_at,
+            end,
+            open,
+        })
     }
 
     /// The member `name` of `cr`, kept from its first reading on; for a call whose first
@@ -1295,8 +1466,8 @@ impl<'a> Parser<'a> {
             return Err(ParseError::ExternTakesSignature);
         }
         // A slot's line is checked where the type closes, which takes no `extern` function there.
-        let FnHead { input, written, output, .. } = self.parse_fn_head(binding)?;
-        if self.at_open() {
+        let FnHead { input, written, output, open, .. } = self.parse_fn_head(binding)?;
+        if open {
             return Err(ParseError::ExternBody);
         }
         let mut words = [std::ptr::null_mut(); FN_SLOTS];
@@ -1313,6 +1484,75 @@ impl<'a> Parser<'a> {
             self.note_takes_value(node, 0);
         }
         Ok(node)
+    }
+
+    /// The parameters of the function `f` laid out from the start of its call frame, each binding
+    /// a place of it; the bytes they take.
+    ///
+    /// # Safety
+    /// `f` must be a function node from the store, `input` the record of its parameters and
+    /// `params` their bindings in order.
+    unsafe fn lay_out_parameters(&self, f: DyadPtr, input: DyadPtr, params: &[DyadPtr]) -> usize {
+        use crate::identities::{array, by_copy, hole, meta};
+        let mut size = 0;
+        for (&param, &binding) in array::items(meta::record_fields_of(input)).iter().zip(params) {
+            // Sized by the rule the argument block lays them out by (`by_copy::slots`). The
+            // name's bytes are of the parameter's type as declared, its gate node with it.
+            let width = by_copy::place_width(self.types, hole::type_in(param));
+            Binding::lay_out(binding, hole::gated_type_in(param), f, size);
+            size += width;
+        }
+        size
+    }
+
+    /// The [`FN_FRAME`] slot of a function whose call frame takes `size` bytes.
+    fn frame_leaf(&mut self, size: usize) -> DyadPtr {
+        if size == 0 {
+            return std::ptr::null_mut();
+        }
+        let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
+        self.rt.store.alloc_blob(u64_ty, &(size as u64).to_ne_bytes())
+    }
+
+    /// The type `logos` gets the member `name`, a `pub static` function that writes the value it is
+    /// called on, takes `params` and gives nothing, and whose body is the node `body` builds over
+    /// the bindings of that value and of the parameters. Its line stands last in the type's body
+    /// (›A type keeps its fields in its `body` …‹ [[R392]]). A type that has the member keeps it.
+    ///
+    /// # Safety
+    /// `logos` must be a type identity node carrying a record and each of `params` a spelling and a
+    /// type node, from the store; `body` gives a node from it.
+    pub(crate) unsafe fn declare_writer(
+        &mut self,
+        logos: DyadPtr,
+        name: &str,
+        params: &[(&str, DyadPtr)],
+        body: impl FnOnce(&mut Store, &Core, &[DyadPtr]) -> Result<DyadPtr, ParseError>,
+    ) -> Result<(), ParseError> {
+        use crate::identities::{meta, scope};
+        self.fill_body(logos)?;
+        let owner = meta::body_of(logos);
+        if self.member_in(&[owner], name)?.is_some() {
+            return Ok(());
+        }
+        let types = self.types;
+        let (input, written, bindings) = self.record_over(owner, params)?;
+        let mut words = [std::ptr::null_mut(); FN_SLOTS];
+        words[FN_INPUT] = input;
+        words[FN_OUTPUT] = types.void_;
+        let f = self.rt.store.alloc_words(types.fn_type, &words);
+        self.type_by_signature(f, written, types.void_)?;
+        let frame = self.lay_out_parameters(f, input, &bindings);
+        self.note_takes_value(f, RECEIVER_READS | RECEIVER_WRITES);
+        let body = body(self.rt.store, types, &bindings)?;
+        let slots = dyad::value(f) as *mut DyadPtr;
+        *slots.add(FN_BODY) = body;
+        *slots.add(FN_FRAME) = self.frame_leaf(frame);
+        *slots.add(FN_EFFECT) = self.effect_leaf(EFFECT_RUNS);
+        let line = self.static_line(owner, name, f)?;
+        let lines = [scope::exprs_of(owner).unwrap_or_default(), &[line]].concat();
+        scope::set_dyads(self.rt.store, types.array_, owner, &lines);
+        Ok(())
     }
 
     /// The [`FN_EFFECT`] slot of a function whose bits are `effect`.
@@ -1365,24 +1605,23 @@ impl<'a> Parser<'a> {
         self.cx.open.iter().rev().find(|o| o.scope == Some(scope))?.kept.as_ref()
     }
 
-    /// The half of `parse_fn` after the signature, shared with a `run` body built for a set: the
+    /// The function typed by `signature`, a written one's or a `run` body's built for a set: the
     /// frame opened on the `fn` node, the parameters laid out in it on their bindings, the
     /// body parsed deferred with the parameter scope reopened. The node is `spec`, a run
-    /// body's node minted for its set, or fresh; its signature is on it, and `binding`
-    /// points at it, before the body parses, so a recursive self-call resolves its types.
-    /// The parameters are `input`, the signature's those of `written`, which leaves out a first
-    /// one that is the value the function works on ([`Parser::parse_record_taking`]).
-    /// `result` is the source after `->`, `None` for a type's `run` body, which writes none.
+    /// body's node minted for its set, or fresh; `binding` points at it before the body parses,
+    /// so a recursive self-call resolves its types. `result` is the source after `->`, `None` for
+    /// a type's `run` body, which writes none.
     ///
     /// # Safety
-    /// `input` and `written` must be record nodes and `params` the bindings of `input`'s fields
-    /// in order; `spec` null or a `fn` node minted with `FN_SLOTS` words, null but for
-    /// [`FN_TEARDOWN`]; `binding` null or a binding dyad from the store.
+    /// `signature` must be a function's type, `fn` itself where a parameter's or the output is not
+    /// known; `input` a record node and `params` the bindings of its fields in order; `spec` null or
+    /// a `fn` node minted with `FN_SLOTS` words, null but for [`FN_TEARDOWN`]; `binding` null or a
+    /// binding dyad from the store.
     #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn fn_over_body(
         &mut self,
-        fn_type: DyadPtr,
-        (input, written): (DyadPtr, DyadPtr),
+        signature: DyadPtr,
+        input: DyadPtr,
         params: &[DyadPtr],
         output: DyadPtr,
         result: Option<&str>,
@@ -1393,19 +1632,18 @@ impl<'a> Parser<'a> {
             let mut early = [std::ptr::null_mut(); FN_SLOTS];
             early[FN_INPUT] = input;
             early[FN_OUTPUT] = output;
-            self.rt.store.alloc_words(fn_type, &early)
+            self.rt.store.alloc_words(signature, &early)
         } else {
-            // SAFETY: `spec` holds `FN_SLOTS` words (the caller's contract).
+            // SAFETY: `spec` holds `FN_SLOTS` words (the caller's contract), as every
+            // signature's value does.
             unsafe {
+                dyad::set_ty(spec, signature);
                 let slots = dyad::value(spec) as *mut DyadPtr;
                 *slots.add(FN_INPUT) = input;
                 *slots.add(FN_OUTPUT) = output;
             }
             spec
         };
-        // SAFETY: `written` is a record node and `output` a type node (the caller's contract), and
-        // `node` holds `FN_SLOTS` words, as every signature's value does.
-        unsafe { self.type_by_signature(node, written, output) }?;
         if !binding.is_null() {
             // SAFETY: `binding` is a binding dyad from the store (the caller's contract).
             unsafe { self.cx.scopes.publish(binding, node) };
@@ -1428,19 +1666,8 @@ impl<'a> Parser<'a> {
             unknown: std::ptr::null_mut(),
         });
         // SAFETY: `input` is the record just built, `params` its bindings.
-        unsafe {
-            let fields = crate::identities::meta::record_fields_of(input);
-            for (&param, &binding) in crate::identities::array::items(fields).iter().zip(params) {
-                // Sized by the rule the argument block lays them out by (`by_copy::slots`). The
-                // name's bytes are of the parameter's type as declared, its gate node with it.
-                let logos = crate::identities::hole::type_in(param);
-                let width = crate::identities::by_copy::place_width(self.types, logos);
-                let gated = crate::identities::hole::gated_type_in(param);
-                let frame = self.cx.frames.last_mut().expect("pushed above");
-                Binding::lay_out(binding, gated, node, frame.size);
-                frame.size += width;
-            }
-        }
+        let size = unsafe { self.lay_out_parameters(node, input, params) };
+        self.cx.frames.last_mut().expect("pushed above").size = size;
 
         // The body is deferred (it runs at calls), so parse-time rebinding is
         // off inside.
@@ -1474,7 +1701,7 @@ impl<'a> Parser<'a> {
             statics,
             unknown,
             ..
-        } = self.cx.frames.pop().expect("parse_fn pushed a frame");
+        } = self.cx.frames.pop().expect("pushed above");
         let body = body?;
         if let Some(at) = gives_at.filter(|_| !place.is_null()) {
             return Err(self.fail_at(at, ParseError::ResultWrittenGives));
@@ -1515,7 +1742,7 @@ impl<'a> Parser<'a> {
             // type node.
             unsafe {
                 *(dyad::value(node) as *mut DyadPtr).add(FN_OUTPUT) = owned;
-                self.type_by_signature(node, written, owned)?;
+                self.type_by_signature(node, input, owned)?;
             }
             owned
         } else {
@@ -1559,12 +1786,7 @@ impl<'a> Parser<'a> {
             }
         }
 
-        let frame = if frame_size == 0 {
-            std::ptr::null_mut()
-        } else {
-            let u64_ty = self.types.numtypes[crate::identities::NumType::U64 as usize];
-            self.rt.store.alloc_blob(u64_ty, &(frame_size as u64).to_ne_bytes())
-        };
+        let frame = self.frame_leaf(frame_size);
         let outer = if outer.is_empty() {
             std::ptr::null_mut()
         } else {
@@ -2833,7 +3055,11 @@ impl<'a> Parser<'a> {
     /// that is `?` alone is code not written yet, and the lines after it are read as usual
     /// (›`undefined`, `?`, `@void` and `native`‹ [[R135]]). `held` marks where the cells this
     /// line holds begin among those held back.
-    fn check_line_runs(&mut self, line: &mut Cell, held: (usize, usize)) -> Result<(), ParseError> {
+    pub(super) fn check_line_runs(
+        &mut self,
+        line: &mut Cell,
+        held: (usize, usize),
+    ) -> Result<(), ParseError> {
         let open = self.cx.open.last().expect("a line is read inside an open scope");
         if !open.own_lines() {
             return Ok(());
@@ -2916,7 +3142,7 @@ impl<'a> Parser<'a> {
     /// alone: code not written yet (›`undefined`, `?`, `@void` and `native`‹ [[R135]]). What is
     /// written decides, not the value the line gives. A quote's `{…}` and a bare branch hold an
     /// expression, not lines, so a `?` there is the value.
-    fn written_alone(&self, line: &Cell) -> bool {
+    pub(super) fn written_alone(&self, line: &Cell) -> bool {
         let bytes = self.cx.source.as_bytes();
         if !self.is_bare_unknown(line) || bytes.get(line.start) != Some(&b'?') {
             return false;
@@ -3511,7 +3737,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         // SAFETY: `value` is a reduced dyad from the store.
-        let node = unsafe { self.types.through(value) };
+        let node = unsafe { crate::binding::maker(self.types, value) };
         // A value the line holds already, as one a block hands on, was checked where it was made.
         if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
             self.check_end_reads(value)?;
@@ -3632,6 +3858,20 @@ impl<'a> Parser<'a> {
     /// parsed when it runs, outside every deferred body.
     pub(crate) fn in_pass_order(&self) -> bool {
         self.cx.feed.as_ref().is_none_or(|f| f.in_run_order) && self.cx.runtime_depth == 0
+    }
+
+    /// Whether what stands on the line before a point where the parse needs a value runs there:
+    /// the pass runs the line once, as it parses it, and the line does not place what stands there,
+    /// whose operands run when the placed node does (›A tape read checked against a number type
+    /// reads as that number‹ [[R229]]).
+    pub(super) fn runs_line_first(&self) -> bool {
+        !self.cx.each_pass && self.in_pass_order() && self.cx.placed_side.is_none()
+    }
+
+    /// Whether the pass runs the line being parsed, once, as it parses it, and the line places
+    /// what is being parsed.
+    pub(super) fn places_in_pass(&self) -> bool {
+        !self.cx.each_pass && self.in_pass_order() && self.cx.placed_side.is_some()
     }
 
     /// Whether a part whose value the parse needs to go on reading runs now, in the pass, its
@@ -3785,7 +4025,8 @@ impl<'a> Parser<'a> {
                             && ty != self.types.square_brackets
                     }
                 } else {
-                    self.runs_first(depth, &unrun)
+                    let placed = self.cx.placed_side.is_some_and(|side| side < depth);
+                    !placed && self.runs_first(depth, &unrun)
                 };
                 items.push((unrun, runs, depth, part));
             }
@@ -3883,7 +4124,7 @@ impl<'a> Parser<'a> {
         // SAFETY: `node` is a reduced dyad from the store; the values since `held` are live, and
         // each stood node is one `ran_value` built.
         unsafe {
-            let path = crate::identities::drop_model::handed_through(self.types, node);
+            let path = crate::identities::drop_model::made_through(self.types, node);
             let left: Vec<DyadPtr> = stood.iter().copied().filter(|s| !path.contains(s)).collect();
             let ended = end_line_giving(&mut self.rt, held, &path);
             ended.and_then(|()| end_stood(&mut self.rt, &left)).map_err(ParseError::Run)?;

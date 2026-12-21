@@ -256,6 +256,7 @@ impl<'a> Parser<'a> {
         self.run_first(tape, at)?;
         let held = crate::identities::tape::held_now(&mut self.rt, lhs).map_err(ParseError::Run)?;
         self.cx.each_pass_read |= self.cx.each_pass;
+        self.path_starts_at(self.types.tape.parsing_tape);
         Ok(Some(self.path_operand(held)))
     }
 
@@ -1040,19 +1041,26 @@ impl<'a> Parser<'a> {
         self.reached_in(item, Some(scope))
     }
 
+    /// Clears the note a step of a path leaves ([`Self::reached_by`]) but for what the path starts
+    /// at ([`Reached::start`]).
+    fn path_starts_at(&mut self, start: DyadPtr) {
+        self.cx.member_reached = (std::ptr::null_mut(), Reached { start, ..Reached::NONE });
+    }
+
     fn reached_in(&mut self, node: DyadPtr, scope: Option<DyadPtr>) -> DyadPtr {
         use crate::identities::dyad_place;
         if node.is_null() {
             return node;
         }
+        let start = self.cx.member_reached.1.start;
         // SAFETY: a node a path reached is a dyad from the store.
         let (value, node) = unsafe {
             let node = dyad_place::path_reached(self.types, node).unwrap_or(node);
-            (dyad_place::build_reached(self.rt.store, self.types, node), node)
+            (dyad_place::build_reached(self.rt.store, self.types, node, start), node)
         };
         let reached = match scope {
-            Some(scope) => Reached { node, scope, item: node },
-            None => Reached { node, ..Reached::NONE },
+            Some(scope) => Reached { node, scope, item: node, start },
+            None => Reached { node, start, ..Reached::NONE },
         };
         self.cx.member_reached = (value, reached);
         value
@@ -1895,7 +1903,7 @@ impl<'a> Parser<'a> {
             writes_line,
             stamps,
         };
-        self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
+        self.path_starts_at(left.reached.start);
         // SAFETY: `lhs` is a reduced dyad off the tape.
         let access = unsafe { self.field_access_each(tape, lhs, left, member) };
         // A member the gate read refuses, or one still building its value, is refused where its
@@ -2281,7 +2289,9 @@ impl<'a> Parser<'a> {
         // What stands before the call runs first, so the call reads committed state.
         self.drain()?;
         let bits = self.run_on_pass(call).map_err(|e| match e {
-            crate::run::RunError::Parse(refused) => *refused,
+            crate::run::RunError::Parse(refused) | crate::run::RunError::OnTape(refused) => {
+                *refused
+            }
             crate::run::RunError::MintFailed(_)
             | crate::run::RunError::Raised(_)
             | crate::run::RunError::Aborted(_)
@@ -2637,10 +2647,10 @@ impl<'a> Parser<'a> {
         let dotted = self.cell_at(tape, 2)?.is_some_and(|c| {
             !c.constructed && self.types.reads_member(Some(self.cell_identity(&c)))
         });
-        self.cx.member_reached = (std::ptr::null_mut(), Reached::NONE);
         // A name answers from its own binding, never from the node it stands for; a node a path
         // reached answers from itself as it is, its marks unseen.
         let from = left.reached;
+        self.path_starts_at(from.start);
         // The parse answers a path's item, and here only the run knows it (›A constructed node's
         // scope, start and end are facts of the path it was reached by‹ [[R320]]).
         if from.item_picked_at_run()
@@ -2760,6 +2770,13 @@ impl<'a> Parser<'a> {
         // like any other (DESIGN ›The dyad's read surface‹).
         let binding = Binding::read(lhs);
         if name == "start" && !binding.start.is_null() {
+            // A line that binds a node gives that node, which may be another call's, and a path
+            // that started on the tape goes on from there.
+            if binding.bound == crate::identities::binding::Bound::Nothing
+                && from.start != types.tape.parsing_tape
+            {
+                self.path_starts_at(types.binding_);
+            }
             return Ok(self.path_item(binding.start, binding.scope));
         }
         // The binding is a value of type `binding` laid out in the store's arena, the
@@ -3015,7 +3032,7 @@ impl<'a> Parser<'a> {
                 self.read_gate(binding)?;
                 self.cx.member_path = self.field_path(left, binding);
             }
-            if name == "body" && meta::built(logos) {
+            if name == "body" {
                 self.fill_body(logos)?;
             }
             return self.type_field_value(logos, holds, at);
@@ -3069,9 +3086,9 @@ impl<'a> Parser<'a> {
         holds: crate::identities::meta::TypeField,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::meta::TypeField;
+        use crate::identities::meta::{self, TypeField};
         use crate::identities::numtype::NumType;
-        let word = self.rt.type_word(logos, at).ok_or(ParseError::TypeNotBuilt)?;
+        let word = self.rt.type_word(logos, at).ok_or_else(|| meta::why_unbuilt(logos))?;
         match holds {
             TypeField::U64 => Ok(self.scalar_value(NumType::U64, word as i64)),
             TypeField::Node if word == 0 => Ok(self.types.unknown),
@@ -3155,7 +3172,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let &[at, body] = args else { return Err(ParseError::ContentsKeyTakesBody) };
-        if !matches!(tape::node_read(types, body, || false), Some(tape::NodeRead::Node { .. })) {
+        if !tape::is_line_read(types, body) {
             return Err(ParseError::ContentsKeyTakesBody);
         }
         let u64_ = types.numtypes[NumType::U64 as usize];
@@ -3177,7 +3194,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Option<DyadPtr>, ParseError> {
         use crate::identities::{meta, mint};
         if meta::kind_of(logos).is_some() && !meta::built(logos) {
-            return Err(ParseError::TypeNotBuilt);
+            return Err(meta::why_unbuilt(logos));
         }
         // A built-in operation's mint, a stand-in for [[R301]], keeps its one member in its record,
         // with no scope to resolve it in.
@@ -3276,7 +3293,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record.
-    unsafe fn fill_body(&mut self, logos: DyadPtr) -> Result<bool, ParseError> {
+    pub(super) unsafe fn fill_body(&mut self, logos: DyadPtr) -> Result<bool, ParseError> {
         use crate::identities::{array, declare, meta, scope};
         let types = self.types;
         let body = meta::body_of(logos);
@@ -3352,24 +3369,38 @@ impl<'a> Parser<'a> {
         body: DyadPtr,
         kind: SlotKind,
     ) -> Result<Option<DyadPtr>, ParseError> {
-        use crate::identities::{declare, gate, string};
-        let types = self.types;
         let name = kind.spelling();
         let Some(value) = self.recorded_slot(logos, name) else { return Ok(None) };
+        self.static_line(body, name, value).map(Some)
+    }
+
+    /// The line `name := static pub value` of the type body `body`, for a member the seed makes:
+    /// its name entered in that scope, where a read of the member finds it.
+    ///
+    /// # Safety
+    /// `body` must be a type's body scope and `value` a node, from the store.
+    pub(super) unsafe fn static_line(
+        &mut self,
+        body: DyadPtr,
+        name: &str,
+        value: DyadPtr,
+    ) -> Result<DyadPtr, ParseError> {
+        use crate::identities::{declare, gate, string};
+        let types = self.types;
         let spelling = string::build_text(self.rt.store, types.string_, name.as_bytes());
         let rec = Binding::new(value, body, spelling);
         let binding = Binding::alloc(self.rt.store, types.binding_, rec);
-        self.trie.insert(&rec.key(name), body, binding).expect("a slot's spelling is a literal");
+        self.trie.insert(&rec.key(name), body, binding).expect("a member's spelling is a literal");
         let gates = gate::of_words(self.rt.store, types, &[types.pub_, types.static_])
             .map_err(ParseError::Run)?;
         gate::add_to_name(self.rt.store, types, binding, gates).map_err(ParseError::Run)?;
         let rhs = gate::give(self.rt.store, types, gates, value, true)?;
-        Ok(Some(declare::build(self.rt.store, types, binding, rhs, value)))
+        Ok(declare::build(self.rt.store, types, binding, rhs, value))
     }
 
     /// The identity and binding of the member `name` declared in `scopes`, innermost last,
     /// resolved there alone; one still building its value is refused, as any read of it is.
-    fn member_in(
+    pub(super) fn member_in(
         &self,
         scopes: &[DyadPtr],
         name: &str,

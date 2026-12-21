@@ -13,8 +13,9 @@ use cranelift_codegen::ir::Value;
 use super::assign::{handed_type, load, lower_load, lower_take, put, take};
 use super::callable::{self, Callables};
 use super::drop_model::{
-    end_of_type, heap_alloc, heap_free, teardown_of, teardown_of_type, Teardown,
+    build_hold, end_of_type, heap_alloc, heap_free, teardown_of, teardown_of_type, Teardown,
 };
+use super::place::{At, Placed};
 use super::read::{carry_of, place_layout, Carry, Read};
 use super::{meta, Cx};
 use crate::compile::{CompileError, Lowerer};
@@ -42,13 +43,15 @@ pub struct DyadPlaceIds {
     /// node, and a record whose values are nodes, that node.
     pub reach: DyadPtr,
     pub reach_leaf: DyadPtr,
-    /// `[node, op, output_type]`: a new copy of the node reached by path whose address `node`
-    /// gives, as a `dyad`.
+    /// `[node, op, output_type, start]`: a new copy of the node reached by path whose address
+    /// `node` gives, as a `dyad`; `start` as in `reached`.
     pub copy: DyadPtr,
     pub copy_leaf: DyadPtr,
-    /// `[node, read]`: the node a path reached, standing where the path is written; every read
-    /// sees through it to `read`, what reading `node` gives ([`build_reached`]), and a `dyad ?`
-    /// place takes a copy of `node` ([`land`]).
+    /// `[node, read, start]`: the node a path reached, standing where the path is written; every
+    /// read sees through it to `read`, what reading `node` gives ([`build_reached`]), and a
+    /// `dyad ?` place takes a copy of `node` ([`land`]). `start` is the type of what the path
+    /// starts at: `binding_` at a name's own line, `parsing_tape` at a node the pass read off the
+    /// tape, null anywhere else.
     pub reached: DyadPtr,
 }
 
@@ -94,7 +97,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
-        &["node", "op", "output_type"],
+        &["node", "op", "output_type", "start"],
         &["node"],
     );
     let copy = cx.store.alloc_head(cx.type_, record);
@@ -105,10 +108,12 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
-        &["node", "read"],
+        &["node", "read", "start"],
         &["node"],
     );
     let reached = cx.store.alloc_head(cx.type_, record);
+    cx.placings.insert(reached, place_reached);
+    cx.placings.insert(copy, place_copy);
     DyadPlaceIds {
         new_node,
         new_node_leaf,
@@ -124,17 +129,22 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
 
 /// `node`, a node a path reached, as it stands where the path is written: read, it gives the node
 /// itself, a `dyad`, where reading `node` gives nothing, and else what `node` gives, each time the
-/// line runs (›Reading a path runs nothing‹ [[R273]]).
+/// line runs (›Reading a path runs nothing‹ [[R273]]); `start` as [`DyadPlaceIds::reached`] says.
 ///
 /// # Safety
 /// `node` must be a valid dyad from the store.
-pub(crate) unsafe fn build_reached(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
+pub(crate) unsafe fn build_reached(
+    store: &mut Store,
+    types: &Core,
+    node: DyadPtr,
+    start: DyadPtr,
+) -> DyadPtr {
     let read = if super::read::given_type(types, node) == types.void_ {
         store.alloc_head(types.dyad_, node.cast())
     } else {
         node
     };
-    store.alloc_words(types.dyad_place.reached, &[node, read])
+    store.alloc_words(types.dyad_place.reached, &[node, read, start])
 }
 
 /// The node a path reached that `p` stands for, where `p` is [`build_reached`]'s; `None` for any
@@ -152,6 +162,79 @@ pub(crate) unsafe fn path_reached(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
 /// As [`path_reached`].
 pub(crate) unsafe fn reached_read(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
     reached_slot(types, p, 1)
+}
+
+/// What the path `value` is, or is `dyad` over, starts at ([`DyadPlaceIds::reached`]); null where
+/// `value` is neither.
+///
+/// # Safety
+/// `value` must be null or a valid dyad from the store.
+pub(crate) unsafe fn path_start(types: &Core, value: DyadPtr) -> DyadPtr {
+    let value = super::gate::value_under(value);
+    let ids = types.dyad_place;
+    let slot = match value.is_null() {
+        false if dyad::ty(value) == ids.reached => 2,
+        false if dyad::ty(value) == ids.copy => 3,
+        _ => return std::ptr::null_mut(),
+    };
+    *(dyad::value(value) as *const DyadPtr).add(slot)
+}
+
+/// Placed, a node a path reached stays the node the path reached, and none of its operands runs
+/// (›Reading a path runs nothing‹ [[R273]]). What it reads of the running call is gone when the
+/// placed node runs, so a node that does is placed as the same line written in the right side is
+/// (›A tape read checked against a number type reads as that number‹ [[R229]]).
+///
+/// # Safety
+/// `reached` must be a node from [`build_reached`].
+unsafe fn place_reached(rt: &mut Runtime, reached: DyadPtr, at: At) -> Result<Placed, RunError> {
+    let node = path_reached(rt.types(), reached).expect("a path reached a node");
+    Ok(match place_given(rt, reached, node, at)? {
+        Placed::New(node) => as_reached(rt, node),
+        placed => placed,
+    })
+}
+
+/// `node`, which `value`, a path or a name, gives, placed as the same line written in the right
+/// side is where it reads a local of the innermost call; any other is kept.
+///
+/// # Safety
+/// `value` and `node` must be reduced dyads from the store.
+pub(super) unsafe fn place_given(
+    rt: &mut Runtime,
+    value: DyadPtr,
+    node: DyadPtr,
+    at: At,
+) -> Result<Placed, RunError> {
+    if !gives_innermost_calls(rt.types(), value) || !super::place::reads_running(rt, node) {
+        return Ok(Placed::Kept);
+    }
+    super::place::place(rt, super::gate::value_under(node), at)
+}
+
+/// Whether a local of the running function that the node `value` gives reads is taken for the
+/// innermost call's. A node off the tape was there before that call began, so a path from one is
+/// not; a name's node may be any call's, unless its line gives it by a path from a name's own
+/// line. Nothing in a node tells two calls of one function apart: stand-in for #924.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+unsafe fn gives_innermost_calls(types: &Core, value: DyadPtr) -> bool {
+    if path_reached(types, value).is_some() {
+        return path_start(types, value) != types.tape.parsing_tape;
+    }
+    super::binding::declaring_line(types, value)
+        .is_some_and(|line| path_start(types, super::declare::rhs_of(line)) == types.binding_)
+}
+
+/// `node`, which a placed right side gives as a node, standing as one a path reached: a cell
+/// takes the node itself, a `dyad` field a copy of it and any other field what it gives.
+///
+/// # Safety
+/// `node` must be a dyad from the store.
+pub(super) unsafe fn as_reached(rt: &mut Runtime, node: DyadPtr) -> Placed {
+    let types: *const Core = rt.types();
+    Placed::New(build_reached(rt.store(), &*types, node, std::ptr::null_mut()))
 }
 
 /// Whether `value`, read through, gives what reading `node`, a node a path reached, gives
@@ -259,9 +342,9 @@ pub(crate) unsafe fn reached_copy(
 ) -> Result<Option<DyadPtr>, ParseError> {
     if let Some(node) = node_stood_for(types, value) {
         let view = store.alloc_head(types.dyad_, node.cast());
-        return Ok(Some(build_copy(store, types, view)));
+        return Ok(Some(build_copy(store, types, view, path_start(types, value))));
     }
-    Ok(reaches_at_run(types, value).then(|| build_copy(store, types, value)))
+    Ok(reaches_at_run(types, value).then(|| build_copy(store, types, value, std::ptr::null_mut())))
 }
 
 /// `dyad` over `value`, which gives what other nodes give, as an `if` gives what its arms give,
@@ -329,11 +412,7 @@ unsafe fn stands_for_node(types: &Core, value: DyadPtr) -> bool {
 /// `value` must be null or a valid dyad from the store.
 unsafe fn reaches_at_run(types: &Core, value: DyadPtr) -> bool {
     !value.is_null()
-        && (super::array::is_element_read(types, value)
-            || matches!(
-                super::tape::node_read(types, value, || false),
-                Some(super::tape::NodeRead::Node { .. })
-            ))
+        && (super::array::is_element_read(types, value) || super::tape::is_line_read(types, value))
 }
 
 /// Who ends what a `dyad ?` place takes (›Holding is decided at the binding site, parameters
@@ -486,10 +565,48 @@ unsafe fn is_data(types: &Core, t: DyadPtr) -> bool {
 
 /// `dyad n` over `node`, whose run gives the address of a node reached by path, as its `dyad`
 /// view does: a new copy of that node each time the line runs (›Reading a path runs nothing‹
-/// [[R273]]).
-pub(crate) fn build_copy(store: &mut Store, types: &Core, node: DyadPtr) -> DyadPtr {
+/// [[R273]]); `start` as [`DyadPlaceIds::copy`] says.
+fn build_copy(store: &mut Store, types: &Core, node: DyadPtr, start: DyadPtr) -> DyadPtr {
     let ids = types.dyad_place;
-    store.alloc_words(ids.copy, &[node, ids.copy_leaf, types.dyad_])
+    store.alloc_words(ids.copy, &[node, ids.copy_leaf, types.dyad_, start])
+}
+
+/// Placed, a copy of a reached node is a new copy (›Reading a path runs nothing‹ [[R273]]), save a
+/// whole line off the tape as an argument the call ends: it lands in its parameter as one written
+/// there does, or goes on as its node where it gives no value or reads a call that is gone.
+///
+/// # Safety
+/// `node` must be a node from [`build_copy`].
+unsafe fn place_copy(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+    if at == At::Whole {
+        let copied = rt.run(node)? as usize as DyadPtr;
+        return Ok(as_reached(rt, copied));
+    }
+    let types: *const Core = rt.types();
+    let types = &*types;
+    let read = *(dyad::value(node) as *const DyadPtr);
+    if at != At::Argument(Holder::Call) || !super::tape::is_line_read(types, read) {
+        return super::place::run_now(rt, node, at);
+    }
+    let reached = rt.run(read)? as usize as DyadPtr;
+    let line = super::scope::whole_line(types, reached);
+    let landed = if types.is_hole(types.through(line)) || super::place::reads_gone(rt, line) {
+        Err(ParseError::DyadTakesNode)
+    } else {
+        land(rt.store(), types, line, Holder::Call)
+    };
+    let argument = match landed {
+        Ok(argument) => argument,
+        Err(ParseError::DyadTakesNode) => {
+            let copied = copy_reached(rt, line)? as usize as DyadPtr;
+            return super::tape::node_operand(rt, copied).map(Placed::New);
+        }
+        Err(e) => return Err(RunError::Parse(Box::new(e))),
+    };
+    Ok(Placed::New(match teardown_of(types, argument) {
+        Teardown::Nothing => argument,
+        _ => build_hold(rt.store(), types, argument),
+    }))
 }
 
 fn run_copy(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
@@ -582,6 +699,15 @@ pub(crate) unsafe fn borrows(types: &Core, value: DyadPtr) -> bool {
         dyad::ty(node) == types.dyad_place.new_node
             && !(*(dyad::value(node) as *const DyadPtr).add(BORROWS)).is_null()
     })
+}
+
+/// The value `node` holds as its own, where it is a new node that does not borrow it.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn held_in(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    let slots = dyad::value(node) as *const DyadPtr;
+    (dyad::ty(node) == types.dyad_place.new_node && (*slots.add(BORROWS)).is_null()).then(|| *slots)
 }
 
 /// The slot of a new node's `borrows` mark.

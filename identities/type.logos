@@ -1,14 +1,16 @@
 # The ground, written in ordinary Logos: `type` is a value of itself, and the word that builds every type,
-# `pt := type ( … )`. Its parse walks the body's lines twice: for the slots its `static` lines fill, which
-# say how a value of the type travels, then for the fields, giving each its byte as C lays out a struct. It
-# keeps the body, whose lines are the type's fields, in `body`, and keeps the type in `type_mint`, so two
-# bodies with equal contents give one type.
+# `pt := type ( … )`. Its parse walks the body's lines three times: for a line that declares nothing, which
+# it refuses, for the slots its `static` lines fill, whose form it checks and which say how a value of the
+# type travels, then for the fields, giving each its byte as C lays out a struct. It keeps the body, whose
+# lines are the type's fields, in `body`, and keeps the type in `type_mint`, so two bodies with equal
+# contents give one type.
 
 import file «./type_mint.logos»,
 import file «./arithmetic.logos»,
 
 error.not_type := «what follows `type` is neither a type nor a body in brackets»,
 error.field_not_declaration := «a line of a type body declares nothing»,
+error.slot_form := «a slot is declared in another form than its own»,
 
 type = pub type (
     body := pub scope,
@@ -32,17 +34,37 @@ type = pub type (
                 key := mut u64 type_mint.step(0, type),
                 # A type with a writable static is never merged with another.
                 shared := mut bool true,
+                # The first line that declares nothing, counted from 1, comments left out.
+                stray := mut u64 0,
+                for k in 0..tape[1].dyads.size (
+                    if stray == 0 and tape[1].dyads[k]:type != lex «:=» ( stray = k + 1 )
+                ),
+                if stray == 1
+                    error.field_not_declaration «the body's first line declares nothing: a line declares a field (`x := i32`), a member (`y := static 3`) or a slot (`parse_rank := static 60`)»,
+                if stray > 1 (
+                    before := dyad tape[1].dyads[stray - 2],
+                    error.field_not_declaration «what stands after `{before.lhs.:name}` declares nothing: a line declares a field (`x := i32`), a member (`y := static 3`) or a slot (`parse_rank := static 60`)»
+                ),
                 # The statics the body fills, keyed by their spelling: stand-in for #689.
-                filled := hashmap string -> type,
+                filled := mut hashmap string -> type,
                 for k in 0..tape[1].dyads.size (
                     f := dyad tape[1].dyads[k],
-                    if f:type != lex «:=»
-                        error.field_not_declaration «a line of a type body declares nothing»,
                     if f.rhs is static (
                         if f.rhs is mut ( shared = false ),
-                        filled[f.lhs.:name] = type
+                        filled.set(f.lhs.:name, f.rhs:gives)
                     )
                 ),
+                # Each slot takes and gives what its form says.
+                if filled[«parse»] != ? and filled[«parse»] != (fn (tape := parsing_tape) -> void!)
+                    error.slot_form «the slot `parse` is declared `parse := static fn (tape := parsing_tape) -> void! ( … )`»,
+                if filled[«run»] != ? and filled[«run»] != (fn () -> void) and filled[«run»] != (fn () -> dyad)
+                    error.slot_form «the slot `run` is declared `run := static fn () -> output_type ( … )`, or `-> void` for a type with no `output_type`»,
+                if filled[«free»] != ? and filled[«free»] != (fn () -> void)
+                    error.slot_form «the slot `free` is declared `free := static fn () -> void ( … )`»,
+                if filled[«read»] != ? and filled[«read»] != (fn (member := u64) -> void) and filled[«read»] != (fn (member := u64) -> void!)
+                    error.slot_form «the slot `read` is declared `read := static fn (member := u64) -> void ( … )`, or `read := static fn (member := u64) -> void! ( … )`»,
+                if filled[«write»] != ? and filled[«write»] != (fn (member := u64) -> void)
+                    error.slot_form «the slot `write` is declared `write := static fn (member := u64) -> void ( … )`»,
                 # A value of a type that fills `free` or `parse`, and no `run`, travels as a pointer,
                 # so a place of one takes the node's address, whatever its fields are. It is written
                 # before they are laid out, since one of them may be of the type itself

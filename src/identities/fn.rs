@@ -2,17 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `fn`: the former of every signature type, whose values are functions, the record
-//! `[input, output, body, bcode, frame, outer]`. The surface parse lives in
-//! [`crate::parse::Parser::parse_fn`]; here the identity, its construct, the
-//! `->` arrow, the signature mint, and the `compile` member.
+//! `[input, output, body, bcode, frame, outer]`. A program's `fn` is identities/fn.logos's; here
+//! the identity, the Rust functions that file reaches, the `->` arrow, the signature mint, and the
+//! `compile` member.
 
 use super::callable::{self, Callables};
+use super::tape::tape_behind;
 use super::type_mint::KeyPart;
-use super::{meta, Cx};
+use super::{gate, meta, Cx};
 use crate::binding::Binding;
 use crate::dyad;
 use crate::dyad::DyadPtr;
-use crate::parse::Assoc;
+use crate::parse::{Assoc, FnStep};
 use crate::run::{RunError, Runtime};
 use crate::store::Store;
 
@@ -25,43 +26,10 @@ pub(super) fn register(store: &mut Store, type_: DyadPtr) -> DyadPtr {
 pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     cx.declare("fn", cx.fn_type);
     cx.placings.insert(cx.fn_type, super::place::whole);
-    // The pending `:=` binding is claimed so a self-call in the body
-    // resolves the published signature.
     // `fn` is a word of the one rank whose literal is its own: the parameters' `( … )` held with
     // the `-> T ( … )` after it (›Every identity has a `parse_rank`, and `(` works in two steps‹
-    // [[R259]]); with nothing it takes to its right it stands as itself.
-    cx.metas.insert(cx.fn_type, |p, id, tape| {
-        let Some(literal) = p.own_bracket(tape) else {
-            if !p.finds_right_side(tape) {
-                return Ok(crate::parse::Constructed::Decline);
-            }
-            return match tape.in_reach(1).copied() {
-                Some(other) if p.takes_unknown(tape, &other, id)? => {
-                    Ok(crate::parse::Constructed::Placed)
-                }
-                Some(other) => Err(p.fail_at(other.start, crate::parse::ParseError::ExpectedOpen)),
-                None => Err(crate::parse::ParseError::ExpectedOpen),
-            };
-        };
-        // Claimed only when the literal is the whole value, the gate words that gate it aside;
-        // elsewhere suppressed around the parse so a deeper literal can still claim it.
-        let claims = p.opens_value(tape);
-        let node = p.read_own_bracket(tape, literal, |p| {
-            if claims {
-                let binding = p.take_pending_binding();
-                // SAFETY: `binding` is null or the binding `:=` handed over.
-                unsafe { p.parse_fn(id, binding) }
-            } else {
-                let suppressed = p.take_pending_binding();
-                // SAFETY: a null `binding` publishes nothing.
-                let node = unsafe { p.parse_fn(id, std::ptr::null_mut()) };
-                p.restore_pending_binding(suppressed);
-                node
-            }
-        })?;
-        tape.place(node);
-        Ok(crate::parse::Constructed::Placed)
-    });
+    // [[R259]]).
+    cx.metas.insert(cx.fn_type, |p, _id, tape| p.construct_fn(tape));
 
     // Installed now that the string logos exists for the role names. `bcode`
     // is null until compiled, `frame` null for a function with no locals,
@@ -91,10 +59,32 @@ pub(super) fn register_syntax(cx: &mut Cx) -> DyadPtr {
     arrow
 }
 
+/// `(tape := @parsing_tape) -> bool`, [`crate::parse::Parser::fn_head`].
+pub(super) unsafe fn head(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let [.., tape] = args else { panic!("one word, got {}", args.len()) };
+    rt.fn_step(FnStep::Head(tape_behind(*tape)?))
+}
+
+/// `(tape := @parsing_tape) -> type`, [`crate::parse::Parser::fn_signature`].
+pub(super) unsafe fn signature_over(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let [.., tape] = args else { panic!("one word, got {}", args.len()) };
+    rt.fn_step(FnStep::Signature(tape_behind(*tape)?))
+}
+
+/// `(tape := @parsing_tape, signature := type) -> bool`, [`crate::parse::Parser::fn_body`].
+pub(super) unsafe fn body(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let [.., tape, signature] = args else { panic!("two words, got {}", args.len()) };
+    rt.fn_step(FnStep::Body {
+        tape: tape_behind(*tape)?,
+        signature: *signature as usize as DyadPtr,
+    })
+}
+
 /// The signature type of a function over the parameter record `input` giving `output`, minted
-/// under `fn` by each parameter's name and type in order and its output, its record's key the
-/// types alone (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its body the
-/// value‹ [[R199]]); `fn` itself where a parameter's type or the output is not known.
+/// under `fn` by each parameter's name, attributes and type in order and its output, as
+/// identities/fn.logos walks them, its record's key the types alone (›`fn` is not a primitive:
+/// `fn (…) -> T` is a function's type, and its body the value‹ [[R199]]); `fn` itself where a
+/// parameter's type or the output is not known.
 ///
 /// # Safety
 /// `input` must be a record node and `output` null or a type node, both from the store.
@@ -104,25 +94,49 @@ pub(crate) unsafe fn signature(
     input: DyadPtr,
     output: DyadPtr,
 ) -> Result<DyadPtr, RunError> {
-    let fields = super::array::items(meta::record_fields_of(input));
-    let mut key: Vec<DyadPtr> = fields.iter().map(|&f| super::hole::gated_type_in(f)).collect();
-    key.push(output);
-    if key.iter().any(|t| t.is_null()) {
-        return Ok(types.fn_type);
-    }
     let names = super::array::items(meta::record_field_bindings_of(input));
-    let mut parts = Vec::with_capacity(2 * names.len() + 1);
-    for (&binding, &ty) in names.iter().zip(&key) {
+    let mut parts = Vec::with_capacity(3 * names.len() + 1);
+    for (&binding, ty) in names.iter().zip(parameter_types(input)) {
+        if ty.is_null() {
+            return Ok(types.fn_type);
+        }
         parts.push(KeyPart::Name(Binding::spelling(binding)));
-        parts.push(KeyPart::Node(ty));
+        parts.push(KeyPart::Node(if gate::is_node(ty) { ty } else { types.unknown }));
+        parts.push(KeyPart::Node(gate::under(ty)));
+    }
+    if output.is_null() {
+        return Ok(types.fn_type);
     }
     parts.push(KeyPart::Node(output));
     let made = super::type_mint::mint_of_parts(store, types, types.fn_type, &parts, |store| {
-        let key = super::array::build(store, types.array_, &key);
-        let record = meta::signature_record(store, types.fn_type, key, input);
-        Ok(Some(store.alloc_head(types.type_, record)))
+        Ok(Some(unkept(store, types, input, output)))
     })?;
     Ok(made.expect("a signature is made"))
+}
+
+/// The type of each parameter of the record `input` under its attributes' relation, in order.
+unsafe fn parameter_types(input: DyadPtr) -> impl Iterator<Item = DyadPtr> {
+    super::array::items(meta::record_fields_of(input))
+        .iter()
+        .map(|&field| super::hole::gated_type_in(field))
+}
+
+/// A new signature over the parameter record `input` giving `output`, which `type_mint` does not
+/// keep yet.
+///
+/// # Safety
+/// `input` must be a record node whose fields' types are known, and `output` a type node, both
+/// from the store.
+pub(crate) unsafe fn unkept(
+    store: &mut Store,
+    types: &crate::Core,
+    input: DyadPtr,
+    output: DyadPtr,
+) -> DyadPtr {
+    let key: Vec<DyadPtr> = parameter_types(input).chain(std::iter::once(output)).collect();
+    let key = super::array::build(store, types.array_, &key);
+    let record = meta::signature_record(store, types.fn_type, key, input);
+    store.alloc_head(types.type_, record)
 }
 
 /// What a call through `callee` is read by, its parameter record and output type: a function's

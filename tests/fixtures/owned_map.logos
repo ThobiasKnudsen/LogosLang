@@ -62,7 +62,7 @@ map_of := pub fn (K := type, V := type) -> type (
             capacity = room
         ),
 
-        put := pub static fn (key := key_type, value := value_type) -> void (
+        set := pub static fn (key := key_type, value := value_type) -> void (
             hash := hash_of(key_type, key),
             found := mut slot_of(entries, entry.size_bytes, capacity, key_type, hash, key),
             if found < 0 (

@@ -225,7 +225,7 @@ impl<'a> Parser<'a> {
     /// pass runs only as far as it must, in order, and never twice‹ [[R288]]). Where something
     /// before it cannot run first, nothing does, and the read refuses.
     pub(super) fn cut_at(&mut self, tape: &mut ParsingTape, at: usize) -> Result<(), ParseError> {
-        if self.cx.each_pass || !self.in_pass_order() {
+        if !self.runs_line_first() {
             return Ok(());
         }
         let Some(k) = self.cx.cuts.iter().position(|&c| c == at) else { return Ok(()) };
@@ -330,8 +330,9 @@ impl<'a> Parser<'a> {
         // Whether the level holds that path alone.
         let mut lone = true;
         // After a `fn` or `type`, not a member's name, the rest of the level is a body read where
-        // it is built, but for a function's head: its parameters' bracket and its result type,
-        // between the `->` and the body's bracket.
+        // it is built, and skipped. A function's head is scanned, its parameters' bracket and its
+        // result type; so is its body where the result type's last word takes no bracket, as `i32`
+        // takes none.
         let (mut skipping, mut params, mut result_type) = (false, false, false);
         // A `-> dyad` function just scanned, with whether an infix stands before it; and whether
         // the bracket just closed was its call's.
@@ -402,6 +403,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if (id == types.fn_type || id == types.type_) && !types.reads_member(prev) {
+                // SAFETY: a resolved token's identity is a dyad from the store.
+                found.needs += usize::from(unsafe { self.needs_value(id) });
                 (params, skipping) = (id == types.fn_type, id == types.type_);
                 (prev, path, lone) = (Some(id), None, false);
                 continue;
@@ -1490,9 +1493,10 @@ impl<'a> Parser<'a> {
             if into.is_null() {
                 return Ok(line);
             }
-            if (lays_out || right_side) && types.is_hole(types.through(line)) {
-                let hole = types.through(line);
-                return crate::identities::dyad_place::lay_out(self.rt.store, types, hole);
+            // A path to a place that holds nothing gives that node and declares no place.
+            let made = crate::identities::binding::maker(types, line);
+            if (lays_out || right_side) && types.is_hole(made) {
+                return crate::identities::dyad_place::lay_out(self.rt.store, types, made);
             }
             crate::identities::commit_fn_body(self.rt.store, types, line, into)
         });

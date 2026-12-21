@@ -218,11 +218,14 @@ pub(crate) unsafe fn build_copy(store: &mut Store, types: &Core, template: DyadP
 }
 
 /// A node of `ty` with each field at its default or null, then the words `run_body::TAIL_LEN`
-/// counts.
+/// counts; every word null for a type that Rust laid out.
 ///
 /// # Safety
-/// `ty` must be a record type from the store.
+/// `ty` must be a type node from the store whose values are nodes.
 pub(crate) unsafe fn empty_node(store: &mut Store, ty: DyadPtr) -> DyadPtr {
+    if !meta::is_record_type(ty) {
+        return store.alloc_words(ty, &vec![std::ptr::null_mut(); meta::node_words_of(ty)]);
+    }
     let mut slots: Vec<DyadPtr> = super::array::items(meta::record_fields_of(ty))
         .iter()
         .map(|&field| super::hole::default_in(field))
@@ -677,8 +680,7 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             }
             Named::OfType(t, holds, at) => {
                 let Some(word) = rt.type_word(t, at) else {
-                    let e = crate::parse::ParseError::TypeNotBuilt;
-                    return Err(RunError::Parse(Box::new(e)));
+                    return Err(RunError::Parse(Box::new(meta::why_unbuilt(t))));
                 };
                 let types: *const Core = rt.types();
                 Ok(match holds {
@@ -1029,8 +1031,8 @@ unsafe fn place_field(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed,
     }
     let held = held(rt, read)?;
     Ok(Placed::New(match (at, load_type(types, read)) {
-        (At::Inside, Some(ty)) => super::place::land(rt, held, ty)?,
-        _ => held,
+        (At::Whole, _) | (_, None) => held,
+        (_, Some(ty)) => super::place::land(rt, held, ty)?,
     }))
 }
 

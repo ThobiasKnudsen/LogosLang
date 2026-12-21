@@ -901,7 +901,6 @@ pub(crate) unsafe fn fill_record(
         std::ptr::write_unaligned(record.add(at) as *mut DyadPtr, node);
     }
     *record.add(DEFINED_OFF) = 1;
-    keep_entries(id);
 }
 
 /// [`record_layout`] of a type the former `former` mints, with the former in its header, which
@@ -1085,6 +1084,19 @@ pub(crate) unsafe fn given_up(id: DyadPtr) -> bool {
     !built(id) && size_bytes_of(id) == GIVEN_UP.size_bytes
 }
 
+/// Why nothing of the type `id`, which is not built, is read: the `parse` that stamped it is still
+/// to build it, or left it.
+///
+/// # Safety
+/// `id` must be a type node.
+pub(crate) unsafe fn why_unbuilt(id: DyadPtr) -> crate::parse::ParseError {
+    if kind_of(id).is_some() && given_up(id) {
+        crate::parse::ParseError::TypeGivenUp
+    } else {
+        crate::parse::ParseError::TypeNotBuilt
+    }
+}
+
 /// Whether the word the field of `type` at `at` holds in the record of `id` is the type's: of one
 /// not built yet, only its `origin` is, since every other field is written by the parse that makes
 /// it.
@@ -1264,9 +1276,9 @@ pub(crate) unsafe fn destructor_of(id: DyadPtr) -> DyadPtr {
 /// write into `id`'s record leaves as they are.
 ///
 /// # Safety
-/// `id` must carry a record [`value_type_record`] laid, its header alone.
+/// `id` must carry a record.
 pub(crate) unsafe fn record_as_it_stands(store: &mut Store, id: DyadPtr) -> DyadPtr {
-    let record = std::slice::from_raw_parts(dyad::head(id), PAYLOAD_OFF);
+    let record = std::slice::from_raw_parts(dyad::head(id), record_words(id).0);
     let copy = store.alloc_bytes(record);
     store.alloc_head(dyad::ty(id), copy)
 }
@@ -1398,14 +1410,25 @@ pub(crate) unsafe fn chooser(id: DyadPtr) -> Option<ChooseFn> {
 ///
 /// # Safety
 /// `id` must be a valid dyad from the store.
+#[inline]
 pub(crate) unsafe fn kind_of(id: DyadPtr) -> Option<u8> {
     let v = dyad::head(id);
     let t = dyad::ty(id);
-    if v.is_null() || (dyad::ty(t) != t && kind_of(t) != Some(TYPEREC_TAG)) {
+    if v.is_null() || (dyad::ty(t) != t && !values_are_types(t)) {
         None
     } else {
         Some(kind_in(v))
     }
+}
+
+/// Whether the values of `t`, no self-typed root, are types. Out of line, so that [`kind_of`] of
+/// a type the root types makes no call.
+///
+/// # Safety
+/// As [`kind_of`].
+#[inline(never)]
+unsafe fn values_are_types(t: DyadPtr) -> bool {
+    kind_of(t) == Some(TYPEREC_TAG)
 }
 
 /// Safe on any node: `kind_of` turns away a node with no record and one that is no type.

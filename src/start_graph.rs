@@ -863,7 +863,7 @@ mod tests {
         ];
         let mut source = String::from("m := pub mut hashmap u64 -> u64");
         for (i, word) in words.iter().enumerate() {
-            source += &format!(", w{i} := pub u64 {word}, m[u64 {word}] = u64 {word}");
+            source += &format!(", w{i} := pub u64 {word}, m.set(u64 {word}, u64 {word})");
         }
         read(&mut start, source);
         let image = write(&start).expect("a number is carried as it is");

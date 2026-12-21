@@ -1,0 +1,15 @@
+error.odd := «odd»,
+v := type (
+    parse_rank := static pub fn.parse_rank,
+    associativity := static pub right,
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if tape[1].dyads.size == 2
+            error.odd «two lines»
+    )
+),
+x := i32 1,
+  v (
+    x,
+    2
+),
+x

@@ -122,10 +122,10 @@ enum Unwind<'a> {
     /// An argument a call holds, passed as `this`; `first` marks the call's first, from which
     /// its arguments end as one.
     Held { arg: DyadPtr, this: Value, first: bool },
-    /// A line, holding the first `count` of the values its lowering `id` made that nothing
-    /// took, which its end frees last first (›A value's teardown runs where its life ends; the
-    /// ending identity reads the type's `free` slot‹ [[R57]]).
-    Line { id: usize, count: usize },
+    /// A line, holding the values it made that nothing took, from `last` of [`Lowerer::made`]
+    /// down, which its end frees in that order (›A value's teardown runs where its life ends;
+    /// the ending identity reads the type's `free` slot‹ [[R57]]).
+    Line { last: Option<usize> },
 }
 
 /// What a `return` or a fault lowered now leaves through, outermost first. Each state of it is
@@ -326,8 +326,8 @@ pub struct Lowerer<'a, 'f> {
     /// The value of each planned node, 0 from its scope's start until the node gives one, so a
     /// line's end reads 0 where a branch that makes it did not run.
     planned: HashMap<DyadPtr, Variable>,
-    /// The nodes each line lowered so far made that nothing took, by its `Unwind::Line` id.
-    lines: Vec<Vec<DyadPtr>>,
+    /// Each node a line was given to end, with the one the same line held before it.
+    made: Vec<(DyadPtr, Option<usize>)>,
     /// Where a value given now goes, innermost last: each scope, `if` or loop lowered as a value.
     targets: Vec<Target>,
 }
@@ -353,8 +353,9 @@ impl<'a> Lowerer<'a, '_> {
         }
         let at = self.types.denoted(node);
         let value = self.lower_node(at)?;
-        if self.plan_holds(at.node) {
-            self.hold_to_line_end(at.node, value)?;
+        let maker = crate::binding::maker(self.types, node);
+        if self.plan_holds(maker) {
+            self.hold_to_line_end(maker, value)?;
         }
         Ok(value)
     }
@@ -365,11 +366,10 @@ impl<'a> Lowerer<'a, '_> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn planned(&self, node: DyadPtr) -> bool {
-        self.plan_holds(self.through(node))
+        self.plan_holds(crate::binding::maker(self.types, node))
     }
 
-    /// [`Self::planned`] of a node already read through its binding: a plan lists the node a line
-    /// made, one step in, so it is asked for [`Denoted::node`].
+    /// [`Self::planned`] of the node that makes the value.
     fn plan_holds(&self, node: DyadPtr) -> bool {
         self.plans.iter().any(|plan| plan.contains(&node))
     }
@@ -380,7 +380,7 @@ impl<'a> Lowerer<'a, '_> {
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn kept_value(&mut self, node: DyadPtr) -> Option<Value> {
-        let node = self.through(node);
+        let node = crate::binding::maker(self.types, node);
         let var = *self.planned.get(&node)?;
         Some(self.builder.use_var(var))
     }
@@ -394,17 +394,61 @@ impl<'a> Lowerer<'a, '_> {
         if self.builder.func.dfg.value_type(value) != types::I64 {
             return Err(CompileError::NotLowerable(node));
         }
-        let line = self.unwind.iter().enumerate().rev().find_map(|(at, u)| match *u {
-            Unwind::Line { id, .. } => Some((at, id)),
-            _ => None,
-        });
-        let Some((at, id)) = line else {
+        let Some((at, last)) = self.innermost_line() else {
             return Err(CompileError::Internal("a planned value is made outside every line"));
         };
         self.builder.def_var(var, value);
-        self.lines[id].push(node);
-        self.unwind.set(at, Unwind::Line { id, count: self.lines[id].len() });
+        self.made.push((node, last));
+        self.unwind.set(at, Unwind::Line { last: Some(self.made.len() - 1) });
         Ok(())
+    }
+
+    /// Where the innermost open line stands in [`Self::unwind`], and the last value it holds.
+    fn innermost_line(&self) -> Option<(usize, Option<usize>)> {
+        self.unwind.iter().enumerate().rev().find_map(|(at, u)| match *u {
+            Unwind::Line { last } => Some((at, last)),
+            _ => None,
+        })
+    }
+
+    /// [`Self::lower`] of a `node` whose value something else ends: the line lets go what the
+    /// nodes of `path` give in it, and holds for each what it held before, as
+    /// [`crate::run::Runtime::take_made`].
+    ///
+    /// # Safety
+    /// As [`Self::lower`].
+    pub(crate) unsafe fn lower_taken(
+        &mut self,
+        node: DyadPtr,
+        path: &[DyadPtr],
+    ) -> Result<Value, CompileError> {
+        let held = path.iter().filter(|&&made| self.plan_holds(made));
+        let taken: Vec<Variable> =
+            held.filter_map(|made| self.planned.get(made).copied()).collect();
+        let before: Vec<(Variable, Value)> =
+            taken.into_iter().map(|var| (var, self.builder.use_var(var))).collect();
+        let mark = self.innermost_line().and_then(|(_, last)| last);
+        let value = self.lower(node)?;
+        let Some((at, mut last)) = self.innermost_line().filter(|_| !before.is_empty()) else {
+            return Ok(value);
+        };
+        let mut stay = Vec::new();
+        while let Some(k) = last.filter(|_| last != mark) {
+            let (made, below) = self.made[k];
+            if !path.contains(&made) {
+                stay.push(made);
+            }
+            last = below;
+        }
+        for made in stay.into_iter().rev() {
+            self.made.push((made, last));
+            last = Some(self.made.len() - 1);
+        }
+        self.unwind.set(at, Unwind::Line { last });
+        for (var, held) in before {
+            self.builder.def_var(var, held);
+        }
+        Ok(value)
     }
 
     /// Lower `node` as a line of its own: what it makes that nothing takes ends when it ends, or
@@ -414,8 +458,7 @@ impl<'a> Lowerer<'a, '_> {
     /// As [`Self::lower`].
     pub(crate) unsafe fn lower_line(&mut self, node: DyadPtr) -> Result<Value, CompileError> {
         let at = self.unwind.len();
-        self.unwind.push(Unwind::Line { id: self.lines.len(), count: 0 });
-        self.lines.push(Vec::new());
+        self.unwind.push(Unwind::Line { last: None });
         let value = self.lower(node)?;
         self.end_to(at)?;
         Ok(value)
@@ -1051,8 +1094,7 @@ impl<'a> Lowerer<'a, '_> {
     /// As [`Self::lower_given`].
     unsafe fn lower_line_given(&mut self, node: DyadPtr) -> Result<(), CompileError> {
         let at = self.unwind.len();
-        self.unwind.push(Unwind::Line { id: self.lines.len(), count: 0 });
-        self.lines.push(Vec::new());
+        self.unwind.push(Unwind::Line { last: None });
         self.lower_given(node)?;
         self.end_to(at)
     }
@@ -1103,10 +1145,11 @@ impl<'a> Lowerer<'a, '_> {
                         }
                     }
                 }
-                Unwind::Line { id, count } => {
+                Unwind::Line { mut last } => {
                     self.unwind.truncate(k);
-                    let made: Vec<_> = self.lines[id][..count].to_vec();
-                    for node in made.into_iter().rev() {
+                    while let Some(j) = last {
+                        let (node, below) = self.made[j];
+                        last = below;
                         let var = self.planned[&node];
                         let this = self.builder.use_var(var);
                         drop_model::lower_end_value(self, node, this)?;
@@ -2540,7 +2583,7 @@ unsafe fn build_pass(
                 owners: HashMap::new(),
                 plans: Vec::new(),
                 planned: HashMap::new(),
-                lines: Vec::new(),
+                made: Vec::new(),
                 targets: Vec::new(),
             };
             // SAFETY: `root` is a valid dyad tree from the store, as [`compile_body`] requires.

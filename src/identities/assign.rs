@@ -118,8 +118,8 @@ fn writes_in_place(p: &crate::parse::Parser, target: &crate::parse::Cell) -> boo
         }
 }
 
-/// `type = type ( … )`: its right side built, reading the Rust `type`, and written into the node
-/// Rust made for `type`; the line then holds nothing to run.
+/// `x = type ( … )` for a type `x` Rust made: its right side built, reading the Rust `x`, and
+/// written into the node Rust made for it; the line then holds nothing to run.
 fn construct_in_place(
     p: &mut crate::parse::Parser,
     place: crate::parse::Cell,
@@ -130,32 +130,31 @@ fn construct_in_place(
     let types = p.types();
     let binding = place.value(types);
     // SAFETY: `writes_in_place` found `place`'s value a binding dyad.
-    let named = unsafe { Binding::read(binding).dyad };
-    if named != types.type_ {
-        // SAFETY: as above.
-        let spelled = unsafe { Binding::spelling(binding) };
-        return Err(ParseError::WrittenInPlaceOnlyType(Box::new(spelled)));
+    let (native, spelled) =
+        unsafe { (Binding::read(binding).dyad, Box::new(Binding::spelling(binding))) };
+    // SAFETY: a binding holds a dyad from the store.
+    if !unsafe { super::type_mod::is_native(types, native) } {
+        return Err(ParseError::WrittenInPlaceNoNative(spelled));
     }
     let value = p.parse_expression_cell()?;
     // SAFETY: a parsed cell holds a reduced dyad from the store.
     let made = unsafe { types.through(p.held_type_or(value.value(types))) };
     // SAFETY: `made` is a reduced dyad from the store.
     if made == types.type_ || !unsafe { meta::is_record_type(made) } {
-        return Err(ParseError::TypeWrittenByBody);
+        return Err(ParseError::NativeWrittenByBody(spelled));
     }
     let written = super::type_mod::Written {
         made,
         parse: p.built_declares(SlotKind::Parse),
+        run: p.built_declares(SlotKind::Run),
         rank: p.built_declares(SlotKind::ParseRank),
         assoc: p.built_declares(SlotKind::Associativity),
     };
-    // Every line held so far saw the `type` Rust made.
-    // SAFETY: Rust laid `type`'s record as a value type's, its header alone.
-    p.keep_as_held(&[types.type_], |store| unsafe {
-        meta::record_as_it_stands(store, types.type_)
-    });
-    // SAFETY: `made` is the record type the type body on the right just built.
-    unsafe { super::type_mod::write_in_place(types, written) }
+    // Every line held so far saw the version Rust made.
+    // SAFETY: `is_native` found `native` a type node carrying a record.
+    p.keep_as_held(&[native], |store| unsafe { meta::record_as_it_stands(store, native) });
+    // SAFETY: as above; `made` is the record type the type body on the right just built.
+    unsafe { super::type_mod::write_in_place(types, native, written) }
         .map_err(|e| p.fail_at(place.start, e))?;
     tape.remove(0);
     Ok(crate::parse::Constructed::Placed)
@@ -187,7 +186,12 @@ fn write_into(
     let into_cell = unsafe { super::tape::is_stamp_place(types, target) };
     p.check_write(place)?;
     p.write_waits(place)?;
-    let value = p.parse_expression_cell()?;
+    // SAFETY: as above.
+    let value = if unsafe { super::place::is_placed_into(types, target) } {
+        p.parse_placed_side()?
+    } else {
+        p.parse_expression_cell()?
+    };
     let as_value = value.as_value;
     let held_name = value.is_held_name(types);
     let at = value.start;
@@ -360,7 +364,7 @@ pub(super) fn build_store(
     }
     if lhs_ty == types.hashmap.get {
         // SAFETY: `lhs_d` is a get node, `rhs` a reduced dyad.
-        return unsafe { super::hashmap::build_put(store, types, lhs_d, rhs) };
+        return unsafe { super::hashmap::build_write(store, types, lhs_d, rhs) };
     }
     if lhs_ty == types.tape.is_constructed {
         if arms_differ {

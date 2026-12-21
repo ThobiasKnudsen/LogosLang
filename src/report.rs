@@ -574,9 +574,18 @@ pub fn parse_message(e: &ParseError) -> String {
             }
         ),
         ParseError::SlotForm(kind) => format!("the slot `{}` is declared `{}`", kind.spelling(), kind.form()),
-        ParseError::WriteSlotFails => "the slot `write` gives `void`, not `void!`: no rule says yet what \
-             a write whose slot fails gives"
-            .to_string(),
+        ParseError::SlotFnElsewhere(kind) => format!(
+            "the slot `{}` works on a value of the type, which only a `fn` written in the slot's own \
+             line takes: write the `fn` there, `{}`",
+            kind.spelling(),
+            kind.form()
+        ),
+        ParseError::SlotCall(kind) => format!(
+            "the seed cannot run this as the slot `{}`, which it {}: declare it `{}`",
+            kind.spelling(),
+            kind.call(),
+            kind.form()
+        ),
         ParseError::SlotUnplaced(name) => format!(
             "the field `{name}` belongs to a type that declares `read` or `write`, and is read here \
              off a value no name or pointer holds: the seed runs those slots only on a field of a \
@@ -1012,13 +1021,16 @@ pub fn parse_message(e: &ParseError) -> String {
             "`{name}` is a name the run starts with, which every imported file reads too, so \
              this program cannot end it: give it a name of your own, `t := {name}`, and end that"
         ),
-        ParseError::WrittenInPlaceOnlyType(name) => format!(
-            "a file the start reads writes a name the run starts with in place, and of those only \
-             `type` yet, not `{name}`"
+        ParseError::WrittenInPlaceNoNative(name) => format!(
+            "a file the start reads writes in place only a type Rust laid out, and `{name}` is none"
         ),
-        ParseError::TypeWrittenByBody => {
-            "`type = …` in a file the start reads takes a type body, `type = type ( … )`".into()
-        }
+        ParseError::NativeWrittenByBody(name) => format!(
+            "`{name} = …` in a file the start reads takes a type body, `{name} = type ( … )`"
+        ),
+        ParseError::NativeLaidOut(name) => format!(
+            "this body is written into a type whose values Rust lays out and runs, so it declares no \
+             `{name}`"
+        ),
         ParseError::TypeFieldsDiffer(d) => {
             let (name, at, width) = d.seed;
             let file = match &d.file {
@@ -1044,6 +1056,10 @@ pub fn parse_message(e: &ParseError) -> String {
              no slot or line of it is read, and no value of it made, before it ends"
                 .into()
         }
+        ParseError::TypeGivenUp => "the `parse` that stamped this type ended, or stamped another, \
+                                    without building it, so it is `?`: it has no `body`, \
+                                    `size_bytes` or `align_bytes`, no slot or member, and no value"
+            .into(),
         ParseError::TypeFieldsUnwritten(left) => format!(
             "this type is refused: each `tape[0].type = type` makes a type with nothing in it, and \
              after the last one its parse ends before it writes {}; a parse that wants the bytes \
@@ -1135,9 +1151,7 @@ pub fn run_message(e: &RunError) -> String {
         RunError::NoTape => "there is no tape behind this receiver".into(),
         RunError::OffTape => "this index is off the tape".into(),
         RunError::MissingKey => {
-            "the map holds no value at this key, and a value of its value type cannot be the \
-             unknown `?`"
-                .into()
+            "the map holds no value at this key: `m.set(k, v)` adds one".into()
         }
         RunError::UnknownMap => {
             "this map is the unknown `?`, so no map stands here to read or write: write one \
@@ -1164,6 +1178,9 @@ pub fn run_message(e: &RunError) -> String {
         ),
         RunError::ConstructOffPass => "`tape.construct` builds nodes only on the tape a running \
                                        parse was handed, never on a `lex «…»` fragment"
+            .into(),
+        RunError::FnOffPass => "`fn` reads its parameters, then its body, only on the tape its \
+                                running parse was handed"
             .into(),
         RunError::ConstructFrom(from) => format!(
             "`tape.construct(from, to)` builds the nodes right of the parse's own, so `from` is 1 \
@@ -1273,7 +1290,7 @@ pub fn run_message(e: &RunError) -> String {
                  import it at the top of this file, `import file «./{name}»,`"
             )
         }
-        RunError::Parse(e) => parse_message(e),
+        RunError::Parse(e) | RunError::OnTape(e) => parse_message(e),
         RunError::Return(_) => "`return` found no function to leave".into(),
         RunError::TooDeep => {
             format!(
