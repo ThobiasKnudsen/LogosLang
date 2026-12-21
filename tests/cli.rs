@@ -19147,11 +19147,12 @@ fn a_field_of_the_parse_node_takes_a_value_of_the_parses_own() {
 /// nothing‹ [[R273]]).
 #[test]
 fn a_placed_path_gives_the_node_it_reaches() {
-    let defs = "b := ( c := i32 1, c + 2 ), i := mut u64 1, ";
+    let defs = "b := ( c := i32 1, c + 2 ), i := mut u64 1, four := fn () -> i32 ( 4 ), ";
     let mut cases = Vec::new();
     for (ty, run, body, want) in [
         ("i32", "v", "tape[0].v = tape[1], tape[0].v = tape[0].v + 1", "end\n2\n2\n"),
         ("dyad", "5", "x := i32 5, y := x + 1, tape[0].v = y.:start.rhs", "end\n5\n5\n"),
+        ("i32", "v", "x := mut four, y := x(), tape[0].v = y.:start.rhs", "end\n4\n4\n"),
         ("i32", "v", "tape[0].v = b.:start.rhs.dyads[i]", "end\n3\n3\n"),
     ] {
         cases.extend(filled_in_a_function(defs, ty, run, body).map(|src| (src, want)));
