@@ -20059,6 +20059,37 @@ fn a_value_moved_out_of_a_dyad_is_ended_once_by_what_takes_it() {
     assert_runs_in_every_scope(NUMBERED, &rows);
 }
 
+/// A `dyad` whose node only the run knows may be a name that stands for a line, and what reading it
+/// makes is ended by the line that read it, each time that line runs: in a loop's body of one line, in
+/// a loop's condition, in an arm and in a block (›Three fail-closed ownership rules, and
+/// `-> own @T`‹ [[R62]]).
+#[test]
+fn a_line_that_reads_a_dyad_only_its_run_knows_ends_what_it_made() {
+    let place = placer("tape[0] = kb(dyad tape[1].dyads[0])");
+    let defs = format!("{NUMBERED}, {place}, a := mk(), y := a.:start.rhs, w := mut i32 0");
+    let each = "made 1|made 2|kb 2|freed 2|made 3|kb 3|freed 3|end|freed 1";
+    let once = "made 1|made 2|kb 2|freed 2|t|end|freed 1";
+    let mut cases = Vec::new();
+    for (lines, want) in [
+        ("for i in 0..2 ( w = w + s ( y ) )", each),
+        ("while w < 12 ( w = w + s ( y ) )", each),
+        ("while s ( y ) > w ( w = w + 6 )", each),
+        ("for i in 0..2 ( if s ( y ) > 5 ( w = 1 ) )", each),
+        ("for i in 0..2 ( ( w = w + s ( y ) ) )", each),
+        ("if m == 4 ( w = s ( y ) ), print «t»", once),
+        ("( w = s ( y ) ), print «t»", once),
+    ] {
+        let body = format!("{lines}, print «end»");
+        for body in
+            [body.clone(), format!("( {body} )"), format!("f := fn () -> void ( {body} ), f()")]
+        {
+            cases.push((format!("{defs}, {body}"), printed(want)));
+        }
+    }
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs(&cases);
+}
+
 /// A line whose side a `parse` wrote ends what it makes from then on: a node that makes a value,
 /// written into a second line, by one `parse`, by two over the same bracket, or in a bracket that
 /// stands inside another one a `parse` wrote. The lines that share the node each end the value

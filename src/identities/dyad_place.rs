@@ -34,8 +34,8 @@ pub struct DyadPlaceIds {
     pub new_node_leaf: DyadPtr,
     /// `[value, into, own, lossy, op, output_type]`: the value of type `into` read out of the
     /// node `value` gives; `own` is non-null where `value` is made there, and the read moves the
-    /// value out and frees that node; `lossy` is non-null where the node lands in `into` as in
-    /// `into lossy (…)`.
+    /// value out and frees that node unless the line holds it; `lossy` is non-null where the node
+    /// lands in `into` as in `into lossy (…)`.
     pub read: DyadPtr,
     pub read_leaf: DyadPtr,
     /// `[place, type, op, output_type]`: the record of `type` the `dyad` place `place` holds,
@@ -807,13 +807,22 @@ unsafe fn parts(node: DyadPtr) -> (DyadPtr, DyadPtr) {
 }
 
 /// The read `node`'s two marks: whether it moves the value out of the node its value gives, one
-/// made there, which it frees, and whether that node lands `lossy`.
+/// made there, which it frees unless the line holds that node, and whether the node lands `lossy`.
 ///
 /// # Safety
 /// `node` must be a node from [`read_through`].
 unsafe fn read_marks(node: DyadPtr) -> (bool, bool) {
     let p = dyad::value(node) as *const DyadPtr;
     (!(*p.add(2)).is_null(), !(*p.add(3)).is_null())
+}
+
+/// Whether `node` reads a `dyad` whose node only the run knows. That node may be a name that
+/// stands for a line, and what a read of it makes, nothing before the run can name.
+///
+/// # Safety
+/// `node` must be a dyad from the store.
+pub(crate) unsafe fn read_at_run(types: &Core, node: DyadPtr) -> bool {
+    dyad::ty(node) == types.dyad_place.read && made_type(types, parts(node).0).is_none()
 }
 
 /// Whether a `dyad ?` place made `held`: a node the store does not hold.
@@ -917,6 +926,7 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let (value, into) = parts(node);
         let (own, lossy) = read_marks(node);
+        let own = own && !rt.planned(value);
         let held = rt.run(value)? as usize as DyadPtr;
         if held.is_null() {
             return Err(RunError::NullPointer);
@@ -999,7 +1009,7 @@ fn lower_read(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             return Err(CompileError::NotLowerable(node));
         }
         let carry = carry_of(lw.types(), into).ok_or(CompileError::NotLowerable(node))?;
-        let own = read_marks(node).0;
+        let own = read_marks(node).0 && !lw.planned(value);
         let held = lw.lower(value)?;
         lw.guard_non_null(held, handed_type(carry), |lw| {
             let mut read = lower_load(lw, carry, held, PAYLOAD_OFFSET);

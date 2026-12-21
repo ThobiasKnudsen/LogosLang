@@ -3505,8 +3505,7 @@ impl<'a> Parser<'a> {
     /// `scope` must be a scope node from the store that holds one line, a reduced dyad.
     unsafe fn line_ends_nothing(&mut self, scope: DyadPtr) -> bool {
         use crate::identities::{drop_model, scope};
-        let made = drop_model::made_by_line_past(self.types, scope, &self.makes_nothing);
-        let ends_nothing = made.iter().all(Vec::is_empty);
+        let ends_nothing = drop_model::ends_nothing(self.types, scope, &self.makes_nothing);
         if ends_nothing && !drop_model::moves_out(self.types, scope) {
             self.makes_nothing.extend(scope::lines_run(scope));
         }

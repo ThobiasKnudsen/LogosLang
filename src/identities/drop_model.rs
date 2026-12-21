@@ -1666,18 +1666,27 @@ pub(crate) unsafe fn held_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> 
 /// # Safety
 /// `node` must be a reduced dyad from the store.
 pub(crate) unsafe fn makes(types: &Core, node: DyadPtr, taken: bool) -> Vec<DyadPtr> {
-    makes_past(types, node, taken, &Default::default())
+    makes_past(types, node, taken, &mut Past::default())
 }
 
-/// [`makes`] of a `node` that may run one of `none`, each a node that makes nothing.
+/// What a walk of [`makes`] is told, and what it says besides the makers.
+#[derive(Default)]
+struct Past<'n> {
+    /// Nodes that make nothing.
+    none: Option<&'n std::collections::HashSet<DyadPtr>>,
+    /// A node it met may make more than it can name ([`super::dyad_place::read_at_run`]).
+    more: bool,
+}
+
+/// [`makes`], but for what is run by a node `past` says makes nothing.
 ///
 /// # Safety
 /// As [`makes`].
-pub(crate) unsafe fn makes_past(
+unsafe fn makes_past(
     types: &Core,
     node: DyadPtr,
     taken: bool,
-    none: &std::collections::HashSet<DyadPtr>,
+    past: &mut Past<'_>,
 ) -> Vec<DyadPtr> {
     let known = std::cell::RefCell::default();
     let taken = if taken { Fate::Moved } else { Fate::Not };
@@ -1685,12 +1694,14 @@ pub(crate) unsafe fn makes_past(
     let mut seen = std::collections::HashSet::new();
     let mut reached = vec![Ran { node, taken }];
     while let Some(ran) = reached.pop() {
-        if ran.node.is_null() || none.contains(&ran.node) || !seen.insert(ran) {
+        let nothing = past.none.is_some_and(|none| none.contains(&ran.node));
+        if ran.node.is_null() || nothing || !seen.insert(ran) {
             continue;
         }
         #[cfg(test)]
         MAKES_VISITS.with(|n| n.set(n.get() + 1));
         let at = super::scope::whole_line(types, ran.node);
+        past.more |= super::dyad_place::read_at_run(types, types.through(at));
         let handed = moved_out_via(types, at, Reach::Once(&known), &mut |_, _| {});
         if let (Handed::Moved(_), Fate::Not | Fate::Moved) = (handed, ran.taken) {
             if teardown_of_type(types, held_type(types, at)) != Teardown::Nothing {
@@ -1715,17 +1726,32 @@ pub(crate) unsafe fn makes_past(
 /// # Safety
 /// `scope` must be a closed scope node from the store, its lines reduced dyads.
 pub(crate) unsafe fn made_by_line(types: &Core, scope: DyadPtr) -> Vec<Vec<DyadPtr>> {
-    made_by_line_past(types, scope, &Default::default())
+    made_by_line_past(types, scope, &mut Past::default())
 }
 
-/// [`made_by_line`] of a `scope` that may run one of `none`, each a node that makes nothing.
+/// Whether the end of no line of the closed `scope` ends a value ([`made_by_line`]), where a node
+/// of `none` makes nothing.
 ///
 /// # Safety
 /// As [`made_by_line`].
-pub(crate) unsafe fn made_by_line_past(
+pub(crate) unsafe fn ends_nothing(
     types: &Core,
     scope: DyadPtr,
     none: &std::collections::HashSet<DyadPtr>,
+) -> bool {
+    let mut past = Past { none: Some(none), more: false };
+    let made = made_by_line_past(types, scope, &mut past);
+    !past.more && made.iter().all(Vec::is_empty)
+}
+
+/// [`made_by_line`], each line walked as [`makes_past`] walks it.
+///
+/// # Safety
+/// As [`made_by_line`].
+unsafe fn made_by_line_past(
+    types: &Core,
+    scope: DyadPtr,
+    past: &mut Past<'_>,
 ) -> Vec<Vec<DyadPtr>> {
     let mut given = vec![false; super::scope::lines_run(scope).count()];
     if moves_out(types, scope) {
@@ -1734,7 +1760,7 @@ pub(crate) unsafe fn made_by_line_past(
         }
     }
     let lines = super::scope::lines_run(scope).zip(given);
-    lines.map(|(line, given)| makes_past(types, line, given, none)).collect()
+    lines.map(|(line, given)| makes_past(types, line, given, past)).collect()
 }
 
 /// What becomes of a value a line made.
@@ -1797,7 +1823,12 @@ unsafe fn operands_run(
     };
     let (hands_on, _) = meta::hands_on_of(ty);
     let hands_on = if moves || given != Fate::Not { hands_on } else { 0 };
-    let takes_now = takes.always | if given == Fate::Not { 0 } else { takes.when_taken };
+    // One that lends what it gives leaves its operand's value to the line.
+    let lends = given == Fate::Not
+        && matches!(meta::own_mark_of(ty), meta::OwnMark::Slot(_))
+        && teardown_of(types, node) == Teardown::Nothing;
+    let always = if lends { 0 } else { takes.always };
+    let takes_now = always | if given == Fate::Not { 0 } else { takes.when_taken };
     let record = matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG));
     for (k, slot) in slots.iter().enumerate() {
         if slot.node.is_null() {
@@ -2734,10 +2765,19 @@ mod tests {
         ] {
             assert_eq!(run(src), (1, 0), "{src}");
         }
-        let read =
-            "g := fn (q := @i32) -> i32 ( q@ ), f := fn () -> dyad! ( try alloc 1 of i32 5 ), \
-                    g(try f())";
-        assert_eq!(run(read), (5, 0), "{read}");
+        // A read that only lends the pointer leaves its block to the line; a place that owns takes it.
+        for read in [
+            "g(try f())",
+            "s := mut i32 0, for 0..5 ( s = s + g(try f()) - 4 ), s",
+            "x := mut (own @i32 ?), x = try f(), x@",
+            "x := mut (own @i32 ?), x = try f(), x = try f(), x@",
+        ] {
+            let src = format!(
+                "g := fn (q := @i32) -> i32 ( q@ ), \
+                 f := fn () -> dyad! ( try alloc 1 of i32 5 ), {read}"
+            );
+            assert_eq!(run(&src), (5, 0), "{src}");
+        }
     }
 
     #[test]

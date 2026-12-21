@@ -1574,11 +1574,19 @@ impl<'a> Runtime<'a> {
         Ok(given)
     }
 
+    /// Whether the line being run holds the value `node` gives to its end, which ends it.
+    ///
+    /// # Safety
+    /// `node` must be a valid dyad from the store.
+    pub(crate) unsafe fn planned(&self, node: DyadPtr) -> bool {
+        self.held_as(node).is_some()
+    }
+
     /// The node by which the line being run holds the value `node` gives to its end
     /// ([`crate::binding::maker`]); `None` where it does not.
     ///
     /// # Safety
-    /// `node` must be a valid dyad from the store.
+    /// As [`Runtime::planned`].
     unsafe fn held_as(&self, node: DyadPtr) -> Option<DyadPtr> {
         // SAFETY: a plan is a scope's `held` array in the store, or the pass's line's list,
         // live until its pop.
