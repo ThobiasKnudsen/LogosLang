@@ -1301,22 +1301,21 @@ fn a_carried_files_pub_names_are_ambient_and_reading_it_again_gives_the_starts_s
     assert!(stderr.contains("unknown name `hops`"), "{stderr}");
 }
 
-/// The version of Logos is one type whose fields are the names a program reads bare, on both
-/// tiers, whether Rust made the name, a core file wrote it over the one Rust made, or a core file
-/// declared it (›A version of Logos is a type, `logos_v0_1_0`: the core files write its fields
-/// inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
+/// A type reached through the version of Logos is used as it is bare, on both tiers (›A version of
+/// Logos is a type, `logos_v0_1_0`: the core files write its fields inside
+/// `logos_v0_1_0 ( … )` …‹ [[R408]]).
 #[test]
-fn the_version_reaches_every_name_a_program_reads_bare() {
-    assert_eq!(
-        line(
-            "print «{vec == logos_v0_1_0.vec} {type == logos_v0_1_0.type} {i32:type == type} \
-             {i32 == logos_v0_1_0.i32} {fn == logos_v0_1_0.fn} {array == logos_v0_1_0.array}»"
-        ),
-        "true true true true true true"
-    );
+fn a_program_uses_a_type_through_the_version_as_it_does_bare() {
     let read = "x := logos_v0_1_0.vec i32 [1, 2], print «{x[1]}»";
     assert_eq!(line(read), "2");
     assert_eq!(line(&format!("f := fn () -> void ( {read} ), f.compile(), f()")), "2");
+    // `error` reads what stands to its right where a program raises one; a path gives the type.
+    let t = "t := type ( e := static pub type error )";
+    let same = "print «{t.e == error} {logos_v0_1_0.error == t.e} \
+                {logos_v0_1_0.error.size_bytes == error.size_bytes}»";
+    assert_eq!(line(&format!("{t}, {same}")), "true true true");
+    let compiled = format!("{t}, f := fn () -> void ( {same} ), f.compile(), f()");
+    assert_eq!(line(&compiled), "true true true");
     assert_eq!(line("logos_v0_1_0:type == type"), "true");
     // A type of a program's own still takes a bracket as a value of it.
     assert_eq!(

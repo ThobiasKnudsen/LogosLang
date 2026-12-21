@@ -403,8 +403,9 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
+        // Its right side is read already, as where a path gave the word: nothing is left to raise.
         if !self.at_frontier(tape) {
-            return Ok(Constructed::Decline);
+            return Ok(self.error_value_type(tape));
         }
         let after = self.cx.pos;
         let cell = tape.at(0).copied();

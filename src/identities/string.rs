@@ -39,7 +39,8 @@ fn construct(
     _id: DyadPtr,
     tape: &mut ParsingTape,
 ) -> Result<Constructed, ParseError> {
-    let spelling = tape.own_text().ok_or(ParseError::BadLiteral)?;
+    let written = tape.own_text().filter(|text| text.starts_with('«'));
+    let spelling = written.ok_or(ParseError::BadLiteral)?;
     let quote = read(spelling, 0).map_err(ParseError::Resolve)?;
     let string_ = p.types().string_;
     let node = build_text(p.store(), string_, &quote.text(spelling));

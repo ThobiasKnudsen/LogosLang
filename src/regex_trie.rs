@@ -639,6 +639,19 @@ impl RegexTrie {
         node.spelling(key).map(Declarations)
     }
 
+    /// Every live binding `scope` declares, in no set order, one of several paths once for each.
+    pub fn declared_in(&self, scope: DyadPtr) -> Vec<DyadPtr> {
+        let mut found = Vec::new();
+        let mut nodes = vec![self];
+        while let Some(node) = nodes.pop() {
+            let declared = node.spellings.iter().flat_map(|spelling| spelling.in_scope(scope));
+            found.extend(declared.copied().filter(|&binding| is_live(binding)));
+            nodes.extend(node.children.iter().flatten().map(Box::as_ref));
+            nodes.extend(node.regexes.iter().map(|branch| &*branch.node));
+        }
+        found
+    }
+
     /// Appends `binding` to the ones `scope` declares, the scope its record names. The
     /// no-shadowing rule is the parser's; the trie only stores. Every chunk of the key compiles
     /// before anything is stored, so a chunk that does not leaves the trie as it was.
