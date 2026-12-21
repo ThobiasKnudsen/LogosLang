@@ -142,8 +142,7 @@ unsafe fn marks_at_run(
 /// combined as grants and vetoes‹ [[R81]]).
 ///
 /// # Errors
-/// `DoubleGate` where `node` holds an attribute among `gates`, or both give a byte, and the run
-/// error of a mint.
+/// `DoubleGate` where both give a byte, and the run error of a mint.
 ///
 /// # Safety
 /// `node` must be such a node; `byte` null or a node giving a `u64`.
@@ -158,8 +157,7 @@ unsafe fn grown_marks(
     let bytes = [!byte.is_null(), !had_byte.is_null()];
     let offsets =
         [bytes[0] || has(gates.node, types.offset), bytes[1] || has(had.node, types.offset)];
-    let had_words = words_of(had);
-    if (offsets[0] && offsets[1]) || words_of(gates).iter().any(|g| had_words.contains(g)) {
+    if offsets[0] && offsets[1] {
         return Err(ParseError::DoubleGate);
     }
     let byte = if bytes[0] { byte } else { had_byte };
@@ -574,8 +572,9 @@ pub(crate) unsafe fn value_under(p: DyadPtr) -> DyadPtr {
 /// byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
 ///
 /// # Errors
-/// `DoubleGate` where one of `gates` is among the attributes already, `TypeKnownOnlyAtRun` where
-/// the type the value gives is known only when the program runs, and the run error of a mint.
+/// `DoubleGate` where a byte is given and the attributes hold one already, `TypeKnownOnlyAtRun`
+/// where the type the value gives is known only when the program runs, and the run error of a
+/// mint.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -635,9 +634,10 @@ unsafe fn give_marks(
             None => (value, kept_by_copy(store, types, value).map_err(ParseError::Run)?, false),
         },
     };
-    let had = words_of(own);
-    let byte_again = !byte.is_null() && had.contains(&types.offset);
-    if byte_again || words_of(gates).iter().any(|g| had.contains(g)) {
+    // A word the type holds already adds nothing, the attributes being a set, as the run joins
+    // them ([`marked_at_run`]); only two bytes cannot be one.
+    let byte_given = !byte.is_null() || has(gates.node, types.offset);
+    if byte_given && has(own.node, types.offset) {
         return Err(ParseError::DoubleGate);
     }
     let gates = union(store, types, own, gates).map_err(ParseError::Run)?;
@@ -1061,7 +1061,7 @@ pub(crate) unsafe fn within(from: DyadPtr, own: DyadPtr) -> bool {
     false
 }
 
-/// `gates` and the attribute word `word`, `None` where `word` stands among them already.
+/// `gates` and the attribute word `word`.
 ///
 /// # Safety
 /// As [`union`]; `word` an attribute word's identity.
@@ -1070,12 +1070,9 @@ pub(crate) unsafe fn joined(
     types: &Core,
     gates: Gates,
     word: DyadPtr,
-) -> Result<Option<Gates>, RunError> {
-    if has(gates.node, word) {
-        return Ok(None);
-    }
+) -> Result<Gates, RunError> {
     let added = of_words(store, types, &[word])?;
-    union(store, types, gates, added).map(Some)
+    union(store, types, gates, added)
 }
 
 /// The words of the attributes `gates` carries, `offset` among them where it is one.

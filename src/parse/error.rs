@@ -265,7 +265,7 @@ pub enum ParseError {
     AssignToLiteral(Box<String>),
     /// A gate word (`pub`) where a line's name stands, left of `:=` or of a slot fill.
     GateNeedsValue,
-    /// A value was gated twice by one word (`x := pub pub …`).
+    /// A value given a byte that has one already (`offset 1 offset 2 i32`).
     DoubleGate,
     /// A gate word before a word built after it, which it does not take (`mut try …`, `mut not a`).
     GateBeforeLaterWord,

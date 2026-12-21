@@ -8907,6 +8907,9 @@ fn a_pointer_s_right_side_is_built_by_its_own_constructors() {
     for (src, printed) in [
         ("t := type mut i32, p := try alloc 1 of t 5, p@ = 6, p@".to_string(), "6"),
         ("r := try alloc 1 of pub mut i32 4, r@ = 5, r@".into(), "5"),
+        // A word written twice adds nothing.
+        ("r := try alloc 1 of mut mut i32 5, r@ = 6, r@".into(), "6"),
+        ("print «{type @ mut mut i32 == type @ mut i32}»".into(), "true"),
         ("t := type mut i32, a := mut i32 2, p := mut @t, p = &a, p@ = 9, a".into(), "9"),
         (
             "k := fn (t := type) -> type ( t ), x := type k(@ (mut i32)), \
@@ -8919,20 +8922,10 @@ fn a_pointer_s_right_side_is_built_by_its_own_constructors() {
     ] {
         assert_eq!(run_line(&src), (Some(0), format!("{printed}\n"), String::new()), "{src}");
     }
-    for (src, message) in [
-        ("p := @ mut mut i32", "1:8: error: this gate word already gates the value"),
-        (
-            "r := try alloc 1 of mut mut i32 5",
-            "1:21: error: this gate word already gates the value",
-        ),
-        (
-            "a := i32 1, b := mut &a, f := fn (p := @ mut @ i32) -> i32 ( p@@ = 3, 0 ), f(&b)",
-            "points at a value that is not `mut`",
-        ),
-    ] {
-        let (code, _, stderr) = run_line(src);
-        assert!(code == Some(1) && stderr.contains(message), "{src}: stderr: {stderr}");
-    }
+    assert_refused(&[(
+        "a := i32 1, b := mut &a, f := fn (p := @ mut @ i32) -> i32 ( p@@ = 3, 0 ), f(&b)",
+        "points at a value that is not `mut`",
+    )]);
 }
 
 #[test]
@@ -11162,6 +11155,10 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
         ("x := mut i32 5, y := mut x:type, y = 3, y", "3"),
         ("x := mut i32 5, y := mut x:type, y = 3, y", "3"),
         ("p := type ( v := pub mut i32 ), q := p(1), y := mut q.v:type, y = 3, y", "3"),
+        // A word written twice adds nothing: a type's attributes are a set.
+        ("x := mut mut i32 5, x = 6, x", "6"),
+        ("t := type mut i32, x := mut t 5, x = 6, x", "6"),
+        ("t := type pub mut pub i32, print «{t}», t == pub mut i32", "pub mut i32\ntrue"),
     ] {
         assert_eq!(line(src), want, "{src}");
     }
@@ -11171,7 +11168,6 @@ fn a_gate_word_stands_right_of_the_declaration_and_gates_the_nearest_value() {
         ("x := i32 5, y := x:type, y = 3", "`y` is not `mut`"),
         ("x := mut i32 5, y := x:type, y = 3", "`y` is not `mut`"),
         ("p := type ( v := pub mut i32 ), q := p(1), y := q.v:type, y = 3", "`y` is not `mut`"),
-        ("x := mut mut i32 5", "1:6: error: this gate word already gates the value"),
         ("mut x := i32 5", "1:1: error: a gate word (`pub`, `mut`, `static`) gates the value"),
         ("y := i32 1, pub mut x := i32 5", "1:17: error: a gate word"),
         ("p := type ( pub v := i32 )", "it stands right of `:=`: `x := mut i32 5`"),
@@ -24402,15 +24398,13 @@ fn lossy_is_a_gate_word_and_a_number_type_takes_its_value_with_loss() {
     cases.push((joined.to_string(), "f64 true true true true\n"));
     let written = "t := type lossy mut f64, u := type mut lossy f64, print «{t} {u}»";
     cases.push((written.to_string(), "mut lossy f64 mut lossy f64\n"));
+    // Written twice, it lets a value lose once as well.
+    cases.push(("x := i32 lossy lossy (f64 2.5) catch 0, x".to_string(), "2\n"));
     assert_runs(&cases);
-    for (src, want) in [
-        ("y := lossy (f64 2.5), z := y, i32 z", "1:35: error: these types do not match"),
-        ("i32 lossy lossy (f64 2.5)", "1:5: error: this gate word already gates the value"),
-    ] {
-        let (code, stdout, stderr) = run_line(src);
-        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
-        assert!(stderr.contains(want), "{src}: stderr: {stderr}");
-    }
+    assert_refused(&[(
+        "y := lossy (f64 2.5), z := y, i32 z",
+        "1:35: error: these types do not match",
+    )]);
 }
 
 /// ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]],
@@ -24449,7 +24443,6 @@ fn a_gated_value_nobody_names_keeps_its_gate_where_it_lands() {
     assert_runs(&cases);
     for (src, want) in [
         ("x := f64 2.5, i32 f64 lossy (x)", "1:19: error: these types do not match"),
-        ("x := mut mut i32 5", "1:6: error: this gate word already gates the value"),
         ("x := mut ?", "1:1: error: a name needs a type"),
     ] {
         let (code, stdout, stderr) = run_line(src);
@@ -29956,6 +29949,9 @@ fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
             ),
             ("fn (n := i32) -> type ( mut pick(n) )", "f(1)", "mut i64"),
             ("fn (t := type) -> type ( mut t )", "f(pub i32)", "pub mut i32"),
+            // A word the type holds already adds nothing.
+            ("fn (t := type) -> type ( mut mut t )", "f(i32)", "mut i32"),
+            ("fn (t := type) -> type ( mut t )", "f(mut i32)", "mut i32"),
         ] {
             cases.push((
                 format!("{pick}f := {f}, {compile}print «{{{call}}}»"),
@@ -30000,7 +29996,6 @@ fn an_attribute_word_marks_a_type_known_only_when_its_line_runs() {
             "f := fn (t := type) -> type ( offset 2 offset 3 t ), print «{f(i32)}»",
             "this gate word already gates the value",
         ),
-        ("f := fn (t := type) -> type ( mut mut t ), 0", "this gate word already gates the value"),
         (
             "f := fn (n := u64, k := i32) -> i32 ( d := dyad (k + 1), offset 2 (offset n d) ), \
              print «{f(4, 9)}»",

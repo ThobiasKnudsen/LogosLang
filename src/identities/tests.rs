@@ -6096,7 +6096,6 @@ fn a_name_is_written_only_if_declared_mut() {
         parse_err_after(&["x := i32 5"], "x = nope"),
         ParseError::NotMutable(Box::new("x".into()))
     );
-    assert_eq!(parse_err("x := mut mut 5"), ParseError::DoubleGate);
     // `immut` is no word, so the name it stands before is one nobody declared.
     assert_eq!(
         parse_err("immut x := i32 5"),
@@ -6126,7 +6125,6 @@ fn a_gate_word_reads_the_nearest_value_to_its_right() {
     assert_eq!(run_script("x := mut i32,\nx = 4,\nx"), 4);
     assert_eq!(run_script("x := mut i32,\nx = 4,\nx"), 4);
     assert_eq!(run_script("f := fn (a := mut i32) -> i32 ( a = a + 1, a ),\nf(4)"), 5);
-    assert_eq!(parse_err("x := mut mut i32 5"), ParseError::DoubleGate);
     // With nothing to its right the gate word stands as its own value, a type no place is
     // declared of yet.
     assert_eq!(parse_err("x := mut"), ParseError::NonNumericDeclaredType);
@@ -6149,7 +6147,7 @@ fn a_gate_word_reads_the_nearest_value_to_its_right() {
 /// a field, a call, and a copy a word marks, on both tiers (›A type's attributes are one relation
 /// node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]). A core whose `pub` says a
 /// copy keeps it shows that the type decides, and that a kept attribute written again over the
-/// copy is written twice.
+/// copy adds nothing, the attributes being a set.
 #[test]
 fn a_copy_keeps_the_attributes_whose_own_type_says_so() {
     let (_store, _trie, core) = new_core();
@@ -6184,19 +6182,21 @@ fn a_copy_keeps_the_attributes_whose_own_type_says_so() {
     }
     let again = ["x := pub i32 5,\ny := pub x,\ny"];
     assert_eq!(after_start(&again), vec![Ok(5)]);
-    let changed = after_start_changed(Vec::new(), keeps_pub, &again).expect("the start reads");
-    let refused = changed[0].as_ref().unwrap_err();
-    assert!(refused.contains("this gate word already gates the value"), "{refused}");
+    assert_eq!(after_start_changed(Vec::new(), keeps_pub, &again), Ok(vec![Ok(5)]));
 }
 
+/// A word the type holds already adds nothing, the attributes being a set (›A type's attributes
+/// are one relation node, its type: `x := mut i32 5`; the binding holds none‹ [[R381]]); only two
+/// bytes cannot be one.
 #[test]
-fn double_pub_is_an_error() {
-    let (mut store, mut trie, core) = new_core();
-
-    let mut s = ScopeStack::new();
-    s.push(core.root_scope);
-    let mut p = Parser::new("x := pub pub 5", &mut store, &mut trie, &core, s);
-    assert!(matches!(p.parse_expression(), Err(crate::parse::ParseError::DoubleGate)));
+fn a_word_written_twice_is_written_once() {
+    assert_eq!(run_script("x := pub pub 5,\nx"), 5);
+    assert_eq!(run_script("x := mut mut i32 5,\nx = 6,\nx"), 6);
+    assert_eq!(run_script("t := type mut i32,\nx := mut t 5,\nx = 7,\nx"), 7);
+    assert_eq!(
+        script_parse_err("pt := type ( a := offset 1 offset 2 i32 ),\n0"),
+        ParseError::DoubleGate
+    );
 }
 
 #[test]
@@ -6924,11 +6924,11 @@ fn a_written_conversion_is_checked_as_an_unwritten_one() {
 }
 
 /// `lossy` is a gate word (›Gates are type nodes: `x := mut i32 5`; the record holds no gates‹
-/// [[R381]]): it gates a value once, stands as its own value with nothing to its right, and lets a
-/// number type convert only a number with loss; a copy takes no gate.
+/// [[R381]]): written twice it gates a value once, it stands as its own value with nothing to its
+/// right, and it lets a number type convert only a number with loss; a copy takes no gate.
 #[test]
 fn lossy_gates_a_value_once_and_converts_only_numbers() {
-    assert_eq!(script_parse_err("i32 lossy lossy (f64 2.5)"), ParseError::DoubleGate);
+    assert_eq!(run_script("x := i32 lossy lossy (f64 2.5) catch 0,\nx"), 2);
     assert_eq!(script_parse_err("x := i32 lossy, 0"), ParseError::TypeMismatch);
     assert_eq!(parse_err("i32 lossy (true)"), ParseError::TypeMismatch);
     // `lossy`'s bracket is a value it builds, a block, never a conversion's argument list.
