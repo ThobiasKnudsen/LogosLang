@@ -164,17 +164,8 @@ unsafe fn marked_again(
     if !stands_for(types, value, rhs) {
         return Ok(value);
     }
-    let marks = |p| gate::value_parts(p).map_or(gate::Gates::NONE, |(_, marks)| marks);
-    if !gate::is_value(rhs) {
-        if let Some(t) = super::type_identity_of(types, rhs) {
-            let (under, own) = gate::parts(t);
-            let joined = gate::union(store, types, marks(value), own)?;
-            return gate::gated(store, types, joined, under);
-        }
-    }
-    let joined = gate::union(store, types, marks(value), marks(rhs))?;
-    gate::give(store, types, joined, gate::value_under(rhs), true)
-        .map_err(|e| RunError::Parse(Box::new(e)))
+    let marks = gate::value_parts(value).map_or(gate::Gates::NONE, |(_, marks)| marks);
+    gate::joined_onto(store, types, marks, rhs)
 }
 
 /// Writes `offset`, holding `byte`, beside the marks the right side of `line`, a field's line, has
