@@ -18182,6 +18182,22 @@ fn placed_in_a_function(defs: &str, body: &str, read: &str) -> [String; 2] {
     })
 }
 
+/// As [`placed_in_a_function`], for a type `q` whose `parse` runs `body` to fill the field `v`, of
+/// type `ty`, which `run` reads.
+fn filled_in_a_function(defs: &str, ty: &str, run: &str, body: &str) -> [String; 2] {
+    let free = if ty == "i32" { "" } else { "free := static pub fn () -> void ( v.free() ), " };
+    ["", "f.compile(), "].map(|compile| {
+        format!(
+            "{defs}q := type ( v := pub {ty}, {free}output_type := static pub type i32, \
+             run := static pub fn () -> output_type ( {run} ), \
+             parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, {body}, \
+             tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             f := fn () -> i32 ( q 1 ), {compile}print «end», print «{{f()}}», print «{{f()}}»"
+        )
+    })
+}
+
 /// ›A tape read checked against a number type reads as that number‹ [[R229]]: an element of an
 /// array or a `vec` of the parse's own is read as it is placed, wherever it stands in the right
 /// side, since the array ends with the parse.
@@ -18245,9 +18261,73 @@ fn an_element_of_an_array_at_the_top_is_read_each_time_the_placed_node_runs() {
     assert_runs(&cases);
 }
 
-/// An operand that ran as its node was placed stands as what it gave where the node over it runs
-/// too, so no call runs twice and each value ends once (›A value's teardown runs where its life
-/// ends; the ending identity reads the type's `free` slot‹ [[R57]]).
+/// Where one name stands twice in a placed line, each read gives what the name holds there: a write
+/// between them, through a pointer or in a bracket, shows in the second, and a loop in the line or
+/// in a function it calls sees its own writes.
+#[test]
+fn a_write_between_two_reads_of_a_placed_line_shows_in_the_second() {
+    let defs = format!(
+        "{PRINTING_BAG}, bump := fn (p := @mut i32) -> i32 ( p@ = p@ + 10, p@ ), \
+         three := fn (a := i32, b := bag, c := i32) -> i32 ( a * 100 + b.n * 10 + c ), \
+         up := fn (n := @mut i32, b := bag) -> i32 ( while n@ < 5 ( n@ = n@ + 1 ), n@ * 10 + b.n ), "
+    );
+    let mut cases = Vec::new();
+    for (value, want) in [
+        ("i + bump(p) + i", "23\n"),
+        ("pub (i * 100 + bump(p) + i)", "122\n"),
+        ("three(i, x, ( i = i + 1, i ))", "122\n"),
+        ("three(( i = i + 1, i ), x, i)", "222\n"),
+        ("three(i, x, ( while i < 5 ( i = i + 1 ), i ))", "125\n"),
+        ("i * 1000 + up(p, x) + i", "1057\n"),
+    ] {
+        let names = "i := mut i32 1, p := &i, x := bag (2)";
+        let want = format!("freed 2\nend\n{want}{want}");
+        let cell =
+            placed_in_a_function(&defs, &format!("{names}, tape[0] = {value}"), "s ( a := i32 1 )");
+        let field =
+            filled_in_a_function(&defs, "i32", "v", &format!("{names}, tape[0].v = {value}"));
+        cases.extend(cell.into_iter().chain(field).map(|src| (src, want.clone())));
+    }
+    let cases: Vec<_> = cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs(&cases);
+}
+
+/// An operand parsed only when it runs reads what an operand before it wrote, whatever its value is:
+/// a number, a value made where the placed node runs, or one of the parse's own, which the call over
+/// it takes as it is placed (›A type known only when the program runs still works; what needs it is
+/// parsed when its line runs‹ [[R377]]). Each operand runs once.
+#[test]
+fn an_operand_held_for_the_run_reads_what_the_one_before_it_wrote() {
+    let defs = format!(
+        "{PRINTING_BAG}, two := fn (n := i32, m := i32) -> i32 ( n * 100 + m ), \
+         takes := fn (n := i32, b := bag) -> i32 ( print «takes», n * 100 + b.n ), "
+    );
+    let names = "x := bag (2), y := bag (4), d := mut dyad (i32 2)";
+    let wrote = "takes(( d = i32 7, print «wrote», 1 ), x)";
+    let mut cases = Vec::new();
+    for (value, want) in [
+        (format!("two({wrote}, ( d + 1 ))"), "wrote\ntakes\nfreed 4\nfreed 2\nend\n10208\n10208\n"),
+        (
+            format!("takes({wrote}, ( if d == 2 ( bag (5) ) else ( bag (6) ) ))"),
+            "wrote\ntakes\nfreed 4\nfreed 2\nend\n\
+             takes\nfreed 6\n10206\ntakes\nfreed 6\n10206\n",
+        ),
+        (
+            format!("takes({wrote}, ( if d == 2 ( x ) else ( y ) ))"),
+            "wrote\ntakes\ntakes\nfreed 4\nfreed 2\nend\n10204\n10204\n",
+        ),
+    ] {
+        let body = format!("{names}, tape[0] = {value}");
+        for src in placed_in_a_function(&defs, &body, "s ( a := i32 1 )") {
+            cases.push((src, want));
+        }
+    }
+    assert_runs(&cases);
+}
+
+/// A node that must run as it is placed runs whole, each call in it once, and each value ends once
+/// (›A value's teardown runs where its life ends; the ending identity reads the type's `free` slot‹
+/// [[R57]]).
 #[test]
 fn an_operand_that_ran_as_it_was_placed_runs_once() {
     let defs = format!(
@@ -18350,31 +18430,47 @@ fn a_cell_takes_the_line_that_makes_a_value_and_refuses_the_parses_own() {
     assert_refused(&refused);
 }
 
+/// The refusal of a value the parse's own name owns names it where every path of the right side
+/// gives that name's, whatever else the right side reads, and names none where no one name is it.
+#[test]
+fn a_refused_cell_names_the_value_it_refuses() {
+    let two = "x := array i32 [1, 2], y := array i32 [3]";
+    let of_arrays =
+        "x := array u64 [1, 0], y := array (array i32) [array i32 [1, 2], array i32 [3]]";
+    let (x, y) = ("`x` owns its value and is freed", "`y` owns its value and is freed");
+    let none = "this value is freed when this parse ends; write here a line that makes it";
+    let mut refused = Vec::new();
+    for (names, given, says) in [
+        (two, "( x )", x),
+        (two, "pub ( x )", x),
+        (two, "move x", x),
+        ("x := hashmap string -> i32 { a := pub 1 }", "x", x),
+        (two, "if y[0] == 3 ( x ) else ( x )", x),
+        ("x := array i32 [1, 2], y := x", "y", y),
+        (two, "if x[0] == 1 ( x ) else ( y )", none),
+        (of_arrays, "y[x[0]]", none),
+    ] {
+        let s = placer(&format!("{names}, tape[0] = {given}"));
+        refused.push((format!("{s}, print «{{s ( a := i32 1 )}}»"), says));
+    }
+    let refused: Vec<_> = refused.iter().map(|(src, says)| (src.as_str(), *says)).collect();
+    assert_refused(&refused);
+}
+
 /// ›A field whose type fills `free` owns what it holds; one that only borrows is written `@t ?`‹
 /// [[R68]]: a field takes a value the parse's own name gives, a copy of it or itself moved, and an
 /// element of the parse's own array, read as it is placed.
 #[test]
 fn a_field_of_the_parse_node_takes_a_value_of_the_parses_own() {
-    let node = |ty: &str, run: &str, body: &str, compile: &str| {
-        let free = if ty == "i32" { "" } else { "free := static pub fn () -> void ( v.free() ), " };
-        format!(
-            "q := type ( v := pub {ty}, {free}output_type := static pub type i32, \
-             run := static pub fn () -> output_type ( {run} ), \
-             parse_rank := static pub fn.parse_rank, associativity := static pub right, \
-             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, {body}, \
-             tape.is_constructed[0] = true, tape.remove(1) ) ), \
-             f := fn () -> i32 ( q 1 ), {compile}print «{{f()}}», print «{{f()}}»"
-        )
-    };
     let mut cases = Vec::new();
-    for compile in ["", "f.compile(), "] {
-        for (ty, run, body) in [
-            ("i32", "v", "x := array i32 [1, 2, 3], tape[0].v = x[1]"),
-            ("(array i32)", "v[1]", "x := array i32 [1, 2, 3], tape[0].v = x"),
-            ("(array i32)", "v[1]", "x := array i32 [1, 2, 3], tape[0].v = move x"),
-            ("(vec i32)", "v[1]", "x := vec i32 [1, 2, 3], tape[0].v = move x"),
-        ] {
-            cases.push((node(ty, run, body, compile), "2\n2\n"));
+    for (ty, run, body) in [
+        ("i32", "v", "x := array i32 [1, 2, 3], tape[0].v = x[1]"),
+        ("(array i32)", "v[1]", "x := array i32 [1, 2, 3], tape[0].v = x"),
+        ("(array i32)", "v[1]", "x := array i32 [1, 2, 3], tape[0].v = move x"),
+        ("(vec i32)", "v[1]", "x := vec i32 [1, 2, 3], tape[0].v = move x"),
+    ] {
+        for src in filled_in_a_function("", ty, run, body) {
+            cases.push((src, "end\n2\n2\n"));
         }
     }
     assert_runs(&cases);

@@ -1552,11 +1552,13 @@ pub(crate) unsafe fn slot_cell_of(
 ///
 /// # Safety
 /// `read` must be a reduced dyad from the store, of a read [`named_line`] names a line of.
-unsafe fn place_line(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
-    let line = named_line(rt, read).expect("a read placed as a line names one")?;
-    Ok(Placed::New(match checked_type(rt.types(), read) {
-        Some(ty) if !at.is_whole() => super::place::land(rt, line, ty)?,
-        _ => line,
+unsafe fn place_line(_: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
+    Ok(Placed::new(move |rt| {
+        let line = named_line(rt, read).expect("a read placed as a line names one")?;
+        match checked_type(rt.types(), read) {
+            Some(ty) if !at.is_whole() => super::place::land(rt, line, ty),
+            _ => Ok(line),
+        }
     }))
 }
 

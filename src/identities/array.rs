@@ -134,12 +134,13 @@ fn run_element(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// # Safety
 /// `node` must be a node from [`build_element`].
 unsafe fn place_element(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
-    if at.is_whole() {
-        let element = rt.run(node)? as usize as DyadPtr;
-        return Ok(super::dyad_place::as_reached(rt, super::gate::value_under(element)));
+    if !at.is_whole() {
+        return super::place::by_operands(rt, node, at);
     }
-    let operands = super::place::operands(rt, node, at)?;
-    super::place::finish(rt, node, at, operands)
+    Ok(Placed::new(move |rt| {
+        let element = rt.run(node)? as usize as DyadPtr;
+        Ok(super::dyad_place::as_reached(rt, super::gate::value_under(element)))
+    }))
 }
 
 fn lower_element(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {

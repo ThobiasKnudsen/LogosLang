@@ -1024,15 +1024,15 @@ pub(crate) unsafe fn held_field_addr(
 /// # Safety
 /// `read` must be a reduced node `is_field_read` accepts.
 unsafe fn place_field(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, RunError> {
-    let types: *const Core = rt.types();
-    let types = &*types;
-    if !is_fill(types, read) {
+    if !is_fill(rt.types(), read) {
         return super::place::run_now(rt, read, at);
     }
-    let held = held(rt, read)?;
-    Ok(Placed::New(match load_type(types, read) {
-        Some(ty) if !at.is_whole() => super::place::land(rt, held, ty)?,
-        _ => held,
+    Ok(Placed::new(move |rt| {
+        let held = held(rt, read)?;
+        match load_type(rt.types(), read) {
+            Some(ty) if !at.is_whole() => super::place::land(rt, held, ty),
+            _ => Ok(held),
+        }
     }))
 }
 
@@ -1040,8 +1040,8 @@ unsafe fn place_field(rt: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed,
 ///
 /// # Safety
 /// `node` must be a reduced node [`is_named`] accepts.
-unsafe fn place_named(rt: &mut Runtime, node: DyadPtr, _at: At) -> Result<Placed, RunError> {
-    Ok(Placed::New(rt.run(node)? as DyadPtr))
+unsafe fn place_named(_: &mut Runtime, node: DyadPtr, _: At) -> Result<Placed, RunError> {
+    Ok(Placed::new(move |rt| Ok(rt.run(node)? as DyadPtr)))
 }
 
 /// The node the field a read reaches holds; an unfilled one is the checked error.
