@@ -9656,13 +9656,10 @@ fn a_write_into_what_something_holds_lands_there() {
             ("v := mut some, v.i = 3, print «{v.i}»", "3\n"),
         ],
     );
-    // Which function a `mut` name holds is known only where the pass runs its line.
+    // Which function a `mut` name holds is known only when the call runs, and what it gives is a
+    // copy.
     let named = "a := mut pt (1, 2), h := mut at, h(&a).x = 5";
-    assert_runs(&[(format!("{HELD}, {named}, print «{{a.x}}»"), "5\n")]);
-    assert_refused(&[(
-        &format!("{HELD}, f := fn () -> void ( {named} )"),
-        "this is not an assignable place",
-    )]);
+    assert_refused_on_both_tiers(HELD, "this is not an assignable place", &[named]);
     let own = "p := try alloc 1 of mut pt (1, 2)";
     assert_runs(&[
         (
