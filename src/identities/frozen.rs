@@ -170,7 +170,11 @@ impl Asked<'_> {
     /// # Safety
     /// As [`Self::reads_own`], of each of `nodes`.
     unsafe fn any_reads_own(&mut self, rt: &mut Runtime, nodes: &[DyadPtr]) -> bool {
-        nodes.iter().fold(false, |own, &node| self.reads_own(rt, node) || own)
+        let mut own = false;
+        for &node in nodes {
+            own |= self.reads_own(rt, node);
+        }
+        own
     }
 
     /// `true`, with `place`, one of the running call, noted as the value of the parse's own.
