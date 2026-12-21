@@ -235,12 +235,32 @@ struct Spelling {
     /// (›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]).
     scopes: Vec<(DyadPtr, Vec<DyadPtr>)>,
     /// Where each scope of `scopes` stands in it; empty while they are few enough to scan.
-    at: HashMap<DyadPtr, usize>,
+    at: HashMap<DyadPtr, usize, std::hash::BuildHasherDefault<WordHasher>>,
+}
+
+/// The hash of one word: the two halves of its product with an odd constant, folded.
+/// Fixed, which is safe while its keys are addresses the seed made: no program picks one.
+#[derive(Default)]
+struct WordHasher(u64);
+
+impl std::hash::Hasher for WordHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.write_usize(b.into()));
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        let product = u128::from(self.0 ^ word as u64) * 0x9E37_79B9_7F4A_7C15;
+        self.0 = (product as u64) ^ (product >> 64) as u64;
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 impl Spelling {
     fn new(key: String, scopes: Vec<(DyadPtr, Vec<DyadPtr>)>) -> Self {
-        let mut spelling = Spelling { key, scopes, at: HashMap::new() };
+        let mut spelling = Spelling { key, scopes, at: HashMap::default() };
         spelling.index();
         spelling
     }
@@ -1420,6 +1440,24 @@ mod tests {
         for (i, &s) in scopes.iter().enumerate() {
             let kept: &[DyadPtr] = if i % 2 == 0 { &[] } else { &recs[i..=i] };
             assert_eq!(declared.in_scope(s), kept, "scope {i}");
+        }
+    }
+
+    /// Addresses a fixed step apart, as an arena hands them out, spread over a table of twice as
+    /// many buckets, which its low bits pick; an even spread fills about 3,200 of them.
+    #[test]
+    fn addresses_at_any_step_hash_apart() {
+        for step in [8, 16, 48, 64, 4096] {
+            let buckets: std::collections::HashSet<u64> = (0..4096)
+                .map(|i| {
+                    let mut hasher = WordHasher::default();
+                    let scope: DyadPtr =
+                        std::ptr::without_provenance_mut(0x7f3a_1c00_0010 + i * step);
+                    std::hash::Hash::hash(&scope, &mut hasher);
+                    std::hash::Hasher::finish(&hasher) % 8192
+                })
+                .collect();
+            assert!(buckets.len() > 2800, "step {step} fills {} buckets", buckets.len());
         }
     }
 
