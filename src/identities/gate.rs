@@ -1159,8 +1159,12 @@ pub(crate) fn mark(
     if gives_nothing {
         return Err(p.fail_at(right.start, ParseError::StatementAsValue));
     }
-    // The type gated is that of the node a `dyad` gives.
+    // The type gated is that of the node a `dyad` gives, and a name for a type is that type; a
+    // `dyad` name is a place for any node, so the word gates the place.
     let inner = p.read_for_its_type(tape, 1, inner)?;
+    // SAFETY: `inner` is a reduced dyad.
+    let names_type = unsafe { super::read::output_type(types, inner) } == types.type_;
+    let inner = if names_type && !right.type_value { p.held_type_or(inner) } else { inner };
     // Over a node a path reached, the word marks the node itself, read each time the line runs,
     // and the value it gives carries the marks written here (›Reading a path runs nothing‹
     // [[R273]]).

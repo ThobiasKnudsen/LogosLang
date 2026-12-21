@@ -324,12 +324,13 @@ pub(crate) unsafe fn write_scalar_nt(nt: NumType, slot: *mut u8, bits: i64) {
 }
 
 /// A pointer type reads and writes as its 8-byte address (`U64`), which gives every
-/// width-driven path pointer behaviour.
+/// width-driven path pointer behaviour. A relation node reads as the type it marks, as
+/// [`super::is_numtype_node`] reads it.
 ///
 /// # Safety
-/// `type_node` must be a numeric or pointer type node.
+/// `type_node` must be a numeric or pointer type node, or a relation node over one.
 pub(crate) unsafe fn of_type_node(type_node: DyadPtr) -> NumType {
-    let tag = super::meta::kind_in(dyad::head(type_node));
+    let tag = super::meta::kind_in(dyad::head(super::gate::under(type_node)));
     if tag == ADDR_TAG {
         return NumType::U64;
     }

@@ -271,7 +271,8 @@ pub enum ParseError {
     GateBeforeLaterWord,
     /// `x = …` on a name not declared `mut`; carries the name.
     NotMutable(Box<String>),
-    /// `p@ = …` through a pointer whose target type is not `mut`, an `@i32`.
+    /// `p@ = …` through a pointer whose target type is not `mut`, an `@i32`, or `a[0] = …` into
+    /// the element of an `array i32`, which such a pointer reaches.
     PointeeNotMutable,
     /// `x.:lex_rank = …` written outside the scope that declares `x`; carries the name.
     LexOutsideScope(Box<String>),

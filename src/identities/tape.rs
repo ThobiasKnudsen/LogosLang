@@ -1266,11 +1266,22 @@ unsafe fn value_target(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr,
     Ok(super::scope::value_node(rt.types(), read))
 }
 
-/// Checked again here: a tape edited between the check and this read may hold another cell.
+/// Checked again here: a tape edited between the check and this read may hold another cell. A cell
+/// of the running constructor's tape is read for the type it names now (`Parser::read_tape`).
 fn run_cell_value(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
     unsafe {
-        let cell = value_target(rt, dyad::value(node) as *const DyadPtr)?;
+        let ops = dyad::value(node) as *const DyadPtr;
+        let named = if (*ops.add(1)).is_null() || !(*ops.add(2)).is_null() {
+            None
+        } else {
+            let (tape, k) = tape_at(rt, ops)?;
+            rt.read_on_tape(tape, k, TapeRead::Named)?
+        };
+        let cell = match named {
+            Some(read) => super::scope::value_node(rt.types(), read),
+            None => value_target(rt, ops)?,
+        };
         // A gated type, `mut i32`, is a type (›Gates are type nodes: `x := mut i32 5`; the record
         // holds no gates‹ [[R381]]).
         if dyad::ty(super::gate::under(cell)) == rt.types().type_ {

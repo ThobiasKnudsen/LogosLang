@@ -3223,7 +3223,7 @@ impl<'a> Parser<'a> {
     /// `ty` must be a type identity node from the store.
     pub(super) unsafe fn bracket_element_type(&self, ty: DyadPtr) -> Option<DyadPtr> {
         let (identity, _) = self.static_member_of(ty, "element_type").ok().flatten()?;
-        let element = self.types.through(identity);
+        let element = self.settled_type(self.types.through(identity));
         crate::identities::is_type_value(self.types, element).then_some(element)
     }
 

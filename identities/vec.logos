@@ -110,8 +110,11 @@ vec := pub type (
                 ),
                 if (tape[2]:type == scope)
                     error.not_a_list «the list is written in square brackets, `vec (i32) [1, 2]`, not `vec (i32) (1, 2)`»,
-                # Right of another `vec` this one is the element type, and the list is the outer one's.
-                if (tape[2]:type == square_brackets and tape[-1] != vec) (
+                # Right of another `vec`, gate words between them or not, this one is the element type, and
+                # the list is the outer one's.
+                left := mut i64 -1,
+                while (tape[left] != vec and tape[left]:type == type) ( left = left - 1 ),
+                if (tape[2]:type == square_brackets and tape[left] != vec) (
                     for i in 0..tape[2].dyads.size (
                         if (tape[2].dyads[i]:type != square_brackets and tape[2].dyads[i]:type != scope) (
                             if not (tape[2].dyads[i]:gives ⊆ t)

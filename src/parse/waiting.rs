@@ -497,7 +497,7 @@ impl<'a> Parser<'a> {
     /// that is none, or a `type ?` box, which a body reads when it runs.
     pub(super) fn gives_type_at_run(&self, cell: &Cell) -> bool {
         let types = self.types;
-        let d = cell.value(types);
+        let d = self.settled_type(cell.value(types));
         if d.is_null() || cell.type_value {
             return false;
         }
