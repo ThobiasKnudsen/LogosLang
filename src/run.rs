@@ -6,6 +6,8 @@
 //! jumps to the callable leaf in its op slot. Scalars ride an `i64` bit-container.
 //! DESIGN ›The callable ground is `@exec`‹.
 
+use std::borrow::Borrow;
+
 use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
 use crate::dyad::{Dyad, DyadPtr};
@@ -1381,7 +1383,7 @@ impl<'a> Runtime<'a> {
         let (mut values, mut filled) = (Vec::new(), 0);
         let result = self
             .eval_args(&block, hidden, node, dest, &mut values, &mut filled)
-            .and_then(|()| self.apply_block(f, &block, &values));
+            .and_then(|()| self.apply_block(f, |_| &block, &values));
         // A fault in a later argument or in the callee ends what the call holds as its end would.
         let ended = crate::identities::drop_model::end_held_args(
             self,
@@ -1419,19 +1421,19 @@ impl<'a> Runtime<'a> {
     /// `f` must be a `fn` node from the store; `values` its argument block, whose first
     /// word is a live result slot's address when the result is a record.
     pub unsafe fn apply_values(&mut self, f: DyadPtr, values: &[i64]) -> Result<i64, RunError> {
-        self.apply_block(f, &by_copy::block(self.types, f), values)
+        self.apply_block(f, |types| by_copy::block(types, f), values)
     }
 
-    /// Apply `f` to the words `values` of its argument block `block`: jump to the installed
-    /// entry, or claim the callee's zeroed frame, copy the arguments into its parameter slots,
-    /// walk the body, and pop both again.
+    /// Apply `f` to the words `values` of its argument block: jump to the installed entry, or
+    /// claim the callee's zeroed frame, copy the arguments into its parameter slots, walk the
+    /// body, and pop both again. Only a walk reads the block, so only a walk asks for `block`.
     ///
     /// # Safety
-    /// As [`Runtime::apply_values`]; `block` must be `f`'s.
-    unsafe fn apply_block(
+    /// As [`Runtime::apply_values`]; `block` must give `f`'s.
+    unsafe fn apply_block<B: Borrow<by_copy::Block>>(
         &mut self,
         f: DyadPtr,
-        block: &by_copy::Block,
+        block: impl FnOnce(&crate::Core) -> B,
         values: &[i64],
     ) -> Result<i64, RunError> {
         let fields = dyad::value(f) as *const DyadPtr;
@@ -1444,6 +1446,8 @@ impl<'a> Runtime<'a> {
         if body.is_null() {
             return Err(RunError::NotRunnable(f));
         }
+        let block = block(self.types);
+        let block = block.borrow();
         let mark = self.stack.mark();
         let base = self.stack.alloc(fn_frame_size(f));
         if let Err(e) = self.bind_values(block, base, values) {
