@@ -20013,7 +20013,8 @@ fn a_value_an_identity_takes_is_ended_once_by_what_it_went_into() {
 
 /// A value moved out of a `dyad` a line makes is a value made for whoever takes it, as a call's result
 /// is: a write, a `return`, the last line of a function, of a block or of an arm, and a parameter,
-/// which ends it as its call ends. A type that ends nothing leaves the `dyad` to the read
+/// which ends it as its call ends. A type that ends nothing leaves the `dyad` to the read, and a
+/// read of a member moves nothing out, so the line ends what the `dyad` holds
 /// (›Holding is decided at the binding site, parameters included‹ [[R61]]).
 #[test]
 fn a_value_moved_out_of_a_dyad_is_ended_once_by_what_takes_it() {
@@ -20055,6 +20056,12 @@ fn a_value_moved_out_of_a_dyad_is_ended_once_by_what_takes_it() {
             "made 1|made 2|kbb 1 2|freed 2|freed 1|6|end",
         ),
         ("x := mut i32 1, x = dyad (mk().n + 4), print «{x}», print «end»", "made 1|freed 1|5|end"),
+        ("print «{(dyad mk()).n}», print «end»", "made 1|1|freed 1|end"),
+        (
+            "print «{(dyad mk()).n + (dyad mk()).n}», print «end»",
+            "made 1|made 2|3|freed 2|freed 1|end",
+        ),
+        ("x := (dyad mk()).n, print «{x}», print «end»", "made 1|freed 1|1|end"),
     ];
     assert_runs_in_every_scope(NUMBERED, &rows);
 }
