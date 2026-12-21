@@ -588,6 +588,30 @@ pub(crate) unsafe fn give(
     give_marks(store, types, gates, std::ptr::null_mut(), value, held)
 }
 
+/// `node` with `gates` joined to its own attributes, the instance of `gates` kept where both hold
+/// one word: a type standing as itself gives the attributed type, and any other node the value it
+/// gives, marked as [`give`] marks one.
+///
+/// # Safety
+/// As [`give`].
+pub(crate) unsafe fn joined_onto(
+    store: &mut Store,
+    types: &Core,
+    gates: Gates,
+    node: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    if !is_value(node) {
+        if let Some(t) = super::type_identity_of(types, node) {
+            let (under, own) = parts(t);
+            let gates = union(store, types, gates, own)?;
+            return gated(store, types, gates, under);
+        }
+    }
+    let (value, own) = value_parts(node).unwrap_or((node, Gates::NONE));
+    let gates = union(store, types, gates, own)?;
+    give(store, types, gates, value, true).map_err(|e| RunError::Parse(Box::new(e)))
+}
+
 /// [`give`], with `offset` also among the attributes where `byte` is a node, holding the byte it
 /// gives when its line runs. A type the line gives only when it runs, a `type ?` parameter or
 /// box or a `-> type` call, and any type where the byte is known only then, is marked by the one

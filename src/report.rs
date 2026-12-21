@@ -1145,6 +1145,13 @@ pub fn run_message(e: &RunError) -> String {
             "a record or hole is not read as one value; read a field or take its address"
                 .into()
         }
+        RunError::EndsWithParse(Some(name)) => format!(
+            "`{name}` owns its value and is freed when this parse ends; write the line that makes \
+             the value here, in place of `{name}`"
+        ),
+        RunError::EndsWithParse(None) => "this value is freed when this parse ends; write here a \
+             line that makes it without reading this parse's own names"
+            .into(),
         RunError::NotText => "`lex` takes a string".into(),
         RunError::Output(why) => format!("print could not write to stdout: {why}"),
         RunError::Aborted(message) => message.to_string(),

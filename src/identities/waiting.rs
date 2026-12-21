@@ -47,16 +47,16 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> WaitingIds {
 
 /// A line is parsed when it runs, and placed it runs as the write does: what stands in its place is
 /// the line the parse makes of it, placed (›A type known only when the program runs still works;
-/// what needs it is parsed when its line runs‹ [[R377]]).
+/// what needs it is parsed when its line runs‹ [[R377]]). What is written before it may write a
+/// place its parse reads, so it is parsed only once that has run.
 ///
 /// # Safety
 /// `node` must be a node from [`build_line`].
-unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
-    let line = rt.parse_waiting(node)?;
-    Ok(match super::place::place(rt, line, at)? {
-        Placed::Kept => Placed::New(line),
-        placed => placed,
-    })
+unsafe fn place(_: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+    Ok(Placed::New(Box::new(move |rt| {
+        let line = rt.parse_waiting(node)?;
+        super::place::make_placed(rt, line, at)
+    })))
 }
 
 /// Compiled code has baked the decisions a type's fields drive, so it cannot parse a line when it
