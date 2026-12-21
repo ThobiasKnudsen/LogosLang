@@ -614,9 +614,9 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
 /// `more`.
 fn type_written_by(more: &str) -> carried::File {
     let source = format!(
-        "type = type (\n    body := pub scope,\n    size_bytes := pub u64,\n    \
+        "logos_v0_1_0 (\ntype = type (\n    body := pub scope,\n    size_bytes := pub u64,\n    \
          origin := pub type,\n    align_bytes := pub u64,\n    \
-         translations := pub mut hashmap type -> dyad,\n{more}\n)"
+         translations := pub mut hashmap type -> dyad,\n{more}\n)\n)"
     );
     carried::File::plain("start.logos", source.leak())
 }
@@ -861,33 +861,34 @@ fn a_file_the_start_reads_that_mints_before_type_mint_stops_it_naming_the_import
 /// type Rust laid out declares a field or a `run`, and where the name is no such type's.
 #[test]
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
-    let swapped = "type = type (\n    size_bytes := pub u64,\n    body := pub scope,\n    \
-                   origin := pub type,\n    align_bytes := pub u64\n)";
-    let short = "type = type ( body := pub scope )";
+    let swapped =
+        "logos_v0_1_0 ( type = type (\n    size_bytes := pub u64,\n    body := pub scope,\n    \
+                   origin := pub type,\n    align_bytes := pub u64\n) )";
+    let short = "logos_v0_1_0 ( type = type ( body := pub scope ) )";
     for (source, want) in [
         (
             swapped,
-            "start.logos:1:1: error: field 1 of this `type` is `size_bytes`, at byte 0, 8 bytes, \
+            "start.logos:1:16: error: field 1 of this `type` is `size_bytes`, at byte 0, 8 bytes, \
              where every type's record keeps `body`, at byte 0, 8 bytes",
         ),
         (
             short,
-            "start.logos:1:1: error: field 2 of this `type` is nothing, where every type's record \
+            "start.logos:1:16: error: field 2 of this `type` is nothing, where every type's record \
              keeps `size_bytes`, at byte 8, 8 bytes",
         ),
         (
-            "i32 = type ( x := pub i32 )",
+            "logos_v0_1_0 ( i32 = type ( x := pub i32 ) )",
             "this body is written into a type whose values Rust lays out and runs, so it declares \
              no `x`",
         ),
         (
-            "i32 = type ( run := static fn () -> void ( ) )",
+            "logos_v0_1_0 ( i32 = type ( run := static fn () -> void ( ) ) )",
             "this body is written into a type whose values Rust lays out and runs, so it declares \
              no `run`",
         ),
-        ("type = i32", "takes a type body, `type = type ( … )`"),
+        ("logos_v0_1_0 ( type = i32 )", "takes a type body, `type = type ( … )`"),
         (
-            "true = type ( x := pub i32 )",
+            "logos_v0_1_0 ( true = type ( x := pub i32 ) )",
             "a file the start reads writes in place only a type Rust laid out, and `true` is none",
         ),
     ] {
@@ -896,6 +897,135 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
         let report = carried::read_after_start(&mut store, &mut trie, &core, &[file]).unwrap_err();
         assert!(report.contains(want), "{source}: {report}");
     }
+}
+
+/// What a file the start reads writes `pub` inside `logos_v0_1_0 ( … )` is the version's: every
+/// bracket of every file continues the one scope a program reads bare or through the version, a
+/// name without `pub` stays its bracket's, and `=` writes a name Rust made there and nowhere else
+/// in the file (›A version of Logos is a type, `logos_v0_1_0`: the core files write its fields
+/// inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
+#[test]
+fn every_bracket_of_the_version_continues_its_one_scope() {
+    let one = "top := i32 1,\n\
+               error.lost := «a test raises it»,\n\
+               logos_v0_1_0 (\n    \
+                   hidden := i32 2,\n    \
+                   error.found := «a test raises it»,\n    \
+                   first := pub i32 (top + hidden),\n    \
+                   raises := pub fn (n := i32) -> i32! (\n        \
+                       if n == 0 error.lost «lost it»,\n        \
+                       if n == 1 error.found «found it»,\n        \
+                       n\n    \
+                   )\n\
+               ),\n\
+               between := pub i32 (first + 1),\n\
+               logos_v0_1_0 ( second := pub i32 (first + between) ),\n\
+               logos_v0_1_0 ( )";
+    let two = "import file «./one.logos»,\nlogos_v0_1_0 ( third := pub i32 (second * 2) )";
+    let files =
+        || vec![carried::File::plain("one.logos", one), carried::File::plain("two.logos", two)];
+    let unknown = |name: &str| Err(format!("unknown name `{name}`"));
+    let gives = after_start_files(
+        files(),
+        &[
+            "first * 1000 + between * 100 + second * 10 + third",
+            "logos_v0_1_0.first * 100 + logos_v0_1_0.second * 10 + logos_v0_1_0.between",
+            "f := fn () -> i32 ( logos_v0_1_0.second * 10 + third ), f.compile(), f()",
+            "g := fn (n := i32) -> i32 ( r := raises(n), if r holds err ( 9 ) else ( r.value ) ), \
+             g.compile(), g(0) * 100 + g(1) * 10 + g(5)",
+            "hidden",
+            "top",
+        ],
+    );
+    let want = vec![Ok(3484), Ok(374), Ok(84), Ok(995), unknown("hidden"), unknown("top")];
+    assert_eq!(gives, Ok(want));
+}
+
+/// What a line of the version's bracket makes ends with that line, and what its names hold lives as
+/// long as the run, as at its file's own top level (›Importing is dropping the text there, wrapped
+/// in its own scope‹ [[R306]]).
+#[test]
+fn a_line_of_the_versions_bracket_ends_what_it_made_and_keeps_what_its_name_holds() {
+    let start = "frees := mut i32 0,\n\
+                 bag := type (\n    \
+                     v := pub i32,\n    \
+                     free := static pub fn () -> void ( frees = frees + 1 )\n\
+                 ),\n\
+                 logos_v0_1_0 (\n    \
+                     ended := pub fn () -> i32 ( frees ),\n    \
+                     four := pub i32 bag(4).v,\n    \
+                     by_then := pub i32 frees,\n    \
+                     kept := pub bag(5),\n    \
+                     three := pub i32 bag(3).v\n\
+                 )";
+    let gives = after_start_file(
+        carried::File::plain("start.logos", start),
+        &[
+            "four * 1000 + three * 100 + by_then * 10 + ended()",
+            "kept.v * 10 + ended()",
+            "f := fn () -> i32 ( logos_v0_1_0.kept.v * 10 + ended() ), f.compile(), f()",
+        ],
+    );
+    assert_eq!(gives, Ok(vec![Ok(4312), Ok(52), Ok(52)]));
+}
+
+/// Inside the version's bracket `=` changes a name that was there before and `:=` declares one
+/// that was not; two files declare no name twice, and the bracket is a line of its file's own top
+/// level (›A version of Logos is a type, `logos_v0_1_0`: the core files write its fields inside
+/// `logos_v0_1_0 ( … )` …‹ [[R408]], ›`=` sits beside `:=`, and returns nothing‹ [[R277]]).
+#[test]
+fn a_bracket_of_the_version_that_writes_no_field_of_it_stops_the_start() {
+    let closed = "`logos_v0_1_0` is built and closed: only the core files the start reads write \
+                  its names, each in lines of its own top level";
+    let cases = [
+        (
+            "logos_v0_1_0 ( bool := pub type ( x := pub i32 ) )",
+            "identities/after_start.logos:1:1: error: `bool` is already declared in this scope",
+        ),
+        (
+            "logos_v0_1_0 ( type := pub type ( x := pub i32 ) )",
+            "identities/after_start.logos:1:28: error: `type` is used inside its own declaration",
+        ),
+        (
+            "logos_v0_1_0 ( x := pub i32 5, x ), y := i32 6",
+            "identities/after_start.logos:1:39: error: this line never runs",
+        ),
+        (
+            "logos_v0_1_0 ( fresh = pub type ( x := pub i32 ) )",
+            "identities/after_start.logos:1:16: error: unknown name `fresh`",
+        ),
+        ("type = pub type ( x := pub i32 )", "`type` is not `mut`"),
+        ("f := fn () -> void ( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
+        ("( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
+        ("logos_v0_1_0 ( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
+        ("y := logos_v0_1_0 ( x := pub i32 5 )", closed),
+        ("logos_v0_1_0 ( x := pub i32 5", "this bracket is never closed"),
+        (
+            "error.lost := «a test raises it», \
+             raises := fn (n := i32) -> i32! ( if n == 0 error.lost «lost it», n ), \
+             logos_v0_1_0 ( r := raises(1) )",
+            "`r` holds a value or an error, a `T!`, and nothing reads it",
+        ),
+    ];
+    let reports = cases.map(|(source, want)| {
+        let (mut store, mut trie, core) = new_core();
+        let report = carried::read_text_after_start(&mut store, &mut trie, &core, source);
+        (source, want, report)
+    });
+    let wrong: Vec<_> = reports
+        .iter()
+        .filter(|(_, want, report)| !report.as_ref().is_err_and(|r| r.contains(want)))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let file = |path, source| carried::File::plain(path, source);
+    let files = [
+        file("one.logos", "logos_v0_1_0 ( same := pub i32 1 )"),
+        file("two.logos", "logos_v0_1_0 ( same := pub i32 2 )"),
+    ];
+    let (mut store, mut trie, core) = new_core();
+    let report = carried::read_after_start(&mut store, &mut trie, &core, &files).unwrap_err();
+    assert!(report.starts_with("two.logos:1:1: error: "), "{report}");
+    assert!(report.contains("`same`"), "{report}");
 }
 
 /// `fn` is the type identities/fn.logos writes into the node Rust made for it, its `parse` a Logos
@@ -1871,12 +2001,12 @@ fn a_mark_type_logos_writes_on_a_fields_line_is_the_fields() {
 /// the mandatory ones‹ [[R219]], ›A type body describes one level‹ [[R222]]).
 #[test]
 fn type_logos_alone_checks_the_lines_of_a_type() {
-    let walk = "                # The statics the body fills";
+    let walk = "# The statics the body fills";
     let check = format!(
-        "                for k in 0..tape[1].dyads.size (\n                    \
-         f := dyad tape[1].dyads[k],\n                    \
-         if not (f.rhs is static) and f.rhs:type == f64\n                        \
-         error.not_type «no field is an `f64` here»\n                ),\n{walk}"
+        "for k in 0..tape[1].dyads.size (\n    \
+         f := dyad tape[1].dyads[k],\n    \
+         if not (f.rhs is static) and f.rhs:type == f64\n        \
+         error.not_type «no field is an `f64` here»\n),\n{walk}"
     );
     let programs: Vec<&'static str> = ["a := pub i32", "a := pub i32, b := f64"]
         .into_iter()
@@ -1898,9 +2028,9 @@ fn type_logos_alone_checks_the_lines_of_a_type() {
     let standing = type_logos_with(&[
         ("if stray == 0 and", "if false and"),
         ("if f.rhs is static (", "if f:type == lex «:=» ( if f.rhs is static ("),
-        ("f.rhs:gives)\n                    )", "f.rhs:gives)\n                    ) )"),
+        ("f.lhs.:name, f.rhs:gives)", "f.lhs.:name, f.rhs:gives) )"),
         ("if not (f.rhs is static) (", "if f:type == lex «:=» ( if not (f.rhs is static) ("),
-        ("at = stop\n                    )", "at = stop\n                    ) )"),
+        ("at = stop", "at = stop )"),
     ]);
     assert_eq!(after_start_file(standing, &stray), Ok(vec![Ok(4023); 3]));
     for given in after_start(&stray) {

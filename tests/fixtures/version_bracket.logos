@@ -1,0 +1,3 @@
+logos_v0_1_0 (
+    vec := pub type ( x := pub i32 )
+)

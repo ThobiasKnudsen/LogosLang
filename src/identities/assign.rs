@@ -101,16 +101,15 @@ fn read_place(
     Ok(target)
 }
 
-/// Whether `=` writes `target` in place: a name Rust made, written in a file the start reads
-/// (›`=` sits beside `:=`, and returns nothing‹ [[R277]]), the one place such a name is written
-/// (›Sections, the arche, and effect identities: kernel access is a position, not a mode‹
-/// [[R88]]).
+/// Whether `=` writes `target` in place: a name Rust made, written in a line of the version's own
+/// bracket (›`=` sits beside `:=`, and returns nothing‹ [[R277]], ›A version of Logos is a type,
+/// `logos_v0_1_0`: the core files write its fields inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
 fn writes_in_place(p: &crate::parse::Parser, target: &crate::parse::Cell) -> bool {
     use crate::binding::Binding;
     let types = p.types();
     let named = target.value(types);
     // SAFETY: a cell holds a reduced dyad from the store; a binding's origin is a binding.
-    p.reads_start()
+    p.in_version_bracket()
         && target.path.is_null()
         && unsafe {
             dyad::ty(named) == types.binding_

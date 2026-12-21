@@ -8,6 +8,7 @@ use super::*;
 use crate::dyad;
 use crate::identities::drop_model::ExitItem;
 use crate::identities::string::Piece;
+use crate::identities::version;
 
 /// Who receives an error a raise or a `try` hands on where it is written (›Target: errors are
 /// values (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]).
@@ -75,36 +76,46 @@ impl Imports {
 
     /// Whether `scope` is a file's section, whose names live for the run: one a `logos` or an
     /// `import` loaded, or one the start read a carried file into.
-    pub(super) fn is_file_section(&self, types: &crate::Core, scope: DyadPtr) -> bool {
-        self.sections.contains(&scope) || crate::identities::carried::is_section(types, scope)
+    ///
+    /// # Safety
+    /// `scope` must be null or a scope node from the store.
+    pub(super) unsafe fn is_file_section(&self, types: &crate::Core, scope: DyadPtr) -> bool {
+        // SAFETY: the caller's contract.
+        self.sections.contains(&scope)
+            || unsafe { crate::identities::carried::is_section(types, scope) }
     }
 
     /// Whether `binding` is a name a file declares, whose place the file keeps for the run,
     /// whatever scope an `import` set its copy in.
     pub(super) fn is_file_name(&self, types: &crate::Core, binding: DyadPtr) -> bool {
-        // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin.
+        // SAFETY: a non-null `binding` is a binding dyad from the store, and so is its origin,
+        // whose scope is null or a scope node.
         !binding.is_null()
-            && self
-                .is_file_section(types, unsafe { Binding::read(Binding::origin_of(binding)) }.scope)
+            && unsafe {
+                self.is_file_section(types, Binding::read(Binding::origin_of(binding)).scope)
+            }
     }
 }
 
 /// Each name the lines of a file read into `section` declared, its spelling and its binding there,
-/// in declaration order.
+/// in declaration order; what the file writes inside the version's bracket is its own too.
 ///
 /// # Safety
-/// `section` must be the scope node a file's lines landed in.
+/// `section` must be the scope node a file's lines landed in, or a bracket of the version there.
 pub(crate) unsafe fn declared_names(types: &Core, section: DyadPtr) -> Vec<(String, DyadPtr)> {
+    let mut names = Vec::new();
     // SAFETY: as this function's; a declare line holds the binding it declared.
     unsafe {
-        crate::identities::scope::exprs_of(section)
-            .unwrap_or(&[])
-            .iter()
-            .filter(|&&line| dyad::ty(line) == types.declare_)
-            .map(|&line| crate::identities::declare::binding_of(line))
-            .map(|binding| (Binding::spelling(binding), binding))
-            .collect()
+        for &line in crate::identities::scope::exprs_of(section).unwrap_or(&[]) {
+            if dyad::ty(line) == types.declare_ {
+                let binding = crate::identities::declare::binding_of(line);
+                names.push((Binding::spelling(binding), binding));
+            } else if dyad::ty(line) == types.scope && version::is_bracket(types, line) {
+                names.extend(declared_names(types, line));
+            }
+        }
     }
+    names
 }
 
 /// A file a `file «…»` reached: its node, the path as written and where it is on this computer.
@@ -392,8 +403,9 @@ impl<'a> Parser<'a> {
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
+        // Its right side is read already, as where a path gave the word: nothing is left to raise.
         if !self.at_frontier(tape) {
-            return Ok(Constructed::Decline);
+            return Ok(self.error_value_type(tape));
         }
         let after = self.cx.pos;
         let cell = tape.at(0).copied();
@@ -942,6 +954,48 @@ impl<'a> Parser<'a> {
                 Ok(section)
             }
         }
+    }
+
+    /// `version ( … )` at the center of `tape`, a line of a file the start reads: its lines read
+    /// and run in a scope of their own in the file's, which its `pub` names outlive as the
+    /// version's (›A version of Logos is a type, `logos_v0_1_0`: the core files write its fields
+    /// inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
+    pub(crate) fn construct_version_bracket(
+        &mut self,
+        version: DyadPtr,
+        tape: &mut ParsingTape,
+    ) -> Result<Constructed, ParseError> {
+        use crate::identities::{carried, scope};
+        let word = *tape.at(0).expect("the version's own cell");
+        if self.start.is_none() || self.cx.open.len() != 1 || !self.starts_line(tape) {
+            let closed = ParseError::VersionClosed(Box::new(word.spelling().into()));
+            return Err(self.fail_at(word.start, closed));
+        }
+        self.expect_open()?;
+        let bracket = self.open_scope();
+        // SAFETY: `bracket` is the scope node just made, `version` a type's.
+        unsafe { scope::set_kept_as(bracket, version) };
+        self.cx.open.push(OpenScope::block(bracket));
+        let read = self
+            .read_lines(LinesEnd::Closer)
+            .and_then(|_| self.check_fallible_names_read())
+            .and_then(|()| self.drain());
+        // What the lines hold lives as long as the run, as a carried file's own names do: nothing
+        // ends it here.
+        self.cx.scopes.pop();
+        self.cx.open.pop();
+        read?;
+        self.expect_close()?;
+        // SAFETY: as above; its lines are read, and nothing else reads them yet.
+        let names = unsafe {
+            scope::dyads(self.rt.store, self.types.array_, bracket);
+            declared_names(self.types, bracket)
+        };
+        carried::root_parser(self.rt.store, self.trie, self.types)
+            .publish_pubs(&names)
+            .map_err(|e| self.fail_at(word.start, e))?;
+        tape.place(bracket);
+        Ok(Constructed::Placed)
     }
 
     /// The nested pass over an imported file, whose lines land in `section`: the file read

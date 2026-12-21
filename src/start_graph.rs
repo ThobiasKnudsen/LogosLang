@@ -21,7 +21,7 @@ use crate::store::{Rebuilt, Sides, Store};
 use crate::Core;
 
 const MAGIC: &[u8; 8] = b"logos-sg";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// What the build script hashed this build from: its sources, the files it carries, its
 /// toolchain and its settings. A graph another build wrote is never read.
 const KEY: &str = env!("LOGOS_BUILD_KEY");
@@ -80,6 +80,7 @@ pub fn write(start: &Start) -> Result<Vec<u8>, String> {
     let mut targets = Targets::of(store, &sides);
     let Out { buf: parts, nodes, spans, .. } = whole(start, &sides, &targets)?;
     let reach = reach(start, &sides, &nodes, &spans)?;
+    let tables = targets.tables(&sides, &reach);
     let blocks = targets.blocks(&reach, core as *const Core as usize)?;
 
     let mut out = Out::new(&targets);
@@ -90,9 +91,9 @@ pub fn write(start: &Start) -> Result<Vec<u8>, String> {
     let mut arena = reached(store.arena_bytes(), &reach.arena);
     let sites = targets.offsets(&mut arena, targets.arena, &reach.sites)?;
     out.bytes(&arena);
-    sites.carry(&mut out);
+    out.sites(&sites);
     let s = &sides;
-    for count in [s.nodes, s.node_bytes, s.hung, s.tables.len(), s.tapes.len(), s.lines.len()] {
+    for count in [s.nodes, s.node_bytes, s.hung, tables.len(), s.tapes.len(), s.lines.len()] {
         out.usize(count);
     }
     out.usize(blocks.len());
@@ -103,7 +104,7 @@ pub fn write(start: &Start) -> Result<Vec<u8>, String> {
         let mut bytes = reached(bytes, walked);
         let sites = targets.offsets(&mut bytes, block, &reach.sites)?;
         out.bytes(&bytes);
-        sites.carry(&mut out);
+        out.sites(&sites);
     }
 
     #[cfg(test)]
@@ -117,13 +118,13 @@ pub fn write(start: &Start) -> Result<Vec<u8>, String> {
     let nodes = Vec::<DyadPtr>::new();
     out.usize(nodes.len());
     nodes.iter().for_each(|&p| out.ptr(p as usize));
-    tables(&mut out, &sides, &reach)?;
+    write_tables(&mut out, &tables)?;
     out.buf.extend_from_slice(&parts);
 
     let mut core_bytes = core_bytes(core);
     let sites = targets.offsets(&mut core_bytes, core as *const Core as usize, &reach.sites)?;
     out.bytes(&core_bytes);
-    sites.carry(&mut out);
+    out.sites(&sites);
     Ok(out.buf)
 }
 
@@ -177,15 +178,12 @@ fn reached(bytes: &[u8], walked: &[bool]) -> Vec<u8> {
 }
 
 /// Each table: whether its keys and its values are addresses, as the walk read them off the
-/// types of the maps that hold it, then its entries in order. A table no map the walk reached
-/// holds is carried empty.
-fn tables(out: &mut Out, sides: &Sides, reach: &Reach) -> Result<(), String> {
-    for &table in &sides.tables {
-        let entries = reach.tables.get(&(table as *const HashMap<i64, i64> as usize)).copied();
-        let Entries { keys, values } = entries.unwrap_or_default();
+/// types of the maps that hold it, then its entries in order.
+fn write_tables(out: &mut Out, tables: &[(&HashMap<i64, i64>, Entries)]) -> Result<(), String> {
+    for &(table, Entries { keys, values }) in tables {
         (keys, values).carry(out);
         let mut written = Vec::new();
-        for (&key, &value) in table.iter().filter(|_| entries.is_some()) {
+        for (&key, &value) in table {
             let mut entry = Out::new(out.targets);
             entry.word(key, keys);
             entry.word(value, values);
@@ -214,14 +212,12 @@ pub fn load(image: &[u8]) -> Option<Start> {
         return None;
     }
     let arena = inp.bytes();
-    let arena_sites = Vec::<(u32, u32)>::uncarry(&mut inp);
+    let arena_sites = inp.sites();
     let [nodes, node_bytes, hung, tables, tapes, lines] = [(); 6].map(|_| inp.usize());
-    let blocks = (0..inp.usize())
-        .map(|_| (inp.bytes(), Vec::<(u32, u32)>::uncarry(&mut inp)))
-        .collect::<Vec<_>>();
+    let blocks = (0..inp.usize()).map(|_| (inp.bytes(), inp.sites())).collect::<Vec<_>>();
 
     let mut store = Store::new();
-    let mut tables: Vec<Box<HashMap<i64, i64>>> = (0..tables).map(|_| Box::default()).collect();
+    let mut tables = vec![HashMap::<i64, i64>::new(); tables];
     let mut tapes: Vec<Box<ParsingTape>> = (0..tapes).map(|_| Box::default()).collect();
     let mut lines: Vec<Box<HeldLine>> = (0..lines).map(|_| Box::default()).collect();
     let mut made = Vec::with_capacity(blocks.len());
@@ -238,15 +234,14 @@ pub fn load(image: &[u8]) -> Option<Start> {
         made.push(block);
     }
     let mut bases = vec![store.arena_base() as usize, anchor()];
-    bases.extend(tables.iter().map(|t| &**t as *const HashMap<i64, i64> as usize));
     bases.extend(tapes.iter().map(|t| &**t as *const ParsingTape as usize));
     bases.extend(lines.iter().map(|l| &**l as *const HeldLine as usize));
+    bases.extend(tables.iter().map(|t| std::ptr::from_ref(t) as usize));
     bases.extend(made.iter().map(|&b| b as usize));
     for (&block, (_, sites)) in made.iter().zip(&blocks) {
-        for &(at, target) in sites {
-            // SAFETY: each site is eight bytes inside the block just made.
-            unsafe { fix(block.add(at as usize), bases[target as usize]) };
-        }
+        // SAFETY: the block is as long as the part `Targets::offsets` found the sites in, and the
+        // key above says this build wrote them.
+        unsafe { sites.fix(block, &bases) };
     }
     inp.bases = &bases;
 
@@ -284,26 +279,23 @@ pub fn load(image: &[u8]) -> Option<Start> {
         natives,
     };
     store.install(arena, tables, tapes, lines, parts);
-    let base = store.arena_base();
-    for &(at, target) in &arena_sites {
-        // SAFETY: each site is eight bytes inside the arena just installed.
-        unsafe { fix(base.add(at as usize), bases[target as usize]) };
-    }
+    // SAFETY: the arena just installed is as long as the part `Targets::offsets` found the sites
+    // in, and the key above says this build wrote them.
+    unsafe { arena_sites.fix(store.arena_base(), &bases) };
 
     let core = inp.bytes();
-    let core_sites = Vec::<(u32, u32)>::uncarry(&mut inp);
+    let core_sites = inp.sites();
     if core.len() != size_of::<Core>() {
         return None;
     }
     let mut built = MaybeUninit::<Core>::uninit();
     let at = built.as_mut_ptr() as *mut u8;
-    // SAFETY: `core` is the bytes of a `Core` this build wrote, its addresses fixed up below and
-    // its `lower` table written whole before it is read.
+    // SAFETY: `core` is the bytes of a `Core` this build wrote, as long as one by the check above,
+    // so each site `Targets::offsets` found in it lies in `built`; its `lower` table is written
+    // whole before it is read.
     let core = unsafe {
         std::ptr::copy_nonoverlapping(core.as_ptr(), at, core.len());
-        for &(site, target) in &core_sites {
-            fix(at.add(site as usize), bases[target as usize]);
-        }
+        core_sites.fix(at, &bases);
         let lower: LowerTable = lower
             .into_iter()
             .map(|(id, offset)| {
@@ -314,6 +306,31 @@ pub fn load(image: &[u8]) -> Option<Start> {
         built.assume_init()
     };
     Some((store, trie, core))
+}
+
+/// The words of one part that hold an address, read where the image holds them: the offset of each
+/// that points into the arena, then the offset and the target of each other.
+struct Sites<'a> {
+    arena: &'a [[u8; 4]],
+    others: &'a [[u8; 8]],
+}
+
+impl Sites<'_> {
+    /// Each word of the part at `part` that holds an address, fixed up against `bases`.
+    ///
+    /// # Safety
+    /// `part` must hold the whole part `Targets::offsets` found the sites in: each is the offset
+    /// of eight bytes inside it.
+    unsafe fn fix(&self, part: *mut u8, bases: &[usize]) {
+        let arena = bases[ARENA as usize];
+        for &at in self.arena {
+            fix(part.add(u32::from_ne_bytes(at) as usize), arena);
+        }
+        for &[a, b, c, d, target @ ..] in self.others {
+            let at = u32::from_ne_bytes([a, b, c, d]) as usize;
+            fix(part.add(at), bases[u32::from_ne_bytes(target) as usize]);
+        }
+    }
 }
 
 /// The eight bytes at `at` hold an offset into the target at `base`; they become its address.
@@ -354,11 +371,9 @@ pub(crate) struct Targets {
 
 impl Targets {
     fn of(store: &Store, sides: &Sides) -> Targets {
-        let tables = sides.tables.iter().map(|&t| t as *const HashMap<i64, i64> as usize);
         let tapes = sides.tapes.iter().map(|&t| t as *const ParsingTape as usize);
         let lines = sides.lines.iter().map(|&l| l as *const HeldLine as usize);
-        let objects =
-            tables.chain(tapes).chain(lines).enumerate().map(|(i, a)| (a, OBJECT + i as u32));
+        let objects = tapes.chain(lines).enumerate().map(|(i, a)| (a, OBJECT + i as u32));
         Targets {
             arena: store.arena_base() as usize,
             used: store.arena_bytes().len(),
@@ -371,6 +386,24 @@ impl Targets {
                 .collect(),
             objects: objects.collect(),
         }
+    }
+
+    /// Each table a map the walk reached holds, made an object, in birth order. Any other lies in
+    /// no part of the start, so a word holding its address is refused.
+    fn tables<'s>(
+        &mut self,
+        sides: &Sides<'s>,
+        reach: &Reach,
+    ) -> Vec<(&'s HashMap<i64, i64>, Entries)> {
+        let at = |table: &HashMap<i64, i64>| std::ptr::from_ref(table) as usize;
+        let held: Vec<_> = sides
+            .tables
+            .iter()
+            .filter_map(|&table| Some((table, *reach.tables.get(&at(table))?)))
+            .collect();
+        let first = OBJECT + self.objects.len() as u32;
+        self.objects.extend(held.iter().enumerate().map(|(i, &(t, _))| (at(t), first + i as u32)));
+        held
     }
 
     /// Each block the walk reached, made an object, in an order no address decides: those the core
@@ -487,6 +520,19 @@ impl<'a> Out<'a> {
         self.usize(offset);
     }
 
+    /// The `(offset, target)` of each word of a part that holds an address, as [`Sites`] reads them.
+    fn sites(&mut self, sites: &[(u32, u32)]) {
+        let (arena, others): (Vec<_>, Vec<_>) =
+            sites.iter().partition(|&&(_, target)| target == ARENA);
+        self.usize(arena.len());
+        arena.iter().for_each(|&(at, _)| self.u32(at));
+        self.usize(others.len());
+        others.iter().for_each(|&(at, target)| {
+            self.u32(at);
+            self.u32(target);
+        });
+    }
+
     /// Refused, naming `part`, once an address written so far lay in no part of the start.
     fn placed(&self, part: &str) -> Result<(), String> {
         match self.unplaced {
@@ -536,6 +582,16 @@ impl<'a> In<'a> {
     pub(crate) fn bytes(&mut self) -> &'a [u8] {
         let n = self.usize();
         self.take(n)
+    }
+
+    /// A count, then as many chunks of `N` bytes.
+    fn chunks<const N: usize>(&mut self) -> &'a [[u8; N]] {
+        let n = self.usize();
+        self.take(n * N).as_chunks().0
+    }
+
+    fn sites(&mut self) -> Sites<'a> {
+        Sites { arena: self.chunks(), others: self.chunks() }
     }
 
     fn ptr(&mut self) -> usize {
@@ -607,16 +663,6 @@ impl Carry for u8 {
 
     fn uncarry(inp: &mut In) -> Self {
         inp.u8()
-    }
-}
-
-impl Carry for u32 {
-    fn carry(&self, out: &mut Out) {
-        out.u32(*self);
-    }
-
-    fn uncarry(inp: &mut In) -> Self {
-        inp.u32()
     }
 }
 
@@ -800,7 +846,7 @@ mod tests {
         start
     }
 
-    const PROGRAMS: [&str; 5] = [
+    const PROGRAMS: [&str; 7] = [
         "1 + 1",
         "a := i32 7, f := fn (n := i32) -> i32 ( n * a ), f.compile(), f(6)",
         "f := fn (a := i32, b := i32) -> i32 ( a / b ), f.compile(), \
@@ -811,6 +857,8 @@ mod tests {
          half := fn (n := i32) -> i32! ( if n > 100 ( error.too_big «{n} is too big» ), n / 2 ), \
          r := half(300), «{r holds err} {r.err.size} {r.err[0].message}»",
         "point := type ( x := pub i32, y := pub i32 ), p := point(3, 4), p.x * p.y",
+        "(vec == logos_v0_1_0.vec) and (type == logos_v0_1_0.type) and (i32 == logos_v0_1_0.i32)",
+        "f := fn () -> i32 ( x := logos_v0_1_0.vec i32 [1, 2], x[1] ), f.compile(), f()",
     ];
 
     #[test]
@@ -819,6 +867,129 @@ mod tests {
         let loaded = load(&image).expect("this build reads the graph it wrote");
         let again = write(&loaded).expect("a carried start writes its graph");
         assert!(again == image, "the carried start writes the graph it was read from");
+    }
+
+    /// The version's body is the root scope, which points back at it, so a walk from either meets
+    /// the other: one node holds both ways, however often the graph is written.
+    #[test]
+    fn the_version_and_its_scope_are_one_pair_in_a_built_start_and_a_carried_one() {
+        use crate::identities::{meta, scope};
+        let holds = |start: &Start| {
+            let core = &start.2;
+            let mut names = ScopeStack::new();
+            names.push(core.root_scope);
+            let named = names.resolve(&start.1, "logos_v0_1_0").expect("the root names it");
+            assert_eq!(named.identity, core.version);
+            // SAFETY: the version carries a record and the root scope is a scope node.
+            unsafe {
+                assert_eq!(meta::body_of(core.version), core.root_scope);
+                assert_eq!(scope::kept_as(core.root_scope), core.version);
+            }
+        };
+        let built = build().expect("the start reads every carried file");
+        holds(&built);
+        let image = write(&built).expect("a start writes its graph");
+        let first = load(&image).expect("this build reads the graph it wrote");
+        holds(&first);
+        let again = write(&first).expect("a carried start writes its graph");
+        assert!(again == image, "the carried start writes the graph it was read from");
+        holds(&load(&again).expect("this build reads the graph it wrote"));
+    }
+
+    /// The binding each line of the version's body holds, once a program has read the body.
+    fn version_lines(start: &mut Start) -> Vec<DyadPtr> {
+        use crate::identities::{declare, scope};
+        let size = shown(start, "logos_v0_1_0.body.dyads.size");
+        // SAFETY: the root scope is a scope node whose lines the program read, each a `:=` line.
+        let lines: Vec<_> = unsafe {
+            let lines = scope::exprs_of(start.2.root_scope).expect("the program read them");
+            lines.iter().map(|&line| declare::binding_of(line)).collect()
+        };
+        assert_eq!(size, lines.len().to_string());
+        lines
+    }
+
+    /// The names of the version, one for each of `lines`.
+    fn spelled(lines: &[DyadPtr]) -> Vec<String> {
+        // SAFETY: each is the binding a `:=` line holds.
+        lines.iter().map(|&name| unsafe { crate::binding::Binding::spelling(name) }).collect()
+    }
+
+    /// The version's body holds its names as any type's does, Rust's and the core files' alike, in
+    /// the order they were declared (›A type keeps its fields in its `body` …‹ [[R392]]).
+    #[test]
+    fn the_versions_body_has_one_line_for_each_name_it_holds() {
+        let built = build().expect("the start reads every carried file");
+        let image = write(&built).expect("a start writes its graph");
+        let carried = load(&image).expect("this build reads the graph it wrote");
+        let [names, again] = [built, carried].map(|mut start| {
+            let lines = version_lines(&mut start);
+            let once: std::collections::HashSet<_> = lines.iter().collect();
+            assert_eq!(once.len(), lines.len(), "each name has one line");
+            let names = spelled(&lines);
+            // The word's parse needs the text a program writes, which a line has none of.
+            let at = names.iter().position(|n| n == "«").expect("Rust declares it");
+            let quote = format!("line := dyad logos_v0_1_0.body.dyads[{at}], line.rhs");
+            let refused = given(&mut start, &quote).expect_err("no text is written there");
+            assert!(refused.contains("this is not a valid literal"), "{refused}");
+            names
+        });
+        assert_eq!(names, again, "a carried start gives the lines a built one does");
+        let place = |name: &str| names.iter().position(|n| n == name).expect(name);
+        assert!(["i32", "string", "type", "error", "vec", "+"].map(place).is_sorted(), "{names:?}");
+        assert!(!names.iter().any(|n| n == "hops"), "a name without `pub` is its file's own");
+    }
+
+    #[test]
+    fn the_versions_body_is_not_read_before_the_start_ends() {
+        let (mut store, mut trie, core) = build().expect("the start reads every carried file");
+        let read = "lines := logos_v0_1_0.body.dyads.size";
+        let refused =
+            crate::identities::carried::read_text_after_start(&mut store, &mut trie, &core, read)
+                .expect_err("a later file may still add a name");
+        assert!(refused.contains("nothing reads its `body`"), "{refused}");
+    }
+
+    /// The names of the version a program cannot compare bare, since their word needs more beside
+    /// it (`free`), or is another value at each place (`here`).
+    #[rustfmt::skip]
+    const NOT_COMPARED: &[&str] = &[
+        r"[0-9]+(?:\.[0-9]+)?", "«", "#", "=", "-", "-", "not", "else", "in", "..", "->", "(", ")", "return", ":=", ".:", ":", ",", "[A-Za-z_][A-Za-z0-9_]*", r"[^A-Za-z0-9_\s()\[\],«»#]+", ".", "[", "]", "{", "}", "@", "&", "of", "alloc", "move", "free", "hashmap", "holds", "!", "try", "here", "caller", "error.out_of_memory", "error.no_whole_number", "+", "*", "/", "%",
+    ];
+
+    /// Every name of the version is one identity, bare and through it, on both tiers, and its line
+    /// of the version's body holds that identity (›A version of Logos is a type, `logos_v0_1_0`:
+    /// the core files write its fields inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
+    #[test]
+    fn each_name_of_the_version_is_one_identity_bare_and_through_it() {
+        let mut start = build().expect("the start reads every carried file");
+        let mut not_compared = Vec::new();
+        for (at, name) in spelled(&version_lines(&mut start)).into_iter().enumerate() {
+            let through = format!("logos_v0_1_0.{name}");
+            let tiers = |sides: String| {
+                let f = format!("f := fn () -> bool ( {sides} )");
+                [format!("{f}, f()"), format!("{f}, f.compile(), f()")]
+            };
+            if tiers(format!("{name} == {name}"))
+                .iter()
+                .any(|src| given(&mut start, src).as_deref() != Ok("true"))
+            {
+                not_compared.push(name);
+                continue;
+            }
+            for sides in [
+                format!("{name} == {through}"),
+                format!("{through} == {name}"),
+                format!("{through} == {through}"),
+            ] {
+                for src in tiers(sides) {
+                    assert_eq!(given(&mut start, &src).as_deref(), Ok("true"), "{src}");
+                }
+            }
+            let line = format!("line := dyad logos_v0_1_0.body.dyads[{at}], line.rhs == {name}");
+            assert_eq!(given(&mut start, &line).as_deref(), Ok("true"), "{line}");
+        }
+        assert_eq!(not_compared, NOT_COMPARED);
     }
 
     #[test]
@@ -842,11 +1013,97 @@ mod tests {
 
     #[test]
     fn a_graph_another_build_wrote_is_not_read() {
-        let mut image = write_built().expect("a start writes its graph");
-        let key = MAGIC.len() + 4 + 8;
-        image[key] ^= 1;
-        assert!(load(&image).is_none());
+        let image = write_built().expect("a start writes its graph");
+        let (version, key) = (MAGIC.len(), MAGIC.len() + 4 + 8);
+        for byte in [0, version, key, key + KEY.len() - 1] {
+            let mut foreign = image.clone();
+            foreign[byte] ^= 1;
+            assert!(load(&foreign).is_none(), "byte {byte} is another's");
+        }
         assert!(load(&[]).is_none());
+    }
+
+    /// How many tables `start`'s store holds.
+    fn tables(start: &Start) -> usize {
+        start.0.sides().expect("it holds no compiled code").tables.len()
+    }
+
+    #[test]
+    fn a_table_no_map_holds_is_not_carried() {
+        let mut start = reading("m := pub mut hashmap i32 -> i32, m.set(1, 2)".into());
+        let image = write(&start).expect("a start writes its graph");
+        let left = start.0.alloc_table();
+        // SAFETY: the store just made the table and keeps it.
+        unsafe { (*left).insert(7, left as i64) };
+        assert!(write(&start).expect("it writes again") == image, "it is in the graph");
+        let mut loaded = load(&image).expect("this build reads the graph it wrote");
+        assert!(tables(&loaded) < tables(&start) - 1, "the start itself leaves some behind");
+        assert_eq!(shown(&mut loaded, "m[1]"), "2");
+    }
+
+    /// A start whose last carried table is that of its map `kept`, and a program that makes the
+    /// tables of `m0` to `m129` after it, then sets key 1000 of each to its number and of `kept`
+    /// to 7.
+    fn many_maps() -> (Start, String) {
+        let start = reading("kept := pub mut hashmap i32 -> i32, kept.set(1, 2)".into());
+        let image = write(&start).expect("a start writes its graph");
+        let made = |i| format!("m{i} := mut hashmap i32 -> i32, m{i}.set({i}, 1), ");
+        let later = |i| format!("m{i}.set(1000, {i}), ");
+        let program = (0..130).map(made).chain((0..130).map(later)).collect::<String>();
+        let loaded = load(&image).expect("this build reads the graph it wrote");
+        (loaded, program + "kept.set(1000, 7), ")
+    }
+
+    /// The tables on either side of each chunk's end take a new key where they were made: the
+    /// start's own last, which fills the first chunk, and the program's.
+    #[test]
+    fn a_map_s_table_stays_where_it_was_made() {
+        let (mut start, program) = many_maps();
+        let carried = tables(&start);
+        let read = "kept[1] + kept[1000] + m0[1000] + m63[1000] + m64[1000]";
+        assert_eq!(shown(&mut start, &(program + read)), "136");
+        let tables = start.0.sides().expect("it holds no compiled code").tables;
+        assert_eq!(*tables[carried - 1], HashMap::from([(1, 2), (1000, 7)]));
+        for (i, table) in (0..130).zip(&tables[carried..]) {
+            assert_eq!(**table, HashMap::from([(i, 1), (1000, i)]), "m{i}");
+        }
+    }
+
+    #[test]
+    fn a_compiled_function_writes_each_map_s_table_where_it_was_made() {
+        let (mut start, program) = many_maps();
+        let maps = ["kept", "m0", "m63", "m64", "m127", "m128"];
+        let set = maps.map(|m| format!("{m}.set(n, n), ")).concat();
+        let sum = maps.map(|m| format!("{m}[n] + {m}[1000]")).join(" + ");
+        let f = format!("f := fn (n := i32) -> i32 ( {set}{sum} ), f.compile(), f(2000)");
+        let numbers = 7 + 63 + 64 + 127 + 128;
+        assert_eq!(shown(&mut start, &(program + &f)), (6 * 2000 + numbers).to_string());
+    }
+
+    /// The address of a table no map holds is in no part of the graph: a word that holds one is
+    /// refused where the walk reads it, and where its part is written.
+    #[test]
+    fn the_address_of_a_table_no_map_holds_is_refused() {
+        let mut start = build().expect("the start reads every carried file");
+        let left = start.0.alloc_table();
+        let last = start.2.carried.len() - 1;
+        let section = start.2.carried[last].replace(left as DyadPtr);
+        let refused = write(&start).expect_err("the walk refuses it");
+        assert!(refused.contains("an address in no part of the start"), "{refused}");
+        start.2.carried[last].set(section);
+
+        let sides = start.0.sides().expect("it holds no compiled code");
+        let mut targets = Targets::of(&start.0, &sides);
+        let Out { nodes, spans, .. } = whole(&start, &sides, &targets).expect("the parts write");
+        let reach = reach(&start, &sides, &nodes, &spans).expect("the walk ends");
+        targets.tables(&sides, &reach);
+        for &table in &sides.tables {
+            let table = std::ptr::from_ref(table) as usize;
+            let mut part = table.to_ne_bytes();
+            let at = part.as_ptr() as usize;
+            let written = targets.offsets(&mut part, at, &BTreeSet::from([at]));
+            assert_eq!(written.is_ok(), reach.tables.contains_key(&table), "{written:?}");
+        }
     }
 
     /// Texts between zero bytes, an address into the binary, one into the heap and one into the
