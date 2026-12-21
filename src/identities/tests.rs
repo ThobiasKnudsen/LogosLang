@@ -614,8 +614,8 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
 /// `more`.
 fn type_written_by(more: &str) -> carried::File {
     let source = format!(
-        "type = type (\n    body := pub scope,\n    size_bytes := pub u64,\n    \
-         origin := pub type,\n    align_bytes := pub u64,\n{more}\n)"
+        "logos_v0_1_0 (\ntype = type (\n    body := pub scope,\n    size_bytes := pub u64,\n    \
+         origin := pub type,\n    align_bytes := pub u64,\n{more}\n)\n)"
     );
     carried::File::plain("start.logos", source.leak())
 }
@@ -860,33 +860,34 @@ fn a_file_the_start_reads_that_mints_before_type_mint_stops_it_naming_the_import
 /// type Rust laid out declares a field or a `run`, and where the name is no such type's.
 #[test]
 fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
-    let swapped = "type = type (\n    size_bytes := pub u64,\n    body := pub scope,\n    \
-                   origin := pub type,\n    align_bytes := pub u64\n)";
-    let short = "type = type ( body := pub scope )";
+    let swapped =
+        "logos_v0_1_0 ( type = type (\n    size_bytes := pub u64,\n    body := pub scope,\n    \
+                   origin := pub type,\n    align_bytes := pub u64\n) )";
+    let short = "logos_v0_1_0 ( type = type ( body := pub scope ) )";
     for (source, want) in [
         (
             swapped,
-            "start.logos:1:1: error: field 1 of this `type` is `size_bytes`, at byte 0, 8 bytes, \
+            "start.logos:1:16: error: field 1 of this `type` is `size_bytes`, at byte 0, 8 bytes, \
              where every type's record keeps `body`, at byte 0, 8 bytes",
         ),
         (
             short,
-            "start.logos:1:1: error: field 2 of this `type` is nothing, where every type's record \
+            "start.logos:1:16: error: field 2 of this `type` is nothing, where every type's record \
              keeps `size_bytes`, at byte 8, 8 bytes",
         ),
         (
-            "i32 = type ( x := pub i32 )",
+            "logos_v0_1_0 ( i32 = type ( x := pub i32 ) )",
             "this body is written into a type whose values Rust lays out and runs, so it declares \
              no `x`",
         ),
         (
-            "i32 = type ( run := static fn () -> void ( ) )",
+            "logos_v0_1_0 ( i32 = type ( run := static fn () -> void ( ) ) )",
             "this body is written into a type whose values Rust lays out and runs, so it declares \
              no `run`",
         ),
-        ("type = i32", "takes a type body, `type = type ( … )`"),
+        ("logos_v0_1_0 ( type = i32 )", "takes a type body, `type = type ( … )`"),
         (
-            "true = type ( x := pub i32 )",
+            "logos_v0_1_0 ( true = type ( x := pub i32 ) )",
             "a file the start reads writes in place only a type Rust laid out, and `true` is none",
         ),
     ] {
@@ -964,6 +965,7 @@ fn a_bracket_of_the_version_that_writes_no_field_of_it_stops_the_start() {
             "logos_v0_1_0 ( fresh = pub type ( x := pub i32 ) )",
             "identities/after_start.logos:1:16: error: unknown name `fresh`",
         ),
+        ("type = pub type ( x := pub i32 )", "`type` is not `mut`"),
         ("f := fn () -> void ( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
         ("( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
         ("logos_v0_1_0 ( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
