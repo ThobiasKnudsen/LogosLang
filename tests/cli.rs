@@ -33224,6 +33224,335 @@ fn a_read_or_write_slot_is_given_the_fields_place_and_a_failing_read_makes_the_r
     )]);
 }
 
+/// A `build` that calls the Logos function `of` with all it was given, and gives its value and
+/// `add`.
+const BUILT_CALL: &str = "calls := fn (of := cr.FuncRef, add := i64) -> void (
+    b := cr.create_block(),
+    cr.append_block_params_for_function_params(b),
+    cr.switch_to_block(b),
+    c := cr.call(of, cr.block_params(b)),
+    r := cr.inst_results(c),
+    cr.return(array cr.Value [cr.iadd_imm(r[0], add)])
+)";
+
+/// Stops above 2.
+const STOPS: &str = "at := fn (a := i32) -> i32 ( if a > 2 ( abort «no more» ) else ( a ) )";
+
+/// `src`, and `src` with each of `names` compiled where it says `COMPILED`.
+fn in_both_tiers(src: &str, names: &[&str]) -> [String; 2] {
+    assert!(src.contains("COMPILED"), "{src}");
+    let compiled: Vec<String> = names.iter().map(|name| format!("{name}.compile(),")).collect();
+    [src.replace("COMPILED", ""), src.replace("COMPILED", &compiled.join(" "))]
+}
+
+/// Each program prints `out` and then ends with the run error `why`, its Logos functions `names`
+/// interpreted and compiled.
+fn assert_stops(cases: &[(&str, &[&str], &str, &str)]) {
+    for &(src, names, out, why) in cases {
+        for src in in_both_tiers(src, names) {
+            let stderr = format!("<command line>: run error: {why}\n");
+            assert_eq!(run_line(&src), (Some(1), out.to_string(), stderr), "{src}");
+        }
+    }
+}
+
+#[test]
+fn a_run_error_below_built_code_takes_no_further_step_in_it() {
+    let start = "b := cr.create_block(),
+        cr.append_block_params_for_function_params(b),
+        cr.switch_to_block(b),
+        p := cr.block_params(b)";
+    // With no value to go on with, built code would read through it, divide by it or wait for it.
+    let reads = format!(
+        "x := mut i32 7,
+        half := fn (a := @i32) -> @i32 ( if a@ > 2 ( abort «no more» ) else ( a ) ),
+        COMPILED
+        f := cr.function(fn (a := @i32) -> i32, fn () -> void (
+            {start},
+            c := cr.call(cr.declare_func_in_func(half), p),
+            cr.return(array cr.Value [cr.load(cr.I32, «», cr.inst_results(c)[0], 0)])
+        )),
+        print «{{f(&x)}}»"
+    );
+    let divides = format!(
+        "l := array i32 [1, 2, 3],
+        at := fn (i := i32) -> i32 ( l[i] ),
+        COMPILED
+        f := cr.function(fn (a := i32) -> i32, fn () -> void (
+            {start},
+            c := cr.call(cr.declare_func_in_func(at), p),
+            cr.return(array cr.Value [cr.udiv(p[0], cr.inst_results(c)[0])])
+        )),
+        print «{{f(7)}}»"
+    );
+    let waits = format!(
+        "{STOPS},
+        COMPILED
+        f := cr.function(fn (a := i32) -> i32, fn () -> void (
+            {start},
+            again := cr.create_block(),
+            done := cr.create_block(),
+            cr.jump(again, array cr.Value []),
+            cr.switch_to_block(again),
+            c := cr.call(cr.declare_func_in_func(at), p),
+            r := cr.inst_results(c),
+            cr.brif(r[0], done, array cr.Value [], again, array cr.Value []),
+            cr.switch_to_block(done),
+            cr.return(r)
+        )),
+        print «{{f(3)}}»"
+    );
+    let outside = "error.index_out_of_range: the index is negative or at or past the array's size";
+    assert_stops(&[
+        (&reads, &["half"], "", "no more"),
+        (&divides, &["at"], "", outside),
+        (&waits, &["at"], "", "no more"),
+    ]);
+}
+
+#[test]
+fn a_run_error_below_built_code_ends_each_scope_around_it_once() {
+    let bag = "bag := type (
+            n := pub mut i32 ?,
+            free := static fn () -> void ( print «freed {n}» )
+        )";
+    let around = format!(
+        "{bag},
+        at := fn (a := i32) -> i32 (
+            held := bag(a),
+            defer print «bye {{a}}»,
+            if a > 2 ( abort «no more» ) else ( a )
+        ),
+        {BUILT_CALL},
+        f := cr.function(fn (a := i32) -> i32, fn () -> void (
+            calls(cr.declare_func_in_func(at), 100)
+        )),
+        outer := fn (a := i32) -> i32 (
+            held := bag(a + 10),
+            defer print «outer {{a}}»,
+            n := f(a),
+            print «after {{n}}»,
+            n
+        ),
+        COMPILED
+        print «{{outer(1)}}»,
+        print «{{outer(3)}}»,
+        print «never»"
+    );
+    let around_gives = "bye 1\nfreed 1\nafter 101\nouter 1\nfreed 11\n101\n\
+         bye 3\nfreed 3\nouter 3\nfreed 13\n";
+    // Built code above Logos code above built code above Logos code.
+    let nested = |stops: &str| {
+        format!(
+            "{bag},
+            inner := fn (a := i32) -> i32 (
+                held := bag(a),
+                if a > 2 ( abort «inner {{a}}» ) else ( a )
+            ),
+            {BUILT_CALL},
+            f := cr.function(fn (a := i32) -> i32, fn () -> void (
+                calls(cr.declare_func_in_func(inner), 100)
+            )),
+            middle := fn (a := i32) -> i32 (
+                held := bag(a + 10),
+                n := f(a),
+                if a == 2 ( abort «middle {{n}}» ) else ( n )
+            ),
+            g := cr.function(fn (a := i32) -> i32, fn () -> void (
+                calls(cr.declare_func_in_func(middle), 1000)
+            )),
+            outer := fn (a := i32) -> i32 (
+                held := bag(a + 20),
+                g(a)
+            ),
+            COMPILED
+            print «{{outer(1)}}»,
+            print «{{outer({stops})}}»,
+            print «never»"
+        )
+    };
+    let first = "freed 1\nfreed 11\nfreed 21\n1101\n";
+    assert_stops(&[
+        (&around, &["at", "outer"], around_gives, "no more"),
+        (
+            &nested("3"),
+            &["inner", "middle", "outer"],
+            &format!("{first}freed 3\nfreed 13\nfreed 23\n"),
+            "inner 3",
+        ),
+        (
+            &nested("2"),
+            &["inner", "middle", "outer"],
+            &format!("{first}freed 2\nfreed 12\nfreed 22\n"),
+            "middle 102",
+        ),
+    ]);
+}
+
+#[test]
+fn a_built_function_is_called_again_after_a_run_error_below_it() {
+    let src = format!(
+        "{STOPS},
+        {BUILT_CALL},
+        f := cr.function(fn (a := i32) -> i32, fn () -> void (
+            calls(cr.declare_func_in_func(at), 100)
+        )),
+        bag := type (
+            n := pub mut i32 ?,
+            free := static fn () -> void ( print «freed {{f(n)}}» )
+        ),
+        outer := fn (a := i32) -> i32 (
+            held := bag(2),
+            last := bag(1),
+            f(a)
+        ),
+        COMPILED
+        print «{{outer(3)}}»,
+        print «never»"
+    );
+    assert_stops(&[(&src, &["at", "outer"], "freed 101\nfreed 102\n", "no more")]);
+
+    // A line that gives a value would end the program.
+    let again = "print «{f(3)}»\nprint «{f(2)}»\n";
+    let lines = format!(
+        "{STOPS}\n{}\nf := cr.function(fn (a := i32) -> i32, fn () -> void ( \
+         calls(cr.declare_func_in_func(at), 100) ))\nprint «{{f(1)}}»\n{again}at.compile()\n{again}",
+        BUILT_CALL.replace('\n', " ")
+    );
+    let (echoes, stderr) = repl(lines);
+    assert_eq!(echoes, ["101", "102", "102"], "stderr: {stderr}");
+    assert_eq!(stderr, "<repl>: run error: no more\n".repeat(2));
+}
+
+#[test]
+fn a_run_error_leaves_built_code_however_it_called() {
+    let start = "b := cr.create_block(),
+        cr.append_block_params_for_function_params(b),
+        cr.switch_to_block(b),
+        p := cr.block_params(b),
+        at_ref := cr.declare_func_in_func(at),
+        int := cr.AbiParam(cr.I32, «normal», «none»),
+        context := cr.AbiParam(cr.I64, «vmctx», «none»),
+        shape := cr.make_signature(
+            array cr.AbiParam [int, context], array cr.AbiParam [int], «system_v»
+        )";
+    let program = |body: &str| {
+        format!(
+            "{STOPS},
+            COMPILED
+            f := cr.function(fn (a := i32) -> i32, fn () -> void ( {start}, {body} )),
+            print «{{f(1)}}»,
+            print «{{f(3)}}»,
+            print «never»"
+        )
+    };
+    let by_address = program(
+        "c := cr.call_indirect(cr.import_signature(shape), cr.func_addr(cr.I64, at_ref), p),
+        cr.return(cr.inst_results(c))",
+    );
+    // Its handler is for what built code throws.
+    let with_handler = program(
+        "good := cr.create_block(),
+        r := cr.append_block_param(good, cr.I32),
+        bad := cr.create_block(),
+        table := cr.create_exception_table(
+            cr.import_signature(shape),
+            cr.block_call(good, array cr.Value [cr.TryCallRet(0)]),
+            array cr.ExceptionTableItem [cr.Default(cr.block_call(bad, array cr.Value []))]
+        ),
+        cr.try_call(at_ref, p, table),
+        cr.switch_to_block(good),
+        cr.return(array cr.Value [r]),
+        cr.switch_to_block(bad),
+        cr.return(array cr.Value [cr.iconst(cr.I32, 77)])",
+    );
+    assert_stops(&[
+        (&by_address, &["at"], "1\n", "no more"),
+        (&with_handler, &["at"], "1\n", "no more"),
+    ]);
+}
+
+#[test]
+fn a_recursion_without_end_through_built_code_is_a_run_error() {
+    let src = format!(
+        "f := cr.declare_function(fn (a := i32) -> i32),
+        at := fn (a := i32) -> i32 ( f(a + 1) ),
+        {BUILT_CALL},
+        cr.define_function(f, fn () -> void ( calls(cr.declare_func_in_func(at), 0) )),
+        COMPILED
+        print «{{f(1)}}»"
+    );
+    let why = "nested too deep: the run used up its 64 MiB stack; is this recursion ending?";
+    assert_stops(&[(&src, &["at"], "", why)]);
+}
+
+#[test]
+fn a_pinned_register_is_as_it_was_after_a_run_error_below_built_code() {
+    // Each call of `sets` writes it, and the run error leaves from below the second.
+    let src = format!(
+        "{STOPS},
+        sets := cr.function(fn (a := i32) -> i32, fn () -> void (
+            b := cr.create_block(),
+            cr.append_block_params_for_function_params(b),
+            cr.switch_to_block(b),
+            cr.set_pinned_reg(cr.iconst(cr.I64, 12345)),
+            c := cr.call(cr.declare_func_in_func(at), cr.block_params(b)),
+            cr.return(cr.inst_results(c))
+        )),
+        COMPILED
+        print «{{sets(1)}}»,
+        print «{{sets(3)}}»"
+    );
+    assert_stops(&[(&src, &["at"], "1\n", "no more")]);
+}
+
+#[test]
+fn the_shipped_program_builds_a_function_and_refuses_one_in_cranelifts_words() {
+    let one_more = "one_more := fn () -> void (
+            b := cr.create_block(),
+            cr.append_block_params_for_function_params(b),
+            cr.switch_to_block(b),
+            cr.return(array cr.Value [cr.iadd_imm(cr.block_params(b)[0], 1)])
+        )";
+    let built =
+        format!("{one_more}, f := cr.function(fn (a := i32) -> i32, one_more), print «{{f(3)}}»");
+    assert_eq!(run_line(&built), (Some(0), "4\n".to_string(), String::new()));
+
+    let wrong_type =
+        format!("{one_more}, f := cr.function(fn (a := i32) -> i64, one_more), print «{{f(3)}}»");
+    let (code, stdout, stderr) = run_line(&wrong_type);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(stderr.starts_with("<command line>: run error: Cranelift: "), "stderr: {stderr}");
+    assert!(stderr.contains("result 0 has type i32, must match function signature of i64"));
+
+    // Cranelift panics here.
+    let no_block =
+        "f := cr.function(fn () -> void, fn () -> void ( cr.return(array cr.Value []) ))";
+    let (code, stdout, stderr) = run_line(no_block);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "stderr: {stderr}");
+    assert!(stderr.starts_with("<command line>: run error: Cranelift: "), "stderr: {stderr}");
+    assert!(!stderr.contains("panicked") && !stderr.contains(".rs:"), "stderr: {stderr}");
+
+    // The function it panicked in is gone for the next one of the same program.
+    for compiled in ["", "outer.compile(), "] {
+        let next = format!(
+            "{one_more}, bad := fn () -> void ( cr.return(array cr.Value []) ),
+            outer := fn () -> void (
+                defer (
+                    g := cr.function(fn (a := i32) -> i32, one_more),
+                    print «{{g(4)}}»
+                ),
+                f := cr.function(fn () -> void, bad),
+                print «went on»
+            ),
+            {compiled}outer()"
+        );
+        let (code, stdout, stderr) = run_line(&next);
+        assert_eq!((code, stdout.as_str()), (Some(1), "5\n"), "{compiled}: {stderr}");
+        assert!(stderr.starts_with("<command line>: run error: Cranelift: "), "stderr: {stderr}");
+    }
+}
+
 /// A word whose own parse makes a type, as identities/type.logos does, may take a `write` that
 /// gives `void!`. What such a write gives is open; the seed stops the run with the error.
 #[test]
