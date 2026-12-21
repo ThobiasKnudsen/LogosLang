@@ -1055,4 +1055,32 @@ mod tests {
         let refused = write(&ran).expect_err("compiled code is refused");
         assert!(refused.contains("compiled code"), "{refused}");
     }
+
+    /// The body of a function of one `i32` that gives one more.
+    const ONE_MORE: &str = "int := pub cr.I32,
+    one_more := pub fn () -> void (
+        b := cr.create_block(),
+        cr.append_block_params_for_function_params(b),
+        cr.switch_to_block(b),
+        cr.return(array cr.Value [cr.iadd(cr.block_params(b)[0], cr.iconst(int, 1))])
+    )";
+
+    const BUILT: &str = "more := pub cr.function(fn (a := i32) -> i32, one_more)";
+
+    #[test]
+    fn a_start_holding_a_function_built_through_cr_is_refused() {
+        let start = reading(format!("{ONE_MORE},\n{BUILT}"));
+        let refused = write(&start).expect_err("a built function is refused");
+        assert!(refused.contains("compiled code"), "{refused}");
+    }
+
+    #[test]
+    fn a_start_that_only_names_what_cr_holds_is_carried() {
+        let start = reading(ONE_MORE.to_string());
+        let image = write(&start).expect("no function is built in it");
+        for compiled in ["", "one_more.compile(), "] {
+            let mut loaded = load(&image).expect("this build reads the graph it wrote");
+            assert_eq!(shown(&mut loaded, &format!("{compiled}{BUILT}, more(3)")), "4");
+        }
+    }
 }

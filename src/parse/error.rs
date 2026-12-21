@@ -54,6 +54,8 @@ pub enum ParseError {
     TeardownUse,
     /// `t.x` where `x` is a place per node, not stored with the type.
     PerNodeThroughType(String),
+    /// `cr.x` where Cranelift has no `x`.
+    NotInCranelift(String),
     /// A binding in a type body inserted a teardown, which no scope exit runs.
     DeferInTypeBody,
     /// A type body's own declaration failed while running at the definition;

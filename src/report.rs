@@ -695,6 +695,7 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::RunBodyFailed { name, rendered } => {
             format!("the run body of `{name}` could not be constructed for these field types:\n{rendered}")
         }
+        ParseError::NotInCranelift(name) => format!("Cranelift has no `{name}`"),
         ParseError::PerNodeThroughType(name) => format!(
             "`{name}` is a place in each node, not stored with the type: read it through a node"
         ),
@@ -1143,6 +1144,13 @@ pub fn run_message(e: &RunError) -> String {
             "a record or hole is not read as one value; read a field or take its address"
                 .into()
         }
+        RunError::EndsWithParse(Some(name)) => format!(
+            "`{name}` owns its value and is freed when this parse ends; write the line that makes \
+             the value here, in place of `{name}`"
+        ),
+        RunError::EndsWithParse(None) => "this value is freed when this parse ends; write here a \
+             line that makes it without reading this parse's own names"
+            .into(),
         RunError::NotText => "`lex` takes a string".into(),
         RunError::Output(why) => format!("print could not write to stdout: {why}"),
         RunError::Aborted(message) => message.to_string(),
@@ -1230,6 +1238,8 @@ pub fn run_message(e: &RunError) -> String {
         }
         RunError::CompileFailed(msg) => format!("compile() failed: {msg}"),
         RunError::Faulted(msg) => format!("the interpreter stopped inside compiled code: {msg}"),
+        RunError::Cranelift(msg) => format!("Cranelift: {msg}"),
+        RunError::NotCallable(msg) => msg.to_string(),
         RunError::NoLexer => "`lex` can run only where the parser runs it".into(),
         RunError::NoParser => {
             "a `type (…)` in a body, and a line that reads a `dyad` value, are parsed when they \

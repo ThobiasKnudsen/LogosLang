@@ -6,10 +6,13 @@
 //! jumps to the callable leaf in its op slot. Scalars ride an `i64` bit-container.
 //! DESIGN ›The callable ground is `@exec`‹.
 
+use std::borrow::Borrow;
+
 use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
 use crate::dyad::{Dyad, DyadPtr};
 use crate::identities::by_copy;
+use crate::identities::cranelift::way_out::WayOut;
 use crate::identities::meta::{self, WrittenFields};
 use crate::identities::numtype::NumType;
 use crate::identities::read::{denoted_kind, Dispatch, Read};
@@ -33,6 +36,9 @@ pub enum RunError {
     Uninitialized,
     /// A record instance or hole read as one value.
     NoWholeRead,
+    /// A parse placed into a tape cell a value that is freed as the parse ends; the name that
+    /// owns it, where one does.
+    EndsWithParse(Option<Box<String>>),
     /// `lex` handed something other than a string.
     NotText,
     /// `print` failed to write stdout; the I/O error's sentence.
@@ -116,6 +122,10 @@ pub enum RunError {
     /// The interpreter panicked under compiled code; the panic's message,
     /// carried back across the machine-code boundary as a checked error.
     Faulted(Box<String>),
+    /// Cranelift refused a call that the program made of it, in these words of its own.
+    Cranelift(Box<String>),
+    /// A call under `cr`, or of a function built there, that the seed cannot make, and why.
+    NotCallable(Box<String>),
     /// The run nested deeper than its stack holds: calls, or nodes inside one call.
     TooDeep,
     /// Not an error: `return X` on its way out to the call it leaves, which
@@ -185,6 +195,9 @@ pub struct Context {
     /// The runtime this context belongs to, for a step compiled code hands
     /// back to the seed; set at every jump, since a runtime may move between them.
     runtime: *mut Runtime<'static>,
+    /// Where a run error under code a program built leaves that code; written only by the entries
+    /// of such code, and read only below one.
+    pub(crate) way_out: *const WayOut,
 }
 
 impl Context {
@@ -195,6 +208,7 @@ impl Context {
             faults: 0,
             pending: None,
             runtime: std::ptr::null_mut(),
+            way_out: std::ptr::null(),
         }
     }
 }
@@ -277,16 +291,18 @@ pub(crate) unsafe fn interpret_step(
         }
         Err(panic) => {
             restore();
-            let msg = panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_else(|| "unknown panic".to_string());
+            let msg = panic_text(panic.as_ref());
             // SAFETY: as above.
             unsafe { park(ctx, RunError::Faulted(Box::new(msg))) };
             0
         }
     }
+}
+
+/// What a caught panic says.
+pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    text.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("unknown panic").to_string()
 }
 
 /// The fault a compiled read or write through a null pointer raises: parked
@@ -1381,7 +1397,7 @@ impl<'a> Runtime<'a> {
         let (mut values, mut filled) = (Vec::new(), 0);
         let result = self
             .eval_args(&block, hidden, node, dest, &mut values, &mut filled)
-            .and_then(|()| self.apply_block(f, &block, &values));
+            .and_then(|()| self.apply_block(f, |_| &block, &values));
         // A fault in a later argument or in the callee ends what the call holds as its end would.
         let ended = crate::identities::drop_model::end_held_args(
             self,
@@ -1419,19 +1435,19 @@ impl<'a> Runtime<'a> {
     /// `f` must be a `fn` node from the store; `values` its argument block, whose first
     /// word is a live result slot's address when the result is a record.
     pub unsafe fn apply_values(&mut self, f: DyadPtr, values: &[i64]) -> Result<i64, RunError> {
-        self.apply_block(f, &by_copy::block(self.types, f), values)
+        self.apply_block(f, |types| by_copy::block(types, f), values)
     }
 
-    /// Apply `f` to the words `values` of its argument block `block`: jump to the installed
-    /// entry, or claim the callee's zeroed frame, copy the arguments into its parameter slots,
-    /// walk the body, and pop both again.
+    /// Apply `f` to the words `values` of its argument block: jump to the installed entry, or
+    /// claim the callee's zeroed frame, copy the arguments into its parameter slots, walk the
+    /// body, and pop both again. Only a walk reads the block, so only a walk asks for `block`.
     ///
     /// # Safety
-    /// As [`Runtime::apply_values`]; `block` must be `f`'s.
-    unsafe fn apply_block(
+    /// As [`Runtime::apply_values`]; `block` must give `f`'s.
+    unsafe fn apply_block<B: Borrow<by_copy::Block>>(
         &mut self,
         f: DyadPtr,
-        block: &by_copy::Block,
+        block: impl FnOnce(&crate::Core) -> B,
         values: &[i64],
     ) -> Result<i64, RunError> {
         let fields = dyad::value(f) as *const DyadPtr;
@@ -1444,6 +1460,8 @@ impl<'a> Runtime<'a> {
         if body.is_null() {
             return Err(RunError::NotRunnable(f));
         }
+        let block = block(self.types);
+        let block = block.borrow();
         let mark = self.stack.mark();
         let base = self.stack.alloc(fn_frame_size(f));
         if let Err(e) = self.bind_values(block, base, values) {

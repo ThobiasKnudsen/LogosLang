@@ -103,6 +103,8 @@ pub struct Store {
     /// The `copy` nodes built while a constructor runs, for the parse to check where they are
     /// made; `None` while none runs.
     copies: Option<Vec<DyadPtr>>,
+    /// What the program's calls of Cranelift build in, `None` until the first.
+    pub(crate) cranelift: Option<Box<crate::identities::cranelift::State>>,
     /// Last, so it is dropped after every field that points into it.
     arena: Arena,
 }
@@ -206,6 +208,7 @@ impl Store {
             lines: Vec::new(),
             natives: Vec::new(),
             copies: None,
+            cranelift: None,
         }
     }
 
@@ -249,7 +252,8 @@ impl Store {
     /// The store's other parts, for a start graph; refused while it holds compiled code, a jump in
     /// flight or a mint not yet handed to `type_mint`, which no start leaves.
     pub(crate) fn sides(&self) -> Result<Sides<'_>, &'static str> {
-        if !self.artifacts.is_empty() || !self.retired.is_empty() || self.live_jumps != 0 {
+        let built = self.cranelift.is_some();
+        if built || !self.artifacts.is_empty() || !self.retired.is_empty() || self.live_jumps != 0 {
             return Err("the store holds compiled code");
         }
         if !self.early_mints.is_empty() {
