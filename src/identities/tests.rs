@@ -897,6 +897,100 @@ fn a_start_file_s_type_whose_fields_differ_from_the_record_stops_the_start() {
     }
 }
 
+/// What a file the start reads writes `pub` inside `logos_v0_1_0 ( … )` is the version's: every
+/// bracket of every file continues the one scope a program reads bare or through the version, a
+/// name without `pub` stays its bracket's, and `=` writes a name Rust made there and nowhere else
+/// in the file (›A version of Logos is a type, `logos_v0_1_0`: the core files write its fields
+/// inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
+#[test]
+fn every_bracket_of_the_version_continues_its_one_scope() {
+    let one = "top := i32 1,\n\
+               error.lost := «a test raises it»,\n\
+               logos_v0_1_0 (\n    \
+                   hidden := i32 2,\n    \
+                   error.found := «a test raises it»,\n    \
+                   first := pub i32 (top + hidden),\n    \
+                   raises := pub fn (n := i32) -> i32! (\n        \
+                       if n == 0 error.lost «lost it»,\n        \
+                       if n == 1 error.found «found it»,\n        \
+                       n\n    \
+                   )\n\
+               ),\n\
+               between := pub i32 (first + 1),\n\
+               logos_v0_1_0 ( second := pub i32 (first + between) ),\n\
+               logos_v0_1_0 ( )";
+    let two = "import file «./one.logos»,\nlogos_v0_1_0 ( third := pub i32 (second * 2) )";
+    let files =
+        || vec![carried::File::plain("one.logos", one), carried::File::plain("two.logos", two)];
+    let unknown = |name: &str| Err(format!("unknown name `{name}`"));
+    let gives = after_start_files(
+        files(),
+        &[
+            "first * 1000 + between * 100 + second * 10 + third",
+            "logos_v0_1_0.first * 100 + logos_v0_1_0.second * 10 + logos_v0_1_0.between",
+            "f := fn () -> i32 ( logos_v0_1_0.second * 10 + third ), f.compile(), f()",
+            "g := fn (n := i32) -> i32 ( r := raises(n), if r holds err ( 9 ) else ( r.value ) ), \
+             g.compile(), g(0) * 100 + g(1) * 10 + g(5)",
+            "hidden",
+            "top",
+        ],
+    );
+    let want = vec![Ok(3484), Ok(374), Ok(84), Ok(995), unknown("hidden"), unknown("top")];
+    assert_eq!(gives, Ok(want));
+}
+
+/// Inside the version's bracket `=` changes a name that was there before and `:=` declares one
+/// that was not; two files declare no name twice, and the bracket is a line of its file's own top
+/// level (›A version of Logos is a type, `logos_v0_1_0`: the core files write its fields inside
+/// `logos_v0_1_0 ( … )` …‹ [[R408]], ›`=` sits beside `:=`, and returns nothing‹ [[R277]]).
+#[test]
+fn a_bracket_of_the_version_that_writes_no_field_of_it_stops_the_start() {
+    let closed = "`logos_v0_1_0` is built and closed: only the core files the start reads write \
+                  its names, each in lines of its own top level";
+    let cases = [
+        (
+            "logos_v0_1_0 ( bool := pub type ( x := pub i32 ) )",
+            "identities/after_start.logos:1:1: error: `bool` is already declared in this scope",
+        ),
+        (
+            "logos_v0_1_0 ( type := pub type ( x := pub i32 ) )",
+            "identities/after_start.logos:1:28: error: `type` is used inside its own declaration",
+        ),
+        (
+            "logos_v0_1_0 ( x := pub i32 5, x ), y := i32 6",
+            "identities/after_start.logos:1:39: error: this line never runs",
+        ),
+        (
+            "logos_v0_1_0 ( fresh = pub type ( x := pub i32 ) )",
+            "identities/after_start.logos:1:16: error: unknown name `fresh`",
+        ),
+        ("f := fn () -> void ( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
+        ("( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
+        ("logos_v0_1_0 ( logos_v0_1_0 ( x := pub i32 5 ) )", closed),
+        ("y := logos_v0_1_0 ( x := pub i32 5 )", closed),
+        ("logos_v0_1_0 ( x := pub i32 5", "this bracket is never closed"),
+    ];
+    let reports = cases.map(|(source, want)| {
+        let (mut store, mut trie, core) = new_core();
+        let report = carried::read_text_after_start(&mut store, &mut trie, &core, source);
+        (source, want, report)
+    });
+    let wrong: Vec<_> = reports
+        .iter()
+        .filter(|(_, want, report)| !report.as_ref().is_err_and(|r| r.contains(want)))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let file = |path, source| carried::File::plain(path, source);
+    let files = [
+        file("one.logos", "logos_v0_1_0 ( same := pub i32 1 )"),
+        file("two.logos", "logos_v0_1_0 ( same := pub i32 2 )"),
+    ];
+    let (mut store, mut trie, core) = new_core();
+    let report = carried::read_after_start(&mut store, &mut trie, &core, &files).unwrap_err();
+    assert!(report.starts_with("two.logos:1:1: error: "), "{report}");
+    assert!(report.contains("`same`"), "{report}");
+}
+
 /// `fn` is the type identities/fn.logos writes into the node Rust made for it, its `parse` a Logos
 /// function (›A dependency cycle among core identities is broken with native versions first‹ [[R16]],
 /// ›An identity whose work is still done in Rust is written in Logos and calls Rust over the C ABI‹
@@ -1870,12 +1964,12 @@ fn a_mark_type_logos_writes_on_a_fields_line_is_the_fields() {
 /// the mandatory ones‹ [[R219]], ›A type body describes one level‹ [[R222]]).
 #[test]
 fn type_logos_alone_checks_the_lines_of_a_type() {
-    let walk = "                # The statics the body fills";
+    let walk = "# The statics the body fills";
     let check = format!(
-        "                for k in 0..tape[1].dyads.size (\n                    \
-         f := dyad tape[1].dyads[k],\n                    \
-         if not (f.rhs is static) and f.rhs:type == f64\n                        \
-         error.not_type «no field is an `f64` here»\n                ),\n{walk}"
+        "for k in 0..tape[1].dyads.size (\n    \
+         f := dyad tape[1].dyads[k],\n    \
+         if not (f.rhs is static) and f.rhs:type == f64\n        \
+         error.not_type «no field is an `f64` here»\n),\n{walk}"
     );
     let programs: Vec<&'static str> = ["a := pub i32", "a := pub i32, b := f64"]
         .into_iter()
@@ -1897,9 +1991,9 @@ fn type_logos_alone_checks_the_lines_of_a_type() {
     let standing = type_logos_with(&[
         ("if stray == 0 and", "if false and"),
         ("if f.rhs is static (", "if f:type == lex «:=» ( if f.rhs is static ("),
-        ("f.rhs:gives)\n                    )", "f.rhs:gives)\n                    ) )"),
+        ("f.lhs.:name, f.rhs:gives)", "f.lhs.:name, f.rhs:gives) )"),
         ("if not (f.rhs is static) (", "if f:type == lex «:=» ( if not (f.rhs is static) ("),
-        ("at = stop\n                    )", "at = stop\n                    ) )"),
+        ("at = stop", "at = stop )"),
     ]);
     assert_eq!(after_start_file(standing, &stray), Ok(vec![Ok(4023); 3]));
     for given in after_start(&stray) {

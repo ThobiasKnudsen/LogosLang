@@ -320,9 +320,16 @@ pub(crate) fn section_of(core: &Core, text: &str) -> Option<(DyadPtr, &'static s
     (!section.is_null()).then_some((section, FILES[at].source))
 }
 
-/// Whether `scope` is a section a file was read into as the start reads one.
-pub(crate) fn is_section(core: &Core, scope: DyadPtr) -> bool {
-    !scope.is_null() && core.carried.iter().any(|s| s.get() == scope)
+/// Whether `scope` is a section a file was read into as the start reads one, or a bracket of the
+/// version there, whose names live as the section's do.
+///
+/// # Safety
+/// `scope` must be null or a scope node from the store.
+pub(crate) unsafe fn is_section(core: &Core, scope: DyadPtr) -> bool {
+    // SAFETY: the caller's contract.
+    !scope.is_null()
+        && (core.carried.iter().any(|s| s.get() == scope)
+            || unsafe { super::version::is_bracket(core, scope) })
 }
 
 /// What `name` names in `scope`, a part of a carried file.
@@ -382,7 +389,7 @@ pub(super) fn publish(
 }
 
 /// A parse that stands in the root and reads nothing, which sets names there.
-pub(super) fn root_parser<'a>(
+pub(crate) fn root_parser<'a>(
     store: &'a mut Store,
     trie: &'a mut RegexTrie,
     core: &'a Core,

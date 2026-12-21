@@ -1301,6 +1301,55 @@ fn a_carried_files_pub_names_are_ambient_and_reading_it_again_gives_the_starts_s
     assert!(stderr.contains("unknown name `hops`"), "{stderr}");
 }
 
+/// The version of Logos is one type whose fields are the names a program reads bare, on both
+/// tiers, whether Rust made the name, a core file wrote it over the one Rust made, or a core file
+/// declared it (›A version of Logos is a type, `logos_v0_1_0`: the core files write its fields
+/// inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
+#[test]
+fn the_version_reaches_every_name_a_program_reads_bare() {
+    assert_eq!(
+        line(
+            "print «{vec == logos_v0_1_0.vec} {type == logos_v0_1_0.type} {i32:type == type} \
+             {i32 == logos_v0_1_0.i32} {fn == logos_v0_1_0.fn} {array == logos_v0_1_0.array}»"
+        ),
+        "true true true true true true"
+    );
+    let read = "x := logos_v0_1_0.vec i32 [1, 2], print «{x[1]}»";
+    assert_eq!(line(read), "2");
+    assert_eq!(line(&format!("f := fn () -> void ( {read} ), f.compile(), f()")), "2");
+    assert_eq!(line("logos_v0_1_0:type == type"), "true");
+    // A type of a program's own still takes a bracket as a value of it.
+    assert_eq!(
+        line("pt := type ( x := pub i32, y := pub i32 ), p := pt (1, 2), print «{p.x} {p.y}»"),
+        "1 2"
+    );
+}
+
+/// Only the files the start reads write the version's fields: a program, a line of the REPL and an
+/// imported file write none, in the bracket or on the version's path.
+#[test]
+fn nothing_but_the_files_the_start_reads_writes_the_versions_fields() {
+    let closed = "`logos_v0_1_0` is built and closed: only the core files the start reads write \
+                  its names";
+    let bracket = "logos_v0_1_0 ( x := pub i32 5 )";
+    for (src, refused) in [
+        (bracket.to_string(), closed),
+        (format!("f := fn () -> void ( {bracket} ), f()"), closed),
+        (format!("y := {bracket}"), closed),
+        ("import file «tests/fixtures/version_bracket.logos»".to_string(), closed),
+        ("logos_v0_1_0.vec = type ( x := pub i32 )".to_string(), "`vec` is not `mut`"),
+        ("logos_v0_1_0.x := 5".to_string(), "this read does not fit the node's type"),
+        ("logos_v0_1_0.x".to_string(), "this read does not fit the node's type"),
+    ] {
+        let (code, _, stderr) = run_line(&src);
+        assert_eq!(code, Some(1), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(refused), "{src}: {stderr}");
+    }
+    let (echoes, stderr) = repl(format!("{bracket}\nlogos_v0_1_0.vec == vec\n"));
+    assert_eq!(echoes, ["true"], "stderr: {stderr}");
+    assert!(stderr.contains(closed), "{stderr}");
+}
+
 /// Each number type and `rational_number` names its comparisons as members, which give a `bool`,
 /// take both sides in their own type and are types a type may keep (›Which machine operation an
 /// operator is (`+` over `i32` → `add_i32`) is named by its mint when it is made, through the

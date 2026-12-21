@@ -800,13 +800,15 @@ mod tests {
         start
     }
 
-    const PROGRAMS: [&str; 4] = [
+    const PROGRAMS: [&str; 6] = [
         "1 + 1",
         "a := i32 7, f := fn (n := i32) -> i32 ( n * a ), f.compile(), f(6)",
         "error.too_big := «a number is too big», \
          half := fn (n := i32) -> i32! ( if n > 100 ( error.too_big «{n} is too big» ), n / 2 ), \
          r := half(300), «{r holds err} {r.err.size} {r.err[0].message}»",
         "point := type ( x := pub i32, y := pub i32 ), p := point(3, 4), p.x * p.y",
+        "«{vec == logos_v0_1_0.vec} {type == logos_v0_1_0.type} {i32 == logos_v0_1_0.i32}»",
+        "f := fn () -> i32 ( x := logos_v0_1_0.vec i32 [1, 2], x[1] ), f.compile(), f()",
     ];
 
     #[test]
@@ -815,6 +817,33 @@ mod tests {
         let loaded = load(&image).expect("this build reads the graph it wrote");
         let again = write(&loaded).expect("a carried start writes its graph");
         assert!(again == image, "the carried start writes the graph it was read from");
+    }
+
+    /// The version's body is the root scope, which points back at it, so a walk from either meets
+    /// the other: one node holds both ways, however often the graph is written.
+    #[test]
+    fn the_version_and_its_scope_are_one_pair_in_a_built_start_and_a_carried_one() {
+        use crate::identities::{meta, scope};
+        let holds = |start: &Start| {
+            let core = &start.2;
+            let mut names = ScopeStack::new();
+            names.push(core.root_scope);
+            let named = names.resolve(&start.1, "logos_v0_1_0").expect("the root names it");
+            assert_eq!(named.identity, core.version);
+            // SAFETY: the version carries a record and the root scope is a scope node.
+            unsafe {
+                assert_eq!(meta::body_of(core.version), core.root_scope);
+                assert_eq!(scope::kept_as(core.root_scope), core.version);
+            }
+        };
+        let built = build().expect("the start reads every carried file");
+        holds(&built);
+        let image = write(&built).expect("a start writes its graph");
+        let first = load(&image).expect("this build reads the graph it wrote");
+        holds(&first);
+        let again = write(&first).expect("a carried start writes its graph");
+        assert!(again == image, "the carried start writes the graph it was read from");
+        holds(&load(&again).expect("this build reads the graph it wrote"));
     }
 
     #[test]
