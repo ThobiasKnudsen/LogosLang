@@ -480,8 +480,12 @@ impl<'a> Parser<'a> {
         self
     }
 
-    pub(crate) fn reads_start(&self) -> bool {
-        self.start.is_some()
+    /// Whether the line being read stands in one of the version's brackets.
+    pub(crate) fn in_version_bracket(&self) -> bool {
+        // SAFETY: an open scope is a scope node from the store.
+        self.cx.scopes.current().is_some_and(|scope| unsafe {
+            crate::identities::version::is_bracket(self.types, scope)
+        })
     }
 
     /// Drive a sub-parse under `cx`; the guard puts the interrupted context back when it drops.

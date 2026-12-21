@@ -1985,9 +1985,9 @@ impl<'a> Parser<'a> {
                 // origin.
                 unsafe { Binding::read(Binding::origin_of(binding)) }.scope
             };
-            if home == self.types.root_scope
-                || crate::identities::carried::is_section(self.types, home)
-            {
+            // SAFETY: a binding's scope is null or a scope node from the store.
+            let of_start = unsafe { crate::identities::carried::is_section(self.types, home) };
+            if home == self.types.root_scope || of_start {
                 self.cx.pos = cell.start;
                 return Err(ParseError::EndsPrimordialName(Box::new(cell.spelling().into())));
             }

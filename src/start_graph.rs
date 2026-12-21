@@ -800,13 +800,15 @@ mod tests {
         start
     }
 
-    const PROGRAMS: [&str; 4] = [
+    const PROGRAMS: [&str; 6] = [
         "1 + 1",
         "a := i32 7, f := fn (n := i32) -> i32 ( n * a ), f.compile(), f(6)",
         "error.too_big := «a number is too big», \
          half := fn (n := i32) -> i32! ( if n > 100 ( error.too_big «{n} is too big» ), n / 2 ), \
          r := half(300), «{r holds err} {r.err.size} {r.err[0].message}»",
         "point := type ( x := pub i32, y := pub i32 ), p := point(3, 4), p.x * p.y",
+        "(vec == logos_v0_1_0.vec) and (type == logos_v0_1_0.type) and (i32 == logos_v0_1_0.i32)",
+        "f := fn () -> i32 ( x := logos_v0_1_0.vec i32 [1, 2], x[1] ), f.compile(), f()",
     ];
 
     #[test]
@@ -815,6 +817,129 @@ mod tests {
         let loaded = load(&image).expect("this build reads the graph it wrote");
         let again = write(&loaded).expect("a carried start writes its graph");
         assert!(again == image, "the carried start writes the graph it was read from");
+    }
+
+    /// The version's body is the root scope, which points back at it, so a walk from either meets
+    /// the other: one node holds both ways, however often the graph is written.
+    #[test]
+    fn the_version_and_its_scope_are_one_pair_in_a_built_start_and_a_carried_one() {
+        use crate::identities::{meta, scope};
+        let holds = |start: &Start| {
+            let core = &start.2;
+            let mut names = ScopeStack::new();
+            names.push(core.root_scope);
+            let named = names.resolve(&start.1, "logos_v0_1_0").expect("the root names it");
+            assert_eq!(named.identity, core.version);
+            // SAFETY: the version carries a record and the root scope is a scope node.
+            unsafe {
+                assert_eq!(meta::body_of(core.version), core.root_scope);
+                assert_eq!(scope::kept_as(core.root_scope), core.version);
+            }
+        };
+        let built = build().expect("the start reads every carried file");
+        holds(&built);
+        let image = write(&built).expect("a start writes its graph");
+        let first = load(&image).expect("this build reads the graph it wrote");
+        holds(&first);
+        let again = write(&first).expect("a carried start writes its graph");
+        assert!(again == image, "the carried start writes the graph it was read from");
+        holds(&load(&again).expect("this build reads the graph it wrote"));
+    }
+
+    /// The binding each line of the version's body holds, once a program has read the body.
+    fn version_lines(start: &mut Start) -> Vec<DyadPtr> {
+        use crate::identities::{declare, scope};
+        let size = shown(start, "logos_v0_1_0.body.dyads.size");
+        // SAFETY: the root scope is a scope node whose lines the program read, each a `:=` line.
+        let lines: Vec<_> = unsafe {
+            let lines = scope::exprs_of(start.2.root_scope).expect("the program read them");
+            lines.iter().map(|&line| declare::binding_of(line)).collect()
+        };
+        assert_eq!(size, lines.len().to_string());
+        lines
+    }
+
+    /// The names of the version, one for each of `lines`.
+    fn spelled(lines: &[DyadPtr]) -> Vec<String> {
+        // SAFETY: each is the binding a `:=` line holds.
+        lines.iter().map(|&name| unsafe { crate::binding::Binding::spelling(name) }).collect()
+    }
+
+    /// The version's body holds its names as any type's does, Rust's and the core files' alike, in
+    /// the order they were declared (›A type keeps its fields in its `body` …‹ [[R392]]).
+    #[test]
+    fn the_versions_body_has_one_line_for_each_name_it_holds() {
+        let built = build().expect("the start reads every carried file");
+        let image = write(&built).expect("a start writes its graph");
+        let carried = load(&image).expect("this build reads the graph it wrote");
+        let [names, again] = [built, carried].map(|mut start| {
+            let lines = version_lines(&mut start);
+            let once: std::collections::HashSet<_> = lines.iter().collect();
+            assert_eq!(once.len(), lines.len(), "each name has one line");
+            let names = spelled(&lines);
+            // The word's parse needs the text a program writes, which a line has none of.
+            let at = names.iter().position(|n| n == "«").expect("Rust declares it");
+            let quote = format!("line := dyad logos_v0_1_0.body.dyads[{at}], line.rhs");
+            let refused = given(&mut start, &quote).expect_err("no text is written there");
+            assert!(refused.contains("this is not a valid literal"), "{refused}");
+            names
+        });
+        assert_eq!(names, again, "a carried start gives the lines a built one does");
+        let place = |name: &str| names.iter().position(|n| n == name).expect(name);
+        assert!(["i32", "string", "type", "error", "vec", "+"].map(place).is_sorted(), "{names:?}");
+        assert!(!names.iter().any(|n| n == "hops"), "a name without `pub` is its file's own");
+    }
+
+    #[test]
+    fn the_versions_body_is_not_read_before_the_start_ends() {
+        let (mut store, mut trie, core) = build().expect("the start reads every carried file");
+        let read = "lines := logos_v0_1_0.body.dyads.size";
+        let refused =
+            crate::identities::carried::read_text_after_start(&mut store, &mut trie, &core, read)
+                .expect_err("a later file may still add a name");
+        assert!(refused.contains("nothing reads its `body`"), "{refused}");
+    }
+
+    /// The names of the version a program cannot compare bare, since their word needs more beside
+    /// it (`free`), or is another value at each place (`here`).
+    #[rustfmt::skip]
+    const NOT_COMPARED: &[&str] = &[
+        r"[0-9]+(?:\.[0-9]+)?", "«", "#", "=", "-", "-", "not", "else", "in", "..", "->", "(", ")", "return", ":=", ".:", ":", ",", "[A-Za-z_][A-Za-z0-9_]*", r"[^A-Za-z0-9_\s()\[\],«»#]+", ".", "[", "]", "{", "}", "@", "&", "of", "alloc", "move", "free", "hashmap", "holds", "!", "try", "here", "caller", "error.out_of_memory", "error.no_whole_number", "+", "*", "/", "%",
+    ];
+
+    /// Every name of the version is one identity, bare and through it, on both tiers, and its line
+    /// of the version's body holds that identity (›A version of Logos is a type, `logos_v0_1_0`:
+    /// the core files write its fields inside `logos_v0_1_0 ( … )` …‹ [[R408]]).
+    #[test]
+    fn each_name_of_the_version_is_one_identity_bare_and_through_it() {
+        let mut start = build().expect("the start reads every carried file");
+        let mut not_compared = Vec::new();
+        for (at, name) in spelled(&version_lines(&mut start)).into_iter().enumerate() {
+            let through = format!("logos_v0_1_0.{name}");
+            let tiers = |sides: String| {
+                let f = format!("f := fn () -> bool ( {sides} )");
+                [format!("{f}, f()"), format!("{f}, f.compile(), f()")]
+            };
+            if tiers(format!("{name} == {name}"))
+                .iter()
+                .any(|src| given(&mut start, src).as_deref() != Ok("true"))
+            {
+                not_compared.push(name);
+                continue;
+            }
+            for sides in [
+                format!("{name} == {through}"),
+                format!("{through} == {name}"),
+                format!("{through} == {through}"),
+            ] {
+                for src in tiers(sides) {
+                    assert_eq!(given(&mut start, &src).as_deref(), Ok("true"), "{src}");
+                }
+            }
+            let line = format!("line := dyad logos_v0_1_0.body.dyads[{at}], line.rhs == {name}");
+            assert_eq!(given(&mut start, &line).as_deref(), Ok("true"), "{line}");
+        }
+        assert_eq!(not_compared, NOT_COMPARED);
     }
 
     #[test]

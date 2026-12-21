@@ -100,6 +100,7 @@ pub(crate) mod type_mod;
 pub(crate) mod union;
 pub(crate) mod unwritten;
 mod value_type;
+pub(crate) mod version;
 pub(crate) mod waiting;
 #[path = "while.rs"]
 mod while_mod;
@@ -110,6 +111,8 @@ pub struct Core {
     pub type_: DyadPtr,
     /// The Logos language, a value of `language`.
     pub logos: DyadPtr,
+    /// The version of Logos being built, whose body is the root scope.
+    pub version: DyadPtr,
     pub scope: DyadPtr,
     /// The type of an item that ran in the pass and carries its result; never spelled.
     pub root_scope: DyadPtr,
@@ -487,6 +490,7 @@ impl Core {
         cx.unknown = unknown;
         let sep_ = type_mod::register_syntax(&mut cx);
         let logos = logos::register(&mut cx);
+        let version = version::register(&mut cx);
         let unknown_name = fresh::register(&mut cx);
         let instance::InstanceIds {
             construct: construct_,
@@ -622,6 +626,7 @@ impl Core {
         let core = Core {
             type_,
             logos,
+            version,
             scope: scope_,
             array_,
             root_scope,
