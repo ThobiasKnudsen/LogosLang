@@ -36,6 +36,7 @@ pub use driver::*;
 pub use error::*;
 #[cfg(test)]
 pub(crate) use exit_list::HOLD_STEPS;
+pub(crate) use fields::role_index;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
 pub(crate) use mint_key::SameRun;

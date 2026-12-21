@@ -1,0 +1,302 @@
+// Copyright 2026 Thobias Melfjord Knudsen
+// SPDX-License-Identifier: Apache-2.0
+
+//! What `translations` holds for a type: every instruction of every number type run by the
+//! interpreter and as its entry compiles it, and what an entry of a program's own does.
+
+use super::*;
+use crate::dyad;
+use crate::identities::numtype::{encode_from_i128, NumType};
+use crate::identities::tests::on_work_stack;
+use crate::parse::FN_BCODE;
+use crate::run::Runtime;
+
+const TYPES: [NumType; 10] = [
+    NumType::I8,
+    NumType::I16,
+    NumType::I32,
+    NumType::I64,
+    NumType::U8,
+    NumType::U16,
+    NumType::U32,
+    NumType::U64,
+    NumType::F32,
+    NumType::F64,
+];
+
+/// Each operator with the member of a number type that is its instruction.
+const ARITHMETIC: [(&str, &str); 5] =
+    [("+", "add"), ("-", "sub"), ("*", "mul"), ("/", "div"), ("%", "rem")];
+const COMPARISONS: [(&str, &str); 6] =
+    [("<", "lt"), ("<=", "le"), (">", "gt"), (">=", "ge"), ("==", "eq"), ("!=", "ne")];
+
+/// The operators of [`ARITHMETIC`] and of [`COMPARISONS`] that `t` has: `%` over floats is no
+/// operation.
+fn groups(t: NumType) -> [Vec<(&'static str, &'static str)>; 2] {
+    let arithmetic = ARITHMETIC.into_iter().filter(|&(op, _)| !(t.is_float() && op == "%"));
+    [arithmetic.collect(), COMPARISONS.to_vec()]
+}
+
+/// The words of the values of `t` whose pairs reach every edge of an instruction.
+fn edges(t: NumType) -> Vec<i64> {
+    if t == NumType::F32 {
+        let smallest = f32::from_bits(1);
+        return [
+            0.0,
+            1.0,
+            2.0,
+            7.0,
+            0.1,
+            f32::MAX,
+            f32::MIN_POSITIVE,
+            smallest,
+            f32::INFINITY,
+            f32::NAN,
+        ]
+        .into_iter()
+        .flat_map(|v: f32| [v, -v])
+        .map(|v| i64::from(v.to_bits()))
+        .collect();
+    }
+    if t == NumType::F64 {
+        let smallest = f64::from_bits(1);
+        return [
+            0.0,
+            1.0,
+            2.0,
+            7.0,
+            0.1,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            smallest,
+            f64::INFINITY,
+            f64::NAN,
+        ]
+        .into_iter()
+        .flat_map(|v: f64| [v, -v])
+        .map(|v| v.to_bits() as i64)
+        .collect();
+    }
+    let bits = t.bytes() * 8;
+    let (least, most) = if t.is_signed_int() {
+        (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1_i128 << bits) - 1)
+    };
+    // The middle of the range is where a type without a sign and one with it part.
+    let middle = most / 2;
+    let mut values = vec![least, least + 1, middle, middle + 1, most - 1, most, 0, 1, 2, 7];
+    if t.is_signed_int() {
+        values.extend([-1, -2, -7]);
+    }
+    values.into_iter().map(|v| encode_from_i128(t, v)).collect()
+}
+
+/// Whether the words `a` and `b` of `t` are one value, any NaN beside any other.
+fn same(t: NumType, a: i64, b: i64) -> bool {
+    match t {
+        NumType::F32 => {
+            let nan = |w: i64| f32::from_bits(w as u32).is_nan();
+            a == b || nan(a) && nan(b)
+        }
+        NumType::F64 => {
+            let nan = |w: i64| f64::from_bits(w as u64).is_nan();
+            a == b || nan(a) && nan(b)
+        }
+        _ => a == b,
+    }
+}
+
+impl Fixture {
+    /// What the function `f` gives for the words `args`.
+    fn apply(&mut self, f: DyadPtr, args: &[i64]) -> i64 {
+        let mut rt = Runtime::new(&self.core, &mut self.store);
+        // SAFETY: `f` is a function a program gave, `args` a word for each of its number
+        // parameters, and it gives a number.
+        unsafe { rt.apply_values(f, args) }.expect("a number instruction stops no program")
+    }
+}
+
+/// Where `a op b` over two values of `t`, compiled by the entry of the instruction `by`, gives
+/// something else than interpreted.
+fn parted(fixture: &mut Fixture, t: NumType, (op, member): (&str, &str), by: &str) -> Vec<String> {
+    let name = t.spelling();
+    let gives = if COMPARISONS.contains(&(op, member)) { "bool" } else { name };
+    let f = format!("fn (a := {name}, b := {name}) -> {gives} ( a {op} b )");
+    let interpreted = fixture.function(&f).expect("the function is read");
+    let compiled = fixture
+        .function(&format!(
+            "own := ({name}.{member}.translations)[cr],\n\
+             {name}.{member}.translations.set(cr, ({by}.translations)[cr]),\n\
+             f := {f},\nf.compile(),\n{name}.{member}.translations.set(cr, own),\nf"
+        ))
+        .unwrap_or_else(|e| panic!("{f} by the entry of `{by}`: {e}"));
+    // SAFETY: both are functions, whose fields stand in their value.
+    let code = |f| unsafe { *(dyad::value(f) as *const DyadPtr).add(FN_BCODE) };
+    assert!(code(interpreted).is_null() && !code(compiled).is_null(), "{f}: one runs each way");
+    let edges = edges(t);
+    let mut parted = Vec::new();
+    for &a in &edges {
+        for &b in &edges {
+            let run = fixture.apply(interpreted, &[a, b]);
+            let built = fixture.apply(compiled, &[a, b]);
+            let of = if gives == "bool" { NumType::I32 } else { t };
+            if !same(of, run, built) {
+                parted.push(format!("{name}: {a:#x} {op} {b:#x} is {run:#x}, compiled {built:#x}"));
+            }
+        }
+    }
+    parted
+}
+
+#[test]
+fn a_number_instruction_gives_the_same_interpreted_and_compiled() {
+    let mut fixture = Fixture::new();
+    let mut wrong = Vec::new();
+    for t in TYPES {
+        for op in groups(t).concat() {
+            wrong.extend(parted(&mut fixture, t, op, &format!("{}.{}", t.spelling(), op.1)));
+        }
+    }
+    assert!(wrong.is_empty(), "{} parted:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The comparison above finds an instruction translated as another: as any other of its group, or
+/// as the same one of the type of its width with the other sign, where the sign decides.
+#[test]
+fn an_instruction_translated_as_its_neighbour_parts_from_the_interpreted_one() {
+    let mut fixture = Fixture::new();
+    let mut missed = Vec::new();
+    for t in TYPES {
+        let name = t.spelling();
+        for group in groups(t) {
+            for &op in &group {
+                let others = group.iter().filter(|&&other| other != op);
+                let mut neighbours: Vec<_> =
+                    others.map(|(_, member)| format!("{name}.{member}")).collect();
+                let signless = ["+", "-", "*", "==", "!="].contains(&op.0);
+                if !t.is_float() && !signless {
+                    let sign = if t.is_signed_int() { "u" } else { "i" };
+                    neighbours.push(format!("{sign}{}.{}", &name[1..], op.1));
+                }
+                for by in neighbours {
+                    if parted(&mut fixture, t, op, &by).is_empty() {
+                        missed.push(format!("`{name}.{}` translated as `{by}`", op.1));
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "the comparison misses:\n{}", missed.join("\n"));
+}
+
+/// What a program ends with that gives `i32.add` the entry `entry`, after the lines `before`,
+/// compiles `a + b` and calls it with 1 and 2.
+fn added_by(before: &str, entry: &str) -> Result<i64, String> {
+    Fixture::new().number(&format!(
+        "{before}\ni32.add.translations.set(cr, {entry}),\n\
+         f := fn (a := i32, b := i32) -> i32 ( a + b ),\nf.compile(),\nf(1, 2)"
+    ))
+}
+
+#[test]
+fn an_entry_of_a_program_s_own_is_what_its_type_compiles_to() {
+    let entry = |body: &str| format!("fn (lhs := dyad, rhs := dyad) -> cr.Value ( {body} )");
+    assert_eq!(added_by("", "(i32.add.translations)[cr]"), Ok(3));
+    for (body, gives) in [
+        ("cr.iconst(cr.I32, 42)", 42),
+        ("cr.isub(translate(lhs), translate(rhs))", -1),
+        ("cr.iadd(translate(rhs), translate(rhs))", 4),
+    ] {
+        assert_eq!(added_by(&format!("own := {},", entry(body)), "own"), Ok(gives), "{body}");
+    }
+    // A part is asked for by its name, in any order and only where it is wanted.
+    assert_eq!(added_by("own := fn (rhs := dyad) -> cr.Value ( translate(rhs) ),", "own"), Ok(2));
+
+    // The interpreter runs the instruction itself, and a function compiled before keeps its code.
+    let kept = format!(
+        "f := fn (a := i32, b := i32) -> i32 ( a + b ),\nf.compile(),\nown := {},\n\
+         i32.add.translations.set(cr, own),\ng := fn (a := i32, b := i32) -> i32 ( a + b ),\n\
+         h := fn (a := i32, b := i32) -> i32 ( a + b ),\nh.compile(),\n\
+         f(1, 2) * 10000 + g(1, 2) * 100 + h(1, 2)",
+        entry("cr.iconst(cr.I32, 42)")
+    );
+    assert_eq!(Fixture::new().number(&kept), Ok(30_342));
+}
+
+#[test]
+fn an_entry_that_translates_nothing_ends_the_compile_with_why() {
+    let refused = |before: &str, entry: &str, why: &str| {
+        let ends = added_by(before, entry).expect_err("the compile is refused");
+        assert!(ends.contains(why), "`{entry}` after `{before}`: {ends}");
+    };
+    let no_translation = "a translation is a function from a node's parts to a `cr.Value`";
+    for entry in ["i32", "?", "i32.sub", "cr.Value"] {
+        refused("", entry, no_translation);
+    }
+    for (own, why) in [
+        ("fn (lhs := i32, rhs := i32) -> i32 ( 1 )", no_translation),
+        (
+            "fn (lhs := i32, rhs := dyad) -> cr.Value ( cr.iconst(cr.I32, 1) )",
+            "a translation gets each part of a node as a `dyad`, and `lhs` is none",
+        ),
+        (
+            "fn (left := dyad) -> cr.Value ( translate(left) )",
+            "a translation names the parts of the nodes it translates, and `left` is none",
+        ),
+        (
+            "fn (lhs := dyad) -> cr.Value ( cr.uextend(cr.I64, translate(lhs)) )",
+            "a translation of an `i32` gave an `i64`",
+        ),
+        ("fn () -> cr.Value ( cr.Value (99) )", "Cranelift: "),
+        (
+            "fn (lhs := dyad) -> cr.Value ( v := translate(lhs), cr.finalize(), v )",
+            "a translation writes into the function being compiled, which it cannot end",
+        ),
+        ("fn () -> cr.Value ( abort «no `+` here» )", "no `+` here"),
+    ] {
+        refused(&format!("own := {own},"), "own", why);
+    }
+    let alone = Fixture::new().number("f := fn (a := dyad) -> cr.Value ( translate(a) ),\nf(3)");
+    let ends = alone.expect_err("no node is being compiled");
+    assert!(ends.contains("`translate` compiles a part of the node"), "{ends}");
+}
+
+#[test]
+fn an_entry_that_never_ends_runs_out_of_the_work_stack() {
+    let ends = on_work_stack(|| {
+        let endless = "own := fn (n := i32) -> cr.Value ( own(n + 1) ),\n\
+                       first := fn () -> cr.Value ( own(1) ),";
+        added_by(endless, "first").expect_err("the compile is refused")
+    });
+    assert!(ends.contains("too deep"), "{ends}");
+}
+
+/// A refused compile leaves the function as it was, and nothing of it to the next one.
+#[test]
+fn a_refused_translation_leaves_nothing_behind() {
+    let mut fixture = Fixture::new();
+    let given = "own := fn () -> cr.Value ( cr.Value (99) ),\n\
+                 i32.add.translations.set(cr, own),\n\
+                 f := fn (a := i32, b := i32) -> i32 ( a + b ),\nf.compile()";
+    assert!(fixture.number(given).is_err());
+    let after = "i32.add.translations.set(cr, (i64.add.translations)[cr]),\n\
+                 f := fn (a := i32, b := i32) -> i32 ( a + b ),\nf.compile(),\nf(1, 2)";
+    assert_eq!(fixture.number(after), Ok(3));
+}
+
+#[test]
+fn a_type_of_a_program_s_own_is_compiled_by_its_entry() {
+    let square = "sq := type (\n\
+                  a := pub i32,\noutput_type := static type i32,\n\
+                  run := static fn () -> output_type ( a * a ),\nparse_rank := static 70,\n\
+                  parse := static fn (tape := parsing_tape) -> void! (\n\
+                  tape[0].type = sq,\ntape[0].a = tape[1],\ntape.remove(1),\n\
+                  tape.is_constructed[0] = true\n)\n),\n\
+                  own := fn (a := dyad) -> cr.Value ( v := translate(a), cr.iadd(v, v) ),\n";
+    let f = "f := fn (n := i32) -> i32 ( sq n + 1 ),\n";
+    for (entry, gives) in [("", 50), ("sq.translations.set(cr, own),\n", 15)] {
+        let src = format!("{square}{entry}{f}f.compile(),\nf(7)");
+        assert_eq!(Fixture::new().number(&src), Ok(gives), "{entry}");
+    }
+}

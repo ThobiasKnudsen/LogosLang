@@ -4,14 +4,16 @@
 //! The infix operators over two operands, `+ - * / %`, `< > <= >= == !=` and `and or xor
 //! implies`, and negation, which `-` spells too. Each node is `[mint, lhs, rhs]`, or negation's
 //! `[mint, operand]`: the parse converts the operands until they meet, and each operator's chooser
-//! makes its mint for their types, holding the output type and the leaf; comptime rationals and
+//! makes its mint for their types, holding the output type and what it runs; comptime rationals and
 //! two `bool` literals fold at parse instead.
 
 use cranelift_codegen::ir::Value;
 
 use super::numtype::{self, ArithOp, CmpOp, LogicOp, NumType};
 use super::read::Read;
-use super::{bool_mod, group, hole, is_numtype_node, meta, mint, rational, resolve_binary, Cx};
+use super::{
+    bool_mod, group, hole, instruction, is_numtype_node, meta, mint, rational, resolve_binary, Cx,
+};
 use crate::compile::{CompileError, LowerFn, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -77,7 +79,9 @@ fn register(cx: &mut Cx, spelling: &str, rank: f64, assoc: Assoc, family: Family
     cx.declare(spelling, id);
     let (construct, lower, choose) = shims(family);
     cx.metas.insert(id, construct);
-    cx.lower.insert(id, lower);
+    if let Some(lower) = lower {
+        cx.lower.insert(id, lower);
+    }
     cx.choosers.insert(id, choose);
     id
 }
@@ -116,16 +120,23 @@ const GE: u8 = CmpOp::Ge as u8;
 const EQ: u8 = CmpOp::Eq as u8;
 const NE: u8 = CmpOp::Ne as u8;
 
-/// A table entry is a plain fn pointer, so each (family, op) pair is its own function.
-fn shims(family: Family) -> (ConstructFn, LowerFn, mint::ChooseFn) {
+/// A table entry is a plain fn pointer, so each (family, op) pair is its own function. The
+/// arithmetic operators have no rule to be lowered by: their instructions' types translate them.
+fn shims(family: Family) -> (ConstructFn, Option<LowerFn>, mint::ChooseFn) {
     macro_rules! entry {
-        ($family:ident, $op:ident) => {
-            entry!($family, $op, binary_operands)
+        (ARITH, $op:ident) => {
+            entry!(ARITH, $op, binary_operands, None)
         };
-        ($family:ident, $op:ident, $operands:ident) => {
+        (CMP, $op:ident, $operands:ident) => {
+            entry!(CMP, $op, $operands, Some(lower_compare::<$op> as LowerFn))
+        };
+        (LOGIC, $op:ident) => {
+            entry!(LOGIC, $op, binary_operands, Some(lower_logic::<$op> as LowerFn))
+        };
+        ($family:ident, $op:ident, $operands:ident, $lower:expr) => {
             (
                 super::infix_construct!(build::<$family, $op>, $operands),
-                lower::<$family, $op> as LowerFn,
+                $lower,
                 choose::<$family, $op> as mint::ChooseFn,
             )
         };
@@ -136,10 +147,10 @@ fn shims(family: Family) -> (ConstructFn, LowerFn, mint::ChooseFn) {
         Family::Arith(ArithOp::Mul) => entry!(ARITH, MUL),
         Family::Arith(ArithOp::Div) => entry!(ARITH, DIV),
         Family::Arith(ArithOp::Rem) => entry!(ARITH, REM),
-        Family::Cmp(CmpOp::Lt) => entry!(CMP, LT),
-        Family::Cmp(CmpOp::Gt) => entry!(CMP, GT),
-        Family::Cmp(CmpOp::Le) => entry!(CMP, LE),
-        Family::Cmp(CmpOp::Ge) => entry!(CMP, GE),
+        Family::Cmp(CmpOp::Lt) => entry!(CMP, LT, binary_operands),
+        Family::Cmp(CmpOp::Gt) => entry!(CMP, GT, binary_operands),
+        Family::Cmp(CmpOp::Le) => entry!(CMP, LE, binary_operands),
+        Family::Cmp(CmpOp::Ge) => entry!(CMP, GE, binary_operands),
         Family::Cmp(CmpOp::Eq) => entry!(CMP, EQ, equality_operands),
         Family::Cmp(CmpOp::Ne) => entry!(CMP, NE, equality_operands),
         Family::Logic(LogicOp::And) => entry!(LOGIC, AND),
@@ -304,23 +315,22 @@ unsafe fn choose_arith(
     let &[l, r] = key else {
         return Ok(None);
     };
-    let (output_type, op) = if numtype::is_pointer_type(l) {
-        let i64_ = types.numtypes[NumType::I64 as usize];
-        if !matches!(a, ArithOp::Add | ArithOp::Sub) || r != i64_ {
-            return Ok(None);
-        }
-        let output = super::pointer::make_pointer_type(store, types, numtype::gated_pointee_of(l))?;
-        (output, types.ops.arith_leaf(a, NumType::I64))
-    } else if l == types.rational && r == types.rational {
-        (types.rational, types.ops.rational_arith_leaf(a))
+    let step = numtype::is_pointer_type(l);
+    let fits = if step {
+        matches!(a, ArithOp::Add | ArithOp::Sub) && r == types.numtypes[NumType::I64 as usize]
     } else {
-        let Some(nt) = one_number_type(types, l, r) else {
-            return Ok(None);
-        };
-        if matches!(a, ArithOp::Rem) && nt.is_float() {
-            return Ok(None);
-        }
-        (types.numtypes[nt as usize], types.ops.arith_leaf(a, nt))
+        l == r
+    };
+    if !fits {
+        return Ok(None);
+    }
+    let Some(op) = instruction::of(types, r, instruction::arith(a)) else {
+        return Ok(None);
+    };
+    let output_type = if step {
+        super::pointer::make_pointer_type(store, types, numtype::gated_pointee_of(l))?
+    } else {
+        meta::mint_output_of(op)
     };
     Ok(Some(mint::Made { output_type, op }))
 }
@@ -341,12 +351,12 @@ unsafe fn choose_compare(types: &Core, c: CmpOp, key: &[DyadPtr]) -> Option<mint
     };
     let equality = matches!(c, CmpOp::Eq | CmpOp::Ne);
     let addressed = |t: DyadPtr| matches!(super::read::place_kind(types, t), Read::Container(_));
+    let of = |t: DyadPtr| instruction::of(types, t, instruction::cmp(c));
+    let numbers = if l == r { of(l) } else { None };
     let op = if equality && hole::compared_with_unknown(types, key).is_some() {
         types.ops.unknown_cmp_leaf(matches!(c, CmpOp::Eq))
-    } else if l == types.rational && r == types.rational {
-        types.ops.rational_cmp_leaf(c)
-    } else if let Some(nt) = one_number_type(types, l, r) {
-        types.ops.cmp_leaf(c, nt)
+    } else if let Some(op) = numbers {
+        op
     } else if !equality {
         return None;
     } else if l == r && (l == types.type_ || l == types.dyad_) {
@@ -356,11 +366,11 @@ unsafe fn choose_compare(types: &Core, c: CmpOp, key: &[DyadPtr]) -> Option<mint
     } else if let (true, Some((Read::Scalar(nt), _))) =
         (l == r, super::read::place_layout(types, l))
     {
-        types.ops.cmp_leaf(c, nt)
+        of(types.numtypes[nt as usize])?
     } else if (addressed(l) && addressed(r))
         || (numtype::is_pointer_type(l) && numtype::is_pointer_type(r))
     {
-        types.ops.cmp_leaf(c, NumType::I64)
+        of(types.numtypes[NumType::I64 as usize])?
     } else {
         return None;
     };
@@ -375,14 +385,6 @@ fn type_and_piece(types: &Core, l: DyadPtr, r: DyadPtr) -> Option<bool> {
         [p, t] if t == types.type_ && p == piece => Some(true),
         _ => None,
     }
-}
-
-/// The number type `l` and `r` both are; `None` where they differ or are no number type.
-///
-/// # Safety
-/// `l` and `r` must be type nodes from the store, or null.
-unsafe fn one_number_type(types: &Core, l: DyadPtr, r: DyadPtr) -> Option<NumType> {
-    (l == r && is_numtype_node(types, l)).then(|| numtype::of_type_node(l))
 }
 
 /// `p + k` and `p - k` on an `@T` step k whole cells: the node is `[p, k * width]` under the
@@ -671,16 +673,12 @@ fn lower_negate(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> 
     unsafe { lw.lower_negate(node) }
 }
 
-fn lower<const FAMILY: u8, const OP: u8>(
-    lw: &mut Lowerer,
-    node: DyadPtr,
-) -> Result<Value, CompileError> {
+fn lower_compare<const OP: u8>(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: `node` is a node of one of this operator's mints, `[lhs, rhs]`.
-    unsafe {
-        match family_of::<FAMILY, OP>() {
-            Family::Arith(a) => lw.lower_arith(node, a),
-            Family::Cmp(c) => lw.lower_compare(node, c),
-            Family::Logic(l) => lw.lower_logic(node, l),
-        }
-    }
+    unsafe { lw.lower_compare(node, CmpOp::from_tag(OP)) }
+}
+
+fn lower_logic<const OP: u8>(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: `node` is a node of one of this operator's mints, `[lhs, rhs]`.
+    unsafe { lw.lower_logic(node, LogicOp::from_tag(OP)) }
 }

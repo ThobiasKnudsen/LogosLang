@@ -141,6 +141,27 @@ pub(crate) unsafe fn declared_field(types: &Core, ty: DyadPtr, name: &str) -> Op
     super::hole::is_hole(types.unknown, field).then(|| super::hole::gated_type_in(field))
 }
 
+/// The place of the map that `t` holds in its field `name`, a [`meta::TypeField::Map`] at `at`:
+/// a dereference of its address in `t`'s record. `None` before the start has read the line that
+/// declares the field.
+///
+/// # Safety
+/// `t` must carry a record; `at` must be the offset [`meta::type_field`] gave for `name`.
+pub(crate) unsafe fn map_place(
+    store: &mut crate::store::Store,
+    types: &Core,
+    t: DyadPtr,
+    name: &str,
+    at: usize,
+) -> Result<Option<DyadPtr>, crate::run::RunError> {
+    let Some(map) = declared_field(types, types.type_, name) else { return Ok(None) };
+    let binding = field_binding(types, types.type_, name).unwrap_or(std::ptr::null_mut());
+    let pointer = super::pointer::make_pointer_type(store, types, map)?;
+    let address = store.alloc_head(pointer, dyad::head(t).add(at));
+    let map = super::gate::under(map);
+    Ok(Some(super::pointer::build_field_deref(store, types, address, map, 0, binding)))
+}
+
 /// The binding a line of `ty`'s body declares its field `name` with, its gates on it; `None`
 /// where no line but a `static` one declares that name, or the body has no lines yet, as that of
 /// a type the seed builds itself with no fields (›A type keeps its fields in its `body`, the scope

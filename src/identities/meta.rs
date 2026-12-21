@@ -18,6 +18,8 @@
 //!   align_bytes     u64   the byte a place of the type starts at a multiple of, written with
 //!                         `size_bytes`; 1 where that is 0, and 0 in a type that is not built
 //!                         yet, whose `parse` is still running
+//!   translations    map   how each backend translates a node of the type, a `hashmap`'s eight
+//!                         bytes: null for the empty map
 //! kind              u8    the type-tag namespace (see below)
 //! associativity     u8    0 left-to-right, 1 right-to-left
 //! parse_rank        f64
@@ -62,8 +64,9 @@
 //!                                 roles name the sides it stands between, never a slot
 //!              RECORD            see `RECORD_TAG`
 //!              RELATION          see `RELATION_TAG`
-//!            a mint's is its origin's, no op or output slot, then `[output_type, op, key]`,
-//!            the words its nodes share and the array of field types it was made for
+//!            a mint's is its origin's, no op or output slot, then `[output_type, op, key,
+//!            instruction]`: the words its nodes share, the array of field types it was made for
+//!            and the machine instruction whose operation `op` is, null for none
 //! ```
 //!
 //! The kind byte continues `numtype`'s tag space (`NumType` 0–9, `VOID_TAG` 10,
@@ -117,13 +120,15 @@ pub(crate) enum TypeField {
     /// A node's address, 0 for none: a `scope`'s or a `type`'s.
     Node,
     U64,
+    /// A `hashmap`'s eight bytes, null for the empty map, read and written where they lie.
+    Map,
 }
 
 impl TypeField {
     /// The bytes a place of it takes, which are also its alignment.
     pub(crate) const fn bytes(self) -> usize {
         match self {
-            TypeField::Node => WORD,
+            TypeField::Node | TypeField::Map => WORD,
             TypeField::U64 => 8,
         }
     }
@@ -131,12 +136,17 @@ impl TypeField {
 
 /// The fields identities/type.logos declares first in `type`'s body, in its order: every record
 /// starts with them.
-pub(crate) const TYPE_FIELDS: [(&str, TypeField); 4] = [
+pub(crate) const TYPE_FIELDS: [(&str, TypeField); 5] = [
     ("body", TypeField::Node),
     ("size_bytes", TypeField::U64),
     ("origin", TypeField::Node),
     ("align_bytes", TypeField::U64),
+    (TRANSLATIONS, TypeField::Map),
 ];
+
+/// The field of `type` that holds how each backend translates a node of the type (›Backends are
+/// identities, and lowering is keyed by them‹ [[R309]]).
+pub(crate) const TRANSLATIONS: &str = "translations";
 
 /// Where the `k`th of [`TYPE_FIELDS`] lies, as C lays out a struct: at the next multiple of its
 /// bytes.
@@ -178,12 +188,28 @@ pub(crate) fn type_field(name: &str) -> Option<(TypeField, usize)> {
     Some((TYPE_FIELDS[k].1, type_field_offset(k)))
 }
 
+/// The fields of `type` that hold a map, each with where it lies, as [`type_field`] gives it.
+pub(crate) fn map_fields() -> impl Iterator<Item = (&'static str, usize)> {
+    let maps = |&(_, &(_, holds)): &(usize, &(&str, TypeField))| holds == TypeField::Map;
+    let fields = TYPE_FIELDS.iter().enumerate().filter(maps);
+    fields.map(|(k, &(name, _))| (name, type_field_offset(k)))
+}
+
 /// The word the field of `type` at `at` holds in the record of `id`.
 ///
 /// # Safety
 /// `id` must carry a record; `at` must be an offset [`type_field`] gave.
 pub(crate) unsafe fn type_field_word(id: DyadPtr, at: usize) -> u64 {
     std::ptr::read_unaligned(dyad::head(id).add(at) as *const u64)
+}
+
+/// The place of `id`'s field `translations`; `None` where `id` is no type, or its map is empty.
+///
+/// # Safety
+/// `id` must be null or a valid dyad from the store.
+pub(crate) unsafe fn translations_of(id: DyadPtr) -> Option<*const u8> {
+    let held = !id.is_null() && kind_of(id).is_some() && type_field_word(id, TRANSLATIONS_OFF) != 0;
+    held.then(|| dyad::head(id).add(TRANSLATIONS_OFF).cast_const())
 }
 
 /// Where [`TYPE_FIELDS`] end, and the seed's own words begin.
@@ -197,6 +223,7 @@ const SIZE_OFF: usize = type_field_at("size_bytes");
 /// The type this one is a mint of, which `origin` reads.
 const ORIGIN_OFF: usize = type_field_at("origin");
 const ALIGN_OFF: usize = type_field_at("align_bytes");
+const TRANSLATIONS_OFF: usize = type_field_at(TRANSLATIONS);
 
 const KIND_OFF: usize = TYPE_FIELDS_END;
 const ASSOC_OFF: usize = KIND_OFF + 1;
@@ -635,18 +662,18 @@ fn roles_record(
 }
 
 /// A built-in's mint's record: its operand record's roles with no op slot and no output slot,
-/// then the words every node of the mint shares, the field types it was made for last.
+/// then the words every node of the mint shares: the type they give back, what they run, the
+/// field types it was made for and the instruction it names, null for none.
 ///
 /// # Safety
-/// `origin` must carry a `TUPLE_TAG` operand record; `key` must be an array node.
+/// `origin` must carry a `TUPLE_TAG` operand record; `key` must be an array node; `instruction`
+/// null or a mint from [`instruction_record`] whose operation is `op`.
 pub(crate) unsafe fn mint_record(
     store: &mut Store,
     origin: DyadPtr,
-    output_type: DyadPtr,
-    op: DyadPtr,
-    key: DyadPtr,
+    [output_type, op, key, instruction]: [DyadPtr; 4],
 ) -> *mut u8 {
-    alloc_record(store, &mut mint_blob(origin, output_type, op, key))
+    alloc_record(store, &mut mint_blob(origin, [output_type, op, key, instruction]))
 }
 
 /// A signature's record (›`fn` is not a primitive: `fn (…) -> T` is a function's type, and its
@@ -662,7 +689,8 @@ pub(crate) unsafe fn signature_record(
     key: DyadPtr,
     input: DyadPtr,
 ) -> *mut u8 {
-    let mut blob = mint_blob(origin, std::ptr::null_mut(), std::ptr::null_mut(), key);
+    let none = std::ptr::null_mut();
+    let mut blob = mint_blob(origin, [none, none, key, none]);
     blob[PREC_OFF..CTOR_OFF].copy_from_slice(&prec::APPLY.to_ne_bytes());
     blob.extend_from_slice(&(input as usize).to_ne_bytes());
     blob[NODE_VALUE_OFF] = 1;
@@ -680,22 +708,22 @@ pub(crate) unsafe fn signature_input_of(id: DyadPtr) -> DyadPtr {
 
 /// # Safety
 /// As [`mint_record`].
-unsafe fn mint_blob(origin: DyadPtr, output_type: DyadPtr, op: DyadPtr, key: DyadPtr) -> Vec<u8> {
+unsafe fn mint_blob(origin: DyadPtr, shared: [DyadPtr; 4]) -> Vec<u8> {
     let kind = kind_of(origin).expect("a mint's origin carries a record");
     debug_assert_eq!(kind, TUPLE_TAG, "a built-in's mint's nodes are fixed operand runs");
     let mut blob = header(kind, Assoc::Left, prec::INERT).to_vec();
     put_origin(&mut blob, origin);
     // Its nodes carry the `own` mark, hand on, take a place and are placed as the origin's are.
-    let shared = OWN_OFF..PAYLOAD_OFF;
-    blob[shared.clone()]
-        .copy_from_slice(std::slice::from_raw_parts(dyad::head(origin).add(OWN_OFF), shared.len()));
+    let kept = OWN_OFF..PAYLOAD_OFF;
+    blob[kept.clone()]
+        .copy_from_slice(std::slice::from_raw_parts(dyad::head(origin).add(OWN_OFF), kept.len()));
     let arity = arity_of(origin);
     blob.extend_from_slice(&[arity as u8, NO_SLOT, NO_SLOT]);
     blob.extend_from_slice(&seed_slots_of(origin).to_ne_bytes());
     for i in 0..arity {
         blob.extend_from_slice(&(role_of(origin, i) as usize).to_ne_bytes());
     }
-    for word in [output_type, op, key] {
+    for word in shared {
         blob.extend_from_slice(&(word as usize).to_ne_bytes());
     }
     blob
@@ -713,7 +741,7 @@ pub(crate) unsafe fn instruction_record(
     op: DyadPtr,
     key: DyadPtr,
 ) -> *mut u8 {
-    let record = mint_record(store, origin, output_type, op, key);
+    let record = mint_record(store, origin, [output_type, op, key, std::ptr::null_mut()]);
     record.add(PREC_OFF).cast::<f64>().write_unaligned(prec::APPLY);
     record
 }
@@ -729,10 +757,11 @@ pub(crate) unsafe fn mint_of(id: DyadPtr) -> DyadPtr {
 const MINT_OUTPUT: usize = 0;
 const MINT_OP: usize = 1;
 const MINT_KEY: usize = 2;
-const SIGNATURE_INPUT: usize = 3;
+const MINT_INSTRUCTION: usize = 3;
+const SIGNATURE_INPUT: usize = 4;
 
-/// How many words follow `id`'s roles, those its nodes share: none where `id` is no mint, three
-/// for a mint, and for a signature, whose values are called, its input after those three.
+/// How many words follow `id`'s roles, those its nodes share: none where `id` is no mint, four
+/// for a mint, and for a signature, whose values are called, its input after those four.
 ///
 /// # Safety
 /// `id` must carry a `TUPLE_TAG`, `LIST_TAG` or `TOKEN_TAG` record.
@@ -742,7 +771,7 @@ unsafe fn mint_words(id: DyadPtr) -> usize {
     } else if values_are_called(id) {
         SIGNATURE_INPUT + 1
     } else {
-        MINT_KEY + 1
+        MINT_INSTRUCTION + 1
     }
 }
 
@@ -777,6 +806,14 @@ pub(crate) unsafe fn mint_op_of(id: DyadPtr) -> DyadPtr {
 /// As `mint_word_at`.
 pub(crate) unsafe fn mint_key_of(id: DyadPtr) -> DyadPtr {
     mint_word_at(id, MINT_KEY).read_unaligned()
+}
+
+/// The machine instruction whose operation the mint's nodes run; null where it names none.
+///
+/// # Safety
+/// As `mint_word_at`.
+pub(crate) unsafe fn mint_instruction_of(id: DyadPtr) -> DyadPtr {
+    mint_word_at(id, MINT_INSTRUCTION).read_unaligned()
 }
 
 pub(crate) fn pointer_record(

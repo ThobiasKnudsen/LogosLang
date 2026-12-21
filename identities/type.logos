@@ -17,6 +17,7 @@ type = pub type (
     size_bytes := pub u64,
     origin := pub type,
     align_bytes := pub u64,
+    translations := pub mut hashmap type -> dyad,
 
     parse_rank := static pub f64 fn.parse_rank,
     associativity := static pub right,

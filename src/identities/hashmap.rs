@@ -404,7 +404,7 @@ unsafe fn table_at(types: &Core, addr: *const u8) -> Result<*mut Table, RunError
 ///
 /// # Safety
 /// As [`table_at`]; nothing else may use the table while the entry is held.
-unsafe fn entry<'t>(
+pub(crate) unsafe fn entry<'t>(
     types: &Core,
     addr: *const u8,
     key: i64,

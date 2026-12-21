@@ -17,7 +17,7 @@ use crate::identities::numtype::{ADDR_TAG, COMMENT_TAG, STRING_TAG, VOID_TAG};
 use crate::identities::read::{self, Read};
 use crate::identities::{
     array, by_copy, callable, gate, hashmap, held_type, instance, meta, numtype, run_body, scope,
-    this, union, waiting,
+    this, type_mod, union, waiting,
 };
 use crate::store::{Sides, Store};
 use crate::Core;
@@ -383,6 +383,12 @@ impl<'a> Walk<'a> {
         }
         self.site(v)?;
         self.data(rec, len)?;
+        for (name, off) in meta::map_fields().filter(|&(_, off)| word(rec + off) != 0) {
+            let Some(map) = type_mod::declared_field(self.types, self.types.type_, name) else {
+                return Err(stray(rec + off, word(rec + off)));
+            };
+            self.todo.push(Step::Place(gate::under(map), rec + off));
+        }
         words.into_iter().try_for_each(|off| self.node_word(rec + off))
     }
 

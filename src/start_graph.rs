@@ -800,9 +800,13 @@ mod tests {
         start
     }
 
-    const PROGRAMS: [&str; 4] = [
+    const PROGRAMS: [&str; 5] = [
         "1 + 1",
         "a := i32 7, f := fn (n := i32) -> i32 ( n * a ), f.compile(), f(6)",
+        "f := fn (a := i32, b := i32) -> i32 ( a / b ), f.compile(), \
+         own := fn (rhs := dyad) -> cr.Value ( cr.iadd_imm(translate(rhs), 40) ), \
+         i32.div.translations.set(cr, own), \
+         g := fn (a := i32, b := i32) -> i32 ( a / b ), g.compile(), f(7, 2) * 100 + g(7, 2)",
         "error.too_big := «a number is too big», \
          half := fn (n := i32) -> i32! ( if n > 100 ( error.too_big «{n} is too big» ), n / 2 ), \
          r := half(300), «{r holds err} {r.err.size} {r.err[0].message}»",

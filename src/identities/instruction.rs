@@ -42,6 +42,16 @@ impl Instructions {
     }
 }
 
+/// Where `op` stands in [`MEMBERS`].
+pub(super) const fn arith(op: ArithOp) -> usize {
+    op as usize
+}
+
+/// As [`arith`], for a comparison.
+pub(super) const fn cmp(op: CmpOp) -> usize {
+    ARITHMETIC + op as usize
+}
+
 /// `numbers` holds the number types in `Instructions`' order, `families` the seed's operation of
 /// each of `MEMBERS`.
 pub(super) fn register(
@@ -94,7 +104,15 @@ fn build(
 /// # Safety
 /// `t` must be a type node from the store.
 pub(crate) unsafe fn member(types: &Core, t: DyadPtr, name: &str) -> Option<DyadPtr> {
-    let o = MEMBERS.iter().position(|&m| m == name)?;
+    of(types, t, MEMBERS.iter().position(|&m| m == name)?)
+}
+
+/// The instruction of the number type `t` for the operation at `o` in [`MEMBERS`], which
+/// [`arith`] and [`cmp`] give; `None` where no machine one exists, or `t` is no number type.
+///
+/// # Safety
+/// As [`member`].
+pub(super) unsafe fn of(types: &Core, t: DyadPtr, o: usize) -> Option<DyadPtr> {
     let n = if t == types.rational {
         RATIONAL
     } else if super::is_numtype_node(types, t) {

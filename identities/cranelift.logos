@@ -1,0 +1,219 @@
+# How the number types' instructions are translated for Cranelift, `cr`: each entry below is a
+# function that gets the parts of the node being compiled, by the names of the node's own fields,
+# and gives the `cr.Value` the node's value is in (›Backends are identities, and lowering is keyed
+# by them‹ [[R309]]). An entry says what the instruction's `run` says already, so every one is run
+# both ways and compared by a test.
+
+import file «./type.logos»,
+
+# The value of `part`, a part of the node being compiled, translated where the entry stands now.
+translate := pub extern «logos_translate» fn (part := dyad) -> cr.Value,
+
+# Whole numbers.
+add := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.iadd(translate(lhs), translate(rhs)) ),
+sub := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.isub(translate(lhs), translate(rhs)) ),
+mul := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.imul(translate(lhs), translate(rhs)) ),
+
+# A comparison gives a `bool`, which compiled code holds in 32 bits.
+eq := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«eq», translate(lhs), translate(rhs))) ),
+ne := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«ne», translate(lhs), translate(rhs))) ),
+
+signed_lt := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«slt», translate(lhs), translate(rhs))) ),
+signed_le := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«sle», translate(lhs), translate(rhs))) ),
+signed_gt := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«sgt», translate(lhs), translate(rhs))) ),
+signed_ge := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«sge», translate(lhs), translate(rhs))) ),
+
+unsigned_lt := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«ult», translate(lhs), translate(rhs))) ),
+unsigned_le := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«ule», translate(lhs), translate(rhs))) ),
+unsigned_gt := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«ugt», translate(lhs), translate(rhs))) ),
+unsigned_ge := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«uge», translate(lhs), translate(rhs))) ),
+
+# Cranelift's division stops the program at `x / 0` and at the least number by -1, so each is asked
+# for first (›Integer `/` and `%` are total and saturate; float `%` does not exist‹ [[R159]]). Both
+# give `most`, the type's greatest number, for `x` below 0 too: stand-in for #1133.
+signed_div := fn (a := cr.Value, b := cr.Value, t := cr.Type, least := i64, most := i64) -> cr.Value (
+    none := array cr.Value [],
+    zero := cr.create_block(),
+    other := cr.create_block(),
+    past := cr.create_block(),
+    divide := cr.create_block(),
+    done := cr.create_block(),
+    quotient := cr.append_block_param(done, t),
+    cr.brif(cr.icmp_imm(«eq», b, 0), zero, none, other, none),
+    cr.seal_block(zero),
+    cr.seal_block(other),
+    cr.switch_to_block(zero),
+    cr.jump(done, array cr.Value [cr.iconst(t, most)]),
+    cr.switch_to_block(other),
+    minus := cr.icmp_imm(«eq», b, -1),
+    smallest := cr.icmp_imm(«eq», a, least),
+    cr.brif(cr.band(minus, smallest), past, none, divide, none),
+    cr.seal_block(past),
+    cr.seal_block(divide),
+    cr.switch_to_block(past),
+    cr.jump(done, array cr.Value [cr.iconst(t, most)]),
+    cr.switch_to_block(divide),
+    cr.jump(done, array cr.Value [cr.sdiv(a, b)]),
+    cr.seal_block(done),
+    cr.switch_to_block(done),
+    quotient
+),
+
+# The rest by -1 is 0 for every number, the least one included.
+signed_rem := fn (a := cr.Value, b := cr.Value, t := cr.Type, most := i64) -> cr.Value (
+    none := array cr.Value [],
+    zero := cr.create_block(),
+    other := cr.create_block(),
+    minus := cr.create_block(),
+    divide := cr.create_block(),
+    done := cr.create_block(),
+    rest := cr.append_block_param(done, t),
+    cr.brif(cr.icmp_imm(«eq», b, 0), zero, none, other, none),
+    cr.seal_block(zero),
+    cr.seal_block(other),
+    cr.switch_to_block(zero),
+    cr.jump(done, array cr.Value [cr.iconst(t, most)]),
+    cr.switch_to_block(other),
+    cr.brif(cr.icmp_imm(«eq», b, -1), minus, none, divide, none),
+    cr.seal_block(minus),
+    cr.seal_block(divide),
+    cr.switch_to_block(minus),
+    cr.jump(done, array cr.Value [cr.iconst(t, 0)]),
+    cr.switch_to_block(divide),
+    cr.jump(done, array cr.Value [cr.srem(a, b)]),
+    cr.seal_block(done),
+    cr.switch_to_block(done),
+    rest
+),
+
+# The greatest number without a sign has every bit set, as -1 has.
+unsigned_div := fn (a := cr.Value, b := cr.Value, t := cr.Type) -> cr.Value (
+    none := array cr.Value [],
+    zero := cr.create_block(),
+    divide := cr.create_block(),
+    done := cr.create_block(),
+    quotient := cr.append_block_param(done, t),
+    cr.brif(cr.icmp_imm(«eq», b, 0), zero, none, divide, none),
+    cr.seal_block(zero),
+    cr.seal_block(divide),
+    cr.switch_to_block(zero),
+    cr.jump(done, array cr.Value [cr.iconst(t, -1)]),
+    cr.switch_to_block(divide),
+    cr.jump(done, array cr.Value [cr.udiv(a, b)]),
+    cr.seal_block(done),
+    cr.switch_to_block(done),
+    quotient
+),
+
+unsigned_rem := fn (a := cr.Value, b := cr.Value, t := cr.Type) -> cr.Value (
+    none := array cr.Value [],
+    zero := cr.create_block(),
+    divide := cr.create_block(),
+    done := cr.create_block(),
+    rest := cr.append_block_param(done, t),
+    cr.brif(cr.icmp_imm(«eq», b, 0), zero, none, divide, none),
+    cr.seal_block(zero),
+    cr.seal_block(divide),
+    cr.switch_to_block(zero),
+    cr.jump(done, array cr.Value [cr.iconst(t, -1)]),
+    cr.switch_to_block(divide),
+    cr.jump(done, array cr.Value [cr.urem(a, b)]),
+    cr.seal_block(done),
+    cr.switch_to_block(done),
+    rest
+),
+
+i8_div := fn (lhs := dyad, rhs := dyad) -> cr.Value ( signed_div(translate(lhs), translate(rhs), cr.I8, -128, 127) ),
+i16_div := fn (lhs := dyad, rhs := dyad) -> cr.Value ( signed_div(translate(lhs), translate(rhs), cr.I16, -32768, 32767) ),
+i32_div := fn (lhs := dyad, rhs := dyad) -> cr.Value ( signed_div(translate(lhs), translate(rhs), cr.I32, -2147483648, 2147483647) ),
+i64_div := fn (lhs := dyad, rhs := dyad) -> cr.Value ( signed_div(translate(lhs), translate(rhs), cr.I64, -9223372036854775807 - 1, 9223372036854775807) ),
+u8_div := fn (lhs := dyad, rhs := dyad) -> cr.Value ( unsigned_div(translate(lhs), translate(rhs), cr.I8) ),
+u16_div := fn (lhs := dyad, rhs := dyad) -> cr.Value ( unsigned_div(translate(lhs), translate(rhs), cr.I16) ),
+u32_div := fn (lhs := dyad, rhs := dyad) -> cr.Value ( unsigned_div(translate(lhs), translate(rhs), cr.I32) ),
+u64_div := fn (lhs := dyad, rhs := dyad) -> cr.Value ( unsigned_div(translate(lhs), translate(rhs), cr.I64) ),
+
+i8_rem := fn (lhs := dyad, rhs := dyad) -> cr.Value ( signed_rem(translate(lhs), translate(rhs), cr.I8, 127) ),
+i16_rem := fn (lhs := dyad, rhs := dyad) -> cr.Value ( signed_rem(translate(lhs), translate(rhs), cr.I16, 32767) ),
+i32_rem := fn (lhs := dyad, rhs := dyad) -> cr.Value ( signed_rem(translate(lhs), translate(rhs), cr.I32, 2147483647) ),
+i64_rem := fn (lhs := dyad, rhs := dyad) -> cr.Value ( signed_rem(translate(lhs), translate(rhs), cr.I64, 9223372036854775807) ),
+u8_rem := fn (lhs := dyad, rhs := dyad) -> cr.Value ( unsigned_rem(translate(lhs), translate(rhs), cr.I8) ),
+u16_rem := fn (lhs := dyad, rhs := dyad) -> cr.Value ( unsigned_rem(translate(lhs), translate(rhs), cr.I16) ),
+u32_rem := fn (lhs := dyad, rhs := dyad) -> cr.Value ( unsigned_rem(translate(lhs), translate(rhs), cr.I32) ),
+u64_rem := fn (lhs := dyad, rhs := dyad) -> cr.Value ( unsigned_rem(translate(lhs), translate(rhs), cr.I64) ),
+
+# Floats, whose `%` is no operation. «ne» holds for a NaN beside anything, every other condition
+# here for none.
+float_add := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.fadd(translate(lhs), translate(rhs)) ),
+float_sub := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.fsub(translate(lhs), translate(rhs)) ),
+float_mul := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.fmul(translate(lhs), translate(rhs)) ),
+float_div := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.fdiv(translate(lhs), translate(rhs)) ),
+float_eq := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.fcmp(«eq», translate(lhs), translate(rhs))) ),
+float_ne := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.fcmp(«ne», translate(lhs), translate(rhs))) ),
+float_lt := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.fcmp(«lt», translate(lhs), translate(rhs))) ),
+float_le := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.fcmp(«le», translate(lhs), translate(rhs))) ),
+float_gt := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.fcmp(«gt», translate(lhs), translate(rhs))) ),
+float_ge := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.fcmp(«ge», translate(lhs), translate(rhs))) ),
+
+# What every whole-number type shares, then what only those with a sign do, and those without.
+whole := fn (t := type) -> void (
+    t.add.translations.set(cr, add),
+    t.sub.translations.set(cr, sub),
+    t.mul.translations.set(cr, mul),
+    t.eq.translations.set(cr, eq),
+    t.ne.translations.set(cr, ne)
+),
+signed := fn (t := type) -> void (
+    whole(t),
+    t.lt.translations.set(cr, signed_lt),
+    t.le.translations.set(cr, signed_le),
+    t.gt.translations.set(cr, signed_gt),
+    t.ge.translations.set(cr, signed_ge)
+),
+unsigned := fn (t := type) -> void (
+    whole(t),
+    t.lt.translations.set(cr, unsigned_lt),
+    t.le.translations.set(cr, unsigned_le),
+    t.gt.translations.set(cr, unsigned_gt),
+    t.ge.translations.set(cr, unsigned_ge)
+),
+float := fn (t := type) -> void (
+    t.add.translations.set(cr, float_add),
+    t.sub.translations.set(cr, float_sub),
+    t.mul.translations.set(cr, float_mul),
+    t.div.translations.set(cr, float_div),
+    t.eq.translations.set(cr, float_eq),
+    t.ne.translations.set(cr, float_ne),
+    t.lt.translations.set(cr, float_lt),
+    t.le.translations.set(cr, float_le),
+    t.gt.translations.set(cr, float_gt),
+    t.ge.translations.set(cr, float_ge)
+),
+
+signed(i8),
+signed(i16),
+signed(i32),
+signed(i64),
+unsigned(u8),
+unsigned(u16),
+unsigned(u32),
+unsigned(u64),
+float(f32),
+float(f64),
+
+i8.div.translations.set(cr, i8_div),
+i16.div.translations.set(cr, i16_div),
+i32.div.translations.set(cr, i32_div),
+i64.div.translations.set(cr, i64_div),
+u8.div.translations.set(cr, u8_div),
+u16.div.translations.set(cr, u16_div),
+u32.div.translations.set(cr, u32_div),
+u64.div.translations.set(cr, u64_div),
+
+i8.rem.translations.set(cr, i8_rem),
+i16.rem.translations.set(cr, i16_rem),
+i32.rem.translations.set(cr, i32_rem),
+i64.rem.translations.set(cr, i64_rem),
+u8.rem.translations.set(cr, u8_rem),
+u16.rem.translations.set(cr, u16_rem),
+u32.rem.translations.set(cr, u32_rem),
+u64.rem.translations.set(cr, u64_rem)
