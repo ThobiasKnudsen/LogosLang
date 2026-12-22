@@ -1205,21 +1205,12 @@ impl<'a> Parser<'a> {
             stamps,
         } = member;
         let unit_call = matches!(call, Some(ref a) if a.is_empty());
-        // A call that ends in a dereference hands nothing back to a path that goes on through
-        // it, so its line holds nothing for it (›`a[k]` is an application, exactly as `a(k)`‹
-        // [[R227]]).
         let handed = lhs;
         let reached = self.read_as_node(&left, handed);
         let lhs = match reached {
             Some(node) => node,
-            None => {
-                let lhs = crate::identities::read::on_path(self.rt.store, self.types, handed)
-                    .map_err(ParseError::Run)?;
-                if lhs != handed {
-                    self.take(handed);
-                }
-                lhs
-            }
+            None => crate::identities::read::on_path(self.rt.store, self.types, handed)
+                .map_err(ParseError::Run)?,
         };
         // The member name is read as its raw spelling: right of `.` it names a member of the
         // value, so what the driver resolved it to is beside the point. `index` and
@@ -1689,7 +1680,7 @@ impl<'a> Parser<'a> {
         }
         let union = self.fallible_of(field, nstart)?;
         let read = slots::build_fails(self.rt.store, types, node, union);
-        self.note_made(read)?;
+        self.check_end_reads(read)?;
         Ok(read)
     }
 

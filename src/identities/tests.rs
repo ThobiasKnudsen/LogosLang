@@ -8843,14 +8843,14 @@ fn a_spelling_declared_again_in_each_bracket_as_it_cuts_walks_the_nest_once() {
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: in a
 /// nest of brackets that each declare a name, a closed bracket keeps where its value moves out and
-/// what its lines give, so the visits of the drop walk and of the walk over its lines grow with
-/// the depth, not with its square, whether the innermost value is a number or a value with a
-/// `free`. Each run on a thread of its own.
+/// what its lines give, so the visits of the drop walk, of the walk over what its lines make and of
+/// the walk over its lines grow with the depth, not with its square, whether the innermost value is
+/// a number, a value with a `free` or one its line ends. Each run on a thread of its own.
 #[test]
 fn a_nest_of_brackets_each_declaring_a_name_reads_each_bracket_once() {
     let bag = "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( n = 0 ) )";
     // The innermost value, and what the program reads of the nest's.
-    let rows = [("i32 1", "x"), ("bag(1)", "x.n")];
+    let rows = [("i32 1", "x"), ("bag(1)", "x.n"), ("bag(1).n + 0", "x")];
     type Place = (&'static str, fn(&str, &str, &str) -> String);
     let places: [Place; 2] = [
         ("at the top", |bag, nest, read| format!("{bag}, x := {nest}, {read}")),
@@ -8868,14 +8868,46 @@ fn a_nest_of_brackets_each_declaring_a_name_reads_each_bracket_once() {
                     assert_eq!(run_in_pass(&src), 1, "{src}");
                     (
                         super::drop_model::MOVED_OUT_VISITS.with(|n| n.get()),
+                        super::drop_model::MAKES_VISITS.with(|n| n.get()),
                         super::flow::FLOW_VISITS.with(|n| n.get()),
                     )
                 })
             });
             let shown = format!("{inner} {place}: {shallow:?} at 50 levels, then {deep:?} at 400");
             assert!(deep.0 - shallow.0 <= 64 * levels, "drop walk, {shown}");
-            assert!(deep.1 - shallow.1 <= 64 * levels, "lines, {shown}");
+            assert!(deep.1 - shallow.1 <= 64 * levels, "what lines make, {shown}");
+            assert!(deep.2 - shallow.2 <= 64 * levels, "lines, {shown}");
         }
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// `parse` that writes a side of each line of a bracket has what the lines make read off them in
+/// step with the lines, not with the writes times the lines. Each run on a thread of its own.
+#[test]
+fn a_parse_that_writes_each_line_has_them_read_in_step_with_them() {
+    let program = |lines: usize, call: &str| {
+        let made: String =
+            (0..lines).map(|i| format!("x{i} := bag({i}).n + 1, ")).collect::<Vec<_>>().concat();
+        format!(
+            "bag := type ( n := pub mut i32 ?, free := static pub fn () -> void ( n = 0 ) ), \
+             s := type ( parse_rank := static pub fn.parse_rank, \
+             associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             for i in 0..{lines} ( tape[1].dyads[i].rhs = tape[1].dyads[0].rhs ), \
+             tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1) ) ), \
+             f := fn () -> i32 ( s ( {made}x0 ) ), {call}f()"
+        )
+    };
+    for call in ["", "f.compile(), "] {
+        let [few, many] = [50, 400].map(|lines| {
+            let src = program(lines, call);
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), 1, "{src}");
+                super::drop_model::MAKES_VISITS.with(|n| n.get())
+            })
+        });
+        assert!(many - few <= 64 * (400 - 50), "{call}: {few} visits at 50 lines, {many} at 400");
     }
 }
 

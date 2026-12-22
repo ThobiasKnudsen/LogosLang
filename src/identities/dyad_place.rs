@@ -32,10 +32,10 @@ pub struct DyadPlaceIds {
     /// `borrows` is non-null where a name holds `value`, which the node then ends without.
     pub new_node: DyadPtr,
     pub new_node_leaf: DyadPtr,
-    /// `[value, into, ends, lossy, op, output_type]`: the value of type `into` read out of the
-    /// node `value` gives; `ends` is non-null where `value` is made there, and the read moves the
-    /// value out and frees that node unless its line's end ends it; `lossy` is non-null where the
-    /// node lands in `into` as in `into lossy (…)`.
+    /// `[value, into, own, lossy, op, output_type]`: the value of type `into` read out of the
+    /// node `value` gives; `own` is non-null where `value` is made there, and the read moves the
+    /// value out and frees that node unless the line holds it; `lossy` is non-null where the node
+    /// lands in `into` as in `into lossy (…)`.
     pub read: DyadPtr,
     pub read_leaf: DyadPtr,
     /// `[place, type, op, output_type]`: the record of `type` the `dyad` place `place` holds,
@@ -67,8 +67,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         &["value"],
     );
     let new_node = cx.store.alloc_head(cx.type_, record);
-    // SAFETY: `new_node` carries the record built above.
-    unsafe { meta::mark_own(new_node) };
+    // SAFETY: `new_node` carries the record built above, whose roles name `value`.
+    unsafe {
+        meta::mark_own(new_node);
+        meta::install_takes(new_node, &["value"]);
+    }
     cx.lower.insert(new_node, lower_new_node);
     let new_node_leaf = callable::mint_native(cx.store, cs.callable, run_new_node, cs.seed_native);
     let record = meta::operand_record(
@@ -76,10 +79,12 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
-        &["value", "into", "ends", "lossy", "op", "output_type"],
+        &["value", "into", "own", "lossy", "op", "output_type"],
         &["value", "into"],
     );
     let read = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: as above.
+    unsafe { meta::install_takes(read, &["value"]) };
     cx.lower.insert(read, lower_read);
     let read_leaf = callable::mint_native(cx.store, cs.callable, run_read, cs.seed_native);
     let record = meta::operand_record(
@@ -789,10 +794,10 @@ pub(crate) unsafe fn read_through(
     }
     let read_as = made_type(types, value).or((!into.is_null()).then_some(into))?;
     let mark = |set: bool, word: DyadPtr| if set { word } else { std::ptr::null_mut() };
-    let ends = mark(teardown_of(types, value) == Teardown::Dyad, types.dyad_);
+    let own = mark(teardown_of(types, value) == Teardown::Dyad, types.own_);
     let lossy = mark(lossy, types.lossy);
     let ids = types.dyad_place;
-    Some(store.alloc_words(ids.read, &[value, read_as, ends, lossy, ids.read_leaf, read_as]))
+    Some(store.alloc_words(ids.read, &[value, read_as, own, lossy, ids.read_leaf, read_as]))
 }
 
 /// # Safety
@@ -802,14 +807,23 @@ unsafe fn parts(node: DyadPtr) -> (DyadPtr, DyadPtr) {
     (*p, *p.add(1))
 }
 
-/// The read `node`'s two marks: whether it frees the node its value gives, one made there that no
-/// line's end ends, and whether that node lands `lossy`.
+/// The read `node`'s two marks: whether it moves the value out of the node its value gives, one
+/// made there, which it frees unless the line holds that node, and whether the node lands `lossy`.
 ///
 /// # Safety
 /// `node` must be a node from [`read_through`].
 unsafe fn read_marks(node: DyadPtr) -> (bool, bool) {
     let p = dyad::value(node) as *const DyadPtr;
     (!(*p.add(2)).is_null(), !(*p.add(3)).is_null())
+}
+
+/// Whether `node` reads a `dyad` whose node only the run knows. That node may be a name that
+/// stands for a line, and what a read of it makes, nothing before the run can name.
+///
+/// # Safety
+/// `node` must be a dyad from the store.
+pub(crate) unsafe fn read_at_run(types: &Core, node: DyadPtr) -> bool {
+    dyad::ty(node) == types.dyad_place.read && made_type(types, parts(node).0).is_none()
 }
 
 /// Whether a `dyad ?` place made `held`: a node the store does not hold.
@@ -912,13 +926,14 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `read_through`; a `dyad` value is a node's address or 0.
     unsafe {
         let (value, into) = parts(node);
-        let (ends, lossy) = read_marks(node);
+        let (own, lossy) = read_marks(node);
+        let own = own && !rt.planned(value);
         let held = rt.run(value)? as usize as DyadPtr;
         if held.is_null() {
             return Err(RunError::NullPointer);
         }
-        let read = read_held(rt, held, into, lossy);
-        if !ends || rt.planned(value) {
+        let read = read_held(rt, held, into, lossy, own);
+        if !own {
             return read;
         }
         // What took the read holds the value it moves out of the node; a failed read leaves the
@@ -940,7 +955,7 @@ fn run_read(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// refused as the parse error it is where it cannot. A node whose reading would run code gives
 /// none, so reading the place runs nothing (›Reading a path runs nothing‹ [[R273]]). One handed
 /// on by its bytes' address is copied into the line's scratch, so it outlives `held`, which may
-/// end first.
+/// end first. What the read makes is the line's, but for its value where that moves out, `own`.
 ///
 /// # Safety
 /// `held` must be a live node; `into` a type node.
@@ -949,6 +964,7 @@ unsafe fn read_held(
     held: DyadPtr,
     into: DyadPtr,
     lossy: bool,
+    own: bool,
 ) -> Result<i64, RunError> {
     let types: *const Core = rt.types();
     let carry = carry_of(&*types, into);
@@ -963,10 +979,15 @@ unsafe fn read_held(
             }
             let landed = super::land_read(rt.store(), &*types, node, into, lossy)
                 .map_err(|e| RunError::Parse(Box::new(e)))?;
-            match carry {
-                Some(bytes @ Carry::Bytes(_)) => take(rt, bytes, landed)?,
-                _ => rt.run(landed)?,
-            }
+            // Only this run knows the node, so no line's plan names what it makes.
+            let made = super::drop_model::makes(&*types, landed, own);
+            rt.push_plan(&made);
+            let value = match carry {
+                Some(bytes @ Carry::Bytes(_)) => take(rt, bytes, landed),
+                _ => rt.run(landed),
+            };
+            rt.pop_plan();
+            value?
         }
     };
     let Some(Carry::Bytes(width)) = carry else {
@@ -989,7 +1010,7 @@ fn lower_read(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
             return Err(CompileError::NotLowerable(node));
         }
         let carry = carry_of(lw.types(), into).ok_or(CompileError::NotLowerable(node))?;
-        let ends = read_marks(node).0 && !lw.planned(value);
+        let own = read_marks(node).0 && !lw.planned(value);
         let held = lw.lower(value)?;
         lw.guard_non_null(held, handed_type(carry), |lw| {
             let mut read = lower_load(lw, carry, held, PAYLOAD_OFFSET);
@@ -998,7 +1019,7 @@ fn lower_read(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
                 lw.copy_bytes(copy, read, width);
                 read = copy;
             }
-            if ends {
+            if own {
                 lw.call_seed(compiled_release as *const () as usize, &[held])?;
             }
             Ok(read)

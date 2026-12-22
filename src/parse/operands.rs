@@ -1271,8 +1271,7 @@ impl<'a> Parser<'a> {
         node: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         self.run_first(tape, at)?;
-        let plan = self.line_made();
-        self.run_early(self.cx.open.len() - 1, at, node, &plan)
+        self.run_early(self.cx.open.len() - 1, at, node)
     }
 
     /// A `type ?` box, `id`, read at `at`: what stands before it runs first, as for every box
@@ -1350,15 +1349,12 @@ impl<'a> Parser<'a> {
             // A `dyad` name's read gives the node it holds, which is no run of it.
             let value = match self.held_read(cell)? {
                 Some(held) => held,
-                None => {
-                    let plan = self.line_made();
-                    // SAFETY: a standing cell holds a node this parser built into its store, or
-                    // names a binding the resolver found.
-                    unsafe { self.run_early(depth, from, node, &plan)? }
-                }
+                // SAFETY: a standing cell holds a node this parser built into its store, or
+                // names a binding the resolver found.
+                None => unsafe { self.run_early(depth, from, node)? },
             };
             if what == Standing::Runs {
-                self.note_made(value).map_err(|e| self.fail_at(cell.start, e))?;
+                self.check_end_reads(value).map_err(|e| self.fail_at(cell.start, e))?;
             }
             tape.stand_as_ran(self.types, handle, value);
             // A cell that has not had its turn keeps it where what it now stands for wakes, as a
@@ -1631,23 +1627,15 @@ impl<'a> Parser<'a> {
     /// it (›Holding is decided at the binding site, parameters included‹ [[R61]]).
     ///
     /// # Safety
-    /// `node` must be line `line` of the scope open at `depth`, and `plan` the nodes whose values
-    /// the line holds to its end.
+    /// `node` must be line `line` of the scope open at `depth`.
     pub(super) unsafe fn run_part(
         &mut self,
         depth: usize,
         line: usize,
         node: DyadPtr,
-        plan: &[DyadPtr],
     ) -> Result<(), ParseError> {
-        use crate::identities::drop_model::{teardown_of, Teardown};
-        let value = self.run_early(depth, self.cx.pos, node, plan)?;
-        let open = &mut self.cx.open[depth];
-        open.stand(line, value);
-        open.held.retain(|m| !plan.contains(m));
-        if teardown_of(self.types, value) != Teardown::Nothing {
-            open.held.push(value);
-        }
+        let value = self.run_early(depth, self.cx.pos, node)?;
+        self.cx.open[depth].stand(line, value);
         Ok(())
     }
 
@@ -1656,46 +1644,41 @@ impl<'a> Parser<'a> {
     /// ([`Self::run_held`]).
     ///
     /// # Safety
-    /// `node` must be a reduced dyad this parser built into its store, and `plan` the nodes whose
-    /// values the line holds to its end.
+    /// `node` must be a reduced dyad this parser built into its store.
     unsafe fn run_early(
         &mut self,
         depth: usize,
         at: usize,
         node: DyadPtr,
-        plan: &[DyadPtr],
     ) -> Result<DyadPtr, ParseError> {
         // SAFETY: the caller's contract.
-        self.run_held(depth, node, plan, |p| unsafe { p.ran_value(at, node) })
+        self.run_held(depth, node, |p| unsafe { p.ran_value(at, node) })
     }
 
     /// `run`, a run the pass makes of `node` before the line the scope open at `depth` is
     /// parsing runs: an early part of it or a `static` value (›The pass
-    /// runs only as far as it must, in order, and never twice‹ [[R288]]). The value of each node
-    /// of `plan` that runs, but for what `node`'s own value passes through (each member's, where
-    /// `node` is a group), is the line's, which holds it to its end, last made first, as if the
-    /// line had run it: each stands as a value the pass ran early (›Holding is decided at the
-    /// binding site, parameters included‹ [[R61]]). A fault leaves the line, so what the run made
-    /// ends before the fault shows.
+    /// runs only as far as it must, in order, and never twice‹ [[R288]]). What the run makes that
+    /// nothing takes, but for what `node` gives (each member's value of a group, each item's of a
+    /// `[…]`), is the line's, which holds it to its end, last made first, as if the line had run
+    /// it: each stands as a value the pass ran early (›Holding is decided at the binding site,
+    /// parameters included‹ [[R61]]). A fault leaves the line, so what the run made ends before
+    /// the fault shows.
     ///
     /// # Safety
-    /// `node` must be a reduced dyad this parser built into its store, and `plan` the nodes whose
-    /// values the line holds to its end.
+    /// `node` must be a reduced dyad this parser built into its store.
     pub(super) unsafe fn run_held<T>(
         &mut self,
         depth: usize,
         node: DyadPtr,
-        plan: &[DyadPtr],
         run: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
-        use crate::identities::drop_model::end_line;
+        use crate::identities::drop_model::{end_line, makes};
         use crate::identities::{ran, read};
         let types = self.types;
-        let own: std::collections::HashSet<DyadPtr> = self.held_through(node).into_iter().collect();
-        let ends: Vec<DyadPtr> = plan.iter().copied().filter(|m| !own.contains(m)).collect();
         let mark = self.rt.line_mark();
         let before = self.cx.open[depth].stood.len();
-        self.rt.push_plan(&ends);
+        let plan = makes(types, node, true);
+        self.rt.push_plan(&plan);
         let value = run(self);
         self.rt.pop_plan();
         let value = match value {
@@ -1722,19 +1705,6 @@ impl<'a> Parser<'a> {
         let first = before.min(stood.len());
         stood.splice(first..first, made);
         Ok(value)
-    }
-
-    /// The nodes `node`'s own value passes through on its way out as far as a line holds them
-    /// (`drop_model::held_through`); for a group its line built, each member's, since what it
-    /// gives is what each member gives.
-    ///
-    /// # Safety
-    /// `node` must be a reduced dyad from the store.
-    unsafe fn held_through(&self, node: DyadPtr) -> Vec<DyadPtr> {
-        match self.group_built(node) {
-            Some((_, a, b)) => [a, b].into_iter().flat_map(|m| self.held_through(m)).collect(),
-            None => crate::identities::drop_model::held_through(self.types, node),
-        }
     }
 
     /// The cell `handle` names ran: what its line had noted as running inside it, up to where the
@@ -1806,7 +1776,6 @@ impl<'a> Parser<'a> {
             if held.is_null() {
                 return Err(self.fail_at(at, ParseError::Run(crate::run::RunError::NullPointer)));
             }
-            self.take(node);
             if crate::identities::type_identity_of(types, held).is_some() {
                 return Ok(held);
             }
@@ -1843,7 +1812,6 @@ impl<'a> Parser<'a> {
                 (Some(stood), ran::word_in(carry, stood))
             }
         };
-        self.take(node);
         match stood {
             Some(stood) if !ends && given == out => Ok(stood),
             _ if ends => Ok(self.stand_ran(word, given)),

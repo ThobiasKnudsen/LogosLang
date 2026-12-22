@@ -530,8 +530,8 @@ pub struct Runtime<'a> {
     /// The fresh node a type's own `parse` is running over, whose placed calls take a copy
     /// of it made each time they run.
     fresh_this: Option<Fresh>,
-    /// The nodes whose values the line being run holds to its end, one list per scope or pass
-    /// line being run, innermost last: a scope's `held` slot, or the pass's line's.
+    /// The nodes whose values the line being run holds to its end, one list per scope, `defer`
+    /// line or pass line being run, innermost last.
     plans: Vec<*const [DyadPtr]>,
     /// What each line being run made that nothing took, each node with the value it gave,
     /// innermost line's last; a line's end frees its own.
@@ -711,7 +711,7 @@ impl<'a> Runtime<'a> {
         self.unwritten_lines.len() != before
     }
 
-    /// The running parse wrote a side of `line`, a line of a tape cell.
+    /// The running parse wrote a side of `line`, a line of a tape cell or a node inside one.
     pub(crate) fn note_line_written(&mut self, line: DyadPtr) {
         self.written_lines.push(line);
     }
@@ -734,6 +734,11 @@ impl<'a> Runtime<'a> {
     /// being run holds to its end.
     pub(crate) fn push_plan(&mut self, plan: &[DyadPtr]) {
         self.plans.push(plan);
+    }
+
+    /// The plan pushed last is `plan` from here.
+    pub(crate) fn set_plan(&mut self, plan: &[DyadPtr]) {
+        *self.plans.last_mut().expect("a plan is pushed before it is set") = plan;
     }
 
     pub(crate) fn pop_plan(&mut self) {

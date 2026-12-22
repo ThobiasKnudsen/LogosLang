@@ -12,7 +12,7 @@ use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
 use super::place::{At, Placed};
-use super::{array, meta, Cx};
+use super::{array, drop_model, meta, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad::{self, DyadPtr};
 use crate::parse::{Assoc, HeldLine};
@@ -172,7 +172,15 @@ pub(crate) unsafe fn run_unlanded(
 ) -> Result<Option<i64>, RunError> {
     let built = rt.parse_waiting(node)?;
     let (text, line, ..) = line_parts(node);
-    if run_built(rt, line, built, |rt| rt.run_line(built))?.is_none() {
+    let gave = run_built(rt, line, built, |rt| {
+        let made = drop_model::makes(rt.types(), built, false);
+        let mark = rt.line_mark();
+        rt.push_plan(&made);
+        let ran = rt.run_line(built);
+        rt.pop_plan();
+        drop_model::end_line(rt, mark, ran)
+    })?;
+    if gave.is_none() {
         return Ok(None);
     }
     let text = std::str::from_utf8(super::string::text(text)).expect("copied from the source text");

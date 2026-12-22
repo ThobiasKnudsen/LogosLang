@@ -382,8 +382,8 @@ struct Checkpoint {
 pub(super) struct Segment {
     /// How many constructors run on the tape now.
     pub(super) running: u32,
-    /// Where its lexing began, with how many values and comments its line had noted then.
-    pub(super) from: Option<(usize, (usize, usize))>,
+    /// Where its lexing began, with how many comments its line had lifted then.
+    pub(super) from: Option<(usize, usize)>,
     /// It ends at a `,`, a closer or the end of the text, not where a right side read stops.
     pub(super) plain: bool,
     /// It is a whole line of a scope whose lines are its own.

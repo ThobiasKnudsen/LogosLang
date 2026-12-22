@@ -34,8 +34,11 @@ pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
         &["lhs", "rhs"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
-    // SAFETY: `id` carries the record built above, which names `lhs`; its mints copy the slot.
-    unsafe { meta::install_place_slot(id, "lhs") };
+    // SAFETY: `id` carries the record built above, which names both; its mints copy the slots.
+    unsafe {
+        meta::install_place_slot(id, "lhs");
+        meta::install_takes(id, &["rhs"]);
+    }
     cx.declare("=", id);
     cx.metas.insert(id, construct);
     cx.lower.insert(id, lower);
@@ -50,7 +53,10 @@ pub(super) fn register(cx: &mut Cx) -> (DyadPtr, DyadPtr) {
     );
     let rank_write = cx.store.alloc_head(cx.type_, record);
     // SAFETY: as above.
-    unsafe { meta::install_place_slot(rank_write, "lhs") };
+    unsafe {
+        meta::install_place_slot(rank_write, "lhs");
+        meta::install_takes(rank_write, &["rhs"]);
+    }
     cx.lower.insert(rank_write, lower_rank_write);
     (id, rank_write)
 }
@@ -244,9 +250,6 @@ fn write_into(
             value
         }
     };
-    // What `=` writes reaches a place, which holds it or not; the line's end never frees it
-    // (›Holding is decided at the binding site, parameters included‹ [[R61]]).
-    p.take(value);
     if into_cell {
         // SAFETY: `target` is a cell type read, `value` a reduced dyad.
         let node = unsafe { p.stamp(target, value) }?;
