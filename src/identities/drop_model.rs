@@ -30,8 +30,9 @@ const ALLOC_INIT: usize = 1;
 /// `move` is `[place]`, `free` `[place, pointee, op]`.
 const TEARDOWN_PLACE: usize = 0;
 const TEARDOWN_POINTEE: usize = 1;
-/// `defer` is `[inner, op]`.
+/// `defer` is `[inner, op, held]`, `held` as [`super::scope::plans_at`] keeps it.
 const DEFER_INNER: usize = 0;
+const DEFER_HELD: usize = 2;
 
 pub(super) struct DropModel {
     pub alloc_: DyadPtr,
@@ -92,10 +93,6 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         } else {
             (super::gate::Gates::NONE, None)
         };
-        // The cells keep the value in their bytes, so the block holds it, not the line.
-        if let Some(init) = init {
-            p.take(init);
-        }
         let node = build_alloc(p.store(), types, count, init, gates)?;
         p.note_effect();
         // `alloc` gives `@T!` (›There is no bare `error «…»`; `abort «…»` stops the program;
@@ -180,9 +177,10 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     cx.lower.insert(move_, lower_move);
     cx.choosers.insert(move_, choose_move);
     let move_leaf = callable::mint_native(cx.store, cs.callable, run_move, cs.seed_native);
-    // SAFETY: both carry the records `keyword` built, `move`'s naming `place`.
+    // SAFETY: both carry the records `keyword` built, which name each.
     unsafe {
         meta::mark_own(alloc_);
+        meta::install_takes(alloc_, &["init"]);
         meta::mark_own(move_);
         meta::install_place_slot(move_, "place");
     }
@@ -201,12 +199,20 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     );
     cx.lower.insert(free_, lower_free);
     // SAFETY: `free_` carries the record `keyword` built, which names `place`.
-    unsafe { meta::install_place_slot(free_, "place") };
+    unsafe {
+        meta::install_place_slot(free_, "place");
+        meta::install_takes(free_, &["place"]);
+    }
     let free_leaf = callable::mint_native(cx.store, cs.callable, run_free, cs.seed_native);
 
     // Its run native is a no-op: a scope's end runs the inner, never the defer node.
-    let defer_ =
-        keyword(cx, "defer", meta::prec::READER, &["inner", "op"], &["inner"], |p, _id, tape| {
+    let defer_ = keyword(
+        cx,
+        "defer",
+        meta::prec::READER,
+        &["inner", "op", "held"],
+        &["inner"],
+        |p, _, tape| {
             if !p.finds_right_side(tape) {
                 return Ok(crate::parse::Constructed::Decline);
             }
@@ -215,7 +221,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
             let node = build_defer(p.store(), types, inner);
             tape.place(node);
             Ok(crate::parse::Constructed::Placed)
-        });
+        },
+    );
     let defer_leaf = callable::mint_native(cx.store, cs.callable, run_defer_noop, cs.seed_native);
 
     let record = meta::operand_record(
@@ -239,6 +246,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         &["value"],
     );
     let displace_ = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `displace_` carries the record just built, whose roles name `value`.
+    unsafe { meta::install_hands_on(displace_, &["value"], &[]) };
     cx.lower.insert(displace_, lower_displace);
     let displace_leaf = callable::mint_native(cx.store, cs.callable, run_displace, cs.seed_native);
 
@@ -251,6 +260,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
         &["value"],
     );
     let hold_ = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: as above.
+    unsafe { meta::install_takes(hold_, &["value"]) };
     cx.lower.insert(hold_, lower_hold);
     let hold_leaf = callable::mint_native(cx.store, cs.callable, run_hold, cs.seed_native);
 
@@ -643,7 +654,6 @@ pub(crate) fn free_operand(
             }
             // SAFETY: as above.
             let ends = unsafe { teardown_of(types, value) } != Teardown::Nothing;
-            p.take(value);
             // SAFETY: as above.
             return Ok(unsafe { build_value_free(p.store(), types, value, ends) });
         }
@@ -865,6 +875,21 @@ pub(crate) unsafe fn end_held_args(
     Ok(())
 }
 
+/// The type of the value `node` gave its holder. An `if` with no `else` and a loop give none where
+/// they are used as a value, so there it is the type of the node inside that gave it.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn held_type(types: &Core, node: DyadPtr) -> DyadPtr {
+    let ty = super::read::output_type(types, node);
+    if ty == types.void_ {
+        if let Handed::Moved(by) = moved_out_via(types, node, Reach::Kept, &mut |_, _| {}) {
+            return super::read::output_type(types, by);
+        }
+    }
+    ty
+}
+
 /// Ends the value `node` gave, which its holder lets go: `this` is its word, or its bytes'
 /// address for a record kept in them; an owning pointer's block is freed, a `dyad` the node it
 /// made, with the value it holds unless it borrows that value, anything else runs its type's
@@ -874,7 +899,7 @@ pub(crate) unsafe fn end_held_args(
 /// `node` must be a node from the store whose value `this` is.
 unsafe fn end_value(rt: &mut Runtime, node: DyadPtr, this: i64) -> Result<(), RunError> {
     let types = rt.types();
-    let ty = super::read::output_type(types, node);
+    let ty = held_type(types, node);
     let given =
         if dyad::ty(node) == types.hold_ { *(dyad::value(node) as *const DyadPtr) } else { node };
     if ty == types.dyad_ && super::dyad_place::borrows(types, given) {
@@ -1272,7 +1297,8 @@ fn lower_move(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
 }
 
 pub(crate) fn build_defer(store: &mut Store, types: &Core, inner: DyadPtr) -> DyadPtr {
-    store.alloc_words(types.defer_, &[inner, types.ops.defer_])
+    let null = std::ptr::null_mut();
+    store.alloc_words(types.defer_, &[inner, types.ops.defer_, null])
 }
 
 /// # Safety
@@ -1344,8 +1370,15 @@ impl ExitItem {
     pub(crate) unsafe fn run(&self, rt: &mut Runtime) -> Result<(), RunError> {
         if dyad::ty(self.what) == rt.types().defer_ {
             // A `defer` line runs here, and ends what it made here.
+            let inner = deferred_inner_of(self.what);
+            let held = (dyad::value(self.what) as *mut DyadPtr).add(DEFER_HELD);
+            let types = rt.types();
+            let read = || vec![makes(types, inner, false)];
+            let made = super::scope::plans_at(rt.store(), types, held, read).at(0);
             let mark = rt.line_mark();
-            let ran = rt.run(deferred_inner_of(self.what));
+            rt.push_plan(made);
+            let ran = rt.run(inner);
+            rt.pop_plan();
             end_line(rt, mark, ran).map(|_| ())
         } else {
             end_held(rt, self.what)
@@ -1358,7 +1391,10 @@ impl ExitItem {
     /// As [`Self::run`].
     pub(crate) unsafe fn lower(&self, lw: &mut Lowerer) -> Result<(), CompileError> {
         if dyad::ty(self.what) == lw.types().defer_ {
-            lw.lower_line(deferred_inner_of(self.what)).map(|_| ())
+            let inner = deferred_inner_of(self.what);
+            let made = makes(lw.types(), inner, false);
+            // SAFETY: a `defer`'s inner is a valid dyad from the store.
+            lw.with_plan(made, |lw| unsafe { lw.lower_line(inner) }.map(|_| ()))
         } else {
             lower_end_held(lw, self.what)
         }
@@ -1573,17 +1609,19 @@ unsafe fn owning_pointee(ty: DyadPtr) -> Option<DyadPtr> {
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-unsafe fn moves_out(types: &Core, node: DyadPtr) -> bool {
-    moved_out(types, node).is_some()
+pub(crate) unsafe fn moves_out(types: &Core, node: DyadPtr) -> bool {
+    matches!(moved_out_via(types, node, Reach::Kept, &mut |_, _| {}), Handed::Moved(_))
 }
 
-/// The node whose value moves out when `node` runs, just made or moved; `None` for a borrow
-/// or no value that moves. A call is answered by its callee's written result, never its body.
-///
-/// # Safety
-/// As `moves_out`.
-unsafe fn moved_out(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
-    moved_out_via(types, node, Reach::Kept, &mut |_, _| {})
+/// What a node hands on when it runs.
+#[derive(Clone, Copy)]
+enum Handed {
+    /// No value: a statement, or a node that leaves, a `return`'s operand being its caller's.
+    Nothing,
+    /// A value something else owns.
+    Lent,
+    /// A value just made or moved, by this node, which gives it as itself.
+    Moved(DyadPtr),
 }
 
 /// The nodes `value`'s own value passes through on its way out, `value` first.
@@ -1609,8 +1647,7 @@ pub(crate) unsafe fn made_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> 
 
 /// [`made_through`] as far as a line's values may still be held: a closed block that keeps
 /// where its value moves out ends it, since what its lines made is held through it alone or
-/// freed at its lines' ends from when it closed. What the parser holds, and what it takes off
-/// a line's holdings, is read through this.
+/// freed at its lines' ends.
 ///
 /// # Safety
 /// As `moves_out`.
@@ -1620,6 +1657,231 @@ pub(crate) unsafe fn held_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> 
     path
 }
 
+/// The nodes by which a line that runs `node` holds what it makes and nothing in it takes, each
+/// a maker ([`crate::binding::maker`]), in no order (›Holding is decided at the binding site,
+/// parameters included‹ [[R61]]): `node`'s own value where it moves out, unless `taken`, and the
+/// same of every operand its run runs, but for what its record says it takes or hands on. A
+/// maker one operand takes and another leaves is its taker's to end.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn makes(types: &Core, node: DyadPtr, taken: bool) -> Vec<DyadPtr> {
+    makes_past(types, node, taken, &mut Past::default())
+}
+
+/// What a walk of [`makes`] is told, and what it says besides the makers.
+#[derive(Default)]
+struct Past<'n> {
+    /// Nodes that make nothing.
+    none: Option<&'n std::collections::HashSet<DyadPtr>>,
+    /// A node it met may make more than it can name ([`super::dyad_place::read_at_run`]).
+    more: bool,
+}
+
+/// [`makes`], but for what is run by a node `past` says makes nothing.
+///
+/// # Safety
+/// As [`makes`].
+unsafe fn makes_past(
+    types: &Core,
+    node: DyadPtr,
+    taken: bool,
+    past: &mut Past<'_>,
+) -> Vec<DyadPtr> {
+    let known = std::cell::RefCell::default();
+    let taken = if taken { Fate::Moved } else { Fate::Not };
+    let (mut made, mut moved) = (Vec::new(), std::collections::HashSet::new());
+    let mut seen = std::collections::HashSet::new();
+    let mut reached = vec![Ran { node, taken }];
+    while let Some(ran) = reached.pop() {
+        let nothing = past.none.is_some_and(|none| none.contains(&ran.node));
+        if ran.node.is_null() || nothing || !seen.insert(ran) {
+            continue;
+        }
+        #[cfg(test)]
+        MAKES_VISITS.with(|n| n.set(n.get() + 1));
+        let at = super::scope::whole_line(types, ran.node);
+        past.more |= super::dyad_place::read_at_run(types, types.through(at));
+        let handed = moved_out_via(types, at, Reach::Once(&known), &mut |_, _| {});
+        if let (Handed::Moved(_), Fate::Not | Fate::Moved) = (handed, ran.taken) {
+            if teardown_of_type(types, held_type(types, at)) != Teardown::Nothing {
+                let maker = crate::binding::maker(types, at);
+                if ran.taken == Fate::Not {
+                    made.push(maker);
+                } else {
+                    moved.insert(maker);
+                }
+            }
+        }
+        let moves = matches!(handed, Handed::Moved(_));
+        operands_run(types, types.through(at), moves, ran.taken, &mut reached);
+    }
+    made.retain(|maker| !moved.contains(maker));
+    made
+}
+
+/// What each line of the closed `scope` holds to its end ([`makes`]), by the line's number: all
+/// it makes that nothing takes, but for the value it gives the scope where the scope's moves out.
+///
+/// # Safety
+/// `scope` must be a closed scope node from the store, its lines reduced dyads.
+pub(crate) unsafe fn made_by_line(types: &Core, scope: DyadPtr) -> Vec<Vec<DyadPtr>> {
+    made_by_line_past(types, scope, &mut Past::default())
+}
+
+/// Whether the end of no line of the closed `scope` ends a value ([`made_by_line`]), where a node
+/// of `none` makes nothing.
+///
+/// # Safety
+/// As [`made_by_line`].
+pub(crate) unsafe fn ends_nothing(
+    types: &Core,
+    scope: DyadPtr,
+    none: &std::collections::HashSet<DyadPtr>,
+) -> bool {
+    let mut past = Past { none: Some(none), more: false };
+    let made = made_by_line_past(types, scope, &mut past);
+    !past.more && made.iter().all(Vec::is_empty)
+}
+
+/// [`made_by_line`], each line walked as [`makes_past`] walks it.
+///
+/// # Safety
+/// As [`made_by_line`].
+unsafe fn made_by_line_past(
+    types: &Core,
+    scope: DyadPtr,
+    past: &mut Past<'_>,
+) -> Vec<Vec<DyadPtr>> {
+    let mut given = vec![false; super::scope::lines_run(scope).count()];
+    if moves_out(types, scope) {
+        for (line, _) in super::flow::giving_lines(types, scope) {
+            given[line] = true;
+        }
+    }
+    let lines = super::scope::lines_run(scope).zip(given);
+    lines.map(|(line, given)| makes_past(types, line, given, past)).collect()
+}
+
+/// What becomes of a value a line made.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Fate {
+    /// The line ends it.
+    Not,
+    /// A call holds it for its parameter, and says so once it ran ([`taken_by_hold`]).
+    Held,
+    /// Something else ends it.
+    Moved,
+}
+
+/// A node a line runs, and what becomes of its value.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Ran {
+    node: DyadPtr,
+    taken: Fate,
+}
+
+/// Adds to `operands` those a run of `node` runs in its own line, where `moves` says whether
+/// `node`'s value moves out and `given` what becomes of it. A scope and a `defer` run theirs in
+/// lines of their own, and a name bound to a node runs nothing.
+///
+/// # Safety
+/// As [`makes`], `node` read through.
+unsafe fn operands_run(
+    types: &Core,
+    node: DyadPtr,
+    moves: bool,
+    given: Fate,
+    operands: &mut Vec<Ran>,
+) {
+    use crate::reflect::Shape;
+    let ty = dyad::ty(node);
+    let runs = matches!(super::read::read_kind(types, node), super::read::Read::Executable(_));
+    if !runs
+        || ty == types.scope
+        || ty == types.defer_
+        || ty == types.declare_ && super::declare::bound_node(types, node).is_some()
+    {
+        return;
+    }
+    let takes = meta::takes_of(ty);
+    // As [`taken_by_hold`] says it once it ran, through a new node too.
+    let holds = ty == types.hold_ || ty == types.dyad_place.new_node && given == Fate::Held;
+    let taker = if holds { Fate::Held } else { Fate::Moved };
+    let slots = match crate::reflect::describe(types, node) {
+        Shape::Call { args, .. } => {
+            operands.extend(args.into_iter().map(|node| Ran { node, taken: Fate::Not }));
+            return;
+        }
+        Shape::Tuple { slots } => slots,
+        Shape::List { head, tail } => {
+            let taken = if takes.items { taker } else { Fate::Not };
+            operands.extend(tail.into_iter().map(|node| Ran { node, taken }));
+            head
+        }
+        _ => return,
+    };
+    let (hands_on, _) = meta::hands_on_of(ty);
+    let hands_on = if moves || given != Fate::Not { hands_on } else { 0 };
+    // One that lends what it gives leaves its operand's value to the line.
+    let lends = given == Fate::Not
+        && matches!(meta::own_mark_of(ty), meta::OwnMark::Slot(_))
+        && teardown_of(types, node) == Teardown::Nothing;
+    let always = if lends { 0 } else { takes.always };
+    let takes_now = always | if given == Fate::Not { 0 } else { takes.when_taken };
+    let record = matches!(meta::kind_of(ty), Some(meta::TUPLE_TAG | meta::LIST_TAG));
+    for (k, slot) in slots.iter().enumerate() {
+        if slot.node.is_null() {
+            continue;
+        }
+        let says = |bits: u8| bits.checked_shr(k as u32).is_some_and(|b| b & 1 != 0);
+        let taken = if says(takes_now) {
+            taker
+        } else if says(hands_on) {
+            // The value is the node's own, which holds it where nothing takes it.
+            if given == Fate::Held {
+                Fate::Held
+            } else {
+                Fate::Moved
+            }
+        } else if record && !meta::field_slots(ty).any(|field| field == k) {
+            // A record's own slots are its types and leaves, which run nothing.
+            continue;
+        } else {
+            Fate::Not
+        };
+        if dyad::ty(slot.node) == types.array_ {
+            let items = super::array::items(slot.node);
+            operands.extend(items.iter().map(|&node| Ran { node, taken }));
+        } else if ty == types.tape.bracket_arg {
+            bracket_lines(types, slot.node, true, operands);
+        } else {
+            operands.push(Ran { node: slot.node, taken });
+        }
+    }
+}
+
+/// Adds to `operands` what a call that reads `bracket` off its tape runs of it: every line, in
+/// the call's own line, through the brackets among them. The value a line gives is the call's
+/// from the start (›A value owns what its elements hold and frees it‹ [[R226]]); `alone`, in a
+/// `( )` of one line, the line around ends it: stand-in for #1125.
+///
+/// # Safety
+/// `bracket` must be a scope or `square_brackets` node from the store.
+unsafe fn bracket_lines(types: &Core, bracket: DyadPtr, alone: bool, operands: &mut Vec<Ran>) {
+    let bracket = types.through(bracket);
+    let lines = super::scope::exprs_of(bracket).unwrap_or(&[]);
+    let alone = alone && dyad::ty(bracket) == types.scope && lines.len() == 1;
+    for &node in lines {
+        let read = types.through(node);
+        if dyad::ty(read) == types.scope || dyad::ty(read) == types.square_brackets {
+            bracket_lines(types, read, alone, operands);
+        } else {
+            operands.push(Ran { node, taken: if alone { Fate::Not } else { Fate::Moved } });
+        }
+    }
+}
+
 /// The closed block `block`, of its own lines, keeps the node its value moves out at, read
 /// through what each block among its lines keeps (›Reading a program takes time in step with
 /// its size; no walk runs once per path‹ [[R170]]).
@@ -1627,16 +1889,22 @@ pub(crate) unsafe fn held_through(types: &Core, value: DyadPtr) -> Vec<DyadPtr> 
 /// # Safety
 /// `block` must be a closed scope node from the store whose lines are reduced dyads.
 pub(crate) unsafe fn keep_moved(types: &Core, block: DyadPtr) {
-    super::scope::keep_moved(block, moved_out_at(types, block, Reach::Kept, &mut |_, _| {}));
+    let moved = match moved_out_at(types, block, Reach::Kept, &mut |_, _| {}) {
+        Handed::Moved(by) => Some(by),
+        Handed::Nothing | Handed::Lent => None,
+    };
+    super::scope::keep_moved(block, moved);
 }
 
 /// How far a walk of what a value passes through reads.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reach {
+#[derive(Clone, Copy)]
+enum Reach<'k> {
     /// Into every closed block's lines.
     Every,
     /// Up to a closed block that keeps where its value moves out.
     Kept,
+    /// As `Kept`, and up to each node read before, whose answer is here, by its address.
+    Once(&'k std::cell::RefCell<std::collections::HashMap<DyadPtr, Handed>>),
 }
 
 #[cfg(test)]
@@ -1644,30 +1912,41 @@ thread_local! {
     /// How many nodes [`moved_out_via`] read on this thread.
     pub(crate) static MOVED_OUT_VISITS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+    /// How many nodes [`makes`] read on this thread.
+    pub(crate) static MAKES_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// [`moved_out`], `visit` given each node it reads on the way, as far as `reach`, after its maker
-/// ([`crate::binding::maker`]).
+/// What `node` hands on when it runs, `visit` given each node it reads on the way, as far as
+/// `reach`, after its maker ([`crate::binding::maker`]). A call is answered by its callee's
+/// written result, never its body.
 ///
 /// # Safety
 /// As `moves_out`.
 unsafe fn moved_out_via(
     types: &Core,
     node: DyadPtr,
-    reach: Reach,
+    reach: Reach<'_>,
     visit: &mut dyn FnMut(DyadPtr, DyadPtr),
-) -> Option<DyadPtr> {
+) -> Handed {
     #[cfg(test)]
     MOVED_OUT_VISITS.with(|n| n.set(n.get() + 1));
     let maker = crate::binding::maker(types, node);
     let node = types.through(node);
     visit(maker, node);
-    if reach == Reach::Kept && dyad::ty(node) == types.scope {
+    if !matches!(reach, Reach::Every) && dyad::ty(node) == types.scope {
         if let Some(moved) = super::scope::kept_moved(node) {
-            return moved;
+            return moved.map_or_else(|| not_moved(types, node), Handed::Moved);
         }
     }
-    moved_out_at(types, node, reach, visit)
+    let Reach::Once(known) = reach else {
+        return moved_out_at(types, node, reach, visit);
+    };
+    let found = known.borrow().get(&node).copied();
+    found.unwrap_or_else(|| {
+        let moved = moved_out_at(types, node, reach, visit);
+        known.borrow_mut().insert(node, moved);
+        moved
+    })
 }
 
 /// [`moved_out_via`] at `node`, read through, its lines read even where it keeps the answer.
@@ -1677,25 +1956,27 @@ unsafe fn moved_out_via(
 unsafe fn moved_out_at(
     types: &Core,
     node: DyadPtr,
-    reach: Reach,
+    reach: Reach<'_>,
     visit: &mut dyn FnMut(DyadPtr, DyadPtr),
-) -> Option<DyadPtr> {
+) -> Handed {
     if marked_own(node) {
-        return Some(node);
+        return Handed::Moved(node);
     }
     if let Some(operands) = handed_operands(types, node) {
-        // A used `if` ends its value alike in every arm (`handed_ends`), so the first operand's
-        // is it. Each is walked, so `visit` sees what each hands on, a `return` arm's too.
-        let mut first = None;
-        let mut every = true;
-        for (i, operand) in operands.into_iter().enumerate() {
-            let out = moved_out_via(types, operand, reach, visit);
-            if i == 0 {
-                first = out;
-            }
-            every &= out.is_some();
+        // Every path that gives a value ends it alike (`handed_ends`), so the first one's is it.
+        // Each is walked, so `visit` sees what each hands on.
+        let mut handed = Handed::Nothing;
+        for operand in operands {
+            handed = match (handed, moved_out_via(types, operand, reach, visit)) {
+                (Handed::Nothing, operand) => operand,
+                (Handed::Lent, _) | (_, Handed::Lent) => Handed::Lent,
+                (Handed::Moved(first), _) => Handed::Moved(first),
+            };
         }
-        return first.filter(|_| every);
+        return match handed {
+            Handed::Moved(_) if !super::flow::passes_value(types, node) => Handed::Moved(node),
+            handed => handed,
+        };
     }
     if let super::read::Read::Executable(super::read::Dispatch::Call(f)) =
         super::read::read_kind(types, node)
@@ -1705,14 +1986,29 @@ unsafe fn moved_out_at(
             let args = dyad::value(node) as *const DyadPtr;
             if !(*args).is_null() && dyad::ty(*args) == types.this.copy {
                 let template = *(dyad::value(*args) as *const DyadPtr);
-                return (result == dyad::ty(template)).then_some(node);
+                if result == dyad::ty(template) {
+                    return Handed::Moved(node);
+                }
+            } else if teardown_of_type(types, result) != Teardown::Nothing {
+                // The callee's result type alone says it: an owning `@T`, a type whose values
+                // have an end, or a `dyad`, a node the callee made or copied for its caller.
+                return Handed::Moved(node);
             }
-            // The callee's result type alone says it: an owning `@T`, a type whose values have an
-            // end, or a `dyad`, a node the callee made or copied for its caller.
-            return (teardown_of_type(types, result) != Teardown::Nothing).then_some(node);
         }
     }
-    None
+    not_moved(types, node)
+}
+
+/// What `node`, whose value does not move out, hands on.
+///
+/// # Safety
+/// As `moves_out`.
+unsafe fn not_moved(types: &Core, node: DyadPtr) -> Handed {
+    if super::flow::of(types, node).gives {
+        Handed::Lent
+    } else {
+        Handed::Nothing
+    }
 }
 
 /// Whether what `node` gives is made for whoever takes it: it carries the `own` mark, on its
@@ -1745,7 +2041,7 @@ unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<DyadPtr>> {
         .filter(|operand| !operand.is_null())
         .collect();
     if lines != 0 {
-        operands.extend(super::flow::giving_lines(types, node));
+        operands.extend(super::flow::giving_lines(types, node).into_iter().map(|(_, line)| line));
     }
     Some(operands)
 }
@@ -2469,10 +2765,19 @@ mod tests {
         ] {
             assert_eq!(run(src), (1, 0), "{src}");
         }
-        let read =
-            "g := fn (q := @i32) -> i32 ( q@ ), f := fn () -> dyad! ( try alloc 1 of i32 5 ), \
-                    g(try f())";
-        assert_eq!(run(read), (5, 0), "{read}");
+        // A read that only lends the pointer leaves its block to the line; a place that owns takes it.
+        for read in [
+            "g(try f())",
+            "s := mut i32 0, for 0..5 ( s = s + g(try f()) - 4 ), s",
+            "x := mut (own @i32 ?), x = try f(), x@",
+            "x := mut (own @i32 ?), x = try f(), x = try f(), x@",
+        ] {
+            let src = format!(
+                "g := fn (q := @i32) -> i32 ( q@ ), \
+                 f := fn () -> dyad! ( try alloc 1 of i32 5 ), {read}"
+            );
+            assert_eq!(run(&src), (5, 0), "{src}");
+        }
     }
 
     #[test]

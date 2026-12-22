@@ -83,6 +83,11 @@ fn register(cx: &mut Cx, spelling: &str, rank: f64, assoc: Assoc, family: Family
         cx.lower.insert(id, lower);
     }
     cx.choosers.insert(id, choose);
+    if matches!(family, Family::Logic(_)) {
+        // What takes a group takes the value of each member.
+        // SAFETY: `id` carries the record built above, whose roles are `roles`.
+        unsafe { meta::install_takes_when_taken(id, roles) };
+    }
     id
 }
 

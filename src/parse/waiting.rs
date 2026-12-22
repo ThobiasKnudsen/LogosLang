@@ -28,11 +28,11 @@ struct Found {
     cuts: Vec<usize>,
 }
 
-/// The part of a line parsed before the cut: its cells, and what their parse noted for the line.
+/// The part of a line parsed before the cut: its cells, and the comments lifted out of it.
 #[derive(Default, Clone)]
 pub(super) struct Kept {
     cells: Vec<Cell>,
-    notes: LineNotes,
+    prose: Vec<DyadPtr>,
 }
 
 /// A line held for the run, as [`Parser::hold_text`] left it: every cell of its text, lexed
@@ -95,9 +95,9 @@ impl HeldLine {
 pub(super) struct CtorStart {
     own: usize,
     reach: [usize; 18],
-    line: [usize; 11],
+    line: [usize; 10],
     lex_mode: Option<super::driver::RightSide>,
-    notes: (usize, usize),
+    prose: usize,
     runs: usize,
     flags: Flags,
 }
@@ -129,14 +129,14 @@ struct Flags {
 
 impl Carry for Kept {
     fn carry(&self, out: &mut Out) {
-        let Kept { cells, notes } = self;
+        let Kept { cells, prose } = self;
         cells.carry(out);
-        notes.carry(out);
+        prose.carry(out);
     }
 
     fn uncarry(inp: &mut In) -> Self {
         let cells = Carry::uncarry(inp);
-        Kept { cells, notes: Carry::uncarry(inp) }
+        Kept { cells, prose: Carry::uncarry(inp) }
     }
 }
 
@@ -635,7 +635,7 @@ impl<'a> Parser<'a> {
             reach: self.ctor_reach(),
             line: open.line_reach(),
             lex_mode: cx.lex_mode,
-            notes: open.line_notes_mark(),
+            prose: open.prose_mark(),
             runs: open.runs.len(),
             flags: Flags {
                 discovering: cx.discovering,
@@ -700,7 +700,7 @@ impl<'a> Parser<'a> {
             return false;
         }
         let open = self.cx.open.last_mut().expect("compared above");
-        open.line_notes_since(before.notes);
+        open.prose_since(before.prose);
         open.runs.truncate(before.runs);
         let f = &mut before.flags;
         let cx = &mut self.cx;
@@ -812,13 +812,14 @@ impl<'a> Parser<'a> {
     /// The segment on `tape`, held for the run from `cut` (›A `dyad ?` place is transparent: a
     /// placeholder for a new node of any type‹ [[R293]], its Q-61 line): `kept` is what it lexed
     /// and built before the cut, which runs when it runs, and the rest of its text, to its
-    /// boundary, is parsed then. What its line noted since the segment began goes with it. A
+    /// boundary, is parsed then. The comments lifted since the segment began go with it. A
     /// segment that is a whole line of its scope gives what that line gives; any other gives a
     /// `dyad`, as a `-> dyad` call does. The tape is left holding the held node alone, but for
-    /// the first `stay` of `kept`, words built after what waits: where the line has noted nothing,
-    /// they stay on the tape and are built here over the rest, held as a value, a `dyad`, since
-    /// only the part that needs the type waits (›A type known only when the program runs still
-    /// works; what needs it is parsed when its line runs‹ [[R377]]).
+    /// the first `stay` of `kept`, words built after what waits: where the line has lifted no
+    /// comment and `kept` makes no value the line ends, they stay on the tape and are built here
+    /// over the rest, held as a value, a `dyad`, since only the part that needs the type waits (›A
+    /// type known only when the program runs still works; what needs it is parsed when its line
+    /// runs‹ [[R377]]).
     fn hold_segment(
         &mut self,
         tape: &mut ParsingTape,
@@ -833,7 +834,12 @@ impl<'a> Parser<'a> {
             None => self.segment_end(tape.segment.last_lexed.unwrap_or(from))?,
         };
         let end = from + self.cx.source[from..boundary].trim_end().len();
-        let noted = self.cx.open.last().is_some_and(|o| o.line_notes_mark() != mark);
+        let lifted = self.cx.open.last().is_some_and(|o| o.prose_mark() != mark);
+        // SAFETY: a built cell holds a reduced dyad from the store.
+        let holds = |c: &Cell| unsafe {
+            !crate::identities::drop_model::makes(types, c.value(types), false).is_empty()
+        };
+        let noted = lifted || kept.iter().any(|c| c.constructed && holds(c));
         let alone = stay > 0 && place.is_none() && !noted;
         let (from, kept) = match alone {
             true => {
@@ -848,7 +854,7 @@ impl<'a> Parser<'a> {
         self.cx.pos = cut;
         self.refuse_held_words(end, 0)?;
         let open = self.cx.open.last_mut().expect("a segment is read in an open scope");
-        let notes = open.line_notes_since(mark);
+        let prose = open.prose_since(mark);
         open.runs.retain(|&s| !(from..end).contains(&s));
         let gates = crate::identities::gate::Gates::NONE;
         let (mut start, mut cut, mut kept, mut gates) = (from, cut, kept, gates);
@@ -876,7 +882,7 @@ impl<'a> Parser<'a> {
             self.cx.pos = cell.start;
             self.refuse_held_words(cell.end(), 0)?;
         }
-        let kept = Kept { cells: kept, notes };
+        let kept = Kept { cells: kept, prose };
         let lays_out = value && hole;
         let mut held = self.hold_text(start, end, cut, kept, place, lays_out)?;
         if value {
@@ -1329,7 +1335,7 @@ impl<'a> Parser<'a> {
             tape.push(cell);
         }
         let open = self.cx.open.last_mut().expect("a line is read in an open scope");
-        open.add_line_notes(kept.notes);
+        open.prose.extend(kept.prose);
         // A kept node that gives a type runs where it stands, as where it is built
         // (›A type known only when the program runs still works; what needs it is parsed when
         // its line runs‹ [[R377]]).
@@ -1380,12 +1386,11 @@ impl<'a> Parser<'a> {
     /// only when the program runs and nothing stands after it: the name is declared a place of
     /// that type (›`?` is one value, the unknown; `key := T ?` declares without a value‹
     /// [[R103]]), laid out when its line runs, so the value is held for the run, kept as built.
-    /// `notes` is how many values and comments its line had noted before it. `None` for any
-    /// other value.
+    /// `prose` is how many comments its line had lifted before it. `None` for any other value.
     pub(super) fn hold_bare_type(
         &mut self,
         start: usize,
-        notes: (usize, usize),
+        prose: usize,
         cell: Cell,
     ) -> Result<Option<Cell>, ParseError> {
         if !self.waits_here() || cell.hole || !self.gives_type_at_run(&cell) {
@@ -1395,9 +1400,9 @@ impl<'a> Parser<'a> {
         let at = self.cx.pos;
         let end = start + self.cx.source[start..at].trim_end().len();
         let open = self.cx.open.last_mut().expect("a value is read in an open scope");
-        let notes = open.line_notes_since(notes);
+        let prose = open.prose_since(prose);
         open.runs.retain(|&s| !(start..end).contains(&s));
-        let kept = Kept { cells: vec![cell], notes };
+        let kept = Kept { cells: vec![cell], prose };
         let mut held = self.hold_text(start, end, end, kept, None, false)?;
         // SAFETY: `held` holds the line `hold_text` just built, which has not run.
         unsafe { crate::identities::waiting::set_into(types, held.value(types), types.dyad_) };
@@ -1466,7 +1471,7 @@ impl<'a> Parser<'a> {
             kept: Some(line.kept.clone()),
             definitions: line.definitions.clone(),
             run_fields: line.run_fields.clone(),
-            next_block: if into.is_null() { BlockValue::Thrown } else { BlockValue::Returned },
+            next_block: if into.is_null() { BlockValue::Used } else { BlockValue::Returned },
             origin,
             pairs: line.take_pairs(text),
             ..Context::nested(&self.cx, text, nested)

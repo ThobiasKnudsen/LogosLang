@@ -47,6 +47,8 @@ pub(crate) struct PlaceStats {
     dirty: Vec<(usize, usize)>,
     /// A frame address of unknown extent escaped: promote nothing.
     kill: bool,
+    /// The most values each line was given to end, by its node.
+    held: HashMap<DyadPtr, usize>,
 }
 
 impl PlaceStats {
@@ -330,16 +332,35 @@ pub struct Lowerer<'a, 'f> {
     /// Each frame place kept in a register that an open scope holds, by its offset: the
     /// scope's id and the place's index among its exit items.
     owners: HashMap<usize, (usize, usize)>,
-    /// The `held` slot of each scope being lowered, innermost last: the nodes whose values a
-    /// line holds to its end.
-    plans: Vec<&'a [DyadPtr]>,
-    /// The value of each planned node, 0 from its scope's start until the node gives one, so a
-    /// line's end reads 0 where a branch that makes it did not run.
-    planned: HashMap<DyadPtr, Variable>,
-    /// Each node a line was given to end, with the one the same line held before it.
-    made: Vec<(DyadPtr, Option<usize>)>,
+    /// The nodes whose values the line being lowered holds to its end, one list per scope or
+    /// `defer` line being lowered, innermost last.
+    plans: Vec<Vec<DyadPtr>>,
+    /// How many values each line holds at most, as the analysis pass counted them; empty there.
+    held: &'a HashMap<DyadPtr, usize>,
+    /// The lines being lowered, innermost last.
+    lines: Vec<OpenLine>,
+    /// Each value a line was given to end.
+    made: Vec<Made>,
     /// Where a value given now goes, innermost last: each scope, `if` or loop lowered as a value.
     targets: Vec<Target>,
+}
+
+/// A line being lowered, whose entry stands at `at` in [`Lowerer::unwind`], with a variable for
+/// each value it may hold, 0 from its start until the value is made, so its end reads 0 where a
+/// branch that makes one did not run. `used` of them hold one.
+struct OpenLine {
+    at: usize,
+    vars: Vec<Variable>,
+    used: usize,
+}
+
+/// One run of `node` whose value a line ends: the variable that holds it, and the value the same
+/// line held before it, in [`Lowerer::made`].
+#[derive(Clone, Copy)]
+struct Made {
+    node: DyadPtr,
+    var: Variable,
+    below: Option<usize>,
 }
 
 /// A scope, `if` or loop lowered as a value, which the values its lines, arms or body give pass
@@ -370,8 +391,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         Ok(value)
     }
 
-    /// Whether a line holds the value `node` gives to its end, which ends it: any open scope's,
-    /// since a `return` from a scope inside lowers an outer scope's `defer` lines.
+    /// Whether the line being lowered holds the value `node` gives to its end, which ends it.
     ///
     /// # Safety
     /// `node` must be a valid dyad from the store.
@@ -381,36 +401,99 @@ impl<'a, 'f> Lowerer<'a, 'f> {
 
     /// [`Self::planned`] of the node that makes the value.
     fn plan_holds(&self, node: DyadPtr) -> bool {
-        self.plans.iter().any(|plan| plan.contains(&node))
+        self.plans.last().is_some_and(|plan| plan.contains(&node))
     }
 
-    /// The value a line being lowered holds for `node`, lowered in it before: read again there
-    /// without lowering twice. `None` where no line holds one.
+    /// Lowers with `plan` as what the line being lowered holds to its end.
+    pub(crate) fn with_plan<T>(
+        &mut self,
+        plan: Vec<DyadPtr>,
+        lower: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        self.plans.push(plan);
+        let lowered = lower(self);
+        self.plans.pop();
+        lowered
+    }
+
+    /// The value `node` gave last in a line being lowered, the innermost that holds one: read
+    /// again there without lowering twice. `None` where no line holds one.
     ///
     /// # Safety
     /// `node` must be a valid dyad from the store.
     pub(crate) unsafe fn kept_value(&mut self, node: DyadPtr) -> Option<Value> {
         let node = crate::binding::maker(self.types, node);
-        let var = *self.planned.get(&node)?;
-        Some(self.builder.use_var(var))
+        let mut lines = self.unwind.iter().rev().filter_map(|u| match *u {
+            Unwind::Line { last } => Some(last),
+            _ => None,
+        });
+        let held = lines.find_map(|last| {
+            std::iter::successors(last, |&k| self.made[k].below)
+                .map(|k| self.made[k])
+                .find(|made| made.node == node)
+        })?;
+        Some(self.builder.use_var(held.var))
     }
 
-    /// The value of planned `node`, given as `value`, joins the innermost line's, which its end
-    /// frees.
+    /// The value planned `node` gave in this run of it, `value`, joins the innermost line's,
+    /// which its end frees.
     fn hold_to_line_end(&mut self, node: DyadPtr, value: Value) -> Result<(), CompileError> {
-        let Some(&var) = self.planned.get(&node) else {
-            return Err(CompileError::Internal("a planned value has no variable"));
-        };
         if self.builder.func.dfg.value_type(value) != types::I64 {
             return Err(CompileError::NotLowerable(node));
         }
         let Some((at, last)) = self.innermost_line() else {
             return Err(CompileError::Internal("a planned value is made outside every line"));
         };
+        let Some(line) = self.lines.iter_mut().rev().find(|line| line.at == at) else {
+            return Err(CompileError::Internal("an open line has no variables"));
+        };
+        if self.collect.is_some() {
+            line.vars.push(self.builder.declare_var(types::I64));
+        }
+        let Some(&var) = line.vars.get(line.used) else {
+            return Err(CompileError::Internal("a line holds more values than were counted"));
+        };
+        line.used += 1;
         self.builder.def_var(var, value);
-        self.made.push((node, last));
-        self.unwind.set(at, Unwind::Line { last: Some(self.made.len() - 1) });
+        self.link_made(at, last, node, var);
         Ok(())
+    }
+
+    /// The value `node` gave, held in `var`, is the last the line at `at` holds, after `below`.
+    fn link_made(&mut self, at: usize, below: Option<usize>, node: DyadPtr, var: Variable) {
+        self.made.push(Made { node, var, below });
+        self.unwind.set(at, Unwind::Line { last: Some(self.made.len() - 1) });
+    }
+
+    /// The line `node` starts, its variables 0 from here. Where its entry stands.
+    fn open_line(&mut self, node: DyadPtr) -> usize {
+        let at = self.unwind.len();
+        self.unwind.push(Unwind::Line { last: None });
+        let count = self.held.get(&node).copied().unwrap_or(0);
+        let mut vars = Vec::with_capacity(count);
+        if count > 0 {
+            let zero = self.builder.ins().iconst(types::I64, 0);
+            for _ in 0..count {
+                let var = self.builder.declare_var(types::I64);
+                self.builder.def_var(var, zero);
+                vars.push(var);
+            }
+        }
+        self.lines.push(OpenLine { at, vars, used: 0 });
+        at
+    }
+
+    /// The line `node`, whose entry stands at `at`, is lowered: its end.
+    ///
+    /// # Safety
+    /// As [`Self::end_to`].
+    unsafe fn close_line(&mut self, node: DyadPtr, at: usize) -> Result<(), CompileError> {
+        let used = self.lines.pop().map_or(0, |line| line.used);
+        if let Some(stats) = self.collect.as_deref_mut().filter(|_| used > 0) {
+            let most = stats.held.entry(node).or_default();
+            *most = used.max(*most);
+        }
+        self.end_to(at)
     }
 
     /// Where the innermost open line stands in [`Self::unwind`], and the last value it holds.
@@ -422,8 +505,8 @@ impl<'a, 'f> Lowerer<'a, 'f> {
     }
 
     /// [`Self::lower`] of a `node` whose value something else ends: the line lets go what the
-    /// nodes of `path` give in it, and holds for each what it held before, as
-    /// [`crate::run::Runtime::take_made`].
+    /// nodes of `path` give in this run, as [`crate::run::Runtime::take_made`], and still holds
+    /// what they gave it before.
     ///
     /// # Safety
     /// As [`Self::lower`].
@@ -432,31 +515,22 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         node: DyadPtr,
         path: &[DyadPtr],
     ) -> Result<Value, CompileError> {
-        let held = path.iter().filter(|&&made| self.plan_holds(made));
-        let taken: Vec<Variable> =
-            held.filter_map(|made| self.planned.get(made).copied()).collect();
-        let before: Vec<(Variable, Value)> =
-            taken.into_iter().map(|var| (var, self.builder.use_var(var))).collect();
         let mark = self.innermost_line().and_then(|(_, last)| last);
         let value = self.lower(node)?;
-        let Some((at, mut last)) = self.innermost_line().filter(|_| !before.is_empty()) else {
+        let Some((at, last)) = self.innermost_line().filter(|&(_, last)| last != mark) else {
             return Ok(value);
         };
-        let mut stay = Vec::new();
-        while let Some(k) = last.filter(|_| last != mark) {
-            let (made, below) = self.made[k];
-            if !path.contains(&made) {
-                stay.push(made);
-            }
-            last = below;
+        let run: Vec<Made> = std::iter::successors(last, |&k| self.made[k].below)
+            .take_while(|&k| Some(k) != mark)
+            .map(|k| self.made[k])
+            .collect();
+        if !run.iter().any(|made| path.contains(&made.node)) {
+            return Ok(value);
         }
-        for made in stay.into_iter().rev() {
-            self.made.push((made, last));
-            last = Some(self.made.len() - 1);
-        }
-        self.unwind.set(at, Unwind::Line { last });
-        for (var, held) in before {
-            self.builder.def_var(var, held);
+        self.unwind.set(at, Unwind::Line { last: mark });
+        for made in run.into_iter().rev().filter(|made| !path.contains(&made.node)) {
+            let below = self.innermost_line().and_then(|(_, last)| last);
+            self.link_made(at, below, made.node, made.var);
         }
         Ok(value)
     }
@@ -467,10 +541,9 @@ impl<'a, 'f> Lowerer<'a, 'f> {
     /// # Safety
     /// As [`Self::lower`].
     pub(crate) unsafe fn lower_line(&mut self, node: DyadPtr) -> Result<Value, CompileError> {
-        let at = self.unwind.len();
-        self.unwind.push(Unwind::Line { last: None });
+        let at = self.open_line(node);
         let value = self.lower(node)?;
-        self.end_to(at)?;
+        self.close_line(node, at)?;
         Ok(value)
     }
 
@@ -715,14 +788,7 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         let at = self.unwind.len();
         let id = self.open_scope(crate::identities::scope::exit_items(node), at);
         self.unwind.push(Unwind::Scope { id, line: 0 });
-        let plan = crate::identities::scope::held_of(node);
-        let zero = self.builder.ins().iconst(types::I64, 0);
-        for &made in plan {
-            let var = self.builder.declare_var(types::I64);
-            self.builder.def_var(var, zero);
-            self.planned.insert(made, var);
-        }
-        self.plans.push(plan);
+        let mut made = crate::identities::drop_model::made_by_line(self.types, node);
         let mut lowered = false;
         let mut ended = false;
         let mut reached = 0;
@@ -735,11 +801,16 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             self.settle(id, line);
             lowered = true;
             let flow = flow::of(self.types, expr);
-            if flow.gives {
-                self.lower_line_given(expr)?;
-            } else {
-                self.lower_line(expr)?;
-            }
+            self.with_plan(std::mem::take(&mut made[line]), |lw| {
+                // SAFETY: `expr` is a line of the scope, a valid dyad from the store.
+                unsafe {
+                    if flow.gives {
+                        lw.lower_line_given(expr)
+                    } else {
+                        lw.lower_line(expr).map(|_| ())
+                    }
+                }
+            })?;
             if flow.ends_scope() {
                 ended = true;
                 break;
@@ -754,7 +825,6 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             self.end_to(at)
         };
         let filled = ended.and_then(|()| self.fill_pads(id));
-        self.plans.pop();
         self.close_scope(id);
         filled?;
         Ok(lowered)
@@ -1106,10 +1176,9 @@ impl<'a, 'f> Lowerer<'a, 'f> {
     /// # Safety
     /// As [`Self::lower_given`].
     unsafe fn lower_line_given(&mut self, node: DyadPtr) -> Result<(), CompileError> {
-        let at = self.unwind.len();
-        self.unwind.push(Unwind::Line { last: None });
+        let at = self.open_line(node);
         self.lower_given(node)?;
-        self.end_to(at)
+        self.close_line(node, at)
     }
 
     /// Ends what is open above `at`, innermost first: its own end, or a `return` leaving it, as
@@ -1161,9 +1230,8 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                 Unwind::Line { mut last } => {
                     self.unwind.truncate(k);
                     while let Some(j) = last {
-                        let (node, below) = self.made[j];
+                        let Made { node, var, below } = self.made[j];
                         last = below;
-                        let var = self.planned[&node];
                         let this = self.builder.use_var(var);
                         drop_model::lower_end_value(self, node, this)?;
                     }
@@ -2306,10 +2374,14 @@ unsafe fn compile_body(
         // Two passes: the first lowers into a discarded function, recording how
         // every frame place is used; the offsets used only as consistent scalars,
         // address never taken, promote to register variables on the real pass.
+        // Nor does the discarded one start a line's variables at 0: how many a line needs is
+        // what it counts.
         let mut stats = PlaceStats::default();
-        build_pass(rt, lower, self_fn, root, ret, Some(&mut stats), &[], false)?;
+        let none = HashMap::new();
+        build_pass(rt, lower, self_fn, root, ret, Some(&mut stats), &[], &none, false)?;
         let promote = stats.promotable();
-        let compiled = build_pass(rt, lower, self_fn, root, ret, None, &promote, true)?;
+        let held = &stats.held;
+        let compiled = build_pass(rt, lower, self_fn, root, ret, None, &promote, held, true)?;
         Ok(compiled.expect("the finishing pass returns the artifact"))
     });
     compiled.inspect_err(|_| rt.back_to(depth))
@@ -2338,7 +2410,7 @@ pub(crate) fn host_builder(
 
 /// One pass of [`compile_body`]: analysis (`collect` set, `finish` false, the
 /// function discarded) or the real build. `promote` lists the frame offsets to
-/// place in register variables, with their types.
+/// place in register variables, with their types, `held` how many values each line holds.
 ///
 /// # Safety
 /// See [`compile_body`].
@@ -2351,6 +2423,7 @@ unsafe fn build_pass(
     ret: Option<NumType>,
     mut collect: Option<&mut PlaceStats>,
     promote: &[(usize, types::Type)],
+    held: &HashMap<DyadPtr, usize>,
     finish: bool,
 ) -> Result<Option<Artifact>, CompileError> {
     let types = rt.types();
@@ -2507,7 +2580,8 @@ unsafe fn build_pass(
                 scopes: Vec::new(),
                 owners: HashMap::new(),
                 plans: Vec::new(),
-                planned: HashMap::new(),
+                held,
+                lines: Vec::new(),
                 made: Vec::new(),
                 targets: Vec::new(),
             };

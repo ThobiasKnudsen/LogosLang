@@ -137,6 +137,9 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> ThisIds {
         meta::install_place_slot(named, "cell");
         meta::install_place_slot(named_write, "cell");
         meta::install_place_slot(block, "place");
+        meta::install_takes(write, &["v"]);
+        meta::install_takes(store, &["v"]);
+        meta::install_takes(named_write, &["v"]);
     }
     cx.placings.insert(slot, place_field);
     cx.placings.insert(load, place_field);

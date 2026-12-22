@@ -139,8 +139,6 @@ pub(super) struct UnrunLine {
     line: usize,
     /// The names it ends that an enclosing scope or an earlier REPL line holds.
     ends: Vec<DyadPtr>,
-    /// The nodes whose values it holds to its end.
-    plan: Vec<DyadPtr>,
     /// Where each node in it that runs starts.
     pub(super) runs: Vec<usize>,
     /// The values with an end of their own the pass ran early that stand in it.
@@ -149,14 +147,7 @@ pub(super) struct UnrunLine {
 
 impl UnrunLine {
     pub(super) fn new(node: DyadPtr, line: usize) -> Self {
-        UnrunLine {
-            node,
-            line,
-            ends: Vec::new(),
-            plan: Vec::new(),
-            runs: Vec::new(),
-            stood: Vec::new(),
-        }
+        UnrunLine { node, line, ends: Vec::new(), runs: Vec::new(), stood: Vec::new() }
     }
 }
 
@@ -171,9 +162,6 @@ pub(super) enum BlockValue {
     /// A loop's body: a value it gives ends the loop and passes out to the loop's line, and
     /// each pass ends what it made that nothing took.
     Body,
-    /// Thrown away, a line held for the run that no value lands from: its last line's end frees
-    /// what that line made.
-    Thrown,
     /// A `-> void` function's body, none of whose lines may give a value.
     Void,
     /// A function's body, whose value the call hands to the line the call stands in.
@@ -234,10 +222,6 @@ pub(super) struct OpenScope {
     /// are parts of the line a call or a quote's word stands in, that call or word runs them, or
     /// a point where the pass needs a value runs them first.
     pub(super) unrun: Vec<UnrunLine>,
-    /// The values the line being parsed has made that nothing took so far, each by the
-    /// outermost node it runs as (›A value's teardown runs where its life ends; the ending
-    /// identity reads the type's `free` slot‹ [[R57]]).
-    made: Vec<DyadPtr>,
     /// Where the line being parsed builds something that runs only when the line runs, one start
     /// per node: what a call the pass runs while it parses must run first (›The pass runs only as
     /// far as it must, in order, and never twice‹ [[R288]]).
@@ -248,9 +232,6 @@ pub(super) struct OpenScope {
     /// first, each with where it was read: until the line closes, each stands for itself
     /// (`Parser::unsettled_at`).
     pub(super) unsettled: Vec<(DyadPtr, usize)>,
-    /// The values the scope's closed lines made that nothing took: each line's end frees its
-    /// own. The scope node's `held` slot once it closes.
-    pub(super) held: Vec<DyadPtr>,
     /// The nodes standing for values with an end of their own that the pass ran early in the
     /// line being parsed, or in a scope closed inside it: the line takes them when it closes,
     /// and what nothing took ends where it ends or faults.
@@ -367,28 +348,6 @@ pub(super) struct KeptValue {
     pub(super) in_program_frame: bool,
 }
 
-/// What the parse of a line notes on its scope as it goes: the values it made that nothing took,
-/// and the comments lifted out of it.
-#[derive(Default, Clone)]
-pub(super) struct LineNotes {
-    made: Vec<DyadPtr>,
-    prose: Vec<DyadPtr>,
-}
-
-impl crate::start_graph::Carry for LineNotes {
-    fn carry(&self, out: &mut crate::start_graph::Out) {
-        let LineNotes { made, prose } = self;
-        made.carry(out);
-        prose.carry(out);
-    }
-
-    fn uncarry(inp: &mut crate::start_graph::In) -> Self {
-        use crate::start_graph::Carry;
-        let made = Carry::uncarry(inp);
-        LineNotes { made, prose: Carry::uncarry(inp) }
-    }
-}
-
 impl OpenScope {
     /// A program's or an imported file's top level (›A scope's value is what it evaluates to, and
     /// `return` is an optional early exit from the enclosing function‹ [[R207]]).
@@ -457,21 +416,15 @@ impl OpenScope {
         stood
     }
 
-    pub(super) fn add_line_notes(&mut self, notes: LineNotes) {
-        self.made.extend(notes.made);
-        self.prose.extend(notes.prose);
-    }
-
-    /// How far the line being parsed has gone in what it holds, ends, runs and gives, its noted
-    /// values and comments apart: a constructor that failed part-way left the line as it found it
-    /// where this is unchanged.
-    pub(super) fn line_reach(&self) -> [usize; 11] {
+    /// How far the line being parsed has gone in what it holds, ends, runs and gives, its
+    /// comments apart: a constructor that failed part-way left the line as it found it where this
+    /// is unchanged.
+    pub(super) fn line_reach(&self) -> [usize; 10] {
         [
             self.exit.len(),
             self.ended.len(),
             self.unrun.len(),
             self.stood.len(),
-            self.held.len(),
             self.address_holds.len(),
             self.narrowed.len(),
             self.unsettled.len(),
@@ -481,17 +434,14 @@ impl OpenScope {
         ]
     }
 
-    /// How many values and comments the line being parsed has noted so far.
-    pub(super) fn line_notes_mark(&self) -> (usize, usize) {
-        (self.made.len(), self.prose.len())
+    /// How many comments were lifted out of the line being parsed so far.
+    pub(super) fn prose_mark(&self) -> usize {
+        self.prose.len()
     }
 
-    /// What the line noted since `mark`, taken off it.
-    pub(super) fn line_notes_since(&mut self, (made, prose): (usize, usize)) -> LineNotes {
-        LineNotes {
-            made: self.made.split_off(made.min(self.made.len())),
-            prose: self.prose.split_off(prose.min(self.prose.len())),
-        }
+    /// The comments lifted since `mark`, taken off the line.
+    pub(super) fn prose_since(&mut self, mark: usize) -> Vec<DyadPtr> {
+        self.prose.split_off(mark.min(self.prose.len()))
     }
 }
 
@@ -812,7 +762,7 @@ pub(crate) unsafe fn bool_literal_value(types: &Core, node: DyadPtr) -> Option<b
 }
 
 /// The line a condition's value is read from at parse: past each block whose other lines are
-/// comments and whose end runs nothing, a comment being void (›Text literals are plain values;
+/// comments and that ends no name, a comment being void (›Text literals are plain values;
 /// `#` is the one comment constructor‹ [[R160]]); a block with any other line stays itself, as
 /// a fold would drop what that line runs.
 ///
@@ -820,10 +770,7 @@ pub(crate) unsafe fn bool_literal_value(types: &Core, node: DyadPtr) -> Option<b
 /// `cond` must be a reduced dyad from the store.
 unsafe fn condition_value(types: &Core, mut cond: DyadPtr) -> DyadPtr {
     use crate::identities::{numtype::is_comment_type, scope};
-    while dyad::ty(cond) == types.scope
-        && scope::exit_items(cond).is_empty()
-        && scope::held_of(cond).is_empty()
-    {
+    while dyad::ty(cond) == types.scope && scope::exit_items(cond).is_empty() {
         let mut values = scope::lines_run(cond).filter(|&l| !is_comment_type(dyad::ty(l)));
         match (values.next(), values.next()) {
             (Some(only), None) => cond = only,
@@ -1866,8 +1813,6 @@ impl<'a> Parser<'a> {
         // Whether the operand is owned is read from one arm, so every arm must agree first.
         let operand = *(dyad::value(node) as *const DyadPtr);
         let made = crate::identities::drop_model::handed_ends(types, operand)?;
-        // What a `return` hands on is the caller's, never its line's.
-        self.take(operand);
         let live = self.cx.open[open_below..]
             .iter()
             .flat_map(|s| s.exit.iter())
@@ -2545,7 +2490,6 @@ impl<'a> Parser<'a> {
             self.cx.pos = end;
             self.hold_condition(start)?
         } else {
-            let made = self.cx.open.last().map(|o| o.made.clone());
             let was = std::mem::replace(&mut self.cx.each_pass, true);
             let was_read = std::mem::replace(&mut self.cx.each_pass_read, false);
             // The condition runs every pass as the body does, so a name declared outside may not
@@ -2561,9 +2505,6 @@ impl<'a> Parser<'a> {
             // placeholder for a new node of any type‹ [[R293]]), and what this parse made never
             // runs.
             if read {
-                if let (Some(open), Some(made)) = (self.cx.open.last_mut(), made) {
-                    open.made = made;
-                }
                 self.hold_condition(start)?
             } else {
                 cond
@@ -2912,8 +2853,6 @@ impl<'a> Parser<'a> {
                 if !param_holds(types, callee, i) {
                     return Err(ParseError::UnboundOwningValue);
                 }
-                self.take(written[i]);
-                self.take(*arg);
                 *arg = build_hold(self.rt.store, types, *arg);
             }
             self.check_handed_functions(callee, &written)?;
@@ -3484,19 +3423,6 @@ impl<'a> Parser<'a> {
             self.hand_on_address_holds(&mut closed);
         }
         let own = closed.own_lines();
-        // An argument list's values, and what a `[…]`'s items make beside the items themselves,
-        // which go whole to the callee, are made in the line the call stands in.
-        if !own {
-            if closed.list {
-                for &item in exprs {
-                    // SAFETY: the list's items are reduced dyads just parsed.
-                    let path =
-                        unsafe { crate::identities::drop_model::held_through(self.types, item) };
-                    closed.held.retain(|m| !path.contains(m));
-                }
-            }
-            self.hand_on_held(&mut closed);
-        }
         // Prose and a `defer` (it runs at exit, never as the tail) are
         // invisible to value flow.
         let defer_ = self.types.defer_;
@@ -3537,39 +3463,23 @@ impl<'a> Parser<'a> {
                     unsafe { crate::identities::scope::set_item(scope, tail, moved) };
                 }
             }
-            // What the lines that give the block its value give is the block's own, handed on
-            // to whatever takes the block's value, unless the construct around it throws it
-            // away (›A scope's value is what it evaluates to, and `return` is an optional early
-            // exit from the enclosing function‹ [[R207]]).
-            if value != BlockValue::Thrown && value != BlockValue::Void && own {
-                // SAFETY: `scope` is the block just read, its lines reduced dyads.
-                let path = unsafe { crate::identities::drop_model::held_through(types, scope) };
-                closed.held.retain(|m| !path.contains(m));
-            }
         }
-        let used =
-            matches!(value, BlockValue::Used | BlockValue::Body | BlockValue::Condition) && own;
         // One line whose end runs nothing: the block gives its line's value, and the line around it
         // holds what the block held (›A scope's value is what it evaluates to, and `return` is an
         // optional early exit from the enclosing function‹ [[R207]]).
         let ends_run = closed.exit.iter().any(ExitItem::held_somewhere);
-        let lends = value == BlockValue::Used && own;
+        let lends = value == BlockValue::Used || !own;
         if values > 0
             && exprs.len() == 1
             && kept_by.is_null()
             && !ends_run
             && !own_unknown
-            && (closed.held.is_empty() || lends)
+            // SAFETY: `scope` is the block just read, its line a reduced dyad.
+            && (lends || unsafe { self.line_ends_nothing(scope) })
         {
-            if let Some(open) = self.cx.open.last_mut() {
-                open.made.append(&mut closed.held);
-            }
             let line = tail.map(|(cell, _)| cell).filter(|c| c.value(self.types) == exprs[0]);
             // SAFETY: `exprs` are reduced dyads from the store.
             let line = line.unwrap_or_else(|| unsafe { Cell::built(exprs[0]) });
-            if used {
-                self.hold_made(line.value(self.types));
-            }
             if !cell {
                 return Ok((scope, line));
             }
@@ -3586,13 +3496,22 @@ impl<'a> Parser<'a> {
                 crate::identities::drop_model::keep_moved(self.types, scope);
             }
             crate::identities::scope::extend_exit(self.rt.store, array_, scope, &exit);
-            crate::identities::scope::extend_held(self.rt.store, array_, scope, &closed.held);
             Cell::built(scope)
         };
-        if used {
-            self.hold_made(scope);
-        }
         Ok((scope, cell))
+    }
+
+    /// Whether the end of the one line of `scope`, a block just read, frees nothing.
+    ///
+    /// # Safety
+    /// `scope` must be a scope node from the store that holds one line, a reduced dyad.
+    unsafe fn line_ends_nothing(&mut self, scope: DyadPtr) -> bool {
+        use crate::identities::{drop_model, scope};
+        let ends_nothing = drop_model::ends_nothing(self.types, scope, &self.makes_nothing);
+        if ends_nothing && !drop_model::moves_out(self.types, scope) {
+            self.makes_nothing.extend(scope::lines_run(scope));
+        }
+        ends_nothing
     }
 
     /// `closed`, a scope just closed inside the line being parsed: what it runs when that line
@@ -3606,15 +3525,6 @@ impl<'a> Parser<'a> {
             open.stood.append(&mut closed.take_stood());
         }
         self.close_returns(self.cx.open.len());
-    }
-
-    /// `closed`, whose lines are parts of the line being parsed, closed: the values they made
-    /// that nothing took are made in that line.
-    pub(super) fn hand_on_held(&mut self, closed: &mut OpenScope) {
-        if let Some(open) = self.cx.open.last_mut() {
-            open.made.retain(|m| !closed.held.contains(m));
-            open.made.append(&mut closed.held);
-        }
     }
 
     /// `{ … }`'s value, of the record its names lay out, made from them by a line that runs after
@@ -3722,49 +3632,32 @@ impl<'a> Parser<'a> {
             // SAFETY: `item` is a `defer` node from the store.
             unsafe { self.cx.open[depth].exit.push(self.types, deferred) };
         }
-        // What the line made and nothing took is the line's to free at its end.
         let open = &mut self.cx.open[depth];
         open.unsettled.clear();
-        let made = std::mem::take(&mut open.made);
         let runs = std::mem::take(&mut open.runs);
         match open.unrun.last_mut().filter(|u| u.line == line) {
             Some(unrun) => {
-                unrun.plan.extend_from_slice(&made);
                 unrun.runs = runs;
                 unrun.stood = std::mem::take(&mut open.stood);
             }
             None => open.closed_runs.extend(runs),
         }
-        open.held.extend(made);
-        self.cx.open[depth].lines += 1;
-    }
-
-    /// `value` was just made ([`Self::check_end_reads`]), and the line being parsed holds it
-    /// ([`Self::hold_made`]).
-    pub(super) fn note_made(&mut self, value: DyadPtr) -> Result<(), ParseError> {
-        if value.is_null() || self.cx.dropping > 0 {
-            return Ok(());
-        }
-        // SAFETY: `value` is a reduced dyad from the store.
-        let node = unsafe { crate::binding::maker(self.types, value) };
-        // A value the line holds already, as one a block hands on, was checked where it was made.
-        if !self.cx.open.last().is_some_and(|o| o.made.contains(&node)) {
-            self.check_end_reads(value)?;
-        }
-        self.hold_made(value);
-        Ok(())
+        open.lines += 1;
     }
 
     /// `value` was just made, a copy too. Its end calls the `free` bodies the end's walk gives, so
     /// making it uses every outer name they read (›A call is a use of every outer name the callee's
     /// body reads‹ [[R71]]). What a `dyad` holds is known only at run, so its end checks nothing
-    /// here.
+    /// here. What a bracket gives, its lines made, and a name they read may have ended with it.
     pub(super) fn check_end_reads(&mut self, value: DyadPtr) -> Result<(), ParseError> {
         use crate::identities::drop_model::{teardown_of, walk_end, AtParse, EndStep};
-        if value.is_null() || self.cx.dropping > 0 {
+        let types = self.types;
+        // SAFETY: `value` is null or a reduced dyad from the store.
+        let bracket = !value.is_null()
+            && unsafe { dyad::ty(crate::binding::maker(types, value)) } == types.scope;
+        if value.is_null() || bracket || self.cx.dropping > 0 {
             return Ok(());
         }
-        let types = self.types;
         // SAFETY: `value` is a reduced dyad from the store, the teardown is its own, and a type's
         // `free` slot holds null or a function node from the store.
         unsafe {
@@ -3773,44 +3666,6 @@ impl<'a> Parser<'a> {
                 EndStep::Block | EndStep::Dyad => Ok(()),
             })
         }
-    }
-
-    /// The line being parsed holds `value` to its end unless something takes it (›Holding is
-    /// decided at the binding site, parameters included‹ [[R61]]), and what it wraps and hands on
-    /// is held through it alone.
-    fn hold_made(&mut self, value: DyadPtr) {
-        use crate::identities::drop_model::{held_through, teardown_of, Teardown};
-        if value.is_null() || self.cx.dropping > 0 {
-            return;
-        }
-        let types = self.types;
-        // SAFETY: `value` is a reduced dyad from the store.
-        let path = unsafe {
-            if teardown_of(types, value) == Teardown::Nothing {
-                return;
-            }
-            held_through(types, value)
-        };
-        let open = self.cx.open.last_mut().expect("a value is made in an open scope");
-        open.made.retain(|m| !path.contains(m));
-        open.made.push(path[0]);
-    }
-
-    /// What the line being parsed has made so far that nothing took.
-    pub(super) fn line_made(&self) -> Vec<DyadPtr> {
-        self.cx.open.last().map_or_else(Vec::new, |o| o.made.clone())
-    }
-
-    /// What the line being parsed made, that nothing took, since [`Self::line_made`] gave
-    /// `before`, taken out of the line's plan: a run the pass makes of it now
-    /// ([`Self::run_held`]) is the run that holds it.
-    pub(super) fn take_made_since(&mut self, before: &[DyadPtr]) -> Vec<DyadPtr> {
-        let Some(open) = self.cx.open.last_mut() else {
-            return Vec::new();
-        };
-        let (since, kept) = open.made.iter().partition(|m| !before.contains(m));
-        open.made = kept;
-        since
     }
 
     /// `cell` was just built where the pass runs a line once it has parsed it: a node that runs,
@@ -3915,16 +3770,6 @@ impl<'a> Parser<'a> {
         self.cx.once_at = once_at;
         self.cx.runtime_depth = depth;
         parsed
-    }
-
-    /// Something took `value`, a name, a parameter, `free`, `&`, a `return` or the scope it is
-    /// the last value of: no line's end frees it, nor anything it hands on.
-    pub(crate) fn take(&mut self, value: DyadPtr) {
-        // SAFETY: `value` is a reduced dyad from the store.
-        let path = unsafe { crate::identities::drop_model::held_through(self.types, value) };
-        for open in &mut self.cx.open {
-            open.made.retain(|m| !path.contains(m));
-        }
     }
 
     /// A call's argument list closed: the names it holds for `&` are held from here by the scope
@@ -4041,7 +3886,7 @@ impl<'a> Parser<'a> {
             }
         }
         for (unrun, runs, depth, part) in items {
-            let UnrunLine { node, line, ends, plan, stood, .. } = unrun;
+            let UnrunLine { node, line, ends, stood, .. } = unrun;
             if self.cx.open[..=depth].iter().any(|s| s.given_at.is_some()) {
                 // SAFETY: each stood node is one `ran_value` built, live until something takes
                 // it; the line never runs to take it.
@@ -4063,11 +3908,10 @@ impl<'a> Parser<'a> {
             }
             if runs && part {
                 // SAFETY: `node` is line `line` of the bracket or quote open at `depth`.
-                unsafe { self.run_part(depth, line, node, &plan) }?;
+                unsafe { self.run_part(depth, line, node) }?;
             } else if runs {
-                // SAFETY: `node` is line `line` of the scope open at `depth`, its `plan` and
-                // `stood` its own.
-                unsafe { self.run_pending_line(depth, line, node, &plan, &stood) }?;
+                // SAFETY: `node` is line `line` of the scope open at `depth`, `stood` its own.
+                unsafe { self.run_pending_line(depth, line, node, &stood) }?;
             }
             self.cx.open[depth].ran = line + 1;
         }
@@ -4081,21 +3925,21 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `node` must be line `line` of the scope open at `depth`, a dyad this parser built into its
-    /// store, `plan` the nodes whose values it holds to its end and `stood` the values the pass
-    /// ran early that stand in it.
+    /// store, and `stood` the values the pass ran early that stand in it.
     unsafe fn run_pending_line(
         &mut self,
         depth: usize,
         line: usize,
         node: DyadPtr,
-        plan: &[DyadPtr],
         stood: &[DyadPtr],
     ) -> Result<(), ParseError> {
         use crate::identities::drop_model::{end_line, end_line_giving, end_stood};
         let mark = self.rt.stack_mark();
         let held = self.rt.line_mark();
-        self.rt.push_plan(plan);
         // SAFETY: the caller's contract.
+        let plan = unsafe { crate::identities::drop_model::makes(self.types, node, false) };
+        self.rt.push_plan(&plan);
+        // SAFETY: as above.
         let ran = unsafe { self.run_line_on_pass(node) };
         self.rt.pop_plan();
         let open = &self.cx.open[depth];
@@ -4177,14 +4021,12 @@ impl<'a> Parser<'a> {
             .filter(|item| item.from > 0 && unsafe { self.held_after_fault(open, item) })
             .copied()
             .collect();
-        self.rt.push_plan(&open.held);
         for item in ends {
             // SAFETY: the pass laid the scope's places out in the frame `self.rt` runs.
             if unsafe { item.run(&mut self.rt) }.is_err() {
                 break;
             }
         }
-        self.rt.pop_plan();
     }
 
     /// Whether `item` is still held where `open`'s pass stopped on a fault or a failed parse:
@@ -4248,13 +4090,8 @@ impl<'a> Parser<'a> {
             .map(|h| ExitItem { end: h.end.filter(|&end| reached.is_none_or(|r| end < r)), ..h })
             .map(|h| h.build(self.rt.store, self.types))
             .collect();
-        let held = std::mem::take(&mut self.cx.open[0].held);
-        // SAFETY: `top` is a scope node the driver minted; `items` exit items just built, `held`
-        // the top level's lines' made values.
-        unsafe {
-            scope::extend_exit(self.rt.store, self.types.array_, top, &items);
-            scope::extend_held(self.rt.store, self.types.array_, top, &held);
-        }
+        // SAFETY: `top` is a scope node the driver minted; `items` exit items just built.
+        unsafe { scope::extend_exit(self.rt.store, self.types.array_, top, &items) };
         top
     }
 
