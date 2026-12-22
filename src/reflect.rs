@@ -116,8 +116,8 @@ pub enum Shape {
     /// A place holding a node address, a `type ?` or `dyad ?` box: eight bytes
     /// known when the program runs.
     Container,
-    /// A hole, a type with no record yet or of a kind with no values, or a layout
-    /// that cannot be derived.
+    /// A hole with no type or of a type whose values are words; a type with no record
+    /// yet or of a kind with no values; or a layout that cannot be derived.
     Undefined,
 }
 
@@ -128,14 +128,14 @@ pub enum Shape {
 /// `node` must be a valid dyad from the store, in the shapes the parser and
 /// `Core::build` produce.
 pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
-    // A hole is a node of `?` holding `[type, default]`, none of the operands of the type it stands
-    // for, as `run` reads it.
-    if types.is_hole(node) {
-        return Shape::Undefined;
-    }
     let logos = types.logos_of(node);
     if logos.is_null() {
         return Shape::Undefined;
+    }
+    // A hole is its type's valueless place, a node of `?` holding `[type, default]`: it has the
+    // shape its type alone decides, and none of the words a value of that type is made of.
+    if types.is_hole(node) {
+        return valueless(types, logos).unwrap_or(Shape::Undefined);
     }
     if meta::is_record_type(node) {
         return Shape::RecordLogos {
@@ -161,9 +161,12 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
     if matches!(read_kind(types, node), Read::Container(_)) {
         return Shape::Container;
     }
-    // A plain record's value is its bytes; a node of any other record holds the node each field
-    // was filled with, one word per field.
-    if meta::is_record_type(logos) && !crate::identities::this::is_plain(logos) {
+    if let Some(shape) = valueless(types, logos) {
+        return shape;
+    }
+    // A node of a record that is not plain holds the node each field was filled with, one word per
+    // field.
+    if meta::is_record_type(logos) {
         let value = dyad::value(node) as *const DyadPtr;
         let bindings = crate::identities::array::items(meta::record_field_bindings_of(logos));
         let slots = bindings
@@ -172,12 +175,6 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
             .map(|(k, &binding)| Slot { role: Binding::read(binding).name, node: *value.add(k) })
             .collect();
         return Shape::Tuple { slots };
-    }
-    if meta::is_record_type(logos) {
-        return Shape::Instance {
-            fields: instance::field_offsets(logos).collect(),
-            size: meta::block_bytes_of(logos) as usize,
-        };
     }
     if crate::identities::fn_mod::call_parts(types, logos).is_some() {
         return Shape::Call {
@@ -189,17 +186,12 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
         return Shape::Undefined; // a type with no record yet, standing as a logos
     };
     match kind {
-        k if k < VOID_TAG => Shape::Scalar(numtype::of_type_node(logos)),
-        VOID_TAG => Shape::Unit,
-        STRING_TAG => Shape::Text,
         COMMENT_TAG => Shape::Prose { text: dyad::head(node).cast() },
-        ADDR_TAG => Shape::Pointer { pointee: numtype::pointee_of(logos) },
         meta::ARRAY_TAG => Shape::Array { items: crate::identities::array::items(node).to_vec() },
         meta::CALLABLE_TAG => {
             Shape::Callable { convention: crate::identities::callable::convention_of(node) }
         }
         meta::CONVENTION_TAG => Shape::Convention { name: dyad::head(node).cast() },
-        meta::FRACTION_TAG => Shape::Fraction,
         meta::TYPEREC_TAG => match meta::kind_of(node) {
             Some(kind) => Shape::LogosNode {
                 kind,
@@ -212,6 +204,34 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
         meta::TUPLE_TAG | meta::LIST_TAG => operands_of(logos, node),
         _ => Shape::Undefined, // a TOKEN-kinded logos has no values
     }
+}
+
+/// The shape a value of `logos` has where the type alone decides it, reading no word of a value: a
+/// number, `void`, text, a fraction, a pointer, or a plain record's bytes.
+///
+/// # Safety
+/// `logos` must be a type node from the store.
+unsafe fn valueless(types: &Core, logos: DyadPtr) -> Option<Shape> {
+    if meta::is_record_type(logos) {
+        if !crate::identities::this::is_plain(logos) {
+            return None;
+        }
+        return Some(Shape::Instance {
+            fields: instance::field_offsets(logos).collect(),
+            size: meta::block_bytes_of(logos) as usize,
+        });
+    }
+    if crate::identities::fn_mod::call_parts(types, logos).is_some() {
+        return None;
+    }
+    Some(match meta::kind_of(logos)? {
+        k if k < VOID_TAG => Shape::Scalar(numtype::of_type_node(logos)),
+        VOID_TAG => Shape::Unit,
+        STRING_TAG => Shape::Text,
+        ADDR_TAG => Shape::Pointer { pointee: numtype::pointee_of(logos) },
+        meta::FRACTION_TAG => Shape::Fraction,
+        _ => return None,
+    })
 }
 
 /// A tuple's fixed slots, or a list's fixed head plus null-terminated tail,
@@ -435,8 +455,7 @@ mod tests {
         unsafe {
             let scope = meta::record_scope_of(node);
             let falpha = crate::identities::array::items(meta::record_fields_of(node))[0];
-            assert_eq!(core.logos_of(falpha), core.i32_);
-            assert_eq!(describe(&core, falpha), Shape::Undefined);
+            assert_eq!(describe(&core, falpha), Shape::Scalar(NumType::I32));
             let mut inner = ScopeStack::new();
             inner.push(scope);
             assert_eq!(inner.resolve(&trie, "alpha").unwrap().identity, falpha);
@@ -799,6 +818,22 @@ mod tests {
             };
             assert_eq!((kind, parse_rank), (meta::TYPEREC_TAG, meta::prec::ONE_RANK));
             assert!(!constructor.is_null() && destructor.is_null());
+        }
+    }
+
+    /// A hole stands for its type and holds `[type, default]`, none of the words a value of that
+    /// type is made of (›A dyad is a type and a value: one block, the type word first, and its
+    /// identity is its address‹ [[R151]]).
+    #[test]
+    fn a_hole_has_the_shape_its_type_alone_decides() {
+        let (mut store, core, _) = parse_all(&[]);
+        let default = std::ptr::null_mut();
+        let number = crate::identities::hole::build(&mut store, core.unknown, core.i32_, default);
+        let branch = crate::identities::hole::build(&mut store, core.unknown, core.if_, default);
+        unsafe {
+            assert_eq!(describe(&core, number), Shape::Scalar(NumType::I32));
+            assert_eq!(core.logos_of(branch), core.if_);
+            assert_eq!(describe(&core, branch), Shape::Undefined);
         }
     }
 
