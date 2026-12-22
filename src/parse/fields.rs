@@ -3297,7 +3297,7 @@ impl<'a> Parser<'a> {
             if self.start.is_some() {
                 return Err(ParseError::TypeNotBuilt);
             }
-            let lines = self.version_lines();
+            let lines = self.version_lines()?;
             scope::set_dyads(self.rt.store, types.array_, body, &lines);
             return Ok(true);
         }
@@ -3311,7 +3311,7 @@ impl<'a> Parser<'a> {
         };
         let mut lines = Vec::new();
         if meta::is_record_type(logos) {
-            lines = self.declared_lines(array::items(meta::record_field_bindings_of(logos)));
+            lines = self.declared_lines(array::items(meta::record_field_bindings_of(logos)))?;
         }
         self.write_body(logos, body, lines)?;
         meta::give_body(logos, body);
@@ -3325,7 +3325,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// The start must be read whole: nothing declares a name of the version after it.
-    unsafe fn version_lines(&mut self) -> Vec<DyadPtr> {
+    unsafe fn version_lines(&mut self) -> Result<Vec<DyadPtr>, ParseError> {
         let mut names = self.trie.declared_in(self.types.root_scope);
         // The store's arena only grows, so the older of two names stands at the lower address.
         names.sort_unstable_by_key(|&name| Binding::origin_of(name));
@@ -3334,14 +3334,26 @@ impl<'a> Parser<'a> {
     }
 
     /// A `:=` line for each of `fields`, the bindings of the fields Rust declares in a type or of
-    /// the version's names.
+    /// the version's names. Its right side is what the name holds given the name's attributes, as
+    /// a written line's is (›A gate word reads the nearest value to its right and gives it with
+    /// its type gated‹ [[R102]]): the record marks a function it holds with a relation node over
+    /// it, which no right side is.
+    ///
+    /// # Errors
+    /// The run error of a mint.
     ///
     /// # Safety
     /// Each of `fields` must be a binding dyad from the store.
-    pub(super) unsafe fn declared_lines(&mut self, fields: &[DyadPtr]) -> Vec<DyadPtr> {
+    pub(super) unsafe fn declared_lines(
+        &mut self,
+        fields: &[DyadPtr],
+    ) -> Result<Vec<DyadPtr>, ParseError> {
+        use crate::identities::{declare, gate};
+        let types = self.types;
         let line = |&field: &DyadPtr| {
-            let (rhs, held) = (Binding::gated(field), Binding::read(field).dyad);
-            crate::identities::declare::build(self.rt.store, self.types, field, rhs, held)
+            let (gates, held) = (gate::parts(Binding::gated(field)).1, Binding::read(field).dyad);
+            let rhs = gate::give(self.rt.store, types, gates, held, false)?;
+            Ok(declare::build(self.rt.store, types, field, rhs, held))
         };
         fields.iter().map(line).collect()
     }
