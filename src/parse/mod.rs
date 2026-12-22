@@ -90,6 +90,10 @@ pub struct Parser<'a> {
     /// into one of its sides is refused, since what the line frees on its way out was decided for
     /// the sides it was read with: stand-in for #885.
     ended_held: HashSet<DyadPtr>,
+    /// Each line of a closed one-line body found to make no value with an end, which no parse
+    /// writes any more: a body around it does not walk it again (›Reading a program takes time in
+    /// step with its size; no walk runs once per path‹ [[R170]]).
+    makes_nothing: HashSet<DyadPtr>,
     /// Each body a bracket right after `type` was read as, by the scope placed for it, until a
     /// stamp of `type` over that scope builds the type from it.
     handed_bodies: HashMap<DyadPtr, types::ReadBody>,
@@ -463,6 +467,7 @@ impl<'a> Parser<'a> {
             start: None,
             group_standing: std::cell::RefCell::default(),
             ended_held: HashSet::new(),
+            makes_nothing: Default::default(),
             handed_bodies: HashMap::new(),
             places: PlaceFunctions::default(),
         }
@@ -480,8 +485,12 @@ impl<'a> Parser<'a> {
         self
     }
 
-    pub(crate) fn reads_start(&self) -> bool {
-        self.start.is_some()
+    /// Whether the line being read stands in one of the version's brackets.
+    pub(crate) fn in_version_bracket(&self) -> bool {
+        // SAFETY: an open scope is a scope node from the store.
+        self.cx.scopes.current().is_some_and(|scope| unsafe {
+            crate::identities::version::is_bracket(self.types, scope)
+        })
     }
 
     /// Drive a sub-parse under `cx`; the guard puts the interrupted context back when it drops.

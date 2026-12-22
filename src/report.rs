@@ -1027,6 +1027,10 @@ pub fn parse_message(e: &ParseError) -> String {
             "`{name}` is a name the run starts with, which every imported file reads too, so \
              this program cannot end it: give it a name of your own, `t := {name}`, and end that"
         ),
+        ParseError::VersionClosed(name) => format!(
+            "`{name}` is built and closed: only the core files the start reads write its names, \
+             each in lines of its own top level"
+        ),
         ParseError::WrittenInPlaceNoNative(name) => format!(
             "a file the start reads writes in place only a type Rust laid out, and `{name}` is none"
         ),

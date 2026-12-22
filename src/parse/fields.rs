@@ -1203,21 +1203,12 @@ impl<'a> Parser<'a> {
             stamps,
         } = member;
         let unit_call = matches!(call, Some(ref a) if a.is_empty());
-        // A call that ends in a dereference hands nothing back to a path that goes on through
-        // it, so its line holds nothing for it (›`a[k]` is an application, exactly as `a(k)`‹
-        // [[R227]]).
         let handed = lhs;
         let reached = self.read_as_node(&left, handed);
         let lhs = match reached {
             Some(node) => node,
-            None => {
-                let lhs = crate::identities::read::on_path(self.rt.store, self.types, handed)
-                    .map_err(ParseError::Run)?;
-                if lhs != handed {
-                    self.take(handed);
-                }
-                lhs
-            }
+            None => crate::identities::read::on_path(self.rt.store, self.types, handed)
+                .map_err(ParseError::Run)?,
         };
         // The member name is read as its raw spelling: right of `.` it names a member of the
         // value, so what the driver resolved it to is beside the point. `index` and
@@ -1687,7 +1678,7 @@ impl<'a> Parser<'a> {
         }
         let union = self.fallible_of(field, nstart)?;
         let read = slots::build_fails(self.rt.store, types, node, union);
-        self.note_made(read)?;
+        self.check_end_reads(read)?;
         Ok(read)
     }
 
@@ -2208,10 +2199,6 @@ impl<'a> Parser<'a> {
             let get =
                 unsafe { crate::identities::hashmap::build_get(self.rt.store, types, map, key) }?;
             if let Some(node) = get {
-                // SAFETY: `node` is the get node just built.
-                if unsafe { crate::identities::hashmap::map_of(node) } != map {
-                    self.take(map);
-                }
                 tape.remove(-1);
                 tape.place(node);
                 return Ok(Constructed::Placed);
@@ -3290,10 +3277,10 @@ impl<'a> Parser<'a> {
 
     /// The body of `logos`, a type the seed built with no fields, filled the first time one of its
     /// lines or slots is read or a member is added ([`Self::declare_writer`]), or that of a
-    /// function's parameters, which begins with a `:=` line for each (›A type keeps its fields in
-    /// its `body`, the scope it was written with, in written order, and no list beside it …‹
-    /// [[R392]]). Gives whether it was filled now: the body of any other type with fields has its
-    /// lines since the type was built.
+    /// function's parameters, which begins with a `:=` line for each, or the version's, once the
+    /// start has made its names (›A type keeps its fields in its `body`, the scope it was written
+    /// with, in written order, and no list beside it …‹ [[R392]]). Gives whether it was filled now:
+    /// the body of any other type with fields has its lines since the type was built.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record.
@@ -3301,6 +3288,14 @@ impl<'a> Parser<'a> {
         use crate::identities::{array, meta, scope};
         let types = self.types;
         let body = meta::body_of(logos);
+        if body == types.root_scope && scope::exprs_of(body).is_none() {
+            if self.start.is_some() {
+                return Err(ParseError::TypeNotBuilt);
+            }
+            let lines = self.version_lines();
+            scope::set_dyads(self.rt.store, types.array_, body, &lines);
+            return Ok(true);
+        }
         if !body.is_null() && (scope::exprs_of(body).is_some() || !scope::kept_as(body).is_null()) {
             return Ok(false);
         }
@@ -3318,10 +3313,26 @@ impl<'a> Parser<'a> {
         Ok(true)
     }
 
-    /// A `:=` line for each of `fields`, the bindings of the fields Rust declares in a type.
+    /// A `:=` line for each name of the version, in the order they were declared (›A version of
+    /// Logos is a type, `logos_v0_1_0`: the core files write its fields inside
+    /// `logos_v0_1_0 ( … )` …‹ [[R408]]). Its slots have none: a line there would make each a name
+    /// every program reads bare.
     ///
     /// # Safety
-    /// Each of `fields` must be the binding of a hole.
+    /// The start must be read whole: nothing declares a name of the version after it.
+    unsafe fn version_lines(&mut self) -> Vec<DyadPtr> {
+        let mut names = self.trie.declared_in(self.types.root_scope);
+        // The store's arena only grows, so the older of two names stands at the lower address.
+        names.sort_unstable_by_key(|&name| Binding::origin_of(name));
+        names.dedup();
+        self.declared_lines(&names)
+    }
+
+    /// A `:=` line for each of `fields`, the bindings of the fields Rust declares in a type or of
+    /// the version's names.
+    ///
+    /// # Safety
+    /// Each of `fields` must be a binding dyad from the store.
     pub(super) unsafe fn declared_lines(&mut self, fields: &[DyadPtr]) -> Vec<DyadPtr> {
         let line = |&field: &DyadPtr| {
             let (rhs, held) = (Binding::gated(field), Binding::read(field).dyad);

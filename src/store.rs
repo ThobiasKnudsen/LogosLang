@@ -54,7 +54,10 @@ impl Default for Arena {
     }
 }
 
-/// The nodes and everything that hangs off them in one arena, plus boxed map tables;
+/// The room of each chunk of tables made after those a start graph brings, which fill their own.
+const TABLES_IN_A_CHUNK: usize = 64;
+
+/// The nodes and everything that hangs off them in one arena, plus the maps' tables;
 /// every address handed out stays valid for the store's life.
 #[derive(Default)]
 pub struct Store {
@@ -69,10 +72,9 @@ pub struct Store {
     /// by that place, so a test can build it again at a hit and compare.
     #[cfg(test)]
     pub(crate) kept_contents: HashMap<u64, Vec<crate::identities::type_mint::KeyPart>>,
-    /// The `hashmap` native's tables, keyed and valued by `i64` bit-containers; boxed
-    /// because a table owns heap of its own and its `Drop` must run.
-    #[allow(clippy::vec_box)]
-    tables: Vec<Box<HashMap<i64, i64>>>,
+    /// The `hashmap` native's tables, keyed and valued by `i64` bit-containers, in chunks that
+    /// never grow past the capacity they were made with, so a table stays where it is.
+    tables: Vec<Vec<HashMap<i64, i64>>>,
     /// One text node per text, the first a `string` key of a table was read from: what the
     /// tables key text by, so two nodes holding one text are one key.
     texts: HashMap<Box<[u8]>, DyadPtr>,
@@ -146,7 +148,7 @@ pub struct StoreStats {
     /// What hangs off the nodes.
     pub arena_bytes: usize,
     pub arena_allocs: usize,
-    /// Each boxed side blob's payload plus its box's slot in the store's vector.
+    /// What lies outside the arena: each map's table and each text a table keys by.
     pub boxed_bytes: usize,
     pub boxed_allocs: usize,
 }
@@ -270,7 +272,7 @@ impl Store {
             hung: self.hung,
             #[cfg(test)]
             node_list: &self.node_list,
-            tables: self.tables.iter().map(|t| &**t).collect(),
+            tables: self.tables.iter().flatten().collect(),
             texts,
             tapes: self.tapes.iter().map(|t| &**t).collect(),
             lines: self.lines.iter().map(|l| &**l).collect(),
@@ -284,7 +286,7 @@ impl Store {
     pub(crate) fn install(
         &mut self,
         arena: &[u8],
-        tables: Vec<Box<HashMap<i64, i64>>>,
+        tables: Vec<HashMap<i64, i64>>,
         tapes: Vec<Box<ParsingTape>>,
         lines: Vec<Box<HeldLine>>,
         parts: Rebuilt,
@@ -301,7 +303,7 @@ impl Store {
         {
             self.node_list = parts.node_list;
         }
-        self.tables = tables;
+        self.tables = vec![tables];
         self.texts = parts.texts.into_iter().collect();
         self.tapes = tapes;
         self.lines = lines;
@@ -538,10 +540,14 @@ impl Store {
     }
 
     pub fn alloc_table(&mut self) -> *mut HashMap<i64, i64> {
-        let mut boxed = Box::default();
-        let ptr: *mut HashMap<i64, i64> = &mut *boxed;
-        self.tables.push(boxed);
-        ptr
+        if self.tables.last().is_none_or(|chunk| chunk.len() == chunk.capacity()) {
+            self.tables.push(Vec::with_capacity(TABLES_IN_A_CHUNK));
+        }
+        let chunk = self.tables.last_mut().expect("the chunk just looked at or made");
+        let at = chunk.len();
+        chunk.push(HashMap::new());
+        // No borrow of the chunk's other tables: the maps that hold them write through addresses.
+        chunk.as_mut_ptr().wrapping_add(at)
     }
 
     /// The one node a table keys `text` by: `node`, which holds `text`, when none does yet.
@@ -570,11 +576,10 @@ impl Store {
     pub fn stats(&self) -> StoreStats {
         use std::mem::size_of;
         let mut boxed_bytes = 0;
-        for table in &self.tables {
+        for table in self.tables.iter().flatten() {
             // hashbrown: a 16-byte entry and a control byte per bucket.
-            boxed_bytes += size_of::<Box<HashMap<i64, i64>>>()
-                + size_of::<HashMap<i64, i64>>()
-                + table.capacity() * (size_of::<(i64, i64)>() + 1);
+            boxed_bytes +=
+                size_of::<HashMap<i64, i64>>() + table.capacity() * (size_of::<(i64, i64)>() + 1);
         }
         // Each text's own box, and an entry and a control byte per bucket.
         boxed_bytes += self.texts.keys().map(|text| text.len()).sum::<usize>()
@@ -585,7 +590,7 @@ impl Store {
             arena_bytes: self.arena.used - self.node_bytes,
             arena_allocs: self.hung,
             boxed_bytes,
-            boxed_allocs: self.tables.len() + self.texts.len(),
+            boxed_allocs: self.tables.iter().map(Vec::len).sum::<usize>() + self.texts.len(),
         }
     }
 }
@@ -687,7 +692,31 @@ mod tests {
     }
 
     #[test]
-    fn stats_count_nodes_the_rest_of_the_arena_and_boxed_tables() {
+    fn a_table_stays_where_it_was_made() {
+        let mut s = Store::new();
+        let count = 3 * TABLES_IN_A_CHUNK;
+        let tables: Vec<_> = (0..count as i64)
+            .map(|i| {
+                let table = s.alloc_table();
+                unsafe { (*table).insert(i, -i) };
+                table
+            })
+            .collect();
+        for (&table, n) in tables.iter().zip(1..) {
+            unsafe { (*table).extend((0..n).map(|key| (1000 + key, n))) };
+        }
+        let sides = s.sides().expect("it holds no compiled code");
+        assert_eq!(sides.tables.len(), count);
+        for (i, (&table, &kept)) in tables.iter().zip(&sides.tables).enumerate() {
+            assert!(std::ptr::eq(table, kept), "table {i} moved");
+            let (key, n) = (i as i64, i as i64 + 1);
+            assert_eq!((kept.len(), kept[&key], kept[&(1000 + key)]), (i + 2, -key, n));
+        }
+        assert_eq!(s.stats().boxed_allocs, count);
+    }
+
+    #[test]
+    fn stats_count_nodes_the_rest_of_the_arena_and_the_tables() {
         let mut s = Store::new();
         assert_eq!(s.stats(), StoreStats::default());
         s.alloc_leaf(std::ptr::null_mut());

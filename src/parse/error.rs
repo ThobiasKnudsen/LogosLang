@@ -568,6 +568,8 @@ pub enum ParseError {
     /// `move` or `free` of a name the run starts with (`i32`), which every section reads;
     /// carries the name.
     EndsPrimordialName(Box<String>),
+    /// The version's bracket anywhere but in a line of a file the start reads; carries its name.
+    VersionClosed(Box<String>),
     /// A file the start reads writes with `=` a name that holds no type Rust laid out; carries the
     /// name.
     WrittenInPlaceNoNative(Box<String>),

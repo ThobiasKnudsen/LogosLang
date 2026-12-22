@@ -50,8 +50,11 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
         &[],
     );
     let construct = cx.store.alloc_head(cx.type_, record);
-    // SAFETY: `construct` carries the record built above.
-    unsafe { meta::mark_own(construct) };
+    // SAFETY: `construct` carries the list record built above.
+    unsafe {
+        meta::mark_own(construct);
+        meta::install_takes_items(construct);
+    }
     cx.lower.insert(construct, lower);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
 
@@ -96,8 +99,10 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> InstanceIds {
         &["dyads"],
     );
     let square_brackets = cx.store.alloc_head(cx.type_, record);
-    // SAFETY: `square_brackets` carries the operand record just made, and no node of it exists.
+    // SAFETY: `square_brackets` carries the operand record just made, whose roles name `dyads`,
+    // and no node of it exists.
     unsafe {
+        meta::install_takes_when_taken(square_brackets, &["dyads"]);
         meta::keep_node_words(square_brackets, super::scope::SLOTS);
         meta::keep_extent(square_brackets, meta::NODE_ADDRESS);
     }

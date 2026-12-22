@@ -68,6 +68,10 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> HashmapIds {
         // SAFETY: each carries the record `op` built above, whose roles name `map`.
         unsafe { meta::install_place_slot(id, "map") };
     }
+    for id in [put, set] {
+        // SAFETY: as above, their roles naming `value`.
+        unsafe { meta::install_takes(id, &["value"]) };
+    }
     cx.lower.insert(get, lower_get);
     cx.lower.insert(put, lower_put);
     cx.lower.insert(set, lower_set);
