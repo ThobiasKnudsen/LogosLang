@@ -281,17 +281,17 @@ unsafe fn passing(types: &Core, node: DyadPtr) -> Option<Passing> {
     passer(types, dyad::ty(node)).map(|p| (p.shape)(node))
 }
 
-/// The lines of the block `node` a value passes out of, up to the one that ends the scope: each
-/// that gives on some path, and the one that ends it, as a `return`.
+/// The lines of the block `node` a value passes out of, each with its number, up to the one that
+/// ends the scope: each that gives on some path, and the one that ends it, as a `return`.
 ///
 /// # Safety
 /// `node` must be a scope node from the store, its lines reduced dyads.
-pub(crate) unsafe fn giving_lines(types: &Core, node: DyadPtr) -> Vec<DyadPtr> {
+pub(crate) unsafe fn giving_lines(types: &Core, node: DyadPtr) -> Vec<(usize, DyadPtr)> {
     let mut giving = Vec::new();
-    for line in scope::lines_run(node) {
+    for (i, line) in scope::lines_run(node).enumerate() {
         let flow = of(types, line);
         if flow.gives || flow.ends_scope() {
-            giving.push(line);
+            giving.push((i, line));
         }
         if flow.ends_scope() {
             break;

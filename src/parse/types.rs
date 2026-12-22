@@ -1552,7 +1552,6 @@ impl<'a> Parser<'a> {
         // The lines its operand holds are no lines of the type body, so a `macro` among them
         // stands nowhere.
         let mut placed = self.cx.placed.take().unwrap_or_default();
-        let before = self.line_made();
         let outer = self.rt.open_inline();
         self.cx.macros += 1;
         let operand = self.parse_expression();
@@ -1560,12 +1559,10 @@ impl<'a> Parser<'a> {
         let mark = self.rt.stack_mark();
         let ran = operand.and_then(|node| {
             self.drain_body()?;
-            let plan = self.take_made_since(&before);
             let depth = self.cx.open.len() - 1;
-            // SAFETY: `node` is the operand just parsed into this parser's store, `plan` what its
-            // line made.
+            // SAFETY: `node` is the operand just parsed into this parser's store.
             unsafe {
-                self.run_held(depth, node, &plan, |p| p.run_on_pass(node).map_err(ParseError::Run))
+                self.run_held(depth, node, |p| p.run_on_pass(node).map_err(ParseError::Run))
             }?;
             Ok(node)
         });

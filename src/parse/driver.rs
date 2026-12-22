@@ -147,7 +147,7 @@ impl<'a> Parser<'a> {
         let was = std::mem::replace(&mut self.cx.lex_mode, stop_at_open);
         if tape.segment.from.is_none() {
             let open = self.cx.open.last().expect("a segment is read in an open scope");
-            tape.segment.from = Some((self.cx.pos, open.line_notes_mark()));
+            tape.segment.from = Some((self.cx.pos, open.prose_mark()));
             tape.segment.plain = stop_at_open.is_none();
         }
         let result = loop {
@@ -950,7 +950,7 @@ impl<'a> Parser<'a> {
             if !same && !reparsed && !had_turn && !cell.bracket && self.wakes(value, gave) {
                 tape.set_constructed(0, false);
             }
-            if let Err(e) = self.note_made(value) {
+            if let Err(e) = self.check_end_reads(value) {
                 self.cx.pos = cell.start;
                 return Err(e);
             }

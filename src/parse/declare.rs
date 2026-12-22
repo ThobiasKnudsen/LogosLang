@@ -25,11 +25,12 @@ pub(super) enum Next {
     Read,
 }
 
-/// A declaration's right side as parsed: its cell, where it starts, and the line's notes before it.
+/// A declaration's right side as parsed: its cell, where it starts, and how many comments its line
+/// had lifted before it.
 pub(super) struct DeclaredRead {
     cell: Cell,
     from: usize,
-    notes: (usize, usize),
+    prose: usize,
 }
 
 /// What `:=` makes of a right side ([`Parser::settle_declared`]): the cell, the right side with
@@ -1255,7 +1256,6 @@ impl<'a> Parser<'a> {
         if self.in_type_body_lines() || !self.static_ahead() {
             return self.declare_here(tape);
         }
-        let before = self.line_made();
         let built = self.parse_in_pass(|p| p.declare_here(tape));
         if !matches!(built?, Constructed::Placed) {
             return Ok(Constructed::Decline);
@@ -1268,13 +1268,11 @@ impl<'a> Parser<'a> {
             return Ok(Constructed::Placed);
         }
         self.drain()?;
-        let plan = self.take_made_since(&before);
         let depth = self.cx.open.len() - 1;
         let mark = self.rt.stack_mark();
-        // SAFETY: `node` is the declare node just built, `plan` what its value made; its binding
-        // is a binding dyad from the store.
+        // SAFETY: `node` is the declare node just built, its binding a binding dyad from the store.
         unsafe {
-            self.run_held(depth, node, &plan, |p| p.run_on_pass(node).map_err(ParseError::Run))?;
+            self.run_held(depth, node, |p| p.run_on_pass(node).map_err(ParseError::Run))?;
             let binding = crate::identities::declare::binding_of(node);
             let named = self.types.through(binding);
             crate::identities::declare::set_declared(node, named);
@@ -1566,11 +1564,11 @@ impl<'a> Parser<'a> {
         // SAFETY: `binding` is a binding dyad from the store, being declared.
         unsafe { self.cx.scopes.begin_building(binding, Some(self.cx.pos)) };
         self.skip_whitespace();
-        let (from, notes) = (self.cx.pos, self.cx.open.last().map(|o| o.line_notes_mark()));
+        let (from, prose) = (self.cx.pos, self.cx.open.last().map(OpenScope::prose_mark));
         let cell = self.parse_expression_cell();
         self.cx.scopes.end_building();
         self.cx.pending_binding = std::ptr::null_mut();
-        Ok(DeclaredRead { cell: cell?, from, notes: notes.unwrap_or_default() })
+        Ok(DeclaredRead { cell: cell?, from, prose: prose.unwrap_or_default() })
     }
 
     /// What `:=` makes of the right side `read`: a type with nothing after it gives the place
@@ -1579,7 +1577,7 @@ impl<'a> Parser<'a> {
     /// them (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding
     /// holds none‹ [[R381]]).
     pub(super) fn settle_declared(&mut self, read: DeclaredRead) -> Result<Settled, ParseError> {
-        let DeclaredRead { cell: value, from, notes } = read;
+        let DeclaredRead { cell: value, from, prose } = read;
         // A line held for the run is what the gate words over it gave: the held line keeps those
         // gates for the name.
         let node = value.value(self.types);
@@ -1598,7 +1596,7 @@ impl<'a> Parser<'a> {
         // SAFETY: as above.
         let (typed_at_run, unwritten) = match unsafe { self.held_lays_out(under) } {
             Some(lays_out) => (true, lays_out),
-            None => match self.hold_bare_type(from, notes, held)? {
+            None => match self.hold_bare_type(from, prose, held)? {
                 Some(line) => {
                     held = line;
                     (true, true)
@@ -1984,7 +1982,6 @@ impl<'a> Parser<'a> {
                 *(dyad::value(read) as *mut DyadPtr) = place;
                 if teardown_of(self.types, value).of_record() {
                     self.hold_node(binding);
-                    self.take(value);
                 }
                 value
             } else if crate::identities::read::read_kind(self.types, read)
@@ -2022,7 +2019,6 @@ impl<'a> Parser<'a> {
                         crate::identities::build_init(self.rt.store, self.types, place, value)?;
                     if let Teardown::Node(_) = teardown_of(self.types, value) {
                         self.hold_node(binding);
-                        self.take(value);
                     }
                     init
                 }
@@ -2041,7 +2037,6 @@ impl<'a> Parser<'a> {
                 let place = self.place_for(binding, owning_ty, 8);
                 let init = crate::identities::build_init(self.rt.store, self.types, place, value)?;
                 self.hold(binding);
-                self.take(value);
                 init
             } else if let Some((ty_node, width)) =
                 crate::identities::copy_place(self.rt.store, self.types, value)
@@ -2058,11 +2053,9 @@ impl<'a> Parser<'a> {
                 match teardown_of(self.types, value) {
                     t if t.of_record() => {
                         self.hold_node(binding);
-                        self.take(value);
                     }
                     Teardown::Dyad => {
                         self.hold(binding);
-                        self.take(value);
                     }
                     // A `dyad` borrowed from another place lands as a copy of its own.
                     _ if ty_node == self.types.dyad_ => self.hold(binding),
@@ -2160,7 +2153,6 @@ impl<'a> Parser<'a> {
             let node =
                 crate::identities::dyad_place::build_of_type(self.rt.store, types, ty, value)?;
             // The node holds the value, and ends it with itself.
-            self.take(value);
             (node, gates)
         };
         // SAFETY: `node` is a node just built.

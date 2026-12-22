@@ -34,6 +34,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr) {
         &["value"],
     );
     let id = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: `id` carries the record just built, whose roles name `value`.
+    unsafe { meta::install_takes(id, &["value"]) };
     cx.declare("return", id);
     cx.metas.insert(id, construct);
     cx.lower.insert(id, lower);

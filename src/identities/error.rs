@@ -173,8 +173,11 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
         &["given"],
     );
     let refusable = cx.store.alloc_head(cx.type_, record);
-    // SAFETY: `refusable` carries the record just built.
-    unsafe { meta::mark_own(refusable) };
+    // SAFETY: `refusable` carries the record just built, whose roles name `given`.
+    unsafe {
+        meta::mark_own(refusable);
+        meta::install_takes(refusable, &["given"]);
+    }
     let refusable_leaf =
         callable::mint_native(cx.store, cs.callable, run_refusable, cs.seed_native);
     let record = meta::operand_record(
