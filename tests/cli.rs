@@ -2153,6 +2153,23 @@ fn a_type_s_fields_are_the_lines_of_its_body() {
     }
 }
 
+/// A field's `?` node holds `[type, default]`, none of the operands of the type it stands for
+/// (›A dyad is a type and a value: one block, the type word first, and its identity is its
+/// address‹ [[R151]]), so the parse of `type` places a gated hole of `if` or `fn` without reading
+/// it as a node of that type, in a function too.
+#[test]
+fn a_gated_hole_of_a_code_word_builds_in_a_function_too() {
+    let sized = "f := fn () -> u64 ( pt := type ( e := pub fn ? ), pt.size_bytes )";
+    assert_prints(&[
+        ("pt := type ( e := pub if ? ), print «built»", "built"),
+        (&format!("{sized}, f()"), "8"),
+    ]);
+    assert_refused(&[(
+        &format!("{sized}, f.compile(), f()"),
+        "run error: compile() failed: this cannot be compiled yet",
+    )]);
+}
+
 /// `ch`, a type whose parse runs `body` and then takes what stands right of it off the tape, at
 /// application's rank, so before the words it reads are built.
 fn tape_reader(body: &str) -> String {

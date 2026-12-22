@@ -116,8 +116,8 @@ pub enum Shape {
     /// A place holding a node address, a `type ?` or `dyad ?` box: eight bytes
     /// known when the program runs.
     Container,
-    /// A hole that holds no type, a type with no record yet or of a kind with no
-    /// values, or a layout that cannot be derived.
+    /// A hole, a type with no record yet or of a kind with no values, or a layout
+    /// that cannot be derived.
     Undefined,
 }
 
@@ -128,6 +128,11 @@ pub enum Shape {
 /// `node` must be a valid dyad from the store, in the shapes the parser and
 /// `Core::build` produce.
 pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
+    // A hole is a node of `?` holding `[type, default]`, none of the operands of the type it stands
+    // for, as `run` reads it.
+    if types.is_hole(node) {
+        return Shape::Undefined;
+    }
     let logos = types.logos_of(node);
     if logos.is_null() {
         return Shape::Undefined;
@@ -202,7 +207,7 @@ pub unsafe fn describe(types: &Core, node: DyadPtr) -> Shape {
                 constructor: meta::constructor_of(node),
                 destructor: meta::destructor_of(node),
             },
-            None => Shape::Undefined, // a type with no record yet, or a hole for a type
+            None => Shape::Undefined, // a type with no record yet
         },
         meta::TUPLE_TAG | meta::LIST_TAG => operands_of(logos, node),
         _ => Shape::Undefined, // a TOKEN-kinded logos has no values
@@ -430,7 +435,8 @@ mod tests {
         unsafe {
             let scope = meta::record_scope_of(node);
             let falpha = crate::identities::array::items(meta::record_fields_of(node))[0];
-            assert_eq!(describe(&core, falpha), Shape::Scalar(NumType::I32));
+            assert_eq!(core.logos_of(falpha), core.i32_);
+            assert_eq!(describe(&core, falpha), Shape::Undefined);
             let mut inner = ScopeStack::new();
             inner.push(scope);
             assert_eq!(inner.resolve(&trie, "alpha").unwrap().identity, falpha);
