@@ -7,6 +7,7 @@ error.index_out_of_range := «When an index is not the index of a finished line�
 error.no_such_link := «When a dyad has fewer nexts or prevs than the one asked for»,
 error.several_paths := «When a step to one element starts at a dyad with more than one link in its direction»,
 error.hole_unlinked := «When a step lands on a hole that holds no link»,
+error.link_outside_line := «When a link is written to a place outside the line being read»,
 error.still_shared := «When more than one path needs a dyad that is to be removed or to end a line»,
 error.second_start := «When a link leads back to the first dyad of the line»,
 error.not_a_position := «When a path does not read its next word at the place asked for»,
@@ -33,11 +34,21 @@ parse_tape_view := pub type (
     next := static pub fn (k := i32) -> i32! ( return try tape@.next_at(origin, k) ),
     prev := static pub fn (k := i32) -> i32! ( return try tape@.prev_at(origin, k) ),
     next_count := static pub fn () -> i32 ( return tape@.next_count(origin) ),
-    prev_count := static pub fn () -> i32 ( return tape@.prev_count(origin) )
+    prev_count := static pub fn () -> i32 ( return tape@.prev_count(origin) ),
+
+    # What stands past either end counts as parsed.
+    is_parsed := static pub fn (delta := i32) -> bool! (
+        idx := try index_of(delta),
+        if idx == parse_tape.VOID_INDEX ( return true ),
+        return tape@.is_parsed_at(idx)
+    ),
+    # Puts `d` at the center, which keeps its links and its mark «not parsed».
+    set_dyad := static pub fn (d := @dyad) -> void! ( try tape@.set_dyad_at(origin, d) )
 ),
 
 # The dyads of one scope. Its finished lines stand first, packed. After them stands the line being read, where each
-# path ends in a position: the place in the text where it reads its next word.
+# path ends in a position: the place in the text where it reads its next word. An end mark stands on each side of
+# that line, so a step along it stops at a mark and compares no index with the ends.
 parse_tape := pub type (
 
     _tape := mut vec mut node,
@@ -51,16 +62,16 @@ parse_tape := pub type (
     _VOID_DYAD := static dyad void,
 
     _end := static fn () -> i32 ( return i32 lossy (_tape.size) ),
-    # The index right before the line being read. Its next is the first dyad of that line.
-    _before_line := static fn () -> i32 ( return i32 lossy (size) - 1 ),
-    _valid_tape_index := static fn (idx := i32) -> bool ( return idx > _before_line() and idx < _end() ),
+    # The end mark before the line being read. Its next is the first dyad of that line.
+    _before_line := static fn () -> i32 ( return i32 lossy (size) ),
+    # The end mark after the line being read, the last node of the tape.
+    _after_line := static fn () -> i32 ( return _end() - 1 ),
+    _valid_tape_index := static fn (idx := i32) -> bool ( return idx > _before_line() and idx < _after_line() ),
 
-    # `and` runs both its sides, so each bounds check stands in an `if` of its own.
+    # For an index from outside, which may be any number. `and` runs both its sides, so the bounds check stands in an
+    # `if` of its own.
     _is_dyad_at := static fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return _tape[idx].is_dyad() ), return false ),
-    _is_hole_at := static fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return _tape[idx].is_hole() ), return false ),
     _is_position_at := static fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return _tape[idx].is_position() ), return false ),
-    _has_next_at := static fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return _tape[idx].has_next() ), return false ),
-    _has_prev_at := static fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return _tape[idx].has_prev() ), return false ),
     is_parsed_at := static pub fn (idx := i32) -> bool ( if _is_dyad_at(idx) ( return _tape[idx].is_parsed() ), return false ),
 
     set_parsed_at := static pub fn (idx := i32, parsed := bool) -> void! (
@@ -68,20 +79,25 @@ parse_tape := pub type (
             error.tape_index_not_valid «cannot mark {idx}, tape.size is {_tape.size}»,
         _tape[idx].set_parsed(parsed)
     ),
+    set_dyad_at := static pub fn (idx := i32, d := @dyad) -> void! (
+        if not _is_dyad_at(idx)
+            error.tape_index_not_valid «cannot write a dyad at {idx}, tape.size is {_tape.size}»,
+        _tape[idx].set_dyad(d)
+    ),
 
     # How many holes right after, or right before, `idx` hold a link of it. With none, its neighbour is its only link.
     _next_links := static fn (idx := i32) -> i32 (
         n := mut i32 0,
-        while _has_next_at(idx + 1 + n) ( n = n + 1 ),
+        while _tape[idx + 1 + n].has_next() ( n = n + 1 ),
         return n
     ),
     _prev_links := static fn (idx := i32) -> i32 (
         n := mut i32 0,
-        while _has_prev_at(idx - 1 - n) ( n = n + 1 ),
+        while _tape[idx - 1 - n].has_prev() ( n = n + 1 ),
         return n
     ),
     next_count := static pub fn (idx := i32) -> i32 (
-        if _is_position_at(idx) ( return 0 ),
+        if _tape[idx].is_position() ( return 0 ),
         n := _next_links(idx),
         if n == 0 ( return 1 ),
         return n
@@ -97,7 +113,7 @@ parse_tape := pub type (
         if k < 0 or k >= next_count(idx)
             error.no_such_link «dyad {idx} has {next_count(idx)} nexts, so no next number {k}»,
         if _next_links(idx) > 0 ( return try _tape[idx + 1 + k].next() ),
-        if not _valid_tape_index(idx + 1) or _is_hole_at(idx + 1)
+        if _tape[idx + 1].is_hole() or _tape[idx + 1].is_end_mark()
             error.hole_unlinked «nothing that dyad {idx} links to stands after it»,
         return idx + 1
     ),
@@ -106,8 +122,9 @@ parse_tape := pub type (
         if k < 0 or k >= prev_count(idx)
             error.no_such_link «dyad {idx} has {prev_count(idx)} prevs, so no prev number {k}»,
         if _prev_links(idx) > 0 ( return try _tape[idx - 1 - k].prev() ),
-        if _is_dyad_at(idx - 1) ( return idx - 1 ),
-        return _before_line()
+        if _tape[idx - 1].is_hole() or _tape[idx - 1].is_position()
+            error.hole_unlinked «nothing that links to dyad {idx} stands before it»,
+        return idx - 1
     ),
     _is_linked := static fn (from := i32, to := i32) -> bool! (
         for k in 0..next_count(from) (
@@ -116,14 +133,37 @@ parse_tape := pub type (
         return false
     ),
 
+    # Every link is written by one of these two, which check it, so no read of a link has to.
+    _write_next := static fn (hole := i32, to := i32) -> void! (
+        if not _valid_tape_index(to)
+            error.link_outside_line «the next in hole {hole} would be {to}, tape.size is {_tape.size}»,
+        try _tape[hole].set_next(to)
+    ),
+    # The first dyad of the line has `_before_line()` as its prev.
+    _write_prev := static fn (hole := i32, to := i32) -> void! (
+        if to != _before_line() and not _valid_tape_index(to)
+            error.link_outside_line «the prev in hole {hole} would be {to}, tape.size is {_tape.size}»,
+        try _tape[hole].set_prev(to)
+    ),
+
+    _append_end_mark := static fn () -> void (
+        mark := mut node,
+        mark.set_end_mark(),
+        _tape.append(mark)
+    ),
+    # `added` takes the place of the end mark after the line, and the mark moves one on.
+    _append := static fn (added := node) -> void (
+        _tape[_after_line()] = added,
+        _append_end_mark()
+    ),
     _append_hole := static fn () -> void (
         hole := mut node,
         hole.unset(),
-        _tape.append(hole)
+        _append(hole)
     ),
     # Reads the word at the position `idx`. The dyad takes the position's place, so every link to it holds, and the
-    # position moves behind the dyad. A position stands last, or right before a hole that holds no next, so there is
-    # always room for that link. False at the end of the text, where `lex_next` gives `&_VOID_DYAD`.
+    # position moves behind the dyad. A position stands last in the line, or right before a hole that holds no next, so
+    # there is always room for that link. False at the end of the text, where `lex_next` gives `&_VOID_DYAD`.
     _lex_at := static fn (idx := i32) -> bool! (
         text := try _tape[idx].text(),
         byte := mut (try _tape[idx].byte()),
@@ -132,27 +172,30 @@ parse_tape := pub type (
         position := mut node,
         try position.set_position(text, byte),
         _tape[idx].set_dyad(word),
-        if idx + 1 != _end() (
-            try _tape[idx + 1].set_next(_end() + 1),
+        if _tape[idx + 1].is_end_mark() (
+            _append(position)
+        ) else (
+            place := _after_line() + 1,
             _append_hole(),
-            try _tape[_end() - 1].set_prev(idx)
+            _append(position),
+            try _write_next(idx + 1, place),
+            try _write_prev(place - 1, idx)
         ),
-        _tape.append(position),
         return true
     ),
-    # Next number `k` of `idx`, read first where it must be. `VOID_INDEX` past the end of the text.
+    # Next number `k` of `idx`, a dyad of the line, read first where it must be. `VOID_INDEX` past the end of the text.
     next_at := static pub fn (idx := i32, k := i32) -> i32! (
         next := try _next_link(idx, k),
-        if _is_position_at(next) (
+        if _tape[next].is_position() (
             more := try _lex_at(next),
             if not more ( return VOID_INDEX )
         ),
         return next
     ),
-    # Prev number `k` of `idx`. `VOID_INDEX` for the first dyad of the line.
+    # Prev number `k` of `idx`, a dyad of the line. `VOID_INDEX` for the first one.
     prev_at := static pub fn (idx := i32, k := i32) -> i32! (
         prev := try _prev_link(idx, k),
-        if prev == _before_line() ( return VOID_INDEX ),
+        if _tape[prev].is_end_mark() ( return VOID_INDEX ),
         return prev
     ),
     # The first dyad of the line, read first where it must be. `VOID_INDEX` at the end of the text.
@@ -236,7 +279,7 @@ parse_tape := pub type (
         for k in 0.._next_links(idx) (
             if (try _tape[idx + 1 + k].next()) == old ( return idx + 1 + k )
         ),
-        if idx + 1 != old or not _is_hole_at(old)
+        if idx + 1 != old or not _tape[old].is_hole()
             error.hole_unlinked «dyad {idx} has no next {old} to replace»,
         return old
     ),
@@ -244,26 +287,22 @@ parse_tape := pub type (
         for k in 0.._prev_links(idx) (
             if (try _tape[idx - 1 - k].prev()) == old ( return idx - 1 - k )
         ),
-        if idx - 1 != old or not _is_hole_at(old)
+        if idx - 1 != old or not _tape[old].is_hole()
             error.hole_unlinked «dyad {idx} has no prev {old} to replace»,
         return old
     ),
     # The next of `idx` that was `old` becomes `new`.
     _replace_next := static fn (idx := i32, old := i32, new := i32) -> void! (
         hole := try _next_hole(idx, old),
-        try _tape[hole].set_next(new)
+        try _write_next(hole, new)
     ),
     # The prev of `idx` that was `old` becomes `new`. With `_before_line()`, `idx` is the first dyad from now on.
     _replace_prev := static fn (idx := i32, old := i32, new := i32) -> void! (
         hole := try _prev_hole(idx, old),
-        if new == _before_line() (
-            _tape[hole].unset_prev()
-        ) else (
-            try _tape[hole].set_prev(new)
-        )
+        try _write_prev(hole, new)
     ),
 
-    # Moves the dyad or the position at `idx` to the end of the tape with holes on both sides, so it has room for one
+    # Moves the dyad or the position at `idx` to the end of the line with holes on both sides, so it has room for one
     # more link each way. Gives its new index. The old index is a hole from then on.
     _move_to_end := static fn (idx := i32) -> i32! (
         p := prev_count(idx),
@@ -276,13 +315,13 @@ parse_tape := pub type (
         moved := _tape[idx],
         _set_hole(idx),
 
-        place := _end() + p + 1,
+        place := _after_line() + p + 1,
         for k in 0..(p + 1) ( _append_hole() ),
-        _tape.append(moved),
+        _append(moved),
         for k in 0..(n + 1) ( _append_hole() ),
 
-        for k in 0..n ( try _tape[place + 1 + k].set_next(after[k]) ),
-        for k in 0..p ( if before[k] != _before_line() ( try _tape[place - 1 - k].set_prev(before[k]) ) ),
+        for k in 0..n ( try _write_next(place + 1 + k, after[k]) ),
+        for k in 0..p ( try _write_prev(place - 1 - k, before[k]) ),
         for k in 0..p ( try _replace_next(before[k], idx, place) ),
         for k in 0..n ( try _replace_prev(after[k], idx, place) ),
 
@@ -292,11 +331,11 @@ parse_tape := pub type (
     # One more link needs one more hole right after, or right before, the links that stand there.
     _room_after := static fn (idx := i32) -> bool (
         n := _next_links(idx),
-        return n > 0 and _is_hole_at(idx + 1 + n)
+        return n > 0 and _tape[idx + 1 + n].is_hole()
     ),
     _room_before := static fn (idx := i32) -> bool (
         p := _prev_links(idx),
-        return p > 0 and _is_hole_at(idx - 1 - p)
+        return p > 0 and _tape[idx - 1 - p].is_hole()
     ),
     # Makes `to` the last next of `from`, and `from` the last prev of `to`. Either one moves where it has no room.
     # `to` may be a position: `from` then reads its next word there too.
@@ -311,8 +350,8 @@ parse_tape := pub type (
         b := mut to,
         if not _room_after(a) ( a = try _move_to_end(a) ),
         if not _room_before(b) ( b = try _move_to_end(b) ),
-        try _tape[a + 1 + _next_links(a)].set_next(b),
-        try _tape[b - 1 - _prev_links(b)].set_prev(a),
+        try _write_next(a + 1 + _next_links(a), b),
+        try _write_prev(b - 1 - _prev_links(b), a),
         return a
     ),
     
@@ -335,21 +374,23 @@ parse_tape := pub type (
 
     # Reading starts at `position`, which is byte 0 of a file, or right after the `(` of an inner scope.
     start := static pub fn (position := node) -> void! (
-        if _end() != _before_line() + 1 or not position.is_position()
+        if _end() != _before_line() or not position.is_position()
             error.not_a_position «reading has started already, or it was given no position»,
-        _tape.append(position)
+        _append_end_mark(),
+        _append_end_mark(),
+        _append(position)
     ),
     # Where the path of `idx` reads its next word.
     position_after := static pub fn (idx := i32) -> node! (
         next := try _next_link(idx, 0),
-        if not _is_position_at(next)
+        if not _tape[next].is_position()
             error.not_a_position «the word after dyad {idx} is read already»,
         return _tape[next]
     ),
     # The path of `idx` reads its next word at `position` from now on. Another path that waited at the same place stays.
     read_on := static pub fn (idx := i32, position := node) -> void! (
         old := try _next_link(idx, 0),
-        if next_count(idx) > 1 or not _is_position_at(old) or not position.is_position()
+        if next_count(idx) > 1 or not _tape[old].is_position() or not position.is_position()
             error.not_a_position «the word after dyad {idx} is read already, or it was given no position»,
         waiting := _prev_links(old),
         if waiting < 2 (
@@ -357,12 +398,13 @@ parse_tape := pub type (
         ) else (
             hole := try _prev_hole(old, idx),
             last := old - waiting,
-            try _tape[hole].set_prev(try _tape[last].prev()),
+            try _write_prev(hole, try _tape[last].prev()),
             _tape[last].unset_prev(),
-            try _replace_next(idx, old, _end() + 1),
+            place := _after_line() + 1,
             _append_hole(),
-            try _tape[_end() - 1].set_prev(idx),
-            _tape.append(position)
+            _append(position),
+            try _replace_next(idx, old, place),
+            try _write_prev(place - 1, idx)
         )
     ),
     # Ends the line at `idx`, its `,` or `)`, which leaves the tape. The dyads before it become finished lines, and
@@ -382,17 +424,20 @@ parse_tape := pub type (
                 ended = true,
             ) else (
                 if not ended (
-                    if not is_parsed_at(at_idx)
+                    if not _tape[at_idx].is_parsed()
                         error.unparsed «dyad {at_idx} is not parsed, or {idx} is not on its path»,
                     lines = lines + 1,
                 ),
                 kept.append(_tape[at_idx]),
             ),
-            done = _is_position_at(at_idx),
+            done = _tape[at_idx].is_position(),
             if not done ( at_idx = try _next_link(at_idx, 0) ),
         ),
         _tape.size = size,
-        for k in 0..kept.size ( _tape.append(kept[k]) ),
+        for k in 0..lines ( _tape.append(kept[k]) ),
+        _append_end_mark(),
+        for k in lines..kept.size ( _tape.append(kept[k]) ),
+        _append_end_mark(),
         size = size + lines
     ),
     # Finished line number `index`.
@@ -403,7 +448,7 @@ parse_tape := pub type (
     ),
     # Ends the reading after the last line and gives its position, where the scope around this one reads on.
     stop := static pub fn () -> node! (
-        if _end() != _before_line() + 2 or not _is_position_at(_before_line() + 1)
+        if _end() != _before_line() + 3 or not _is_position_at(_before_line() + 1)
             error.unparsed «the last line has not ended»,
         position := _tape[_before_line() + 1],
         _tape.size = size,

@@ -7,11 +7,13 @@ error.next_not_valid := «When next_valid is false»,
 error.prev_not_valid := «When prev_valid is false»,
 error.index_too_big := «When an index does not fit in 30 bits»,
 error.not_a_position := «When a node is not the place where a path reads its next word»,
+error.is_end_mark := «When a link is written on an end mark»,
 
 node := pub static type (
     # A dyad is 8-byte aligned, so bits 0 to 2 of a pointer to one are 0. Bits 0 and 1 say what a node is:
     # 00 a parsed dyad, 01 a dyad that is not parsed yet, 10 a hole,
     # 11 the position at the end of a path: the text and the byte where its next word stands.
+    # An end mark, on each side of the line being read, is a hole with no link and 1 in `_next`.
     _dyad_ptr        := offset 0 mut @dyad,
     _bits            := offset 0 mut u64,
     _is_not_dyad_ptr := offset 0 mut bool1,
@@ -30,7 +32,8 @@ node := pub static type (
     max_index := static pub i32 1073741823,
 
     is_dyad := static pub fn () -> bool ( return not _is_not_dyad_ptr ),
-    is_hole := static pub fn () -> bool ( return _is_not_dyad_ptr and not _not_parsed ),
+    is_end_mark := static pub fn () -> bool ( return _bits == 17 ),
+    is_hole := static pub fn () -> bool ( return _is_not_dyad_ptr and not _not_parsed and not is_end_mark() ),
     is_position := static pub fn () -> bool ( return _is_not_dyad_ptr and _not_parsed ),
     is_parsed := static pub fn () -> bool ( return not _not_parsed ),
     set_parsed := static pub fn (parsed := bool) -> void (
@@ -64,6 +67,7 @@ node := pub static type (
 
     # A hole with no next and no prev. 0 would read as a dyad with a null pointer.
     unset := static pub fn () -> void ( _bits = 1 ),
+    set_end_mark := static pub fn () -> void ( _bits = 17 ),
     # A hole keeps its other direction. A dyad or a position becomes a hole, and what it held is gone.
     _set_hole := static fn () -> void (
         if not is_hole() ( unset() )
@@ -71,6 +75,8 @@ node := pub static type (
     set_next := static pub fn (index := i32) -> void! (
         if index < 0 or index > max_index
             error.index_too_big «Cannot set next to {index}»,
+        if is_end_mark()
+            error.is_end_mark «Cannot set next to {index}»,
         _set_hole(),
         _next = u30 lossy (index),
         _next_valid = true
@@ -78,13 +84,16 @@ node := pub static type (
     set_prev := static pub fn (index := i32) -> void! (
         if index < 0 or index > max_index
             error.index_too_big «Cannot set prev to {index}»,
+        if is_end_mark()
+            error.is_end_mark «Cannot set prev to {index}»,
         _set_hole(),
         _prev = u30 lossy (index),
         _prev_valid = true
     ),
     # Nothing to unset in a dyad, where these bits belong to the pointer.
+    # `_next` goes back to 0, since a hole with no link and 1 there is an end mark.
     unset_next := static pub fn () -> void (
-        if _is_not_dyad_ptr ( _next_valid = false )
+        if has_next() ( _next_valid = false, _next = 0 )
     ),
     unset_prev := static pub fn () -> void (
         if _is_not_dyad_ptr ( _prev_valid = false )
