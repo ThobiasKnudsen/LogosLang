@@ -230,6 +230,15 @@ fn an_entry_of_a_program_s_own_is_what_its_type_compiles_to() {
     assert_eq!(Fixture::new().number(&kept), Ok(30_342));
 }
 
+#[test]
+fn a_type_s_own_entry_comes_before_its_instruction_s() {
+    let given = "own := fn (lhs := dyad, rhs := dyad) -> cr.Value (\n\
+                 cr.isub(translate(lhs), translate(rhs))\n),\n\
+                 +.mint(i32, i32).translations.set(cr, own),\n\
+                 f := fn (a := i32, b := i32) -> i32 ( a + b ),\nf.compile(),\nf(1, 2)";
+    assert_eq!(Fixture::new().number(given), Ok(-1));
+}
+
 /// A node a program makes ends with its place, and the machine code reads its value after that.
 #[test]
 fn machine_code_reads_no_node_that_has_ended() {
@@ -292,9 +301,19 @@ fn an_entry_that_translates_nothing_ends_the_compile_with_why() {
     ] {
         refused(&format!("own := {own},"), "own", why);
     }
+    let no_node = "`translate` compiles a part of the node";
     let alone = Fixture::new().number("f := fn (a := dyad) -> cr.Value ( translate(a) ),\nf(3)");
     let ends = alone.expect_err("no node is being compiled");
-    assert!(ends.contains("`translate` compiles a part of the node"), "{ends}");
+    assert!(ends.contains(no_node), "{ends}");
+    // In a function the entry builds itself, no node is being compiled either.
+    let inner = "inner := fn () -> void (\n\
+                 entry := cr.create_block(),\ncr.append_block_params_for_function_params(entry),\n\
+                 cr.switch_to_block(entry),\ncr.seal_block(entry),\n\
+                 v := translate(dyad (i32 1)),\n\
+                 cr.return(array cr.Value [cr.iconst(cr.I32, 3)])\n),\n\
+                 own := fn (lhs := dyad) -> cr.Value (\n\
+                 h := cr.function(fn () -> i32, inner),\ntranslate(lhs)\n),";
+    refused(inner, "own", no_node);
 }
 
 #[test]
@@ -334,4 +353,21 @@ fn a_type_of_a_program_s_own_is_compiled_by_its_entry() {
         let src = format!("{square}{entry}{f}f.compile(),\nf(7)");
         assert_eq!(Fixture::new().number(&src), Ok(gives), "{entry}");
     }
+}
+
+/// One entry of two types reads each node by the fields of the type that holds the entry.
+#[test]
+fn an_entry_two_types_share_gets_the_parts_of_each() {
+    let given = "own := fn (lhs := dyad, rhs := dyad) -> cr.Value (\n\
+                 cr.isub(translate(lhs), translate(rhs))\n),\n\
+                 sw := type (\n\
+                 rhs := pub i32,\nlhs := pub i32,\noutput_type := static type i32,\n\
+                 run := static fn () -> output_type ( lhs - rhs ),\nparse_rank := static 70,\n\
+                 parse := static fn (tape := parsing_tape) -> void! (\n\
+                 tape[0].type = sw,\ntape[0].lhs = tape[1],\ntape[0].rhs = tape[2],\n\
+                 tape.remove(2),\ntape.remove(1),\ntape.is_constructed[0] = true\n)\n),\n\
+                 sw.translations.set(cr, own),\ni32.sub.translations.set(cr, own),\n\
+                 f := fn (a := i32, b := i32) -> i32 ( (a - b) * 100 + sw a b ),\n\
+                 interpreted := f(1, 2),\nf.compile(),\ninterpreted * 1000 + f(1, 2)";
+    assert_eq!(Fixture::new().number(given), Ok(-101_101));
 }
