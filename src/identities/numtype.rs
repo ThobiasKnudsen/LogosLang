@@ -443,7 +443,11 @@ pub(crate) fn apply_arith(op: ArithOp, logos: NumType, l: i64, r: i64) -> i64 {
                 ArithOp::Mul => a.wrapping_mul(b),
                 ArithOp::Div => {
                     if b == 0 {
-                        <$t>::MAX
+                        if a < <$t>::default() {
+                            <$t>::MIN
+                        } else {
+                            <$t>::MAX
+                        }
                     } else {
                         a.checked_div(b).unwrap_or(<$t>::MAX)
                     }

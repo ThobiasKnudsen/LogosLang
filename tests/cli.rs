@@ -35455,3 +35455,20 @@ fn a_write_slot_that_raises_stops_the_run_where_another_words_parse_made_the_typ
         assert!(stderr.contains(says), "{src}: stderr: {stderr}");
     }
 }
+
+/// A negative dividend divided by zero gives the signed type's lowest value on both
+/// tiers; a non-negative one gives its highest.
+#[test]
+fn a_negative_integer_divided_by_zero_gives_the_lowest_value_on_both_tiers() {
+    for (ty, min, max) in [
+        ("i8", "-128", "127"),
+        ("i16", "-32768", "32767"),
+        ("i32", "-2147483648", "2147483647"),
+        ("i64", "-9223372036854775808", "9223372036854775807"),
+    ] {
+        let defs = format!("g := fn (a := {ty}, b := {ty}) -> {ty} ( a / b )");
+        let body = "print «{g(0 - 7, 0)} {g(0, 0)} {g(7, 0)}»".to_string();
+        let want = format!("{min} {max} {max}\n");
+        assert_runs_on_both_tiers(&defs, &[(&body, &want)]);
+    }
+}

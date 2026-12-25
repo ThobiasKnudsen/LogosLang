@@ -1540,14 +1540,26 @@ impl<'a> Lowerer<'a, '_> {
         self.builder.ins().iconst(nt.cranelift_type(), imm)
     }
 
-    /// Total, saturating semantics as the interpreter's: `x / 0` is MAX and the
-    /// signed MIN/-1 overflow saturates to MAX; a raw `sdiv` would trap on both.
+    /// Total, saturating semantics as the interpreter's: `x / 0` is MAX for a
+    /// non-negative dividend and MIN for a negative one (0/0 is MAX); the signed
+    /// MIN/-1 overflow saturates to MAX; a raw `sdiv` would trap on both.
     fn lower_int_div(&mut self, nt: NumType, l: Value, r: Value) -> Result<Value, CompileError> {
         let zero = self.const_int(nt, 0);
         let is_zero = self.icmp(IntCC::Equal, r, zero);
         self.branch(
             is_zero,
-            |s| Ok(s.const_int(nt, nt.max_imm())),
+            |s| {
+                if nt.is_signed_int() {
+                    let l_is_negative = s.icmp(IntCC::SignedLessThan, l, zero);
+                    s.branch(
+                        l_is_negative,
+                        |s2| Ok(s2.const_int(nt, nt.min_imm())),
+                        |s2| Ok(s2.const_int(nt, nt.max_imm())),
+                    )
+                } else {
+                    Ok(s.const_int(nt, nt.max_imm()))
+                }
+            },
             |s| {
                 if nt.is_signed_int() {
                     let m1 = s.const_int(nt, -1);
