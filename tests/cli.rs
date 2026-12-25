@@ -2153,6 +2153,23 @@ fn a_type_s_fields_are_the_lines_of_its_body() {
     }
 }
 
+/// A field's `?` node holds `[type, default]`, none of the operands of the type it stands for
+/// (›A dyad is a type and a value: one block, the type word first, and its identity is its
+/// address‹ [[R151]]), so the parse of `type` places a gated hole of `if` or `fn` without reading
+/// it as a node of that type, in a function too.
+#[test]
+fn a_gated_hole_of_a_code_word_builds_in_a_function_too() {
+    let sized = "f := fn () -> u64 ( pt := type ( e := pub fn ? ), pt.size_bytes )";
+    assert_prints(&[
+        ("pt := type ( e := pub if ? ), print «built»", "built"),
+        (&format!("{sized}, f()"), "8"),
+    ]);
+    assert_refused(&[(
+        &format!("{sized}, f.compile(), f()"),
+        "run error: compile() failed: this cannot be compiled yet",
+    )]);
+}
+
 /// `ch`, a type whose parse runs `body` and then takes what stands right of it off the tape, at
 /// application's rank, so before the words it reads are built.
 fn tape_reader(body: &str) -> String {
@@ -10063,19 +10080,16 @@ fn a_node_a_parse_built_is_written_through_its_name() {
     assert_runs(&[
         // A cell of the tape takes the map itself, and no copy of it.
         (format!("{places}, w.set(1, 5), print «{{m[1]}}»"), "5\n"),
-        // The array is held by the name `a`, through the field of its node.
-        (
-            format!(
-                "{holds}, a := mut (h (array mut i32 [1, 2])), f := fn () -> void ( a.n[0] = 7 ), \
-                 print «read»"
-            ),
-            "read\n",
-        ),
     ]);
+    let array_in_field = format!(
+        "{holds}, a := mut (h (array mut i32 [1, 2])), f := fn () -> void ( a.n[0] = 7 ), \
+         print «read»"
+    );
     assert_refused(&[
         (&format!("{r}, (r 5).n = i32 9"), UNHELD),
         (&format!("{r}, a := (r 5), a.n = i32 9"), "`a` is not `mut`"),
         (&format!("{r}, a := (r 5), (a).n = i32 9"), "`a` is not `mut`"),
+        (&array_in_field, UNHELD),
     ]);
 }
 
@@ -18889,7 +18903,7 @@ fn placed_in_a_function(defs: &str, body: &str, read: &str) -> [String; 2] {
 /// As [`placed_in_a_function`], for a type `q` whose `parse` runs `body` to fill the field `v`, of
 /// type `ty`, which `run` reads.
 fn filled_in_a_function(defs: &str, ty: &str, run: &str, body: &str) -> [String; 2] {
-    let owns = !matches!(ty, "i32" | "dyad");
+    let owns = !matches!(ty, "i32" | "u64" | "dyad" | "pt");
     let free = if owns { "free := static pub fn () -> void ( v.free() ), " } else { "" };
     ["", "f.compile(), "].map(|compile| {
         format!(
@@ -18963,6 +18977,28 @@ fn an_element_of_an_array_at_the_top_is_read_each_time_the_placed_node_runs() {
         ),
         "2\n9\n",
     ));
+    assert_runs(&cases);
+}
+
+/// As above, for a field of a value at the top, which a write between two runs may replace.
+#[test]
+fn a_field_of_a_value_at_the_top_is_read_each_time_the_placed_node_runs() {
+    let bag = format!("{PRINTING_BAG}, w := mut bag (2), ");
+    let (array, longer) = ("w := mut array i32 [1, 2], ", "w = array i32 [1, 2, 3]");
+    let mut cases = Vec::new();
+    for (defs, ty, value, write, want) in [
+        (array, "u64", "w.size", longer, "end\n2\n3\n"),
+        (&bag, "i32", "w.n", "w.n = 9", "end\n2\n9\nfreed 9\n"),
+    ] {
+        let cell = placed_in_a_function(
+            defs,
+            &format!("tape[0] = {value}"),
+            &format!("y := s ( a := i32 1 ), {write}, i32 lossy (y)"),
+        );
+        let run = format!("y := v, {write}, i32 lossy (y)");
+        let field = filled_in_a_function(defs, ty, &run, &format!("tape[0].v = {value}"));
+        cases.extend(cell.into_iter().chain(field).map(|src| (src, want)));
+    }
     assert_runs(&cases);
 }
 
@@ -19059,7 +19095,7 @@ fn an_operand_that_ran_as_it_was_placed_runs_once() {
 /// type reads as that number‹ [[R229]]).
 #[test]
 fn a_try_placed_in_a_parse_reads_what_its_line_kept() {
-    let defs = "kf := fn (x := i32) -> i32! ( print «kf {x}», x + 1 ), \
+    let defs = "g := mut i32 1, kf := fn (x := i32) -> i32! ( print «kf {x}», x + 1 ), \
                 mk := fn () -> i32 ( print «mk», 5 ), ";
     let mut cases = Vec::new();
     for (body, read, want) in [
@@ -19070,6 +19106,9 @@ fn a_try_placed_in_a_parse_reads_what_its_line_kept() {
             "kf 3\nkf 3\nend\n8\n8\n",
         ),
         ("tape[0] = try kf(tape[1].dyads[0])", "s ( 5 )", "kf 5\nend\n6\n6\n"),
+        ("n := i32 3, tape[0] = ( try kf(n) ) + g", READ_THEN_WRITTEN, "kf 3\nend\n5\n9\n"),
+        // The line that leaves the parse on an error runs with it, over a word that can change too.
+        ("tape[0] = try kf(g)", READ_THEN_WRITTEN, "kf 1\nend\n2\n2\n"),
     ] {
         for src in placed_in_a_function(defs, body, read) {
             cases.push((src, want));
@@ -19140,10 +19179,8 @@ fn a_cell_takes_the_line_that_makes_a_value_and_refuses_the_parses_own() {
 #[test]
 fn a_refused_cell_names_the_value_it_refuses() {
     let two = "x := array i32 [1, 2], y := array i32 [3]";
-    let of_arrays =
-        "x := array u64 [1, 0], y := array (array i32) [array i32 [1, 2], array i32 [3]]";
     let (x, y) = ("`x` owns its value and is freed", "`y` owns its value and is freed");
-    let none = "this value is freed when this parse ends; write here a line that makes it";
+    let none = "this line makes a value out of this parse's own names";
     let mut refused = Vec::new();
     for (names, given, says) in [
         (two, "( x )", x),
@@ -19153,15 +19190,458 @@ fn a_refused_cell_names_the_value_it_refuses() {
         (two, "if y[0] == 3 ( x ) else ( x )", x),
         ("x := array i32 [1, 2], y := x", "y", y),
         (two, "if x[0] == 1 ( x ) else ( y )", none),
-        (of_arrays, "y[x[0]]", none),
-        (of_arrays, "y[(array u64 [1, 0])[0]]", none),
-        ("i := u64 1, x := array (array i32) [array i32 [1, 2], array i32 [3]]", "x[i]", none),
     ] {
         let s = placer(&format!("{names}, tape[0] = {given}"));
         refused.push((format!("{s}, print «{{s ( a := i32 1 )}}»"), says));
     }
     let refused: Vec<_> = refused.iter().map(|(src, says)| (src.as_str(), *says)).collect();
     assert_refused(&refused);
+}
+
+/// ›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]: a value a line
+/// makes out of the parse's own names is no name's, so a cell keeps it, made once as it is placed,
+/// and each run takes a copy of its own.
+#[test]
+fn a_cell_takes_a_value_made_out_of_the_parses_own() {
+    let made = |ty: &str, value: &str| {
+        format!("{PRINTING_BAG}, md := fn (b := bag) -> {ty} ( print «made», {value} ), ")
+    };
+    let array = made("array mut i32", "array mut i32 [b.n, 7]");
+    let vec = made("vec i32", "vec i32 [b.n, 7]");
+    let bags = made("array bag", "array bag [bag (b.n + 10), bag (b.n + 20)]");
+    let one = made("bag", "bag (b.n + 10)");
+    let written = format!("{array}w := fn (a := array mut i32) -> i32 ( a[0] = a[0] + 1, a[0] ), ");
+    let bumped = |ty: &str| {
+        format!(
+            "bag := type ( n := pub mut i32, \
+             free := static pub fn () -> void ( print «freed {{n}}» ), \
+             bump := static pub fn () -> i32 ( n = n + 1, n ) ), \
+             md := fn (b := bag) -> {ty} ( print «made», {ty} (b.n + 10) ), "
+        )
+    };
+    let bump = "( s ( a := i32 1 ) ).bump()";
+    let bumped_twice = "made\nfreed 2\nend\nfreed 13\n13\nfreed 13\n13\n";
+    let (read, n) = ("y := s ( a := i32 1 ), y[0]", "y := s ( a := i32 1 ), y[0].n");
+    let write = "y := s ( a := i32 1 ), y[0] = y[0] + 1, y[0]";
+    let once = "made\nfreed 2\nend\n2\n2\n";
+    let mut cases = Vec::new();
+    for (defs, given, read, want) in [
+        (&array, "md(x)", read, once),
+        (&vec, "md(x)", read, once),
+        (&array, "pub ( md(x) )", read, once),
+        (&array, "if x.n == 2 ( md(x) ) else ( md(x) )", read, once),
+        (&array, "md(x)", write, "made\nfreed 2\nend\n3\n3\n"),
+        (
+            &one,
+            "md(x)",
+            "y := s ( a := i32 1 ), y.n",
+            "made\nfreed 2\nend\nfreed 12\n12\nfreed 12\n12\n",
+        ),
+        (
+            &one,
+            "md(x)",
+            "y := mut s ( a := i32 1 ), y.n = y.n + 1, y.n",
+            "made\nfreed 2\nend\nfreed 13\n13\nfreed 13\n13\n",
+        ),
+        (&bags, "md(x)", n, "made\nfreed 2\nend\nfreed 12\nfreed 22\n12\nfreed 12\nfreed 22\n12\n"),
+        (&written, "md(x)", "w(s ( a := i32 1 ))", "made\nfreed 2\nend\n3\n3\n"),
+        (&bumped("bag"), "mut (md(x))", bump, bumped_twice),
+        (&bumped("bag"), "md(x)", "v := mut s ( a := i32 1 ), v.bump()", bumped_twice),
+        (&bumped("mut bag"), "md(x)", bump, bumped_twice),
+    ] {
+        for src in placed_in_a_function(defs, &format!("x := bag (2), tape[0] = {given}"), read) {
+            cases.push((src, want));
+        }
+    }
+    // An element of an array of arrays is made by the array's own `at`, a call as `md(x)` is.
+    let bag = format!("{PRINTING_BAG}, ");
+    let of_arrays =
+        "x := array u64 [1, 0], y := array (array i32) [array i32 [1, 2], array i32 [3]]";
+    let of_bags = "y := array (array bag) [array bag [bag (1), bag (2)], array bag [bag (3)]]";
+    let ended = "freed 1\nfreed 2\nfreed 3\nend\nfreed 3\n3\nfreed 3\n3\n";
+    for (defs, names, given, read, want) in [
+        ("", of_arrays, "y[1]", read, "end\n3\n3\n"),
+        ("", of_arrays, "y[x[0]]", read, "end\n3\n3\n"),
+        ("", &format!("i := u64 1, {of_arrays}"), "y[i]", read, "end\n3\n3\n"),
+        (&bag, of_bags, "y[1]", n, ended),
+    ] {
+        for src in placed_in_a_function(defs, &format!("{names}, tape[0] = {given}"), read) {
+            cases.push((src, want));
+        }
+    }
+    assert_runs(&cases);
+    let md = "md := fn (a := array i32) -> array i32 ( array i32 [a[0], 7] ), ";
+    let moved = "`x` owns its value and is freed when this parse ends";
+    let either = "this line makes a value out of this parse's own names, which end with the parse";
+    let mut refused = Vec::new();
+    for (given, says) in [
+        ("( move x )", moved),
+        ("pub ( move x )", moved),
+        ("if x[0] == 2 ( move x ) else ( md(x) )", either),
+        ("if x[0] == 2 ( md(x) ) else ( move x )", either),
+    ] {
+        let body = format!("x := array i32 [2, 3], tape[0] = {given}");
+        refused.extend(placed_in_a_function(md, &body, read).map(|src| (src, says)));
+    }
+    let not_mut = "this value is not `mut`, and the function called on it writes it";
+    let made = placed_in_a_function(&bumped("bag"), "x := bag (2), tape[0] = md(x)", bump);
+    refused.extend(made.map(|src| (src, not_mut)));
+    let refused: Vec<_> = refused.iter().map(|(src, says)| (src.as_str(), *says)).collect();
+    assert_refused(&refused);
+}
+
+/// `g` at the top, which [`READ_THEN_WRITTEN`] writes after each read of the placed line.
+const WRITTEN: &str = "g := mut i32 1, ";
+const READ_THEN_WRITTEN: &str = "y := s ( a := i32 1 ), g = g + 4, y";
+
+/// The programs in which a parse of the lines `names` places `value`, an `i32`, in its cell and in
+/// a field of its node, with `g` of [`WRITTEN`] written after each read of it.
+fn placed_in_a_cell_and_a_field(defs: &str, names: &str, value: &str) -> Vec<String> {
+    let cell = placed_in_a_function(defs, &format!("{names}tape[0] = {value}"), READ_THEN_WRITTEN);
+    let line = format!("{names}tape[0].v = {value}");
+    let field = filled_in_a_function(defs, "i32", "w := v, g = g + 4, w", &line);
+    cell.into_iter().chain(field).collect()
+}
+
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: what a placed line
+/// reads of the parse's own is held as it was then, and a word beside it that can change later is
+/// read each time the placed node runs.
+#[test]
+fn a_placed_line_reads_a_word_that_can_change_each_time_it_runs() {
+    let run_twice = "end\nk\n101\nk\n105\n";
+    let mut cases = Vec::new();
+    for (ty, read, names, value, want) in [
+        ("i32", "a", "x := i32 1, ", "k(x, g)", run_twice),
+        ("pt", "a.n", "x := pt (1, 2), ", "k(x, g)", run_twice),
+        ("pt", "a.n", "x := mut pt (0, 2), x.n = 1, ", "k(x, g)", run_twice),
+        ("two", "a.p.n", "x := two (pt (1, 2), 3), ", "k(x, g)", run_twice),
+        ("@i32", "a@", "x := i32 1, ", "k(&x, g)", run_twice),
+        ("@pt", "a@.n", "x := pt (1, 2), ", "k(&x, g)", run_twice),
+        ("i32", "a", "x := i32 1, ", "ck(x, g)", run_twice),
+        ("i32", "a", "x := pt (1, 2), ", "x.sum(g)", "end\n101\n105\n"),
+        ("i32", "a", "x := array i32 [1, 2], ", "x[0] + g", "end\n2\n6\n"),
+    ] {
+        let defs = format!(
+            "{WRITTEN}pt := type ( n := pub mut i32, m := pub mut i32, \
+             sum := static pub fn (b := i32) -> i32 ( n * 100 + b ) ), \
+             two := type ( p := pub pt, z := pub i32 ), \
+             k := fn (a := {ty}, b := i32) -> i32 ( print «k», {read} * 100 + b ), ck := mut k, "
+        );
+        let programs = placed_in_a_cell_and_a_field(&defs, names, value);
+        cases.extend(programs.into_iter().map(|src| (src, want)));
+    }
+    assert_runs(&cases);
+}
+
+/// A bracket a placed call is handed runs its lines where the call runs, each time, and not at all
+/// where a parameter of type `dyad` takes it (›A tape read checked against a number type reads as
+/// that number‹ [[R229]]).
+#[test]
+fn a_placed_call_runs_the_lines_of_a_bracket_it_is_handed() {
+    let defs = format!(
+        "{WRITTEN}num := fn (a := i32) -> i32 ( print «num», a ), \
+         twice := fn (a := i32) -> i32 ( a * 2 ), ct := mut twice, \
+         km := fn (d := mut dyad, b := i32) -> i32 ( print «km», b ), "
+    );
+    let mut cases = Vec::new();
+    for (value, bracket, want) in [
+        ("num(tape[1])", "( w := i32 4, w + g )", "end\nnum\n5\nnum\n9\n"),
+        ("num(tape[1]) + x", "( w := i32 4, w + g )", "end\nnum\n8\nnum\n12\n"),
+        ("num(tape[1])", "( num(1) )", "end\nnum\nnum\n1\nnum\nnum\n1\n"),
+        ("twice(tape[1])", "( num(g) )", "end\nnum\n2\nnum\n10\n"),
+        ("ct(tape[1])", "( g + 1 )", "end\n4\n12\n"),
+        ("num(tape[1])", "( if g == 1 ( i32 7 ) else ( i32 8 ) )", "end\nnum\n7\nnum\n8\n"),
+        ("km(tape[1], g)", "( num(1) )", "end\nkm\n1\nkm\n5\n"),
+    ] {
+        let cell = placed_in_a_function(
+            &defs,
+            &format!("x := i32 3, tape[0] = {value}"),
+            &format!("y := s {bracket}, g = g + 4, y"),
+        );
+        let line = format!("x := i32 3, tape[0].v = {value}");
+        let field = filled_in_a_function(&defs, "i32", "w := v, g = g + 4, w", &line)
+            .map(|src| src.replace("( q 1 )", &format!("( q {bracket} )")));
+        cases.extend(cell.into_iter().chain(field).map(|src| (src, want)));
+    }
+    assert_runs(&cases);
+}
+
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: a value the placed
+/// line itself makes is made anew by every run of the placed node, a field of it read or not.
+#[test]
+fn a_value_a_placed_line_makes_is_made_each_time_it_runs() {
+    let defs = format!(
+        "{WRITTEN}{PRINTING_BAG}, pt := type ( n := pub mut i32, m := pub mut i32 ), \
+         mk := fn () -> pt ( print «mk», pt (g, 2) ), \
+         mm := fn (a := i32, b := i32) -> pt ( pt (a, b) ), \
+         mb := fn (b := bag) -> bag ( print «mb», bag (b.n + 10) ), \
+         k := fn (a := bag, b := i32) -> i32 ( a.n * 100 + b ), "
+    );
+    let mut cases = Vec::new();
+    // A value with an end that the line reads through a pointer is another line's to end.
+    let held = format!("{defs}ob := mut bag (3), po := &ob, ");
+    let programs = placed_in_a_cell_and_a_field(&held, "", "po@.n + g");
+    cases.extend(programs.into_iter().map(|src| (src, "end\n4\n8\nfreed 3\n")));
+    for (value, want) in [
+        ("mk().n", "end\nmk\n1\nmk\n5\n"),
+        ("mk().n + g", "end\nmk\n2\nmk\n10\n"),
+        ("(pt (g, 2)).n + g", "end\n2\n10\n"),
+        ("mm(i32 7, g).m", "end\n1\n5\n"),
+        ("mm(i32 7, g).m + g", "end\n2\n10\n"),
+        ("mm((bag (2)).n, g).m", "freed 2\nend\n1\n5\n"),
+        ("(pt ((bag (2)).n, g)).m", "freed 2\nend\n1\n5\n"),
+        ("k(mb(bag (2)), g)", "end\nmb\nfreed 2\nfreed 12\n1201\nmb\nfreed 2\nfreed 12\n1205\n"),
+    ] {
+        let programs = placed_in_a_cell_and_a_field(&defs, "", value);
+        cases.extend(programs.into_iter().map(|src| (src, want)));
+    }
+    assert_runs(&cases);
+}
+
+/// ›A `static` function writes the value it is called on‹ [[R239]]: a call that may write a place
+/// of the parse's own runs as it is placed, in the order of the line, and a word beside it that can
+/// change later is still read each time.
+#[test]
+fn a_call_that_writes_the_parses_own_place_runs_as_it_is_placed() {
+    let defs = format!(
+        "{WRITTEN}pt := type ( n := pub mut i32, m := pub mut i32, \
+         bump := static pub fn () -> i32 ( n = n + 1, n ) ), \
+         wa := fn (a := @mut i32) -> i32 ( a@ = a@ + 1, a@ ), m := mut i32 7, "
+    );
+    let (record, number) = ("x := mut pt (1, 2), ", "x := mut i32 7, ");
+    let mut cases = Vec::new();
+    for (names, value, want) in [
+        (record, "x.bump()", "end\n2\n2\n"),
+        (record, "x.bump() + g", "end\n3\n7\n"),
+        (record, "x.bump() + x.bump()", "end\n5\n5\n"),
+        (number, "wa(&x)", "end\n8\n8\n"),
+        (number, "wa(&x) + wa(&x) + g", "end\n18\n22\n"),
+        ("x := mut pt (1, 2), p := &x, ", "p@.n + g", "end\n2\n6\n"),
+        ("", "wa(&m)", "end\n8\n9\n"),
+    ] {
+        let programs = placed_in_a_cell_and_a_field(&defs, names, value);
+        cases.extend(programs.into_iter().map(|src| (src, want)));
+    }
+    // An address that is the whole of the line reaches the value as the parse left it.
+    for made in ["i32 7", "mut i32 7"] {
+        let body = format!("x := {made}, tape[0] = &x");
+        let programs = placed_in_a_function(&defs, &body, "( s ( a := i32 1 ) )@");
+        cases.extend(programs.map(|src| (src, "end\n7\n7\n")));
+    }
+    assert_runs(&cases);
+}
+
+/// As above, for a value with a teardown, which ends with the parse and which no node can hold:
+/// the call over it could run only as it is placed, once, so a word beside it that can change
+/// later is refused as the parse writes it, both words named.
+#[test]
+fn a_word_that_can_change_beside_a_value_that_ends_with_the_parse_is_refused() {
+    let shared = "map := type ( n := pub mut i32, m := pub mut hashmap i32 -> i32 )";
+    let calls = "next := fn () -> i32 ( print «next», g ), \
+                 one := fn (a := array i32) -> i32 ( print «one», 1 ), \
+                 two := fn (a := array i32) -> i32 ( print «two», 2 ), error.big := «big», \
+                 safe := fn (n := i32) -> i32! ( print «safe», if n > 1 ( error.big «big» ), n ), \
+                 first := fn (a := array i32) -> i32! ( if a[0] > 1 ( error.big «big» ), a[0] ), \
+                 mb := fn (b := bag) -> bag ( print «mb», bag (b.n + 10) ), \
+                 ma := fn () -> array bag ( print «ma», array bag [bag (7)] ), \
+                 kd := fn (d := dyad, b := i32) -> i32 ( print «kd», b ), \
+                 num := fn (a := i32) -> i32 ( print «num», a ), cb := mut next, \
+                 twice := fn (a := i32) -> i32 ( a * 2 ), \
+                 ap := fn (h := fn () -> i32) -> i32 ( h() ), \
+                 m := mut i32 7, pm := &m, pp := &pm, hm := type ( p := pub @mut i32 ), \
+                 rp := hm (&m), hv := fn (h := hm) -> i32 ( h.p@ )";
+    let array = "x := array i32 [1, 2, 3], ";
+    let held = "x := array i32 [1, 2, 3], d := mut dyad (i32 2), ";
+    let mut refused = Vec::new();
+    for (ty, names, value, word) in [
+        // A value the line itself makes, which no name holds.
+        ("i32", "", "mb(bag (g)).n + g", "g"),
+        ("i32", "", "mb(bag (2)).n", ""),
+        ("i32", "", "ma()[0].n + g", ""),
+        ("array i32", array, "k(x, g)", "g"),
+        ("vec i32", "x := vec i32 [1, 2, 3], ", "k(x, g)", "g"),
+        ("bag", "x := bag (1), ", "k(x, g)", "g"),
+        ("hashmap i32 -> i32", "x := mut hashmap i32 -> i32, x.set(1, 1), ", "k(x, g)", "g"),
+        ("map", "x := mut map, x.n = 1, ", "k(x, g)", "g"),
+        ("@mut i32", "x := mut i32 1, ", "k(&x, g)", "g"),
+        ("@i32", "x := i32 1, ", "k(&(x + 1), g)", "g"),
+        ("@i32", "", "k(&(i32 7), g)", "g"),
+        ("array i32", array, "k(x, o.n)", "o"),
+        ("array i32", array, "k(x, po@.n)", "po"),
+        ("array i32", array, "k(x, counted.c)", "c"),
+        ("array i32", array, "k(x, pp@@)", "pp"),
+        ("array i32", array, "k(x, hv(rp))", "rp"),
+        ("array i32", array, "k(x, next())", "next()"),
+        ("array i32", array, "k(x, cb())", "cb"),
+        ("array i32", array, "k(x, ap(fn () -> i32 ( g )))", "ap()"),
+        ("array i32", array, "k(x, ( w := twice(5), num(w) ))", "num()"),
+        ("array i32", array, "k(x, one(array i32 [g, 2]))", "g"),
+        // `array i32 […]` runs a body that allocates, which is not known to give the same again.
+        ("array i32", array, "k(x, (array i32 [5, 6])[0])", ""),
+        ("array i32", array, "x[0] + k(x, g)", "g"),
+        ("array i32", array, "k(x, i32 (tape[1].dyads[0].rhs + g))", "g"),
+        ("array i32", array, "x[u64 lossy g]", "g"),
+        ("array i32", array, "if g == 1 ( one(x) ) else ( two(x) )", "g"),
+        ("array i32", array, "if x[0] == 1 ( g ) else ( two(x) )", "g"),
+        ("array i32", array, "safe(g) catch two(x)", "g"),
+        ("array i32", array, "first(x) catch g", "g"),
+        // The node `x` that `kd` is handed ends with the parse as its value does.
+        ("array i32", array, "kd(x, g)", "g"),
+        ("array i32", array, "if g == 1 ( kd(x, 1) ) else ( i32 3 )", "g"),
+        // The bracket that reads `d` is parsed only when it runs.
+        ("array i32", held, "k(x, ( d + g ))", "g"),
+        ("array i32", held, "if g == 1 ( num(( d + one(x) )) ) else ( i32 3 )", "g"),
+    ] {
+        let defs = format!(
+            "{WRITTEN}{PRINTING_BAG}, {shared}, {calls}, o := mut map, o.n = 1, po := &o, \
+             counted := type ( c := static pub mut i32 5, m := pub i32 ), \
+             k := fn (a := {ty}, b := i32) -> i32 ( print «k», b ), "
+        );
+        let (own, instead) = if value.contains("&(") || names.is_empty() {
+            ("a value this line makes", "name the value on a line before this one")
+        } else {
+            ("`x`", "write the line that makes the value here, in place of `x`")
+        };
+        let word = if word.is_empty() { "a word here".into() } else { format!("`{word}`") };
+        let says = format!(
+            "{own} ends with this parse, so what reads it here runs now, once, and would keep what \
+             {word} gives now, which can change later; {instead}"
+        );
+        let programs = placed_in_a_cell_and_a_field(&defs, names, value);
+        // The field's bracket is a number, which has no line to read a side of.
+        let of_a_line = value.contains("rhs");
+        for src in programs.into_iter().take(if of_a_line { 2 } else { 4 }) {
+            refused.push((src, says.clone()));
+        }
+    }
+    let defs = "g := mut i32 1, idx := fn () -> u64 ( u64 1 ), \
+                k := fn (a := array i32, b := i32) -> i32 ( print «k», b ), ";
+    for (value, bracket, word) in [
+        ("k(x, tape[1])", "(g + 1)", "would keep what `g` gives now"),
+        ("k(x, tape[idx()])", "5", "would keep what a word here gives now"),
+    ] {
+        let body = format!("{array}tape[0] = {value}");
+        let programs = placed_in_a_function(defs, &body, &format!("s {bracket}"));
+        refused.extend(programs.map(|src| (src, word.to_string())));
+    }
+    // The field reads what the line before it was given, a node that reads `g`.
+    let line = format!("{array}tape[0].v = g + 1, tape[0].v = k(x, tape[0].v)");
+    let programs = filled_in_a_function(defs, "i32", "v", &line);
+    refused.extend(programs.map(|src| (src, "would keep what `g` gives now".to_string())));
+    for (src, says) in &refused {
+        let (code, stdout, stderr) = run_line(src);
+        let ran = stdout.replace("freed 1\n", "");
+        assert_eq!((code, ran.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(says.as_str()), "{src}: stderr: {stderr}");
+    }
+}
+
+/// As above: a word that gives the same whenever it runs may stand beside such a value, and so may
+/// one a parameter of type `dyad` takes, which is handed the node and reads nothing of it.
+#[test]
+fn a_word_that_cannot_change_stands_beside_a_value_that_ends_with_the_parse() {
+    let defs = format!(
+        "{PRINTING_BAG}, g := mut i32 1, c := i32 5, ar := array i32 [5, 6], \
+         pt := type ( n := pub i32 ), r := pt (5), twice := fn (n := i32) -> i32 ( n * 2 ), \
+         k := fn (a := array i32, b := i32) -> i32 ( a[0] * 100 + b ), \
+         mk := fn (a := array i32, d := dyad) -> dyad ( d ), \
+         kd := fn (d := dyad, b := i32) -> i32 ( b ), \
+         num := fn (n := i32) -> i32 ( print «num», n ), \
+         md := fn (a := array i32) -> array i32 ( print «md», array i32 [a[1]] ), \
+         mo := fn (a := array i32) -> pt ( print «mo», pt (a[1]) ), "
+    );
+    let mut cases = Vec::new();
+    for (value, bracket, want) in [
+        ("k(x, 5)", "( a := i32 1 )", "end\n105\n105\n"),
+        ("k(x, c)", "( a := i32 1 )", "end\n105\n105\n"),
+        ("k(x, c + 1)", "( a := i32 1 )", "end\n106\n106\n"),
+        ("k(x, ar[0])", "( a := i32 1 )", "end\n105\n105\n"),
+        ("k(x, r.n)", "( a := i32 1 )", "end\n105\n105\n"),
+        ("k(x, twice(3))", "( a := i32 1 )", "end\n106\n106\n"),
+        ("k(x, tape[1].dyads[0].rhs)", "( a := i32 5 )", "end\n105\n105\n"),
+        ("k(x, tape[1])", "5", "end\n105\n105\n"),
+        ("mk(x, tape[1])", "(g + 1)", "end\n2\n6\n"),
+        ("kd(x, 7) + g", "( a := i32 1 )", "end\n8\n12\n"),
+        ("if x[0] == 1 ( kd(x, 7) ) else ( i32 3 )", "( a := i32 1 )", "end\n7\n7\n"),
+        ("k(x, num(x[1]))", "( a := i32 1 )", "num\nend\n102\n102\n"),
+        ("k(x, num((bag (3)).n))", "( a := i32 1 )", "num\nfreed 3\nend\n103\n103\n"),
+        ("k(md(x), 5) + g", "( a := i32 1 )", "md\nend\n206\n210\n"),
+        ("mo(x).n + g", "( a := i32 1 )", "mo\nend\n3\n7\n"),
+        ("k(x, ( d + 1 ))", "( a := i32 1 )", "end\n103\n103\n"),
+    ] {
+        let body = format!("x := array i32 [1, 2, 3], d := mut dyad (i32 2), tape[0] = {value}");
+        let read = format!("y := s {bracket}, g = g + 4, y");
+        cases.extend(placed_in_a_function(&defs, &body, &read).map(|src| (src, want)));
+    }
+    assert_runs(&cases);
+}
+
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: an `if` or a `catch`
+/// over a value that ends with the parse runs whole as it is placed, and so only the side it takes,
+/// and one over a number stays, and takes a side each time the placed node runs.
+#[test]
+fn a_placed_line_runs_no_arm_it_does_not_take() {
+    let calls = |ty: &str, first: &str| {
+        format!(
+            "{WRITTEN}error.big := «big», one := fn (a := {ty}) -> i32 ( print «one», 1 ), \
+             two := fn (a := {ty}) -> i32 ( print «two», 9 ), \
+             safe := fn (a := {ty}) -> i32! ( print «safe», \
+             if {first} > 1 ( error.big «big» ), {first} ), "
+        )
+    };
+    let (array, number) = (calls("array i32", "a[0]"), calls("i32", "a"));
+    let mut cases = Vec::new();
+    for (defs, names, value, want) in [
+        (
+            &array,
+            "x := array i32 [1, 2]",
+            "if x[0] == 1 ( one(x) ) else ( two(x) )",
+            "one\nend\n1\n1\n",
+        ),
+        (
+            &array,
+            "x := array i32 [3, 2]",
+            "if x[0] == 1 ( one(x) ) else ( two(x) )",
+            "two\nend\n9\n9\n",
+        ),
+        (&array, "x := array i32 [1, 2]", "safe(x) catch two(x)", "safe\nend\n1\n1\n"),
+        (&array, "x := array i32 [3, 2]", "safe(x) catch two(x)", "safe\ntwo\nend\n9\n9\n"),
+        (&number, "x := i32 1", "if g == 1 ( one(x) ) else ( two(x) )", "end\none\n1\ntwo\n9\n"),
+    ] {
+        let body = format!("{names}, tape[0] = {value}");
+        cases.extend(placed_in_a_function(defs, &body, READ_THEN_WRITTEN).map(|src| (src, want)));
+    }
+    // A bracket that reads a `mut` `dyad` is parsed as the line is placed, once.
+    let defs = format!(
+        "{array}pick := type ( parse_rank := static pub fn.parse_rank, \
+         associativity := static pub right, parse := static pub fn (tape := parsing_tape) -> void! \
+         ( print «pick», tape[0] = tape[1], tape.remove(1) ) ), "
+    );
+    let names = "x := array i32 [1, 2, 3], d := mut dyad (i32 2), ";
+    let held = "( if d == 2 ( pick x ) else ( pick x ) )";
+    for (value, want) in [
+        (format!("one({held})"), "pick\npick\none\nend\n1\n1\n"),
+        (format!("one({held}) + g"), "pick\npick\none\nend\n2\n6\n"),
+    ] {
+        let programs = placed_in_a_cell_and_a_field(&defs, names, &value);
+        cases.extend(programs.into_iter().map(|src| (src, want)));
+    }
+    // One such bracket, handed to an arm not taken beside `x`, still runs in the line after it.
+    let both = "k := fn (a := array i32, b := i32) -> i32 ( a[0] * 100 + b ), \
+                q := type ( v := pub i32, w := pub i32, output_type := static pub type i32, \
+                run := static pub fn () -> output_type ( v + w ), \
+                parse_rank := static pub fn.parse_rank, associativity := static pub right, \
+                parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = q, \
+                x := array i32 [1, 2], \
+                tape[0].v = if x[0] == 2 ( k(x, tape[1]) ) else ( i32 3 ), tape[0].w = tape[1], \
+                tape.is_constructed[0] = true, tape.remove(1) ) ), ";
+    let body = "d := mut dyad (i32 2), y := i32 (q ( d + g )), print «{y}», tape[0] = y";
+    let programs = placed_in_a_function(&format!("{WRITTEN}{both}"), body, READ_THEN_WRITTEN);
+    cases.extend(programs.map(|src| (src, "6\nend\n6\n6\n")));
+    assert_runs(&cases);
+    let whole = placed_in_a_function(&defs, &format!("{names}tape[0] = {held}"), READ_THEN_WRITTEN);
+    let says = "`x` owns its value and is freed when this parse ends";
+    assert_refused(&whole.each_ref().map(|src| (src.as_str(), says)));
 }
 
 /// ›A field whose type fills `free` owns what it holds; one that only borrows is written `@t ?`‹
@@ -19187,6 +19667,93 @@ fn a_field_of_the_parse_node_takes_a_value_of_the_parses_own() {
     assert_refused(
         &refused.each_ref().map(|src| (src.as_str(), "a record or hole is not read as one value")),
     );
+}
+
+/// A field reads what the line before it gave that field, and takes the node a path reaches in a
+/// line of the parse's own, which has no mark that line was written with (›Reading a path runs
+/// nothing‹ [[R273]]).
+#[test]
+fn a_placed_path_gives_the_node_it_reaches() {
+    let defs = "b := ( c := i32 1, c + 2 ), i := mut u64 1, four := fn () -> i32 ( 4 ), ";
+    let mut cases = Vec::new();
+    for (ty, run, body, want) in [
+        ("i32", "v", "tape[0].v = tape[1], tape[0].v = tape[0].v + 1", "end\n2\n2\n"),
+        ("dyad", "5", "x := i32 5, y := x + 1, tape[0].v = y.:start.rhs", "end\n5\n5\n"),
+        ("i32", "v", "x := mut four, y := x(), tape[0].v = y.:start.rhs", "end\n4\n4\n"),
+        ("i32", "v", "tape[0].v = b.:start.rhs.dyads[i]", "end\n3\n3\n"),
+    ] {
+        cases.extend(filled_in_a_function(defs, ty, run, body).map(|src| (src, want)));
+    }
+    assert_runs(&cases);
+    let body = "x := i32 3, z := mut (x + 1), tape[0] = z.:start.rhs";
+    let written = placed_in_a_function("", body, "y := s ( a := i32 1 ), y = 5, y");
+    assert_refused(&written.each_ref().map(|src| (src.as_str(), "`y` is not `mut`")));
+}
+
+/// ›A field whose type fills `free` owns what it holds; one that only borrows is written `@t ?`‹
+/// [[R68]]: a value a call makes out of the parse's own names is made once, as it is placed.
+#[test]
+fn a_field_of_the_parse_node_takes_a_value_made_out_of_the_parses_own() {
+    let mut cases = Vec::new();
+    for (ty, value, run, want) in [
+        ("(array i32)", "array i32 [b.n, 7]", "v[0]", "made\nfreed 2\nend\n2\n2\n"),
+        ("(vec i32)", "vec i32 [b.n, 7]", "v[0]", "made\nfreed 2\nend\n2\n2\n"),
+        ("bag", "bag (b.n + 10)", "v.n", "made\nfreed 2\nend\n12\n12\n"),
+    ] {
+        let md = format!("md := fn (b := bag) -> {ty} ( print «made», {value} )");
+        let defs = format!("{PRINTING_BAG}, {md}, ");
+        for src in filled_in_a_function(&defs, ty, run, "x := bag (2), tape[0].v = md(x)") {
+            cases.push((src, want));
+        }
+    }
+    assert_runs(&cases);
+}
+
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: a record that ends
+/// nothing and holds no address is held by its bytes, as a number is by its bits, so a cell and a
+/// field of the parse node take one, and each run reads the bytes as they were placed.
+#[test]
+fn a_plain_record_of_the_parses_own_is_held_by_its_bytes() {
+    let defs = "pt := type ( n := pub mut i32, m := pub mut i32, \
+                bump := static pub fn () -> i32 ( n = n + 1, n ) ), \
+                mr := fn (a := pt) -> pt ( pt (a.n + 1, 7) ), hp := type ( p := pub @i32 ), \
+                h := i32 4, ";
+    let (read, write) =
+        ("y := s ( a := i32 1 ), y.n", "y := mut s ( a := i32 1 ), y.n = y.n + 1, y.n");
+    let bump = "( s ( a := i32 1 ) ).bump()";
+    let mut cases = Vec::new();
+    for (names, value, read, want) in [
+        ("x := pt (1, 2)", "x", read, "end\n1\n1\n"),
+        ("x := pt (1, 2)", "mr(x)", read, "end\n2\n2\n"),
+        ("x := mut pt (1, 2), x.n = 3", "x", read, "end\n3\n3\n"),
+        ("x := pt (1, 2)", "x", write, "end\n2\n2\n"),
+        ("x := pt (1, 2)", "mut x", bump, "end\n2\n2\n"),
+        ("x := pt (1, 2)", "x", "v := mut s ( a := i32 1 ), v.bump()", "end\n2\n2\n"),
+    ] {
+        cases.extend(
+            placed_in_a_function(defs, &format!("{names}, tape[0] = {value}"), read)
+                .map(|src| (src, want)),
+        );
+    }
+    for (value, want) in [("x", "end\n1\n1\n"), ("mr(x)", "end\n2\n2\n")] {
+        let body = format!("x := pt (1, 2), tape[0].v = {value}");
+        cases.extend(filled_in_a_function(defs, "pt", "v.n", &body).map(|src| (src, want)));
+    }
+    assert_runs(&cases);
+    let whole =
+        placed_in_a_function(defs, "x := hp (&h), tape[0] = x", "y := s ( a := i32 1 ), y.p@");
+    let not_mut = placed_in_a_function(defs, "x := pt (1, 2), tape[0] = x", bump);
+    let says = [
+        "a record or hole is not read as one value",
+        "this value is not `mut`, and the function called on it writes it",
+    ];
+    let programs = [whole, not_mut];
+    let refused: Vec<_> = programs
+        .iter()
+        .zip(says)
+        .flat_map(|(programs, says)| programs.iter().map(move |src| (src.as_str(), says)))
+        .collect();
+    assert_refused(&refused);
 }
 
 /// ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]]: a

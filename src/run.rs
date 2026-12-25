@@ -39,6 +39,9 @@ pub enum RunError {
     /// A parse placed into a tape cell a value that is freed as the parse ends; the name that
     /// owns it, where one does.
     EndsWithParse(Option<Box<String>>),
+    /// A parse placed a line over a value of its own that would keep what a word that can change
+    /// later holds now: that value's name and the word, each where it has one.
+    Freezes(Box<(Option<String>, Option<String>)>),
     /// `lex` handed something other than a string.
     NotText,
     /// `print` failed to write stdout; the I/O error's sentence.

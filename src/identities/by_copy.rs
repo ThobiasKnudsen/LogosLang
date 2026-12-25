@@ -85,6 +85,15 @@ pub(crate) unsafe fn carried(types: &Core, node: DyadPtr) -> DyadPtr {
     }
 }
 
+/// Whether `node` is a call whose result its caller takes as bytes, so it runs only through the
+/// `result` node over it.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn is_carried(types: &Core, node: DyadPtr) -> bool {
+    matches!(read_kind(types, node), Read::Executable(Dispatch::Call(f)) if result_width(types, f).is_some())
+}
+
 /// Where a `construct` or `result` node puts its value: a new block for a record kept behind its
 /// pointer, whose address the name that takes it holds (›`free` and `move` end a name; no drop
 /// flag‹ [[R60]]); else the name's storage, or scratch of the value's width taken now.

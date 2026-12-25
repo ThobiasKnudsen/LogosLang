@@ -1474,7 +1474,7 @@ impl<'a> Parser<'a> {
 
     /// A word that gates the value to its right.
     pub(super) fn is_gate_word(&self, id: DyadPtr) -> bool {
-        crate::identities::gate::words(self.types).iter().any(|&(word, _)| word == id)
+        crate::identities::gate::is_word(self.types, id)
     }
 
     /// `name := value`: the binding is made before the value parses and points at the
