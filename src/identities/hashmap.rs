@@ -290,6 +290,14 @@ pub(crate) unsafe fn map_of(node: DyadPtr) -> DyadPtr {
     *(dyad::value(node) as *const DyadPtr)
 }
 
+/// The key the get node `node` reads its entry at.
+///
+/// # Safety
+/// As [`map_of`].
+pub(crate) unsafe fn key_of(node: DyadPtr) -> DyadPtr {
+    *(dyad::value(node) as *const DyadPtr).add(1)
+}
+
 /// The map `node` is an entry of, through every map between them: `m` for `m[i][j]`. `node` itself
 /// where it is no entry.
 ///

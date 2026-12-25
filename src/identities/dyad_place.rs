@@ -911,6 +911,15 @@ pub(crate) unsafe fn reached_place(types: &Core, node: DyadPtr) -> Option<DyadPt
     (ty == ids.reach || ty == ids.read).then(|| parts(node).0)
 }
 
+/// The place whose node the reach `node` finds its place in; `None` for any other node, a read,
+/// which gives a value, included.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn reaches_into(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (dyad::ty(node) == types.dyad_place.reach).then(|| parts(node).0)
+}
+
 /// The expression the argument `node` of a call hands on, seen through the `dyad` a value given by
 /// its node goes in; `None` where that node is its own value, which a method's receiver is handed
 /// as whether a name was declared over it or not.

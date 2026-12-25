@@ -495,7 +495,12 @@ pub const FN_UNKNOWN: usize = 9;
 /// other function. The seed's own slot, as [`FN_EFFECT`] is.
 pub const FN_TEARDOWN: usize = 10;
 
-pub const FN_SLOTS: usize = FN_TEARDOWN + 1;
+/// The function a finder is made of, a copy whose body gives the address the original's reads
+/// through ([`crate::identities::read::call_place`]); null for any other function. The seed's own
+/// slot, as [`FN_EFFECT`] is.
+pub const FN_FINDS: usize = 11;
+
+pub const FN_SLOTS: usize = FN_FINDS + 1;
 
 /// The fields a program reads, in slot order.
 pub const FN_FIELDS: [&str; FN_EFFECT] =
@@ -711,6 +716,15 @@ pub(crate) unsafe fn fn_unknown(f: DyadPtr) -> DyadPtr {
 pub(crate) unsafe fn is_teardown(f: DyadPtr) -> bool {
     crate::identities::meta::is_function(f)
         && !(*(dyad::value(f) as *const DyadPtr).add(FN_TEARDOWN)).is_null()
+}
+
+/// Whether `f` is a finder ([`FN_FINDS`]).
+///
+/// # Safety
+/// `f` must be a resolved dyad from the store.
+pub(crate) unsafe fn is_finder(f: DyadPtr) -> bool {
+    crate::identities::meta::is_function(f)
+        && !(*(dyad::value(f) as *const DyadPtr).add(FN_FINDS)).is_null()
 }
 
 /// The [`FN_RECEIVER`] bits; `0` for anything but a built function node.
