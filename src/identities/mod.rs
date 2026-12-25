@@ -97,6 +97,7 @@ pub(crate) mod try_mod;
 pub(crate) mod type_mint;
 #[path = "type.rs"]
 pub(crate) mod type_mod;
+pub(crate) mod type_value;
 pub(crate) mod union;
 pub(crate) mod unwritten;
 mod value_type;
@@ -244,6 +245,8 @@ pub struct Core {
     pub(crate) instructions: instruction::Instructions,
     pub(crate) cranelift: DyadPtr,
     pub held_type: held_type::HeldTypeIds,
+    /// The first word of a type written as a value, never spelled.
+    pub type_value: DyadPtr,
     pub this: this::ThisIds,
     pub place: place::PlaceIds,
     pub lex: lex::LexIds,
@@ -542,6 +545,7 @@ impl Core {
         let tape = tape::register(&mut cx, &callables, scope_, void, pub_gates);
         let hashmap = hashmap::register(&mut cx, &callables);
         let held_type = held_type::register(&mut cx, &callables);
+        let type_value = type_value::register(&mut cx);
         let this = this::register(&mut cx, &callables);
         let place = place::register(&mut cx, &callables);
         let lex = lex::register(&mut cx, &callables);
@@ -713,6 +717,7 @@ impl Core {
             instructions,
             cranelift,
             held_type,
+            type_value,
             this,
             place,
             lex,
@@ -1555,7 +1560,7 @@ pub(crate) fn build_init(
     place: DyadPtr,
     value: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
-    assign::build_store(store, types, types.assign, place, value, false)
+    assign::build_store(store, types, types.assign, place, value)
 }
 
 /// Same type, not same node: an owning `@T` and the plain `@T` name one pointee, gates and all.
