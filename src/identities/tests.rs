@@ -5466,12 +5466,12 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
     ] {
         assert_eq!(parse_err(wrong), ParseError::SlotForm(kind), "{wrong}");
     }
-    // A slot's `fn` is read as any member's, so a body that fails is refused before its form.
+    // The form stands in the slot's line, and its body is built once every line is read.
     for wrong in [
         "t := type (free := static pub fn (x := i32) -> void ( 0 ))",
         "t := type (free := static pub fn () -> void! ( 0 ))",
     ] {
-        assert_eq!(parse_err(wrong), ParseError::VoidBodyGives, "{wrong}");
+        assert_eq!(parse_err(wrong), wrong_form(SlotKind::Free), "{wrong}");
     }
     assert_eq!(
         parse_err("t := type (parse_rank := static pub *.parse_rank + 1)"),

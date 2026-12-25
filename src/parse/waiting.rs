@@ -111,7 +111,7 @@ struct Flags {
     member_path: Vec<DyadPtr>,
     member_type_value: bool,
     member_reached: (DyadPtr, Reached),
-    field_hole: bool,
+    field_hole: Option<super::types::FieldList>,
     result_type: bool,
     each_pass: bool,
     each_pass_read: bool,
@@ -1283,6 +1283,7 @@ impl<'a> Parser<'a> {
                 let f = types.through(self.cell_identity(cell));
                 let own = |d: &OpenType| d.scope == crate::identities::receiver_body(f);
                 if self.takes_this(f) && self.about_value().is_some_and(own) {
+                    self.await_facts(f, facts::RECEIVER);
                     fn_receiver(f)
                 } else {
                     0
@@ -1531,10 +1532,21 @@ impl<'a> Parser<'a> {
     }
 
     /// The types being built here: those the held line being parsed saw being built, those being
-    /// built where the file being parsed is first read, and the type of each named body open here.
+    /// built where the file being parsed is first read, and the type of each named body open here
+    /// that is inert: its layout does not stand yet, or its `parse` does not run
+    /// ([`Self::parse_runs`]).
     pub(super) fn building_here(&self) -> Vec<DyadPtr> {
         let mut building = self.held_line().map_or(Vec::new(), |line| line.building.clone());
         let open = self.cx.definitions.iter().filter(|def| def.named).map(|def| def.self_type);
+        // SAFETY: a definition's type is null or a type node from the store, which carries a record
+        // once it is built.
+        let inert = |t: DyadPtr| unsafe {
+            t.is_null() || !crate::identities::read::is_built(t) || {
+                let parse = crate::identities::meta::written_parse_of(t);
+                !parse.is_null() && !self.parse_runs(parse)
+            }
+        };
+        let open = open.filter(|&t| inert(t));
         for built in self.cx.building_at_read.iter().copied().chain(open) {
             if !building.contains(&built) {
                 building.push(built);

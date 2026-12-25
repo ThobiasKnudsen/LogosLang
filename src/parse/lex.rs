@@ -538,6 +538,7 @@ impl<'a> Parser<'a> {
         // A member's spelling, right of `.` or `:`, reads no declaration of the open scopes.
         if !member {
             self.note_read(&cell, prev);
+            self.build_named(cell.identity(types))?;
         }
         if in_run_order {
             self.read_where_lexed(tape, &mut cell)?;
@@ -699,7 +700,9 @@ impl<'a> Parser<'a> {
     /// program `type` box of a name nothing writes once its line has filled it, which holds that type
     /// from then on (›Every type is minted by its contents through `type_mints`; the place a
     /// `type ( … )` is written gives it its identity‹ [[R383]]); so does a box read after a part of
-    /// its line that cannot run first yet.
+    /// its line that cannot run first yet. The name a held `type (…)` is declared as denotes the
+    /// type being built there, in its own body (›A function in a type's body may build, take and
+    /// give values of that type by the type's own name‹ [[R413]]).
     pub(super) fn settled_type(&self, id: DyadPtr) -> DyadPtr {
         if self.unsettled_at(id).is_some() {
             return id;
@@ -708,6 +711,10 @@ impl<'a> Parser<'a> {
         // SAFETY: `id` is null or a resolved dyad from the store; the read is of a place this parser allocated, eight bytes wide.
         unsafe {
             let at = self.types.denoted(id);
+            let (own_name, own_type) = self.cx.held_own;
+            if !own_name.is_null() && at.end == own_name {
+                return own_type;
+            }
             let Some(ty) = self.box_type(at) else { return id };
             let kept_type = || {
                 ty == self.types.type_

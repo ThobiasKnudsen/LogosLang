@@ -695,6 +695,9 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::RunTypeApplied => {
             "the call form of a type with a `run` is not in the seed: only its `parse` fills a node's fields and output, so write the node through the type's own spelling".into()
         }
+        ParseError::FnBodyFailed { name, rendered } => {
+            format!("the body of `{name}`, a function used here, could not be built:\n{rendered}")
+        }
         ParseError::RunBodyFailed { name, rendered } => {
             format!("the run body of `{name}` could not be constructed for these field types:\n{rendered}")
         }
@@ -1082,6 +1085,11 @@ pub fn parse_message(e: &ParseError) -> String {
              of 0"
                 .into()
         }
+        ParseError::FieldOfOwnType(field) => format!(
+            "the field `{field}` holds a value of the type this body makes, so each value would hold \
+             another inside it, without end: put `@` before the type, and `{field}` holds a pointer \
+             to one"
+        ),
         ParseError::TypeTooSmall(d) => format!(
             "this type is refused: its parse writes {} into `size_bytes`, where a place of it needs \
              at least {}",

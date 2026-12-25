@@ -146,7 +146,7 @@ impl Recording {
     /// # Safety
     /// `f` must be a `fn` node from the store.
     unsafe fn fold(&mut self, p: &Parser, f: DyadPtr) -> bool {
-        let bits = call_effect(f);
+        let bits = if p.is_unfinished(f) { EFFECT_UNSEEN } else { call_effect(f) };
         if bits & EFFECT_UNSEEN != 0 {
             self.unseen = true;
             return false;
@@ -172,11 +172,10 @@ impl Recording {
 /// # Safety
 /// `f` must be a `fn` node from the store.
 unsafe fn call_effect(f: DyadPtr) -> u64 {
-    let slots = dyad::value(f) as *const DyadPtr;
-    if (*slots.add(FN_BODY)).is_null() && (*slots.add(FN_BCODE)).is_null() {
-        EFFECT_UNSEEN
-    } else {
+    if fn_built(f) {
         fn_effect(f)
+    } else {
+        EFFECT_UNSEEN
     }
 }
 

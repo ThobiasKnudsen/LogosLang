@@ -347,7 +347,10 @@ impl<'a> Parser<'a> {
             }
         };
         let receiver = match receiver {
-            Some(value) => value,
+            Some(value) => {
+                self.await_facts(f, facts::RECEIVER);
+                value
+            }
             None => self.on_no_value(f, cell.spelling(), self.is_member_name(cell))?,
         };
         let mut with = vec![receiver];
@@ -405,9 +408,14 @@ impl<'a> Parser<'a> {
         name: &str,
         member: bool,
     ) -> Result<DyadPtr, ParseError> {
-        if fn_receiver(f) != 0 {
+        let uses = fn_receiver(f) != 0;
+        if uses || self.is_unfinished(f) {
             let name = Box::new(name.to_string());
-            return Err(ParseError::StaticFnNeedsValue { name, member });
+            let refused = ParseError::StaticFnNeedsValue { name, member };
+            if uses {
+                return Err(refused);
+            }
+            self.refuse_if_uses(f, RECEIVER_READS | RECEIVER_WRITES, refused);
         }
         Ok(crate::identities::no_value(self.rt.store, self.types))
     }
@@ -463,7 +471,7 @@ impl<'a> Parser<'a> {
                 Some((_, Receiver::Value(value))) => {
                     self.check_receiver_write(left, member)?;
                     let output = crate::identities::read::output_type(types, value);
-                    let writes = fn_receiver(f) & RECEIVER_WRITES != 0;
+                    let writes = fn_receiver(f) & RECEIVER_WRITES != 0 || self.is_unfinished(f);
                     if writes && crate::identities::this::receives_block(types, value) {
                         let block =
                             crate::identities::this::build_block(self.rt.store, types, value);
@@ -3204,6 +3212,7 @@ impl<'a> Parser<'a> {
         let Some((identity, binding)) = found else {
             return Ok(None);
         };
+        self.build_named(identity)?;
         self.read_gate(binding)?;
         self.cx.member_path = vec![binding];
         self.note_outer_read(binding);

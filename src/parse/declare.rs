@@ -341,12 +341,25 @@ impl<'a> Parser<'a> {
         receiver: &Cell,
         member: DyadPtr,
     ) -> Result<(), ParseError> {
-        use crate::identities::gate;
-        use crate::identities::read::{self, unheld, Unheld};
         let f = self.types.through(member);
-        if fn_receiver(f) & RECEIVER_WRITES == 0 {
+        let writes = fn_receiver(f) & RECEIVER_WRITES != 0;
+        if !writes && !self.is_unfinished(f) {
             return Ok(());
         }
+        match self.receiver_writable(receiver) {
+            Err(refused) if !writes => {
+                self.refuse_if_uses(f, RECEIVER_WRITES, refused);
+                Ok(())
+            }
+            writable => writable,
+        }
+    }
+
+    /// # Safety
+    /// `receiver` must hold null or a reduced dyad from the store.
+    unsafe fn receiver_writable(&mut self, receiver: &Cell) -> Result<(), ParseError> {
+        use crate::identities::gate;
+        use crate::identities::read::{self, unheld, Unheld};
         let node = receiver.path_node(self.types);
         match unheld(&mut self.rt.store.ends, self.types, node) {
             Some(Unheld::Within) => return Err(ParseError::UnheldTarget),
@@ -2249,8 +2262,9 @@ impl<'a> Parser<'a> {
             }
             // The valueless marker `[T][null]`: the name `:=` gives it is laid out at the type's
             // width by the reading rule, so allocation and read cannot disagree.
-            if crate::identities::read::place_layout(types, under).is_none() && !self.cx.field_hole
-            {
+            let placeless =
+                self.cx.field_hole.is_some_and(|list| list.holds_placeless(types, under));
+            if crate::identities::read::place_layout(types, under).is_none() && !placeless {
                 return Err(no_place(under));
             }
             let hole = crate::identities::hole::build(

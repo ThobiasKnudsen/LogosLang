@@ -5,7 +5,7 @@
 //! constructing its cells highest parse_rank first (DESIGN ›The scope's constructor is the
 //! driver‹). This file holds the parser and the context a sub-parse pushes; each job is the
 //! file beside it: tape, scopes, error, lex, driver, operands, declare, fields, types, mint_key,
-//! bodies, exit_list, quotes, waiting.
+//! bodies, facts, exit_list, quotes, waiting.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ mod declare;
 mod driver;
 mod error;
 mod exit_list;
+mod facts;
 mod fields;
 mod lex;
 mod mint_key;
@@ -97,6 +98,17 @@ pub struct Parser<'a> {
     /// Each body a bracket right after `type` was read as, by the scope placed for it, until a
     /// stamp of `type` over that scope builds the type from it.
     handed_bodies: HashMap<DyadPtr, types::ReadBody>,
+    /// Each function of a type body whose own body waits until the type's fields are read
+    /// ([`Parser::build_waiting`]), by its node.
+    waiting_fns: HashMap<DyadPtr, bodies::WaitingFn<'a>>,
+    /// The functions of the type bodies being read, in written order, one body's after those of
+    /// the body around it.
+    fn_order: Vec<DyadPtr>,
+    /// What holds a value of a type still being built, by that type, until it is built
+    /// ([`Parser::lay_awaiting`]).
+    awaiting: HashMap<DyadPtr, Vec<types::Awaiting<'a>>>,
+    /// What waits for the end of a function's body that is being read ([`Parser::finish_facts`]).
+    unfinished: facts::Unfinished<'a>,
     /// What each place of a signature holds, as far as a call through it is checked.
     places: PlaceFunctions,
 }
@@ -207,6 +219,10 @@ struct Context<'a> {
     /// While a held `type (…)` is built at its run, its held node: the place the body is written
     /// in, one for every build of it. Null for a body built where it is read.
     held: DyadPtr,
+    /// While a held `type (…)` is built at its run, the name its declaration gives it and the node
+    /// being built, which the name stands for in the body: its place in the call's frame takes the
+    /// type only once it is built. Nulls elsewhere.
+    held_own: (DyadPtr, DyadPtr),
     /// While a held `type (…)` is built at its run, what its key in `type_mint` asks of the build.
     place_key: mint_key::PlaceKey,
     /// While a held `type (…)` is built at its run, what it hears of its construction.
@@ -233,17 +249,18 @@ struct Context<'a> {
     /// While the right side of a write that places it is read: the index among the open scopes of
     /// the one the write stands in; each scope open inside it holds a part of what is placed.
     placed_side: Option<usize>,
-    /// While a type body's field declaration reads its type: a hole there names the field's type
-    /// and needs no place, so a type without one, `square_brackets ?`, may stand.
-    field_hole: bool,
+    /// While a line of a list of fields reads its type: that list, which decides what a hole there
+    /// may name with no place of its own ([`types::FieldList::holds_placeless`]).
+    field_hole: Option<types::FieldList>,
     /// How many `macro`s are open around the position, whose run an `inline` gives its text to.
     macros: u32,
     /// While a type body reads a line that declares nothing: the texts a `macro` standing as that
     /// line placed there, which the body reads as its own lines next; `None` elsewhere.
     placed: Option<Vec<Vec<u8>>>,
-    /// The source is code a `macro` placed in a type body: its end ends the body's lines, and a
-    /// place in it is no place in the body's own text.
-    reading_placed: bool,
+    /// While the source is code a `macro` placed in a type body, whose end ends the body's lines
+    /// and whose places are none of the body's own text: where each `macro` around it stands, with
+    /// the text it stands in, the outermost first.
+    around: Vec<(usize, types::Reading<'a>)>,
     /// While a function's signature reads the `T` of `-> T`, built included: `own` there marks
     /// the result.
     result_type: bool,
@@ -322,6 +339,7 @@ impl<'a> Context<'a> {
             building_at_read: Vec::new(),
             held_open: None,
             held: std::ptr::null_mut(),
+            held_own: (std::ptr::null_mut(), std::ptr::null_mut()),
             place_key: mint_key::PlaceKey::None,
             recording: None,
             #[cfg(test)]
@@ -332,10 +350,10 @@ impl<'a> Context<'a> {
             member_fn_depth: None,
             once_at: None,
             placed_side: None,
-            field_hole: false,
+            field_hole: None,
             macros: 0,
             placed: None,
-            reading_placed: false,
+            around: Vec::new(),
             result_type: false,
             ended_log: Vec::new(),
             dropping: 0,
@@ -360,6 +378,7 @@ impl<'a> Context<'a> {
             dir: outer.dir.clone(),
             root: outer.root.clone(),
             held_depth: outer.held_depth,
+            held_own: outer.held_own,
             held_line: outer.held_line,
             last_write: outer.last_write,
             reader: outer.reader,
@@ -469,6 +488,10 @@ impl<'a> Parser<'a> {
             ended_held: HashSet::new(),
             makes_nothing: Default::default(),
             handed_bodies: HashMap::new(),
+            waiting_fns: HashMap::new(),
+            fn_order: Vec::new(),
+            awaiting: HashMap::new(),
+            unfinished: facts::Unfinished::default(),
             places: PlaceFunctions::default(),
         }
     }

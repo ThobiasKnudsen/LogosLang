@@ -2332,7 +2332,8 @@ impl<'a> Parser<'a> {
     /// the read is of an outer name and the binding joins its `FN_OUTER` list
     /// once; a scope on no stack (a section's), and a file's name, lie below every function.
     fn note_frames_read(&mut self, binding: DyadPtr) {
-        if binding.is_null() || self.cx.frames.is_empty() {
+        // The name of the held type being built stands for its node, no place of the call.
+        if binding.is_null() || self.cx.frames.is_empty() || binding == self.cx.held_own.0 {
             return;
         }
         let depth = self.scope_depth(binding);
@@ -2385,6 +2386,7 @@ impl<'a> Parser<'a> {
             && crate::identities::fn_mod::place_signature(self.types, callee).is_some();
         let bits = if through_place { EFFECT_RUNS | EFFECT_UNSEEN } else { fn_effect(callee) };
         self.note_effect_bits(bits);
+        self.await_facts(callee, facts::EFFECT);
         self.hear_call(callee);
     }
 
@@ -2452,6 +2454,8 @@ impl<'a> Parser<'a> {
         for &binding in reads.iter() {
             self.note_frames_read(binding);
         }
+        // SAFETY: as this function's.
+        unsafe { self.await_facts(callee, facts::READS) };
         if !unknown.is_null() {
             // SAFETY: a function's `FN_UNKNOWN`, and what a place keeps of one, is an
             // `unwritten` node.
@@ -2468,7 +2472,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `written` must be a reduced dyad from the store.
     pub(crate) unsafe fn refuse_needs_value(
-        &self,
+        &mut self,
         written: DyadPtr,
         place: &str,
     ) -> Result<(), ParseError> {
@@ -2476,14 +2480,20 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's.
         unsafe {
             let f = types.through(written);
-            if !self.takes_this(f) || fn_receiver(f) == 0 {
+            let uses = fn_receiver(f) != 0;
+            if !self.takes_this(f) || !uses && !self.is_unfinished(f) {
                 return Ok(());
             }
             let named = dyad::ty(written) == types.binding_;
             let name = if named { Binding::spelling(written) } else { place.into() };
             // The member itself, `t.k`, is reached through a value as `v.k`; an alias is not.
             let member = named && crate::identities::gate::name_has(types, written, types.static_);
-            Err(ParseError::StaticFnNeedsValue { name: Box::new(name), member })
+            let refused = ParseError::StaticFnNeedsValue { name: Box::new(name), member };
+            if uses {
+                return Err(refused);
+            }
+            self.refuse_if_uses(f, RECEIVER_READS | RECEIVER_WRITES, refused);
+            Ok(())
         }
     }
 

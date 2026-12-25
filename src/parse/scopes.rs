@@ -282,6 +282,21 @@ impl ScopeStack {
         self.open.push(scope);
     }
 
+    /// The `depth` outermost open scopes, lent to a parse of what stands in the last of them until
+    /// [`Self::take_back`]; those inside it and the declarations being built stay here.
+    pub(super) fn lend(&mut self, depth: usize) -> ScopeStack {
+        let open = self.open.split_off(depth);
+        let building = std::mem::take(&mut self.building);
+        std::mem::replace(self, ScopeStack { open, building, ..ScopeStack::new() })
+    }
+
+    /// Puts back what [`Self::lend`] lent.
+    pub(super) fn take_back(&mut self, lent: ScopeStack) {
+        let inner = std::mem::replace(self, lent);
+        self.open.extend(inner.open);
+        self.building = inner.building;
+    }
+
     /// Stands for a scope of the chain that is not opened: a type's field scope, between its body
     /// and the scopes around, whose names a run body's parameters stand for.
     pub fn push_hole(&mut self) {
