@@ -193,9 +193,15 @@ fn an_instruction_translated_as_its_neighbour_parts_from_the_interpreted_one() {
 /// What a program ends with that gives `i32.add` the entry `entry`, after the lines `before`,
 /// compiles `a + b` and calls it with 1 and 2.
 fn added_by(before: &str, entry: &str) -> Result<i64, String> {
+    sum_by(before, entry, "a + b", "")
+}
+
+/// [`added_by`] of `sum`, a body over `a` and `b`, with the lines `between` run after the
+/// compile and before the call.
+fn sum_by(before: &str, entry: &str, sum: &str, between: &str) -> Result<i64, String> {
     Fixture::new().number(&format!(
         "{before}\ni32.add.translations.set(cr, {entry}),\n\
-         f := fn (a := i32, b := i32) -> i32 ( a + b ),\nf.compile(),\nf(1, 2)"
+         f := fn (a := i32, b := i32) -> i32 ( {sum} ),\nf.compile(),\n{between}\nf(1, 2)"
     ))
 }
 
@@ -222,6 +228,35 @@ fn an_entry_of_a_program_s_own_is_what_its_type_compiles_to() {
         entry("cr.iconst(cr.I32, 42)")
     );
     assert_eq!(Fixture::new().number(&kept), Ok(30_342));
+}
+
+/// A node a program makes ends with its place, and the machine code reads its value after that.
+#[test]
+fn machine_code_reads_no_node_that_has_ended() {
+    let own = |before: &str, body: &str| {
+        format!("{before}own := fn (lhs := dyad, rhs := dyad) -> cr.Value ( {body} ),")
+    };
+    for (body, gives) in [
+        ("translate(dyad (i32 7))", 7),
+        ("translate(i32 7)", 7),
+        ("translate(dyad (i32 7 + i32 1))", 8),
+        ("d := dyad (i32 7), translate(d)", 7),
+        ("n := mut i32 5, n = 6, translate(n)", 6),
+        ("cr.sextend(cr.I32, translate(dyad (i8 -7)))", -7),
+        ("cr.isub(translate(i32 7), translate(rhs))", 5),
+        ("cr.isub(translate(dyad (i32 7)), translate(dyad (i32 9)))", -2),
+    ] {
+        assert_eq!(added_by(&own("", body), "own"), Ok(gives), "{body}");
+    }
+    let made = "h := fn (n := i32) -> cr.Value ( translate(dyad n) ),\n";
+    assert_eq!(added_by(&own(made, "h(9)"), "own"), Ok(9));
+    for body in ["translate(dyad lhs)", "x := dyad lhs, translate(x)", "x := lhs, translate(x)"] {
+        assert_eq!(sum_by(&own("", body), "own", "7 + b", ""), Ok(7), "{body}");
+    }
+
+    let kept = own("d := mut dyad (i32 7),\n", "translate(d)");
+    assert_eq!(sum_by(&kept, "own", "a + b", ""), Ok(7));
+    assert_eq!(sum_by(&kept, "own", "a + b", "d = dyad (i32 9),"), Ok(7));
 }
 
 #[test]
