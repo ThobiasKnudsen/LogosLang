@@ -87,6 +87,13 @@ unsafe fn checked(lw: &mut Lowerer, node: DyadPtr, given: Value) -> Result<Value
     }
 }
 
+/// Why no translation stands for a node one of whose paths leaves, or goes on without the value
+/// another path gives.
+pub(crate) fn a_path_gives_none() -> CompileError {
+    let why = "a translation gives a value whichever path runs, and a path of this node gives none";
+    CompileError::Run(Box::new(cannot(why)))
+}
+
 /// Which word of a node each parameter of `entry` names, read once in a compile.
 ///
 /// # Safety

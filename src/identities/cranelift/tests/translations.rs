@@ -371,3 +371,125 @@ fn an_entry_two_types_share_gets_the_parts_of_each() {
                  interpreted := f(1, 2),\nf.compile(),\ninterpreted * 1000 + f(1, 2)";
     assert_eq!(Fixture::new().number(given), Ok(-101_101));
 }
+
+/// `pt`, a record, and `sq`, whose `run` gives one.
+const RECORD_TYPES: &str = "pt := type ( x := pub mut i32, y := pub mut i32 ),\n\
+     sq := type (\n\
+     a := pub i32,\noutput_type := static type pt,\n\
+     run := static fn () -> output_type ( pt (a, a) ),\nparse_rank := static 70,\n\
+     parse := static fn (tape := parsing_tape) -> void! (\n\
+     tape[0].type = sq,\ntape[0].a = tape[1],\ntape.remove(1),\n\
+     tape.is_constructed[0] = true\n)\n),\n";
+
+/// What a program ends with that gives `ty` the entry `own` after the lines `before`, then runs
+/// `f`, a function's text, and `read`, which calls it: interpreted, then compiled.
+fn both_ways(before: &str, ty: &str, own: &str, f: &str, read: &str) -> [Result<i64, String>; 2] {
+    ["", "f.compile(),\n"].map(|compile| {
+        Fixture::new().number(&format!(
+            "{before}own := {own},\n{ty}.translations.set(cr, own),\nf := {f},\n{compile}{read}"
+        ))
+    })
+}
+
+const ASKED: &str = "fn () -> cr.Value ( abort «asked» )";
+
+/// That a compile of `f` asks for the entry of `ty`, which no run of `f` does.
+fn asks(before: &str, ty: &str, f: &str, read: &str) {
+    let [run, compiled] = both_ways(before, ty, ASKED, f, read);
+    assert!(run.is_ok(), "{f} interpreted: {run:?}");
+    let ends = compiled.expect_err(f);
+    assert!(ends.contains("asked"), "{f}: {ends}");
+}
+
+/// A type whose value is a record is asked for its entry wherever its node stands, and the entry
+/// gives the record by the address of its bytes.
+#[test]
+fn a_type_that_gives_a_record_is_compiled_by_its_entry() {
+    let record = "fn () -> cr.Value ( translate(dyad (pt (8, 9))) )";
+    for (f, read, run, built) in [
+        ("fn (n := i32) -> pt ( sq n )", "v := f(3),\nv.x * 10 + v.y", 33, 89),
+        ("fn (n := i32) -> pt ( return (sq n) )", "v := f(3),\nv.x * 10 + v.y", 33, 89),
+        ("fn (n := i32) -> i32 ( w := sq n, w.x * 10 + w.y )", "f(3)", 33, 89),
+        ("fn (n := i32) -> i32 ( w := mut pt (0, 0), w = sq n, w.x * 10 + w.y )", "f(3)", 33, 89),
+        ("fn (n := i32) -> i32 ( g(sq n) )", "f(3)", 33, 89),
+        ("fn (n := i32) -> i32 ( v := sq n, w := sq (n + 1), v.x * 10 + w.x )", "f(3)", 34, 88),
+        (
+            "fn (n := i32) -> pt ( if n > 0 ( sq n ) else ( pt (1, 2) ) )",
+            "v := f(3),\nv.x * 10 + v.y",
+            33,
+            89,
+        ),
+    ] {
+        let before = format!("{RECORD_TYPES}g := fn (p := pt) -> i32 ( p.x * 10 + p.y ),\n");
+        assert_eq!(both_ways(&before, "sq", record, f, read), [Ok(run), Ok(built)], "{f}");
+        asks(&before, "sq", f, read);
+    }
+}
+
+/// A record translated as a part is the address of its bytes, whatever node gives it.
+#[test]
+fn a_part_that_is_a_record_is_translated_as_its_address() {
+    let f = "fn (n := i32) -> pt ( sq n )";
+    let read = "v := f(3),\nv.x * 10 + v.y";
+    for (body, gives) in [
+        ("translate(dyad (pt (8, 9)))", 89),
+        ("translate(dyad kept)", 45),
+        ("translate(dyad (given(6)))", 66),
+        ("p := translate(dyad (pt (8, 9))), cr.store(«», cr.iconst(cr.I32, 1), p, 0), p", 19),
+    ] {
+        let before = format!(
+            "{RECORD_TYPES}kept := pt (4, 5),\ngiven := fn (n := i32) -> pt ( pt (n, n) ),\n"
+        );
+        let own = format!("fn () -> cr.Value ( {body} )");
+        assert_eq!(both_ways(&before, "sq", &own, f, read), [Ok(33), Ok(gives)], "{body}");
+    }
+}
+
+/// What passes a value on by its own lines is asked for its entry as any node is, as a line and
+/// as the last one, a function's body included.
+#[test]
+fn a_type_of_lines_is_compiled_by_its_entry() {
+    let forty_two = "fn () -> cr.Value ( cr.iconst(cr.I32, 42) )";
+    for (ty, f, run, built) in [
+        ("if", "fn (n := i32) -> i32 ( if n > 0 ( 1 ) else ( 2 ) )", 1, 42),
+        ("if", "fn (n := i32) -> i32 ( if n > 0 ( 1 ) else ( return 2 ) )", 1, 42),
+        ("if", "fn (n := i32) -> i32 ( if n > 0 ( return 1 ), 5 )", 1, 5),
+        ("for", "fn (n := i32) -> i32 ( s := mut i32 0, for i in 0..n ( s = s + 1 ), s )", 3, 0),
+        ("for", "fn (n := i32) -> i32 ( for i in 0..n ( return 7 ), 5 )", 7, 5),
+        ("while", "fn (n := i32) -> i32 ( while n > 0 ( return 7 ), 5 )", 7, 5),
+        ("scope", "fn (n := i32) -> i32 ( m := n + 1, m )", 4, 42),
+        ("scope", "fn (n := i32) -> i32 ( k := n, ( m := k + 1, m ) )", 4, 42),
+        ("scope", "fn (n := i32) -> i32 ( if n > 0 ( m := n + 1, m ) else ( 2 ) )", 4, 42),
+    ] {
+        assert_eq!(both_ways("", ty, forty_two, f, "f(3)"), [Ok(run), Ok(built)], "{f}");
+        asks("", ty, f, "f(3)");
+    }
+    // A loop as the last line gives nothing, so what its entry gives is not read.
+    for (ty, f) in [
+        ("for", "fn (n := i32) -> void ( for i in 0..n ( c = c + 1 ) )"),
+        ("while", "fn (n := i32) -> void ( while c < n ( c = c + 1 ) )"),
+        ("if", "fn (n := i32) -> void ( if n > 0 ( c = 3 ) )"),
+    ] {
+        let counted = both_ways("c := mut i32 0,\n", ty, forty_two, f, "f(3),\nc");
+        assert_eq!(counted, [Ok(3), Ok(0)], "{f}");
+        asks("c := mut i32 0,\n", ty, f, "f(3),\nc");
+    }
+}
+
+/// An entry gives one value for the whole node, which says nothing of the paths that give none.
+#[test]
+fn an_entry_of_a_node_with_a_path_that_gives_none_is_refused_with_why() {
+    let forty_two = "fn () -> cr.Value ( cr.iconst(cr.I32, 42) )";
+    for (ty, f, run) in [
+        ("if", "fn (n := i32) -> i32 ( if n > 0 ( 1 ), 5 )", 1),
+        ("for", "fn (n := i32) -> i32 ( for i in 0..n ( if i == 1 ( 9 ) ), 5 )", 9),
+        ("while", "fn (n := i32) -> i32 ( while n > 0 ( 7 ), 5 )", 7),
+        ("if", "fn (n := i32) -> i32 ( if n > 0 ( return 1 ) else ( return 2 ) )", 1),
+        ("scope", "fn (n := i32) -> i32 ( k := n, return k )", 3),
+    ] {
+        let [interpreted, compiled] = both_ways("", ty, forty_two, f, "f(3)");
+        assert_eq!(interpreted, Ok(run), "{f}");
+        let ends = compiled.expect_err(f);
+        assert!(ends.contains("a path of this node gives none"), "{f}: {ends}");
+    }
+}

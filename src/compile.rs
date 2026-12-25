@@ -552,11 +552,37 @@ impl<'a, 'f> Lowerer<'a, 'f> {
     /// # Safety
     /// As [`Self::lower`]; `at` must be what [`Core::denoted`] gives now.
     unsafe fn lower_node(&mut self, at: Denoted) -> Result<Value, CompileError> {
+        self.translated(at.node, |_, value| Ok(value), |lw| lw.lower_run(at))
+    }
+
+    /// The one way to a node's lowering (›Backends are identities, and lowering is keyed by
+    /// them‹ [[R309]]): the entry its type has for the backend gives a value, which `take` hands
+    /// on, and `run` lowers a node whose type has none.
+    ///
+    /// # Safety
+    /// `node` must be a valid dyad from the store, read through its binding.
+    pub(crate) unsafe fn translated<T>(
+        &mut self,
+        node: DyadPtr,
+        take: impl FnOnce(&mut Self, Value) -> Result<T, CompileError>,
+        run: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        match translate::entry_of(self.types, dyad::ty(node)) {
+            Some(entry) => {
+                let value = translate::by_entry(self, entry, node)?;
+                take(self, value)
+            }
+            None => run(self),
+        }
+    }
+
+    /// [`Self::lower_node`] of a node no entry translates.
+    ///
+    /// # Safety
+    /// As [`Self::lower_node`].
+    unsafe fn lower_run(&mut self, at: Denoted) -> Result<Value, CompileError> {
         let node = at.node;
         let op = dyad::ty(node);
-        if let Some(entry) = translate::entry_of(self.types, op) {
-            return translate::by_entry(self, entry, node);
-        }
         match denoted_kind(self.types, at) {
             Read::Executable(Dispatch::Call(f)) => self.lower_call_into(f, node, None),
             // A step that gives a rational is interpreted only.
@@ -1330,14 +1356,14 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         self.rt
     }
 
-    /// [`Self::lower`] for a translation that `rt` runs; `None` where `node` is refused, which
-    /// [`Self::take_failure`] then gives.
+    /// The value of `node`, a record's as the address of its bytes, for a translation that `rt`
+    /// runs; `None` where `node` is refused, which [`Self::take_failure`] then gives.
     ///
     /// # Safety
     /// As [`Self::lower`].
     pub(crate) unsafe fn lower_under(&mut self, rt: &mut Runtime, node: DyadPtr) -> Option<Value> {
         let outer = std::mem::replace(&mut self.rt, (rt as *mut Runtime).cast());
-        let value = unpanicked(|| self.lower(node));
+        let value = unpanicked(|| by_copy::lower_whole(self, node));
         self.rt = outer;
         value.map_err(|e| self.failed = Some(e)).ok()
     }
