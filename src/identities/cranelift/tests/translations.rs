@@ -190,6 +190,38 @@ fn an_instruction_translated_as_its_neighbour_parts_from_the_interpreted_one() {
     assert!(missed.is_empty(), "the comparison misses:\n{}", missed.join("\n"));
 }
 
+/// ›Integer `/` and `%` are total and saturate; float `%` does not exist‹ [[R159]].
+#[test]
+fn a_signed_number_divided_by_zero_gives_the_end_of_its_type_on_its_own_side() {
+    let mut fixture = Fixture::new();
+    let mut wrong = Vec::new();
+    for t in TYPES.into_iter().filter(|t| t.is_signed_int()) {
+        let name = t.spelling();
+        let most = (1_i128 << (t.bytes() * 8 - 1)) - 1;
+        let least = -most - 1;
+        for op in ["/", "%"] {
+            let f = format!("f := fn (a := {name}, b := {name}) -> {name} ( a {op} b )");
+            for (tier, compile) in [("interpreted", ""), ("compiled", "f.compile(),\n")] {
+                let function = fixture
+                    .function(&format!("{f},\n{compile}f"))
+                    .unwrap_or_else(|e| panic!("{f}, {tier}: {e}"));
+                // SAFETY: `function` is a function, whose fields stand in its value.
+                let code = unsafe { *(dyad::value(function) as *const DyadPtr).add(FN_BCODE) };
+                assert_eq!(code.is_null(), compile.is_empty(), "{f} is to run {tier}");
+                for a in [least, -7, -1, 0, 1, 7, most] {
+                    let right = if op == "/" && a < 0 { least } else { most };
+                    let args = [encode_from_i128(t, a), encode_from_i128(t, 0)];
+                    let given = fixture.apply(function, &args);
+                    if given != encode_from_i128(t, right) {
+                        wrong.push(format!("{name}, {tier}: {a} {op} 0 is {given}, not {right}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// What a program ends with that gives `i32.add` the entry `entry`, after the lines `before`,
 /// compiles `a + b` and calls it with 1 and 2.
 fn added_by(before: &str, entry: &str) -> Result<i64, String> {
