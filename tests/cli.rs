@@ -32805,6 +32805,27 @@ fn a_receiver_is_found_where_the_arguments_left_it() {
          g := fn () -> i32 ( s := mut hashmap i32 -> i32, s.set(1, 7), m.set(1, s), 5 )",
         &[("m[1].set(2, g()), print «{m[1][1]} {m[1][2]}»", "7 5\n")],
     );
+    // A union's member, and a pointer in a field of the value the line's own function is called on.
+    assert_runs_on_both_tiers(
+        "pt := type ( x := pub mut i32, set := static pub fn (n := i32) -> void ( x = n ) ), \
+         other := type ( z := pub mut i32 ), un := type union ( p := mut pt, q := mut other ), \
+         w := mut un, w.p = mut pt (1), a := mut vec mut un [w], \
+         g := fn () -> i32 ( a.append(w), 5 ), \
+         bx := type ( r := pub mut @mut pt, o := pub @mut pt, \
+         turn := static pub fn () -> i32 ( r = o, 5 ), \
+         go := static pub fn () -> void ( r@.set(turn()) ) ), \
+         u := mut pt (1), v := mut pt (2), b := mut bx (&u, &v)",
+        &[("a[0].p.set(g()), print «{a[0].p.x}»", "5\n"), ("b.go(), print «{u.x} {v.x}»", "1 5\n")],
+    );
+    // What a `dyad ?` place holds. The compiler refuses a line whose types only the run knows, so
+    // the function that holds the line runs interpreted from either tier.
+    assert_runs_on_both_tiers(
+        &format!(
+            "{MOVED}, go := fn () -> void ( d := mut dyad ?, d = mut pt (1, 2), \
+             d.set(( d = mut pt (7, 8), 5 )), print «{{d.x}} {{d.y}}» )"
+        ),
+        &[("go()", "5 8\n")],
+    );
 }
 
 /// As [`a_receiver_is_found_where_the_arguments_left_it`], for a receiver two steps deep, whose outer
@@ -32855,7 +32876,9 @@ fn what_a_receiver_s_path_runs_comes_before_the_arguments_once() {
          row := fn () -> vec mut pt ( print «row», vec mut pt [mut pt (1, 2)] ), \
          w := mut pt (3, 4), \
          at := fn () -> @mut pt ( print «at», &w ), \
-         pick := fn (p := @mut pt) -> pt ( print «pick», p@ )"
+         pick := fn (p := @mut pt) -> pt ( print «pick», p@ ), \
+         held := type ( k := pub mut pt, \
+         read := static fn (member := u64) -> void ( print «read» ) )"
     );
     assert_runs_on_both_tiers(
         &defs,
@@ -32867,9 +32890,12 @@ fn what_a_receiver_s_path_runs_comes_before_the_arguments_once() {
             ("print «{made().sum(g())}»", "made\ng\n6\n"),
             ("print «{row()[zero()].sum(g())}»", "row\nzero\ng\n6\n"),
             ("at()@.set(g()), print «{w.x}»", "at\ng\n5\n"),
+            ("print «{(&made())@.sum(g())}»", "made\ng\n6\n"),
             ("w.set(g()), print «{w.x} {w.sum(g())}»", "g\ng\n5 10\n"),
             // The place a called function gives is found with the receiver, as `=` finds it.
             ("pick(&a[zero()]).set(g()), print «{a[0].x}»", "zero\ng\npick\n5\n"),
+            // A `read` slot runs just before the read of the field it stands before.
+            ("h := mut held (mut pt (1, 2)), h.k.set(g()), print «{h.k.x}»", "g\nread\nread\n5\n"),
             // An index is what it was before the arguments ran; a pointer is read with the place.
             (
                 "i := mut u64 0, p := &i, a.append(mut pt (3, 4)), \
@@ -32884,13 +32910,137 @@ fn what_a_receiver_s_path_runs_comes_before_the_arguments_once() {
     );
 }
 
+/// ›Holding is decided at the binding site, parameters included‹ [[R61]]: a value a call is made on
+/// is the call's to end as an argument's is, once, last argument first, whichever way the call is
+/// left.
+#[test]
+fn a_receiver_a_call_makes_is_ended_once_by_the_call_made_on_it() {
+    let defs = "error.no := «no», \
+                bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «free {n}» ), \
+                get := static pub fn () -> i32 ( n ), \
+                sum := static pub fn (k := i32) -> i32 ( n + k ), \
+                two := static pub fn (k := i32, l := i32) -> i32 ( n + k + l ), \
+                nth := static pub fn (k := i32) -> i32 ( l := array i32 [1, 2], l[k] ) ), \
+                mk := fn (n := i32) -> bag ( print «mk {n}», bag (n) ), \
+                g := fn (n := i32) -> i32 ( print «g {n}», n ), \
+                bad := fn (n := i32) -> i32! ( if n > 1 ( error.no «no» ), n ), \
+                past := fn (n := i32) -> i32 ( l := array i32 [1, 2], l[n] ), \
+                box := type ( b := pub mut bag, k := pub mut i32, \
+                free := static pub fn () -> void ( print «free box {k}», b.free() ) ), \
+                mb := fn (n := i32) -> box ( t := mut box, t.b = bag (n), t.k = n, t ), \
+                row := fn () -> array bag ( array bag [bag (1), bag (2)] ), \
+                key := fn () -> u64 ( print «key», 1 )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            ("print «{mk(1).sum(5)}», print «end»", "mk 1\nfree 1\n6\nend\n"),
+            ("print «{bag (4).sum(5)}», print «end»", "free 4\n9\nend\n"),
+            ("print «{mk(1).get()}», print «end»", "mk 1\nfree 1\n1\nend\n"),
+            ("print «{mk(1).sum(g(5))}», print «end»", "mk 1\ng 5\nfree 1\n6\nend\n"),
+            ("print «{g(mk(1).sum(5))}», print «end»", "mk 1\nfree 1\ng 6\n6\nend\n"),
+            (
+                "print «{mk(1).sum(mk(2).sum(g(3)))}», print «end»",
+                "mk 1\nmk 2\ng 3\nfree 2\nfree 1\n6\nend\n",
+            ),
+            (
+                "for i in 0..2 ( z := mk(i).sum(5), print «{z}» ), print «end»",
+                "mk 0\nfree 0\n5\nmk 1\nfree 1\n6\nend\n",
+            ),
+            (
+                "c := 1, print «{(if c == 1 ( mk(1) ) else ( mk(2) )).sum(g(5))}», print «end»",
+                "mk 1\ng 5\nfree 1\n6\nend\n",
+            ),
+            ("print «{mb(1).b.sum(g(5))}», print «end»", "g 5\n6\nfree box 1\nfree 1\nend\n"),
+            ("print «{row()[key()].sum(g(5))}», print «end»", "key\ng 5\n7\nfree 1\nfree 2\nend\n"),
+        ],
+    );
+    let leaves = "( if n > 1 ( return 77 ), n )";
+    let ends = "x := go(1), y := go(2), print «{x} {y}»";
+    let caught = "x := go(1) catch 0, y := go(2) catch 0, print «{x} {y}»";
+    for (gives, call, body, want) in [
+        ("i32", format!("mk(n).sum({leaves})"), ends, "mk 1\nfree 1\nmk 2\nfree 2\n2 77\n"),
+        (
+            "i32",
+            format!("mk(n).two(g(4), {leaves})"),
+            ends,
+            "mk 1\ng 4\nfree 1\nmk 2\ng 4\nfree 2\n6 77\n",
+        ),
+        (
+            "i32",
+            format!("mb(n).b.sum({leaves})"),
+            ends,
+            "free box 1\nfree 1\nfree box 2\nfree 2\n2 77\n",
+        ),
+        (
+            "i32",
+            format!("row()[key()].sum({leaves})"),
+            ends,
+            "key\nfree 1\nfree 2\nkey\nfree 1\nfree 2\n3 77\n",
+        ),
+        ("i32!", "mk(n).sum(try bad(n))".into(), caught, "mk 1\nfree 1\nmk 2\nfree 2\n2 0\n"),
+        ("i32", "mk(n).sum(bad(n) catch 9)".into(), ends, "mk 1\nfree 1\nmk 2\nfree 2\n2 11\n"),
+        (
+            "i32!",
+            "mb(n).b.sum(try bad(n))".into(),
+            caught,
+            "free box 1\nfree 1\nfree box 2\nfree 2\n2 0\n",
+        ),
+    ] {
+        let defs = format!("{defs}, go := fn (n := i32) -> {gives} ( {call} )");
+        assert_runs_on_both_tiers(&defs, &[(body, want)]);
+    }
+    for (body, out) in [
+        ("mk(1).nth(5)", "mk 1\nfree 1\n"),
+        ("mk(1).sum(past(5))", "mk 1\nfree 1\n"),
+        ("mk(1).two(mk(2).get(), past(5))", "mk 1\nmk 2\nfree 2\nfree 1\n"),
+    ] {
+        for compiled in ["", "run.compile(), "] {
+            let src = format!("{defs}, run := fn () -> void ( x := {body} ), {compiled}run()");
+            let stderr = "<command line>: run error: error.index_out_of_range: \
+                          the index is negative or at or past the array's size\n";
+            assert_eq!(run_line(&src), (Some(1), out.to_string(), stderr.to_string()), "{src}");
+        }
+    }
+}
+
+/// As [`a_receiver_is_found_where_the_arguments_left_it`], for a receiver that owns a list and that
+/// an argument replaces: the old value ends once, and the write lands in the new one.
+#[test]
+fn a_receiver_an_argument_replaces_is_ended_once_and_written_where_it_stands_then() {
+    assert_runs_on_both_tiers(
+        "bag := type ( xs := pub mut vec mut i32, n := pub mut i32, \
+         free := static pub fn () -> void ( print «free {n}», xs.free() ), \
+         put := static pub fn (i := u64, k := i32) -> void ( xs[i] = k ) ), \
+         mk := fn (n := i32) -> bag ( t := mut bag, t.xs = vec mut i32 [n, n], t.n = n, t )",
+        &[
+            (
+                "b := mut mk(1), b.put(1, ( b = mk(5), 6 )), print «{b.xs[0]} {b.xs[1]}»",
+                "free 1\n5 6\nfree 5\n",
+            ),
+            (
+                "b := mut mk(1), for i in 5..7 ( b.put(1, ( b = mk(i), 9 )) ), \
+                 print «{b.xs[0]} {b.xs[1]}»",
+                "free 1\nfree 5\n6 9\nfree 6\n",
+            ),
+        ],
+    );
+}
+
 /// A receiver that is nowhere once the arguments have run is a run error, never a read of the
 /// memory it left.
 #[test]
 fn a_receiver_the_arguments_took_away_is_a_run_error() {
     let past = "error.index_out_of_range: the index is at or past the vec's size";
     let gone = "no value holds this field here";
+    let other = "this union holds `q`, not `p`: a member is read only while the union holds it";
     for (body, out, why) in [
+        (
+            "un := type union ( p := mut pt, q := mut i32 ), w := mut un, w.p = mut pt (1, 2), \
+             w.p.set(( w.q = 8, 5 ))",
+            "",
+            other,
+        ),
         ("a.append(mut pt (3, 4)), a[1].set(replace()), print «end»", "", past),
         ("a[u64 9].set(g())", "g\n", past),
         ("b := mut vec mut pt [mut pt (1, 2)], b[0].sum(( b.free(), 5 )).free()", "", gone),

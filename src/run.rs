@@ -267,9 +267,7 @@ pub(crate) unsafe fn interpret_step(
 ) -> i64 {
     let rt = runtime_of(ctx);
     // SAFETY: `rt` is the runtime that made this very jump, live for its duration.
-    let saved = unsafe {
-        ((*rt).activations.len(), (*rt).stack.mark(), (*rt).constructing, (*rt).ahead.len())
-    };
+    let saved = unsafe { ((*rt).activations.len(), (*rt).stack.mark(), (*rt).constructing) };
     // SAFETY: as above.
     let outcome =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(unsafe { &mut *rt })));
@@ -281,7 +279,6 @@ pub(crate) unsafe fn interpret_step(
             (*rt).activations.truncate(saved.0);
             (*rt).stack.release(saved.1);
             (*rt).constructing = saved.2;
-            (*rt).ahead.truncate(saved.3);
         }
     };
     match outcome {
@@ -1680,10 +1677,11 @@ impl<'a> Runtime<'a> {
     }
 
     /// Evaluate a call's arguments in the caller's frame into its argument block `values`, the
-    /// first `hidden` parameters left the no-value word. A receiver is found last: what its path
-    /// runs comes first, then the other arguments, which may move what the receiver stands in
+    /// first `hidden` parameters left the no-value word. A receiver that is a place is found last:
+    /// what its path runs comes first, then the other arguments, which may move what it stands in
     /// (›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]).
-    /// `filled` counts the arguments in it, so a failing one leaves the count of those before it.
+    /// `filled` counts the arguments whose values the call holds from then on, so a failing one
+    /// leaves the count of those before it; a place is never held.
     ///
     /// # Safety
     /// `block` must be a function's and `call_node` a valid application of that function, from
@@ -1701,27 +1699,28 @@ impl<'a> Runtime<'a> {
         if hidden + args.len() != block.slots.len() {
             return Err(RunError::ArityMismatch);
         }
-        let receivers = usize::from(hidden == 0 && block.receiver);
-        let mut ahead = Vec::new();
-        if let Some(ran) = self.ran_arguments(call_node) {
+        let receiver = hidden == 0 && block.receiver;
+        let mut ahead = None;
+        let in_turn = if let Some(ran) = self.ran_arguments(call_node) {
             *values = ran;
+            0..usize::from(receiver)
         } else {
             *values = vec![0i64; block.words];
             if block.result.is_some() {
                 values[0] = dest.ok_or(RunError::NoWholeRead)? as i64;
             }
-            if args.len() > receivers && receivers == 1 {
+            if receiver && args.len() > 1 {
                 ahead = self.run_ahead(args[0])?;
             }
-            for (i, slot) in block.slots.iter().skip(hidden).enumerate().skip(receivers) {
-                self.eval_arg(slot, args[i], values)?;
-                *filled = i + 1;
-            }
+            usize::from(ahead.is_some())..args.len()
+        };
+        for i in in_turn {
+            self.eval_arg(&block.slots[hidden + i], args[i], values)?;
+            *filled = i + 1;
         }
-        if receivers == 1 {
+        if let Some(ahead) = ahead {
             self.with_ahead(ahead, |rt| rt.eval_arg(&block.slots[0], args[0], values))?;
         }
-        *filled = args.len();
         Ok(())
     }
 
@@ -1747,14 +1746,21 @@ impl<'a> Runtime<'a> {
         Ok(())
     }
 
-    /// Runs what the path `receiver` runs before its place is found, for [`Self::with_ahead`].
+    /// Runs what the path `receiver` runs before its place is found, for [`Self::with_ahead`];
+    /// `None`, and nothing run, where it is a value and no place.
     ///
     /// # Safety
     /// `receiver` must be a reduced dyad from the store.
-    unsafe fn run_ahead(&mut self, receiver: DyadPtr) -> Result<Vec<(DyadPtr, Ran)>, RunError> {
+    unsafe fn run_ahead(
+        &mut self,
+        receiver: DyadPtr,
+    ) -> Result<Option<Vec<(DyadPtr, Ran)>>, RunError> {
         use crate::identities::read::{run_ahead, Ahead};
+        let Some(steps) = run_ahead(self.types, receiver) else {
+            return Ok(None);
+        };
         let mut ran = Vec::new();
-        for step in run_ahead(self.types, receiver) {
+        for step in steps {
             ran.push(match step {
                 Ahead::Value(node) => (self.types.through(node), Ran::Value(self.run(node)?)),
                 Ahead::Arguments { call, finder } => {
@@ -1769,7 +1775,7 @@ impl<'a> Runtime<'a> {
                 }
             });
         }
-        Ok(ran)
+        Ok(Some(ran))
     }
 
     /// Runs `find`, which finds the place whose path ran `ahead`: each node of it takes what it

@@ -2146,7 +2146,7 @@ impl<'a> Lowerer<'a, '_> {
             self.builder.ins().iconst(self.ptr_ty, 0)
         } else {
             let slots: Vec<_> = by_copy::slots(core, callee).collect();
-            let receivers = usize::from(crate::identities::is_receiver(callee, 0));
+            let receiver = crate::identities::is_receiver(callee, 0);
             let ran = self.ran_arguments(node);
             let given_ahead = ran.is_some();
             let block = ran.unwrap_or_else(|| self.argument_block(front + words));
@@ -2163,21 +2163,25 @@ impl<'a> Lowerer<'a, '_> {
                 }
                 _ => {}
             }
-            // A receiver is found last, as the interpreter finds it.
-            let mut ahead = Vec::new();
-            if !given_ahead {
-                if args.len() > receivers && receivers == 1 {
+            // A receiver that is a place is found last, as the interpreter finds it.
+            let mut ahead = None;
+            let in_turn = if given_ahead {
+                0..usize::from(receiver)
+            } else {
+                if receiver && args.len() > 1 {
                     ahead = self.lower_ahead(args[0])?;
                 }
-                for (slot, &arg) in slots.iter().zip(args).skip(receivers) {
-                    let this = self.lower_arg(slot, arg, block, front)?;
-                    if dyad::ty(arg) == core.hold_ {
-                        let first = self.unwind.len() == held_from;
-                        self.unwind.push(Unwind::Held { arg, this, first });
-                    }
+                usize::from(ahead.is_some())..args.len()
+            };
+            for i in in_turn {
+                let arg = args[i];
+                let this = self.lower_arg(&slots[i], arg, block, front)?;
+                if dyad::ty(arg) == core.hold_ {
+                    let first = self.unwind.len() == held_from;
+                    self.unwind.push(Unwind::Held { arg, this, first });
                 }
             }
-            if receivers == 1 {
+            if let Some(ahead) = ahead {
                 let open = self.ahead.len();
                 self.ahead.extend(ahead);
                 self.lower_arg(&slots[0], args[0], block, front)?;
@@ -2268,17 +2272,21 @@ impl<'a> Lowerer<'a, '_> {
         Ok(v)
     }
 
-    /// Lowers what the path `receiver` runs before its place is found.
+    /// Lowers what the path `receiver` runs before its place is found; `None`, and nothing
+    /// lowered, where it is a value and no place.
     ///
     /// # Safety
     /// `receiver` must be a reduced dyad from the store.
     unsafe fn lower_ahead(
         &mut self,
         receiver: DyadPtr,
-    ) -> Result<Vec<(DyadPtr, Ran)>, CompileError> {
+    ) -> Result<Option<Vec<(DyadPtr, Ran)>>, CompileError> {
         use crate::identities::read::{run_ahead, Ahead};
+        let Some(steps) = run_ahead(self.types, receiver) else {
+            return Ok(None);
+        };
         let mut ran = Vec::new();
-        for step in run_ahead(self.types, receiver) {
+        for step in steps {
             ran.push(match step {
                 Ahead::Value(node) => (self.types.through(node), Ran::Value(self.lower(node)?)),
                 Ahead::Arguments { call, finder } => {
@@ -2293,7 +2301,7 @@ impl<'a> Lowerer<'a, '_> {
                 }
             });
         }
-        Ok(ran)
+        Ok(Some(ran))
     }
 
     /// The value `node` gave ahead, taken.

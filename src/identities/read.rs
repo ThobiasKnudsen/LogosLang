@@ -1091,12 +1091,14 @@ pub(crate) enum Ahead {
 /// What the path `node` runs before its place is found, in the order it runs: the keys, the value
 /// it starts from and the indexes. A name, a field and what a pointer in a place points at are
 /// read as the place is found, and a call the program wrote for a place runs its body there
-/// (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]).
+/// (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]). `None` where `node` is itself the
+/// value a path would start from, which no place holds.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-pub(crate) unsafe fn run_ahead(types: &Core, node: DyadPtr) -> Vec<Ahead> {
+pub(crate) unsafe fn run_ahead(types: &Core, node: DyadPtr) -> Option<Vec<Ahead>> {
     let (mut ahead, mut arguments) = (Vec::new(), Vec::new());
+    let whole = super::scope::value_node(types, node);
     let mut next = Some(node);
     while let Some(node) = next {
         let at = super::scope::value_node(types, node);
@@ -1114,12 +1116,13 @@ pub(crate) unsafe fn run_ahead(types: &Core, node: DyadPtr) -> Vec<Ahead> {
                     next = Some(*(dyad::value(at) as *const DyadPtr));
                 }
             }
+            Read::Executable(_) if at == whole => return None,
             Read::Executable(_) => ahead.push(Ahead::Value(at)),
             _ => {}
         }
     }
     ahead.extend(arguments.into_iter().rev());
-    ahead
+    Some(ahead)
 }
 
 /// What `at`, a node on the path to a place, finds its own place through: what it hands on, the
