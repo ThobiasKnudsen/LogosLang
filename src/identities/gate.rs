@@ -291,6 +291,11 @@ pub(crate) fn words(types: &Core) -> [(DyadPtr, &'static str); 4] {
     std::array::from_fn(|i| (ids[i], WORDS[i]))
 }
 
+/// Whether `id` is an attribute word.
+pub(crate) fn is_word(types: &Core, id: DyadPtr) -> bool {
+    words(types).iter().any(|&(word, _)| word == id)
+}
+
 /// No node is ever typed by an attribute word but its instances, which a relation node points to.
 pub(super) fn word(cx: &mut Cx, name: &str) -> DyadPtr {
     let record = meta::token_record(cx, meta::prec::ONE_RANK, crate::parse::Assoc::Right, &[]);

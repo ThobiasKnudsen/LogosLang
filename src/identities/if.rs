@@ -54,6 +54,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> (DyadPtr, DyadPtr, DyadPt
         Ok(crate::parse::Constructed::Placed)
     });
     cx.lower.insert(if_, lower);
+    cx.placings.insert(if_, super::place::by_arms);
     let leaf = callable::mint_native(cx.store, cs.callable, run, cs.seed_native);
 
     // `else` is a parse-only token between the branches, not a function.
