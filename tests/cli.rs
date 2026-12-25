@@ -9586,6 +9586,517 @@ fn a_map_a_dyad_place_holds_is_read_and_written_by_key() {
     )]);
 }
 
+/// The refusal of a write into what nothing holds, whatever the value is.
+const UNHELD: &str = "this is not an assignable place: it lies in a value nothing holds, such as \
+                      the copy a call hands back, so the write would be lost";
+
+/// What [`a_write_into_what_nothing_holds_is_refused`] and its neighbours write into: records whose
+/// `static` functions write a field, and functions that give one, a copy of one and one's place.
+const HELD: &str = "pt := type ( x := pub mut i32, y := pub mut i32, \
+     set := static pub fn (n := i32) -> void ( x = n ), \
+     bump := static pub fn () -> i32 ( x = x + 1, x ), \
+     peek := static pub fn () -> i32 ( x ) ), \
+     o := type ( p := pub mut pt ), oo := type ( i := pub mut o ), \
+     map := type hashmap i32 -> i32, some := type union ( i := mut i32, f := mut f64 ), \
+     made := fn () -> pt ( pt (1, 2) ), made_mut := fn () -> mut pt ( mut pt (1, 2) ), \
+     same := fn (v := pt) -> pt ( v ), at := fn (q := @mut pt) -> pt ( q@ ), \
+     at_imm := fn (q := @pt) -> pt ( q@ ), \
+     row := fn () -> array mut pt ( array mut pt [pt (1, 2)] ), \
+     grown := fn () -> vec mut i32 ( vec mut i32 [1, 2] ), \
+     nested := fn () -> mut o ( mut o (pt (1, 2)) ), \
+     kept := fn () -> map ( m := mut map, m.set(1, 2), m ), \
+     given := fn () -> dyad ( mut pt (1, 2) ), \
+     boxed := fn () -> (own @mut pt)! ( try alloc 1 of mut pt (1, 2) ), \
+     early := fn (c := bool, p := @mut pt, q := @mut pt) -> pt ( if c ( return p@ ), q@ ), \
+     either := fn (c := bool, p := @mut pt, q := @mut pt) -> pt ( if c ( p@ ) else ( q@ ) )";
+
+/// A record that owns a `vec`, a function that gives one, and a function that gives the place of a
+/// `vec`'s element.
+const TWO: &str =
+    "two := type ( b := pub mut vec mut i32, free := static fn () -> void ( b.free() ) ), \
+     mk := fn () -> two ( t := mut two, t.b = vec mut i32 [1, 2], t ), \
+     nth := fn (k := u64, v := vec mut i32) -> @mut i32 ( v.ptr + k )";
+
+/// ›An access along a path needs every gate on the path to grant it‹ [[R122]]: a write into a field,
+/// an element or an entry of a value nothing holds would be lost, so it is refused where it is
+/// written, whatever the value's type and whether `=` or a `static` function writes.
+#[test]
+fn a_write_into_what_nothing_holds_is_refused() {
+    assert_refused_on_both_tiers(
+        HELD,
+        UNHELD,
+        &[
+            "(pt (1, 2)).x = 5",
+            "(mut pt (1, 2)).x = 5",
+            "made().x = 5",
+            "made_mut().x = 5",
+            "a := mut pt (1, 2), same(a).x = 5",
+            "a := mut pt (1, 2), (move a).x = 5",
+            "row()[0].x = 5",
+            "row()[0].set(5)",
+            "print «{row()[0].bump()}»",
+            "grown()[0] = 5",
+            "nested().p.x = 5",
+            "nested().p.set(5)",
+            "(mut o (pt (1, 2))).p.x = 5",
+            "(mut o (pt (1, 2))).p.set(5)",
+            "kept()[1] = 5",
+            "(dyad (mut pt (1, 2))).x = 5",
+            // A call that gives a dereference on more than one way out has no one place.
+            "a := mut pt (1, 2), b := mut pt (2, 3), early(true, &a, &b).x = 9",
+            "a := mut pt (1, 2), b := mut pt (2, 3), either(true, &a, &b).x = 9",
+        ],
+    );
+    // A part of a made value handed to a parameter, whichever, by a call the walk is met with
+    // first or again, or handed on by one arm of an `if`.
+    assert_refused_on_both_tiers(
+        &format!("{HELD}, {TWO}"),
+        UNHELD,
+        &[
+            "mk().b[0] = 5",
+            "nth(1, mk().b)@ = 5",
+            "t := mut mk(), t.b[0] = 3, mk().b[0] = 5",
+            "t := mut mk(), c := mut true, nth(1, if c ( mk().b ) else ( t.b ))@ = 5",
+            "t := mut mk(), c := mut true, nth(1, if c ( t.b ) else ( mk().b ))@ = 5",
+        ],
+    );
+    // A made value handed to a parameter whole, which ends with the call.
+    assert_refused_on_both_tiers(
+        &format!("{HELD}, {TWO}, same_vec := fn (v := vec mut i32) -> vec mut i32 ( v )"),
+        UNHELD,
+        &[
+            "nth(1, grown())@ = 5",
+            "v := mut vec mut i32 [1, 2], nth(1, same_vec(v))@ = 5",
+            "v := mut vec mut i32 [1, 2], nth(1, move v)@ = 5",
+            "a := mut vec mut vec mut i32 [vec mut i32 [1, 2]], nth(1, a[0])@ = 5",
+        ],
+    );
+    // What an `own` pointer points at ends with the pointer.
+    for body in ["(try boxed())@.x = 5", "(try boxed())@ = pt (3, 4)", "(try boxed())@.set(5)"] {
+        for src in [
+            format!("{HELD}, {body}"),
+            format!("{HELD}, f := fn () -> void! ( {body} ), f.compile(), try f()"),
+        ] {
+            assert_refused(&[(&src, UNHELD)]);
+        }
+    }
+    let dyads = "m := mut hashmap i32 -> dyad, m.set(1, mut pt (1, 2))";
+    // A function known only when it runs hands back a copy.
+    let run_only = "a := mut pt (1, 2), \
+                    f := fn (h := fn (q := @mut pt) -> pt) -> void ( h(&a).x = 5 ), f(at)";
+    assert_refused(&[(&format!("{HELD}, {run_only}"), UNHELD)]);
+    // stand-in for #1153
+    for body in [&format!("{dyads}, m[1].x = 5"), &format!("{dyads}, m[1].set(5)")] {
+        assert_refused(&[(&format!("{HELD}, {body}"), "this is not an assignable place")]);
+    }
+}
+
+/// ›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]: a value a
+/// call or an application just made is asked for its type's `mut`, as a name is.
+#[test]
+fn a_member_call_on_a_value_just_made_asks_its_type_for_mut() {
+    assert_runs_on_both_tiers(
+        HELD,
+        &[
+            ("print «{made_mut().bump()} {(mut pt (4, 2)).bump()}»", "2 5\n"),
+            // A function that only reads asks for no `mut`.
+            ("print «{made().peek()} {(pt (4, 2)).peek()} {row()[0].peek()}»", "1 4 1\n"),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        HELD,
+        "this value is not `mut`, and the function called on it writes it",
+        &[
+            "print «{made().bump()}»",
+            "print «{(pt (4, 2)).bump()}»",
+            "made().set(5)",
+            "a := mut pt (1, 2), same(a).set(5)",
+            "a := mut pt (1, 2), b := mut pt (2, 3), either(true, &a, &b).set(9)",
+            // `mut` went with the name `a`, not with the value moved out of it.
+            "a := mut pt (1, 2), print «{(move a).bump()}»",
+            "kept().set(1, 5)",
+        ],
+    );
+    assert_runs_on_both_tiers(
+        HELD,
+        &[
+            ("a := mut pt (1, 2), b := mut (move a), print «{b.bump()}»", "2\n"),
+            ("m := mut kept(), m.set(1, 5), print «{m[1]}»", "5\n"),
+        ],
+    );
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// write into what a call points at is read to its end where the function called ends in a call of
+/// itself, or two in calls of each other. Such a call gives no value, so nothing it writes is lost
+/// and the write is taken; where one arm of an `if` gives one, the write lands.
+#[test]
+fn a_write_through_a_function_that_ends_in_a_call_of_itself_is_read_to_its_end() {
+    let defs = "a := mut pt (1, 2), n := mut i32 1, \
+                f := fn (q := @mut pt) -> @mut pt ( f(q) ), \
+                said := fn (q := @mut pt) -> @mut pt ( print «said», said(q) ), \
+                counts := fn (q := @mut pt, n := i32) -> @mut pt ( counts(q, n + 1) ), \
+                each := fn (q := @mut pt) -> @mut pt ( \
+                    other := fn (r := @mut pt) -> @mut pt ( each(r) ), other(q) ), \
+                into := fn (q := @mut pt) -> @mut pt ( each(q) ), \
+                led := fn (q := @mut pt) -> @mut pt ( into(q) ), \
+                word := fn (q := @mut i32) -> @mut i32 ( word(q) )";
+    let writes = [
+        "f(&a)@.x = 5",
+        "f(&a)@ = pt (3, 4)",
+        "f(&a)@.set(5)",
+        "print «{f(&a)@.bump()}»",
+        "said(&a)@.x = 5",
+        "counts(&a, 0)@.x = 5",
+        "each(&a)@.x = 5",
+        "led(&a)@.x = 5",
+        "f(f(&a))@.x = 5",
+        "word(&n)@ = 5",
+    ];
+    let mut runs = Vec::new();
+    for write in writes {
+        let held = format!("{HELD}, {defs}, k := fn () -> void ( {write} )");
+        for src in [
+            format!("{held}, print «{{a.x}} {{n}}»"),
+            format!("{held}, k.compile(), print «{{a.x}} {{n}}»"),
+            format!("{HELD}, {defs}, if n == 9 ( {write} ), print «{{a.x}} {{n}}»"),
+        ] {
+            runs.push((src, "1 1\n"));
+        }
+    }
+    assert_runs(&runs);
+    assert_runs_on_both_tiers(
+        &format!(
+            "{HELD}, \
+             first := fn (q := @mut pt, c := bool) -> @mut pt ( if c ( q ) else ( first(q, c) ) ), \
+             last := fn (q := @mut pt, c := bool) -> @mut pt ( if c ( last(q, false) ) else ( q ) )"
+        ),
+        &[
+            ("a := mut pt (1, 2), first(&a, true)@.x = 5, print «{a.x}»", "5\n"),
+            ("a := mut pt (1, 2), last(&a, true)@.x = 5, print «{a.x}»", "5\n"),
+        ],
+    );
+    // `go` writes through `other` while the body of `each` is still being read, so what that walk
+    // found of `other` does not stand for the write `later` makes when the program runs.
+    let unread = "each := fn (k := u64, v := vec mut i32) -> @mut i32 ( \
+                      other := fn (k := u64, w := vec mut i32) -> @mut i32 ( each(k, w) ), \
+                      go := fn () -> void ( x := mut vec mut i32 [1, 2], other(0, x)@ = 5 ), \
+                      later := fn (t := type) -> void ( \
+                          a := array t [1], other(a[0], mk().b)@ = 5 ), \
+                      if k == 2 ( later(u64) ), v.ptr + k ), \
+                  v := mut vec mut i32 [1, 2, 3], each(2, v)@ = 7";
+    assert_refused(&[(&format!("{HELD}, {TWO}, {unread}"), UNHELD)]);
+}
+
+/// ›The checker reads a fact base the graph provides; the rules over it are user-definable‹
+/// [[R78]]: an element is held by its array or `vec`, a field by its record, and what a borrowed
+/// pointer points at by its owner, so a write into a field of one lands there.
+#[test]
+fn a_write_into_what_something_holds_lands_there() {
+    assert_runs_on_both_tiers(
+        HELD,
+        &[
+            ("a := array mut pt [pt (1, 2)], a[0].x = 5, print «{a[0].x}»", "5\n"),
+            ("a := array mut pt [pt (1, 2)], a[0].set(5), print «{a[0].x}»", "5\n"),
+            ("v := mut vec mut pt [pt (1, 2)], v[0].x = 5, print «{v[0].x}»", "5\n"),
+            ("v := mut vec mut pt [pt (1, 2)], v[0].set(5), print «{v[0].x}»", "5\n"),
+            (
+                "a := array mut array mut i32 [[1, 2], [3, 4]], a[1][0] = 5, \
+                 print «{a[1][0]} {a[0][0]}»",
+                "5 1\n",
+            ),
+            (
+                "a := array mut array mut pt [[pt (1, 2)], [pt (3, 4)]], a[1][0].x = 5, \
+                 a[0][0].set(6), print «{a[1][0].x} {a[0][0].x}»",
+                "5 6\n",
+            ),
+            (
+                "v := vec mut vec mut i32 [[1, 2], [3, 4]], v[1].append(5), v[1][0] = 7, \
+                 print «{v[1][2]} {v[1][0]} {v[0].size}»",
+                "5 7 2\n",
+            ),
+            ("a := mut oo (o (pt (1, 2))), a.i.p.x = 5, print «{a.i.p.x}»", "5\n"),
+            ("a := mut oo (o (pt (1, 2))), a.i.p.set(5), print «{a.i.p.x}»", "5\n"),
+            ("a := array mut o [o (pt (1, 2))], a[0].p.x = 5, print «{a[0].p.x}»", "5\n"),
+            ("a := array mut o [o (pt (1, 2))], a[0].p.set(5), print «{a[0].p.x}»", "5\n"),
+            // A bracket and a branch hand on the place they give.
+            ("a := mut pt (1, 2), (a).x = 5, print «{a.x}»", "5\n"),
+            ("a := array mut pt [pt (1, 2)], (a[0]).set(5), print «{a[0].x}»", "5\n"),
+            (
+                "a := mut pt (1, 2), b := mut pt (3, 4), (if true ( a ) else ( b )).set(5), \
+                 print «{a.x} {b.x}»",
+                "5 3\n",
+            ),
+            // A call that ends in a dereference stands for the place.
+            ("a := mut pt (1, 2), at(&a).x = 5, print «{a.x}»", "5\n"),
+            ("a := mut pt (1, 2), at(&a).set(5), print «{a.x}»", "5\n"),
+            ("a := mut pt (1, 2), h := at, h(&a).x = 5, print «{a.x}»", "5\n"),
+            ("v := mut some, v.i = 3, print «{v.i}»", "3\n"),
+        ],
+    );
+    // Which function a `mut` name holds is known only when the call runs, and what it gives is a
+    // copy.
+    let named = "a := mut pt (1, 2), h := mut at, h(&a).x = 5";
+    let filled = "a := mut pt (1, 2), t := type fn (q := @mut pt) -> pt, h := mut t ?, h = at, \
+                  h(&a).x = 5";
+    let second = "a := mut pt (1, 2), h := mut at, g := h, g(&a).x = 5";
+    let written = "a := mut pt (1, 2), h := mut fn (q := @mut pt) -> pt ( q@ ), h(&a).x = 5";
+    assert_refused_on_both_tiers(HELD, UNHELD, &[named, filled, second, written]);
+    let own = "p := try alloc 1 of mut pt (1, 2)";
+    assert_runs(&[(
+        format!("{HELD}, {own}, p@.x = 5, print «{{p@.x}}», p@.set(6), print «{{p@.x}}»"),
+        "5\n6\n",
+    )]);
+    assert_runs_on_both_tiers(
+        &format!("{HELD}, s := type ( c := static pub mut pt (1, 2), z := pub i32 )"),
+        &[("s.c.x = 5, print «{s.c.x}»", "5\n")],
+    );
+    assert_runs_on_both_tiers(
+        &format!("{HELD}, {TWO}"),
+        &[
+            ("t := mut mk(), nth(1, t.b)@ = 5, print «{t.b[1]}»", "5\n"),
+            // The call holds the made value, and gives a pointer into what `v` holds.
+            (
+                "first := fn (w := vec mut i32, p := @mut i32) -> @mut i32 ( p ), \
+                 v := mut vec mut i32 [1, 2], first(grown(), v.ptr)@ = 5, print «{v[0]}»",
+                "5\n",
+            ),
+            (
+                "t := mut mk(), c := mut true, nth(1, if c ( t.b ) else ( t.b ))@ = 5, \
+                 print «{t.b[1]}»",
+                "5\n",
+            ),
+        ],
+    );
+    let boxed =
+        "box := type ( p := pub mut own @mut i32 ?, free := static fn () -> void ( p.free() ) ), \
+                 cell := fn (b := @mut box) -> @mut i32 ( b@.p )";
+    let lent = "lent := type ( q := pub mut @mut i32 ? )";
+    assert_runs(&[
+        // A function that gives an `own` pointer it only borrows gives the pointer, not a copy of
+        // what it points at, and so does a record's field that borrows.
+        (
+            format!(
+                "{boxed}, b := mut box, q := try alloc 1 of mut i32 1, b.p = move q, cell(&b)@ = 5, \
+                 print «{{(b.p + 0)@}}»"
+            ),
+            "5\n",
+        ),
+        (
+            format!("{lent}, p := try alloc 1 of mut i32 1, v := mut lent (p), v.q@ = 5, print «{{p@}}»"),
+            "5\n",
+        ),
+        // The element type known only when the function runs.
+        (
+            "f := fn (t := type) -> i32 ( a := array t [1, 2], a[0] = 5, a[0] ), \
+             print «{f(mut i32)}»"
+                .to_string(),
+            "5\n",
+        ),
+    ]);
+    assert_refused_on_both_tiers(
+        HELD,
+        "this value is not `mut`: `a[0] = …` needs an `array mut T`",
+        &[
+            "a := array pt [pt (1, 2)], a[0].x = 5",
+            "a := array pt [pt (1, 2)], a[0].set(5)",
+            "v := mut vec pt [pt (1, 2)], v[0].x = 5",
+            "v := mut vec pt [pt (1, 2)], v[0].set(5)",
+            "a := mut pt (1, 2), at_imm(&a).x = 5",
+            "a := mut pt (1, 2), at_imm(&a).set(5)",
+        ],
+    );
+}
+
+/// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]: a map a field or an element holds is
+/// written in place, by key and by `set`, as one a name holds is, and a copy of it stays a copy.
+#[test]
+fn a_map_a_field_or_an_element_holds_is_written_in_place() {
+    let e = "e := mut map, e.set(2, 2)";
+    let cases = [
+        (
+            "a := array mut map [e, e], a[0][2] = 4, a[0].set(1, 7), \
+             print «{a[0][2]} {a[0][1]} {a[1][2]} {e[2]}»",
+            "4 7 2 2\n",
+        ),
+        (
+            "v := mut vec mut map [], v.append(e), v[0][2] = 4, v[0].set(1, 7), \
+             print «{v[0][2]} {v[0][1]} {e[2]}»",
+            "4 7 2\n",
+        ),
+        ("a := array mut map [e], x := mut a[0], x.set(2, 9), print «{a[0][2]} {x[2]}»", "2 9\n"),
+        (
+            "a := array mut map [e, e], a[1] = a[0], a[1][2] = 7, print «{a[0][2]} {a[1][2]}»",
+            "2 7\n",
+        ),
+        (
+            "v := mut vec mut map [e, e], v[1] = v[0], v[1].set(2, 7), \
+             print «{v[0][2]} {v[1][2]}»",
+            "2 7\n",
+        ),
+        // A record's field takes a copy of a map a name or an element holds.
+        (
+            "b := mut held (e), (b.m)[2] = 4, (b.m).set(1, 7), \
+             print «{(b.m)[2]} {(b.m)[1]} {e[2]}»",
+            "4 7 2\n",
+        ),
+        (
+            "a := array mut map [e], b := mut held (a[0]), (b.m).set(2, 7), \
+             print «{(b.m)[2]} {a[0][2]}»",
+            "7 2\n",
+        ),
+    ];
+    let cases = cases.map(|(body, want)| (format!("{e}, {body}"), want));
+    let cases: Vec<_> = cases.iter().map(|(body, want)| (body.as_str(), *want)).collect();
+    let defs = format!("{HELD}, held := type ( m := pub mut map )");
+    assert_runs_on_both_tiers(&defs, &cases);
+}
+
+/// ›A last value moves out‹ [[R66]]: what a function gives is its caller's own, so a `vec`, an
+/// `array` or a map it only borrows is handed back as a copy, as the value of an element is where it
+/// is taken itself. A name given as an argument stays the caller's own value.
+#[test]
+fn what_a_function_hands_back_is_its_callers_own() {
+    let owners = [
+        ("vec mut i32", "e := vec mut i32 [0, 1], a := vec vec mut i32 [e]", "vec vec mut i32"),
+        (
+            "array mut i32",
+            "e := array mut i32 [0, 1], a := array array mut i32 [[0, 1]]",
+            "array array mut i32",
+        ),
+        ("map", "e := mut map, e.set(1, 1), a := array mut map [e]", "array mut map"),
+    ];
+    for (ty, made, list) in owners {
+        let defs = format!(
+            "map := type hashmap i32 -> i32, put := fn (m := {ty}) -> i32 ( m[1] = 9, m[1] ), \
+             same := fn (m := {ty}) -> {ty} ( m ), first := fn (l := {list}) -> {ty} ( l[0] ), \
+             leave := fn (m := {ty}, c := bool) -> {ty} ( if c ( return m ), m ), \
+             node := fn (m := {ty}) -> dyad ( m )"
+        );
+        let given = |arg: &str, of: &str| format!("{made}, print «{{put({arg})}} {{{of}[1]}}»");
+        let cases = [
+            (given("e", "e"), "9 9\n"),
+            (given("a[0]", "a[0]"), "9 1\n"),
+            (given("a.at(0)", "a[0]"), "9 1\n"),
+            (given("same(e)", "e"), "9 1\n"),
+            (given("same(a[0])", "a[0]"), "9 1\n"),
+            (given("first(a)", "a[0]"), "9 1\n"),
+            (given("leave(e, true)", "e"), "9 1\n"),
+            (given("leave(e, false)", "e"), "9 1\n"),
+            (format!("{made}, x := mut a[0], x[1] = 9, print «{{x[1]}} {{a[0][1]}}»"), "9 1\n"),
+        ];
+        let cases: Vec<_> = cases.iter().map(|(body, want)| (body.as_str(), *want)).collect();
+        assert_runs_on_both_tiers(&defs, &cases);
+        let node = "d := mut node(e), d[1] = 9, print «{d[1]} {e[1]}»";
+        assert_runs(&[(format!("{defs}, {made}, {node}"), "9 1\n")]);
+    }
+}
+
+/// ›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]: a write
+/// through the name lands in the node it holds, where its type is `mut`; `(d)` is a copy.
+#[test]
+fn a_write_through_a_dyad_name_lands_and_one_into_its_copy_is_refused() {
+    let d = "d := dyad (mut pt (1, 2))";
+    assert_runs(&[
+        (format!("{HELD}, {d}, d.x = 5, print «{{d.x}}»"), "5\n"),
+        (format!("{HELD}, {d}, d.set(5), print «{{d.x}}»"), "5\n"),
+        (
+            format!(
+                "{HELD}, {TWO}, v := mut vec mut i32 [1, 2], d := mut dyad ?, d = v, \
+                 nth(1, d)@ = 5, print «{{d[1]}} {{v[1]}}»"
+            ),
+            "5 2\n",
+        ),
+        (
+            format!(
+                "{HELD}, {TWO}, v := mut vec mut i32 [1, 2], \
+                 g := fn (d := dyad) -> @mut i32 ( nth(1, d) ), g(v)@ = 5, print «{{v[1]}}»"
+            ),
+            "5\n",
+        ),
+    ]);
+    let not_mut = "`d` is not `mut`";
+    for (body, says) in [
+        ("d := dyad (pt (1, 2)), d.x = 5", not_mut),
+        ("q := mut pt (1, 2), d := dyad (q), d.x = 5", not_mut),
+        ("d := dyad ?, d = mut pt (1, 2), d.x = 5", not_mut),
+        ("f := fn (d := dyad ?) -> i32 ( d.x = 5, d.x ), f(mut pt (1, 2))", not_mut),
+        ("d := dyad (mut pt (1, 2)), (d).x = 5", "this is not an assignable place"),
+        ("given().x = 5", "this is not an assignable place"),
+        (
+            "d := dyad (mut pt (1, 2)), (d).set(5)",
+            "this value is not `mut`, and the function called on it writes it",
+        ),
+    ] {
+        assert_refused(&[(&format!("{HELD}, {body}"), says)]);
+    }
+}
+
+/// ›The checker reads a fact base the graph provides; the rules over it are user-definable‹
+/// [[R78]]: a node a Logos `parse` built is held by the name declared over it, at the top and in a
+/// function alike, so a field of it is written through the name, a bracket round it and a second
+/// name; one nothing names is refused.
+#[test]
+fn a_node_a_parse_built_is_written_through_its_name() {
+    let r = "r := type ( n := pub mut i32, parse_rank := static pub 60, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+                 tape[0].type = r, tape[0].n = tape[1], tape.is_constructed[0] = true, \
+                 tape.remove(1) ) )";
+    let cases = [
+        ("a := mut (r 5), a.n = i32 9, print «{a.n}»", "9\n"),
+        ("a := mut (r 5), (a).n = i32 9, print «{a.n}»", "9\n"),
+        ("a := mut (r 5), ((a)).n = i32 9, print «{a.n}»", "9\n"),
+        ("a := mut (r 5), f := fn () -> void ( (a).n = i32 9 ), f(), print «{a.n}»", "9\n"),
+        ("a := mut (r 5), b := mut (a), b.n = i32 9, print «{b.n}»", "9\n"),
+        ("a := mut (r 5), a.n = a.n + i32 1, print «{a.n}»", "6\n"),
+        ("a := mut (r 5), f := fn () -> void ( a.n = i32 9 ), f(), print «{a.n}»", "9\n"),
+    ];
+    let cases = cases.map(|(body, want)| (format!("{r}, {body}"), want));
+    assert_runs(&cases);
+    let places = "m := mut hashmap i32 -> i32, w := type ( \
+                      parse := static pub fn (tape := parsing_tape) -> void! ( \
+                          tape[0] = m, tape.is_constructed[0] = true ) )";
+    let holds = "h := type ( n := pub mut dyad ?, parse_rank := static pub 60, \
+                     parse := static pub fn (tape := parsing_tape) -> void! ( \
+                         tape[0].type = h, tape[0].n = tape[1], tape.is_constructed[0] = true, \
+                         tape.remove(1) ) )";
+    assert_runs(&[
+        // A cell of the tape takes the map itself, and no copy of it.
+        (format!("{places}, w.set(1, 5), print «{{m[1]}}»"), "5\n"),
+        // The array is held by the name `a`, through the field of its node.
+        (
+            format!(
+                "{holds}, a := mut (h (array mut i32 [1, 2])), f := fn () -> void ( a.n[0] = 7 ), \
+                 print «read»"
+            ),
+            "read\n",
+        ),
+    ]);
+    assert_refused(&[
+        (&format!("{r}, (r 5).n = i32 9"), UNHELD),
+        (&format!("{r}, a := (r 5), a.n = i32 9"), "`a` is not `mut`"),
+        (&format!("{r}, a := (r 5), (a).n = i32 9"), "`a` is not `mut`"),
+    ]);
+}
+
+/// ›`=` sits beside `:=`, and returns nothing‹ [[R277]]: the index and the call left of a write run
+/// once, after the right side of `=` and before the arguments of a `static` function.
+#[test]
+fn what_a_written_path_runs_runs_once_and_in_order() {
+    let defs = format!(
+        "{HELD}, k := fn () -> u64 ( print «k», 0 ), v := fn () -> i32 ( print «v», 9 ), \
+         told := fn (q := @mut pt) -> pt ( print «told», q@ )"
+    );
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            ("a := array mut pt [pt (1, 2)], a[k()].x = v(), print «{a[0].x}»", "v\nk\n9\n"),
+            ("a := array mut pt [pt (1, 2)], a[k()].set(v()), print «{a[0].x}»", "k\nv\n9\n"),
+            ("a := mut pt (1, 2), told(&a).x = v(), print «{a.x}»", "v\ntold\n9\n"),
+        ],
+    );
+}
+
 #[test]
 fn a_maps_places_hold_the_unknown() {
     let memo = "pm := mut hashmap type -> hashmap type -> type, row := mut pm[i32]";

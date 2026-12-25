@@ -8929,6 +8929,42 @@ fn a_nest_of_brackets_each_declaring_a_name_reads_each_bracket_once() {
     }
 }
 
+/// ›A last value moves out‹ [[R66]]: a map a function only borrows is copied where the function
+/// hands it on and nowhere after, so a name takes the copy it was handed, and a read that goes on
+/// along the path copies none.
+#[test]
+fn a_map_a_function_hands_on_is_copied_once() {
+    let made = |body: &str| {
+        let src = format!(
+            "h := type hashmap i32 -> i32, e := mut h, e.set(1, 1), a := array mut h [e], \
+             same := fn (m := h) -> h ( m ), at_one := fn (m := h) -> i32 ( m[1] ), {body}"
+        );
+        let (mut store, mut trie, core) = new_core();
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        let mut p = Parser::new(&src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+        p.read_lines(crate::parse::LinesEnd::TextEnd).unwrap();
+        assert_eq!(p.finish().unwrap().expect("the program gives a value").1, 1, "{src}");
+        p.end_tail().unwrap();
+        drop(p);
+        store.sides().unwrap().tables.len()
+    };
+    let each = |read: &str| made(&format!("n := mut i32 0, for i in 0..9 ( n = {read} ), n"));
+    assert_eq!(each("a[0][1]"), each("e[1]"), "a read in a loop");
+    let before = made("e[1]");
+    for (body, copies) in [
+        ("a[0][1]", 0),
+        ("at_one(e)", 0),
+        ("at_one(a[0])", 1),
+        ("at_one(same(e))", 1),
+        ("x := e, x[1]", 1),
+        ("x := a[0], x[1]", 1),
+        ("x := same(e), x[1]", 1),
+    ] {
+        assert_eq!(made(body) - before, copies, "{body}");
+    }
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
 /// `parse` that writes a side of each line of a bracket has what the lines make read off them in
 /// step with the lines, not with the writes times the lines. Each run on a thread of its own.
@@ -8985,6 +9021,41 @@ fn what_a_type_starts_with_is_read_off_its_fields_once() {
         let [once, often] = [1, 100]
             .map(|passes| steps(format!("{}for 0..{passes} ( v := mut t3 ), i32 1", chain(3))));
         assert_eq!(once, often, "{first}: 1 pass, then 100");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// write through a chain of functions, each ending in a call of the one before, reads each body
+/// once for what holds its place, and a write after it reads none again. Each run on a thread of
+/// its own.
+#[test]
+fn a_write_through_a_chain_of_calls_reads_each_body_once() {
+    let steps = |first: &str, ends: &str, functions: usize, writes: usize| {
+        let chain: String = (1..=functions)
+            .map(|i| {
+                let ends = ends.replace("before", &format!("way{}", i - 1));
+                format!("way{i} := fn (q := @mut p, c := bool) -> @mut p ( {ends} ), ")
+            })
+            .collect();
+        let src = format!(
+            "p := type ( x := pub mut i32 ), a := mut p (1), \
+             way0 := fn (q := @mut p, c := bool) -> @mut p ( {first} ), {chain}\
+             w := fn () -> void ( {}a.x = 1 ), a.x",
+            format!("way{functions}(&a, true)@.x = 5, ").repeat(writes)
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 1, "{src}");
+            super::read::UNHELD_STEPS.with(|n| n.get())
+        })
+    };
+    for first in ["q", "way0(q, c)"] {
+        for ends in ["before(q, c)", "if c ( before(q, c) ) else ( before(q, c) )"] {
+            let [few, many] = [10, 40].map(|functions| steps(first, ends, functions, 1));
+            assert!(many - few <= 8 * 30, "{first}, {ends}: {few} steps for 10, {many} for 40");
+            let [near, far] =
+                [10, 40].map(|functions| steps(first, ends, functions, 50)).map(|n| n / 50);
+            assert!(far <= near + 8, "{first}, {ends}: {near} steps a write for 10, {far} for 40");
+        }
     }
 }
 
