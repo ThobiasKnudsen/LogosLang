@@ -538,6 +538,10 @@ pub struct Runtime<'a> {
     /// What each line being run made that nothing took, each node with the value it gave,
     /// innermost line's last; a line's end frees its own.
     line_values: Vec<(DyadPtr, i64)>,
+    /// What the path to a receiver being found ran before the other arguments, each by its node,
+    /// which takes it instead of running again. All are taken before a body on the path runs, so
+    /// one that reaches the same line again finds none.
+    ahead: Vec<(DyadPtr, Ran)>,
     /// The values with an end of their own the pass ran early that nothing has taken yet, each
     /// as the node standing in its place (`identities::ran`).
     stood: Vec<DyadPtr>,
@@ -557,6 +561,14 @@ pub struct Runtime<'a> {
     inlined: Option<Vec<Vec<u8>>>,
     /// Handed to every jump into machine code.
     pub(crate) ctx: Context,
+}
+
+/// What a node of a path gave when it ran ahead of the path's place
+/// ([`crate::identities::read::run_ahead`]).
+enum Ran {
+    Value(i64),
+    /// The argument block of a finder's call, its receiver not found yet.
+    Arguments(Vec<i64>),
 }
 
 /// What `lex «…»` lexes against. Raw, because the parser owns both and the
@@ -650,6 +662,7 @@ impl<'a> Runtime<'a> {
             fresh_this: None,
             plans: Vec::new(),
             line_values: Vec::new(),
+            ahead: Vec::new(),
             stood: Vec::new(),
             unread_lines: Vec::new(),
             unwritten_lines: Vec::new(),
@@ -1557,6 +1570,9 @@ impl<'a> Runtime<'a> {
             return Err(RunError::TooDeep);
         }
         let at = self.types.denoted(node);
+        if let Some(value) = self.ran_value(at.node) {
+            return Ok(value);
+        }
         let held = self.held_as(node);
         let value = self.dispatch(at)?;
         if let Some(maker) = held {
@@ -1680,10 +1696,12 @@ impl<'a> Runtime<'a> {
         Ok(crate::identities::numtype::read_scalar_nt(nt, slot))
     }
 
-    /// Evaluate a call's arguments in the caller's frame into its argument block `values`: a
-    /// record copied at its width, anything else in its container, the first `hidden`
-    /// parameters left the no-value word. `filled` counts the arguments in it, so a failing one
-    /// leaves the count of those before it.
+    /// Evaluate a call's arguments in the caller's frame into its argument block `values`, the
+    /// first `hidden` parameters left the no-value word. A receiver that is a place is found last:
+    /// what its path runs comes first, then the other arguments, which may move what it stands in
+    /// (›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]).
+    /// `filled` counts the arguments whose values the call holds from then on, so a failing one
+    /// leaves the count of those before it; a place is never held.
     ///
     /// # Safety
     /// `block` must be a function's and `call_node` a valid application of that function, from
@@ -1701,23 +1719,118 @@ impl<'a> Runtime<'a> {
         if hidden + args.len() != block.slots.len() {
             return Err(RunError::ArityMismatch);
         }
-        *values = vec![0i64; block.words];
-        if block.result.is_some() {
-            values[0] = dest.ok_or(RunError::NoWholeRead)? as i64;
-        }
-        for (i, slot) in block.slots.iter().skip(hidden).enumerate() {
-            let arg = args[i];
-            match slot.width {
-                Some(width) => {
-                    let src = by_copy::record_addr(self, arg)?;
-                    let dst = values.as_mut_ptr().add(slot.word).cast::<u8>();
-                    std::ptr::copy_nonoverlapping(src, dst, width);
-                }
-                None => values[slot.word] = self.run(arg)?,
+        let receiver = hidden == 0 && block.receiver;
+        let mut ahead = None;
+        let in_turn = if let Some(ran) = self.ran_arguments(call_node) {
+            *values = ran;
+            0..usize::from(receiver)
+        } else {
+            *values = vec![0i64; block.words];
+            if block.result.is_some() {
+                values[0] = dest.ok_or(RunError::NoWholeRead)? as i64;
             }
+            if receiver && args.len() > 1 {
+                ahead = self.run_ahead(args[0])?;
+            }
+            usize::from(ahead.is_some())..args.len()
+        };
+        for i in in_turn {
+            self.eval_arg(&block.slots[hidden + i], args[i], values)?;
             *filled = i + 1;
         }
+        if let Some(ahead) = ahead {
+            self.with_ahead(ahead, |rt| rt.eval_arg(&block.slots[0], args[0], values))?;
+        }
         Ok(())
+    }
+
+    /// Evaluate the argument `arg` into its `slot` of the block `values`: a record copied at its
+    /// width, anything else in its container.
+    ///
+    /// # Safety
+    /// `slot` must be one of `values`' block and `arg` an argument of its type, from the store.
+    unsafe fn eval_arg(
+        &mut self,
+        slot: &by_copy::Slot,
+        arg: DyadPtr,
+        values: &mut [i64],
+    ) -> Result<(), RunError> {
+        match slot.width {
+            Some(width) => {
+                let src = by_copy::record_addr(self, arg)?;
+                let dst = values.as_mut_ptr().add(slot.word).cast::<u8>();
+                std::ptr::copy_nonoverlapping(src, dst, width);
+            }
+            None => values[slot.word] = self.run(arg)?,
+        }
+        Ok(())
+    }
+
+    /// Runs what the path `receiver` runs before its place is found, for [`Self::with_ahead`];
+    /// `None`, and nothing run, where it is a value and no place.
+    ///
+    /// # Safety
+    /// `receiver` must be a reduced dyad from the store.
+    unsafe fn run_ahead(
+        &mut self,
+        receiver: DyadPtr,
+    ) -> Result<Option<Vec<(DyadPtr, Ran)>>, RunError> {
+        use crate::identities::read::{run_ahead, Ahead};
+        let Some(steps) = run_ahead(self.types, receiver) else {
+            return Ok(None);
+        };
+        let mut ran = Vec::new();
+        for step in steps {
+            ran.push(match step {
+                Ahead::Value(node) => (self.types.through(node), Ran::Value(self.run(node)?)),
+                Ahead::Arguments { call, finder } => {
+                    let block = by_copy::block(self.types, finder);
+                    let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
+                    let mut values = vec![0i64; block.words];
+                    let given = block.slots.iter().zip(args);
+                    for (slot, &arg) in given.skip(usize::from(block.receiver)) {
+                        self.eval_arg(slot, arg, &mut values)?;
+                    }
+                    (call, Ran::Arguments(values))
+                }
+            });
+        }
+        Ok(Some(ran))
+    }
+
+    /// Runs `find`, which finds the place whose path ran `ahead`: each node of it takes what it
+    /// gave then.
+    fn with_ahead<T>(
+        &mut self,
+        ahead: Vec<(DyadPtr, Ran)>,
+        find: impl FnOnce(&mut Self) -> Result<T, RunError>,
+    ) -> Result<T, RunError> {
+        let open = self.ahead.len();
+        self.ahead.extend(ahead);
+        let found = find(self);
+        debug_assert!(found.is_err() || self.ahead.len() == open, "a path's node ran twice");
+        self.ahead.truncate(open);
+        found
+    }
+
+    /// The value `node` gave ahead, taken.
+    fn ran_value(&mut self, node: DyadPtr) -> Option<i64> {
+        let ran = |(of, ran): &(DyadPtr, Ran)| *of == node && matches!(ran, Ran::Value(_));
+        let at = self.ahead.iter().position(ran)?;
+        match self.ahead.remove(at).1 {
+            Ran::Value(value) => Some(value),
+            Ran::Arguments(_) => None,
+        }
+    }
+
+    /// The argument block the finder's call `call` ran ahead, taken.
+    fn ran_arguments(&mut self, call: DyadPtr) -> Option<Vec<i64>> {
+        let ran = |(of, ran): &(DyadPtr, Ran)| *of == call && matches!(ran, Ran::Arguments(_));
+        let at = self.ahead.iter().position(ran)?;
+        match self.ahead.remove(at).1 {
+            Ran::Arguments(values) => Some(values),
+            Ran::Value(_) => None,
+        }
     }
 
     /// Copy the argument block into the parameter slots of the fresh frame at `base`: a

@@ -343,6 +343,17 @@ pub struct Lowerer<'a, 'f> {
     made: Vec<Made>,
     /// Where a value given now goes, innermost last: each scope, `if` or loop lowered as a value.
     targets: Vec<Target>,
+    /// What the path to a receiver being found ran before the other arguments, each by its node,
+    /// which takes it instead of being lowered again.
+    ahead: Vec<(DyadPtr, Ran)>,
+}
+
+/// What a node of a path gave when it was lowered ahead of the path's place
+/// ([`crate::identities::read::run_ahead`]).
+enum Ran {
+    Value(Value),
+    /// The argument block of a finder's call, its receiver not found yet.
+    Arguments(StackSlot),
 }
 
 /// A line being lowered, whose entry stands at `at` in [`Lowerer::unwind`], with a variable for
@@ -383,6 +394,9 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             return Err(CompileError::TooDeep);
         }
         let at = self.types.denoted(node);
+        if let Some(value) = self.ran_value(at.node) {
+            return Ok(value);
+        }
         let value = self.lower_node(at)?;
         let maker = crate::binding::maker(self.types, node);
         if self.plan_holds(maker) {
@@ -2071,11 +2085,11 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         let argv = if front + words == 0 {
             self.builder.ins().iconst(self.ptr_ty, 0)
         } else {
-            let block = self.builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                ((front + words) * 8) as u32,
-                3,
-            ));
+            let slots: Vec<_> = by_copy::slots(core, callee).collect();
+            let receiver = crate::identities::is_receiver(callee, 0);
+            let ran = self.ran_arguments(node);
+            let given_ahead = ran.is_some();
+            let block = ran.unwrap_or_else(|| self.argument_block(front + words));
             match dest {
                 Some(dest) if front == 0 => {
                     self.builder.ins().stack_store(dest, block, 0);
@@ -2089,27 +2103,29 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                 }
                 _ => {}
             }
-            for (i, slot) in by_copy::slots(core, callee).enumerate() {
+            // A receiver that is a place is found last, as the interpreter finds it.
+            let mut ahead = None;
+            let in_turn = if given_ahead {
+                0..usize::from(receiver)
+            } else {
+                if receiver && args.len() > 1 {
+                    ahead = self.lower_ahead(args[0])?;
+                }
+                usize::from(ahead.is_some())..args.len()
+            };
+            for i in in_turn {
                 let arg = args[i];
-                let at = ((front + slot.word) * 8) as i32;
-                let holds = dyad::ty(arg) == core.hold_;
-                if let Some(width) = slot.width {
-                    let src = by_copy::lower_record_addr(self, arg)?;
-                    let dst = self.builder.ins().stack_addr(self.ptr_ty, block, at);
-                    self.copy_bytes(dst, src, width);
-                    if holds {
-                        let first = self.unwind.len() == held_from;
-                        self.unwind.push(Unwind::Held { arg, this: dst, first });
-                    }
-                    continue;
-                }
-                let v = self.lower(arg)?;
-                let v = self.container(arg, v);
-                self.builder.ins().stack_store(v, block, at);
-                if holds {
+                let this = self.lower_arg(&slots[i], arg, block, front)?;
+                if dyad::ty(arg) == core.hold_ {
                     let first = self.unwind.len() == held_from;
-                    self.unwind.push(Unwind::Held { arg, this: v, first });
+                    self.unwind.push(Unwind::Held { arg, this, first });
                 }
+            }
+            if let Some(ahead) = ahead {
+                let open = self.ahead.len();
+                self.ahead.extend(ahead);
+                self.lower_arg(&slots[0], args[0], block, front)?;
+                debug_assert_eq!(self.ahead.len(), open, "a path's node was lowered twice");
             }
             self.builder.ins().stack_addr(self.ptr_ty, block, (front * 8) as i32)
         };
@@ -2159,6 +2175,93 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             Some(nt) => narrow_from_i64(self.builder, r, nt),
             None => self.const_i32(0),
         })
+    }
+
+    /// A stack slot for an argument block of `words` words.
+    fn argument_block(&mut self, words: usize) -> StackSlot {
+        self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            (words * 8) as u32,
+            3,
+        ))
+    }
+
+    /// Lowers the argument `arg` into its `slot` of the argument block `block`, whose first
+    /// `front` words are not the call's own: a record copied at its width, whose address there is
+    /// given, anything else in its container, which is given.
+    ///
+    /// # Safety
+    /// `slot` must be one of `block`'s and `arg` an argument of its type, from the store.
+    unsafe fn lower_arg(
+        &mut self,
+        slot: &by_copy::Slot,
+        arg: DyadPtr,
+        block: StackSlot,
+        front: usize,
+    ) -> Result<Value, CompileError> {
+        let at = ((front + slot.word) * 8) as i32;
+        if let Some(width) = slot.width {
+            let src = by_copy::lower_record_addr(self, arg)?;
+            let dst = self.builder.ins().stack_addr(self.ptr_ty, block, at);
+            self.copy_bytes(dst, src, width);
+            return Ok(dst);
+        }
+        let v = self.lower(arg)?;
+        let v = self.container(arg, v);
+        self.builder.ins().stack_store(v, block, at);
+        Ok(v)
+    }
+
+    /// Lowers what the path `receiver` runs before its place is found; `None`, and nothing
+    /// lowered, where it is a value and no place.
+    ///
+    /// # Safety
+    /// `receiver` must be a reduced dyad from the store.
+    unsafe fn lower_ahead(
+        &mut self,
+        receiver: DyadPtr,
+    ) -> Result<Option<Vec<(DyadPtr, Ran)>>, CompileError> {
+        use crate::identities::read::{run_ahead, Ahead};
+        let Some(steps) = run_ahead(self.types, receiver) else {
+            return Ok(None);
+        };
+        let mut ran = Vec::new();
+        for step in steps {
+            ran.push(match step {
+                Ahead::Value(node) => (self.types.through(node), Ran::Value(self.lower(node)?)),
+                Ahead::Arguments { call, finder } => {
+                    let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
+                    let given = by_copy::block(self.types, finder);
+                    let block = self.argument_block(given.words);
+                    let receivers = usize::from(given.receiver);
+                    for (slot, &arg) in given.slots.iter().zip(args).skip(receivers) {
+                        self.lower_arg(slot, arg, block, 0)?;
+                    }
+                    (call, Ran::Arguments(block))
+                }
+            });
+        }
+        Ok(Some(ran))
+    }
+
+    /// The value `node` gave ahead, taken.
+    fn ran_value(&mut self, node: DyadPtr) -> Option<Value> {
+        let ran = |(of, ran): &(DyadPtr, Ran)| *of == node && matches!(ran, Ran::Value(_));
+        let at = self.ahead.iter().position(ran)?;
+        match self.ahead.remove(at).1 {
+            Ran::Value(value) => Some(value),
+            Ran::Arguments(_) => None,
+        }
+    }
+
+    /// The argument block the finder's call `call` was given ahead, taken.
+    fn ran_arguments(&mut self, call: DyadPtr) -> Option<StackSlot> {
+        let ran = |(of, ran): &(DyadPtr, Ran)| *of == call && matches!(ran, Ran::Arguments(_));
+        let at = self.ahead.iter().position(ran)?;
+        match self.ahead.remove(at).1 {
+            Ran::Arguments(block) => Some(block),
+            Ran::Value(_) => None,
+        }
     }
 
     /// The argument block and count a call through a place hands the function at `fn_node`:
@@ -2610,6 +2713,7 @@ unsafe fn build_pass(
                 lines: Vec::new(),
                 made: Vec::new(),
                 targets: Vec::new(),
+                ahead: Vec::new(),
             };
             // SAFETY: `root` is a valid dyad tree from the store, as [`compile_body`] requires.
             lw.lower_as_value(|lw| unsafe { lw.lower_given(root) })?
