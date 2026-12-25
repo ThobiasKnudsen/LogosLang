@@ -96,6 +96,10 @@ pub enum RunError {
     BadIndex(i64),
     /// An index at or past the end of what it reads.
     PastEnd { index: i64, size: usize },
+    /// A number no text of the list of all texts has.
+    NoSuchText(u32),
+    /// A byte of a listed text a word was asked for at, inside a character.
+    InsideCharacter(u32),
     /// A negative cell count in `alloc`.
     BadCount(i64),
     /// A pointer whose pointee is neither scalar nor pointer.
@@ -175,6 +179,13 @@ pub enum RunError {
     /// A type minted through `type_mint` before the start read the file that declares it; that
     /// file's path.
     TypeMintUnread(&'static str),
+}
+
+impl RunError {
+    /// Text that `lex «…»` or a step of the lexer met and nothing spells.
+    pub(crate) fn unlexed(e: &crate::parse::ResolveError) -> Self {
+        RunError::Lex(Box::new(crate::report::resolve_message(e)))
+    }
 }
 
 /// What compiled code reaches the run through, its first argument. The fields
@@ -627,6 +638,8 @@ pub(crate) struct Host {
     /// The node a Logos parse's stamp `tape[k].type = type` makes for the line in a tape's cell
     /// before the body right of it is read, where a name holds that line; null where none does.
     pub(crate) own_type: unsafe fn(*mut (), crate::parse::Cell) -> DyadPtr,
+    /// The node of a word lexed on its own.
+    pub(crate) word: unsafe fn(*mut (), crate::parse::Cell) -> Result<DyadPtr, RunError>,
     /// [`crate::identities::type_mint::NAMED`]; stand-in for #902.
     pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
     /// Does what `fn`'s own parse leaves to the parser.
@@ -1211,11 +1224,35 @@ impl<'a> Runtime<'a> {
         // SAFETY: `lexer` is set only inside `hosting`, whose borrows outlive this call.
         let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), lexer.trie.as_ref()) };
         let tape = crate::parse::lex_fragment(scopes, trie, self.store, self.types, text)
-            .map_err(|e| RunError::Lex(Box::new(crate::report::resolve_message(&e))))?;
+            .map_err(|e| RunError::unlexed(&e))?;
         let mut tape = Box::new(tape);
         let handle: *mut crate::parse::ParsingTape = &mut *tape;
         self.fragments.push(tape);
         Ok(handle)
+    }
+
+    /// The node of the next word at or after `byte` of the listed text `number`, lexed against
+    /// the attached scopes and index ([`crate::parse::lex_next`]), and the byte after the word;
+    /// `None` at the end of the text.
+    pub(crate) fn lex_next(
+        &mut self,
+        number: u32,
+        byte: u32,
+    ) -> Result<Option<(DyadPtr, u32)>, RunError> {
+        let Some(lexer) = self.lexer else {
+            return Err(RunError::NoLexer);
+        };
+        // SAFETY: `lexer` is set only inside `hosting`, whose borrows outlive this call.
+        let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), lexer.trie.as_ref()) };
+        let lexed = crate::parse::lex_next(scopes, trie, self.store, self.types, number, byte)?;
+        let Some(cell) = lexed else { return Ok(None) };
+        let Some(host) = lexer.host else {
+            return Err(RunError::NoParser);
+        };
+        // SAFETY: the host is the parser that owns this runtime and is running it, set by
+        // `hosting` for exactly this call.
+        let node = unsafe { (host.word)(host.parser, cell) }?;
+        Ok(Some((node, cell.end() as u32)))
     }
 
     pub(crate) fn store(&mut self) -> &mut crate::store::Store {

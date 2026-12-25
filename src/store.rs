@@ -12,7 +12,7 @@ use crate::binding::Binding;
 use crate::compile::Artifact;
 use crate::dyad::{Dyad, DyadPtr};
 use crate::identities::type_mint::KeyPart;
-use crate::parse::{HeldLine, ParsingTape, SameRun};
+use crate::parse::{HeldLine, ListedText, ParsingTape, SameRun};
 
 /// One span reserved up front and never grown, so a bump never moves what came
 /// before, which every in-place writer relies on.
@@ -106,6 +106,8 @@ pub struct Store {
     /// The `copy` nodes built while a constructor runs, for the parse to check where they are
     /// made; `None` while none runs.
     copies: Option<Vec<DyadPtr>>,
+    /// The list of all texts, each by its number; stand-in for [[R412]].
+    pub(crate) listed: Vec<ListedText>,
     /// What the program's calls of Cranelift build in, `None` until the first.
     pub(crate) cranelift: Option<Box<crate::identities::cranelift::State>>,
     /// Last, so it is dropped after every field that points into it.
@@ -212,6 +214,7 @@ impl Store {
             lines: Vec::new(),
             natives: Vec::new(),
             copies: None,
+            listed: Vec::new(),
             cranelift: None,
         }
     }
@@ -254,7 +257,7 @@ impl Store {
     }
 
     /// The store's other parts, for a start graph; refused while it holds compiled code, a jump in
-    /// flight or a mint not yet handed to `type_mint`, which no start leaves.
+    /// flight, a mint not yet handed to `type_mint` or a listed text, which no start leaves.
     pub(crate) fn sides(&self) -> Result<Sides<'_>, &'static str> {
         let built = self.cranelift.is_some();
         if built || !self.artifacts.is_empty() || !self.retired.is_empty() || self.live_jumps != 0 {
@@ -262,6 +265,9 @@ impl Store {
         }
         if !self.early_mints.is_empty() {
             return Err("the store holds mints not yet handed to `type_mint`");
+        }
+        if !self.listed.is_empty() {
+            return Err("the store holds texts listed by `logos_text_number`");
         }
         let mut texts: Vec<(&[u8], DyadPtr)> =
             self.texts.iter().map(|(text, &node)| (&**text, node)).collect();
@@ -713,6 +719,14 @@ mod tests {
             assert_eq!((kept.len(), kept[&key], kept[&(1000 + key)]), (i + 2, -key, n));
         }
         assert_eq!(s.stats().boxed_allocs, count);
+    }
+
+    #[test]
+    fn a_store_with_a_listed_text_makes_no_start_graph() {
+        let mut s = Store::new();
+        assert!(s.sides().is_ok());
+        s.listed.push(unsafe { ListedText::new("a") });
+        assert_eq!(s.sides().err(), Some("the store holds texts listed by `logos_text_number`"));
     }
 
     #[test]

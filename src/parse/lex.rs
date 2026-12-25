@@ -10,6 +10,7 @@ use std::ops::Range;
 use super::*;
 use crate::binding::{Denoted, Frame, Storage};
 use crate::regex_trie::Change;
+use crate::run::RunError;
 
 /// The `{…}` scopes a token opened, each the byte range of an interior.
 pub type Opened = Vec<Range<usize>>;
@@ -290,7 +291,8 @@ pub(crate) fn token(
 /// `unknown_name` holding it, built into `store`, the pattern's construction done at the
 /// lex. The cell comes with the `{…}` scopes it opened, as ranges of `text`. `None` at the
 /// end of the text; `text` must outlive the cell. `before` is the cells lexed left of it on
-/// its tape, nearest first; `judged` as [`token`] takes it.
+/// its tape, nearest first, and `beyond` as [`value_ends`] takes it; `judged` as [`token`]
+/// takes it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lex_token<'c>(
     scopes: &ScopeStack,
@@ -299,7 +301,7 @@ pub(crate) fn lex_token<'c>(
     types: &Core,
     text: &str,
     pos: usize,
-    before: impl IntoIterator<Item = &'c Cell>,
+    (before, beyond): (impl IntoIterator<Item = &'c Cell>, bool),
     judged: bool,
 ) -> Result<Option<(Cell, Opened)>, ResolveError> {
     let bytes = text.as_bytes();
@@ -323,7 +325,7 @@ pub(crate) fn lex_token<'c>(
         } else {
             Left::Nothing
         }
-    } else if !value_ends(types, before) {
+    } else if !value_ends(types, before, beyond) {
         Left::Nothing
     } else if start > 0 && bytes[start - 1].is_ascii_whitespace() {
         Left::SpacedValue
@@ -345,10 +347,11 @@ pub(crate) fn lex_token<'c>(
 /// Whether a value ends where `before` ends, the cells left of a token, nearest first: a built
 /// cell, a held bracket, a closer, a literal, `?`, a name, a function or a type that takes a value
 /// does; an opener, `,`, an operator, a prefix word or a type whose `parse` is written in Logos
-/// does not, and a tight read leaves what stands left of it (`x@`). What tells apart the two
-/// identities `-` spells (›`-` negates where a space stands before it and none after, or no value
-/// stands to its left; any other `-` subtracts‹ [[R157]]).
-fn value_ends<'c>(types: &Core, before: impl IntoIterator<Item = &'c Cell>) -> bool {
+/// does not, and a tight read leaves what stands left of it (`x@`), which `beyond` answers left
+/// of the last cell. What tells apart the two identities `-` spells (›`-` negates where a space
+/// stands before it and none after, or no value stands to its left; any other `-` subtracts‹
+/// [[R157]]).
+fn value_ends<'c>(types: &Core, before: impl IntoIterator<Item = &'c Cell>, beyond: bool) -> bool {
     use crate::identities::meta;
     for cell in before {
         let id = cell.identity(types);
@@ -373,7 +376,64 @@ fn value_ends<'c>(types: &Core, before: impl IntoIterator<Item = &'c Cell>) -> b
             _ => true,
         };
     }
-    false
+    beyond
+}
+
+/// One text of the list of all texts (›A scope reads its code through a view of a text whose bytes
+/// are never overwritten; changed code is a new text the view is pointed at, and the old view stays
+/// its origin‹ [[R412]]), which [`lex_next`] reads a word at a time.
+pub(crate) struct ListedText {
+    text: *const str,
+    /// The word last read that ends at each byte.
+    ended: HashMap<usize, Word>,
+}
+
+/// What the word after it is lexed by: the dyad it lexed to, where it starts, and whether a value
+/// ends left of it.
+#[derive(Clone, Copy)]
+struct Word {
+    dyad: DyadPtr,
+    start: usize,
+    beyond: bool,
+}
+
+impl ListedText {
+    /// # Safety
+    /// No byte of `text` may be written or freed while the store that lists it lives.
+    pub(crate) unsafe fn new(text: &str) -> Self {
+        ListedText { text, ended: HashMap::new() }
+    }
+}
+
+/// The next word at or after the byte `from` of the listed text `number`, as [`lex_fragment`]
+/// lexes it from the whole text where `from` is the byte a word read before ended at; at any
+/// other byte nothing stands left of it. `None` at the end of the text.
+pub(crate) fn lex_next(
+    scopes: &ScopeStack,
+    trie: &RegexTrie,
+    store: &mut Store,
+    types: &Core,
+    number: u32,
+    from: u32,
+) -> Result<Option<Cell>, RunError> {
+    let (at, pos) = (number as usize, from as usize);
+    let listed = store.listed.get(at).ok_or(RunError::NoSuchText(number))?;
+    // SAFETY: `ListedText::new` was given a text that stays as it is while the store lives.
+    let text = unsafe { &*listed.text };
+    if pos < text.len() && !text.is_char_boundary(pos) {
+        return Err(RunError::InsideCharacter(from));
+    }
+    let word = listed.ended.get(&pos).copied();
+    // SAFETY: the word was lexed from `text` there, its dyad from the store.
+    let left = word.map(|w| unsafe { Cell::lexed(w.dyad, text, w.start, pos - w.start) });
+    let beyond = word.is_some_and(|w| w.beyond);
+    let lexed = lex_token(scopes, trie, store, types, text, pos, (left.as_ref(), beyond), true)
+        .map_err(|e| RunError::unlexed(&e))?;
+    let Some((cell, _)) = lexed else { return Ok(None) };
+    let beyond = value_ends(types, left.as_ref(), beyond);
+    let word = Word { dyad: cell.node(), start: cell.start, beyond };
+    store.listed[at].ended.insert(cell.end(), word);
+    Ok(Some(cell))
 }
 
 /// Whether a `.` written right after `cell`, no space between, reads a member of what `cell`
@@ -431,7 +491,7 @@ fn lex_tape(
     let mut tape = ParsingTape::new();
     while let Some((cell, opened)) = {
         let left = tape.iter_back().chain(before);
-        lex_token(scopes, trie, store, types, text, pos, left, judged)?
+        lex_token(scopes, trie, store, types, text, pos, (left, false), judged)?
     } {
         tape.push(cell);
         pos = cell.end();
@@ -459,7 +519,7 @@ fn lex_scopes(
         let mut own: Vec<Cell> = Vec::new();
         let text_in = &text[..scope.end];
         while let Some((cell, deeper)) =
-            lex_token(scopes, trie, store, types, text_in, pos, own.iter().rev(), judged)?
+            lex_token(scopes, trie, store, types, text_in, pos, (own.iter().rev(), false), judged)?
         {
             into.push(cell);
             own.push(cell);
@@ -514,7 +574,7 @@ impl<'a> Parser<'a> {
                 self.types,
                 source,
                 start,
-                tape.iter_back(),
+                (tape.iter_back(), false),
                 true,
             );
             let Some((cell, _)) = lexed.map_err(|e| self.lex_error(start, e))? else {
