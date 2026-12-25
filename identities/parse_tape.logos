@@ -1,5 +1,5 @@
 
-import file «parse_node.logos»
+import file «parse_node.logos»,
 
 error.view_outside_tape := «When a new view's origin lies past either end of the tape»,
 error.tape_index_not_valid := «When an index is not the index of a dyad in the line being read»,
@@ -59,12 +59,12 @@ parse_tape := pub type (
     _is_position_at := static fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return _tape[idx].is_position() ), return false ),
     _has_next_at := static fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return _tape[idx].has_next() ), return false ),
     _has_prev_at := static fn (idx := i32) -> bool ( if _valid_tape_index(idx) ( return _tape[idx].has_prev() ), return false ),
-    is_parsed_at := static pub fn (idx := i32) -> bool ( if _is_dyad_at(idx) ( return _tape[idx].is_parsed_at() ), return false ),
+    is_parsed_at := static pub fn (idx := i32) -> bool ( if _is_dyad_at(idx) ( return _tape[idx].is_parsed() ), return false ),
 
     set_parsed_at := static pub fn (idx := i32, parsed := bool) -> void! (
         if not _is_dyad_at(idx)
             error.tape_index_not_valid «cannot mark {idx}, tape.size is {_tape.size}»,
-        _tape[idx].set_parsed_at(parsed)
+        _tape[idx].set_parsed(parsed)
     ),
 
     # How many holes right after, or right before, `idx` hold a link of it. With none, its neighbour is its only link.
