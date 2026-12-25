@@ -291,7 +291,7 @@ pub(crate) unsafe fn lower_record_addr(
     let node = super::scope::value_node(lw.types(), node);
     let at = lw.types().denoted(node);
     match step_kind(lw.types(), at) {
-        Read::Aggregate => lw.addr_at(at),
+        Read::Aggregate => lw.translated(at.node, |_, addr| Ok(addr), |lw| lw.addr_at(at)),
         Read::Behind(_) => {
             let addr = lw.lower(node)?;
             lw.guard_non_null(addr, cranelift_codegen::ir::types::I64, |_| Ok(addr))

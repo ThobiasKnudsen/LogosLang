@@ -445,6 +445,42 @@ fn a_part_that_is_a_record_is_translated_as_its_address() {
     }
 }
 
+/// The entry of a record type translates a node of that type. A name, a constant, a type's own
+/// field and a construction are none, whatever record they give.
+#[test]
+fn a_record_type_s_entry_is_asked_for_its_nodes_alone() {
+    let types = format!(
+        "{RECORD_TYPES}pair := type ( p := pub mut i32, q := pub mut i32 ),\n\
+         kept := pt (6, 7),\nholds := type ( at := static pub pt (4, 5) ),\n\
+         of_sq := fn () -> cr.Value ( translate(dyad (pt (8, 9))) ),\n"
+    );
+    let before = format!("{types}sq.translations.set(cr, of_sq),\n");
+    let own = "fn () -> cr.Value ( translate(dyad (pair (6, 7))) )";
+    let read = "v := f(3),\nv.x * 10 + v.y";
+    for (f, read, run, built) in [
+        ("fn (n := i32) -> pt ( sq n )", read, 33, 67),
+        ("fn (n := i32) -> pt ( return (sq n) )", read, 33, 67),
+        ("fn (n := i32) -> i32 ( w := mut pt (0, 0), w = sq n, w.x * 10 + w.y )", "f(3)", 33, 67),
+    ] {
+        assert_eq!(both_ways(&before, "pt", own, f, read), [Ok(run), Ok(built)], "{f}");
+        asks(&before, "pt", f, read);
+    }
+    for (f, read, gives) in [
+        ("fn (p := pt) -> pt ( p )", "v := f(pt (2, 3)),\nv.x * 10 + v.y", 23),
+        ("fn (p := pt) -> i32 ( w := p, w.x * 10 + w.y )", "f(pt (2, 3))", 23),
+        ("fn (n := i32) -> pt ( kept )", read, 67),
+        ("fn (n := i32) -> pt ( holds.at )", read, 45),
+        ("fn (n := i32) -> pt ( pt (n, n + 1) )", read, 34),
+        (
+            "fn (n := i32) -> i32 ( w := mut pt (0, 0), w = pt (n, n + 1), w.x * 10 + w.y )",
+            "f(3)",
+            34,
+        ),
+    ] {
+        assert_eq!(both_ways(&types, "pt", ASKED, f, read), [Ok(gives), Ok(gives)], "{f}");
+    }
+}
+
 /// What passes a value on by its own lines is asked for its entry as any node is, as a line and
 /// as the last one, a function's body included.
 #[test]
@@ -457,6 +493,9 @@ fn a_type_of_lines_is_compiled_by_its_entry() {
         ("for", "fn (n := i32) -> i32 ( s := mut i32 0, for i in 0..n ( s = s + 1 ), s )", 3, 0),
         ("for", "fn (n := i32) -> i32 ( for i in 0..n ( return 7 ), 5 )", 7, 5),
         ("while", "fn (n := i32) -> i32 ( while n > 0 ( return 7 ), 5 )", 7, 5),
+        ("if", "fn (n := i32) -> i32 ( for i in 0..n if i == 1 ( return 7 ), 5 )", 7, 5),
+        ("for", "fn (n := i32) -> i32 ( if n > 5 ( 1 ) else for i in 0..n ( return 7 ), 5 )", 7, 5),
+        ("while", "fn (n := i32) -> i32 ( if n > 5 ( 1 ) else while n > 0 ( return 7 ), 5 )", 7, 5),
         ("scope", "fn (n := i32) -> i32 ( m := n + 1, m )", 4, 42),
         ("scope", "fn (n := i32) -> i32 ( k := n, ( m := k + 1, m ) )", 4, 42),
         ("scope", "fn (n := i32) -> i32 ( if n > 0 ( m := n + 1, m ) else ( 2 ) )", 4, 42),
@@ -473,6 +512,29 @@ fn a_type_of_lines_is_compiled_by_its_entry() {
         let counted = both_ways("c := mut i32 0,\n", ty, forty_two, f, "f(3),\nc");
         assert_eq!(counted, [Ok(3), Ok(0)], "{f}");
         asks("c := mut i32 0,\n", ty, f, "f(3),\nc");
+    }
+}
+
+/// What an entry gives for lines has the width of what they give, whether or not a path leaves.
+#[test]
+fn a_value_an_entry_gives_for_lines_has_the_width_its_reader_takes() {
+    let wide = "fn () -> cr.Value ( cr.iconst(cr.I64, 180388626474) )";
+    for (ty, f, run) in [
+        ("if", "fn (n := i32) -> i32 ( if n > 0 ( 1 ) else ( 2 ) )", 1),
+        ("if", "fn (n := i32) -> i32 ( if n > 0 ( 1 ) else ( return 2 ) )", 1),
+        ("if", "fn (n := i32) -> i32 ( if n > 9 ( return 1 ) else ( 2 ) )", 2),
+        (
+            "if",
+            "fn (n := i32) -> i32 (\nw := mut pt (1, 2),\n\
+             w.x = ( k := n, if k > 0 ( n ) else ( return 2 ) ),\nw.y\n)",
+            2,
+        ),
+        ("scope", "fn (n := i32) -> i32 ( k := n, if k > 0 ( n ) else ( return 2 ) )", 3),
+    ] {
+        let [interpreted, compiled] = both_ways(RECORD_TYPES, ty, wide, f, "f(3)");
+        assert_eq!(interpreted, Ok(run), "{f}");
+        let ends = compiled.expect_err(f);
+        assert!(ends.contains("a translation of an `i32` gave an `i64`"), "{f}: {ends}");
     }
 }
 

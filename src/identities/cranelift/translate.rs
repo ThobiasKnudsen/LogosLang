@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use cranelift_codegen::ir::Value;
 
-use super::super::{array, dyad_place, fn_mod, hashmap, hole, meta, mint, read, this};
+use super::super::{array, dyad_place, flow, fn_mod, hashmap, hole, meta, mint, read, this};
 use super::kinds::{self, Given};
 use super::open::{self, cannot, Writes};
 use crate::binding::Binding;
@@ -77,7 +77,7 @@ pub(crate) unsafe fn by_entry(
 unsafe fn checked(lw: &mut Lowerer, node: DyadPtr, given: Value) -> Result<Value, CompileError> {
     let is = lw.builder().func.dfg.value_type(given);
     let types = lw.types();
-    match return_kind(types, read::output_type(types, node)) {
+    match return_kind(types, flow::line_type(types, node)) {
         Ok(Some(nt)) if nt.cranelift_type() != is => {
             let of = nt.cranelift_type();
             let e = cannot(format!("a translation of an `{of}` gave an `{is}`"));
@@ -87,8 +87,8 @@ unsafe fn checked(lw: &mut Lowerer, node: DyadPtr, given: Value) -> Result<Value
     }
 }
 
-/// Why no translation stands for a node one of whose paths leaves, or goes on without the value
-/// another path gives.
+/// Why no translation stands for a node that gives a value on one path and goes on without one on
+/// another, or whose every path leaves.
 pub(crate) fn a_path_gives_none() -> CompileError {
     let why = "a translation gives a value whichever path runs, and a path of this node gives none";
     CompileError::Run(Box::new(cannot(why)))

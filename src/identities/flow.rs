@@ -559,6 +559,21 @@ pub(crate) unsafe fn rewrite_given(
     walk(types, slot, &mut Rewrites(leaf))
 }
 
+/// The type of the value `node` gives as a line, on the paths that give one, `void` where none
+/// does.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn line_type(types: &Core, node: DyadPtr) -> DyadPtr {
+    if !passes_value(types, node) {
+        return read::output_type(types, node);
+    }
+    match given_read(types, node) {
+        Ok((_, Some(value))) => super::gate::under(value.ty),
+        _ => types.void_,
+    }
+}
+
 /// The first node that gives `node`'s value as itself, which the echo reads the value's type
 /// from; `node` itself where none does.
 ///
@@ -618,9 +633,9 @@ pub(crate) unsafe fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<Option<
     }
 }
 
-/// `value`, which a translation gave for the whole of `node`, passes out where every path through
-/// `node` gives one, and is dropped where none does and the next line follows. Any other node is
-/// refused: the value does not say which path ran, nor that one leaves.
+/// `value`, which a translation gave for the whole of `node`, passes out where some path through
+/// `node` gives one and none goes on to the next line, and is dropped where some path goes on and
+/// none gives one. Any other node is refused: the value does not say which path ran.
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.

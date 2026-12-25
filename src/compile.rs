@@ -555,9 +555,9 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         self.translated(at.node, |_, value| Ok(value), |lw| lw.lower_run(at))
     }
 
-    /// The one way to a node's lowering (›Backends are identities, and lowering is keyed by
-    /// them‹ [[R309]]): the entry its type has for the backend gives a value, which `take` hands
-    /// on, and `run` lowers a node whose type has none.
+    /// Lowers `node` by the entry its type has for the backend, whose value `take` hands on, or by
+    /// `run` where its type has none (›Backends are identities, and lowering is keyed by them‹
+    /// [[R309]]).
     ///
     /// # Safety
     /// `node` must be a valid dyad from the store, read through its binding.
