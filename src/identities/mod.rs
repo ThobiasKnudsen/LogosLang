@@ -52,6 +52,7 @@ pub(crate) mod fn_mod;
 #[path = "for.rs"]
 mod for_mod;
 pub(crate) mod fresh;
+mod frozen;
 pub(crate) mod gate;
 pub(crate) mod group;
 pub(crate) mod hashmap;

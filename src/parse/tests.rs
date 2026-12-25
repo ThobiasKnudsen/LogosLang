@@ -1234,7 +1234,7 @@ fn a_type_a_logos_parse_holds_as_a_value_is_checked_where_it_is_declared() {
     }
 }
 
-/// What [`Parser::same_whenever_run`] keeps of a function is final: a no stands only while what
+/// What [`same_whenever_run`] keeps of a function is final: a no stands only while what
 /// it names does, and no function that calls back one still being asked is kept as a yes.
 #[test]
 fn a_function_is_kept_as_the_same_whenever_run_only_once_that_is_final() {
@@ -1271,12 +1271,15 @@ fn a_function_is_kept_as_the_same_whenever_run_only_once_that_is_final() {
 
         // `g`'s body is still being read when `f`, which calls it, is asked.
         let body = std::ptr::replace(slot("g", FN_BODY), std::ptr::null_mut());
-        assert!(!p.same_whenever_run(function("f")));
+        assert!(!same_whenever_run(p.rt.store, &core, function("f")));
         *slot("g", FN_BODY) = body;
-        assert!(p.same_whenever_run(function("f")));
+        assert!(same_whenever_run(p.rt.store, &core, function("f")));
         let reads = || SAME_RUN_READS.with(|reads| reads.get());
         let before = reads();
-        assert!(p.same_whenever_run(function("f")) && p.same_whenever_run(function("g")));
+        assert!(
+            same_whenever_run(p.rt.store, &core, function("f"))
+                && same_whenever_run(p.rt.store, &core, function("g"))
+        );
         assert_eq!(reads(), before, "a kept answer is not asked again");
 
         // `a` calls `b`, which calls `a` back, and reads `n` only after it.
@@ -1289,7 +1292,7 @@ fn a_function_is_kept_as_the_same_whenever_run_only_once_that_is_final() {
         reads_names("c", &["d"]);
         reads_names("d", &["c"]);
         for (asked, same) in [("a", false), ("b", false), ("c", true), ("d", true)] {
-            assert_eq!(p.same_whenever_run(function(asked)), same, "{asked}");
+            assert_eq!(same_whenever_run(p.rt.store, &core, function(asked)), same, "{asked}");
         }
     }
 }

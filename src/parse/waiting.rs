@@ -45,7 +45,8 @@ pub(super) struct Kept {
 /// it stood where the line was held, or null where it had none, and the types the named bodies
 /// open there were building, whose records were written after it: what its parse dispatches by. Last,
 /// why a value the line gives there is refused, where a scope a value passing out of it
-/// reaches gives none. And the bracket pairs its last run walked, taken out while a run walks.
+/// reaches gives none. And two that only a run sets: the bracket pairs the last one walked, taken
+/// out while a run walks, and what [`HeldLine::beside`] gives.
 #[derive(Default)]
 pub(crate) struct HeldLine {
     cells: ParsingTape,
@@ -59,11 +60,18 @@ pub(crate) struct HeldLine {
     building: Vec<DyadPtr>,
     refused: Option<String>,
     pairs: std::cell::Cell<Option<KeptPairs>>,
+    beside: std::cell::Cell<Option<DyadPtr>>,
 }
 
 impl HeldLine {
     pub(crate) fn cells(&self) -> &ParsingTape {
         &self.cells
+    }
+
+    /// The value of the parse's own a node this line stands in reads, while that node runs once
+    /// for a line that keeps what it gives: null where no name holds it.
+    pub(crate) fn beside(&self) -> &std::cell::Cell<Option<DyadPtr>> {
+        &self.beside
     }
 
     /// The pairs a run of the line walks its `text` with: those the last run walked
@@ -154,6 +162,7 @@ impl Carry for HeldLine {
             building,
             refused,
             pairs: _,
+            beside: _,
         } = self;
         cells.carry(out);
         cut.carry(out);
@@ -189,6 +198,7 @@ impl Carry for HeldLine {
             building,
             refused: Carry::uncarry(inp),
             pairs: std::cell::Cell::default(),
+            beside: std::cell::Cell::default(),
         }
     }
 }
@@ -1060,6 +1070,7 @@ impl<'a> Parser<'a> {
             building: self.building_here(),
             refused: self.value_refused_here(),
             pairs: std::cell::Cell::default(),
+            beside: std::cell::Cell::default(),
         };
         let line = self.rt.store.keep_line(line);
         let scope = self.cx.scopes.current().unwrap_or(std::ptr::null_mut());

@@ -9576,3 +9576,75 @@ fn a_node_is_a_relation_node_exactly_where_its_type_is_relation() {
         assert!(relations > 0 && marked > 0 && calls > 0, "{relations} {marked} {calls}");
     }
 }
+
+/// A field's `?` node holds `[type, default]` and none of the operands of the type it stands for
+/// (›A dyad is a type and a value: one block, the type word first, and its identity is its
+/// address‹ [[R151]]), so a gate over a field's type word changes nothing about whether the type
+/// builds: a hole of a type word of the start that builds with no gate, however its type is
+/// written, builds under each gate too.
+#[test]
+fn a_hole_of_every_type_word_of_the_start_builds_under_every_gate() {
+    let (built, refused) = on_work_stack(|| {
+        let (mut store, mut trie, core) = new_core();
+        let mut bindings = trie.declared_in(core.root_scope);
+        bindings.sort_unstable();
+        bindings.dedup();
+        // SAFETY: each is a binding the start declared, in the store.
+        let mut words: Vec<String> = unsafe {
+            bindings
+                .into_iter()
+                .filter(|&binding| meta::kind_of(Binding::read(binding).dyad).is_some())
+                .map(|binding| Binding::spelling(binding))
+                .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic()))
+                .collect()
+        };
+        words.sort_unstable();
+        words.dedup();
+        let mut gives = |src: &str| -> Result<i64, String> {
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            // SAFETY: the open scope is the root, a scope node from the store.
+            unsafe { scopes.open_new(&mut store, core.scope) };
+            let mut p =
+                Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+            let given = p
+                .read_lines(crate::parse::LinesEnd::TextEnd)
+                .and_then(|_| p.finish())
+                .and_then(|given| p.end_tail().map(|()| given))
+                .map_err(|e| crate::report::parse_message(&e))?;
+            let (node, bits) = given.ok_or("no value")?;
+            // SAFETY: `node` is the line that gave the program its value, `bits` that value.
+            Ok(unsafe { rational::as_number(&core, node, bits) })
+        };
+        let mut built = Vec::new();
+        let mut refused = Vec::new();
+        for word in &words {
+            let holes = |gate: &str| {
+                [
+                    format!("pt := type ( e := {gate}{word} ? ), 1"),
+                    format!("pt := type ( e := {gate}({word}) ? ), 1"),
+                    format!("pt := type ( e := {gate}logos_v0_1_0.{word} ? ), 1"),
+                    format!("w := type {word}, pt := type ( e := {gate}w ? ), 1"),
+                ]
+            };
+            for (form, ungated) in holes("").iter().enumerate() {
+                if gives(ungated) != Ok(1) {
+                    continue;
+                }
+                built.push(word.clone());
+                for gate in ["pub ", "mut ", "lossy ", "pub mut "] {
+                    let gated = &holes(gate)[form];
+                    let given = gives(gated);
+                    if given != Ok(1) {
+                        refused.push(format!("{gated}: {given:?}"));
+                    }
+                }
+            }
+        }
+        (built, refused)
+    });
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+    for word in ["fn", "if", "for", "while", "lex", "catch", "abort"] {
+        assert!(built.iter().any(|built| built == word), "a hole of `{word}` builds");
+    }
+}
