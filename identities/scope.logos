@@ -1,8 +1,60 @@
+import file «parse_tape.logos»
 
-scope := type (
-    dyads := pub array dyad []
-    back := pub @scope ?       # the one it stands in, null at the arche
-    parse = (
+text_view := pub type (
+    # which text, its number in the list of all texts
+    text := pub u32,
+    # its first byte in that text
+    start := pub u32,
+    # how many bytes
+    size := pub u32
+),
+
+source_text := pub type (
+    # never changed
+    chars := pub string,
+    # the code a macro turned into this text, empty for a file
+    origin := pub text_view
+),
+
+scope := pub type (
+    # the finished lines first, then the line being read
+    dyads := pub mut parse_tape,
+    # the one it stands in, null at the arche
+    back := pub @scope,
+    # how many scopes lie outside it
+    depth := pub u32,
+    # the depth of the nearest scope around it that runs again
+    fence := pub u32,
+    # where its code stands; a macro that changes the code points it at a new text
+    text := pub mut text_view,
+
+    # Scope doesnt need parse_rank and associativity because 
+    # its parse is started directly by «(»
+    parse := static pub fn (tape:=parsing_tape_view) -> void! (
+        first := mut u64 1
+        i := mut 1
+        while true (
+            if tape[i] == lex«)»[0] or tape[i] == lex«,»[0] (
+                while true (
+                    k := try unparsed_highest_rank(tape, first, i),
+                    try tape[k].parse(tape.new_view(k))
+                )
+                for k in first..i (
+                    if not tape.is_constructed[k]
+                        error.unconstructed «unconstructed node at a segment boundary»,
+                    dyads.append(tape[k])
+                )
+                if tape[i] == lex «)»[0] break
+                first = i + 1
+            ) else if tape[i].parse_rank >= lex«(»[0].parse_rank (
+                tape[i].parse(tape.new_view(i))
+            )
+            i = i + 1
+        )
+        tape.is_constructed[0] = true
+        for k in 1..i+1 ( tape.remove(1) )
+    )
+    unparsed_highest_rank := static fn (tape:=parse_tape_view, start:=i32, end:=i32) -> i32! (
 
     )
 )

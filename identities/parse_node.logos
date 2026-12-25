@@ -1,0 +1,130 @@
+# i know these bitwise types and offset doesnt work yet
+    # but make it work. offset should always be in bits
+
+error.is_dyad_ptr := «When _is_not_dyad_ptr is false (meaning that the node is a dyad ptr)»,
+error._is_not_dyad_ptr := «When _is_not_dyad_ptr is true»,
+error.next_not_valid := «When next_valid is false»,
+error.prev_not_valid := «When prev_valid is false»,
+error.index_too_big := «When an index does not fit in 30 bits»,
+error.not_a_position := «When a node is not the place where a path reads its next word»,
+
+node := pub static type (
+    # A dyad is 8-byte aligned, so bits 0 to 2 of a pointer to one are 0. Bits 0 and 1 say what a node is:
+    # 00 a parsed dyad, 01 a dyad that is not parsed yet, 10 a hole,
+    # 11 the position at the end of a path: the text and the byte where its next word stands.
+    _dyad_ptr        := offset 0 mut @dyad,
+    _bits            := offset 0 mut u64,
+    _is_not_dyad_ptr := offset 0 mut bool1,
+    _not_parsed      := offset 1 mut bool1,
+    _next_valid      := offset 2 mut bool1,
+    _prev_valid      := offset 3 mut bool1,
+    # A hole right after a dyad, or in the unbroken run of holes after it, holds one `next` of that dyad.
+    # A hole right before a dyad, or in the run before it, holds one `prev` of that dyad.
+    _next            := offset 4 mut u30,
+    _prev            := offset 34 mut u30,
+    # In a position.
+    _text            := offset 4 mut u30,
+    _byte            := offset 34 mut u30,
+
+    # 2^30 - 1, written out because the parse of `^` itself runs on this tape.
+    max_index := static pub i32 1073741823,
+
+    is_dyad := static pub fn () -> bool ( return not _is_not_dyad_ptr ),
+    is_hole := static pub fn () -> bool ( return _is_not_dyad_ptr and not _not_parsed ),
+    is_position := static pub fn () -> bool ( return _is_not_dyad_ptr and _not_parsed ),
+    is_parsed := static pub fn () -> bool ( return not _not_parsed ),
+    set_parsed := static pub fn (parsed := bool) -> void (
+        if not _is_not_dyad_ptr ( _not_parsed = not parsed )
+    ),
+
+    next := static pub fn () -> i32! (
+        if not _is_not_dyad_ptr
+            error.is_dyad_ptr «Cannot get next index»,
+        if not _next_valid
+            error.next_not_valid «Cannot get next index»,
+        return _next
+    ),
+    prev := static pub fn () -> i32! (
+        if not _is_not_dyad_ptr
+            error.is_dyad_ptr «Cannot get prev index»,
+        if not _prev_valid
+            error.prev_not_valid «Cannot get prev index»,
+        return _prev
+    ),
+    has_next := static pub fn () -> bool (
+        if _is_not_dyad_ptr and _next_valid
+            return true,
+        return false
+    ),
+    has_prev := static pub fn () -> bool (
+        if _is_not_dyad_ptr and _prev_valid
+            return true,
+        return false
+    ),
+
+    # A hole with no next and no prev. 0 would read as a dyad with a null pointer.
+    unset := static pub fn () -> void ( _bits = 1 ),
+    # A hole keeps its other direction. A dyad or a position becomes a hole, and what it held is gone.
+    _set_hole := static fn () -> void (
+        if not is_hole() ( unset() )
+    ),
+    set_next := static pub fn (index := i32) -> void! (
+        if index < 0 or index > max_index
+            error.index_too_big «Cannot set next to {index}»,
+        _set_hole(),
+        _next = u30 lossy (index),
+        _next_valid = true
+    ),
+    set_prev := static pub fn (index := i32) -> void! (
+        if index < 0 or index > max_index
+            error.index_too_big «Cannot set prev to {index}»,
+        _set_hole(),
+        _prev = u30 lossy (index),
+        _prev_valid = true
+    ),
+    # Nothing to unset in a dyad, where these bits belong to the pointer.
+    unset_next := static pub fn () -> void (
+        if _is_not_dyad_ptr ( _next_valid = false )
+    ),
+    unset_prev := static pub fn () -> void (
+        if _is_not_dyad_ptr ( _prev_valid = false )
+    ),
+
+    dyad_ptr := static pub fn () -> @dyad! (
+        if _is_not_dyad_ptr
+            error._is_not_dyad_ptr «Cannot get dyad»,
+        if _not_parsed (
+            n := mut node,
+            n._bits = _bits,
+            n._not_parsed = false,
+            return n._dyad_ptr
+        ),
+        return _dyad_ptr
+    ),
+    # The pointer covers all 64 bits, so writing it makes a hole a dyad. A dyad keeps its `_not_parsed`,
+    # and a position, where that bit is 1, becomes a dyad that is not parsed yet.
+    set_dyad := static pub fn (d := @dyad) -> void (
+        parsed := is_parsed(),
+        _dyad_ptr = d,
+        set_parsed(parsed)
+    ),
+
+    text := static pub fn () -> u32! (
+        if not is_position()
+            error.not_a_position «Cannot get text»,
+        return _text
+    ),
+    byte := static pub fn () -> u32! (
+        if not is_position()
+            error.not_a_position «Cannot get byte»,
+        return _byte
+    ),
+    # Bits 0 and 1 are 1, and 2 and 3 are 0, so a position has no next and no prev of its own.
+    set_position := static pub fn (text := u32, byte := u32) -> void! (
+        if text > u32 lossy (max_index) or byte > u32 lossy (max_index)
+            error.index_too_big «Cannot set position to byte {byte} of text {text}»,
+        _bits = 3,
+        _text = u30 lossy (text),
+        _byte = u30 lossy (byte)
+    )
+),

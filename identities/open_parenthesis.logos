@@ -10,35 +10,11 @@
 
 error.unconstructed := «a cell is still unconstructed where its segment ends»
 
-( := type (
-    parse_rank = …
-    associativity = left
-    parse = (
-        body := array @dyad ()
-        first := mut 1
-        i := mut 1
-        while true (
-            cell := tape[i]
-            if cell == lex «)»[0] or cell == lex «,»[0] (
-                while true (
-                    k := highest_unconstructed(tape, first, i)
-                    if k == ? break
-                    tape[k].parse(tape.recenter(k))
-                )
-                for k in first..i (
-                    if not tape.is_constructed[k]
-                        error.unconstructed «unconstructed cell at a segment boundary»
-                    body.push(tape[k])
-                )
-                if cell == lex «)»[0] break
-                first = i + 1
-            ) else if cell.parse_rank >= (.parse_rank (
-                cell.parse(tape.recenter(i))
-            )
-            i = i + 1
-        )
-        tape[0] = dyad (scope, body)
-        tape.is_constructed[0] = true
-        for k in 1..i+1 ( tape.remove(1) )
+lex «(» = pub type (
+    parse_rank := static pub f64 ?,
+    associativity := static pub right,
+    parse := static pub fn (tape:=parsing_tape_view) -> void! (
+        tape[0]:type = scope,
+        tape[0].parse(tape)
     )
 )
