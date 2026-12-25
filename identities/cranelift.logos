@@ -2,7 +2,7 @@
 # function that gets the parts of the node being compiled, by the names of the node's own fields,
 # and gives the `cr.Value` the node's value is in (›Backends are identities, and lowering is keyed
 # by them‹ [[R309]]). An entry says what the instruction's `run` says already, so every one is run
-# both ways and compared by a test.
+# both ways and compared by a test. stand-in for #492
 
 import file «./type.logos»,
 
@@ -59,26 +59,18 @@ signed_div := fn (a := cr.Value, b := cr.Value, t := cr.Type, least := i64, most
     quotient
 ),
 
-# The rest by -1 is 0 for every number, the least one included.
+# By -1 `srem` gives 0 itself, for the least number too.
 signed_rem := fn (a := cr.Value, b := cr.Value, t := cr.Type, most := i64) -> cr.Value (
     none := array cr.Value [],
     zero := cr.create_block(),
-    other := cr.create_block(),
-    minus := cr.create_block(),
     divide := cr.create_block(),
     done := cr.create_block(),
     rest := cr.append_block_param(done, t),
-    cr.brif(cr.icmp_imm(«eq», b, 0), zero, none, other, none),
+    cr.brif(cr.icmp_imm(«eq», b, 0), zero, none, divide, none),
     cr.seal_block(zero),
-    cr.seal_block(other),
+    cr.seal_block(divide),
     cr.switch_to_block(zero),
     cr.jump(done, array cr.Value [cr.iconst(t, most)]),
-    cr.switch_to_block(other),
-    cr.brif(cr.icmp_imm(«eq», b, -1), minus, none, divide, none),
-    cr.seal_block(minus),
-    cr.seal_block(divide),
-    cr.switch_to_block(minus),
-    cr.jump(done, array cr.Value [cr.iconst(t, 0)]),
     cr.switch_to_block(divide),
     cr.jump(done, array cr.Value [cr.srem(a, b)]),
     cr.seal_block(done),
