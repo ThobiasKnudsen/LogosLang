@@ -18,9 +18,10 @@ mod kinds;
 mod open;
 #[cfg(test)]
 mod tests;
+pub(crate) mod translate;
 pub(crate) mod way_out;
 
-pub(crate) use open::State;
+pub(crate) use open::{guarded, State};
 
 use build::Row;
 use kinds::{entry, At, Written};

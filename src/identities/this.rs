@@ -642,6 +642,14 @@ enum Named {
     OfType(DyadPtr, meta::TypeField, usize),
 }
 
+/// The spelling a named read or write names its field by.
+///
+/// # Safety
+/// As [`named_slot`].
+unsafe fn field_name<'a>(ops: *const DyadPtr) -> &'a str {
+    std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("")
+}
+
 /// The field a named read or write reaches, with the field's declared type; only the node the
 /// parse is building has its fields reached so.
 ///
@@ -653,7 +661,7 @@ unsafe fn named_slot(rt: &mut Runtime, ops: *const DyadPtr) -> Result<Named, Run
         return Err(RunError::FieldBeforeStamp);
     }
     let ty = dyad::ty(this);
-    let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+    let name = field_name(ops);
     if ty == rt.types().type_ {
         if let Some((holds, at)) = meta::type_field(name) {
             return Ok(Named::OfType(this, holds, at));
@@ -687,6 +695,11 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 };
                 let types: *const Core = rt.types();
                 Ok(match holds {
+                    meta::TypeField::Map => {
+                        let name = field_name(dyad::value(node) as *const DyadPtr);
+                        let place = super::type_mod::map_place(rt.store(), &*types, t, name, at);
+                        place?.unwrap_or((*types).unknown) as i64
+                    }
                     meta::TypeField::U64 => {
                         let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
                         rt.store().alloc_blob(u64_, &word.to_ne_bytes()) as i64
@@ -735,9 +748,9 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 }
             }
             Named::OfType(t, meta::TypeField::Node, at) if rt.write_type_node(t, at, placed) => {}
-            Named::OfType(_, meta::TypeField::Node, _) => {
-                let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
-                let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
+            Named::OfType(_, meta::TypeField::Node | meta::TypeField::Map, _) => {
+                let name = field_name(ops).to_string();
+                let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name));
                 return Err(RunError::Parse(Box::new(e)));
             }
         }
