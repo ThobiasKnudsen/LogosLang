@@ -203,20 +203,29 @@ unsafe fn set_along(types: &Core, node: DyadPtr, access: Access) {
 /// # Safety
 /// As [`writes_along`].
 unsafe fn walk_along(types: &Core, node: DyadPtr, visit: &mut dyn FnMut(DyadPtr)) {
+    visit(node);
     let mut at = node;
-    loop {
-        visit(at);
-        if let Some(beneath) = place_beneath(types, at) {
-            at = beneath;
-        } else if is_member_step(types, at) {
-            let base = base_in(pointer::deref_parts(at).0);
-            at = pointer::address_place(types, base).unwrap_or(base);
-        } else if let Some((into, _)) = super::this::field_step(types, at) {
-            at = into;
-        } else {
-            return;
-        }
+    while let Some(from) = read_from(types, at) {
+        visit(from);
+        at = from;
     }
+}
+
+/// What the one step `node` along a path is read from: a field, reached through its type's slots
+/// or not, from the value it is a field of, and a union's member from the union; `None` for any
+/// other node.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn read_from(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    if let Some(beneath) = place_beneath(types, node) {
+        return Some(beneath);
+    }
+    if is_member_step(types, node) {
+        let base = base_in(pointer::deref_parts(node).0);
+        return Some(pointer::address_place(types, base).unwrap_or(base));
+    }
+    super::this::field_step(types, node).map(|(into, _)| into)
 }
 
 /// # Safety

@@ -252,6 +252,9 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::StatementAsValue => "this gives nothing, and a value is needed here".into(),
         ParseError::BadAssignTarget => "this is not an assignable place".into(),
+        ParseError::UnheldTarget => {
+            "this is not an assignable place: it lies in a value nothing holds, such as the copy a call hands back, so the write would be lost".into()
+        }
         ParseError::LineTargetWritten => {
             "a parse cannot write this side: its line takes a place there".into()
         }
@@ -305,6 +308,9 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::PointeeNotMutable => {
             "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
+        }
+        ParseError::MadeNotMutable => {
+            "this value is not `mut`, and the function called on it writes it: give it a `mut` name of its own first, as `v := mut …`, or make it `mut` where it is made, as `mut T (…)` or a result `-> mut T`".into()
         }
         ParseError::Unwritten(name) => format!(
             "`{name}` is read before it is written: give it a value with `{name} = …` in the same block first"

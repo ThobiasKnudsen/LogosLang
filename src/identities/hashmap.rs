@@ -282,6 +282,14 @@ pub(crate) unsafe fn is_hashmap(types: &Core, t: DyadPtr) -> bool {
     params_of(types, t).is_some()
 }
 
+/// The map the get node `node` reads an entry of.
+///
+/// # Safety
+/// `node` must be a get node from [`build_get`].
+pub(crate) unsafe fn map_of(node: DyadPtr) -> DyadPtr {
+    *(dyad::value(node) as *const DyadPtr)
+}
+
 /// The map `node` is an entry of, through every map between them: `m` for `m[i][j]`. `node` itself
 /// where it is no entry.
 ///
@@ -290,13 +298,14 @@ pub(crate) unsafe fn is_hashmap(types: &Core, t: DyadPtr) -> bool {
 pub(crate) unsafe fn outermost_map(types: &Core, node: DyadPtr) -> DyadPtr {
     let mut at = node;
     while dyad::ty(at) == types.hashmap.get {
-        at = types.through(*(dyad::value(at) as *const DyadPtr));
+        at = types.through(map_of(at));
     }
     at
 }
 
-/// `m[k]` when `map` gives a `hashmap`, a name or any other value, else `None` (›`a[k]` is an
-/// application, exactly as `a(k)`‹ [[R227]]).
+/// `m[k]` when `map` gives a `hashmap`, a name or any other value, else `None`, read from the place
+/// where `map` is a call that ends in a dereference (›`a[k]` is an application, exactly as `a(k)`‹
+/// [[R227]]).
 ///
 /// # Safety
 /// `map` and `key` must be reduced dyads from the store.
@@ -310,6 +319,7 @@ pub(crate) unsafe fn build_get(
         return Ok(None);
     };
     let key = super::land(store, types, key, k)?;
+    let map = super::read::on_path(store, types, map).map_err(ParseError::Run)?;
     Ok(Some(store.alloc_words(types.hashmap.get, &[map, key, types.hashmap.get_leaf, v])))
 }
 
@@ -324,12 +334,6 @@ pub(crate) unsafe fn build_write(
     value: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
     let ops = dyad::value(get) as *const DyadPtr;
-    // A map nothing holds keeps no entry: a name, a field, another map's entry or what a `dyad`
-    // place holds does.
-    let map = types.through(*ops);
-    if super::read::place_of(types, map).is_none() && !super::dyad_place::is_reach(types, map) {
-        return Err(ParseError::BadAssignTarget);
-    }
     let v = super::read::output_type(types, get);
     let value = super::land(store, types, value, v)?;
     let put = [*ops, *ops.add(1), value, v, types.hashmap.put_leaf];

@@ -1989,9 +1989,11 @@ unsafe fn moved_out_at(
                 if result == dyad::ty(template) {
                     return Handed::Moved(node);
                 }
-            } else if teardown_of_type(types, result) != Teardown::Nothing {
-                // The callee's result type alone says it: an owning `@T`, a type whose values
-                // have an end, or a `dyad`, a node the callee made or copied for its caller.
+            } else if teardown_of_type(types, result) != Teardown::Nothing
+                || super::copy::owns(types, super::gate::under(result))
+            {
+                // The callee's result type alone says it: a type whose values own memory, or a
+                // `dyad`, a node the callee made or copied for its caller.
                 return Handed::Moved(node);
             }
         }
@@ -2030,7 +2032,7 @@ unsafe fn marked_own(node: DyadPtr) -> bool {
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
-unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<DyadPtr>> {
+pub(crate) unsafe fn handed_operands(types: &Core, node: DyadPtr) -> Option<Vec<DyadPtr>> {
     let (nodes, lines) = meta::hands_on_of(dyad::ty(node));
     if nodes | lines == 0 {
         return None;
