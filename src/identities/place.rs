@@ -532,9 +532,9 @@ pub(crate) unsafe fn run_whole(
 /// constant, a record behind its pointer as a node that keeps its address, a type as itself, and a
 /// node as itself, or inside the right side as [`super::tape::node_operand`] hands it on. A cell
 /// hands on a copy of a record or a value with an end each time it runs, so no run sees what the
-/// one before wrote into its own. A value of any other type, one that ends before the placed node
-/// runs, a node that gives none, and a call that runs only through the node over it, is
-/// [`Placed::Frame`].
+/// one before wrote into its own, and the copy keeps the marks of the type `node` gives. A value
+/// of any other type, one that ends before the placed node runs, a node that gives none, and a
+/// call that runs only through the node over it, is [`Placed::Frame`].
 ///
 /// # Safety
 /// As [`place`].
@@ -555,6 +555,7 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
         _ => return Ok(Placed::Frame),
     };
     let is_copied = at == At::Cell && (read == Read::Aggregate || super::copy::owns(types, ty));
+    let marked = super::read::given_type(types, node);
     Ok(Placed::new(move |rt| {
         let bits = match read {
             Read::Aggregate => super::by_copy::record_addr(rt, node)? as i64,
@@ -571,7 +572,7 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
             _ => super::tape::node_operand(rt, bits as usize as DyadPtr)?,
         };
         if is_copied {
-            return super::copy::build(rt.store(), types, held);
+            return super::copy::build(rt.store(), types, marked, held);
         }
         Ok(held)
     }))

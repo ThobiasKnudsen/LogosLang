@@ -19251,6 +19251,7 @@ fn a_cell_takes_a_value_made_out_of_the_parses_own() {
         (&written, "md(x)", "w(s ( a := i32 1 ))", "made\nfreed 2\nend\n3\n3\n"),
         (&bumped("bag"), "mut (md(x))", bump, bumped_twice),
         (&bumped("bag"), "md(x)", "v := mut s ( a := i32 1 ), v.bump()", bumped_twice),
+        (&bumped("mut bag"), "md(x)", bump, bumped_twice),
     ] {
         for src in placed_in_a_function(defs, &format!("x := bag (2), tape[0] = {given}"), read) {
             cases.push((src, want));
