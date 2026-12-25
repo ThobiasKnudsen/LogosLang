@@ -235,6 +235,15 @@ pub(crate) unsafe fn address_place(types: &Core, node: DyadPtr) -> Option<DyadPt
     addresses.then(|| types.through(addr_parts(node).0))
 }
 
+/// [`address_place`], `None` too where the address node makes the value it hands out the place of.
+///
+/// # Safety
+/// As [`address_place`].
+pub(crate) unsafe fn lent_where_it_lies(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    let place = address_place(types, node)?;
+    addr_parts(types.through(node)).1.is_null().then_some(place)
+}
+
 /// # Safety
 /// `node` must be an address node from [`build_address`].
 unsafe fn addr_parts(node: DyadPtr) -> (DyadPtr, DyadPtr) {

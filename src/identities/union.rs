@@ -599,6 +599,14 @@ unsafe fn base_in(node: DyadPtr) -> DyadPtr {
     *(dyad::value(node) as *const DyadPtr)
 }
 
+/// The address the member node `node` enters its union from; `None` for any other node.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn enters_from(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (dyad::ty(node) == types.union.member).then(|| base_in(node))
+}
+
 /// The tag of the union value at `at`.
 ///
 /// # Safety

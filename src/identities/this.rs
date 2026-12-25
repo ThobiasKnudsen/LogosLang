@@ -324,6 +324,15 @@ pub(crate) unsafe fn field_binding_of(types: &Core, read: DyadPtr) -> DyadPtr {
     *ops.add(if dyad::ty(read) == types.this.slot { 2 } else { 3 })
 }
 
+/// What a field read, or the block of a place, reaches into; `None` for any other node.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn reads_into(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (is_field_read(types, node) || dyad::ty(node) == types.this.block)
+        .then(|| *(dyad::value(node) as *const DyadPtr))
+}
+
 /// Whether the type's own `parse` built the read.
 ///
 /// # Safety

@@ -32748,6 +32748,162 @@ fn a_record_in_a_list_is_written_where_it_stands() {
     );
 }
 
+/// A record in a `vec` the functions below move or replace, and what they print as they run.
+const MOVED: &str = "pt := type ( \
+         x := pub mut i32, \
+         y := pub mut i32, \
+         set := static pub fn (n := i32) -> void ( x = n ), \
+         both := static pub fn (n := i32, m := i32) -> void ( x = n, y = m ), \
+         sum := static pub fn (n := i32) -> i32 ( x + n ) \
+     ), \
+     a := mut vec mut pt [mut pt (1, 2)], \
+     zero := fn () -> u64 ( print «zero», u64 0 ), \
+     g := fn () -> i32 ( print «g», 5 ), \
+     grow := fn (n := i32) -> i32 ( a.append(mut pt (3, 4)), n ), \
+     grow_often := fn () -> i32 ( for i in 0..9 ( a.append(mut pt (3, 4)) ), 5 ), \
+     grow_and_write := fn () -> i32 ( a.append(mut pt (3, 4)), a[0].x = 100, 5 ), \
+     replace := fn () -> i32 ( a = vec mut pt [mut pt (50, 2)], 5 )";
+
+/// ›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]: the value
+/// is where it stands once the arguments have run, whatever they moved, on a list, a map and a
+/// path through several.
+#[test]
+fn a_receiver_is_found_where_the_arguments_left_it() {
+    assert_runs_on_both_tiers(
+        MOVED,
+        &[
+            ("a[0].set(grow(5)), print «{a[0].x} {a[1].x}»", "5 3\n"),
+            ("(a[0]).set(grow(5)), print «{a[0].x}»", "5\n"),
+            ("(&a[0])@.set(grow(5)), print «{a[0].x}»", "5\n"),
+            ("(if true ( a[0] ) else ( a[0] )).set(grow(5)), print «{a[0].x}»", "5\n"),
+            ("a[0].both(grow(5), grow(6)), print «{a[0].x} {a[0].y}»", "5 6\n"),
+            ("for i in 0..5 ( a[0].set(grow(i)) ), print «{a[0].x} {a.size}»", "4 6\n"),
+            ("a[0].both(1, grow_often()), print «{a[0].x} {a[0].y} {a.size}»", "1 5 10\n"),
+            ("print «{a[0].sum(grow_and_write())}»", "105\n"),
+            ("print «{a[0].sum(a[0].sum(grow(5)))}»", "7\n"),
+            ("print «{a[0].sum(replace())}»", "55\n"),
+        ],
+    );
+    // A second list, made over the memory the first one left, is what a stale address reads.
+    assert_runs_on_both_tiers(
+        "h := type hashmap i32 -> i32, e := mut h, e.set(1, 2), a := mut vec mut h [e], \
+         b := mut vec u64 [u64 1], \
+         g := fn () -> i32 ( a.append(e), b = vec u64 [u64 1], 5 )",
+        &[("a[0].set(1, g()), print «{a[0][1]}»", "5\n")],
+    );
+    assert_runs_on_both_tiers(
+        "pt := type ( x := pub mut i32, p := pub mut @mut i32, \
+         put := static pub fn (n := i32) -> void ( p@ = n ) ), \
+         z := mut i32 1, a := mut vec mut pt [mut pt (1, &z)], b := mut vec u64 [u64 1], \
+         g := fn () -> i32 ( a.append(mut pt (3, &z)), b = vec u64 [u64 1, 1], 5 )",
+        &[("a[0].put(g()), print «{z}»", "5\n")],
+    );
+    // An entry of a map that the argument replaces.
+    assert_runs_on_both_tiers(
+        "m := mut hashmap i32 -> hashmap i32 -> i32, r := mut hashmap i32 -> i32, r.set(1, 2), \
+         m.set(1, r), \
+         g := fn () -> i32 ( s := mut hashmap i32 -> i32, s.set(1, 7), m.set(1, s), 5 )",
+        &[("m[1].set(2, g()), print «{m[1][1]} {m[1][2]}»", "7 5\n")],
+    );
+}
+
+/// As [`a_receiver_is_found_where_the_arguments_left_it`], for a receiver two steps deep, whose outer
+/// list, inner list or both the argument moves.
+#[test]
+fn a_receiver_two_steps_deep_is_found_where_the_arguments_left_it() {
+    assert_runs_on_both_tiers(
+        "pt := type ( x := pub mut i32, set := static pub fn (n := i32) -> void ( x = n ) ), \
+         bx := type ( k := pub mut i32, b := pub mut vec mut pt, \
+         free := static fn () -> void ( b.free() ) ), \
+         v1 := mut vec mut pt [mut pt (1), mut pt (2)], b1 := mut bx (1, v1), \
+         a := mut vec mut bx [b1], \
+         at := fn (n := i32, k := u64) -> u64 ( print «at{n}», k ), \
+         outer := fn () -> i32 ( print «g», \
+         v2 := mut vec mut pt [mut pt (7)], b2 := mut bx (9, v2), a.append(b2), 5 ), \
+         inner := fn () -> i32 ( a[0].b.append(mut pt (3)), 5 ), \
+         each := fn () -> i32 ( n := inner(), outer() )",
+        &[
+            (
+                "a[at(1, 0)].b[at(2, 1)].set(each()), \
+                 print «{a[0].b[0].x} {a[0].b[1].x} {a[1].b[0].x}»",
+                "at1\nat2\ng\n1 5 7\n",
+            ),
+            ("a[0].b[1].set(outer()), print «{a[0].b[1].x}»", "g\n5\n"),
+            ("a[0].b[1].set(inner()), print «{a[0].b[1].x} {a[0].b.size}»", "5 3\n"),
+            ("a[0].b.append(mut pt (outer())), print «{a[0].b[2].x} {a[0].b.size}»", "g\n5 3\n"),
+        ],
+    );
+    assert_runs_on_both_tiers(
+        "pt := type ( x := pub mut i32, set := static pub fn (n := i32) -> void ( x = n ) ), \
+         v := mut vec mut pt [mut pt (1), mut pt (2)], a := mut vec mut vec mut pt [v], \
+         g := fn () -> i32 ( a[0].append(mut pt (3)), a.append(v), 5 )",
+        &[("a[0][1].set(g()), print «{a[0][1].x} {a[1][1].x}»", "5 2\n")],
+    );
+}
+
+/// ›The pass runs only as far as it must, in order, and never twice‹ [[R288]]: what a receiver's
+/// path runs stands before the arguments and runs before them, once.
+#[test]
+fn what_a_receiver_s_path_runs_comes_before_the_arguments_once() {
+    let defs = format!(
+        "{MOVED}, \
+         k := fn () -> i32 ( print «k», 2 ), \
+         one := fn () -> i32 ( print «one», 1 ), \
+         m := mut hashmap i32 -> i32, \
+         n := mut hashmap i32 -> hashmap i32 -> i32, n.set(1, m), \
+         made := fn () -> pt ( print «made», pt (1, 2) ), \
+         row := fn () -> vec mut pt ( print «row», vec mut pt [mut pt (1, 2)] ), \
+         w := mut pt (3, 4), \
+         at := fn () -> @mut pt ( print «at», &w ), \
+         pick := fn (p := @mut pt) -> pt ( print «pick», p@ )"
+    );
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            ("a[zero()].set(g()), print «{a[0].x}»", "zero\ng\n5\n"),
+            ("print «{a[zero()].sum(g())}»", "zero\ng\n6\n"),
+            ("m.set(one(), g()), print «{m[1]}»", "one\ng\n5\n"),
+            ("n[one()].set(k(), g()), print «{n[1][2]}»", "one\nk\ng\n5\n"),
+            ("print «{made().sum(g())}»", "made\ng\n6\n"),
+            ("print «{row()[zero()].sum(g())}»", "row\nzero\ng\n6\n"),
+            ("at()@.set(g()), print «{w.x}»", "at\ng\n5\n"),
+            ("w.set(g()), print «{w.x} {w.sum(g())}»", "g\ng\n5 10\n"),
+            // The place a called function gives is found with the receiver, as `=` finds it.
+            ("pick(&a[zero()]).set(g()), print «{a[0].x}»", "zero\ng\npick\n5\n"),
+            // An index is what it was before the arguments ran; a pointer is read with the place.
+            (
+                "i := mut u64 0, p := &i, a.append(mut pt (3, 4)), \
+                 a[i].set(( p@ = u64 1, 5 )), print «{a[0].x} {a[1].x}»",
+                "5 3\n",
+            ),
+            (
+                "v := mut pt (1, 2), p := mut &v, p@.set(( p = &w, 5 )), print «{v.x} {w.x}»",
+                "1 5\n",
+            ),
+        ],
+    );
+}
+
+/// A receiver that is nowhere once the arguments have run is a run error, never a read of the
+/// memory it left.
+#[test]
+fn a_receiver_the_arguments_took_away_is_a_run_error() {
+    let past = "error.index_out_of_range: the index is at or past the vec's size";
+    let gone = "no value holds this field here";
+    for (body, out, why) in [
+        ("a.append(mut pt (3, 4)), a[1].set(replace()), print «end»", "", past),
+        ("a[u64 9].set(g())", "g\n", past),
+        ("b := mut vec mut pt [mut pt (1, 2)], b[0].sum(( b.free(), 5 )).free()", "", gone),
+        ("b := mut vec mut pt [mut pt (1, 2)], b[0].sum(( c := move b, c[0].y )).free()", "", gone),
+    ] {
+        for compiled in ["", "run.compile(), "] {
+            let src = format!("{MOVED}, run := fn () -> void ( {body} ), {compiled}run()");
+            let stderr = format!("<command line>: run error: {why}\n");
+            assert_eq!(run_line(&src), (Some(1), out.to_string(), stderr), "{src}");
+        }
+    }
+}
+
 /// ›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]: a `static` function that writes its own
 /// record, called through `[…]` with `try` or without, on a list held by a name or by a field.
 #[test]
