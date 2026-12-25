@@ -77,7 +77,6 @@ impl Asked<'_> {
     /// # Safety
     /// `node` must be null or a reduced dyad from the store.
     unsafe fn reads_own(&mut self, rt: &mut Runtime, node: DyadPtr) -> bool {
-        let node = scope::whole_line(self.types, node);
         if node.is_null() {
             return false;
         }
@@ -91,7 +90,7 @@ impl Asked<'_> {
     }
 
     /// # Safety
-    /// As [`Self::reads_own`], `node` a whole line.
+    /// As [`Self::reads_own`], `node` not null.
     unsafe fn ask(&mut self, rt: &mut Runtime, node: DyadPtr) -> bool {
         let types = self.types;
         let ty = dyad::ty(node);
