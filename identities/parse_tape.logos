@@ -5,6 +5,7 @@ error.view_outside_tape := «When a new view's origin lies past either end of th
 error.tape_index_not_valid := «When an index is not the index of a dyad in the line being read»,
 error.index_out_of_range := «When an index is not the index of a finished line»,
 error.no_such_link := «When a dyad has fewer nexts or prevs than the one asked for»,
+error.several_paths := «When a step to one element starts at a dyad with more than one link in its direction»,
 error.hole_unlinked := «When a step lands on a hole that holds no link»,
 error.still_shared := «When more than one path needs a dyad that is to be removed or to end a line»,
 error.second_start := «When a link leads back to the first dyad of the line»,
@@ -16,17 +17,18 @@ parse_tape_view := pub type (
     origin := pub i32,
 
     new_view := static pub fn (offset := i32) -> parse_tape_view! (
-        branch := mut parse_tape.VOID_INDEX,
-        idx := try index_of(offset, &branch),
+        idx := try index_of(offset),
         if idx == parse_tape.VOID_INDEX
             error.view_outside_tape «Cannot make a view {offset} dyads from origin {origin}»,
         return parse_tape_view (tape, idx)
     ),
 
     # The usual way to move: the tape's `index_of` from here.
-    index_of := static pub fn (delta := i32, branch := @mut i32) -> i32! (
-        return try tape@.index_of(origin, delta, branch)
+    index_of := static pub fn (delta := i32) -> i32! (
+        return try tape@.index_of(origin, delta)
     ),
+    # The same along every path: the tape's `many` from here.
+    many := static pub fn (delta := i32) -> (vec i32)! ( return try tape@.many(origin, delta) ),
     # One link of many, where the path splits here.
     next := static pub fn (k := i32) -> i32! ( return try tape@.next_at(origin, k) ),
     prev := static pub fn (k := i32) -> i32! ( return try tape@.prev_at(origin, k) ),
@@ -158,34 +160,65 @@ parse_tape := pub type (
 
     # origin is needed because it makes lookups faster
     # and all parse_tape_views has an origin
-    # Moves `delta` steps, each along the first link: positive goes to the nexts, negative to the prevs.
-    # `VOID_INDEX` past either end.
-    # `branch` becomes the first dyad on the way that has more than one link in that direction, and `VOID_INDEX` where
-    # there is only one path. `next_at` and `prev_at` then take each of its links.
-    index_of := static pub fn (origin := i32, delta := i32, branch := @mut i32) -> i32! (
+    # Moves `delta` steps, each along the only link: positive goes to the nexts, negative to the prevs.
+    # `VOID_INDEX` past either end. An error where a step has more than one link to take.
+    index_of := static pub fn (origin := i32, delta := i32) -> i32! (
         if not _is_dyad_at(origin)
             error.tape_index_not_valid «origin is {origin} and tape.size is {_tape.size}»,
-        branch@ = VOID_INDEX,
         idx := mut origin,
         if delta >= 0 (
             for i in 0..delta (
-                if branch@ == VOID_INDEX and next_count(idx) > 1 ( branch@ = idx ),
+                if next_count(idx) > 1
+                    error.several_paths «dyad {idx} on the way from {origin} has {next_count(idx)} nexts»,
                 idx = try next_at(idx, 0),
                 if idx == VOID_INDEX ( return VOID_INDEX )
             )
         ) else (
             for i in 0..(0 - delta) (
-                if branch@ == VOID_INDEX and prev_count(idx) > 1 ( branch@ = idx ),
+                if prev_count(idx) > 1
+                    error.several_paths «dyad {idx} on the way from {origin} has {prev_count(idx)} prevs»,
                 idx = try prev_at(idx, 0),
                 if idx == VOID_INDEX ( return VOID_INDEX )
             )
         ),
         return idx
     ),
-    # Follows the first link where the path splits.
+    # Where one step along each link of `idx` leads. A path that has ended stays at `VOID_INDEX`.
+    _step_all := static fn (idx := i32, forward := bool) -> (vec i32)! (
+        if idx == VOID_INDEX ( return vec i32 [VOID_INDEX] ),
+        reached := mut vec i32 [],
+        if forward (
+            for k in 0..next_count(idx) ( reached.append(try next_at(idx, k)) )
+        ) else (
+            for k in 0..prev_count(idx) ( reached.append(try prev_at(idx, k)) )
+        ),
+        return reached
+    ),
+    _holds := static fn (list := vec i32, idx := i32) -> bool (
+        for k in 0..list.size ( if list[k] == idx ( return true ) ),
+        return false
+    ),
+    # Every dyad `delta` steps away along any path, each once. `VOID_INDEX`, once, where a path ends before that.
+    many := static pub fn (origin := i32, delta := i32) -> (vec i32)! (
+        if not _is_dyad_at(origin)
+            error.tape_index_not_valid «origin is {origin} and tape.size is {_tape.size}»,
+        here := mut vec i32 [origin],
+        steps := if delta < 0 ( 0 - delta ) else ( delta ),
+        for i in 0..steps (
+            there := mut vec i32 [],
+            for j in 0..here.size (
+                reached := try _step_all(here[j], delta > 0),
+                for k in 0..reached.size (
+                    if not _holds(there, reached[k]) ( there.append(reached[k]) )
+                )
+            ),
+            here = there
+        ),
+        return here
+    ),
+    # An error where the path splits.
     get := static pub fn (origin := i32, delta := i32) -> @dyad! (
-        branch := mut VOID_INDEX,
-        idx := try index_of(origin, delta, &branch),
+        idx := try index_of(origin, delta),
         if idx == VOID_INDEX ( return &_VOID_DYAD ),
         return try _tape[idx].dyad_ptr()
     ),
