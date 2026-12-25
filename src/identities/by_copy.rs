@@ -300,12 +300,24 @@ pub(crate) unsafe fn lower_record_addr(
     let node = super::scope::value_node(lw.types(), node);
     let at = lw.types().denoted(node);
     match step_kind(lw.types(), at) {
-        Read::Aggregate => lw.addr_at(at),
+        Read::Aggregate => lw.translated(at.node, |_, addr| Ok(addr), |lw| lw.addr_at(at)),
         Read::Behind(_) => {
             let addr = lw.lower(node)?;
             lw.guard_non_null(addr, cranelift_codegen::ir::types::I64, |_| Ok(addr))
         }
         _ => lw.lower(node),
+    }
+}
+
+/// The value of `node`, of whatever type: a record's is the address [`lower_record_addr`] gives.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn lower_whole(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    let types = lw.types();
+    match carry_of(types, super::read::output_type(types, node)) {
+        Some(carry) => super::assign::lower_take(lw, carry, node),
+        None => lw.lower(node),
     }
 }
 
@@ -337,10 +349,15 @@ fn lower_result(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> 
         let ops = dyad::value(node) as *const DyadPtr;
         let dest = lower_dest_of(lw, node)?;
         let call = *ops.add(1);
-        match read_kind(lw.types(), call) {
+        let into_dest = |lw: &mut Lowerer, addr| {
+            let ty = super::read::output_type(lw.types(), node);
+            lw.copy_bytes(dest, addr, place_width(lw.types(), ty));
+            Ok(dest)
+        };
+        lw.translated(call, into_dest, |lw| match read_kind(lw.types(), call) {
             Read::Executable(Dispatch::Call(f)) => lw.lower_call_into(f, call, Some(dest)),
             _ => Err(CompileError::NotLowerable(node)),
-        }
+        })
     }
 }
 

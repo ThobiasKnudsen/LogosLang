@@ -30,7 +30,7 @@ use super::super::numtype::{is_void_type, NumType};
 use super::super::read::{carry_of, Carry};
 use super::super::{array, by_copy, callable, fn_mod, hole, meta};
 use super::way_out;
-use crate::compile::{emit_copy, host_builder, narrow_from_i64, widen_to_i64};
+use crate::compile::{emit_copy, host_builder, narrow_from_i64, widen_to_i64, Lowerer};
 use crate::dyad::DyadPtr;
 use crate::parse::{
     EFFECT_RUNS, EFFECT_UNSEEN, FN_BCODE, FN_EFFECT, FN_INPUT, FN_OUTPUT, FN_SLOTS,
@@ -69,7 +69,7 @@ thread_local! {
 
 /// What `work` gives, or the panic Cranelift refused it with, told in its own words alone. No
 /// panic leaves here, so none reaches machine code that called.
-pub(super) fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, RunError> {
+pub(crate) fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, RunError> {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
         let before = std::panic::take_hook();
@@ -85,14 +85,12 @@ pub(super) fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, RunError> {
     done.map_err(|panic| says(run::panic_text(panic.as_ref())))
 }
 
-/// A function under construction.
-struct Open {
+/// A function that a program builds.
+pub(super) struct Built {
     /// Borrows the two below, so it goes before them; `None` once the program has finished it.
     builder: Option<FunctionBuilder<'static>>,
     context: *mut Context,
     scratch: *mut FunctionBuilderContext,
-    /// What its handles of things Cranelift passes whole stand for.
-    lists: Lists,
 }
 
 #[derive(Default)]
@@ -102,15 +100,15 @@ pub(super) struct Lists {
     pub(super) globals: Vec<GlobalValueData>,
 }
 
-impl Open {
-    fn new(id: FuncId, signature: Signature) -> Open {
+impl Built {
+    fn new(id: FuncId, signature: Signature) -> Built {
         let name = UserFuncName::user(0, id.as_u32());
         let function = Function::with_name_signature(name, signature);
         let context = Box::into_raw(Box::new(Context::for_function(function)));
         let scratch = Box::into_raw(Box::new(FunctionBuilderContext::new()));
         // SAFETY: both boxes are this value's own, freed in `drop` after the builder.
         let builder = unsafe { FunctionBuilder::new(&mut (*context).func, &mut *scratch) };
-        Open { builder: Some(builder), context, scratch, lists: Lists::default() }
+        Built { builder: Some(builder), context, scratch }
     }
 
     /// The machine code of it, the function `id`.
@@ -134,7 +132,7 @@ impl Open {
     }
 }
 
-impl Drop for Open {
+impl Drop for Built {
     fn drop(&mut self) {
         self.builder = None;
         // SAFETY: both came from `Box::into_raw` in `new`, and the builder that borrowed them is
@@ -144,6 +142,50 @@ impl Drop for Open {
             drop(Box::from_raw(self.scratch));
         }
     }
+}
+
+/// Whose code the calls write.
+#[derive(Clone, Copy)]
+pub(super) enum Writes {
+    /// A function that the program builds.
+    Program(*mut Built),
+    /// The function being compiled, for the type of one of its nodes.
+    Compiler(*mut Lowerer<'static, 'static>),
+}
+
+/// A function that the calls write into, live for as long as it is open.
+struct Open {
+    writes: Writes,
+    /// What its handles of things Cranelift passes whole stand for.
+    lists: Lists,
+}
+
+impl Open {
+    fn builder(&mut self) -> Option<&mut FunctionBuilder<'static>> {
+        // SAFETY: both live while this is open, and nothing else uses either while a call of
+        // Cranelift's runs.
+        unsafe {
+            match self.writes {
+                Writes::Program(built) => (*built).builder.as_mut(),
+                Writes::Compiler(lowerer) => Some((*lowerer).builder()),
+            }
+        }
+    }
+}
+
+/// What `work` gives while the calls write what `writes` says.
+///
+/// # Safety
+/// What `writes` points to must live through `work`, and nothing else use it meanwhile.
+pub(super) unsafe fn within<T>(
+    rt: &mut Runtime,
+    writes: Writes,
+    work: impl FnOnce(&mut Runtime) -> T,
+) -> Result<T, RunError> {
+    state(rt.store())?.open.push(Open { writes, lists: Lists::default() });
+    let done = catch_unwind(AssertUnwindSafe(|| work(rt)));
+    state(rt.store())?.open.pop().expect("what `work` opened is closed");
+    done.map_or_else(|panic| resume_unwind(panic), Ok)
 }
 
 /// Each thing the verifier found, or the error's own text.
@@ -261,7 +303,7 @@ pub(super) fn state(store: &mut Store) -> Result<&mut State, RunError> {
 impl State {
     /// The innermost open function's builder.
     pub(super) fn builder(&mut self) -> Result<&mut FunctionBuilder<'static>, RunError> {
-        let open = self.open.last_mut().and_then(|open| open.builder.as_mut());
+        let open = self.open.last_mut().and_then(Open::builder);
         open.ok_or_else(|| cannot("no function is open: `cr.function` opens one for its `build`"))
     }
 
@@ -270,10 +312,30 @@ impl State {
         &mut self.open.last_mut().expect("no function is open").lists
     }
 
+    /// The compiler whose function is the innermost open one.
+    pub(super) fn compiler(&self) -> Option<*mut Lowerer<'static, 'static>> {
+        match self.open.last()?.writes {
+            Writes::Compiler(lowerer) => Some(lowerer),
+            Writes::Program(_) => None,
+        }
+    }
+
+    /// The innermost open function, one that the program builds.
+    fn built(&mut self) -> Result<&mut Built, RunError> {
+        self.builder()?;
+        match self.open.last().expect("read above").writes {
+            // SAFETY: it lives while it is open, and `self` is borrowed for as long as this is.
+            Writes::Program(built) => Ok(unsafe { &mut *built }),
+            Writes::Compiler(_) => Err(cannot(
+                "a translation writes into the function being compiled, which it cannot end and \
+                 whose module holds no function or data of `cr`'s",
+            )),
+        }
+    }
+
     /// End the building of the innermost open function, as `FunctionBuilder::finalize` does.
     pub(super) fn finalize(&mut self) -> Result<(), RunError> {
-        self.builder()?;
-        let builder = self.open.last_mut().and_then(|open| open.builder.take());
+        let builder = self.built()?.builder.take();
         builder.expect("read above").finalize();
         Ok(())
     }
@@ -289,10 +351,9 @@ impl State {
     /// The function `id` for calls from the innermost open one. Its code may lie anywhere, so it
     /// is called by its whole address.
     pub(super) fn refer(&mut self, id: FuncId) -> Result<FuncRef, RunError> {
-        self.builder()?;
-        let State { open, module, .. } = self;
-        let builder = open.last_mut().and_then(|open| open.builder.as_mut());
-        Ok(function_in(module, builder.expect("read above").func, id))
+        let builder: *mut _ = self.built()?.builder.as_mut().expect("read above");
+        // SAFETY: the builder is no part of `self`.
+        Ok(function_in(&mut self.module, unsafe { &mut *(*builder).func }, id))
     }
 
     pub(super) fn declare_data(&mut self, writable: bool) -> Result<DataId, RunError> {
@@ -318,25 +379,24 @@ impl State {
     /// The data `id` in the innermost open function, reached as [`State::refer`] reaches a
     /// function.
     pub(super) fn refer_data(&mut self, id: DataId) -> Result<GlobalValue, RunError> {
-        self.builder()?;
-        let State { open, module, .. } = self;
-        let builder = open.last_mut().and_then(|open| open.builder.as_mut());
-        let func = &mut *builder.expect("read above").func;
-        let value = module.declare_data_in_func(id, func);
+        let builder: *mut _ = self.built()?.builder.as_mut().expect("read above");
+        // SAFETY: the builder is no part of `self`.
+        let func = unsafe { &mut *(*builder).func };
+        let value = self.module.declare_data_in_func(id, func);
         if let GlobalValueData::Symbol { colocated, .. } = &mut func.global_values[value] {
             *colocated = false;
         }
         Ok(value)
     }
 
-    /// Compile `open`, the function `id`, and give the module every piece whose names are all
+    /// Compile `built`, the function `id`, and give the module every piece whose names are all
     /// defined now.
-    fn define(&mut self, id: FuncId, open: Open) -> Result<(), RunError> {
+    fn define(&mut self, id: FuncId, built: Built) -> Result<(), RunError> {
         let name = function_name(id);
         if self.finished.contains(&name) || self.waits_for.contains_key(&name) {
             return Err(says(ModuleError::DuplicateDefinition(id.to_string())));
         }
-        let piece = guarded(|| open.compiled(self.module.isa(), id))??;
+        let piece = guarded(|| built.compiled(self.module.isa(), id))??;
         self.settle(name, Some(piece))
     }
 
@@ -347,15 +407,15 @@ impl State {
         build: impl FnOnce(&mut FunctionBuilder, &mut JITModule, &[Value]),
     ) -> Result<(), RunError> {
         let signature = self.module.declarations().get_function_decl(id).signature.clone();
-        let mut open = Open::new(id, signature);
-        if let Some(builder) = &mut open.builder {
+        let mut built = Built::new(id, signature);
+        if let Some(builder) = &mut built.builder {
             let block = builder.create_block();
             builder.append_block_params_for_function_params(block);
             builder.switch_to_block(block);
             let params = builder.block_params(block).to_vec();
             build(builder, &mut self.module, &params);
         }
-        self.define(id, open)
+        self.define(id, built)
     }
 
     /// The name without a definition that `name` waits for, or `name` where it does not wait.
@@ -455,18 +515,9 @@ fn function_in(module: &mut JITModule, func: &mut Function, id: FuncId) -> FuncR
 pub(super) unsafe fn define(rt: &mut Runtime, id: FuncId, build: DyadPtr) -> Result<(), RunError> {
     let held = state(rt.store())?;
     let signature = guarded(|| held.module.declarations().get_function_decl(id).signature.clone())?;
-    held.open.push(Open::new(id, signature));
-    let built = catch_unwind(AssertUnwindSafe(|| rt.apply_values(build, &[])));
-    let held = state(rt.store())?;
-    let open = held.open.pop().expect("what `build` opened is closed");
-    match built {
-        Ok(Ok(_)) => held.define(id, open),
-        Ok(Err(e)) => Err(e),
-        Err(panic) => {
-            drop(open);
-            resume_unwind(panic)
-        }
-    }
+    let mut built = Built::new(id, signature);
+    within(rt, Writes::Program(&mut built), |rt| rt.apply_values(build, &[]))??;
+    state(rt.store())?.define(id, built)
 }
 
 /// How a Logos function's arguments and result pass: each argument's word in a call's block with

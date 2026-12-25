@@ -158,17 +158,6 @@ impl OpLeaves {
             Carry::Bytes(_) => self.store_bytes,
         }
     }
-
-    /// The reverse of `cmp_leaf`; `None` for a pointer that is not a comparison leaf.
-    pub(crate) fn cmp_nt_of(&self, leaf: DyadPtr) -> Option<NumType> {
-        if leaf.is_null() {
-            return None;
-        }
-        self.cmp
-            .iter()
-            .find_map(|row| row.iter().position(|&l| l == leaf))
-            .map(|i| NumType::from_tag(i as u8))
-    }
 }
 
 /// The concrete op never reads a type from the node; its type is this instantiation.

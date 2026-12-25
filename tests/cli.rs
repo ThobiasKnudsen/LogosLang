@@ -2042,7 +2042,7 @@ fn a_type_rust_builds_says_each_field_s_byte_in_its_line() {
         ("t := type vec i32, ", "t", "ptr size capacity", 7),
         ("t := type array i32, ", "t", "ptr size", 7),
         ("", "error", "ptr size", 7),
-        ("", "type", "body size_bytes origin align_bytes", 4),
+        ("", "type", "body size_bytes origin align_bytes translations", 4),
         ("", "parsing_tape", "cells", 3),
         ("", "binding", "dyad scope start end name lex_rank frame offset", 3),
     ] {
@@ -2100,7 +2100,7 @@ fn a_type_s_fields_are_the_lines_of_its_body() {
             ),
             "x true false true\ny true true true\nz false false true\n",
         ),
-        (walk("type", "{l.lhs.:name}"), "body\nsize_bytes\norigin\nalign_bytes\n"),
+        (walk("type", "{l.lhs.:name}"), "body\nsize_bytes\norigin\nalign_bytes\ntranslations\n"),
         (format!("{pt}, print «{{pt.body.dyads[0].rhs + 1}} {{pt.body.dyads[2].rhs}}»"), "6 7\n"),
         (
             format!(
@@ -2115,7 +2115,7 @@ fn a_type_s_fields_are_the_lines_of_its_body() {
                 "{pt}, {count}, print «{{fields(pt)}} {{fields(i32)}} {{fields(type @i32)}} \
                  {{fields(type)}}»"
             ),
-            "3 0 0 4\n",
+            "3 0 0 5\n",
         ),
         (
             format!(
@@ -2198,27 +2198,23 @@ fn a_type_s_size_bytes_is_the_one_its_build_kept() {
 }
 
 /// `size_bytes` and `align_bytes` are fields `type` declares without `mut`, so only `type`'s own
-/// code writes them (›Fields start writable by the type's own code‹ [[R126]]): a program's write
-/// meets the gates of its path, the type's own first, then the field's line in `type`'s body, as a
-/// record's field does (›An access along a path needs every gate on the path to grant it‹
-/// [[R122]]). In another type's parse, `tape[0].size_bytes` is that type's own field, which the
-/// parse fills once `tape[0]` is a node of it, as `type`'s parse fills a type's.
+/// code writes them (›Fields start writable by the type's own code‹ [[R126]]): a type stands on a
+/// path as a namespace, so a program's write meets the gates of the field's line in `type`'s body
+/// alone, whether the type's own name is `mut` or not (›An access along a path needs every gate on
+/// the path to grant it‹ [[R122]]). In another type's parse, `tape[0].size_bytes` is that type's
+/// own field, which the parse fills once `tape[0]` is a node of it, as `type`'s parse fills a
+/// type's.
 #[test]
 fn only_type_s_own_code_writes_a_type_s_size_bytes_and_align_bytes() {
     for field in ["size_bytes", "align_bytes"] {
-        for (src, refused) in [
-            (format!("pt := mut type ( a := pub i32 ), pt.{field} = 16"), field),
-            (format!("pt := type ( a := pub i32 ), pt.{field} = 16"), "pt"),
-            (format!("i32.{field} = 8"), "i32"),
-            (
-                format!(
-                    "pt := mut type ( a := pub i32 ), f := fn () -> void ( pt.{field} = 16 ), f()"
-                ),
-                field,
-            ),
+        for src in [
+            format!("pt := mut type ( a := pub i32 ), pt.{field} = 16"),
+            format!("pt := type ( a := pub i32 ), pt.{field} = 16"),
+            format!("i32.{field} = 8"),
+            format!("pt := mut type ( a := pub i32 ), f := fn () -> void ( pt.{field} = 16 ), f()"),
         ] {
             let (code, _, stderr) = run_line(&src);
-            let message = format!("`{refused}` is not `mut`");
+            let message = format!("`{field}` is not `mut`");
             assert!(code != Some(0) && stderr.contains(&message), "{src}: stderr: {stderr}");
         }
         let maker = |declared: &str| {

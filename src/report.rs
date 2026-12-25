@@ -1367,6 +1367,7 @@ pub fn compile_message(e: &CompileError) -> String {
             "this function may reach the `?` at {place}, which stands in place of code not \
              written yet, so it cannot be built until that code is written"
         ),
+        CompileError::Run(e) => run_message(e),
     }
 }
 

@@ -270,20 +270,14 @@ pub(crate) unsafe fn interpret_step(
 ) -> i64 {
     let rt = runtime_of(ctx);
     // SAFETY: `rt` is the runtime that made this very jump, live for its duration.
-    let saved = unsafe { ((*rt).activations.len(), (*rt).stack.mark(), (*rt).constructing) };
+    let depth = unsafe { (*rt).depth() };
     // SAFETY: as above.
     let outcome =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(unsafe { &mut *rt })));
     // The machine code's way out calls back in to end what it holds before the park
     // surfaces, so the interpreter's mid-call state is unwound here.
-    let restore = move || {
-        // SAFETY: as above.
-        unsafe {
-            (*rt).activations.truncate(saved.0);
-            (*rt).stack.release(saved.1);
-            (*rt).constructing = saved.2;
-        }
-    };
+    // SAFETY: as above.
+    let restore = move || unsafe { (*rt).back_to(depth) };
     match outcome {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
@@ -495,6 +489,14 @@ pub(crate) struct SetAside {
 /// `f` must be a `fn` node from the store.
 pub(crate) unsafe fn frame_record(f: DyadPtr) -> DyadPtr {
     *(dyad::value(f) as *const DyadPtr).add(FN_INPUT)
+}
+
+/// How far the calls being run have gone, to unwind them to.
+#[derive(Clone, Copy)]
+pub(crate) struct Depth {
+    activations: usize,
+    stack: StackMark,
+    constructing: u32,
 }
 
 /// A running evaluation. Operand computation rides the Rust call stack; the
@@ -1285,7 +1287,7 @@ impl<'a> Runtime<'a> {
         if !crate::identities::meta::is_function(fn_node) {
             return Err(RunError::NotAFunction(fn_node));
         }
-        crate::compile::compile_into(self.store, lower, self.types, fn_node, code_leaf)
+        crate::compile::compile_into(self, lower, fn_node, code_leaf)
             .map_err(|e| RunError::CompileFailed(Box::new(crate::report::compile_message(&e))))
     }
 
@@ -1303,6 +1305,21 @@ impl<'a> Runtime<'a> {
             *bcode_slot = std::ptr::null_mut();
         }
         self.store.retire_artifact(fn_node);
+    }
+
+    pub(crate) fn depth(&self) -> Depth {
+        Depth {
+            activations: self.activations.len(),
+            stack: self.stack.mark(),
+            constructing: self.constructing,
+        }
+    }
+
+    /// Unwind every call begun since `depth` was read, which an error or a panic left open.
+    pub(crate) fn back_to(&mut self, depth: Depth) {
+        self.activations.truncate(depth.activations);
+        self.stack.release(depth.stack);
+        self.constructing = depth.constructing;
     }
 
     /// The core handles, for a native's run to ask the reading rule as `run` does.

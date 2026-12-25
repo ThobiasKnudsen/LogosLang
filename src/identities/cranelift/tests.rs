@@ -13,6 +13,7 @@ use crate::Core;
 
 mod instructions;
 mod programs;
+mod translations;
 mod values;
 
 struct Fixture {
