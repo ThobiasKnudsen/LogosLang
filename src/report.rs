@@ -1163,9 +1163,27 @@ pub fn run_message(e: &RunError) -> String {
             "`{name}` owns its value and is freed when this parse ends; write the line that makes \
              the value here, in place of `{name}`"
         ),
-        RunError::EndsWithParse(None) => "this value is freed when this parse ends; write here a \
-             line that makes it without reading this parse's own names"
+        RunError::EndsWithParse(None) => "this line makes a value out of this parse's own names, \
+             which end with the parse; write here a line that makes it without reading them"
             .into(),
+        RunError::Freezes(words) => {
+            let (own, word) = &**words;
+            let (ends, instead) = match own {
+                Some(own) => (
+                    format!("`{own}`"),
+                    format!("write the line that makes the value here, in place of `{own}`"),
+                ),
+                None => (
+                    "a value this line makes".into(),
+                    "name the value on a line before this one, and use that name here".into(),
+                ),
+            };
+            let word = word.as_ref().map_or("a word here".into(), |word| format!("`{word}`"));
+            format!(
+                "{ends} ends with this parse, so what reads it here runs now, once, and would \
+                 keep what {word} gives now, which can change later; {instead}"
+            )
+        }
         RunError::NotText => "`lex` takes a string".into(),
         RunError::Output(why) => format!("print could not write to stdout: {why}"),
         RunError::Aborted(message) => message.to_string(),

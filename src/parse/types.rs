@@ -3519,7 +3519,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A node whose fields hold literals and types known now, and whose function is
-    /// [`Parser::same_whenever_run`], is comptime, its constructor a partial evaluator (›Deferral
+    /// [`same_whenever_run`], is comptime, its constructor a partial evaluator (›Deferral
     /// is authored, and unfinished work is visible‹ [[R298]]): it runs now and its literal stands
     /// in its place, so the result molds where it lands. A refusal stands at `word`.
     ///
@@ -3563,7 +3563,7 @@ impl<'a> Parser<'a> {
         if !numeric && out != types.bool_ && out != types.rational || !fn_unknown(spec).is_null() {
             return Ok(None);
         }
-        if !self.same_whenever_run(spec) {
+        if !same_whenever_run(self.rt.store, types, spec) {
             return Ok(None);
         }
         // A number or `bool` whose run ends in a fault is not folded: the fault is the run's.

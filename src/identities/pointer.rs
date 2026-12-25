@@ -10,7 +10,8 @@ use crate::Core;
 use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
-use super::numtype::NumType;
+use super::numtype::{self, NumType};
+use super::place::{At, Placed};
 use super::read::carry_of;
 use super::type_mint;
 use super::{assign, meta, mint, Cx};
@@ -63,6 +64,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> PointerIds {
     cx.metas.insert(amp, |p, _id, tape| p.construct_address_of(tape));
     cx.lower.insert(amp, lower_addr);
     cx.choosers.insert(amp, choose_address);
+    cx.placings.insert(amp, place_address);
 
     let record = meta::operand_record(
         cx,
@@ -84,6 +86,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> PointerIds {
     unsafe { meta::install_place_slot(addr, "place") };
     cx.lower.insert(addr, lower_addr);
     cx.choosers.insert(addr, choose_address);
+    cx.placings.insert(addr, place_address);
     let addr_leaf = callable::mint_native(cx.store, cs.callable, run_addr, cs.seed_native);
 
     // Every pointer type a program writes has this constructor, minted with the type.
@@ -240,6 +243,22 @@ pub(crate) unsafe fn address_place(types: &Core, node: DyadPtr) -> Option<DyadPt
 unsafe fn addr_parts(node: DyadPtr) -> (DyadPtr, DyadPtr) {
     let p = dyad::value(node) as *const DyadPtr;
     (*p, *p.add(1))
+}
+
+/// The address of a value its own line holds is gone with that line, and so is one of a `mut` place
+/// of the running call that a node over it may write through: a constant in the place's stead would
+/// take the write.
+///
+/// # Safety
+/// `node` must be an address node from [`build_address`].
+unsafe fn place_address(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
+    let (place, held) = addr_parts(node);
+    let pointee = numtype::gated_pointee_of(super::read::output_type(rt.types(), node));
+    let is_written = !at.is_whole() && super::gate::has(pointee, rt.types().mut_);
+    if !held.is_null() || is_written && super::place::reads_running(rt, place) {
+        return Ok(Placed::Frame);
+    }
+    super::place::by_operands(rt, node, at)
 }
 
 fn run_addr(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
