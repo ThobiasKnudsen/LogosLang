@@ -826,10 +826,14 @@ impl<'a> Parser<'a> {
         let open = self.cx.open.last_mut().expect("a name is declared inside an open scope");
         let name = FallibleName { binding, at, read_at: None, read_again: false };
         open.fallible_names.push(name);
+        self.fallible.insert(binding);
     }
 
     /// The note of `binding` as a name that holds a `T!`, in this parse or one it interrupted.
     fn fallible_name(&mut self, binding: DyadPtr) -> Option<&mut FallibleName> {
+        if !self.fallible.contains(&binding) {
+            return None;
+        }
         let outer = self.outer.iter_mut().rev().map(|cx| &mut cx.open);
         std::iter::once(&mut self.cx.open)
             .chain(outer)

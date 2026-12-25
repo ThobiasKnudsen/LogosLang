@@ -2454,8 +2454,7 @@ impl<'a> Parser<'a> {
         for &binding in reads.iter() {
             self.note_frames_read(binding);
         }
-        // SAFETY: as this function's.
-        unsafe { self.await_facts(callee, facts::READS) };
+        self.await_facts(callee, facts::READS);
         if !unknown.is_null() {
             // SAFETY: a function's `FN_UNKNOWN`, and what a place keeps of one, is an
             // `unwritten` node.

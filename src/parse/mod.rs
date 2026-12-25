@@ -37,6 +37,8 @@ pub use driver::*;
 pub use error::*;
 #[cfg(test)]
 pub(crate) use exit_list::HOLD_STEPS;
+#[cfg(test)]
+pub(crate) use facts::FACT_STEPS;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
 #[cfg(test)]
@@ -109,6 +111,9 @@ pub struct Parser<'a> {
     awaiting: HashMap<DyadPtr, Vec<types::Awaiting<'a>>>,
     /// What waits for the end of a function's body that is being read ([`Parser::finish_facts`]).
     unfinished: facts::Unfinished<'a>,
+    /// Each name noted among an open scope's `fallible_names`, so a read of any other name asks
+    /// no scope.
+    fallible: HashSet<DyadPtr>,
     /// What each place of a signature holds, as far as a call through it is checked.
     places: PlaceFunctions,
 }
@@ -492,6 +497,7 @@ impl<'a> Parser<'a> {
             fn_order: Vec::new(),
             awaiting: HashMap::new(),
             unfinished: facts::Unfinished::default(),
+            fallible: HashSet::new(),
             places: PlaceFunctions::default(),
         }
     }

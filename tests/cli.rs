@@ -753,6 +753,24 @@ fn functions_of_a_type_that_call_each_other_know_what_the_other_does() {
         (&inside("if n == 0 ( 0 ) else ( o.g (n - 1) )"), "`o` is not `mut`"),
         (&inside("if n == 0 ( 0 ) else ( t.g (n - 1) )"), no_value),
     ]);
+    // `1 u 2` runs `j`, read whole while `k`, which alone reads `a`, is still being read.
+    for call in ["k (n)", "t.k (n)", "v := t (1), v.k (n)"] {
+        assert_runs_on_both_tiers(
+            &format!(
+                "a := mut i32 1, t := type ( x := pub i32, \
+                 k := static pub fn (n := i32) -> i32 ( \
+                 if n > 5 ( return j (n) ), if n > 0 ( return m() ), a ), \
+                 j := static pub fn (n := i32) -> i32 ( {call} ), \
+                 m := static pub fn () -> i32 ( u := type ( parse_rank := static pub 50, \
+                 lhs := pub i32, rhs := pub i32, output_type := static pub type i32, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = u, \
+                 tape[0].lhs = tape[-1], tape[0].rhs = tape[1], tape.is_constructed[0] = true, \
+                 tape.remove(1), tape.remove(-1) ), \
+                 run := static pub fn () -> output_type ( t.j (lhs - 1) ) ), 1 u 2 ) )"
+            ),
+            &[("print «{t.k (1)}», a = 5, print «{t.k (1)}»", "1\n5\n")],
+        );
+    }
 }
 
 /// Whether a name is still building its value stands on its binding, so every reader asks it

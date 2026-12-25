@@ -8976,6 +8976,38 @@ fn what_a_type_starts_with_is_read_off_its_fields_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: the
+/// functions of a type that all reach each other are given what the others do in steps that grow
+/// with their calls. Each run on a thread of its own.
+#[test]
+fn functions_that_all_reach_each_other_share_their_facts_once() {
+    let steps = |calls: fn(usize, usize) -> [usize; 3], functions: usize| {
+        let bodies: String = (0..functions)
+            .map(|i| {
+                let [first, second, third] = calls(i, functions);
+                format!(
+                    "f{i} := static pub fn (k := i32) -> i32 ( \
+                     if k > 0 ( return f{first} (k - 1) ), if k > 1 ( return f{second} (k) ), \
+                     if k > 2 ( return f{third} (k) ), x ), "
+                )
+            })
+            .collect();
+        let src = format!("t := type ( {bodies}x := pub i32 ), a := t (7), a.f3(i32 5)");
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    let ring: fn(usize, usize) -> [usize; 3] = |i, n| [(i + 1) % n; 3];
+    let all: fn(usize, usize) -> [usize; 3] = |i, n| [(i + 1) % n, 0, i / 2];
+    let back: fn(usize, usize) -> [usize; 3] = |i, n| [(i + n - 1) % n, n - 1, (i + n) / 2];
+    for (shape, calls) in [("ring", ring), ("all", all), ("back", back)] {
+        let [few, many] = [40, 80].map(|functions| steps(calls, functions));
+        assert!(few >= 40, "{shape}: {few} steps for 40 functions");
+        assert!(many <= 2 * few + 40, "{shape}: {few} steps for 40 functions, {many} for 80");
+    }
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
 /// write through a chain of functions, each ending in a call of the one before, reads each body
 /// once for what holds its place, and a write after it reads none again. Each run on a thread of

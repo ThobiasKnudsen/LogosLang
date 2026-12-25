@@ -1033,8 +1033,9 @@ impl<'a> Parser<'a> {
             crate::identities::fn_mod::signature(self.rt.store, self.types, input, output)
                 .map_err(ParseError::Run)?;
         let binding = std::ptr::null_mut();
-        let f = self.fn_over_body(signature, input, &places, output, None, spec, binding)?;
-        self.finish_facts(f)?;
+        let (f, read) =
+            self.fn_over_body(signature, input, &places, output, None, spec, binding)?;
+        self.finish_facts(f, read)?;
         Ok(f)
     }
 
@@ -1284,7 +1285,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `signature` is the one `fn`'s parse found for this head; `input`, `params`,
             // `output` and `binding` are those `parse_fn_head` read.
             return unsafe {
-                let f = self.fn_over_body(
+                let (f, read) = self.fn_over_body(
                     signature,
                     input,
                     &params,
@@ -1293,7 +1294,7 @@ impl<'a> Parser<'a> {
                     spec,
                     binding,
                 )?;
-                self.finish_facts(f)?;
+                self.finish_facts(f, read)?;
                 Ok(f)
             };
         }
@@ -1333,13 +1334,14 @@ impl<'a> Parser<'a> {
         let FnHead { binding, input, ref params, output, result, .. } = *head;
         let def = self.cx.definitions.last_mut().expect("a member is read in a definition");
         def.this_param = params[0];
-        let f = self.fn_over_body(signature, input, params, output, Some(result), spec, binding)?;
+        let (f, read) =
+            self.fn_over_body(signature, input, params, output, Some(result), spec, binding)?;
         self.check_blocks_given_up()?;
         let def = self.cx.definitions.last().expect("read above");
         let receiver = (u64::from(def.read_receiver) * RECEIVER_READS)
             | (u64::from(def.wrote_receiver) * RECEIVER_WRITES);
         self.note_takes_value(f, receiver);
-        self.finish_facts(f)?;
+        self.finish_facts(f, read)?;
         Ok((f, receiver))
     }
 
@@ -1408,10 +1410,11 @@ impl<'a> Parser<'a> {
         cx.scopes = owner.scopes.lend(depth);
         inside.into_iter().for_each(|bracket| cx.scopes.push(bracket));
         let around = owner.frames.partition_point(|open| open.below < depth);
+        let open = owner.frames.get(around).map_or(owner.open.len(), |f| f.open_below);
         cx.frames = lend(&mut owner.frames, around);
         cx.definitions = lend(&mut owner.definitions, at);
         cx.definitions.push(owner.definitions[0].lend_to(head.slot, &head.params));
-        cx.open = std::mem::take(&mut owner.open);
+        cx.open = lend(&mut owner.open, open);
         cx.ended_log = std::mem::take(&mut owner.ended_log);
         (cx.program_value, cx.tail_values) = (owner.program_value, owner.tail_values);
         if let Some((feed, pairs)) = owner.walked(source) {
@@ -1430,7 +1433,7 @@ impl<'a> Parser<'a> {
         }
         (owner.program_value, owner.tail_values) = (cx.program_value, cx.tail_values);
         owner.ended_log = std::mem::take(&mut cx.ended_log);
-        owner.open = std::mem::take(&mut cx.open);
+        take_back(&mut owner.open, std::mem::take(&mut cx.open));
         let def = cx.definitions.pop().expect("pushed above");
         owner.definitions[0].take_back(def);
         take_back(&mut owner.definitions, std::mem::take(&mut cx.definitions));
@@ -1800,7 +1803,8 @@ impl<'a> Parser<'a> {
     /// body parsed deferred with the parameter scope reopened. The node is `spec`, a run
     /// body's node minted for its set or one its name points at already, or fresh, and `binding`
     /// points at it before the body parses, so a recursive self-call resolves its types. `result` is the source after `->`, `None` for
-    /// a type's `run` body, which writes none.
+    /// a type's `run` body, which writes none. What comes after the node is for
+    /// [`Self::finish_facts`].
     ///
     /// # Safety
     /// `signature` must be a function's type, `fn` itself where a parameter's or the output is not
@@ -1817,7 +1821,7 @@ impl<'a> Parser<'a> {
         result: Option<&str>,
         spec: DyadPtr,
         binding: DyadPtr,
-    ) -> Result<DyadPtr, ParseError> {
+    ) -> Result<(DyadPtr, facts::Reading), ParseError> {
         // SAFETY: `input` is a record over holes, each with its type node or null.
         let unbuilt = unsafe {
             let fields = crate::identities::meta::record_fields_of(input);
@@ -1849,6 +1853,7 @@ impl<'a> Parser<'a> {
             }
             spec
         };
+        self.unfinished.open(node);
         // A call frame is an instance of its function, so a parameter resolves
         // to a frame slot as a local does (DESIGN ›Resolution is one rule‹). The
         // parameter scope opens at the current depth, so a lesser depth is outside the function.
@@ -1903,6 +1908,7 @@ impl<'a> Parser<'a> {
             unknown,
             ..
         } = self.cx.frames.pop().expect("pushed above");
+        let read = self.unfinished.close(node);
         let body = body?;
         if let Some(at) = gives_at.filter(|_| !place.is_null()) {
             return Err(self.fail_at(at, ParseError::ResultWrittenGives));
@@ -2009,7 +2015,7 @@ impl<'a> Parser<'a> {
             *slots.add(FN_STATICS) = statics;
             *slots.add(FN_UNKNOWN) = unknown;
         }
-        Ok(node)
+        Ok((node, read))
     }
 
     /// Types the function `node` by its signature, its parameters `input` and its `output`.
