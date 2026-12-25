@@ -7,6 +7,8 @@
 //! one, and a value passes out through a block, an `if`'s arm and a loop's body standing as a
 //! line.
 
+use cranelift_codegen::ir::Value;
+
 use super::{numtype, read, scope};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
@@ -557,6 +559,21 @@ pub(crate) unsafe fn rewrite_given(
     walk(types, slot, &mut Rewrites(leaf))
 }
 
+/// The type of the value `node` gives as a line, on the paths that give one, `void` where none
+/// does.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn line_type(types: &Core, node: DyadPtr) -> DyadPtr {
+    if !passes_value(types, node) {
+        return read::output_type(types, node);
+    }
+    match given_read(types, node) {
+        Ok((_, Some(value))) => super::gate::under(value.ty),
+        _ => types.void_,
+    }
+}
+
 /// The first node that gives `node`'s value as itself, which the echo reads the value's type
 /// from; `node` itself where none does.
 ///
@@ -616,6 +633,24 @@ pub(crate) unsafe fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<Option<
     }
 }
 
+/// `value`, which a translation gave for the whole of `node`, passes out where some path through
+/// `node` gives one and none goes on to the next line, and is dropped where some path goes on and
+/// none gives one. Any other node is refused: the value does not say which path ran.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+unsafe fn give_translated(
+    lw: &mut Lowerer,
+    node: DyadPtr,
+    value: Value,
+) -> Result<(), CompileError> {
+    match of(lw.types(), node) {
+        Flow { gives: false, falls: true, .. } => Ok(()),
+        Flow { gives: true, falls: false, .. } => lw.give(value),
+        _ => Err(super::cranelift::translate::a_path_gives_none()),
+    }
+}
+
 /// [`run_line`]'s lowering: the value `node` gives passes out to the innermost target. A block,
 /// an `if` or a loop whose value a line holds to its end is not lowered, its value passing out.
 ///
@@ -628,7 +663,11 @@ pub(crate) unsafe fn lower_line(lw: &mut Lowerer, node: DyadPtr) -> Result<(), C
     }
     match passer(types, dyad::ty(node)) {
         Some(_) if lw.planned(node) => Err(CompileError::NotLowerable(node)),
-        Some(p) => (p.lower)(lw, node),
+        Some(p) => lw.translated(
+            node,
+            |lw, value| give_translated(lw, node, value),
+            |lw| (p.lower)(lw, node),
+        ),
         None => {
             let gives = read::output_type(types, node) != types.void_;
             let value = lw.lower(node)?;

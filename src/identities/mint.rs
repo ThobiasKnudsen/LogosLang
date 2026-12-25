@@ -24,7 +24,10 @@ pub(crate) const STATIC_FIELD: &str = "output_type";
 /// defined for its operand types by its mint, named through the operation's chooser‹ [[R312]]).
 pub(crate) const MEMBER: &str = "mint";
 
-/// What every node of one mint gives back and runs.
+/// What every node of one mint gives back and runs: `op` is a callable leaf, or the machine
+/// instruction that holds it, which the mint then names (›Which machine operation an operator is
+/// (`+` over `i32` → `add_i32`) is named by its mint when it is made, through the operand type's
+/// own member‹ [[R185]]).
 pub(crate) struct Made {
     pub output_type: DyadPtr,
     pub op: DyadPtr,
@@ -97,7 +100,12 @@ pub(crate) unsafe fn of(
             return Ok(None);
         };
         let key = array::build(store, types.array_, key);
-        let record = meta::mint_record(store, origin, made.output_type, made.op, key);
+        let (op, instruction) = if is_mint(made.op) {
+            (meta::mint_op_of(made.op), made.op)
+        } else {
+            (made.op, std::ptr::null_mut())
+        };
+        let record = meta::mint_record(store, origin, [made.output_type, op, key, instruction]);
         Ok(Some(store.alloc_head(types.type_, record)))
     })
 }
@@ -129,34 +137,41 @@ pub(crate) unsafe fn output_type_of(t: DyadPtr) -> Option<DyadPtr> {
     is_mint(t).then(|| meta::mint_output_of(t))
 }
 
-/// What every node of the mint `t` runs, a built-in operation's or the instruction a mint made in
-/// Logos keeps; `None` for any other type.
+/// What every node of the mint `t` runs, its instruction's operation where it names one; `None`
+/// where `t` is no mint, or one made in Logos that names no instruction.
 ///
 /// # Safety
 /// As `is_mint`.
 pub(crate) unsafe fn operation_of(t: DyadPtr) -> Option<DyadPtr> {
-    match kept_instruction(t) {
+    match instruction_of(t) {
         Some(instruction) => Some(meta::mint_op_of(instruction)),
         None => is_mint(t).then(|| meta::mint_op_of(t)),
     }
 }
 
-/// The type whose lowering rule lowers a node of `t`: the instruction's family for a mint made in
-/// Logos that keeps one, else what `t` is a mint of.
+/// The type whose lowering rule lowers a node of `t`: the family of the instruction `t` names,
+/// else what `t` is a mint of.
 ///
 /// # Safety
 /// As `is_mint`.
 pub(crate) unsafe fn lowered_as(t: DyadPtr) -> DyadPtr {
-    origin(kept_instruction(t).unwrap_or(t))
+    origin(instruction_of(t).unwrap_or(t))
 }
 
+/// The machine instruction the mint `t` names, which its nodes run; `None` for one that names
+/// none and for any other type.
+///
 /// # Safety
 /// As `is_mint`.
-unsafe fn kept_instruction(t: DyadPtr) -> Option<DyadPtr> {
-    Some(t)
-        .filter(|&t| meta::is_record_type(t))
-        .map(|t| meta::instruction_of(t))
-        .filter(|i| !i.is_null())
+pub(crate) unsafe fn instruction_of(t: DyadPtr) -> Option<DyadPtr> {
+    let instruction = if is_mint(t) {
+        meta::mint_instruction_of(t)
+    } else if !t.is_null() && meta::is_record_type(t) {
+        meta::instruction_of(t)
+    } else {
+        return None;
+    };
+    (!instruction.is_null()).then_some(instruction)
 }
 
 /// The field types the mint `t` was made for; `None` when `t` is no mint.

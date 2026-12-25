@@ -1337,7 +1337,7 @@ impl<'a> Parser<'a> {
         let OpenUnion { mint, scope, body, lines, bindings } = union;
         self.check_members(&lines[1..], &bindings[1..]).map_err(|e| self.fail_at_spot(&at, e))?;
         let (members_at, extent) = union::lay_out(types, &lines[1..]);
-        let written = self.declared_lines(&bindings);
+        let written = self.declared_lines(&bindings)?;
         let mut fields = self.body_lines(&written).map_err(ParseError::Run)?.fields;
         debug_assert_eq!(fields.len(), lines.len(), "each line of a union declares a field");
         for (i, field) in fields.iter_mut().enumerate() {
@@ -2972,7 +2972,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(), ParseError> {
         use crate::identities::{meta, scope};
         let (ty, null) = (native.ty, std::ptr::null_mut());
-        let written = self.declared_lines(&native.bindings);
+        let written = self.declared_lines(&native.bindings)?;
         let mut fields = self.body_lines(&written).map_err(ParseError::Run)?.fields;
         let extent = self.give_offsets(&mut fields)?;
         let body = scope::mint(self.rt.store, self.types.scope, null, 0, 0);

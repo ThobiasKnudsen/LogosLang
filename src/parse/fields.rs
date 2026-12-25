@@ -99,7 +99,7 @@ unsafe fn behind(types: &crate::Core, t: DyadPtr) -> bool {
 ///
 /// # Safety
 /// `ty` must be an operator type node, its record a tuple's or a list's.
-unsafe fn role_index(ty: DyadPtr, name: &str) -> Option<usize> {
+pub(crate) unsafe fn role_index(ty: DyadPtr, name: &str) -> Option<usize> {
     use crate::identities::meta;
     meta::field_slots(ty)
         .find(|&i| crate::reflect::text_of(meta::role_of(ty, i)) == name.as_bytes())
@@ -1411,7 +1411,7 @@ impl<'a> Parser<'a> {
                             }
                         }
                     }
-                    let n = self.logos_member(t, &left, name, index)?;
+                    let n = self.logos_member(t, name, index)?;
                     return Ok((n, usize::from(name == "roles")));
                 }
                 Err(e) if e.type_given_by_running() => return Err(e),
@@ -2999,16 +2999,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The shared metadata stored once per type, `left` the type read: the fields of `type` its
-    /// record starts with, a `static` member, its slots among them, `.arity`, `.roles[i]`,
-    /// `.scope`.
+    /// The shared metadata stored once per type: the fields of `type` its record starts with, a
+    /// `static` member, its slots among them, `.arity`, `.roles[i]`, `.scope`.
     ///
     /// # Safety
     /// `logos` must be a type identity node from the store.
     unsafe fn logos_member(
         &mut self,
         logos: DyadPtr,
-        left: &Cell,
         name: &str,
         index: Option<usize>,
     ) -> Result<DyadPtr, ParseError> {
@@ -3024,17 +3022,17 @@ impl<'a> Parser<'a> {
         }
         let operand_kind = matches!(meta::kind_of(logos), Some(meta::TUPLE_TAG | meta::LIST_TAG));
         if let Some((holds, at)) = meta::type_field(name) {
-            // A type is a value of `type`: its field is reached through the line `type`'s body
-            // declares it with, as a record's is (›An access along a path needs every gate on the
-            // path to grant it‹ [[R122]]).
+            // A type stands on the path as a namespace, for its own fields as for its `static`
+            // members, so the field's gates decide alone (›An access along a path needs every
+            // gate on the path to grant it‹ [[R122]]).
             if let Some(binding) = type_mod::field_binding(self.types, self.types.type_, name) {
                 self.read_gate(binding)?;
-                self.cx.member_path = self.field_path(left, binding);
+                self.cx.member_path = vec![binding];
             }
             if name == "body" {
                 self.fill_body(logos)?;
             }
-            return self.type_field_value(logos, holds, at);
+            return self.type_field_value(logos, name, holds, at);
         }
         // A member the type's body declares, its slots among them, is read as it is written.
         if let Some(member) = self.static_member_read(logos, name)? {
@@ -3073,8 +3071,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A field of `type` read through the type `logos`, in its record where `type`'s line for
-    /// the field lays it: a number, or the node the word holds, `?` where it holds none.
+    /// The field `name` of `type` read through the type `logos`, in its record where `type`'s line
+    /// for the field lays it: a number, the node the word holds, `?` where it holds none, or the
+    /// place of a map.
     ///
     /// # Safety
     /// `logos` must be a type identity node carrying a record; `at` an offset `meta::type_field`
@@ -3082,6 +3081,7 @@ impl<'a> Parser<'a> {
     unsafe fn type_field_value(
         &mut self,
         logos: DyadPtr,
+        name: &str,
         holds: crate::identities::meta::TypeField,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
@@ -3090,6 +3090,11 @@ impl<'a> Parser<'a> {
         let word = self.rt.type_word(logos, at).ok_or_else(|| meta::why_unbuilt(logos))?;
         match holds {
             TypeField::U64 => Ok(self.scalar_value(NumType::U64, word as i64)),
+            TypeField::Map => {
+                let (store, types) = (&mut *self.rt.store, self.types);
+                let place = crate::identities::type_mod::map_place(store, types, logos, name, at);
+                place.map_err(ParseError::Run)?.ok_or(ParseError::BadReflectRead)
+            }
             TypeField::Node if word == 0 => Ok(self.types.unknown),
             TypeField::Node => Ok(self.path_operand(word as usize as DyadPtr)),
         }
@@ -3301,7 +3306,7 @@ impl<'a> Parser<'a> {
             if self.start.is_some() {
                 return Err(ParseError::TypeNotBuilt);
             }
-            let lines = self.version_lines();
+            let lines = self.version_lines()?;
             scope::set_dyads(self.rt.store, types.array_, body, &lines);
             return Ok(true);
         }
@@ -3315,7 +3320,7 @@ impl<'a> Parser<'a> {
         };
         let mut lines = Vec::new();
         if meta::is_record_type(logos) {
-            lines = self.declared_lines(array::items(meta::record_field_bindings_of(logos)));
+            lines = self.declared_lines(array::items(meta::record_field_bindings_of(logos)))?;
         }
         self.write_body(logos, body, lines)?;
         meta::give_body(logos, body);
@@ -3329,7 +3334,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// The start must be read whole: nothing declares a name of the version after it.
-    unsafe fn version_lines(&mut self) -> Vec<DyadPtr> {
+    unsafe fn version_lines(&mut self) -> Result<Vec<DyadPtr>, ParseError> {
         let mut names = self.trie.declared_in(self.types.root_scope);
         // The store's arena only grows, so the older of two names stands at the lower address.
         names.sort_unstable_by_key(|&name| Binding::origin_of(name));
@@ -3338,14 +3343,26 @@ impl<'a> Parser<'a> {
     }
 
     /// A `:=` line for each of `fields`, the bindings of the fields Rust declares in a type or of
-    /// the version's names.
+    /// the version's names. Its right side is what the name holds given the name's attributes, as
+    /// a written line's is (›A gate word reads the nearest value to its right and gives it with
+    /// its type gated‹ [[R102]]): the record marks a function it holds with a relation node over
+    /// it, which no right side is.
+    ///
+    /// # Errors
+    /// The run error of a mint.
     ///
     /// # Safety
     /// Each of `fields` must be a binding dyad from the store.
-    pub(super) unsafe fn declared_lines(&mut self, fields: &[DyadPtr]) -> Vec<DyadPtr> {
+    pub(super) unsafe fn declared_lines(
+        &mut self,
+        fields: &[DyadPtr],
+    ) -> Result<Vec<DyadPtr>, ParseError> {
+        use crate::identities::{declare, gate};
+        let types = self.types;
         let line = |&field: &DyadPtr| {
-            let (rhs, held) = (Binding::gated(field), Binding::read(field).dyad);
-            crate::identities::declare::build(self.rt.store, self.types, field, rhs, held)
+            let (gates, held) = (gate::parts(Binding::gated(field)).1, Binding::read(field).dyad);
+            let rhs = gate::give(self.rt.store, types, gates, held, false)?;
+            Ok(declare::build(self.rt.store, types, field, rhs, held))
         };
         fields.iter().map(line).collect()
     }

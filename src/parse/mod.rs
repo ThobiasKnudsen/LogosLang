@@ -39,6 +39,7 @@ pub use error::*;
 pub(crate) use exit_list::HOLD_STEPS;
 #[cfg(test)]
 pub(crate) use facts::FACT_STEPS;
+pub(crate) use fields::role_index;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
 #[cfg(test)]

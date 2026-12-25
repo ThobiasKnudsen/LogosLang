@@ -295,10 +295,20 @@ impl<H: Handle> Given for Vec<H> {
 /// # Safety
 /// A call whose signature names the type must have been read.
 unsafe fn kept(rt: &mut Runtime, text: &str) -> Result<DyadPtr, RunError> {
+    Ok(once_kept(rt, text)?.expect("the signature that names the type was read"))
+}
+
+/// [`kept`], or `None` where the program has not named the type.
+unsafe fn once_kept(rt: &mut Runtime, text: &str) -> Result<Option<DyadPtr>, RunError> {
     let types = rt.types();
     let key = [KeyPart::Name(text.to_string())];
-    let found = type_mint::mint_of_parts(rt.store(), types, types.cranelift, &key, |_| Ok(None))?;
-    Ok(found.expect("the signature that names the type was read"))
+    type_mint::mint_of_parts(rt.store(), types, types.cranelift, &key, |_| Ok(None))
+}
+
+/// `cr.Value`, or `None` where the program has not named it.
+pub(super) fn value_type(rt: &mut Runtime) -> Result<Option<DyadPtr>, RunError> {
+    // SAFETY: `cr` keeps its types under their texts.
+    unsafe { once_kept(rt, <Value as Handle>::NAME) }
 }
 
 /// The field `name` of the record `node` is a value of, and its type.

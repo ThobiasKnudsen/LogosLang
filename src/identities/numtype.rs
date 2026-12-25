@@ -91,31 +91,6 @@ impl NumType {
         }
     }
 
-    /// The saturation sentinel division by zero yields; an unsigned maximum is all-ones,
-    /// which is -1 sign-narrowed.
-    pub(crate) fn max_imm(self) -> i64 {
-        use NumType::*;
-        match self {
-            I8 => i64::from(i8::MAX),
-            I16 => i64::from(i16::MAX),
-            I32 => i64::from(i32::MAX),
-            I64 => i64::MAX,
-            U8 | U16 | U32 | U64 => -1,
-            F32 | F64 => unreachable!("integer saturation only"),
-        }
-    }
-
-    pub(crate) fn min_imm(self) -> i64 {
-        use NumType::*;
-        match self {
-            I8 => i64::from(i8::MIN),
-            I16 => i64::from(i16::MIN),
-            I32 => i64::from(i32::MIN),
-            I64 => i64::MIN,
-            _ => unreachable!("signed integers only"),
-        }
-    }
-
     pub(crate) fn cranelift_type(self) -> types::Type {
         use NumType::*;
         match self {

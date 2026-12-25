@@ -342,7 +342,7 @@ fn compiles_and_runs_a_fn_with_arguments() {
     let interp = unsafe { rt.run(call) }.unwrap();
 
     // SAFETY: `add` is the fn node just built and outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, add) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, add) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
 
     assert_eq!(interp, 42);
@@ -615,7 +615,8 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
 fn type_written_by(more: &str) -> carried::File {
     let source = format!(
         "logos_v0_1_0 (\ntype = type (\n    body := pub scope,\n    size_bytes := pub u64,\n    \
-         origin := pub type,\n    align_bytes := pub u64,\n{more}\n)\n)"
+         origin := pub type,\n    align_bytes := pub u64,\n    \
+         translations := pub mut hashmap type -> dyad,\n{more}\n)\n)"
     );
     carried::File::plain("start.logos", source.leak())
 }
@@ -652,7 +653,7 @@ fn a_start_file_writes_type_in_place_and_every_type_sees_its_body() {
     let root = p.parse_sequence().unwrap();
     let mut rt = p.into_runtime();
     // SAFETY: `root` is the sequence just parsed.
-    assert_eq!(unsafe { rt.run(root) }.unwrap(), 66);
+    assert_eq!(unsafe { rt.run(root) }.unwrap(), 77);
     assert_eq!(
         script_parse_err("type = type ( x := pub i32 ), 1"),
         ParseError::NotMutable(Box::new("type".into()))
@@ -1144,7 +1145,7 @@ fn the_rust_steps_of_fn_s_parse_refuse_any_other_order() {
 }
 
 /// identities/type.logos, read as the start reads a file, writes `type` in place, whose body holds
-/// its four fields and then its four slots, the `static` ones (›A type keeps its fields in its
+/// its five fields and then its four slots, the `static` ones (›A type keeps its fields in its
 /// `body`, the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
 #[test]
 fn type_logos_read_as_a_start_file_gives_type_the_body_it_writes() {
@@ -1153,7 +1154,7 @@ fn type_logos_read_as_a_start_file_gives_type_the_body_it_writes() {
                line := dyad type.body.dyads[k],\n    \
                if not (line.rhs is static) ( n = n * 10 + k + 1 )\n),\n\
                n * 100 + type.body.dyads.size * 10 + i32:type.body.dyads.size";
-    assert_eq!(after_start(&[src]), vec![Ok(123488)]);
+    assert_eq!(after_start(&[src]), vec![Ok(1234599)]);
 }
 
 /// The lines of a type's body that are no `static` one are the fields its record keeps, in order,
@@ -1230,7 +1231,7 @@ fn every_type_s_lines_are_the_fields_its_record_keeps() {
         "tag value err",
         "ptr size capacity",
         "ptr size",
-        "body size_bytes origin align_bytes",
+        "body size_bytes origin align_bytes translations",
         "cells",
         "dyad scope start end name lex_rank frame offset",
     ] {
@@ -1906,8 +1907,8 @@ fn no_write_reaches_the_body_of_a_type_that_is_built() {
     let types = "pt := type ( a := pub i32, b := pub f64 ), qt := type ( c := pub u8 ),";
     let no_place = "this is not an assignable place";
     let rows = [
-        ("pt.body = qt.body, 0", "`pt` is not `mut`"),
-        ("type.body = qt.body, 0", "`type` is not `mut`"),
+        ("pt.body = qt.body, 0", "`body` is not `mut`"),
+        ("type.body = qt.body, 0", "`body` is not `mut`"),
         ("mt := mut type ( a := pub i32 ), mt.body = qt.body, 0", "`body` is not `mut`"),
         ("pt.body.dyads = qt.body.dyads, 0", no_place),
         ("pt.body.dyads[0] = qt.body.dyads[0], 0", no_place),
@@ -2502,7 +2503,7 @@ fn jit_matches_the_interpreter() {
 
     unsafe { std::ptr::write_unaligned(a_val as *mut i32, 0) };
     // SAFETY: `root`/`a` live in `store`, which outlives the call.
-    let compiled = unsafe { compile_nullary_i32(&core.lower, &core, root) }.unwrap();
+    let compiled = unsafe { compile_nullary_i32(&mut rt, &core.lower, root) }.unwrap();
     let jit = unsafe { compiled.call(&mut rt) }.unwrap();
     let jit_a = unsafe { std::ptr::read_unaligned(a_val as *const i32) };
 
@@ -2542,7 +2543,7 @@ fn assign_to_a_wide_variable_stores_at_full_width_both_tiers() {
 
     unsafe { std::ptr::write_unaligned(a_val as *mut i64, 0) };
     // SAFETY: `func`/`a` live in `store`, which outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     let jit_a = unsafe { std::ptr::read_unaligned(a_val as *const i64) };
 
@@ -2575,7 +2576,7 @@ fn milestone_2_fn_runs_interpreted_and_jit_identically() {
     }
 
     // SAFETY: `func` is the fn node just built and outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     unsafe {
         let bcode = *(dyad::value(func) as *const DyadPtr).add(FN_BCODE);
         assert!(!bcode.is_null());
@@ -2656,7 +2657,7 @@ fn compiling_an_uninitialized_read_errors_instead_of_crashing() {
     // SAFETY: `node` is the variable reference just parsed.
     assert_eq!(unsafe { rt.run(node) }, Err(crate::run::RunError::NoWholeRead));
     // SAFETY: same node; a hole has no whole read to lower.
-    let compiled = unsafe { compile_nullary_i32(&core.lower, &core, node) };
+    let compiled = unsafe { compile_nullary_i32(&mut rt, &core.lower, node) };
     assert!(matches!(compiled, Err(crate::compile::CompileError::NotLowerable(_))));
 }
 
@@ -2686,7 +2687,7 @@ fn plus_is_abstract_and_resolves_to_a_concrete_op() {
     // SAFETY: `call`/`func`/body are valid nodes just parsed.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `func` is the fn node just built and outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, 42);
     assert_eq!(jit, interp);
@@ -2717,8 +2718,8 @@ fn a_whole_file_runs_top_to_bottom_like_a_script() {
         declare::declared_of(first)
     };
     // SAFETY: `func` is the fn node just parsed and outlives the calls.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
-    let compiled = unsafe { compile_nullary_i32(&core.lower, &core, root) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
+    let compiled = unsafe { compile_nullary_i32(&mut rt, &core.lower, root) }.unwrap();
     // SAFETY: the artifacts are alive; the baked storage outlives the call.
     assert_eq!(unsafe { compiled.call(&mut rt) }.unwrap(), 42);
 }
@@ -2742,7 +2743,7 @@ fn parses_and_runs_bool_literals() {
         // SAFETY: `node` is a valid `bool` literal.
         assert_eq!(unsafe { rt.run(node) }.unwrap(), expect);
         // SAFETY: same node; the `bool` lowering bakes its constant.
-        let compiled = unsafe { compile_nullary_i32(&core.lower, &core, node) }.unwrap();
+        let compiled = unsafe { compile_nullary_i32(&mut rt, &core.lower, node) }.unwrap();
         assert_eq!(unsafe { compiled.call(&mut rt) }.unwrap(), expect);
     }
 }
@@ -2762,7 +2763,7 @@ fn diff_nullary_fn(src: &str, expect: i64) {
     // SAFETY: `call`/`func`/body are valid nodes just parsed.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `func` is the fn node just built and outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, expect, "interpreter: {src}");
     assert_eq!(jit, interp, "jit != interpreter: {src}");
@@ -3357,7 +3358,7 @@ fn if_over_a_parameter_matches_between_tiers() {
         // SAFETY: `call`/`func`/body are valid nodes just parsed.
         let interp = unsafe { rt.run(call) }.unwrap();
         // SAFETY: `func` is the fn node just built and outlives the call.
-        unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+        unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
         let jit = unsafe { rt.run(call) }.unwrap();
         assert_eq!(interp, expect, "interpreter n={arg}");
         assert_eq!(jit, interp, "jit != interpreter n={arg}");
@@ -3407,7 +3408,7 @@ fn else_less_if_is_a_unit_statement_both_tiers() {
     assert_eq!(unsafe { std::ptr::read_unaligned(a_val as *const i32) }, 100);
     unsafe { std::ptr::write_unaligned(a_val as *mut i32, 41) };
     // SAFETY: `func`/`a` live in `store`, which outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     assert_eq!(unsafe { rt.run(call) }.unwrap(), 0, "unit (compiled)");
     assert_eq!(unsafe { std::ptr::read_unaligned(a_val as *const i32) }, 42);
     unsafe { std::ptr::write_unaligned(a_val as *mut i32, 100) };
@@ -3565,7 +3566,7 @@ fn the_else_binds_to_the_outer_if_across_a_bracketed_branch() {
     assert_eq!(unsafe { std::ptr::read_unaligned(a_val as *const i32) }, 7);
     unsafe { std::ptr::write_unaligned(a_val as *mut i32, 5) };
     // SAFETY: `func`/`a` live in `store`, which outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     assert_eq!(unsafe { rt.run(call) }.unwrap(), 0);
     assert_eq!(unsafe { std::ptr::read_unaligned(a_val as *const i32) }, 7);
 }
@@ -3611,12 +3612,12 @@ fn compiled_calls_between_compiled_functions_are_width_general() {
     let call = store.alloc_leaf(outer);
 
     // SAFETY: `mul` is the fn node just built and outlives every call.
-    unsafe { compile_fn(&mut store, &core.lower, &core, mul) }.unwrap();
+    unsafe { compile_fn(&mut Runtime::new(&core, &mut store), &core.lower, mul) }.unwrap();
     let mut rt = Runtime::new(&core, &mut store);
     // SAFETY: `call`/`outer` are valid nodes; the callee's artifact is alive.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `outer` is the fn node just built; both artifacts stay alive.
-    unsafe { compile_fn(rt.store, &core.lower, &core, outer) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, outer) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
 
     assert_eq!(interp, 6_000_000_000, "interpreter over compiled callee");
@@ -3651,12 +3652,12 @@ fn compiled_calls_pass_floats_across_the_boundary() {
     let call = store.alloc_leaf(outer);
 
     // SAFETY: `g` is the fn node just built and outlives every call.
-    unsafe { compile_fn(&mut store, &core.lower, &core, g) }.unwrap();
+    unsafe { compile_fn(&mut Runtime::new(&core, &mut store), &core.lower, g) }.unwrap();
     let mut rt = Runtime::new(&core, &mut store);
     // SAFETY: `call`/`outer`/`a` are valid nodes; the callee's artifact is alive.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `outer` is the fn node just built; both artifacts stay alive.
-    unsafe { compile_fn(rt.store, &core.lower, &core, outer) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, outer) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
 
     assert_eq!(interp, 3.0f64.to_bits() as i64, "interpreter over compiled callee");
@@ -3692,7 +3693,7 @@ fn compiled_self_recursion_is_width_general() {
     // SAFETY: `call` applies the bound `s` to a literal.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `s_fn` is the fn node just built and outlives every call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, s_fn) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, s_fn) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, 4_000_000_000, "interpreter");
     assert_eq!(jit, interp, "compiled recursion != interpreter");
@@ -3715,7 +3716,7 @@ fn compiled_call_with_wrong_arity_refuses_to_compile() {
         p.parse_expression().unwrap()
     };
     // SAFETY: `add` is the fn node just built.
-    unsafe { compile_fn(&mut store, &core.lower, &core, add) }.unwrap();
+    unsafe { compile_fn(&mut Runtime::new(&core, &mut store), &core.lower, add) }.unwrap();
     let outer = {
         let mut s = ScopeStack::new();
         s.push(core.root_scope);
@@ -3725,7 +3726,7 @@ fn compiled_call_with_wrong_arity_refuses_to_compile() {
         p.parse_expression().unwrap()
     };
     // SAFETY: `outer` is the fn node just built.
-    let result = unsafe { compile_fn(&mut store, &core.lower, &core, outer) };
+    let result = unsafe { compile_fn(&mut Runtime::new(&core, &mut store), &core.lower, outer) };
     assert!(matches!(result, Err(crate::compile::CompileError::ArityMismatch)));
 }
 
@@ -3780,7 +3781,7 @@ fn recursive_i64_factorial_matches_between_tiers() {
     // SAFETY: `call` applies the bound `fact` to a literal.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `fact` outlives every call; the artifact stays alive for the run.
-    unsafe { compile_fn(rt.store, &core.lower, &core, fact) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, fact) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, 2_432_902_008_176_640_000, "interpreter 20!");
     assert_eq!(jit, interp, "compiled 20! != interpreter");
@@ -4043,7 +4044,7 @@ fn comments_are_reflectable_nodes_invisible_to_value_flow() {
     // SAFETY: `call`/`func`/body are valid nodes just parsed.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `func` outlives the call; the artifact stays alive.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, 42);
     assert_eq!(jit, interp);
@@ -4179,8 +4180,8 @@ fn pointers_mutate_caller_state_through_calls_both_tiers() {
     let interp = unsafe { rt.run(call) }.unwrap();
     // Compile the callee first (the caller's call bakes its address).
     // SAFETY: both fn nodes outlive the calls; the artifacts stay alive.
-    unsafe { compile_fn(rt.store, &core.lower, &core, incr) }.unwrap();
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, incr) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, 42);
     assert_eq!(jit, interp);
@@ -4218,7 +4219,7 @@ fn pointer_chains_and_field_pointers_work_both_tiers() {
     // SAFETY: `call`/`func` are valid nodes just parsed.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `func` outlives the call; the artifact stays alive.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, 18);
     assert_eq!(jit, interp);
@@ -4250,7 +4251,7 @@ fn record_pointer_fields_hold_addresses_both_tiers() {
     // SAFETY: `call`/`func` are valid nodes just parsed.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `func` outlives the call; the artifact stays alive.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, 8);
     assert_eq!(jit, interp);
@@ -4596,7 +4597,7 @@ fn a_compile_that_meets_the_stack_limit_is_a_checked_error() {
         };
         // SAFETY: `f` is the fn node just parsed and outlives the call.
         let compiled =
-            with_stack_left(64 * 1024, || unsafe { compile_fn(rt.store, &core.lower, &core, f) });
+            with_stack_left(64 * 1024, || unsafe { compile_fn(&mut rt, &core.lower, f) });
         assert!(matches!(compiled, Err(crate::compile::CompileError::TooDeep)));
     });
 }
@@ -5134,7 +5135,7 @@ fn run_in_pass_result(src: &str) -> Result<i64, ParseError> {
 
 /// Runs `f` on the work stack, as `main` runs every program: a deep recursion then meets
 /// the stack guard, not the harness's 2 MiB thread.
-fn on_work_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(super) fn on_work_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let test = std::thread::current().name().unwrap_or("work").to_owned();
     crate::stack::on_work_stack(std::thread::Builder::new().name(test), f)
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -5179,11 +5180,11 @@ fn a_deoptimized_or_recompiled_callee_is_reached_by_an_earlier_compiled_caller()
         rt.deopt(g);
         assert_eq!(rt.store.live_artifacts(), 1);
         assert_eq!(rt.run(call).unwrap(), 42);
-        compile_fn(rt.store, &core.lower, &core, g).unwrap();
+        compile_fn(&mut rt, &core.lower, g).unwrap();
         assert_eq!(rt.store.live_artifacts(), 2);
         assert_eq!(rt.run(call).unwrap(), 42);
         // A recompile with no jump live frees the old code at once.
-        compile_fn(rt.store, &core.lower, &core, g).unwrap();
+        compile_fn(&mut rt, &core.lower, g).unwrap();
         assert_eq!(rt.store.live_artifacts(), 2);
         rt.deopt(f);
         assert_eq!(rt.store.live_artifacts(), 1);
@@ -5202,11 +5203,12 @@ fn code_retired_under_a_live_jump_is_freed_when_the_jump_returns() {
         let mut p = Parser::new("i32 1 + i32 1", &mut store, &mut trie, &core, s);
         p.parse_expression().unwrap()
     };
+    let mut rt = Runtime::new(&core, &mut store);
     // SAFETY: `node` is the expression just parsed.
     let (first, second) = unsafe {
         (
-            compile_nullary_i32(&core.lower, &core, node).unwrap(),
-            compile_nullary_i32(&core.lower, &core, node).unwrap(),
+            compile_nullary_i32(&mut rt, &core.lower, node).unwrap(),
+            compile_nullary_i32(&mut rt, &core.lower, node).unwrap(),
         )
     };
     store.install_artifact(node, first);
@@ -5381,7 +5383,7 @@ fn a_run_hands_a_static_call_through_self_its_own_value_in_both_tiers() {
     let mut rt = Runtime::new(&core, &mut store).with_compiler(&core.lower);
     // SAFETY: `call` and `spec` are valid nodes just parsed.
     let interp = unsafe { rt.run(call) }.unwrap();
-    unsafe { compile_fn(rt.store, &core.lower, &core, spec) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, spec) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!((interp, jit), (11, 11));
 }
@@ -5816,7 +5818,7 @@ fn record_instances_construct_read_and_write_fields_both_tiers() {
     // SAFETY: `call`/`func` are valid nodes just parsed.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `func` outlives the call; the artifact stays alive.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, 45);
     assert_eq!(jit, interp);
@@ -5862,7 +5864,7 @@ fn record_fields_lay_out_mixed_widths() {
     // SAFETY: `call`/`func` are valid nodes just parsed.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `func` outlives the call; the artifact stays alive.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, 5_000_000_207);
     assert_eq!(jit, interp);
@@ -5929,7 +5931,7 @@ fn block_local_declarations_do_not_leak() {
     // SAFETY: `node` is the sequence just parsed.
     assert_eq!(unsafe { rt.run(node) }.unwrap(), 6);
     // SAFETY: same node; the sequence lowering yields its trailing value.
-    let compiled = unsafe { compile_nullary_i32(&core.lower, &core, node) }.unwrap();
+    let compiled = unsafe { compile_nullary_i32(&mut rt, &core.lower, node) }.unwrap();
     assert_eq!(unsafe { compiled.call(&mut rt) }.unwrap(), 6);
 
     let mut s = ScopeStack::new();
@@ -6332,6 +6334,52 @@ fn a_name_is_written_only_if_declared_mut() {
     );
 }
 
+/// A type on a path is a namespace, so the gates of the field alone decide a write into it,
+/// however the type is reached; over a value of a record the value's own gates still count
+/// (›An access along a path needs every gate on the path to grant it‹ [[R122]]).
+#[test]
+fn a_write_into_a_field_of_type_needs_mut_on_that_field_alone() {
+    let not_mut = |field: &str| ParseError::NotMutable(Box::new(field.into()));
+    let writes = [("size_bytes", "8"), ("align_bytes", "8"), ("origin", "i64"), ("body", "?")];
+    for (field, value) in writes {
+        for (reach, before) in [
+            ("i32", ""),
+            ("i32.add", ""),
+            ("t", "t := mut type i32, "),
+            ("p.s", "p := type ( n := i32, s := static pub type i64 ), "),
+            ("p.s", "p := type ( n := i32, s := static mut pub type i64 ), "),
+        ] {
+            let src = format!("{before}{reach}.{field} = {value}");
+            assert_eq!(script_parse_err(&src), not_mut(field), "{src}");
+        }
+        let src = format!("w := fn (t := type) -> void ( t.{field} = {value} ), w(i32), 1");
+        let refused = run_in_pass_result(&src).unwrap_err();
+        assert!(format!("{refused:?}").contains(&format!("`{field}` is not `mut`")), "{refused:?}");
+    }
+
+    let one = "f := fn (a := i32) -> i32 ( a + 1 ), ";
+    for (write, read) in [
+        ("i32.add.translations.set(cr, f)", "i32.add"),
+        ("i32.translations.set(cr, i32), (i32.translations)[cr] = f", "i32"),
+        ("t := type i32, t.add.translations.set(cr, f)", "i32.add"),
+        ("w := fn (t := type) -> void ( t.translations.set(cr, f) ), w(i64), w(i32)", "i64"),
+        ("w := fn (t := type) -> void ( t.add.translations.set(cr, f) ), w(i32)", "i32.add"),
+        ("p := type ( s := static pub type i64 ), p.s.translations.set(cr, f)", "i64"),
+        ("p := type ( n := i32 ), p.translations.set(cr, f)", "p"),
+    ] {
+        let src = format!("{one}{write}, g := ({read}.translations)[cr], g(4)");
+        assert_eq!(run_in_pass(&src), 5, "{src}");
+    }
+    assert_eq!(run_in_pass("if (i32.translations)[cr] == ? ( 1 ) else ( 2 )"), 1, "none added");
+
+    let record = "ct := type ( m := pub mut hashmap i32 -> i32, n := pub mut i32 ), \
+                  h := type ( c := static pub ct ), ";
+    for (write, name) in [("h.c.m.set(1, 2)", "c"), ("h.c.n = 5", "c"), ("x := ct, x.n = 5", "x")] {
+        let src = format!("{record}{write}");
+        assert_eq!(script_parse_err(&src), not_mut(name), "{src}");
+    }
+}
+
 #[test]
 fn a_gate_word_reads_the_nearest_value_to_its_right() {
     // ›A gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]]
@@ -6505,7 +6553,7 @@ fn compiled_recursive_factorial_matches_the_interpreter() {
     }
 
     // SAFETY: `fact` is the fn node just built and outlives every call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, fact) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, fact) }.unwrap();
     // SAFETY: reading the installed bcode slot of the fn node.
     unsafe {
         let bcode = *(dyad::value(fact) as *const DyadPtr).add(FN_BCODE);
@@ -6557,7 +6605,7 @@ unsafe fn assert_recursion_both_tiers(defs: &[&str], name: &str, cases: &[(i64, 
         assert_eq!(rt.run(call).unwrap(), expect, "interpreter {name}({arg})");
     }
 
-    compile_fn(rt.store, &core.lower, &core, f).unwrap();
+    compile_fn(&mut rt, &core.lower, f).unwrap();
     for &(arg, expect) in cases {
         let call = parse_call(rt.store, &mut trie, arg);
         assert_eq!(rt.run(call).unwrap(), expect, "jit {name}({arg})");
@@ -6813,14 +6861,14 @@ fn compiled_function_calls_another_compiled_function() {
 
     // Compile `add` first so `outer`'s call has a machine address to bake.
     // SAFETY: `add` is the fn node just built and outlives every call.
-    unsafe { compile_fn(&mut store, &core.lower, &core, add) }.unwrap();
+    unsafe { compile_fn(&mut Runtime::new(&core, &mut store), &core.lower, add) }.unwrap();
 
     let mut rt = Runtime::new(&core, &mut store);
     // SAFETY: `call`/`outer`/`add` are valid nodes; `_compiled_add` is alive.
     let interp = unsafe { rt.run(call) }.unwrap();
 
     // SAFETY: `outer` is the fn node just built; both compiled artifacts are alive.
-    unsafe { compile_fn(rt.store, &core.lower, &core, outer) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, outer) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
 
     assert_eq!(interp, 42);
@@ -6848,7 +6896,7 @@ fn diff_typed_call(fn_src: &str, call_src: &str, expect: i64) {
     // SAFETY: `call`/`func` are valid nodes just parsed.
     let interp = unsafe { rt.run(call) }.unwrap();
     // SAFETY: `func` is the fn node just built; the artifact outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     assert_eq!(interp, expect, "interpreter: {fn_src} / {call_src}");
     assert_eq!(jit, interp, "jit != interpreter: {fn_src} / {call_src}");
@@ -6917,12 +6965,12 @@ fn a_place_is_where_its_binding_says_at_each_read() {
         Binding::lay_out(a, core.i32_, elsewhere, 0);
         assert_eq!(rt.run(call), Err(RunError::NoActivation));
         assert_eq!(
-            compile_fn(rt.store, &core.lower, &core, func).err(),
+            compile_fn(&mut rt, &core.lower, func).err(),
             Some(crate::compile::CompileError::NoActivation)
         );
         Binding::lay_out(a, core.i32_, over.frame, over.offset);
         assert_eq!(rt.run(call), Ok(20));
-        compile_fn(rt.store, &core.lower, &core, func).unwrap();
+        compile_fn(&mut rt, &core.lower, func).unwrap();
         assert_eq!(rt.run(call), Ok(40));
         assert_eq!(*(bytes as *const i32), 40);
     }
@@ -6958,7 +7006,7 @@ fn var_fn_on_both_tiers(
     // SAFETY: `call`/`func`/`a` are valid nodes just built in `store`.
     let interp = unsafe { rt.run(call) };
     // SAFETY: `func`/`a` live in `store`, which outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) };
     (interp, jit)
 }
@@ -7274,7 +7322,7 @@ fn void_function_runs_its_body_for_effect() {
     let interp_a = unsafe { std::ptr::read_unaligned(a_val as *const i32) };
     unsafe { std::ptr::write_unaligned(a_val as *mut i32, 41) };
     // SAFETY: `func`/`a` live in `store`, which outlives the call.
-    unsafe { compile_fn(rt.store, &core.lower, &core, func) }.unwrap();
+    unsafe { compile_fn(&mut rt, &core.lower, func) }.unwrap();
     let jit = unsafe { rt.run(call) }.unwrap();
     let jit_a = unsafe { std::ptr::read_unaligned(a_val as *const i32) };
     assert_eq!(interp, 0, "void yields unit (interpreted)");
