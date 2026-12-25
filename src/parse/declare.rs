@@ -582,12 +582,31 @@ impl<'a> Parser<'a> {
     /// included‹). That scope is the name's own, or the program for a `static` place, which
     /// lives as long as the program.
     pub(super) fn hold(&mut self, binding: DyadPtr) {
-        let at =
-            if self.cx.once_at == Some(self.cx.frames.len()) { 0 } else { self.cx.open.len() - 1 };
-        let open = &mut self.cx.open[at];
-        let item = ExitItem { what: binding, from: open.lines + 1, end: None };
+        let types = self.types;
+        let once = self.cx.once_at == Some(self.cx.frames.len())
+            && self.cx.once_open == self.cx.open.len();
+        let (open, from) = if once {
+            let program = self.program_scope();
+            // The line the pass runs now makes it, which may be one read before the last.
+            let from = program.ran + 1;
+            (program, from)
+        } else {
+            let open = self.cx.open.last_mut().expect("a name is declared in an open scope");
+            let from = open.lines + 1;
+            (open, from)
+        };
+        let item = ExitItem { what: binding, from, end: None };
         // SAFETY: a binding site holds a binding dyad from the store.
-        unsafe { open.exit.push(self.types, item) };
+        unsafe { open.exit.push(types, item) };
+    }
+
+    /// The program's own scope, whichever sub-parses are open over it.
+    pub(super) fn program_scope(&mut self) -> &mut OpenScope {
+        std::iter::once(&mut self.cx)
+            .chain(&mut self.outer)
+            .filter_map(|cx| cx.open.first_mut())
+            .find(|open| open.program)
+            .expect("the program's scope is open")
     }
 
     /// The open scope whose end holds `place`, innermost first.

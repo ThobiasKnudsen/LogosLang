@@ -6258,6 +6258,53 @@ fn a_static_member_is_read_through_a_node_and_through_the_type() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "dyad");
 }
 
+/// A `static` member's place lives as long as the program, which holds what the place holds and ends
+/// it once, wherever the type's body is built, as it does any `static` name's (›Two muts, and the
+/// storage partition‹ [[R129]], ›Holding is decided at the binding site, parameters included‹
+/// [[R61]]). A field's value, with no `static` before it, stays refused.
+#[test]
+fn a_static_member_s_value_is_held_until_the_program_ends() {
+    let bag =
+        "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «freed {n}» ) )";
+    let t = "t := type ( V := static pub mut bag (3), x := pub i32 ? )";
+    let mk = "mk := fn (T := type) -> type ( type ( V := static pub bag (3), x := pub T ) )";
+    let f = "f := fn () -> i32 ( t := type ( V := static pub bag (3) ), t.V.n )";
+    let cases: Vec<_> = [
+        (
+            "t := type ( V := static pub dyad 5 ), print «{t.V} {&(t.V) == &(t.V)}»".into(),
+            "5 true\n",
+        ),
+        (format!("{t}, print «{{t.V.n}}»"), "3\nfreed 3\n"),
+        (format!("{t}, a := t (1), b := t (2), print «{{a.V.n}} {{b.V.n}}»"), "3 3\nfreed 3\n"),
+        (format!("{t}, t.V = bag (4), print «{{t.V.n}}»"), "freed 3\n4\nfreed 4\n"),
+        (format!("{t}, t.V.free(), print «end»"), "freed 3\nend\n"),
+        (
+            format!("{mk}, print «{{mk(i32).V.n}} {{mk(u8).V.n}}», print «end»"),
+            "3 3\nend\nfreed 3\nfreed 3\n",
+        ),
+        (format!("{f}, print «{{f()}}», print «end»"), "3\nend\nfreed 3\n"),
+    ]
+    .into_iter()
+    .map(|(src, want): (String, _)| (format!("{bag}, {src}"), want))
+    .collect();
+    assert_runs(&cases);
+    // A file read while a type is built is held by the program too.
+    let held = "mk := fn (T := type) -> type ( type ( \
+                f := static pub fn () -> i32 ( import file «tests/fixtures/held.logos», h.n ) ) ), \
+                print «{mk(i32).f()}», print «end»";
+    assert_eq!(line(held), "9\nend\nfreed 9", "{held}");
+    let src = format!("{bag}, {t}, print «a», abort «stop»");
+    let (code, stdout, stderr) = run_line(&src);
+    assert_eq!((code, stdout.as_str()), (Some(1), "a\nfreed 3\n"), "{src}: stderr: {stderr}");
+    let src = format!("{bag}, t := type ( V := pub bag (3) )");
+    let (code, stdout, stderr) = run_line(&src);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+    assert!(
+        stderr.contains("the declared or assigned type must be a type value"),
+        "{src}: stderr: {stderr}"
+    );
+}
+
 #[test]
 fn a_static_function_called_on_no_value_uses_no_field() {
     let t = "t := type ( n := i64, k := pub static fn () -> i64 ( 1 ), \
@@ -12729,6 +12776,77 @@ fn a_dyad_of_one_value_is_a_new_node_of_its_type() {
     }
 }
 
+/// A type whose nodes hold nothing has one value, so `dyad` of the type, written bare, makes a node
+/// of it: another each time its line runs, and under `static` one, whose address says which it is
+/// (›`dyad v` makes a new node holding `v` each time its line runs‹ [[R371]], ›`.size_bytes` is a
+/// `u64`, and `.align_bytes` is a field beside it‹ [[R282]]). A type whose nodes hold something, a
+/// built-in one a `parse` fills and a call that gives nothing are refused. On both tiers.
+#[test]
+fn a_dyad_of_a_type_whose_nodes_hold_nothing_is_a_new_node_of_it() {
+    let word = "word := type ( NONE := static dyad NIL, \
+                is_none := static pub fn (p := @dyad) -> bool ( p == &NONE ), \
+                none := static pub fn () -> @dyad ( &NONE ) )";
+    let at = "V := static dyad NIL, at := fn (p := @dyad) -> bool ( p == &V )";
+    let mut cases = vec![
+        ("V := static mut dyad void, V = 5, print «{V}»".to_string(), "5\n"),
+        ("(dyad void).free(), print «end»".to_string(), "end\n"),
+        ("f := fn () -> void ( print «f» ), f(), f()".to_string(), "f\nf\n"),
+    ];
+    for (defs, nil) in [("", "void"), ("", "(void)"), ("E := type ( ), ", "E")] {
+        for (src, want) in [
+            ("V := static dyad NIL, print «{&V == &V} {V:type == NIL}»".to_string(), "true true\n"),
+            (
+                "V := static dyad NIL, W := static dyad NIL, p := &V, print «{p == &V} {p == &W}»"
+                    .to_string(),
+                "true false\n",
+            ),
+            ("d := mut dyad 5, d = dyad NIL, print «{d:type == NIL}»".to_string(), "true\n"),
+            (
+                format!("{word}, o := static dyad 5, w := word.none(), print «{{word.is_none(w)}} {{word.is_none(&o)}} {{w == word.none()}}»"),
+                "true false true\n",
+            ),
+            (
+                format!("{word}, word.is_none.compile(), word.none.compile(), o := static dyad 5, w := word.none(), print «{{word.is_none(w)}} {{word.is_none(&o)}} {{w == word.none()}}»"),
+                "true false true\n",
+            ),
+        ] {
+            cases.push((format!("{defs}{}", src.replace("NIL", nil)), want));
+        }
+        for c in ["", "at.compile(), f.compile(), g.compile(), "] {
+            let src = format!(
+                "{defs}{at}, f := fn () -> dyad ( dyad NIL ), \
+                 g := fn () -> @dyad ( S := static dyad NIL, &S ), {c}a := f(), b := f(), \
+                 print «{{at(&V)}} {{at(&a)}} {{&a == &b}} {{a:type == NIL}} {{g() == g()}}»"
+            );
+            cases.push((src.replace("NIL", nil), "true false false true true\n"));
+        }
+    }
+    assert_runs(&cases);
+    let node = "k := type ( a := i32, parse := static pub fn (tape := parsing_tape) -> void! ( \
+                tape[0].type = k, tape[0].a = tape[1], tape.remove(1), \
+                tape.is_constructed[0] = true ) )";
+    let frees = "e := type ( free := static pub fn () -> void ( print «end» ) )";
+    let no_node = "cannot make a node of this value's type yet";
+    let nothing = "this gives nothing, and a value is needed here";
+    for (src, want) in [
+        ("d := dyad i32".to_string(), no_node),
+        ("d := dyad (i32)".to_string(), no_node),
+        ("d := dyad (+)".to_string(), no_node),
+        ("d := dyad if".to_string(), no_node),
+        ("d := dyad (dyad void)".to_string(), no_node),
+        (format!("{node}, d := dyad (k)"), no_node),
+        (format!("{frees}, d := dyad e"), no_node),
+        ("f := fn () -> void ( print «f» ), d := dyad f()".to_string(), nothing),
+        ("f := fn () -> void ( print «f» ), x := f()".to_string(), nothing),
+        ("V := static dyad void, x := V".to_string(), nothing),
+        ("x := void".to_string(), "declarations of non-numeric types are not in the seed yet"),
+    ] {
+        let (code, stdout, stderr) = run_line(&src);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{src}: stderr: {stderr}");
+        assert!(stderr.contains(want), "{src}: stderr: {stderr}");
+    }
+}
+
 /// `dyad` over a value whose node is known only when the program runs, as an `if` over `dyad`
 /// values, reads it alike bare or in a bracket: in a body its line waits for the run, and where the
 /// pass runs the line, the value runs first (›`dyad (T, v)` makes a new node of `T` holding `v`
@@ -16738,6 +16856,37 @@ fn a_static_value_runs_as_a_line_that_holds_what_it_made() {
         );
         assert_eq!(line(&src), "mb\nfreed 4\ndefined\n4 4", "{src}");
     }
+}
+
+/// A block written in a `static` value holds and ends its own names, as the same block does without
+/// `static`, and the program holds what the block's value moved into the `static` place, ended once
+/// (›Holding is decided at the binding site, parameters included‹ [[R61]], ›`{ … }` outside text is a
+/// scope kept as a value, read with `.`‹ [[R374]]). On both tiers.
+#[test]
+fn a_block_in_a_static_value_ends_its_own_names() {
+    let bag =
+        "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «freed {n}» ) )";
+    let mut cases = Vec::new();
+    for (value, read, want) in [
+        ("( a := bag (3), a.n )", "V", "freed 3\n3 3\n"),
+        ("{ a := pub bag (3) }", "V.a.n", "3 3\nfreed 3\n"),
+        ("( a := bag (3), move a )", "V.n", "3 3\nfreed 3\n"),
+        ("bag (3)", "V.n", "3 3\nfreed 3\n"),
+        ("if 1 == 1 ( a := bag (3), a.n ) else ( 0 )", "V", "freed 3\n3 3\n"),
+    ] {
+        cases.push((format!("{bag}, V := static {value}, print «{{{read}}} {{{read}}}»"), want));
+        for c in ["", "f.compile(), "] {
+            cases.push((
+                format!("{bag}, f := fn () -> i32 ( V := static {value}, {read} ), {c}print «{{f()}} {{f()}}»"),
+                want,
+            ));
+        }
+        cases.push((
+            format!("{bag}, t := type ( V := static pub {value}, x := pub i32 ? ), print «{{t.{read}}} {{t.{read}}}»"),
+            want,
+        ));
+    }
+    assert_runs(&cases);
 }
 
 /// A `try` a `parse` writes into a node, or a local of the parse it filled, runs as it is placed,

@@ -230,6 +230,9 @@ struct Context<'a> {
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
+    /// With `once_at`, how many scopes are open where that name stands: a scope open inside them
+    /// is a part of its value, whose own names it holds.
+    once_open: usize,
     /// While the right side of a write that places it is read: the index among the open scopes of
     /// the one the write stands in; each scope open inside it holds a part of what is placed.
     placed_side: Option<usize>,
@@ -331,6 +334,7 @@ impl<'a> Context<'a> {
             name_next: None,
             member_fn_depth: None,
             once_at: None,
+            once_open: 0,
             placed_side: None,
             field_hole: false,
             macros: 0,
@@ -456,7 +460,7 @@ impl<'a> Parser<'a> {
         // `&mut Store` has one owner.
         let rt = crate::run::Runtime::new(types, store);
         Parser {
-            cx: Context::top(source, scopes),
+            cx: Context { open: vec![OpenScope::program()], ..Context::top(source, scopes) },
             outer: Vec::new(),
             tape_hosts: Vec::new(),
             rt,

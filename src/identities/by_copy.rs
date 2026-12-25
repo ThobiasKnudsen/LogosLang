@@ -272,8 +272,9 @@ pub(crate) unsafe fn record_addr(rt: &mut Runtime, node: DyadPtr) -> Result<*mut
     let node = super::scope::value_node(rt.types(), node);
     let at = rt.types().denoted(node);
     match step_kind(rt.types(), at) {
-        // No whole read of a record place: its bytes are where it lies.
-        Read::Aggregate => {
+        // No whole read of a record place: its bytes are where it lies, as a node's that runs as
+        // nothing are.
+        Read::Aggregate | Read::Unit => {
             let addr = rt.address_of(at).ok_or(RunError::NoActivation)?;
             if addr.is_null() {
                 return Err(RunError::Uninitialized);
@@ -300,7 +301,7 @@ pub(crate) unsafe fn lower_record_addr(
     let node = super::scope::value_node(lw.types(), node);
     let at = lw.types().denoted(node);
     match step_kind(lw.types(), at) {
-        Read::Aggregate => lw.addr_at(at),
+        Read::Aggregate | Read::Unit => lw.addr_at(at),
         Read::Behind(_) => {
             let addr = lw.lower(node)?;
             lw.guard_non_null(addr, cranelift_codegen::ir::types::I64, |_| Ok(addr))

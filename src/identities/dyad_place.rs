@@ -533,6 +533,10 @@ pub(crate) unsafe fn build_of_type(
     ty: DyadPtr,
     value: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
+    if let Some(empty) = empty_type(types, value) {
+        let leaf = store.alloc_leaf(empty);
+        return Ok(build_new_node(store, types, leaf, empty));
+    }
     // A value that is a node itself: stand-in for #673.
     if ty == types.dyad_ || !is_data(types, ty) {
         return Err(ParseError::BadDyadType);
@@ -559,6 +563,31 @@ pub(crate) unsafe fn lay_out(
         return Err(ParseError::RunPlaceNotData);
     }
     Ok(build_new_node(store, types, hole, ty))
+}
+
+/// The type `value` is, written bare, where its nodes hold nothing: it has one value, so the type
+/// alone says it whole. A node a Logos `parse` builds holds the words that parse fills.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+unsafe fn empty_type(types: &Core, value: DyadPtr) -> Option<DyadPtr> {
+    let t = super::gate::under(super::type_identity_of(types, super::gate::value_under(value))?);
+    (node_carry(types, t) == Some(Carry::Bytes(0)) && !meta::is_node_valued(t)).then_some(t)
+}
+
+/// How what a node of `t` holds moves whole: as a value of `t` does into a place, and as no bytes
+/// where the node runs as nothing and is its type word alone, which no place takes.
+///
+/// # Safety
+/// `t` must be a valid dyad from the store.
+unsafe fn node_carry(types: &Core, t: DyadPtr) -> Option<Carry> {
+    carry_of(types, t).or_else(|| {
+        let empty = super::read::is_built(t)
+            && meta::run_entry_of(t) == meta::RunRead::Unit
+            && meta::size_bytes_of(t) == 0
+            && meta::node_words_of(t) == 0;
+        empty.then_some(Carry::Bytes(0))
+    })
 }
 
 /// A type whose value lies in its place's bytes, a number, a pointer, a rational or a record, its
@@ -842,7 +871,7 @@ pub(crate) unsafe fn stable(store: &mut Store, types: &Core, held: DyadPtr) -> D
         return held;
     }
     let ty = dyad::ty(held);
-    let Some(carry) = carry_of(types, ty) else {
+    let Some(carry) = node_carry(types, ty) else {
         return held;
     };
     let bytes = std::slice::from_raw_parts(dyad::value(held) as *const u8, carry.width());
@@ -927,7 +956,7 @@ fn run_new_node(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             let held = rt.run(value)? as usize as DyadPtr;
             return copy(rt, held);
         }
-        let carry = carry_of(rt.types(), from).ok_or(RunError::NoWholeRead)?;
+        let carry = node_carry(rt.types(), from).ok_or(RunError::NoWholeRead)?;
         if rt.types().is_hole(value) {
             let node = alloc_node(rt, from, carry.width())?;
             std::ptr::write_bytes(dyad::value(node), 0, carry.width());
@@ -1077,7 +1106,7 @@ pub(crate) unsafe fn copy(rt: &mut Runtime, held: DyadPtr) -> Result<i64, RunErr
         return Ok(held as i64);
     }
     let ty = dyad::ty(held);
-    let carry = carry_of(rt.types(), ty).ok_or(RunError::NoWholeRead)?;
+    let carry = node_carry(rt.types(), ty).ok_or(RunError::NoWholeRead)?;
     let taken = load(carry, dyad::value(held));
     let node = make(rt, ty, carry, taken)?;
     // Each part the value owns becomes a copy of its own (›`:=` decides nothing about copy or
@@ -1101,7 +1130,7 @@ pub(crate) unsafe fn end(rt: &mut Runtime, word: i64) -> Result<(), RunError> {
         return Ok(());
     }
     let ty = dyad::ty(held);
-    let ended = match carry_of(rt.types(), ty) {
+    let ended = match node_carry(rt.types(), ty) {
         Some(carry) => end_of_type(rt, ty, load(carry, dyad::value(held))),
         None => Ok(()),
     };
@@ -1130,7 +1159,7 @@ fn lower_new_node(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError
             let held = lw.lower(value)?;
             return lw.call_seed(compiled_copy as *const () as usize, &[held]);
         }
-        let carry = carry_of(lw.types(), from).ok_or(CompileError::NotLowerable(node))?;
+        let carry = node_carry(lw.types(), from).ok_or(CompileError::NotLowerable(node))?;
         let mut taken = lower_take(lw, carry, value)?;
         if let Carry::Word(nt) = carry {
             taken = lw.widen(taken, nt);
@@ -1146,7 +1175,7 @@ fn lower_new_node(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError
 unsafe extern "C" fn compiled_make(ctx: *mut crate::run::Context, ty: DyadPtr, taken: i64) -> i64 {
     // SAFETY: the caller's contract.
     crate::run::interpret_step(ctx, |rt| unsafe {
-        let carry = carry_of(rt.types(), ty).ok_or(RunError::NoWholeRead)?;
+        let carry = node_carry(rt.types(), ty).ok_or(RunError::NoWholeRead)?;
         make(rt, ty, carry, taken)
     })
 }

@@ -1614,7 +1614,8 @@ impl<'a> Parser<'a> {
         // SAFETY: `binding` was entered among the fields under `name`, its siblings checked.
         unsafe { self.cx.scopes.move_into(self.trie, name, binding, body) };
         self.refuse_unplaced(&settled)?;
-        let node = self.land_declared(binding, settled, at)?;
+        // The program holds what the member's place holds, as any `static` place's.
+        let node = self.made_once(|p| p.land_declared(binding, settled, at))?;
         self.pend_line(node);
         self.keep_line(node);
         self.cx.definitions.last_mut().expect("read above").statics.push(binding);

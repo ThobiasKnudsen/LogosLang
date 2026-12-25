@@ -237,7 +237,7 @@ pub(super) struct OpenScope {
     /// and what nothing took ends where it ends or faults.
     pub(super) stood: Vec<DyadPtr>,
     /// The lines the pass has run, up to which a fault's end ends what they hold.
-    ran: usize,
+    pub(super) ran: usize,
     /// Names this scope holds, or at the top level an earlier REPL line, whose ending line in
     /// a nested scope the pass has run: a fault's end frees them no more.
     reached: Vec<DyadPtr>,
@@ -283,6 +283,8 @@ pub(super) struct OpenScope {
     ended_by: Option<(Flow, Cell)>,
     /// A program's or an imported file's top level, which a line that gives a value ends.
     top: bool,
+    /// The program's own scope, no sub-parse's, whose end is the program's.
+    pub(super) program: bool,
     /// Once a line the pass ran gave the scope its value, that line's index: the lines after
     /// never run, nor do those of the scopes open inside it.
     given_at: Option<usize>,
@@ -353,6 +355,11 @@ impl OpenScope {
     /// `return` is an optional early exit from the enclosing function‹ [[R207]]).
     pub(super) fn top_level() -> Self {
         OpenScope { top: true, ..OpenScope::default() }
+    }
+
+    /// The program's own top level.
+    pub(super) fn program() -> Self {
+        OpenScope { program: true, ..OpenScope::top_level() }
     }
 
     /// A block of lines of their own, held by the scope node `scope`.
@@ -3760,16 +3767,25 @@ impl<'a> Parser<'a> {
         &mut self,
         parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
-        let once_at = self.cx.once_at.replace(self.cx.frames.len());
         let depth = std::mem::replace(&mut self.cx.runtime_depth, 0);
         let held = self.cx.held_unknown.len();
-        let parsed = parse(self).and_then(|parsed| {
-            let cells = self.cx.held_unknown.split_off(held);
-            self.unknown_as_code(cells).map(|()| parsed)
+        let parsed = self.made_once(|p| {
+            let parsed = parse(p)?;
+            let cells = p.cx.held_unknown.split_off(held);
+            p.unknown_as_code(cells).map(|()| parsed)
         });
-        self.cx.once_at = once_at;
         self.cx.runtime_depth = depth;
         parsed
+    }
+
+    /// `make` for a value made once, at its definition, whose place lives as long as the program.
+    pub(super) fn made_once<T>(&mut self, make: impl FnOnce(&mut Self) -> T) -> T {
+        let at = self.cx.once_at.replace(self.cx.frames.len());
+        let open = std::mem::replace(&mut self.cx.once_open, self.cx.open.len());
+        let made = make(self);
+        self.cx.once_at = at;
+        self.cx.once_open = open;
+        made
     }
 
     /// A call's argument list closed: the names it holds for `&` are held from here by the scope
@@ -4069,7 +4085,7 @@ impl<'a> Parser<'a> {
     /// The program's end after a fault or a failed parse, as a nested scope's
     /// ([`Self::end_after_fault`]).
     pub fn exit_after_fault(&mut self) {
-        let top = std::mem::take(&mut self.cx.open[0]);
+        let top = std::mem::replace(&mut self.cx.open[0], OpenScope::program());
         self.end_after_fault(&top);
     }
 
