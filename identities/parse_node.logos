@@ -1,12 +1,7 @@
 # i know these bitwise types and offset doesnt work yet
     # but make it work. offset should always be in bits
 
-error.is_dyad_ptr := «When _is_not_dyad_ptr is false (meaning that the node is a dyad ptr)»,
-error._is_not_dyad_ptr := «When _is_not_dyad_ptr is true»,
-error.next_not_valid := «When next_valid is false»,
-error.prev_not_valid := «When prev_valid is false»,
 error.index_too_big := «When an index does not fit in 30 bits»,
-error.not_a_position := «When a node is not the place where a path reads its next word»,
 error.is_end_mark := «When a link is written on an end mark»,
 
 node := pub static type (
@@ -40,18 +35,14 @@ node := pub static type (
         if not _is_not_dyad_ptr ( _not_parsed = not parsed )
     ),
 
-    next := static pub fn () -> i32! (
-        if not _is_not_dyad_ptr
-            error.is_dyad_ptr «Cannot get next index»,
-        if not _next_valid
-            error.next_not_valid «Cannot get next index»,
+    next := static pub fn () -> i32 (
+        if not has_next()
+            abort «Cannot get next index»,
         return _next
     ),
-    prev := static pub fn () -> i32! (
-        if not _is_not_dyad_ptr
-            error.is_dyad_ptr «Cannot get prev index»,
-        if not _prev_valid
-            error.prev_not_valid «Cannot get prev index»,
+    prev := static pub fn () -> i32 (
+        if not has_prev()
+            abort «Cannot get prev index»,
         return _prev
     ),
     has_next := static pub fn () -> bool (
@@ -99,9 +90,9 @@ node := pub static type (
         if _is_not_dyad_ptr ( _prev_valid = false )
     ),
 
-    dyad_ptr := static pub fn () -> @dyad! (
+    dyad_ptr := static pub fn () -> @dyad (
         if _is_not_dyad_ptr
-            error._is_not_dyad_ptr «Cannot get dyad»,
+            abort «Cannot get dyad»,
         if _not_parsed (
             n := mut node,
             n._bits = _bits,
@@ -118,14 +109,14 @@ node := pub static type (
         set_parsed(parsed)
     ),
 
-    text := static pub fn () -> u32! (
+    text := static pub fn () -> u32 (
         if not is_position()
-            error.not_a_position «Cannot get text»,
+            abort «Cannot get text»,
         return _text
     ),
-    byte := static pub fn () -> u32! (
+    byte := static pub fn () -> u32 (
         if not is_position()
-            error.not_a_position «Cannot get byte»,
+            abort «Cannot get byte»,
         return _byte
     ),
     # Bits 0 and 1 are 1, and 2 and 3 are 0, so a position has no next and no prev of its own.
