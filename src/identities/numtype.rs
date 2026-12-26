@@ -416,13 +416,11 @@ pub(crate) fn apply_arith(op: ArithOp, logos: NumType, l: i64, r: i64) -> i64 {
                 ArithOp::Add => a.wrapping_add(b),
                 ArithOp::Sub => a.wrapping_sub(b),
                 ArithOp::Mul => a.wrapping_mul(b),
-                ArithOp::Div => {
-                    if b == 0 {
-                        <$t>::MAX
-                    } else {
-                        a.checked_div(b).unwrap_or(<$t>::MAX)
-                    }
-                }
+                ArithOp::Div => match a.checked_div(b) {
+                    Some(v) => v,
+                    None if b == 0 && i128::from(a) < 0 => <$t>::MIN,
+                    None => <$t>::MAX,
+                },
                 ArithOp::Rem => {
                     if b == 0 {
                         <$t>::MAX

@@ -29,8 +29,7 @@ unsigned_gt := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr
 unsigned_ge := fn (lhs := dyad, rhs := dyad) -> cr.Value ( cr.uextend(cr.I32, cr.icmp(«uge», translate(lhs), translate(rhs))) ),
 
 # Cranelift's division stops the program at `x / 0` and at the least number by -1, so each is asked
-# for first (›Integer `/` and `%` are total and saturate; float `%` does not exist‹ [[R159]]). Both
-# give `most`, the type's greatest number, for `x` below 0 too: stand-in for #1133.
+# for first (›Integer `/` and `%` are total and saturate; float `%` does not exist‹ [[R159]]).
 signed_div := fn (a := cr.Value, b := cr.Value, t := cr.Type, least := i64, most := i64) -> cr.Value (
     none := array cr.Value [],
     zero := cr.create_block(),
@@ -43,7 +42,8 @@ signed_div := fn (a := cr.Value, b := cr.Value, t := cr.Type, least := i64, most
     cr.seal_block(zero),
     cr.seal_block(other),
     cr.switch_to_block(zero),
-    cr.jump(done, array cr.Value [cr.iconst(t, most)]),
+    below := cr.icmp_imm(«slt», a, 0),
+    cr.jump(done, array cr.Value [cr.select(below, cr.iconst(t, least), cr.iconst(t, most))]),
     cr.switch_to_block(other),
     minus := cr.icmp_imm(«eq», b, -1),
     smallest := cr.icmp_imm(«eq», a, least),
