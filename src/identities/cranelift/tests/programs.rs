@@ -390,7 +390,7 @@ const RECORDS: Program = Program {
 /// The byte of a built record that no field lies on, in memory a call before it wrote.
 const UNUSED_BYTE: Program = Program {
     before: "pair := type ( a := pub mut u8, b := pub mut u32 ),
-        over := type ( wide := pub mut pair, all := pub offset 0 mut u64, gap := pub offset 1 mut u8 ),
+        over := type ( wide := pub mut pair, all := pub offset 0 mut u64, gap := pub offset 8 mut u8 ),
         fills := fn () -> u64 (
             a := mut u64 9223372036854775807,
             b := mut u64 9223372036854775807,
