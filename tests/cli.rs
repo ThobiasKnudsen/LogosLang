@@ -3534,8 +3534,23 @@ fn a_marked_value_s_attributes_are_found_as_it_is_stored() {
             parse(field, "b := mut u64 0, for j in 0..f.rhs:attributes.size ( b = b + 1 ), print «{b}»"),
             "2\nok\n",
         ),
+        // A marked value whose node runs, an operator, an address and a call, keeps its marks too.
+        ("x := i32 2, b := mut (x + 1), print «{b.:start.rhs:attributes.size}»".into(), "1\n"),
+        ("x := i32 2, b := pub mut &x, print «{b.:start.rhs:attributes.size}»".into(), "2\n"),
+        (
+            "x := i32 2, b := mut (x + 1), f := fn () -> u64 ( b.:start.rhs:attributes.size ), f.compile(), print «{f()}»".into(),
+            "1\n",
+        ),
+        (
+            format!(
+                "g := fn () -> i32 ( 3 ), {}",
+                parse("offset 32 pub i32 g()", "print «{f.rhs:attributes.size} {f.rhs:attributes[1].bit}»")
+            ),
+            "2 32\nok\n",
+        ),
     ]);
     assert_refused(&[
+        ("x := i32 2, b := x + 1, print «{b.:start.rhs:attributes.size}»", "finds nothing on this value"),
         ("x := i32 5, print «{x:attributes.size}»", "finds nothing on this value"),
         (&parse("i32", "print «{f.rhs:attributes.size}»"), "finds nothing on this value"),
     ]);
@@ -27277,7 +27292,8 @@ fn a_fields_default_runs_once_for_each_value_made_with_it() {
     let defs = "g := fn () -> i32 ( print «g», 3 ), s := mut i32 7, a := vec i32 [5, 6], \
                 t := type ( x := pub i32 g() ), u := type ( y := pub t, z := pub i32 1 ), \
                 ts := type ( x := pub i32 (s + 1) ), \
-                tb := type ( x := pub ( b := mut i32 a[1], b = b * 2, b + 0 ) )";
+                tb := type ( x := pub ( b := mut i32 a[1], b = b * 2, b + 0 ) ), \
+                to := type ( x := pub offset 64 i32 g(), y := pub offset 0 i32 1 )";
     assert_runs_in_every_scope(
         defs,
         &[
@@ -27288,6 +27304,7 @@ fn a_fields_default_runs_once_for_each_value_made_with_it() {
             ("for 0..2 ( v := t, print «{v.x}» )", "g|3|g|3"),
             ("v := ts, s = 9, z := ts, print «{v.x} {z.x}»", "8 10"),
             ("v := tb, print «{v.x}»", "12"),
+            ("v := to, z := to, print «{v.x} {v.y} {z.x}»", "g|g|3 1 3"),
         ],
     );
 }
@@ -27365,11 +27382,16 @@ fn a_field_takes_the_room_of_the_value_its_line_gives() {
         ("mut type", "type i32", "24 8"),
         ("offset 64 mut i32", "offset 64 mut i32 5", "16 4"),
         ("offset 64 mut type", "offset 64 type mut i32", "24 8"),
+        ("offset 64 mut i32", "offset 64 mut i32 g()", "16 4"),
+        ("offset 64 mut @i32", "offset 64 mut @i32 &i", "24 8"),
+        ("offset 64 q", "offset 64 q (1)", "16 4"),
+        ("offset 64 q", "offset 64 mq()", "16 4"),
     ];
     for (bare, given, want) in rows {
         for line in [bare, given] {
             let src = format!(
                 "i := i32 7, w := mut i32 5, q := type ( a := pub i32 ), \
+                 g := fn () -> i32 ( 3 ), mq := fn () -> q ( q (1) ), \
                  t := type ( n := pub u8, x := pub {line}, m := pub u8 ), \
                  print «{{t.size_bytes}} {{t.align_bytes}}»"
             );

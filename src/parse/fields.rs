@@ -652,8 +652,8 @@ impl<'a> Parser<'a> {
                 // marks kept, which `.` sees through, a marked type a path reached among them.
                 let stored = left.reached.node;
                 let node = match reached {
+                    _ if gate::is_value(stored) => stored,
                     Some(node) => node,
-                    None if gate::is_value(stored) => stored,
                     None => match self.type_known_now(lhs) {
                         Ok(t) => t,
                         Err(e) if e.type_given_by_running() => return Err(e),
