@@ -73,6 +73,7 @@ fn logos_constructor(
         let record = p.dispatch_record(id).expect("`ctor_of` chose this from the cell's record");
         crate::identities::meta::constructor_of(record)
     };
+    p.build_waiting(f)?;
     // SAFETY: `f` is the fn the type's constructor slot holds, `id` the type.
     unsafe { p.run_logos_ctor(f, id, tape) }
 }
@@ -89,6 +90,7 @@ fn instances_constructor(
     };
     // SAFETY: `awake_type` found the slot filled on this record type.
     let f = unsafe { crate::identities::meta::constructor_of(p.as_held(t)) };
+    p.build_waiting(f)?;
     // An instance's parse runs over the instance, never over a type's fresh node.
     // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of that type.
     unsafe { p.run_logos_body(f, id, None, tape) }
@@ -724,7 +726,9 @@ impl<'a> Parser<'a> {
             let ty = dyad::ty(id);
             let wakes = |t: DyadPtr| {
                 let t = self.as_held(t);
-                meta::is_record_type(t) && !meta::written_parse_of(t).is_null()
+                meta::is_record_type(t)
+                    && Some(meta::written_parse_of(t))
+                        .is_some_and(|parse| !parse.is_null() && self.parse_runs(parse))
             };
             // A node of a type with a run stands for the value its run yields.
             if wakes(ty) && meta::run_body_of(self.as_held(ty)).is_null() {
@@ -1426,7 +1430,7 @@ impl<'a> Parser<'a> {
                 return None;
             }
             if crate::identities::meta::is_function(leaf) {
-                return Some(logos_constructor);
+                return self.parse_runs(leaf).then_some(logos_constructor);
             }
             // A leaf under another convention would be jumped to with the wrong signature.
             assert_eq!(

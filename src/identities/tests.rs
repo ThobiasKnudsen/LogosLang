@@ -5523,12 +5523,12 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
     ] {
         assert_eq!(parse_err(wrong), ParseError::SlotForm(kind), "{wrong}");
     }
-    // A slot's `fn` is read as any member's, so a body that fails is refused before its form.
+    // The form stands in the slot's line, and its body is built once every line is read.
     for wrong in [
         "t := type (free := static pub fn (x := i32) -> void ( 0 ))",
         "t := type (free := static pub fn () -> void! ( 0 ))",
     ] {
-        assert_eq!(parse_err(wrong), ParseError::VoidBodyGives, "{wrong}");
+        assert_eq!(parse_err(wrong), wrong_form(SlotKind::Free), "{wrong}");
     }
     assert_eq!(
         parse_err("t := type (parse_rank := static pub *.parse_rank + 1)"),
@@ -9077,6 +9077,147 @@ fn what_a_type_starts_with_is_read_off_its_fields_once() {
             .map(|passes| steps(format!("{}for 0..{passes} ( v := mut t3 ), i32 1", chain(3))));
         assert_eq!(once, often, "{first}: 1 pass, then 100");
     }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: the
+/// functions of a type that all reach each other are given what the others do in steps that grow
+/// with the names of each, looked at once for each function that calls it, and no more often handed
+/// on. Each run on a thread of its own.
+#[test]
+fn functions_that_all_reach_each_other_share_their_facts_once() {
+    let steps = |calls: fn(usize, usize) -> [usize; 3], functions: usize| {
+        let bodies: String = (0..functions)
+            .map(|i| {
+                let [first, second, third] = calls(i, functions);
+                format!(
+                    "f{i} := static pub fn (k := i32) -> i32 ( \
+                     if k > 0 ( return f{first} (k - 1) ), if k > 1 ( return f{second} (k) ), \
+                     if k > 2 ( return f{third} (k) ), x ), "
+                )
+            })
+            .collect();
+        let src = format!("t := type ( {bodies}x := pub i32 ), a := t (7), a.f3(i32 5)");
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    let ring: fn(usize, usize) -> [usize; 3] = |i, n| [(i + 1) % n; 3];
+    let all: fn(usize, usize) -> [usize; 3] = |i, n| [(i + 1) % n, 0, i / 2];
+    let back: fn(usize, usize) -> [usize; 3] = |i, n| [(i + n - 1) % n, n - 1, (i + n) / 2];
+    let chain: fn(usize, usize) -> [usize; 3] =
+        |i, n| [(i + 1).min(n - 1), i.saturating_sub(1), n - 1];
+    // By each shape, how many functions each calls; each is given the names of all.
+    for (shape, calls, called) in
+        [("ring", ring, 1), ("all", all, 3), ("back", back, 3), ("chain", chain, 3)]
+    {
+        for functions in [40, 80] {
+            let steps = steps(calls, functions);
+            assert!(steps >= functions, "{shape}: {steps} steps for {functions} functions");
+            let most = 2 * called * functions * functions + 30 * functions;
+            assert!(steps <= most, "{shape}: {steps} steps for {functions} functions");
+        }
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// functions written inside each other are given what those they call do in steps that grow with
+/// the names of each, looked at once for each call of it and once by the function around it. Each
+/// run on a thread of its own.
+#[test]
+fn functions_inside_each_other_share_their_facts_once() {
+    let steps = |calls: fn(usize, usize) -> Vec<usize>, functions: usize| {
+        let inside = (1..=functions).rev().fold(String::new(), |inside, i| {
+            let calls = calls(i, functions).into_iter();
+            let calls: String =
+                calls.map(|to| format!("if k > 2 ( return g{to}(k - 1) ), ")).collect();
+            format!("g{i} := fn (k := i32) -> i32 ( {inside}{calls}a ), ")
+        });
+        let src = format!("a := mut i32 7, {inside}g1(i32 1)");
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    // By each shape, what twice the functions may multiply the steps by: their calls times the
+    // names of each.
+    type Calls = fn(usize, usize) -> Vec<usize>;
+    let shapes: [(&str, Calls, usize); 5] = [
+        ("each the outermost", |_, _| vec![1], 2),
+        ("each the one around it", |i, _| vec![(i - 1).max(1)], 4),
+        ("each the one half-way out", |i, _| vec![(i / 2).max(1)], 4),
+        ("the innermost all", |i, n| if i == n { (1..=n).collect() } else { vec![1] }, 4),
+        ("each all around it", |i, _| (1..=i).collect(), 8),
+    ];
+    for (shape, calls, times) in shapes {
+        let [few, many] = [20, 40].map(|functions| steps(calls, functions));
+        assert!(few >= 20, "{shape}: {few} steps for 20 functions");
+        let most = times * few + 40;
+        assert!(many <= most, "{shape}: {few} steps for 20 functions, {many} for 40");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// function that makes one call many times is given what the function it calls does once, whether
+/// that one is still being read (`c`) or waits for one that is (`d`). Each run on a thread of its
+/// own.
+#[test]
+fn a_call_made_again_is_given_its_facts_once() {
+    let steps = |callee: &str, calls: usize| {
+        let names: String = (0..20).map(|i| format!("a{i} := mut i32 1, ")).collect();
+        let reads = (0..20).map(|i| format!("a{i}")).collect::<Vec<_>>().join(" + ");
+        let again = format!("if k > 2 ( return {callee}(k) ), ").repeat(calls);
+        let src = format!(
+            "{names}t := type ( x := pub i32, c := static pub fn (k := i32) -> i32 ( \
+             if k > 0 ( return e(k - 1) ), {reads} ), \
+             e := static pub fn (k := i32) -> i32 ( {again}7 ), \
+             d := static pub fn (k := i32) -> i32 ( if k > 2 ( return c(k) ), 7 ) ), t.c(i32 1)"
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    for callee in ["c", "d"] {
+        let [few, many] = [10, 1000].map(|calls| steps(callee, calls));
+        assert!(few >= 20, "{callee}: {few} steps for 10 calls");
+        // Each call asks whether what it calls still waits: for its names, its effect and its use
+        // of the value.
+        assert!(many - few <= 3 * 990, "{callee}: {few} steps for 10 calls, {many} for 1000");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: of
+/// functions that each call the next and the one before, each waits for the one before. What the
+/// last one waits for is looked up along them all once, however often it is called after that.
+/// Each run on a thread of its own.
+#[test]
+fn what_a_function_waits_for_is_looked_up_along_the_others_once() {
+    let steps = |calls: usize| {
+        let row: String = (0..80)
+            .map(|i| {
+                let next = (i + 1).min(79);
+                let before = if i == 0 { "c".to_string() } else { format!("d{}", i - 1) };
+                format!(
+                    "d{i} := static pub fn (k := i32) -> i32 ( if k > 2 ( return d{next}(k) ), \
+                     if k > 3 ( return {before}(k) ), 7 ), "
+                )
+            })
+            .collect();
+        let again = "if k > 2 ( return d79(k) ), ".repeat(calls);
+        let src = format!(
+            "t := type ( x := pub i32, c := static pub fn (k := i32) -> i32 ( \
+             if k > 4 ( return d0(k) ), if k > 0 ( return e(k - 1) ), 7 ), {row}\
+             e := static pub fn (k := i32) -> i32 ( {again}7 ) ), t.c(i32 1)"
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    let [few, many] = [10, 1000].map(steps);
+    assert!(few >= 80, "{few} steps for 10 calls");
+    assert!(many - few <= 3 * 990, "{few} steps for 10 calls, {many} for 1000");
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a

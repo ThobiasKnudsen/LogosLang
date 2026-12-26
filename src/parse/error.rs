@@ -123,6 +123,9 @@ pub enum ParseError {
     /// the type's spelling at the use and the failure rendered against the
     /// body's text.
     RunBodyFailed { name: String, rendered: String },
+    /// The body of a type's function, built as the function is used from another text, failed;
+    /// carries its name and the failure rendered against the text it is written in.
+    FnBodyFailed { name: String, rendered: String },
     /// `tape[0].f` naming no field declared above; carries `f`.
     NoSuchField(Box<String>),
     /// `tape[0].w` in a parse, where `w` is a word `:` finds with on the cell; carries `w`.
@@ -594,6 +597,8 @@ pub enum ParseError {
     /// A parse that stamps its node with `type` over a bracket ends and has left these unwritten
     /// since its last stamp: `body`, a field's `offset N`, `size_bytes`, `align_bytes`.
     TypeFieldsUnwritten(Vec<String>),
+    /// A field of a type body, by its name, holds a value of the type the body makes.
+    FieldOfOwnType(String),
     /// A parse writes 0 into the `align_bytes` of the type it makes.
     TypeAlignedAtZero,
     /// A parse writes a `size_bytes` its type's fields reach past.
