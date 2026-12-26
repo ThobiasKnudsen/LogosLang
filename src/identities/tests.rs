@@ -4141,11 +4141,11 @@ fn comments_are_reflectable_nodes_invisible_to_value_flow() {
 /// what stands left of it and its spacing, the last `-` of each text being the one it asks about.
 #[test]
 fn the_lexer_tells_negation_from_subtraction_where_the_minus_stands() {
-    let (mut store, trie, core) = new_core();
+    let (mut store, mut trie, core) = new_core();
     let mut s = ScopeStack::new();
     s.push(core.root_scope);
     let mut last_minus = |text: &str| {
-        let tape = crate::parse::lex_fragment(&s, &trie, &mut store, &core, text).unwrap();
+        let tape = crate::parse::lex_fragment(&s, &mut trie, &mut store, &core, text).unwrap();
         let cells = tape.cells();
         cells.iter().rev().find(|c| c.spelling() == "-").unwrap().identity(&core)
     };
@@ -4181,8 +4181,8 @@ fn a_fragment_holds_a_quote_and_a_comment_each_as_one_cell() {
     let (mut store, mut trie, core) = new_core();
     let mut s = ScopeStack::new();
     s.push(core.root_scope);
-    let spellings = |store: &mut Store, text: &str| -> Vec<String> {
-        let tape = crate::parse::lex_fragment(&s, &trie, store, &core, text).unwrap();
+    let mut spellings = |store: &mut Store, text: &str| -> Vec<String> {
+        let tape = crate::parse::lex_fragment(&s, &mut trie, store, &core, text).unwrap();
         tape.cells().iter().map(|c| c.spelling().to_string()).collect()
     };
     assert_eq!(spellings(&mut store, "* 2 # note"), ["*", "2", "# note"]);
@@ -4193,9 +4193,10 @@ fn a_fragment_holds_a_quote_and_a_comment_each_as_one_cell() {
     );
     // A quote's scopes are lexed with it, beside the frontier: a held body reads them by position.
     let text = "print «a {x + «{y}»} b»";
-    let tape = crate::parse::lex_fragment(&s, &trie, &mut store, &core, text).unwrap();
+    let tape = crate::parse::lex_fragment(&s, &mut trie, &mut store, &core, text).unwrap();
     let held: Vec<String> = tape.held_cells().iter().map(|c| c.spelling().to_string()).collect();
-    assert_eq!(spellings(&mut store, text), ["print", "«a {x + «{y}»} b»"]);
+    let framed: Vec<String> = tape.cells().iter().map(|c| c.spelling().to_string()).collect();
+    assert_eq!(framed, ["print", "«a {x + «{y}»} b»"]);
     assert_eq!(held, ["print", "«a {x + «{y}»} b»", "x", "+", "«{y}»", "y"]);
 
     let mut p = Parser::new("# «a \\» {x} «c» b»", &mut store, &mut trie, &core, s);
@@ -9480,7 +9481,7 @@ fn an_extern_function_runs_alike_at_the_top_and_on_both_tiers() {
 /// no value stands to its left; any other `-` subtracts‹ [[R157]]).
 #[test]
 fn a_text_lexed_a_word_at_a_time_gives_the_words_lexed_from_it_whole() {
-    let (mut store, trie, core) = new_core();
+    let (mut store, mut trie, core) = new_core();
     let mut s = ScopeStack::new();
     s.push(core.root_scope);
     let mut texts: Vec<String> = ["identities", "examples"]
@@ -9539,13 +9540,13 @@ fn a_text_lexed_a_word_at_a_time_gives_the_words_lexed_from_it_whole() {
     texts.extend(short.map(String::from));
     let mut refused = Vec::new();
     for text in &texts {
-        let whole = crate::parse::lex_fragment(&s, &trie, &mut store, &core, text);
+        let whole = crate::parse::lex_fragment(&s, &mut trie, &mut store, &core, text);
         let number = store.listed.len() as u32;
         // SAFETY: `texts` stays as it is until the test ends.
         store.listed.push(unsafe { crate::parse::ListedText::new(text) });
         let (mut byte, mut words, mut unread) = (0, Vec::new(), Vec::new());
         while let Some((cell, why)) =
-            crate::parse::lex_next(&s, &trie, &mut store, &core, number, byte).expect(text)
+            crate::parse::lex_next(&s, &mut trie, &mut store, &core, number, byte).expect(text)
         {
             assert!(cell.end() as u32 > byte, "{text}");
             byte = cell.end() as u32;
@@ -9577,13 +9578,13 @@ fn a_text_lexed_a_word_at_a_time_gives_the_words_lexed_from_it_whole() {
 /// at has nothing to its left.
 #[test]
 fn a_byte_no_word_ended_at_has_nothing_to_its_left() {
-    let (mut store, trie, core) = new_core();
+    let (mut store, mut trie, core) = new_core();
     let mut s = ScopeStack::new();
     s.push(core.root_scope);
     // SAFETY: the text is a constant.
     store.listed.push(unsafe { crate::parse::ListedText::new("a - b") });
     let mut at = |byte| {
-        let next = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, byte);
+        let next = crate::parse::lex_next(&s, &mut trie, &mut store, &core, 0, byte);
         let (cell, _) = next.unwrap().unwrap();
         (cell.identity(&core), cell.end())
     };
@@ -9926,7 +9927,7 @@ fn a_text_read_again_makes_no_second_error_of_a_word_that_cannot_be_read() {
 /// size; no walk runs once per path‹ [[R170]]).
 #[test]
 fn what_a_word_leaves_the_next_is_kept_once() {
-    let (mut store, trie, core) = new_core();
+    let (mut store, mut trie, core) = new_core();
     let mut s = ScopeStack::new();
     s.push(core.root_scope);
     // SAFETY: the text is a constant.
@@ -9934,7 +9935,7 @@ fn what_a_word_leaves_the_next_is_kept_once() {
     for _ in 0..100 {
         let mut byte = 0;
         while let Some((cell, _)) =
-            crate::parse::lex_next(&s, &trie, &mut store, &core, 0, byte).unwrap()
+            crate::parse::lex_next(&s, &mut trie, &mut store, &core, 0, byte).unwrap()
         {
             byte = cell.end() as u32;
         }
@@ -10041,12 +10042,45 @@ fn a_word_is_the_innermost_binding_of_its_spelling() {
         declared.push(binding);
     }
     for binding in declared.into_iter().rev() {
-        let word = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, 0).unwrap().unwrap().0;
+        let word =
+            crate::parse::lex_next(&s, &mut trie, &mut store, &core, 0, 0).unwrap().unwrap().0;
         assert_eq!(word.binding(&core), binding);
         s.pop();
     }
-    let word = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, 0).unwrap().unwrap().0;
+    let word = crate::parse::lex_next(&s, &mut trie, &mut store, &core, 0, 0).unwrap().unwrap().0;
     assert!(word.is_fresh(&core));
+}
+
+/// A member's name is looked up in its value alone, so it makes no type (›Types narrower than their
+/// bytes: `u30` is an unsigned integer of 30 bits, `bool1` a `bool` of one bit, and a field of one
+/// takes only its bits‹ [[R416]]).
+#[test]
+fn a_member_s_name_makes_no_width_s_type() {
+    let pt = "t := type ( a := pub i32 ), x := t(1)";
+    for (tail, made) in [
+        ("t.u30", false),
+        ("x.u30", false),
+        ("x.a.u30", false),
+        ("x:u30", false),
+        ("t.u30 (1)", false),
+        ("f := fn () -> i32 ( x.u30 ), f()", false),
+        ("print «{x.u30}»", false),
+        ("t.u30 := i32 1", false),
+        ("y := u30 5, x.a", true),
+        ("for i in 0..u30 3 ( i ), x.a", true),
+    ] {
+        let (mut store, mut trie, core) = new_core();
+        let mut s = ScopeStack::new();
+        s.push(core.root_scope);
+        // SAFETY: the root scope is a scope node from the store.
+        unsafe { s.open_new(&mut store, core.scope) };
+        let src = format!("{pt}, {tail}");
+        let mut p = Parser::new(&src, &mut store, &mut trie, &core, s).with_lower(&core.lower);
+        let read = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
+        assert_eq!(read.is_ok(), made, "{src}: {read:?}");
+        drop(p);
+        assert_eq!(trie.bindings_for_key("u30").is_some(), made, "{src}");
+    }
 }
 
 /// A function with a Rust body written in a type or a `{ … }` has the signature written for it, and

@@ -186,7 +186,9 @@ unsafe fn call_effect(f: DyadPtr) -> u64 {
 /// `=`, `@` and `&`, whose effect or place the parser reports where it reads them, and `error.X`,
 /// `abort` and `try`, which end the run that reaches them or give what they are given.
 fn known_word(t: &Core, id: DyadPtr) -> bool {
-    t.instructions.contains(id)
+    // SAFETY: `id` is null or the type word of a node from the store.
+    let instruction = unsafe { t.instructions.contains(id) };
+    instruction
         || t.written.get().iter().any(|both| id == both.written || id == both.native)
         || [
             t.open_,

@@ -49,6 +49,7 @@ macro_rules! exported {
 /// Every Rust function `extern` reaches.
 const EXPORTED: &[Exported] = &[
     exported!("logos_pointer_made_by_at", membership::pointer_made_by_at, 0),
+    exported!("logos_is_number", membership::is_number, 0),
     exported!("logos_translate", translate::translate, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_fn_head", fn_mod::head, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_fn_signature", fn_mod::signature_over, 0),

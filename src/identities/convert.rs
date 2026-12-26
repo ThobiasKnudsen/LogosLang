@@ -12,7 +12,7 @@ use crate::Core;
 use cranelift_codegen::ir::Value;
 
 use super::callable::{self, Callables};
-use super::numtype::{apply_cast, is_pointer_type, of_type_node};
+use super::numtype::{apply_cast, is_pointer_type, number_of, of_type_node};
 use super::place::{At, Made, Placed};
 use super::read::output_type;
 use super::{meta, mint, Cx};
@@ -133,7 +133,7 @@ unsafe fn checked_member(
     let (_, union, from) = checked_parts(node);
     let (value, err) = super::union::fallible_members(rt.types(), union)
         .expect("a `T!` has a `value` and an `err`");
-    let to = of_type_node(super::hole::type_in(value));
+    let to = number_of(super::hole::type_in(value));
     match apply_cast(of_type_node(from), to, v) {
         Some(whole) => Ok((value, whole)),
         None => Ok((err, super::error::no_whole_number(rt, node)?)),
@@ -249,10 +249,10 @@ pub(crate) unsafe fn converted(
     if is_pointer_type(to) {
         return Ok(v);
     }
-    let to = of_type_node(to);
+    let to = number_of(to);
     if from == types.rational {
         let (num, den) = super::rational::written_at(v as usize as *const u8)?;
-        return Ok(super::rational::cast_pair(num, den, to));
+        return Ok(to.wrap(super::rational::cast_pair(num, den, to.machine)));
     }
     apply_cast(of_type_node(from), to, v).ok_or(RunError::NoWholeNumber)
 }
@@ -269,6 +269,6 @@ fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         if is_pointer_type(to) {
             return Ok(v);
         }
-        lw.emit_cast(of_type_node(from), of_type_node(to), v)
+        lw.emit_cast(of_type_node(from), number_of(to), v)
     }
 }

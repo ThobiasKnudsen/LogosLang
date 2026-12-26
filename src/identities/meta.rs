@@ -59,12 +59,17 @@
 //!                         gave it; 0 where it was laid out with none, whose body, if any,
 //!                         holds the lines a read gave it: the fields and slots Rust declares
 //! copy keeps        u8    1 where a copy keeps an attribute of this type, 0 where it drops it
+//! value bits        u8    how many bits of its place a value of a machine type fills, from the
+//!                         lowest; 0 for a type of any other kind
+//! number            u8    1 for a number type the machine has or a narrow one, 0 for any other
 //! payload, per kind, from PAYLOAD_OFF:
 //!              ADDR              pointee type node (`dyad@`)
 //!              TUPLE/LIST/TOKEN   u8 arity, u8 op slot, u8 output slot (`NO_SLOT` for
 //!                                 none), u64 the slots that are the seed's own, one bit
 //!                                 each, then arity × `dyad@` role-name strings; a token's
 //!                                 roles name the sides it stands between, never a slot
+//!              a narrow number   the array of its `add`, `sub`, `mul`, `div` and `rem`
+//!                                 instructions (`dyad@`)
 //!              RECORD            see `RECORD_TAG`
 //!              RELATION          see `RELATION_TAG`
 //!            a mint's is its origin's, no op or output slot, then `[output_type, op, key,
@@ -258,7 +263,9 @@ const RUN_READ_OFF: usize = PLACE_NODE_OFF + 1;
 const VALUES_CALLED_OFF: usize = RUN_READ_OFF + 1;
 const DEFINED_OFF: usize = VALUES_CALLED_OFF + 1;
 const COPY_KEEPS_OFF: usize = DEFINED_OFF + 1;
-pub(crate) const PAYLOAD_OFF: usize = COPY_KEEPS_OFF + 1;
+const VALUE_BITS_OFF: usize = COPY_KEEPS_OFF + 1;
+const NUMBER_OFF: usize = VALUE_BITS_OFF + 1;
+pub(crate) const PAYLOAD_OFF: usize = NUMBER_OFF + 1;
 
 /// The one parse_rank axis. Higher binds tighter. A constructor at or above `OPEN`
 /// runs at discovery, one below at the segment boundary, highest first, associativity
@@ -593,6 +600,72 @@ pub(crate) fn record_of_nodes(store: &mut Store, kind: u8, parse_rank: f64) -> *
 /// exactly‹ [[R155]]).
 pub(crate) fn value_type_record(store: &mut Store, kind: u8) -> *mut u8 {
     alloc_record(store, &mut value_type_header(kind))
+}
+
+/// As [`value_type_record`], for a number type the machine has.
+pub(crate) fn number_record(store: &mut Store, kind: u8) -> *mut u8 {
+    let mut blob = value_type_header(kind);
+    blob[NUMBER_OFF] = 1;
+    alloc_record(store, &mut blob)
+}
+
+/// As [`number_record`], for a number type whose values fill only `bits` of the bits of `kind`;
+/// [`keep_narrow_arithmetic`] fills its payload.
+pub(crate) fn narrow_number_record(store: &mut Store, kind: u8, bits: u8) -> *mut u8 {
+    let mut blob = value_type_header(kind).to_vec();
+    blob[NUMBER_OFF] = 1;
+    blob[VALUE_BITS_OFF] = bits;
+    blob.extend_from_slice(&[0; WORD]);
+    alloc_record(store, &mut blob)
+}
+
+/// As [`value_type_record`], for a type that is no number and whose values fill only `bits` of the
+/// bits of `kind`.
+pub(crate) fn narrow_type_record(store: &mut Store, kind: u8, bits: u8) -> *mut u8 {
+    let mut blob = value_type_header(kind);
+    blob[VALUE_BITS_OFF] = bits;
+    alloc_record(store, &mut blob)
+}
+
+/// How many bits a value of `id` fills; 0 where `id` is no machine type.
+///
+/// # Safety
+/// `id` must carry a record.
+pub(crate) unsafe fn value_bits_of(id: DyadPtr) -> u8 {
+    *dyad::head(id).add(VALUE_BITS_OFF)
+}
+
+/// Whether `id` is a number type the machine has or a narrow one; safe on any node, as `kind_of`
+/// is.
+///
+/// # Safety
+/// `id` must be null or a valid dyad from the store.
+pub(crate) unsafe fn is_number(id: DyadPtr) -> bool {
+    !id.is_null() && kind_of(id).is_some() && *dyad::head(id).add(NUMBER_OFF) != 0
+}
+
+/// Whether `id` is a number type whose values leave bits of their place unused.
+///
+/// # Safety
+/// As [`is_number`].
+pub(crate) unsafe fn is_narrow_number(id: DyadPtr) -> bool {
+    is_number(id) && u64::from(value_bits_of(id)) != 8 * size_bytes_of(id)
+}
+
+/// Keeps `instructions`, the array of the five of the narrow number type `id`.
+///
+/// # Safety
+/// `id`'s record must be from [`narrow_number_record`].
+pub(crate) unsafe fn keep_narrow_arithmetic(id: DyadPtr, instructions: DyadPtr) {
+    std::ptr::write_unaligned(dyad::head(id).add(PAYLOAD_OFF) as *mut DyadPtr, instructions);
+}
+
+/// The array [`keep_narrow_arithmetic`] kept.
+///
+/// # Safety
+/// As [`keep_narrow_arithmetic`].
+pub(crate) unsafe fn narrow_arithmetic_of(id: DyadPtr) -> DyadPtr {
+    std::ptr::read_unaligned(dyad::head(id).add(PAYLOAD_OFF) as *const DyadPtr)
 }
 
 /// As [`value_type_record`], for a type whose values are their nodes' addresses.
@@ -1036,6 +1109,7 @@ pub(crate) unsafe fn record_words(id: DyadPtr) -> (usize, Vec<usize>) {
             (end, words(ROLES_OFF, end).collect())
         }
         ADDR_TAG => (PAYLOAD_OFF + WORD, vec![PAYLOAD_OFF]),
+        _ if is_narrow_number(id) => (PAYLOAD_OFF + WORD, vec![PAYLOAD_OFF]),
         RECORD_TAG => {
             let count = std::ptr::read_unaligned(dyad::head(id).add(RECORD_END) as *const u64);
             let end = RECORD_END + WORD + count as usize * WORD;
@@ -1250,7 +1324,11 @@ fn header(kind: u8, assoc: Assoc, parse_rank: f64) -> [u8; PAYLOAD_OFF] {
     h[PREC_OFF..CTOR_OFF].copy_from_slice(&parse_rank.to_ne_bytes());
     h[OWN_OFF] = NO_SLOT;
     h[PLACE_SLOT_OFF] = NO_SLOT;
-    put_extent(&mut h, native_extent(kind));
+    let extent = native_extent(kind);
+    put_extent(&mut h, extent);
+    if kind < VOID_TAG {
+        h[VALUE_BITS_OFF] = 8 * extent.size_bytes as u8;
+    }
     // The body, the origin and the slots from CTOR_OFF on stay zero until their writers fill
     // them.
     h

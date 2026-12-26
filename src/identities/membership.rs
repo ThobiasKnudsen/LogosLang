@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `is`, membership: in `x is c` the word `c` checks the left side through its own parse, which
-//! takes `is` (›`x is c` is membership‹ [[R281]]); and the Rust function `pointer` of
-//! identities/collections.logos calls.
+//! takes `is` (›`x is c` is membership‹ [[R281]]); and the Rust functions `number` and `pointer`
+//! of identities/collections.logos call.
 
 use super::{gate, meta, numtype, Cx};
 use crate::dyad::DyadPtr;
@@ -18,6 +18,16 @@ pub(super) fn register(cx: &mut Cx) -> DyadPtr {
     cx.declare("is", is);
     cx.metas.insert(is, |p, _id, tape| p.construct_unasked_membership(tape));
     is
+}
+
+/// `(t := type) -> bool`: whether `t`, under its gates, is a number type: one the machine has, a
+/// narrow one or `rational_number`, as its record says.
+///
+/// # Safety
+/// The last of `args` must be the type node the call hands `t`.
+pub(super) unsafe fn is_number(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+    let t = gate::under(args[args.len() - 1] as DyadPtr);
+    Ok(i64::from(t == rt.types().rational || meta::is_number(t)))
 }
 
 /// `(t := type) -> bool`: whether `t`, under its gates, is a pointer type. Rust's work, since Logos

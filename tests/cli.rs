@@ -38833,3 +38833,150 @@ fn a_write_slot_that_raises_stops_the_run_where_another_words_parse_made_the_typ
         assert!(stderr.contains(says), "{src}: stderr: {stderr}");
     }
 }
+
+/// ›Types narrower than their bytes: `u30` is an unsigned integer of 30 bits, `bool1` a `bool` of
+/// one bit, and a field of one takes only its bits‹ [[R416]]: a place of its own is the smallest of
+/// 1, 2, 4 or 8 bytes, and a name with a leading zero, no bit or more than 64 is no type.
+#[test]
+fn u_and_a_number_of_bits_names_the_unsigned_integer_of_that_many_bits() {
+    let widths = [(1, 1), (5, 1), (7, 1), (9, 2), (15, 2), (17, 4), (24, 4), (30, 4), (31, 4)]
+        .into_iter()
+        .chain([(33, 8), (40, 8), (48, 8), (56, 8), (63, 8)]);
+    let runs: Vec<(String, String)> = widths
+        .map(|(bits, bytes)| {
+            let most = (1u64 << bits) - 1;
+            let t = format!("u{bits}");
+            (
+                format!(
+                    "x := {t} {most}, y := mut {t} {most}, y = y + 1, print «{{x}} {{y}} {{{t}}} \
+                     {{{t}.size_bytes}} {{{t}.align_bytes}} {{{t} == {t}}} {{{t} is number}}»"
+                ),
+                format!("{most} 0 {t} {bytes} {bytes} true true\n"),
+            )
+        })
+        .collect();
+    let runs: Vec<(String, &str)> = runs.iter().map(|(src, out)| (src.clone(), &**out)).collect();
+    assert_runs(&runs);
+    assert_eq!(line("u32 == u32 and u30 == u32"), "false");
+    assert_eq!(line("print «{bool1} {bool1.size_bytes} {bool1 is number}»"), "bool1 1 false");
+    for name in ["u0", "u65", "u05", "u100", "u030", "u5x"] {
+        let (code, _, stderr) = run_line(&format!("x := {name} 1"));
+        assert_eq!(code, Some(1), "{name}: {stderr}");
+        assert!(stderr.contains(&format!("unknown name `{name}`")), "{name}: {stderr}");
+    }
+    let (code, _, stderr) = run_line("x := u30 1073741824");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("this literal has no exact value"), "{stderr}");
+}
+
+/// A value of a narrow type is held in a name, a parameter, a field, an `array`, a `vec` and behind
+/// a pointer, and its operators wrap at its own bits, on both tiers.
+#[test]
+fn a_narrow_number_counts_in_its_own_bits_wherever_it_is_held() {
+    let defs = "id := fn (a := u5) -> u5 ( a ), \
+                t := type ( a := pub mut u30, b := pub mut bool1, c := pub mut u5 )";
+    assert_runs_on_both_tiers(
+        defs,
+        &[
+            (
+                "a := u5 30, b := u5 3, z := u5 0, \
+                 print «{a + b} {b - a} {a * b} {a / b} {a % b} {-b} {a / z} {a % z}»",
+                "1 5 26 10 0 29 31 31\n",
+            ),
+            ("x := mut u30 1073741823, x = x + 1, x = x - 1, print «{x}»", "1073741823\n"),
+            ("x := u40 1099511627775, print «{x * x} {-x}»", "1 1\n"),
+            ("x := u63 9223372036854775807, print «{x + x} {x * x}»", "9223372036854775806 1\n"),
+            ("print «{id(30) + 3} {id(31) == 31} {id(3) < id(30)} {id(3) >= 4}»", "1 true true false\n"),
+            (
+                "x := mut t(7, true, 3), x.a = 1073741823, x.b = false, \
+                 print «{x.a} {x.b} {x.c} {t.size_bytes}»",
+                "1073741823 false 3 8\n",
+            ),
+            ("a := array u30 [1, 2, 1073741823], print «{a[2]} {a[0]}»", "1073741823 1\n"),
+            ("a := array bool1 [true, false, true], print «{a[0]} {a[1]} {a[2]}»", "true false true\n"),
+            (
+                "v := mut vec u30 [5, 6], v.append(1073741823), print «{v[0]} {v[2]} {v[2] + v[0]}»",
+                "5 1073741823 4\n",
+            ),
+            ("x := mut u5 5, p := &x, p@ = p@ + 30, print «{x}»", "3\n"),
+            // The counter stops where the next step does not fit, and does not wrap.
+            ("s := mut i32 0, for i in u5 0..u5 31..u5 10 ( s = s * 100 + i ), print «{s}»", "102030\n"),
+            ("s := mut i32 0, for i in u5 1..u5 31..u5 29 ( s = s * 100 + i ), print «{s}»", "130\n"),
+        ],
+    );
+}
+
+/// ›A type's `parse` decides what converts into it; unwritten, a value converts only into a type
+/// that holds it exactly‹ [[R155]], and `lossy` keeps the lowest bits.
+#[test]
+fn a_narrow_number_converts_as_its_range_says() {
+    assert_runs_on_both_tiers(
+        "u := u30 1073741823, n := i32 -1",
+        &[
+            (
+                "print «{i32 (u)} {u32 (u)} {f64 (u)} {u31 (u)}»",
+                "1073741823 1073741823 1073741823.0 1073741823\n",
+            ),
+            ("print «{u30 lossy (n)} {u5 lossy (n)} {u1 lossy (n)}»", "1073741823 31 1\n"),
+            ("print «{u5 lossy (i32 300)} {u5 lossy (u)}»", "12 31\n"),
+            ("print «{u + n} {n + u5 3} {u + u32 4294967295}»", "1073741822 2 1073741822\n"),
+            ("print «{u < i32 7} {u5 5 == i32 5}»", "false true\n"),
+            ("x := f64 100.5, print «{(u5 lossy (x)).value} {(u30 lossy (x)).value}»", "4 100\n"),
+        ],
+    );
+    for (from, to) in [
+        ("i32 7", "u30"),
+        ("u32 7", "u30"),
+        ("u31 7", "u30"),
+        ("i8 7", "u30"),
+        ("u32 7", "i32"),
+        ("u32 7", "u31"),
+        ("bool true", "u1"),
+        ("u1 1", "bool1"),
+    ] {
+        let (code, _, stderr) = run_line(&format!("x := {to} ({from})"));
+        assert_eq!(code, Some(1), "{to} ({from}): {stderr}");
+        assert!(stderr.contains("these types do not match"), "{to} ({from}): {stderr}");
+    }
+}
+
+/// `bool` and `bool1` lie inside each other, so either stands where the other does.
+#[test]
+fn bool1_stands_where_a_bool_does() {
+    assert_runs_on_both_tiers(
+        "flip := fn (a := bool1) -> bool1 ( not a ), wide := fn (a := bool) -> bool ( a )",
+        &[
+            ("print «{flip(true)} {flip(wide(false))} {wide(flip(false))}»", "false true true\n"),
+            (
+                "a := bool1 true, b := bool (a), c := bool1 (b), \
+                 print «{a} {b} {c} {a == b} {a != c} {a and b} {not a or c}»",
+                "true true true true false true true\n",
+            ),
+            (
+                "a := mut bool1 true, if a ( a = false ), while not a ( a = true ), print «{a}»",
+                "true\n",
+            ),
+        ],
+    );
+}
+
+/// A width's name is a name like any other: a program declares it again as it does `u8`'s, and one
+/// it declares further down is read above that line as the type.
+#[test]
+fn a_program_declares_a_width_s_name_as_it_does_u8_s() {
+    for (src, want) in [
+        ("u5 := i32 3, print «{u5}»", "3"),
+        ("( u5 := i32 3, print «{u5} {.u5}» )", "3 u5"),
+        ("x := u5 5, print «{x}», ( u5 := i32 3, print «{u5}» )", "5\n3"),
+        ("f := fn (u5 := i32) -> i32 ( u5 ), print «{f(4)}»", "4"),
+        ("for u5 in 0..2 ( print «{u5}» )", "0\n1"),
+        ("t := type ( u5 := pub i32 ), x := t(3), print «{x.u5}»", "3"),
+        ("t := type ( f := static pub fn () -> i32 ( u5 ), u5 := static pub i32 4 ), t.f()", "4"),
+    ] {
+        assert_eq!(line(src), want, "{src}");
+        assert_eq!(line(&src.replace("u5", "u8")), want.replace("u5", "u8"), "{src}");
+    }
+    let (code, _, stderr) = run_line("x := u5 5, u5 := i32 3");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("`u5` is read above this line"), "{stderr}");
+}

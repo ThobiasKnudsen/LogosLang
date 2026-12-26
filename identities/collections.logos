@@ -6,12 +6,11 @@
 import file «./type_mint.logos»,
 
 number := pub type (
+    is_number := static extern «logos_is_number» fn (t := type) -> bool,
     check := static type (
         t := pub type,
         output_type := static type bool,
-        run := static fn () -> output_type (
-            t == (i8 or i16 or i32 or i64 or u8 or u16 or u32 or u64 or f32 or f64 or rational_number)
-        )
+        run := static fn () -> output_type ( is_number(t) )
     ),
     parse_rank := static pub type.parse_rank,
     associativity := static pub right,

@@ -2706,9 +2706,10 @@ impl<'a> Parser<'a> {
         operand: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
         let types = self.types;
-        if crate::identities::read::output_type(types, operand) != types.bool_ {
+        if !types.is_bool(crate::identities::read::output_type(types, operand)) {
             return Err(ParseError::NonBoolOperands);
         }
+        let operand = crate::identities::land(self.rt.store, types, operand, types.bool_)?;
         // A bool-literal operand folds now (pure, nothing lost): what keeps a
         // comptime chain comptime.
         if let Some(v) = bool_literal_value(types, operand) {

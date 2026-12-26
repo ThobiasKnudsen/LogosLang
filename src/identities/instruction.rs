@@ -13,6 +13,7 @@ use super::ops::OpLeaves;
 use super::{array, meta, Cx};
 use crate::dyad::{self, DyadPtr};
 use crate::parse::{Constructed, ParseError, Parser, ParsingTape};
+use crate::store::Store;
 use crate::Core;
 
 /// The member each operation's instruction is named by: `ArithOp`'s, then `CmpOp`'s, each in its
@@ -36,14 +37,24 @@ pub struct Instructions {
 }
 
 impl Instructions {
-    /// Whether `id` is one of the instructions.
-    pub(crate) fn contains(&self, id: DyadPtr) -> bool {
-        !id.is_null() && self.of.iter().flatten().any(|&i| i == id)
+    /// Whether `id` is one of the instructions, a narrow number type's own among them.
+    ///
+    /// # Safety
+    /// `id` must be null or a valid dyad from the store.
+    pub(crate) unsafe fn contains(&self, id: DyadPtr) -> bool {
+        if id.is_null() {
+            return false;
+        }
+        self.of.iter().flatten().any(|&i| i == id)
+            || super::mint::key_of(id).and_then(|key| key.first()).is_some_and(|&t| {
+                meta::is_narrow_number(t)
+                    && array::items(meta::narrow_arithmetic_of(t)).contains(&id)
+            })
     }
 }
 
 /// Where `op` stands in [`MEMBERS`].
-pub(super) const fn arith(op: ArithOp) -> usize {
+pub(crate) const fn arith(op: ArithOp) -> usize {
     op as usize
 }
 
@@ -82,6 +93,25 @@ pub(super) fn register(
     Instructions { of }
 }
 
+/// The five instructions of the narrow number type `t`, each its `carrier`'s over `t` instead,
+/// kept in `t`'s record; its comparisons are the carrier's, which holds every value of `t`.
+///
+/// # Safety
+/// `t` must be a type just made over a record from [`meta::narrow_number_record`], and `carrier`
+/// the machine type that carries it.
+pub(super) unsafe fn make_narrow(store: &mut Store, types: &Core, t: DyadPtr, carrier: DyadPtr) {
+    let key = array::build(store, types.array_, &[t, t]);
+    let mut made = [std::ptr::null_mut(); ARITHMETIC];
+    for (o, slot) in made.iter_mut().enumerate() {
+        let machine = types.instructions.of[o][super::numtype::of_type_node(carrier) as usize];
+        let leaf = types.ops.narrow_arith[o];
+        let record = meta::instruction_record(store, meta::mint_of(machine), t, leaf, key);
+        *slot = store.alloc_head(types.type_, record);
+        meta::install_constructor(*slot, meta::constructor_of(machine));
+    }
+    meta::keep_narrow_arithmetic(t, array::build(store, types.array_, &made));
+}
+
 fn build(
     cx: &mut Cx,
     type_: DyadPtr,
@@ -112,7 +142,7 @@ pub(crate) unsafe fn member(types: &Core, t: DyadPtr, name: &str) -> Option<Dyad
 ///
 /// # Safety
 /// As [`member`].
-pub(super) unsafe fn of(types: &Core, t: DyadPtr, o: usize) -> Option<DyadPtr> {
+pub(crate) unsafe fn of(types: &Core, t: DyadPtr, o: usize) -> Option<DyadPtr> {
     let n = if t == types.rational {
         RATIONAL
     } else if super::is_numtype_node(types, t) {
@@ -120,7 +150,12 @@ pub(super) unsafe fn of(types: &Core, t: DyadPtr, o: usize) -> Option<DyadPtr> {
     } else {
         return None;
     };
-    let id = types.instructions.of[o][n];
+    let t = super::gate::under(t);
+    let id = if o < ARITHMETIC && meta::is_narrow_number(t) {
+        array::items(meta::narrow_arithmetic_of(t))[o]
+    } else {
+        types.instructions.of[o][n]
+    };
     (!id.is_null()).then_some(id)
 }
 

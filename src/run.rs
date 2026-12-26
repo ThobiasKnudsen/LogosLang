@@ -868,7 +868,7 @@ impl<'a> Runtime<'a> {
     pub(crate) fn hosting<R>(
         &mut self,
         scopes: &crate::parse::ScopeStack,
-        trie: &crate::regex_trie::RegexTrie,
+        trie: &mut crate::regex_trie::RegexTrie,
         host: Option<Host>,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
@@ -1244,7 +1244,7 @@ impl<'a> Runtime<'a> {
             return Err(RunError::NoLexer);
         };
         // SAFETY: `lexer` is set only inside `hosting`, whose borrows outlive this call.
-        let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), lexer.trie.as_ref()) };
+        let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), &mut *lexer.trie.as_ptr()) };
         let tape = crate::parse::lex_fragment(scopes, trie, self.store, self.types, text)
             .map_err(|e| RunError::unlexed(&e))?;
         let mut tape = Box::new(tape);
@@ -1266,7 +1266,7 @@ impl<'a> Runtime<'a> {
             return Err(RunError::NoLexer);
         };
         // SAFETY: `lexer` is set only inside `hosting`, whose borrows outlive this call.
-        let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), lexer.trie.as_ref()) };
+        let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), &mut *lexer.trie.as_ptr()) };
         let lexed = crate::parse::lex_next(scopes, trie, self.store, self.types, number, byte)?;
         let Some((cell, unread)) = lexed else { return Ok(None) };
         let scope = scopes.current().unwrap_or(std::ptr::null_mut());

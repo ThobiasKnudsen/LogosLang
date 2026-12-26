@@ -377,7 +377,7 @@ pub(super) fn build_alloc(
             types.numtypes[numtype::NumType::U64 as usize],
         )?;
         match crate::identities::operand_of(types, count) {
-            Operand::Concrete(nt) if !nt.is_float() => count,
+            Operand::Concrete(t) if !numtype::of_type_node(t).is_float() => count,
             _ => return Err(ParseError::UnsupportedOperands),
         }
     };

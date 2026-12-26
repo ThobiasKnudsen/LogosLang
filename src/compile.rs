@@ -22,10 +22,12 @@ use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::identities::cranelift::{guarded, translate};
-use crate::identities::numtype::{is_void_type, of_type_node, CmpOp, LogicOp, NumType};
+use crate::identities::numtype::{
+    is_void_type, number_of, of_type_node, ArithOp, CmpOp, LogicOp, NumType, Number,
+};
 use crate::identities::read::{denoted_kind, Dispatch, Read};
 use crate::identities::start::Starts;
-use crate::identities::{by_copy, mint, operand_of, operands, Operand};
+use crate::identities::{by_copy, instruction, mint, operand_of, operands, ops, Operand};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER};
 use crate::run::{RunError, Runtime};
 use crate::Core;
@@ -1483,12 +1485,15 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             return v;
         }
         let nt = match operand_of(self.types, node) {
-            Operand::Concrete(nt) => nt,
+            Operand::Concrete(t) => of_type_node(t),
             // A pointer rides the container as its 8-byte address.
             Operand::Pointer(_) => NumType::U64,
-            // A non-numeric value (a `bool`, a void call's unit) rides as the i32 unit; a plain
-            // number lowers to its address, already an `i64`.
-            Operand::Literal | Operand::NonNumeric => NumType::I32,
+            // A non-numeric value (a `bool`, a void call's unit) rides as the i32 unit, a `bool1`
+            // as its byte; a plain number lowers to its address, already an `i64`.
+            Operand::Literal | Operand::NonNumeric => match self.builder.func.dfg.value_type(v) {
+                types::I8 => NumType::U8,
+                _ => NumType::I32,
+            },
         };
         widen_to_i64(self.builder, v, nt)
     }
@@ -1564,17 +1569,56 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         self.builder.ins().uextend(types::I32, c)
     }
 
+    /// `v`, a value of `number`'s machine type, with the bits `number` does not use cleared, as
+    /// [`Number::wrap`] clears them.
+    fn wrap(&mut self, number: Number, v: Value) -> Value {
+        if number.is_narrow() {
+            self.builder.ins().band_imm(v, number.mask())
+        } else {
+            v
+        }
+    }
+
+    /// A narrow number type's arithmetic: the instruction of the machine type that carries it, as
+    /// that is translated, then the bits the type does not use cleared. Any other arithmetic has a
+    /// translation of its own.
+    ///
+    /// # Safety
+    /// `node` must be a node of an arithmetic operation's mint, `[lhs, rhs]`.
+    pub(crate) unsafe fn lower_narrow_arith(
+        &mut self,
+        node: DyadPtr,
+        op: ArithOp,
+    ) -> Result<Value, CompileError> {
+        let refused = CompileError::NotLowerable(dyad::ty(node));
+        let number = ops::narrow_given(node);
+        if !number.is_narrow() {
+            return Err(refused);
+        }
+        let machine = self.types.numtypes[number.machine as usize];
+        let entry = instruction::of(self.types, machine, instruction::arith(op))
+            .and_then(|i| translate::entry_of(self.types, i));
+        let Some(entry) = entry else { return Err(refused) };
+        let v = translate::by_entry(self, entry, node)?;
+        Ok(self.wrap(number, v))
+    }
+
     /// `ineg` or `fneg` at the operand's width.
     ///
     /// # Safety
     /// `node` must be a node of negation's mint over a number type, `[operand]`.
     pub(crate) unsafe fn lower_negate(&mut self, node: DyadPtr) -> Result<Value, CompileError> {
         let operand = *(dyad::value(node) as *const DyadPtr);
-        let Operand::Concrete(nt) = operand_of(self.types, operand) else {
+        let Operand::Concrete(t) = operand_of(self.types, operand) else {
             return Err(CompileError::Internal("a resolved negation has a numeric operand"));
         };
+        let number = number_of(t);
         let v = self.lower(operand)?;
-        Ok(if nt.is_float() { self.builder.ins().fneg(v) } else { self.builder.ins().ineg(v) })
+        if number.machine.is_float() {
+            return Ok(self.builder.ins().fneg(v));
+        }
+        let negated = self.builder.ins().ineg(v);
+        Ok(self.wrap(number, negated))
     }
 
     /// A comparison of two types, of two rationals or with `?`; any other is translated by its
@@ -1668,15 +1712,16 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         Ok(())
     }
 
-    /// Cast `v` from `from` to `to` as the interpreter's `apply_cast` does.
+    /// Cast `v` from `from` to `number` as the interpreter's `apply_cast` does.
     pub(crate) fn emit_cast(
         &mut self,
         from: NumType,
-        to: NumType,
+        number: Number,
         v: Value,
     ) -> Result<Value, CompileError> {
+        let to = number.machine;
         let tct = to.cranelift_type();
-        Ok(match (from.is_float(), to.is_float()) {
+        let cast = match (from.is_float(), to.is_float()) {
             // Same width is a no-op: signedness is the consumer's concern.
             (false, false) => {
                 if to.bytes() == from.bytes() {
@@ -1716,7 +1761,8 @@ impl<'a, 'f> Lowerer<'a, 'f> {
                     v
                 }
             }
-        })
+        };
+        Ok(self.wrap(number, cast))
     }
 
     /// A two-way branch on `cond`, each arm yielding a value of one agreed type,
@@ -1864,9 +1910,11 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         step: DyadPtr,
         body: DyadPtr,
     ) -> Result<(), CompileError> {
-        let Operand::Concrete(nt) = operand_of(self.types, start) else {
+        let Operand::Concrete(t) = operand_of(self.types, start) else {
             return Err(CompileError::Internal("a loop's range is committed to one number type"));
         };
+        let number = number_of(t);
+        let nt = number.machine;
         let ct = nt.cranelift_type();
         let nameless = var.is_null().then(|| self.builder.declare_var(ct));
 
@@ -1927,6 +1975,11 @@ impl<'a, 'f> Lowerer<'a, 'f> {
             // interpreter's checked add does.
             let (sum, overflow) = if nt.is_signed_int() {
                 self.builder.ins().sadd_overflow(v2, d)
+            } else if number.is_narrow() {
+                // Two values that leave a bit unused each carry into no bit past the place.
+                let sum = self.builder.ins().iadd(v2, d);
+                let past = IntCC::UnsignedGreaterThan;
+                (sum, self.builder.ins().icmp_imm(past, sum, number.mask()))
             } else {
                 self.builder.ins().uadd_overflow(v2, d)
             };

@@ -270,14 +270,20 @@ fn cut_by(index: &BTreeSet<Lead>, change: &Change) -> Vec<(usize, usize)> {
 /// (DESIGN ›Unknown spellings are two pattern identities‹), with the scopes such a token
 /// opened. With `fresh` the fresh-spelling patterns compete too, and `left` is what stands
 /// left of `text`; `judged` as [`ScopeStack::resolve_after`] takes it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn token(
     scopes: &ScopeStack,
-    trie: &RegexTrie,
+    trie: &mut RegexTrie,
+    store: &mut Store,
+    types: &Core,
     text: &str,
     fresh: bool,
     left: Left,
     judged: bool,
 ) -> Result<(Resolved, Opened), ResolveError> {
+    if left != Left::Member {
+        name_width(trie, store, types, &text[super::scopes::skipping_dots(text, left)..]);
+    }
     let mut r = scopes.resolve_after(trie, text, fresh, left, judged)?;
     // SAFETY: a resolved identity is null or a dyad from the store.
     let Some(read) = (unsafe { crate::identities::meta::extent_reader(r.identity) }) else {
@@ -288,6 +294,26 @@ pub(crate) fn token(
     Ok((r, extent.scopes))
 }
 
+/// Declares the unsigned integer type the word at the start of `text` names by its number of bits,
+/// in the root scope beside the machine's own, unless it stands there already: from here on the
+/// word is a name like any other (›Types narrower than their bytes: `u30` is an unsigned integer of
+/// 30 bits, `bool1` a `bool` of one bit, and a field of one takes only its bits‹ [[R416]]).
+fn name_width(trie: &mut RegexTrie, store: &mut Store, types: &Core, text: &str) {
+    use crate::identities::{numtype, string};
+    let [b'u', b'1'..=b'9', ..] = text.as_bytes() else { return };
+    let word = &text[..text.bytes().take_while(|&b| crate::regex_trie::is_word_byte(b)).count()];
+    let Some(bits) = numtype::width_named(word) else { return };
+    let root = types.root_scope;
+    if trie.bindings_for_key(word).is_some_and(|named| !named.in_scope(root).is_empty()) {
+        return;
+    }
+    // SAFETY: `types` is the core `store` holds; the root declares every width the machine has.
+    let id = unsafe { numtype::make_unsigned(store, types, bits) };
+    let name = string::build_text(store, types.string_, word.as_bytes());
+    let binding = Binding::alloc(store, types.binding_, Binding::new(id, root, name));
+    trie.insert(word, root, binding).expect("a word is a literal key");
+}
+
 /// The lex step the driver and `lex «…»` share: a fresh spelling lexes to a node of type
 /// `unknown_name` holding it, built into `store`, the pattern's construction done at the
 /// lex. The cell comes with the `{…}` scopes it opened, as ranges of `text`. `None` at the
@@ -296,7 +322,7 @@ pub(crate) fn token(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lex_token<'c>(
     scopes: &ScopeStack,
-    trie: &RegexTrie,
+    trie: &mut RegexTrie,
     store: &mut Store,
     types: &Core,
     text: &str,
@@ -306,7 +332,7 @@ pub(crate) fn lex_token<'c>(
 ) -> Result<Option<(Cell, Opened)>, ResolveError> {
     let Some(start) = word_start(text, pos) else { return Ok(None) };
     let left = left_of(types, text, start, before, false);
-    let read = token(scopes, trie, &text[start..], true, left, judged)?;
+    let read = token(scopes, trie, store, types, &text[start..], true, left, judged)?;
     Ok(Some(cell_of(store, types, text, start, read)))
 }
 
@@ -464,7 +490,7 @@ impl ListedText {
 /// one raised about it (›A constructor meets a constructed cell as a value‹ [[R231]]).
 pub(crate) fn lex_next(
     scopes: &ScopeStack,
-    trie: &RegexTrie,
+    trie: &mut RegexTrie,
     store: &mut Store,
     types: &Core,
     number: u32,
@@ -481,8 +507,8 @@ pub(crate) fn lex_next(
     let nothing = || vec![Ended { left: Left::Nothing, value: false }];
     let ended = listed.ended.get(&pos).cloned().unwrap_or_else(nothing);
     let rest = &text[start..];
-    let after = |e: &Ended| {
-        token(scopes, trie, rest, true, e.left, true)
+    let mut after = |e: &Ended| {
+        token(scopes, trie, store, types, rest, true, e.left, true)
             .map_err(|why| (unread_len(rest, e.left, &why), why))
     };
     let read = after(&ended[0]);
@@ -581,7 +607,7 @@ fn reads_member_of(types: &Core, cell: &Cell) -> bool {
 /// them, beside the frontier. `text` must outlive the fragment's reads.
 pub fn lex_fragment(
     scopes: &ScopeStack,
-    trie: &RegexTrie,
+    trie: &mut RegexTrie,
     store: &mut Store,
     types: &Core,
     text: &str,
@@ -595,7 +621,7 @@ pub fn lex_fragment(
 /// from `from`, after `before`, the cells that stand before there, nearest first.
 pub(super) fn lex_held(
     scopes: &ScopeStack,
-    trie: &RegexTrie,
+    trie: &mut RegexTrie,
     store: &mut Store,
     types: &Core,
     text: &str,
@@ -606,7 +632,7 @@ pub(super) fn lex_held(
 
 fn lex_tape(
     scopes: &ScopeStack,
-    trie: &RegexTrie,
+    trie: &mut RegexTrie,
     store: &mut Store,
     types: &Core,
     text: &str,
@@ -631,7 +657,7 @@ fn lex_tape(
 #[allow(clippy::too_many_arguments)]
 fn lex_scopes(
     scopes: &ScopeStack,
-    trie: &RegexTrie,
+    trie: &mut RegexTrie,
     store: &mut Store,
     types: &Core,
     text: &str,
@@ -1063,25 +1089,37 @@ impl<'a> Parser<'a> {
         Some((self.stands_for(cell.binding(self.types), cell.identity(self.types)), cell.len))
     }
 
+    /// [`token`] at `pos` in the source, where `left` stands left of it.
+    fn token_after(
+        &mut self,
+        pos: usize,
+        fresh: bool,
+        left: Left,
+    ) -> Result<(Resolved, Opened), ResolveError> {
+        let text = &self.cx.source[pos..];
+        token(&self.cx.scopes, self.trie, self.rt.store, self.types, text, fresh, left, true)
+    }
+
     /// [`token`] at `pos` in the source.
     pub(super) fn token_at(&mut self, pos: usize, fresh: bool) -> Result<Resolved, ParseError> {
-        let source = self.cx.source;
         let left = self.left_in_source(pos, Left::Value);
-        token(&self.cx.scopes, self.trie, &source[pos..], fresh, left, true)
-            .map(|(r, _)| r)
-            .map_err(|e| self.lex_error(pos, e))
+        self.token_after(pos, fresh, left).map(|(r, _)| r).map_err(|e| self.lex_error(pos, e))
     }
 
     /// What stands left of the token at `pos`, for a lookup in the source with no cells to ask:
     /// a `.` after a space, an opener, a `,` or nothing stands where no value does and skips one
     /// declaration of the name after it, as [`lex_token`] reads it (›Name resolution: a bare name
     /// is the innermost declaration of its spelling, each leading dot skips one more outward, and
-    /// a spelling is declared again only in another scope‹ [[R335]]); any other token is read
-    /// as `otherwise` says.
+    /// a spelling is declared again only in another scope‹ [[R335]]); a token right after a `.` or
+    /// a `:` is a member's name; any other token is read as `otherwise` says.
     fn left_in_source(&self, pos: usize, otherwise: Left) -> Left {
         let bytes = self.cx.source.as_bytes();
         if bytes.get(pos) != Some(&b'.') {
-            return otherwise;
+            return match bytes[..pos.min(bytes.len())] {
+                [.., b'.', b'.'] => otherwise,
+                [.., b'.' | b':'] => Left::Member,
+                _ => otherwise,
+            };
         }
         match pos.checked_sub(1).map(|p| bytes[p]) {
             None => Left::Nothing,
@@ -1128,8 +1166,7 @@ impl<'a> Parser<'a> {
             return None;
         }
         let left = self.left_in_source(self.cx.pos, Left::Value);
-        let (r, _) =
-            token(&self.cx.scopes, self.trie, &source[self.cx.pos..], false, left, true).ok()?;
+        let (r, _) = self.token_after(self.cx.pos, false, left).ok()?;
         Some((self.stands_for(r.binding, r.identity), r.matched))
     }
 
@@ -1149,9 +1186,8 @@ impl<'a> Parser<'a> {
             return Some((!cell.is_fresh(self.types)).then_some(id));
         }
         self.skip_whitespace();
-        let source = self.cx.source;
-        let rest = source.get(self.cx.pos..).filter(|rest| !rest.is_empty())?;
-        let resolved = token(&self.cx.scopes, self.trie, rest, true, Left::Nothing, true);
+        self.cx.source.get(self.cx.pos..).filter(|rest| !rest.is_empty())?;
+        let resolved = self.token_after(self.cx.pos, true, Left::Nothing);
         Some(
             resolved
                 .ok()
@@ -1246,7 +1282,7 @@ impl<'a> Parser<'a> {
         } else {
             self.left_in_source(start, Left::Value)
         };
-        let (r, _) = token(&self.cx.scopes, self.trie, rest, true, left, true).ok()?;
+        let (r, _) = self.token_after(start, true, left).ok()?;
         self.cx.pos = start + r.matched;
         Some((start, r.matched, r.fresh))
     }

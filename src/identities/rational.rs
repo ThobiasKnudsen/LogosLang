@@ -8,7 +8,7 @@
 //! node made. DESIGN ›A plain number is a `rational_number`, and a number type's
 //! definition converts it‹.
 
-use super::numtype::{ArithOp, CmpOp, NumType};
+use super::numtype::{ArithOp, CmpOp, NumType, Number};
 use super::read::{read_kind, Dispatch, Read};
 use super::{meta, Cx};
 use crate::dyad;
@@ -306,9 +306,11 @@ pub(crate) unsafe fn write_at(p: *mut u8, num: i64, den: i64) {
     std::ptr::write_unaligned(p.add(8) as *mut i64, den);
 }
 
-/// The value of `nt` the plain number is exactly, `None` where there is none. DESIGN ›A plain
+/// The value of `to` the plain number is exactly, `None` where there is none. DESIGN ›A plain
 /// number is a `rational_number`, and a number type's definition converts it‹.
-pub(crate) fn mold_to(node: DyadPtr, nt: NumType) -> Option<i64> {
+pub(crate) fn mold_to(node: DyadPtr, to: impl Into<Number>) -> Option<i64> {
+    let to = to.into();
+    let nt = to.machine;
     // SAFETY: called only on rational-typed nodes, whose value is the [num, den] blob.
     let p = unsafe { dyad::value(node) };
     if p.is_null() {
@@ -325,7 +327,7 @@ pub(crate) fn mold_to(node: DyadPtr, nt: NumType) -> Option<i64> {
         // float's digits.
         let n = num.unsigned_abs();
         let significant = (u64::BITS - n.leading_zeros()).saturating_sub(n.trailing_zeros());
-        if !(den as u64).is_power_of_two() || significant as usize > nt.digits() {
+        if !(den as u64).is_power_of_two() || significant as usize > to.digits() {
             return None;
         }
         return Some(cast_pair(num, den, nt));
@@ -334,7 +336,7 @@ pub(crate) fn mold_to(node: DyadPtr, nt: NumType) -> Option<i64> {
         return None;
     }
     let q = num / den;
-    match nt {
+    let v = match nt {
         I8 => i8::try_from(q).ok().map(i64::from),
         I16 => i16::try_from(q).ok().map(i64::from),
         I32 => i32::try_from(q).ok().map(i64::from),
@@ -344,12 +346,13 @@ pub(crate) fn mold_to(node: DyadPtr, nt: NumType) -> Option<i64> {
         U32 => u32::try_from(q).ok().map(i64::from),
         U64 => u64::try_from(q).ok().map(|v| v as i64),
         F32 | F64 => None,
-    }
+    };
+    v.filter(|&v| to.wrap(v) == v)
 }
 
 /// What `lossy` gives for a plain number: an integer type takes its whole part, wrapped to
 /// width, a float type its nearest value; `None` for a malformed rational.
-pub(crate) fn cast_to(node: DyadPtr, nt: NumType) -> Option<i64> {
+pub(crate) fn cast_to(node: DyadPtr, to: Number) -> Option<i64> {
     // SAFETY: called only on rational-typed nodes, whose value is the [num, den] blob.
     let p = unsafe { dyad::value(node) };
     if p.is_null() {
@@ -360,7 +363,7 @@ pub(crate) fn cast_to(node: DyadPtr, nt: NumType) -> Option<i64> {
     if den == 0 {
         return None;
     }
-    Some(cast_pair(num, den, nt))
+    Some(to.wrap(cast_pair(num, den, to.machine)))
 }
 
 /// [`cast_to`] on a fraction, `den > 0`: a float type rounds the exact fraction once.
@@ -369,13 +372,13 @@ pub(crate) fn cast_pair(num: i64, den: i64, nt: NumType) -> i64 {
     // `2^-s` is exact, and no fraction is subnormal or past the largest finite value.
     match nt {
         NumType::F32 => {
-            let (m, s) = sticky_quotient(num, den, nt.digits());
+            let (m, s) = sticky_quotient(num, den, Number::from(nt).digits());
             let scale =
                 f32::from_bits(((f32::MAX_EXP - 1 - s) as u32) << (f32::MANTISSA_DIGITS - 1));
             i64::from((m as f32 * scale).to_bits())
         }
         NumType::F64 => {
-            let (m, s) = sticky_quotient(num, den, nt.digits());
+            let (m, s) = sticky_quotient(num, den, Number::from(nt).digits());
             let scale =
                 f64::from_bits(((f64::MAX_EXP - 1 - s) as u64) << (f64::MANTISSA_DIGITS - 1));
             (m as f64 * scale).to_bits() as i64

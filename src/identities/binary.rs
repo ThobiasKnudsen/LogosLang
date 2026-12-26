@@ -79,9 +79,7 @@ fn register(cx: &mut Cx, spelling: &str, rank: f64, assoc: Assoc, family: Family
     cx.declare(spelling, id);
     let (construct, lower, choose) = shims(family);
     cx.metas.insert(id, construct);
-    if let Some(lower) = lower {
-        cx.lower.insert(id, lower);
-    }
+    cx.lower.insert(id, lower);
     cx.choosers.insert(id, choose);
     if matches!(family, Family::Logic(_)) {
         // What takes a group takes the value of each member.
@@ -126,17 +124,17 @@ const EQ: u8 = CmpOp::Eq as u8;
 const NE: u8 = CmpOp::Ne as u8;
 
 /// A table entry is a plain fn pointer, so each (family, op) pair is its own function. The
-/// arithmetic operators have no rule to be lowered by: their instructions' types translate them.
-fn shims(family: Family) -> (ConstructFn, Option<LowerFn>, mint::ChooseFn) {
+/// arithmetic operators' instructions translate themselves, but for a narrow number type's.
+fn shims(family: Family) -> (ConstructFn, LowerFn, mint::ChooseFn) {
     macro_rules! entry {
         (ARITH, $op:ident) => {
-            entry!(ARITH, $op, binary_operands, None)
+            entry!(ARITH, $op, binary_operands, lower_arith::<$op>)
         };
         (CMP, $op:ident, $operands:ident) => {
-            entry!(CMP, $op, $operands, Some(lower_compare::<$op> as LowerFn))
+            entry!(CMP, $op, $operands, lower_compare::<$op>)
         };
         (LOGIC, $op:ident) => {
-            entry!(LOGIC, $op, binary_operands, Some(lower_logic::<$op> as LowerFn))
+            entry!(LOGIC, $op, binary_operands, lower_logic::<$op>)
         };
         ($family:ident, $op:ident, $operands:ident, $lower:expr) => {
             (
@@ -205,7 +203,7 @@ unsafe fn build_op(
             if rational_operands(types, lhs, rhs)? {
                 return node(store, types, op, lhs, rhs);
             }
-            let ([lhs, rhs], _) = resolve_binary(store, types, lhs, rhs)?;
+            let [lhs, rhs] = resolve_binary(store, types, lhs, rhs)?;
             node(store, types, op, lhs, rhs)
         }
         Family::Cmp(c) => {
@@ -224,6 +222,7 @@ unsafe fn build_op(
                 if let Some(node) = build_identity_compare(store, types, op, c, lhs, rhs)? {
                     return Ok(node);
                 }
+                let (lhs, rhs) = as_bools(store, types, lhs, rhs)?;
                 // Two values of one type with a machine form, a `bool` among them, are equal
                 // when their bits are.
                 let t = super::read::output_type(types, lhs);
@@ -234,7 +233,7 @@ unsafe fn build_op(
                     return node(store, types, op, lhs, rhs);
                 }
             }
-            let ([lhs, rhs], _) = resolve_binary(store, types, lhs, rhs)?;
+            let [lhs, rhs] = resolve_binary(store, types, lhs, rhs)?;
             node(store, types, op, lhs, rhs)
         }
         Family::Logic(l) => build_logic(store, types, op, l, lhs, rhs),
@@ -255,6 +254,7 @@ pub(super) unsafe fn build_logic(
     lhs: DyadPtr,
     rhs: DyadPtr,
 ) -> Result<DyadPtr, ParseError> {
+    let (lhs, rhs) = as_bools(store, types, lhs, rhs)?;
     let is_bool = |n: DyadPtr| super::read::output_type(types, n) == types.bool_;
     match (is_bool(lhs), is_bool(rhs)) {
         (true, true) => {}
@@ -265,6 +265,24 @@ pub(super) unsafe fn build_logic(
         return Ok(bool_mod::literal_node(store, types.bool_, l.apply(a, b)));
     }
     node(store, types, op, lhs, rhs)
+}
+
+/// Two values of `bool` and `bool1`, each landed in `bool`; any other pair as it is.
+///
+/// # Safety
+/// `lhs`/`rhs` must be reduced dyads from the store.
+unsafe fn as_bools(
+    store: &mut Store,
+    types: &Core,
+    lhs: DyadPtr,
+    rhs: DyadPtr,
+) -> Result<(DyadPtr, DyadPtr), ParseError> {
+    let is_bool = |n: DyadPtr| types.is_bool(super::read::output_type(types, n));
+    if !is_bool(lhs) || !is_bool(rhs) {
+        return Ok((lhs, rhs));
+    }
+    let lhs = super::land(store, types, lhs, types.bool_)?;
+    Ok((lhs, super::land(store, types, rhs, types.bool_)?))
 }
 
 /// `[mint, lhs, rhs]`, the mint `op`'s chooser makes for the types its operands give.
@@ -423,19 +441,13 @@ unsafe fn pointer_step(
             let bytes = k.checked_mul(width as i64).ok_or(ParseError::LiteralArithmetic)?;
             store.alloc_blob(i64_ty, &bytes.to_ne_bytes())
         }
-        super::Operand::Concrete(nt) if !nt.is_float() => {
+        super::Operand::Concrete(t) if !numtype::of_type_node(t).is_float() => {
             // The step's own reading: an index of any integer type counts cells as an `i64`.
-            let k = if nt == NumType::I64 {
+            let k = if t == i64_ty {
                 rhs
             } else {
-                super::convert::build_convert(
-                    store,
-                    types,
-                    rhs,
-                    types.numtypes[nt as usize],
-                    i64_ty,
-                )
-                .map_err(ParseError::Run)?
+                super::convert::build_convert(store, types, rhs, t, i64_ty)
+                    .map_err(ParseError::Run)?
             };
             let w = store.alloc_blob(i64_ty, &(width as i64).to_ne_bytes());
             node(store, types, types.times, k, w)?
@@ -639,8 +651,7 @@ unsafe fn build_negate(
         super::Operand::Literal => {
             Ok(rational::negate(store, types.rational, types.through(operand)))
         }
-        super::Operand::Concrete(nt) => {
-            let t = types.numtypes[nt as usize];
+        super::Operand::Concrete(t) => {
             let operand = super::land(store, types, operand, t)?;
             mint::node(store, types, negate, &[t], &[operand])
         }
@@ -665,6 +676,8 @@ unsafe fn choose_negate(
     };
     let op = if t == types.rational {
         types.ops.rational_neg
+    } else if meta::is_narrow_number(t) {
+        types.ops.narrow_neg
     } else if is_numtype_node(types, t) {
         types.ops.neg[numtype::of_type_node(t) as usize]
     } else {
@@ -676,6 +689,11 @@ unsafe fn choose_negate(
 fn lower_negate(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: `node` is a node of one of negation's mints, `[operand]`.
     unsafe { lw.lower_negate(node) }
+}
+
+fn lower_arith<const OP: u8>(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: `node` is a node of one of this operator's mints, `[lhs, rhs]`.
+    unsafe { lw.lower_narrow_arith(node, ArithOp::from_tag(OP)) }
 }
 
 fn lower_compare<const OP: u8>(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {

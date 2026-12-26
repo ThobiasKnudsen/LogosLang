@@ -6,14 +6,16 @@
 //! table-driven loop. A built-in operation's mint holds its leaf, `=`'s mint its store leaf,
 //! and a node of a type that does not mint its own in its op slot, so run reads it and jumps.
 
-use crate::dyad::DyadPtr;
+use crate::dyad::{self, DyadPtr};
 use crate::run::{RunError, RunFn, Runtime};
 
 use super::assign::{put, take};
 use super::callable::{self, Callables};
-use super::numtype::{apply_arith, apply_compare, apply_negate, ArithOp, CmpOp, LogicOp, NumType};
+use super::numtype::{
+    apply_arith, apply_compare, apply_negate, number_of, ArithOp, CmpOp, LogicOp, NumType, Number,
+};
 use super::read::{carry_of, Carry};
-use super::{operands, Cx};
+use super::{meta, mint, operands, Cx};
 
 /// The parse-time resolver's table; the interpreter never consults it, each shim's type being
 /// baked in.
@@ -21,6 +23,10 @@ use super::{operands, Cx};
 pub struct OpLeaves {
     /// `[ArithOp][NumType]`; null only for the unmintable float remainders.
     pub(crate) arith: [[DyadPtr; 10]; 5],
+    /// `[ArithOp]` over any narrow number type, and the negation of one: the type is read from the
+    /// node's.
+    pub(crate) narrow_arith: [DyadPtr; 5],
+    pub(crate) narrow_neg: DyadPtr,
     /// `[CmpOp][NumType]`.
     pub(crate) cmp: [[DyadPtr; 10]; 6],
     /// Negation, `[NumType]`.
@@ -168,6 +174,35 @@ fn arith_run<const OP: u8, const NT: u8>(rt: &mut Runtime, node: DyadPtr) -> Res
         let l = rt.run(lhs)?;
         let r = rt.run(rhs)?;
         Ok(apply_arith(ArithOp::from_tag(OP), NumType::from_tag(NT), l, r))
+    }
+}
+
+/// What a node of a narrow type's arithmetic gives back, read from the instruction it runs.
+///
+/// # Safety
+/// `node` must be a node of an arithmetic operation's mint over a narrow number type.
+pub(crate) unsafe fn narrow_given(node: DyadPtr) -> Number {
+    let t = dyad::ty(node);
+    number_of(meta::mint_output_of(mint::instruction_of(t).unwrap_or(t)))
+}
+
+fn narrow_arith_run<const OP: u8>(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: as `arith_run`, the mint a narrow type's.
+    unsafe {
+        let number = narrow_given(node);
+        let (lhs, rhs) = operands(node);
+        let l = rt.run(lhs)?;
+        let r = rt.run(rhs)?;
+        Ok(number.wrap(apply_arith(ArithOp::from_tag(OP), number.machine, l, r)))
+    }
+}
+
+fn narrow_neg_run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: as `neg_run`, the mint a narrow type's.
+    unsafe {
+        let number = narrow_given(node);
+        let v = rt.run(*(dyad::value(node) as *const DyadPtr))?;
+        Ok(number.wrap(apply_negate(number.machine, v)))
     }
 }
 
@@ -366,6 +401,15 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> OpLeaves {
             arith[o][n] = callable::mint(cx.store, cs.callable, shim as usize, cs.seed_native);
         }
     }
+    let narrow_arith = [
+        narrow_arith_run::<0> as RunFn,
+        narrow_arith_run::<1>,
+        narrow_arith_run::<2>,
+        narrow_arith_run::<3>,
+        narrow_arith_run::<4>,
+    ]
+    .map(|run| callable::mint_native(cx.store, cs.callable, run, cs.seed_native));
+    let narrow_neg = callable::mint_native(cx.store, cs.callable, narrow_neg_run, cs.seed_native);
     let mut cmp = [[std::ptr::null_mut(); 10]; 6];
     for (o, row) in CMP_SHIMS.iter().enumerate() {
         for (n, &shim) in row.iter().enumerate() {
@@ -401,6 +445,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> OpLeaves {
     // The single-native leaves are minted by their own registrations.
     OpLeaves {
         arith,
+        narrow_arith,
+        narrow_neg,
         cmp,
         neg,
         rational_arith,

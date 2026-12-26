@@ -1342,7 +1342,7 @@ pub(crate) unsafe fn constant_value(
 /// # Safety
 /// As [`constant_value`].
 unsafe fn constant_of(types: &Core, cell: DyadPtr, ty: DyadPtr) -> Option<i64> {
-    use super::numtype::{apply_cast, of_type_node, read_scalar};
+    use super::numtype::{apply_cast, number_of, of_type_node, read_scalar};
     use super::read::{place_layout, Read};
     if ty == types.type_ {
         return super::type_identity_of(types, cell).map(|t| t as i64);
@@ -1350,14 +1350,14 @@ unsafe fn constant_of(types: &Core, cell: DyadPtr, ty: DyadPtr) -> Option<i64> {
     if !matches!(place_layout(types, ty), Some((Read::Scalar(_) | Read::Pointer(_), _))) {
         return None;
     }
-    let nt = of_type_node(ty);
+    let number = number_of(ty);
     let from = dyad::ty(cell);
     if from == types.rational {
         // `bool` and a pointer share a number's machine form, but no plain number lies inside them.
         if !super::is_numtype_node(types, ty) {
             return None;
         }
-        return super::rational::mold_to(cell, nt);
+        return super::rational::mold_to(cell, number);
     }
     // A value the pass ran already holds the word its run gave (›The pass runs only as far as it
     // must, in order, and never twice‹ [[R288]]).
@@ -1381,7 +1381,7 @@ unsafe fn constant_of(types: &Core, cell: DyadPtr, ty: DyadPtr) -> Option<i64> {
     if from == ty {
         Some(word)
     } else {
-        apply_cast(of_type_node(from), nt, word)
+        apply_cast(of_type_node(from), number, word)
     }
 }
 

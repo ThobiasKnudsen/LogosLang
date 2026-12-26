@@ -8,7 +8,7 @@
 use super::callable::{self, Callables};
 use super::numtype::is_pointer_type;
 use super::read::Read;
-use super::{bool_mod, meta, Cx, NumType};
+use super::{bool_mod, meta, Cx};
 use crate::dyad;
 use crate::dyad::DyadPtr;
 use crate::parse::{Assoc, ParseError};
@@ -101,18 +101,18 @@ pub(crate) unsafe fn includes(types: &Core, a: DyadPtr, b: DyadPtr) -> Option<bo
     if super::meta::is_node_valued(a) || super::meta::is_node_valued(b) {
         return Some(false);
     }
-    let number = |t: DyadPtr| {
-        let nt = types.numtypes.iter().position(|&n| n == t)? as u8;
-        Some(NumType::from_tag(nt))
-    };
-    if a == types.bool_ || b == types.bool_ {
-        let other = if a == types.bool_ { b } else { a };
-        return number(other).map(|_| false);
+    let number = |t: DyadPtr| meta::is_number(t).then(|| super::numtype::number_of(t));
+    match (types.is_bool(a), types.is_bool(b)) {
+        (true, true) => return Some(true),
+        (true, false) => return number(b).map(|_| false),
+        (false, true) => return number(a).map(|_| false),
+        (false, false) => {}
     }
     let (a, b) = (number(a)?, number(b)?);
-    Some(if a.is_float() {
-        b.is_float() && a.bytes() <= b.bytes()
-    } else if a.is_signed_int() && !b.is_signed_int() && !b.is_float() {
+    let (from, to) = (a.machine, b.machine);
+    Some(if from.is_float() {
+        to.is_float() && from.bytes() <= to.bytes()
+    } else if from.is_signed_int() && !to.is_signed_int() && !to.is_float() {
         false
     } else {
         a.digits() <= b.digits()
@@ -132,8 +132,8 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
             let line = super::tape::line_of_type_read(rt, read)?;
             let cell = super::scope::value_node(rt.types(), line);
             if dyad::ty(cell) == rt.types().rational {
-                let nt = super::numtype::of_type_node(b);
-                return Ok(i64::from(super::rational::mold_to(cell, nt).is_some()));
+                let number = super::numtype::number_of(b);
+                return Ok(i64::from(super::rational::mold_to(cell, number).is_some()));
             }
         }
         let a = rt.run(*ops)? as DyadPtr;

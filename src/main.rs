@@ -240,7 +240,7 @@ fn code_bytes(engine: &mut Engine, text: &str) -> usize {
     let mut scopes = ScopeStack::new();
     scopes.push(engine.core.root_scope);
     let lexed =
-        seed::parse::lex_fragment(&scopes, &engine.trie, &mut engine.store, &engine.core, text);
+        seed::parse::lex_fragment(&scopes, &mut engine.trie, &mut engine.store, &engine.core, text);
     let Ok(tape) = lexed else {
         return 0;
     };

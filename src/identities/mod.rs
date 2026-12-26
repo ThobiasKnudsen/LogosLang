@@ -124,6 +124,8 @@ pub struct Core {
     pub numtypes: [DyadPtr; 10],
     pub lossy: DyadPtr,
     pub bool_: DyadPtr,
+    /// The `bool` that takes one bit.
+    pub bool1: DyadPtr,
     /// Associativity's type; `left_` and `right_` are its two values.
     pub direction: DyadPtr,
     pub void_: DyadPtr,
@@ -309,6 +311,11 @@ pub struct Core {
 }
 
 impl Core {
+    /// Whether `t` is `bool` or the one that takes one bit.
+    pub(crate) fn is_bool(&self, t: DyadPtr) -> bool {
+        t == self.bool_ || t == self.bool1
+    }
+
     /// The core, and each file the seed carries read into it.
     ///
     /// # Errors
@@ -366,7 +373,7 @@ impl Core {
         }
         let i32_ = numtypes[NumType::I32 as usize];
         let void = numtype::register_void(&mut cx);
-        let bool_ = bool_mod::register(&mut cx);
+        let (bool_, bool1) = bool_mod::register(&mut cx);
         let (direction, left_, right_) = direction::register(&mut cx);
         let rational = rational::register(&mut cx);
         // Before the operators: their records name operands with string nodes.
@@ -639,6 +646,7 @@ impl Core {
             numtypes,
             lossy,
             bool_,
+            bool1,
             direction,
             void_: void,
             assign,
@@ -1093,7 +1101,8 @@ pub(crate) unsafe fn operands(node: DyadPtr) -> (DyadPtr, DyadPtr) {
 
 /// What a numeric operator's operand is, for type resolution.
 pub(crate) enum Operand {
-    Concrete(NumType),
+    /// Carries the number type, read under its gates.
+    Concrete(DyadPtr),
     /// An uncommitted literal; it molds to context.
     Literal,
     /// Carries the pointee type; pointer types compare by pointee, never by node.
@@ -1124,7 +1133,7 @@ unsafe fn operand_of_type(types: &Core, t: DyadPtr) -> Operand {
     } else if numtype::is_pointer_type(t) {
         Operand::Pointer(numtype::pointee_of(t))
     } else if is_numtype_node(types, t) {
-        Operand::Concrete(numtype::of_type_node(t))
+        Operand::Concrete(gate::under(types.through(t)))
     } else {
         Operand::NonNumeric
     }
@@ -1133,12 +1142,11 @@ unsafe fn operand_of_type(types: &Core, t: DyadPtr) -> Operand {
 /// The number type two operands of `a` and `b` meet in: the one the other lies inside.
 ///
 /// # Safety
-/// `types` holds the number type nodes.
-unsafe fn joint(types: &Core, a: NumType, b: NumType) -> Result<NumType, ParseError> {
-    let node = |nt: NumType| types.numtypes[nt as usize];
-    if subset::includes(types, node(a), node(b)) == Some(true) {
+/// `a` and `b` must be number types from the store.
+unsafe fn joint(types: &Core, a: DyadPtr, b: DyadPtr) -> Result<DyadPtr, ParseError> {
+    if subset::includes(types, a, b) == Some(true) {
         Ok(b)
-    } else if subset::includes(types, node(b), node(a)) == Some(true) {
+    } else if subset::includes(types, b, a) == Some(true) {
         Ok(a)
     } else {
         Err(ParseError::NumberMayLose)
@@ -1155,10 +1163,10 @@ pub(crate) unsafe fn resolve_binary(
     types: &Core,
     lhs: DyadPtr,
     rhs: DyadPtr,
-) -> Result<([DyadPtr; 2], NumType), ParseError> {
+) -> Result<[DyadPtr; 2], ParseError> {
     let a = operand_of(types, lhs);
     let b = operand_of(types, rhs);
-    let nt = match (&a, &b) {
+    let meet = match (&a, &b) {
         // A pointer step is built before this; any other pointer operand is refused.
         (Operand::Pointer(_), _) | (_, Operand::Pointer(_)) => {
             return Err(ParseError::UnsupportedOperands)
@@ -1168,12 +1176,11 @@ pub(crate) unsafe fn resolve_binary(
         }
         (Operand::Concrete(x), Operand::Concrete(y)) => joint(types, *x, *y)?,
         (Operand::Concrete(x), Operand::Literal) | (Operand::Literal, Operand::Concrete(x)) => *x,
-        (Operand::Literal, Operand::Literal) => NumType::I32,
+        (Operand::Literal, Operand::Literal) => types.i32_,
     };
-    let type_node = types.numtypes[nt as usize];
-    let lhs = land(store, types, lhs, type_node)?;
-    let rhs = land(store, types, rhs, type_node)?;
-    Ok(([lhs, rhs], nt))
+    let lhs = land(store, types, lhs, meet)?;
+    let rhs = land(store, types, rhs, meet)?;
+    Ok([lhs, rhs])
 }
 
 /// What lands in a place of type `ty`: a tape's cell or line as `ty` takes it when the parse runs
@@ -1335,13 +1342,17 @@ unsafe fn land_leaf(
     let from = read::output_type(types, value);
     let fits = match place {
         read::Read::Scalar(nt) if plain_number => {
-            // `bool` shares `i32`'s machine form, so the type decides.
+            // A `bool` shares a number's machine form, so the type decides.
             if !is_numtype_node(types, ty) {
                 return Err(ParseError::UncomputableLiteral);
             }
-            let bits =
-                if lossy { rational::cast_to(plain, nt) } else { rational::mold_to(plain, nt) }
-                    .ok_or(ParseError::UncomputableLiteral)?;
+            let number = numtype::number_of(ty);
+            let bits = if lossy {
+                rational::cast_to(plain, number)
+            } else {
+                rational::mold_to(plain, number)
+            }
+            .ok_or(ParseError::UncomputableLiteral)?;
             return Ok(store.alloc_blob(ty, &bits.to_ne_bytes()[..nt.bytes()]));
         }
         read::Read::Scalar(_) => {
@@ -1399,8 +1410,7 @@ unsafe fn land_leaf(
 pub(crate) unsafe fn is_numtype_node(types: &Core, node: DyadPtr) -> bool {
     // ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
     // none‹ [[R381]]: `mut i32` reads as `i32`.
-    let node = gate::under(types.through(node));
-    types.numtypes.iter().any(|&t| !t.is_null() && t == node)
+    meta::is_number(gate::under(types.through(node)))
 }
 
 /// Type identities are interned, so pointer identity is type identity.
@@ -1481,8 +1491,8 @@ unsafe fn type_name(types: &Core, node: DyadPtr) -> String {
     if node == types.type_ {
         return "type".to_string();
     }
-    if node == types.bool_ {
-        return "bool".to_string();
+    if types.is_bool(node) {
+        return if node == types.bool_ { "bool" } else { "bool1" }.to_string();
     }
     if node == types.direction {
         return "direction".to_string();
@@ -1494,6 +1504,7 @@ unsafe fn type_name(types: &Core, node: DyadPtr) -> String {
         return "relation".to_string();
     }
     match meta::kind_of(node) {
+        Some(_) if meta::is_narrow_number(node) => format!("u{}", meta::value_bits_of(node)),
         Some(t) if t <= NumType::F64 as u8 => NumType::from_tag(t).spelling().to_string(),
         Some(numtype::VOID_TAG) => "void".to_string(),
         _ => "type".to_string(),
@@ -1624,7 +1635,7 @@ unsafe fn shown(types: &Core, node: DyadPtr, bits: i64) -> String {
         read::Read::Scalar(nt) => format_scalar(nt, bits),
         read::Read::Pointer(_) => format_scalar(NumType::U64, bits),
         _ => match operand_of(types, node) {
-            Operand::Concrete(nt) => format_scalar(nt, bits),
+            Operand::Concrete(t) => format_scalar(numtype::of_type_node(t), bits),
             _ => bits.to_string(),
         },
     }
@@ -1663,7 +1674,7 @@ unsafe fn display_held(types: &Core, ty: DyadPtr, bits: i64) -> String {
 /// The word a value of `ty` shows as where the seed names its values, `bool`'s and `direction`'s;
 /// stand-in for #174.
 fn named_value(types: &Core, ty: DyadPtr, bits: i64) -> Option<&'static str> {
-    if ty == types.bool_ {
+    if types.is_bool(ty) {
         return Some(if bits != 0 { "true" } else { "false" });
     }
     if ty == types.direction {
@@ -1699,18 +1710,17 @@ pub(crate) unsafe fn resolve_loop_parts(
     types: &Core,
     parts: &mut [DyadPtr],
 ) -> Result<DyadPtr, ParseError> {
-    let mut nt: Option<NumType> = None;
+    let mut meet: Option<DyadPtr> = None;
     for &p in parts.iter() {
         match operand_of(types, p) {
-            Operand::Concrete(c) => nt = Some(nt.map_or(Ok(c), |n| joint(types, n, c))?),
+            Operand::Concrete(t) => meet = Some(meet.map_or(Ok(t), |m| joint(types, m, t))?),
             Operand::Literal => {}
             Operand::Pointer(_) | Operand::NonNumeric => {
                 return Err(ParseError::UnsupportedOperands)
             }
         }
     }
-    let nt = nt.unwrap_or(NumType::I32);
-    let logos = types.numtypes[nt as usize];
+    let logos = meet.unwrap_or(types.i32_);
     for p in parts.iter_mut() {
         *p = land(store, types, *p, logos)?;
     }

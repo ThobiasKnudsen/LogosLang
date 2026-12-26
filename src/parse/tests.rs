@@ -338,7 +338,7 @@ fn here_is_where_the_line_is_written() {
     let scopes = p.into_scopes();
     let mut rt = crate::run::Runtime::new(types, &mut store);
     // SAFETY: `node` was just parsed into the store.
-    let err = rt.hosting(&scopes, &trie, None, |rt| unsafe { rt.run(node) }).unwrap_err();
+    let err = rt.hosting(&scopes, &mut trie, None, |rt| unsafe { rt.run(node) }).unwrap_err();
     assert_eq!(err, crate::run::RunError::NullPointer);
     // `caller.scope` outside a constructor is the checked error.
     let mut p = Parser::new("caller.scope", &mut store, &mut trie, types, scopes);
@@ -346,7 +346,7 @@ fn here_is_where_the_line_is_written() {
     let scopes = p.into_scopes();
     let mut rt = crate::run::Runtime::new(types, &mut store);
     // SAFETY: `node` was just parsed into the store.
-    let err = rt.hosting(&scopes, &trie, None, |rt| unsafe { rt.run(node) }).unwrap_err();
+    let err = rt.hosting(&scopes, &mut trie, None, |rt| unsafe { rt.run(node) }).unwrap_err();
     assert_eq!(err, crate::run::RunError::NoCaller);
 }
 
@@ -363,7 +363,7 @@ fn lex_hands_back_the_tape_unconstructed() {
     let mut scopes = ScopeStack::new();
     scopes.push(core.root_scope);
 
-    let plus = lex_fragment(&scopes, &trie, &mut store, types, "+").unwrap();
+    let plus = lex_fragment(&scopes, &mut trie, &mut store, types, "+").unwrap();
     assert_eq!(plus.len(), 1);
     let cell = *plus.at(0).unwrap();
     assert!(!cell.constructed);
@@ -377,7 +377,7 @@ fn lex_hands_back_the_tape_unconstructed() {
     assert!(!cell.binding(types).is_null());
     assert_eq!(plus.spelling(0), Some("+"));
 
-    let group = lex_fragment(&scopes, &trie, &mut store, types, "(a, b)").unwrap();
+    let group = lex_fragment(&scopes, &mut trie, &mut store, types, "(a, b)").unwrap();
     let cells = group.cells();
     assert_eq!(cells.len(), 5, "a group is its tokens, the bracket not woken");
     assert!(cells.iter().all(|c| !c.constructed));
@@ -398,17 +398,17 @@ fn lex_hands_back_the_tape_unconstructed() {
     assert_eq!(cells[3].spelling(), "b");
     assert_eq!(group.cursor(), 0, "the fragment is centered on its first cell");
 
-    let five = lex_fragment(&scopes, &trie, &mut store, types, " 5 ").unwrap();
+    let five = lex_fragment(&scopes, &mut trie, &mut store, types, " 5 ").unwrap();
     assert_eq!(five.len(), 1);
     let number = scopes.resolve(&trie, "5").unwrap().identity;
     assert_ne!(number, types.rational, "a plain number is an identity of its own");
     assert_eq!(five.at(0).unwrap().identity(types), number);
     assert_eq!(five.spelling(0), Some("5"), "`lex «5»` carries «5»");
 
-    let none = lex_fragment(&scopes, &trie, &mut store, types, "  ").unwrap();
+    let none = lex_fragment(&scopes, &mut trie, &mut store, types, "  ").unwrap();
     assert!(none.is_empty());
     assert!(
-        lex_fragment(&scopes, &trie, &mut store, types, "«").is_err(),
+        lex_fragment(&scopes, &mut trie, &mut store, types, "«").is_err(),
         "nothing spells a lone quote mark"
     );
 }

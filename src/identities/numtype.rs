@@ -81,16 +81,6 @@ impl NumType {
         }
     }
 
-    /// The binary digits of magnitude the type holds every value of: an integer's value bits, a
-    /// float's significand.
-    pub(crate) fn digits(self) -> usize {
-        match self {
-            NumType::F32 => 24,
-            NumType::F64 => 53,
-            nt => nt.bytes() * 8 - usize::from(nt.is_signed_int()),
-        }
-    }
-
     pub(crate) fn cranelift_type(self) -> types::Type {
         use NumType::*;
         match self {
@@ -104,8 +94,108 @@ impl NumType {
     }
 }
 
+/// A number type as its values are read: the machine type that carries a value, and how many of its
+/// bits the value fills (›Types narrower than their bytes: `u30` is an unsigned integer of 30 bits,
+/// `bool1` a `bool` of one bit, and a field of one takes only its bits‹ [[R416]]). The unused bits
+/// are zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Number {
+    pub(crate) machine: NumType,
+    pub(crate) bits: u32,
+}
+
+impl From<NumType> for Number {
+    fn from(machine: NumType) -> Number {
+        Number { machine, bits: machine.bytes() as u32 * 8 }
+    }
+}
+
+impl Number {
+    /// The unsigned integer of `bits` bits, 1 to 64, in the smallest machine type that holds them.
+    fn unsigned(bits: u32) -> Number {
+        let machine = match bits {
+            0..=8 => NumType::U8,
+            9..=16 => NumType::U16,
+            17..=32 => NumType::U32,
+            _ => NumType::U64,
+        };
+        Number { machine, bits }
+    }
+
+    /// Whether a value leaves bits of its place unused.
+    pub(crate) fn is_narrow(self) -> bool {
+        self.bits != self.machine.bytes() as u32 * 8
+    }
+
+    /// The bits a value of a narrow type may set.
+    pub(crate) fn mask(self) -> i64 {
+        (u64::MAX >> (u64::BITS - self.bits)) as i64
+    }
+
+    /// `v`, a value of the machine type, as the type's own: the lowest bits of it.
+    pub(crate) fn wrap(self, v: i64) -> i64 {
+        if self.is_narrow() {
+            v & self.mask()
+        } else {
+            v
+        }
+    }
+
+    /// The binary digits of magnitude the type holds every value of: an integer's value bits, a
+    /// float's significand.
+    pub(crate) fn digits(self) -> usize {
+        match self.machine {
+            NumType::F32 => 24,
+            NumType::F64 => 53,
+            machine => self.bits as usize - usize::from(machine.is_signed_int()),
+        }
+    }
+}
+
+/// The number type at `type_node`, read as [`of_type_node`] reads it.
+///
+/// # Safety
+/// As [`of_type_node`].
+pub(crate) unsafe fn number_of(type_node: DyadPtr) -> Number {
+    let machine = of_type_node(type_node);
+    match super::meta::value_bits_of(super::gate::under(type_node)) {
+        0 => machine.into(),
+        bits => Number { machine, bits: u32::from(bits) },
+    }
+}
+
+/// The number of bits `word` names a type by: `u` and a whole number from 1 to 64 with no
+/// leading zero.
+pub(crate) fn width_named(word: &str) -> Option<u32> {
+    let digits = word.strip_prefix('u')?;
+    if digits.len() > 2 || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.starts_with('0') {
+        return None;
+    }
+    digits.parse().ok().filter(|bits| (1..=64).contains(bits))
+}
+
+/// The unsigned integer of `bits` bits, made with its five instructions, which hand back a value
+/// of it; every slot `carrier`, the machine type that carries it, has is its own too.
+///
+/// # Safety
+/// `types` must be the core `store` holds, and `bits` a width no machine type has.
+pub(crate) unsafe fn make_unsigned(
+    store: &mut crate::store::Store,
+    types: &crate::Core,
+    bits: u32,
+) -> DyadPtr {
+    let number = Number::unsigned(bits);
+    debug_assert!(number.is_narrow(), "a machine type's width names that type");
+    let carrier = types.numtypes[number.machine as usize];
+    let record = super::meta::narrow_number_record(store, number.machine as u8, bits as u8);
+    let id = store.alloc_head(types.type_, record);
+    super::meta::install_constructor(id, super::meta::constructor_of(carrier));
+    super::instruction::make_narrow(store, types, id, carrier);
+    id
+}
+
 pub(crate) fn register_type(cx: &mut Cx, spelling: &str, nt: NumType) -> DyadPtr {
-    let record = super::meta::value_type_record(cx.store, nt as u8);
+    let record = super::meta::number_record(cx.store, nt as u8);
     let id = cx.store.alloc_head(cx.type_, record);
     cx.declare(spelling, id);
     cx.metas.insert(id, construct);
@@ -472,14 +562,15 @@ pub(crate) fn apply_negate(logos: NumType, v: i64) -> i64 {
 
 /// `None` where the sum does not fit: a `for` counter's step ends the loop there instead
 /// of wrapping. A float sum always fits.
-pub(crate) fn checked_add(logos: NumType, l: i64, r: i64) -> Option<i64> {
+pub(crate) fn checked_add(number: Number, l: i64, r: i64) -> Option<i64> {
+    let logos = number.machine;
     macro_rules! int {
         ($t:ty) => {
             (l as $t).checked_add(r as $t).map(|v| v as i64)
         };
     }
     use NumType::*;
-    match logos {
+    let sum = match logos {
         I8 => int!(i8),
         I16 => int!(i16),
         I32 => int!(i32),
@@ -489,7 +580,8 @@ pub(crate) fn checked_add(logos: NumType, l: i64, r: i64) -> Option<i64> {
         U32 => int!(u32),
         U64 => int!(u64),
         F32 | F64 => Some(apply_arith(ArithOp::Add, logos, l, r)),
-    }
+    };
+    sum.filter(|&v| number.wrap(v) == v)
 }
 
 pub(crate) fn apply_compare(op: CmpOp, logos: NumType, l: i64, r: i64) -> i64 {
@@ -527,7 +619,12 @@ pub(crate) fn apply_compare(op: CmpOp, logos: NumType, l: i64, r: i64) -> i64 {
 /// past its largest, and keeps its whole part in an integer type, wrapped. `None` for NaN or an
 /// infinity into an integer type, which have no whole part. The compiler's `emit_cast` must stay
 /// bit-for-bit identical: the interpreter is the compiler's oracle.
-pub(crate) fn apply_cast(from: NumType, to: NumType, v: i64) -> Option<i64> {
+pub(crate) fn apply_cast(from: NumType, to: impl Into<Number>, v: i64) -> Option<i64> {
+    let to = to.into();
+    machine_cast(from, to.machine, v).map(|v| to.wrap(v))
+}
+
+fn machine_cast(from: NumType, to: NumType, v: i64) -> Option<i64> {
     use NumType::*;
     if from.is_float() {
         let f = match from {

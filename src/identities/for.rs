@@ -93,9 +93,11 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 /// `node` must be a `for` node built by [`crate::parse::Parser::parse_for`].
 pub(super) unsafe fn run_given(rt: &mut Runtime, node: DyadPtr) -> Result<Option<i64>, RunError> {
     let (var, start, end, step, body) = parts(node);
-    let super::Operand::Concrete(nt) = super::operand_of(rt.types(), start) else {
+    let super::Operand::Concrete(t) = super::operand_of(rt.types(), start) else {
         return Err(RunError::NoWholeRead);
     };
+    let number = numtype::number_of(t);
+    let nt = number.machine;
     let counter = |rt: &mut Runtime| rt.place_addr(var).ok_or(RunError::NoActivation);
     let named = !var.is_null();
     let mut v = rt.run(start)?;
@@ -117,7 +119,7 @@ pub(super) unsafe fn run_given(rt: &mut Runtime, node: DyadPtr) -> Result<Option
         }
         rt.stack_release(mark);
         // A wrapped counter would satisfy `var < end` again.
-        let Some(next) = numtype::checked_add(nt, v, d) else {
+        let Some(next) = numtype::checked_add(number, v, d) else {
             break;
         };
         v = next;

@@ -108,7 +108,10 @@ pub(crate) unsafe fn element(node: DyadPtr, index: i64, signed: bool) -> Result<
 /// `index` must be a reduced dyad from the store.
 pub(crate) unsafe fn index_sign(types: &Core, index: DyadPtr) -> Option<bool> {
     match super::operand_of(types, index) {
-        Operand::Concrete(nt) if !nt.is_float() => Some(nt.is_signed_int()),
+        Operand::Concrete(t) => {
+            let nt = super::numtype::of_type_node(t);
+            (!nt.is_float()).then_some(nt.is_signed_int())
+        }
         _ => None,
     }
 }

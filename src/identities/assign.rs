@@ -375,9 +375,11 @@ pub(super) fn build_store(
             return Err(ParseError::ArmsDiffer);
         }
         // SAFETY: `rhs` is a reduced dyad from the store.
-        if unsafe { super::read::output_type(types, rhs) } != types.bool_ {
+        if !types.is_bool(unsafe { super::read::output_type(types, rhs) }) {
             return Err(ParseError::FlagTakesBool);
         }
+        // SAFETY: as above.
+        let rhs = unsafe { super::land(store, types, rhs, types.bool_) }?;
         // SAFETY: `lhs_d` is a flag slot node, `rhs` a reduced bool dyad.
         return Ok(unsafe { super::tape::build_flag_write(store, types, lhs_d, rhs) });
     }

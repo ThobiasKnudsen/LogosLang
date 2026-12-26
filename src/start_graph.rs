@@ -1158,6 +1158,27 @@ mod tests {
         }
     }
 
+    /// A type a start file names by its bits is made as the file is read, and the carried start holds
+    /// that one: a program that names it reads the same type, and one no file names is made then.
+    #[test]
+    fn a_width_a_start_file_names_is_one_type_over_the_carried_graph() {
+        let source = "kept := pub static type u30, most := pub u30 1073741823, \
+                      add := pub fn (a := u30, b := u30) -> u30 ( a + b ), \
+                      pair := pub type ( n := pub u5, on := pub bool1 )";
+        let programs = [
+            ("u30 == kept", "true"),
+            ("most:type == u30", "true"),
+            ("most + 2", "1"),
+            ("add(most, 3)", "2"),
+            ("f := fn (a := u30) -> u30 ( add(a, 1) * 2 ), f.compile(), f(most)", "0"),
+            ("p := pair(31, true), p.n + 2", "1"),
+            ("p := pair(31, true), p.on", "true"),
+            ("u29 536870911 + 2", "1"),
+            ("u29 == kept", "false"),
+        ];
+        assert_carried(source, &programs);
+    }
+
     /// The start that read `source` is carried, and each program shows the same over it and over
     /// two starts loaded from its graph. Each program ends before the next one reads, so none may
     /// end what the start holds.
