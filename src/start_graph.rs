@@ -1158,8 +1158,29 @@ mod tests {
         }
     }
 
+    /// The start that read `source` is carried, and each program shows the same over it and over
+    /// two starts loaded from its graph. Each program ends before the next one reads, so none may
+    /// end what the start holds.
+    fn assert_carried(source: &str, programs: &[(&str, &str)]) {
+        let built = reading(source.into());
+        let image = write(&built).expect("the graph is written");
+        assert!(write(&reading(source.into())).expect("it writes again") == image);
+        let mut starts = vec![built];
+        for _ in 0..2 {
+            let loaded = load(&image).expect("this build reads the graph it wrote");
+            let again = write(&loaded).expect("a carried start writes its graph");
+            assert!(again == image, "the carried start writes the graph it was read from");
+            starts.push(loaded);
+        }
+        for (program, shows) in programs {
+            for (at, start) in starts.iter_mut().enumerate() {
+                assert_eq!(shown(start, program), *shows, "start {at}: {program}");
+            }
+        }
+    }
+
     /// A node a `dyad` line made is carried with the `dyad` place that holds it, whatever type its
-    /// value has. Each program ends before the next one reads, so none may end what the start holds.
+    /// value has.
     #[test]
     fn a_node_a_dyad_place_made_is_carried_with_its_place() {
         let source = "V := pub static dyad 5, narrow := pub static dyad (i32 7), \
@@ -1192,16 +1213,44 @@ mod tests {
             ("W := mut dyad V, W = dyad 9, W + V", "14"),
             ("V + 1", "6"),
         ];
-        let mut built = reading(source.into());
-        let image = write(&built).expect("a node a `dyad` place made is carried");
-        assert!(write(&reading(source.into())).expect("it writes again") == image);
-        let mut loaded = load(&image).expect("this build reads the graph it wrote");
-        let again = write(&loaded).expect("a carried start writes its graph");
-        assert!(again == image, "the carried start writes the graph it was read from");
-        for (program, shows) in programs {
-            assert_eq!(shown(&mut built, program), shows, "{program}");
-            assert_eq!(shown(&mut loaded, program), shows, "{program}");
-        }
+        assert_carried(source, &programs);
+    }
+
+    /// A node that is its type word alone is carried as one node, told from any other by its
+    /// address, wherever the place that holds it stands: at the top, in a type, in a function or
+    /// in a `vec`'s cell.
+    #[test]
+    fn a_node_that_holds_nothing_is_carried_as_one_node() {
+        let source = "mark := pub static dyad void, kept := pub static &mark, \
+                      t := pub type ( V := static dyad void, W := static pub mut dyad 5, \
+                      at := static pub fn () -> @dyad ( &V ), \
+                      is_v := static pub fn (p := @dyad) -> bool ( p == &V ) ), \
+                      once := pub fn () -> @dyad ( S := static dyad void, &S ), \
+                      cells := pub mut vec dyad [dyad void, dyad 5], \
+                      M := pub static mut dyad void";
+        let programs = [
+            ("mark:type == void", "true"),
+            ("p := &mark, p == &mark", "true"),
+            ("kept == &mark", "true"),
+            ("w := dyad void, p := &w, p == &mark", "false"),
+            ("t.at()@:type == void", "true"),
+            ("t.is_v(t.at())", "true"),
+            ("t.is_v(&mark)", "false"),
+            ("f := fn () -> bool ( t.is_v(t.at()) ), f.compile(), f()", "true"),
+            ("t.at.compile(), t.is_v.compile(), t.is_v(t.at())", "true"),
+            ("t.W + 1", "6"),
+            ("t.W = dyad void, t.W:type == void", "true"),
+            ("t.W:type == void", "true"),
+            ("once() == once()", "true"),
+            ("cells.at(0):type == void", "true"),
+            ("cells.at(1) + 1", "6"),
+            ("M = dyad 5, M + 1", "6"),
+            ("M + 1", "6"),
+            ("M = dyad void, M:type == void", "true"),
+            ("M:type == void", "true"),
+            ("mark:type == void", "true"),
+        ];
+        assert_carried(source, &programs);
     }
 
     /// A function whose body is Rust code is found again at that code's address in a carried

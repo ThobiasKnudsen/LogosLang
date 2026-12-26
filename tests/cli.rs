@@ -12787,6 +12787,12 @@ fn a_dyad_of_a_type_whose_nodes_hold_nothing_is_a_new_node_of_it() {
         ("V := static mut dyad void, V = 5, print «{V}»".to_string(), "5\n"),
         ("(dyad void).free(), print «end»".to_string(), "end\n"),
         ("f := fn () -> void ( print «f» ), f(), f()".to_string(), "f\nf\n"),
+        (
+            "h := fn () -> dyad ( dyad void ), k := fn (n := i32) -> i32 ( V := h(), W := V, g := n + 1, g ), \
+             print «{k(1)}», k.compile(), print «{k(1)}»"
+                .to_string(),
+            "2\n2\n",
+        ),
     ];
     for (defs, nil) in [("", "void"), ("", "(void)"), ("E := type ( ), ", "E")] {
         for (src, want) in [
@@ -12829,6 +12835,7 @@ fn a_dyad_of_a_type_whose_nodes_hold_nothing_is_a_new_node_of_it() {
         ("d := dyad (i32)".to_string(), no_node),
         ("d := dyad (+)".to_string(), no_node),
         ("d := dyad if".to_string(), no_node),
+        ("V := dyad own, W := V, print «ok»".to_string(), no_node),
         ("d := dyad (dyad void)".to_string(), no_node),
         (format!("{node}, d := dyad (k)"), no_node),
         (format!("{frees}, d := dyad e"), no_node),
@@ -16882,6 +16889,14 @@ fn a_block_in_a_static_value_ends_its_own_names() {
             want,
         ));
     }
+    // A `static` name inside the block is the program's, as the block's plain names are the block's.
+    cases.push((
+        format!(
+            "{bag}, b := fn (n := i32) -> bag ( bag (n) ), \
+             V := static ( W := static b (4), x := b (3), x.n ), print «{{V}}»"
+        ),
+        "freed 3\n3\nfreed 4\n",
+    ));
     assert_runs(&cases);
 }
 
