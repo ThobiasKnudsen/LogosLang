@@ -216,11 +216,13 @@ pub(crate) unsafe fn place_width(types: &Core, t: DyadPtr) -> usize {
 }
 
 /// A call's argument block: the width of a result that is its bytes, whose slot address rides the
-/// first word, the parameters in order, and the block's length in words.
+/// first word, the parameters in order, the block's length in words, and whether the first
+/// parameter is a receiver.
 pub(crate) struct Block {
     pub(crate) result: Option<usize>,
     pub(crate) slots: Vec<Slot>,
     pub(crate) words: usize,
+    pub(crate) receiver: bool,
 }
 
 /// The argument block of a call of `f`, each parameter at its word in it and its offset in the
@@ -243,7 +245,7 @@ pub(crate) unsafe fn block(types: &Core, f: DyadPtr) -> Block {
         words += width.map_or(1, |w| w.div_ceil(8));
         offset += own;
     }
-    Block { result, slots, words }
+    Block { result, slots, words, receiver: super::is_receiver(f, 0) }
 }
 
 /// The parameters of [`block`].
@@ -272,8 +274,9 @@ pub(crate) unsafe fn record_addr(rt: &mut Runtime, node: DyadPtr) -> Result<*mut
     let node = super::scope::value_node(rt.types(), node);
     let at = rt.types().denoted(node);
     match step_kind(rt.types(), at) {
-        // No whole read of a record place: its bytes are where it lies.
-        Read::Aggregate => {
+        // No whole read of a record place: its bytes are where it lies, as a node's that runs as
+        // nothing are.
+        Read::Aggregate | Read::Unit => {
             let addr = rt.address_of(at).ok_or(RunError::NoActivation)?;
             if addr.is_null() {
                 return Err(RunError::Uninitialized);
@@ -300,12 +303,26 @@ pub(crate) unsafe fn lower_record_addr(
     let node = super::scope::value_node(lw.types(), node);
     let at = lw.types().denoted(node);
     match step_kind(lw.types(), at) {
-        Read::Aggregate => lw.addr_at(at),
+        Read::Aggregate | Read::Unit => {
+            lw.translated(at.node, |_, addr| Ok(addr), |lw| lw.addr_at(at))
+        }
         Read::Behind(_) => {
             let addr = lw.lower(node)?;
             lw.guard_non_null(addr, cranelift_codegen::ir::types::I64, |_| Ok(addr))
         }
         _ => lw.lower(node),
+    }
+}
+
+/// The value of `node`, of whatever type: a record's is the address [`lower_record_addr`] gives.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn lower_whole(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    let types = lw.types();
+    match carry_of(types, super::read::output_type(types, node)) {
+        Some(carry) => super::assign::lower_take(lw, carry, node),
+        None => lw.lower(node),
     }
 }
 
@@ -337,10 +354,15 @@ fn lower_result(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> 
         let ops = dyad::value(node) as *const DyadPtr;
         let dest = lower_dest_of(lw, node)?;
         let call = *ops.add(1);
-        match read_kind(lw.types(), call) {
+        let into_dest = |lw: &mut Lowerer, addr| {
+            let ty = super::read::output_type(lw.types(), node);
+            lw.copy_bytes(dest, addr, place_width(lw.types(), ty));
+            Ok(dest)
+        };
+        lw.translated(call, into_dest, |lw| match read_kind(lw.types(), call) {
             Read::Executable(Dispatch::Call(f)) => lw.lower_call_into(f, call, Some(dest)),
             _ => Err(CompileError::NotLowerable(node)),
-        }
+        })
     }
 }
 
@@ -365,6 +387,16 @@ unsafe fn emptied_width(types: &Core, node: DyadPtr) -> Option<usize> {
     let place = super::drop_model::moved_place(types, *(dyad::value(node) as *const DyadPtr))?;
     let ty = super::read::output_type(types, place);
     (teardown_of_type(types, ty) != Teardown::Nothing).then(|| place_width(types, ty))
+}
+
+/// What the out node `node` hands on the bytes of where they lie; `None` for one that empties its
+/// place, which hands on a copy, and for any other node.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn handed_where_it_lies(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (dyad::ty(node) == types.by_copy.out && emptied_width(types, node).is_none())
+        .then(|| out_of(types, node))
 }
 
 fn run_out(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

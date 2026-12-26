@@ -101,6 +101,7 @@ pub(crate) unsafe fn rewrite(
     value: DyadPtr,
 ) -> Result<DyadPtr, RunError> {
     use super::drop_model::{name_holds, teardown_of, Teardown};
+    use super::type_value;
     let refused = |e: ParseError| RunError::Parse(Box::new(e));
     if k != DECL_RHS {
         return Ok(value);
@@ -111,7 +112,7 @@ pub(crate) unsafe fn rewrite(
         // The name's reads were checked against what its line gave it: stand-in for #885.
         if valueless_type(types, *slot) == Some(ty) {
             let kept = marked_again(store, types, value, *slot)?;
-            if holds_type(types, kept) == holds_type(types, *slot) {
+            if type_value::holds_type(types, kept) == type_value::holds_type(types, *slot) {
                 return Ok(kept);
             }
         }
@@ -191,7 +192,11 @@ pub(crate) unsafe fn give_byte(
     use super::gate;
     let slot = (dyad::value(line) as *mut DyadPtr).add(DECL_RHS);
     let rhs = *slot;
-    let identity = if gate::is_value(rhs) { None } else { super::type_identity_of(types, rhs) };
+    let identity = if gate::is_value(rhs) || super::type_value::is_row(types, rhs) {
+        None
+    } else {
+        super::type_identity_of(types, rhs)
+    };
     let (was, value) = match (identity, gate::value_parts(rhs)) {
         (Some(t), _) => (t, None),
         (None, Some((value, _))) => (dyad::ty(rhs), Some(value)),
@@ -201,16 +206,6 @@ pub(crate) unsafe fn give_byte(
     let now = gate::at_byte(store, types, byte, was)?;
     *slot = value.map_or(now, |value| store.alloc_head(now, value as *mut u8));
     Ok([was, now])
-}
-
-/// Whether `rhs`, a right side that declares without a value, gives its name a type to hold, `x :=
-/// mut type i32`, and not the type of what it holds, `x := mut i32`.
-///
-/// # Safety
-/// `rhs` must be a reduced dyad from the store.
-unsafe fn holds_type(types: &Core, rhs: DyadPtr) -> bool {
-    use super::gate;
-    gate::is_value(rhs) && !super::hole::is_hole(types.unknown, gate::value_under(rhs))
 }
 
 /// The type a right side declares without a value, a hole's or a type's, under its gates and

@@ -1079,6 +1079,74 @@ unsafe fn read_from(types: &Core, at: DyadPtr) -> Option<Step> {
     (dyad::ty(at) == types.deref_).then(|| Step::Pointee(super::pointer::deref_parts(at).0))
 }
 
+/// What the path to a place runs before the place is found.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Ahead {
+    /// A node run for its value: a map's key, or the value the path starts from.
+    Value(DyadPtr),
+    /// A call of a finder, whose arguments but its receiver are run.
+    Arguments { call: DyadPtr, finder: DyadPtr },
+}
+
+/// What the path `node` runs before its place is found, in the order it runs: the keys, the value
+/// it starts from and the indexes. A name, a field and what a pointer in a place points at are
+/// read as the place is found, and a call the program wrote for a place runs its body there
+/// (›`a[k]` is an application, exactly as `a(k)`‹ [[R227]]). `None` where `node` is itself the
+/// value a path would start from, which no place holds.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn run_ahead(types: &Core, node: DyadPtr) -> Option<Vec<Ahead>> {
+    let (mut ahead, mut arguments) = (Vec::new(), Vec::new());
+    let whole = super::scope::value_node(types, node);
+    let mut next = Some(node);
+    while let Some(node) = next {
+        let at = super::scope::value_node(types, node);
+        next = goes_on_in(types, at);
+        if dyad::ty(at) == types.hashmap.get {
+            ahead.push(Ahead::Value(super::hashmap::key_of(at)));
+        }
+        if next.is_some() {
+            continue;
+        }
+        match read_kind(types, at) {
+            Read::Executable(Dispatch::Call(finder)) if crate::parse::is_finder(finder) => {
+                arguments.push(Ahead::Arguments { call: at, finder });
+                if super::is_receiver(finder, 0) {
+                    next = Some(*(dyad::value(at) as *const DyadPtr));
+                }
+            }
+            Read::Executable(_) if at == whole => return None,
+            Read::Executable(_) => ahead.push(Ahead::Value(at)),
+            _ => {}
+        }
+    }
+    ahead.extend(arguments.into_iter().rev());
+    Some(ahead)
+}
+
+/// What `at`, a node on the path to a place, finds its own place through: what it hands on, the
+/// place it gives the address of, or the value it reaches into. `None` where a path starts, and at
+/// a call.
+///
+/// # Safety
+/// `at` must be a reduced dyad from the store.
+unsafe fn goes_on_in(types: &Core, at: DyadPtr) -> Option<DyadPtr> {
+    let ty = dyad::ty(at);
+    if ty == types.deref_ {
+        return Some(super::pointer::deref_parts(at).0);
+    }
+    if ty == types.hashmap.get {
+        return Some(super::hashmap::map_of(at));
+    }
+    super::by_copy::handed_where_it_lies(types, at)
+        .or_else(|| super::pointer::lent_where_it_lies(types, at))
+        .or_else(|| super::slots::enters_from(types, at))
+        .or_else(|| super::union::enters_from(types, at))
+        .or_else(|| super::this::reads_into(types, at))
+        .or_else(|| super::dyad_place::reaches_into(types, at))
+}
+
 /// The node every word meets a place as: `node` itself, or for a call that ends in a
 /// dereference, that dereference, or for a field read through a `read` that gives `void!`, the
 /// field it reads, which runs no slot. `None` when `node` is no place.
@@ -1124,7 +1192,7 @@ pub unsafe fn call_place(
     types: &Core,
     call: CallTail,
 ) -> Result<DyadPtr, RunError> {
-    use crate::parse::{FN_BCODE, FN_BODY, FN_OUTPUT, FN_SLOTS};
+    use crate::parse::{FN_BCODE, FN_BODY, FN_FINDS, FN_OUTPUT, FN_SLOTS};
     let End { body, tail, line } = call.end;
     let (address, pointee, offset) = super::pointer::deref_parts(tail);
     let body = match line {
@@ -1147,6 +1215,7 @@ pub unsafe fn call_place(
     record[FN_OUTPUT] = super::pointer::make_pointer_type(store, types, gated)?;
     record[FN_BODY] = body;
     record[FN_BCODE] = std::ptr::null_mut();
+    record[FN_FINDS] = call.callee;
     let finder = store.alloc_words(dyad::ty(call.callee), &record);
     let args = crate::parse::null_terminated(dyad::value(call.call) as *const DyadPtr);
     let found = crate::parse::build_call(store, finder, args);

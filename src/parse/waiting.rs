@@ -103,7 +103,7 @@ impl HeldLine {
 pub(super) struct CtorStart {
     own: usize,
     reach: [usize; 18],
-    line: [usize; 10],
+    line: [usize; 9],
     lex_mode: Option<super::driver::RightSide>,
     prose: usize,
     runs: usize,
@@ -117,7 +117,6 @@ struct Flags {
     member_asleep: bool,
     member_root: DyadPtr,
     member_path: Vec<DyadPtr>,
-    member_type_value: bool,
     member_reached: (DyadPtr, Reached),
     field_hole: bool,
     result_type: bool,
@@ -508,7 +507,7 @@ impl<'a> Parser<'a> {
     pub(super) fn gives_type_at_run(&self, cell: &Cell) -> bool {
         let types = self.types;
         let d = self.settled_type(cell.value(types));
-        if d.is_null() || cell.type_value {
+        if d.is_null() || cell.holds_type(types) {
             return false;
         }
         // SAFETY: a cell holds null or a resolved dyad from the store.
@@ -528,7 +527,7 @@ impl<'a> Parser<'a> {
         // SAFETY: a cell holds null or a resolved dyad from the store.
         self.gives_type_at_run(cell)
             || (!node.is_null()
-                && !cell.type_value
+                && !cell.holds_type(self.types)
                 && unsafe { crate::identities::dyad_place::known_only_at_run(self.types, node) })
     }
 
@@ -653,7 +652,6 @@ impl<'a> Parser<'a> {
                 member_asleep: cx.member_asleep,
                 member_root: cx.member_root,
                 member_path: cx.member_path.clone(),
-                member_type_value: cx.member_type_value,
                 member_reached: cx.member_reached,
                 field_hole: cx.field_hole,
                 result_type: cx.result_type,
@@ -719,7 +717,6 @@ impl<'a> Parser<'a> {
         cx.member_asleep = f.member_asleep;
         cx.member_root = f.member_root;
         cx.member_path = std::mem::take(&mut f.member_path);
-        cx.member_type_value = f.member_type_value;
         cx.member_reached = f.member_reached;
         cx.field_hole = f.field_hole;
         cx.result_type = f.result_type;
@@ -900,7 +897,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `held` holds the line `hold_text` just built, which has not run.
             let gated = unsafe {
                 crate::identities::waiting::set_into(types, line, types.dyad_);
-                crate::identities::gate::give(self.rt.store, types, gates, line, false)
+                crate::identities::gate::give(self.rt.store, types, gates, line)
             };
             held.set_node(gated.map_err(|e| self.fail_at(from, e))?);
         }
@@ -1332,13 +1329,7 @@ impl<'a> Parser<'a> {
                 if read.node() != name {
                     // SAFETY: `gates` came from this store, and `read`'s node is a reduced dyad.
                     let gated = unsafe {
-                        crate::identities::gate::give(
-                            self.rt.store,
-                            self.types,
-                            gates,
-                            read.node(),
-                            false,
-                        )
+                        crate::identities::gate::give(self.rt.store, self.types, gates, read.node())
                     };
                     cell.set_node(gated.map_err(|e| self.fail_at(cell.start, e))?);
                 }

@@ -4,8 +4,8 @@
 //! The start graph the seed carries inside its binary: the store, the name index and the core a
 //! start builds, every address written as an offset and fixed up at load (›The seed carries its
 //! start graph inside its binary‹ [[R386]]). Which words hold an address, the one walk from the
-//! start's roots finds; every byte of the arena or of a block `alloc` made that it does not reach
-//! is written as zero.
+//! start's roots finds; every byte of the arena or of a heap block that it does not reach is written
+//! as zero.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::{offset_of, size_of, MaybeUninit};
@@ -27,8 +27,7 @@ const VERSION: u32 = 4;
 const KEY: &str = env!("LOGOS_BUILD_KEY");
 
 /// A null pointer, and the targets an address can lie in: the arena, the binary's code, and each
-/// object outside the arena, the store's and then the blocks `alloc` made, numbered from `OBJECT`
-/// on.
+/// object outside the arena, the store's and then the heap blocks, numbered from `OBJECT` on.
 const NULL: u32 = u32::MAX;
 const ARENA: u32 = 0;
 const NATIVE: u32 = 1;
@@ -222,7 +221,7 @@ pub fn load(image: &[u8]) -> Option<Start> {
     let mut lines: Vec<Box<HeldLine>> = (0..lines).map(|_| Box::default()).collect();
     let mut made = Vec::with_capacity(blocks.len());
     for (bytes, _) in &blocks {
-        // SAFETY: the word that addresses the block owns it, as it owned the one `alloc` made.
+        // SAFETY: the word that addresses the block owns it, as it owned the one the start made.
         let block = unsafe { drop_model::heap_alloc(bytes.len()) };
         if block.is_null() {
             // SAFETY: each was just made, and nothing holds it yet.
@@ -829,6 +828,7 @@ mod tests {
         // SAFETY: `node` is the dyad the parser built whose value `bits` is.
         let shown = unsafe { crate::identities::display_value(core, node, bits) };
         p.end_tail().map_err(report)?;
+        p.exit().map_err(report)?;
         Ok(shown.expect("its value shows"))
     }
 
@@ -846,9 +846,13 @@ mod tests {
         start
     }
 
-    const PROGRAMS: [&str; 6] = [
+    const PROGRAMS: [&str; 7] = [
         "1 + 1",
         "a := i32 7, f := fn (n := i32) -> i32 ( n * a ), f.compile(), f(6)",
+        "f := fn (a := i32, b := i32) -> i32 ( a / b ), f.compile(), \
+         own := fn (rhs := dyad) -> cr.Value ( cr.iadd_imm(translate(rhs), 40) ), \
+         i32.div.translations.set(cr, own), \
+         g := fn (a := i32, b := i32) -> i32 ( a / b ), g.compile(), f(7, 2) * 100 + g(7, 2)",
         "error.too_big := «a number is too big», \
          half := fn (n := i32) -> i32! ( if n > 100 ( error.too_big «{n} is too big» ), n / 2 ), \
          r := half(300), «{r holds err} {r.err.size} {r.err[0].message}»",
@@ -1152,6 +1156,101 @@ mod tests {
             assert_eq!(shown(&mut built, program), shows, "{program}");
             assert_eq!(shown(&mut loaded, program), shows, "{program}");
         }
+    }
+
+    /// The start that read `source` is carried, and each program shows the same over it and over
+    /// two starts loaded from its graph. Each program ends before the next one reads, so none may
+    /// end what the start holds.
+    fn assert_carried(source: &str, programs: &[(&str, &str)]) {
+        let built = reading(source.into());
+        let image = write(&built).expect("the graph is written");
+        assert!(write(&reading(source.into())).expect("it writes again") == image);
+        let mut starts = vec![built];
+        for _ in 0..2 {
+            let loaded = load(&image).expect("this build reads the graph it wrote");
+            let again = write(&loaded).expect("a carried start writes its graph");
+            assert!(again == image, "the carried start writes the graph it was read from");
+            starts.push(loaded);
+        }
+        for (program, shows) in programs {
+            for (at, start) in starts.iter_mut().enumerate() {
+                assert_eq!(shown(start, program), *shows, "start {at}: {program}");
+            }
+        }
+    }
+
+    /// A node a `dyad` line made is carried with the `dyad` place that holds it, whatever type its
+    /// value has.
+    #[test]
+    fn a_node_a_dyad_place_made_is_carried_with_its_place() {
+        let source = "V := pub static dyad 5, narrow := pub static dyad (i32 7), \
+                      kind := pub static dyad (type i32), \
+                      pt := pub type ( x := pub i32, y := pub i64 ), \
+                      record := pub static dyad (pt(3, 4)), \
+                      none := pub type ( ), bare := pub static dyad (none ()), \
+                      owner := pub static dyad (try alloc 1 of (dyad 9)), \
+                      cells := pub mut vec dyad [dyad 5, dyad (i32 6)], \
+                      at := pub fn () -> @dyad ( &V ), \
+                      count := pub fn () -> i64 ( n := static mut dyad 1, was := i64 n, \
+                      n = dyad (was + 1), was ), \
+                      M := pub mut dyad 5";
+        let programs = [
+            ("V + 1", "6"),
+            ("narrow + 1", "8"),
+            ("kind", "i32"),
+            ("record.y * 10 + record.x", "43"),
+            ("bare:type == none", "true"),
+            ("owner@ + 1", "10"),
+            ("cells.at(0) + cells.at(1)", "11"),
+            ("at()@ + 1", "6"),
+            ("f := fn () -> @dyad ( at() ), f.compile(), f()@ + 1", "6"),
+            ("f := fn () -> dyad ( V ), f.compile(), f() + 1", "6"),
+            ("count()", "1"),
+            ("count()", "2"),
+            ("M = dyad (try alloc 1 of i32 3), M@", "3"),
+            ("M@ + 1", "4"),
+            ("M = dyad (type i64), M", "i64"),
+            ("W := mut dyad V, W = dyad 9, W + V", "14"),
+            ("V + 1", "6"),
+        ];
+        assert_carried(source, &programs);
+    }
+
+    /// A node that is its type word alone is carried as one node, told from any other by its
+    /// address, wherever the place that holds it stands: at the top, in a type, in a function or
+    /// in a `vec`'s cell.
+    #[test]
+    fn a_node_that_holds_nothing_is_carried_as_one_node() {
+        let source = "mark := pub static dyad void, kept := pub static &mark, \
+                      t := pub type ( V := static dyad void, W := static pub mut dyad 5, \
+                      at := static pub fn () -> @dyad ( &V ), \
+                      is_v := static pub fn (p := @dyad) -> bool ( p == &V ) ), \
+                      once := pub fn () -> @dyad ( S := static dyad void, &S ), \
+                      cells := pub mut vec dyad [dyad void, dyad 5], \
+                      M := pub static mut dyad void";
+        let programs = [
+            ("mark:type == void", "true"),
+            ("p := &mark, p == &mark", "true"),
+            ("kept == &mark", "true"),
+            ("w := dyad void, p := &w, p == &mark", "false"),
+            ("t.at()@:type == void", "true"),
+            ("t.is_v(t.at())", "true"),
+            ("t.is_v(&mark)", "false"),
+            ("f := fn () -> bool ( t.is_v(t.at()) ), f.compile(), f()", "true"),
+            ("t.at.compile(), t.is_v.compile(), t.is_v(t.at())", "true"),
+            ("t.W + 1", "6"),
+            ("t.W = dyad void, t.W:type == void", "true"),
+            ("t.W:type == void", "true"),
+            ("once() == once()", "true"),
+            ("cells.at(0):type == void", "true"),
+            ("cells.at(1) + 1", "6"),
+            ("M = dyad 5, M + 1", "6"),
+            ("M + 1", "6"),
+            ("M = dyad void, M:type == void", "true"),
+            ("M:type == void", "true"),
+            ("mark:type == void", "true"),
+        ];
+        assert_carried(source, &programs);
     }
 
     /// A function whose body is Rust code is found again at that code's address in a carried

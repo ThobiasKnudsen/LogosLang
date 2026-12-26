@@ -7,6 +7,7 @@
 //! DESIGN ›The callable ground is `@exec`‹.
 
 use std::borrow::Borrow;
+use std::collections::HashSet;
 
 use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
@@ -17,6 +18,12 @@ use crate::identities::meta::{self, WrittenFields};
 use crate::identities::numtype::NumType;
 use crate::identities::read::{denoted_kind, Dispatch, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Runtime::stands`] was asked on this thread.
+    pub(crate) static STANDS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What a `seed-native` callable's entry points at: takes the application
 /// node, returns its scalar result.
@@ -96,6 +103,13 @@ pub enum RunError {
     BadIndex(i64),
     /// An index at or past the end of what it reads.
     PastEnd { index: i64, size: usize },
+    /// A number no text of the list of all texts has.
+    NoSuchText(u32),
+    /// A byte of a listed text a word was asked for at, inside a character.
+    InsideCharacter(u32),
+    /// A word that depends on the word that ends at `byte` of the listed text `text`, which was read
+    /// in two ways.
+    ReadTwoWays { text: u32, byte: u32 },
     /// A negative cell count in `alloc`.
     BadCount(i64),
     /// A pointer whose pointee is neither scalar nor pointer.
@@ -175,6 +189,13 @@ pub enum RunError {
     /// A type minted through `type_mint` before the start read the file that declares it; that
     /// file's path.
     TypeMintUnread(&'static str),
+}
+
+impl RunError {
+    /// Text that `lex «…»` or a step of the lexer met and nothing spells.
+    pub(crate) fn unlexed(e: &crate::parse::ResolveError) -> Self {
+        RunError::Lex(Box::new(crate::report::resolve_message(e)))
+    }
 }
 
 /// What compiled code reaches the run through, its first argument. The fields
@@ -270,20 +291,14 @@ pub(crate) unsafe fn interpret_step(
 ) -> i64 {
     let rt = runtime_of(ctx);
     // SAFETY: `rt` is the runtime that made this very jump, live for its duration.
-    let saved = unsafe { ((*rt).activations.len(), (*rt).stack.mark(), (*rt).constructing) };
+    let depth = unsafe { (*rt).depth() };
     // SAFETY: as above.
     let outcome =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(unsafe { &mut *rt })));
     // The machine code's way out calls back in to end what it holds before the park
     // surfaces, so the interpreter's mid-call state is unwound here.
-    let restore = move || {
-        // SAFETY: as above.
-        unsafe {
-            (*rt).activations.truncate(saved.0);
-            (*rt).stack.release(saved.1);
-            (*rt).constructing = saved.2;
-        }
-    };
+    // SAFETY: as above.
+    let restore = move || unsafe { (*rt).back_to(depth) };
     match outcome {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
@@ -497,6 +512,14 @@ pub(crate) unsafe fn frame_record(f: DyadPtr) -> DyadPtr {
     *(dyad::value(f) as *const DyadPtr).add(FN_INPUT)
 }
 
+/// How far the calls being run have gone, to unwind them to.
+#[derive(Clone, Copy)]
+pub(crate) struct Depth {
+    activations: usize,
+    stack: StackMark,
+    constructing: u32,
+}
+
 /// A running evaluation. Operand computation rides the Rust call stack; the
 /// [`FrameStack`] holds each in-flight interpreted call's frame.
 pub struct Runtime<'a> {
@@ -536,9 +559,14 @@ pub struct Runtime<'a> {
     /// What each line being run made that nothing took, each node with the value it gave,
     /// innermost line's last; a line's end frees its own.
     line_values: Vec<(DyadPtr, i64)>,
+    /// What the path to a receiver being found ran before the other arguments, each by its node,
+    /// which takes it instead of running again. All are taken before a body on the path runs, so
+    /// one that reaches the same line again finds none.
+    ahead: Vec<(DyadPtr, Ran)>,
     /// The values with an end of their own the pass ran early that nothing has taken yet, each
-    /// as the node standing in its place (`identities::ran`).
-    stood: Vec<DyadPtr>,
+    /// as the node standing in its place (`identities::ran`): a node's being here is all that says
+    /// its value still stands.
+    stood: HashSet<DyadPtr>,
     /// The brackets whose lines a refusal waits on, until a reader takes them as data.
     unread_lines: Vec<DyadPtr>,
     /// The lines that are `?` alone of brackets a reader may yet take as data, each the bracket's
@@ -555,6 +583,14 @@ pub struct Runtime<'a> {
     inlined: Option<Vec<Vec<u8>>>,
     /// Handed to every jump into machine code.
     pub(crate) ctx: Context,
+}
+
+/// What a node of a path gave when it ran ahead of the path's place
+/// ([`crate::identities::read::run_ahead`]).
+enum Ran {
+    Value(i64),
+    /// The argument block of a finder's call, its receiver not found yet.
+    Arguments(Vec<i64>),
 }
 
 /// What `lex «…»` lexes against. Raw, because the parser owns both and the
@@ -613,6 +649,8 @@ pub(crate) struct Host {
     /// The node a Logos parse's stamp `tape[k].type = type` makes for the line in a tape's cell
     /// before the body right of it is read, where a name holds that line; null where none does.
     pub(crate) own_type: unsafe fn(*mut (), crate::parse::Cell) -> DyadPtr,
+    /// The node of a word lexed on its own.
+    pub(crate) word: unsafe fn(*mut (), crate::parse::Cell) -> Result<DyadPtr, RunError>,
     /// [`crate::identities::type_mint::NAMED`]; stand-in for #902.
     pub(crate) named: unsafe fn(*mut (), DyadPtr, crate::parse::Cell) -> Result<DyadPtr, RunError>,
     /// Does what `fn`'s own parse leaves to the parser.
@@ -648,7 +686,8 @@ impl<'a> Runtime<'a> {
             fresh_this: None,
             plans: Vec::new(),
             line_values: Vec::new(),
-            stood: Vec::new(),
+            ahead: Vec::new(),
+            stood: HashSet::new(),
             unread_lines: Vec::new(),
             unwritten_lines: Vec::new(),
             written_lines: Vec::new(),
@@ -764,23 +803,19 @@ impl<'a> Runtime<'a> {
     /// `node` stands for a value with an end of its own the pass ran early, which nothing has
     /// taken yet.
     pub(crate) fn stand(&mut self, node: DyadPtr) {
-        self.stood.push(node);
+        self.stood.insert(node);
     }
 
     /// Whether nothing has taken the value `node` stands for yet.
     pub(crate) fn stands(&self, node: DyadPtr) -> bool {
+        #[cfg(test)]
+        STANDS_ASKED.with(|n| n.set(n.get() + 1));
         self.stood.contains(&node)
     }
 
     /// Something takes the value `node` stands for: `false` where something took it already.
     pub(crate) fn take_stood(&mut self, node: DyadPtr) -> bool {
-        match self.stood.iter().rposition(|&n| n == node) {
-            Some(at) => {
-                self.stood.remove(at);
-                true
-            }
-            None => false,
-        }
+        self.stood.remove(&node)
     }
 
     /// How many frames are in flight, the program's included.
@@ -1110,6 +1145,7 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// As [`Self::type_word`], `t` the running parse's node.
     pub(crate) unsafe fn write_type_node(&mut self, t: DyadPtr, at: usize, node: DyadPtr) -> bool {
+        let node = self.through(node);
         if node.is_null() {
             return false;
         }
@@ -1196,11 +1232,35 @@ impl<'a> Runtime<'a> {
         // SAFETY: `lexer` is set only inside `hosting`, whose borrows outlive this call.
         let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), lexer.trie.as_ref()) };
         let tape = crate::parse::lex_fragment(scopes, trie, self.store, self.types, text)
-            .map_err(|e| RunError::Lex(Box::new(crate::report::resolve_message(&e))))?;
+            .map_err(|e| RunError::unlexed(&e))?;
         let mut tape = Box::new(tape);
         let handle: *mut crate::parse::ParsingTape = &mut *tape;
         self.fragments.push(tape);
         Ok(handle)
+    }
+
+    /// The node of the next word at or after `byte` of the listed text `number`, lexed against
+    /// the attached scopes and index ([`crate::parse::lex_next`]), and the byte after the word;
+    /// `None` at the end of the text.
+    pub(crate) fn lex_next(
+        &mut self,
+        number: u32,
+        byte: u32,
+    ) -> Result<Option<(DyadPtr, u32)>, RunError> {
+        let Some(lexer) = self.lexer else {
+            return Err(RunError::NoLexer);
+        };
+        // SAFETY: `lexer` is set only inside `hosting`, whose borrows outlive this call.
+        let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), lexer.trie.as_ref()) };
+        let lexed = crate::parse::lex_next(scopes, trie, self.store, self.types, number, byte)?;
+        let Some(cell) = lexed else { return Ok(None) };
+        let Some(host) = lexer.host else {
+            return Err(RunError::NoParser);
+        };
+        // SAFETY: the host is the parser that owns this runtime and is running it, set by
+        // `hosting` for exactly this call.
+        let node = unsafe { (host.word)(host.parser, cell) }?;
+        Ok(Some((node, cell.end() as u32)))
     }
 
     pub(crate) fn store(&mut self) -> &mut crate::store::Store {
@@ -1285,7 +1345,7 @@ impl<'a> Runtime<'a> {
         if !crate::identities::meta::is_function(fn_node) {
             return Err(RunError::NotAFunction(fn_node));
         }
-        crate::compile::compile_into(self.store, lower, self.types, fn_node, code_leaf)
+        crate::compile::compile_into(self, lower, fn_node, code_leaf)
             .map_err(|e| RunError::CompileFailed(Box::new(crate::report::compile_message(&e))))
     }
 
@@ -1303,6 +1363,21 @@ impl<'a> Runtime<'a> {
             *bcode_slot = std::ptr::null_mut();
         }
         self.store.retire_artifact(fn_node);
+    }
+
+    pub(crate) fn depth(&self) -> Depth {
+        Depth {
+            activations: self.activations.len(),
+            stack: self.stack.mark(),
+            constructing: self.constructing,
+        }
+    }
+
+    /// Unwind every call begun since `depth` was read, which an error or a panic left open.
+    pub(crate) fn back_to(&mut self, depth: Depth) {
+        self.activations.truncate(depth.activations);
+        self.stack.release(depth.stack);
+        self.constructing = depth.constructing;
     }
 
     /// The core handles, for a native's run to ask the reading rule as `run` does.
@@ -1540,6 +1615,9 @@ impl<'a> Runtime<'a> {
             return Err(RunError::TooDeep);
         }
         let at = self.types.denoted(node);
+        if let Some(value) = self.ran_value(at.node) {
+            return Ok(value);
+        }
         let held = self.held_as(node);
         let value = self.dispatch(at)?;
         if let Some(maker) = held {
@@ -1663,10 +1741,12 @@ impl<'a> Runtime<'a> {
         Ok(crate::identities::numtype::read_scalar_nt(nt, slot))
     }
 
-    /// Evaluate a call's arguments in the caller's frame into its argument block `values`: a
-    /// record copied at its width, anything else in its container, the first `hidden`
-    /// parameters left the no-value word. `filled` counts the arguments in it, so a failing one
-    /// leaves the count of those before it.
+    /// Evaluate a call's arguments in the caller's frame into its argument block `values`, the
+    /// first `hidden` parameters left the no-value word. A receiver that is a place is found last:
+    /// what its path runs comes first, then the other arguments, which may move what it stands in
+    /// (›A `static` function writes the value it is called on, and respects `mut`‹ [[R239]]).
+    /// `filled` counts the arguments whose values the call holds from then on, so a failing one
+    /// leaves the count of those before it; a place is never held.
     ///
     /// # Safety
     /// `block` must be a function's and `call_node` a valid application of that function, from
@@ -1684,23 +1764,118 @@ impl<'a> Runtime<'a> {
         if hidden + args.len() != block.slots.len() {
             return Err(RunError::ArityMismatch);
         }
-        *values = vec![0i64; block.words];
-        if block.result.is_some() {
-            values[0] = dest.ok_or(RunError::NoWholeRead)? as i64;
-        }
-        for (i, slot) in block.slots.iter().skip(hidden).enumerate() {
-            let arg = args[i];
-            match slot.width {
-                Some(width) => {
-                    let src = by_copy::record_addr(self, arg)?;
-                    let dst = values.as_mut_ptr().add(slot.word).cast::<u8>();
-                    std::ptr::copy_nonoverlapping(src, dst, width);
-                }
-                None => values[slot.word] = self.run(arg)?,
+        let receiver = hidden == 0 && block.receiver;
+        let mut ahead = None;
+        let in_turn = if let Some(ran) = self.ran_arguments(call_node) {
+            *values = ran;
+            0..usize::from(receiver)
+        } else {
+            *values = vec![0i64; block.words];
+            if block.result.is_some() {
+                values[0] = dest.ok_or(RunError::NoWholeRead)? as i64;
             }
+            if receiver && args.len() > 1 {
+                ahead = self.run_ahead(args[0])?;
+            }
+            usize::from(ahead.is_some())..args.len()
+        };
+        for i in in_turn {
+            self.eval_arg(&block.slots[hidden + i], args[i], values)?;
             *filled = i + 1;
         }
+        if let Some(ahead) = ahead {
+            self.with_ahead(ahead, |rt| rt.eval_arg(&block.slots[0], args[0], values))?;
+        }
         Ok(())
+    }
+
+    /// Evaluate the argument `arg` into its `slot` of the block `values`: a record copied at its
+    /// width, anything else in its container.
+    ///
+    /// # Safety
+    /// `slot` must be one of `values`' block and `arg` an argument of its type, from the store.
+    unsafe fn eval_arg(
+        &mut self,
+        slot: &by_copy::Slot,
+        arg: DyadPtr,
+        values: &mut [i64],
+    ) -> Result<(), RunError> {
+        match slot.width {
+            Some(width) => {
+                let src = by_copy::record_addr(self, arg)?;
+                let dst = values.as_mut_ptr().add(slot.word).cast::<u8>();
+                std::ptr::copy_nonoverlapping(src, dst, width);
+            }
+            None => values[slot.word] = self.run(arg)?,
+        }
+        Ok(())
+    }
+
+    /// Runs what the path `receiver` runs before its place is found, for [`Self::with_ahead`];
+    /// `None`, and nothing run, where it is a value and no place.
+    ///
+    /// # Safety
+    /// `receiver` must be a reduced dyad from the store.
+    unsafe fn run_ahead(
+        &mut self,
+        receiver: DyadPtr,
+    ) -> Result<Option<Vec<(DyadPtr, Ran)>>, RunError> {
+        use crate::identities::read::{run_ahead, Ahead};
+        let Some(steps) = run_ahead(self.types, receiver) else {
+            return Ok(None);
+        };
+        let mut ran = Vec::new();
+        for step in steps {
+            ran.push(match step {
+                Ahead::Value(node) => (self.types.through(node), Ran::Value(self.run(node)?)),
+                Ahead::Arguments { call, finder } => {
+                    let block = by_copy::block(self.types, finder);
+                    let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
+                    let mut values = vec![0i64; block.words];
+                    let given = block.slots.iter().zip(args);
+                    for (slot, &arg) in given.skip(usize::from(block.receiver)) {
+                        self.eval_arg(slot, arg, &mut values)?;
+                    }
+                    (call, Ran::Arguments(values))
+                }
+            });
+        }
+        Ok(Some(ran))
+    }
+
+    /// Runs `find`, which finds the place whose path ran `ahead`: each node of it takes what it
+    /// gave then.
+    fn with_ahead<T>(
+        &mut self,
+        ahead: Vec<(DyadPtr, Ran)>,
+        find: impl FnOnce(&mut Self) -> Result<T, RunError>,
+    ) -> Result<T, RunError> {
+        let open = self.ahead.len();
+        self.ahead.extend(ahead);
+        let found = find(self);
+        debug_assert!(found.is_err() || self.ahead.len() == open, "a path's node ran twice");
+        self.ahead.truncate(open);
+        found
+    }
+
+    /// The value `node` gave ahead, taken.
+    fn ran_value(&mut self, node: DyadPtr) -> Option<i64> {
+        let ran = |(of, ran): &(DyadPtr, Ran)| *of == node && matches!(ran, Ran::Value(_));
+        let at = self.ahead.iter().position(ran)?;
+        match self.ahead.remove(at).1 {
+            Ran::Value(value) => Some(value),
+            Ran::Arguments(_) => None,
+        }
+    }
+
+    /// The argument block the finder's call `call` ran ahead, taken.
+    fn ran_arguments(&mut self, call: DyadPtr) -> Option<Vec<i64>> {
+        let ran = |(of, ran): &(DyadPtr, Ran)| *of == call && matches!(ran, Ran::Arguments(_));
+        let at = self.ahead.iter().position(ran)?;
+        match self.ahead.remove(at).1 {
+            Ran::Arguments(values) => Some(values),
+            Ran::Value(_) => None,
+        }
     }
 
     /// Copy the argument block into the parameter slots of the fresh frame at `base`: a

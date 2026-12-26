@@ -1091,7 +1091,7 @@ impl<'a> Parser<'a> {
         use crate::identities::{meta, union};
         let (types, null) = (self.types, std::ptr::null_mut());
         let (members_at, extent) = union::lay_out(types, &lines[1..]);
-        let written = self.declared_lines(bindings);
+        let written = self.declared_lines(bindings)?;
         let mut fields = self.body_lines(&written).map_err(ParseError::Run)?.fields;
         debug_assert_eq!(fields.len(), lines.len(), "each line of a union declares a field");
         for (i, field) in fields.iter_mut().enumerate() {
@@ -1614,7 +1614,8 @@ impl<'a> Parser<'a> {
         // SAFETY: `binding` was entered among the fields under `name`, its siblings checked.
         unsafe { self.cx.scopes.move_into(self.trie, name, binding, body) };
         self.refuse_unplaced(&settled)?;
-        let node = self.land_declared(binding, settled, at)?;
+        // The program holds what the member's place holds, as any `static` place's.
+        let node = self.made_once(|p| p.land_declared(binding, settled, at))?;
         self.pend_line(node);
         self.keep_line(node);
         self.cx.definitions.last_mut().expect("read above").statics.push(binding);
@@ -2103,7 +2104,7 @@ impl<'a> Parser<'a> {
             BodyRead::Lines(read) => *read,
             // `type` passes a found mint through as it does any type.
             BodyRead::Found(kept) => {
-                tape.place_type_value(kept);
+                self.place_type_value(tape, kept);
                 return Ok(Constructed::Placed);
             }
         };
@@ -2639,7 +2640,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(), ParseError> {
         use crate::identities::{meta, scope};
         let (ty, null) = (native.ty, std::ptr::null_mut());
-        let written = self.declared_lines(&native.bindings);
+        let written = self.declared_lines(&native.bindings)?;
         let mut fields = self.body_lines(&written).map_err(ParseError::Run)?.fields;
         let extent = self.give_offsets(&mut fields)?;
         let body = scope::mint(self.rt.store, self.types.scope, null, 0, 0);
@@ -2727,8 +2728,8 @@ impl<'a> Parser<'a> {
     /// field read from its line alone: `name := T ?`, `name := T` or `size := u64 0`, the
     /// [`field_default`] written there its default, under the marks the line wrote and those the
     /// parse gave it since, its byte `offset N` among them (›Inside a type body, a field's byte is
-    /// its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). A line such as `x := mut type
-    /// i32`, whose name holds a type, declares no field.
+    /// its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). A line such as `x := type i32`,
+    /// whose name holds a type, declares no field.
     ///
     /// # Errors
     /// The run error of a mint.
@@ -2736,7 +2737,8 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `lines` must be dyads from the store.
     unsafe fn body_lines(&mut self, lines: &[DyadPtr]) -> Result<BodyLines, crate::run::RunError> {
-        use crate::identities::{binding, declare, gate, hole, numtype, type_identity_of};
+        use crate::identities::{binding, declare, gate, hole, numtype};
+        use crate::identities::{type_identity_of, type_value};
         let types = self.types;
         let mut read = BodyLines { statics: Vec::new(), fields: Vec::new(), declares: true };
         for &line in lines {
@@ -2762,7 +2764,9 @@ impl<'a> Parser<'a> {
                     None => own,
                 };
                 (gate::gated(self.rt.store, types, marks, under)?, std::ptr::null_mut())
-            } else if let (None, Some(ty)) = (&marks, type_identity_of(types, rhs)) {
+            } else if let (None, false, Some(ty)) =
+                (&marks, type_value::is_row(types, rhs), type_identity_of(types, rhs))
+            {
                 (ty, std::ptr::null_mut())
             } else if let Some(default) = field_default(types, value) {
                 (marks.map_or_else(|| types.type_of(value), |_| dyad::ty(rhs)), default)
@@ -2787,7 +2791,7 @@ impl<'a> Parser<'a> {
             let own_name = p.name_given(&[former]);
             p.hold_type_body(former, own_name.binding)
         })?;
-        tape.place_type_value(node);
+        self.place_type_value(tape, node);
         Ok(Constructed::Placed)
     }
 
@@ -2891,7 +2895,7 @@ impl<'a> Parser<'a> {
         let began = crate::regex_trie::cut_changes();
         let g = self.enter(cx);
         let built = match g.0.construct_line(vec![former, body]) {
-            Ok(cell) => g.0.settle_key(cell.value(g.0.types)),
+            Ok(cell) => g.0.settle_key(cell.identity(g.0.types)),
             Err(e) => Err(crate::run::RunError::MintFailed(Box::new(crate::report::render(
                 "type body",
                 text,

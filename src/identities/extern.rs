@@ -5,7 +5,8 @@
 //! seed exports as `name`, called as a compiled function is. Only the files the start reads see
 //! the word. ›Foreign code is a declaration, and the C ABI is the common language‹ [[R186]]
 
-use super::{callable, entries, fn_mod, membership, meta, scope, Cx};
+use super::cranelift::translate;
+use super::{callable, entries, fn_mod, lex, membership, meta, scope, Cx};
 use crate::dyad::DyadPtr;
 use crate::parse::{Assoc, EFFECT_RUNS, EFFECT_UNSEEN};
 use crate::run::{interpret_step, Context, MachineFn};
@@ -48,11 +49,14 @@ macro_rules! exported {
 /// Every Rust function `extern` reaches.
 const EXPORTED: &[Exported] = &[
     exported!("logos_pointer_made_by_at", membership::pointer_made_by_at, 0),
+    exported!("logos_translate", translate::translate, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_fn_head", fn_mod::head, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_fn_signature", fn_mod::signature_over, 0),
     exported!("logos_fn_body", fn_mod::body, EFFECT_RUNS | EFFECT_UNSEEN),
     exported!("logos_key_hash", entries::key_hash, 0),
     exported!("logos_key_slot", entries::key_slot, 0),
+    exported!("logos_text_number", lex::text_number, EFFECT_RUNS),
+    exported!("logos_lex_next", lex::next, EFFECT_RUNS | EFFECT_UNSEEN),
     #[cfg(test)]
     exported!("logos_test_digits", tested::digits, 0),
     #[cfg(test)]

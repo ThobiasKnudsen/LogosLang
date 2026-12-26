@@ -324,6 +324,15 @@ pub(crate) unsafe fn field_binding_of(types: &Core, read: DyadPtr) -> DyadPtr {
     *ops.add(if dyad::ty(read) == types.this.slot { 2 } else { 3 })
 }
 
+/// What a field read, or the block of a place, reaches into; `None` for any other node.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn reads_into(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (is_field_read(types, node) || dyad::ty(node) == types.this.block)
+        .then(|| *(dyad::value(node) as *const DyadPtr))
+}
+
 /// Whether the type's own `parse` built the read.
 ///
 /// # Safety
@@ -642,18 +651,27 @@ enum Named {
     OfType(DyadPtr, meta::TypeField, usize),
 }
 
+/// The spelling a named read or write names its field by.
+///
+/// # Safety
+/// As [`named_slot`].
+unsafe fn field_name<'a>(ops: *const DyadPtr) -> &'a str {
+    std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("")
+}
+
 /// The field a named read or write reaches, with the field's declared type; only the node the
 /// parse is building has its fields reached so.
 ///
 /// # Safety
 /// `ops` must be the operands of a node [`build_named`] or [`build_named_write`] built.
 unsafe fn named_slot(rt: &mut Runtime, ops: *const DyadPtr) -> Result<Named, RunError> {
-    let this = rt.run(*ops)? as DyadPtr;
+    let placed = rt.run(*ops)? as DyadPtr;
+    let this = if placed.is_null() { placed } else { rt.through(placed) };
     if this.is_null() || rt.fresh_this() != Some(this) || rt.unstamped(this) {
         return Err(RunError::FieldBeforeStamp);
     }
     let ty = dyad::ty(this);
-    let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
+    let name = field_name(ops);
     if ty == rt.types().type_ {
         if let Some((holds, at)) = meta::type_field(name) {
             return Ok(Named::OfType(this, holds, at));
@@ -687,6 +705,11 @@ fn run_named(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 };
                 let types: *const Core = rt.types();
                 Ok(match holds {
+                    meta::TypeField::Map => {
+                        let name = field_name(dyad::value(node) as *const DyadPtr);
+                        let place = super::type_mod::map_place(rt.store(), &*types, t, name, at);
+                        place?.unwrap_or((*types).unknown) as i64
+                    }
                     meta::TypeField::U64 => {
                         let u64_ = (*types).numtypes[super::numtype::NumType::U64 as usize];
                         rt.store().alloc_blob(u64_, &word.to_ne_bytes()) as i64
@@ -735,9 +758,9 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
                 }
             }
             Named::OfType(t, meta::TypeField::Node, at) if rt.write_type_node(t, at, placed) => {}
-            Named::OfType(_, meta::TypeField::Node, _) => {
-                let name = std::str::from_utf8(super::string::text(*ops.add(1))).unwrap_or("");
-                let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name.to_string()));
+            Named::OfType(_, meta::TypeField::Node | meta::TypeField::Map, _) => {
+                let name = field_name(ops).to_string();
+                let e = crate::parse::ParseError::TypeFieldWritten(Box::new(name));
                 return Err(RunError::Parse(Box::new(e)));
             }
         }

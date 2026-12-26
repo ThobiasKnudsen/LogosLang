@@ -2679,6 +2679,31 @@ mod tests {
         Ok((v, rt.live_allocs()))
     }
 
+    /// [`run`] as the file driver runs it, each line where it is read, to the program's end or a
+    /// fault's, which alone ends what a `static` place holds: whether it ran through, and the
+    /// still-live blocks.
+    fn run_program(src: &str) -> (bool, usize) {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::build(&mut store, &mut trie).expect("the start reads every carried file");
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        // SAFETY: the root scope is a scope node from the store.
+        unsafe { scopes.open_new(&mut store, core.scope) };
+        let mut p = Parser::new(src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+        let ran = p
+            .read_lines(crate::parse::LinesEnd::TextEnd)
+            .and_then(|_| p.finish())
+            .and_then(|_| p.end_tail())
+            .and_then(|()| p.exit());
+        match &ran {
+            Ok(()) => {}
+            Err(ParseError::Run(_)) => p.exit_after_fault(),
+            Err(e) => panic!("{src}: {e:?}"),
+        }
+        (ran.is_ok(), p.into_runtime().live_allocs())
+    }
+
     #[test]
     fn an_owning_place_takes_only_an_owning_value() {
         assert_eq!(
@@ -2826,6 +2851,10 @@ mod tests {
             "d := dyad (i32 7), e := d, 1",
             "d := mut dyad, d = dyad (i32 7), d = dyad (i64 8), 1",
             "for 0..3 ( d := dyad (i32 2) ), 1",
+            "d := dyad void, 1",
+            "(dyad void).free(), 1",
+            "d := mut dyad, d = dyad void, d = dyad void, 1",
+            "for 0..3 ( d := dyad void ), 1",
             "(dyad (i32 7) + 1).free(), 1",
             "x := dyad (i32 7) + dyad (i32 1), 1",
             "for 0..3 ( x := dyad (i32 2) + 1 ), 1",
@@ -2851,6 +2880,9 @@ mod tests {
             ("f := fn (m := i32) -> dyad ( dyad (i32 m) )", "a := f(i32 3), b := f(i32 4), 1"),
             ("f := fn (m := i32) -> dyad ( dyad (i32 m) )", "f(i32 3).free(), 1"),
             ("f := fn (q := dyad) -> i32 ( 1 )", "f(dyad (i32 7))"),
+            ("f := fn () -> dyad ( dyad void )", "a := f(), b := f(), f().free(), 1"),
+            ("f := fn () -> i32 ( d := dyad void, 1 )", "f().free(), f()"),
+            ("f := fn (q := dyad) -> i32 ( 1 )", "f(dyad void)"),
             ("f := fn (m := i32) -> i32 ( dyad (i32 m) * 1 )", "f(i32 1)"),
             ("f := fn (m := i32) -> i32 ( dyad (i32 m) )", "f(i32 1)"),
             ("f := fn (m := i32) -> i32 ( return dyad (i32 m) )", "f(i32 1)"),
@@ -2866,6 +2898,30 @@ mod tests {
         }
         let src = "f := fn (m := i32) -> i32 ( d := dyad (i32 m), d + 1 ), f(i32 3).free(), 1";
         assert_eq!(run_hosted(src), (1, 0), "{src}");
+    }
+
+    #[test]
+    fn a_static_place_s_node_is_freed_at_the_program_s_end() {
+        for tail in ["1", "abort «stop»", "Z := static dyad (try alloc 1 of i32 5), abort «stop»"]
+        {
+            for src in [
+                "V := static dyad 5",
+                "V := static dyad void",
+                "V := static mut dyad void, V = dyad 5, V = dyad void",
+                "V := static dyad void, V.free()",
+                "t := type ( V := static dyad void, W := static dyad 5 ), d := dyad void",
+                "t := type ( V := static pub mut dyad void ), t.V = dyad 6",
+                "t := type ( V := static pub dyad void ), t.V.free()",
+                "mk := fn (T := type) -> type ( type ( V := static dyad void, x := pub T ? ) ), \
+                 a := mk(i32) (1), b := mk(i32) (2), c := mk(u8) (3)",
+                "f := fn () -> i32 ( V := static dyad void, 1 ), f().free(), f().free()",
+                "f := fn () -> i32 ( V := static dyad void, 1 ), f.compile(), f().free(), f().free()",
+                "f := fn () -> i32 ( t := type ( V := static dyad void ), 1 ), f().free(), f().free()",
+            ] {
+                let src = format!("{src}, {tail}");
+                assert_eq!(run_program(&src), (tail == "1", 0), "{src}");
+            }
+        }
     }
 
     #[test]

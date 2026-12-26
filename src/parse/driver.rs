@@ -912,7 +912,7 @@ impl<'a> Parser<'a> {
                     self.resolve_specialization(node, cell.start, &spelling, word)?
                 };
                 if let Some(lit) = folded {
-                    let lit = self.gate_built(gates, lit, false, cell.start)?;
+                    let lit = self.gate_built(gates, lit, cell.start)?;
                     tape.place(lit);
                     return Ok(());
                 }
@@ -949,7 +949,7 @@ impl<'a> Parser<'a> {
             // SAFETY: a constructed cell's dyad is null or a node from the store.
             let gated =
                 !gave && (!gates.is_none() || unsafe { crate::identities::gate::is_value(value) });
-            let had_turn = gated || cell.type_value;
+            let had_turn = gated || cell.holds_type(self.types);
             if !same && !reparsed && !had_turn && !cell.bracket && self.wakes(value, gave) {
                 tape.set_constructed(0, false);
             }
@@ -959,7 +959,7 @@ impl<'a> Parser<'a> {
             }
             self.note_runs(&cell);
             if !gates.is_none() {
-                let built = self.gate_built(gates, value, cell.type_value, cell.start)?;
+                let built = self.gate_built(gates, value, cell.start)?;
                 tape.at_mut(0).expect("the cell stands at its mark").set_node(built);
             }
             return Ok(());
@@ -991,7 +991,6 @@ impl<'a> Parser<'a> {
         &mut self,
         gates: Gates,
         built: DyadPtr,
-        held: bool,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
         if gates.is_none() || built.is_null() {
@@ -999,7 +998,7 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: `built` is a reduced dyad a constructor placed.
         let gated =
-            unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, built, held) };
+            unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, built) };
         gated.map_err(|e| self.fail_at(at, e))
     }
 
@@ -1343,13 +1342,40 @@ impl<'a> Parser<'a> {
         start: usize,
         len: usize,
     ) -> Result<Option<DyadPtr>, ParseError> {
+        // SAFETY: `self.cx.source` outlives the parse; `id` came from the index.
+        self.construct_alone(id, unsafe { Cell::lexed(id, self.cx.source, start, len) })
+    }
+
+    /// `id`'s constructor over a fresh tape that holds only `cell`, as [`Self::construct_leaf`]
+    /// runs it.
+    fn construct_alone(&mut self, id: DyadPtr, cell: Cell) -> Result<Option<DyadPtr>, ParseError> {
         let Some(construct) = self.construct_of(id) else {
             return Ok(None);
         };
         let mut tape = ParsingTape::new();
-        // SAFETY: `self.cx.source` outlives the parse; `id` came from the index.
-        tape.push(unsafe { Cell::lexed(id, self.cx.source, start, len) });
+        tape.push(cell);
         Ok(self.constructed_cell(construct, id, &mut tape)?.map(|c| c.value(self.types)))
+    }
+
+    /// The node of `cell`, a word lexed on its own: one its own parse in Rust makes from its text
+    /// alone, a quote, a comment or a plain number, is that node; any other is what it lexed to.
+    fn word_node(&mut self, cell: Cell) -> Result<DyadPtr, ParseError> {
+        use crate::identities::meta;
+        let (id, binding) = (cell.identity(self.types), cell.binding(self.types));
+        // SAFETY: a lexed cell's identity and binding are null or dyads from the store; `kind_of`
+        // turns away an identity that carries no record.
+        let from_text = unsafe {
+            let literal = || {
+                !binding.is_null()
+                    && Binding::read(binding).pattern
+                    && meta::kind_of(id).is_some()
+                    && meta::parse_rank_of(id) == meta::prec::LITERAL
+                    && meta::written_parse_of(id).is_null()
+            };
+            meta::extent_reader(id).is_some() || literal()
+        };
+        let node = if from_text { self.construct_alone(id, cell)? } else { None };
+        Ok(node.unwrap_or_else(|| cell.node()))
     }
 
     /// `id`'s constructor over the bracket a reader already read after `id`'s spelling, on a fresh
@@ -1863,6 +1889,7 @@ impl<'a> Parser<'a> {
             contents_key: Self::contents_key_host,
             empty_type: Self::empty_type_host,
             own_type: Self::own_type_host,
+            word: Self::word_host,
             named: Self::named_host,
             fn_step: Self::fn_step_host,
             reaches: Self::reaches_host,
@@ -1961,6 +1988,15 @@ impl<'a> Parser<'a> {
     unsafe fn own_type_host(parser: *mut (), cell: Cell) -> DyadPtr {
         let p = &mut *parser.cast::<Self>();
         p.on_tape_host(|p| p.line_own_type(cell))
+    }
+
+    /// The runtime's way back into the parser running it: the node of a word lexed on its own.
+    ///
+    /// # Safety
+    /// As `mint_host`; `cell` lexed from a text that outlives this call.
+    unsafe fn word_host(parser: *mut (), cell: Cell) -> Result<DyadPtr, crate::run::RunError> {
+        let p = &mut *parser.cast::<Self>();
+        p.word_node(cell).map_err(|e| crate::run::RunError::Parse(Box::new(e)))
     }
 
     /// The runtime's way back into the parser running it:

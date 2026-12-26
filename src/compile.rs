@@ -6,6 +6,7 @@
 //! The interpreter is the oracle; compiled and interpreted results must agree.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -20,11 +21,13 @@ use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
 use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
 use crate::dyad::DyadPtr;
-use crate::identities::numtype::{is_void_type, of_type_node, ArithOp, CmpOp, LogicOp, NumType};
+use crate::identities::cranelift::{guarded, translate};
+use crate::identities::numtype::{is_void_type, of_type_node, CmpOp, LogicOp, NumType};
 use crate::identities::read::{denoted_kind, Dispatch, Read};
 use crate::identities::start::Starts;
 use crate::identities::{by_copy, mint, operand_of, operands, Operand};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_OUTPUT, FN_RECEIVER};
+use crate::run::{RunError, Runtime};
 use crate::Core;
 
 /// Emit the IR for a node and return the SSA value it computes, recursing on
@@ -111,6 +114,8 @@ pub enum CompileError {
     TooDeep,
     /// A body that may reach a `?` written in place of code; where that `?` is written.
     Unwritten(Box<String>),
+    /// How a type's translation ended, or what Cranelift refused of what it wrote.
+    Run(Box<RunError>),
 }
 
 /// One thing being lowered that ends values when a `return` or a fault leaves through it, read
@@ -280,12 +285,17 @@ impl<'a> Open<'a> {
 }
 
 /// The lowering context: a Cranelift function under construction, the rule
-/// table, and the host pointer type. The builder is not exposed; rules use the
-/// typed helpers below.
+/// table, and the host pointer type. Rules use the typed helpers below; the builder itself is
+/// for what a type's translation writes.
 pub struct Lowerer<'a, 'f> {
     builder: &'a mut FunctionBuilder<'f>,
     lower: &'a LowerTable,
-    starts: &'a Starts,
+    /// What runs the translations; while one runs, the runtime it was handed.
+    rt: *mut Runtime<'static>,
+    /// Why a part that a running translation asked for was refused, told once it has ended.
+    failed: Option<CompileError>,
+    /// Which words of a node each translation asked for so far takes, in order.
+    taken: HashMap<translate::Entry, Rc<[usize]>>,
     ptr_ty: types::Type,
     /// Plain flags: storage is only byte-aligned, so no alignment is assumed.
     flags: MemFlagsData,
@@ -333,6 +343,17 @@ pub struct Lowerer<'a, 'f> {
     made: Vec<Made>,
     /// Where a value given now goes, innermost last: each scope, `if` or loop lowered as a value.
     targets: Vec<Target>,
+    /// What the path to a receiver being found ran before the other arguments, each by its node,
+    /// which takes it instead of being lowered again.
+    ahead: Vec<(DyadPtr, Ran)>,
+}
+
+/// What a node of a path gave when it was lowered ahead of the path's place
+/// ([`crate::identities::read::run_ahead`]).
+enum Ran {
+    Value(Value),
+    /// The argument block of a finder's call, its receiver not found yet.
+    Arguments(StackSlot),
 }
 
 /// A line being lowered, whose entry stands at `at` in [`Lowerer::unwind`], with a variable for
@@ -362,7 +383,7 @@ struct Target {
     ty: Option<types::Type>,
 }
 
-impl<'a> Lowerer<'a, '_> {
+impl<'a, 'f> Lowerer<'a, 'f> {
     /// Dispatch to the node's lowering rule, asking the reading rule the same
     /// question `run` asks, in the same order.
     ///
@@ -373,6 +394,9 @@ impl<'a> Lowerer<'a, '_> {
             return Err(CompileError::TooDeep);
         }
         let at = self.types.denoted(node);
+        if let Some(value) = self.ran_value(at.node) {
+            return Ok(value);
+        }
         let value = self.lower_node(at)?;
         let maker = crate::binding::maker(self.types, node);
         if self.plan_holds(maker) {
@@ -542,6 +566,35 @@ impl<'a> Lowerer<'a, '_> {
     /// # Safety
     /// As [`Self::lower`]; `at` must be what [`Core::denoted`] gives now.
     unsafe fn lower_node(&mut self, at: Denoted) -> Result<Value, CompileError> {
+        self.translated(at.node, |_, value| Ok(value), |lw| lw.lower_run(at))
+    }
+
+    /// Lowers `node` by the entry its type has for the backend, whose value `take` hands on, or by
+    /// `run` where its type has none (›Backends are identities, and lowering is keyed by them‹
+    /// [[R309]]).
+    ///
+    /// # Safety
+    /// `node` must be a valid dyad from the store, read through its binding.
+    pub(crate) unsafe fn translated<T>(
+        &mut self,
+        node: DyadPtr,
+        take: impl FnOnce(&mut Self, Value) -> Result<T, CompileError>,
+        run: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        match translate::entry_of(self.types, dyad::ty(node)) {
+            Some(entry) => {
+                let value = translate::by_entry(self, entry, node)?;
+                take(self, value)
+            }
+            None => run(self),
+        }
+    }
+
+    /// [`Self::lower_node`] of a node no entry translates.
+    ///
+    /// # Safety
+    /// As [`Self::lower_node`].
+    unsafe fn lower_run(&mut self, at: Denoted) -> Result<Value, CompileError> {
         let node = at.node;
         let op = dyad::ty(node);
         match denoted_kind(self.types, at) {
@@ -1309,7 +1362,36 @@ impl<'a> Lowerer<'a, '_> {
     }
 
     pub(crate) fn starts(&self) -> &Starts {
-        self.starts
+        // SAFETY: the runtime outlives the compile, and no translation runs while a rule reads.
+        unsafe { &(*self.rt).store.starts }
+    }
+
+    pub(crate) fn runtime(&self) -> *mut Runtime<'static> {
+        self.rt
+    }
+
+    /// The value of `node`, a record's as the address of its bytes, for a translation that `rt`
+    /// runs; `None` where `node` is refused, which [`Self::take_failure`] then gives.
+    ///
+    /// # Safety
+    /// As [`Self::lower`].
+    pub(crate) unsafe fn lower_under(&mut self, rt: &mut Runtime, node: DyadPtr) -> Option<Value> {
+        let outer = std::mem::replace(&mut self.rt, (rt as *mut Runtime).cast());
+        let value = unpanicked(|| by_copy::lower_whole(self, node));
+        self.rt = outer;
+        value.map_err(|e| self.failed = Some(e)).ok()
+    }
+
+    pub(crate) fn builder(&mut self) -> &mut FunctionBuilder<'f> {
+        self.builder
+    }
+
+    pub(crate) fn take_failure(&mut self) -> Option<CompileError> {
+        self.failed.take()
+    }
+
+    pub(crate) fn taken(&mut self) -> &mut HashMap<translate::Entry, Rc<[usize]>> {
+        &mut self.taken
     }
 
     pub(crate) fn load_at(&mut self, ct: types::Type, addr: Value, offset: i64) -> Value {
@@ -1482,47 +1564,6 @@ impl<'a> Lowerer<'a, '_> {
         self.builder.ins().uextend(types::I32, c)
     }
 
-    /// The operand type is the committed left operand's; the result follows
-    /// the operand `Value`s.
-    ///
-    /// # Safety
-    /// `node` must be a node of an arithmetic operator's mint, `[lhs, rhs]`.
-    pub(crate) unsafe fn lower_arith(
-        &mut self,
-        node: DyadPtr,
-        op: ArithOp,
-    ) -> Result<Value, CompileError> {
-        let (lhs, rhs) = operands(node);
-        let nt = match operand_of(self.types, lhs) {
-            Operand::Concrete(nt) => nt,
-            // A pointer step: the offset was scaled to `i64` bytes at parse.
-            Operand::Pointer(_) => NumType::I64,
-            _ => {
-                return Err(CompileError::Internal(
-                    "a resolved arithmetic node has a numeric operand",
-                ))
-            }
-        };
-        let l = self.lower(lhs)?;
-        let r = self.lower(rhs)?;
-        if nt.is_float() {
-            return Ok(match op {
-                ArithOp::Add => self.builder.ins().fadd(l, r),
-                ArithOp::Sub => self.builder.ins().fsub(l, r),
-                ArithOp::Mul => self.builder.ins().fmul(l, r),
-                ArithOp::Div => self.builder.ins().fdiv(l, r),
-                ArithOp::Rem => unreachable!("float % is rejected at parse"),
-            });
-        }
-        Ok(match op {
-            ArithOp::Add => self.builder.ins().iadd(l, r),
-            ArithOp::Sub => self.builder.ins().isub(l, r),
-            ArithOp::Mul => self.builder.ins().imul(l, r),
-            ArithOp::Div => self.lower_int_div(nt, l, r)?,
-            ArithOp::Rem => self.lower_int_rem(nt, l, r)?,
-        })
-    }
-
     /// `ineg` or `fneg` at the operand's width.
     ///
     /// # Safety
@@ -1536,63 +1577,8 @@ impl<'a> Lowerer<'a, '_> {
         Ok(if nt.is_float() { self.builder.ins().fneg(v) } else { self.builder.ins().ineg(v) })
     }
 
-    fn const_int(&mut self, nt: NumType, imm: i64) -> Value {
-        self.builder.ins().iconst(nt.cranelift_type(), imm)
-    }
-
-    /// Total, saturating semantics as the interpreter's: `x / 0` is MAX and the
-    /// signed MIN/-1 overflow saturates to MAX; a raw `sdiv` would trap on both.
-    fn lower_int_div(&mut self, nt: NumType, l: Value, r: Value) -> Result<Value, CompileError> {
-        let zero = self.const_int(nt, 0);
-        let is_zero = self.icmp(IntCC::Equal, r, zero);
-        self.branch(
-            is_zero,
-            |s| Ok(s.const_int(nt, nt.max_imm())),
-            |s| {
-                if nt.is_signed_int() {
-                    let m1 = s.const_int(nt, -1);
-                    let r_is_m1 = s.icmp(IntCC::Equal, r, m1);
-                    let min = s.const_int(nt, nt.min_imm());
-                    let l_is_min = s.icmp(IntCC::Equal, l, min);
-                    let overflow = s.builder.ins().band(r_is_m1, l_is_min);
-                    s.branch(
-                        overflow,
-                        |s2| Ok(s2.const_int(nt, nt.max_imm())),
-                        |s2| Ok(s2.builder.ins().sdiv(l, r)),
-                    )
-                } else {
-                    Ok(s.builder.ins().udiv(l, r))
-                }
-            },
-        )
-    }
-
-    /// Total semantics as the interpreter's: `x % 0` is MAX, and a signed
-    /// `x % -1` is 0 (which also covers the MIN/-1 trap).
-    fn lower_int_rem(&mut self, nt: NumType, l: Value, r: Value) -> Result<Value, CompileError> {
-        let zero = self.const_int(nt, 0);
-        let is_zero = self.icmp(IntCC::Equal, r, zero);
-        self.branch(
-            is_zero,
-            |s| Ok(s.const_int(nt, nt.max_imm())),
-            |s| {
-                if nt.is_signed_int() {
-                    let m1 = s.const_int(nt, -1);
-                    let r_is_m1 = s.icmp(IntCC::Equal, r, m1);
-                    s.branch(
-                        r_is_m1,
-                        |s2| Ok(s2.const_int(nt, 0)),
-                        |s2| Ok(s2.builder.ins().srem(l, r)),
-                    )
-                } else {
-                    Ok(s.builder.ins().urem(l, r))
-                }
-            },
-        )
-    }
-
-    /// A signed or unsigned `icmp`, or an `fcmp`, at the width the leaf of the node's
-    /// mint carries, zero-extended to the `I32` bool.
+    /// A comparison of two types, of two rationals or with `?`; any other is translated by its
+    /// instruction's type.
     ///
     /// # Safety
     /// `node` must be a node of a comparison's mint, `[lhs, rhs]`.
@@ -1602,8 +1588,6 @@ impl<'a> Lowerer<'a, '_> {
         op: CmpOp,
     ) -> Result<Value, CompileError> {
         let (lhs, rhs) = operands(node);
-        // The width is in the mint: the parse chose its leaf for the resolved operand
-        // types, so they are not classified a second time here.
         let leaf = mint::operation_of(dyad::ty(node)).unwrap_or(std::ptr::null_mut());
         let unknown_cmp = self.types.ops.unknown_cmp_of(leaf);
         if let Some(equal) = self.types.ops.type_cmp_of(leaf).or(unknown_cmp) {
@@ -1621,37 +1605,7 @@ impl<'a> Lowerer<'a, '_> {
         if self.types.ops.is_rational_cmp(leaf) {
             return self.lower_rational_compare(op, lhs, rhs);
         }
-        let Some(logos) = self.types.ops.cmp_nt_of(leaf) else {
-            return Err(CompileError::NotLowerable(node));
-        };
-        let l = self.lower(lhs)?;
-        let r = self.lower(rhs)?;
-        if logos.is_float() {
-            let cc = match op {
-                CmpOp::Lt => FloatCC::LessThan,
-                CmpOp::Gt => FloatCC::GreaterThan,
-                CmpOp::Le => FloatCC::LessThanOrEqual,
-                CmpOp::Ge => FloatCC::GreaterThanOrEqual,
-                CmpOp::Eq => FloatCC::Equal,
-                CmpOp::Ne => FloatCC::NotEqual,
-            };
-            Ok(self.fcmp(cc, l, r))
-        } else {
-            let s = logos.is_signed_int();
-            let cc = match (op, s) {
-                (CmpOp::Lt, true) => IntCC::SignedLessThan,
-                (CmpOp::Lt, false) => IntCC::UnsignedLessThan,
-                (CmpOp::Gt, true) => IntCC::SignedGreaterThan,
-                (CmpOp::Gt, false) => IntCC::UnsignedGreaterThan,
-                (CmpOp::Le, true) => IntCC::SignedLessThanOrEqual,
-                (CmpOp::Le, false) => IntCC::UnsignedLessThanOrEqual,
-                (CmpOp::Ge, true) => IntCC::SignedGreaterThanOrEqual,
-                (CmpOp::Ge, false) => IntCC::UnsignedGreaterThanOrEqual,
-                (CmpOp::Eq, _) => IntCC::Equal,
-                (CmpOp::Ne, _) => IntCC::NotEqual,
-            };
-            Ok(self.icmp(cc, l, r))
-        }
+        Err(CompileError::NotLowerable(node))
     }
 
     /// `op` over two rationals, each side giving where its sixteen bytes lie: the left fraction is
@@ -2131,11 +2085,11 @@ impl<'a> Lowerer<'a, '_> {
         let argv = if front + words == 0 {
             self.builder.ins().iconst(self.ptr_ty, 0)
         } else {
-            let block = self.builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                ((front + words) * 8) as u32,
-                3,
-            ));
+            let slots: Vec<_> = by_copy::slots(core, callee).collect();
+            let receiver = crate::identities::is_receiver(callee, 0);
+            let ran = self.ran_arguments(node);
+            let given_ahead = ran.is_some();
+            let block = ran.unwrap_or_else(|| self.argument_block(front + words));
             match dest {
                 Some(dest) if front == 0 => {
                     self.builder.ins().stack_store(dest, block, 0);
@@ -2149,27 +2103,29 @@ impl<'a> Lowerer<'a, '_> {
                 }
                 _ => {}
             }
-            for (i, slot) in by_copy::slots(core, callee).enumerate() {
+            // A receiver that is a place is found last, as the interpreter finds it.
+            let mut ahead = None;
+            let in_turn = if given_ahead {
+                0..usize::from(receiver)
+            } else {
+                if receiver && args.len() > 1 {
+                    ahead = self.lower_ahead(args[0])?;
+                }
+                usize::from(ahead.is_some())..args.len()
+            };
+            for i in in_turn {
                 let arg = args[i];
-                let at = ((front + slot.word) * 8) as i32;
-                let holds = dyad::ty(arg) == core.hold_;
-                if let Some(width) = slot.width {
-                    let src = by_copy::lower_record_addr(self, arg)?;
-                    let dst = self.builder.ins().stack_addr(self.ptr_ty, block, at);
-                    self.copy_bytes(dst, src, width);
-                    if holds {
-                        let first = self.unwind.len() == held_from;
-                        self.unwind.push(Unwind::Held { arg, this: dst, first });
-                    }
-                    continue;
-                }
-                let v = self.lower(arg)?;
-                let v = self.container(arg, v);
-                self.builder.ins().stack_store(v, block, at);
-                if holds {
+                let this = self.lower_arg(&slots[i], arg, block, front)?;
+                if dyad::ty(arg) == core.hold_ {
                     let first = self.unwind.len() == held_from;
-                    self.unwind.push(Unwind::Held { arg, this: v, first });
+                    self.unwind.push(Unwind::Held { arg, this, first });
                 }
+            }
+            if let Some(ahead) = ahead {
+                let open = self.ahead.len();
+                self.ahead.extend(ahead);
+                self.lower_arg(&slots[0], args[0], block, front)?;
+                debug_assert_eq!(self.ahead.len(), open, "a path's node was lowered twice");
             }
             self.builder.ins().stack_addr(self.ptr_ty, block, (front * 8) as i32)
         };
@@ -2219,6 +2175,93 @@ impl<'a> Lowerer<'a, '_> {
             Some(nt) => narrow_from_i64(self.builder, r, nt),
             None => self.const_i32(0),
         })
+    }
+
+    /// A stack slot for an argument block of `words` words.
+    fn argument_block(&mut self, words: usize) -> StackSlot {
+        self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            (words * 8) as u32,
+            3,
+        ))
+    }
+
+    /// Lowers the argument `arg` into its `slot` of the argument block `block`, whose first
+    /// `front` words are not the call's own: a record copied at its width, whose address there is
+    /// given, anything else in its container, which is given.
+    ///
+    /// # Safety
+    /// `slot` must be one of `block`'s and `arg` an argument of its type, from the store.
+    unsafe fn lower_arg(
+        &mut self,
+        slot: &by_copy::Slot,
+        arg: DyadPtr,
+        block: StackSlot,
+        front: usize,
+    ) -> Result<Value, CompileError> {
+        let at = ((front + slot.word) * 8) as i32;
+        if let Some(width) = slot.width {
+            let src = by_copy::lower_record_addr(self, arg)?;
+            let dst = self.builder.ins().stack_addr(self.ptr_ty, block, at);
+            self.copy_bytes(dst, src, width);
+            return Ok(dst);
+        }
+        let v = self.lower(arg)?;
+        let v = self.container(arg, v);
+        self.builder.ins().stack_store(v, block, at);
+        Ok(v)
+    }
+
+    /// Lowers what the path `receiver` runs before its place is found; `None`, and nothing
+    /// lowered, where it is a value and no place.
+    ///
+    /// # Safety
+    /// `receiver` must be a reduced dyad from the store.
+    unsafe fn lower_ahead(
+        &mut self,
+        receiver: DyadPtr,
+    ) -> Result<Option<Vec<(DyadPtr, Ran)>>, CompileError> {
+        use crate::identities::read::{run_ahead, Ahead};
+        let Some(steps) = run_ahead(self.types, receiver) else {
+            return Ok(None);
+        };
+        let mut ran = Vec::new();
+        for step in steps {
+            ran.push(match step {
+                Ahead::Value(node) => (self.types.through(node), Ran::Value(self.lower(node)?)),
+                Ahead::Arguments { call, finder } => {
+                    let args = crate::parse::null_terminated(dyad::value(call) as *const DyadPtr);
+                    let given = by_copy::block(self.types, finder);
+                    let block = self.argument_block(given.words);
+                    let receivers = usize::from(given.receiver);
+                    for (slot, &arg) in given.slots.iter().zip(args).skip(receivers) {
+                        self.lower_arg(slot, arg, block, 0)?;
+                    }
+                    (call, Ran::Arguments(block))
+                }
+            });
+        }
+        Ok(Some(ran))
+    }
+
+    /// The value `node` gave ahead, taken.
+    fn ran_value(&mut self, node: DyadPtr) -> Option<Value> {
+        let ran = |(of, ran): &(DyadPtr, Ran)| *of == node && matches!(ran, Ran::Value(_));
+        let at = self.ahead.iter().position(ran)?;
+        match self.ahead.remove(at).1 {
+            Ran::Value(value) => Some(value),
+            Ran::Arguments(_) => None,
+        }
+    }
+
+    /// The argument block the finder's call `call` was given ahead, taken.
+    fn ran_arguments(&mut self, call: DyadPtr) -> Option<StackSlot> {
+        let ran = |(of, ran): &(DyadPtr, Ran)| *of == call && matches!(ran, Ran::Arguments(_));
+        let at = self.ahead.iter().position(ran)?;
+        match self.ahead.remove(at).1 {
+            Ran::Arguments(block) => Some(block),
+            Ran::Value(_) => None,
+        }
     }
 
     /// The argument block and count a call through a place hands the function at `fn_node`:
@@ -2329,21 +2372,21 @@ impl Drop for Artifact {
 /// `fn_node` must be a valid function node from the store, and any storage its
 /// body references must outlive every call of the installed code.
 pub unsafe fn compile_fn(
-    store: &mut crate::store::Store,
+    rt: &mut Runtime,
     lower: &LowerTable,
-    types: &Core,
     fn_node: DyadPtr,
 ) -> Result<(), CompileError> {
-    let Some(artifact) = compile_fn_body(lower, &store.starts, types, fn_node)? else {
+    let Some(artifact) = compile_fn_body(rt, lower, fn_node)? else {
         return Ok(());
     };
+    let types = rt.types();
     let bcode_slot = (dyad::value(fn_node) as *mut DyadPtr).add(FN_BCODE);
     if (*bcode_slot).is_null() {
         *bcode_slot =
-            crate::identities::callable::mint(store, types.callable_, 0, types.conv_container);
+            crate::identities::callable::mint(rt.store, types.callable_, 0, types.conv_container);
     }
     install(fn_node, artifact.ptr as usize);
-    store.install_artifact(fn_node, artifact);
+    rt.store.install_artifact(fn_node, artifact);
     Ok(())
 }
 
@@ -2365,9 +2408,8 @@ unsafe fn install(fn_node: DyadPtr, entry: usize) {
 /// # Safety
 /// As [`compile_fn`].
 unsafe fn compile_fn_body(
+    rt: &mut Runtime,
     lower: &LowerTable,
-    starts: &Starts,
-    types: &Core,
     fn_node: DyadPtr,
 ) -> Result<Option<Artifact>, CompileError> {
     let unknown = crate::parse::fn_unknown(fn_node);
@@ -2380,8 +2422,8 @@ unsafe fn compile_fn_body(
     if body.is_null() {
         return Ok(None);
     }
-    let ret = return_kind(types, *fields.add(FN_OUTPUT))?;
-    compile_body(lower, starts, types, fn_node, body, ret).map(Some)
+    let ret = return_kind(rt.types(), *fields.add(FN_OUTPUT))?;
+    compile_body(rt, lower, fn_node, body, ret).map(Some)
 }
 
 /// How the declared output travels in the container, as the interpreter's call carries it: not
@@ -2390,7 +2432,10 @@ unsafe fn compile_fn_body(
 ///
 /// # Safety
 /// `out` must be a type node from the store.
-unsafe fn return_kind(types: &Core, out: DyadPtr) -> Result<Option<NumType>, CompileError> {
+pub(crate) unsafe fn return_kind(
+    types: &Core,
+    out: DyadPtr,
+) -> Result<Option<NumType>, CompileError> {
     use crate::identities::read::{carry_of, type_under, Carry};
     if type_under(types, out).is_some_and(|t| is_void_type(t)) {
         return Ok(None);
@@ -2410,13 +2455,12 @@ unsafe fn return_kind(types: &Core, out: DyadPtr) -> Result<Option<NumType>, Com
 /// # Safety
 /// As [`compile_fn`]; `code_leaf` must be a callable value from the store.
 pub(crate) unsafe fn compile_into(
-    store: &mut crate::store::Store,
+    rt: &mut Runtime,
     lower: &LowerTable,
-    types: &Core,
     fn_node: DyadPtr,
     code_leaf: DyadPtr,
 ) -> Result<(), CompileError> {
-    let Some(artifact) = compile_fn_body(lower, &store.starts, types, fn_node)? else {
+    let Some(artifact) = compile_fn_body(rt, lower, fn_node)? else {
         return Ok(());
     };
     let bcode_slot = (dyad::value(fn_node) as *mut DyadPtr).add(FN_BCODE);
@@ -2424,20 +2468,19 @@ pub(crate) unsafe fn compile_into(
         *bcode_slot = code_leaf;
     }
     install(fn_node, artifact.ptr as usize);
-    store.install_artifact(fn_node, artifact);
+    rt.store.install_artifact(fn_node, artifact);
     Ok(())
 }
 
 /// # Safety
 /// See [`compile_body`].
 pub unsafe fn compile_nullary_i32(
+    rt: &mut Runtime,
     lower: &LowerTable,
-    types: &Core,
     root: DyadPtr,
 ) -> Result<Artifact, CompileError> {
     // No self to recurse into; v1 bare expressions are i32 (or bool, physically i32).
-    let starts = Starts::default();
-    compile_body(lower, &starts, types, std::ptr::null_mut(), root, Some(NumType::I32))
+    compile_body(rt, lower, std::ptr::null_mut(), root, Some(NumType::I32))
 }
 
 /// Compile `root` as the body of `self_fn`, each argument copied from the argument
@@ -2448,27 +2491,35 @@ pub unsafe fn compile_nullary_i32(
 /// `root` must be a valid dyad tree from the store, and any variable storage its
 /// leaves reference must outlive every call to the returned [`Artifact`] (the
 /// addresses are baked into the code).
-pub(crate) unsafe fn compile_body(
+unsafe fn compile_body(
+    rt: &mut Runtime,
     lower: &LowerTable,
-    starts: &Starts,
-    types: &Core,
     self_fn: DyadPtr,
     root: DyadPtr,
     ret: Option<NumType>,
 ) -> Result<Artifact, CompileError> {
-    // Two passes: the first lowers into a discarded function, recording how
-    // every frame place is used; the offsets used only as consistent scalars,
-    // address never taken, promote to register variables on the real pass.
-    // Nor does the discarded one start a line's variables at 0: how many a line needs is
-    // what it counts.
-    let mut stats = PlaceStats::default();
-    let none = HashMap::new();
-    build_pass(lower, starts, types, self_fn, root, ret, Some(&mut stats), &[], &none, false)?;
-    let promote = stats.promotable();
-    let held = &stats.held;
-    let compiled =
-        build_pass(lower, starts, types, self_fn, root, ret, None, &promote, held, true)?;
-    Ok(compiled.expect("the finishing pass returns the artifact"))
+    let depth = rt.depth();
+    let compiled = unpanicked(|| {
+        // Two passes: the first lowers into a discarded function, recording how
+        // every frame place is used; the offsets used only as consistent scalars,
+        // address never taken, promote to register variables on the real pass.
+        // Nor does the discarded one start a line's variables at 0: how many a line needs is
+        // what it counts.
+        let mut stats = PlaceStats::default();
+        let none = HashMap::new();
+        build_pass(rt, lower, self_fn, root, ret, Some(&mut stats), &[], &none, false)?;
+        let promote = stats.promotable();
+        let held = &stats.held;
+        let compiled = build_pass(rt, lower, self_fn, root, ret, None, &promote, held, true)?;
+        Ok(compiled.expect("the finishing pass returns the artifact"))
+    });
+    compiled.inspect_err(|_| rt.back_to(depth))
+}
+
+/// What `work` gives, its panic a refusal: a translation may give what Cranelift ends the compile
+/// over with a panic.
+fn unpanicked<T>(work: impl FnOnce() -> Result<T, CompileError>) -> Result<T, CompileError> {
+    guarded(work).unwrap_or_else(|panicked| Err(CompileError::Run(Box::new(panicked))))
 }
 
 /// The builder of a module for machine code of this computer's, with Cranelift's settings `also`
@@ -2494,9 +2545,8 @@ pub(crate) fn host_builder(
 /// See [`compile_body`].
 #[allow(clippy::too_many_arguments)]
 unsafe fn build_pass(
+    rt: &mut Runtime,
     lower: &LowerTable,
-    starts: &Starts,
-    types: &Core,
     self_fn: DyadPtr,
     root: DyadPtr,
     ret: Option<NumType>,
@@ -2505,6 +2555,7 @@ unsafe fn build_pass(
     held: &HashMap<DyadPtr, usize>,
     finish: bool,
 ) -> Result<Option<Artifact>, CompileError> {
+    let types = rt.types();
     let mut module = JITModule::new(host_builder(&[]).map_err(cl)?);
     let ptr_ty = module.isa().pointer_type();
     let mut ctx = module.make_context();
@@ -2637,7 +2688,9 @@ unsafe fn build_pass(
             let mut lw = Lowerer {
                 builder: &mut builder,
                 lower,
-                starts,
+                rt: (rt as *mut Runtime).cast(),
+                failed: None,
+                taken: HashMap::new(),
                 ptr_ty,
                 flags: MemFlagsData::new(),
                 module: &mut module,
@@ -2660,6 +2713,7 @@ unsafe fn build_pass(
                 lines: Vec::new(),
                 made: Vec::new(),
                 targets: Vec::new(),
+                ahead: Vec::new(),
             };
             // SAFETY: `root` is a valid dyad tree from the store, as [`compile_body`] requires.
             lw.lower_as_value(|lw| unsafe { lw.lower_given(root) })?

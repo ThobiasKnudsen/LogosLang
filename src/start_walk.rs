@@ -17,7 +17,7 @@ use crate::identities::numtype::{ADDR_TAG, COMMENT_TAG, STRING_TAG, VOID_TAG};
 use crate::identities::read::{self, Read};
 use crate::identities::{
     array, by_copy, callable, gate, hashmap, held_type, instance, meta, numtype, run_body, scope,
-    this, union, waiting,
+    this, type_mod, union, waiting,
 };
 use crate::store::{Sides, Store};
 use crate::Core;
@@ -35,8 +35,7 @@ pub(crate) struct Entries {
 pub(crate) struct Reach {
     /// Whether the walk reached each byte of the arena.
     pub(crate) arena: Vec<bool>,
-    /// Each block `alloc` made that the walk reached, by its address, and whether it reached each
-    /// of its bytes.
+    /// Each heap block the walk reached, by its address, and whether it reached each of its bytes.
     pub(crate) blocks: BTreeMap<usize, Vec<bool>>,
     /// Each word that holds an address, by its own address, in the arena, a block or the core.
     pub(crate) sites: BTreeSet<usize>,
@@ -102,6 +101,14 @@ fn stray(at: usize, v: usize) -> String {
 /// `t` must be a type node of the store.
 unsafe fn owns_block(types: &Core, t: DyadPtr) -> bool {
     matches!(drop_model::teardown_of_type(types, t), Teardown::Block(_))
+}
+
+/// Whether a place of the type `t` owns the node it holds where the store does not.
+///
+/// # Safety
+/// `t` must be a type node of the store.
+unsafe fn owns_node(types: &Core, t: DyadPtr) -> bool {
+    matches!(drop_model::teardown_of_type(types, t), Teardown::Dyad)
 }
 
 impl<'a> Walk<'a> {
@@ -244,6 +251,29 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
+    /// The word at `at`, a `dyad` place's, holds a node's address, or null; the place owns a node
+    /// outside the arena, a heap block of its own: the type's address, then the bytes of a value
+    /// of that type. stand-in for identities/dyad.logos.
+    ///
+    /// # Safety
+    /// `at` must hold a value of `dyad`.
+    unsafe fn owned_node(&mut self, at: usize) -> Result<(), String> {
+        let v = word(at);
+        if v == 0 || self.in_arena(v, WORD) {
+            return self.node_word(at);
+        }
+        self.site(at)?;
+        let Some(len) = self.heap_block(v) else {
+            return Ok(());
+        };
+        self.node_word(v)?;
+        if len > WORD {
+            let node = v as DyadPtr;
+            self.todo.push(Step::Place(dyad::ty(node), dyad::value(node) as usize));
+        }
+        Ok(())
+    }
+
     /// # Safety
     /// As [`Self::node_word`], for each of the `n` words from `at`.
     unsafe fn node_words(&mut self, at: usize, n: usize) -> Result<(), String> {
@@ -383,6 +413,12 @@ impl<'a> Walk<'a> {
         }
         self.site(v)?;
         self.data(rec, len)?;
+        for (name, off) in meta::map_fields().filter(|&(_, off)| word(rec + off) != 0) {
+            let Some(map) = type_mod::declared_field(self.types, self.types.type_, name) else {
+                return Err(stray(rec + off, word(rec + off)));
+            };
+            self.todo.push(Step::Place(gate::under(map), rec + off));
+        }
         words.into_iter().try_for_each(|off| self.node_word(rec + off))
     }
 
@@ -524,16 +560,29 @@ impl<'a> Walk<'a> {
         self.block(v, pointee)
     }
 
-    /// The block `alloc` made at `v`: its length is the one its header holds, and each cell is a
-    /// `pointee`. stand-in for identities/alloc.logos.
+    /// The heap block at `v` is reached: its length, the one its header holds, or `None` where the
+    /// walk had reached it.
+    ///
+    /// # Safety
+    /// `v` must be a live block from `heap_alloc`.
+    unsafe fn heap_block(&mut self, v: usize) -> Option<usize> {
+        if self.reach.blocks.contains_key(&v) {
+            return None;
+        }
+        let len = drop_model::block_size(v as *mut u8);
+        self.reach.blocks.insert(v, vec![false; len]);
+        Some(len)
+    }
+
+    /// The block `alloc` made at `v`: each cell is a `pointee`.
+    /// stand-in for identities/alloc.logos.
     ///
     /// # Safety
     /// `v` must be a live block from `alloc` whose cells hold values of `pointee`.
     unsafe fn block(&mut self, v: usize, pointee: DyadPtr) -> Result<(), String> {
-        if self.reach.blocks.contains_key(&v) {
+        let Some(len) = self.heap_block(v) else {
             return Ok(());
-        }
-        let len = drop_model::block_size(v as *mut u8);
+        };
         let width = match read::carry_of(self.types, pointee) {
             Some(_) => by_copy::place_width(self.types, pointee),
             None => 0,
@@ -541,7 +590,6 @@ impl<'a> Walk<'a> {
         if width == 0 || !len.is_multiple_of(width) {
             return Err(format!("the block at {v:#x} holds cells the walk reads no layout of"));
         }
-        self.reach.blocks.insert(v, vec![false; len]);
         for cell in (v..v + len).step_by(width) {
             self.todo.push(Step::Place(pointee, cell));
         }
@@ -573,6 +621,7 @@ impl<'a> Walk<'a> {
             return Ok(());
         }
         match read::place_layout(types, t) {
+            Some((Read::Container(_), _)) if owns_node(types, t) => self.owned_node(at),
             Some((Read::Container(_), _)) => self.node_word(at),
             Some((Read::Scalar(_), n)) => self.data(at, n),
             // stand-in for identities/rational_number.logos.
