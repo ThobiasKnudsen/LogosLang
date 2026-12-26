@@ -196,7 +196,7 @@ pub(crate) unsafe fn build_address(
 }
 
 /// What a pointer to a value of type `t` points at: `t` without its `offset N`, which says where
-/// the value lies in its holder, so `@ offset 4 i32` is `@ i32` and `&` of a field at any byte
+/// the value lies in its holder, so `@ offset 32 i32` is `@ i32` and `&` of a field at any byte
 /// gives one type (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and
 /// `mut` before a pointer gates the pointer itself‹ [[R382]]).
 ///
