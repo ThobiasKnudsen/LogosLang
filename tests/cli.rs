@@ -37902,8 +37902,8 @@ fn a_dyad_field_keeps_a_node_no_other_place_ends() {
 }
 
 /// The node of a `dyad` field is the field's alone: what reads it into another place takes a copy, so
-/// each `box` is freed once, by the place that holds it, and the field's by nothing yet: stand-in for
-/// #256 (›`:=` decides nothing about copy or reference; the type's reading rule does‹ [[R107]]).
+/// each `box` is freed once, by the place that holds it, and the field's by nothing yet:
+/// stand-in for #256 (›`:=` decides nothing about copy or reference; the type's reading rule does‹ [[R107]]).
 #[test]
 fn a_node_read_out_of_a_dyad_field_is_a_copy_of_the_fields() {
     let defs = "box := type ( p := pub mut own @i32 ?, \
