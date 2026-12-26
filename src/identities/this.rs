@@ -324,6 +324,15 @@ pub(crate) unsafe fn field_binding_of(types: &Core, read: DyadPtr) -> DyadPtr {
     *ops.add(if dyad::ty(read) == types.this.slot { 2 } else { 3 })
 }
 
+/// What a field read, or the block of a place, reaches into; `None` for any other node.
+///
+/// # Safety
+/// `node` must be a valid dyad from the store.
+pub(crate) unsafe fn reads_into(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    (is_field_read(types, node) || dyad::ty(node) == types.this.block)
+        .then(|| *(dyad::value(node) as *const DyadPtr))
+}
+
 /// Whether the type's own `parse` built the read.
 ///
 /// # Safety
@@ -656,7 +665,8 @@ unsafe fn field_name<'a>(ops: *const DyadPtr) -> &'a str {
 /// # Safety
 /// `ops` must be the operands of a node [`build_named`] or [`build_named_write`] built.
 unsafe fn named_slot(rt: &mut Runtime, ops: *const DyadPtr) -> Result<Named, RunError> {
-    let this = rt.run(*ops)? as DyadPtr;
+    let placed = rt.run(*ops)? as DyadPtr;
+    let this = if placed.is_null() { placed } else { rt.through(placed) };
     if this.is_null() || rt.fresh_this() != Some(this) || rt.unstamped(this) {
         return Err(RunError::FieldBeforeStamp);
     }

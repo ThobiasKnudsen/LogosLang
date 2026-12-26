@@ -545,8 +545,9 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::BadDyadType => {
             "`dyad (v)` cannot make a node of this value's type yet: it takes a value whose \
              type's value moves whole (a number, a bool, a pointer, a rational, a record kept in \
-             its bytes), or a type with `type` written before it in the bracket, as in \
-             `dyad (type i32)` or `dyad (type t)` for a name `t` that holds a type"
+             its bytes), a type whose nodes hold nothing, as in `dyad void`, or a type with \
+             `type` written before it in the bracket, as in `dyad (type i32)` or \
+             `dyad (type t)` for a name `t` that holds a type"
                 .into()
         }
         ParseError::DyadTakesOneLine(lines) => format!(
@@ -1248,6 +1249,14 @@ pub fn run_message(e: &RunError) -> String {
         RunError::PastEnd { index, size } => {
             format!("index {index} is past the end ({size} items)")
         }
+        RunError::NoSuchText(number) => format!("no text has the number {number}"),
+        RunError::InsideCharacter(byte) => {
+            format!("byte {byte} is inside a character, where no word starts")
+        }
+        RunError::ReadTwoWays { text, byte } => format!(
+            "the word that ends at byte {byte} of text {text} was read in two ways, and the word \
+             after it depends on which is meant"
+        ),
         RunError::BadCount(n) => format!("an alloc count cannot be negative ({n})"),
         RunError::NotDerefable => "only a scalar or a pointer is read through a pointer".into(),
         RunError::NoLayout(_) => "this type has no field layout to construct".into(),

@@ -139,9 +139,6 @@ struct Context<'a> {
     /// The bindings the member read under construction reaches, root first: what `.` writes
     /// onto the cell it places, for the write it may be the target of.
     member_path: Vec<DyadPtr>,
-    /// Whether the node the member read under construction gives is a type held as a value
-    /// ([`Cell::type_value`]), which `.` writes onto the cell it places.
-    member_type_value: bool,
     /// The last value `path_operand` gave and the node it stands for, with the item it went
     /// through, or nulls: what `.` and `:` write onto the cell they place where they place that
     /// value ([`Cell::reached`]).
@@ -252,6 +249,9 @@ struct Context<'a> {
     /// it stands at. It runs once, at the definition, so its places are global
     /// and no call's slot is in reach (DESIGN ›Two muts, and the storage partition‹).
     once_at: Option<usize>,
+    /// With `once_at`, how many scopes are open where that name stands: a scope open inside them
+    /// is a part of its value, whose own names it holds.
+    once_open: usize,
     /// While the right side of a write that places it is read: the index among the open scopes of
     /// the one the write stands in; each scope open inside it holds a part of what is placed.
     placed_side: Option<usize>,
@@ -316,7 +316,6 @@ impl<'a> Context<'a> {
             fn_head: None,
             member_root: std::ptr::null_mut(),
             member_path: Vec::new(),
-            member_type_value: false,
             member_reached: (std::ptr::null_mut(), Reached::NONE),
             run_fields: None,
             frames: Vec::new(),
@@ -355,6 +354,7 @@ impl<'a> Context<'a> {
             name_next: None,
             member_fn_depth: None,
             once_at: None,
+            once_open: 0,
             placed_side: None,
             field_hole: None,
             macros: 0,
@@ -481,7 +481,7 @@ impl<'a> Parser<'a> {
         // `&mut Store` has one owner.
         let rt = crate::run::Runtime::new(types, store);
         Parser {
-            cx: Context::top(source, scopes),
+            cx: Context { open: vec![OpenScope::program()], ..Context::top(source, scopes) },
             outer: Vec::new(),
             tape_hosts: Vec::new(),
             rt,
