@@ -1194,12 +1194,10 @@ pub fn run_message(e: &RunError) -> String {
              first, `m = hashmap K -> V`"
                 .into()
         }
-        RunError::KeyNotRead => {
-            "a `dyad` key is compared by its type and its value, and the copy the map keeps of \
-             this one would not compare equal to it, as the copy of a value that owns memory never \
-             does: use a key that owns none"
-                .into()
-        }
+        RunError::KeyOwnsMemory => "this `dyad` key owns memory: the map keeps a copy of each key, \
+                                    and the copy owns memory of its own, so no read would find it; \
+                                    use a number, a text, a type or a record of these as the key"
+            .into(),
         RunError::NoName => "this cell holds no name".into(),
         RunError::CellNotAType => {
             "this cell was checked to hold a type, but the tape changed since and it holds something else"

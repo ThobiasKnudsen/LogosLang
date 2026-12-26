@@ -9788,8 +9788,8 @@ fn over_owned_map(key: &str, value: &str, g: &str, call: &str) -> Vec<Result<i64
 }
 
 /// A map written in Logos finds each type of key a `hashmap` takes: a text by what it says, a
-/// `dyad` by the type and the value of its node, any other key by its bits (›An identity whose work is still done in Rust is written in Logos and
-/// calls Rust over the C ABI‹ [[R410]]).
+/// `dyad` by the type and the value of its node, any other key by its bits (›An identity whose work
+/// is still done in Rust is written in Logos and calls Rust over the C ABI‹ [[R410]]).
 #[test]
 fn a_map_written_in_logos_finds_every_type_of_key() {
     let mut rows: Vec<(&str, String, &str, i64)> = Vec::new();
@@ -9838,11 +9838,68 @@ fn a_map_written_in_logos_finds_every_type_of_key() {
     for (key, g, call, value) in rows {
         assert_eq!(over_owned_map(key, "i64", &g, call), vec![Ok(value); 2], "{key}: {g}");
     }
-    // The entry keeps a copy, and the copy of a value that owns memory reads as another value.
-    let owns = "fn () -> i64 ( m := mut made(), d := dyad (bag (1)), m.set(d, 1), 1 )";
-    for ran in over_owned_map("dyad", "i64", owns, "g()") {
-        let refused = ran.expect_err("a key no lookup finds again");
-        assert!(refused.contains("would not compare equal to it"), "{refused}");
+}
+
+/// Two `dyad` keys of a map written in Logos are one where their types and their values are the
+/// same, the fields of a record each by what it holds, and a key that owns memory is refused
+/// (›A declared hashmap is the empty map‹ [[R17]]).
+#[test]
+fn a_dyad_key_of_a_map_written_in_logos_is_its_type_and_its_value() {
+    const ONE: i64 = 22;
+    const TWO: i64 = 12;
+    let given = "fn (a := dyad, b := dyad) -> i64 ( \
+                     m := mut made(), m.set(a, 1), m.set(b, 2), m.at(a) * 10 + m.at(b) \
+                 ),\n\
+                 f1 := fn () -> i32 ( 1 ),\n\
+                 f2 := fn () -> i32 ( 1 ),\n\
+                 gap := type ( a := pub u8 ?, b := pub i64 ? ),\n\
+                 named := type ( n := pub string ?, k := pub i32 ? ),\n\
+                 typed := type ( t := pub type ? ),\n\
+                 held := type ( d := pub dyad ? ),\n\
+                 one_of := type union ( i := mut i32, f := mut f32, s := mut string ),\n\
+                 same := fn () -> i64 ( \
+                     p := dyad (i32 5), q := dyad (i32 5), g(held (p), held (q)) \
+                 ),\n\
+                 other := fn () -> i64 ( \
+                     p := dyad (i32 5), q := dyad (u8 5), g(held (p), held (q)) \
+                 ),\n\
+                 owns := fn () -> i64 ( p := dyad (bag (1)), k := held (p), g(k, k) )";
+    for (call, value) in [
+        ("g(i32 5, i32 5)", ONE),
+        ("g(i32 5, u8 5)", TWO),
+        ("a := dyad (i32 5),\nb := dyad (i32 5),\ng(a, b)", ONE),
+        ("g(f64 0.0, f64 0.0)", ONE),
+        ("g(f64 0.0, f64 0.0 * f64 -1.0)", TWO),
+        ("g(«ab», «ab»)", ONE),
+        ("g(«ab», «ac»)", TWO),
+        ("g(i32, i32)", ONE),
+        ("g(i32, u8)", TWO),
+        ("g(f1, f1)", ONE),
+        ("g(f1, f2)", TWO),
+        ("g(gap (1, 2), gap (1, 2))", ONE),
+        ("g(gap (1, 2), gap (1, 3))", TWO),
+        ("g(named («ab», 2), named («ab», 2))", ONE),
+        ("g(named («ab», 2), named («ac», 2))", TWO),
+        ("g(typed (i32), typed (i32))", ONE),
+        ("g(typed (i32), typed (u8))", TWO),
+        ("same()", ONE),
+        ("other()", TWO),
+        ("a := mut one_of,\na.s = «ab»,\nb := mut one_of,\nb.s = «ab»,\ng(a, b)", ONE),
+        ("a := mut one_of,\na.i = 0,\nb := mut one_of,\nb.f = 0.0,\ng(a, b)", TWO),
+    ] {
+        assert_eq!(over_owned_map("dyad", "i64", given, call), vec![Ok(value); 2], "{call}");
+    }
+    for call in [
+        "k := bag (1),\ng(k, k)",
+        "k := mut vec i32 [1, 2],\ng(k, k)",
+        "k := mut hashmap i32 -> i32,\ng(k, k)",
+        "k := (alloc 1 of mut i32 5).value,\ng(k, k)",
+        "owns()",
+    ] {
+        for ran in over_owned_map("dyad", "i64", given, call) {
+            let refused = ran.expect_err("a key no read finds again");
+            assert!(refused.contains("this `dyad` key owns memory"), "{call}: {refused}");
+        }
     }
 }
 
