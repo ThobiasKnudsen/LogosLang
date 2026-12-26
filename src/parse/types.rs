@@ -3057,8 +3057,8 @@ impl<'a> Parser<'a> {
     /// field read from its line alone: `name := T ?`, `name := T` or `size := u64 0`, the
     /// [`field_default`] written there its default, under the marks the line wrote and those the
     /// parse gave it since, its byte `offset N` among them (›Inside a type body, a field's byte is
-    /// its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). A line such as `x := type i32`,
-    /// whose name holds a type, declares no field.
+    /// its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). A line whose value
+    /// [`field_default`] refuses declares no field.
     ///
     /// # Errors
     /// The run error of a mint.
