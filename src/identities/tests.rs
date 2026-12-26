@@ -9198,6 +9198,368 @@ fn an_extern_function_runs_alike_at_the_top_and_on_both_tiers() {
     assert_eq!(compiled[0], Ok(321), "its body is machine code already");
 }
 
+/// A text read a word at a time gives the words `lex «…»` gives of it, and stops with its error
+/// where nothing spells the next one (›`-` negates where a space stands before it and none after, or
+/// no value stands to its left; any other `-` subtracts‹ [[R157]]).
+#[test]
+fn a_text_lexed_a_word_at_a_time_gives_the_words_lexed_from_it_whole() {
+    let (mut store, trie, core) = new_core();
+    let mut s = ScopeStack::new();
+    s.push(core.root_scope);
+    let mut texts: Vec<String> = ["identities", "examples"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(format!("{}/{dir}", env!("CARGO_MANIFEST_DIR"))).unwrap())
+        .map(|file| file.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "logos"))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect();
+    assert!(texts.len() > 10, "the files are read");
+    let short = [
+        "",
+        "  ",
+        " a ",
+        "5 - 2",
+        "5, -2",
+        "5 -2",
+        "5-2",
+        "- 5",
+        "a - -m",
+        "a.b",
+        "a .b",
+        "a. b",
+        "t.0.1",
+        "t.0 -1",
+        "x@ - 1",
+        "x@ -1",
+        "x@-1",
+        "x@@ - 1",
+        "x@@ -1",
+        "x @ -1",
+        "+ x@ -1",
+        "+@ -1",
+        "@ -1",
+        "@ - 1",
+        "@@ - 1",
+        "(a) -1",
+        "(a)-1",
+        "(a)@ -1",
+        "f(a) - 1",
+        "f(a) -1",
+        "[a] - 1",
+        "a ?-m",
+        "«s» - m",
+        "«a {x + «{y}»} b» -1",
+        "a # note\n -1",
+        "a # note\n - 1",
+        "æ - ø",
+        "i32 -m",
+        "1.5.a",
+        "5mango",
+        "a «",
+        "a - «{»",
+        "«a {b",
+    ];
+    texts.extend(short.map(String::from));
+    let mut stopped = Vec::new();
+    for text in &texts {
+        let whole = crate::parse::lex_fragment(&s, &trie, &mut store, &core, text);
+        let number = store.listed.len() as u32;
+        // SAFETY: `texts` stays as it is until the test ends.
+        store.listed.push(unsafe { crate::parse::ListedText::new(text) });
+        let (mut byte, mut words) = (0, Vec::new());
+        let stop = loop {
+            match crate::parse::lex_next(&s, &trie, &mut store, &core, number, byte) {
+                Ok(Some(cell)) => {
+                    byte = cell.end() as u32;
+                    words.push(cell);
+                }
+                Ok(None) => break None,
+                Err(e) => break Some(e),
+            }
+        };
+        let told = |c: &crate::parse::Cell| {
+            let names = (!c.is_fresh(&core)).then(|| (c.identity(&core), c.binding(&core)));
+            (c.start, c.spelling().to_string(), names)
+        };
+        match whole {
+            Ok(tape) => {
+                assert_eq!(stop, None, "{text}");
+                assert_eq!(words.len(), tape.cells().len(), "{text}");
+                for (word, cell) in words.iter().zip(&tape.cells()) {
+                    assert_eq!(told(word), told(cell), "{text}");
+                }
+            }
+            Err(e) => {
+                assert_eq!(stop, Some(crate::run::RunError::unlexed(&e)), "{text}");
+                stopped.push(text);
+            }
+        }
+    }
+    assert_eq!(stopped, ["t.0.1", "5mango", "a «", "a - «{»", "«a {b"]);
+}
+
+/// What a word is lexed by is kept with the text at the byte a word ended, so a byte no word ended
+/// at has nothing to its left.
+#[test]
+fn a_byte_no_word_ended_at_has_nothing_to_its_left() {
+    let (mut store, trie, core) = new_core();
+    let mut s = ScopeStack::new();
+    s.push(core.root_scope);
+    // SAFETY: the text is a constant.
+    store.listed.push(unsafe { crate::parse::ListedText::new("a - b") });
+    let mut at = |byte| {
+        let cell = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, byte).unwrap().unwrap();
+        (cell.identity(&core), cell.end())
+    };
+    assert_eq!(at(1), (core.negate, 3));
+    assert_eq!(at(0).1, 1);
+    assert_eq!(at(1), (core.minus, 3));
+    assert_eq!(at(2), (core.negate, 3));
+}
+
+/// The two functions the lexer is reached by from a file the start reads.
+const LEXER: &str = "text_number := pub extern «logos_text_number» fn (text := string) -> u32,\n\
+    lex_next := pub extern «logos_lex_next» fn (text := u32, byte := @mut u32, end := @dyad) -> @dyad";
+
+/// A program reads a text a word at a time, on both tiers: each word moves the byte past itself, a
+/// quote, a comment and a number each being one word, and the end of the text gives what stands
+/// for it and leaves the byte (›An identity whose work is still done in Rust is written in Logos
+/// and calls Rust over the C ABI‹ [[R410]]).
+#[test]
+fn a_program_reads_a_text_a_word_at_a_time_on_both_tiers() {
+    let ends = |text: &str| {
+        format!(
+            "text := text_number({text}),\n\
+             byte := mut u32 0,\n\
+             end := here.scope,\n\
+             seen := mut i64 0,\n\
+             while lex_next(text, &byte, end) != end ( seen = seen * 100 + i64 (byte) ),\n\
+             seen * 100 + i64 (byte)"
+        )
+    };
+    for (text, seen) in [("«  »", 0), ("« a.b, 25 «x {y}» -2 #c»", 2_03_04_05_08_18_20_21_24_24)]
+    {
+        assert_eq!(over_start_file(LEXER, &ends(text)), vec![Ok(seen); 3], "{text}");
+    }
+    // Two texts are read side by side, and one text from two bytes.
+    let two = "a := text_number(«x yy»), b := text_number(«zzz»), end := here.scope,\n\
+               i := mut u32 0, j := mut u32 0, k := mut u32 0,\n\
+               a1 := lex_next(a, &i, end), b1 := lex_next(b, &j, end),\n\
+               a2 := lex_next(a, &i, end), a3 := lex_next(a, &k, end),\n\
+               i64 (i) * 100 + i64 (j) * 10 + i64 (k)";
+    assert_eq!(over_start_file(LEXER, two), vec![Ok(431); 3]);
+}
+
+/// What a word of the first text listed is refused with, which depends on the one ending at `byte`.
+fn read_two_ways(byte: u32) -> String {
+    format!(
+        "the word that ends at byte {byte} of text 0 was read in two ways, and the word after it \
+         depends on which is meant"
+    )
+}
+
+/// Where a word of one text is read in two ways, the word after it is given only where it is the
+/// same after both, on both tiers: a `-` right of a value subtracts, and right of a type
+/// whose `parse` is written in Logos it negates (›`-` negates where a space stands before it and
+/// none after, or no value stands to its left; any other `-` subtracts‹ [[R157]]).
+#[test]
+fn a_word_after_one_read_in_two_ways_is_never_guessed() {
+    // `i` reads the text's first word, `j` the same word in `between`, and `i` goes on; `k` reads
+    // as many words from the start. Where `i` and `k` end on one word, their three bytes.
+    let gives = |text: &str, between: &str, words: usize| {
+        let program = |compiled: &str| {
+            let rest = |at: &str| -> String {
+                (2..words).map(|n| format!("{at}{n} := word(&{at}),\n")).collect()
+            };
+            format!(
+                "x := i32 5,\n\
+                 text := text_number({text}),\n\
+                 end := here.scope,\n\
+                 word := fn (at := @mut u32) -> @dyad ( lex_next(text, at, end) ),\n\
+                 {compiled}i := mut u32 0, j := mut u32 0, k := mut u32 0,\n\
+                 first_i := word(&i),\n\
+                 {between}{}last := word(&i),\n\
+                 first_k := word(&k),\n\
+                 {}if last == word(&k) ( i64 (i) * 100 + i64 (j) * 10 + i64 (k) ) else ( i64 0 )",
+                rest("i"),
+                rest("k"),
+            )
+        };
+        let file = carried::File::plain("start.logos", LEXER);
+        let programs = [program(""), program("word.compile(),\n")].map(|s| &*s.leak());
+        after_start_file(file, &programs).expect("the file reads")
+    };
+    let as_a_type = "t := type (\n    \
+                     x := static type (\n        \
+                     parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )\n    \
+                     ),\n    \
+                     inner := static pub lex_next(text, &j, end)\n\
+                     ),\n";
+    let depends = |byte| Err(read_two_ways(byte));
+    let declared = "y := type (\n    \
+                    parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )\n\
+                    ),\n\
+                    first_j := word(&j),\n";
+    for (text, between, words, given) in [
+        ("«x - 1»", as_a_type, 2, depends(1)),
+        ("«y - 1»", declared, 2, depends(1)),
+        ("«x -1»", as_a_type, 2, Ok(313)),
+        ("«x + 1»", as_a_type, 2, Ok(313)),
+        ("«x@ - 1»", as_a_type, 3, depends(2)),
+        ("«x - 1»", "", 2, Ok(303)),
+        ("«x - 1»", "first_j := word(&j),\n", 2, Ok(313)),
+    ] {
+        assert_eq!(gives(text, between, words), vec![given; 2], "{text} {between}");
+    }
+}
+
+/// One reader reads a word in two ways too: a tight word has nothing to its left for a reader that
+/// starts at it, and what stands there for one that comes from the front.
+#[test]
+fn a_reader_that_starts_inside_a_text_and_then_at_its_front_reads_a_word_in_two_ways() {
+    let reads = |at: u32, words: usize| -> String {
+        let read = "w = lex_next(text, &i, end),\n".repeat(words);
+        format!("i = {at},\n{read}")
+    };
+    let gives = |before: String| {
+        let body = format!(
+            "text := text_number(«x@ - 1»), other := text_number(«x@ - 1»), end := here.scope,\n\
+             x := i32 5, i := mut u32 0, j := mut u32 0, w := mut end,\n\
+             {before}a := w,\n\
+             b2 := lex_next(other, &j, end), b1 := lex_next(other, &j, end),\n\
+             b := lex_next(other, &j, end),\n\
+             if a == b ( i64 (i) * 10 + i64 (j) ) else ( i64 0 )"
+        );
+        over_start_file(LEXER, &body)
+    };
+    assert_eq!(gives(reads(1, 1) + &reads(0, 3)), vec![Err(read_two_ways(2)); 3]);
+    assert_eq!(gives(reads(0, 2) + &reads(1, 2)), vec![Ok(44); 3]);
+    assert_eq!(gives(reads(1, 2)), vec![Ok(0); 3]);
+}
+
+/// Each call that lists a text runs, one inside a type made twice too, since a text's number is
+/// its own.
+#[test]
+fn a_type_that_lists_a_text_is_made_anew_by_each_call() {
+    let body = "make := fn () -> type (\n    \
+                type (\n        \
+                k := static pub text_number(«a b»),\n        \
+                f := pub i32\n    \
+                )\n\
+                ),\n\
+                a := i64 (make().k), b := i64 (make().k),\n\
+                if make() == make() ( i64 -1 ) else ( a * 10 + b )";
+    assert_eq!(over_start_file(LEXER, body), vec![Ok(1); 3]);
+}
+
+/// What the lexer cannot give a word for stops the run with the reason, on both tiers.
+#[test]
+fn a_word_that_cannot_be_read_stops_the_run() {
+    let at = |text: &str, byte: u32| {
+        format!(
+            "byte := mut u32 {byte}, end := here.scope, w := lex_next({text}, &byte, end),\n\
+             if w == end ( i64 1 ) else ( i64 0 )"
+        )
+    };
+    for (body, message) in [
+        (at("7", 0), "no text has the number 7"),
+        (at("text_number(«æ»)", 1), "byte 1 is inside a character, where no word starts"),
+        (
+            at("text_number(«99999999999999999999999999999999999999999999999999»)", 0),
+            "this is not a valid literal",
+        ),
+        (
+            at("text_number(«\\«»)", 0),
+            "this text will not lex: this `«` has no `»`: write `\\«` for one as text",
+        ),
+    ] {
+        assert_eq!(over_start_file(LEXER, &body), vec![Err(message.to_string()); 3], "{body}");
+    }
+    assert_eq!(over_start_file(LEXER, &at("text_number(«a»)", 1)), vec![Ok(1); 3]);
+    assert_eq!(over_start_file(LEXER, &at("text_number(«a»)", 9)), vec![Ok(1); 3]);
+}
+
+/// A quote, a comment and a plain number are the node their own parse makes, a spelling nothing
+/// declares is its `unknown_name`, and any other word is the binding its declaration made, the
+/// innermost one, a pattern a program declares among them (›Unknown spellings are two pattern
+/// identities‹ [[R252]]).
+#[test]
+fn a_word_is_its_built_node_or_its_binding() {
+    on_work_stack(|| {
+        let word = |before: &str, text: &str| {
+            let (mut store, mut trie, core) = new_core();
+            carried::read_text_after_start(&mut store, &mut trie, &core, LEXER)
+                .expect("the file reads");
+            let src = format!(
+                "{before}byte := mut u32 0, end := here.scope, lex_next(text_number({text}), &byte, end)"
+            );
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            // SAFETY: the open scope is the root, a scope node from the store.
+            unsafe { scopes.open_new(&mut store, core.scope) };
+            let mut p =
+                Parser::new(&src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+            p.read_lines(crate::parse::LinesEnd::TextEnd).unwrap();
+            let (_, node) = p.finish().unwrap().expect("a word");
+            let node = node as DyadPtr;
+            // SAFETY: the word is a node from the store, which still lives.
+            unsafe {
+                let ty = dyad::ty(node);
+                if ty == core.binding_ {
+                    let b = Binding::read(node);
+                    return format!("binding {}", if b.pattern { "of a pattern" } else { "" });
+                }
+                let text = |n| String::from_utf8(crate::identities::string::text(n).to_vec());
+                match () {
+                    () if ty == core.string_ => format!("string {}", text(node).unwrap()),
+                    () if ty == core.comment_ => {
+                        format!("comment {}", text(dyad::head(node).cast()).unwrap())
+                    }
+                    () if ty == core.unknown_name => format!("unknown {}", text(node).unwrap()),
+                    () if ty == core.rational => "number".to_string(),
+                    () => "something else".to_string(),
+                }
+            }
+        };
+        assert_eq!(word("", "«25 + 1»"), "number");
+        assert_eq!(word("", "««a {x} b» c»"), "string a {x} b");
+        assert_eq!(word("", "«# a note\n b»"), "comment a note");
+        assert_eq!(word("", "«nothing_declares_this»"), "unknown nothing_declares_this");
+        assert_eq!(word("", "«+»"), "binding ");
+        assert_eq!(word("a := i32 5, ", "«a»"), "binding ");
+        assert_eq!(word("regex «[0-9]+[kK]» := i32, ", "«25k»"), "binding of a pattern");
+    });
+}
+
+/// A word is the binding the scopes open now give its spelling, though the same text gave another
+/// before (›Name resolution: a bare name is the innermost declaration of its spelling, `name'n`
+/// skips n declarations outward, and a spelling is declared again only in another scope‹
+/// [[R335]]).
+#[test]
+fn a_word_is_the_innermost_binding_of_its_spelling() {
+    let (mut store, mut trie, core) = new_core();
+    let mut s = ScopeStack::new();
+    s.push(core.root_scope);
+    // SAFETY: the text is a constant.
+    store.listed.push(unsafe { crate::parse::ListedText::new("a") });
+    let mut declared = Vec::new();
+    for value in [1i32, 2] {
+        // SAFETY: each scope opened is a scope node from the store.
+        unsafe { s.open_new(&mut store, core.scope) };
+        let (binding, _) = place(&mut store, &core, core.i32_, &value.to_ne_bytes());
+        // SAFETY: the binding was just built.
+        unsafe { s.declare(&mut trie, "a", binding) }.unwrap();
+        declared.push(binding);
+    }
+    for binding in declared.into_iter().rev() {
+        let word = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, 0).unwrap().unwrap();
+        assert_eq!(word.binding(&core), binding);
+        s.pop();
+    }
+    let word = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, 0).unwrap().unwrap();
+    assert!(word.is_fresh(&core));
+}
+
 /// A function with a Rust body written in a type or a `{ … }` has the signature written for it, and
 /// is handed its value's word before the written arguments through every door (›`fn` is not a
 /// primitive: `fn (…) -> T` is a function's type, and its body the value‹ [[R199]]).

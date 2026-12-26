@@ -1241,6 +1241,14 @@ pub fn run_message(e: &RunError) -> String {
         RunError::PastEnd { index, size } => {
             format!("index {index} is past the end ({size} items)")
         }
+        RunError::NoSuchText(number) => format!("no text has the number {number}"),
+        RunError::InsideCharacter(byte) => {
+            format!("byte {byte} is inside a character, where no word starts")
+        }
+        RunError::ReadTwoWays { text, byte } => format!(
+            "the word that ends at byte {byte} of text {text} was read in two ways, and the word \
+             after it depends on which is meant"
+        ),
         RunError::BadCount(n) => format!("an alloc count cannot be negative ({n})"),
         RunError::NotDerefable => "only a scalar or a pointer is read through a pointer".into(),
         RunError::NoLayout(_) => "this type has no field layout to construct".into(),
