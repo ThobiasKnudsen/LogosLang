@@ -28002,7 +28002,7 @@ fn an_error_of_a_logos_parse_stands_at_its_word() {
     let instance = raises.replace("parse_rank :=", "a := pub i32, parse_rank :=");
     let array = "import file «identities/array.logos»";
     let arithmetic = "import file «identities/arithmetic.logos»";
-    let element = format!("{failed}error.element_type: ");
+    let element = format!("{failed}error.element_type: an element does not fit the element type");
     let operands = format!("{failed}error.operands: ");
     let division = format!("{failed}this arithmetic on `rational_number` values has no value");
     assert_refused_at(&[
@@ -28024,6 +28024,7 @@ fn an_error_of_a_logos_parse_stands_at_its_word() {
         ("x := i32 1, t := type «some text that is no type», 0".into(), "type «", NOT_TYPE),
         ("f := fn () -> i32 ( t := type «none», 1 ), f()".into(), "type", NOT_TYPE),
         (format!("{array}, a := array i32 [1, 2.5], 0"), "array i32", &element),
+        (format!("{array}, x := array i32 [1, true]"), "array i32", &element),
         (format!("{arithmetic}, x := 1 + «a», 0"), "+", &operands),
         (format!("{arithmetic}, x := 1 / 0, 0"), "/ 0", &division),
         (format!("{odd}, {raises}, w.parse.compile(), w 5, 0"), "w 5", ODD),
