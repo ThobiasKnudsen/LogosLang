@@ -2432,7 +2432,8 @@ impl<'a> Parser<'a> {
     /// holds it, or of the pointer it is read through, keeping `mut` only where `=` into the place
     /// is granted (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and `mut`
     /// before a pointer gates the pointer itself‹ [[R382]], ›An access along a path needs every
-    /// gate on the path to grant it‹ [[R122]]).
+    /// gate on the path to grant it‹ [[R122]]). A write through a pointer ends the node a `dyad`
+    /// place held, so one into a place whose node is not its own is not granted: stand-in for #256.
     ///
     /// # Safety
     /// `operand` must be `cell`'s reduced dyad and `place` the frame's place or deref node it
@@ -2443,7 +2444,7 @@ impl<'a> Parser<'a> {
         operand: DyadPtr,
         place: DyadPtr,
     ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::{gate, pointer};
+        use crate::identities::{dyad_place, gate, pointer, read};
         let types = self.types;
         let name = if dyad::ty(operand) == types.binding_ {
             operand
@@ -2451,7 +2452,9 @@ impl<'a> Parser<'a> {
             self.path_of(cell).last().copied().unwrap_or(std::ptr::null_mut())
         };
         let leaf = pointer::gated_place_type(types, name, place);
-        if !gate::has(leaf, types.mut_) || self.check_write(cell).is_ok() {
+        let ends_its_node = read::output_type(types, place) != types.dyad_
+            || dyad_place::holds_its_node(types, place);
+        if !gate::has(leaf, types.mut_) || ends_its_node && self.check_write(cell).is_ok() {
             return Ok(leaf);
         }
         let (under, gates) = gate::parts(leaf);

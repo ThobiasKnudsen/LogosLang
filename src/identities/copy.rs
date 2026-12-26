@@ -66,7 +66,8 @@ enum Owned {
     Record(DyadPtr),
     /// A map: its table, each map among its values copied too. The store keeps every table.
     Map(DyadPtr),
-    /// A `dyad` entry of a `{ … }`: the node it made, as a `dyad ?` place copies it.
+    /// A `dyad` entry of a `{ … }` or a cell of a `dyad`: the node it holds, as a `dyad ?` place
+    /// copies it.
     Dyad,
 }
 
@@ -103,6 +104,26 @@ unsafe fn owned(types: &Core, ty: DyadPtr) -> Option<Owned> {
         // A `dyad ?` place copies the node it holds itself.
         Teardown::Dyad | Teardown::Nothing => None,
     }
+}
+
+/// What a cell a pointer to `pointee` points at owns: what a value of `pointee` does, and a
+/// `dyad` the node it holds.
+///
+/// # Safety
+/// `pointee` must be a type node from the store.
+unsafe fn cell_owned(types: &Core, pointee: DyadPtr) -> Option<Owned> {
+    match teardown_of_type(types, pointee) {
+        Teardown::Dyad => Some(Owned::Dyad),
+        _ => owned(types, pointee),
+    }
+}
+
+/// Whether a cell a pointer to `pointee` points at owns more than its bytes ([`deepen_cell`]).
+///
+/// # Safety
+/// `pointee` must be a type node from the store.
+pub(crate) unsafe fn cell_owns(types: &Core, pointee: DyadPtr) -> bool {
+    cell_owned(types, pointee).is_some()
 }
 
 /// What field `binding` of type `ty` owns: what a value of `ty` owns, a `dyad`'s node too for a
@@ -222,6 +243,21 @@ pub(crate) unsafe fn deepen(rt: &mut Runtime, ty: DyadPtr, at: *mut u8) -> Resul
     }
 }
 
+/// [`deepen`] of the cell at `at`, which a pointer to `pointee` points at.
+///
+/// # Safety
+/// As [`deepen`], of `pointee`.
+pub(crate) unsafe fn deepen_cell(
+    rt: &mut Runtime,
+    pointee: DyadPtr,
+    at: *mut u8,
+) -> Result<(), RunError> {
+    match cell_owned(rt.types(), pointee) {
+        Some(what) => deepen_as(rt, what, at),
+        None => Ok(()),
+    }
+}
+
 /// [`deepen`] of a value at `at` that owns `what`.
 ///
 /// # Safety
@@ -255,10 +291,7 @@ unsafe fn deepen_as(rt: &mut Runtime, what: Owned, at: *mut u8) -> Result<(), Ru
             let parts = super::drop_model::kept_parts(rt.types(), t, Some(at)).unwrap_or_default();
             deepen_fields(rt, parts, at)?;
         }
-        Owned::Map(t) => {
-            let types: *const Core = rt.types();
-            super::hashmap::deepen(rt.store(), &*types, t, at);
-        }
+        Owned::Map(t) => super::hashmap::deepen(rt, t, at)?,
         Owned::Dyad => {
             let held = std::ptr::read_unaligned(at as *const usize) as DyadPtr;
             let copy = super::dyad_place::copy(rt, held)?;
@@ -301,10 +334,10 @@ unsafe fn copy_block(
     }
     std::ptr::copy_nonoverlapping(block, copy, total);
     rt.note_alloc();
-    if owned(rt.types(), pointee).is_some() {
+    if cell_owns(rt.types(), pointee) {
         let width = super::by_copy::place_width(rt.types(), pointee);
         for k in 0..total / width {
-            deepen(rt, pointee, copy.add(k * width))?;
+            deepen_cell(rt, pointee, copy.add(k * width))?;
         }
     }
     Ok(copy)

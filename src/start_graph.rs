@@ -1216,6 +1216,25 @@ mod tests {
         assert_carried(source, &programs);
     }
 
+    /// A node written into a `vec`'s cell or a record's field while the start is read is carried
+    /// with the place that holds it, after the name it was written from has ended.
+    #[test]
+    fn a_node_written_into_a_cell_or_a_field_is_carried_with_it() {
+        let source = "cells := pub mut vec dyad [dyad 5], cells.append(dyad 6), \
+                      r := pub type ( d := pub mut dyad ? ), \
+                      mk := fn () -> r ( x := dyad 5, r (x) ), R := pub mut mk(), \
+                      Y := pub static dyad 9";
+        let programs = [
+            ("cells.at(0) + 1", "6"),
+            ("cells.at(1) + 1", "7"),
+            ("R.d + 1", "6"),
+            ("f := fn () -> dyad ( cells.at(1) ), f.compile(), f() + 1", "7"),
+            ("cells.append(dyad 7), cells.at(1) + cells.at(2)", "13"),
+            ("Y + 1", "10"),
+        ];
+        assert_carried(source, &programs);
+    }
+
     /// A node that is its type word alone is carried as one node, told from any other by its
     /// address, wherever the place that holds it stands: at the top, in a type, in a function or
     /// in a `vec`'s cell.
