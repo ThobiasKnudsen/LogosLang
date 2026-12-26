@@ -4823,6 +4823,89 @@ fn every_reader_of_a_type_word_over_a_cell_reads_a_checked_type() {
     );
 }
 
+/// ›`x is c` is membership‹ [[R281]]: `is` after a marked `type tape[1]` asks the marks the word is
+/// written with, and what the tape holds is checked all the same.
+#[test]
+fn a_mark_before_a_type_word_over_a_cell_is_in_its_attributes() {
+    for (marks, asked, want) in [
+        ("mut", "mut", "true"),
+        ("pub", "pub", "true"),
+        ("static", "static", "true"),
+        ("lossy", "lossy", "true"),
+        ("offset 4", "offset 4", "true"),
+        ("offset 4", "offset", "true"),
+        ("mut pub", "mut", "true"),
+        ("mut pub", "pub", "true"),
+        ("mut pub", "static", "false"),
+        ("mut", "pub", "false"),
+        ("offset 4", "offset 5", "false"),
+        ("", "mut", "false"),
+    ] {
+        let asks = format!("({marks} type tape[1]) is {asked}");
+        let mut lines = vec![
+            format!("tape[0] = {asks}"),
+            format!("tape[0] = ({asks}) == true"),
+            format!("if {asks} ( tape[0] = true ) else ( tape[0] = false )"),
+        ];
+        // A `static` name's value is made where it is written, before there is a tape.
+        if marks != "static" {
+            lines.push(format!("x := {marks} type tape[1], tape[0] = x is {asked}"));
+        }
+        for line in lines {
+            let q = word("q", &format!("{line}, tape.is_constructed[0] = true, tape.remove(1)"));
+            assert_runs_on_both_tiers(
+                &q,
+                &[("print «{q i32} {q (mut i32)}»", &format!("{want} {want}\n"))],
+            );
+            assert_refused_on_both_tiers(
+                &q,
+                "this is read as `type`, but it holds no literal or constant of it",
+                &["print «{q 5}»"],
+            );
+        }
+    }
+}
+
+/// ›`x is c` is membership‹ [[R281]]: `is` over a cell asks the node the cell holds as the `parse`
+/// runs, a value or a type, and the answer stands in the line placed.
+#[test]
+fn is_over_a_cell_asks_the_node_the_cell_holds() {
+    for (line, want) in [
+        ("tape[0] = tape[1] is mut", "true false false false\n"),
+        ("tape[0] = tape[1] is static", "false false false false\n"),
+        ("tape[0] = tape[1]:type is mut", "false false false false\n"),
+        (
+            "if tape[1] is mut ( tape[0] = true ) else ( tape[0] = false )",
+            "true false false false\n",
+        ),
+    ] {
+        let q = word("q", &format!("{line}, tape.is_constructed[0] = true, tape.remove(1)"));
+        assert_runs_on_both_tiers(
+            &q,
+            &[("a := mut i32 5, b := i32 5, print «{q a} {q b} {q 5} {q i32}»", want)],
+        );
+    }
+}
+
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: `type tape[1]` over
+/// `?` places a type that is not written yet, and over a value it is refused.
+#[test]
+fn a_type_word_over_a_cell_takes_the_unknown() {
+    let q = word("q", "tape[0] = type tape[1], tape.is_constructed[0] = true, tape.remove(1)");
+    assert_runs_on_both_tiers(
+        &q,
+        &[
+            ("x := q ( ? ), print «{x == ?}»", "true\n"),
+            ("x := mut q ( ? ), x = i32, print «{x}»", "i32\n"),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        &q,
+        "the declared or assigned type must be a type value",
+        &["x := q 5, print «{x == ?}»"],
+    );
+}
+
 /// ›A tape read checked against a number type reads as that number‹ [[R229]]: a `parse` that takes
 /// a value too asks whether the word is a type before it reads one.
 #[test]
