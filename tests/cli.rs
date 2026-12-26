@@ -4874,6 +4874,28 @@ fn a_type_word_takes_the_type_a_dyad_in_brackets_holds() {
     )]);
 }
 
+/// ›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]: `type` in
+/// a `parse` reads what the place holds each time its line runs, and refuses it as `=` does.
+#[test]
+fn a_type_word_reads_what_a_dyad_place_holds_each_time_its_line_runs() {
+    let q = word("q", "tape[0] = type tape[1], tape.is_constructed[0] = true, tape.remove(1)");
+    for holds in ["(q t) == i32", "(q t).size_bytes == 4"] {
+        assert_runs(&[(
+            format!(
+                "{q}, t := mut dyad ?, n := mut i64 0, t = type i32, \
+                 while ({holds}) and (n < 3) ( n = n + 1, t = type f64 ), print «{{n}}»"
+            ),
+            "1\n",
+        )]);
+    }
+    for read in ["print «{q t}»", "x := mut type ?, x = t"] {
+        assert_refused(&[(
+            &format!("{q}, t := mut dyad ?, t = 5, {read}"),
+            "the declared or assigned type must be a type value",
+        )]);
+    }
+}
+
 /// ›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]: the place
 /// takes a type whoever gives it, a word over a cell, a path, a call or a type built in a body.
 #[test]

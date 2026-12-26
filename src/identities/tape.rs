@@ -834,17 +834,15 @@ unsafe fn cell_on(rt: &Runtime, tape: *mut ParsingTape, k: isize) -> Cell {
     (*tape).in_reach(k).copied().unwrap_or_else(|| Cell::built(nothing))
 }
 
-/// The node a read of a cell gives: a cell of the running constructor's tape is taken as an
-/// operation takes its operand (`Parser::read_tape`).
-unsafe fn taken_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, RunError> {
-    let (tape, k) = tape_at(rt, ops)?;
-    let taken = rt.read_on_tape(tape, k, TapeRead::Cell)?;
-    Ok(taken.unwrap_or_else(|| cell_on(rt, tape, k).node()))
-}
-
+/// A cell of the running constructor's tape is taken as an operation takes its operand
+/// (`Parser::read_tape`).
 fn run_slot(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
-    unsafe { taken_cell(rt, dyad::value(node) as *const DyadPtr).map(|cell| cell as i64) }
+    unsafe {
+        let (tape, k) = tape_at(rt, dyad::value(node) as *const DyadPtr)?;
+        let taken = rt.read_on_tape(tape, k, TapeRead::Cell)?;
+        Ok(taken.unwrap_or_else(|| cell_on(rt, tape, k).node()) as i64)
+    }
 }
 
 /// The pointer replaced and nothing more; the flag is the constructor's line. A cell that holds a
@@ -1126,9 +1124,8 @@ fn run_construct(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The node by which a line holds the cell's value ([`crate::binding::maker`]), the cell taken as
-/// [`run_slot`] takes it; with no cell index, the bracket the receiver holds, a bracket handed to a
-/// call.
+/// The node by which a line holds the cell's value ([`crate::binding::maker`]); with no cell
+/// index, the bracket the receiver holds, a bracket handed to a call.
 unsafe fn slot_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, RunError> {
     if (*ops.add(1)).is_null() {
         let held = rt.run(*ops)? as DyadPtr;
@@ -1137,8 +1134,8 @@ unsafe fn slot_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, Ru
         }
         return Ok(crate::binding::maker(rt.types(), held));
     }
-    let cell = taken_cell(rt, ops)?;
-    Ok(crate::binding::maker(rt.types(), cell))
+    let cell = read_cell(rt, ops)?;
+    Ok(crate::binding::maker(rt.types(), cell.node()))
 }
 
 /// The identity's name, never the appearance's text (that is `t.spelling[k]`); a cell
