@@ -356,7 +356,7 @@ pub(crate) unsafe fn build_write(
 /// table of the map type `map_ty`.
 ///
 /// # Safety
-/// `table` must be null or a table [`add`] allocated, of a map of type `map_ty`.
+/// `table` must be null or a table [`put_word`] allocated, of a map of type `map_ty`.
 unsafe fn held_copy(rt: &mut Runtime, table: *mut Table, map_ty: DyadPtr) -> Result<i64, RunError> {
     let copy = copy_table(rt, table, map_ty)?;
     Ok(rt.store().alloc_bytes(&(copy as usize).to_ne_bytes()) as i64)
@@ -366,7 +366,7 @@ unsafe fn held_copy(rt: &mut Runtime, table: *mut Table, map_ty: DyadPtr) -> Res
 /// of the table they share.
 ///
 /// # Safety
-/// `at` must hold a map of type `map_ty`: null, `?`'s address or a table [`add`] allocated.
+/// `at` must hold a map of type `map_ty`: null, `?`'s address or a table [`put_word`] allocated.
 pub(crate) unsafe fn deepen(
     rt: &mut Runtime,
     map_ty: DyadPtr,
@@ -555,39 +555,20 @@ fn run_entries(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let mut entries = Vec::new();
         let mut at = 2;
         while !(*ops.add(at)).is_null() {
-            match run_entry(rt, *ops.add(at), *ops.add(at + 1), v) {
-                Ok(entry) => entries.push(entry),
-                Err(e) => {
-                    for (_, value) in entries {
-                        end_word(rt, value, v)?;
-                    }
-                    return Err(e);
-                }
-            }
+            let key = run_key(rt, *ops.add(at))?;
+            let value = if is_hashmap(&*types, v) {
+                let addr = super::by_copy::record_addr(rt, *ops.add(at + 1))?;
+                held_copy(rt, std::ptr::read_unaligned(addr as *const _), v)?
+            } else {
+                rt.run(*ops.add(at + 1))?
+            };
+            entries.push((key, value));
             at += 2;
         }
         let table = rt.store().alloc_table();
         (*table).extend(entries);
         Ok(rt.store().alloc_bytes(&(table as usize).to_ne_bytes()) as i64)
     }
-}
-
-/// The words one entry of the value type `v` holds, its key run before its value.
-///
-/// # Safety
-/// `key` and `value` must be an entry's nodes in the entries node `from_scope` built over `v`.
-unsafe fn run_entry(
-    rt: &mut Runtime,
-    key: DyadPtr,
-    value: DyadPtr,
-    v: DyadPtr,
-) -> Result<(i64, i64), RunError> {
-    let key = run_key(rt, key)?;
-    if !is_hashmap(rt.types(), v) {
-        return Ok((key, rt.run(value)?));
-    }
-    let addr = super::by_copy::record_addr(rt, value)?;
-    Ok((key, held_copy(rt, std::ptr::read_unaligned(addr as *const _), v)?))
 }
 
 /// Whether the map `map` gives holds `?`.
@@ -625,7 +606,8 @@ unsafe fn end_word(rt: &mut Runtime, word: i64, v: DyadPtr) -> Result<(), RunErr
     super::dyad_place::end(rt, word)
 }
 
-/// `m[k] = v`: the entry that is there takes the value, and what it held ends.
+/// `value` handed over to the entry at `key`, a new one where `adds`: `m.set(k, v)`, which `m[k] = v`
+/// is not. A value no entry took ends here, and the fault stays the error shown.
 ///
 /// # Safety
 /// As [`table_at`] and [`kept_word`].
@@ -635,14 +617,11 @@ unsafe fn write(
     key: i64,
     value: i64,
     v: DyadPtr,
+    adds: bool,
 ) -> Result<i64, RunError> {
     let word = kept_word(rt, value, v);
-    match entry(rt.types(), addr, key).and_then(|held| held.ok_or(RunError::MissingKey)) {
-        Ok(held) => {
-            let displaced = std::mem::replace(held, word);
-            end_word(rt, displaced, v).map(|()| 0)
-        }
-        // The fault stays the error shown.
+    match put_word(rt, addr, key, word, v, adds) {
+        Ok(()) => Ok(0),
         Err(fault) => {
             let _ = end_word(rt, word, v);
             Err(fault)
@@ -650,35 +629,38 @@ unsafe fn write(
     }
 }
 
-/// `m.set(k, v)`: the key is added, or the entry that is there takes the value and what it held
-/// ends. The empty map gets its table here.
+/// `word` put at `key`. What the entry held ends first, the entry empty from then on, as a name's
+/// and a cell's does (›`=` sits beside `:=`, and returns nothing‹ [[R277]]); its `free` may write
+/// the map, so the entry is looked up again. The empty map gets its table here.
 ///
 /// # Safety
-/// As [`table_at`] and [`kept_word`].
-unsafe fn add(
+/// As [`write`], `word` one [`kept_word`] gave for `v`.
+unsafe fn put_word(
     rt: &mut Runtime,
     addr: *mut u8,
     key: i64,
-    value: i64,
+    word: i64,
     v: DyadPtr,
-) -> Result<i64, RunError> {
-    let word = kept_word(rt, value, v);
-    let mut table = match table_at(rt.types(), addr) {
-        Ok(table) => table,
-        // The fault stays the error shown.
-        Err(fault) => {
-            let _ = end_word(rt, word, v);
-            return Err(fault);
-        }
-    };
+    adds: bool,
+) -> Result<(), RunError> {
+    if let Some(held) = entry(rt.types(), addr, key)? {
+        let displaced = std::mem::take(held);
+        end_word(rt, displaced, v)?;
+    }
+    if let Some(held) = entry(rt.types(), addr, key)? {
+        *held = word;
+        return Ok(());
+    }
+    if !adds {
+        return Err(RunError::MissingKey);
+    }
+    let mut table = table_at(rt.types(), addr)?;
     if table.is_null() {
         table = rt.store().alloc_table();
         std::ptr::write_unaligned(addr as *mut *mut Table, table);
     }
-    match (*table).insert(key, word) {
-        Some(displaced) => end_word(rt, displaced, v).map(|()| 0),
-        None => Ok(0),
-    }
+    (*table).insert(key, word);
+    Ok(())
 }
 
 /// The words a write into a map takes, of a put or a set node: the address of the map's eight
@@ -706,7 +688,7 @@ fn run_put(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a put node `build_write` built.
     unsafe {
         let (addr, key, value, v) = run_operands(rt, node)?;
-        write(rt, addr, key, value, v)
+        write(rt, addr, key, value, v, false)
     }
 }
 
@@ -714,18 +696,18 @@ fn run_set(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a set node `build_set` built.
     unsafe {
         let (addr, key, value, v) = run_operands(rt, node)?;
-        add(rt, addr, key, value, v)
+        write(rt, addr, key, value, v, true)
     }
 }
 
 fn lower_put(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run_put`].
-    unsafe { lower_write(lw, node, compiled_write) }
+    unsafe { lower_write(lw, node, compiled_put) }
 }
 
 fn lower_set(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
     // SAFETY: as [`run_set`].
-    unsafe { lower_write(lw, node, compiled_add) }
+    unsafe { lower_write(lw, node, compiled_set) }
 }
 
 type CompiledWrite = unsafe extern "C" fn(*mut crate::run::Context, i64, i64, i64, DyadPtr) -> i64;
@@ -756,24 +738,26 @@ unsafe fn lower_write(
 
 /// # Safety
 /// Called only by compiled code, with its context and the words [`write`] takes.
-unsafe extern "C" fn compiled_write(
+unsafe extern "C" fn compiled_put(
     ctx: *mut crate::run::Context,
     addr: i64,
     key: i64,
     value: i64,
     v: DyadPtr,
 ) -> i64 {
-    crate::run::interpret_step(ctx, |rt| write(rt, addr as usize as *mut u8, key, value, v))
+    let addr = addr as usize as *mut u8;
+    crate::run::interpret_step(ctx, |rt| write(rt, addr, key, value, v, false))
 }
 
 /// # Safety
-/// Called only by compiled code, with its context and the words [`add`] takes.
-unsafe extern "C" fn compiled_add(
+/// As [`compiled_put`].
+unsafe extern "C" fn compiled_set(
     ctx: *mut crate::run::Context,
     addr: i64,
     key: i64,
     value: i64,
     v: DyadPtr,
 ) -> i64 {
-    crate::run::interpret_step(ctx, |rt| add(rt, addr as usize as *mut u8, key, value, v))
+    let addr = addr as usize as *mut u8;
+    crate::run::interpret_step(ctx, |rt| write(rt, addr, key, value, v, true))
 }
