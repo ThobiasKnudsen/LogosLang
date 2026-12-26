@@ -9348,6 +9348,61 @@ fn a_program_reads_a_text_a_word_at_a_time_on_both_tiers() {
     assert_eq!(over_start_file(LEXER, two), vec![Ok(431); 3]);
 }
 
+/// Where two scopes read a word of one text differently, the word after it is given only where it
+/// is the same after both, on both tiers: a `-` right of a value subtracts, and right of a type
+/// whose `parse` is written in Logos it negates (›`-` negates where a space stands before it and
+/// none after, or no value stands to its left; any other `-` subtracts‹ [[R157]]).
+#[test]
+fn a_word_that_depends_on_which_scope_reads_it_is_never_guessed() {
+    // `i` reads the text's first word, `j` the same word in `between`, and `i` goes on; `k` reads
+    // as many words from the start. Where `i` and `k` end on one word, their three bytes.
+    let gives = |text: &str, between: &str, words: usize| {
+        let program = |compiled: &str| {
+            let rest = |at: &str| -> String {
+                (2..words).map(|n| format!("{at}{n} := word(&{at}),\n")).collect()
+            };
+            format!(
+                "x := i32 5,\n\
+                 text := text_number({text}),\n\
+                 end := here.scope,\n\
+                 word := fn (at := @mut u32) -> @dyad ( lex_next(text, at, end) ),\n\
+                 {compiled}i := mut u32 0, j := mut u32 0, k := mut u32 0,\n\
+                 first_i := word(&i),\n\
+                 {between}{}last := word(&i),\n\
+                 first_k := word(&k),\n\
+                 {}if last == word(&k) ( i64 (i) * 100 + i64 (j) * 10 + i64 (k) ) else ( i64 0 )",
+                rest("i"),
+                rest("k"),
+            )
+        };
+        let file = carried::File::plain("start.logos", LEXER);
+        let programs = [program(""), program("word.compile(),\n")].map(|s| &*s.leak());
+        after_start_file(file, &programs).expect("the file reads")
+    };
+    let as_a_type = "t := type (\n    \
+                     x := static type (\n        \
+                     parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )\n    \
+                     ),\n    \
+                     inner := static pub lex_next(text, &j, end)\n\
+                     ),\n";
+    let depends = |byte: u32| {
+        Err(format!(
+            "two readers of text 0 in different scopes read the word that ends at byte {byte} \
+             differently, and the word after it depends on which is meant"
+        ))
+    };
+    for (text, between, words, given) in [
+        ("«x - 1»", as_a_type, 2, depends(1)),
+        ("«x -1»", as_a_type, 2, Ok(313)),
+        ("«x + 1»", as_a_type, 2, Ok(313)),
+        ("«x@ - 1»", as_a_type, 3, depends(2)),
+        ("«x - 1»", "", 2, Ok(303)),
+        ("«x - 1»", "first_j := word(&j),\n", 2, Ok(313)),
+    ] {
+        assert_eq!(gives(text, between, words), vec![given; 2], "{text} {between}");
+    }
+}
+
 /// What the lexer cannot give a word for stops the run with the reason, on both tiers.
 #[test]
 fn a_word_that_cannot_be_read_stops_the_run() {

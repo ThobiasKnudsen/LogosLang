@@ -1244,6 +1244,10 @@ pub fn run_message(e: &RunError) -> String {
         RunError::InsideCharacter(byte) => {
             format!("byte {byte} is inside a character, where no word starts")
         }
+        RunError::ReadDifferently { text, byte } => format!(
+            "two readers of text {text} in different scopes read the word that ends at byte {byte} \
+             differently, and the word after it depends on which is meant"
+        ),
         RunError::BadCount(n) => format!("an alloc count cannot be negative ({n})"),
         RunError::NotDerefable => "only a scalar or a pointer is read through a pointer".into(),
         RunError::NoLayout(_) => "this type has no field layout to construct".into(),
