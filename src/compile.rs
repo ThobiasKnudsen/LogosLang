@@ -5,7 +5,7 @@
 //! sibling: one IR node per graph node, finalized to a callable `bcode`.
 //! The interpreter is the oracle; compiled and interpreted results must agree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -35,14 +35,13 @@ use crate::Core;
 pub type LowerFn = fn(&mut Lowerer, DyadPtr) -> Result<Value, CompileError>;
 
 /// What the analysis pass records about a function's frame places. An offset
-/// promotes to a register variable only when every use is a scalar read or
-/// write of one consistent type; a materialized address pins it to memory.
+/// promotes to a register variable only when no use of any of its bytes is
+/// anything but a scalar read or write of one type at that offset; a
+/// materialized address pins it to memory.
 #[derive(Default)]
 pub(crate) struct PlaceStats {
-    /// Offset → the one Cranelift type seen.
-    uses: HashMap<usize, types::Type>,
-    /// Offsets seen at more than one type: never promoted.
-    conflicted: Vec<usize>,
+    /// Each offset read or written as a scalar, with the Cranelift type it was used at.
+    uses: HashSet<(usize, types::Type)>,
     /// Byte ranges `(offset, len)` whose address escaped; anything overlapping stays in memory.
     dirty: Vec<(usize, usize)>,
     /// A frame address of unknown extent escaped: promote nothing.
@@ -53,34 +52,28 @@ pub(crate) struct PlaceStats {
 
 impl PlaceStats {
     fn record_use(&mut self, off: usize, ct: types::Type) {
-        match self.uses.get(&off) {
-            Some(&seen) if seen != ct => self.conflicted.push(off),
-            _ => {
-                self.uses.insert(off, ct);
-            }
-        }
+        self.uses.insert((off, ct));
     }
 
-    /// Used consistently, address never taken, no dirty overlap.
+    /// The uses whose bytes no other use and no escaped address shares, by their offsets.
     fn promotable(&self) -> Vec<(usize, types::Type)> {
         if self.kill {
             return Vec::new();
         }
-        let mut out: Vec<(usize, types::Type)> = self
-            .uses
-            .iter()
-            .filter(|(off, ct)| {
-                let (off, width) = (**off, ct.bytes() as usize);
-                !self.conflicted.contains(&off)
-                    && !self
-                        .dirty
-                        .iter()
-                        .any(|&(doff, dlen)| off < doff + dlen && doff < off + width)
-            })
-            .map(|(&off, &ct)| (off, ct))
-            .collect();
-        // Deterministic variable numbering across builds.
-        out.sort_by_key(|&(off, _)| off);
+        let used = self.uses.iter().map(|&(off, ct)| (off, ct.bytes() as usize, Some(ct)));
+        let dirty = self.dirty.iter().filter(|(_, len)| *len > 0);
+        let mut ranges: Vec<(usize, usize, Option<types::Type>)> =
+            used.chain(dirty.map(|&(off, len)| (off, len, None))).collect();
+        ranges.sort_unstable_by_key(|&(off, ..)| off);
+        let mut out = Vec::new();
+        // The end of the bytes the ranges before this one take.
+        let mut taken = 0;
+        for (i, &(off, len, ct)) in ranges.iter().enumerate() {
+            let end = off + len;
+            let alone = taken <= off && ranges.get(i + 1).is_none_or(|&(next, ..)| end <= next);
+            taken = taken.max(end);
+            out.extend(ct.filter(|_| alone).map(|ct| (off, ct)));
+        }
         out
     }
 }
@@ -765,7 +758,39 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         ct: types::Type,
         v: Value,
     ) -> Result<(), CompileError> {
+        self.write_at(self.types.denoted(node), ct, v)
+    }
+
+    /// Writes zero into the `width` bytes from `byte` on of the place `node`, whose other bytes
+    /// may still be kept in registers.
+    ///
+    /// # Safety
+    /// As [`Self::place_addr`]; the bytes must lie in the place.
+    pub(crate) unsafe fn clear_place(
+        &mut self,
+        node: DyadPtr,
+        byte: usize,
+        width: usize,
+    ) -> Result<(), CompileError> {
         let at = self.types.denoted(node);
+        for (ct, off) in pieces(width) {
+            let storage = at.storage.map(|s| Storage { offset: s.offset + byte + off, ..s });
+            let zero = self.builder.ins().iconst(ct, 0);
+            self.write_at(Denoted { storage, ..at }, ct, zero)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::write_place`] of a place already read through its binding.
+    ///
+    /// # Safety
+    /// As [`Self::read_at`].
+    unsafe fn write_at(
+        &mut self,
+        at: Denoted,
+        ct: types::Type,
+        v: Value,
+    ) -> Result<(), CompileError> {
         if let (Some(var), Some(place)) = (self.register_at(at, ct), at.storage) {
             self.builder.def_var(var, v);
             self.note_write(place.offset);
@@ -1443,19 +1468,9 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         emit_copy(self.builder, self.flags, dst, src, width);
     }
 
-    /// Write `width` zero bytes at `dst`.
-    pub(crate) fn zero_bytes(&mut self, dst: Value, width: usize) {
-        let mut at = 0;
-        for (ty, size) in [(types::I64, 8), (types::I32, 4), (types::I16, 2), (types::I8, 1)] {
-            if width - at < size {
-                continue;
-            }
-            let zero = self.builder.ins().iconst(ty, 0);
-            while width - at >= size {
-                self.builder.ins().store(self.flags, zero, dst, at as i32);
-                at += size;
-            }
-        }
+    /// Write `width` zero bytes `offset` past `dst`.
+    pub(crate) fn zero_bytes(&mut self, dst: Value, offset: usize, width: usize) {
+        emit_zero(self.builder, self.flags, dst, offset, width);
     }
 
     /// The address `offset` bytes past `addr`.
@@ -2786,14 +2801,36 @@ pub(crate) fn emit_copy(
     src: Value,
     width: usize,
 ) {
-    let mut at = 0;
-    for (ty, size) in [(types::I64, 8), (types::I32, 4), (types::I16, 2), (types::I8, 1)] {
-        while width - at >= size {
-            let v = b.ins().load(ty, flags, src, at as i32);
-            b.ins().store(flags, v, dst, at as i32);
-            at += size;
-        }
+    for (ty, at) in pieces(width) {
+        let v = b.ins().load(ty, flags, src, at as i32);
+        b.ins().store(flags, v, dst, at as i32);
     }
+}
+
+/// `width` zero bytes `offset` past `dst`, widest stores first, no alignment assumed.
+pub(crate) fn emit_zero(
+    b: &mut FunctionBuilder,
+    flags: MemFlagsData,
+    dst: Value,
+    offset: usize,
+    width: usize,
+) {
+    for (ty, at) in pieces(width) {
+        let zero = b.ins().iconst(ty, 0);
+        b.ins().store(flags, zero, dst, (offset + at) as i32);
+    }
+}
+
+/// The integers that cover `width` bytes, the widest first, each with its byte.
+fn pieces(width: usize) -> impl Iterator<Item = (types::Type, usize)> {
+    let mut end = 0;
+    std::iter::from_fn(move || {
+        let ty = [types::I64, types::I32, types::I16, types::I8]
+            .into_iter()
+            .find(|ty| ty.bytes() as usize <= width - end)?;
+        end += ty.bytes() as usize;
+        Some((ty, end - ty.bytes() as usize))
+    })
 }
 
 /// Sign-extend signed integers, zero-extend unsigned, reinterpret float bits,
@@ -2819,4 +2856,27 @@ fn bitcast_flags() -> MemFlagsData {
 
 fn cl<E: std::fmt::Display>(e: E) -> CompileError {
     CompileError::Cranelift(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::types::{F64, I16, I64, I8};
+    use super::*;
+
+    #[test]
+    fn a_place_keeps_its_register_unless_something_else_uses_a_byte_of_it() {
+        let registers = |uses: &[(usize, types::Type)], dirty: &[(usize, usize)]| {
+            let mut stats = PlaceStats { dirty: dirty.to_vec(), ..PlaceStats::default() };
+            uses.iter().for_each(|&(off, ct)| stats.record_use(off, ct));
+            stats.promotable().iter().map(|&(off, _)| off).collect::<Vec<_>>()
+        };
+        let apart = [(0, I64), (8, I16), (10, I8), (16, F64), (0, I64)];
+        assert_eq!(registers(&apart, &[]), [0, 8, 10, 16]);
+        assert_eq!(registers(&apart, &[(10, 1), (24, 8), (4, 0)]), [0, 8, 16]);
+        assert_eq!(registers(&apart, &[(4, 6)]), [10, 16]);
+        assert_eq!(registers(&[(0, I64), (1, I8), (8, I8)], &[]), [8]);
+        assert_eq!(registers(&[(0, I8), (0, I64), (6, I16), (8, I8)], &[]), [8]);
+        // One long range reaches past the short one that follows it.
+        assert_eq!(registers(&[(12, I8), (14, I8), (20, I8)], &[(0, 16), (2, 1)]), [20]);
+    }
 }

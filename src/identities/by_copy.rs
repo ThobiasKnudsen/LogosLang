@@ -422,7 +422,7 @@ fn lower_out(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
         };
         let copy = lw.scratch_slot(width);
         lw.copy_bytes(copy, addr, width);
-        lw.zero_bytes(addr, width);
+        lw.zero_bytes(addr, 0, width);
         Ok(copy)
     }
 }
