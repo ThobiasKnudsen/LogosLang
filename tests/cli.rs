@@ -21060,6 +21060,46 @@ fn a_placed_line_reads_a_word_that_can_change_each_time_it_runs() {
     assert_runs(&cases);
 }
 
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: a part of a placed line
+/// that is parsed only when the line runs, since a mark or a `T (…)` stands over a tape's read of no
+/// known type, is placed as the line is, so the words before that read run where the node runs.
+#[test]
+fn a_part_of_a_placed_line_parsed_as_it_runs_is_placed_too() {
+    let defs = format!(
+        "{WRITTEN}add := fn (a := i32, b := i32) -> i32 ( a + b ), id := fn (a := i32) -> i32 ( a ), \
+         next := fn () -> i32 ( print «next», g ), "
+    );
+    let read = "g = g + 4, s ( a := i32 1 )";
+    let line = "tape[1].dyads[0].rhs";
+    let mut cases = Vec::new();
+    for value in [
+        format!("i32 (g + {line})"),
+        format!("pub (g + {line})"),
+        format!("mut (g + {line})"),
+        format!("pub g + {line}"),
+        format!("pub add(g, {line})"),
+        format!("pub (id(g) + {line})"),
+        format!("pub ({line} + g)"),
+    ] {
+        for src in placed_in_a_function(&defs, &format!("tape[0] = {value}"), read) {
+            cases.push((src, "end\n6\n10\n"));
+        }
+    }
+    let either = format!("i32 (next() + {line})");
+    for value in [
+        either.clone(),
+        format!("pub (next() + {line})"),
+        format!("i32 (pub (next() + {line}))"),
+        format!("id({either})"),
+        format!("if g == 5 ( {either} ) else ( {either} )"),
+    ] {
+        for src in placed_in_a_function(&defs, &format!("tape[0] = {value}"), read) {
+            cases.push((src, "end\nnext\n6\nnext\n10\n"));
+        }
+    }
+    assert_runs(&cases);
+}
+
 /// A bracket a placed call is handed runs its lines where the call runs, each time, and not at all
 /// where a parameter of type `dyad` takes it (›A tape read checked against a number type reads as
 /// that number‹ [[R229]]).
