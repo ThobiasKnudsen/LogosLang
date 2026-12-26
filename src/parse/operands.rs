@@ -1174,7 +1174,11 @@ impl<'a> Parser<'a> {
         }
         let Some(cell) = tape.at(0).copied() else { return Ok(None) };
         let node = cell.value(self.types);
-        if !cell.constructed || (cell.bracket && !kept) || cell.type_value || node.is_null() {
+        if !cell.constructed
+            || (cell.bracket && !kept)
+            || cell.holds_type(self.types)
+            || node.is_null()
+        {
             return Ok(None);
         }
         // SAFETY: a constructed cell holds a node from the store.
@@ -1207,7 +1211,7 @@ impl<'a> Parser<'a> {
         if !self.in_pass_order() {
             return Ok(false);
         }
-        let built = |c: &&Cell| c.constructed && !c.type_value;
+        let built = |c: &&Cell| c.constructed && !c.holds_type(self.types);
         let Some(cell) = tape.at(0).filter(built).copied() else { return Ok(false) };
         let place = cell.identity(self.types);
         // SAFETY: a constructed cell's dyad is null or a node from the store.
@@ -1728,7 +1732,8 @@ impl<'a> Parser<'a> {
     /// a `-> dyad` call's, is freed once copied; a read of a place that holds nothing yet, or a
     /// node that ends where it lives ([`ends_where_it_lives`]), as itself, which its line reads
     /// when it runs; a `[…]` as itself, each of its items that runs standing for the value it
-    /// gave; a group as the group of what stands for each member, each member that runs run
+    /// gave; a type written as a value as the row of what stands for that type; a group as the
+    /// group of what stands for each member, each member that runs run
     /// once, in written order, so every operator over it applies to the values its members gave
     /// (›`and`/`or` on non-booleans build a group; every operator on a group applies to each
     /// member‹ [[R37]]); a value whose type keeps it in its bytes, in a new node of its type the
@@ -1745,8 +1750,12 @@ impl<'a> Parser<'a> {
     unsafe fn ran_value(&mut self, at: usize, node: DyadPtr) -> Result<DyadPtr, ParseError> {
         use crate::identities::drop_model::{handed_ends, teardown_of, teardown_of_type, Teardown};
         use crate::identities::read::{self, place_layout, Read};
-        use crate::identities::{dyad_place, gate, ran};
+        use crate::identities::{dyad_place, gate, ran, type_value};
         let types = self.types;
+        if let Some(held) = type_value::held(types, node) {
+            let stood = self.ran_value(at, held)?;
+            return Ok(type_value::build(self.rt.store, types, stood));
+        }
         if dyad::ty(node) == types.square_brackets {
             self.ran_items(at, node)?;
             return Ok(node);

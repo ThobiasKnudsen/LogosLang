@@ -568,13 +568,14 @@ pub(crate) unsafe fn value_under(p: DyadPtr) -> DyadPtr {
 /// `value` with `gates` among the attributes of its type (›A gate word reads the nearest value to
 /// its right and gives it with its type gated‹ [[R102]]): a type standing as itself gives the
 /// attributed type, `mut i32`; a value the attribute words gave has its one relation node grow;
-/// any other value, a type `held` as a value of `type` among them, gives `[G | value]`, `G` the
-/// relation node of the attributes over the type the value gives. A name read there is a copy, so
-/// of its own attributes only those a copy keeps are among them ([`kept`]). A group's members are
-/// marked each (›`and`/`or` on non-booleans build a group; every operator on a group applies to
-/// each member‹ [[R37]]). No attribute gives `value` as it is. An `offset` is carried wherever the
-/// value goes, and only a type's layout reads it, on a field line (›Inside a type body, a field's
-/// byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+/// any other value, a type held as a value ([`super::type_value`]) among them, gives
+/// `[G | value]`, `G` the relation node of the attributes over the type the value gives. A name
+/// read there is a copy, so of its own attributes only those a copy keeps are among them
+/// ([`kept`]). A group's members are marked each (›`and`/`or` on non-booleans build a group; every
+/// operator on a group applies to each member‹ [[R37]]). No attribute gives `value` as it is. An
+/// `offset` is carried wherever the value goes, and only a type's layout reads it, on a field line
+/// (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹
+/// [[R385]]).
 ///
 /// # Errors
 /// `DoubleGate` where a byte is given and the attributes hold one already, `TypeKnownOnlyAtRun`
@@ -588,9 +589,8 @@ pub(crate) unsafe fn give(
     types: &Core,
     gates: Gates,
     value: DyadPtr,
-    held: bool,
 ) -> Result<DyadPtr, ParseError> {
-    give_marks(store, types, gates, std::ptr::null_mut(), value, held)
+    give_marks(store, types, gates, std::ptr::null_mut(), value)
 }
 
 /// `node` with `gates` joined to its own attributes, the instance of `gates` kept where both hold
@@ -605,7 +605,7 @@ pub(crate) unsafe fn joined_onto(
     gates: Gates,
     node: DyadPtr,
 ) -> Result<DyadPtr, RunError> {
-    if !is_value(node) {
+    if !is_value(node) && !super::type_value::is_row(types, node) {
         if let Some(t) = super::type_identity_of(types, node) {
             let (under, own) = parts(t);
             let gates = union(store, types, gates, own)?;
@@ -614,7 +614,7 @@ pub(crate) unsafe fn joined_onto(
     }
     let (value, own) = value_parts(node).unwrap_or((node, Gates::NONE));
     let gates = union(store, types, gates, own)?;
-    give(store, types, gates, value, true).map_err(|e| RunError::Parse(Box::new(e)))
+    give(store, types, gates, value).map_err(|e| RunError::Parse(Box::new(e)))
 }
 
 /// [`give`], with `offset` also among the attributes where `byte` is a node, holding the byte it
@@ -635,19 +635,19 @@ unsafe fn give_marks(
     gates: Gates,
     byte: DyadPtr,
     value: DyadPtr,
-    held: bool,
 ) -> Result<DyadPtr, ParseError> {
     if gates.is_none() && byte.is_null() {
         return Ok(value);
     }
     if let Some((connective, a, b)) = super::group::members(types, value) {
-        let a = give_marks(store, types, gates, byte, a, false)?;
-        let b = give_marks(store, types, gates, byte, b, false)?;
+        let a = give_marks(store, types, gates, byte, a)?;
+        let b = give_marks(store, types, gates, byte, b)?;
         return super::group::join(store, types, connective, a, b);
     }
-    if dyad::ty(value) == types.marks_at_run && !held {
+    if dyad::ty(value) == types.marks_at_run {
         return grown_marks(store, types, byte, gates, value);
     }
+    let held = super::type_value::is_row(types, value);
     let identity = super::type_identity_of(types, value);
     let (under, own, is_type) = match value_parts(value) {
         Some((v, own)) => (v, own, false),
@@ -700,10 +700,8 @@ unsafe fn give_marks(
 /// attributes, as [`value_parts`] gives them; for the attribute words over a type known only when
 /// the line runs, the node giving that type and the attributes known here, which the name takes
 /// as it takes those of a type known here (›A type known only when the program runs still works;
-/// what needs it is parsed when its line runs‹ [[R377]]), unless that type is `held` as a value,
-/// whose marks are not the name's (›A type's attributes are one relation node, its type: `x :=
-/// mut i32 5`; the binding holds none‹ [[R381]]). A byte known only then stays with the type, in a
-/// node of its own. `None` for any other node.
+/// what needs it is parsed when its line runs‹ [[R377]]). A byte known only then stays with the
+/// type, in a node of its own. `None` for any other node.
 ///
 /// # Safety
 /// `node` must be null or a dyad from the store.
@@ -711,10 +709,8 @@ pub(crate) unsafe fn declared_parts(
     store: &mut Store,
     types: &Core,
     node: DyadPtr,
-    held: bool,
 ) -> Option<(DyadPtr, Gates)> {
-    let marks = !node.is_null() && dyad::ty(node) == types.marks_at_run;
-    if marks && !held {
+    if !node.is_null() && dyad::ty(node) == types.marks_at_run {
         let (byte, known, marked) = marks_parts(node);
         if byte.is_null() {
             return Some((marked, known));
@@ -1236,14 +1232,16 @@ pub(crate) fn mark(
     let inner = p.read_for_its_type(tape, 1, inner)?;
     // SAFETY: `inner` is a reduced dyad.
     let names_type = unsafe { super::read::output_type(types, inner) } == types.type_;
-    let inner = if names_type && !right.type_value { p.held_type_or(inner) } else { inner };
+    // SAFETY: as above.
+    let held = unsafe { super::type_value::holds_type(types, inner) };
+    let inner = if names_type && !held { p.held_type_or(inner) } else { inner };
     // Over a node a path reached, the word marks the node itself, read each time the line runs,
     // and the value it gives carries the marks written here (›Reading a path runs nothing‹
     // [[R273]]).
     value.reached = crate::parse::Reached::NONE;
     tape.remove(1);
     // SAFETY: `inner` is a reduced dyad, and `byte` null or one giving a `u64`.
-    let gated = unsafe { give_marks(p.store(), types, gates, byte, inner, right.type_value) };
+    let gated = unsafe { give_marks(p.store(), types, gates, byte, inner) };
     let gated = gated.map_err(|e| match e {
         ParseError::DoubleGate => p.fail_at(word_at, e),
         e => p.fail_at(right.start, e),

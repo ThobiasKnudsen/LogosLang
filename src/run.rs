@@ -1145,6 +1145,7 @@ impl<'a> Runtime<'a> {
     /// # Safety
     /// As [`Self::type_word`], `t` the running parse's node.
     pub(crate) unsafe fn write_type_node(&mut self, t: DyadPtr, at: usize, node: DyadPtr) -> bool {
+        let node = self.through(node);
         if node.is_null() {
             return false;
         }
