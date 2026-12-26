@@ -419,7 +419,7 @@ impl<'a> Unfinished<'a> {
     /// `caller`, whose body is being read, takes `facts` from `callee` from now on, where those may
     /// yet grow: where it stands in the callee's `callers`, and whether it took fewer before.
     fn take(&mut self, caller: DyadPtr, callee: DyadPtr, facts: u8) -> Option<(usize, bool)> {
-        let awaited = self.awaited(callee).filter(|_| caller != callee)?;
+        let awaited = self.awaited(callee)?;
         let opened = self.facts[&awaited].opened;
         let own = &self.facts[&caller];
         let outermost = own.awaits.map_or(own.opened, |outer| self.facts[&outer].opened);
