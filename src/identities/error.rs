@@ -47,6 +47,9 @@ pub struct ErrorIds {
     /// The binding record of `error.no_whole_number`, the category of a float converted into an
     /// integer type that has no whole number; null until identities/error.logos is read.
     pub no_whole_number: DyadPtr,
+    /// The binding record of `error.unreadable_word`, the category of a word of a text that cannot
+    /// be read; null until identities/error.logos is read.
+    pub unreadable_word: DyadPtr,
     /// A raise read as the error value it makes, `[parts, op, output_type, category]`: what a
     /// raise inside a function that gives `T!` fills `err` with.
     pub raised: DyadPtr,
@@ -73,10 +76,12 @@ pub struct ErrorIds {
 
 const OUT_OF_MEMORY: &str = "error.out_of_memory";
 const NO_WHOLE_NUMBER: &str = "error.no_whole_number";
+const UNREADABLE_WORD: &str = "error.unreadable_word";
 
 /// Finds in `section`, identities/error.logos's: the error value's type, its element's, the
 /// function that makes the value of one raise, and the categories the seed raises, of an `alloc`
-/// that gets no memory and of a float with no whole number, which the root is given.
+/// that gets no memory, of a float with no whole number and of a word of a text that cannot be
+/// read, which the root is given.
 ///
 /// # Errors
 /// Where the file lacks one of them, or the root refuses a category, what it lacks or why.
@@ -99,6 +104,7 @@ pub(super) fn read(
         one_hop: function("one_hop")?,
         out_of_memory: carried::name_in(trie, section, OUT_OF_MEMORY)?.binding,
         no_whole_number: carried::name_in(trie, section, NO_WHOLE_NUMBER)?.binding,
+        unreadable_word: carried::name_in(trie, section, UNREADABLE_WORD)?.binding,
         passed: function("passed")?,
         ..core.error.get()
     };
@@ -107,6 +113,7 @@ pub(super) fn read(
     let published = [
         (OUT_OF_MEMORY.to_string(), ids.out_of_memory),
         (NO_WHOLE_NUMBER.to_string(), ids.no_whole_number),
+        (UNREADABLE_WORD.to_string(), ids.unreadable_word),
     ];
     carried::publish(store, trie, core, &published)?;
     core.error.set(ids);
@@ -202,6 +209,7 @@ pub(crate) fn register(cx: &mut Cx, cs: &Callables) -> ErrorIds {
         one_hop: null,
         out_of_memory: null,
         no_whole_number: null,
+        unreadable_word: null,
         raised,
         raised_leaf,
         passed: null,
@@ -335,8 +343,9 @@ unsafe extern "C" fn compiled_raised(
 /// # Safety
 /// As [`first_hop`].
 pub(crate) unsafe fn handed_on(rt: &mut Runtime, value: DyadPtr) -> Result<RunError, RunError> {
-    let hop = first_hop(rt, value)?.expect("an error value holds its raise's hop");
-    Ok(RunError::Raised(Box::new(hop)))
+    let hop = first_hop(rt, value)?;
+    let (category, message, _) = hop.expect("an error value holds its raise's hop");
+    Ok(RunError::Raised(Box::new((category, message))))
 }
 
 /// A `try` at the top level handing `source`, the error value it was handed, to the command line.
@@ -413,16 +422,34 @@ pub(crate) fn no_whole_number(rt: &mut Runtime, at: DyadPtr) -> Result<i64, RunE
     unsafe { hop(rt, category, at, b"this float is not a number (NaN) or is infinite") }
 }
 
-/// The category and the message of the first hop of the error value `value`, the raise's. `None`
-/// for an error value with no hop.
+/// The dyad that holds the error of a word that cannot be read: error.logos's `one_hop` of
+/// `error.unreadable_word`, `message` saying why it cannot be read and `at` the hop's location.
+/// Before error.logos is read such a word stops the run.
+pub(crate) fn unreadable_word(
+    rt: &mut Runtime,
+    at: DyadPtr,
+    message: &str,
+) -> Result<DyadPtr, RunError> {
+    let category = rt.types().error.get().unreadable_word;
+    if category.is_null() {
+        return Err(RunError::Lex(Box::new(message.to_string())));
+    }
+    // The value is its node (›A value of a type built by a Logos `parse` travels as a pointer‹
+    // [[R225]]).
+    // SAFETY: `category` is set where error.logos is read.
+    unsafe { hop(rt, category, at, message.as_bytes()) }.map(|error| error as usize as DyadPtr)
+}
+
+/// The category, the message and the location of the first hop of the error value `value`, the
+/// raise's. `None` for an error value with no hop.
 ///
 /// # Safety
 /// `value` must be a value of error.logos's `hops`, which is its node (›A value of a type built
 /// by a Logos `parse` travels as a pointer‹ [[R225]]).
-unsafe fn first_hop(
+pub(super) unsafe fn first_hop(
     rt: &mut Runtime,
     value: DyadPtr,
-) -> Result<Option<(String, String)>, RunError> {
+) -> Result<Option<(String, String, DyadPtr)>, RunError> {
     let types: *const Core = rt.types();
     // SAFETY: the runtime borrows the core, so the store's growth leaves it where it is.
     let types = &*types;
@@ -445,7 +472,8 @@ unsafe fn first_hop(
     let word = |name| std::ptr::read_unaligned(first.add(field(hop, name).2) as *const usize);
     let category = word("category") as DyadPtr;
     let message = super::string::text(word("message") as DyadPtr);
-    Ok(Some((Binding::spelling(category), String::from_utf8_lossy(message).into_owned())))
+    let message = String::from_utf8_lossy(message).into_owned();
+    Ok(Some((Binding::spelling(category), message, word("location") as DyadPtr)))
 }
 
 /// The error value a `try` at `location` passes on where it runs: `source`'s, the error value it

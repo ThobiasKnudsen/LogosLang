@@ -1241,7 +1241,8 @@ impl<'a> Runtime<'a> {
 
     /// The node of the next word at or after `byte` of the listed text `number`, lexed against
     /// the attached scopes and index ([`crate::parse::lex_next`]), and the byte after the word;
-    /// `None` at the end of the text.
+    /// `None` at the end of the text. For a word that cannot be read it is the dyad that holds the
+    /// error ([`crate::parse::unread_word`]).
     pub(crate) fn lex_next(
         &mut self,
         number: u32,
@@ -1253,14 +1254,26 @@ impl<'a> Runtime<'a> {
         // SAFETY: `lexer` is set only inside `hosting`, whose borrows outlive this call.
         let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), lexer.trie.as_ref()) };
         let lexed = crate::parse::lex_next(scopes, trie, self.store, self.types, number, byte)?;
-        let Some(cell) = lexed else { return Ok(None) };
+        let Some((cell, unread)) = lexed else { return Ok(None) };
+        let scope = scopes.current().unwrap_or(std::ptr::null_mut());
         let Some(host) = lexer.host else {
             return Err(RunError::NoParser);
         };
-        // SAFETY: the host is the parser that owns this runtime and is running it, set by
-        // `hosting` for exactly this call.
-        let node = unsafe { (host.word)(host.parser, cell) }?;
-        Ok(Some((node, cell.end() as u32)))
+        let after = cell.end() as u32;
+        let unread = match unread {
+            Some(unread) => unread,
+            // SAFETY: the host is the parser that owns this runtime and is running it, set by
+            // `hosting` for exactly this call.
+            None => match unsafe { (host.word)(host.parser, cell) } {
+                Ok(node) => return Ok(Some((node, after))),
+                Err(RunError::Parse(e)) => {
+                    crate::parse::Unread { at: cell.start, why: crate::report::parse_message(&e) }
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        let node = crate::parse::unread_word(self, number, scope, cell.start, &unread)?;
+        Ok(Some((node, after)))
     }
 
     pub(crate) fn store(&mut self) -> &mut crate::store::Store {
