@@ -1122,7 +1122,7 @@ pub(crate) fn resolve_message(e: &ResolveError) -> String {
              does not yet let a name be read above its declaration: declare `{n}` above that \
              read, or give this one another name"
         ),
-        ResolveError::Tied => {
+        ResolveError::Tied(_) => {
             "two spellings match here with the same lex_rank; give one of them a higher lex_rank"
                 .into()
         }
