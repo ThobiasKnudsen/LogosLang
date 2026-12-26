@@ -861,8 +861,7 @@ fn a_file_the_start_reads_that_mints_before_type_mint_stops_it_naming_the_import
 
 /// A mistake in identities/array.logos that makes it raise where error.logos builds its own list, so
 /// before error.logos can make an error value, stops the start with the raise's category and
-/// message (›Target: errors are values (`T!`), handled by `if`, passed on by `try` (handled by
-/// `match` until 9 October 2026)‹ [[R140]]).
+/// message (›Target: errors are values (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]).
 #[test]
 fn an_array_logos_that_raises_on_the_list_of_error_logos_stops_the_start_with_the_raise() {
     let fits = "if not (tape[2].dyads[i]:gives ⊆ t)";
@@ -888,7 +887,7 @@ fn an_array_logos_that_raises_on_the_list_of_error_logos_stops_the_start_with_th
 /// Before error.logos is read nothing can hold an error value, so a raise in a function that gives
 /// `T!` stops the run with its category and message, interpreted and compiled, and what the seed
 /// itself would give as an error value stops it too (›Target: errors are values (`T!`), handled by
-/// `if`, passed on by `try` (handled by `match` until 9 October 2026)‹ [[R140]]).
+/// `if`, passed on by `try`…‹ [[R140]]).
 #[test]
 fn an_error_made_before_error_logos_is_read_stops_the_run_on_both_tiers() {
     let odd = "error.odd := «odd»,\nf := fn (n := i32) -> i32! ( error.odd «{n} is odd» ),\n";

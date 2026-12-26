@@ -289,8 +289,7 @@ unsafe fn made(rt: &mut Runtime, node: DyadPtr, message: &[u8]) -> Result<i64, R
 
 /// error.logos's `one_hop` of `category`'s record, `message` and the node `at` that makes it.
 /// Until the start has read error.logos nothing can hold an error value, so the run stops with
-/// `unread` (›Target: errors are values (`T!`), handled by `if`, passed on by `try` (handled by
-/// `match` until 9 October 2026)‹ [[R140]]).
+/// `unread` (›Target: errors are values (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]).
 ///
 /// # Safety
 /// `category` must be a category's binding record once error.logos is read.
