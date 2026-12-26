@@ -414,7 +414,8 @@ impl LastWrite {
 
 #[cfg(test)]
 thread_local! {
-    /// The most values run early that a scope held on this thread once a sub-parse in it ended.
+    /// The most values run early that a scope held on this thread once a sub-parse in it ended, or
+    /// a running line once it ran a part parsed then.
     pub(crate) static LONGEST_STOOD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

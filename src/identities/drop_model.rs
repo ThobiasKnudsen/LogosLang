@@ -1674,7 +1674,8 @@ pub(crate) unsafe fn makes(types: &Core, node: DyadPtr, taken: bool) -> Vec<Dyad
 struct Past<'n> {
     /// Nodes that make nothing.
     none: Option<&'n std::collections::HashSet<DyadPtr>>,
-    /// A node it met may make more than it can name ([`super::dyad_place::read_at_run`]).
+    /// A node it met may make more than it can name: a `dyad` read
+    /// ([`super::dyad_place::read_at_run`]), or a line parsed only when it runs.
     more: bool,
 }
 
@@ -1701,7 +1702,9 @@ unsafe fn makes_past(
         #[cfg(test)]
         MAKES_VISITS.with(|n| n.set(n.get() + 1));
         let at = super::scope::whole_line(types, ran.node);
-        past.more |= super::dyad_place::read_at_run(types, types.through(at));
+        let read = types.through(at);
+        past.more |= super::dyad_place::read_at_run(types, read);
+        past.more |= dyad::ty(read) == types.waiting.line;
         let handed = moved_out_via(types, at, Reach::Once(&known), &mut |_, _| {});
         if let (Handed::Moved(_), Fate::Not | Fate::Moved) = (handed, ran.taken) {
             if teardown_of_type(types, held_type(types, at)) != Teardown::Nothing {

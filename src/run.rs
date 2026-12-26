@@ -624,8 +624,9 @@ pub(crate) struct Host {
     /// constructs a segment, yielding the one node they come to.
     pub(crate) construct: unsafe fn(*mut (), DyadPtr, DyadPtr) -> Result<i64, RunError>,
     /// Parses a line that waits for the run (`identities::waiting`) over the nodes its `dyad`
-    /// names hold now, yielding the node to run.
-    pub(crate) parse_waiting: unsafe fn(*mut (), DyadPtr) -> Result<i64, RunError>,
+    /// names hold now, yielding the node to run, and in the list what it ran early.
+    pub(crate) parse_waiting:
+        unsafe fn(*mut (), DyadPtr, &mut Vec<DyadPtr>) -> Result<i64, RunError>,
     /// Reads the cell `k` right of a tape's center, for itself, its type or what it gives, as the
     /// parse reads what an operation takes, yielding the node it stands for.
     pub(crate) read_tape: unsafe fn(
@@ -819,6 +820,19 @@ impl<'a> Runtime<'a> {
     /// Something takes the value `node` stands for: `false` where something took it already.
     pub(crate) fn take_stood(&mut self, node: DyadPtr) -> bool {
         self.stood.remove(&node)
+    }
+
+    /// The line being run holds to its end each value `nodes` stand for that nothing took, as
+    /// made at `mark`, before what it made since.
+    ///
+    /// # Safety
+    /// `nodes` must be nodes from `ran::build`.
+    pub(crate) unsafe fn hold_stood(&mut self, mark: usize, mut nodes: Vec<DyadPtr>) {
+        #[cfg(test)]
+        crate::parse::LONGEST_STOOD.with(|n| n.set(n.get().max(mark + nodes.len())));
+        nodes.retain(|&node| self.take_stood(node));
+        let left = nodes.into_iter().map(|node| (node, crate::identities::ran::word(node)));
+        self.line_values.splice(mark..mark, left);
     }
 
     /// How many frames are in flight, the program's included.
@@ -1111,16 +1125,22 @@ impl<'a> Runtime<'a> {
         (host.fn_step)(host.parser, step)
     }
 
-    /// Parse `node`, a line that waits for the run, through the parser running the pass.
+    /// Parse `node`, a line that waits for the run, through the parser running the pass. `stood`
+    /// is given the values with an end of their own the parse ran early that still stand, one
+    /// that failed included.
     ///
     /// # Safety
     /// `node` must be a node `identities::waiting` built.
-    pub(crate) unsafe fn parse_waiting(&mut self, node: DyadPtr) -> Result<DyadPtr, RunError> {
+    pub(crate) unsafe fn parse_waiting(
+        &mut self,
+        node: DyadPtr,
+        stood: &mut Vec<DyadPtr>,
+    ) -> Result<DyadPtr, RunError> {
         let Some(host) = self.lexer.and_then(|l| l.host) else {
             return Err(RunError::NoParser);
         };
         // SAFETY: as `mint_held`.
-        (host.parse_waiting)(host.parser, node).map(|p| p as usize as DyadPtr)
+        (host.parse_waiting)(host.parser, node, stood).map(|p| p as usize as DyadPtr)
     }
 
     /// Until the matching [`Runtime::leave_constructor`], `caller.scope` answers and a

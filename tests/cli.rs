@@ -12549,9 +12549,9 @@ fn a_part_waits_for_its_type_whatever_early_values_stand_or_were_used_up() {
         ("4", "pick(i32)", shown, "5"),
         ("make(tt, 3).n", "leaves(i32)", shown, "freed 7|freed 3|freed 7|5"),
         ("4", "nests(i32, kn)", shown, "freed 7|5"),
-        ("k(make(tt, 3), tt 1)", "stays(i32)", shown, "freed 3|8|freed 7|8|5|freed 7"),
-        ("4", "stays(i32)", shown, "8|freed 7|8|5|freed 7"),
-        ("make(tt, 3).n", "stays(i32)", shown, "8|freed 7|freed 3|8|5|freed 7"),
+        ("k(make(tt, 3), tt 1)", "stays(i32)", shown, "freed 3|8|freed 7|8|freed 7|5"),
+        ("4", "stays(i32)", shown, "8|freed 7|8|freed 7|5"),
+        ("make(tt, 3).n", "stays(i32)", shown, "8|freed 7|freed 3|8|freed 7|5"),
         (
             "4",
             "leaves(i32)",
@@ -20795,6 +20795,45 @@ fn an_operand_held_for_the_run_reads_what_the_one_before_it_wrote() {
     assert_runs(&cases);
 }
 
+/// A condition that makes a value is placed as its line is, so it reads the parse's own names, and
+/// what it makes ends where it is made: with the condition at each run of the placed node, and with
+/// the write where a part of it is parsed there (›A tape read checked against a number type reads as
+/// that number‹ [[R229]]).
+#[test]
+fn a_placed_condition_that_makes_a_value_reads_the_parse_and_ends_it() {
+    let defs = format!(
+        "{PRINTING_BAG}, two := fn (n := i32, m := i32) -> i32 ( n * 100 + m ), \
+         takes := fn (n := i32, b := bag) -> i32 ( print «takes», n * 100 + b.n ), \
+         tt := mut type, tt = i32, "
+    );
+    let names = "x := bag (2), y := bag (4), d := mut dyad (i32 2), e := mut i32 2";
+    let mut cases = Vec::new();
+    for (value, want) in [
+        (
+            "two(1, ( if bag (e).n == 2 ( 5 ) else ( 6 ) ))",
+            "freed 4\nfreed 2\nend\nfreed 2\n105\nfreed 2\n105\n",
+        ),
+        (
+            "two(1, ( if bag (e).n == 7 ( 5 ) else ( if bag (e + 1).n == 3 ( 7 ) else ( 8 ) ) ))",
+            "freed 4\nfreed 2\nend\nfreed 2\nfreed 3\n107\nfreed 2\nfreed 3\n107\n",
+        ),
+        (
+            "two(takes(( e = i32 7, 1 ), x), ( if bag (e).n == 7 ( 5 ) else ( 6 ) ))",
+            "takes\nfreed 4\nfreed 2\nend\nfreed 7\n10205\nfreed 7\n10205\n",
+        ),
+        (
+            "two(1, ( if ( tt 1 ) + bag (e).n == 3 ( 5 ) else ( 6 ) ))",
+            "freed 2\nfreed 4\nfreed 2\nend\n105\n105\n",
+        ),
+    ] {
+        let body = format!("{names}, tape[0] = {value}");
+        for src in placed_in_a_function(&defs, &body, "s ( a := i32 1 )") {
+            cases.push((src, want));
+        }
+    }
+    assert_runs(&cases);
+}
+
 /// A node that must run as it is placed runs whole, each call in it once, and each value ends once
 /// (›A value's teardown runs where its life ends; the ending identity reads the type's `free` slot‹
 /// [[R57]]).
@@ -23189,6 +23228,145 @@ fn a_run_that_takes_the_lines_of_its_bracket_owns_each_value() {
         (format!("{defs}, {early}"), want.as_str()),
         (format!("{defs}, ( {early} )"), want.as_str()),
     ]);
+}
+
+/// A part of a line parsed only when the line runs ends what it makes where the same part with its
+/// type written does, the last made first, each value once: at its line's end, a condition's once it
+/// is read, and as a raise, a `return` or an `abort` leaves (›Holding is decided at the binding
+/// site, parameters included‹ [[R61]], ›A value's teardown runs where its life ends; the ending
+/// identity reads the type's `free` slot‹ [[R57]], ›A type known only when the program runs still
+/// works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_part_parsed_when_its_line_runs_ends_what_it_makes_where_a_typed_one_does() {
+    let defs = format!(
+        "{NUMBERED}, t := mut type i32, \
+         error.big := «big», mf := fn (n := i32) -> i32! ( if n > 3 ( error.big «big» ), n ), \
+         af := fn (n := i32) -> i32 ( if n > 3 ( abort «stop» ), n ), \
+         sum := fn (a := i32, b := i32) -> i32 ( a + b ), \
+         say := fn (n := i32) -> i32 ( print «say {{n}}», n )"
+    );
+    let one = "made 1|2|freed 1|end|ok";
+    let bodies = [
+        // One line, and what else it makes.
+        ("print «{mk().n + ( T 1 )}», print «end»", one),
+        ("print «{( T 1 ) + mk().n}», print «end»", one),
+        ("d := dyad (T 1), print «{d + mk().n}», print «end»", one),
+        ("print «{mk().n + ( T 1 ) + mk().n}», print «end»", "made 1|made 2|4|freed 2|freed 1|end|ok"),
+        (
+            "print «{mk().n} {( T 1 ) + mk().n} {mk().n}», print «end»",
+            "made 1|made 2|made 3|1 3 3|freed 3|freed 2|freed 1|end|ok",
+        ),
+        ("print «{say(mk().n + ( T 1 ))}», print «end»", "made 1|say 2|2|freed 1|end|ok"),
+        ("x := mk().n + ( T 1 ), print «{x}», print «end»", "made 1|freed 1|2|end|ok"),
+        // A line whose cell is a path, read at each run.
+        (
+            "a := mk(), y := a.:start.rhs, print «{( y ).n + ( T 1 )}», print «end»",
+            "made 1|made 2|3|freed 2|end|freed 1|ok",
+        ),
+        // A name the held part declares, and one that holds what it gives.
+        ("print «{( a := bag(T 9), a.n ) + 1}», print «end»", "freed 9|10|end|ok"),
+        ("b := bag(T 9), print «end»", "end|freed 9|ok"),
+        ("b := mut bag(T 9), b = bag(T 7), print «end»", "freed 9|end|freed 7|ok"),
+        // A condition, a body, a loop, a block and a `defer`.
+        ("if ( mk().n + ( T 1 ) ) > 1 print «yes», print «end»", "made 1|freed 1|yes|end|ok"),
+        (
+            "i := mut i32 0, while ( mk().n + ( T 0 ) ) < 3 ( i = i + 1, print «{i}» ), print «end»",
+            "made 1|freed 1|1|made 2|freed 2|2|made 3|freed 3|end|ok",
+        ),
+        (
+            "if true ( print «{mk().n + ( T 1 )}», print «in» ), print «end»",
+            "made 1|2|freed 1|in|end|ok",
+        ),
+        (
+            "for i in 0..2 ( print «{mk().n + ( T 1 )}», print «in» ), print «end»",
+            "made 1|2|freed 1|in|made 2|3|freed 2|in|end|ok",
+        ),
+        (
+            "for i in 0..2 print «{mk().n + ( T 1 )}», print «end»",
+            "made 1|2|freed 1|made 2|3|freed 2|end|ok",
+        ),
+        ("( print «{mk().n + ( T 1 )}», print «in» ), print «end»", "made 1|2|freed 1|in|end|ok"),
+        ("defer print «{mk().n + ( T 1 )}», print «end»", "end|made 1|2|freed 1|ok"),
+    ];
+    let mut programs: Vec<(String, &str)> = bodies
+        .iter()
+        .map(|(body, want)| (format!("f := fn () -> void ( {body} ), f(), print «ok»"), *want))
+        .collect();
+    programs.push((format!("{}, print «ok»", bodies[0].0), one));
+    for (program, want) in [
+        (
+            "f := fn () -> void ( print «{mk().n + ( T 1 )}», print «end» ), for i in 0..3 f()",
+            "made 1|2|freed 1|end|made 2|3|freed 2|end|made 3|4|freed 3|end",
+        ),
+        ("f := fn () -> void ( print «{mk().n + ( T 1 )}» ), f(), print «ok»", "made 1|2|freed 1|ok"),
+        ("f := fn () -> i32 ( mk().n + ( T 1 ) ), print «{f()} {f()}»", "made 1|freed 1|made 2|freed 2|2 3"),
+        (
+            "import file «./identities/array.logos», \
+             f := fn () -> void ( n := T 9, l := array bag [bag(n)], print «{l[0].n}», print «end» ), f()",
+            "9|end|freed 9",
+        ),
+        // A call of the function itself after the line, and a `return` past it.
+        (
+            "f := fn (k := i32) -> void ( print «{mk().n + ( T 1 )}», if k > 0 f(k - 1), print «end» ), f(1)",
+            "made 1|2|freed 1|made 2|3|freed 2|end|end",
+        ),
+        (
+            "f := fn () -> i32 ( if ( mk().n + ( T 1 ) ) > 1 return 5, 6 ), print «{f()}»",
+            "made 1|freed 1|5",
+        ),
+        (
+            "f := fn () -> i32 ( for i in 0..5 ( if ( mk().n + ( T i ) ) > 2 return i, print «{i}» ), 9 ), \
+             print «{f()}»",
+            "made 1|freed 1|0|made 2|freed 2|1",
+        ),
+        // A raise beside the part, in the hole after it and in the argument after it.
+        (
+            "f := fn () -> i32! ( print «{mk().n + ( T 1 )} {try mf(5)}», 3 ), x := f() catch 9, print «{x}»",
+            "made 1|freed 1|9",
+        ),
+        (
+            "f := fn () -> i32! ( print «{sum(mk().n + ( T 1 ), try mf(5))}», 3 ), x := f() catch 9, \
+             print «{x}»",
+            "made 1|freed 1|9",
+        ),
+    ] {
+        programs.push((program.to_string(), want));
+    }
+    for (program, want) in &programs {
+        for ty in ["t ", "i32 "] {
+            let src = format!("{defs}, {}", program.replace("T ", ty));
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout), (Some(0), printed(want)), "{src}: stderr: {stderr}");
+        }
+    }
+    // An `abort` beside the part and after it, and a part whose parse fails.
+    let ends = "made 1|freed 1|freed 40";
+    for (line, want) in [
+        ("print «{mk().n + ( T 1 )} {af(5)}»", ends),
+        ("print «{sum(mk().n + ( T 1 ), af(5))}»", ends),
+        ("x := mk().n + ( T 1 ) + mk().n + af(5)", "made 1|made 2|freed 2|freed 1|freed 40"),
+    ] {
+        for ty in ["t ", "i32 "] {
+            let line = line.replace("T ", ty);
+            let src =
+                format!("{defs}, f := fn () -> void ( c := bag(40), {line}, print «end» ), f()");
+            let (code, stdout, stderr) = run_line(&src);
+            assert_eq!((code, stdout), (Some(1), printed(want)), "{src}: stderr: {stderr}");
+            assert!(stderr.contains("run error: stop"), "{src}: stderr: {stderr}");
+        }
+    }
+    let src = format!(
+        "{defs}, t = bool, f := fn () -> void ( c := bag(40), print «{{mk().n + ( t true )}}» ), f()"
+    );
+    let (code, stdout, stderr) = run_line(&src);
+    assert_eq!((code, stdout), (Some(1), printed(ends)), "{src}: stderr: {stderr}");
+    assert!(stderr.contains("`+` takes numbers"), "{src}: stderr: {stderr}");
+    let refused = "a line of this function is parsed only when it runs";
+    for (body, _) in &bodies {
+        let body = body.replace("T ", "t ");
+        let src = format!("{defs}, f := fn () -> void ( {body} ), f.compile(), f()");
+        assert_refused(&[(src.as_str(), refused)]);
+    }
 }
 
 /// A path read in a line parsed only when it runs, or through a record of a type the function

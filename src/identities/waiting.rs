@@ -54,8 +54,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> WaitingIds {
 /// `node` must be a node from [`build_line`].
 unsafe fn place(_: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
     Ok(Placed::New(Box::new(move |rt| {
-        let line = rt.parse_waiting(node)?;
-        super::place::make_placed(rt, line, at)
+        run_parsed(rt, node, true, |rt, line| super::place::make_placed(rt, line, at))
     })))
 }
 
@@ -170,15 +169,9 @@ pub(crate) unsafe fn run_unlanded(
     rt: &mut Runtime,
     node: DyadPtr,
 ) -> Result<Option<i64>, RunError> {
-    let built = rt.parse_waiting(node)?;
     let (text, line, ..) = line_parts(node);
-    let gave = run_built(rt, line, built, |rt| {
-        let made = drop_model::makes(rt.types(), built, false);
-        let mark = rt.line_mark();
-        rt.push_plan(&made);
-        let ran = rt.run_line(built);
-        rt.pop_plan();
-        drop_model::end_line(rt, mark, ran)
+    let gave = run_parsed(rt, node, false, |rt, built| {
+        run_built(rt, line, built, |rt| rt.run_line(built))
     })?;
     if gave.is_none() {
         return Ok(None);
@@ -195,9 +188,35 @@ pub(crate) unsafe fn run_unlanded(
 fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `build_line`, whose op slot holds this leaf.
     unsafe {
-        let built = rt.parse_waiting(node)?;
-        run_built(rt, line_parts(node).1, built, |rt| rt.run(built))
+        let line = line_parts(node).1;
+        run_parsed(rt, node, true, |rt, built| run_built(rt, line, built, |rt| rt.run(built)))
     }
+}
+
+/// `run` over what `node` is parsed as, `taken` where the value of that is `node`'s own. What the
+/// parse ran early and nothing took, and what `run` makes, the running line holds to its end as
+/// it holds what its other parts make (›Holding is decided at the binding site, parameters
+/// included‹ [[R61]]).
+///
+/// # Safety
+/// `node` must be a node from [`build_line`].
+unsafe fn run_parsed<T>(
+    rt: &mut Runtime,
+    node: DyadPtr,
+    taken: bool,
+    run: impl FnOnce(&mut Runtime, DyadPtr) -> Result<T, RunError>,
+) -> Result<T, RunError> {
+    let mark = rt.line_mark();
+    let mut stood = Vec::new();
+    let ran = rt.parse_waiting(node, &mut stood).and_then(|built| {
+        let made = drop_model::makes(rt.types(), built, taken);
+        rt.push_plan(&made);
+        let ran = run(rt, built);
+        rt.pop_plan();
+        ran
+    });
+    rt.hold_stood(mark, stood);
+    ran
 }
 
 /// `run`, which runs `built`, what `line` was parsed as: asked as the node the line stands in was,
