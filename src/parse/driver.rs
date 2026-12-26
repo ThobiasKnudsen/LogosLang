@@ -912,7 +912,7 @@ impl<'a> Parser<'a> {
                     self.resolve_specialization(node, cell.start, &spelling, word)?
                 };
                 if let Some(lit) = folded {
-                    let lit = self.gate_built(gates, lit, false, cell.start)?;
+                    let lit = self.gate_built(gates, lit, cell.start)?;
                     tape.place(lit);
                     return Ok(());
                 }
@@ -949,7 +949,7 @@ impl<'a> Parser<'a> {
             // SAFETY: a constructed cell's dyad is null or a node from the store.
             let gated =
                 !gave && (!gates.is_none() || unsafe { crate::identities::gate::is_value(value) });
-            let had_turn = gated || cell.type_value;
+            let had_turn = gated || cell.holds_type(self.types);
             if !same && !reparsed && !had_turn && !cell.bracket && self.wakes(value, gave) {
                 tape.set_constructed(0, false);
             }
@@ -959,7 +959,7 @@ impl<'a> Parser<'a> {
             }
             self.note_runs(&cell);
             if !gates.is_none() {
-                let built = self.gate_built(gates, value, cell.type_value, cell.start)?;
+                let built = self.gate_built(gates, value, cell.start)?;
                 tape.at_mut(0).expect("the cell stands at its mark").set_node(built);
             }
             return Ok(());
@@ -991,7 +991,6 @@ impl<'a> Parser<'a> {
         &mut self,
         gates: Gates,
         built: DyadPtr,
-        held: bool,
         at: usize,
     ) -> Result<DyadPtr, ParseError> {
         if gates.is_none() || built.is_null() {
@@ -999,7 +998,7 @@ impl<'a> Parser<'a> {
         }
         // SAFETY: `built` is a reduced dyad a constructor placed.
         let gated =
-            unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, built, held) };
+            unsafe { crate::identities::gate::give(self.rt.store, self.types, gates, built) };
         gated.map_err(|e| self.fail_at(at, e))
     }
 

@@ -291,7 +291,7 @@ impl<'a> Parser<'a> {
         }
         let def = self.cx.definitions.last_mut().expect("is_node_cell found a parse body");
         if types.through(value) == def.self_type {
-            return tape::build_write(self.rt.store, types, cell, def.this_param, false);
+            return tape::build_write(self.rt.store, types, cell, def.this_param);
         }
         if crate::identities::read::output_type(types, value) != types.type_ {
             return Err(ParseError::StampNeedsType);
@@ -905,7 +905,6 @@ impl<'a> Parser<'a> {
             }
             let applied = self.construct_applied(callee, found, member, bracket)?;
             let Some(applied) = applied else { return Ok(Some((found, 0))) };
-            self.cx.member_type_value = applied.type_value;
             return Ok(Some((applied.value(self.types), 1)));
         }
         if let Some(read) = self.reached_member(node, name, key)? {
@@ -1849,7 +1848,6 @@ impl<'a> Parser<'a> {
         }
         self.cx.member_root = named;
         self.cx.member_path.clear();
-        self.cx.member_type_value = false;
         // A member of a `dyad` value is the member of the node it holds, `:type` included, and a
         // record a `dyad` place holds is reached through the place each time the line runs, so
         // it is written in place (›A `dyad ?` place is transparent: a placeholder for a new node
@@ -1907,7 +1905,6 @@ impl<'a> Parser<'a> {
         });
         self.cx.member_root = std::ptr::null_mut();
         let path = std::mem::take(&mut self.cx.member_path);
-        let type_value = std::mem::take(&mut self.cx.member_type_value);
         let (node, consumed) = access?;
         let reached_node = self.reached_by(node, left.reached);
         if writes {
@@ -1935,7 +1932,6 @@ impl<'a> Parser<'a> {
         tape.place(node);
         let cell = tape.at_mut(0).expect("placed above");
         cell.path = path;
-        cell.type_value = type_value;
         cell.reached = reached_node;
         if plain && !through {
             cell.target = reached;
@@ -2798,13 +2794,14 @@ impl<'a> Parser<'a> {
         nlen: usize,
         dotted: bool,
     ) -> Result<DyadPtr, ParseError> {
-        use crate::identities::{array, gate};
+        use crate::identities::{array, binding, gate};
         let types = self.types;
         let source = self.cx.source;
         let within = reached.unwrap_or(Reached::NONE);
         let value = match &source[nstart..nstart + nlen] {
-            "attributes" if reached.is_some() && gate::is_node(node) => {
-                let attributes = array::build(self.rt.store, types.array_, gate::attributes(node));
+            "attributes" if reached.is_some() && gate::is_node(binding::bare(types, node)) => {
+                let marks = gate::attributes(binding::bare(types, node));
+                let attributes = array::build(self.rt.store, types.array_, marks);
                 return self.reach(attributes);
             }
             // stand-in for R320
@@ -3352,7 +3349,7 @@ impl<'a> Parser<'a> {
         let types = self.types;
         let line = |&field: &DyadPtr| {
             let (gates, held) = (gate::parts(Binding::gated(field)).1, Binding::read(field).dyad);
-            let rhs = gate::give(self.rt.store, types, gates, held, false)?;
+            let rhs = gate::give(self.rt.store, types, gates, held)?;
             Ok(declare::build(self.rt.store, types, field, rhs, held))
         };
         fields.iter().map(line).collect()
@@ -3465,7 +3462,7 @@ impl<'a> Parser<'a> {
         let binding = Binding::alloc(self.rt.store, types.binding_, rec);
         self.trie.insert(&rec.key(name), body, binding).expect("a member's spelling is a literal");
         gate::add_to_name(self.rt.store, types, binding, gates).map_err(ParseError::Run)?;
-        let rhs = gate::give(self.rt.store, types, gates, value, true)?;
+        let rhs = gate::give(self.rt.store, types, gates, value)?;
         Ok(declare::build(self.rt.store, types, binding, rhs, value))
     }
 

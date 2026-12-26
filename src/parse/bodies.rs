@@ -1409,7 +1409,7 @@ impl<'a> Parser<'a> {
             g.0.declare_name(cranelift::GIVEN, signature, 0)?;
         }
         let made = match &member {
-            Member::Is(_) => g.0.parse_expression(),
+            Member::Is(_) => g.0.parse_expression_cell().map(|c| c.identity(types)),
             Member::Does { entry, .. } => {
                 let effect = crate::parse::EFFECT_RUNS | crate::parse::EFFECT_UNSEEN;
                 g.0.parse_extern_fn(*entry, effect, std::ptr::null_mut())
