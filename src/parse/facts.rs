@@ -254,8 +254,6 @@ impl Unfinished<'_> {
         // A line held in a function whose body has ended is read with that function open.
         let first = if being_read { Some(caller) } else { self.awaited(caller) };
         match first.and_then(|first| self.reading.get_mut(&first)) {
-            // `awaited` was opened in the body of `caller`, which hears it itself.
-            Some(first) if first.depth <= depth && being_read => return,
             Some(first) => {
                 let outermost = first.awaits.map_or(first.depth, |(outermost, _)| outermost);
                 if depth < outermost {
