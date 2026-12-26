@@ -2743,16 +2743,7 @@ impl<'a> Parser<'a> {
         let (own, mut unknown) = unsafe { Self::own_reads(callee) };
         for &binding in own {
             // SAFETY: a function's outer list holds binding dyads from the store.
-            let name = || unsafe { Binding::spelling(binding) };
-            // SAFETY: as above.
-            if !unsafe { self.in_reach(binding) } {
-                return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));
-            }
-            // The list names names, not paths: a name with a path ended is refused whole.
-            // SAFETY: as above.
-            if unsafe { Binding::read(binding).is_dead() || Binding::has_ended_path(binding) } {
-                return Err(ParseError::Resolve(ResolveError::Dead(name())));
-            }
+            unsafe { self.check_live(binding) }?;
         }
         for &place in own.iter().chain([&callee]) {
             let Some(held) = self.places.held.get(&place) else { continue };
@@ -2778,6 +2769,59 @@ impl<'a> Parser<'a> {
             }
         }
         Ok((own, unknown))
+    }
+
+    /// Code that runs here and was read elsewhere uses `binding`, checked as a bare use here
+    /// would be.
+    ///
+    /// # Safety
+    /// `binding` must be a binding dyad from the store.
+    unsafe fn check_live(&self, binding: DyadPtr) -> Result<(), ParseError> {
+        // SAFETY: as this function's.
+        let name = || unsafe { Binding::spelling(binding) };
+        // SAFETY: as this function's.
+        if !unsafe { self.in_reach(binding) } {
+            return Err(ParseError::Resolve(ResolveError::OutOfScope(name())));
+        }
+        // What was used is a name, not a path: a name with a path ended is refused whole.
+        // SAFETY: as this function's.
+        if unsafe { Binding::read(binding).is_dead() || Binding::has_ended_path(binding) } {
+            return Err(ParseError::Resolve(ResolveError::Dead(name())));
+        }
+        Ok(())
+    }
+
+    /// The defaults a new value starts with run here: each name they use is checked and noted as
+    /// a bare use here would be, and each function they call as a call here would be.
+    ///
+    /// # Safety
+    /// `outside` must hold binding dyads and functions from the store.
+    pub(super) unsafe fn use_outside(
+        &mut self,
+        outside: &crate::identities::default::Outside,
+    ) -> Result<(), ParseError> {
+        use crate::identities::{fn_mod, meta};
+        if outside.does {
+            self.note_effect();
+        }
+        for &reached in &outside.reached {
+            // SAFETY: as this function's.
+            let is_function = unsafe { meta::is_function(reached) };
+            if !is_function {
+                // SAFETY: what is no function is a binding.
+                unsafe { self.check_live(reached) }?;
+                self.check_made(reached)?;
+                self.note_outer_read(reached);
+            }
+            // SAFETY: as this function's.
+            if is_function || unsafe { fn_mod::place_signature(self.types, reached) }.is_some() {
+                // SAFETY: as this function's.
+                unsafe { self.check_call_reads(reached) }?;
+                // SAFETY: as this function's.
+                unsafe { self.note_call_effect(reached) };
+            }
+        }
+        Ok(())
     }
 
     /// Whether a use here may read `binding`: its scope is open, or it is no place of a scope.

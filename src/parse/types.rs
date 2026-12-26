@@ -572,14 +572,36 @@ impl LineField {
     }
 }
 
-/// The value a field line writes for the field to start as, `size := u64 0`: a whole value, which
-/// each new node starts with in the field's slot; `None` for anything else.
+/// The type of a field whose line writes the value `held` for the field to start as,
+/// `size := u64 0`, and its default: `held` gives the type, and each new value runs the default
+/// for its own field, which takes what it gives as `x := held` would (›Two muts, and the storage
+/// partition‹ [[R129]], ›A filled `free` is the value's teardown; one name owns each value‹
+/// [[R65]]).
+///
+/// # Errors
+/// `StatementAsValue` for a line that gives no value, `DefaultUnheld` for a value no field can
+/// hold, and `DefaultUnfit` for what [`crate::identities::default::outside`] refuses.
 ///
 /// # Safety
 /// `held` must be a reduced dyad from the store, read through its gates and its name.
-unsafe fn field_default(types: &Core, held: DyadPtr) -> Option<DyadPtr> {
-    use crate::identities::read::{read_kind, Read};
-    (matches!(read_kind(types, held), Read::Scalar(_)) && !types.is_storage(held)).then_some(held)
+unsafe fn field_default(
+    store: &mut Store,
+    types: &Core,
+    held: DyadPtr,
+) -> Result<(DyadPtr, DyadPtr), ParseError> {
+    use crate::identities::read::{carry_of, value_type};
+    use crate::identities::{copy, default, gate};
+    let unfit = |why| ParseError::DefaultUnfit(Box::new(why));
+    let ty = value_type(types, held)?;
+    if carry_of(types, ty).is_none() {
+        return Err(ParseError::DefaultUnheld);
+    }
+    default::outside(types, held).map_err(unfit)?;
+    // stand-in for #794
+    if gate::under(ty) == types.dyad_ {
+        return Err(unfit(crate::parse::Unfit::SharesNode));
+    }
+    Ok((ty, copy::taken(store, types, held).map_err(ParseError::Run)?))
 }
 
 /// Each field's byte inside a value of a record, and the value's extent: in a type body, where
@@ -1552,8 +1574,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             // `name := T ?` declares the field's type through the hole `?` built, and so does
-            // `name := T`. A default, `size := u64 0`, is a constant: the field's dyad is that
-            // value, and each new node starts with it in the field's slot.
+            // `name := T`. After a default, `size := u64 0`, the field's type is the default's.
             let mut default = std::ptr::null_mut();
             // A field line's comments are the body's, as a `static` line's are; a parameter's
             // go to the line the `fn` stands in.
@@ -1575,21 +1596,17 @@ impl<'a> Parser<'a> {
                 }
                 // SAFETY: as above.
                 unsafe { crate::identities::hole::type_in(value) }
-            } else {
+            } else if relaxed {
                 // SAFETY: `value` is a reduced dyad just parsed.
                 let held = unsafe { self.types.through(value) };
                 // SAFETY: as above.
-                match unsafe { field_default(self.types, held) }.filter(|_| relaxed) {
-                    Some(held) => {
-                        default = held;
-                        // SAFETY: as above.
-                        unsafe { dyad::ty(held) }
-                    }
-                    None => {
-                        self.cx.pos = start;
-                        return Err(ParseError::BadDeclaredType);
-                    }
-                }
+                let given = unsafe { field_default(self.rt.store, self.types, held) };
+                let (logos, taken) = given.map_err(|e| self.fail_at(cell.start, e))?;
+                default = taken;
+                logos
+            } else {
+                self.cx.pos = start;
+                return Err(ParseError::BadDeclaredType);
             };
             // An `own` parameter consumes its argument, which no call does yet.
             // SAFETY: `logos` is a type node.
@@ -2670,8 +2687,15 @@ impl<'a> Parser<'a> {
             c.key.push(KeyPart::Name(Binding::spelling(binding)));
             typed(hole::gated_type_in(field), &mut c);
             let default = hole::default_in(field);
-            if !default.is_null() {
+            if default.is_null() {
+                continue;
+            }
+            if dyad::ty(default) == ty {
                 whole(ty, dyad::value(default), &mut c, false);
+            } else {
+                // Code that makes the value has no key.
+                c.no_key();
+                c.key.push(KeyPart::Node(ty));
             }
         }
         for &binding in &def.statics {
@@ -3073,11 +3097,18 @@ impl<'a> Parser<'a> {
                 (&marks, type_value::is_row(types, rhs), type_identity_of(types, rhs))
             {
                 (ty, std::ptr::null_mut())
-            } else if let Some(default) = field_default(types, value) {
-                (marks.map_or_else(|| types.type_of(value), |_| dyad::ty(rhs)), default)
             } else {
-                read.declares = false;
-                continue;
+                match field_default(self.rt.store, types, value) {
+                    Ok((ty, default)) => {
+                        let marks = marks.unwrap_or(gate::Gates::NONE);
+                        (gate::gated(self.rt.store, types, marks, ty)?, default)
+                    }
+                    Err(ParseError::Run(e)) => return Err(e),
+                    Err(_) => {
+                        read.declares = false;
+                        continue;
+                    }
+                }
             };
             read.fields.push(LineField { line, ty, default });
         }

@@ -2001,6 +2001,7 @@ impl<'a> Parser<'a> {
                 if matches!(*start, Start::Nothing) {
                     return Ok(place);
                 }
+                self.use_outside(&start.outside(self.types)).map_err(|e| self.fail_at(at, e))?;
                 crate::identities::start::build(self.rt.store, self.types, place, t)
             } else if dyad::ty(read) == self.types.construct_
                 || dyad::ty(read) == self.types.by_copy.result

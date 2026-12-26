@@ -913,6 +913,10 @@ impl<'a> Parser<'a> {
                 // SAFETY: the node is the one `run_logos_ctor` minted for `id`, or its mint's.
                 let folded = unsafe {
                     let node = cell.value(self.types);
+                    if !crate::identities::this::is_plain(dyad::ty(node)) {
+                        let outside = crate::identities::start::held_outside(self.types, node);
+                        self.use_outside(&outside).map_err(|e| self.fail_at(cell.start, e))?;
+                    }
                     self.resolve_specialization(node, cell.start, &spelling, word)?
                 };
                 if let Some(lit) = folded {

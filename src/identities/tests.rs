@@ -2050,7 +2050,7 @@ fn type_logos_alone_lays_out_a_type() {
             .into_iter()
             .flat_map(|body| at_top_and_on_both_tiers(pair, body))
             .collect();
-    let roomy = ("stop := start + f.rhs:type.size_bytes", "stop := start + 16");
+    let roomy = ("stop := start + f.rhs:gives.size_bytes", "stop := start + 16");
     for (edits, size, byte) in [(&[][..], 2, 1), (&[roomy][..], 32, 16)] {
         let got = after_start_file(type_logos_with(edits), &programs);
         let want = [size, byte, 69].into_iter().flat_map(|v| [v; 3]).map(Ok).collect();

@@ -561,6 +561,26 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         Ok(value)
     }
 
+    /// What `lower` lowers of `node`, as [`Self::lower_line`], the line holding what the nodes of
+    /// `plan` give.
+    ///
+    /// # Safety
+    /// As [`Self::lower`]; `plan` must be what [`crate::identities::drop_model::makes`] gives.
+    pub(crate) unsafe fn lower_own_line<T>(
+        &mut self,
+        node: DyadPtr,
+        plan: Vec<DyadPtr>,
+        lower: impl FnOnce(&mut Self) -> Result<T, CompileError>,
+    ) -> Result<T, CompileError> {
+        self.with_plan(plan, |lw| {
+            let at = lw.open_line(node);
+            let lowered = lower(lw)?;
+            // SAFETY: the caller's contract.
+            unsafe { lw.close_line(node, at) }?;
+            Ok(lowered)
+        })
+    }
+
     /// [`Self::lower`]'s dispatch, for a node read through its binding.
     ///
     /// # Safety

@@ -393,6 +393,10 @@ pub enum ParseError {
     /// A declaration's type position, or a type variable's fill, held
     /// something that does not evaluate to a type.
     BadDeclaredType,
+    /// A field's default that no place holds whole.
+    DefaultUnheld,
+    /// A field's default that no new value can run, or none may yet.
+    DefaultUnfit(Box<Unfit>),
     /// A new name or parameter without its type: `x := ?`, `fn (a)`, `fn (a := ?)`.
     NameNeedsType,
     /// A field of a type without its type: `a := ?`, or `a` alone on its line.
@@ -607,6 +611,21 @@ pub enum ParseError {
     SlotInBlock(SlotKind),
     /// A Logos parse stamps a type over a `{ … }`.
     BodyInBraces,
+}
+
+/// What keeps the value on a field's line from being its default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unfit {
+    /// It uses this name, whose place ends with the call that makes it.
+    OfCall(String),
+    /// It moves or frees this name.
+    Ends(String),
+    /// It gives a `dyad`, whose node every value would hold.
+    SharesNode,
+    /// It leaves the function that makes the value: a `try`, or a `return`.
+    Leaves,
+    /// It runs code the parser cannot see into.
+    Unseen,
 }
 
 /// The `size_bytes` a parse writes, and the bytes a place of the type needs.
