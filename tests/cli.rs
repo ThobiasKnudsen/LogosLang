@@ -29796,6 +29796,38 @@ fn plain_fields_lie_as_c_lays_out_a_struct() {
 }
 
 /// ›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹
+/// [[R385]]: a write of a field is read through each field on its bytes, whichever of their bytes
+/// each starts at.
+#[test]
+fn a_write_is_read_through_every_field_on_its_bytes() {
+    assert_runs_on_both_tiers(
+        "w := type ( all := pub mut i64, low := pub offset 0 mut u8, \
+                     mid := pub offset 1 mut u8, top := pub offset 6 mut u16 ), \
+         g := fn (v := mut w) -> i64 ( v.mid = 9, v.all = 258, i64 v.mid + v.all ), \
+         h := fn (n := i64) -> i64 ( v := mut w, v.all = n, v.mid = 1, v.all ), \
+         g.compile(), h.compile()",
+        &[
+            ("v := mut w, v.mid = 9, v.all = 258, print «{v.mid}»", "1\n"),
+            ("v := mut w, v.all = 0, v.mid = 1, print «{v.all}»", "256\n"),
+            ("v := mut w, v.top = 1, v.all = 0, print «{v.top}»", "0\n"),
+            (
+                "v := mut w, v.low = 1, v.all = 258, v.mid = 3, print «{v.low} {v.mid} {v.all}»",
+                "2 3 770\n",
+            ),
+            (
+                "v := mut w, v.all = 0, v.mid = 0, \
+                 for i in 0..5 ( v.all = v.all + 100, v.mid = v.mid + 1 ), print «{v.all} {v.mid}»",
+                "1780 6\n",
+            ),
+            (
+                "v := mut w, v.all = 0, v.low = 0, v.mid = 0, v.top = 0, print «{g(v)} {v.all} {h(5)}»",
+                "259 0 261\n",
+            ),
+        ],
+    );
+}
+
+/// ›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹
 /// [[R385]]: a field whose type holds `offset N` lies at that byte, however that type reached the
 /// field's line, a plain field after the field written before it at its alignment, given its
 /// `offset N` there, and the size reaches the end of every field, rounded up to the widest
