@@ -707,7 +707,7 @@ impl<'a> Parser<'a> {
         let read = self.read_parts(quote.pieces);
         let mut closed = self.cx.open.pop().expect("pushed above");
         if let Err(e) = read {
-            self.end_after_fault(&closed);
+            self.end_after_fault(&mut closed);
             return Err(e);
         }
         self.hand_on_notes(&mut closed);
@@ -919,9 +919,9 @@ impl<'a> Parser<'a> {
         g.0.cx.open.push(OpenScope::top_level());
         let inner = g.0.run_imported(section);
         let inner_pos = g.0.cx.pos;
-        let top = g.0.cx.open.pop().expect("pushed above");
+        let mut top = g.0.cx.open.pop().expect("pushed above");
         if inner.is_err() {
-            g.0.end_after_fault(&top);
+            g.0.end_after_fault(&mut top);
         } else {
             let types = g.0.types;
             let program = g.0.program_scope();

@@ -291,6 +291,10 @@ pub(super) struct OpenScope {
     /// Once a line the pass ran gave the scope its value, that line's index: the lines after
     /// never run, nor do those of the scopes open inside it.
     given_at: Option<usize>,
+    /// What the line that gave the program its value left over, kept past the line's run for its
+    /// echo to read, until [`Self::end_left_over`]: where the runtime's values of it begin, and
+    /// those the pass ran early that stand in it.
+    tail: Option<(usize, Vec<DyadPtr>)>,
     /// A `( … )` a reader to its left may take as data, line by line, rather than as a scope.
     cell: bool,
     /// In such a cell, the first line refused as a line of a scope, with where it starts: the
@@ -420,10 +424,25 @@ impl OpenScope {
 
     /// The values the pass ran early that stand in the scope's lines, closed or not, taken out.
     pub(super) fn take_stood(&mut self) -> Vec<DyadPtr> {
-        let mut stood: Vec<DyadPtr> =
-            self.unrun.iter_mut().flat_map(|u| std::mem::take(&mut u.stood)).collect();
+        let mut stood = self.tail.as_mut().map_or_else(Vec::new, |(_, s)| std::mem::take(s));
+        stood.extend(self.unrun.iter_mut().flat_map(|u| std::mem::take(&mut u.stood)));
         stood.append(&mut self.stood);
         stood
+    }
+
+    /// What the lines the pass ran made that nothing took ends: the line that gave the program
+    /// its value first, then what stands in the scope's lines after it.
+    fn end_left_over(&mut self, rt: &mut crate::run::Runtime) -> Result<(), crate::run::RunError> {
+        use crate::identities::drop_model::{end_line, end_stood};
+        // SAFETY: the values since `held` are the giving line's, live until now; each stood node
+        // is one `ran_value` built, its value live until something takes it.
+        unsafe {
+            let ended = match self.tail.take() {
+                Some((held, stood)) => end_line(rt, held, Ok(())).and(end_stood(rt, &stood)),
+                None => Ok(()),
+            };
+            ended.and(end_stood(rt, &self.take_stood()))
+        }
     }
 
     /// How far the line being parsed has gone in what it holds, ends, runs and gives, its
@@ -3415,8 +3434,8 @@ impl<'a> Parser<'a> {
             Ok(tail) => tail,
             Err(e) => {
                 self.cx.scopes.pop();
-                let open = self.cx.open.pop().expect("pushed above");
-                self.end_after_fault(&open);
+                let mut open = self.cx.open.pop().expect("pushed above");
+                self.end_after_fault(&mut open);
                 return Err(e);
             }
         };
@@ -3469,7 +3488,7 @@ impl<'a> Parser<'a> {
                 // SAFETY: as above.
                 let lent = unsafe { crate::identities::drop_model::lent_place(types, place) };
                 if lent.and_then(held_at).is_some() {
-                    self.end_after_fault(&closed);
+                    self.end_after_fault(&mut closed);
                     return Err(ParseError::AddressOfHeld);
                 }
                 if let Some(at) = held_at(place) {
@@ -3479,7 +3498,7 @@ impl<'a> Parser<'a> {
                         crate::identities::drop_model::build_move(self.rt.store, types, place)
                     }
                     .map_err(|e| {
-                        self.end_after_fault(&closed);
+                        self.end_after_fault(&mut closed);
                         ParseError::Run(e)
                     })?;
                     // SAFETY: `tail` indexes the scope's own lines, which nothing else reads yet.
@@ -3991,8 +4010,7 @@ impl<'a> Parser<'a> {
         self.cx.open[depth].given_at = Some(line);
         if program {
             // The program's value is shown before its line ends.
-            self.cx.tail_values = Some(held);
-            self.cx.open[depth].stood.extend_from_slice(stood);
+            self.cx.open[depth].tail = Some((held, stood.to_vec()));
             self.cx.program_value = Some((node, given));
             return Ok(());
         }
@@ -4021,30 +4039,17 @@ impl<'a> Parser<'a> {
     /// The program's last line ends once its echo has read its value: what it made that nothing
     /// took ends now.
     pub fn end_tail(&mut self) -> Result<(), ParseError> {
-        use crate::identities::drop_model::{end_line, end_stood};
-        let ended = match self.cx.tail_values.take() {
-            // SAFETY: the values since `held` are the last line's, live until now.
-            Some(held) => unsafe { end_line(&mut self.rt, held, Ok(0)) }.map(|_| ()),
-            None => Ok(()),
-        };
-        let stood: Vec<DyadPtr> = self.cx.open.iter_mut().flat_map(OpenScope::take_stood).collect();
-        // SAFETY: each stood node is one `ran_value` built, its value live until something
-        // takes it.
-        let left = unsafe { end_stood(&mut self.rt, &stood) };
-        ended.and(left).map_err(ParseError::Run)
+        self.cx.open[0].end_left_over(&mut self.rt).map_err(ParseError::Run)
     }
 
     /// A fault or a failed parse unwinds the parse of an open scope: what the lines the pass
-    /// ran hold and defer ends, and the fault stays the error shown (DESIGN ›A checked error is a fault:
+    /// ran left over, hold and defer ends, and the fault stays the error shown (DESIGN ›A checked error is a fault:
     /// the task that hit it is cancelled‹). The pass knows which lines ran, so the scope that
     /// holds a name alone decides: a name held from the scope's start is an enclosing
     /// scope's, and one a nested line the pass ran ended is not held.
-    pub(super) fn end_after_fault(&mut self, open: &OpenScope) {
-        let stood: Vec<DyadPtr> =
-            open.unrun.iter().flat_map(|u| &u.stood).chain(&open.stood).copied().collect();
-        // SAFETY: each stood node is one `ran_value` built, its value live until something
-        // takes it. The fault stays the error shown.
-        let _ = unsafe { crate::identities::drop_model::end_stood(&mut self.rt, &stood) };
+    pub(super) fn end_after_fault(&mut self, open: &mut OpenScope) {
+        // The fault stays the error shown.
+        let _ = open.end_left_over(&mut self.rt);
         let ends: Vec<ExitItem> = open
             .exit
             .iter()
@@ -4101,8 +4106,8 @@ impl<'a> Parser<'a> {
     /// The program's end after a fault or a failed parse, as a nested scope's
     /// ([`Self::end_after_fault`]).
     pub fn exit_after_fault(&mut self) {
-        let top = std::mem::replace(&mut self.cx.open[0], OpenScope::program());
-        self.end_after_fault(&top);
+        let mut top = std::mem::replace(&mut self.cx.open[0], OpenScope::program());
+        self.end_after_fault(&mut top);
     }
 
     /// What the program holds and defers so far joins the top scope's exit, where the

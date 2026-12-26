@@ -11214,6 +11214,117 @@ fn a_fault_frees_the_early_values_of_its_line_the_last_made_first() {
     }
 }
 
+/// What the line that gives the program its value made ends once, after that value is read and
+/// before what the program holds, whether or not a line after it is refused (›Holding is decided
+/// at the binding site, parameters included‹ [[R61]]).
+#[test]
+fn a_refused_line_after_the_program_s_value_frees_what_its_line_left_over() {
+    for (program, freed, shown) in [
+        ("bag(1).n", "freed 1", "1"),
+        ("bag(1).n + bag(2).n", "freed 2|freed 1", "3"),
+        ("bag(1).n + tt 5", "freed 1", "6"),
+        ("k(bag(1), 1)", "freed 1", "1"),
+        ("k(bag(1), 1) + bag(2).n", "freed 1|freed 2", "3"),
+        ("b := bag(5), defer ( print «bye» ), bag(1).n", "freed 1|bye|freed 5", "1"),
+    ] {
+        let src = format!("{EARLY}, {program}");
+        let (code, stdout, stderr) = run_line(&src);
+        let want = printed(&format!("{freed}|{shown}"));
+        assert_eq!((code, stdout), (Some(0), want), "{src}: stderr: {stderr}");
+        let (code, stdout, stderr) = run_line(&format!("{src}, print «{{tt 1}}»"));
+        assert_eq!((code, stdout), (Some(1), printed(freed)), "{src}: refused: {stderr}");
+        assert!(stderr.contains("error: this line never runs"), "{src}: {stderr}");
+    }
+    for (program, freed, says) in [
+        ("bag(1), print «{tt 1}»", "freed 1", "error: this line never runs"),
+        (
+            "array bag [bag(1), bag(2)], print «{tt 1}»",
+            "freed 1|freed 2",
+            "error: this line never runs",
+        ),
+        ("b := bag(1), (move b), print «{tt 1}»", "freed 1", "error: this line never runs"),
+        ("if 1 == 1 ( bag(1) ), x := tt 1, nope", "freed 1", "error: unknown name `nope`"),
+        (
+            "if 1 == 1 ( bag(1) ), import file «tests/fixtures/lib_pub.logos», nope",
+            "freed 1",
+            "error: unknown name `nope`",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{EARLY}, {program}"));
+        assert_eq!((code, stdout), (Some(1), printed(freed)), "{program}: stderr: {stderr}");
+        assert!(stderr.contains(says), "{program}: stderr: {stderr}");
+    }
+}
+
+/// The values the pass made early in the line that gives the program its value end with that line's
+/// others, the last made first, and not with a line after it (›A value's teardown runs where its
+/// life ends; the ending identity reads the type's `free` slot‹ [[R57]]).
+#[test]
+fn the_early_values_of_the_program_s_value_end_with_its_line() {
+    for (program, freed) in [
+        ("bag(1).n + tt 5, x := bag(3).n + tt 1", "freed 1|freed 3"),
+        ("bag(1).n + tt 5 + bag(2).n, x := bag(3).n + tt 1", "freed 2|freed 1|freed 3"),
+        (
+            "a := bag(1).n + tt 5 + bag(2).n, bag(3).n + tt 6 + bag(4).n, x := bag(5).n + tt 1",
+            "freed 2|freed 1|freed 4|freed 3|freed 5",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{EARLY}, {program}"));
+        assert_eq!((code, stdout), (Some(1), printed(freed)), "{program}: stderr: {stderr}");
+        assert!(stderr.contains("error: this line never runs"), "{program}: stderr: {stderr}");
+    }
+    let (one, two) = ("if 1 == 1 ( bag(1).n + tt 5 )", "if 1 == 1 ( bag(1).n + tt 5 + bag(2).n )");
+    for (value, after, shown) in [
+        (two, "", "freed 2|freed 1|8"),
+        (two, ", x := tt 1", "freed 2|freed 1|8"),
+        (one, ", x := bag(3).n + tt 1", "freed 3|freed 1|6"),
+        (one, ", a := tt 6, x := bag(3).n + tt 1", "freed 3|freed 1|6"),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{EARLY}, {value}{after}"));
+        let want = printed(shown);
+        assert_eq!((code, stdout), (Some(0), want), "{value}{after}: stderr: {stderr}");
+    }
+}
+
+/// A run error in the line that gives the program its value, or in a `free` that ends it, frees
+/// each value once too, and the first error is the one shown (›A checked error is a fault: the
+/// task that hit it is cancelled‹ [[R141]]).
+#[test]
+fn a_fault_where_the_program_s_value_is_given_or_ended_frees_each_value_once() {
+    let bad = "bad := type ( n := pub i32 ?, \
+               free := static fn () -> void ( print «freeing {n}», abort «bad free» ) ), \
+               one := fn (i := i32 ?) -> i32 ( if i == 1 ( abort «one» ), i )";
+    for (program, want) in [
+        ("b := bag(5), bag(1).n + one(1)", "freed 1|freed 5|<command line>: run error: one"),
+        ("b := bag(5), bad(1).n", "freeing 1|freed 5|<command line>: run error: bad free"),
+        ("bad(1).n + bad(2).n", "freeing 2|<command line>: run error: bad free"),
+    ] {
+        for tail in ["", ", print «{tt 1}»"] {
+            let (code, stdout, stderr) = run_line(&format!("{EARLY}, {bad}, {program}{tail}"));
+            let (freed, fault) = want.rsplit_once('|').expect("each row ends in its error");
+            assert_eq!((code, stdout), (Some(1), printed(freed)), "{program}{tail}: {stderr}");
+            // The refusal of a line after comes before what the line's end meets.
+            let refused = !tail.is_empty() && !program.contains("one(");
+            let says = if refused { "error: this line never runs" } else { fault };
+            assert!(stderr.contains(says), "{program}{tail}: stderr: {stderr}");
+        }
+    }
+}
+
+/// As on the command line, in a file read by `import` and in a line of the REPL.
+#[test]
+fn a_refused_line_after_a_file_s_or_a_repl_line_s_value_frees_what_its_line_left_over() {
+    let (code, stdout, stderr) = run_line("import file «tests/fixtures/left_over.logos», 1");
+    assert_eq!((code, stdout.as_str()), (Some(1), "freed 1\n"), "stderr: {stderr}");
+    assert!(stderr.contains("left_over.logos:9:1: error: this line never runs"), "{stderr}");
+
+    let (echoes, stderr) = repl(format!(
+        "{EARLY}\nb := bag(5)\nbag(1).n + bag(2).n, print «{{tt 1}}»\nprint «next»\n"
+    ));
+    assert_eq!(echoes, ["freed 2", "freed 1", "next", "freed 5"], "stderr: {stderr}");
+    assert!(stderr.contains("error: this line never runs"), "stderr: {stderr}");
+}
+
 /// An early value is there once: a line of the graph read again after a call took its value is
 /// refused, and nothing is freed twice.
 #[test]
