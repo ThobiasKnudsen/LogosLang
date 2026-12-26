@@ -37657,6 +37657,24 @@ fn a_node_written_into_the_tape_outlives_the_parse_that_made_it() {
         )
     };
     let by_call = mk("wr(&tape, bag (i32 7))");
+    // A mark over the name leaves the node under it to be kept.
+    let kept = ["n", "pub n", "mut n", "pub mut n", "dyad n"];
+    let written = kept.map(|write| (write, "parsed\nfreed 7\n7\nfreed 7\n7\nfreed 7\n"));
+    let moved = ("move n", "parsed\n7\nfreed 7\n7\nfreed 7\n");
+    let handed = ("sh(move n)", "parsed\n8\nfreed 7\n1\n8\nfreed 7\n1\n");
+    let mut cases = Vec::new();
+    for (write, want) in written.into_iter().chain([moved, handed]) {
+        let read = if write == handed.0 { "x" } else { "x.n" };
+        cases.push((
+            format!(
+                "sh := fn (d := dyad) -> i32 ( print «8», 1 ), {}, \
+                 f := fn () -> void ( x := s 1, print «{{{read}}}» ), f(), f()",
+                mk(&format!("n := dyad (bag (i32 7)), tape[0] = {write}"))
+            ),
+            want,
+        ));
+    }
+    assert_runs_on_any_heap(&cases);
     assert_runs_on_any_heap(&[
         (
             format!("{by_call}, x := s 1, print «{{x.n}}», print «end»"),
@@ -37665,10 +37683,6 @@ fn a_node_written_into_the_tape_outlives_the_parse_that_made_it() {
         (
             format!("{by_call}, f := fn () -> void ( x := s 1, print «{{x.n}}» ), f(), f()"),
             "freed 7\nparsed\n7\nfreed 7\n7\nfreed 7\n",
-        ),
-        (
-            format!("{}, x := s 1, print «{{x.n}}»", mk("n := dyad (bag (i32 7)), tape[0] = n")),
-            "parsed\nfreed 7\n7\nfreed 7\n",
         ),
         (
             format!(

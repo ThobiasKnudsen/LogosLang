@@ -1836,10 +1836,7 @@ impl<'a> Parser<'a> {
             (_, Some(carry)) => {
                 let run = dyad_place::build_new_node(self.rt.store, types, node, out);
                 let held = self.run_on_pass(run).map_err(ParseError::Run)? as usize as DyadPtr;
-                let stood = dyad_place::stable(self.rt.store, types, held);
-                if stood != held {
-                    dyad_place::release(&mut self.rt, held as i64);
-                }
+                let stood = dyad_place::take_over(&mut self.rt, held);
                 (Some(stood), ran::word_in(carry, stood))
             }
         };

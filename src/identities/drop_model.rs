@@ -176,6 +176,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DropModel {
     });
     cx.lower.insert(move_, lower_move);
     cx.choosers.insert(move_, choose_move);
+    cx.placings.insert(move_, super::place::place_move);
     let move_leaf = callable::mint_native(cx.store, cs.callable, run_move, cs.seed_native);
     // SAFETY: both carry the records `keyword` built, which name each.
     unsafe {

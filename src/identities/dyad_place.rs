@@ -496,7 +496,7 @@ pub(crate) unsafe fn land(
         return Ok(value);
     }
     let from = super::read::output_type(types, value);
-    let made = teardown_of(types, value) != Teardown::Nothing && !moved_from_nobody(types, value);
+    let made = is_made(types, value);
     if from == types.dyad_ {
         return match (holder, made) {
             (Holder::Nobody, true) => Err(ParseError::DyadTakesNode),
@@ -530,10 +530,18 @@ pub(crate) unsafe fn land(
 /// # Safety
 /// `value` must be a reduced dyad from the store that gives a `dyad`.
 unsafe fn owned(store: &mut Store, types: &Core, value: DyadPtr) -> DyadPtr {
-    if teardown_of(types, value) != Teardown::Nothing && !moved_from_nobody(types, value) {
+    if is_made(types, value) {
         return value;
     }
     build_new_node(store, types, value, types.dyad_)
+}
+
+/// Whether what `value` gives is made or moved there, so who takes it ends it.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store.
+unsafe fn is_made(types: &Core, value: DyadPtr) -> bool {
+    teardown_of(types, value) != Teardown::Nothing && !moved_from_nobody(types, value)
 }
 
 /// What the list a new value is built from holds of its line `value`, which gives a `dyad`: the
@@ -949,7 +957,7 @@ pub(super) unsafe fn build_kept(store: &mut Store, types: &Core, value: DyadPtr)
 ///
 /// # Safety
 /// `held` must be null or a live node.
-pub(super) unsafe fn keep(rt: &mut Runtime, held: DyadPtr) -> Result<DyadPtr, RunError> {
+pub(crate) unsafe fn keep(rt: &mut Runtime, held: DyadPtr) -> Result<DyadPtr, RunError> {
     if !made(rt.store, held) {
         return Ok(held);
     }
@@ -959,6 +967,45 @@ pub(super) unsafe fn keep(rt: &mut Runtime, held: DyadPtr) -> Result<DyadPtr, Ru
     let kept = rt.store().alloc_blob(ty, bytes);
     super::copy::deepen(rt, ty, dyad::value(kept))?;
     Ok(kept)
+}
+
+/// `held`, which its place gives up, as a node the store keeps: the value moves into it whole.
+///
+/// # Safety
+/// `held` must be null or a live node nothing else holds.
+pub(crate) unsafe fn take_over(rt: &mut Runtime, held: DyadPtr) -> DyadPtr {
+    let types: *const Core = rt.types();
+    let kept = stable(rt.store(), &*types, held);
+    if kept != held {
+        release(rt, held as i64);
+    }
+    kept
+}
+
+/// `given`, the node `node` gave when a placed right side ran it, as the store keeps it: taken
+/// over where it is made or moved there, else as [`keep`] keeps it. Inside the right side it stands
+/// as an operand: one taken over as a new node of a copy of its value, made each time it runs.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store that gives a `dyad`, `given` what it gave.
+pub(super) unsafe fn placed_node(
+    rt: &mut Runtime,
+    node: DyadPtr,
+    given: DyadPtr,
+    at: At,
+) -> Result<DyadPtr, RunError> {
+    let types: *const Core = rt.types();
+    let types = &*types;
+    let is_made = is_made(types, node);
+    let kept = if is_made { take_over(rt, given) } else { keep(rt, given)? };
+    if at.is_whole() {
+        return Ok(kept);
+    }
+    if is_made && kept != given {
+        return land(rt.store(), types, kept, Holder::Owner)
+            .map_err(|e| RunError::Parse(Box::new(e)));
+    }
+    super::tape::node_operand(rt, kept)
 }
 
 fn run_kept(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {

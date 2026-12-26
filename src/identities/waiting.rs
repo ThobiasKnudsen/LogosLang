@@ -54,7 +54,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> WaitingIds {
 /// `node` must be a node from [`build_line`].
 unsafe fn place(_: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
     Ok(Placed::New(Box::new(move |rt| {
-        let line = rt.parse_waiting(node)?;
+        let line = rt.parse_waiting(node, true)?;
         super::place::make_placed(rt, line, at)
     })))
 }
@@ -170,7 +170,7 @@ pub(crate) unsafe fn run_unlanded(
     rt: &mut Runtime,
     node: DyadPtr,
 ) -> Result<Option<i64>, RunError> {
-    let built = rt.parse_waiting(node)?;
+    let built = rt.parse_waiting(node, false)?;
     let (text, line, ..) = line_parts(node);
     let gave = run_built(rt, line, built, |rt| {
         let made = drop_model::makes(rt.types(), built, false);
@@ -195,7 +195,7 @@ pub(crate) unsafe fn run_unlanded(
 fn run_line(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is a node from `build_line`, whose op slot holds this leaf.
     unsafe {
-        let built = rt.parse_waiting(node)?;
+        let built = rt.parse_waiting(node, false)?;
         run_built(rt, line_parts(node).1, built, |rt| rt.run(built))
     }
 }
