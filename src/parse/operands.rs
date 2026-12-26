@@ -1731,7 +1731,8 @@ impl<'a> Parser<'a> {
     /// a `-> dyad` call's, is freed once copied; a read of a place that holds nothing yet, or a
     /// node that ends where it lives ([`ends_where_it_lives`]), as itself, which its line reads
     /// when it runs; a `[…]` as itself, each of its items that runs standing for the value it
-    /// gave; a group as the group of what stands for each member, each member that runs run
+    /// gave; a type written as a value as the row of what stands for that type; a group as the
+    /// group of what stands for each member, each member that runs run
     /// once, in written order, so every operator over it applies to the values its members gave
     /// (›`and`/`or` on non-booleans build a group; every operator on a group applies to each
     /// member‹ [[R37]]); a value whose type keeps it in its bytes, in a new node of its type the
