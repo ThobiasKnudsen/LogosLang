@@ -4,6 +4,7 @@
 //! Operands: the reading rule a constructor takes its cells through, the left side of
 //! `=`, a prefix word's operand, and the capture and liveness checks on a name's use.
 
+use super::facts::Fact;
 use super::*;
 use crate::binding::ends_written;
 use crate::dyad;
@@ -2344,29 +2345,57 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// The code being read reads `binding`: a held build's recording hears it, and
-    /// [`Self::note_frames_read`] lists it.
+    /// The code being read reads `binding`: a held build's recording hears it, and the innermost
+    /// open function lists it where it is an outer name.
     pub(super) fn note_outer_read(&mut self, binding: DyadPtr) {
         if binding.is_null() {
             return;
         }
         // SAFETY: a non-null binding came from the resolver or a function's list: a binding dyad.
         unsafe { self.hear_read(binding) };
-        self.note_frames_read(binding);
+        let (outer, owner) = self.read_of(binding);
+        if outer {
+            self.note_own_name(owner, binding);
+            self.note_fact(Fact::Name(binding));
+        }
     }
 
-    /// For every open function whose parameter scope the binding's scope lies below,
-    /// the read is of an outer name and the binding joins its `FN_OUTER` list
-    /// once; a scope on no stack (a section's), and a file's name, lie below every function.
-    fn note_frames_read(&mut self, binding: DyadPtr) {
-        if binding.is_null() || self.cx.frames.is_empty() {
-            return;
+    /// Whether `binding` is an outer name of the innermost open function, its scope lying below
+    /// that one's parameter scope, and the open function that declares it, or null. A scope on no
+    /// stack (a section's), and a file's name, lie below every function.
+    fn read_of(&self, binding: DyadPtr) -> (bool, DyadPtr) {
+        let nobody = std::ptr::null_mut();
+        // The name of the held type being built stands for its node, no place of the call.
+        if binding.is_null() || self.cx.frames.is_empty() || binding == self.cx.held_own.0 {
+            return (false, nobody);
         }
-        let depth = self.scope_depth(binding);
-        for frame in &mut self.cx.frames {
-            if depth < frame.below && frame.outer_seen.insert(binding) {
-                frame.outer.push(binding);
+        // SAFETY: a binding from the resolver or a list; its scope is null or a scope node.
+        let depth = unsafe { self.cx.scopes.position(Binding::read(binding).scope) }.unwrap_or(0);
+        let inside = self.cx.frames.partition_point(|frame| frame.below <= depth);
+        // A file's name lies below every function, wherever its copy stands: stand-in for #692.
+        if inside == 0 || self.imports.is_file_name(self.types, binding) {
+            return (true, nobody);
+        }
+        let owner = &self.cx.frames[inside - 1];
+        // One reopened for a held line stands for the functions around it too.
+        let owner = if owner.below > 0 { owner.frame } else { nobody };
+        (inside < self.cx.frames.len(), owner)
+    }
+
+    /// The code being read takes `facts` from `callee`, whose body reads the outer names `names`,
+    /// so far or in all. The function that declares one is told here: a `run` body that reads it is
+    /// read with no function around it open.
+    fn take_facts(&mut self, callee: DyadPtr, names: &[DyadPtr], facts: u8) {
+        let mut given = Vec::new();
+        for &name in names {
+            let (outer, owner) = self.read_of(name);
+            self.note_own_name(owner, name);
+            if outer {
+                given.push(Fact::Name(name));
             }
+        }
+        if !self.await_facts(callee, facts) {
+            self.note_facts(given);
         }
     }
 
@@ -2395,9 +2424,7 @@ impl<'a> Parser<'a> {
 
     fn note_effect_bits(&mut self, bits: u64) {
         self.hear_effect(bits);
-        if let Some(frame) = self.cx.frames.last_mut() {
-            frame.effect |= bits;
-        }
+        self.note_fact(Fact::Effect(bits));
     }
 
     /// A node built here calls `callee` each time the code being read runs: what the callee does
@@ -2412,6 +2439,7 @@ impl<'a> Parser<'a> {
             && crate::identities::fn_mod::place_signature(self.types, callee).is_some();
         let bits = if through_place { EFFECT_RUNS | EFFECT_UNSEEN } else { fn_effect(callee) };
         self.note_effect_bits(bits);
+        self.await_facts(callee, facts::EFFECT);
         self.hear_call(callee);
     }
 
@@ -2429,8 +2457,8 @@ impl<'a> Parser<'a> {
             },
             _ => false,
         };
-        if let (false, Some(frame)) = (own, self.cx.frames.last_mut()) {
-            frame.effect |= EFFECT_RUNS;
+        if !own {
+            self.note_fact(Fact::Effect(EFFECT_RUNS));
         }
     }
 
@@ -2476,9 +2504,8 @@ impl<'a> Parser<'a> {
     pub(crate) unsafe fn check_call_reads(&mut self, callee: DyadPtr) -> Result<(), ParseError> {
         // SAFETY: as this function's.
         let (reads, unknown) = unsafe { self.checked_reads(callee) }?;
-        for &binding in reads.iter() {
-            self.note_frames_read(binding);
-        }
+        // A line that runs now has not reached a `?` read later, and does not run again.
+        self.take_facts(callee, reads, if self.runs_now() { facts::NAMES } else { facts::READS });
         if !unknown.is_null() {
             // SAFETY: a function's `FN_UNKNOWN`, and what a place keeps of one, is an
             // `unwritten` node.
@@ -2495,7 +2522,7 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `written` must be a reduced dyad from the store.
     pub(crate) unsafe fn refuse_needs_value(
-        &self,
+        &mut self,
         written: DyadPtr,
         place: &str,
     ) -> Result<(), ParseError> {
@@ -2503,14 +2530,19 @@ impl<'a> Parser<'a> {
         // SAFETY: as this function's.
         unsafe {
             let f = types.through(written);
-            if !self.takes_this(f) || fn_receiver(f) == 0 {
+            let uses = fn_receiver(f) != 0;
+            if !self.takes_this(f) || !uses && !self.is_unfinished(f) {
                 return Ok(());
             }
             let named = dyad::ty(written) == types.binding_;
             let name = if named { Binding::spelling(written) } else { place.into() };
             // The member itself, `t.k`, is reached through a value as `v.k`; an alias is not.
             let member = named && crate::identities::gate::name_has(types, written, types.static_);
-            Err(ParseError::StaticFnNeedsValue { name: Box::new(name), member })
+            let refused = ParseError::StaticFnNeedsValue { name: Box::new(name), member };
+            if uses {
+                return Err(refused);
+            }
+            self.refuse_if_uses(f, RECEIVER_READS | RECEIVER_WRITES, refused)
         }
     }
 
@@ -2613,9 +2645,7 @@ impl<'a> Parser<'a> {
             if unknown.is_null() {
                 unknown = first;
             }
-            for &name in own {
-                self.note_frames_read(name);
-            }
+            self.take_facts(leaf, own, facts::NAMES);
             if whole {
                 sources.push((leaf, true));
             }
@@ -2787,6 +2817,12 @@ impl<'a> Parser<'a> {
         unsafe { (fn_outer(callee), fn_unknown(callee)) }
     }
 
+    /// The line being read makes a value once, at its definition: it runs in the pass, and no call of
+    /// the innermost open function runs it.
+    fn runs_now(&self) -> bool {
+        self.cx.once_at == Some(self.cx.frames.len())
+    }
+
     /// The line being read may reach `node`, a `?` written in place of code. Inside a function
     /// body every call of that function may reach it; where the line runs in the pass, at a
     /// program's or a file's top level or in a value made once at its definition, it is refused
@@ -2795,11 +2831,8 @@ impl<'a> Parser<'a> {
     /// # Safety
     /// `node` must be an `unwritten` node from the store.
     pub(super) unsafe fn note_unwritten(&mut self, node: DyadPtr) -> Result<(), ParseError> {
-        let runs_now = self.cx.once_at == Some(self.cx.frames.len());
-        if let Some(frame) = self.cx.frames.last_mut().filter(|_| !runs_now) {
-            if frame.unknown.is_null() {
-                frame.unknown = node;
-            }
+        if !self.cx.frames.is_empty() && !self.runs_now() {
+            self.note_fact(Fact::Unwritten(node));
             return Ok(());
         }
         // SAFETY: the caller's contract.
