@@ -656,7 +656,9 @@ unsafe fn rebuild(
         return gate::joined_onto(store, types, marks, words[0]);
     }
     if type_value::is_row(types, node) {
-        return Ok(type_value::of_given(store, types, words[0]));
+        // `type ?` is the empty place of `type`, and no row holds it.
+        let held = words[0];
+        return Ok(if types.is_hole(held) { held } else { type_value::build(store, types, held) });
     }
     let ty = dyad::ty(node);
     let mut words = words.to_vec();

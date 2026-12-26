@@ -1641,7 +1641,7 @@ unsafe fn display_held(types: &Core, ty: DyadPtr, bits: i64) -> String {
     if held.is_null() || dyad::is_unknown(types, held) {
         return if ty == types.type_ { "type ?" } else { "dyad ?" }.to_string();
     }
-    if type_identity_of(types, held).is_some() {
+    if let Some(held) = type_identity_of(types, held) {
         return type_name(types, held);
     }
     let of = dyad::ty(held);

@@ -4675,19 +4675,22 @@ fn a_cell_that_holds_a_type_takes_a_type_written_bare() {
 }
 
 /// ›`dyad v` makes a new node holding `v` each time its line runs (`dyad (T, v)` until 29 November
-/// 2026)‹ [[R371]]: `type tape[1]` holds a type, so over a cell that holds none it hands that cell's node on.
+/// 2026)‹ [[R371]]: `type tape[1]` over a cell that holds no type reads as that cell's node, a bracket
+/// and a number alike, and declares nothing, as `x := type 5` declares nothing.
 #[test]
-fn a_type_word_over_a_cell_with_no_type_hands_its_node_on() {
+fn a_type_word_over_a_cell_with_no_type_reads_as_its_node() {
     for rhs in ["type tape[1]", "dyad type tape[1]"] {
         let q =
             word("q", &format!("tape[0] = {rhs}, tape.is_constructed[0] = true, tape.remove(1)"));
         assert_runs_on_both_tiers(
-            &format!("{q}, n := type q ( a := pub i32 )"),
+            &format!("{q}, n := type q ( a := pub i32 ), m := type ( a := pub i32 )"),
             &[
-                ("v := n (3), print «{v.a} {n.size_bytes}»", "3 4\n"),
+                ("v := n (3), print «{v.a} {n.size_bytes} {n == m}»", "3 4 true\n"),
                 ("print «{1 + (q 5)}»", "6\n"),
             ],
         );
+        let no_type = "the declared or assigned type must be a type value";
+        assert_refused_on_both_tiers(&q, no_type, &["x := q 5", "x := mut q 5", "x := q (5)"]);
     }
 }
 
