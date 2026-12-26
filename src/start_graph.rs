@@ -4,8 +4,8 @@
 //! The start graph the seed carries inside its binary: the store, the name index and the core a
 //! start builds, every address written as an offset and fixed up at load (›The seed carries its
 //! start graph inside its binary‹ [[R386]]). Which words hold an address, the one walk from the
-//! start's roots finds; every byte of the arena or of a block `alloc` made that it does not reach
-//! is written as zero.
+//! start's roots finds; every byte of the arena or of a heap block that it does not reach is written
+//! as zero.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem::{offset_of, size_of, MaybeUninit};
@@ -27,8 +27,7 @@ const VERSION: u32 = 4;
 const KEY: &str = env!("LOGOS_BUILD_KEY");
 
 /// A null pointer, and the targets an address can lie in: the arena, the binary's code, and each
-/// object outside the arena, the store's and then the blocks `alloc` made, numbered from `OBJECT`
-/// on.
+/// object outside the arena, the store's and then the heap blocks, numbered from `OBJECT` on.
 const NULL: u32 = u32::MAX;
 const ARENA: u32 = 0;
 const NATIVE: u32 = 1;
@@ -222,7 +221,7 @@ pub fn load(image: &[u8]) -> Option<Start> {
     let mut lines: Vec<Box<HeldLine>> = (0..lines).map(|_| Box::default()).collect();
     let mut made = Vec::with_capacity(blocks.len());
     for (bytes, _) in &blocks {
-        // SAFETY: the word that addresses the block owns it, as it owned the one `alloc` made.
+        // SAFETY: the word that addresses the block owns it, as it owned the one the start made.
         let block = unsafe { drop_model::heap_alloc(bytes.len()) };
         if block.is_null() {
             // SAFETY: each was just made, and nothing holds it yet.
@@ -829,6 +828,7 @@ mod tests {
         // SAFETY: `node` is the dyad the parser built whose value `bits` is.
         let shown = unsafe { crate::identities::display_value(core, node, bits) };
         p.end_tail().map_err(report)?;
+        p.exit().map_err(report)?;
         Ok(shown.expect("its value shows"))
     }
 
@@ -1152,6 +1152,52 @@ mod tests {
             ("v.append(5), v.append(6), v.append(7), v.capacity", "12"),
             ("v.at(4) * 100 + v.at(5) * 10 + v.at(6)", "567"),
         ];
+        for (program, shows) in programs {
+            assert_eq!(shown(&mut built, program), shows, "{program}");
+            assert_eq!(shown(&mut loaded, program), shows, "{program}");
+        }
+    }
+
+    /// A node a `dyad` line made is carried with the `dyad` place that holds it, whatever type its
+    /// value has. Each program ends before the next one reads, so none may end what the start holds.
+    #[test]
+    fn a_node_a_dyad_place_made_is_carried_with_its_place() {
+        let source = "V := pub static dyad 5, narrow := pub static dyad (i32 7), \
+                      kind := pub static dyad (type i32), \
+                      pt := pub type ( x := pub i32, y := pub i64 ), \
+                      record := pub static dyad (pt(3, 4)), \
+                      none := pub type ( ), bare := pub static dyad (none ()), \
+                      owner := pub static dyad (try alloc 1 of (dyad 9)), \
+                      cells := pub mut vec dyad [dyad 5, dyad (i32 6)], \
+                      at := pub fn () -> @dyad ( &V ), \
+                      count := pub fn () -> i64 ( n := static mut dyad 1, was := i64 n, \
+                      n = dyad (was + 1), was ), \
+                      M := pub mut dyad 5";
+        let programs = [
+            ("V + 1", "6"),
+            ("narrow + 1", "8"),
+            ("kind", "i32"),
+            ("record.y * 10 + record.x", "43"),
+            ("bare:type == none", "true"),
+            ("owner@ + 1", "10"),
+            ("cells.at(0) + cells.at(1)", "11"),
+            ("at()@ + 1", "6"),
+            ("f := fn () -> @dyad ( at() ), f.compile(), f()@ + 1", "6"),
+            ("f := fn () -> dyad ( V ), f.compile(), f() + 1", "6"),
+            ("count()", "1"),
+            ("count()", "2"),
+            ("M = dyad (try alloc 1 of i32 3), M@", "3"),
+            ("M@ + 1", "4"),
+            ("M = dyad (type i64), M", "i64"),
+            ("W := mut dyad V, W = dyad 9, W + V", "14"),
+            ("V + 1", "6"),
+        ];
+        let mut built = reading(source.into());
+        let image = write(&built).expect("a node a `dyad` place made is carried");
+        assert!(write(&reading(source.into())).expect("it writes again") == image);
+        let mut loaded = load(&image).expect("this build reads the graph it wrote");
+        let again = write(&loaded).expect("a carried start writes its graph");
+        assert!(again == image, "the carried start writes the graph it was read from");
         for (program, shows) in programs {
             assert_eq!(shown(&mut built, program), shows, "{program}");
             assert_eq!(shown(&mut loaded, program), shows, "{program}");
