@@ -498,6 +498,9 @@ pub(super) unsafe fn in_running_call(rt: &Runtime, node: DyadPtr) -> bool {
     matches!(rt.types().frame_of(node), Some((Frame::Call(_), _))) && rt.place_addr(node).is_some()
 }
 
+/// `node`, placed where a `ty` is checked, landed as `=` lands a value (›A tape read checked against
+/// a number type reads as that number‹ [[R229]]).
+///
 /// # Safety
 /// `node` must be a dyad from the store; `ty` a type node.
 pub(crate) unsafe fn land(
@@ -506,6 +509,7 @@ pub(crate) unsafe fn land(
     ty: DyadPtr,
 ) -> Result<DyadPtr, RunError> {
     let types: *const Core = rt.types();
+    let node = rt.read_to_land(node)?;
     super::land(rt.store(), &*types, node, ty).map_err(|e| RunError::Parse(Box::new(e)))
 }
 
@@ -610,13 +614,12 @@ unsafe fn gives_a_moved(types: &Core, node: DyadPtr) -> bool {
 pub(super) enum Layout {
     /// A call's arguments, null-terminated.
     Call,
-    /// An operand record's roles, one word each.
+    /// An operand record's roles, one word each, or the type a [`type_value`] row holds.
     Tuple,
     /// An operand record's roles, then a null-terminated tail.
     List,
     /// The value under marks, which stand over what comes of it (›A gate word reads the nearest
-    /// value to its right and gives it with its type gated‹ [[R102]]), or the type a
-    /// [`type_value`] row holds, which the row holds again.
+    /// value to its right and gives it with its type gated‹ [[R102]]).
     Mark,
 }
 
@@ -629,7 +632,7 @@ pub(super) unsafe fn words_of(types: &Core, node: DyadPtr) -> Option<(Layout, Ve
         return Some((Layout::Mark, vec![gate::value_under(node)]));
     }
     if let Some(held) = type_value::held(types, node) {
-        return Some((Layout::Mark, vec![held]));
+        return Some((Layout::Tuple, vec![held]));
     }
     Some(match describe(types, node) {
         Shape::Call { args, .. } => (Layout::Call, args),
@@ -656,9 +659,7 @@ unsafe fn rebuild(
         return gate::joined_onto(store, types, marks, words[0]);
     }
     if type_value::is_row(types, node) {
-        // `type ?` is the empty place of `type`, and no row holds it.
-        let held = words[0];
-        return Ok(if types.is_hole(held) { held } else { type_value::build(store, types, held) });
+        return Ok(type_value::build(store, types, words[0]));
     }
     let ty = dyad::ty(node);
     let mut words = words.to_vec();

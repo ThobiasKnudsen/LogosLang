@@ -688,6 +688,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `node`, a name or a value a constructor written in Logos places where a type is checked, as
+    /// `=` reads the value it lands: a `dyad` box where its line runs stands for the node or the
+    /// type it holds (›A `dyad ?` place is transparent: a placeholder for a new node of any type‹
+    /// [[R293]]). A `type` box stands as it is, since the placed node runs after this.
+    pub(super) fn read_to_land(&mut self, node: DyadPtr) -> Result<DyadPtr, ParseError> {
+        // SAFETY: `node` is a reduced dyad from the store.
+        if !unsafe { self.is_dyad_place(node) } {
+            return Ok(node);
+        }
+        self.cx.each_pass_read |= self.cx.each_pass;
+        let held = self.held_value(node)?.unwrap_or(node);
+        Ok(self.held_type_or(held))
+    }
+
     /// The type identity `operand` names, where a type is needed now: read as `?` reads the type
     /// to its left, so a box the pass has filled, `type` or `dyad`, names what it holds; a box
     /// read after a part of its line that cannot run first yet is refused there; a place

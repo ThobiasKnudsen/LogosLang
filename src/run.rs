@@ -626,6 +626,9 @@ pub(crate) struct Host {
         isize,
         crate::parse::TapeRead,
     ) -> Result<i64, RunError>,
+    /// Reads a node the running constructor places where a type is checked, as `=` reads the value
+    /// it lands.
+    pub(crate) read_to_land: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
     /// Builds the nodes `from` up to, not including, `to` right of a tape's center as one line,
     /// the one node they give standing at `from`.
     pub(crate) construct_tape:
@@ -943,6 +946,17 @@ impl<'a> Runtime<'a> {
         let Some(host) = self.lexer.and_then(|l| l.host) else { return Ok(None) };
         // SAFETY: as `reach`.
         (host.read_tape)(host.parser, tape, k, read).map(|p| Some(p as usize as DyadPtr))
+    }
+
+    /// `node` as the parser running the pass reads a value it lands (`Parser::read_to_land`);
+    /// `node` itself where no parser runs this.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    pub(crate) unsafe fn read_to_land(&mut self, node: DyadPtr) -> Result<DyadPtr, RunError> {
+        let Some(host) = self.lexer.and_then(|l| l.host) else { return Ok(node) };
+        // SAFETY: as `mint_held`.
+        (host.read_to_land)(host.parser, node)
     }
 
     /// Build the nodes `from` up to `to` of `tape` through the parser running the pass, which

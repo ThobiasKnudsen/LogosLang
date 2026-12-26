@@ -809,15 +809,17 @@ unsafe fn cell_on(rt: &Runtime, tape: *mut ParsingTape, k: isize) -> Cell {
     (*tape).in_reach(k).copied().unwrap_or_else(|| Cell::built(nothing))
 }
 
-/// A cell of the running constructor's tape is taken as an operation takes its operand
-/// (`Parser::read_tape`).
+/// The node a read of a cell gives: a cell of the running constructor's tape is taken as an
+/// operation takes its operand (`Parser::read_tape`).
+unsafe fn taken_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, RunError> {
+    let (tape, k) = tape_at(rt, ops)?;
+    let taken = rt.read_on_tape(tape, k, TapeRead::Cell)?;
+    Ok(taken.unwrap_or_else(|| cell_on(rt, tape, k).node()))
+}
+
 fn run_slot(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is an application built by this file's helpers; `tape_of` checks the handle.
-    unsafe {
-        let (tape, k) = tape_at(rt, dyad::value(node) as *const DyadPtr)?;
-        let taken = rt.read_on_tape(tape, k, TapeRead::Cell)?;
-        Ok(taken.unwrap_or_else(|| cell_on(rt, tape, k).node()) as i64)
-    }
+    unsafe { taken_cell(rt, dyad::value(node) as *const DyadPtr).map(|cell| cell as i64) }
 }
 
 /// The pointer replaced and nothing more; the flag is the constructor's line. A cell that holds a
@@ -1099,8 +1101,9 @@ fn run_construct(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     }
 }
 
-/// The node by which a line holds the cell's value ([`crate::binding::maker`]); with no cell
-/// index, the bracket the receiver holds, a bracket handed to a call.
+/// The node by which a line holds the cell's value ([`crate::binding::maker`]), the cell taken as
+/// [`run_slot`] takes it; with no cell index, the bracket the receiver holds, a bracket handed to a
+/// call.
 unsafe fn slot_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, RunError> {
     if (*ops.add(1)).is_null() {
         let held = rt.run(*ops)? as DyadPtr;
@@ -1109,8 +1112,8 @@ unsafe fn slot_cell(rt: &mut Runtime, ops: *const DyadPtr) -> Result<DyadPtr, Ru
         }
         return Ok(crate::binding::maker(rt.types(), held));
     }
-    let cell = read_cell(rt, ops)?;
-    Ok(crate::binding::maker(rt.types(), cell.node()))
+    let cell = taken_cell(rt, ops)?;
+    Ok(crate::binding::maker(rt.types(), cell))
 }
 
 /// The identity's name, never the appearance's text (that is `t.spelling[k]`); a cell
@@ -1564,7 +1567,8 @@ pub(crate) unsafe fn slot_cell_of(
 }
 
 /// Placed, a read of a cell or line is that line itself, kept as graph for the placed node to run;
-/// inside the right side, a line a check narrowed lands in the type it was checked against.
+/// inside the right side, a line a check narrowed lands in the type it was checked against, or in
+/// `type` stays the body it is ([`is_type_body`]).
 ///
 /// # Safety
 /// `read` must be a reduced dyad from the store, of a read [`named_line`] names a line of.
@@ -1572,10 +1576,20 @@ unsafe fn place_line(_: &mut Runtime, read: DyadPtr, at: At) -> Result<Placed, R
     Ok(Placed::new(move |rt| {
         let line = named_line(rt, read).expect("a read placed as a line names one")?;
         match checked_type(rt.types(), read) {
+            Some(ty) if ty == rt.types().type_ && is_type_body(rt.types(), line) => Ok(line),
             Some(ty) if !at.is_whole() => super::place::land(rt, line, ty),
             _ => Ok(line),
         }
     }))
+}
+
+/// Whether `line` is a bracket that gives no value, the body `type` makes a type of: whatever else
+/// reads it refuses it there.
+///
+/// # Safety
+/// `line` must be a reduced dyad from the store.
+unsafe fn is_type_body(types: &Core, line: DyadPtr) -> bool {
+    dyad::ty(line) == types.scope && super::read::output_type(types, line) == types.void_
 }
 
 /// The type a read of a cell or line takes its line as; `None` for any other node, and for a type
