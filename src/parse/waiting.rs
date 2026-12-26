@@ -1416,20 +1416,25 @@ impl<'a> Parser<'a> {
     pub(super) fn hold_condition(&mut self, start: usize) -> Result<DyadPtr, ParseError> {
         let at = self.cx.pos;
         let end = start + self.cx.source[start..at].trim_end().len();
-        self.open_fenced_scope();
+        let scope = self.open_fenced_scope();
         let held = self.hold_text(start, end, start, Kept::default(), None, false);
         self.cx.scopes.pop();
-        let held = held?;
+        let line = held?.value(self.types);
         self.cx.pos = at;
-        let node = held.value(self.types);
-        // SAFETY: `held` holds the line `hold_text` just built, which has not run.
-        unsafe { crate::identities::waiting::set_into(self.types, node, self.types.bool_) };
-        Ok(node)
+        // SAFETY: `line` is the line `hold_text` just built, which has not run, and `scope` was
+        // just minted, its one line this.
+        unsafe {
+            crate::identities::waiting::set_into(self.types, line, self.types.bool_);
+            crate::identities::scope::set_dyads(self.rt.store, self.types.array_, scope, &[line]);
+            crate::identities::scope::fill(self.types, scope);
+        }
+        Ok(scope)
     }
 
     /// Parse `node`, which waits for the run, inside the run that reached it: a held line over
     /// the scopes open where it was written, from its cut, its `dyad` names standing for the nodes
-    /// they hold now. What it gives lands in its `into`.
+    /// they hold now. What it gives lands in its `into`; what it ran early is `stood`'s, for the
+    /// running line, which the pass's own lines are not.
     ///
     /// # Safety
     /// `node` must be a node `identities::waiting` built; the call it was written in must be the
@@ -1437,6 +1442,7 @@ impl<'a> Parser<'a> {
     pub(super) unsafe fn parse_waiting(
         &mut self,
         node: DyadPtr,
+        stood: &mut Vec<DyadPtr>,
     ) -> Result<DyadPtr, crate::run::RunError> {
         let types = self.types;
         let (text, line, scope, open_fns, into) = crate::identities::waiting::line_parts(node);
@@ -1468,7 +1474,6 @@ impl<'a> Parser<'a> {
             kept: Some(line.kept.clone()),
             definitions: line.definitions.clone(),
             run_fields: line.run_fields.clone(),
-            next_block: if into.is_null() { BlockValue::Used } else { BlockValue::Returned },
             origin,
             pairs: line.take_pairs(text),
             ..Context::nested(&self.cx, text, nested)
@@ -1489,6 +1494,7 @@ impl<'a> Parser<'a> {
         // SAFETY: the text is the line's own string node, which lives as long as the store, as
         // the line does.
         line.keep_pairs(std::mem::replace(&mut g.0.cx.pairs, Pairs::new("")), text, began);
+        stood.extend(g.0.cx.open.iter_mut().flat_map(OpenScope::take_stood));
         drop(g);
         let built = built.and_then(|line| {
             if into.is_null() {

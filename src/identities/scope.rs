@@ -14,7 +14,7 @@ use cranelift_codegen::ir::Value;
 use super::callable::{self, Callables};
 use super::drop_model::ExitItem;
 use super::flow::Flow;
-use super::place::{At, Placed};
+use super::place::{At, Made, Placed};
 use super::{array, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
@@ -49,18 +49,34 @@ pub(super) fn register_exec(cx: &mut Cx, scope_: DyadPtr, cs: &Callables) -> Dya
     callable::mint_native(cx.store, cs.callable, run, cs.seed_native)
 }
 
-/// A block that stands for its line is placed as that line; any other is kept whole, its lines
-/// running where it runs.
+/// A block that stands for its line is placed as that line, and a block of one line that holds no
+/// name by its line, whose end stays the block's; any other is kept whole, its lines running where
+/// it runs.
 ///
 /// # Safety
 /// As [`super::place::whole`].
 unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunError> {
     let line = value_of(rt.types(), node);
-    if line == node {
-        super::place::whole(rt, node, at)
-    } else {
-        super::place::place(rt, line, at)
+    if line != node {
+        return super::place::place(rt, line, at);
     }
+    let (Some(&[line]), true, []) = (exprs_of(node), kept_by(node).is_null(), exit_items(node))
+    else {
+        return super::place::whole(rt, node, at);
+    };
+    let make = match super::place::place(rt, line, at)? {
+        Placed::New(make) => make,
+        placed => return Ok(placed),
+    };
+    Ok(Placed::New(Box::new(move |rt| {
+        let made = make(rt)?;
+        let types: *const Core = rt.types();
+        let mut over = |line| with_exprs(rt.store(), &*types, node, &[line]);
+        Ok(match made {
+            Made::Node(line) => Made::Node(over(line)),
+            Made::Frame(line) => Made::Frame(over(line)),
+        })
+    })))
 }
 
 /// The slots of a scope node's value, `[exprs, op, parent, exit, held, flow, kept_as, as_line,
