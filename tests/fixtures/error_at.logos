@@ -1,0 +1,13 @@
+worded := pub type (
+    n := pub mut i32 ?,
+    at := pub static fn (wanted := error) -> i32 (
+        n
+    ),
+    parse := static pub fn (tape := parsing_tape) -> void! (
+        if tape[1]:type == square_brackets (
+            tape[0] = tape[0].at(tape[1].dyads[0]),
+            tape.remove(1)
+        ),
+        tape.is_constructed[0] = true
+    )
+)
