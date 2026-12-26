@@ -430,9 +430,9 @@ impl ListedText {
 
 /// The next word at or after the byte `from` of the listed text `number`, as [`lex_fragment`]
 /// lexes it from the whole text where `from` is the byte a word read before ended at; at any
-/// other byte nothing stands left of it. `None` at the end of the text. Readers in different
-/// scopes may have read the word that ends at `from` differently, and nothing says which of them
-/// asks, so a word that is not the same after each is an error.
+/// other byte nothing stands left of it. `None` at the end of the text. The word that ends at
+/// `from` may have been read in two ways, and nothing says which reading goes on here, so a word
+/// that is not the same after each is an error.
 pub(crate) fn lex_next(
     scopes: &ScopeStack,
     trie: &RegexTrie,
@@ -454,7 +454,7 @@ pub(crate) fn lex_next(
     let after = |e: &Ended| token(scopes, trie, &text[start..], true, e.left, true);
     let read = after(&ended[0]);
     if ended[1..].iter().any(|e| after(e) != read) {
-        return Err(RunError::ReadDifferently { text: number, byte: from });
+        return Err(RunError::ReadTwoWays { text: number, byte: from });
     }
     let read = read.map_err(|e| RunError::unlexed(&e))?;
     let (cell, _) = cell_of(store, types, text, start, read);

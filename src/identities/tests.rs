@@ -9238,6 +9238,8 @@ fn a_text_lexed_a_word_at_a_time_gives_the_words_lexed_from_it_whole() {
         "+ x@ -1",
         "+@ -1",
         "@ -1",
+        "@ - 1",
+        "@@ - 1",
         "(a) -1",
         "(a)-1",
         "(a)@ -1",
@@ -9348,12 +9350,20 @@ fn a_program_reads_a_text_a_word_at_a_time_on_both_tiers() {
     assert_eq!(over_start_file(LEXER, two), vec![Ok(431); 3]);
 }
 
-/// Where two scopes read a word of one text differently, the word after it is given only where it
-/// is the same after both, on both tiers: a `-` right of a value subtracts, and right of a type
+/// What a word of the first text listed is refused with, which depends on the one ending at `byte`.
+fn read_two_ways(byte: u32) -> String {
+    format!(
+        "the word that ends at byte {byte} of text 0 was read in two ways, and the word after it \
+         depends on which is meant"
+    )
+}
+
+/// Where a word of one text is read in two ways, the word after it is given only where it is the
+/// same after both, on both tiers: a `-` right of a value subtracts, and right of a type
 /// whose `parse` is written in Logos it negates (›`-` negates where a space stands before it and
 /// none after, or no value stands to its left; any other `-` subtracts‹ [[R157]]).
 #[test]
-fn a_word_that_depends_on_which_scope_reads_it_is_never_guessed() {
+fn a_word_after_one_read_in_two_ways_is_never_guessed() {
     // `i` reads the text's first word, `j` the same word in `between`, and `i` goes on; `k` reads
     // as many words from the start. Where `i` and `k` end on one word, their three bytes.
     let gives = |text: &str, between: &str, words: usize| {
@@ -9385,14 +9395,14 @@ fn a_word_that_depends_on_which_scope_reads_it_is_never_guessed() {
                      ),\n    \
                      inner := static pub lex_next(text, &j, end)\n\
                      ),\n";
-    let depends = |byte: u32| {
-        Err(format!(
-            "two readers of text 0 in different scopes read the word that ends at byte {byte} \
-             differently, and the word after it depends on which is meant"
-        ))
-    };
+    let depends = |byte| Err(read_two_ways(byte));
+    let declared = "y := type (\n    \
+                    parse := static pub fn (tape := parsing_tape) -> void! ( tape.is_constructed[0] = true )\n\
+                    ),\n\
+                    first_j := word(&j),\n";
     for (text, between, words, given) in [
         ("«x - 1»", as_a_type, 2, depends(1)),
+        ("«y - 1»", declared, 2, depends(1)),
         ("«x -1»", as_a_type, 2, Ok(313)),
         ("«x + 1»", as_a_type, 2, Ok(313)),
         ("«x@ - 1»", as_a_type, 3, depends(2)),
@@ -9401,6 +9411,45 @@ fn a_word_that_depends_on_which_scope_reads_it_is_never_guessed() {
     ] {
         assert_eq!(gives(text, between, words), vec![given; 2], "{text} {between}");
     }
+}
+
+/// One reader reads a word in two ways too: a tight word has nothing to its left for a reader that
+/// starts at it, and what stands there for one that comes from the front.
+#[test]
+fn a_reader_that_starts_inside_a_text_and_then_at_its_front_reads_a_word_in_two_ways() {
+    let reads = |at: u32, words: usize| -> String {
+        let read = "w = lex_next(text, &i, end),\n".repeat(words);
+        format!("i = {at},\n{read}")
+    };
+    let gives = |before: String| {
+        let body = format!(
+            "text := text_number(«x@ - 1»), other := text_number(«x@ - 1»), end := here.scope,\n\
+             x := i32 5, i := mut u32 0, j := mut u32 0, w := mut end,\n\
+             {before}a := w,\n\
+             b2 := lex_next(other, &j, end), b1 := lex_next(other, &j, end),\n\
+             b := lex_next(other, &j, end),\n\
+             if a == b ( i64 (i) * 10 + i64 (j) ) else ( i64 0 )"
+        );
+        over_start_file(LEXER, &body)
+    };
+    assert_eq!(gives(reads(1, 1) + &reads(0, 3)), vec![Err(read_two_ways(2)); 3]);
+    assert_eq!(gives(reads(0, 2) + &reads(1, 2)), vec![Ok(44); 3]);
+    assert_eq!(gives(reads(1, 2)), vec![Ok(0); 3]);
+}
+
+/// Each call that lists a text runs, one inside a type made twice too, since a text's number is
+/// its own.
+#[test]
+fn a_type_that_lists_a_text_is_made_anew_by_each_call() {
+    let body = "make := fn () -> type (\n    \
+                type (\n        \
+                k := static pub text_number(«a b»),\n        \
+                f := pub i32\n    \
+                )\n\
+                ),\n\
+                a := i64 (make().k), b := i64 (make().k),\n\
+                if make() == make() ( i64 -1 ) else ( a * 10 + b )";
+    assert_eq!(over_start_file(LEXER, body), vec![Ok(1); 3]);
 }
 
 /// What the lexer cannot give a word for stops the run with the reason, on both tiers.

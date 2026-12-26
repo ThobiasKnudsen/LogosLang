@@ -100,9 +100,9 @@ pub enum RunError {
     NoSuchText(u32),
     /// A byte of a listed text a word was asked for at, inside a character.
     InsideCharacter(u32),
-    /// A word that depends on the word that ends at `byte` of the listed text `text`, which its
-    /// readers read differently.
-    ReadDifferently { text: u32, byte: u32 },
+    /// A word that depends on the word that ends at `byte` of the listed text `text`, which was read
+    /// in two ways.
+    ReadTwoWays { text: u32, byte: u32 },
     /// A negative cell count in `alloc`.
     BadCount(i64),
     /// A pointer whose pointee is neither scalar nor pointer.
