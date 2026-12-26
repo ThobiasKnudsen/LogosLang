@@ -155,10 +155,13 @@ parse_tape := pub type (
         hole.unset(),
         _append(hole)
     ),
+    _lex_word := static extern «logos_lex_next» fn (text := u32, byte := @mut u32, end := @dyad) -> @dyad,
+    lex_next := static fn (text := u32, byte := @mut u32) -> @dyad (
+        return _lex_word(text, byte, &_VOID_DYAD)
+    ),
     # Reads the word at the position `idx`. The dyad takes the position's place, so every link to it holds, and the
     # position moves behind the dyad. A position stands last in the line, or right before a hole that holds no next, so
     # there is always room for that link. False at the end of the text, where `lex_next` gives `&_VOID_DYAD`.
-    # For a word that cannot be read it gives a dyad that holds the error, and moves `byte` past that word too.
     _lex_at := static fn (idx := i32) -> bool (
         text := _tape[idx].text(),
         byte := mut (_tape[idx].byte()),
