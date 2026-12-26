@@ -73,6 +73,8 @@ const EXPORTED: &[Exported] = &[
     exported!("logos_test_panic", tested::panic, 0),
     #[cfg(test)]
     exported!("logos_test_refuse", tested::refuse, 0),
+    #[cfg(test)]
+    exported!("logos_test_seen", tested::seen, EFFECT_RUNS),
 ];
 
 pub(crate) fn find(name: &str) -> Option<&'static Exported> {
@@ -97,8 +99,15 @@ pub(super) fn register(cx: &mut Cx, scope_ty: DyadPtr) -> (DyadPtr, DyadPtr) {
 
 /// What the tests' Logos files reach.
 #[cfg(test)]
-mod tested {
+pub(super) mod tested {
+    use super::super::{binding::Binding, error, string};
+    use crate::dyad::{self, DyadPtr};
     use crate::run::{RunError, Runtime};
+
+    thread_local! {
+        /// What [`seen`] noted on this thread.
+        pub(crate) static SEEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
 
     /// `(a := i64, b := i64, c := i64) -> i64`, each argument in a decimal place of its own.
     pub(super) unsafe fn digits(_: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
@@ -145,5 +154,40 @@ mod tested {
     /// `() -> i64`.
     pub(super) unsafe fn refuse(_: &mut Runtime, _: &[i64]) -> Result<i64, RunError> {
         Err(RunError::MissingKey)
+    }
+
+    /// `(word := @dyad, byte := u32, scope := @dyad) -> void`: notes `byte` and what `word` is, one
+    /// `lex_next` gave: for one that holds an error, whose location must be `scope`, the error's
+    /// category and message, and `end` for the scope that stands for the end of a text.
+    ///
+    /// # Safety
+    /// The first word must be the address of a node from the store.
+    pub(super) unsafe fn seen(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
+        let [.., word, byte, scope] = args else { panic!("three words, got {}", args.len()) };
+        let word = *word as usize as DyadPtr;
+        let (types, ty) = (rt.types(), dyad::ty(word));
+        let what = if ty == types.error.get().value {
+            let (category, message, at) = error::first_hop(rt, word)?.expect("an error has a hop");
+            assert_eq!(at, *scope as usize as DyadPtr, "{message}");
+            format!("{category} {message}")
+        } else if ty == types.binding_ {
+            match types.through(word) {
+                id if id == types.minus => "minus".to_string(),
+                id if id == types.negate => "negate".to_string(),
+                _ => Binding::spelling(word),
+            }
+        } else if ty == types.unknown_name {
+            format!("unknown_name {}", String::from_utf8_lossy(string::text(word)))
+        } else {
+            let known = [
+                (types.rational, "number"),
+                (types.string_, "string"),
+                (types.comment_, "comment"),
+            ];
+            let named = known.iter().find(|(known, _)| *known == ty);
+            named.map_or("end", |(_, name)| name).to_string()
+        };
+        SEEN.with_borrow_mut(|seen| seen.push(format!("{} {what}", *byte as u32)));
+        Ok(0)
     }
 }

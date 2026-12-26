@@ -272,7 +272,7 @@ fn write_into(
         if let Some(free) = super::drop_model::displaced_free(p, target)? {
             displace(p.store(), types, node, free);
         }
-        p.note_receiver_write(target);
+        p.note_receiver_write(target)?;
     }
     p.note_write(node, place);
     p.note_place_write(place);
@@ -575,10 +575,10 @@ pub(crate) fn handed_type(carry: Carry) -> cranelift_codegen::ir::Type {
     }
 }
 
-/// Whether a `t` box, `type` or `dyad`, takes `value`: a type, a name whose place holds one,
-/// or into a `dyad` box any node, named or not. A number would be followed as a node's address
-/// by every later reader. DESIGN ›A `dyad ?` place is transparent: a placeholder for a new node
-/// of any type‹.
+/// Whether a `t` box, `type` or `dyad`, takes `value`: a type, whoever gives it, a name whose
+/// place holds one, or into a `dyad` box any node, named or not. A number would be followed as a
+/// node's address by every later reader. DESIGN ›A `dyad ?` place is transparent: a placeholder
+/// for a new node of any type‹.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -598,7 +598,7 @@ pub(crate) unsafe fn box_takes(types: &Core, t: DyadPtr, value: DyadPtr) -> bool
             }
         }
         Read::Address => any_node,
-        Read::Executable(_) if super::read::output_type(types, value) == t => true,
+        Read::Executable(_) if super::read::output_type(types, value) == types.type_ => true,
         _ => any_node && super::node_value_output(types, value).is_some(),
     }
 }

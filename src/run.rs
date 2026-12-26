@@ -7,6 +7,7 @@
 //! DESIGN ›The callable ground is `@exec`‹.
 
 use std::borrow::Borrow;
+use std::collections::HashSet;
 
 use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
@@ -17,6 +18,12 @@ use crate::identities::meta::{self, WrittenFields};
 use crate::identities::numtype::NumType;
 use crate::identities::read::{denoted_kind, Dispatch, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Runtime::stands`] was asked on this thread.
+    pub(crate) static STANDS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What a `seed-native` callable's entry points at: takes the application
 /// node, returns its scalar result.
@@ -559,8 +566,9 @@ pub struct Runtime<'a> {
     /// one that reaches the same line again finds none.
     ahead: Vec<(DyadPtr, Ran)>,
     /// The values with an end of their own the pass ran early that nothing has taken yet, each
-    /// as the node standing in its place (`identities::ran`).
-    stood: Vec<DyadPtr>,
+    /// as the node standing in its place (`identities::ran`): a node's being here is all that says
+    /// its value still stands.
+    stood: HashSet<DyadPtr>,
     /// The brackets whose lines a refusal waits on, until a reader takes them as data.
     unread_lines: Vec<DyadPtr>,
     /// The lines that are `?` alone of brackets a reader may yet take as data, each the bracket's
@@ -628,6 +636,9 @@ pub(crate) struct Host {
         isize,
         crate::parse::TapeRead,
     ) -> Result<i64, RunError>,
+    /// Reads a node the running constructor places where a type is checked, as `=` reads the value
+    /// it lands.
+    pub(crate) read_to_land: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
     /// Builds the nodes `from` up to, not including, `to` right of a tape's center as one line,
     /// the one node they give standing at `from`.
     pub(crate) construct_tape:
@@ -681,7 +692,7 @@ impl<'a> Runtime<'a> {
             plans: Vec::new(),
             line_values: Vec::new(),
             ahead: Vec::new(),
-            stood: Vec::new(),
+            stood: HashSet::new(),
             unread_lines: Vec::new(),
             unwritten_lines: Vec::new(),
             written_lines: Vec::new(),
@@ -797,23 +808,19 @@ impl<'a> Runtime<'a> {
     /// `node` stands for a value with an end of its own the pass ran early, which nothing has
     /// taken yet.
     pub(crate) fn stand(&mut self, node: DyadPtr) {
-        self.stood.push(node);
+        self.stood.insert(node);
     }
 
     /// Whether nothing has taken the value `node` stands for yet.
     pub(crate) fn stands(&self, node: DyadPtr) -> bool {
+        #[cfg(test)]
+        STANDS_ASKED.with(|n| n.set(n.get() + 1));
         self.stood.contains(&node)
     }
 
     /// Something takes the value `node` stands for: `false` where something took it already.
     pub(crate) fn take_stood(&mut self, node: DyadPtr) -> bool {
-        match self.stood.iter().rposition(|&n| n == node) {
-            Some(at) => {
-                self.stood.remove(at);
-                true
-            }
-            None => false,
-        }
+        self.stood.remove(&node)
     }
 
     /// How many frames are in flight, the program's included.
@@ -945,6 +952,17 @@ impl<'a> Runtime<'a> {
         let Some(host) = self.lexer.and_then(|l| l.host) else { return Ok(None) };
         // SAFETY: as `reach`.
         (host.read_tape)(host.parser, tape, k, read).map(|p| Some(p as usize as DyadPtr))
+    }
+
+    /// `node` as the parser running the pass reads a value it lands (`Parser::read_to_land`);
+    /// `node` itself where no parser runs this.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    pub(crate) unsafe fn read_to_land(&mut self, node: DyadPtr) -> Result<DyadPtr, RunError> {
+        let Some(host) = self.lexer.and_then(|l| l.host) else { return Ok(node) };
+        // SAFETY: as `mint_held`.
+        (host.read_to_land)(host.parser, node)
     }
 
     /// Build the nodes `from` up to `to` of `tape` through the parser running the pass, which
@@ -1239,7 +1257,8 @@ impl<'a> Runtime<'a> {
 
     /// The node of the next word at or after `byte` of the listed text `number`, lexed against
     /// the attached scopes and index ([`crate::parse::lex_next`]), and the byte after the word;
-    /// `None` at the end of the text.
+    /// `None` at the end of the text. For a word that cannot be read it is the dyad that holds the
+    /// error ([`crate::parse::unread_word`]).
     pub(crate) fn lex_next(
         &mut self,
         number: u32,
@@ -1251,14 +1270,26 @@ impl<'a> Runtime<'a> {
         // SAFETY: `lexer` is set only inside `hosting`, whose borrows outlive this call.
         let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), lexer.trie.as_ref()) };
         let lexed = crate::parse::lex_next(scopes, trie, self.store, self.types, number, byte)?;
-        let Some(cell) = lexed else { return Ok(None) };
+        let Some((cell, unread)) = lexed else { return Ok(None) };
+        let scope = scopes.current().unwrap_or(std::ptr::null_mut());
         let Some(host) = lexer.host else {
             return Err(RunError::NoParser);
         };
-        // SAFETY: the host is the parser that owns this runtime and is running it, set by
-        // `hosting` for exactly this call.
-        let node = unsafe { (host.word)(host.parser, cell) }?;
-        Ok(Some((node, cell.end() as u32)))
+        let after = cell.end() as u32;
+        let unread = match unread {
+            Some(unread) => unread,
+            // SAFETY: the host is the parser that owns this runtime and is running it, set by
+            // `hosting` for exactly this call.
+            None => match unsafe { (host.word)(host.parser, cell) } {
+                Ok(node) => return Ok(Some((node, after))),
+                Err(RunError::Parse(e)) => {
+                    crate::parse::Unread { at: cell.start, why: crate::report::parse_message(&e) }
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        let node = crate::parse::unread_word(self, number, scope, cell.start, &unread)?;
+        Ok(Some((node, after)))
     }
 
     pub(crate) fn store(&mut self) -> &mut crate::store::Store {

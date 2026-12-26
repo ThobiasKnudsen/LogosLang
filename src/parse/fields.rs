@@ -162,11 +162,6 @@ impl<'a> Parser<'a> {
         self.value_def().filter(|d| self.reach_value(d).is_ok())
     }
 
-    pub(super) fn about_value_mut(&mut self) -> Option<&mut OpenType> {
-        self.about_value()?;
-        self.cx.definitions.last_mut()
-    }
-
     /// Whether `cell`, a name read bare where `next` follows it, is bound to a field of the value
     /// a `free`, a `static` function or a `{ … }` entry is about, which it reads (›Fields are read
     /// with a dot outside their type, and bare inside it‹ [[R234]]). Where the line does not reach
@@ -331,12 +326,9 @@ impl<'a> Parser<'a> {
             with.extend(args);
             return Ok(with);
         }
-        let (bits, body) = (fn_receiver(f), crate::identities::receiver_body(f));
-        let receiver = match self.about_value_mut() {
-            Some(def) => (!def.in_parse && def.scope == body).then(|| {
-                def.note_receiver_use(bits);
-                def.this_param
-            }),
+        let body = crate::identities::receiver_body(f);
+        let receiver = match self.about_value() {
+            Some(def) => (!def.in_parse && def.scope == body).then_some(def.this_param),
             None => {
                 let here = self.cx.run_fields.as_ref().is_some_and(|(ty, _, spec)| {
                     self.reach_frame(*spec).is_ok() && crate::identities::meta::body_of(*ty) == body
@@ -347,7 +339,10 @@ impl<'a> Parser<'a> {
             }
         };
         let receiver = match receiver {
-            Some(value) => value,
+            Some(value) => {
+                self.note_receiver_call(f)?;
+                value
+            }
             None => self.on_no_value(f, cell.spelling(), self.is_member_name(cell))?,
         };
         let mut with = vec![receiver];
@@ -405,9 +400,14 @@ impl<'a> Parser<'a> {
         name: &str,
         member: bool,
     ) -> Result<DyadPtr, ParseError> {
-        if fn_receiver(f) != 0 {
+        let uses = fn_receiver(f) != 0;
+        if uses || self.is_unfinished(f) {
             let name = Box::new(name.to_string());
-            return Err(ParseError::StaticFnNeedsValue { name, member });
+            let refused = ParseError::StaticFnNeedsValue { name, member };
+            if uses {
+                return Err(refused);
+            }
+            self.refuse_if_uses(f, RECEIVER_READS | RECEIVER_WRITES, refused)?;
         }
         Ok(crate::identities::no_value(self.rt.store, self.types))
     }
@@ -463,7 +463,7 @@ impl<'a> Parser<'a> {
                 Some((_, Receiver::Value(value))) => {
                     self.check_receiver_write(left, member)?;
                     let output = crate::identities::read::output_type(types, value);
-                    let writes = fn_receiver(f) & RECEIVER_WRITES != 0;
+                    let writes = fn_receiver(f) & RECEIVER_WRITES != 0 || self.is_unfinished(f);
                     if writes && crate::identities::this::receives_block(types, value) {
                         let block =
                             crate::identities::this::build_block(self.rt.store, types, value);
@@ -528,9 +528,7 @@ impl<'a> Parser<'a> {
                 _ => ParseError::NoSuchField(name),
             });
         };
-        if let Some(def) = self.cx.definitions.last_mut() {
-            def.read_receiver |= !def.in_parse;
-        }
+        self.note_receiver_use(RECEIVER_READS)?;
         let k = self.scalar_value(crate::identities::numtype::NumType::U64, index as i64);
         let binding = resolved.as_ref().map_or(std::ptr::null_mut(), |r| r.binding);
         // Only the type's own parse fills a field through its default entry.
@@ -688,9 +686,10 @@ impl<'a> Parser<'a> {
         }
         // A value a gate word gave stands with its relation node for its type word, which
         // reducing it to its operand hops: `(mut i32 5):type` is `i32`, as `x:type` is; a node
-        // read as a node is the one `.` reads.
+        // read as a node is the one `.` reads. A read whose run checks is run under its marks.
         let node = reached.unwrap_or_else(|| left.read_node(self.types));
-        let t = if left.constructed && crate::identities::gate::is_value(node) {
+        let marked = left.constructed && crate::identities::gate::is_value(node);
+        let t = if marked && !crate::identities::tape::gives_type(self.types, node) {
             dyad::ty(node)
         } else {
             self.type_read(lhs, reached, which)?
@@ -2918,7 +2917,10 @@ impl<'a> Parser<'a> {
         if reached.is_none() && dyad_place::stands_for_node_at_run(types, self.cx.member_root) {
             return Err(ParseError::TypeKnownOnlyAtRun);
         }
-        if dyad::ty(lhs) == types.tape.cell_dyad_at || tape::is_cell_read(types, lhs) {
+        if dyad::ty(lhs) == types.tape.cell_dyad_at
+            || tape::is_cell_read(types, lhs)
+            || tape::gives_type(types, lhs)
+        {
             return Ok(tape::build_cell_type(self.rt.store, types, lhs, which));
         }
         // A `dyad` field of the parse's own node has the type of the node it holds, read when
@@ -3209,6 +3211,7 @@ impl<'a> Parser<'a> {
         let Some((identity, binding)) = found else {
             return Ok(None);
         };
+        self.build_named(identity)?;
         self.read_gate(binding)?;
         self.cx.member_path = vec![binding];
         self.note_outer_read(binding);

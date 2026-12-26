@@ -341,12 +341,22 @@ impl<'a> Parser<'a> {
         receiver: &Cell,
         member: DyadPtr,
     ) -> Result<(), ParseError> {
-        use crate::identities::gate;
-        use crate::identities::read::{self, unheld, Unheld};
         let f = self.types.through(member);
-        if fn_receiver(f) & RECEIVER_WRITES == 0 {
+        let writes = fn_receiver(f) & RECEIVER_WRITES != 0;
+        if !writes && !self.is_unfinished(f) {
             return Ok(());
         }
+        match self.receiver_writable(receiver) {
+            Err(refused) if !writes => self.refuse_if_uses(f, RECEIVER_WRITES, refused),
+            writable => writable,
+        }
+    }
+
+    /// # Safety
+    /// `receiver` must hold null or a reduced dyad from the store.
+    unsafe fn receiver_writable(&mut self, receiver: &Cell) -> Result<(), ParseError> {
+        use crate::identities::gate;
+        use crate::identities::read::{self, unheld, Unheld};
         let node = receiver.path_node(self.types);
         match unheld(&mut self.rt.store.ends, self.types, node) {
             Some(Unheld::Within) => return Err(ParseError::UnheldTarget),
@@ -375,12 +385,15 @@ impl<'a> Parser<'a> {
 
     /// `=` over a field of the value a `static` function is reading.
     ///
+    /// # Errors
+    /// As [`Self::note_receiver_use`]'s.
+    ///
     /// # Safety
     /// `target` must be a reduced dyad from the store.
-    pub(crate) unsafe fn note_receiver_write(&mut self, target: DyadPtr) {
+    pub(crate) unsafe fn note_receiver_write(&mut self, target: DyadPtr) -> Result<(), ParseError> {
         let target = self.types.through(target);
         if !crate::identities::this::is_field_read(self.types, target) {
-            return;
+            return Ok(());
         }
         let own_field = crate::identities::this::field_step(self.types, target);
         // A field reached through another, `p.x`, lies in the value too.
@@ -389,14 +402,16 @@ impl<'a> Parser<'a> {
             this = into;
         }
         let here = self.cx.scopes.current();
-        if let Some(def) = self.cx.definitions.last_mut() {
-            def.wrote_receiver |= !def.in_parse && !this.is_null() && this == def.this_param;
-            // Writing the field frees the block moved out of, where the move's scopes still stand.
-            if let Some((_, field)) = own_field.filter(|&(into, _)| into == def.this_param) {
-                def.moved_out
-                    .retain(|(f, _, open)| *f != field || !here.is_some_and(|s| open.contains(&s)));
-            }
+        let Some(def) = self.cx.definitions.last_mut() else { return Ok(()) };
+        // Writing the field frees the block moved out of, where the move's scopes still stand.
+        if let Some((_, field)) = own_field.filter(|&(into, _)| into == def.this_param) {
+            def.moved_out
+                .retain(|(f, _, open)| *f != field || !here.is_some_and(|s| open.contains(&s)));
         }
+        if this.is_null() || this != def.this_param {
+            return Ok(());
+        }
+        self.note_receiver_use(RECEIVER_WRITES)
     }
 
     pub(super) fn mint_binding(
@@ -832,10 +847,14 @@ impl<'a> Parser<'a> {
         let open = self.cx.open.last_mut().expect("a name is declared inside an open scope");
         let name = FallibleName { binding, at, read_at: None, read_again: false };
         open.fallible_names.push(name);
+        self.fallible.insert(binding);
     }
 
     /// The note of `binding` as a name that holds a `T!`, in this parse or one it interrupted.
     fn fallible_name(&mut self, binding: DyadPtr) -> Option<&mut FallibleName> {
+        if !self.fallible.contains(&binding) {
+            return None;
+        }
         let outer = self.outer.iter_mut().rev().map(|cx| &mut cx.open);
         std::iter::once(&mut self.cx.open)
             .chain(outer)
@@ -1790,9 +1809,8 @@ impl<'a> Parser<'a> {
     /// What `:=` makes of its right side, read as a type and the value after it, for a name, a
     /// field and a parameter alike (›`?` is one value, the unknown; `key := T` declares without a
     /// value, and `key := T ?` is refused‹ [[R103]]): a type with nothing after it gives the place
-    /// `T ?` makes of it, a type a line computes too; a type written as a value
-    /// ([`crate::identities::type_value`]) holds the type [`Self::held_type`] reads its node as; any
-    /// other value stands as it is.
+    /// `T ?` makes of it, a type a line computes too; any other value, a type written as a value
+    /// ([`crate::identities::type_value`]) among them, stands as it is.
     pub(super) fn declared_value(&mut self, cell: Cell) -> Result<Cell, ParseError> {
         let Some((node, gates)) = self.declared_place(cell)? else { return Ok(cell) };
         // SAFETY: `node` is a node just built.
@@ -1800,20 +1818,17 @@ impl<'a> Parser<'a> {
             .map_err(|e| self.fail_at(cell.start, e))?;
         let mut cell = cell;
         cell.set_node(node);
-        if !cell.holds_type(self.types) {
-            cell.hole = true;
-            cell.constructed = true;
-        }
+        cell.hole = true;
+        cell.constructed = true;
         Ok(cell)
     }
 
-    /// The node [`Self::declared_value`] makes of `cell`, the place of the type it gives or the
-    /// type it holds as a value, with the gates it is given; `None` where `cell` stands as it is.
+    /// The node [`Self::declared_value`] makes of `cell`, the place of the type it gives, with the
+    /// gates it is given; `None` where `cell` stands as it is.
     pub(super) fn declared_place(
         &mut self,
         cell: Cell,
     ) -> Result<Option<(DyadPtr, Gates)>, ParseError> {
-        use crate::identities::type_value;
         if cell.hole {
             return Ok(None);
         }
@@ -1822,42 +1837,16 @@ impl<'a> Parser<'a> {
         let (value, written) =
             unsafe { gate::declared_parts(self.rt.store, self.types, cell.value(self.types)) }
                 .unwrap_or((cell.value(self.types), Gates::NONE));
-        // SAFETY: as above; `held_type` gives a reduced dyad.
-        let made = match unsafe { type_value::held(self.types, value) } {
-            Some(held) => self.held_type(held).map(|landed| {
-                // SAFETY: `t` gives a type.
-                let row =
-                    landed.map(|t| unsafe { type_value::build(self.rt.store, self.types, t) });
-                row.map(|row| (row, Gates::NONE))
-            }),
-            None => self.empty_place_of(value),
-        };
-        let Some((node, own)) = made.map_err(|e| self.fail_at(cell.start, e))? else {
+        // SAFETY: as above.
+        if unsafe { crate::identities::type_value::is_row(self.types, value) } {
             return Ok(None);
-        };
+        }
+        let made = self.empty_place_of(value).map_err(|e| self.fail_at(cell.start, e))?;
+        let Some((node, own)) = made else { return Ok(None) };
         // SAFETY: both sets of gates came from this store.
         let gates = unsafe { gate::union(self.rt.store, self.types, written, own) }
             .map_err(|e| self.fail_at(cell.start, ParseError::Run(e)))?;
         Ok(Some((node, gates)))
-    }
-
-    /// The type a type held as a value holds, read from its node `value` as `type` takes its
-    /// operand ([`Self::construct_type`]), whoever built the cell: a node that is no type the pass
-    /// knows lands in `type`, so a tape's cell or line is checked when the parse runs (›A tape read
-    /// checked against a number type reads as that number‹ [[R229]]), a `dyad` whose node only
-    /// the run gives asks its line to wait for the run (›A type known only when the program runs
-    /// still works; what needs it is parsed when its line runs‹ [[R377]]), and a value that is no
-    /// type is refused. `None` where the node stands as it is.
-    fn held_type(&mut self, value: DyadPtr) -> Result<Option<DyadPtr>, ParseError> {
-        let types = self.types;
-        // SAFETY: a parsed value is a reduced dyad from the store, and `type` a type node.
-        unsafe {
-            if value.is_null() || crate::identities::type_identity_of(types, value).is_some() {
-                return Ok(None);
-            }
-            let landed = crate::identities::land(self.rt.store, types, value, types.type_)?;
-            Ok((landed != value).then_some(landed))
-        }
     }
 
     /// The place `T ?` makes of the type `value` gives, read as `?` reads the type to its left,
@@ -2277,8 +2266,9 @@ impl<'a> Parser<'a> {
             }
             // The valueless marker `[T][null]`: the name `:=` gives it is laid out at the type's
             // width by the reading rule, so allocation and read cannot disagree.
-            if crate::identities::read::place_layout(types, under).is_none() && !self.cx.field_hole
-            {
+            let placeless =
+                self.cx.field_hole.is_some_and(|list| list.holds_placeless(types, under));
+            if crate::identities::read::place_layout(types, under).is_none() && !placeless {
                 return Err(no_place(under));
             }
             let hole = crate::identities::hole::build(

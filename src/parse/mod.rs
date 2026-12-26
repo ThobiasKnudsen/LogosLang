@@ -5,7 +5,7 @@
 //! constructing its cells highest parse_rank first (DESIGN ›The scope's constructor is the
 //! driver‹). This file holds the parser and the context a sub-parse pushes; each job is the
 //! file beside it: tape, scopes, error, lex, driver, operands, declare, fields, types, mint_key,
-//! bodies, exit_list, quotes, waiting.
+//! bodies, facts, exit_list, quotes, waiting.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ mod declare;
 mod driver;
 mod error;
 mod exit_list;
+mod facts;
 mod fields;
 mod lex;
 mod mint_key;
@@ -36,6 +37,8 @@ pub use driver::*;
 pub use error::*;
 #[cfg(test)]
 pub(crate) use exit_list::HOLD_STEPS;
+#[cfg(test)]
+pub(crate) use facts::FACT_STEPS;
 pub(crate) use fields::role_index;
 pub use lex::lex_fragment;
 pub(crate) use lex::*;
@@ -98,6 +101,20 @@ pub struct Parser<'a> {
     /// Each body a bracket right after `type` was read as, by the scope placed for it, until a
     /// stamp of `type` over that scope builds the type from it.
     handed_bodies: HashMap<DyadPtr, types::ReadBody>,
+    /// Each function of a type body whose own body waits until the type's fields are read
+    /// ([`Parser::build_waiting`]), by its node.
+    waiting_fns: HashMap<DyadPtr, bodies::WaitingFn<'a>>,
+    /// The functions of the type bodies being read, in written order, one body's after those of
+    /// the body around it.
+    fn_order: Vec<DyadPtr>,
+    /// What holds a value of a type still being built, by that type, until it is built
+    /// ([`Parser::lay_awaiting`]).
+    awaiting: HashMap<DyadPtr, Vec<types::Awaiting<'a>>>,
+    /// What waits for the end of a function's body that is being read ([`Parser::finish_facts`]).
+    unfinished: facts::Unfinished<'a>,
+    /// Each name noted among an open scope's `fallible_names`, so a read of any other name asks
+    /// no scope.
+    fallible: HashSet<DyadPtr>,
     /// What each place of a signature holds, as far as a call through it is checked.
     places: PlaceFunctions,
 }
@@ -205,6 +222,10 @@ struct Context<'a> {
     /// While a held `type (…)` is built at its run, its held node: the place the body is written
     /// in, one for every build of it. Null for a body built where it is read.
     held: DyadPtr,
+    /// While a held `type (…)` is built at its run, the name its declaration gives it and the node
+    /// being built, which the name stands for in the body: its place in the call's frame takes the
+    /// type only once it is built. Nulls elsewhere.
+    held_own: (DyadPtr, DyadPtr),
     /// While a held `type (…)` is built at its run, what its key in `type_mint` asks of the build.
     place_key: mint_key::PlaceKey,
     /// While a held `type (…)` is built at its run, what it hears of its construction.
@@ -234,17 +255,18 @@ struct Context<'a> {
     /// While the right side of a write that places it is read: the index among the open scopes of
     /// the one the write stands in; each scope open inside it holds a part of what is placed.
     placed_side: Option<usize>,
-    /// While a type body's field declaration reads its type: a hole there names the field's type
-    /// and needs no place, so a type without one, `square_brackets ?`, may stand.
-    field_hole: bool,
+    /// While a line of a list of fields reads its type: that list, which decides what a hole there
+    /// may name with no place of its own ([`types::FieldList::holds_placeless`]).
+    field_hole: Option<types::FieldList>,
     /// How many `macro`s are open around the position, whose run an `inline` gives its text to.
     macros: u32,
     /// While a type body reads a line that declares nothing: the texts a `macro` standing as that
     /// line placed there, which the body reads as its own lines next; `None` elsewhere.
     placed: Option<Vec<Vec<u8>>>,
-    /// The source is code a `macro` placed in a type body: its end ends the body's lines, and a
-    /// place in it is no place in the body's own text.
-    reading_placed: bool,
+    /// While the source is code a `macro` placed in a type body, whose end ends the body's lines
+    /// and whose places are none of the body's own text: where each `macro` around it stands, with
+    /// the text it stands in, the outermost first.
+    around: Vec<(usize, types::Reading<'a>)>,
     /// While a function's signature reads the `T` of `-> T`, built included: `own` there marks
     /// the result.
     result_type: bool,
@@ -264,9 +286,6 @@ struct Context<'a> {
     /// The tape the innermost scope's line being read is built on, compared by address only: a
     /// reader's right side is built on a tape of its own.
     line_tape: *const tape::ParsingTape,
-    /// Where the runtime's values of the line that gave the program its value begin, kept to
-    /// their line's end until its echo has read them.
-    tail_values: Option<usize>,
     /// The line that gave the program its value, with the value.
     program_value: Option<(DyadPtr, i64)>,
     /// Each `( … )` cell closed with a line refused as a line of a scope, where that line starts
@@ -322,6 +341,7 @@ impl<'a> Context<'a> {
             building_at_read: Vec::new(),
             held_open: None,
             held: std::ptr::null_mut(),
+            held_own: (std::ptr::null_mut(), std::ptr::null_mut()),
             place_key: mint_key::PlaceKey::None,
             recording: None,
             #[cfg(test)]
@@ -333,10 +353,10 @@ impl<'a> Context<'a> {
             once_at: None,
             once_open: 0,
             placed_side: None,
-            field_hole: false,
+            field_hole: None,
             macros: 0,
             placed: None,
-            reading_placed: false,
+            around: Vec::new(),
             result_type: false,
             ended_log: Vec::new(),
             dropping: 0,
@@ -344,7 +364,6 @@ impl<'a> Context<'a> {
             next_fenced: false,
             next_passes_out: false,
             line_tape: std::ptr::null(),
-            tail_values: None,
             program_value: None,
             held_back: Vec::new(),
             held_unknown: Vec::new(),
@@ -361,6 +380,7 @@ impl<'a> Context<'a> {
             dir: outer.dir.clone(),
             root: outer.root.clone(),
             held_depth: outer.held_depth,
+            held_own: outer.held_own,
             held_line: outer.held_line,
             last_write: outer.last_write,
             reader: outer.reader,
@@ -392,6 +412,12 @@ impl LastWrite {
     };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The most values run early that a scope held on this thread once a sub-parse in it ended.
+    pub(crate) static LONGEST_STOOD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Puts back the context a [`Parser::enter`] set aside, by return or by unwinding.
 struct Entered<'p, 'a>(&'p mut Parser<'a>);
 
@@ -399,11 +425,18 @@ impl Drop for Entered<'_, '_> {
     fn drop(&mut self) {
         let outer = self.0.outer.pop().expect("pushed by enter");
         let inner = std::mem::replace(&mut self.0.cx, outer);
+        let (rt, open) = (&self.0.rt, self.0.cx.open.last_mut().expect("the root scope is open"));
+        // What was taken since goes, so the list of a line that runs many times does not grow.
+        while open.stood.len() > open.stood_from
+            && open.stood.last().is_some_and(|&n| !rt.stands(n))
+        {
+            open.stood.pop();
+        }
         // A value the sub-parse ran early stands in what it built, which may run after it.
         let stood = inner.open.into_iter().flat_map(|mut o| o.take_stood());
-        let open = self.0.cx.open.last_mut().expect("the root scope is open");
-        open.stood.retain(|&n| self.0.rt.stands(n));
-        open.stood.extend(stood);
+        open.stood.extend(stood.filter(|&n| rt.stands(n)));
+        #[cfg(test)]
+        LONGEST_STOOD.with(|n| n.set(n.get().max(open.stood.len())));
     }
 }
 
@@ -470,6 +503,11 @@ impl<'a> Parser<'a> {
             ended_held: HashSet::new(),
             makes_nothing: Default::default(),
             handed_bodies: HashMap::new(),
+            waiting_fns: HashMap::new(),
+            fn_order: Vec::new(),
+            awaiting: HashMap::new(),
+            unfinished: facts::Unfinished::default(),
+            fallible: HashSet::new(),
             places: PlaceFunctions::default(),
         }
     }

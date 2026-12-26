@@ -73,6 +73,7 @@ fn logos_constructor(
         let record = p.dispatch_record(id).expect("`ctor_of` chose this from the cell's record");
         crate::identities::meta::constructor_of(record)
     };
+    p.build_waiting(f)?;
     // SAFETY: `f` is the fn the type's constructor slot holds, `id` the type.
     unsafe { p.run_logos_ctor(f, id, tape) }
 }
@@ -89,6 +90,7 @@ fn instances_constructor(
     };
     // SAFETY: `awake_type` found the slot filled on this record type.
     let f = unsafe { crate::identities::meta::constructor_of(p.as_held(t)) };
+    p.build_waiting(f)?;
     // An instance's parse runs over the instance, never over a type's fresh node.
     // SAFETY: `f` is the fn the type's parse slot holds, `id` a node its parse built or a place of that type.
     unsafe { p.run_logos_body(f, id, None, tape) }
@@ -724,7 +726,9 @@ impl<'a> Parser<'a> {
             let ty = dyad::ty(id);
             let wakes = |t: DyadPtr| {
                 let t = self.as_held(t);
-                meta::is_record_type(t) && !meta::written_parse_of(t).is_null()
+                meta::is_record_type(t)
+                    && Some(meta::written_parse_of(t))
+                        .is_some_and(|parse| !parse.is_null() && self.parse_runs(parse))
             };
             // A node of a type with a run stands for the value its run yields.
             if wakes(ty) && meta::run_body_of(self.as_held(ty)).is_null() {
@@ -1426,7 +1430,7 @@ impl<'a> Parser<'a> {
                 return None;
             }
             if crate::identities::meta::is_function(leaf) {
-                return Some(logos_constructor);
+                return self.parse_runs(leaf).then_some(logos_constructor);
             }
             // A leaf under another convention would be jumped to with the wrong signature.
             assert_eq!(
@@ -1860,6 +1864,20 @@ impl<'a> Parser<'a> {
         node.map(|d| d as i64).map_err(|e| crate::run::RunError::OnTape(Box::new(e)))
     }
 
+    /// A node a Logos constructor places where a type is checked ([`Parser::read_to_land`]).
+    ///
+    /// # Safety
+    /// As `lex_on`; `node` a reduced dyad from the store.
+    unsafe fn read_to_land_host(
+        parser: *mut (),
+        node: DyadPtr,
+    ) -> Result<DyadPtr, crate::run::RunError> {
+        // SAFETY: as this function's own contract.
+        let parser = unsafe { &mut *(parser as *mut Self) };
+        let read = parser.on_tape_host(|p| p.read_to_land(node));
+        read.map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+    }
+
     /// `f` in the sub-parse and the frame the running constructor's tape was handed out in: a
     /// read made while a line of the constructor is parsed as it runs reads the tape's source,
     /// not that line's, and a place of the tape's line, a local of the call it runs in, is read
@@ -1885,6 +1903,7 @@ impl<'a> Parser<'a> {
             construct: Self::construct_host,
             parse_waiting: Self::parse_waiting_host,
             read_tape: Self::read_tape_host,
+            read_to_land: Self::read_to_land_host,
             construct_tape: Self::construct_tape_host,
             contents_key: Self::contents_key_host,
             empty_type: Self::empty_type_host,

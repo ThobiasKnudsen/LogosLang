@@ -954,7 +954,7 @@ mod tests {
     /// it (`free`), or is another value at each place (`here`).
     #[rustfmt::skip]
     const NOT_COMPARED: &[&str] = &[
-        r"[0-9]+(?:\.[0-9]+)?", "«", "#", "=", "-", "-", "not", "else", "in", "..", "->", "(", ")", "return", ":=", ".:", ":", ",", "[A-Za-z_][A-Za-z0-9_]*", r"[^A-Za-z0-9_\s()\[\],«»#]+", ".", "[", "]", "{", "}", "@", "&", "of", "alloc", "move", "free", "hashmap", "holds", "!", "try", "here", "caller", "error.out_of_memory", "error.no_whole_number", "+", "*", "/", "%",
+        r"[0-9]+(?:\.[0-9]+)?", "«", "#", "=", "-", "-", "not", "else", "in", "..", "->", "(", ")", "return", ":=", ".:", ":", ",", "[A-Za-z_][A-Za-z0-9_]*", r"[^A-Za-z0-9_\s()\[\],«»#]+", ".", "[", "]", "{", "}", "@", "&", "of", "alloc", "move", "free", "hashmap", "holds", "!", "try", "here", "caller", "error.out_of_memory", "error.no_whole_number", "error.unreadable_word", "+", "*", "/", "%",
     ];
 
     /// Every name of the version is one identity, bare and through it, on both tiers, and its line

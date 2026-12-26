@@ -569,10 +569,7 @@ unsafe fn hop(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
 #[inline]
 pub(crate) unsafe fn bare(types: &Core, p: DyadPtr) -> DyadPtr {
     let value = super::gate::value_under(p);
-    match super::type_value::held(types, value) {
-        Some(held) => bare(types, held),
-        None => value,
-    }
+    super::type_value::held(types, value).unwrap_or(value)
 }
 
 /// [`hop`], the marks a path reached and the row of a type written as a value taken off too: the
@@ -643,7 +640,8 @@ pub(crate) unsafe fn denoted_unmarked(types: &Core, p: DyadPtr) -> Denoted {
 ///
 /// # Safety
 /// As [`through`].
-#[inline]
+// Left to the compiler it is a call, and building the start costs 3% more instructions.
+#[inline(always)]
 unsafe fn to_end(
     types: &Core,
     mut asked: DyadPtr,

@@ -72,8 +72,8 @@ pub enum ResolveError {
     /// A declaration below a use, in its scope, that read the spelling further out.
     ReadAbove(String),
     /// Two spellings of equal `lex_rank` match the same length: an
-    /// inconsistency in the definitions, never a pick by declaration order.
-    Tied,
+    /// inconsistency in the definitions, never a pick by declaration order. Carries what both match.
+    Tied(String),
     /// A token reading its own extent found a `«` or `{` the text ends inside, or a `»`
     /// inside a `{…}` that closes no `«`: `bracket` is that character, `at` bytes into the
     /// text the lookup was given.
@@ -84,7 +84,7 @@ pub enum ResolveError {
 
 /// The reader's best guess at what the writer meant as one name: the leading
 /// word run, or the first character.
-fn unknown_spelling(text: &str) -> String {
+pub(super) fn unknown_spelling(text: &str) -> String {
     let word = text.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("");
     if word.is_empty() {
         text.chars().next().map(String::from).unwrap_or_default()
@@ -98,7 +98,7 @@ fn unknown_spelling(text: &str) -> String {
 /// spelling, each leading dot skips one more outward, and a spelling is declared again only in
 /// another scope‹ [[R335]]). A run of dots stays what it lexes as, the range `..` first: stand-in
 /// for Question 386.
-fn skipping_dots(text: &str, left: Left) -> usize {
+pub(super) fn skipping_dots(text: &str, left: Left) -> usize {
     let mut chars = text.chars();
     let dotted = chars.next() == Some('.') && chars.next().is_some_and(a_skip_reaches);
     usize::from(left == Left::Nothing && dotted)
@@ -280,6 +280,21 @@ impl ScopeStack {
     /// is searched outward and needs no chain ([`Self::levels`]).
     pub fn push(&mut self, scope: DyadPtr) {
         self.open.push(scope);
+    }
+
+    /// The `depth` outermost open scopes, lent to a parse of what stands in the last of them until
+    /// [`Self::take_back`]; those inside it and the declarations being built stay here.
+    pub(super) fn lend(&mut self, depth: usize) -> ScopeStack {
+        let open = self.open.split_off(depth);
+        let building = std::mem::take(&mut self.building);
+        std::mem::replace(self, ScopeStack { open, building, ..ScopeStack::new() })
+    }
+
+    /// Puts back what [`Self::lend`] lent.
+    pub(super) fn take_back(&mut self, lent: ScopeStack) {
+        let inner = std::mem::replace(self, lent);
+        self.open.extend(inner.open);
+        self.building = inner.building;
     }
 
     /// Stands for a scope of the chain that is not opened: a type's field scope, between its body
@@ -626,7 +641,7 @@ impl ScopeStack {
             }
         }
         match best {
-            Some(_) if tied => Err(ResolveError::Tied),
+            Some((_, matched, ..)) if tied => Err(ResolveError::Tied(text[..matched].to_string())),
             Some((_, _, r, false)) if include_fresh => {
                 Ok(Resolved { fresh: true, identity: std::ptr::null_mut(), ..r })
             }

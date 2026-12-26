@@ -10,7 +10,8 @@ use std::ops::Range;
 use super::*;
 use crate::binding::{Denoted, Frame, Storage};
 use crate::regex_trie::Change;
-use crate::run::RunError;
+use crate::report::{line_col_from, Mark, Origin};
+use crate::run::{RunError, Runtime};
 
 /// The `{…}` scopes a token opened, each the byte range of an interior.
 pub type Opened = Vec<Range<usize>>;
@@ -410,6 +411,24 @@ pub(crate) struct ListedText {
     /// What the words read that end at each byte leave the word after it, each answer once:
     /// stand-in for #1101.
     ended: HashMap<usize, Vec<Ended>>,
+    /// The error of each word that cannot be read, by the word's start and the scope it was looked
+    /// up in, which a word read again gives again. Nothing frees one, since a program holds the
+    /// word through a pointer that owns nothing, as long as it runs (›An owning pointer is
+    /// `own @T`‹ [[R68]]).
+    unread: BTreeMap<(usize, DyadPtr), KeptError>,
+}
+
+/// Where a word that cannot be read starts, what its error says, and the dyad that holds it.
+struct KeptError {
+    start: Mark,
+    message: String,
+    dyad: DyadPtr,
+}
+
+/// Why a word cannot be read, and the byte of its text where what is wrong stands.
+pub(crate) struct Unread {
+    pub(crate) at: usize,
+    pub(crate) why: String,
 }
 
 /// What stands left of the word after a byte, and whether a value ends there, which a tight word
@@ -424,7 +443,13 @@ impl ListedText {
     /// # Safety
     /// No byte of `text` may be written or freed while the store that lists it lives.
     pub(crate) unsafe fn new(text: &str) -> Self {
-        ListedText { text, ended: HashMap::new() }
+        ListedText { text, ended: HashMap::new(), unread: BTreeMap::new() }
+    }
+
+    /// How many answers the byte with the most keeps.
+    #[cfg(test)]
+    pub(crate) fn most_answers(&self) -> usize {
+        self.ended.values().map(Vec::len).max().unwrap_or(0)
     }
 }
 
@@ -432,7 +457,11 @@ impl ListedText {
 /// lexes it from the whole text where `from` is the byte a word read before ended at; at any
 /// other byte nothing stands left of it. `None` at the end of the text. The word that ends at
 /// `from` may have been read in two ways, and nothing says which reading goes on here, so a word
-/// that is not the same after each is an error.
+/// that is not the same after each stops the run.
+///
+/// A word that cannot be read comes as a built cell with no dyad, whose end is where the next word
+/// is read from, and why: it stands as a value to the word after it, so that its error is the only
+/// one raised about it (›A constructor meets a constructed cell as a value‹ [[R231]]).
 pub(crate) fn lex_next(
     scopes: &ScopeStack,
     trie: &RegexTrie,
@@ -440,7 +469,7 @@ pub(crate) fn lex_next(
     types: &Core,
     number: u32,
     from: u32,
-) -> Result<Option<Cell>, RunError> {
+) -> Result<Option<(Cell, Option<Unread>)>, RunError> {
     let (at, pos) = (number as usize, from as usize);
     let listed = store.listed.get(at).ok_or(RunError::NoSuchText(number))?;
     // SAFETY: `ListedText::new` was given a text that stays as it is while the store lives.
@@ -451,13 +480,28 @@ pub(crate) fn lex_next(
     let Some(start) = word_start(text, pos) else { return Ok(None) };
     let nothing = || vec![Ended { left: Left::Nothing, value: false }];
     let ended = listed.ended.get(&pos).cloned().unwrap_or_else(nothing);
-    let after = |e: &Ended| token(scopes, trie, &text[start..], true, e.left, true);
+    let rest = &text[start..];
+    let after = |e: &Ended| {
+        token(scopes, trie, rest, true, e.left, true)
+            .map_err(|why| (unread_len(rest, e.left, &why), why))
+    };
     let read = after(&ended[0]);
     if ended[1..].iter().any(|e| after(e) != read) {
         return Err(RunError::ReadTwoWays { text: number, byte: from });
     }
-    let read = read.map_err(|e| RunError::unlexed(&e))?;
-    let (cell, _) = cell_of(store, types, text, start, read);
+    let (cell, unread) = match read {
+        Ok(read) => (cell_of(store, types, text, start, read).0, None),
+        Err((len, why)) => {
+            // SAFETY: the dyad is null.
+            let mut cell = unsafe { Cell::built(std::ptr::null_mut()) };
+            (cell.start, cell.len) = (start, len);
+            let at = match why {
+                ResolveError::Unmatched { at, .. } => start + at,
+                _ => start,
+            };
+            (cell, Some(Unread { at, why: crate::report::resolve_message(&why) }))
+        }
+    };
     if let Some(next) = word_start(text, cell.end()) {
         let answers = store.listed[at].ended.entry(cell.end()).or_default();
         for Ended { value, .. } in ended {
@@ -468,7 +512,53 @@ pub(crate) fn lex_next(
             }
         }
     }
-    Ok(Some(cell))
+    Ok(Some((cell, unread)))
+}
+
+/// How many bytes of `rest`, where `left` stands left of it, the word takes that `why` refuses:
+/// what the lookup met, with the dot before it that skips a declaration, and all of `rest` where
+/// the end of a quote is not known.
+fn unread_len(rest: &str, left: Left, why: &ResolveError) -> usize {
+    let dots = skipping_dots(rest, left);
+    dots + match why {
+        ResolveError::Unknown(met)
+        | ResolveError::OutOfScope(met)
+        | ResolveError::NothingOutward(met)
+        | ResolveError::Redeclared(met)
+        | ResolveError::Dead(met)
+        | ResolveError::Unbuilt(met)
+        | ResolveError::ReadAbove(met)
+        | ResolveError::Tied(met) => met.len(),
+        ResolveError::Unmatched { .. } => rest.len() - dots,
+        ResolveError::Index(_) => unknown_spelling(&rest[dots..]).len(),
+    }
+}
+
+/// The dyad that holds the error of a word that cannot be read, the one at the byte `start` of the
+/// listed text `number`, looked up in `scope`, which the error gives as its location. Its message
+/// is `unread`'s with the place before it, counted on from the last such word before this one.
+pub(crate) fn unread_word(
+    rt: &mut Runtime,
+    number: u32,
+    scope: DyadPtr,
+    start: usize,
+    unread: &Unread,
+) -> Result<DyadPtr, RunError> {
+    let at = number as usize;
+    let listed = &rt.store().listed[at];
+    // SAFETY: `ListedText::new` was given a text that stays as it is while the store lives.
+    let text = unsafe { &*listed.text };
+    let before = listed.unread.range(..(start + 1, std::ptr::null_mut())).next_back();
+    let start_mark = line_col_from(text, before.map_or(Mark::START, |(_, kept)| kept.start), start);
+    let place = Origin::start(None).at(line_col_from(text, start_mark, unread.at)).place();
+    let message = format!("{place}: {}", unread.why);
+    let word = (start, scope);
+    if let Some(kept) = listed.unread.get(&word).filter(|kept| kept.message == message) {
+        return Ok(kept.dyad);
+    }
+    let dyad = crate::identities::error::unreadable_word(rt, scope, &message)?;
+    rt.store().listed[at].unread.insert(word, KeptError { start: start_mark, message, dyad });
+    Ok(dyad)
 }
 
 /// Whether a `.` written right after `cell`, no space between, reads a member of what `cell`
@@ -633,6 +723,7 @@ impl<'a> Parser<'a> {
         // A member's spelling, right of `.` or `:`, reads no declaration of the open scopes.
         if !member {
             self.note_read(&cell, prev);
+            self.build_named(cell.identity(types))?;
         }
         if in_run_order {
             self.read_where_lexed(tape, &mut cell)?;
@@ -794,7 +885,9 @@ impl<'a> Parser<'a> {
     /// program `type` box of a name nothing writes once its line has filled it, which holds that type
     /// from then on (›Every type is minted by its contents through `type_mints`; the place a
     /// `type ( … )` is written gives it its identity‹ [[R383]]); so does a box read after a part of
-    /// its line that cannot run first yet.
+    /// its line that cannot run first yet. The name a held `type (…)` is declared as denotes the
+    /// type being built there, in its own body (›A function in a type's body may build, take and
+    /// give values of that type by the type's own name‹ [[R413]]).
     pub(super) fn settled_type(&self, id: DyadPtr) -> DyadPtr {
         if self.unsettled_at(id).is_some() {
             return id;
@@ -803,6 +896,10 @@ impl<'a> Parser<'a> {
         // SAFETY: `id` is null or a resolved dyad from the store; the read is of a place this parser allocated, eight bytes wide.
         unsafe {
             let at = self.types.denoted(id);
+            let (own_name, own_type) = self.cx.held_own;
+            if !own_name.is_null() && at.end == own_name {
+                return own_type;
+            }
             let Some(ty) = self.box_type(at) else { return id };
             let kept_type = || {
                 ty == self.types.type_
