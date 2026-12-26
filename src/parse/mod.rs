@@ -264,9 +264,6 @@ struct Context<'a> {
     /// The tape the innermost scope's line being read is built on, compared by address only: a
     /// reader's right side is built on a tape of its own.
     line_tape: *const tape::ParsingTape,
-    /// Where the runtime's values of the line that gave the program its value begin, kept to
-    /// their line's end until its echo has read them.
-    tail_values: Option<usize>,
     /// The line that gave the program its value, with the value.
     program_value: Option<(DyadPtr, i64)>,
     /// Each `( … )` cell closed with a line refused as a line of a scope, where that line starts
@@ -344,7 +341,6 @@ impl<'a> Context<'a> {
             next_fenced: false,
             next_passes_out: false,
             line_tape: std::ptr::null(),
-            tail_values: None,
             program_value: None,
             held_back: Vec::new(),
             held_unknown: Vec::new(),

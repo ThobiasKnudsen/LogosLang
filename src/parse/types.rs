@@ -1472,7 +1472,7 @@ impl<'a> Parser<'a> {
         let line = match read {
             Ok(line) => line,
             Err(e) => {
-                self.end_after_fault(&open);
+                self.end_after_fault(&mut open);
                 return Err(e);
             }
         };
