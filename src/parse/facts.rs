@@ -77,7 +77,9 @@ impl<'a> Parser<'a> {
     pub(super) fn await_facts(&mut self, callee: DyadPtr, facts: u8) {
         let Some(awaited) = self.unfinished.awaited(callee) else { return };
         let innermost = self.cx.frames.last().map(|open| open.frame);
-        for open in &self.cx.frames {
+        // Each function the text of `callee` lies in heard what its body reads.
+        let around = self.cx.frames.iter().position(|open| open.frame == callee);
+        for open in &self.cx.frames[around.map_or(0, |at| at + 1)..] {
             let takes = if Some(open.frame) == innermost { facts } else { facts & READS };
             self.unfinished.take(open.frame, callee, takes, awaited);
         }

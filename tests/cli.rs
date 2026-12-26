@@ -894,23 +894,27 @@ fn functions_of_a_type_that_call_each_other_know_what_the_other_does() {
 fn a_function_read_inside_another_shares_what_a_call_back_to_that_one_does() {
     // `k` has `d` read while `c` is, once `e`, which calls both, has ended.
     let ring = |k: &str, d: &str| {
-        format!(
-            "c := static pub fn (n := i32) -> i32 ( k := fn () -> i32 ( {k} ), e(n) ), \
-             d := static pub fn (n := i32) -> i32 ( w := e(0), {d} ), \
-             e := static pub fn (n := i32) -> i32 ( \
+        [
+            format!("c := static pub fn (n := i32) -> i32 ( k := fn () -> i32 ( {k} ), e(n) )"),
+            format!("d := static pub fn (n := i32) -> i32 ( w := e(0), {d} )"),
+            "e := static pub fn (n := i32) -> i32 ( \
              if n == 0 ( return 5 ), if n == 9 ( return c(0) ), d(0) )"
+                .to_string(),
+        ]
+    };
+    let [c, d, e] = ring("q := mut t (1), q.d(1)", "x = 8, w");
+    let reads = ring("t (1).d(1)", "w + x").join(", ");
+    let unwritten = ring("d(1)", "if n == 3 ( ? ), w").join(", ");
+    let written = |functions: [&str; 3]| {
+        let functions = functions.join(", ");
+        format!(
+            "t := type ( x := pub mut i32, {functions} ), v := t (3), print «{{v.c(1)}} {{v.x}}»"
         )
     };
-    let writes = ring("q := mut t (1), q.d(1)", "x = 8, w");
-    let reads = ring("t (1).d(1)", "w + x");
-    let unwritten = ring("d(1)", "if n == 3 ( ? ), w");
     assert_refused(&[
-        (
-            &format!(
-                "t := type ( x := pub mut i32, {writes} ), v := t (3), print «{{v.c(1)}} {{v.x}}»"
-            ),
-            "`v` is not `mut`",
-        ),
+        (&written([&c, &d, &e]), "`v` is not `mut`"),
+        // Here `d` is read before `k` is.
+        (&written([&d, &c, &e]), "`v` is not `mut`"),
         (
             &format!("t := type ( x := pub mut i32, {reads} ), print «{{t.c(1)}}»"),
             "`c` works on a value of its type",
@@ -921,7 +925,7 @@ fn a_function_read_inside_another_shares_what_a_call_back_to_that_one_does() {
         ),
     ]);
     // A `static` line that prints runs in each build of the type's body.
-    let prints = ring("d(1)", "print «d», w");
+    let prints = ring("d(1)", "print «d», w").join(", ");
     assert_prints(&[(
         &format!(
             "mk := fn () -> type ( type ( w := static pub f64 0.0, {prints}, \

@@ -9063,6 +9063,33 @@ fn functions_that_all_reach_each_other_share_their_facts_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// functions written inside each other, each calling the one around it, are given what that one
+/// does in steps that grow with their calls. Each run on a thread of its own.
+#[test]
+fn functions_inside_each_other_share_their_facts_once() {
+    let steps = |functions: usize| {
+        let inside = (1..functions).rev().fold(String::from("a"), |inside, i| {
+            format!(
+                "g{} := fn (k := i32) -> i32 ( {inside} ), if k > 2 ( return g{} (k - 1) ), a",
+                i + 1,
+                i - 1
+            )
+        });
+        let src = format!(
+            "a := mut i32 7, g0 := fn (k := i32) -> i32 ( g1 := fn (k := i32) -> i32 ( {inside} ), \
+             if k > 4 ( return g1 (k - 1) ), a ), g0(i32 5)"
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    let [few, many] = [20, 40].map(steps);
+    assert!(few >= 20, "{few} steps for 20 functions");
+    assert!(many <= 2 * few + 20, "{few} steps for 20 functions, {many} for 40");
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
 /// write through a chain of functions, each ending in a call of the one before, reads each body
 /// once for what holds its place, and a write after it reads none again. Each run on a thread of
