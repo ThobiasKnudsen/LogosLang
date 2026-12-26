@@ -21864,6 +21864,149 @@ fn a_whole_bracket_handed_to_a_dyad_parameter_is_its_one_line() {
     assert_runs(&cases);
 }
 
+/// Two types whose values are their nodes, `t` and `u`, with `k`, a function of one of them, and
+/// `s`, whose `parse` places `k` over the line after it.
+fn node_valued(k: &str) -> String {
+    let made = "parse := static pub fn (tape := parsing_tape) -> void! ( \
+                tape.is_constructed[0] = true )";
+    format!(
+        "t := type ( n := pub mut i32 5, {made} ), u := type ( m := pub mut i32 9, {made} ), \
+         {k}, {}",
+        placer("tape[0] = k(tape[1])")
+    )
+}
+
+const NOT_HELD: &str = "these types do not match: a value converts only into a type known to hold \
+                        every value of it";
+
+/// A line of another type is refused where a `parse` places it in a call as where the call is
+/// written, for each type whose value is its node (›A type's `parse` decides what converts into
+/// it; unwritten, a value converts only into a type that holds it exactly‹ [[R155]]).
+#[test]
+fn a_placed_call_refuses_a_line_its_parameter_does_not_hold_as_the_written_call_does() {
+    let field = "k := fn (x := t) -> i32 ( x.n )";
+    let unread = "k := fn (x := t) -> i32 ( 3 )";
+    let array = "k := fn (x := array i32) -> i32 ( x[0] )";
+    let vec = "k := fn (x := vec i32) -> i32 ( x[0] )";
+    let error = "k := fn (x := error) -> i32 ( 3 )";
+    for (k, before, line) in [
+        (field, "", "5"),
+        (field, "", "«a»"),
+        (field, "", "i32"),
+        (field, "y := i32 7, ", "y"),
+        (field, "z := u, ", "z"),
+        (field, "mk := fn () -> t! ( w := t, w ), ", "(mk())"),
+        (field, "a := t, b := u, c := mut true, ", "(if c (a) else (b))"),
+        (field, "a := t, c := mut true, ", "(if c (a) else (5))"),
+        (unread, "", "5"),
+        (array, "", "[4, 6]"),
+        (array, "a := array f64 [1.5], ", "a"),
+        (vec, "", "5"),
+        (vec, "a := array i32 [4, 6], ", "a"),
+        (error, "", "5"),
+        (error, "", "«a»"),
+        (error, "", "i32"),
+    ] {
+        let defs = node_valued(k);
+        let placed = format!("s {line}");
+        assert_refused_at(&[
+            (format!("{defs}, {before}print «{{{placed}}}»"), &placed, NOT_HELD),
+            (format!("{defs}, f := fn () -> i32 ( {before}{placed} ), f()"), &placed, NOT_HELD),
+        ]);
+        for call in [&placed, &format!("k({line})")] {
+            assert_refused_on_both_tiers(&defs, NOT_HELD, &[&format!("{before}{call}")]);
+        }
+    }
+}
+
+/// A line of the parameter's type is taken by the placed call, however it gives its value (›A tape
+/// read checked against a number type reads as that number‹ [[R229]]).
+#[test]
+fn a_placed_call_takes_a_line_of_its_parameters_type() {
+    let field = "k := fn (x := t) -> i32 ( x.n )";
+    let array = "k := fn (x := array i32) -> i32 ( x[0] )";
+    let vec = "k := fn (x := vec i32) -> i32 ( x[0] )";
+    for (k, before, line) in [
+        (field, "z := t, ", "z"),
+        (field, "mk := fn () -> t ( w := t, w ), ", "(mk())"),
+        (field, "a := t, b := t, c := mut true, ", "(if c (a) else (b))"),
+        (array, "a := array i32 [5, 6], ", "a"),
+        (array, "", "(array i32 [5, 6])"),
+        (vec, "a := vec i32 [5, 6], ", "a"),
+    ] {
+        let defs = node_valued(k);
+        for call in [format!("s {line}"), format!("k({line})")] {
+            assert_runs(&[(format!("{defs}, {before}print «{{{call}}}»"), "5\n")]);
+            for compiled in ["", "f.compile(), "] {
+                let f = format!("{before}f := fn () -> i32 ( {call} ), {compiled}print «{{f()}}»");
+                assert_runs(&[(format!("{defs}, {f}"), "5\n")]);
+            }
+        }
+    }
+}
+
+/// A line whose type is known only when the program runs meets the parameter's type there, placed
+/// or written, and no call that must check it compiles (›A type known only when the program runs
+/// still works; what needs it is parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_placed_call_checks_a_line_of_a_type_known_at_run_when_it_runs() {
+    let defs = node_valued("k := fn (x := t) -> i32 ( x.n )");
+    for call in ["s d", "k(d)"] {
+        let f = format!("{defs}, z := t, f := fn (d := dyad ?) -> i32 ( {call} )");
+        assert_runs(&[(format!("{f}, print «{{f(z)}}»"), "5\n")]);
+        let at_run = format!("run error: {NOT_HELD}");
+        let held = format!("{defs}, d := mut dyad ?, d = t, d = 5");
+        let uncompiled = "run error: compile() failed: this cannot be compiled yet";
+        assert_refused(&[
+            (&format!("{f}, print «{{f(5)}}»"), &at_run),
+            (&format!("{held}, print «{{{call}}}»"), NOT_HELD),
+            (&format!("{f}, f.compile(), print «{{f(z)}}»"), uncompiled),
+            (&format!("{f}, f.compile(), print «{{f(5)}}»"), uncompiled),
+        ]);
+        let known = format!("{defs}, z := t, f := fn (d := t) -> i32 ( {call} )");
+        assert_runs(&[(format!("{known}, f.compile(), print «{{f(z)}}»"), "5\n")]);
+        let any = node_valued("k := fn (x := dyad ?) -> i32 ( 3 )");
+        let any = format!("{any}, f := fn (d := dyad ?) -> i32 ( {call} )");
+        assert_runs(&[(format!("{any}, f.compile(), print «{{f(5)}}»"), "3\n")]);
+    }
+}
+
+/// A line a check narrowed is the checked error where the tape was edited since, in a call placed
+/// by a loop too (›A tape read checked against a number type reads as that number‹ [[R229]]).
+#[test]
+fn a_call_a_loop_places_over_an_edited_tape_checks_the_line_again() {
+    let looped = |k: &str, narrowed: &str| {
+        let defs = node_valued(k);
+        let defs = defs.rsplit_once("s := ").expect("`s` is declared last").0;
+        format!(
+            "{defs}s := type ( associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( \
+             if tape[1]:type == {narrowed} ( \
+             for i in 0..2 ( tape[0] = k(tape[1]), tape.remove(1) ) ), \
+             tape.is_constructed[0] = true ) )"
+        )
+    };
+    let value = looped("k := fn (x := t) -> i32 ( x.n )", "t");
+    let ty = looped("k := fn (x := type) -> bool ( x == i64 )", "type");
+    assert_runs_on_both_tiers(&value, &[("z := t, y := t, print «{s z y}»", "5\n")]);
+    assert_runs(&[(format!("{ty}, print «{{s i32 i64}}»"), "true\n")]);
+    assert_refused_on_both_tiers(&value, NOT_HELD, &["z := t, s z 5", "z := t, y := u, s z y"]);
+    let no_type = "the declared or assigned type must be a type value";
+    assert_refused_on_both_tiers(&ty, no_type, &["s i32 5"]);
+}
+
+/// The same for a method an imported type's `parse` places over a line of its bracket.
+#[test]
+fn an_imported_types_method_refuses_a_line_that_is_no_error() {
+    let defs = "import file «tests/fixtures/error_at.logos»";
+    for line in ["5", "«a»", "i32"] {
+        let placed = format!("v[{line}]");
+        let written = format!("v := mut worded, v.n = 7, {placed}");
+        assert_refused_at(&[(format!("{defs}, {written}"), &placed, NOT_HELD)]);
+        assert_refused_on_both_tiers(defs, NOT_HELD, &[&written]);
+    }
+}
+
 /// The value a line makes that is itself a path is ended once by the placed call that takes it:
 /// each number printed as it is made is printed as freed once, however the line reaches the path
 /// and the call the line, where the line runs again and in an arm, and on both tiers (›A filled
