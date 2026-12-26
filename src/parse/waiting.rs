@@ -1283,8 +1283,9 @@ impl<'a> Parser<'a> {
             return Ok(true);
         }
         let field = self.own_field(cell, next)?;
-        let bits = if field {
-            RECEIVER_READS | (u64::from(next == Some(types.assign)) * RECEIVER_WRITES)
+        if field {
+            let writes = u64::from(next == Some(types.assign)) * RECEIVER_WRITES;
+            self.note_receiver_use(RECEIVER_READS | writes)?;
         } else if next == Some(types.open_) {
             // SAFETY: a resolved cell's identity is null or a dyad from the store.
             unsafe {
@@ -1292,17 +1293,9 @@ impl<'a> Parser<'a> {
                 let own = |d: &OpenType| d.scope == crate::identities::receiver_body(f);
                 if self.takes_this(f) && self.about_value().is_some_and(own) {
                     self.build_waiting(f)?;
-                    self.await_facts(f, facts::RECEIVER);
-                    fn_receiver(f)
-                } else {
-                    0
+                    self.note_receiver_call(f)?;
                 }
             }
-        } else {
-            0
-        };
-        if let Some(def) = self.about_value_mut() {
-            def.note_receiver_use(bits);
         }
         Ok(field)
     }

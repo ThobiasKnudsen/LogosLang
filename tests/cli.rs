@@ -1082,6 +1082,176 @@ fn what_a_function_does_through_one_still_read_reaches_its_callers() {
     ]);
 }
 
+/// A function whose body has ended does what each function it reaches is known to do, also where
+/// they reach one still being read: a line that asks there is refused as it is once all are read
+/// (›`undefined`, `?`, `@void` and `native`‹ [[R135]], ›A bare call of a `static` function works
+/// on the value the calling body is about‹ [[R238]], ›A `static` function writes the value it is
+/// called on, and respects `mut`‹ [[R239]]).
+#[test]
+fn a_line_is_told_what_a_ring_does_while_a_function_of_it_is_read() {
+    // `first` is read first of `e` and `d`, which call each other and have ended where `c`, which
+    // `e` calls too, `asks`.
+    let ring = |first: &str, asks: &str, e: &str| {
+        format!(
+            "t := type ( x := pub mut i32, c := static pub fn (n := i32) -> i32 ( \
+             if n == 0 ( return 1 ), if n == 7 ( return {first}(1) ), {asks} ), \
+             e := static pub fn (n := i32) -> i32 ( if n == 5 ( return d(n - 1) ), \
+             if n == 9 ( return c(0) ), {e} ), \
+             d := static pub fn (n := i32) -> i32 ( if n == 0 ( return 1 ), e(n - 1) ) ), \
+             print «ok»"
+        )
+    };
+    let through = |made: &str, call: &str| {
+        format!(
+            "k := fn (z := i32, q := dyad) -> i32 ( {made}if q:type == i32 ( return {call} ), z ), \
+             s := static i32 k(1, dyad (i32 1)), s"
+        )
+    };
+    let [held, held_on] = [through("", "d(z)"), through("v := t (3), ", "v.d(z)")];
+    let on_value = "k := fn (z := i32) -> i32 ( v := t (3), v.d(z) ), s := static i32 k(1), s";
+    let no_value = |place: &str| format!("{place}: error: `d` works on a value of its type");
+    let [reads, writes, unwritten] = ["x + n", "x = 8, n", "if n == 8 ( ? ), n"];
+    for first in ["e", "d"] {
+        for (asks, reaches, takes) in [
+            ("s := static i32 d(1), s", "1:137", "1:141"),
+            ("k := fn (z := i32) -> i32 ( s := static i32 d(1), s + z ), k(n)", "1:165", "1:169"),
+            ("w := static type ( s := static pub i32 d(1) ), w.s", "1:160", "1:164"),
+            ("p := static mut d, s := static i32 p(1), s", "1:156", "1:138"),
+        ] {
+            let reaches = format!("{reaches}: error: this may reach the `?` at 1:");
+            assert_refused(&[
+                (&ring(first, asks, unwritten), &reaches),
+                (&ring(first, asks, reads), &no_value(takes)),
+                (&ring(first, asks, writes), &no_value(takes)),
+            ]);
+        }
+        assert_refused(&[
+            (&ring(first, on_value, unwritten), "1:187: error: this may reach the `?` at 1:"),
+            (&ring(first, on_value, writes), "1:167: error: `v` is not `mut`"),
+            (&ring(first, &held, reads), &no_value("held line:1:31")),
+            (&ring(first, &held, writes), &no_value("held line:1:31")),
+            (&ring(first, &held_on, writes), "held line:1:33: error: `v` is not `mut`"),
+        ]);
+        assert_prints(&[
+            (&ring(first, on_value, reads), "ok"),
+            (&ring(first, &held_on, reads), "ok"),
+            (&ring(first, &held, "n"), "ok"),
+        ]);
+    }
+    // `b` is still being read as `c`, asked about before its write is read, comes to write.
+    let written_after = "t := type ( x := pub mut i32, \
+                         b := static pub fn (n := i32) -> i32 ( c(n) ), \
+                         c := static pub fn (n := i32) -> i32 ( \
+                         if n == 7 ( return d(1) ), x = 8, n ), \
+                         d := static pub fn (n := i32) -> i32 ( v := t (3), v.c(n) ) ), print «ok»";
+    // `w` is made as `e` is read, by a call that reaches only the `?` read before it.
+    let made_inside = |above: &str, below: &str| {
+        format!(
+            "e := fn (n := i32) -> i32 ( if n < 2 ( return 1 ), {above}\
+             d := fn (m := i32) -> i32 ( if m < 2 ( return 1 ), e(m - 1) ), \
+             k := fn (z := i32) -> i32 ( s := static i32 d(1), s + z ), \
+             w := static i32 k(1), {below}w ), print «ok»"
+        )
+    };
+    let unwritten = "if n == 7 ( ? ), ";
+    assert_prints(&[(&made_inside("", unwritten), "ok")]);
+    assert_refused(&[
+        (written_after, "1:213: error: `v` is not `mut`"),
+        (&made_inside(unwritten, ""), "1:176: error: this may reach the `?` at 1:64"),
+    ]);
+}
+
+/// A function of a ring reads the outer names the others do, also where the ring goes through the
+/// function that declares one, which reads no name of its own (›Every name of a scope is seen from
+/// anywhere in it; written order counts in four cases only‹ [[R372]]).
+#[test]
+fn a_freed_name_is_dead_to_a_ring_through_the_function_that_declares_it() {
+    let h = "h := static pub fn (n := i32) -> i32 ( \
+             if n == 5 ( return g(n - 1) ), if n == 9 ( return f(0) ), reads )";
+    let g = "g := static pub fn (n := i32) -> i32 ( if n == 0 ( return 1 ), h(n - 1) )";
+    let ring = |members: [&str; 2], reads: &str, then: &str| {
+        let members = members.join(", ").replace("reads", reads);
+        format!(
+            "f := fn (n := i32) -> i32 ( if n == 0 ( return 1 ), a := static mut i32 5, \
+             u := static type ( x := pub i32, {members}, \
+             m := static pub fn (n := i32) -> i32 ( f(n - 1) ) ), {then} )"
+        )
+    };
+    // `b` is declared by the function around `f`.
+    let deep = |members: [&str; 2], reads: &str| {
+        let f = ring(members, reads, "n");
+        format!(
+            "o := fn (n := i32) -> i32 ( if n == 0 ( return 1 ), b := static mut i32 6, {f}, \
+             free b, f(1) ), print «{{o(1)}}»"
+        )
+    };
+    for members in [[h, g], [g, h]] {
+        let of_a = |then: &str| format!("{}, print «{{f(1)}}»", ring(members, "a", then));
+        for then in [
+            "free a, u.g(1)",
+            "free a, u.h(1)",
+            "free a, k := fn (z := i32) -> i32 ( u.g(z) ), k(1)",
+            "p := u.g, free a, p(1)",
+            "free a, s := static i32 u.g(1), s",
+            "free a, q := dyad (i32 1), if q:type == i32 ( return u.g(1) ), 4",
+        ] {
+            assert_refused(&[(&of_a(then), "error: `a` is dead here")]);
+        }
+        for (then, says) in [
+            ("free a, n", "1"),
+            ("free a, f(0)", "1"),
+            ("free a, u.m(1)", "1"),
+            ("r := u.g(1), free a, r", "5"),
+        ] {
+            assert_prints(&[(&of_a(then), says)]);
+        }
+        assert_refused(&[
+            (&deep(members, "b"), "error: `b` is dead here"),
+            (&deep(members, "a + b"), "error: `b` is dead here"),
+        ]);
+    }
+}
+
+/// A function is told which names are its own, so no function that reads one hands it back, and is
+/// told so of no name of a function around it (›Every name of a scope is seen from anywhere in it;
+/// written order counts in four cases only‹ [[R372]]).
+#[test]
+fn a_function_is_told_its_own_names_and_no_other() {
+    let owns = |inner: &str, reads: &str, says: &str| {
+        format!(
+            "d := fn (n := i32) -> i32 ( b := static mut i32 5, {inner}, if n == 0 ( return 2 ), \
+             r := {reads}, free b, r ), print «{says}»"
+        )
+    };
+    // The `run` body of `w` is read where `w n` stands.
+    let w = "w := static type ( a := i32, output_type := static type i32, \
+             run := static pub fn () -> output_type ( if a == 0 ( return 1 ), d(a - 1) + b ), \
+             parse_rank := static pub 60, parse := static pub fn (tape := parsing_tape) -> void! ( \
+             tape[0].type = w, tape[0].a = tape[1], tape.is_constructed[0] = true, \
+             tape.remove(1) ) )";
+    let k = "k := fn (m := i32) -> i32 ( if m == 0 ( return 1 ), d(m - 1) + b )";
+    let both = "{d(0)} {d(1)}";
+    // The held line of `p` runs while `c` is read, which then reads `b` and hands it to `p`.
+    let held = |c: &str| {
+        format!(
+            "f := fn (z := i32) -> i32 ( b := static mut i32 5, k := fn (n := i32) -> i32 ( b + n ), \
+             t := static type ( x := pub i32, c := static pub fn (n := i32) -> i32 ( \
+             if n == 7 ( return p(9, dyad (f64 1.0)) ), s := static i32 p(1, dyad (i32 1)), \
+             if n == 0 ( return {c} ), s ), p := static pub fn (n := i32, d := dyad) -> i32 ( \
+             if n == 9 ( return c(0) ), \
+             if d:type == i32 ( g := fn () -> i32 ( k(1) ), return n ), 1 ) ), \
+             free b, t.p(9, dyad (f64 1.0)) ), print «{{f(1)}}»"
+        )
+    };
+    assert_prints(&[
+        (&owns(k, "k(n)", both), "2 7"),
+        (&owns(w, "w n", both), "2 7"),
+        (&owns(&format!("{w}, j := fn (m := i32) -> i32 ( w m )"), "j(n)", both), "2 7"),
+        (&held("4"), "4"),
+    ]);
+    assert_refused(&[(&held("b"), "error: `b` is dead here")]);
+}
+
 /// A type built at run is told by what its members make of it, and is one type each time that is
 /// the same (›Every type is minted by its contents through `type_mint`; the name that holds a
 /// `type ( … )` gives it its identity‹ [[R383]]).

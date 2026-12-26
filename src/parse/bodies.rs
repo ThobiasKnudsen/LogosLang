@@ -20,12 +20,6 @@ pub(super) struct OpenFn {
     /// The depth of the function's parameter scope, its fence: a name declared
     /// below it is from outside the function.
     pub(super) below: usize,
-    /// The bindings of the outer names the body has read so far, first-read
-    /// order, each once: the function's `FN_OUTER` list.
-    pub(super) outer: Vec<DyadPtr>,
-    /// The bindings `outer` holds, so a read already listed is found in one lookup, and those of
-    /// its own names a function inside it reads, which that one's facts give it no more.
-    pub(super) seen: HashSet<DyadPtr>,
     /// `open`'s length outside the body: the scopes a `return` leaves are the ones past it.
     pub(super) open_below: usize,
     /// Every `return` in the body, committed to the result type as the tail is.
@@ -35,13 +29,9 @@ pub(super) struct OpenFn {
     pub(super) result: DyadPtr,
     /// Where the first of the body's lines that gives the body its value starts.
     pub(super) gives_at: Option<usize>,
-    /// The function's `FN_EFFECT` bits.
-    pub(super) effect: u64,
     /// The writable `static`s declared in the body so far, a function's written in it among them:
     /// the function's `FN_STATICS` list.
     pub(super) statics: Vec<DyadPtr>,
-    /// The first `?` in place of code a call may reach: the function's `FN_UNKNOWN`.
-    pub(super) unknown: DyadPtr,
 }
 
 /// What the parse of a `fn` written in Logos, identities/fn.logos, leaves to Rust (›An identity whose
@@ -133,15 +123,11 @@ impl OpenFn {
             frame: f,
             size: 0,
             below: 0,
-            outer: Vec::new(),
-            seen: HashSet::new(),
             open_below: 0,
             returns: Vec::new(),
             result: std::ptr::null_mut(),
             gives_at: None,
-            effect: 0,
             statics: Vec::new(),
-            unknown: std::ptr::null_mut(),
         }
     }
 }
@@ -1055,9 +1041,8 @@ impl<'a> Parser<'a> {
             crate::identities::fn_mod::signature(self.rt.store, self.types, input, output)
                 .map_err(ParseError::Run)?;
         let binding = std::ptr::null_mut();
-        let (f, read) =
-            self.fn_over_body(signature, input, &places, output, None, spec, binding)?;
-        self.finish_facts(f, read)?;
+        let f = self.fn_over_body(signature, input, &places, output, None, spec, binding)?;
+        self.finish_facts(f)?;
         Ok(f)
     }
 
@@ -1307,7 +1292,7 @@ impl<'a> Parser<'a> {
             // SAFETY: `signature` is the one `fn`'s parse found for this head; `input`, `params`,
             // `output` and `binding` are those `parse_fn_head` read.
             return unsafe {
-                let (f, read) = self.fn_over_body(
+                let f = self.fn_over_body(
                     signature,
                     input,
                     &params,
@@ -1316,7 +1301,7 @@ impl<'a> Parser<'a> {
                     spec,
                     binding,
                 )?;
-                self.finish_facts(f, read)?;
+                self.finish_facts(f)?;
                 Ok(f)
             };
         }
@@ -1356,14 +1341,11 @@ impl<'a> Parser<'a> {
         let FnHead { binding, input, ref params, output, result, .. } = *head;
         let def = self.cx.definitions.last_mut().expect("a member is read in a definition");
         def.this_param = params[0];
-        let (f, read) =
-            self.fn_over_body(signature, input, params, output, Some(result), spec, binding)?;
+        let f = self.fn_over_body(signature, input, params, output, Some(result), spec, binding)?;
         self.check_blocks_given_up()?;
-        let def = self.cx.definitions.last().expect("read above");
-        let receiver = (u64::from(def.read_receiver) * RECEIVER_READS)
-            | (u64::from(def.wrote_receiver) * RECEIVER_WRITES);
+        let receiver = self.unfinished.receiver(f);
         self.note_takes_value(f, receiver);
-        self.finish_facts(f, read)?;
+        self.finish_facts(f)?;
         Ok((f, receiver))
     }
 
@@ -1818,8 +1800,8 @@ impl<'a> Parser<'a> {
     /// body parsed deferred with the parameter scope reopened. The node is `spec`, a run
     /// body's node minted for its set or one its name points at already, or fresh, and `binding`
     /// points at it before the body parses, so a recursive self-call resolves its types. `result`
-    /// is the source after `->`, `None` for a type's `run` body, which writes none. What comes
-    /// after the node is for [`Self::finish_facts`].
+    /// is the source after `->`, `None` for a type's `run` body, which writes none.
+    /// [`Self::finish_facts`] is called on the node next.
     ///
     /// # Safety
     /// `signature` must be a function's type, `fn` itself where a parameter's or the output is not
@@ -1836,7 +1818,7 @@ impl<'a> Parser<'a> {
         result: Option<&str>,
         spec: DyadPtr,
         binding: DyadPtr,
-    ) -> Result<(DyadPtr, facts::Reading), ParseError> {
+    ) -> Result<DyadPtr, ParseError> {
         // SAFETY: `input` is a record over holes, each with its type node or null.
         let unbuilt = unsafe {
             let fields = crate::identities::meta::record_fields_of(input);
@@ -1868,7 +1850,7 @@ impl<'a> Parser<'a> {
             }
             spec
         };
-        self.unfinished.open(node);
+        self.open_facts(node);
         // A call frame is an instance of its function, so a parameter resolves
         // to a frame slot as a local does (DESIGN ›Resolution is one rule‹). The
         // parameter scope opens at the current depth, so a lesser depth is outside the function.
@@ -1876,15 +1858,11 @@ impl<'a> Parser<'a> {
             frame: node,
             size: 0,
             below: self.cx.scopes.depth(),
-            outer: Vec::new(),
-            seen: HashSet::new(),
             open_below: self.cx.open.len(),
             returns: Vec::new(),
             result: std::ptr::null_mut(),
             gives_at: None,
-            effect: 0,
             statics: Vec::new(),
-            unknown: std::ptr::null_mut(),
         });
         // SAFETY: `input` is the record just built, `params` its bindings.
         let size = unsafe { self.lay_out_parameters(node, input, params) };
@@ -1912,19 +1890,9 @@ impl<'a> Parser<'a> {
         let body = self.body_as(value);
         self.cx.runtime_depth -= 1;
         self.cx.scopes.pop();
-        let OpenFn {
-            size: frame_size,
-            outer,
-            seen,
-            returns,
-            result: place,
-            gives_at,
-            effect,
-            statics,
-            unknown,
-            ..
-        } = self.cx.frames.pop().expect("pushed above");
-        let read = self.unfinished.close(node, seen);
+        let OpenFn { size: frame_size, returns, result: place, gives_at, statics, .. } =
+            self.cx.frames.pop().expect("pushed above");
+        let read = self.unfinished.close(node);
         let body = body?;
         if let Some(at) = gives_at.filter(|_| !place.is_null()) {
             return Err(self.fail_at(at, ParseError::ResultWrittenGives));
@@ -2010,12 +1978,8 @@ impl<'a> Parser<'a> {
         }
 
         let frame = self.frame_leaf(frame_size);
-        let outer = if outer.is_empty() {
-            std::ptr::null_mut()
-        } else {
-            crate::identities::array::build(self.rt.store, self.types.array_, &outer)
-        };
-        let effect = self.effect_leaf(effect);
+        // SAFETY: `node`'s value is the `FN_SLOTS`-word record written above, and `read` its own.
+        unsafe { self.write_facts(node, read) };
         let statics = if statics.is_empty() {
             std::ptr::null_mut()
         } else {
@@ -2026,12 +1990,9 @@ impl<'a> Parser<'a> {
             let slots = dyad::value(node) as *mut DyadPtr;
             *slots.add(FN_BODY) = body;
             *slots.add(FN_FRAME) = frame;
-            *slots.add(FN_OUTER) = outer;
-            *slots.add(FN_EFFECT) = effect;
             *slots.add(FN_STATICS) = statics;
-            *slots.add(FN_UNKNOWN) = unknown;
         }
-        Ok((node, read))
+        Ok(node)
     }
 
     /// Types the function `node` by its signature, its parameters `input` and its `output`.

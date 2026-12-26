@@ -42,11 +42,6 @@ pub(super) struct OpenType {
     /// The type every stamp read so far makes the node a value of, so the node's fields are those
     /// it declares; null where the stamps differ or one names a type known only as it runs.
     pub(super) stamped: DyadPtr,
-    /// The `static` function being read has read a field of its value.
-    pub(super) read_receiver: bool,
-    /// The `static` function being read has written a field of its value, itself or through a
-    /// bare call.
-    pub(super) wrote_receiver: bool,
     /// Each move the `static` function being read made out of the block a field of its value
     /// holds, until a write of that field gives the block up: the field's binding, where the
     /// move stands, and the scopes open there, in which the write must stand.
@@ -79,8 +74,6 @@ impl Carry for OpenType {
             tape_param,
             stamps_at_run,
             stamped,
-            read_receiver,
-            wrote_receiver,
             moved_out,
             block,
             self_type,
@@ -92,7 +85,7 @@ impl Carry for OpenType {
         slot_lines.carry(out);
         lex_rank.carry(out);
         ((*in_parse, *in_access), *in_free, *tape_param).carry(out);
-        (*stamps_at_run, *read_receiver, *wrote_receiver).carry(out);
+        stamps_at_run.carry(out);
         moved_out.carry(out);
         block.carry(out);
         (*self_type, *stamped, *named).carry(out);
@@ -105,7 +98,7 @@ impl Carry for OpenType {
         let slot_lines = Carry::uncarry(inp);
         let lex_rank = Carry::uncarry(inp);
         let ((in_parse, in_access), in_free, tape_param) = Carry::uncarry(inp);
-        let (stamps_at_run, read_receiver, wrote_receiver) = Carry::uncarry(inp);
+        let stamps_at_run = Carry::uncarry(inp);
         let moved_out = Carry::uncarry(inp);
         let block = Carry::uncarry(inp);
         let (self_type, stamped, named) = Carry::uncarry(inp);
@@ -122,8 +115,6 @@ impl Carry for OpenType {
             tape_param,
             stamps_at_run,
             stamped,
-            read_receiver,
-            wrote_receiver,
             moved_out,
             block,
             self_type,
@@ -214,8 +205,6 @@ impl OpenType {
             tape_param: none,
             stamps_at_run: false,
             stamped: none,
-            read_receiver: false,
-            wrote_receiver: false,
             moved_out: Vec::new(),
             block: (scope, fields),
             self_type: ty,
@@ -247,17 +236,6 @@ impl OpenType {
     /// Puts back the fields [`Self::lend_to`] lent.
     pub(super) fn take_back(&mut self, lent: Self) {
         self.block = lent.block;
-    }
-
-    /// The `static`, `run` or `free` body being read uses its value as [`RECEIVER_READS`] and
-    /// [`RECEIVER_WRITES`] in `bits` say: by a field, or by a call of a function that uses its own,
-    /// each bare (›A bare call of a `static` function works on the value the calling body is
-    /// about‹ [[R238]]). A parse's node is no value it uses.
-    pub(super) fn note_receiver_use(&mut self, bits: u64) {
-        if !self.in_parse {
-            self.read_receiver |= bits & RECEIVER_READS != 0;
-            self.wrote_receiver |= bits & RECEIVER_WRITES != 0;
-        }
     }
 
     /// The parse body stamps its node a value of `ty`, null for a type known only as it runs.
@@ -2262,8 +2240,6 @@ impl<'a> Parser<'a> {
             tape_param: std::ptr::null_mut(),
             stamps_at_run: false,
             stamped: std::ptr::null_mut(),
-            read_receiver: false,
-            wrote_receiver: false,
             moved_out: Vec::new(),
             block: (field_scope, Vec::new()),
             self_type,

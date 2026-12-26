@@ -278,7 +278,7 @@ fn write_into(
         if let Some(free) = super::drop_model::displaced_free(p, target)? {
             displace(p.store(), types, node, free);
         }
-        p.note_receiver_write(target);
+        p.note_receiver_write(target)?;
     }
     p.note_write(node, place);
     p.note_place_write(place);

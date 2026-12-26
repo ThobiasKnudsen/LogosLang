@@ -347,10 +347,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         match self.receiver_writable(receiver) {
-            Err(refused) if !writes => {
-                self.refuse_if_uses(f, RECEIVER_WRITES, refused);
-                Ok(())
-            }
+            Err(refused) if !writes => self.refuse_if_uses(f, RECEIVER_WRITES, refused),
             writable => writable,
         }
     }
@@ -388,12 +385,15 @@ impl<'a> Parser<'a> {
 
     /// `=` over a field of the value a `static` function is reading.
     ///
+    /// # Errors
+    /// As [`Self::note_receiver_use`]'s.
+    ///
     /// # Safety
     /// `target` must be a reduced dyad from the store.
-    pub(crate) unsafe fn note_receiver_write(&mut self, target: DyadPtr) {
+    pub(crate) unsafe fn note_receiver_write(&mut self, target: DyadPtr) -> Result<(), ParseError> {
         let target = self.types.through(target);
         if !crate::identities::this::is_field_read(self.types, target) {
-            return;
+            return Ok(());
         }
         let own_field = crate::identities::this::field_step(self.types, target);
         // A field reached through another, `p.x`, lies in the value too.
@@ -402,14 +402,16 @@ impl<'a> Parser<'a> {
             this = into;
         }
         let here = self.cx.scopes.current();
-        if let Some(def) = self.cx.definitions.last_mut() {
-            def.wrote_receiver |= !def.in_parse && !this.is_null() && this == def.this_param;
-            // Writing the field frees the block moved out of, where the move's scopes still stand.
-            if let Some((_, field)) = own_field.filter(|&(into, _)| into == def.this_param) {
-                def.moved_out
-                    .retain(|(f, _, open)| *f != field || !here.is_some_and(|s| open.contains(&s)));
-            }
+        let Some(def) = self.cx.definitions.last_mut() else { return Ok(()) };
+        // Writing the field frees the block moved out of, where the move's scopes still stand.
+        if let Some((_, field)) = own_field.filter(|&(into, _)| into == def.this_param) {
+            def.moved_out
+                .retain(|(f, _, open)| *f != field || !here.is_some_and(|s| open.contains(&s)));
         }
+        if this.is_null() || this != def.this_param {
+            return Ok(());
+        }
+        self.note_receiver_use(RECEIVER_WRITES)
     }
 
     pub(super) fn mint_binding(

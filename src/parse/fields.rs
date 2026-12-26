@@ -162,11 +162,6 @@ impl<'a> Parser<'a> {
         self.value_def().filter(|d| self.reach_value(d).is_ok())
     }
 
-    pub(super) fn about_value_mut(&mut self) -> Option<&mut OpenType> {
-        self.about_value()?;
-        self.cx.definitions.last_mut()
-    }
-
     /// Whether `cell`, a name read bare where `next` follows it, is bound to a field of the value
     /// a `free`, a `static` function or a `{ … }` entry is about, which it reads (›Fields are read
     /// with a dot outside their type, and bare inside it‹ [[R234]]). Where the line does not reach
@@ -331,12 +326,9 @@ impl<'a> Parser<'a> {
             with.extend(args);
             return Ok(with);
         }
-        let (bits, body) = (fn_receiver(f), crate::identities::receiver_body(f));
-        let receiver = match self.about_value_mut() {
-            Some(def) => (!def.in_parse && def.scope == body).then(|| {
-                def.note_receiver_use(bits);
-                def.this_param
-            }),
+        let body = crate::identities::receiver_body(f);
+        let receiver = match self.about_value() {
+            Some(def) => (!def.in_parse && def.scope == body).then_some(def.this_param),
             None => {
                 let here = self.cx.run_fields.as_ref().is_some_and(|(ty, _, spec)| {
                     self.reach_frame(*spec).is_ok() && crate::identities::meta::body_of(*ty) == body
@@ -348,7 +340,7 @@ impl<'a> Parser<'a> {
         };
         let receiver = match receiver {
             Some(value) => {
-                self.await_facts(f, facts::RECEIVER);
+                self.note_receiver_call(f)?;
                 value
             }
             None => self.on_no_value(f, cell.spelling(), self.is_member_name(cell))?,
@@ -415,7 +407,7 @@ impl<'a> Parser<'a> {
             if uses {
                 return Err(refused);
             }
-            self.refuse_if_uses(f, RECEIVER_READS | RECEIVER_WRITES, refused);
+            self.refuse_if_uses(f, RECEIVER_READS | RECEIVER_WRITES, refused)?;
         }
         Ok(crate::identities::no_value(self.rt.store, self.types))
     }
@@ -536,9 +528,7 @@ impl<'a> Parser<'a> {
                 _ => ParseError::NoSuchField(name),
             });
         };
-        if let Some(def) = self.cx.definitions.last_mut() {
-            def.read_receiver |= !def.in_parse;
-        }
+        self.note_receiver_use(RECEIVER_READS)?;
         let k = self.scalar_value(crate::identities::numtype::NumType::U64, index as i64);
         let binding = resolved.as_ref().map_or(std::ptr::null_mut(), |r| r.binding);
         // Only the type's own parse fills a field through its default entry.
