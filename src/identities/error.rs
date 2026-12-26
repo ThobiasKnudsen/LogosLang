@@ -283,24 +283,32 @@ pub(crate) fn build_raised(
 /// # Safety
 /// `node` must be a node [`build_raised`] built.
 unsafe fn made(rt: &mut Runtime, node: DyadPtr, message: &[u8]) -> Result<i64, RunError> {
-    hop(rt, *(dyad::value(node) as *const DyadPtr).add(CATEGORY), node, message)
+    let category = *(dyad::value(node) as *const DyadPtr).add(CATEGORY);
+    hop(rt, category, node, message, || fault(node, message))
 }
 
 /// error.logos's `one_hop` of `category`'s record, `message` and the node `at` that makes it.
+/// Until the start has read error.logos nothing can hold an error value, so the run stops with
+/// `unread` (›Target: errors are values (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]).
 ///
 /// # Safety
-/// `category` must be a category's binding record, and error.logos read.
+/// `category` must be a category's binding record once error.logos is read.
 unsafe fn hop(
     rt: &mut Runtime,
     category: DyadPtr,
     at: DyadPtr,
     message: &[u8],
+    unread: impl FnOnce() -> RunError,
 ) -> Result<i64, RunError> {
     let types: *const Core = rt.types();
     // SAFETY: the runtime borrows the core, so the store's growth leaves it where it is.
     let types = &*types;
+    let one_hop = types.error.get().one_hop;
+    if one_hop.is_null() {
+        return Err(unread());
+    }
     let text = super::string::build_text(rt.store(), types.string_, message);
-    rt.apply_values(types.error.get().one_hop, &[category as i64, text as i64, at as i64])
+    rt.apply_values(one_hop, &[category as i64, text as i64, at as i64])
 }
 
 fn run_raised(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
@@ -400,44 +408,36 @@ fn run_refusable(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 
 /// error.logos's `one_hop` of `error.out_of_memory`, its own node the hop's location. The category
 /// is read where it runs, since the `alloc`s of the files read before error.logos are built before
-/// it is declared; an `alloc` that gets no memory then stops the run.
+/// it is declared.
 fn run_refused(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     let category = rt.types().error.get().out_of_memory;
-    if category.is_null() {
-        return Err(RunError::OutOfMemory);
-    }
     // SAFETY: `category` is set where error.logos is read.
-    unsafe { hop(rt, category, node, b"this alloc got no memory") }
+    unsafe { hop(rt, category, node, b"this alloc got no memory", || RunError::OutOfMemory) }
 }
 
 /// error.logos's `one_hop` of `error.no_whole_number`, `at` the hop's location: the error value
-/// of a float converted into an integer type that has no whole number. Before error.logos is
-/// read the conversion stops the run.
+/// of a float converted into an integer type that has no whole number.
 pub(crate) fn no_whole_number(rt: &mut Runtime, at: DyadPtr) -> Result<i64, RunError> {
     let category = rt.types().error.get().no_whole_number;
-    if category.is_null() {
-        return Err(RunError::NoWholeNumber);
-    }
+    let message = b"this float is not a number (NaN) or is infinite";
     // SAFETY: `category` is set where error.logos is read.
-    unsafe { hop(rt, category, at, b"this float is not a number (NaN) or is infinite") }
+    unsafe { hop(rt, category, at, message, || RunError::NoWholeNumber) }
 }
 
 /// The dyad that holds the error of a word that cannot be read: error.logos's `one_hop` of
 /// `error.unreadable_word`, `message` saying why it cannot be read and `at` the hop's location.
-/// Before error.logos is read such a word stops the run.
 pub(crate) fn unreadable_word(
     rt: &mut Runtime,
     at: DyadPtr,
     message: &str,
 ) -> Result<DyadPtr, RunError> {
     let category = rt.types().error.get().unreadable_word;
-    if category.is_null() {
-        return Err(RunError::Lex(Box::new(message.to_string())));
-    }
+    let unread = || RunError::Lex(Box::new(message.to_string()));
     // The value is its node (›A value of a type built by a Logos `parse` travels as a pointer‹
     // [[R225]]).
     // SAFETY: `category` is set where error.logos is read.
-    unsafe { hop(rt, category, at, message.as_bytes()) }.map(|error| error as usize as DyadPtr)
+    let error = unsafe { hop(rt, category, at, message.as_bytes(), unread) }?;
+    Ok(error as usize as DyadPtr)
 }
 
 /// The category, the message and the location of the first hop of the error value `value`, the
@@ -549,18 +549,20 @@ pub(crate) fn ends_run(types: &Core, ty: DyadPtr) -> bool {
     ty == ids.error || ty == types.abort.abort || ty == ids.handed
 }
 
+/// The run error the raise `node` stops the run with, `message` its text.
+///
 /// # Safety
-/// `node` must be a raise `build` made.
-unsafe fn fault(node: DyadPtr, message: Vec<u8>) -> RunError {
+/// `node` must be a raise [`build`] or [`build_raised`] made.
+unsafe fn fault(node: DyadPtr, message: &[u8]) -> RunError {
     let category = *(dyad::value(node) as *const DyadPtr).add(CATEGORY);
-    let message = String::from_utf8_lossy(&message).into_owned();
+    let message = String::from_utf8_lossy(message).into_owned();
     RunError::Raised(Box::new((Binding::spelling(category), message)))
 }
 
 fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     let message = print::render(rt, node)?;
     // SAFETY: `node` is a raise `build` made.
-    Err(unsafe { fault(node, message) })
+    Err(unsafe { fault(node, &message) })
 }
 
 fn lower(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
@@ -578,7 +580,7 @@ unsafe extern "C" fn compiled_raise(
 ) -> i64 {
     crate::run::interpret_step(ctx, |rt| {
         // SAFETY: the caller's contract is `render_compiled`'s and `fault`'s.
-        Err(unsafe { fault(node, print::render_compiled(rt, node, values)?) })
+        Err(unsafe { fault(node, &print::render_compiled(rt, node, values)?) })
     })
 }
 

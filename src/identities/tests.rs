@@ -8,7 +8,7 @@ use super::*;
 use crate::compile::{compile_fn, compile_nullary_i32};
 use crate::dyad;
 use crate::parse::{Parser, ScopeStack, SlotKind, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
-use crate::run::Runtime;
+use crate::run::{RunError, Runtime};
 
 fn new_core() -> (Store, RegexTrie, Core) {
     let mut store = Store::new();
@@ -856,6 +856,77 @@ fn a_file_the_start_reads_that_mints_before_type_mint_stops_it_naming_the_import
         assert!(report.starts_with(&format!("identities/mints.logos:{at}:")), "{mints}: {report}");
         assert!(report.contains(lacks), "{mints}: {report}");
         assert_eq!(read(format!("import file «./type_mint.logos»,\n{mints}").leak()), Ok(()));
+    }
+}
+
+/// A mistake in identities/array.logos that makes it raise where error.logos builds its own list, so
+/// before error.logos can make an error value, stops the start with the raise's category and
+/// message (›Target: errors are values (`T!`), handled by `if`, passed on by `try`…‹ [[R140]]).
+#[test]
+fn an_array_logos_that_raises_on_the_list_of_error_logos_stops_the_start_with_the_raise() {
+    let fits = "if not (tape[2].dyads[i]:gives ⊆ t)";
+    let element = "error.element_type: an element does not fit the element type";
+    let list = "error.not_a_list: the list is written in square brackets, `array i32 [1, 2]`, not \
+                `array i32 (1, 2)`";
+    for (edit, raised) in [
+        ((fits, ""), element),
+        ((fits, "if (tape[2].dyads[i]:gives ⊆ t)"), element),
+        (("if (tape[2]:type == scope)", "if (tape[2]:type != scope)"), list),
+    ] {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::before_carried(&mut store, &mut trie);
+        let file = carried_with("identities/array.logos", &[edit]);
+        let report = carried::read_first(&mut store, &mut trie, &core, &file).unwrap_err();
+        let failed = "error: this identity's constructor failed while parsing: ";
+        assert!(report.starts_with("identities/error.logos:"), "{edit:?}: {report}");
+        assert!(report.contains(&format!("{failed}{raised}\n")), "{edit:?}: {report}");
+    }
+}
+
+/// Before error.logos is read nothing can hold an error value, so a raise in a function that gives
+/// `T!` stops the run with its category and message, interpreted and compiled, and what the seed
+/// itself would give as an error value stops it too (›Target: errors are values (`T!`), handled by
+/// `if`, passed on by `try`…‹ [[R140]]).
+#[test]
+fn an_error_made_before_error_logos_is_read_stops_the_run_on_both_tiers() {
+    let odd = "error.odd := «odd»,\nf := fn (n := i32) -> i32! ( error.odd «{n} is odd» ),\n";
+    let nan = "zero := f64 0.0,\nf := fn (x := f64) -> i32! ( i32 lossy x ),\n";
+    let raised = "error.odd: 1 is odd";
+    let no_whole = crate::report::run_message(&RunError::NoWholeNumber);
+    let refused = crate::report::run_message(&RunError::OutOfMemory);
+    let unread =
+        format!("{LEXER},\nbyte := mut u32 0,\nlex_next(text_number(«5mango»), &byte, here.scope)");
+    for (source, compiled, want) in [
+        (format!("{odd}x := try f(1)"), Some(format!("{odd}f.compile(),\nx := try f(1)")), raised),
+        (
+            format!("{nan}x := try f(zero / zero)"),
+            Some(format!("{nan}f.compile(),\nx := try f(zero / zero)")),
+            &no_whole,
+        ),
+        ("r := alloc 100000000000000000 of i64 0".into(), None, &refused),
+        (unread, None, "1:1: unknown name `5mango`"),
+    ] {
+        let mut store = Store::new();
+        let mut trie = RegexTrie::new();
+        let core = Core::before_carried(&mut store, &mut trie);
+        let source = format!("import file «./type_mint.logos»,\n{source}").leak();
+        let file = carried::File::plain("identities/raises.logos", source);
+        let report = carried::read_first(&mut store, &mut trie, &core, &file).unwrap_err();
+        assert!(report.starts_with("identities/raises.logos:"), "{source}: {report}");
+        assert!(report.contains(want), "{source}: {report}");
+        // The start compiles nothing, so the compiled tier runs over the core it left.
+        assert!(core.error.get().one_hop.is_null(), "error.logos is not read");
+        let Some(compiled) = compiled else { continue };
+        let mut scopes = ScopeStack::new();
+        scopes.push(core.root_scope);
+        // SAFETY: the open scope is the root, a scope node from the store.
+        unsafe { scopes.open_new(&mut store, core.scope) };
+        let mut p =
+            Parser::new(&compiled, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+        let gives = p.read_lines(crate::parse::LinesEnd::TextEnd).and_then(|_| p.finish());
+        let stopped = crate::report::parse_message(&gives.unwrap_err());
+        assert!(stopped.contains(want), "{compiled}: {stopped}");
     }
 }
 
@@ -1937,13 +2008,17 @@ fn no_write_reaches_the_body_of_a_type_that_is_built() {
 
 /// identities/type.logos with `edits`.
 fn type_logos_with(edits: &[(&str, &str)]) -> carried::File {
-    let mut source =
-        std::fs::read_to_string("identities/type.logos").expect("the repository holds it");
+    carried_with("identities/type.logos", edits)
+}
+
+/// The carried file at `path` with `edits`.
+fn carried_with(path: &'static str, edits: &[(&str, &str)]) -> carried::File {
+    let mut source = std::fs::read_to_string(path).expect("the repository holds it");
     for &(from, to) in edits {
-        assert!(source.contains(from), "identities/type.logos no longer holds {from:?}");
+        assert!(source.contains(from), "{path} no longer holds {from:?}");
         source = source.replace(from, to);
     }
-    carried::File::plain("identities/type.logos", source.leak())
+    carried::File::plain(path, source.leak())
 }
 
 /// type.logos's parse writes the `align_bytes` of each type it lays out, the widest of its fields',
