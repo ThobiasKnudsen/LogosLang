@@ -9782,8 +9782,8 @@ fn over_owned_map(key: &str, value: &str, g: &str, call: &str) -> Vec<Result<i64
     after_start_file(file, &programs).expect("the file reads")
 }
 
-/// A map written in Logos finds each type of key a `hashmap` takes: a text by what it says, any
-/// other key by its bits (›An identity whose work is still done in Rust is written in Logos and
+/// A map written in Logos finds each type of key a `hashmap` takes: a text by what it says, a
+/// `dyad` by the type and the value of its node, any other key by its bits (›An identity whose work is still done in Rust is written in Logos and
 /// calls Rust over the C ABI‹ [[R410]]).
 #[test]
 fn a_map_written_in_logos_finds_every_type_of_key() {
@@ -9813,11 +9813,31 @@ fn a_map_written_in_logos_finds_every_type_of_key() {
                  if (m.slot(i64) < 0) ( m.at(i32) * 10 + m.at(string) ) else ( 0 )";
     rows.push(("type", format!("fn () -> i64 ( {types} )"), "g()", 32));
     let nodes = "m := mut made(), m.set(a, 1), m.set(b, 2), m.set(a, 3), \
-                 if (m.slot(c) < 0) ( m.at(a) * 10 + m.at(b) ) else ( 0 )";
+                 if (m.slot(c) < 0) ( m.at(a) * 10 + m.at(b) ) else ( m.at(c) )";
     let nodes = format!("fn (a := dyad, b := dyad, c := dyad) -> i64 ( {nodes} )");
-    rows.push(("dyad", nodes, "g(1 + 2, 3 * 4, 1 + 2)", 32));
+    for (call, value) in [
+        ("g(1 + 2, 3 * 4, 5 + 2)", 32),
+        ("g(1 + 2, 3 * 4, 1 + 2)", 3),
+        ("g(i32 3, i64 3, u8 3)", 32),
+        ("g(i32, string, i64)", 32),
+        ("g(i32, string, i32)", 3),
+        ("g(string, «a text», i32 1)", 32),
+    ] {
+        rows.push(("dyad", nodes.clone(), call, value));
+    }
+    let made =
+        "m := mut made(), for i in 0..3 ( d := dyad (i64 i), m.set(d, i) ), i64 lossy (m.size)";
+    rows.push(("dyad", format!("fn () -> i64 ( {made} )"), "g()", 3));
+    let held = "m := mut made(), d := dyad (i64 5), m.set(d, 1), m.at(d)";
+    rows.push(("dyad", format!("fn () -> i64 ( {held} )"), "g()", 1));
     for (key, g, call, value) in rows {
         assert_eq!(over_owned_map(key, "i64", &g, call), vec![Ok(value); 2], "{key}: {g}");
+    }
+    // The entry keeps a copy, and the copy of a value that owns memory reads as another value.
+    let owns = "fn () -> i64 ( m := mut made(), d := dyad (bag (1)), m.set(d, 1), 1 )";
+    for ran in over_owned_map("dyad", "i64", owns, "g()") {
+        let refused = ran.expect_err("a key no lookup finds again");
+        assert!(refused.contains("would not compare equal to it"), "{refused}");
     }
 }
 

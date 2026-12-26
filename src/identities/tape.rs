@@ -847,7 +847,8 @@ fn write(rt: &mut Runtime, node: DyadPtr, as_value: bool) -> Result<i64, RunErro
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let placed = rt.run(*ops.add(2))? as DyadPtr;
-        let dyad = cell_takes(rt, placed)?;
+        let taken = cell_takes(rt, placed)?;
+        let dyad = super::dyad_place::keep(rt, taken)?;
         let held = as_value || (*tape).in_reach(k).is_some_and(|c| c.type_value);
         if !(*tape).set_dyad(k, dyad, held) {
             return Err(RunError::OffTape);
@@ -1590,9 +1591,10 @@ pub(crate) unsafe fn checked_type(types: &Core, read: DyadPtr) -> Option<DyadPtr
 }
 
 /// A bracket a type's `parse` hands to the call it places is the list the new value is built
-/// from, so the value owns what its lines hold: a line naming a value whose type fills a `free`
-/// puts a copy of it in (›A value owns what its elements hold and frees it‹ [[R226]]), in a new
-/// bracket of the same kind; `bracket` itself where no line takes a copy.
+/// from, so the value owns what its lines hold: a line naming a value whose type fills a `free`,
+/// or the node another `dyad` place holds, puts a copy of it in (›A value owns what its elements
+/// hold and frees it‹ [[R226]]), in a new bracket of the same kind; `bracket` itself where no line
+/// takes a copy.
 ///
 /// # Safety
 /// `bracket` must be a scope or `square_brackets` node from the store.
@@ -1604,7 +1606,15 @@ unsafe fn owned_lines(
     let lines = super::scope::exprs_of(bracket).unwrap_or(&[]);
     let taken: Vec<DyadPtr> = lines
         .iter()
-        .map(|&line| super::copy::taken(store, types, line))
+        .map(|&line| {
+            if super::read::output_type(types, line) == types.dyad_
+                && !types.is_hole(types.through(line))
+            {
+                super::dyad_place::listed(store, types, line)
+            } else {
+                super::copy::taken(store, types, line)
+            }
+        })
         .collect::<Result<_, _>>()?;
     if taken == lines {
         return Ok(bracket);

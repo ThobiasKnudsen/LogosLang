@@ -4,9 +4,9 @@
 //! What a `dyad ?` place holds: a value that is no node is written into a new node `[T | bytes]`
 //! on the heap, which the place owns and frees, with the value's own end unless it borrows the
 //! value, when a write replaces it and when its life ends; a node the store holds is held as it is
-//! and never freed; and the one read of the node a `dyad` value no name holds gives, wherever a
-//! value is read from it. ›A `dyad ?` place is transparent: a placeholder for a new node of any
-//! type‹ [[R293]].
+//! and never freed, and a field, whose end runs nothing, holds only such a node; and the one read of
+//! the node a `dyad` value no name holds gives, wherever a value is read from it. ›A `dyad ?` place
+//! is transparent: a placeholder for a new node of any type‹ [[R293]].
 
 use cranelift_codegen::ir::Value;
 
@@ -47,6 +47,9 @@ pub struct DyadPlaceIds {
     /// `node` gives, as a `dyad`; `start` as in `reached`.
     pub copy: DyadPtr,
     pub copy_leaf: DyadPtr,
+    /// `[node, op, output_type]`: the node `node` gives, as the store keeps it ([`keep`]).
+    pub kept: DyadPtr,
+    pub kept_leaf: DyadPtr,
     /// `[node, read, start]`: the node a path reached, standing where the path is written; every
     /// read sees through it to `read`, what reading `node` gives ([`build_reached`]), and a
     /// `dyad ?` place takes a copy of `node` ([`land`]). `start` is the type of what the path
@@ -113,6 +116,19 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         Assoc::Left,
+        &["node", "op", "output_type"],
+        &["node"],
+    );
+    let kept = cx.store.alloc_head(cx.type_, record);
+    // SAFETY: as above, its roles naming `node`.
+    unsafe { meta::install_takes(kept, &["node"]) };
+    cx.lower.insert(kept, lower_kept);
+    let kept_leaf = callable::mint_native(cx.store, cs.callable, run_kept, cs.seed_native);
+    let record = meta::operand_record(
+        cx,
+        meta::TUPLE_TAG,
+        meta::prec::INERT,
+        Assoc::Left,
         &["node", "read", "start"],
         &["node"],
     );
@@ -128,6 +144,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> DyadPlaceIds {
         reach_leaf,
         copy,
         copy_leaf,
+        kept,
+        kept_leaf,
         reached,
     }
 }
@@ -432,17 +450,17 @@ unsafe fn reaches_at_run(types: &Core, value: DyadPtr) -> bool {
 /// included‹ [[R61]]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Holder {
-    /// A field, a cell, a `mut` parameter, a `static` function's receiver: nothing ends what the
-    /// place takes, so it takes only a node: stand-in for #256.
+    /// A field, a `mut` parameter, a `static` function's receiver: nothing ends what the place
+    /// takes, so it takes only a node: stand-in for #256.
     #[default]
     Nobody,
     /// A call, for its parameter: it ends a value made or moved there, and borrows a named one,
     /// freeing the new node it lands in without the value's end (›A filled `static free` is the
     /// value's teardown; one name owns each value‹ [[R65]]).
     Call,
-    /// A name, or the caller of a `-> dyad` function: it ends a value made or moved there, and a
-    /// copy of a named one (›`:=` decides nothing about copy or reference; the type's reading rule
-    /// does‹ [[R107]]).
+    /// A name, a cell, or the caller of a `-> dyad` function: it ends a value made or moved there,
+    /// and a copy of a named one (›`:=` decides nothing about copy or reference; the type's reading
+    /// rule does‹ [[R107]]).
     Owner,
 }
 
@@ -482,7 +500,7 @@ pub(crate) unsafe fn land(
     if from == types.dyad_ {
         return match (holder, made) {
             (Holder::Nobody, true) => Err(ParseError::DyadTakesNode),
-            (Holder::Owner, false) => Ok(build_new_node(store, types, value, from)),
+            (Holder::Owner, _) => Ok(owned(store, types, value)),
             // A place no name holds borrows what another place holds, as a `static` function's
             // receiver does: stand-in for #256.
             _ => Ok(value),
@@ -506,8 +524,41 @@ pub(crate) unsafe fn land(
     Err(ParseError::DyadTakesNode)
 }
 
-/// Whether `value` moves out of a cell or a field of a `dyad` place, which took only a node and
-/// owns nothing ([`Holder::Nobody`]), so it hands on that node with nothing to end.
+/// What an owner takes of `value`, which gives a `dyad`: the node it gives where that is made or
+/// moved there, else a copy of it each time the line runs ([`copy`]).
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store that gives a `dyad`.
+unsafe fn owned(store: &mut Store, types: &Core, value: DyadPtr) -> DyadPtr {
+    if teardown_of(types, value) != Teardown::Nothing && !moved_from_nobody(types, value) {
+        return value;
+    }
+    build_new_node(store, types, value, types.dyad_)
+}
+
+/// What the list a new value is built from holds of its line `value`, which gives a `dyad`: the
+/// value of the node it stands for where the pass knows that node, as `:gives` finds its type
+/// (›`:gives` finds the type a node gives when it runs, on any node; `:type` stays the node's own
+/// type‹ [[R387]]), else that node, the list's own ([`owned`]).
+///
+/// # Safety
+/// As [`owned`].
+pub(super) unsafe fn listed(
+    store: &mut Store,
+    types: &Core,
+    value: DyadPtr,
+) -> Result<DyadPtr, RunError> {
+    let known = known_node(types, types.through(value), std::ptr::null_mut());
+    if let Some(ty) = known.map(|node| dyad::ty(node)).filter(|&ty| is_data(types, ty)) {
+        if let Some(read) = read_through(store, types, value, ty, false) {
+            return super::copy::taken(store, types, read);
+        }
+    }
+    Ok(owned(store, types, value))
+}
+
+/// Whether `value` moves out of a `dyad` field, which took only a node and owns nothing
+/// ([`Holder::Nobody`]), so it hands on that node with nothing to end.
 ///
 /// # Safety
 /// `value` must be a reduced dyad from the store.
@@ -516,9 +567,9 @@ unsafe fn moved_from_nobody(types: &Core, value: DyadPtr) -> bool {
         return false;
     };
     let place = types.through(place);
-    let cell_or_field =
-        dyad::ty(place) == types.deref_ || super::this::field_step(types, place).is_some();
-    cell_or_field && takes_the_node(types, super::read::output_type(types, place), Holder::Nobody)
+    let is_field = super::this::field_step(types, place).is_some()
+        || (dyad::ty(place) == types.deref_ && !super::pointer::is_cell(types, place));
+    is_field && takes_the_node(types, super::read::output_type(types, place), Holder::Nobody)
 }
 
 /// `dyad (value)`: `value` landed in `ty`, the type it gives, where the line is written, held in a
@@ -623,7 +674,8 @@ unsafe fn place_copy(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, 
     if at.is_whole() {
         return Ok(Placed::new(move |rt| {
             let copied = rt.run(node)? as usize as DyadPtr;
-            Ok(as_reached(rt, copied))
+            let kept = keep(rt, copied)?;
+            Ok(as_reached(rt, kept))
         }));
     }
     let read = *(dyad::value(node) as *const DyadPtr);
@@ -876,6 +928,70 @@ pub(crate) unsafe fn stable(store: &mut Store, types: &Core, held: DyadPtr) -> D
     };
     let bytes = std::slice::from_raw_parts(dyad::value(held) as *const u8, carry.width());
     store.alloc_blob(ty, bytes)
+}
+
+/// `value`, landed in a `dyad ?` place whose own end runs nothing, with the node it gives taken as
+/// the store keeps it ([`keep`]) each time the line runs.
+///
+/// # Safety
+/// `value` must be a reduced dyad from the store that [`land`] gave.
+pub(super) unsafe fn build_kept(store: &mut Store, types: &Core, value: DyadPtr) -> DyadPtr {
+    if types.is_hole(types.through(value)) || super::read::output_type(types, value) != types.dyad_
+    {
+        return value;
+    }
+    store.alloc_words(types.dyad_place.kept, &[value, types.dyad_place.kept_leaf, types.dyad_])
+}
+
+/// `held` for a place whose own end runs nothing, a field or a node of the graph: a node the store
+/// holds is that very node, and one a place made is copied, with a copy of each part its value
+/// owns, into a node the store keeps, which nothing ends: stand-in for #256.
+///
+/// # Safety
+/// `held` must be null or a live node.
+pub(super) unsafe fn keep(rt: &mut Runtime, held: DyadPtr) -> Result<DyadPtr, RunError> {
+    if !made(rt.store, held) {
+        return Ok(held);
+    }
+    let ty = dyad::ty(held);
+    let carry = node_carry(rt.types(), ty).ok_or(RunError::NoWholeRead)?;
+    let bytes = std::slice::from_raw_parts(dyad::value(held) as *const u8, carry.width());
+    let kept = rt.store().alloc_blob(ty, bytes);
+    super::copy::deepen(rt, ty, dyad::value(kept))?;
+    Ok(kept)
+}
+
+fn run_kept(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
+    // SAFETY: `node` is a node from `build_kept`, whose operand gives 0 or a live node's address.
+    unsafe {
+        let held = rt.run(*(dyad::value(node) as *const DyadPtr))? as usize as DyadPtr;
+        keep(rt, held).map(|kept| kept as i64)
+    }
+}
+
+fn lower_kept(lw: &mut Lowerer, node: DyadPtr) -> Result<Value, CompileError> {
+    // SAFETY: as `run_kept`.
+    let held = unsafe { lw.lower(*(dyad::value(node) as *const DyadPtr)) }?;
+    lw.call_seed(compiled_keep as *const () as usize, &[held])
+}
+
+/// # Safety
+/// Called only by compiled code, with its context and `held` 0 or a live node's address.
+unsafe extern "C" fn compiled_keep(ctx: *mut crate::run::Context, held: DyadPtr) -> i64 {
+    // SAFETY: the caller's contract.
+    crate::run::interpret_step(ctx, |rt| unsafe { keep(rt, held).map(|kept| kept as i64) })
+}
+
+/// Whether the `dyad` place `place` holds a node of its own, which a write into it ends: a name
+/// that holds its node ([`super::drop_model::holds_dyad`]) and a cell.
+///
+/// # Safety
+/// `place` must be a reduced dyad from the store, a place of type `dyad`.
+pub(crate) unsafe fn holds_its_node(types: &Core, place: DyadPtr) -> bool {
+    if dyad::ty(place) == types.binding_ {
+        return super::drop_model::holds_dyad(types, place);
+    }
+    super::pointer::is_cell(types, place)
 }
 
 /// What `.` reads a member of over `place`, a `dyad` place the parse read as `held` ([`stable`]):

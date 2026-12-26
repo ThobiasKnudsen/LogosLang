@@ -198,23 +198,17 @@ fn write_into(
         p.parse_expression_cell()?
     };
     let as_value = value.as_value;
-    let held_name = value.is_held_name(types);
+    let held_name = value.held_name(types);
     let at = value.start;
     let value = value.value(types);
     let handed = value;
-    // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name's
-    // value, a node, as a read of it in a body is (›A `dyad ?` place is transparent: a
-    // placeholder for a new node of any type‹ [[R293]]).
-    // SAFETY: `target` is the reduced dyad of the cell to the left; `value` a reduced dyad.
-    let value = if held_name
-        && !into_cell
-        && unsafe { super::read::output_type(types, target) } == types.dyad_
-        && unsafe { super::read::output_type(types, value) } != types.dyad_
-    {
-        p.store().alloc_head(types.dyad_, value.cast())
-    } else {
-        value
-    };
+    // A `dyad` name the pass read as the node it holds is given to a `dyad` place as the name, as a
+    // read of it in a body is (›A `dyad ?` place is transparent: a placeholder for a new node of
+    // any type‹ [[R293]]).
+    // SAFETY: `target` is the reduced dyad of the cell to the left.
+    let takes_node =
+        !into_cell && unsafe { super::read::output_type(types, target) } == types.dyad_;
+    let value = held_name.filter(|_| takes_node).unwrap_or(value);
     // A right side that ends in a line held for the run gives a `dyad`, as a landing does.
     // SAFETY: `value` is a reduced dyad just parsed.
     unsafe { super::waiting::lands_in(types, value, types.dyad_) };
@@ -415,13 +409,17 @@ pub(super) fn build_store(
     }
     // SAFETY: `rhs` is a reduced dyad from the store.
     let rhs = unsafe {
-        if !through_pointer
-            && dyad::ty(lhs_d) == types.binding_
-            && super::drop_model::holds_dyad(types, lhs_d)
-        {
-            super::land_held(store, types, rhs, place_type, super::dyad_place::Holder::Owner)?
+        use super::dyad_place::{build_kept, holds_its_node, Holder};
+        if holds_its_node(types, lhs_d) {
+            super::land_held(store, types, rhs, place_type, Holder::Owner)?
         } else {
-            super::land(store, types, rhs, place_type)?
+            let landed = super::land(store, types, rhs, place_type)?;
+            let is_field = place_type == types.dyad_ && dyad::ty(lhs_d) != types.binding_;
+            if is_field {
+                build_kept(store, types, landed)
+            } else {
+                landed
+            }
         }
     };
     // A value that owns nothing here, in an owning place, is freed by an owner that never had it.

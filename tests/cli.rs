@@ -7796,6 +7796,7 @@ fn a_dyad_place_takes_every_node_and_a_number_in_a_new_node() {
             (format!("f := fn () -> i32 ( d := mut dyad, d = «a», 1 ), {c}f()"), "1"),
             ("d := mut dyad, d = try alloc 1 of i32 5, d@".to_string(), "5"),
             (format!("f := fn (q := dyad) -> i32 ( 1 ), {c}f(try alloc 1 of i32 5)"), "1"),
+            ("p := try alloc 1 of mut dyad ?, p@ = 5, p@".to_string(), "5"),
         ] {
             let out = logos().arg(&src).output().unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -7803,12 +7804,9 @@ fn a_dyad_place_takes_every_node_and_a_number_in_a_new_node() {
             assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{want}\n"), "{src}");
         }
     }
-    // A number in a place no name holds.
-    for src in [
-        "f := fn (q := mut dyad) -> i32 ( 1 ), f(5)",
-        "p := try alloc 1 of mut dyad ?, p@ = 5",
-        "r := type ( v := dyad ), x := r (5)",
-    ] {
+    // A number in a place that ends no node.
+    for src in ["f := fn (q := mut dyad) -> i32 ( 1 ), f(5)", "r := type ( v := dyad ), x := r (5)"]
+    {
         let out = logos().arg(src).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("does not take this value yet"), "{src}: stderr: {stderr}");
@@ -35690,7 +35688,7 @@ fn a_field_of_a_type_known_only_at_run_takes_what_is_written_as_one_known_in_the
 #[test]
 fn a_field_of_a_type_known_only_at_run_refuses_what_one_known_in_the_pass_refuses() {
     let x = "x := i32 2";
-    let node_only = "a field, a cell and a `mut` parameter take only a node yet";
+    let node_only = "a field and a `mut` parameter take only a node yet";
     for (field, arg, body, want) in [
         ("v := pub mut dyad", "?", "w.v = x + 4", node_only),
         ("v := pub mut dyad", "?", "n := mut dyad (x), w.v = mut n", node_only),
@@ -35851,6 +35849,323 @@ fn every_door_into_a_dyad_place_takes_a_copy_of_a_node_a_path_reached() {
              d := mut dyad, d = if x == 2 (g.:start.rhs) else (g.:start.rhs), d:type == scope ), \
              h.compile(), print «{h()} {n}»",
             "compiled code cannot parse",
+        ),
+    ]);
+}
+
+/// Runs each program as it is, and over a heap that overwrites what is freed at once, where a node
+/// read after its end does not read as it did before.
+fn assert_runs_on_any_heap(cases: &[(String, &str)]) {
+    assert_runs(cases);
+    for (src, want) in cases {
+        let out = logos()
+            .env("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0")
+            .env("MALLOC_PERTURB_", "165")
+            .arg(src)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            (out.status.code(), &*String::from_utf8_lossy(&out.stdout)),
+            (Some(0), *want),
+            "{src}: over an overwritten heap: stderr: {stderr}"
+        );
+    }
+}
+
+/// [`assert_runs_on_any_heap`] of each body in a function, compiled too where the row says so.
+fn assert_bodies_run_on_any_heap(defs: &str, rows: &[(bool, &str, &str)]) {
+    let mut cases = Vec::new();
+    for &(compiles, body, want) in rows {
+        let f = format!("{defs}, f := fn () -> void ( {body} )");
+        cases.push((format!("{f}, f()"), want));
+        if compiles {
+            cases.push((format!("{f}, f.compile(), f()"), want));
+        }
+    }
+    assert_runs_on_any_heap(&cases);
+}
+
+/// A `dyad` cell holds a node of its own, which a write into the cell and the cell's own end end
+/// (›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]], ›A value
+/// owns what its elements hold and frees it‹ [[R226]]): a node a name, a call or another cell holds
+/// is copied into it, and one made or moved there is taken over.
+#[test]
+fn a_dyad_cell_holds_a_node_of_its_own_and_ends_it() {
+    assert_bodies_run_on_any_heap(
+        PRINTING_BAG,
+        &[
+            (
+                true,
+                "v := mut vec dyad [], v.append(i32 5), v.append(u8 7), \
+                 print «{v[0]} {v[1]} {v.size}»",
+                "5 7 2\n",
+            ),
+            // Each `bag` ends as the call's argument, and its copy with the `vec`.
+            (
+                true,
+                "v := mut vec dyad [], v.append(bag (1)), v.append(bag (2)), print «end»",
+                "freed 1\nfreed 2\nend\nfreed 1\nfreed 2\n",
+            ),
+            (
+                true,
+                "v := mut vec dyad [], for i in 0..5 ( v.append(bag (i32 i)) ), print «{v.size}»",
+                "freed 0\nfreed 1\nfreed 2\nfreed 3\nfreed 4\n5\n\
+                 freed 0\nfreed 1\nfreed 2\nfreed 3\nfreed 4\n",
+            ),
+            (
+                true,
+                "v := mut vec dyad [], v.append(bag (1)), w := mut v, w.append(bag (2)), \
+                 print «{v.size} {w.size}»",
+                "freed 1\nfreed 2\n1 2\nfreed 1\nfreed 2\nfreed 1\n",
+            ),
+            (
+                true,
+                "mk := fn () -> vec dyad ( v := mut vec dyad [], v.append(bag (1)), move v ), \
+                 w := mk(), print «{w.size}»",
+                "freed 1\n1\nfreed 1\n",
+            ),
+            (
+                true,
+                "n := dyad (bag (1)), v := vec dyad [n, dyad (i32 3)], print «{v[1]}»",
+                "3\nfreed 1\nfreed 1\n",
+            ),
+            (
+                true,
+                "d := mut dyad (i32 5), n := dyad (i32 6), p := &d, p@ = n, print «{d} {n}»",
+                "6 6\n",
+            ),
+            // The new node is made before the old one ends.
+            (
+                false,
+                "d := mut dyad (bag (1)), p := &d, p@ = p@, print «{d.n}»",
+                "freed 1\n1\nfreed 1\n",
+            ),
+            (
+                false,
+                "p := (alloc 2 of mut dyad (bag (1))).value, p@ = dyad (bag (2)), p@ = (p + 1)@, \
+                 print «mid», p@.free(), (p + 1)@.free(), print «end», free p",
+                "freed 1\nfreed 2\nmid\nfreed 1\nfreed 1\nend\n",
+            ),
+            (
+                false,
+                "p := (alloc 2 of mut dyad (bag (1))).value, d := dyad (bag (2)), \
+                 (p + 1)@ = move d, print «mid», p@.free(), (p + 1)@.free(), free p",
+                "freed 1\nmid\nfreed 1\nfreed 2\n",
+            ),
+        ],
+    );
+}
+
+/// A map's `dyad` value is a node of the map's own, which a write over it ends (›A `dyad ?` place is
+/// transparent: a placeholder for a new node of any type‹ [[R293]]). What the map holds last is
+/// not ended yet: stand-in for #1062.
+#[test]
+fn a_map_holds_a_node_of_its_own_for_each_dyad_value() {
+    let map = "m := mut hashmap i32 -> dyad";
+    let row = |lines: &str| format!("{map}, {lines}");
+    let kept = row("m.set(1, dyad (i32 3)), m.set(2, dyad (i32 4)), print «{m[1]} {m[2]}»");
+    let copied = row("m.set(1, dyad (i32 3)), w := mut m, w.set(1, dyad (i32 4)), \
+                      print «{m[1]} {w[1]}»");
+    let over = row("m.set(1, dyad (bag (1))), print «set», m[1] = dyad (bag (2)), \
+                    print «{m[1].n}»");
+    let itself = row("m.set(1, dyad (bag (1))), print «set», m[1] = m[1], print «{m[1].n}»");
+    assert_bodies_run_on_any_heap(
+        PRINTING_BAG,
+        &[
+            (true, &kept, "3 4\n"),
+            (true, &copied, "3 4\n"),
+            (false, &over, "freed 1\nset\nfreed 1\n2\n"),
+            (false, &itself, "freed 1\nset\nfreed 1\n1\n"),
+            (
+                false,
+                "m := hashmap string -> dyad { a := pub i32 5, b := pub u8 7 }, \
+                 print «{m[«a»]} {m[«b»]}»",
+                "5 7\n",
+            ),
+        ],
+    );
+}
+
+/// A `dyad` field, which ends nothing yet, keeps a node nothing else ends, by `=`, by the type's
+/// constructor and by a member that writes it (›A `dyad ?` place is transparent: a placeholder for a
+/// new node of any type‹ [[R293]]).
+#[test]
+fn a_dyad_field_keeps_a_node_no_other_place_ends() {
+    let r =
+        "r := type ( v := pub mut dyad ?, set := static pub fn (a := dyad) -> void ( v = a ) ), \
+             u := type union ( a := mut dyad ?, b := mut i32 ), \
+             mk := fn (a := dyad) -> r ( r (a) )";
+    let again = "a = dyad (i32 6), b := dyad (i32 7)";
+    let row = |lines: &str| lines.replace("AGAIN", again);
+    let field = row("a := mut dyad (i32 5), x := mut r (?), x.v = a, AGAIN, print «{x.v}»");
+    let made = row("a := mut dyad (i32 5), x := r (a), AGAIN, print «{x.v}»");
+    let member = row("a := mut dyad (i32 5), x := mut r (?), x.set(a), AGAIN, print «{x.v}»");
+    let union = row("a := mut dyad (i32 5), x := mut u ?, x.a = a, AGAIN, print «{x.a}»");
+    assert_bodies_run_on_any_heap(
+        &format!("{PRINTING_BAG}, {r}"),
+        &[
+            (true, &field, "5\n"),
+            (true, &made, "5\n"),
+            (true, &member, "5\n"),
+            (true, &union, "5\n"),
+            (true, "x := mk(i32 5), y := mk(u8 6), print «{x.v} {y.v}»", "5 6\n"),
+            (true, "a := dyad (i32 5), x := mut r (?), x.v = a, x.v = x.v, print «{x.v}»", "5\n"),
+            (
+                true,
+                "m := mut hashmap i32 -> dyad, m.set(1, dyad (i32 5)), x := mut r (?), x.v = m[1], \
+                 m[1] = dyad (i32 6), print «{x.v} {m[1]}»",
+                "5 6\n",
+            ),
+            (
+                false,
+                "p := (alloc 1 of mut dyad (i32 5)).value, x := mut r (?), x.v = p@, \
+                 p@ = dyad (i32 6), p@.free(), free p, b := dyad (i32 7), print «{x.v}»",
+                "5\n",
+            ),
+            // A union is copied with a node of its own for the `dyad` it holds.
+            (
+                true,
+                "k := dyad (bag (1)), x := mut u ?, x.a = k, y := x, print «out»",
+                "out\nfreed 1\nfreed 1\nfreed 1\n",
+            ),
+        ],
+    );
+}
+
+/// At the top level, where the pass reads a `dyad` name as the node it holds, every `dyad` place
+/// written with the name holds a node apart from the name's, as in a body.
+#[test]
+fn a_dyad_name_read_by_the_pass_is_copied_into_the_place_it_is_written_to() {
+    let row = |place: &str, read: &str, ended: &str| {
+        format!(
+            "{PRINTING_BAG}, r := type ( v := pub mut dyad ? ), {place}, n := mut dyad ?, \
+             n = bag (1), WRITE, n = bag (2), print «after {{{read}.n}}»{ended}"
+        )
+    };
+    let cell = "p := (alloc 1 of mut dyad (i32 0)).value";
+    let map = "m := mut hashmap i32 -> dyad, m.set(1, i32 0)";
+    let write = |row: String, line: &str| row.replace("WRITE", line);
+    assert_runs_on_any_heap(&[
+        (write(row("d := mut dyad ?", "d", ""), "d = n"), "freed 1\nafter 1\nfreed 2\nfreed 1\n"),
+        (
+            write(row(cell, "p@", ", p@.free(), free p"), "p@ = n"),
+            "freed 1\nafter 1\nfreed 1\nfreed 2\n",
+        ),
+        (write(row(map, "m[1]", ""), "m[1] = n"), "freed 1\nafter 1\nfreed 2\n"),
+        (write(row(map, "m[1]", ""), "m.set(1, n)"), "freed 1\nafter 1\nfreed 2\n"),
+        (write(row("w := mut r (?)", "w.v", ""), "w.v = n"), "freed 1\nafter 1\nfreed 2\n"),
+        (
+            format!("{PRINTING_BAG}, n := mut dyad ?, n = bag (1), n = n, print «after {{n.n}}»"),
+            "freed 1\nafter 1\nfreed 1\n",
+        ),
+    ]);
+}
+
+/// What a `parse` writes into its tape lives on in the graph: a node a place made is kept by the
+/// store, and nothing ends it with the parse, the tape or the call that wrote it.
+#[test]
+fn a_node_written_into_the_tape_outlives_the_parse_that_made_it() {
+    let mk = |parse: &str| {
+        format!(
+            "{PRINTING_BAG}, wr := fn (t := @parsing_tape, d := dyad) -> void ( t@[0] = d ), \
+             s := type ( parse_rank := static pub fn.parse_rank, \
+             associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( {parse}, print «parsed», \
+             tape.is_constructed[0] = true, tape.remove(1) ) )"
+        )
+    };
+    let by_call = mk("wr(&tape, bag (i32 7))");
+    assert_runs_on_any_heap(&[
+        (
+            format!("{by_call}, x := s 1, print «{{x.n}}», print «end»"),
+            "freed 7\nparsed\n7\nend\nfreed 7\n",
+        ),
+        (
+            format!("{by_call}, f := fn () -> void ( x := s 1, print «{{x.n}}» ), f(), f()"),
+            "freed 7\nparsed\n7\nfreed 7\n7\nfreed 7\n",
+        ),
+        (
+            format!("{}, x := s 1, print «{{x.n}}»", mk("n := dyad (bag (i32 7)), tape[0] = n")),
+            "parsed\nfreed 7\n7\nfreed 7\n",
+        ),
+        (
+            format!(
+                "{}, print «{{(s 1) + 1}}»",
+                mk("n := mut dyad (i32 7), tape[0] = n, n = i32 9")
+            ),
+            "parsed\n8\n",
+        ),
+        (
+            format!(
+                "k := fn (x := i32) -> i32 ( x * 10 ), {}, print «{{s 1}}»",
+                mk("wr(&tape, k(i32 2))")
+            ),
+            "parsed\n20\n",
+        ),
+    ]);
+}
+
+/// A node of the graph a `parse` writes into its tape, or into a field of the node it builds, is
+/// that very node, since its identity is its address: what is written into it after shows through,
+/// and no node is made for it (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn a_parse_stores_the_very_node_the_tape_holds() {
+    let whole = |after: &str| {
+        format!(
+            "pl := type ( parse_rank := static pub fn.parse_rank, \
+             associativity := static pub right, \
+             parse := static pub fn (tape := parsing_tape) -> void! ( tape[0] = tape[1]{after}, \
+             tape.is_constructed[0] = true, tape.remove(1) ) )"
+        )
+    };
+    let times = "times := type ( lhs := pub i32, rhs := pub i32, output_type := type, \
+                 run := static pub fn () -> output_type ( lhs * rhs ), \
+                 parse_rank := static pub 60, \
+                 parse := static pub fn (tape := parsing_tape) -> void! ( tape[0].type = times, \
+                 tape[0].lhs = tape[-1], tape[0].rhs = tape[1], tape[-1].dyads[1].rhs = i32 40, \
+                 tape[0].output_type = i32, tape.is_constructed[0] = true, tape.remove(1), \
+                 tape.remove(-1) ) )";
+    let written = whole(", tape[1].dyads[1].rhs = i32 40");
+    let sum = "pl ( a := mut i32 1, b := i32 2, a + b )";
+    let product = "( a := mut i32 1, a + 1 ) times 2";
+    let mut cases = Vec::new();
+    for (defs, value, want) in [(&*written, sum, "41\n"), (times, product, "82\n")] {
+        for compiled in ["", "f.compile(), "] {
+            cases.push((
+                format!("{defs}, f := fn () -> i32 ( {value} ), {compiled}print «{{f()}}»"),
+                want,
+            ));
+        }
+    }
+    assert_runs_on_any_heap(&cases);
+    // Each use of the parse makes as many nodes however often it stores the node, and one more where
+    // what it stores is a node a place made.
+    let a_use_makes = |after: &str| {
+        let (defs, print) = (whole(after), "print «{pl (i32 1)}»");
+        store_nodes(&format!("{defs}, {print}, {print}")) - store_nodes(&format!("{defs}, {print}"))
+    };
+    let once = a_use_makes("");
+    assert_eq!(a_use_makes(", tape[0] = tape[1], tape[0] = tape[1]"), once);
+    assert_eq!(a_use_makes(", n := dyad (i32 1), tape[0] = n"), once + 1);
+}
+
+/// A pointer to a `dyad` place that holds no node of its own reads and does not write, and what only
+/// borrows a cell does not end it: stand-in for #256.
+#[test]
+fn a_dyad_place_is_written_and_ended_only_through_what_owns_its_node() {
+    let r = "r := type ( v := pub mut dyad ? )";
+    let field = "n := dyad (i32 5), x := mut r (?), x.v = n, p := &x.v";
+    assert_bodies_run_on_any_heap(r, &[(true, &format!("{field}, print «{{p@}}»"), "5\n")]);
+    assert_refused(&[
+        (&format!("{r}, f := fn () -> void ( {field}, p@ = n ), f()"), "this value is not `mut`"),
+        (
+            "f := fn (q := mut dyad) -> void ( p := &q, n := dyad (i32 5), p@ = n ), 0",
+            "this value is not `mut`",
+        ),
+        (
+            "f := fn (p := @ mut dyad) -> void ( p@.free() ), 0",
+            "this cell is reached through something that only borrows it",
         ),
     ]);
 }

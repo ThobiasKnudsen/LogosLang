@@ -457,8 +457,8 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::DyadTakesNode => {
             "a `dyad ?` place does not take this value yet: it takes a node, or a value of a type \
-             whose value moves whole, which it holds in a new node; a field, a cell and a `mut` \
-             parameter take only a node yet"
+             whose value moves whole, which it holds in a new node; a field and a `mut` parameter \
+             take only a node yet"
                 .into()
         }
         ParseError::ContentsKeyTakesBody => {
@@ -1192,6 +1192,12 @@ pub fn run_message(e: &RunError) -> String {
         RunError::UnknownMap => {
             "this map is the unknown `?`, so no map stands here to read or write: write one \
              first, `m = hashmap K -> V`"
+                .into()
+        }
+        RunError::KeyNotRead => {
+            "a `dyad` key is compared by its type and its value, and the copy the map keeps of \
+             this one would not compare equal to it, as the copy of a value that owns memory never \
+             does: use a key that owns none"
                 .into()
         }
         RunError::NoName => "this cell holds no name".into(),

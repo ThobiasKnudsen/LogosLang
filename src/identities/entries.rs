@@ -6,7 +6,8 @@
 //! over the C ABI‹ [[R410]]). An entry starts with its key's hash, a `u64` that is 0 where the slot
 //! is empty, and its key stands right behind it.
 
-use super::{gate, meta, string};
+use super::drop_model::{teardown_of_type, Teardown};
+use super::{dyad, dyad_place, gate, meta, ops, string};
 use crate::dyad::DyadPtr;
 use crate::run::{RunError, Runtime};
 use crate::Core;
@@ -24,10 +25,30 @@ fn mix(word: u64) -> u64 {
     word ^ (word >> 31)
 }
 
-/// How the keys of one type are told apart: texts by what they say, any other keys by their bits.
+/// `bytes` mixed into one word, which starts from `seed`.
+fn mix_all(seed: u64, bytes: &[u8]) -> u64 {
+    bytes.chunks(8).fold(mix(seed ^ bytes.len() as u64), |hash, part| {
+        let mut word = [0; 8];
+        word[..part.len()].copy_from_slice(part);
+        mix(hash ^ u64::from_le_bytes(word))
+    })
+}
+
+/// How the keys of one type are told apart.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    /// A text, by what it says.
+    Text,
+    /// A `dyad`, by the type word and the value of its node, as `==` reads two nodes (›Every type
+    /// is minted by its contents through `type_mints`; the place a `type ( … )` is written gives
+    /// it its identity‹ [[R383]]).
+    Node,
+    Bits,
+}
+
 #[derive(Clone, Copy)]
 struct KeyType {
-    text: bool,
+    by: By,
     bytes: usize,
 }
 
@@ -38,7 +59,14 @@ impl KeyType {
         let t = gate::under(t);
         let bytes = meta::size_bytes_of(t) as usize;
         assert!(matches!(bytes, 1 | 2 | 4 | 8), "a key is one word, not {bytes} bytes");
-        KeyType { text: t == core.string_, bytes }
+        let by = if t == core.string_ {
+            By::Text
+        } else if t == core.dyad_ {
+            By::Node
+        } else {
+            By::Bits
+        };
+        KeyType { by, bytes }
     }
 
     /// The bytes of `key` its type keeps: what stands above them in a word is the caller's.
@@ -48,32 +76,53 @@ impl KeyType {
 
     /// Never 0, which marks an empty slot.
     ///
+    /// # Errors
+    /// `KeyNotRead` for a node a `dyad` place made whose copy, which an entry keeps, does not read
+    /// as it does.
+    ///
     /// # Safety
     /// `key` must be a key of this type.
-    unsafe fn hash(self, key: i64) -> u64 {
-        let hash = if self.text {
-            let text = string::text(key as DyadPtr);
-            text.chunks(8).fold(mix(SEED ^ text.len() as u64), |hash, part| {
-                let mut word = [0; 8];
-                word[..part.len()].copy_from_slice(part);
-                mix(hash ^ u64::from_le_bytes(word))
-            })
-        } else {
-            mix(SEED ^ self.bits(key))
+    unsafe fn hash(self, rt: &Runtime, key: i64) -> Result<u64, RunError> {
+        let hash = match self.by {
+            By::Text => mix_all(SEED, string::text(key as DyadPtr)),
+            By::Node if key != 0 => {
+                let node = key as DyadPtr;
+                let types = rt.types();
+                let (read, t, value) = dyad::what_is_read(types, node, |p| {
+                    rt.place_addr(p).map(<*mut u8>::cast_const).ok_or(RunError::NoActivation)
+                })?;
+                if dyad_place::made(rt.store, node)
+                    && (value.is_none() || !matches!(teardown_of_type(types, t), Teardown::Nothing))
+                {
+                    return Err(RunError::KeyNotRead);
+                }
+                value.map_or_else(
+                    || mix(SEED ^ read as u64),
+                    |value| mix_all(SEED ^ t as u64, value),
+                )
+            }
+            By::Node | By::Bits => mix(SEED ^ self.bits(key)),
         };
-        hash.max(1)
+        Ok(hash.max(1))
     }
 
     /// Whether the key at `held`, in an entry, is `key`.
     ///
     /// # Safety
     /// `key` must be a key of this type, and one must stand at `held`.
-    unsafe fn is_at(self, held: *const u8, key: i64) -> bool {
+    unsafe fn is_at(self, rt: &Runtime, held: *const u8, key: i64) -> Result<bool, RunError> {
         let mut word = [0; 8];
         std::ptr::copy_nonoverlapping(held, word.as_mut_ptr(), self.bytes);
         let held = u64::from_le_bytes(word);
-        held == self.bits(key)
-            || self.text && string::text(held as DyadPtr) == string::text(key as DyadPtr)
+        if held == self.bits(key) {
+            return Ok(true);
+        }
+        let (held, key) = (held as DyadPtr, key as DyadPtr);
+        match self.by {
+            By::Text => Ok(string::text(held) == string::text(key)),
+            By::Node => ops::read_the_same_at_run(rt, held, key),
+            By::Bits => Ok(false),
+        }
     }
 }
 
@@ -83,7 +132,7 @@ impl KeyType {
 /// The last two of `args` must be a type node and a key of that type.
 pub(super) unsafe fn key_hash(rt: &mut Runtime, args: &[i64]) -> Result<i64, RunError> {
     let &[.., t, key] = args else { panic!("two words, got {}", args.len()) };
-    Ok(KeyType::of(rt.types(), t as DyadPtr).hash(key) as i64)
+    Ok(KeyType::of(rt.types(), t as DyadPtr).hash(rt, key)? as i64)
 }
 
 /// `(entries := @entry, entry_size := u64, capacity := u64, t := type, hash := u64, key := K) ->
@@ -108,7 +157,7 @@ pub(super) unsafe fn key_slot(rt: &mut Runtime, args: &[i64]) -> Result<i64, Run
         if held == 0 {
             return Ok(-1 - slot as i64);
         }
-        if held == hash && keys.is_at(entry.add(KEY_AT), key) {
+        if held == hash && keys.is_at(rt, entry.add(KEY_AT), key)? {
             return Ok(slot as i64);
         }
     }

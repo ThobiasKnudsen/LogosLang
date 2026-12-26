@@ -445,6 +445,15 @@ pub(crate) unsafe fn field_of(node: DyadPtr) -> DyadPtr {
     *(dyad::value(node) as *const DyadPtr).add(3)
 }
 
+/// Whether `place` is a cell, the whole of what a pointer points at, and no field read through one
+/// ([`field_of`]).
+///
+/// # Safety
+/// `place` must be a valid dyad from the store.
+pub(crate) unsafe fn is_cell(types: &Core, place: DyadPtr) -> bool {
+    dyad::ty(place) == types.deref_ && field_of(place).is_null()
+}
+
 /// The type of `place` with its gates, what `&place` points at: the marks
 /// [`super::gate::marked_type`] reads of `name`, the name `place` was read from, or else of
 /// `place`; its type with no gate where those mark another type.

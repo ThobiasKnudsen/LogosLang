@@ -726,6 +726,7 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let placed = rt.run(*ops.add(3))? as DyadPtr;
+        let placed = super::dyad_place::keep(rt, placed)?;
         let types: *const Core = rt.types();
         let land = |rt: &mut Runtime, declared: DyadPtr| {
             super::land(rt.store(), &*types, placed, declared)
@@ -1423,6 +1424,7 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let value = rt.run(*ops.add(2))? as DyadPtr;
+        let value = super::dyad_place::keep(rt, value)?;
         let (owner, binding) = (*ops.add(3), *ops.add(4));
         let (slot, k) = if binding.is_null() {
             let line = receiver(rt, *ops, owner)?;

@@ -61,6 +61,8 @@ pub enum RunError {
     MissingKey,
     /// `m[k]` or `m[k] = v` where `m` holds `?`, no map.
     UnknownMap,
+    /// A `dyad` key whose copy, which the map's entry keeps, does not compare equal to it.
+    KeyNotRead,
     /// `t[k].:name` on a cell holding no named binding.
     NoName,
     /// A tape cell checked to hold a type holds something else by the time it is read.

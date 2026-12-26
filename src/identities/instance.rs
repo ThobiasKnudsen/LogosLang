@@ -266,9 +266,11 @@ pub(crate) unsafe fn build_ctor(
         let landed = super::land_held(store, types, arg, ty, holder)?;
         // A field that owns what it holds takes a copy of a value it would only borrow, as a
         // name does (›A filled `static free` is the value's teardown; one name owns each value‹
-        // [[R65]]); a `dyad` field's node is the holder's to copy.
+        // [[R65]]); a `dyad` field's node is the holder's to copy, or the store's to keep.
         let held = if super::copy::owns(types, ty) {
             super::copy::taken(store, types, landed)
+        } else if super::dyad_place::takes_the_node(types, ty, holder) {
+            Ok(super::dyad_place::build_kept(store, types, landed))
         } else {
             Ok(landed)
         };

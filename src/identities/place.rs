@@ -569,7 +569,10 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
             }
             Read::Container(t) if t == types.type_ => bits as usize as DyadPtr,
             _ if at.is_whole() => bits as usize as DyadPtr,
-            _ => super::tape::node_operand(rt, bits as usize as DyadPtr)?,
+            _ => {
+                let kept = super::dyad_place::keep(rt, bits as usize as DyadPtr)?;
+                super::tape::node_operand(rt, kept)?
+            }
         };
         if is_copied {
             return super::copy::build(rt.store(), types, marked, held);
@@ -579,9 +582,9 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
 }
 
 /// Whether the value `node` gives, held by its address, is still there when the placed node runs:
-/// nothing ends it, a `dyad` is a node of the store, or the whole right side made it for the cell
-/// or field that takes the node. A field also takes one moved out of a name (›A filled `free` is
-/// the value's teardown; one name owns each value‹ [[R65]]).
+/// nothing ends it, a `dyad`'s node is the store's to keep ([`super::dyad_place::keep`]), or the
+/// whole right side made it for the cell or field that takes the node. A field also takes one moved
+/// out of a name (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]).
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.

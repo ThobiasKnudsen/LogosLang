@@ -570,13 +570,16 @@ impl<'a> Parser<'a> {
         self.as_operand_named(cell).map(|(operand, _)| operand)
     }
 
-    /// [`Self::as_operand`], and whether it is a `dyad` name read for the node it holds
-    /// ([`Cell::held_name`]).
-    pub(crate) fn as_operand_named(&mut self, cell: Cell) -> Result<(DyadPtr, bool), ParseError> {
+    /// [`Self::as_operand`], and the `dyad` name it was read from where it is the node the name
+    /// holds ([`Cell::held_name`]).
+    pub(crate) fn as_operand_named(
+        &mut self,
+        cell: Cell,
+    ) -> Result<(DyadPtr, Option<DyadPtr>), ParseError> {
         let operand = self.as_use(cell)?;
         Ok(match self.held_read(cell)? {
-            Some(held) => (held, true),
-            None => (operand, false),
+            Some(held) => (held, Some(operand)),
+            None => (operand, None),
         })
     }
 

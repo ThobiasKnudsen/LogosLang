@@ -528,8 +528,8 @@ impl<'a> Parser<'a> {
             match self.under_try(operand, cell.start)? {
                 read if read == operand => {
                     reduced.set_node(operand);
-                    if held_name {
-                        reduced.held_name = operand;
+                    if let Some(name) = held_name {
+                        reduced.read_name = (operand, name);
                     }
                 }
                 read => reduced.over(read),
