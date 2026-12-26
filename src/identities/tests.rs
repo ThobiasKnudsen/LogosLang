@@ -450,7 +450,8 @@ fn parses_an_empty_record() {
 
     let node = {
         let mut p = Parser::new("type ()", &mut store, &mut trie, &core, scopes);
-        p.parse_expression().unwrap()
+        // SAFETY: the parse gave a node from the store.
+        unsafe { core.through(p.parse_expression().unwrap()) }
     };
 
     unsafe {
@@ -470,7 +471,8 @@ fn parses_a_record_with_typed_fields() {
 
     let node = {
         let mut p = Parser::new("type (x := i32, y := i32)", &mut store, &mut trie, &core, scopes);
-        p.parse_expression().unwrap()
+        // SAFETY: the parse gave a node from the store.
+        unsafe { core.through(p.parse_expression().unwrap()) }
     };
 
     let (scope, fx, fy) = unsafe {
@@ -504,7 +506,8 @@ fn every_type_keeps_its_size_bytes_where_it_is_built() {
 
     let pt = {
         let mut p = Parser::new("type (a := u8, b := f64)", &mut store, &mut trie, &core, scopes);
-        p.parse_expression().unwrap()
+        // SAFETY: the parse gave a node from the store.
+        unsafe { core.through(p.parse_expression().unwrap()) }
     };
     // SAFETY: each node is a type node of `core` or the record type just parsed, no value of
     // which is laid out.
@@ -581,7 +584,8 @@ fn every_type_keeps_its_align_bytes_where_it_is_built() {
 
     let pt = {
         let mut p = Parser::new("type (a := u8, b := f64)", &mut store, &mut trie, &core, scopes);
-        p.parse_expression().unwrap()
+        // SAFETY: the parse gave a node from the store.
+        unsafe { core.through(p.parse_expression().unwrap()) }
     };
     // SAFETY: each node is a type node of `core` or the record type just parsed, no value of
     // which is laid out.
@@ -2474,7 +2478,8 @@ fn scopes_are_typed_scope() {
     scopes.push(core.root_scope);
     let node = {
         let mut p = Parser::new("type (x := i32)", &mut store, &mut trie, &core, scopes);
-        p.parse_expression().unwrap()
+        // SAFETY: the parse gave a node from the store.
+        unsafe { core.through(p.parse_expression().unwrap()) }
     };
     unsafe {
         let scope = meta::record_scope_of(node);

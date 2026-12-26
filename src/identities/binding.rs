@@ -561,14 +561,29 @@ unsafe fn hop(types: &Core, p: DyadPtr) -> (DyadPtr, Option<Storage>) {
     }
 }
 
-/// [`hop`], the marks a path reached taken off too: the walk of [`Core::through`].
+/// `p`, every mark on it taken off, and what it holds where it is a type written as a value
+/// ([`super::type_value`]), which reads as that type does.
+///
+/// # Safety
+/// As [`through`].
+#[inline]
+pub(crate) unsafe fn bare(types: &Core, p: DyadPtr) -> DyadPtr {
+    let value = super::gate::value_under(p);
+    match super::type_value::held(types, value) {
+        Some(held) => bare(types, held),
+        None => value,
+    }
+}
+
+/// [`hop`], the marks a path reached and the row of a type written as a value taken off too: the
+/// walk of [`Core::through`].
 ///
 /// # Safety
 /// As [`through`].
 #[inline]
 pub(crate) unsafe fn unmarked(types: &Core, mut p: DyadPtr) -> (DyadPtr, Option<Storage>) {
     loop {
-        let (named, storage) = named(types, super::gate::value_under(p));
+        let (named, storage) = named(types, bare(types, p));
         match super::dyad_place::reached_read(types, named) {
             Some(read) => p = read,
             None => return (named, storage),
@@ -618,7 +633,7 @@ pub(crate) unsafe fn denoted(types: &Core, p: DyadPtr) -> Denoted {
 /// As [`through`].
 #[inline]
 pub(crate) unsafe fn denoted_unmarked(types: &Core, p: DyadPtr) -> Denoted {
-    let p = super::gate::value_under(p);
+    let p = bare(types, p);
     let (node, storage) = unmarked(types, p);
     to_end(types, p, (node, storage.or_else(|| storage_of(types, node))))
 }
@@ -636,7 +651,7 @@ unsafe fn to_end(
 ) -> Denoted {
     let mut end = node;
     while storage.is_none() {
-        let next = super::gate::value_under(end);
+        let next = bare(types, end);
         if next == asked {
             break;
         }

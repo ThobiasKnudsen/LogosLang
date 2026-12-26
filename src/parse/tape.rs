@@ -73,16 +73,6 @@ pub struct Cell {
     pub root: DyadPtr,
     /// The valueless place `?` built, no declaration having taken it yet.
     pub hole: bool,
-    /// A type held as a value of `type`: what `type` made of what stood after it, `type i32` or
-    /// `type ( … )`; `dyad (type X)` ([`Cell::as_value`]); or a parse's own word whose cell the
-    /// stamp `tape[0].type = type` or a write of `dyad (type X)` made one, which a later
-    /// `tape[0] = t` leaves so. Any other cell that gives a type, a parse's own word it wrote a
-    /// type into plainly among them, is that type with nothing after it.
-    pub type_value: bool,
-    /// `dyad (type X)`: X as a value, a type held as a value that a parse's `tape[k] = …` hands
-    /// its line as a value too, as the stamp's new node of `type` is one, where `tape[k] = type X`
-    /// hands back the type.
-    pub as_value: bool,
     /// The node a path reached, which the cell's value stands for.
     pub reached: Reached,
     /// The node the cell's expression stands for where the pass ran it and the value it gave
@@ -98,12 +88,10 @@ pub struct Cell {
 impl Cell {
     const NO_NAME: (DyadPtr, DyadPtr) = (std::ptr::null_mut(), std::ptr::null_mut());
 
-    const NO_FACTS: (DyadPtr, (DyadPtr, DyadPtr), DyadPtr, bool, bool, bool, Reached) = (
+    const NO_FACTS: (DyadPtr, (DyadPtr, DyadPtr), DyadPtr, bool, Reached) = (
         std::ptr::null_mut(),
         (std::ptr::null_mut(), std::ptr::null_mut()),
         std::ptr::null_mut(),
-        false,
-        false,
         false,
         Reached::NONE,
     );
@@ -113,8 +101,6 @@ impl Cell {
         self.target = from.target;
         self.root = from.root;
         self.hole = from.hole;
-        self.type_value = from.type_value;
-        self.as_value = from.as_value;
         self.reached = from.reached;
         self.ran = from.ran;
         self.read_name = from.read_name;
@@ -124,7 +110,7 @@ impl Cell {
     /// woken cell's own constructor places it, it still stands for what it stood for
     /// ([`Cell::ran`]).
     pub(super) fn over(&mut self, dyad: DyadPtr) {
-        let (path, target, root, hole, type_value, as_value, reached) = Self::NO_FACTS;
+        let (path, target, root, hole, reached) = Self::NO_FACTS;
         let (ran, read_name) = if dyad == self.dyad {
             (self.ran, self.read_name)
         } else {
@@ -138,8 +124,6 @@ impl Cell {
         self.target = target;
         self.root = root;
         self.hole = hole;
-        self.type_value = type_value;
-        self.as_value = as_value;
         self.reached = reached;
         self.ran = ran;
         self.read_name = read_name;
@@ -178,7 +162,7 @@ impl Cell {
     /// `text` must outlive every read of the cell's spelling; `dyad` must be a
     /// dyad from the store.
     pub unsafe fn lexed(dyad: DyadPtr, text: &str, start: usize, len: usize) -> Self {
-        let (path, target, root, hole, type_value, as_value, reached) = Self::NO_FACTS;
+        let (path, target, root, hole, reached) = Self::NO_FACTS;
         Cell {
             dyad,
             constructed: false,
@@ -191,8 +175,6 @@ impl Cell {
             target,
             root,
             hole,
-            type_value,
-            as_value,
             reached,
             ran: std::ptr::null_mut(),
             read_name: Self::NO_NAME,
@@ -202,7 +184,7 @@ impl Cell {
     /// # Safety
     /// `dyad` must be null or a dyad from the store.
     pub unsafe fn built(dyad: DyadPtr) -> Self {
-        let (path, target, root, hole, type_value, as_value, reached) = Self::NO_FACTS;
+        let (path, target, root, hole, reached) = Self::NO_FACTS;
         Cell {
             dyad,
             constructed: true,
@@ -215,8 +197,6 @@ impl Cell {
             target,
             root,
             hole,
-            type_value,
-            as_value,
             reached,
             ran: std::ptr::null_mut(),
             read_name: Self::NO_NAME,
@@ -262,6 +242,13 @@ impl Cell {
     /// taker of the bracket reads.
     pub fn node(&self) -> DyadPtr {
         self.dyad
+    }
+
+    /// Whether the cell holds a type written as a value ([`crate::identities::type_value`]), and not
+    /// the type itself.
+    pub fn holds_type(&self, types: &Core) -> bool {
+        // SAFETY: a cell's dyad is null or a dyad from the store.
+        unsafe { crate::identities::type_value::holds_type(types, self.value(types)) }
     }
 
     /// What a reader of the cell's value takes, as the node gives it
@@ -511,17 +498,15 @@ impl ParsingTape {
         self.nodes[n].linked.then(|| &self.nodes[n].cell)
     }
 
-    /// A native's write of a cell's node, `tape[k] = …` or `tape[k].type = T`: the pointer and
-    /// whether it is a type held as a value ([`Cell::type_value`]); the flag and the spelling
-    /// stay. `false` off the tape or past its reach.
-    pub fn set_dyad(&mut self, offset: isize, dyad: DyadPtr, type_value: bool) -> bool {
+    /// A native's write of a cell's node, `tape[k] = …` or `tape[k].type = T`: the pointer; the
+    /// flag and the spelling stay. `false` off the tape or past its reach.
+    pub fn set_dyad(&mut self, offset: isize, dyad: DyadPtr) -> bool {
         let Some(n) = self.reach_node(offset) else {
             return false;
         };
         let c = &mut self.node_mut(n).cell;
         c.dyad = dyad;
         c.bracket = false;
-        c.type_value = type_value;
         c.ran = std::ptr::null_mut();
         c.read_name = Cell::NO_NAME;
         self.edits += 1;
@@ -905,18 +890,6 @@ impl ParsingTape {
         self.at_mut(0).expect("placed above").bracket = true;
     }
 
-    pub fn place_type_value(&mut self, dyad: DyadPtr) {
-        self.place(dyad);
-        self.at_mut(0).expect("placed above").type_value = true;
-    }
-
-    /// [`Self::place_type_value`], marked so that a parse's write of it hands its line the type
-    /// as a value too ([`Cell::as_value`]).
-    pub fn place_as_value(&mut self, dyad: DyadPtr) {
-        self.place_type_value(dyad);
-        self.at_mut(0).expect("placed above").as_value = true;
-    }
-
     /// The value `cell` stands at the center with the facts it was built with, its node the one a
     /// gate word gave over it.
     pub fn place_gated(&mut self, cell: Cell) {
@@ -997,8 +970,6 @@ impl Carry for Cell {
             target,
             root,
             hole,
-            type_value,
-            as_value,
             reached,
             ran,
             read_name,
@@ -1011,7 +982,7 @@ impl Carry for Cell {
         (start, len).carry(out);
         (path, target.0, target.1).carry(out);
         root.carry(out);
-        (hole, type_value, as_value).carry(out);
+        hole.carry(out);
         (reached.node, reached.scope, reached.item).carry(out);
         reached.start.carry(out);
         (ran, read_name.0, read_name.1).carry(out);
@@ -1025,7 +996,7 @@ impl Carry for Cell {
         let (start, len) = <(usize, usize)>::uncarry(inp);
         let (path, t0, t1) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
         let root = DyadPtr::uncarry(inp);
-        let (hole, type_value, as_value) = <(bool, bool, bool)>::uncarry(inp);
+        let hole = bool::uncarry(inp);
         let (node, scope, item) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
         let reached = Reached { node, scope, item, start: DyadPtr::uncarry(inp) };
         let (ran, node, name) = <(DyadPtr, DyadPtr, DyadPtr)>::uncarry(inp);
@@ -1041,8 +1012,6 @@ impl Carry for Cell {
             target: (t0, t1),
             root,
             hole,
-            type_value,
-            as_value,
             reached,
             ran,
             read_name: (node, name),

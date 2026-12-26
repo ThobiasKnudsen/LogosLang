@@ -197,7 +197,6 @@ fn write_into(
     } else {
         p.parse_expression_cell()?
     };
-    let as_value = value.as_value;
     let held_name = value.held_name(types);
     let at = value.start;
     let value = value.value(types);
@@ -266,7 +265,7 @@ fn write_into(
             p.note_function_write(target, handed, at)?;
         }
     }
-    let node = build_store(p.store(), types, id, target, value, as_value)?;
+    let node = build_store(p.store(), types, id, target, value)?;
     // SAFETY: `target` is the reduced dyad of the cell to the left; `node` the write just built
     // over it.
     unsafe {
@@ -297,14 +296,12 @@ unsafe fn displace(store: &mut Store, types: &Core, node: DyadPtr, free: DyadPtr
 /// already be it. Shared with the declaration's first write, so a name's first write and
 /// every later one over a place of one type are nodes of one mint. The gates were checked
 /// where `=` read its place ([`write_into`]); a declaration's first write has none to meet.
-/// `as_value` is [`crate::parse::Cell::as_value`] of the right side, which a tape cell keeps.
 pub(super) fn build_store(
     store: &mut Store,
     types: &Core,
     op: DyadPtr,
     lhs: DyadPtr,
     rhs: DyadPtr,
-    as_value: bool,
 ) -> Result<DyadPtr, ParseError> {
     // An `if` whose arms give two types gives one where a typed place lands each arm, and a `?`
     // written in place of code one where a typed place lands it.
@@ -361,7 +358,7 @@ pub(super) fn build_store(
             return Err(ParseError::ArmsDiffer);
         }
         // SAFETY: `lhs_d` is a tape cell read, `rhs` a reduced dyad.
-        return unsafe { super::tape::build_write(store, types, lhs_d, rhs, as_value) };
+        return unsafe { super::tape::build_write(store, types, lhs_d, rhs) };
     }
     if lhs_ty == types.hashmap.get {
         // SAFETY: `lhs_d` is a get node, `rhs` a reduced dyad.

@@ -13,7 +13,7 @@ use super::binding::Binding;
 use super::callable::{self, Callables};
 use super::dyad_place::Holder;
 use super::read::{output_type, place_layout, Read};
-use super::{gate, meta, Cx};
+use super::{gate, meta, type_value, Cx};
 use crate::binding::Frame;
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -618,7 +618,8 @@ pub(super) enum Layout {
     /// An operand record's roles, then a null-terminated tail.
     List,
     /// The value under marks, which stand over what comes of it (›A gate word reads the nearest
-    /// value to its right and gives it with its type gated‹ [[R102]]).
+    /// value to its right and gives it with its type gated‹ [[R102]]), or the type a
+    /// [`type_value`] row holds, which the row holds again.
     Mark,
 }
 
@@ -629,6 +630,9 @@ pub(super) enum Layout {
 pub(super) unsafe fn words_of(types: &Core, node: DyadPtr) -> Option<(Layout, Vec<DyadPtr>)> {
     if gate::is_value(node) {
         return Some((Layout::Mark, vec![gate::value_under(node)]));
+    }
+    if let Some(held) = type_value::held(types, node) {
+        return Some((Layout::Mark, vec![held]));
     }
     Some(match describe(types, node) {
         Shape::Call { args, .. } => (Layout::Call, args),
@@ -653,6 +657,11 @@ unsafe fn rebuild(
 ) -> Result<DyadPtr, RunError> {
     if let Some((_, marks)) = gate::value_parts(node) {
         return gate::joined_onto(store, types, marks, words[0]);
+    }
+    if type_value::is_row(types, node) {
+        // `type ?` is the empty place of `type`, and no row holds it.
+        let held = words[0];
+        return Ok(if types.is_hole(held) { held } else { type_value::build(store, types, held) });
     }
     let ty = dyad::ty(node);
     let mut words = words.to_vec();

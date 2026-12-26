@@ -4502,9 +4502,9 @@ fn a_parse_gives_the_name_that_holds_its_line_a_dyad_of_its_own() {
     }
 }
 
-/// `dyad type X` and `dyad (type X)` are X as a value, no new node, so a name holds X itself and
-/// no second type is made (›`dyad (T, v)` makes a new node of `T` holding `v` each time its line
-/// runs‹ [[R371]]).
+/// `dyad type X` and `dyad (type X)` are X as a value, no new node of X, so a name holds X itself
+/// and no second type is made (›`dyad v` makes a new node holding `v` each time its line runs
+/// …‹ [[R371]]).
 #[test]
 fn a_dyad_of_a_type_held_as_a_value_is_that_type() {
     let spellings: [fn(&str) -> String; 2] =
@@ -4529,11 +4529,11 @@ fn a_dyad_of_a_type_held_as_a_value_is_that_type() {
     }
 }
 
-/// A parse's `tape[0] = dyad (type X)` makes its line hold X, where `tape[0] = X`,
-/// `tape[0] = type X` and `tape[0] = al i32` over such an alias `al` hand back the type, so the
-/// line declares an empty place of it; a later plain write of the cell keeps it a value.
+/// A parse's `tape[0] = type X` makes its line hold X, as `tape[0] = dyad (type X)` and
+/// `tape[0] = al i32` over such an alias `al` do, where `tape[0] = X` hands back the type, so the
+/// line declares an empty place of it; a cell that holds a type takes a type written bare.
 #[test]
-fn a_parse_that_writes_dyad_of_a_type_makes_its_line_hold_the_type() {
+fn a_parse_that_writes_a_type_as_a_value_makes_its_line_hold_the_type() {
     let end = "tape.is_constructed[0] = true, tape.remove(1)";
     let alias = |rhs: &str| {
         let body = format!("if tape[1]:type != type error.p «no», tape[0] = {rhs}, {end}");
@@ -4553,26 +4553,177 @@ fn a_parse_that_writes_dyad_of_a_type_makes_its_line_hold_the_type() {
         (format!("{then_i64}, {}", type_of("q 1")), "i64"),
         (format!("{}, t := q 1, t", outer("dyad (al i32)")), "i32"),
         (format!("{}, {}", outer("dyad (al i32)"), type_of("q 1")), "i32"),
+        (format!("{}, t := q 1, t", outer("al i32")), "i32"),
+        (format!("{}, {}", outer("al i32"), type_of("q 1")), "i32"),
+        (format!("{}, t := al i32, t", alias("type tape[1]")), "i32"),
+        (format!("{}, {}", alias("type tape[1]"), type_of("al i32")), "i32"),
     ];
-    for (declares, made) in
-        [(alias("tape[1]"), "al i32"), (alias("type tape[1]"), "al i32"), (outer("al i32"), "q 1")]
-    {
-        let empty = format!("fn () -> i32 ( t := mut {made}, t = 5, t )");
-        cases.push((format!("{declares}, t := mut {made}, t = 5, t"), "5"));
-        cases.push((format!("{declares}, f := {empty}, f.compile(), f()"), "5"));
-        for src in [format!("{declares}, t := {made}, t"), format!("{declares}, {}", type_of(made))]
-        {
-            let (code, _, stderr) = run_line(&src);
-            assert!(
-                code != Some(0) && stderr.contains("`t` is read before it is written"),
-                "{src}: stderr: {stderr}"
-            );
-        }
+    let bare = alias("tape[1]");
+    let empty = "fn () -> i32 ( t := mut al i32, t = 5, t )";
+    cases.push((format!("{bare}, t := mut al i32, t = 5, t"), "5"));
+    cases.push((format!("{bare}, f := {empty}, f.compile(), f()"), "5"));
+    for src in [format!("{bare}, t := al i32, t"), format!("{bare}, {}", type_of("al i32"))] {
+        let (code, _, stderr) = run_line(&src);
+        assert!(
+            code != Some(0) && stderr.contains("`t` is read before it is written"),
+            "{src}: stderr: {stderr}"
+        );
     }
     for (src, want) in cases {
         let (code, stdout, stderr) = run_line(&src);
         assert_eq!((code, stdout.trim()), (Some(0), want), "{src}: stderr: {stderr}");
     }
+}
+
+/// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
+/// refused‹ [[R103]]: a word that hands its operand on hands on what was written there, so a type
+/// written as a value is one through every such word, and a bare type declares an empty place.
+#[test]
+fn a_type_written_as_a_value_is_one_through_every_parse_that_hands_it_on() {
+    let hands_on = |name: &str, rhs: &str| {
+        word(name, &format!("tape[0] = {rhs}, tape.is_constructed[0] = true, tape.remove(1)"))
+    };
+    let defs = format!(
+        "{}, {}, {}, mk := fn () -> type ( i32 ), takes := fn (t := type) -> bool ( t == i32 ), \
+         pt := pass (type ( x := pub i32 ))",
+        hands_on("pass", "tape[1]"),
+        hands_on("al", "type tape[1]"),
+        hands_on("through", "pass (dyad type tape[1])"),
+    );
+    let holds = [
+        "type i32",
+        "dyad type i32",
+        "pass (type i32)",
+        "pass type i32",
+        "pass (dyad type i32)",
+        "pass (type mk())",
+        "pass (pass (type i32))",
+        "(pass (type i32))",
+        "dyad (pass (type i32))",
+        "al i32",
+        "pass (al i32)",
+        "through i32",
+    ];
+    let lines =
+        holds.map(|made| format!("t := {made}, print «{{t == i32}} {{&t == &i32}} {{t 5}}»"));
+    let mut cases: Vec<(&str, &str)> =
+        lines.iter().map(|l| (l.as_str(), "true true 5\n")).collect();
+    cases.extend([
+        ("t := pass (type mut i32), print «{t} {t:type == type}»", "mut i32 true\n"),
+        ("t := mut pass (type i32), t = i64, print «{t}»", "i64\n"),
+        ("t := mut al i32, t = pass (type i64), print «{t}»", "i64\n"),
+        ("t := mut type i32, t = pass (i64), print «{t}»", "i64\n"),
+        ("t := mut type ?, t = i32, print «{t == i32}»", "true\n"),
+        (
+            "print «{pass (type i32) == i32} {i32 == pass (type i32)} {pass (i32) == i64}»",
+            "true true false\n",
+        ),
+        (
+            "print «{takes(pass (type i32))} {takes(pass (i32))} {takes(pass (type i64))}»",
+            "true true false\n",
+        ),
+        ("v := pt (3), print «{v.x} {pt.size_bytes}»", "3 4\n"),
+        ("x := mut pass (i32), x = 5, print «{x}»", "5\n"),
+        ("x := mut pass (mk()), x = 5, print «{x}»", "5\n"),
+    ]);
+    assert_runs_on_both_tiers(&defs, &cases);
+    let empty = "is read before it is written";
+    assert_refused_on_both_tiers(&defs, empty, &["x := pass (i32), x", "x := pass i32, x"]);
+    assert_refused_on_both_tiers(
+        "n := i32 1",
+        empty,
+        &["num := union ( i := i32, f := f64 ), num"],
+    );
+}
+
+/// ›`=` sits beside `:=`, and returns nothing‹ [[R277]]: a cell that holds a type takes a type
+/// written bare, and any other value takes its place.
+#[test]
+fn a_cell_that_holds_a_type_takes_a_type_written_bare() {
+    let q = |name: &str, lines: &str| {
+        word(name, &format!("{lines}, tape.is_constructed[0] = true, tape.remove(1)"))
+    };
+    let defs = [
+        q("stamped", "tape[0].type = type, tape[0] = i64"),
+        q("written", "tape[0] = type i32, tape[0] = i64"),
+        q("marked", "tape[0].type = type, tape[0] = mut i64"),
+        q("handed", "tape[0].type = type, tape[0] = tape[1]"),
+        q("bare", "tape[0] = i64"),
+        q("number", "tape[0].type = type, tape[0] = 5"),
+        q("back", "tape[0].type = type, tape[0] = 5, tape[0] = i64"),
+        "mk := fn () -> type ( i32 )".to_string(),
+    ]
+    .join(", ");
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            ("t := stamped 1, print «{t == i64}»", "true\n"),
+            ("t := written 1, print «{t == i64}»", "true\n"),
+            ("t := marked 1, print «{t}»", "mut i64\n"),
+            ("t := handed i32, print «{t == i32}»", "true\n"),
+            ("t := handed mk(), print «{t == i32}»", "true\n"),
+            ("x := number 1, print «{x + 1}»", "6\n"),
+            ("x := mut bare 1, x = 7, print «{x} {x:type == i64}»", "7 true\n"),
+            ("x := mut back 1, x = 7, print «{x} {x:type == i64}»", "7 true\n"),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        &defs,
+        "is read before it is written",
+        &["x := bare 1, x", "x := back 1, x"],
+    );
+}
+
+/// ›`dyad v` makes a new node holding `v` each time its line runs …‹ [[R371]]: `type tape[1]` over a
+/// cell that holds no type reads as that cell's node, a bracket and a number alike, and declares
+/// nothing, as `x := type 5` declares nothing.
+#[test]
+fn a_type_word_over_a_cell_with_no_type_reads_as_its_node() {
+    for rhs in ["type tape[1]", "dyad type tape[1]"] {
+        let q =
+            word("q", &format!("tape[0] = {rhs}, tape.is_constructed[0] = true, tape.remove(1)"));
+        assert_runs_on_both_tiers(
+            &format!("{q}, n := type q ( a := pub i32 ), m := type ( a := pub i32 )"),
+            &[
+                ("v := n (3), print «{v.a} {n.size_bytes} {n == m}»", "3 4 true\n"),
+                ("print «{1 + (q 5)}»", "6\n"),
+            ],
+        );
+        let no_type = "the declared or assigned type must be a type value";
+        assert_refused_on_both_tiers(&q, no_type, &["x := q 5", "x := mut q 5", "x := q (5)"]);
+    }
+}
+
+/// A word that hands its operand on hands on the place it names, so what is written, pointed at,
+/// moved or freed through it is that place.
+#[test]
+fn a_place_handed_on_by_a_parse_is_that_place() {
+    let defs = format!(
+        "{}, import file «./identities/array.logos», \
+         inner := type ( a := pub mut i32, b := pub mut i32 ), outer := type ( p := pub mut inner ), \
+         owns := type ( n := pub i32, free := static pub fn () -> void ( print «free {{n}}» ) )",
+        word("pass", "tape[0] = tape[1], tape.is_constructed[0] = true, tape.remove(1)"),
+    );
+    assert_runs_on_both_tiers(
+        &defs,
+        &[
+            ("x := mut i32 1, (pass x) = 5, print «{x}»", "5\n"),
+            ("x := mut i32 1, r := &(pass x), r@ = 6, print «{x}»", "6\n"),
+            ("v := mut inner(1, 2), (pass v.b) = 5, print «{v.a} {v.b}»", "1 5\n"),
+            ("v := mut outer(inner(1, 2)), (pass v.p.b) = 5, print «{v.p.a} {v.p.b}»", "1 5\n"),
+            ("v := mut outer(inner(1, 2)), r := &(pass v.p.b), r@ = 7, print «{v.p.b}»", "7\n"),
+            ("v := array mut i32 [1, 2, 3], (pass v[1]) = 5, print «{v[0]} {v[1]}»", "1 5\n"),
+            ("x := owns(1), y := move (pass x), print «{y.n}»", "1\nfree 1\n"),
+            ("x := owns(1), free (pass x), print «end»", "free 1\nend\n"),
+            ("t := mut type i32, t = pass ?, print «{t == ?} {t != pass ?}»", "true false\n"),
+            ("x := mut i32 pass ?, x = 5, print «{x}»", "5\n"),
+        ],
+    );
+    assert_refused_on_both_tiers(
+        &defs,
+        "`x` is dead here",
+        &["x := owns(1), y := move (pass x), x.n", "x := owns(1), y := pass (move x), x.n"],
+    );
 }
 
 /// The same parse gives the same whether its word is imported or read as a member of its file.
@@ -10441,8 +10592,10 @@ fn a_colon_steps_one_edge_from_a_node_reached_by_path_on_both_tiers() {
             "true",
         ),
         ("b := i32 1 + i32 2, b.:start.rhs.:type == i32".into(), "true"),
-        // A type held as a value is the relation node itself.
-        ("t := type mut pub i32, t.:start.rhs.:type == relation".into(), "true"),
+        // A type held as a value stands under a first word of its own, no relation's, and its marks
+        // are read through it.
+        ("t := type mut pub i32, t.:start.rhs.:type == relation".into(), "false"),
+        ("t := type i32, u := type i64, t.:start.rhs.:type == u.:start.rhs.:type".into(), "true"),
         (
             "t := type mut pub i32, print «{t.:start.rhs.:attributes.size} {t:attributes.size}»"
                 .into(),

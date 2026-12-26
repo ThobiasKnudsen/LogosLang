@@ -453,6 +453,7 @@ mod tests {
         };
         // SAFETY: the root is the record type just parsed, from the store.
         unsafe {
+            let node = core.through(node);
             let scope = meta::record_scope_of(node);
             let falpha = crate::identities::array::items(meta::record_fields_of(node))[0];
             assert_eq!(describe(&core, falpha), Shape::Scalar(NumType::I32));
@@ -705,16 +706,15 @@ mod tests {
             let Shape::Tuple { slots } = describe(types, roots[1]) else {
                 panic!("a declaration should be a tuple");
             };
-            let Shape::RecordLogos { scope, fields, size_bytes } = describe(types, slots[1].node)
-            else {
+            let point = types.through(slots[1].node);
+            let Shape::RecordLogos { scope, fields, size_bytes } = describe(types, point) else {
                 panic!("record definition should read its stored layout");
             };
             assert!(!scope.is_null());
             assert_eq!(fields.len(), 2);
             // As C lays out an `i32` then an `i64`: `b` at its alignment, byte 8.
             assert_eq!(size_bytes, 16);
-            let offsets: Vec<usize> =
-                instance::field_offsets(slots[1].node).map(|(_, at)| at).collect();
+            let offsets: Vec<usize> = instance::field_offsets(point).map(|(_, at)| at).collect();
             assert_eq!(offsets, [0, 8]);
 
             let Shape::Tuple { slots } = describe(types, roots[2]) else {
