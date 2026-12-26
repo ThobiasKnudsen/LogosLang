@@ -610,6 +610,12 @@ fn a_function_of_a_type_builds_takes_and_gives_values_of_that_type() {
         "t := type ( x := pub i32, f := static pub fn () -> t ( return t (x + y, 1) ), y := pub i32 )",
         &[("v := t (4, 6), w := v.f(), print «{w.x} {w.y}»", "10 1\n")],
     );
+    // The parameters of one are laid out once the type is.
+    assert_prints(&[(
+        "t := type ( x := pub mut i32, f := static pub fn (p := t, q := i64) -> i64 ( q ) ), \
+         print «{t.f.input.size_bytes}»",
+        "24",
+    )]);
 }
 
 /// A function that may fail gives its type's value or the error, and one that takes such a union
@@ -884,6 +890,30 @@ fn functions_of_a_type_that_call_each_other_know_what_the_other_does() {
             ),
             &[("print «{t.k (1)}», a = 5, print «{t.k (1)}»", "1\n5\n")],
         );
+    }
+}
+
+/// A freed place takes a new value where a function writes it, also where the call stands in one
+/// read before that write is: the value is the place's, and is freed with it. It takes none where
+/// the function only reads, one of two that call each other included (›`free` and `move` end a
+/// name; no drop flag‹ [[R60]]).
+#[test]
+fn a_freed_place_takes_a_new_value_only_from_a_function_that_writes_it() {
+    let freed = |functions: &str, call: &str| {
+        format!(
+            "t := type ( x := pub mut i32, free := static pub fn () -> void ( print «end {{x}}» ), \
+             {functions} ), w := mut t (1), \
+             p := try alloc 1 of (mut t (4)), p@.free(), print «{{{call}}}», p@.free()"
+        )
+    };
+    let writes = "f := static pub fn (n := i32, q := @(mut t)) -> i32 ( \
+                  if n > 0 ( return g(n - 1, q) ), x = 8, x ), \
+                  g := static pub fn (n := i32, q := @(mut t)) -> i32 ( q@.f(n, q) )";
+    assert_prints(&[(&freed(writes, "w.f(1, p)"), "end 4\n8\nend 8\nend 1")]);
+    let reads = "f := static pub fn (n := i32) -> i32 ( if n == 0 ( return x ), g(n - 1) ), \
+                 g := static pub fn (n := i32) -> i32 ( if n == 0 ( return x ), f(n - 1) )";
+    for call in ["p@.f(0)", "p@.g(0)"] {
+        assert_refused(&[(&freed(reads, call), "run error: no value holds this field here")]);
     }
 }
 
@@ -1210,6 +1240,19 @@ fn a_freed_name_is_dead_to_a_ring_through_the_function_that_declares_it() {
             (&deep(members, "a + b"), "error: `b` is dead here"),
         ]);
     }
+    // `g` hands on to `e`, read already, the name `d` then gives it.
+    let e = "e := static pub fn (n := i32) -> i32 ( if n == 20 ( return g(n - 1) ), n )";
+    let g = "g := static pub fn (n := i32) -> i32 ( \
+             if n == 20 ( return d(n - 1) ), if n == 21 ( return e(n - 1) ), n )";
+    let d = "d := static pub fn (n := i32) -> i32 ( \
+             if n == 9 ( return a ), if n == 21 ( return e(n - 1) ), n )";
+    assert_refused(&[(
+        &format!(
+            "f := fn (n := i32) -> i32 ( if n == 0 ( return 1 ), a := static mut i32 5, \
+             u := static type ( x := pub i32, {g}, {d}, {e} ), free a, u.e(1) ), print «{{f(1)}}»"
+        ),
+        "error: `a` is dead here",
+    )]);
 }
 
 /// A function is told which names are its own, so no function that reads one hands it back, and is
@@ -7505,6 +7548,13 @@ fn a_static_name_in_a_function_is_made_once_at_the_definition() {
     let out = logos().arg(src).output().unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "14\n");
+    // A name beside an inner `static`, in the bracket of an outer one, ends with that bracket.
+    assert_prints(&[(
+        "bag := type ( n := pub mut i32, free := static pub fn () -> void ( print «end {n}» ) ), \
+         b := fn (n := i32) -> bag ( bag (n) ), \
+         V := static ( W := static b (4), x := b (3), x.n ), print «{V}»",
+        "end 3\n3\nend 4",
+    )]);
 }
 
 /// The power operator, minting through a function of its own by the base's type, on one line
@@ -14350,6 +14400,7 @@ fn a_dyad_of_a_type_whose_nodes_hold_nothing_is_a_new_node_of_it() {
     let at = "V := static dyad NIL, at := fn (p := @dyad) -> bool ( p == &V )";
     let mut cases = vec![
         ("V := static mut dyad void, V = 5, print «{V}»".to_string(), "5\n"),
+        ("V := dyad mut void, print «{&V == &V}»".to_string(), "true\n"),
         ("(dyad void).free(), print «end»".to_string(), "end\n"),
         ("f := fn () -> void ( print «f» ), f(), f()".to_string(), "f\nf\n"),
         (
