@@ -706,7 +706,7 @@ fn a_start_file_s_type_parse_lays_out_the_types_it_builds() {
          n := mut u64 tape[1].dyads.size,\n            \
          for k in 0..tape[1].dyads.size (\n                \
          f := dyad tape[1].dyads[k],\n                \
-         tape[1].dyads[k].rhs = offset (k * 4) f.rhs\n            ),\n            \
+         tape[1].dyads[k].rhs = offset (k * 32) f.rhs\n            ),\n            \
          tape[0].body = tape[1],\n            tape[0].size_bytes = n * 4,\n            \
          tape[0].align_bytes = 4\n        ),\n        \
          tape.is_constructed[0] = true,\n        tape.remove(1)\n    ),",
@@ -1233,10 +1233,10 @@ fn type_logos_read_as_a_start_file_gives_type_the_body_it_writes() {
 }
 
 /// The lines of a type's body that are no `static` one are the fields its record keeps, in order,
-/// and each line's `offset` is the byte its field is laid at: for every type the start builds and
-/// one of each kind a program builds, each known here by its fields' names. A `{ … }`'s lines say
-/// no byte yet, and a function's parameters have no body (›A type keeps its fields in its `body`,
-/// the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
+/// and each line's `offset` says, in bits, the byte its field is laid at: for every type the start
+/// builds and one of each kind a program builds, each known here by its fields' names. A `{ … }`'s
+/// lines say no byte yet, and a function's parameters have no body (›A type keeps its fields in its
+/// `body`, the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
 #[test]
 fn every_type_s_lines_are_the_fields_its_record_keeps() {
     let src = "t := type ( x := pub i32 ?, n := static pub i32 5, y := pub f64 ? ),\n\
@@ -1287,11 +1287,15 @@ fn every_type_s_lines_are_the_fields_its_record_keeps() {
                     assert_eq!(Binding::read(binding).dyad, hole, "{shown}: {name}");
                     let rhs = declare::rhs_of(line);
                     let given = if gate::is_value(rhs) { dyad::ty(rhs) } else { rhs };
-                    let Some(byte) = gate::byte_of(&core, given) else {
+                    let Some(start) = gate::start_of(&core, given) else {
                         unsaid += 1;
                         continue;
                     };
-                    assert_eq!(byte, Binding::read(binding).offset as u64, "{shown}: {name}");
+                    assert_eq!(
+                        start.byte(),
+                        Binding::read(binding).offset as u64,
+                        "{shown}: {name}"
+                    );
                 }
                 assert!(unsaid == 0 || unsaid == fields.len(), "{shown}");
                 if unsaid == 0 { &mut agree } else { &mut braces }.push(shown);
@@ -1608,7 +1612,7 @@ fn a_start_file_s_type_parse_builds_the_slots_the_body_it_is_handed_declares() {
              for k in 0..tape[1].dyads.size (\n                    \
              f := dyad tape[1].dyads[k],\n                    \
              if not (f.rhs is static) (\n                        \
-             tape[1].dyads[k].rhs = offset at f.rhs,\n                        \
+             tape[1].dyads[k].rhs = offset (at * 8) f.rhs,\n                        \
              at = at + 8\n                    )\n                ),\n                \
              tape[0].body = tape[1],\n                \
              tape[0].size_bytes = at,\n                tape[0].align_bytes = 8\n            \
@@ -1913,7 +1917,7 @@ fn a_parse_writes_the_body_of_the_type_it_stamps_and_reads_it_there() {
              tape[0].type = type,\n        \
              for k in 0..tape[1].dyads.size (\n            \
              f := dyad tape[1].dyads[k],\n            \
-             tape[1].dyads[k].rhs = offset (k * 4) f.rhs\n        ),\n        \
+             tape[1].dyads[k].rhs = offset (k * 32) f.rhs\n        ),\n        \
              tape[0].align_bytes = 4,\n        \
              {lines},\n        \
              tape.is_constructed[0] = true,\n        \
@@ -2046,28 +2050,28 @@ fn type_logos_alone_lays_out_a_type() {
     let pair = "t := type ( a := pub mut u8, b := pub mut u8 ),\n";
     let sum = "v := mut t (5, 7),\nv.b = u8 9,\nv.a = u8 6,\nu64 v.a * 10 + u64 v.b";
     let programs: Vec<&'static str> =
-        ["t.size_bytes", "t.body.dyads[1].rhs:attributes[2].byte", sum]
+        ["t.size_bytes", "t.body.dyads[1].rhs:attributes[2].bit", sum]
             .into_iter()
             .flat_map(|body| at_top_and_on_both_tiers(pair, body))
             .collect();
     let roomy = ("stop := start + f.rhs:gives.size_bytes", "stop := start + 16");
-    for (edits, size, byte) in [(&[][..], 2, 1), (&[roomy][..], 32, 16)] {
+    for (edits, size, bits) in [(&[][..], 2, 8), (&[roomy][..], 32, 128)] {
         let got = after_start_file(type_logos_with(edits), &programs);
-        let want = [size, byte, 69].into_iter().flat_map(|v| [v; 3]).map(Ok).collect();
+        let want = [size, bits, 69].into_iter().flat_map(|v| [v; 3]).map(Ok).collect();
         assert_eq!(got, Ok(want), "{edits:?}");
     }
 }
 
 /// A mark the `parse` that lays a type out writes on a field's line is the field's, as one written
-/// there is (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut
-/// i32`‹ [[R385]]).
+/// there is (›Inside a type body, where a field starts is its `offset N` relation, counted in bits:
+/// `a := offset 8 mut i32`‹ [[R385]]).
 #[test]
 fn a_mark_type_logos_writes_on_a_fields_line_is_the_fields() {
     let programs = at_top_and_on_both_tiers(
         "t := type ( a := pub u32 ),\n",
         "v := mut t (3),\nv.a = 5,\nu64 v.a",
     );
-    let marked = ("rhs = offset at f.rhs", "rhs = offset at mut f.rhs");
+    let marked = ("rhs = offset (at * 8) f.rhs", "rhs = offset (at * 8) mut f.rhs");
     assert_eq!(after_start_file(type_logos_with(&[marked]), &programs), Ok(vec![Ok(5); 3]));
     let got = after_start_file(type_logos_with(&[]), &programs);
     let refused = |r: &Result<i64, String>| matches!(r, Err(e) if e.contains("not `mut`"));
@@ -2226,7 +2230,7 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     let written = "pt := type ( s := static pub mut i32 7, a := pub i32 ), pt.size_bytes";
     let plain = "pt := type ( a := pub mut i32, b := pub u8 ), pt.size_bytes";
     let defaulted = "pt := type ( a := pub i32 5, b := pub u8 ), v := pt (3, 4), v.a + i32 v.b";
-    let offset = "pt := type ( o := offset 4 pub i32 ), pt.size_bytes";
+    let offset = "pt := type ( o := offset 32 pub i32 ), pt.size_bytes";
     let got = after_start_file(type_logos_with(&[]), &[fixed, written, plain, defaulted]);
     assert_eq!(got, Ok(vec![Ok(4), Ok(4), Ok(8), Ok(7)]));
     let freed = "r := type ( n := pub mut i32, free := static pub fn () -> void ( ) ),";
@@ -2250,31 +2254,32 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     let unshared = ("if f.rhs is mut ( shared = false )", "if f.rhs is mut ( end = 96 )");
     let got = after_start_file(type_logos_with(&[unshared]), &[fixed, written]);
     assert_eq!(got, Ok(vec![Ok(4), Ok(96)]));
-    let walked = ("start = f.rhs:attributes[j].byte", "start = f.rhs:attributes[j].byte + 96");
+    let walked =
+        ("start = f.rhs:attributes[j].bit / 8", "start = f.rhs:attributes[j].bit / 8 + 96");
     let got = after_start_file(type_logos_with(&[walked]), &[offset, plain]);
     assert_eq!(got, Ok(vec![Ok(104), Ok(8)]));
 }
 
-/// type.logos reads the byte a field gives itself by walking its `rhs:attributes` for the element
-/// whose type is `offset` and reading its `byte`, wherever it is written among the field's words
+/// type.logos reads where a field says it starts by walking its `rhs:attributes` for the element
+/// whose type is `offset` and reading its `bit`, wherever it is written among the field's words
 /// (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
 /// none‹ [[R381]]); the field lies there on both tiers, over the bytes of another field too, a
 /// plain field written after it lies at the next byte its alignment allows after its end, and the
-/// size reaches the end of the field that ends last (›Inside a type body, a field's byte is its
-/// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). The overlay row pins the layout the
-/// seed gives now: stand-in for #700.
+/// size reaches the end of the field that ends last (›Inside a type body, where a field starts is
+/// its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]). The overlay row
+/// pins the layout the seed gives now: stand-in for #700.
 #[test]
-fn type_logos_reads_the_byte_a_field_gives_itself() {
+fn type_logos_reads_where_a_field_says_it_starts() {
     let sizes = [
-        "pt := type ( o := offset 4 pub i32 ), pt.size_bytes",
-        "pt := type ( o := offset 12 pub mut u8 ), pt.size_bytes",
-        "pt := type ( o := pub offset 2 u8 ), pt.size_bytes",
-        "pt := type ( o := offset 4 pub u8, b := pub i32 ), pt.size_bytes",
-        "pt := type ( a := offset 4 pub i32, b := offset 0 pub i32 ), pt.size_bytes",
+        "pt := type ( o := offset 32 pub i32 ), pt.size_bytes",
+        "pt := type ( o := offset 96 pub mut u8 ), pt.size_bytes",
+        "pt := type ( o := pub offset 16 u8 ), pt.size_bytes",
+        "pt := type ( o := offset 32 pub u8, b := pub i32 ), pt.size_bytes",
+        "pt := type ( a := offset 32 pub i32, b := offset 0 pub i32 ), pt.size_bytes",
     ];
     let got = after_start(&sizes);
     assert_eq!(got, vec![Ok(8), Ok(13), Ok(3), Ok(12), Ok(8)]);
-    let overlay = "pt := type ( a := offset 0 pub mut u64, o := offset 4 pub mut u32 ),\n";
+    let overlay = "pt := type ( a := offset 0 pub mut u64, o := offset 32 pub mut u32 ),\n";
     let programs = at_top_and_on_both_tiers(overlay, "v := mut pt (0, 1),\nv.a");
     assert_eq!(after_start(&programs), vec![Ok(1 << 32); 3]);
 }
@@ -2298,7 +2303,7 @@ fn type_logos_lays_out_a_field_whose_type_is_void_in_no_bytes() {
         at_top_and_on_both_tiers("t := type ( e := pub void, a := pub u8 ),\n", "t.size_bytes");
     assert_eq!(after_start(&programs), vec![Ok(1); 3]);
     let nothing = [
-        "x := mut i32 1, y := offset 1 (x = 2), 0",
+        "x := mut i32 1, y := offset 8 (x = 2), 0",
         "f := fn () -> void ( ), y := offset 0 f(), 0",
         "f := fn () -> void ( ), y := pub f(), 0",
     ];
@@ -2449,7 +2454,7 @@ fn a_type_names_itself_in_its_own_body_whatever_builds_it() {
               tape[0].type = type,\n        \
               for k in 0..tape[1].dyads.size (\n            \
               f := dyad tape[1].dyads[k],\n            \
-              tape[1].dyads[k].rhs = offset (k * 8) f.rhs\n        ),\n        \
+              tape[1].dyads[k].rhs = offset (k * 64) f.rhs\n        ),\n        \
               tape[0].body = tape[1],\n        \
               tape[0].size_bytes = 16,\n        tape[0].align_bytes = 8,\n        \
               tape.is_constructed[0] = true,\n        \
@@ -2885,18 +2890,19 @@ fn a_result_type_a_relation_marks_is_laid_out_as_the_type_it_marks() {
 }
 
 /// An `offset` made before `type_mint` stands, as a field in its own file would make one, is
-/// one instance per byte, and `type_mint` keeps it from then on, as it keeps every early mint.
+/// one instance per start, and `type_mint` keeps it from then on, as it keeps every early mint.
 /// The bytes are ones no carried file lays a field at, so none is kept before.
 #[test]
 fn an_offset_made_before_type_mint_stands_is_kept_once_it_stands() {
     let (mut store, _trie, core) = new_core();
+    let [first, second] = [1_000_003, 1_000_007].map(gate::Start::at_byte);
     let members = core.type_mint.replace(type_mint::Members::unread());
-    let early = gate::offset(&mut store, &core, 1_000_003);
-    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
-    assert_ne!(gate::offset(&mut store, &core, 1_000_007), early);
+    let early = gate::offset(&mut store, &core, first);
+    assert_eq!(gate::offset(&mut store, &core, first), early);
+    assert_ne!(gate::offset(&mut store, &core, second), early);
     core.type_mint.set(members);
     type_mint::keep_early(&mut store, &core).expect("`type_mint` keeps the early mints");
-    assert_eq!(gate::offset(&mut store, &core, 1_000_003), early);
+    assert_eq!(gate::offset(&mut store, &core, first), early);
 }
 
 #[test]
@@ -6594,7 +6600,7 @@ fn a_word_written_twice_is_written_once() {
     assert_eq!(run_script("x := mut mut i32 5,\nx = 6,\nx"), 6);
     assert_eq!(run_script("t := type mut i32,\nx := mut t 5,\nx = 7,\nx"), 7);
     assert_eq!(
-        script_parse_err("pt := type ( a := offset 1 offset 2 i32 ),\n0"),
+        script_parse_err("pt := type ( a := offset 8 offset 16 i32 ),\n0"),
         ParseError::DoubleGate
     );
 }
@@ -8437,20 +8443,20 @@ fn a_type_with_a_function_written_in_it_is_one_type_at_every_build_where_it_is_w
 }
 
 /// A start file's `type` parse gives each field its byte as identities/type.logos does,
-/// `tape[1].dyads[k].rhs = offset at f.rhs`, its byte `at` a `mut` local: the write lands in the
+/// `tape[1].dyads[k].rhs = offset (at * 8) f.rhs`, `at` a `mut` local: the write lands in the
 /// field's line, which the parse reads back before it writes `size_bytes`, and so does
-/// identities/type.logos's (›Inside a type body, a field's byte is its `offset N` relation:
-/// `a := offset 1 mut i32`‹ [[R385]], ›Reading a path runs nothing‹ [[R273]]).
+/// identities/type.logos's (›Inside a type body, where a field starts is its `offset N` relation,
+/// counted in bits: `a := offset 8 mut i32`‹ [[R385]], ›Reading a path runs nothing‹ [[R273]]).
 #[test]
 fn a_start_file_s_type_parse_writes_each_field_s_byte_into_its_line() {
-    let written = |byte: &str, read: &str| {
+    let written = |bits: &str, read: &str| {
         type_written_by(&format!(
             "    parse_rank := static pub f64 fn.parse_rank,\n    associativity := static pub right,\n    \
              parse := static pub fn (tape := parsing_tape) -> void! (\n        \
              if tape[1]:type == scope (\n            tape[0].type = type,\n            \
              at := mut u64 0,\n            for k in 0..tape[1].dyads.size (\n                \
              f := dyad tape[1].dyads[k],\n                \
-             tape[1].dyads[k].rhs = offset {byte} f.rhs,\n                at = at + 4\n            ),\n            \
+             tape[1].dyads[k].rhs = offset {bits} f.rhs,\n                at = at + 4\n            ),\n            \
              if (dyad tape[1].dyads[1]).rhs is offset {read} (\n                \
              tape[0].size_bytes = at\n            ) else (\n                \
              tape[0].size_bytes = at + 1\n            ),\n            \
@@ -8461,14 +8467,14 @@ fn a_start_file_s_type_parse_writes_each_field_s_byte_into_its_line() {
     let declared = "pt := type ( a := pub i32, b := pub i32 ), ";
     let programs = [format!("{declared}pt.size_bytes"), format!("{declared}v := pt (3, 4), v.b")];
     let programs = programs.map(|p| &*p.leak());
-    for (byte, read, gives) in [
-        ("at", "4", Ok(vec![Ok(8), Ok(4)])),
-        ("4", "4", Ok(vec![Ok(8), Ok(4)])),
-        ("at", "0", Ok(vec![Ok(9), Ok(4)])),
+    for (bits, read, gives) in [
+        ("(at * 8)", "32", Ok(vec![Ok(8), Ok(4)])),
+        ("32", "32", Ok(vec![Ok(8), Ok(4)])),
+        ("(at * 8)", "0", Ok(vec![Ok(9), Ok(4)])),
     ] {
-        assert_eq!(after_start_file(written(byte, read), &programs), gives, "{byte} {read}");
+        assert_eq!(after_start_file(written(bits, read), &programs), gives, "{bits} {read}");
     }
-    assert!(carried::TYPE.source.contains("tape[1].dyads[k].rhs = offset at f.rhs"));
+    assert!(carried::TYPE.source.contains("tape[1].dyads[k].rhs = offset (at * 8) f.rhs"));
     assert_eq!(after_start(&programs), vec![Ok(8), Ok(4)]);
 }
 

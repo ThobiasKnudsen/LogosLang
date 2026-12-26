@@ -120,8 +120,8 @@ pub(crate) unsafe fn rewrite(
     }
     let own = dyad::ty(name) == types.binding_ && types.frame_of(name).is_some();
     // A field's value is its type's default, taken as the body was read, so its line takes that
-    // value back under the marks a parse adds (›Inside a type body, a field's byte is its `offset
-    // N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+    // value back under the marks a parse adds (›Inside a type body, where a field starts is its
+    // `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]).
     if !own && stands_for(types, value, *slot) {
         return marked_again(store, types, value, *slot);
     }
@@ -152,9 +152,10 @@ unsafe fn stands_for(types: &Core, value: DyadPtr, rhs: DyadPtr) -> bool {
 
 /// What a line whose right side is `rhs` keeps of `value`: where that is a path to `rhs`, the node
 /// itself, the marks over the path joined to its own, the new of one word standing, so a field's
-/// relation node holds its byte beside the marks its line wrote (›Inside a type body, a field's
-/// byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]); `value` otherwise. The
-/// marks of a line that gives a type as itself, `a := pub i32`, are that type's, as its own are.
+/// relation node holds where it starts beside the marks its line wrote (›Inside a type body, where
+/// a field starts is its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]);
+/// `value` otherwise. The marks of a line that gives a type as itself, `a := pub i32`, are that
+/// type's, as its own are.
 ///
 /// # Safety
 /// As [`stands_for`].
@@ -172,10 +173,10 @@ unsafe fn marked_again(
     gate::joined_onto(store, types, marks, rhs)
 }
 
-/// Writes `offset`, holding `byte`, beside the marks the right side of `line`, a field's line, has
-/// already, so that its relation node holds its byte (›Inside a type body, a field's byte is its
-/// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). Gives the type the right side gave
-/// before, with its marks, and the one it gives now.
+/// Writes `offset`, saying `start`, beside the marks the right side of `line`, a field's line, has
+/// already, so that its relation node holds where it starts (›Inside a type body, where a field
+/// starts is its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]). Gives
+/// the type the right side gave before, with its marks, and the one it gives now.
 ///
 /// # Errors
 /// The run error of a mint.
@@ -183,11 +184,11 @@ unsafe fn marked_again(
 /// # Safety
 /// `line` must be a declare node as [`build`] lays it out whose right side, with no `offset`, is a
 /// type, a hole or a field's default, marked or not.
-pub(crate) unsafe fn give_byte(
+pub(crate) unsafe fn give_start(
     store: &mut Store,
     types: &Core,
     line: DyadPtr,
-    byte: u64,
+    start: super::gate::Start,
 ) -> Result<[DyadPtr; 2], RunError> {
     use super::gate;
     let slot = (dyad::value(line) as *mut DyadPtr).add(DECL_RHS);
@@ -199,7 +200,7 @@ pub(crate) unsafe fn give_byte(
         (None, None) => (super::read::output_type(types, rhs), Some(rhs)),
     };
     debug_assert!(!was.is_null(), "the type of a field's line is known where the body is read");
-    let now = gate::at_byte(store, types, byte, was)?;
+    let now = gate::started_at(store, types, start, was)?;
     *slot = value.map_or(now, |value| store.alloc_head(now, value as *mut u8));
     Ok([was, now])
 }

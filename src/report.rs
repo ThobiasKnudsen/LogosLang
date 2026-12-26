@@ -1020,21 +1020,25 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::OffsetForm => {
-            "`offset` takes the byte, then the value it marks: `a := offset 4 mut i32`; a byte \
-             worked out by a sum stands in brackets: `a := offset (1 + 1) mut i32`"
+            "`offset` takes a number of bits, then the value it marks: `a := offset 32 mut i32`; a \
+             number worked out by a sum stands in brackets: `a := offset (8 + 8) mut i32`"
                 .into()
         }
-        ParseError::OffsetByte => {
-            "the byte `offset` gives is a `u64`, such as `4`, or a name holding one, such as `n` \
-             after `n := u64 4`"
+        ParseError::OffsetBits => {
+            "the number of bits `offset` takes is a `u64`, such as `32`, or a name holding one, \
+             such as `n` after `n := u64 32`"
                 .into()
         }
-        ParseError::OffsetByteAtRun => {
-            "this byte is known only when the program runs, and `offset` over a value needs it \
-             now: such a byte marks a type, `a := offset n pub i32`, and a value takes a byte \
-             known where the line is read, such as `4`"
+        ParseError::OffsetBitsAtRun => {
+            "this number is known only when the program runs, and `offset` over a value needs it \
+             now: such a number marks a type, `a := offset n pub i32`, and a value takes one \
+             known where the line is read, such as `32`"
                 .into()
         }
+        ParseError::OffsetInsideByte(bits) => format!(
+            "`offset` counts bits, and {bits} bits are no whole number of bytes, where alone a \
+             field starts today: write a multiple of 8, as `offset 8` for the second byte"
+        ),
         ParseError::LayoutTooFar => format!(
             "a value of this type ends past byte {}, the store's whole room, which no value outgrows",
             crate::store::ARENA_CAP
