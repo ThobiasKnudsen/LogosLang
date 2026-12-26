@@ -291,9 +291,10 @@ pub(super) struct OpenScope {
     /// Once a line the pass ran gave the scope its value, that line's index: the lines after
     /// never run, nor do those of the scopes open inside it.
     given_at: Option<usize>,
-    /// Where the runtime's values of the line that gave the program its value begin, kept past
-    /// the line's run for its echo to read, until [`Self::end_left_over`].
-    tail_values: Option<usize>,
+    /// What the line that gave the program its value left over, kept past the line's run for its
+    /// echo to read, until [`Self::end_left_over`]: where the runtime's values of it begin, and
+    /// those the pass ran early that stand in it.
+    tail: Option<(usize, Vec<DyadPtr>)>,
     /// A `( … )` a reader to its left may take as data, line by line, rather than as a scope.
     cell: bool,
     /// In such a cell, the first line refused as a line of a scope, with where it starts: the
@@ -423,24 +424,25 @@ impl OpenScope {
 
     /// The values the pass ran early that stand in the scope's lines, closed or not, taken out.
     pub(super) fn take_stood(&mut self) -> Vec<DyadPtr> {
-        let mut stood: Vec<DyadPtr> =
-            self.unrun.iter_mut().flat_map(|u| std::mem::take(&mut u.stood)).collect();
+        let mut stood = self.tail.as_mut().map_or_else(Vec::new, |(_, s)| std::mem::take(s));
+        stood.extend(self.unrun.iter_mut().flat_map(|u| std::mem::take(&mut u.stood)));
         stood.append(&mut self.stood);
         stood
     }
 
-    /// What the lines the pass ran made that nothing took ends: the values of the line that gave
-    /// the program its value, then those standing in the scope's lines.
+    /// What the lines the pass ran made that nothing took ends: the line that gave the program
+    /// its value first, then what stands in the scope's lines after it.
     fn end_left_over(&mut self, rt: &mut crate::run::Runtime) -> Result<(), crate::run::RunError> {
         use crate::identities::drop_model::{end_line, end_stood};
-        let ended = match self.tail_values.take() {
-            // SAFETY: the values since `held` are the giving line's, live until now.
-            Some(held) => unsafe { end_line(rt, held, Ok(())) },
-            None => Ok(()),
-        };
-        // SAFETY: each stood node is one `ran_value` built, its value live until something
-        // takes it.
-        ended.and(unsafe { end_stood(rt, &self.take_stood()) })
+        // SAFETY: the values since `held` are the giving line's, live until now; each stood node
+        // is one `ran_value` built, its value live until something takes it.
+        unsafe {
+            let ended = match self.tail.take() {
+                Some((held, stood)) => end_line(rt, held, Ok(())).and(end_stood(rt, &stood)),
+                None => Ok(()),
+            };
+            ended.and(end_stood(rt, &self.take_stood()))
+        }
     }
 
     /// How far the line being parsed has gone in what it holds, ends, runs and gives, its
@@ -4008,8 +4010,7 @@ impl<'a> Parser<'a> {
         self.cx.open[depth].given_at = Some(line);
         if program {
             // The program's value is shown before its line ends.
-            self.cx.open[depth].tail_values = Some(held);
-            self.cx.open[depth].stood.extend_from_slice(stood);
+            self.cx.open[depth].tail = Some((held, stood.to_vec()));
             self.cx.program_value = Some((node, given));
             return Ok(());
         }

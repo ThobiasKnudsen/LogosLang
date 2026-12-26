@@ -11256,6 +11256,36 @@ fn a_refused_line_after_the_program_s_value_frees_what_its_line_left_over() {
     }
 }
 
+/// The values the pass made early in the line that gives the program its value end with that line's
+/// others, the last made first, and not with a line after it (›A value's teardown runs where its
+/// life ends; the ending identity reads the type's `free` slot‹ [[R57]]).
+#[test]
+fn the_early_values_of_the_program_s_value_end_with_its_line() {
+    for (program, freed) in [
+        ("bag(1).n + tt 5, x := bag(3).n + tt 1", "freed 1|freed 3"),
+        ("bag(1).n + tt 5 + bag(2).n, x := bag(3).n + tt 1", "freed 2|freed 1|freed 3"),
+        (
+            "a := bag(1).n + tt 5 + bag(2).n, bag(3).n + tt 6 + bag(4).n, x := bag(5).n + tt 1",
+            "freed 2|freed 1|freed 4|freed 3|freed 5",
+        ),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{EARLY}, {program}"));
+        assert_eq!((code, stdout), (Some(1), printed(freed)), "{program}: stderr: {stderr}");
+        assert!(stderr.contains("error: this line never runs"), "{program}: stderr: {stderr}");
+    }
+    let (one, two) = ("if 1 == 1 ( bag(1).n + tt 5 )", "if 1 == 1 ( bag(1).n + tt 5 + bag(2).n )");
+    for (value, after, shown) in [
+        (two, "", "freed 2|freed 1|8"),
+        (two, ", x := tt 1", "freed 2|freed 1|8"),
+        (one, ", x := bag(3).n + tt 1", "freed 3|freed 1|6"),
+        (one, ", a := tt 6, x := bag(3).n + tt 1", "freed 3|freed 1|6"),
+    ] {
+        let (code, stdout, stderr) = run_line(&format!("{EARLY}, {value}{after}"));
+        let want = printed(shown);
+        assert_eq!((code, stdout), (Some(0), want), "{value}{after}: stderr: {stderr}");
+    }
+}
+
 /// A run error in the line that gives the program its value, or in a `free` that ends it, frees
 /// each value once too, and the first error is the one shown (›A checked error is a fault: the
 /// task that hit it is cancelled‹ [[R141]]).
