@@ -438,7 +438,7 @@ impl<'a> Walk<'a> {
 
     /// A node of an operand record: as many node words as the record says, and a list's tail.
     /// What only Rust lays out:
-    /// - the scope's numbers and an `offset`'s byte, stand-in for identities/scope.logos;
+    /// - the scope's numbers and an `offset`'s number, stand-in for identities/scope.logos;
     /// - a held type's handles, stand-in for identities/held_type.logos;
     /// - a held body's handle, stand-in for identities/run_body.logos;
     /// - a held line's handle, stand-in for identities/waiting.logos.
