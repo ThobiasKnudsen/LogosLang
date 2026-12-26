@@ -103,7 +103,7 @@ impl HeldLine {
 pub(super) struct CtorStart {
     own: usize,
     reach: [usize; 18],
-    line: [usize; 10],
+    line: [usize; 9],
     lex_mode: Option<super::driver::RightSide>,
     prose: usize,
     runs: usize,

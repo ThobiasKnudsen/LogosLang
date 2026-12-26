@@ -1681,11 +1681,14 @@ impl<'a> Parser<'a> {
         use crate::identities::{ran, read};
         let types = self.types;
         let mark = self.rt.line_mark();
-        let before = self.cx.open[depth].stood.len();
+        let open = &mut self.cx.open[depth];
+        let from = open.stood.len();
+        let outer = std::mem::replace(&mut open.stood_from, from);
         let plan = makes(types, node, true);
         self.rt.push_plan(&plan);
         let value = run(self);
         self.rt.pop_plan();
+        self.cx.open[depth].stood_from = outer;
         let value = match value {
             Ok(value) => value,
             Err(fault) => {
@@ -1706,9 +1709,7 @@ impl<'a> Parser<'a> {
                 stood
             })
             .collect();
-        let stood = &mut self.cx.open[depth].stood;
-        let first = before.min(stood.len());
-        stood.splice(first..first, made);
+        self.cx.open[depth].stood.splice(from..from, made);
         Ok(value)
     }
 
