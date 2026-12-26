@@ -575,7 +575,7 @@ impl<'a> Parser<'a> {
 
     /// A field of a node reached by path, itself reached (DESIGN ›The dyad's
     /// read surface‹: a node's fields get you more nodes): a scope's `dyads`
-    /// and `dyads[k]`, an array's `size`, an `offset` instance's `byte`. `None` leaves the read
+    /// and `dyads[k]`, an array's `size`, an `offset` instance's `bit`. `None` leaves the read
     /// to [`Self::node_member`].
     ///
     /// # Safety
@@ -595,7 +595,7 @@ impl<'a> Parser<'a> {
         } else if ty == types.array_ && name == "size" {
             let size = array::items(node).len() as i64;
             return Ok(Some((self.scalar_value(NumType::U64, size), 0)));
-        } else if ty == types.offset && name == "byte" {
+        } else if ty == types.offset && name == "bit" {
             let bits = gate::start_in(node).bits() as i64;
             return Ok(Some((self.scalar_value(NumType::U64, bits), 0)));
         } else {

@@ -3433,7 +3433,7 @@ fn the_finder_finds_and_cannot_be_written() {
 
 /// ›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds none‹
 /// [[R381]]: the node's array of attributes is found by `:attributes`, each `offset N` an instance
-/// of its own holding its number in its field `byte`, and a value with no attribute has no relation
+/// of its own holding its number in its field `bit`, and a value with no attribute has no relation
 /// node, so `:attributes` finds nothing on it. A field the marked type declares under that spelling
 /// is read by `.attributes`, as any field is. `:type` sees through every relation node (›`.` reads
 /// the fields a value's type declares and `:type` its type, each with every mark seen through; `.:`
@@ -3455,7 +3455,7 @@ fn a_relation_node_s_attributes_are_read_from_logos() {
             "true true true\n",
         ),
         (
-            "x := type offset 32 pub i32, print «{x:attributes.size} {x:attributes[1].byte}»"
+            "x := type offset 32 pub i32, print «{x:attributes.size} {x:attributes[1].bit}»"
                 .into(),
             "2 32\n",
         ),
@@ -3496,8 +3496,8 @@ fn a_relation_node_s_attributes_are_read_from_logos() {
             "t := type ( attributes := pub i32, a := pub i32 ), x := mut t (1, 2), print «{x:type.attributes}»".into(),
             "is a place in each node",
         ),
-        // The first attribute of `offset 32 pub i32` is `pub`'s instance, which holds no byte.
-        ("x := type offset 32 pub i32, print «{x:attributes[0].byte}»".into(), "no field `byte`"),
+        // The first attribute of `offset 32 pub i32` is `pub`'s instance, which holds no number.
+        ("x := type offset 32 pub i32, print «{x:attributes[0].bit}»".into(), "no field `bit`"),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
@@ -3524,12 +3524,12 @@ fn a_marked_value_s_attributes_are_found_as_it_is_stored() {
     let field = "offset 32 pub i32";
     assert_runs(&[
         ("x := mut pub i32 5, print «{x:attributes.size}»".to_string(), "2\n"),
-        (format!("{t}, v := t (70000, 9), print «{{v.a:attributes.size}} {{v.a:attributes[1].byte}}»"), "2 32\n"),
+        (format!("{t}, v := t (70000, 9), print «{{v.a:attributes.size}} {{v.a:attributes[1].bit}}»"), "2 32\n"),
         (
             "f := fn () -> u64 ( x := mut pub i32 5, x:attributes.size ), f.compile(), print «{f()}»".into(),
             "2\n",
         ),
-        (parse(field, "print «{f.rhs:attributes.size} {f.rhs:attributes[1].byte}»"), "2 32\nok\n"),
+        (parse(field, "print «{f.rhs:attributes.size} {f.rhs:attributes[1].bit}»"), "2 32\nok\n"),
         (
             parse(field, "b := mut u64 0, for j in 0..f.rhs:attributes.size ( b = b + 1 ), print «{b}»"),
             "2\nok\n",
@@ -3559,15 +3559,15 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
             ),
             "true false false\n",
         ),
-        (format!("{held}, print «{{a[1].byte}} {{t.:start.rhs.:attributes[1].byte}}»"), "32 32\n"),
-        (format!("{held}, k := u64 1, print «{{a[k] == a[1]}} {{a[k].byte}}»"), "true 32\n"),
-        (format!("{t}, print «{{(t.:start.rhs.:attributes)[1].byte}}»"), "32\n"),
+        (format!("{held}, print «{{a[1].bit}} {{t.:start.rhs.:attributes[1].bit}}»"), "32 32\n"),
+        (format!("{held}, k := u64 1, print «{{a[k] == a[1]}} {{a[k].bit}}»"), "true 32\n"),
+        (format!("{t}, print «{{(t.:start.rhs.:attributes)[1].bit}}»"), "32\n"),
         (
-            format!("{held}, f := fn () -> u64 ( a[1].byte ), f.compile(), print «{{f()}}»"),
+            format!("{held}, f := fn () -> u64 ( a[1].bit ), f.compile(), print «{{f()}}»"),
             "32\n",
         ),
         (
-            format!("{t}, f := fn () -> u64 ( t.:start.rhs.:attributes[1].byte ), f.compile(), print «{{f()}}»"),
+            format!("{t}, f := fn () -> u64 ( t.:start.rhs.:attributes[1].bit ), f.compile(), print «{{f()}}»"),
             "32\n",
         ),
         (format!("{block}, print «{{d[1].lhs.:name}} {{d[1].:start}} {{b.:start.rhs.dyads[1].:start}}»"), "k 0 3\n"),
@@ -3583,7 +3583,7 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
     for (src, message) in [
         (format!("{t}, print «{{t.:start.rhs.:attributes[5]}}»"), past),
         (format!("{held}, print «{{a[2]}}»"), past),
-        (format!("{held}, print «{{a[0].byte}}»"), "no field `byte`"),
+        (format!("{held}, print «{{a[0].bit}}»"), "no field `bit`"),
     ] {
         let (code, _, stderr) = run_line(&src);
         assert!(code != Some(0) && stderr.contains(message), "{src}: stderr: {stderr}");
@@ -3601,7 +3601,7 @@ fn an_index_reads_an_attributes_array_however_it_was_reached_on_both_tiers() {
 fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
     let t = "t := type offset 32 i32, a := t:attributes";
     let block = "b := ( k := i32 1, k + 2 ), d := b.:start.rhs.dyads";
-    let by_k = "f := fn (k := u64) -> u64 ( t := type offset 32 i32, t:attributes[k].byte )";
+    let by_k = "f := fn (k := u64) -> u64 ( t := type offset 32 i32, t:attributes[k].bit )";
     let gives = "f := fn (k := u64) -> @dyad ( a[k] )";
     let lines =
         "f := fn (j := u64) -> void ( print «{d[j].:start == d[1].:start} {d[j].lhs.:name}» )";
@@ -3612,16 +3612,16 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
         "f := fn () -> u64 ( x := mut pub i32 5, k := mut u64 1, x:attributes[k]:type.size_bytes )";
     for (src, printed) in [
         (
-            format!("{t}, b := mut u64 0, for k in 0..a.size ( b = a[k].byte ), print «{{b}}»"),
+            format!("{t}, b := mut u64 0, for k in 0..a.size ( b = a[k].bit ), print «{{b}}»"),
             "32\n",
         ),
         (
             format!(
-                "{t}, k := u64 0, print «{{a[k].byte}} {{t:attributes[k].byte}} {{a[k] == a[0]}}»"
+                "{t}, k := u64 0, print «{{a[k].bit}} {{t:attributes[k].bit}} {{a[k] == a[0]}}»"
             ),
             "32 32 true\n",
         ),
-        (format!("{t}, k := i32 0, print «{{a[k].byte}}»"), "32\n"),
+        (format!("{t}, k := i32 0, print «{{a[k].bit}}»"), "32\n"),
         (
             format!(
                 "{block}, j := u64 1, print «{{d[j].lhs.:name}} {{d[j] == d[1]}} {{d[j].:start}} \
@@ -3659,10 +3659,10 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
                        the function stays interpreted";
     let unfit = "this read does not fit the node's type";
     for (src, message) in [
-        (format!("{t}, k := u64 1, print «{{a[k].byte}}»"), past),
-        (format!("{t}, k := i64 -1, print «{{a[k].byte}}»"), negative),
-        (format!("{t}, print «{{a[1].byte}}»"), past),
-        (format!("{t}, print «{{a[-1].byte}}»"), unfit),
+        (format!("{t}, k := u64 1, print «{{a[k].bit}}»"), past),
+        (format!("{t}, k := i64 -1, print «{{a[k].bit}}»"), negative),
+        (format!("{t}, print «{{a[1].bit}}»"), past),
+        (format!("{t}, print «{{a[-1].bit}}»"), unfit),
         (format!("{block}, print «{{d[7].:start}}»"), past),
         (format!("{block}, j := u64 7, print «{{d[j].:start}}»"), past),
         (format!("{block}, j := u64 1, print «{{b.:start.rhs.dyads[j].:start}}»"), unfit),
@@ -3689,18 +3689,18 @@ fn an_index_known_only_at_run_reads_an_array_of_nodes_where_it_stands() {
 }
 
 /// A loop that walks a type's attributes by an index known only at run finds the one whose type is
-/// `offset` and reads its `byte` (›A type's attributes are one relation node, its type: `x := mut
+/// `offset` and reads its `bit` (›A type's attributes are one relation node, its type: `x := mut
 /// i32 5`; the binding holds none‹ [[R381]]), where the same loop at the literal `0` reads `pub`
 /// and finds none. Inside a parse the same walk over `f.rhs:attributes` finds it too, while a read
-/// of `.byte` that does not test the element's type first stops at `pub`, the first element, as
+/// of `.bit` that does not test the element's type first stops at `pub`, the first element, as
 /// its literal twin does. The run index's line is parsed when it runs (›A type known only when the
 /// program runs still works; what needs it is parsed when its line runs‹ [[R377]]).
 #[test]
-fn a_loop_walking_attributes_by_its_index_finds_offset_s_byte() {
+fn a_loop_walking_attributes_by_its_index_finds_offset_s_bit() {
     let by_type = |i: &str| {
         format!(
             "t := type offset 32 pub i32, a := t:attributes, b := mut u64 0, for k in 0..a.size ( \
-             if (a[{i}]:type == offset) ( b = a[{i}].byte ) ), print «{{b}}»"
+             if (a[{i}]:type == offset) ( b = a[{i}].bit ) ), print «{{b}}»"
         )
     };
     for (i, printed) in [("k", "32\n"), ("0", "0\n")] {
@@ -3717,14 +3717,14 @@ fn a_loop_walking_attributes_by_its_index_finds_offset_s_byte() {
              x := mk ( a := offset 32 pub i32 ), print «ok»"
         )
     };
-    let walk = in_parse("if (f.rhs:attributes[j]:type == offset) ( b = f.rhs:attributes[j].byte )");
+    let walk = in_parse("if (f.rhs:attributes[j]:type == offset) ( b = f.rhs:attributes[j].bit )");
     let (code, stdout, stderr) = run_line(&walk);
     assert_eq!((code, stdout.as_str()), (Some(0), "32\nok\n"), "{walk}: stderr: {stderr}");
-    let byte = "held line:1:21: error: this value's type has no field `byte`";
+    let no_field = "held line:1:21: error: this value's type has no field `bit`";
     for i in ["j", "0"] {
-        let src = in_parse(&format!("b = f.rhs:attributes[{i}].byte"));
+        let src = in_parse(&format!("b = f.rhs:attributes[{i}].bit"));
         let (code, _, stderr) = run_line(&src);
-        assert!(code != Some(0) && stderr.contains(byte), "{src}: stderr: {stderr}");
+        assert!(code != Some(0) && stderr.contains(no_field), "{src}: stderr: {stderr}");
     }
 }
 
@@ -30497,12 +30497,12 @@ fn a_field_lies_at_the_bit_its_offset_counts_however_it_is_reached() {
             ),
             (
                 "print «{t.body.dyads[0].rhs is offset 0} {t.body.dyads[1].rhs is offset 64} \
-                 {t.body.dyads[2].rhs is offset 96} {t.body.dyads[2].rhs:attributes[2].byte}»",
+                 {t.body.dyads[2].rhs is offset 96} {t.body.dyads[2].rhs:attributes[2].bit}»",
                 "true true true 96\n",
             ),
             (
-                "print «{plain.body.dyads[1].rhs:attributes[1].byte} \
-                 {plain.body.dyads[2].rhs:attributes[1].byte} {plain.body.dyads[1].rhs is offset 8} \
+                "print «{plain.body.dyads[1].rhs:attributes[1].bit} \
+                 {plain.body.dyads[2].rhs:attributes[1].bit} {plain.body.dyads[1].rhs is offset 8} \
                  {plain.size_bytes} {plain.align_bytes}»",
                 "32 64 false 12 4\n",
             ),
@@ -30580,7 +30580,7 @@ fn an_offset_that_is_no_whole_number_of_bytes_is_refused() {
 /// relation's own type, on both tiers; with anything else to its right it keeps its own error
 /// (›A constructor's outcome is read off its own node; no holding, no re-invocation‹ [[R261]],
 /// ›`parse_rank` and `associativity` are data, and the only triggers‹ [[R215]]). A field
-/// `a := offset` holds an `offset N` instance, its one `u64` field `byte`.
+/// `a := offset` holds an `offset N` instance, its one `u64` field `bit`.
 #[test]
 fn offset_with_nothing_to_take_stands_as_its_own_value() {
     let is_offset = "f := fn (t := type) -> bool ( t == offset )";
@@ -30639,7 +30639,7 @@ fn offset_with_nothing_to_take_stands_as_its_own_value() {
 }
 
 /// ›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]: `offset` answers
-/// the extent of its one field `byte`, a `u64`, and a field typed `offset` takes it, alone and
+/// the extent of its one field `bit`, a `u64`, and a field typed `offset` takes it, alone and
 /// after a `u8`, on both tiers.
 #[test]
 fn offset_answers_the_extent_of_its_field_byte() {

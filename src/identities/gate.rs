@@ -51,7 +51,7 @@ const WORDS_OF_NODE: usize = ATTRIBUTES + 2;
 pub(crate) const POINTER: usize = 0;
 pub(crate) const SIZE: usize = 1;
 
-/// What an `offset` instance takes: its one field `byte`, the number of bits [`offset_instance`]
+/// What an `offset` instance takes: its one field `bit`, the number of bits [`offset_instance`]
 /// stores as a `u64` (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹
 /// [[R282]]).
 const OFFSET_EXTENT: meta::Extent =
@@ -103,7 +103,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
         cx.metas.insert(id, construct);
         id
     });
-    let sides = &["byte", "rhs"];
+    let sides = &["bit", "rhs"];
     let record = meta::token_record(cx, meta::prec::ONE_RANK, crate::parse::Assoc::Right, sides);
     let offset = cx.store.alloc_head(cx.type_, record);
     // SAFETY: `offset` was just allocated with its record.
@@ -133,8 +133,8 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
         meta::TUPLE_TAG,
         meta::prec::INERT,
         crate::parse::Assoc::Left,
-        &["byte", "gates", "marked", "op", "output_type"],
-        &["byte", "gates", "marked"],
+        &["bit", "gates", "marked", "op", "output_type"],
+        &["bit", "gates", "marked"],
     );
     let marks_at_run = cx.store.alloc_head(cx.type_, record);
     cx.lower.insert(marks_at_run, lower_marks);
@@ -424,7 +424,7 @@ pub(crate) unsafe fn start_of(types: &Core, p: DyadPtr) -> Option<Start> {
     Some(start_in(at))
 }
 
-/// What the `offset` instance `at` says, the number in its field `byte`.
+/// What the `offset` instance `at` says, the number in its field `bit`.
 ///
 /// # Safety
 /// `at` must be an `offset` instance from the store.

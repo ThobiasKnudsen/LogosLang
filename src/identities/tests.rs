@@ -2050,7 +2050,7 @@ fn type_logos_alone_lays_out_a_type() {
     let pair = "t := type ( a := pub mut u8, b := pub mut u8 ),\n";
     let sum = "v := mut t (5, 7),\nv.b = u8 9,\nv.a = u8 6,\nu64 v.a * 10 + u64 v.b";
     let programs: Vec<&'static str> =
-        ["t.size_bytes", "t.body.dyads[1].rhs:attributes[2].byte", sum]
+        ["t.size_bytes", "t.body.dyads[1].rhs:attributes[2].bit", sum]
             .into_iter()
             .flat_map(|body| at_top_and_on_both_tiers(pair, body))
             .collect();
@@ -2255,13 +2255,13 @@ fn type_logos_reads_the_attributes_a_field_line_carries() {
     let got = after_start_file(type_logos_with(&[unshared]), &[fixed, written]);
     assert_eq!(got, Ok(vec![Ok(4), Ok(96)]));
     let walked =
-        ("start = f.rhs:attributes[j].byte / 8", "start = f.rhs:attributes[j].byte / 8 + 96");
+        ("start = f.rhs:attributes[j].bit / 8", "start = f.rhs:attributes[j].bit / 8 + 96");
     let got = after_start_file(type_logos_with(&[walked]), &[offset, plain]);
     assert_eq!(got, Ok(vec![Ok(104), Ok(8)]));
 }
 
 /// type.logos reads where a field says it starts by walking its `rhs:attributes` for the element
-/// whose type is `offset` and reading its `byte`, wherever it is written among the field's words
+/// whose type is `offset` and reading its `bit`, wherever it is written among the field's words
 /// (›A type's attributes are one relation node, its type: `x := mut i32 5`; the binding holds
 /// none‹ [[R381]]); the field lies there on both tiers, over the bytes of another field too, a
 /// plain field written after it lies at the next byte its alignment allows after its end, and the
