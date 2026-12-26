@@ -4783,6 +4783,97 @@ fn a_type_word_a_parse_only_reads_is_refused_over_no_type() {
     );
 }
 
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: a field, the
+/// `:type` and the `:gives` of the type in `type tape[1]` are read off a type the check gave.
+#[test]
+fn every_reader_of_a_type_word_over_a_cell_reads_a_checked_type() {
+    let asks = |cond: String| format!("if {cond} ( tape[0] = 1 ) else ( tape[0] = 2 )");
+    let mut rows = vec![
+        ("tape[0] = (type tape[1]).align_bytes".to_string(), "4 8\n"),
+        ("tape[0] = 1 + (type tape[1]).size_bytes".to_string(), "5 9\n"),
+        (asks("(type tape[1]).size_bytes == 4".to_string()), "1 2\n"),
+        (
+            "n := mut i64 0, while (type tape[1]).size_bytes == 4 and n < 2 ( n = n + 1 ), \
+             tape[0] = n"
+                .to_string(),
+            "2 0\n",
+        ),
+    ];
+    for marks in ["", "mut ", "pub ", "dyad "] {
+        rows.push((format!("tape[0] = ({marks}type tape[1]).size_bytes"), "4 8\n"));
+        rows.push((asks(format!("({marks}type tape[1]):type == type")), "1 1\n"));
+    }
+    for read in [":gives", ":type:type", ":gives:type", ":type:gives"] {
+        rows.push((asks(format!("(type tape[1]){read} == type")), "1 1\n"));
+    }
+    for (lines, want) in rows {
+        let q = word("q", &format!("{lines}, tape.is_constructed[0] = true, tape.remove(1)"));
+        assert_runs_on_both_tiers(&q, &[("print «{q i32} {q (i64)}»", want)]);
+        assert_refused_on_both_tiers(
+            &q,
+            "this is read as `type`, but it holds no literal or constant of it",
+            &["print «{q 5}»", "print «{q ( ? )}»"],
+        );
+    }
+    let field =
+        word("q", "tape[0] = (type tape[1]).s, tape.is_constructed[0] = true, tape.remove(1)");
+    assert_runs_on_both_tiers(
+        &format!("{field}, o := type ( a := pub i32, s := static pub i32 7 )"),
+        &[("print «{q o}»", "7\n")],
+    );
+}
+
+/// ›A tape read checked against a number type reads as that number‹ [[R229]]: a `parse` that takes
+/// a value too asks whether the word is a type before it reads one.
+#[test]
+fn a_parse_that_asks_first_takes_a_type_and_a_value() {
+    let q = word(
+        "q",
+        "if tape[1]:gives == type ( if (type tape[1]) == i32 ( tape[0] = 1 ) else ( tape[0] = 3 ) ) \
+         else ( tape[0] = 2 ), tape.is_constructed[0] = true, tape.remove(1)",
+    );
+    assert_runs_on_both_tiers(&q, &[("print «{q i32} {q i64} {q 5} {q «a»}»", "1 3 2 2\n")]);
+}
+
+/// ›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]: `type` in
+/// a `parse` takes a type a `dyad` holds, in brackets or not, as `=` and a parameter take it.
+#[test]
+fn a_type_word_takes_the_type_a_dyad_in_brackets_holds() {
+    let q = word("q", "tape[0] = type tape[1], tape.is_constructed[0] = true, tape.remove(1)");
+    let no_type = "the declared or assigned type must be a type value";
+    let taking = |of: &str, body: &str| format!("{q}, h := fn (t := {of}) -> void ( {body} )");
+    for (body, want) in [
+        ("print «{q (t)}»", "i32\n"),
+        ("print «{q ((t))}»", "i32\n"),
+        ("print «{q (q t)}»", "i32\n"),
+        ("x := q (t), print «{x}»", "i32\n"),
+        ("if (q (t)) == i32 ( print «y» )", "y\n"),
+        ("print «{(q (t)).size_bytes}»", "4\n"),
+        ("y := mut type i64, y = (t), print «{y}»", "i32\n"),
+    ] {
+        assert_runs(&[(format!("{}, h(type i32)", taking("dyad", body)), want)]);
+        if !body.starts_with("if") && !body.contains("size_bytes") {
+            assert_refused(&[(&format!("{}, h(5)", taking("dyad", body)), no_type)]);
+        }
+    }
+    assert_runs(&[(
+        format!("{}, h(i32)", taking("type", "print «{q (t)} {q (q t)}»")),
+        "i32 i32\n",
+    )]);
+    assert_runs_on_both_tiers(
+        &q,
+        &[
+            ("t := dyad type i32, print «{q (t)}»", "i32\n"),
+            ("print «{(q (i64)).size_bytes} {q (q (i64))}»", "8 i64\n"),
+        ],
+    );
+    let held = format!("{q}, o := type ( e := pub dyad )");
+    assert_runs(&[(
+        format!("{held}, p := o (type i32), print «{{q (p.e)}} {{q p.e}}»"),
+        "i32 i32\n",
+    )]);
+}
+
 /// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
 /// refused‹ [[R103]]: marks a parse writes over a type held as a value stand over the value, and
 /// what a word hands on into a cell that holds a type is held there too.

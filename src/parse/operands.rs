@@ -689,16 +689,19 @@ impl<'a> Parser<'a> {
     }
 
     /// `node`, a name or a value a constructor written in Logos places where a type is checked, as
-    /// `=` reads the value it lands: a `dyad` box where its line runs stands for the node or the
-    /// type it holds (›A `dyad ?` place is transparent: a placeholder for a new node of any type‹
-    /// [[R293]]). A `type` box stands as it is, since the placed node runs after this.
+    /// `=` and a parameter read the value they land: the value of a bracket
+    /// ([`crate::identities::scope::value_of`]), and for a `dyad` box where its line runs the node
+    /// or the type it holds (›A `dyad ?` place is transparent: a placeholder for a new node of any
+    /// type‹ [[R293]]). A `type` box stands as it is, since the placed node runs after this.
     pub(super) fn read_to_land(&mut self, node: DyadPtr) -> Result<DyadPtr, ParseError> {
         // SAFETY: `node` is a reduced dyad from the store.
-        if !unsafe { self.is_dyad_place(node) } {
-            return Ok(node);
+        let value = unsafe { crate::identities::scope::value_of(self.types, node) };
+        // SAFETY: `value` is `node` or the line the block `node` stands for.
+        if !unsafe { self.is_dyad_place(value) } {
+            return Ok(value);
         }
         self.cx.each_pass_read |= self.cx.each_pass;
-        let held = self.held_value(node)?.unwrap_or(node);
+        let held = self.held_value(value)?.unwrap_or(value);
         Ok(self.held_type_or(held))
     }
 

@@ -688,9 +688,10 @@ impl<'a> Parser<'a> {
         }
         // A value a gate word gave stands with its relation node for its type word, which
         // reducing it to its operand hops: `(mut i32 5):type` is `i32`, as `x:type` is; a node
-        // read as a node is the one `.` reads.
+        // read as a node is the one `.` reads. A read whose run checks is run under its marks.
         let node = reached.unwrap_or_else(|| left.read_node(self.types));
-        let t = if left.constructed && crate::identities::gate::is_value(node) {
+        let marked = left.constructed && crate::identities::gate::is_value(node);
+        let t = if marked && !crate::identities::tape::gives_type(self.types, node) {
             dyad::ty(node)
         } else {
             self.type_read(lhs, reached, which)?
@@ -2915,7 +2916,10 @@ impl<'a> Parser<'a> {
         if reached.is_none() && dyad_place::stands_for_node_at_run(types, self.cx.member_root) {
             return Err(ParseError::TypeKnownOnlyAtRun);
         }
-        if dyad::ty(lhs) == types.tape.cell_dyad_at || tape::is_cell_read(types, lhs) {
+        if dyad::ty(lhs) == types.tape.cell_dyad_at
+            || tape::is_cell_read(types, lhs)
+            || tape::gives_type(types, lhs)
+        {
             return Ok(tape::build_cell_type(self.rt.store, types, lhs, which));
         }
         // A `dyad` field of the parse's own node has the type of the node it holds, read when
