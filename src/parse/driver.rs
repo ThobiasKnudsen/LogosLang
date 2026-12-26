@@ -1860,6 +1860,20 @@ impl<'a> Parser<'a> {
         node.map(|d| d as i64).map_err(|e| crate::run::RunError::OnTape(Box::new(e)))
     }
 
+    /// A node a Logos constructor places where a type is checked ([`Parser::read_to_land`]).
+    ///
+    /// # Safety
+    /// As `lex_on`; `node` a reduced dyad from the store.
+    unsafe fn read_to_land_host(
+        parser: *mut (),
+        node: DyadPtr,
+    ) -> Result<DyadPtr, crate::run::RunError> {
+        // SAFETY: as this function's own contract.
+        let parser = unsafe { &mut *(parser as *mut Self) };
+        let read = parser.on_tape_host(|p| p.read_to_land(node));
+        read.map_err(|e| crate::run::RunError::Parse(Box::new(e)))
+    }
+
     /// `f` in the sub-parse and the frame the running constructor's tape was handed out in: a
     /// read made while a line of the constructor is parsed as it runs reads the tape's source,
     /// not that line's, and a place of the tape's line, a local of the call it runs in, is read
@@ -1885,6 +1899,7 @@ impl<'a> Parser<'a> {
             construct: Self::construct_host,
             parse_waiting: Self::parse_waiting_host,
             read_tape: Self::read_tape_host,
+            read_to_land: Self::read_to_land_host,
             construct_tape: Self::construct_tape_host,
             contents_key: Self::contents_key_host,
             empty_type: Self::empty_type_host,

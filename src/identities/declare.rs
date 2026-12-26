@@ -192,11 +192,7 @@ pub(crate) unsafe fn give_byte(
     use super::gate;
     let slot = (dyad::value(line) as *mut DyadPtr).add(DECL_RHS);
     let rhs = *slot;
-    let identity = if gate::is_value(rhs) || super::type_value::is_row(types, rhs) {
-        None
-    } else {
-        super::type_identity_of(types, rhs)
-    };
+    let identity = if gate::is_value(rhs) { None } else { super::type_identity_of(types, rhs) };
     let (was, value) = match (identity, gate::value_parts(rhs)) {
         (Some(t), _) => (t, None),
         (None, Some((value, _))) => (dyad::ty(rhs), Some(value)),
