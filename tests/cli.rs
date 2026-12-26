@@ -4874,6 +4874,69 @@ fn a_type_word_takes_the_type_a_dyad_in_brackets_holds() {
     )]);
 }
 
+/// ›A `dyad ?` place is transparent: a placeholder for a new node of any type‹ [[R293]]: the place
+/// takes a type whoever gives it, a word over a cell, a path, a call or a type built in a body.
+#[test]
+fn a_dyad_place_takes_a_type_whoever_gives_it() {
+    let q = |name: &str, line: &str| {
+        word(name, &format!("{line}, tape.is_constructed[0] = true, tape.remove(1)"))
+    };
+    let no_type = "the declared or assigned type must be a type value";
+    let g = "g := fn (d := dyad) -> i32 ( print «{d} {d:type == type}», 7 ), \
+             seven := fn (d := dyad) -> i32 ( 7 )";
+    let words = [
+        g.to_string(),
+        q("w", "tape[0] = g(type tape[1])"),
+        q("u", "tape[0] = seven((type tape[1]))"),
+        q("p", "tape[0] = g(tape[1]:type)"),
+        q("line", "tape[0] = g(tape[1].dyads[0])"),
+        q("boxed", "x := mut dyad, x = type tape[1], print «{x} {x == i32}», tape[0] = 7"),
+    ]
+    .join(", ");
+    assert_runs_on_both_tiers(
+        &words,
+        &[
+            ("print «{w i32} {w (i64)}»", "i32 true\ni64 true\n7 7\n"),
+            ("print «{u i32} {u (i64)}»", "7 7\n"),
+            ("print «{p 5}»", "type true\n7\n"),
+            ("print «{line (if 1 == 1 ( i64 ) else ( i32 ))}»", "i64 true\n7\n"),
+            ("print «{boxed i32}»", "i32 true\n7\n"),
+        ],
+    );
+    assert_refused(&[
+        (&format!("{words}, print «{{w 5}}»"), no_type),
+        (&format!("{words}, print «{{u 5}}»"), no_type),
+    ]);
+    let made = format!(
+        "{g}, t := type ( a := pub i32 ), \
+         pk := fn (n := i32) -> type ( if n > 2 ( t ) else ( i32 ) ), \
+         built := fn (n := i32) -> dyad ( \
+             if n > 2 ( type ( a := pub i32, b := pub i32 ) ) else ( type ( a := pub i32 ) ) )"
+    );
+    assert_runs_on_both_tiers(
+        &format!("{made}, h := fn (n := i32) -> i32 ( g(pk(n)) )"),
+        &[("print «{h(4)} {h(1)}»", "type true\ni32 true\n7 7\n")],
+    );
+    for (body, want) in [
+        ("d := mut dyad, d = pk(n), x := d (4), d = i32 5, print «{x.a} {d}»", "4 5\n"),
+        (
+            "r := type ( v := pub mut dyad ), w := mut r (?), w.v = pk(n), print «{w.v == t}»",
+            "true\n",
+        ),
+        (
+            "v := mut vec dyad [], v.append(pk(1)), v.append(pk(n)), print «{v[0]} {v[1]}»",
+            "i32 type\n",
+        ),
+        (
+            "d := mut dyad, e := mut dyad, d = built(n), e = built(1), \
+             print «{d.size_bytes} {e.size_bytes} {d == e}»",
+            "8 4 false\n",
+        ),
+    ] {
+        assert_runs(&[(format!("{made}, h := fn (n := i32) -> void ( {body} ), h(4)"), want)]);
+    }
+}
+
 /// ›`?` is one value, the unknown; `key := T` declares without a value, and `key := T ?` is
 /// refused‹ [[R103]]: marks a parse writes over a type held as a value stand over the value, and
 /// what a word hands on into a cell that holds a type is held there too.
