@@ -52,7 +52,8 @@ pub(crate) const POINTER: usize = 0;
 pub(crate) const SIZE: usize = 1;
 
 /// What an `offset` instance takes: its one field `byte`, the number of bits [`offset_instance`]
-/// stores as a `u64` (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹ [[R282]]).
+/// stores as a `u64` (›`.size_bytes` is a `u64`, and `.align_bytes` is a field beside it‹
+/// [[R282]]).
 const OFFSET_EXTENT: meta::Extent =
     meta::Extent { size_bytes: size_of::<u64>() as u64, align: align_of::<u64>() };
 

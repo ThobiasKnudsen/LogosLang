@@ -1233,10 +1233,10 @@ fn type_logos_read_as_a_start_file_gives_type_the_body_it_writes() {
 }
 
 /// The lines of a type's body that are no `static` one are the fields its record keeps, in order,
-/// and each line's `offset` says, in bits, the byte its field is laid at: for every type the start builds and
-/// one of each kind a program builds, each known here by its fields' names. A `{ … }`'s lines say
-/// no byte yet, and a function's parameters have no body (›A type keeps its fields in its `body`,
-/// the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
+/// and each line's `offset` says, in bits, the byte its field is laid at: for every type the start
+/// builds and one of each kind a program builds, each known here by its fields' names. A `{ … }`'s
+/// lines say no byte yet, and a function's parameters have no body (›A type keeps its fields in its
+/// `body`, the scope it was written with, in written order, and no list beside it …‹ [[R392]]).
 #[test]
 fn every_type_s_lines_are_the_fields_its_record_keeps() {
     let src = "t := type ( x := pub i32 ?, n := static pub i32 5, y := pub f64 ? ),\n\

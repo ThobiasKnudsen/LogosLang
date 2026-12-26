@@ -1041,12 +1041,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `offset`'s constructor: the number to its right, a `u64`, then the value after it, given with
-    /// `offset` holding that number among the attributes of its type, as an attribute word gives
-    /// one; a number known only when the line runs is one too, which marks a type when the line
-    /// runs, and is refused over any other value, placed at the number. Where the line places what
-    /// it marks, as `tape[1].dyads[k].rhs = offset (at * 8) f.rhs` does, the number is the one the
-    /// line holds as it runs, no operand of the placed node (›Inside a type body, where a field
+    /// `offset`'s constructor: the number to its right, a `u64`, then the value after it, given
+    /// with `offset` holding that number among the attributes of its type, as an attribute word
+    /// gives one; a number known only when the line runs is one too, which marks a type when the
+    /// line runs, and is refused over any other value, placed at the number. Where the line places
+    /// what it marks, as `tape[1].dyads[k].rhs = offset (at * 8) f.rhs` does, the number is the one
+    /// the line holds as it runs, no operand of the placed node (›Inside a type body, where a field
     /// starts is its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]). With
     /// nothing to take it declines, and `offset` stands as its own value, the type of each `offset
     /// N` (›A constructor's outcome is read off its own node; no holding, no re-invocation‹
