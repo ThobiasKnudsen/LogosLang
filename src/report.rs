@@ -309,6 +309,9 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::PointeeNotMutable => {
             "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
         }
+        ParseError::DyadPointeeNotMutable => {
+            "`p@ = …` writes a `dyad` only through an `@ mut dyad`, which `&` gives of a `mut dyad` name and of a list's or an `alloc`'s cell: a field and a `mut` parameter hold a node nothing ends yet, so write them by name, as `q = …` or `y.v = …`".into()
+        }
         ParseError::MadeNotMutable => {
             "this value is not `mut`, and the function called on it writes it: give it a `mut` name of its own first, as `v := mut …`, or make it `mut` where it is made, as `mut T (…)` or a result `-> mut T`".into()
         }

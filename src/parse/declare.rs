@@ -170,7 +170,11 @@ impl<'a> Parser<'a> {
                 if into_result || first_write || pointer::writes_through(types, at) {
                     return Ok(());
                 }
-                return Err(ParseError::PointeeNotMutable);
+                return Err(if crate::identities::read::output_type(types, at) == types.dyad_ {
+                    ParseError::DyadPointeeNotMutable
+                } else {
+                    ParseError::PointeeNotMutable
+                });
             }
             let Some((into, _)) = this::field_step(types, at) else { break };
             at = into;
