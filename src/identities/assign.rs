@@ -406,14 +406,14 @@ pub(super) fn build_store(
     }
     // SAFETY: `rhs` is a reduced dyad from the store.
     let rhs = unsafe {
-        use super::dyad_place::{build_kept, holds_its_node, Holder};
+        use super::dyad_place::{build_in_field, holds_its_node, Holder};
         if holds_its_node(types, lhs_d) {
             super::land_held(store, types, rhs, place_type, Holder::Owner)?
         } else {
             let landed = super::land(store, types, rhs, place_type)?;
             let is_field = place_type == types.dyad_ && dyad::ty(lhs_d) != types.binding_;
             if is_field {
-                build_kept(store, types, landed)
+                build_in_field(store, types, landed)
             } else {
                 landed
             }

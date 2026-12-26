@@ -10333,8 +10333,19 @@ fn a_dyad_key_of_a_map_written_in_logos_is_its_type_and_its_value() {
                  gap := type ( a := pub u8 ?, b := pub i64 ? ),\n\
                  named := type ( n := pub string ?, k := pub i32 ? ),\n\
                  typed := type ( t := pub type ? ),\n\
-                 held := type ( d := pub dyad ? ),\n\
+                 held := type ( d := pub mut dyad ? ),\n\
                  one_of := type union ( i := mut i32, f := mut f32, s := mut string ),\n\
+                 five := fn () -> held ( p := dyad (i32 5), held (p) ),\n\
+                 k1 := mut five(),\n\
+                 k2 := mut five(),\n\
+                 ring := type ( \
+                     parse_rank := static pub fn.parse_rank, \
+                     associativity := static pub right, \
+                     parse := static pub fn (tape := parsing_tape) -> void! ( \
+                         k1.d = tape[1], k2.d = tape[2], tape[0] = tape[1], \
+                         tape.is_constructed[0] = true, tape.remove(1), tape.remove(1) \
+                     ) \
+                 ),\n\
                  same := fn () -> i64 ( \
                      p := dyad (i32 5), q := dyad (i32 5), g(held (p), held (q)) \
                  ),\n\
@@ -10364,6 +10375,7 @@ fn a_dyad_key_of_a_map_written_in_logos_is_its_type_and_its_value() {
         ("other()", TWO),
         ("a := mut one_of,\na.s = «ab»,\nb := mut one_of,\nb.s = «ab»,\ng(a, b)", ONE),
         ("a := mut one_of,\na.i = 0,\nb := mut one_of,\nb.f = 0.0,\ng(a, b)", TWO),
+        ("n := ring k1 k2,\ng(k1, k2)", ONE),
     ] {
         assert_eq!(over_owned_map("dyad", "i64", given, call), vec![Ok(value); 2], "{call}");
     }

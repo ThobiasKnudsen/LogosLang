@@ -545,7 +545,10 @@ pub(crate) unsafe fn build_write(
         None => None,
     };
     if let Some(ty) = lands_in {
-        let value = super::land(store, types, value, ty)?;
+        let mut value = super::land(store, types, value, ty)?;
+        if ty == types.dyad_ && is_plain(owner) {
+            value = super::dyad_place::build_in_field(store, types, value);
+        }
         return write(store, value);
     }
     if let Some(ty) = known {
@@ -727,7 +730,6 @@ fn run_named_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let placed = rt.run(*ops.add(3))? as DyadPtr;
-        let placed = super::dyad_place::keep(rt, placed)?;
         let types: *const Core = rt.types();
         let land = |rt: &mut Runtime, declared: DyadPtr| {
             super::land(rt.store(), &*types, placed, declared)
@@ -1425,8 +1427,9 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
         let value = rt.run(*ops.add(2))? as DyadPtr;
-        let value = super::dyad_place::keep(rt, value)?;
         let (owner, binding) = (*ops.add(3), *ops.add(4));
+        // [`build_write`] gave a plain record's field its node; any other owner is itself graph.
+        let value = if is_plain(owner) { value } else { super::dyad_place::keep(rt, value)? };
         let (slot, k) = if binding.is_null() {
             let line = receiver(rt, *ops, owner)?;
             rt.note_line_written(line);

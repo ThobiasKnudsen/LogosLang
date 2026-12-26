@@ -122,12 +122,8 @@ pub unsafe fn read_the_same<E>(
     if t != read_type(r, r_framed) {
         return Ok(false);
     }
-    let layout = match l_framed.or(r_framed) {
-        Some((_, layout)) => layout,
-        None => super::read::place_layout(types, t),
-    };
-    Ok(match value_read(l, l_framed.is_some(), t, layout, &place)? {
-        Some(bytes) => value_read(r, r_framed.is_some(), t, layout, &place)? == Some(bytes),
+    Ok(match value_read(types, l, l_framed, t, &place)? {
+        Some(bytes) => value_read(types, r, r_framed, t, &place)? == Some(bytes),
         None => false,
     })
 }
@@ -152,11 +148,7 @@ pub(super) unsafe fn what_is_read<'a, E>(
         return Ok((p, p, None));
     }
     let t = read_type(p, framed);
-    let layout = match framed {
-        Some((_, layout)) => layout,
-        None => super::read::place_layout(types, t),
-    };
-    Ok((p, t, value_read(p, framed.is_some(), t, layout, &place)?))
+    Ok((p, t, value_read(types, p, framed, t, &place)?))
 }
 
 /// A name laid out in a frame, as `==` reads it: its [`Core::storage_type`] and the
@@ -210,25 +202,28 @@ unsafe fn read_type(p: DyadPtr, framed: Option<Framed>) -> DyadPtr {
 /// out no place, so the node equals only itself.
 ///
 /// # Safety
-/// As [`read_the_same`]; `p` must be a dyad from the store, `framed` whether it is a name laid
-/// out in a frame, `t` its [`read_type`], and `layout` the
-/// [`place_layout`](super::read::place_layout) of `t`.
+/// As [`read_the_same`]; `p` must be a dyad from the store, `framed` what [`stands_for`] gave
+/// for it, and `t` its [`read_type`].
 unsafe fn value_read<'a, E>(
+    types: &Core,
     p: DyadPtr,
-    framed: bool,
+    framed: Option<Framed>,
     t: DyadPtr,
-    layout: Option<(super::read::Read, usize)>,
     place: &impl Fn(DyadPtr) -> Result<*const u8, E>,
 ) -> Result<Option<&'a [u8]>, E> {
     use super::read::Read;
-    let at = if framed { place(p)? } else { value(p).cast_const() };
+    let at = if framed.is_some() { place(p)? } else { value(p).cast_const() };
     let origin = super::mint::origin(t);
     let len = if meta::kind_of(origin) == Some(meta::TUPLE_TAG) {
         meta::node_words_of(origin) * std::mem::size_of::<DyadPtr>()
     } else {
+        let layout = match framed {
+            Some((_, layout)) => layout,
+            None => super::read::place_layout(types, t),
+        };
         match layout {
             Some((Read::Container(k), len))
-                if framed
+                if framed.is_some()
                     || (matches!(meta::kind_of(k), Some(meta::TYPEREC_TAG | meta::DYAD_TAG))
                         && !at.cast::<*const u8>().read().is_null()) =>
             {

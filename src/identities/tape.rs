@@ -854,8 +854,7 @@ fn run_write(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
         let ops = dyad::value(node) as *const DyadPtr;
         let (tape, k) = tape_at(rt, ops)?;
         let placed = rt.run(*ops.add(2))? as DyadPtr;
-        let taken = cell_takes(rt, placed)?;
-        let mut dyad = super::dyad_place::keep(rt, taken)?;
+        let mut dyad = cell_takes(rt, placed)?;
         if cell_on(rt, tape, k).holds_type(rt.types()) {
             dyad = as_held_type(rt, dyad)?;
         }
@@ -1649,7 +1648,7 @@ unsafe fn owned_lines(
             if super::read::output_type(types, line) == types.dyad_
                 && !types.is_hole(types.through(line))
             {
-                super::dyad_place::listed(store, types, line)
+                Ok(super::dyad_place::owned(store, types, line))
             } else {
                 super::copy::taken(store, types, line)
             }
