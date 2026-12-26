@@ -2100,15 +2100,15 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `dyad v`: a new node of the type `v` gives, holding `v`, each time the line runs
-    /// (›`dyad v` makes a new node holding `v` each time its line runs (`dyad (T, v)` until 29
-    /// November 2026)‹ [[R371]]), gated as a gate word gave `v`; a named `v` lands as a copy, which
-    /// takes no gate but `own` (›Gates are type nodes: `x := mut i32 5`; the record holds no
-    /// gates‹ [[R381]]). It takes what a type a program writes before a value takes
-    /// ([`Self::type_operand`]), so `dyad ?` is its valueless place. A bracket is a scope, so a `,` in it ends a line (›A scope's value is
-    /// what it evaluates to, and `return` is an optional early exit from the enclosing function‹
-    /// [[R207]]), and a bracket of any other number of lines is refused; a `defer` or comment line
-    /// is not counted. A type written as a value, `dyad type X` or `dyad (type X)`, stands as it is
+    /// `dyad v`: a new node of the type `v` gives, holding `v`, each time the line runs (›`dyad v`
+    /// makes a new node holding `v` each time its line runs …‹ [[R371]]), gated as a gate word gave
+    /// `v`; a named `v` lands as a copy, which takes no gate but `own` (›Gates are type nodes: `x
+    /// := mut i32 5`; the record holds no gates‹ [[R381]]). It takes what a type a program writes
+    /// before a value takes ([`Self::type_operand`]), so `dyad ?` is its valueless place. A bracket
+    /// is a scope, so a `,` in it ends a line (›A scope's value is what it evaluates to, and
+    /// `return` is an optional early exit from the enclosing function‹ [[R207]]), and a bracket of
+    /// any other number of lines is refused; a `defer` or comment line is not counted. A type
+    /// written as a value, `dyad type X` or `dyad (type X)`, stands as it is
     /// ([`crate::identities::type_value`]), no new node of X, so no second type. With nothing it
     /// takes to its right, `dyad` stands as its value.
     pub(crate) fn construct_dyad(

@@ -4504,7 +4504,7 @@ fn a_parse_gives_the_name_that_holds_its_line_a_dyad_of_its_own() {
 
 /// `dyad type X` and `dyad (type X)` are X as a value, no new node of X, so a name holds X itself
 /// and no second type is made (›`dyad v` makes a new node holding `v` each time its line runs
-/// (`dyad (T, v)` until 29 November 2026)‹ [[R371]]).
+/// …‹ [[R371]]).
 #[test]
 fn a_dyad_of_a_type_held_as_a_value_is_that_type() {
     let spellings: [fn(&str) -> String; 2] =
@@ -4674,9 +4674,9 @@ fn a_cell_that_holds_a_type_takes_a_type_written_bare() {
     );
 }
 
-/// ›`dyad v` makes a new node holding `v` each time its line runs (`dyad (T, v)` until 29 November
-/// 2026)‹ [[R371]]: `type tape[1]` over a cell that holds no type reads as that cell's node, a bracket
-/// and a number alike, and declares nothing, as `x := type 5` declares nothing.
+/// ›`dyad v` makes a new node holding `v` each time its line runs …‹ [[R371]]: `type tape[1]` over a
+/// cell that holds no type reads as that cell's node, a bracket and a number alike, and declares
+/// nothing, as `x := type 5` declares nothing.
 #[test]
 fn a_type_word_over_a_cell_with_no_type_reads_as_its_node() {
     for rhs in ["type tape[1]", "dyad type tape[1]"] {
