@@ -3550,7 +3550,10 @@ fn a_marked_value_s_attributes_are_found_as_it_is_stored() {
         ),
     ]);
     assert_refused(&[
-        ("x := i32 2, b := x + 1, print «{b.:start.rhs:attributes.size}»", "finds nothing on this value"),
+        (
+            "x := i32 2, b := x + 1, print «{b.:start.rhs:attributes.size}»",
+            "finds nothing on this value",
+        ),
         ("x := i32 5, print «{x:attributes.size}»", "finds nothing on this value"),
         (&parse("i32", "print «{f.rhs:attributes.size}»"), "finds nothing on this value"),
     ]);
