@@ -7,6 +7,7 @@
 //! DESIGN ›The callable ground is `@exec`‹.
 
 use std::borrow::Borrow;
+use std::collections::HashSet;
 
 use crate::binding::{Denoted, Frame, Storage};
 use crate::dyad;
@@ -17,6 +18,12 @@ use crate::identities::meta::{self, WrittenFields};
 use crate::identities::numtype::NumType;
 use crate::identities::read::{denoted_kind, Dispatch, Read};
 use crate::parse::{fn_frame_size, FN_BCODE, FN_BODY, FN_INPUT, FN_OUTPUT};
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Runtime::stands`] was asked on this thread.
+    pub(crate) static STANDS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What a `seed-native` callable's entry points at: takes the application
 /// node, returns its scalar result.
@@ -557,8 +564,9 @@ pub struct Runtime<'a> {
     /// one that reaches the same line again finds none.
     ahead: Vec<(DyadPtr, Ran)>,
     /// The values with an end of their own the pass ran early that nothing has taken yet, each
-    /// as the node standing in its place (`identities::ran`).
-    stood: Vec<DyadPtr>,
+    /// as the node standing in its place (`identities::ran`): a node's being here is all that says
+    /// its value still stands.
+    stood: HashSet<DyadPtr>,
     /// The brackets whose lines a refusal waits on, until a reader takes them as data.
     unread_lines: Vec<DyadPtr>,
     /// The lines that are `?` alone of brackets a reader may yet take as data, each the bracket's
@@ -679,7 +687,7 @@ impl<'a> Runtime<'a> {
             plans: Vec::new(),
             line_values: Vec::new(),
             ahead: Vec::new(),
-            stood: Vec::new(),
+            stood: HashSet::new(),
             unread_lines: Vec::new(),
             unwritten_lines: Vec::new(),
             written_lines: Vec::new(),
@@ -795,23 +803,19 @@ impl<'a> Runtime<'a> {
     /// `node` stands for a value with an end of its own the pass ran early, which nothing has
     /// taken yet.
     pub(crate) fn stand(&mut self, node: DyadPtr) {
-        self.stood.push(node);
+        self.stood.insert(node);
     }
 
     /// Whether nothing has taken the value `node` stands for yet.
     pub(crate) fn stands(&self, node: DyadPtr) -> bool {
+        #[cfg(test)]
+        STANDS_ASKED.with(|n| n.set(n.get() + 1));
         self.stood.contains(&node)
     }
 
     /// Something takes the value `node` stands for: `false` where something took it already.
     pub(crate) fn take_stood(&mut self, node: DyadPtr) -> bool {
-        match self.stood.iter().rposition(|&n| n == node) {
-            Some(at) => {
-                self.stood.remove(at);
-                true
-            }
-            None => false,
-        }
+        self.stood.remove(&node)
     }
 
     /// How many frames are in flight, the program's included.

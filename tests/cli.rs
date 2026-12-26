@@ -11155,6 +11155,130 @@ fn a_fault_return_or_value_deep_in_an_else_if_chain_frees_alike_on_both_tiers() 
     }
 }
 
+/// What the tests below define: `k` and `f` take a `bag`, `w`'s own line waits for its type, so the
+/// `bag` it gives was made in that line, and `tt x` makes the line it stands in run its parts early.
+const EARLY: &str = "tt := mut type ?, tt = i32, \
+    bag := type ( n := pub i32 ?, free := static fn () -> void ( print «freed {n}» ) ), \
+    k := fn (b := bag ?, z := i32 ?) -> i32 ( b.n ), \
+    w := fn (t := type ?, n := i32 ?) -> bag ( y := t n, bag(y + 10) ), \
+    stop := fn () -> i32 ( abort «stop» ), \
+    f := fn (a := i32 ?, b := bag ?, c := i32 ?, d := i32 ?) -> i32 ( a + b.n + c + d )";
+
+/// A value the pass made early is freed once: by the call that takes it, or at its line's end
+/// where nothing took it, the last made first, however many times the line runs (›A value's
+/// teardown runs where its life ends; the ending identity reads the type's `free` slot‹ [[R57]]).
+#[test]
+fn a_value_made_early_is_freed_once_where_a_call_takes_it_or_its_line_ends() {
+    assert_runs_compiled_or_not(
+        EARLY,
+        &[
+            ("COMPILE print «{f(k(bag(1), tt 1), w(i32, 3), tt 5, tt 1)}», print «end»", "freed 1|freed 13|20|end"),
+            (
+                "COMPILE print «{f(7, w(i32, bag(3).n + bag(4).n), tt 5, tt 1)}», print «end»",
+                "freed 17|30|freed 4|freed 3|end",
+            ),
+            (
+                "COMPILE print «{f(k(bag(1), tt 1), w(i32, bag(3).n), tt 5, tt 1)}», print «end»",
+                "freed 1|freed 13|20|freed 3|end",
+            ),
+            (
+                "COMPILE i := mut i32 0, \
+                 while i < 3 ( print «{f(k(bag(i), tt 1), w(i32, 3), tt 5, tt 1)}», i = i + 1 ), print «end»",
+                "freed 0|freed 13|19|freed 1|freed 13|20|freed 2|freed 13|21|end",
+            ),
+            (
+                "COMPILE g := fn (m := i32 ?) -> void ( print «{f(k(bag(m), tt 1), w(i32, 3), tt 5, tt 1)}» ), \
+                 g(1), g(2)",
+                "freed 1|freed 13|20|freed 2|freed 13|21",
+            ),
+        ],
+    );
+}
+
+/// A fault in a line frees what the line made early the last made first, whatever a call took
+/// before it (›A value's teardown runs where its life ends; the ending identity reads the type's
+/// `free` slot‹ [[R57]]).
+#[test]
+fn a_fault_frees_the_early_values_of_its_line_the_last_made_first() {
+    for (first, taken) in [
+        ("7", ""),
+        ("k(bag(1), tt 1)", "freed 1|"),
+        ("k(bag(1), tt 1) + k(bag(2), tt 1)", "freed 1|freed 2|"),
+    ] {
+        for compiled in ["", "f.compile(), "] {
+            let src = format!("{EARLY}, {compiled}f({first}, w(i32, bag(3).n), tt stop(), tt 1)");
+            let (code, stdout, stderr) = run_line(&src);
+            let want = printed(&format!("{taken}freed 13|freed 3|<command line>: run error: stop"));
+            assert_eq!((code, stdout + &stderr), (Some(1), want), "{src}");
+        }
+    }
+}
+
+/// An early value is there once: a line of the graph read again after a call took its value is
+/// refused, and nothing is freed twice.
+#[test]
+fn an_early_value_read_again_after_a_call_took_it_is_refused() {
+    let (code, stdout, stderr) = run_line(&format!(
+        "{EARLY}, x := f(7, w(i32, bag(3).n), tt 5, tt 1), print «{{x}}», print «{{x.:start.rhs}}»"
+    ));
+    assert_eq!((code, stdout), (Some(1), printed("freed 13|freed 3|26")), "stderr: {stderr}");
+    let says =
+        "a value the pass ran early was read again after its line ended it or a call took it";
+    assert!(stderr.contains(says), "stderr: {stderr}");
+}
+
+/// The part of a line that needs a type known only when the program runs waits for it whatever
+/// early values stand or were used up around it: by the call the pass ran left of it, by the type
+/// function the part itself calls, by a part waiting inside that function, or by the line its
+/// function is written in (›A type known only when the program runs still works; what needs it is
+/// parsed when its line runs‹ [[R377]]).
+#[test]
+fn a_part_waits_for_its_type_whatever_early_values_stand_or_were_used_up() {
+    let program = |made: &str, call: &str, line: &str| {
+        let g = format!(
+            "g := fn (d := dyad ?) -> i32 ( v := mut vec mut type [i64, i64], \
+             v[( y := static {made}, u64 0 )] = {call}(d).a, z := v[0] 5, z )"
+        );
+        let line = line.replace("G", &g);
+        format!(
+            "{EARLY}, make := fn (t := type ?, n := i32 ?) -> bag ( m := t n, bag(m) ), \
+             reads := fn (t := type ?, b := bag ?, z := i32 ?) -> i32 ( q := t z, b.n + q ), \
+             pair := type ( a := pub type ? ), \
+             pick := fn (t := type ?) -> type ( q := t 5, pair ), \
+             picks := fn (t := type ?) -> type ( q := k(make(t, 6), t 1), pair ), \
+             leaves := fn (t := type ?) -> type ( q := make(t, 7).n, pair ), \
+             stays := fn (t := type ?) -> type ( print «{{make(t, 7).n + ( t 1 )}}», pair ), \
+             nodeof := fn (a := dyad ?) -> dyad ( a ), kn := mut dyad ?, kn = nodeof(i32), \
+             nests := fn (t := type ?, e := dyad ?) -> type ( \
+             w := mut vec mut type [i64, i64], w[u64 0] = leaves(t)(e).a, pair ), {line}"
+        )
+    };
+    let shown = "G, print «{g(i32)}»";
+    for (made, call, line, stdout) in [
+        ("reads(tt, make(tt, 3), tt 1)", "pick(i32)", shown, "freed 3|5"),
+        ("k(make(tt, 3), tt 1)", "pick(i32)", shown, "freed 3|5"),
+        ("4", "picks(i32)", shown, "freed 6|freed 6|5"),
+        ("4", "pick(i32)", shown, "5"),
+        ("make(tt, 3).n", "leaves(i32)", shown, "freed 7|freed 3|freed 7|5"),
+        ("4", "nests(i32, kn)", shown, "freed 7|5"),
+        ("k(make(tt, 3), tt 1)", "stays(i32)", shown, "freed 3|8|freed 7|8|5|freed 7"),
+        ("4", "stays(i32)", shown, "8|freed 7|8|5|freed 7"),
+        ("make(tt, 3).n", "stays(i32)", shown, "8|freed 7|freed 3|8|5|freed 7"),
+        (
+            "4",
+            "leaves(i32)",
+            "print «{make(tt, 2).n + ( G, g(i32) ) + tt 1}»",
+            "freed 7|freed 7|8|freed 2",
+        ),
+    ] {
+        let (code, got, stderr) = run_line(&program(made, call, line));
+        assert_eq!((code, got), (Some(0), printed(stdout)), "{made}, {call}, {line}: {stderr}");
+    }
+    let (code, _, stderr) = run_line(&program("4", "pick(i32)", "G, g.compile()"));
+    assert_eq!(code, Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("the function stays interpreted"), "stderr: {stderr}");
+}
+
 /// A fault at any line of a compiled body frees what that line leaves open, once each, as the
 /// interpreter does: names freed in nested arms, a name written again, a name declared again
 /// after `free`, a loop, a `defer`, an `if` giving a value and a `return`
