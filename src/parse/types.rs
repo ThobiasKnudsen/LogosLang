@@ -532,8 +532,8 @@ impl<'a> Reading<'a> {
     }
 }
 
-/// Where a field lies in each value of its record: its byte, and whether its type gave it with
-/// `offset N`.
+/// Where a field lies in each value of its record: its byte, and whether its type's `offset N`
+/// said it.
 #[derive(Clone, Copy)]
 struct Laid {
     byte: usize,
@@ -556,8 +556,8 @@ struct BodyLines {
     declares: bool,
 }
 
-/// A field as its `line` gives it: its type with its attributes, its byte among them once one is
-/// written there, and the value each new node starts with in it, null for none.
+/// A field as its `line` gives it: its type with its attributes, its `offset` among them once one
+/// is written there, and the value each new node starts with in it, null for none.
 struct LineField {
     line: DyadPtr,
     ty: DyadPtr,
@@ -583,13 +583,13 @@ unsafe fn field_default(types: &Core, held: DyadPtr) -> Option<DyadPtr> {
 }
 
 /// Each field's byte inside a value of a record, and the value's extent: in a type body, where
-/// `reads_offset` holds, a field whose type holds an `offset` starts at its byte; every other
+/// `reads_offset` holds, a field whose type holds an `offset` starts where that says; every other
 /// field starts at the next byte its type's alignment allows after the field written before it,
 /// as C lays out a struct; the size reaches the end of the field that ends last, rounded up to
 /// the widest field's alignment, which is the record's (›Every name of a scope is seen from
-/// anywhere in it; written order counts in four cases only‹ [[R372]], ›Inside a type body, a
-/// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]], ›`.size_bytes` is
-/// a `u64`‹ [[R282]]).
+/// anywhere in it; written order counts in four cases only‹ [[R372]], ›Inside a type body, where a
+/// field starts is its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]],
+/// ›`.size_bytes` is a `u64`‹ [[R282]]).
 ///
 /// # Errors
 /// As [`field_width`] and [`field_end`].
@@ -607,9 +607,9 @@ unsafe fn lay_out_fields(
     for &field in fields {
         let t = gate::under(field);
         let field_align = crate::identities::read::place_align(types, t);
-        let given = reads_offset.then(|| gate::byte_of(types, field));
+        let given = reads_offset.then(|| gate::start_of(types, field));
         let (byte, given) = match given.flatten() {
-            Some(byte) => (byte, true),
+            Some(start) => (start.byte(), true),
             None => (end.next_multiple_of(field_align) as u64, false),
         };
         end = field_end(byte, field_width(types, t)?)?;
@@ -740,10 +740,10 @@ impl<'a> Parser<'a> {
 
     /// `input`, a type node with no record yet, made the record node over a field list: its
     /// fields laid out onto their bindings, an `offset` they carry read by none, since a list of
-    /// parameters or a `{ … }` is no type body (›Inside a type body, a field's byte is its
-    /// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]); then the record holding the scope,
-    /// the fields, their bindings, their total and `body`, the scope its `static` members are read
-    /// in, null for none, and `parse` in its constructor slot.
+    /// parameters or a `{ … }` is no type body (›Inside a type body, where a field starts is its
+    /// `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]); then the record
+    /// holding the scope, the fields, their bindings, their total and `body`, the scope its
+    /// `static` members are read in, null for none, and `parse` in its constructor slot.
     fn record_node(
         &mut self,
         input: DyadPtr,
@@ -831,9 +831,10 @@ impl<'a> Parser<'a> {
     }
 
     /// The fields of a type body laid out in each value of their type, as the holder's parse gives
-    /// them: a field whose line gives no byte gets its `offset N` relation there, at the byte it is
-    /// laid at, so each field's relation node holds its byte (›Inside a type body, a field's byte is
-    /// its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]); the value's extent.
+    /// them: a field whose line writes no `offset N` gets one there, for the byte it is laid at, so
+    /// each field's relation node holds where it starts (›Inside a type body, where a field starts
+    /// is its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]); the value's
+    /// extent.
     ///
     /// # Errors
     /// As [`lay_out_fields`], and the run error of a mint.
@@ -852,7 +853,7 @@ impl<'a> Parser<'a> {
         Ok(extent)
     }
 
-    /// `offset N` for `byte` on the line of `field`.
+    /// The `offset N` of `byte` on the line of `field`.
     ///
     /// # Errors
     /// The run error of a mint.
@@ -865,12 +866,13 @@ impl<'a> Parser<'a> {
         byte: u64,
     ) -> Result<(), crate::run::RunError> {
         use crate::identities::{declare, gate};
-        let [was, now] = declare::give_byte(self.rt.store, self.types, field.line, byte)?;
+        let start = gate::Start::at_byte(byte);
+        let [was, now] = declare::give_start(self.rt.store, self.types, field.line, start)?;
         // A hole's own type may hold marks the line's right side does not.
         field.ty = if field.ty == was {
             now
         } else {
-            gate::at_byte(self.rt.store, self.types, byte, field.ty)?
+            gate::started_at(self.rt.store, self.types, start, field.ty)?
         };
         Ok(())
     }
@@ -1039,30 +1041,32 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `offset`'s constructor: the byte to its right, a `u64`, then the value after it, given with
-    /// `offset` holding that byte among the attributes of its type, as an attribute word gives
-    /// one; a byte known only when the line runs is one too, which marks a type when the line
-    /// runs, and is refused over any other value, placed at the byte. Where the line places what it
-    /// marks, as `tape[1].dyads[k].rhs = offset at f.rhs` does, the byte is the one the line holds
-    /// as it runs, no operand of the placed node (›Inside a type body, a field's byte is its
-    /// `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). With nothing to take it declines, and
-    /// `offset` stands as its own value, the type of each `offset N` (›A constructor's outcome is
-    /// read off its own node; no holding, no re-invocation‹ [[R261]]).
+    /// `offset`'s constructor: the number to its right, a `u64`, then the value after it, given with
+    /// `offset` holding that number among the attributes of its type, as an attribute word gives
+    /// one; a number known only when the line runs is one too, which marks a type when the line
+    /// runs, and is refused over any other value, placed at the number. Where the line places what
+    /// it marks, as `tape[1].dyads[k].rhs = offset (at * 8) f.rhs` does, the number is the one the
+    /// line holds as it runs, no operand of the placed node (›Inside a type body, where a field
+    /// starts is its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]). With
+    /// nothing to take it declines, and `offset` stands as its own value, the type of each `offset
+    /// N` (›A constructor's outcome is read off its own node; no holding, no re-invocation‹
+    /// [[R261]]).
     pub(crate) fn construct_offset(
         &mut self,
         tape: &mut ParsingTape,
     ) -> Result<Constructed, ParseError> {
-        if crate::identities::gate::asked_by_is(self, tape) {
+        use crate::identities::gate;
+        if gate::asked_by_is(self, tape) {
             return self.ask_offset(tape);
         }
         if !self.finds_right_side(tape) {
             return Ok(Constructed::Decline);
         }
         let word_at = tape.at(0).map_or(self.cx.pos, |word| word.start);
-        let Some(byte) = self.type_operand(tape, 1)? else {
+        let Some(bits) = self.type_operand(tape, 1)? else {
             return Err(self.fail_at(word_at, ParseError::OffsetForm));
         };
-        let mut node = self.as_operand(byte)?;
+        let mut node = self.as_operand(bits)?;
         let types = self.types;
         let u64_ = types.numtypes[crate::identities::NumType::U64 as usize];
         // SAFETY: `node` is a reduced dyad just parsed, and `u64_` a number type node.
@@ -1073,12 +1077,12 @@ impl<'a> Parser<'a> {
             )
         };
         if n.is_err() && !gives_u64 {
-            return Err(self.fail_at(byte.start, ParseError::OffsetByte));
+            return Err(self.fail_at(bits.start, ParseError::OffsetBits));
         }
         if n.is_err() && self.places_in_pass() {
             // SAFETY: as above, and `run_here` gives a reduced dyad.
             unsafe {
-                node = self.run_here(tape, byte.start, node)?;
+                node = self.run_here(tape, bits.start, node)?;
                 n = crate::identities::tape::constant_value(types, node, u64_);
             }
         }
@@ -1087,38 +1091,40 @@ impl<'a> Parser<'a> {
             return Err(self.fail_at(word_at, ParseError::OffsetForm));
         }
         let (gates, at_run) = match n {
-            Ok(n) => (
-                crate::identities::gate::offset(self.rt.store, types, n as u64)
-                    .map_err(ParseError::Run)?,
-                std::ptr::null_mut(),
-            ),
-            Err(_) => (crate::identities::gate::Gates::NONE, node),
+            Ok(n) => {
+                let start =
+                    gate::Start::at_bit(n as u64).map_err(|e| self.fail_at(bits.start, e))?;
+                let gates = gate::offset(self.rt.store, types, start).map_err(ParseError::Run)?;
+                (gates, std::ptr::null_mut())
+            }
+            Err(_) => (gate::Gates::NONE, node),
         };
-        // A word built after the byte, `offset 1 + 1`, leaves the field's type unread.
-        crate::identities::gate::mark(self, tape, gates, at_run, Some(word_at)).map_err(|e| match e
-        {
+        // A word built after the number, `offset 8 + 8`, leaves the field's type unread.
+        gate::mark(self, tape, gates, at_run, Some(word_at)).map_err(|e| match e {
             ParseError::GateBeforeLaterWord => ParseError::OffsetForm,
-            ParseError::OffsetByteAtRun => self.fail_at(byte.start, e),
+            ParseError::OffsetBitsAtRun => self.fail_at(bits.start, e),
             e => e,
         })
     }
 
-    /// `x is offset N`, right of `is`: `offset` takes its byte only where a number or a name
-    /// stands to its right, and asks for that byte; with none there it asks for any byte
+    /// `x is offset N`, right of `is`: `offset` takes its number only where a number or a name
+    /// stands to its right, and asks for that number; with none there it asks for any
     /// (›`x is c` is membership‹ [[R281]]).
     fn ask_offset(&mut self, tape: &mut ParsingTape) -> Result<Constructed, ParseError> {
         use crate::identities::gate;
-        let byte = tape.at(1).copied().filter(|c| !c.bracket && c.held.is_none());
-        let asked = match byte.filter(|c| self.is_operand_cell(c)) {
-            Some(byte) => {
-                let node = self.as_operand(byte)?;
+        let bits = tape.at(1).copied().filter(|c| !c.bracket && c.held.is_none());
+        let asked = match bits.filter(|c| self.is_operand_cell(c)) {
+            Some(bits) => {
+                let node = self.as_operand(bits)?;
                 let types = self.types;
                 let u64_ = types.numtypes[crate::identities::NumType::U64 as usize];
                 // SAFETY: `node` is a reduced dyad just read, and `u64_` a number type node.
                 let n = unsafe { crate::identities::tape::constant_value(types, node, u64_) };
-                let n = n.map_err(|_| self.fail_at(byte.start, ParseError::OffsetByte))?;
+                let n = n.map_err(|_| self.fail_at(bits.start, ParseError::OffsetBits))?;
+                let start =
+                    gate::Start::at_bit(n as u64).map_err(|e| self.fail_at(bits.start, e))?;
                 tape.remove(1);
-                gate::offset_instance(self.rt.store, types, n as u64).map_err(ParseError::Run)?
+                gate::offset_instance(self.rt.store, types, start).map_err(ParseError::Run)?
             }
             None => self.types.offset,
         };
@@ -1253,8 +1259,9 @@ impl<'a> Parser<'a> {
 
     /// The union of `lines`, declared in `scope` by `bindings` with `body` below them, made and
     /// kept at `place`: its record holds its members from here on, and [`Self::lay_union`] lays them
-    /// out, the tag at byte 0 and each member at the one byte they share (›Inside a type body, a
-    /// field's byte is its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]).
+    /// out, the tag at byte 0 and each member at the one byte they share (›Inside a type body,
+    /// where a field starts is its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹
+    /// [[R385]]).
     ///
     /// # Safety
     /// As [`Self::mint_union`]; `place` must be the place [`Self::find_union`] gave for these
@@ -2915,8 +2922,8 @@ impl<'a> Parser<'a> {
                 let field = hole::build(self.rt.store, types.unknown, line.ty, line.default);
                 self.declare_field_name(&Binding::spelling(name), field, self.cx.pos)?
             };
-            // A line no byte was written into is refused as the type is laid out.
-            let byte = gate::byte_of(types, line.ty).unwrap_or(0);
+            // A line no `offset` was written into is refused as the type is laid out.
+            let byte = gate::start_of(types, line.ty).map_or(0, gate::Start::byte);
             Binding::set_field_offset(binding, own, byte as usize);
             holes.push(Binding::read(binding).dyad);
             bindings.push(binding);
@@ -2975,18 +2982,18 @@ impl<'a> Parser<'a> {
     ) -> Result<(), ParseError> {
         use crate::identities::{array, gate, hole, meta, read};
         let types = self.types;
-        let bytes: Vec<Option<u64>> = fields.iter().map(|f| gate::byte_of(types, f.ty)).collect();
+        let starts: Vec<_> = fields.iter().map(|f| gate::start_of(types, f.ty)).collect();
         let (Some(_), Some(size_bytes), Some(align), true) = (
             written.body,
             written.size_bytes,
             written.align_bytes,
-            bytes.iter().all(|byte| byte.is_some()),
+            starts.iter().all(Option::is_some),
         ) else {
             let mut left = Vec::new();
             if written.body.is_none() {
                 left.push("`body`".to_string());
             }
-            for (field, _) in fields.iter().zip(&bytes).filter(|(_, byte)| byte.is_none()) {
+            for (field, _) in fields.iter().zip(&starts).filter(|(_, start)| start.is_none()) {
                 left.push(format!("the `offset N` of `{}`", Binding::spelling(field.name())));
             }
             if written.size_bytes.is_none() {
@@ -3003,7 +3010,7 @@ impl<'a> Parser<'a> {
         let own = read::travels_by_address(types, ty).then_some(size_bytes);
         let bindings = array::items(meta::record_field_bindings_of(ty)).to_vec();
         let mut end = 0;
-        for (binding, byte) in bindings.into_iter().zip(bytes.into_iter().flatten()) {
+        for (binding, start) in bindings.into_iter().zip(starts.into_iter().flatten()) {
             let t = hole::type_in(Binding::read(binding).dyad);
             let width = match own {
                 Some(width)
@@ -3013,7 +3020,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => field_width(types, t)?,
             };
-            end = end.max(field_end(byte, width)?);
+            end = end.max(field_end(start.byte(), width)?);
         }
         meta::keep_block_bytes(ty, end as u64);
         let by_address = read::holds_address(types, ty);
@@ -3032,9 +3039,9 @@ impl<'a> Parser<'a> {
     /// What `lines`, the lines of a body a Logos parse is handed, declare, past its comments, each
     /// field read from its line alone: `name := T ?`, `name := T` or `size := u64 0`, the
     /// [`field_default`] written there its default, under the marks the line wrote and those the
-    /// parse gave it since, its byte `offset N` among them (›Inside a type body, a field's byte is
-    /// its `offset N` relation: `a := offset 1 mut i32`‹ [[R385]]). A line such as `x := type i32`,
-    /// whose name holds a type, declares no field.
+    /// parse gave it since, its `offset N` among them (›Inside a type body, where a field starts is
+    /// its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]). A line such as
+    /// `x := type i32`, whose name holds a type, declares no field.
     ///
     /// # Errors
     /// The run error of a mint.

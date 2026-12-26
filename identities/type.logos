@@ -84,12 +84,12 @@ logos_v0_1_0 (
                             start := mut u64 0,
                             if f.rhs is offset (
                                 for j in 0..f.rhs:attributes.size (
-                                    if (f.rhs:attributes[j]:type == offset) ( start = f.rhs:attributes[j].byte )
+                                    if (f.rhs:attributes[j]:type == offset) ( start = f.rhs:attributes[j].byte / 8 )
                                 )
                             ) else (
                                 at = (at + a - 1) / a * a,
                                 start = at,
-                                tape[1].dyads[k].rhs = offset at f.rhs
+                                tape[1].dyads[k].rhs = offset (at * 8) f.rhs
                             ),
                             stop := start + f.rhs:type.size_bytes,
                             if stop > end ( end = stop ),

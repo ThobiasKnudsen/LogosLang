@@ -596,8 +596,8 @@ impl<'a> Parser<'a> {
             let size = array::items(node).len() as i64;
             return Ok(Some((self.scalar_value(NumType::U64, size), 0)));
         } else if ty == types.offset && name == "byte" {
-            let byte = gate::byte_in(node) as i64;
-            return Ok(Some((self.scalar_value(NumType::U64, byte), 0)));
+            let bits = gate::start_in(node).bits() as i64;
+            return Ok(Some((self.scalar_value(NumType::U64, bits), 0)));
         } else {
             return Ok(None);
         };

@@ -196,8 +196,8 @@ pub(crate) unsafe fn field_parts(node: DyadPtr) -> (DyadPtr, DyadPtr) {
 
 /// The byte the field `binding` starts at in each value of its type, where its record's layout
 /// put it: in a type body the byte its `offset N` relation holds, which the layout reads there
-/// alone (›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut
-/// i32`‹ [[R385]]).
+/// alone (›Inside a type body, where a field starts is its `offset N` relation, counted in bits: `a
+/// := offset 8 mut i32`‹ [[R385]]).
 ///
 /// # Safety
 /// `binding` must be a field's binding dyad from the store.
