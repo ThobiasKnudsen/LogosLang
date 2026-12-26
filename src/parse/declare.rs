@@ -1059,7 +1059,7 @@ impl<'a> Parser<'a> {
     /// `name` must be the binding dyad of a name with fields unwritten.
     unsafe fn start_of(&self, name: DyadPtr) -> Rc<Start> {
         if self.is_result_place(name) {
-            Rc::new(Start::Nothing)
+            Rc::new(Start::nothing())
         } else {
             crate::identities::start::of_type(
                 &self.rt.store.starts,
@@ -1143,7 +1143,7 @@ impl<'a> Parser<'a> {
     ///
     /// # Safety
     /// `place` must be a name's binding dyad or a path binding under one; `t` a type node, and
-    /// `start` what a place of it starts with, or [`Start::Nothing`].
+    /// `start` what a place of it starts with, or [`Start::NOTHING`].
     unsafe fn leave_unwritten(&mut self, place: DyadPtr, t: DyadPtr, start: &Start) {
         if start.is_whole() {
             return;
@@ -1289,7 +1289,7 @@ impl<'a> Parser<'a> {
             }
             left = if !place.is_null() && !Binding::read(place).unwritten.is_null() {
                 crate::identities::array::items(Binding::read(place).unwritten).to_vec()
-            } else if matches!(start, Start::Nothing) {
+            } else if start.waits_whole() {
                 return Some(spelled);
             } else {
                 start.left(crate::identities::hole::type_in(identity))
@@ -1427,7 +1427,7 @@ impl<'a> Parser<'a> {
             Binding::lay_out(binding, output, frame.frame, frame.size);
             frame.size += width;
             frame.result = binding;
-            self.leave_unwritten(binding, output, &Start::Nothing);
+            self.leave_unwritten(binding, output, Start::NOTHING);
             let ends = teardown_of_type(types, output);
             if ends != Teardown::Nothing {
                 if ends.of_record() {
@@ -1998,7 +1998,7 @@ impl<'a> Parser<'a> {
                 }
                 let start = crate::identities::start::of_type(&self.rt.store.starts, self.types, t);
                 self.leave_unwritten(binding, t, &start);
-                if matches!(*start, Start::Nothing) {
+                if !start.runs() {
                     return Ok(place);
                 }
                 crate::identities::start::build(self.rt.store, self.types, place, t)

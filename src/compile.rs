@@ -758,7 +758,39 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         ct: types::Type,
         v: Value,
     ) -> Result<(), CompileError> {
+        self.write_at(self.types.denoted(node), ct, v)
+    }
+
+    /// Writes zero into the `width` bytes from `byte` on of the place `node`, whose other bytes
+    /// may still be kept in registers.
+    ///
+    /// # Safety
+    /// As [`Self::place_addr`]; the bytes must lie in the place.
+    pub(crate) unsafe fn clear_place(
+        &mut self,
+        node: DyadPtr,
+        byte: usize,
+        width: usize,
+    ) -> Result<(), CompileError> {
         let at = self.types.denoted(node);
+        for (ct, off) in pieces(width) {
+            let storage = at.storage.map(|s| Storage { offset: s.offset + byte + off, ..s });
+            let zero = self.builder.ins().iconst(ct, 0);
+            self.write_at(Denoted { storage, ..at }, ct, zero)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::write_place`] of a place already read through its binding.
+    ///
+    /// # Safety
+    /// As [`Self::read_at`].
+    unsafe fn write_at(
+        &mut self,
+        at: Denoted,
+        ct: types::Type,
+        v: Value,
+    ) -> Result<(), CompileError> {
         if let (Some(var), Some(place)) = (self.register_at(at, ct), at.storage) {
             self.builder.def_var(var, v);
             self.note_write(place.offset);
@@ -1436,19 +1468,9 @@ impl<'a, 'f> Lowerer<'a, 'f> {
         emit_copy(self.builder, self.flags, dst, src, width);
     }
 
-    /// Write `width` zero bytes at `dst`.
-    pub(crate) fn zero_bytes(&mut self, dst: Value, width: usize) {
-        let mut at = 0;
-        for (ty, size) in [(types::I64, 8), (types::I32, 4), (types::I16, 2), (types::I8, 1)] {
-            if width - at < size {
-                continue;
-            }
-            let zero = self.builder.ins().iconst(ty, 0);
-            while width - at >= size {
-                self.builder.ins().store(self.flags, zero, dst, at as i32);
-                at += size;
-            }
-        }
+    /// Write `width` zero bytes `offset` past `dst`.
+    pub(crate) fn zero_bytes(&mut self, dst: Value, offset: usize, width: usize) {
+        emit_zero(self.builder, self.flags, dst, offset, width);
     }
 
     /// The address `offset` bytes past `addr`.
@@ -2779,14 +2801,36 @@ pub(crate) fn emit_copy(
     src: Value,
     width: usize,
 ) {
-    let mut at = 0;
-    for (ty, size) in [(types::I64, 8), (types::I32, 4), (types::I16, 2), (types::I8, 1)] {
-        while width - at >= size {
-            let v = b.ins().load(ty, flags, src, at as i32);
-            b.ins().store(flags, v, dst, at as i32);
-            at += size;
-        }
+    for (ty, at) in pieces(width) {
+        let v = b.ins().load(ty, flags, src, at as i32);
+        b.ins().store(flags, v, dst, at as i32);
     }
+}
+
+/// `width` zero bytes `offset` past `dst`, widest stores first, no alignment assumed.
+pub(crate) fn emit_zero(
+    b: &mut FunctionBuilder,
+    flags: MemFlagsData,
+    dst: Value,
+    offset: usize,
+    width: usize,
+) {
+    for (ty, at) in pieces(width) {
+        let zero = b.ins().iconst(ty, 0);
+        b.ins().store(flags, zero, dst, (offset + at) as i32);
+    }
+}
+
+/// The integers that cover `width` bytes, the widest first, each with its byte.
+fn pieces(width: usize) -> impl Iterator<Item = (types::Type, usize)> {
+    let mut end = 0;
+    std::iter::from_fn(move || {
+        let ty = [types::I64, types::I32, types::I16, types::I8]
+            .into_iter()
+            .find(|ty| ty.bytes() as usize <= width - end)?;
+        end += ty.bytes() as usize;
+        Some((ty, end - ty.bytes() as usize))
+    })
 }
 
 /// Sign-extend signed integers, zero-extend unsigned, reinterpret float bits,

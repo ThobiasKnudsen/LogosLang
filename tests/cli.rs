@@ -29827,6 +29827,74 @@ fn a_write_is_read_through_every_field_on_its_bytes() {
     );
 }
 
+/// ›A value of several fields is filled one field at a time‹ [[R105]]: a write of a record writes
+/// its bytes, those no field lies on as zero, however the record was made and whatever its memory
+/// held before.
+#[test]
+fn a_record_writes_zero_into_the_bytes_no_field_lies_on() {
+    let max = "9223372036854775807";
+    let defs = format!(
+        "error.odd := «odd», pair := type ( a := pub mut u8, b := pub mut u32 ), \
+         over := type ( wide := pub mut pair, all := pub offset 0 mut u64, gap := pub offset 1 mut u8 ), \
+         fills := fn () -> u64 ( a := mut u64 {max}, b := mut u64 {max}, c := mut u64 {max}, \
+         d := mut u64 {max}, a + b - c ), \
+         outer := type ( k := pub mut u8, p := pub mut pair ), \
+         either := type ( k := pub mut u8, u := pub mut union ( i := mut u64, p := mut pair ) ), \
+         made := fn () -> pair ( pair (1, 2) ), \
+         by_field := fn () -> pair ( p := mut pair, p.a = 1, p.b = 2, return p ), \
+         in_result := fn () -> pair ( return.a = 1, return.b = 2, return ), \
+         same := fn (p := pair) -> pair ( p ), \
+         may := fn (n := i32) -> pair! ( if n < 0 ( return error.odd «below» ), return pair (1, 2) ), \
+         held := type ( a := pub mut u8 1, b := pub mut u32 2 ), \
+         holds := type ( p := pub mut held, k := pub mut u8 ), \
+         over_held := type ( wide := pub mut held, all := pub offset 0 mut u64, \
+         gap := pub offset 1 mut u8 )"
+    );
+    // Each pass runs in memory `fills` and the pass before it wrote.
+    let looped = |over: &str, write: &str| {
+        format!(
+            "n := mut u64 0, i := mut i32 0, while i < 3 ( n = fills(), v := mut {over}, \
+             v.all = {max}, v.gap = 3, {write}, print «{{v.gap}}», v.all = {max}, i = i + 1 )"
+        )
+    };
+    let writes = [
+        ("over", "v.wide = pair (1, 2)"),
+        ("over", "v.wide = made()"),
+        ("over", "v.wide = by_field()"),
+        ("over", "v.wide = in_result()"),
+        ("over", "v.wide = same(pair (1, 2))"),
+        ("over", "v.wide = may(1) catch ( pair (3, 4) )"),
+        ("over", "v.wide = may(0 - 1) catch ( pair (3, 4) )"),
+        ("over", "v.wide = if i < 1 ( pair (1, 2) ) else ( pair (3, 4) )"),
+        ("over", "p := mut pair, p.a = 1, p.b = 2, v.wide = p"),
+        ("over", "o := mut over, o.wide.a = 1, o.wide.b = 2, v.wide = o.wide, o.all = v.all"),
+        ("over", "o := outer (1, pair (1, 2)), v.wide = o.p"),
+        ("over", "o := mut outer, o.k = 1, o.p = pair (1, 2), v.wide = o.p"),
+        ("over", "o := mut outer, o.k = 1, o.p.a = 1, o.p.b = 2, v.wide = o.p"),
+        ("over", "o := mut either, o.u.p = pair (1, 2), v.wide = o.u.p"),
+        ("over", "o := mut either, o.u.p.a = 1, o.u.p.b = 2, v.wide = o.u.p"),
+        ("over", "a := array mut pair [pair (1, 2), pair (3, 4)], v.wide = a[1]"),
+        ("over", "a := mut vec mut pair [pair (1, 2)], a.append(pair (3, 4)), v.wide = a[1]"),
+        ("over_held", "v.wide = held (1, 2)"),
+        ("over_held", "h := mut held, v.wide = h"),
+        ("over_held", "h := mut holds, v.wide = h.p"),
+    ];
+    let bodies = writes.map(|(over, write)| looped(over, write));
+    let cases: Vec<_> = bodies.iter().map(|body| (body.as_str(), "0\n0\n0\n")).collect();
+    assert_runs_on_both_tiers(&defs, &cases);
+
+    // Written field by field, the record's own two writes fill no byte between them.
+    assert_runs_on_both_tiers(
+        &defs,
+        &[("v := mut over, v.gap = 3, v.wide.a = 1, v.wide.b = 2, print «{v.gap}»", "3\n")],
+    );
+    assert_refused_on_both_tiers(
+        &defs,
+        "`v.gap` is read before it is written",
+        &["v := mut over, v.wide.a = 1, v.wide.b = 2, print «{v.gap}»"],
+    );
+}
+
 /// ›Inside a type body, a field's byte is its `offset N` relation: `a := offset 1 mut i32`‹
 /// [[R385]]: a field whose type holds `offset N` lies at that byte, however that type reached the
 /// field's line, a plain field after the field written before it at its alignment, given its
