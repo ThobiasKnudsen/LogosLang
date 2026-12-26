@@ -1291,6 +1291,7 @@ impl<'a> Parser<'a> {
                 let f = types.through(self.cell_identity(cell));
                 let own = |d: &OpenType| d.scope == crate::identities::receiver_body(f);
                 if self.takes_this(f) && self.about_value().is_some_and(own) {
+                    self.build_waiting(f)?;
                     self.await_facts(f, facts::RECEIVER);
                     fn_receiver(f)
                 } else {

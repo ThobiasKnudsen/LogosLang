@@ -935,6 +935,83 @@ fn a_function_read_inside_another_shares_what_a_call_back_to_that_one_does() {
     )]);
 }
 
+/// A function reaches the `?` that what it calls does, and none that only a function inside it,
+/// never called, does (›`undefined`, `?`, `@void` and `native`‹ [[R135]]), where those call each
+/// other too.
+#[test]
+fn a_function_reaches_no_unwritten_code_that_only_one_inside_it_does() {
+    let c = "c := static pub fn (n := i32) -> i32 ( \
+             if n == 3 ( ? ), if n == 9 ( return 7 ), d(n - 1) )";
+    let of_type = |then: &str| {
+        format!(
+            "t := type ( x := pub mut i32, {c}, d := static pub fn (n := i32) -> i32 ( \
+             k := fn (m := i32) -> i32 ( c(m) ), {then} ) ), print «{{t.d(1)}}»"
+        )
+    };
+    let of_function = |then: &str| {
+        format!(
+            "g := fn (m := i32) -> i32 ( t := static type ( x := pub mut i32, {c}, \
+             d := static pub fn (n := i32) -> i32 ( c(n) ) ), {then} ), print «{{g(1)}}»"
+        )
+    };
+    assert_prints(&[(&of_type("8"), "8"), (&of_function("7"), "7")]);
+    assert_refused(&[
+        (&of_type("k(n)"), "this may reach the `?` at 1:82"),
+        (&of_function("t.d(m)"), "this may reach the `?` at 1:117"),
+    ]);
+}
+
+/// A line held until a type is known answers for what it calls when it runs, also where it first
+/// ran while the function it calls was still being read: `s` is made as `f` is read, and `h`
+/// calls `f`.
+#[test]
+fn a_held_line_answers_for_a_function_still_read_as_it_runs() {
+    let program = |then: &str| {
+        format!(
+            "b := mut i32 5, t := type ( x := pub mut i32, \
+             f := static pub fn (n := i32) -> i32 ( if n == 0 ( return b ), \
+             if n == 7 ( return h(7) ), s := static i32 p(1, dyad (i32 1)), s ), \
+             h := static pub fn (n := i32) -> i32 ( if n == 3 ( return f(0) ), 4 ), \
+             p := static pub fn (n := i32, d := dyad) -> i32 ( \
+             if d:type == i32 ( return h(n) ), 1 ) ), {then}"
+        )
+    };
+    let calls = "print «{t.f(1)} {t.p(3, dyad (i32 1))} {t.p(1, dyad (f64 1.0))}»";
+    assert_prints(&[(&program(calls), "4 5 1")]);
+    assert_refused(&[(
+        &program("free b, t.p(1, dyad (i32 1))"),
+        "held line:1:27: error: `b` is dead here",
+    )]);
+}
+
+/// A line held until a type is known uses its body's value as what it calls does, also where that
+/// is written below the line, or is still being read as the line first runs (›A `static` function
+/// writes the value it is called on, and respects `mut`‹ [[R239]]).
+#[test]
+fn a_held_line_writes_only_a_mut_value_through_a_function_read_later() {
+    let below = |made: &str, call: &str| {
+        format!(
+            "t := type ( x := pub mut i32, g := static pub fn (n := i32, v := dyad) -> i32 ( \
+             if v:type == i32 ( return e(n) ), 1 ), \
+             e := static pub fn (n := i32) -> i32 ( x = 8, n ) ), \
+             k := {made} (3), print «{{{call}.g(4, dyad (i32 1))}} {{k.x}}»"
+        )
+    };
+    let still_read = "t := type ( x := pub mut i32, \
+                      d := static pub fn (n := i32) -> i32 ( \
+                      s := static i32 g(0, dyad (i32 1)), x = 8, s ), \
+                      e := static pub fn (n := i32) -> i32 ( d(n) ), \
+                      g := static pub fn (n := i32, v := dyad) -> i32 ( \
+                      if v:type == i32 ( if n > 2 ( return e(n) ) ), 1 ) ), \
+                      k := t (3), print «{k.g(4, dyad (i32 1))} {k.x}»";
+    assert_prints(&[(&below("mut t", "k"), "4 8")]);
+    assert_refused(&[
+        (&below("t", "k"), "1:213: error: `k` is not `mut`"),
+        (&below("mut t", "t"), "error: `g` works on a value of its type"),
+        (still_read, "1:104: error: `g` works on a value of its type"),
+    ]);
+}
+
 /// What a function of a type does through one still being read reaches whoever calls it, over any
 /// number of functions and from any line that calls or names one (›A bare call of a `static`
 /// function works on the value the calling body is about‹ [[R238]], ›A `static` function writes the

@@ -9,17 +9,19 @@
 use super::*;
 use crate::dyad;
 
+/// The callee's names are read where the caller's text stands: [`FN_OUTER`].
+const NAMES: u8 = 1;
 /// The caller reads what the callee does: [`FN_OUTER`] and [`FN_UNKNOWN`].
-pub(super) const READS: u8 = 1;
+pub(super) const READS: u8 = NAMES | 2;
 /// The caller does what the callee does: [`FN_EFFECT`].
-pub(super) const EFFECT: u8 = 2;
+pub(super) const EFFECT: u8 = 4;
 /// The callee works on the caller's own value: [`FN_RECEIVER`].
-pub(super) const RECEIVER: u8 = 4;
+pub(super) const RECEIVER: u8 = 8;
 
 #[cfg(test)]
 thread_local! {
     /// How many steps this thread took to find what a function awaits, to hand on the functions
-    /// that wait, and to join facts, those a name read takes apart.
+    /// that wait, and to join facts, each look at a name one of them.
     pub(crate) static FACT_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -44,6 +46,8 @@ pub(super) struct Reading {
     awaits: Option<(usize, DyadPtr)>,
     /// The functions whose bodies have ended that stand no sooner than it does.
     waiting: Vec<DyadPtr>,
+    /// Once it ends, [`OpenFn::seen`].
+    seen: HashSet<DyadPtr>,
 }
 
 /// A function whose body has ended, until its facts stand.
@@ -51,8 +55,8 @@ struct Ended {
     /// The function it stands no sooner than, whose body may have ended since: the last of them is
     /// being read.
     awaits: DyadPtr,
-    /// The functions its text lies in, which heard what its body reads.
-    around: Vec<DyadPtr>,
+    /// [`OpenFn::seen`].
+    seen: HashSet<DyadPtr>,
 }
 
 /// What waits for the end of a body being read.
@@ -73,15 +77,12 @@ impl<'a> Parser<'a> {
     }
 
     /// The code being read takes `facts` from `callee`: where they do not stand yet, the innermost
-    /// open function is given them once they do, and each one around it the names read.
+    /// open function is given them once they do, and the one around it the names, as that one ends.
     pub(super) fn await_facts(&mut self, callee: DyadPtr, facts: u8) {
-        let Some(awaited) = self.unfinished.awaited(callee) else { return };
-        let innermost = self.cx.frames.last().map(|open| open.frame);
-        // Each function the text of `callee` lies in heard what its body reads.
-        let around = self.cx.frames.iter().position(|open| open.frame == callee);
-        for open in &self.cx.frames[around.map_or(0, |at| at + 1)..] {
-            let takes = if Some(open.frame) == innermost { facts } else { facts & READS };
-            self.unfinished.take(open.frame, callee, takes, awaited);
+        // One reopened for a line held in it hears nothing the line reads.
+        let Some(open) = self.cx.frames.last().filter(|open| open.below > 0) else { return };
+        if let Some(awaited) = self.unfinished.awaited(callee) {
+            self.unfinished.take(open.frame, callee, facts, awaited);
         }
     }
 
@@ -105,22 +106,22 @@ impl<'a> Parser<'a> {
         f: DyadPtr,
         read: Reading,
     ) -> Result<(), ParseError> {
-        let Reading { awaits, mut waiting, .. } = read;
+        let Reading { awaits, mut waiting, seen, .. } = read;
         waiting.push(f);
         if let Some((_, outer)) = awaits {
-            let around = self.cx.frames.iter().map(|open| open.frame).collect();
-            self.unfinished.ended.insert(f, Ended { awaits: outer, around });
+            self.unfinished.ended.insert(f, Ended { awaits: outer, seen });
             let outer = self.unfinished.reading.get_mut(&outer).expect("opened before `f`");
             if outer.waiting.len() < waiting.len() {
                 std::mem::swap(&mut outer.waiting, &mut waiting);
             }
             outer.waiting.extend(waiting.into_iter().inspect(|_| count_step()));
+            self.await_facts(f, NAMES);
             return Ok(());
         }
-        for f in &waiting {
-            self.unfinished.ended.remove(f);
-        }
-        self.join_facts(&waiting);
+        let ended = |f| Some((f, self.unfinished.ended.remove(&f)?.seen));
+        let mut seen: HashMap<_, _> = [(f, seen)].into_iter().collect();
+        seen.extend(waiting.iter().copied().filter_map(ended));
+        self.join_facts(&waiting, seen);
         for f in waiting {
             let refusals = self.unfinished.refusals.remove(&f).unwrap_or_default();
             let uses = fn_receiver(f);
@@ -131,11 +132,16 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Gives each of `together` the facts it takes from the others and from those that stand.
+    /// Gives each of `together` the facts it takes from the others and from those that stand, of
+    /// their names those not in its `seen`.
     ///
     /// # Safety
     /// Each must be a function node of `FN_SLOTS` words.
-    unsafe fn join_facts(&mut self, together: &[DyadPtr]) {
+    unsafe fn join_facts(
+        &mut self,
+        together: &[DyadPtr],
+        mut seen: HashMap<DyadPtr, HashSet<DyadPtr>>,
+    ) {
         let mut callers: HashMap<DyadPtr, Vec<(DyadPtr, u8)>> = HashMap::new();
         let mut callees = Vec::new();
         for &caller in together {
@@ -160,29 +166,24 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        // By caller, the names it reads and those of them it is given here.
-        let mut given: HashMap<DyadPtr, (HashSet<DyadPtr>, Vec<DyadPtr>)> = HashMap::new();
+        let mut given: HashMap<DyadPtr, Vec<DyadPtr>> = HashMap::new();
         let mut next = 0;
         while let Some(&(callee, name)) = names.get(next) {
             next += 1;
             for &(caller, facts) in callers.get(&callee).into_iter().flatten() {
-                if facts & READS == 0 {
+                if facts & NAMES == 0 {
                     continue;
                 }
-                let (reads, gained) = given
-                    .entry(caller)
-                    .or_insert_with(|| (fn_outer(caller).iter().copied().collect(), Vec::new()));
-                if reads.insert(name) {
-                    gained.push(name);
+                count_step();
+                if seen.get_mut(&caller).expect("one of `together`").insert(name) {
+                    given.entry(caller).or_default().push(name);
                     names.push((caller, name));
                 }
             }
         }
         for &caller in together {
-            let Some((_, gained)) = given.remove(&caller).filter(|(_, g)| !g.is_empty()) else {
-                continue;
-            };
-            let outer = [fn_outer(caller), &gained].concat();
+            let Some(given) = given.remove(&caller) else { continue };
+            let outer = [fn_outer(caller), &given].concat();
             *(dyad::value(caller) as *mut DyadPtr).add(FN_OUTER) =
                 crate::identities::array::build(self.rt.store, self.types.array_, &outer);
         }
@@ -196,7 +197,7 @@ impl<'a> Parser<'a> {
     unsafe fn give_words(&mut self, caller: DyadPtr, from: DyadPtr, facts: u8) -> bool {
         let slots = dyad::value(caller) as *mut DyadPtr;
         let mut changed = false;
-        if facts & READS != 0 && fn_unknown(caller).is_null() && !fn_unknown(from).is_null() {
+        if facts & READS == READS && fn_unknown(caller).is_null() && !fn_unknown(from).is_null() {
             *slots.add(FN_UNKNOWN) = fn_unknown(from);
             changed = true;
         }
@@ -219,12 +220,14 @@ impl Unfinished<'_> {
     /// The body of `f` is about to be read.
     pub(super) fn open(&mut self, f: DyadPtr) {
         let depth = self.reading.len();
-        self.reading.insert(f, Reading { depth, awaits: None, waiting: Vec::new() });
+        let seen = HashSet::new();
+        self.reading.insert(f, Reading { depth, awaits: None, waiting: Vec::new(), seen });
     }
 
-    /// The body of `f` has been read, or refused: what [`Parser::finish_facts`] takes.
-    pub(super) fn close(&mut self, f: DyadPtr) -> Reading {
-        self.reading.remove(&f).expect("opened as its frame was")
+    /// The body of `f`, its frame's names `seen`, has been read, or refused: what
+    /// [`Parser::finish_facts`] takes.
+    pub(super) fn close(&mut self, f: DyadPtr, seen: HashSet<DyadPtr>) -> Reading {
+        Reading { seen, ..self.reading.remove(&f).expect("opened as its frame was") }
     }
 
     /// The function being read that `f` stands no sooner than, itself while its own body is;
@@ -243,30 +246,17 @@ impl Unfinished<'_> {
         self.reading.contains_key(&last).then_some(last)
     }
 
-    /// `caller`, open here, takes `facts` from `callee`, which stands no sooner than `awaited`, a
-    /// function being read.
+    /// `caller` takes `facts` from `callee`, which stands no sooner than `awaited`, both `caller`
+    /// and `awaited` functions being read.
     fn take(&mut self, caller: DyadPtr, callee: DyadPtr, facts: u8, awaited: DyadPtr) {
-        let heard = self.ended.get(&callee).is_some_and(|ended| ended.around.contains(&caller));
-        let facts = if heard { facts & !READS } else { facts };
-        if facts == 0 || caller == callee {
+        if caller == callee {
             return;
         }
         let depth = self.reading[&awaited].depth;
-        let being_read = self.reading.contains_key(&caller);
-        // A line held in a function whose body has ended is read with that function open.
-        let first = if being_read { Some(caller) } else { self.awaited(caller) };
-        match first.and_then(|first| self.reading.get_mut(&first)) {
-            Some(first) => {
-                let outermost = first.awaits.map_or(first.depth, |(outermost, _)| outermost);
-                if depth < outermost {
-                    first.awaits = Some((depth, awaited));
-                }
-            }
-            None => {
-                self.ended.insert(caller, Ended { awaits: awaited, around: Vec::new() });
-                let awaited = self.reading.get_mut(&awaited).expect("being read, as asked above");
-                awaited.waiting.push(caller);
-            }
+        let caller_read = self.reading.get_mut(&caller).expect("being read");
+        let outermost = caller_read.awaits.map_or(caller_read.depth, |(outermost, _)| outermost);
+        if depth < outermost {
+            caller_read.awaits = Some((depth, awaited));
         }
         let taken = self.takes.entry(caller).or_default();
         match taken.last_mut() {

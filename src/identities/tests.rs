@@ -9031,7 +9031,8 @@ fn what_a_type_starts_with_is_read_off_its_fields_once() {
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: the
 /// functions of a type that all reach each other are given what the others do in steps that grow
-/// with their calls. Each run on a thread of its own.
+/// with the names of each, looked at once for each function that calls it. Each run on a thread of
+/// its own.
 #[test]
 fn functions_that_all_reach_each_other_share_their_facts_once() {
     let steps = |calls: fn(usize, usize) -> [usize; 3], functions: usize| {
@@ -9056,38 +9057,54 @@ fn functions_that_all_reach_each_other_share_their_facts_once() {
     let back: fn(usize, usize) -> [usize; 3] = |i, n| [(i + n - 1) % n, n - 1, (i + n) / 2];
     let chain: fn(usize, usize) -> [usize; 3] =
         |i, n| [(i + 1).min(n - 1), i.saturating_sub(1), n - 1];
-    for (shape, calls) in [("ring", ring), ("all", all), ("back", back), ("chain", chain)] {
-        let [few, many] = [40, 80].map(|functions| steps(calls, functions));
-        assert!(few >= 40, "{shape}: {few} steps for 40 functions");
-        assert!(many <= 2 * few + 40, "{shape}: {few} steps for 40 functions, {many} for 80");
+    // By each shape, how many functions each calls; each is given the names of all.
+    for (shape, calls, called) in
+        [("ring", ring, 1), ("all", all, 3), ("back", back, 3), ("chain", chain, 3)]
+    {
+        for functions in [40, 80] {
+            let steps = steps(calls, functions);
+            assert!(steps >= functions, "{shape}: {steps} steps for {functions} functions");
+            let most = called * functions * functions + 30 * functions;
+            assert!(steps <= most, "{shape}: {steps} steps for {functions} functions");
+        }
     }
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
-/// functions written inside each other, each calling the one around it, are given what that one
-/// does in steps that grow with their calls. Each run on a thread of its own.
+/// functions written inside each other are given what those they call do in steps that grow with
+/// the names of each, looked at once for each call of it and once by the function around it. Each
+/// run on a thread of its own.
 #[test]
 fn functions_inside_each_other_share_their_facts_once() {
-    let steps = |functions: usize| {
-        let inside = (1..functions).rev().fold(String::from("a"), |inside, i| {
-            format!(
-                "g{} := fn (k := i32) -> i32 ( {inside} ), if k > 2 ( return g{} (k - 1) ), a",
-                i + 1,
-                i - 1
-            )
+    let steps = |calls: fn(usize, usize) -> Vec<usize>, functions: usize| {
+        let inside = (1..=functions).rev().fold(String::new(), |inside, i| {
+            let calls = calls(i, functions).into_iter();
+            let calls: String =
+                calls.map(|to| format!("if k > 2 ( return g{to}(k - 1) ), ")).collect();
+            format!("g{i} := fn (k := i32) -> i32 ( {inside}{calls}a ), ")
         });
-        let src = format!(
-            "a := mut i32 7, g0 := fn (k := i32) -> i32 ( g1 := fn (k := i32) -> i32 ( {inside} ), \
-             if k > 4 ( return g1 (k - 1) ), a ), g0(i32 5)"
-        );
+        let src = format!("a := mut i32 7, {inside}g1(i32 1)");
         on_work_stack(move || {
             assert_eq!(run_in_pass(&src), 7, "{src}");
             crate::parse::FACT_STEPS.with(|steps| steps.get())
         })
     };
-    let [few, many] = [20, 40].map(steps);
-    assert!(few >= 20, "{few} steps for 20 functions");
-    assert!(many <= 2 * few + 20, "{few} steps for 20 functions, {many} for 40");
+    // By each shape, what twice the functions may multiply the steps by: their calls times the
+    // names of each.
+    type Calls = fn(usize, usize) -> Vec<usize>;
+    let shapes: [(&str, Calls, usize); 5] = [
+        ("each the outermost", |_, _| vec![1], 2),
+        ("each the one around it", |i, _| vec![(i - 1).max(1)], 4),
+        ("each the one half-way out", |i, _| vec![(i / 2).max(1)], 4),
+        ("the innermost all", |i, n| if i == n { (1..=n).collect() } else { vec![1] }, 4),
+        ("each all around it", |i, _| (1..=i).collect(), 8),
+    ];
+    for (shape, calls, times) in shapes {
+        let [few, many] = [20, 40].map(|functions| steps(calls, functions));
+        assert!(few >= 20, "{shape}: {few} steps for 20 functions");
+        let most = times * few + 40;
+        assert!(many <= most, "{shape}: {few} steps for 20 functions, {many} for 40");
+    }
 }
 
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a

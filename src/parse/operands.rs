@@ -2340,16 +2340,22 @@ impl<'a> Parser<'a> {
     /// For every open function whose parameter scope the binding's scope lies below,
     /// the read is of an outer name and the binding joins its `FN_OUTER` list
     /// once; a scope on no stack (a section's), and a file's name, lie below every function.
+    /// The function that declares it, open around those, is told of it ([`OpenFn::seen`]).
     fn note_frames_read(&mut self, binding: DyadPtr) {
         // The name of the held type being built stands for its node, no place of the call.
         if binding.is_null() || self.cx.frames.is_empty() || binding == self.cx.held_own.0 {
             return;
         }
         let depth = self.scope_depth(binding);
-        for frame in &mut self.cx.frames {
-            if depth < frame.below && frame.outer_seen.insert(binding) {
+        let inside = self.cx.frames.partition_point(|frame| frame.below <= depth);
+        let (around, inside) = self.cx.frames.split_at_mut(inside);
+        for frame in &mut *inside {
+            if frame.seen.insert(binding) {
                 frame.outer.push(binding);
             }
+        }
+        if let (Some(owner), false) = (around.last_mut(), inside.is_empty()) {
+            owner.seen.insert(binding);
         }
     }
 

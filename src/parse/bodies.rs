@@ -23,8 +23,9 @@ pub(super) struct OpenFn {
     /// The bindings of the outer names the body has read so far, first-read
     /// order, each once: the function's `FN_OUTER` list.
     pub(super) outer: Vec<DyadPtr>,
-    /// The bindings `outer` holds, so a read already listed is found in one lookup.
-    pub(super) outer_seen: HashSet<DyadPtr>,
+    /// The bindings `outer` holds, so a read already listed is found in one lookup, and those of
+    /// its own names a function inside it reads, which that one's facts give it no more.
+    pub(super) seen: HashSet<DyadPtr>,
     /// `open`'s length outside the body: the scopes a `return` leaves are the ones past it.
     pub(super) open_below: usize,
     /// Every `return` in the body, committed to the result type as the tail is.
@@ -133,7 +134,7 @@ impl OpenFn {
             size: 0,
             below: 0,
             outer: Vec::new(),
-            outer_seen: HashSet::new(),
+            seen: HashSet::new(),
             open_below: 0,
             returns: Vec::new(),
             result: std::ptr::null_mut(),
@@ -1876,7 +1877,7 @@ impl<'a> Parser<'a> {
             size: 0,
             below: self.cx.scopes.depth(),
             outer: Vec::new(),
-            outer_seen: HashSet::new(),
+            seen: HashSet::new(),
             open_below: self.cx.open.len(),
             returns: Vec::new(),
             result: std::ptr::null_mut(),
@@ -1914,6 +1915,7 @@ impl<'a> Parser<'a> {
         let OpenFn {
             size: frame_size,
             outer,
+            seen,
             returns,
             result: place,
             gives_at,
@@ -1922,7 +1924,7 @@ impl<'a> Parser<'a> {
             unknown,
             ..
         } = self.cx.frames.pop().expect("pushed above");
-        let read = self.unfinished.close(node);
+        let read = self.unfinished.close(node, seen);
         let body = body?;
         if let Some(at) = gives_at.filter(|_| !place.is_null()) {
             return Err(self.fail_at(at, ParseError::ResultWrittenGives));
