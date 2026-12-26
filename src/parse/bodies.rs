@@ -427,14 +427,13 @@ impl OpenScope {
     }
 
     /// How far the line being parsed has gone in what it holds, ends, runs and gives, its
-    /// comments apart: a constructor that failed part-way left the line as it found it where this
-    /// is unchanged.
-    pub(super) fn line_reach(&self) -> [usize; 10] {
+    /// comments and the values the pass ran early apart: a constructor that failed part-way left
+    /// the line as it found it where this is unchanged.
+    pub(super) fn line_reach(&self) -> [usize; 9] {
         [
             self.exit.len(),
             self.ended.len(),
             self.unrun.len(),
-            self.stood.len(),
             self.address_holds.len(),
             self.narrowed.len(),
             self.unsettled.len(),
