@@ -2208,7 +2208,7 @@ impl<'a> Parser<'a> {
     /// The first failure of a body, at its place in it; `FieldsNeedFree` for a field that owns
     /// what it holds where no `free` line frees it.
     fn build_functions(&mut self, node: DyadPtr, read: ReadBody) -> Result<(), ParseError> {
-        let ReadBody { mut def, fields, field_scope, waiting, .. } = read;
+        let ReadBody { mut def, fields, field_scope, waiting: mut order, .. } = read;
         def.block = (field_scope, fields);
         let slots: Vec<_> = def.slot_lines.iter().map(|line| line.built).collect();
         // SAFETY: `node` carries the record `fill_slots` filled, and is laid out.
@@ -2221,7 +2221,6 @@ impl<'a> Parser<'a> {
         self.cx.scopes.push(def.scope);
         self.cx.definitions.push(def);
         self.cx.open.push(OpenScope::default());
-        let mut order = waiting.clone();
         order.sort_by_key(|f| (!slots.contains(f), *f == parse));
         let built = order.into_iter().try_for_each(|f| self.build_waiting(f));
         let built = built.and_then(|()| self.drain_body());
@@ -2230,9 +2229,6 @@ impl<'a> Parser<'a> {
         around.stood.append(&mut body.take_stood());
         self.cx.definitions.pop();
         self.cx.scopes.truncate(depth);
-        for f in waiting {
-            self.waiting_fns.remove(&f);
-        }
         built?;
         // SAFETY: `node`'s record holds its fields; each field's binding is a binding dyad.
         unsafe { check_fields_free(self.types, node) }

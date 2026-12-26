@@ -18,8 +18,8 @@ pub(super) const RECEIVER: u8 = 4;
 
 #[cfg(test)]
 thread_local! {
-    /// How many steps this thread took to find what a function awaits, and to join facts, those a
-    /// name read takes apart.
+    /// How many steps this thread took to find what a function awaits, to hand on the functions
+    /// that wait, and to join facts, those a name read takes apart.
     pub(crate) static FACT_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -112,7 +112,7 @@ impl<'a> Parser<'a> {
             if outer.waiting.len() < waiting.len() {
                 std::mem::swap(&mut outer.waiting, &mut waiting);
             }
-            outer.waiting.append(&mut waiting);
+            outer.waiting.extend(waiting.into_iter().inspect(|_| count_step()));
             return Ok(());
         }
         for f in &waiting {

@@ -659,6 +659,14 @@ fn a_function_of_a_type_that_fills_a_slot_uses_that_type() {
             ("v := t (3), print «{v.g (t (5))}»", "free 5\n8\nfree 3\n"),
         ],
     );
+    // A `parse` that makes and frees one at parse, with the type's `free` written below it.
+    assert_prints(&[(
+        "t := type ( n := pub mut i32, parse := static pub fn (tape := parsing_tape) -> void! ( \
+         h := fn () -> i32 ( v := mut t ?, v.n = 3, v.n ), k := static h(), print «{k}», \
+         tape.is_constructed[0] = true ), free := static fn () -> void ( print «free» ) ), \
+         a := t, 5",
+        "free\n3\nfree\n5",
+    )]);
     for (value, more, want) in [
         ("5", "f := static pub fn () -> i32 ( w := t, return w.x + x )", "10\n"),
         ("t.k ()", "k := static pub fn () -> i32 ( 8 ), f := static pub fn () -> i32 ( x )", "8\n"),
@@ -704,6 +712,112 @@ fn a_type_built_at_run_is_used_by_its_own_functions() {
             ("v := p (4), w := q (6), print «{w.f (v).x}»", "10\n"),
             ("print «{p == q} {p == r} {p.size_bytes} {r.size_bytes}»", "true false 4 8\n"),
         ],
+    );
+    // The members of a union that holds the type are part of what the type is made by.
+    let union =
+        |a: &str| format!("inline «k := static pub type union ( {a} := mut i32, b := mut u )»");
+    assert_prints(&[(
+        &format!(
+            "mk := fn (n := i32) -> type ( u := type ( x := pub i32, macro if n == 1 ( {} ) \
+             else ( {} ) ), u ), print «{{mk(1) == mk(2)}} {{mk(1) == mk(1)}}»",
+            union("a"),
+            union("c"),
+        ),
+        "false true",
+    )]);
+    // A body that fails while a line a `macro` placed is read is shown in its own text.
+    let late =
+        "mk := fn (a := type) -> type ( type ( x := pub a, f := static pub fn () -> i32 ( late ), \
+                macro ( inline «k := static pub f()» ) ) ), late := static i32 1, \
+                t := type mk(i32), t.k";
+    for says in [
+        "placed code:1:18: error: the body of `f`, a function used here, could not be built:",
+        "body of `f`:1:46: error: unknown name `late`",
+    ] {
+        assert_refused(&[(late, says)]);
+    }
+}
+
+/// A function of a type is built once the type's fields are read, and is the same as if it had been
+/// built where it is written: the lines after it, the code a `macro` places and a branch the pass
+/// drops read what they do elsewhere (›A function in a type's body may build, take and give values
+/// of that type by the type's own name‹ [[R413]]).
+#[test]
+fn a_function_of_a_type_is_built_as_where_it_is_written() {
+    // A type in the body, with no function of its own, builds none of the functions around it.
+    assert_runs_on_both_tiers(
+        "t := type ( x := pub i32, f := static pub fn () -> t ( t (3, 4) ), \
+         k := static pub type ( z := pub i32 ), y := pub i32 )",
+        &[("print «{t.f().y}»", "4\n")],
+    );
+    // What a `static` line in it reads out of ends when the type's own line does.
+    assert_prints(&[
+        (
+            "d := type ( n := pub i32, free := static fn () -> void ( print «freed {n}» ) ), \
+             g := fn () -> d ( d (7) ), \
+             t := type ( x := pub i32, f := static pub fn () -> i32 ( k := static g().n, k ) ), \
+             print «{t.f()}», 5",
+            "freed 7\n7\n5",
+        ),
+        // A `macro` around the type is not one around the function's lines.
+        (
+            "t := type ( macro ( u := type ( x := pub i32, \
+             f := static pub fn () -> void ( inline «b := pub u8» ) ), u(1).f() ) ), \
+             print «{t.size_bytes}»",
+            "1",
+        ),
+    ]);
+    assert_refused(&[
+        (
+            "t := type ( x := pub i32, macro if true ( \
+             inline «f := static pub fn () -> i32 ( nope )» ) ), 1",
+            "placed code:1:32: error: unknown name `nope`",
+        ),
+        (
+            "t := type ( x := pub i32, macro ( inline «f := static pub fn () -> i32 ( ? )» ) ), \
+             t.f()",
+            "this may reach the `?` at 1:58, which stands in place of code not written yet",
+        ),
+        // The branch the pass drops never runs, and the function in it is read as any other.
+        (
+            "t := type ( x := pub i32, f := static pub fn () -> i32 ( y := mut i32 2, y.free(), y ), \
+             k := static pub ( if true 1 else f() ) ), t.k",
+            "1:84: error: `y` is dead here",
+        ),
+    ]);
+}
+
+/// A function of a type may make a type of its own as it is read: nothing of the line around it
+/// waits to run first, since the lines of the outer type's body ran as they were read (›The pass
+/// runs only as far as it must, in order, and never twice‹ [[R288]]).
+#[test]
+fn a_function_of_a_type_makes_a_static_type_of_its_own() {
+    for (body, want) in [
+        ("u := static type ( y := pub i32 ), w := u (7), w.y", "7\n"),
+        (
+            "u := static type ( y := pub i32 ), v := static type ( y := pub i32 ), \
+             if u == v ( 1 ) else ( 0 )",
+            "1\n",
+        ),
+        (
+            "u := static type ( y := pub i32, g := static pub fn () -> i32 ( \
+             w := static type ( z := pub i32 ), w (3).z ) ), u.g()",
+            "3\n",
+        ),
+        // One with a field of the type around it.
+        ("u := static type ( y := pub t ), v := u (t (9)), v.y.x", "9\n"),
+    ] {
+        let defs = format!("t := type ( x := pub i32, f := static pub fn () -> i32 ( {body} ) )");
+        assert_runs_on_both_tiers(&defs, &[("print «{t.f()}»", want)]);
+        let inside = format!("g := fn () -> i32 ( {defs}, t.f() ), print «{{g()}}»");
+        assert_runs(&[(inside, want)]);
+    }
+    // In a type built at run, whose key such a type is part of.
+    assert_runs_on_both_tiers(
+        "mk := fn (a := type) -> type ( type ( x := pub a, f := static pub fn () -> type ( \
+         u := static type ( y := pub i32, g := static pub fn () -> i32 ( 1 ) ), u ) ) ), \
+         p := type mk(i32), q := type mk(u8)",
+        &[("print «{p.f() == q.f()} {p.f() == p.f()}»", "true true\n")],
     );
 }
 
@@ -4615,6 +4729,8 @@ fn a_type_its_parse_gave_up_has_nothing_to_read() {
             assert_refused(&[(&src, says)]);
         }
     }
+    // Nothing builds it any more, so a function that gives it does not wait for it.
+    assert_prints(&[(&format!("{defs}, f := fn () -> kept[0] ( ? ), 5"), "5")]);
 }
 
 /// The seed's own walk of the mints takes a type given up as none kept, so the operator's type is
@@ -9067,6 +9183,12 @@ fn a_held_line_in_a_type_s_parse_reads_that_type_as_the_pass_did_there() {
     let (code, stdout, stderr) = run_line(&src);
     assert_eq!((code, stdout.as_str()), (Some(1), "woke\n"), "{src}: stderr: {stderr}");
     let refused = "held line:1:3: error: expected one expression, found more";
+    assert!(stderr.contains(refused), "{src}: stderr: {stderr}");
+    // A line held in a function of a type the file makes, first read inside `mk`'s own body.
+    let mk = format!("{plain}, k := static pub ( {file}, 1 ) )");
+    let src = format!("{mk}, {file}, print «{{o.hf(mk)}}»");
+    let (code, stdout, stderr) = run_line(&src);
+    assert_eq!((code, stdout.as_str()), (Some(1), "woke\n"), "{src}: stderr: {stderr}");
     assert!(stderr.contains(refused), "{src}: stderr: {stderr}");
 }
 
@@ -36317,6 +36439,12 @@ fn a_write_slot_writes_a_field_declared_without_mut() {
              read := static fn (member := u64) -> void ( print «tag {tag}» ), \
              write := static fn (member := u64) -> void ( tag = 7 ) )";
     assert_runs_on_both_tiers(v, &[("x := mut v ?, x.n = 1, print «{x.n}»", "tag 7\n1\n")]);
+    // `read` does so too.
+    assert_runs_on_both_tiers(
+        "v := type ( tag := pub i32, n := pub mut i32, \
+         read := static fn (member := u64) -> void ( tag = 7 ) )",
+        &[("a := v (1, 2), y := a.n, print «{a.tag} {y}»", "7 2\n")],
+    );
     assert_refused(&[
         (
             "v := type ( tag := pub i32, set := static fn () -> void ( tag = 7 ) )",

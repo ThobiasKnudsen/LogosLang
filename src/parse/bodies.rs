@@ -1345,9 +1345,9 @@ impl<'a> Parser<'a> {
         Ok((f, receiver))
     }
 
-    /// The node of the function `head` opens in a type body, which its name points at from here
-    /// on, its own body waiting for the type's fields (›A function in a type's body may build, take
-    /// and give values of that type by the type's own name‹ [[R413]]).
+    /// The node of the function `head` opens in a type body, its own body waiting for the type's
+    /// fields (›A function in a type's body may build, take and give values of that type by the
+    /// type's own name‹ [[R413]]).
     fn await_body(&mut self, head: FnHead<'a>, signature: DyadPtr) -> DyadPtr {
         let def = self.cx.definitions.last().expect("a member `fn` is read in a type body");
         let scope = def.scope;
@@ -1358,8 +1358,6 @@ impl<'a> Parser<'a> {
             words[FN_TEARDOWN] = def.self_type;
         }
         let f = self.rt.store.alloc_words(signature, &words);
-        // SAFETY: a member's `binding` is a binding dyad from the store.
-        unsafe { self.cx.scopes.publish(head.binding, f) };
         if head.slot.is_some() {
             self.slot_built(f, false);
         }
@@ -1396,7 +1394,6 @@ impl<'a> Parser<'a> {
             origin,
             named_to: std::cell::Cell::new(named_to),
             macros,
-            dropping: owner.dropping,
             held: owner.held,
             building_at_read: owner.building_at_read.clone(),
             ..Context::nested(owner, source, ScopeStack::new())
@@ -1415,8 +1412,6 @@ impl<'a> Parser<'a> {
         cx.definitions = lend(&mut owner.definitions, at);
         cx.definitions.push(owner.definitions[0].lend_to(head.slot, &head.params));
         cx.open = lend(&mut owner.open, open);
-        cx.ended_log = std::mem::take(&mut owner.ended_log);
-        (cx.program_value, cx.tail_values) = (owner.program_value, owner.tail_values);
         if let Some((feed, pairs)) = owner.walked(source) {
             cx.feed = feed.take();
             cx.pairs = std::mem::replace(pairs, Pairs::new(""));
@@ -1431,8 +1426,6 @@ impl<'a> Parser<'a> {
             *feed = cx.feed.take();
             *pairs = std::mem::replace(&mut cx.pairs, Pairs::new(""));
         }
-        (owner.program_value, owner.tail_values) = (cx.program_value, cx.tail_values);
-        owner.ended_log = std::mem::take(&mut cx.ended_log);
         take_back(&mut owner.open, std::mem::take(&mut cx.open));
         let def = cx.definitions.pop().expect("pushed above");
         owner.definitions[0].take_back(def);
@@ -1442,7 +1435,7 @@ impl<'a> Parser<'a> {
         owner.scopes.take_back(std::mem::take(&mut cx.scopes));
         drop(g);
         let failed = Spot { at: failed_at, ..end };
-        // SAFETY: as in `await_body`.
+        // SAFETY: a member's `binding` is a binding dyad from the store.
         let name = || unsafe { Binding::spelling(head.binding) };
         built.map(|_| ()).map_err(|e| {
             self.fail_in(&failed, e).unwrap_or_else(|(text, at, e)| {
@@ -1802,9 +1795,9 @@ impl<'a> Parser<'a> {
     /// frame opened on the `fn` node, the parameters laid out in it on their bindings, the
     /// body parsed deferred with the parameter scope reopened. The node is `spec`, a run
     /// body's node minted for its set or one its name points at already, or fresh, and `binding`
-    /// points at it before the body parses, so a recursive self-call resolves its types. `result` is the source after `->`, `None` for
-    /// a type's `run` body, which writes none. What comes after the node is for
-    /// [`Self::finish_facts`].
+    /// points at it before the body parses, so a recursive self-call resolves its types. `result`
+    /// is the source after `->`, `None` for a type's `run` body, which writes none. What comes
+    /// after the node is for [`Self::finish_facts`].
     ///
     /// # Safety
     /// `signature` must be a function's type, `fn` itself where a parameter's or the output is not
@@ -3926,7 +3919,8 @@ impl<'a> Parser<'a> {
 
     /// `cell` was just built where the pass runs a line once it has parsed it: a node that runs,
     /// a call or an operator, runs only then. A node that runs nothing holds nothing that runs, so
-    /// what the line noted inside it, the cells it took among it, left the line.
+    /// what the line noted inside it, the cells it took among it, left the line. The bracket of a
+    /// type's body runs nothing either: its lines ran as they were read.
     pub(super) fn note_runs(&mut self, cell: &Cell) {
         use crate::identities::read::{read_kind, Read};
         if !self.in_pass_order() {
@@ -3939,7 +3933,7 @@ impl<'a> Parser<'a> {
         let runs = unsafe {
             matches!(read_kind(types, value), Read::Executable(_))
                 && !crate::identities::ran::stands_ran(types, value)
-        };
+        } && !self.handed_bodies.contains_key(&value);
         if runs {
             open.runs.push(cell.start);
         } else {

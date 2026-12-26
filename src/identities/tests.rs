@@ -9049,7 +9049,9 @@ fn functions_that_all_reach_each_other_share_their_facts_once() {
     let ring: fn(usize, usize) -> [usize; 3] = |i, n| [(i + 1) % n; 3];
     let all: fn(usize, usize) -> [usize; 3] = |i, n| [(i + 1) % n, 0, i / 2];
     let back: fn(usize, usize) -> [usize; 3] = |i, n| [(i + n - 1) % n, n - 1, (i + n) / 2];
-    for (shape, calls) in [("ring", ring), ("all", all), ("back", back)] {
+    let chain: fn(usize, usize) -> [usize; 3] =
+        |i, n| [(i + 1).min(n - 1), i.saturating_sub(1), n - 1];
+    for (shape, calls) in [("ring", ring), ("all", all), ("back", back), ("chain", chain)] {
         let [few, many] = [40, 80].map(|functions| steps(calls, functions));
         assert!(few >= 40, "{shape}: {few} steps for 40 functions");
         assert!(many <= 2 * few + 40, "{shape}: {few} steps for 40 functions, {many} for 80");
