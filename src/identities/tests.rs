@@ -5523,12 +5523,12 @@ fn a_slot_is_declared_in_its_own_form_and_a_run_type_has_no_place() {
     ] {
         assert_eq!(parse_err(wrong), ParseError::SlotForm(kind), "{wrong}");
     }
-    // A slot's `fn` is read as any member's, so a body that fails is refused before its form.
+    // The form stands in the slot's line, and its body is built once every line is read.
     for wrong in [
         "t := type (free := static pub fn (x := i32) -> void ( 0 ))",
         "t := type (free := static pub fn () -> void! ( 0 ))",
     ] {
-        assert_eq!(parse_err(wrong), ParseError::VoidBodyGives, "{wrong}");
+        assert_eq!(parse_err(wrong), wrong_form(SlotKind::Free), "{wrong}");
     }
     assert_eq!(
         parse_err("t := type (parse_rank := static pub *.parse_rank + 1)"),
@@ -9079,6 +9079,147 @@ fn what_a_type_starts_with_is_read_off_its_fields_once() {
     }
 }
 
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: the
+/// functions of a type that all reach each other are given what the others do in steps that grow
+/// with the names of each, looked at once for each function that calls it, and no more often handed
+/// on. Each run on a thread of its own.
+#[test]
+fn functions_that_all_reach_each_other_share_their_facts_once() {
+    let steps = |calls: fn(usize, usize) -> [usize; 3], functions: usize| {
+        let bodies: String = (0..functions)
+            .map(|i| {
+                let [first, second, third] = calls(i, functions);
+                format!(
+                    "f{i} := static pub fn (k := i32) -> i32 ( \
+                     if k > 0 ( return f{first} (k - 1) ), if k > 1 ( return f{second} (k) ), \
+                     if k > 2 ( return f{third} (k) ), x ), "
+                )
+            })
+            .collect();
+        let src = format!("t := type ( {bodies}x := pub i32 ), a := t (7), a.f3(i32 5)");
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    let ring: fn(usize, usize) -> [usize; 3] = |i, n| [(i + 1) % n; 3];
+    let all: fn(usize, usize) -> [usize; 3] = |i, n| [(i + 1) % n, 0, i / 2];
+    let back: fn(usize, usize) -> [usize; 3] = |i, n| [(i + n - 1) % n, n - 1, (i + n) / 2];
+    let chain: fn(usize, usize) -> [usize; 3] =
+        |i, n| [(i + 1).min(n - 1), i.saturating_sub(1), n - 1];
+    // By each shape, how many functions each calls; each is given the names of all.
+    for (shape, calls, called) in
+        [("ring", ring, 1), ("all", all, 3), ("back", back, 3), ("chain", chain, 3)]
+    {
+        for functions in [40, 80] {
+            let steps = steps(calls, functions);
+            assert!(steps >= functions, "{shape}: {steps} steps for {functions} functions");
+            let most = 2 * called * functions * functions + 30 * functions;
+            assert!(steps <= most, "{shape}: {steps} steps for {functions} functions");
+        }
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
+/// functions written inside each other are given what those they call do in steps that grow with
+/// the names of each, looked at once for each call of it and once by the function around it. Each
+/// run on a thread of its own.
+#[test]
+fn functions_inside_each_other_share_their_facts_once() {
+    let steps = |calls: fn(usize, usize) -> Vec<usize>, functions: usize| {
+        let inside = (1..=functions).rev().fold(String::new(), |inside, i| {
+            let calls = calls(i, functions).into_iter();
+            let calls: String =
+                calls.map(|to| format!("if k > 2 ( return g{to}(k - 1) ), ")).collect();
+            format!("g{i} := fn (k := i32) -> i32 ( {inside}{calls}a ), ")
+        });
+        let src = format!("a := mut i32 7, {inside}g1(i32 1)");
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    // By each shape, what twice the functions may multiply the steps by: their calls times the
+    // names of each.
+    type Calls = fn(usize, usize) -> Vec<usize>;
+    let shapes: [(&str, Calls, usize); 5] = [
+        ("each the outermost", |_, _| vec![1], 2),
+        ("each the one around it", |i, _| vec![(i - 1).max(1)], 4),
+        ("each the one half-way out", |i, _| vec![(i / 2).max(1)], 4),
+        ("the innermost all", |i, n| if i == n { (1..=n).collect() } else { vec![1] }, 4),
+        ("each all around it", |i, _| (1..=i).collect(), 8),
+    ];
+    for (shape, calls, times) in shapes {
+        let [few, many] = [20, 40].map(|functions| steps(calls, functions));
+        assert!(few >= 20, "{shape}: {few} steps for 20 functions");
+        let most = times * few + 40;
+        assert!(many <= most, "{shape}: {few} steps for 20 functions, {many} for 40");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
+/// function that makes one call many times is given what the function it calls does once, whether
+/// that one is still being read (`c`) or waits for one that is (`d`). Each run on a thread of its
+/// own.
+#[test]
+fn a_call_made_again_is_given_its_facts_once() {
+    let steps = |callee: &str, calls: usize| {
+        let names: String = (0..20).map(|i| format!("a{i} := mut i32 1, ")).collect();
+        let reads = (0..20).map(|i| format!("a{i}")).collect::<Vec<_>>().join(" + ");
+        let again = format!("if k > 2 ( return {callee}(k) ), ").repeat(calls);
+        let src = format!(
+            "{names}t := type ( x := pub i32, c := static pub fn (k := i32) -> i32 ( \
+             if k > 0 ( return e(k - 1) ), {reads} ), \
+             e := static pub fn (k := i32) -> i32 ( {again}7 ), \
+             d := static pub fn (k := i32) -> i32 ( if k > 2 ( return c(k) ), 7 ) ), t.c(i32 1)"
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    for callee in ["c", "d"] {
+        let [few, many] = [10, 1000].map(|calls| steps(callee, calls));
+        assert!(few >= 20, "{callee}: {few} steps for 10 calls");
+        // Each call asks whether what it calls still waits: for its names, its effect and its use
+        // of the value.
+        assert!(many - few <= 3 * 990, "{callee}: {few} steps for 10 calls, {many} for 1000");
+    }
+}
+
+/// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: of
+/// functions that each call the next and the one before, each waits for the one before. What the
+/// last one waits for is looked up along them all once, however often it is called after that.
+/// Each run on a thread of its own.
+#[test]
+fn what_a_function_waits_for_is_looked_up_along_the_others_once() {
+    let steps = |calls: usize| {
+        let row: String = (0..80)
+            .map(|i| {
+                let next = (i + 1).min(79);
+                let before = if i == 0 { "c".to_string() } else { format!("d{}", i - 1) };
+                format!(
+                    "d{i} := static pub fn (k := i32) -> i32 ( if k > 2 ( return d{next}(k) ), \
+                     if k > 3 ( return {before}(k) ), 7 ), "
+                )
+            })
+            .collect();
+        let again = "if k > 2 ( return d79(k) ), ".repeat(calls);
+        let src = format!(
+            "t := type ( x := pub i32, c := static pub fn (k := i32) -> i32 ( \
+             if k > 4 ( return d0(k) ), if k > 0 ( return e(k - 1) ), 7 ), {row}\
+             e := static pub fn (k := i32) -> i32 ( {again}7 ) ), t.c(i32 1)"
+        );
+        on_work_stack(move || {
+            assert_eq!(run_in_pass(&src), 7, "{src}");
+            crate::parse::FACT_STEPS.with(|steps| steps.get())
+        })
+    };
+    let [few, many] = [10, 1000].map(steps);
+    assert!(few >= 80, "{few} steps for 10 calls");
+    assert!(many - few <= 3 * 990, "{few} steps for 10 calls, {many} for 1000");
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]: a
 /// write through a chain of functions, each ending in a call of the one before, reads each body
 /// once for what holds its place, and a write after it reads none again. Each run on a thread of
@@ -9253,8 +9394,8 @@ fn an_extern_function_runs_alike_at_the_top_and_on_both_tiers() {
     assert_eq!(compiled[0], Ok(321), "its body is machine code already");
 }
 
-/// A text read a word at a time gives the words `lex «…»` gives of it, and stops with its error
-/// where nothing spells the next one (›`-` negates where a space stands before it and none after, or
+/// A text read a word at a time gives the words `lex «…»` gives of it, and where nothing spells the
+/// next one its error, and goes on to the end of the text (›`-` negates where a space stands before it and none after, or
 /// no value stands to its left; any other `-` subtracts‹ [[R157]]).
 #[test]
 fn a_text_lexed_a_word_at_a_time_gives_the_words_lexed_from_it_whole() {
@@ -9315,42 +9456,40 @@ fn a_text_lexed_a_word_at_a_time_gives_the_words_lexed_from_it_whole() {
         "«a {b",
     ];
     texts.extend(short.map(String::from));
-    let mut stopped = Vec::new();
+    let mut refused = Vec::new();
     for text in &texts {
         let whole = crate::parse::lex_fragment(&s, &trie, &mut store, &core, text);
         let number = store.listed.len() as u32;
         // SAFETY: `texts` stays as it is until the test ends.
         store.listed.push(unsafe { crate::parse::ListedText::new(text) });
-        let (mut byte, mut words) = (0, Vec::new());
-        let stop = loop {
-            match crate::parse::lex_next(&s, &trie, &mut store, &core, number, byte) {
-                Ok(Some(cell)) => {
-                    byte = cell.end() as u32;
-                    words.push(cell);
-                }
-                Ok(None) => break None,
-                Err(e) => break Some(e),
-            }
-        };
+        let (mut byte, mut words, mut unread) = (0, Vec::new(), Vec::new());
+        while let Some((cell, why)) =
+            crate::parse::lex_next(&s, &trie, &mut store, &core, number, byte).expect(text)
+        {
+            assert!(cell.end() as u32 > byte, "{text}");
+            byte = cell.end() as u32;
+            words.push(cell);
+            unread.extend(why.map(|unread| unread.why));
+        }
         let told = |c: &crate::parse::Cell| {
             let names = (!c.is_fresh(&core)).then(|| (c.identity(&core), c.binding(&core)));
             (c.start, c.spelling().to_string(), names)
         };
         match whole {
             Ok(tape) => {
-                assert_eq!(stop, None, "{text}");
+                assert_eq!(unread, Vec::<String>::new(), "{text}");
                 assert_eq!(words.len(), tape.cells().len(), "{text}");
                 for (word, cell) in words.iter().zip(&tape.cells()) {
                     assert_eq!(told(word), told(cell), "{text}");
                 }
             }
             Err(e) => {
-                assert_eq!(stop, Some(crate::run::RunError::unlexed(&e)), "{text}");
-                stopped.push(text);
+                assert_eq!(unread.first(), Some(&crate::report::resolve_message(&e)), "{text}");
+                refused.push(text);
             }
         }
     }
-    assert_eq!(stopped, ["t.0.1", "5mango", "a «", "a - «{»", "«a {b"]);
+    assert_eq!(refused, ["t.0.1", "5mango", "a «", "a - «{»", "«a {b"]);
 }
 
 /// What a word is lexed by is kept with the text at the byte a word ended, so a byte no word ended
@@ -9363,7 +9502,8 @@ fn a_byte_no_word_ended_at_has_nothing_to_its_left() {
     // SAFETY: the text is a constant.
     store.listed.push(unsafe { crate::parse::ListedText::new("a - b") });
     let mut at = |byte| {
-        let cell = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, byte).unwrap().unwrap();
+        let next = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, byte);
+        let (cell, _) = next.unwrap().unwrap();
         (cell.identity(&core), cell.end())
     };
     assert_eq!(at(1), (core.negate, 3));
@@ -9461,6 +9601,7 @@ fn a_word_after_one_read_in_two_ways_is_never_guessed() {
         ("«x -1»", as_a_type, 2, Ok(313)),
         ("«x + 1»", as_a_type, 2, Ok(313)),
         ("«x@ - 1»", as_a_type, 3, depends(2)),
+        ("«x.@ - 1»", as_a_type, 4, depends(3)),
         ("«x - 1»", "", 2, Ok(303)),
         ("«x - 1»", "first_j := word(&j),\n", 2, Ok(313)),
     ] {
@@ -9507,9 +9648,10 @@ fn a_type_that_lists_a_text_is_made_anew_by_each_call() {
     assert_eq!(over_start_file(LEXER, body), vec![Ok(1); 3]);
 }
 
-/// What the lexer cannot give a word for stops the run with the reason, on both tiers.
+/// A text no call listed, and a byte where no word starts, stop the run with the reason, on both
+/// tiers; at the end of a text and past it a program is given what stands for the end.
 #[test]
-fn a_word_that_cannot_be_read_stops_the_run() {
+fn a_byte_no_word_can_start_at_stops_the_run() {
     let at = |text: &str, byte: u32| {
         format!(
             "byte := mut u32 {byte}, end := here.scope, w := lex_next({text}, &byte, end),\n\
@@ -9519,19 +9661,230 @@ fn a_word_that_cannot_be_read_stops_the_run() {
     for (body, message) in [
         (at("7", 0), "no text has the number 7"),
         (at("text_number(«æ»)", 1), "byte 1 is inside a character, where no word starts"),
-        (
-            at("text_number(«99999999999999999999999999999999999999999999999999»)", 0),
-            "this is not a valid literal",
-        ),
-        (
-            at("text_number(«\\«»)", 0),
-            "this text will not lex: this `«` has no `»`: write `\\«` for one as text",
-        ),
     ] {
         assert_eq!(over_start_file(LEXER, &body), vec![Err(message.to_string()); 3], "{body}");
     }
     assert_eq!(over_start_file(LEXER, &at("text_number(«a»)", 1)), vec![Ok(1); 3]);
     assert_eq!(over_start_file(LEXER, &at("text_number(«a»)", 9)), vec![Ok(1); 3]);
+}
+
+/// What a program that reads each of `texts` to its end is given, after the lines `before`: each word
+/// with the byte after it, and last what stands for the end, the scope the words are looked up in;
+/// as many times as `rounds` says. First with the reader interpreted, then compiled, each with how many
+/// blocks the program leaves alive.
+fn words_seen(before: &str, texts: &[&str], rounds: usize) -> [(Vec<String>, usize); 2] {
+    let program = |compiled: &str| {
+        let texts: Vec<String> = texts
+            .iter()
+            .enumerate()
+            .map(|(n, text)| {
+                let read = format!("read(text_{n}),\n").repeat(rounds);
+                format!("text_{n} := text_number(«{text}»),\n{read}")
+            })
+            .collect();
+        format!(
+            "scope_here := here.scope,\n\
+             {before}read := fn (text := u32) -> void (\n    \
+             byte := mut u32 0,\n    \
+             word := mut lex_next(text, &byte, scope_here),\n    \
+             while word != scope_here (\n        \
+             seen(word, byte, scope_here),\n        \
+             word = lex_next(text, &byte, scope_here)\n    \
+             ),\n    \
+             seen(word, byte, scope_here)\n\
+             ),\n\
+             {compiled}{}1",
+            texts.concat()
+        )
+    };
+    let file: &str = format!(
+        "{LEXER},\n\
+         seen := pub extern «logos_test_seen» fn (word := @dyad, byte := u32, scope := @dyad) -> void"
+    )
+    .leak();
+    [program(""), program("read.compile(),\n")].map(|src| {
+        on_work_stack(move || {
+            let (mut store, mut trie, core) = new_core();
+            carried::read_text_after_start(&mut store, &mut trie, &core, file)
+                .expect("the file reads");
+            let mut scopes = ScopeStack::new();
+            scopes.push(core.root_scope);
+            // SAFETY: the open scope is the root, a scope node from the store.
+            unsafe { scopes.open_new(&mut store, core.scope) };
+            let mut p =
+                Parser::new(&src, &mut store, &mut trie, &core, scopes).with_lower(&core.lower);
+            p.read_lines(crate::parse::LinesEnd::TextEnd).expect(&src);
+            p.finish().and_then(|_| p.end_tail()).and_then(|()| p.exit()).expect(&src);
+            let seen = extern_mod::tested::SEEN.take();
+            (seen, p.into_runtime().live_allocs())
+        })
+    })
+}
+
+/// A word that cannot be read is given as the dyad that holds its error, with what the lexer says
+/// of it, its place in the text and the scope it is looked up in, and the byte goes past it, so the
+/// words after it are read, on both tiers (›A constructor meets a constructed cell as a value‹
+/// [[R231]]).
+#[test]
+fn a_word_that_cannot_be_read_holds_its_error_and_the_next_is_read() {
+    let nines = format!("a {} b", "9".repeat(50));
+    let cases: &[(&str, &[&str])] = &[
+        ("", &["0 end"]),
+        ("a 2", &["1 unknown_name a", "3 number", "3 end"]),
+        (
+            "5mango a 2",
+            &[
+                "6 error.unreadable_word 1:1: unknown name ~5mango~",
+                "8 unknown_name a",
+                "10 number",
+                "10 end",
+            ],
+        ),
+        (
+            "a 5mango x",
+            &[
+                "1 unknown_name a",
+                "8 error.unreadable_word 1:3: unknown name ~5mango~",
+                "10 x",
+                "10 end",
+            ],
+        ),
+        (
+            "x 5mango",
+            &["1 x", "8 error.unreadable_word 1:3: unknown name ~5mango~", "8 end"],
+        ),
+        (
+            "5mango 6mango 5mango",
+            &[
+                "6 error.unreadable_word 1:1: unknown name ~5mango~",
+                "13 error.unreadable_word 1:8: unknown name ~6mango~",
+                "20 error.unreadable_word 1:15: unknown name ~5mango~",
+                "20 end",
+            ],
+        ),
+        // A quote that is never closed takes the rest of the text, the line after it too.
+        (
+            "x,\n\\«b,\nx",
+            &[
+                "1 x",
+                "2 ,",
+                "9 error.unreadable_word 2:1: this ~«~ has no ~»~: write ~\\«~ for one as text",
+                "9 end",
+            ],
+        ),
+        (
+            "«a \\{b», x",
+            &[
+                "11 error.unreadable_word 1:4: this ~{~ has no ~}~: write ~\\{~ for a brace as text",
+                "11 end",
+            ],
+        ),
+        (
+            "«æ»,\n  5mango,\nx",
+            &[
+                "6 string",
+                "7 ,",
+                "16 error.unreadable_word 2:3: unknown name ~5mango~",
+                "17 ,",
+                "19 x",
+                "19 end",
+            ],
+        ),
+        (
+            &nines,
+            &[
+                "1 unknown_name a",
+                "52 error.unreadable_word 1:3: this is not a valid literal",
+                "54 unknown_name b",
+                "54 end",
+            ],
+        ),
+        // The word stands as a value to the word after it.
+        (
+            "5mango-2",
+            &["6 error.unreadable_word 1:1: unknown name ~5mango~", "7 minus", "8 number", "8 end"],
+        ),
+        (
+            "5mango -2",
+            &["6 error.unreadable_word 1:1: unknown name ~5mango~", "8 negate", "9 number", "9 end"],
+        ),
+        (
+            "5mango.x",
+            &["6 error.unreadable_word 1:1: unknown name ~5mango~", "7 .", "8 x", "8 end"],
+        ),
+        // A spelling nothing declares can be read.
+        ("1 +æ -2", &["1 number", "3 +", "5 unknown_name æ", "7 negate", "8 number", "8 end"]),
+    ];
+    let texts: Vec<&str> = cases.iter().map(|&(text, _)| text).collect();
+    let expected: Vec<String> =
+        cases.iter().flat_map(|(_, seen)| *seen).map(|line| line.replace('~', "`")).collect();
+    for (seen, _) in words_seen("x := i32 5,\n", &texts, 1) {
+        assert_eq!(seen, expected);
+    }
+}
+
+/// Each word that cannot be read has one error, which a word read again gives again and nothing
+/// frees while the program runs, on both tiers: the blocks alive at a program's end are one for
+/// each such word, however many times the text is read (›An owning pointer is `own @T`‹ [[R68]]).
+#[test]
+fn a_text_read_again_makes_no_second_error_of_a_word_that_cannot_be_read() {
+    let text = "5mango ".repeat(1000);
+    let read = |rounds| words_seen("", &[&text], rounds);
+    for ((none, before), ((once, one), (thrice, three))) in
+        read(0).into_iter().zip(read(1).into_iter().zip(read(3)))
+    {
+        assert_eq!((none.len(), once.len(), thrice.len()), (0, 1001, 3003));
+        assert_eq!(once[999], "6999 error.unreadable_word 1:6994: unknown name `5mango`");
+        assert!(thrice.chunks(1001).all(|round| round == once));
+        assert_eq!((one - before, three - before), (1000, 1000));
+    }
+}
+
+/// What a word left the word after it is kept once, however many times the text is read, and two
+/// that differ in one part alone are both kept (›Reading a program takes time in step with its
+/// size; no walk runs once per path‹ [[R170]]).
+#[test]
+fn what_a_word_leaves_the_next_is_kept_once() {
+    let (mut store, trie, core) = new_core();
+    let mut s = ScopeStack::new();
+    s.push(core.root_scope);
+    // SAFETY: the text is a constant.
+    store.listed.push(unsafe { crate::parse::ListedText::new("a.b 5mango - 1 «s»@ -2, c") });
+    for _ in 0..100 {
+        let mut byte = 0;
+        while let Some((cell, _)) =
+            crate::parse::lex_next(&s, &trie, &mut store, &core, 0, byte).unwrap()
+        {
+            byte = cell.end() as u32;
+        }
+        assert_eq!(byte, 27);
+        assert_eq!(store.listed[0].most_answers(), 1);
+    }
+}
+
+/// The stop names the text, and comes too where the two readings differ in what stands left of the
+/// word alone, both a value.
+#[test]
+fn a_word_read_in_two_ways_stops_with_its_text_named() {
+    let program = |before: &str| {
+        format!(
+            "x := i32 5,\n\
+             {before}text := text_number(«x.. -1»), clean := text_number(«x.. -1»), end := here.scope,\n\
+             i := mut u32 2, j := mut u32 0, k := mut u32 0, w := mut end, c := mut end,\n\
+             w = lex_next(text, &i, end),\n\
+             w = lex_next(text, &j, end), w = lex_next(text, &j, end), w = lex_next(text, &j, end),\n\
+             c = lex_next(clean, &k, end), c = lex_next(clean, &k, end), c = lex_next(clean, &k, end),\n\
+             if w == c ( i64 1 ) else ( i64 0 )"
+        )
+    };
+    let stop = read_two_ways(3);
+    assert_eq!(over_start_file(LEXER, &program("")), vec![Err(stop.clone()); 3]);
+    let second = stop.replace("of text 0", "of text 1");
+    assert_ne!(second, stop);
+    assert_eq!(
+        over_start_file(LEXER, &program("first := text_number(«»),\n")),
+        vec![Err(second); 3]
+    );
 }
 
 /// A quote, a comment and a plain number are the node their own parse makes, a spelling nothing
@@ -9607,11 +9960,11 @@ fn a_word_is_the_innermost_binding_of_its_spelling() {
         declared.push(binding);
     }
     for binding in declared.into_iter().rev() {
-        let word = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, 0).unwrap().unwrap();
+        let word = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, 0).unwrap().unwrap().0;
         assert_eq!(word.binding(&core), binding);
         s.pop();
     }
-    let word = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, 0).unwrap().unwrap();
+    let word = crate::parse::lex_next(&s, &trie, &mut store, &core, 0, 0).unwrap().unwrap().0;
     assert!(word.is_fresh(&core));
 }
 

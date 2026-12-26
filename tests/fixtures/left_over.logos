@@ -1,0 +1,9 @@
+# A file whose value's line made a value nothing took, and whose next line is refused.
+tt := mut type ?,
+tt = i32,
+bag := type (
+    n := pub i32 ?,
+    free := static fn () -> void ( print «freed {n}» )
+),
+bag(1).n,
+print «{tt 1}»

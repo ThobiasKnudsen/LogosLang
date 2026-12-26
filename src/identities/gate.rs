@@ -86,6 +86,7 @@ pub(super) fn register(cx: &mut Cx, cs: &Callables) -> GateIds {
     );
     let asks = cx.store.alloc_head(cx.type_, record);
     let asks_leaf = callable::mint_native(cx.store, cs.callable, run_asks, cs.seed_native);
+    cx.placings.insert(asks, super::place::run_now);
     let record = meta::operand_record(
         cx,
         meta::TUPLE_TAG,
@@ -491,8 +492,9 @@ pub(crate) fn asked_by_is(p: &crate::parse::Parser, tape: &crate::parse::Parsing
 /// `x is w`: whether `x` has `asked` among the attributes of its type, the attribute word `w`
 /// taking nothing on its right (›`x is c` is membership‹ [[R281]]). `x` is read as a path, the
 /// node its expression stands for, also where the pass ran it and its value stands in its place
-/// (›Reading a path runs nothing‹ [[R273]]). It is a `bool` known here, or, where `x` is a node a
-/// tape holds, asked when the parse runs; `x`, `is` and `w` become one cell holding it.
+/// (›Reading a path runs nothing‹ [[R273]]). It is a `bool` known here, or, where `x` is a read
+/// [`super::tape::node_read`] knows, asked when the parse runs; `x`, `is` and `w` become one
+/// cell holding it.
 ///
 /// # Safety
 /// `asked` must be an attribute word's identity or an `offset` instance.
@@ -527,15 +529,20 @@ pub(crate) unsafe fn ask(
     Ok(Constructed::Placed)
 }
 
-/// The node [`ask`] builds over a read of a tape: the node read now, asked for the attribute.
+/// The node [`ask`] builds over a read of a tape: the node read now, asked for the attribute. A
+/// type the tape holds, read as one, has the marks the read is written with, as a value has (›A
+/// gate word reads the nearest value to its right and gives it with its type gated‹ [[R102]]), and
+/// the read still runs, since its run checks.
 fn run_asks(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
     // SAFETY: `node` is `[value, asked, op, output_type]`, built by `ask` with `value` a read of
     // a tape node and `asked` what `holds` takes.
     unsafe {
         let ops = dyad::value(node) as *const DyadPtr;
-        let held = rt.run(*ops)? as DyadPtr;
+        let (read, asked) = (*ops, *ops.add(1));
+        let held = rt.run(read)? as DyadPtr;
         let types = rt.types();
-        Ok(i64::from(of_value(types, held).is_some_and(|gates| holds(types, gates, *ops.add(1)))))
+        let marked = if super::tape::gives_type(types, read) { read } else { held };
+        Ok(i64::from(of_value(types, marked).is_some_and(|gates| holds(types, gates, asked))))
     }
 }
 

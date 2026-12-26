@@ -634,6 +634,9 @@ pub(crate) struct Host {
         isize,
         crate::parse::TapeRead,
     ) -> Result<i64, RunError>,
+    /// Reads a node the running constructor places where a type is checked, as `=` reads the value
+    /// it lands.
+    pub(crate) read_to_land: unsafe fn(*mut (), DyadPtr) -> Result<DyadPtr, RunError>,
     /// Builds the nodes `from` up to, not including, `to` right of a tape's center as one line,
     /// the one node they give standing at `from`.
     pub(crate) construct_tape:
@@ -949,6 +952,17 @@ impl<'a> Runtime<'a> {
         (host.read_tape)(host.parser, tape, k, read).map(|p| Some(p as usize as DyadPtr))
     }
 
+    /// `node` as the parser running the pass reads a value it lands (`Parser::read_to_land`);
+    /// `node` itself where no parser runs this.
+    ///
+    /// # Safety
+    /// `node` must be a reduced dyad from the store.
+    pub(crate) unsafe fn read_to_land(&mut self, node: DyadPtr) -> Result<DyadPtr, RunError> {
+        let Some(host) = self.lexer.and_then(|l| l.host) else { return Ok(node) };
+        // SAFETY: as `mint_held`.
+        (host.read_to_land)(host.parser, node)
+    }
+
     /// Build the nodes `from` up to `to` of `tape` through the parser running the pass, which
     /// only the tape the running constructor was handed has.
     ///
@@ -1241,7 +1255,8 @@ impl<'a> Runtime<'a> {
 
     /// The node of the next word at or after `byte` of the listed text `number`, lexed against
     /// the attached scopes and index ([`crate::parse::lex_next`]), and the byte after the word;
-    /// `None` at the end of the text.
+    /// `None` at the end of the text. For a word that cannot be read it is the dyad that holds the
+    /// error ([`crate::parse::unread_word`]).
     pub(crate) fn lex_next(
         &mut self,
         number: u32,
@@ -1253,14 +1268,26 @@ impl<'a> Runtime<'a> {
         // SAFETY: `lexer` is set only inside `hosting`, whose borrows outlive this call.
         let (scopes, trie) = unsafe { (lexer.scopes.as_ref(), lexer.trie.as_ref()) };
         let lexed = crate::parse::lex_next(scopes, trie, self.store, self.types, number, byte)?;
-        let Some(cell) = lexed else { return Ok(None) };
+        let Some((cell, unread)) = lexed else { return Ok(None) };
+        let scope = scopes.current().unwrap_or(std::ptr::null_mut());
         let Some(host) = lexer.host else {
             return Err(RunError::NoParser);
         };
-        // SAFETY: the host is the parser that owns this runtime and is running it, set by
-        // `hosting` for exactly this call.
-        let node = unsafe { (host.word)(host.parser, cell) }?;
-        Ok(Some((node, cell.end() as u32)))
+        let after = cell.end() as u32;
+        let unread = match unread {
+            Some(unread) => unread,
+            // SAFETY: the host is the parser that owns this runtime and is running it, set by
+            // `hosting` for exactly this call.
+            None => match unsafe { (host.word)(host.parser, cell) } {
+                Ok(node) => return Ok(Some((node, after))),
+                Err(RunError::Parse(e)) => {
+                    crate::parse::Unread { at: cell.start, why: crate::report::parse_message(&e) }
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        let node = crate::parse::unread_word(self, number, scope, cell.start, &unread)?;
+        Ok(Some((node, after)))
     }
 
     pub(crate) fn store(&mut self) -> &mut crate::store::Store {
