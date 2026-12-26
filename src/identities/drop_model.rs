@@ -937,7 +937,7 @@ unsafe fn end_as(rt: &mut Runtime, teardown: Teardown, this: i64) -> Result<(), 
 }
 
 /// A new block for a record of `t` kept behind its pointer, its bytes zeroed: the value `t (…)`
-/// makes, a copy, or a field write into a place that held none.
+/// makes, a copy, what `v := t` starts with, or a field write into a place that held none.
 ///
 /// # Safety
 /// `t` must be a record type [`teardown_of_type`] answers [`Teardown::Behind`]; the block is freed
@@ -1434,6 +1434,17 @@ pub(crate) unsafe fn lent_place(types: &Core, value: DyadPtr) -> Option<DyadPtr>
 pub(crate) unsafe fn moved_place(types: &Core, value: DyadPtr) -> Option<DyadPtr> {
     (super::mint::origin(dyad::ty(value)) == types.move_)
         .then(|| *(dyad::value(value) as *const DyadPtr).add(TEARDOWN_PLACE))
+}
+
+/// The place whose value `node` ends for its name, when it is a `move` or a `free`.
+///
+/// # Safety
+/// `node` must be a reduced dyad from the store.
+pub(crate) unsafe fn ended_place(types: &Core, node: DyadPtr) -> Option<DyadPtr> {
+    if dyad::ty(node) == types.free_ {
+        return Some(*(dyad::value(node) as *const DyadPtr).add(TEARDOWN_PLACE));
+    }
+    moved_place(types, node)
 }
 
 /// A later REPL line moved or freed the name the item holds: the session's end frees it no

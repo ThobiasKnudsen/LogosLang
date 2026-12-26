@@ -649,8 +649,10 @@ impl<'a> Parser<'a> {
             Word::Gives => Ok((self.find_type(lhs, reached, left, TypeRead::Gives)?, 0)),
             Word::Attributes => {
                 // A type is its own relation node; anything else is handed as it is stored, its
-                // marks kept, which `.` sees through.
+                // marks kept, which `.` sees through, a marked type a path reached among them.
+                let stored = left.reached.node;
                 let node = match reached {
+                    _ if gate::is_value(stored) => stored,
                     Some(node) => node,
                     None => match self.type_known_now(lhs) {
                         Ok(t) => t,
@@ -2923,10 +2925,7 @@ impl<'a> Parser<'a> {
         // A `dyad` field of the parse's own node has the type of the node it holds, read when
         // the constructor runs (›A `dyad ?` place is transparent: a placeholder for a new node
         // of any type‹ [[R293]]).
-        if this::is_field_read(types, lhs) {
-            if !this::is_fill(types, lhs) {
-                return Err(ParseError::BadReflectRead);
-            }
+        if this::is_field_read(types, lhs) && this::is_fill(types, lhs) {
             let declared = crate::identities::hole::type_in(
                 Binding::read(this::field_binding_of(types, lhs)).dyad,
             );

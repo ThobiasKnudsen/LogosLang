@@ -15,8 +15,9 @@ use cranelift_codegen::ir::{types::I64, Value};
 
 use super::assign::{lower_put, lower_take, put, take};
 use super::callable::{self, Callables};
+use super::default::Outside;
 use super::read::{carry_of, place_layout, Carry, Read};
-use super::{array, by_copy, drop_model, hashmap, hole, instance, meta, this, union, Cx};
+use super::{array, by_copy, default, drop_model, hashmap, hole, instance, meta, this, union, Cx};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -31,8 +32,8 @@ pub struct StartIds {
     pub leaf: DyadPtr,
 }
 
-/// [`of_type`]'s answer for each type it was asked of in a run (›Reading a program takes time in
-/// step with its size; no walk runs once per path‹ [[R170]]).
+/// [`of_type`]'s answer for each type with fields it was asked of in a run (›Reading a program takes
+/// time in step with its size; no walk runs once per path‹ [[R170]]).
 #[derive(Default)]
 pub(crate) struct Starts(RefCell<HashMap<DyadPtr, Rc<Start>>>);
 
@@ -57,17 +58,30 @@ pub(crate) enum Start {
     /// Nothing: the whole place waits for a write.
     Nothing,
     /// The default its field declares.
-    Default(DyadPtr, Carry),
+    Default(Default),
     EmptyMap,
     /// A new node of this type, whose slots hold the defaults its fields declare.
     Node(DyadPtr),
-    /// A plain record, in a new block where its type is kept `behind` a pointer, and whether its
-    /// parts leave nothing unwritten.
+    /// A plain record, in a new block where its type is kept `behind` a pointer, whether its parts
+    /// leave nothing unwritten, and what they use of the code around them.
     Record {
         behind: Option<DyadPtr>,
         parts: Vec<Part>,
         whole: bool,
+        outside: Outside,
     },
+}
+
+/// A default its place runs as a line of its own.
+#[derive(Debug)]
+pub(crate) struct Default {
+    value: DyadPtr,
+    carry: Carry,
+    /// What it makes that the place does not take ([`drop_model::makes`]), ended once the place
+    /// is written.
+    made: Vec<DyadPtr>,
+    /// What it uses of the code around it.
+    outside: Outside,
 }
 
 /// A field of a plain record: its hole, its byte in a value, and what it starts with.
@@ -86,9 +100,27 @@ impl Start {
     pub(crate) unsafe fn is_whole(&self) -> bool {
         match self {
             Start::Nothing => false,
-            Start::Default(..) | Start::EmptyMap => true,
+            Start::Default(_) | Start::EmptyMap => true,
             &Start::Node(t) => defaults(t).all(|default| !default.is_null()),
             Start::Record { whole, .. } => *whole,
+        }
+    }
+
+    /// What the defaults it starts with use of the code around them.
+    ///
+    /// # Safety
+    /// `self` must be an answer of [`of_type`], or a part of one.
+    pub(crate) unsafe fn outside(&self, types: &Core) -> Outside {
+        match self {
+            Start::Nothing | Start::EmptyMap => Outside::default(),
+            Start::Default(Default { outside, .. }) | Start::Record { outside, .. } => {
+                outside.clone()
+            }
+            &Start::Node(t) => {
+                let held = defaults(t).filter(|default| !default.is_null());
+                // SAFETY: `t` is the record type this answers for.
+                Outside::of_all(held.map(|default| unsafe { outside_of(types, default) }))
+            }
         }
     }
 
@@ -119,6 +151,29 @@ impl Start {
     }
 }
 
+/// What the default `value` uses of the code around it.
+///
+/// # Safety
+/// `value` must be the default of a field from the store.
+unsafe fn outside_of(types: &Core, value: DyadPtr) -> Outside {
+    default::outside(types, value).expect("a field takes no default that does not fit")
+}
+
+/// What the defaults that the node `node` still holds use of the code around them: a read of such
+/// a field runs its default.
+///
+/// # Safety
+/// `node` must be a node from the store of a record type that is not plain.
+pub(crate) unsafe fn held_outside(types: &Core, node: DyadPtr) -> Outside {
+    let slots = dyad::value(node) as *const DyadPtr;
+    let held = defaults(dyad::ty(node)).enumerate().filter(|&(at, default)| {
+        // SAFETY: a node of a record type has a slot for each of its fields.
+        !default.is_null() && unsafe { *slots.add(at) } == default
+    });
+    // SAFETY: a field's default is a reduced dyad from the store.
+    Outside::of_all(held.map(|(_, default)| unsafe { outside_of(types, default) }))
+}
+
 /// The default each field of `t` declares, null for none.
 ///
 /// # Safety
@@ -128,8 +183,8 @@ unsafe fn defaults(t: DyadPtr) -> impl Iterator<Item = DyadPtr> {
     array::items(meta::record_fields_of(t)).iter().map(|&field| unsafe { hole::default_in(field) })
 }
 
-/// What a new place of type `t` starts with, kept from the first time it is asked of a type that
-/// is defined.
+/// What a new place of type `t` starts with, kept from the first time it is asked of a type with
+/// fields whose body is read; any other type is answered anew.
 ///
 /// # Safety
 /// `t` must be a type node from the store.
@@ -138,7 +193,7 @@ pub(crate) unsafe fn of_type(starts: &Starts, types: &Core, t: DyadPtr) -> Rc<St
         return start.clone();
     }
     let start = Rc::new(read_off(starts, types, t));
-    if meta::is_record_type(t) && meta::defined(t) {
+    if meta::is_record_type(t) {
         starts.0.borrow_mut().insert(t, start.clone());
     }
     start
@@ -152,8 +207,8 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
     if hashmap::is_hashmap(types, t) {
         return Start::EmptyMap;
     }
-    // A union holds no member until one is written, and a type whose nodes run has no value.
-    if !meta::is_record_type(t) || !meta::run_body_of(t).is_null() || union::is_union(types, t) {
+    // A union holds no member until one is written.
+    if !meta::is_record_type(t) || union::is_union(types, t) {
         return Start::Nothing;
     }
     let behind = match place_layout(types, t) {
@@ -169,7 +224,9 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
         return Start::Nothing;
     }
     let whole = parts.iter().all(|p| p.start.is_whole());
-    Start::Record { behind, parts, whole }
+    // SAFETY: each part is an answer of this read.
+    let outside = Outside::of_all(parts.iter().map(|p| unsafe { p.start.outside(types) }));
+    Start::Record { behind, parts, whole, outside }
 }
 
 /// What a field of the plain record `t` starts with: its default, else what its type starts with.
@@ -179,10 +236,14 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
 /// # Safety
 /// `field` must be the hole of a field of `t` from the store.
 unsafe fn of_field(starts: &Starts, types: &Core, t: DyadPtr, field: DyadPtr) -> Rc<Start> {
-    let (own, default) = (hole::type_in(field), hole::default_in(field));
-    if !default.is_null() {
-        let carry = carry_of(types, own);
-        return Rc::new(carry.map_or(Start::Nothing, |carry| Start::Default(default, carry)));
+    let (own, value) = (hole::type_in(field), hole::default_in(field));
+    if !value.is_null() {
+        return Rc::new(carry_of(types, own).map_or(Start::Nothing, |carry| {
+            // SAFETY: a default is a reduced dyad from the store.
+            let (made, outside) =
+                unsafe { (drop_model::makes(types, value, true), outside_of(types, value)) };
+            Start::Default(Default { value, carry, made, outside })
+        }));
     }
     if own == t {
         return Rc::new(Start::Nothing);
@@ -231,9 +292,12 @@ fn run(rt: &mut Runtime, node: DyadPtr) -> Result<i64, RunError> {
 unsafe fn write(rt: &mut Runtime, at: *mut u8, start: &Start) -> Result<(), RunError> {
     match start {
         Start::Nothing => {}
-        &Start::Default(default, carry) => {
-            let taken = take(rt, carry, default)?;
-            put(carry, at, taken);
+        Start::Default(Default { value, carry, made, .. }) => {
+            let mark = rt.line_mark();
+            rt.push_plan(made);
+            let written = take(rt, *carry, *value).map(|taken| put(*carry, at, taken));
+            rt.pop_plan();
+            drop_model::end_line(rt, mark, written)?;
         }
         Start::EmptyMap => std::ptr::write_unaligned(at.cast::<usize>(), 0),
         &Start::Node(t) => {
@@ -302,11 +366,13 @@ impl At {
 unsafe fn lower_write(lw: &mut Lowerer, at: At, start: &Start) -> Result<(), CompileError> {
     match start {
         Start::Nothing => Ok(()),
-        &Start::Default(default, carry) => {
+        &Start::Default(Default { value, carry, ref made, .. }) => {
             let (base, offset) = at.bytes(lw)?;
-            let taken = lower_take(lw, carry, default)?;
-            lower_put(lw, carry, base, offset, taken);
-            Ok(())
+            lw.lower_own_line(value, made.clone(), |lw| {
+                let taken = lower_take(lw, carry, value)?;
+                lower_put(lw, carry, base, offset, taken);
+                Ok(())
+            })
         }
         Start::EmptyMap => {
             let empty = lw.const_i64(0);

@@ -80,3 +80,13 @@ pub(crate) unsafe fn held(types: &Core, p: DyadPtr) -> Option<DyadPtr> {
 pub(crate) unsafe fn holds_type(types: &Core, p: DyadPtr) -> bool {
     is_row(types, gate::value_under(p))
 }
+
+/// [`holds_type`] of the node a path reached, where `p` is such a path, and of `p` itself otherwise
+/// (›Reading a path runs nothing‹ [[R273]]).
+///
+/// # Safety
+/// As [`is_row`].
+pub(crate) unsafe fn stands_for_type(types: &Core, p: DyadPtr) -> bool {
+    let p = gate::value_under(p);
+    holds_type(types, super::dyad_place::path_reached(types, p).unwrap_or(p))
+}

@@ -183,7 +183,7 @@ unsafe fn marked_again(
 ///
 /// # Safety
 /// `line` must be a declare node as [`build`] lays it out whose right side, with no `offset`, is a
-/// type, a hole or a number, marked or not.
+/// type, a hole or a field's default, marked or not.
 pub(crate) unsafe fn give_start(
     store: &mut Store,
     types: &Core,

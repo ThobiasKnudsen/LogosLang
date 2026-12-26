@@ -447,6 +447,37 @@ pub fn parse_message(e: &ParseError) -> String {
             "the declared or assigned type must be a type value"
                 .into()
         }
+        ParseError::DefaultUnheld => {
+            "a field starts with the value on its line, and no field can hold this value".into()
+        }
+        ParseError::DefaultUnfit(unfit) => {
+            use crate::parse::Unfit;
+            match &**unfit {
+                Unfit::OfCall(name) => format!(
+                    "a field's default runs for each new value, also after the call that makes \
+                     `{name}` has ended, so it may not use `{name}`"
+                ),
+                Unfit::Ends(name) => format!(
+                    "a field's default runs for each new value, so it may not move or free \
+                     `{name}`: the next value would find it dead"
+                ),
+                Unfit::Leaves => {
+                    "a field's default may not leave with `try`, a raise or `return` yet: it runs \
+                     in the function that makes the value, which may give no error"
+                        .into()
+                }
+                Unfit::SharesNode => {
+                    "a field's default may not be a `dyad` yet: every value of the type would hold \
+                     the one node it gives"
+                        .into()
+                }
+                Unfit::Unseen => {
+                    "a field's default runs for each new value, and the parser cannot see what \
+                     this one runs"
+                        .into()
+                }
+            }
+        }
         ParseError::NameNeedsType => {
             "a name needs a type: write it, or `dyad ?` for one whose type changes".into()
         }

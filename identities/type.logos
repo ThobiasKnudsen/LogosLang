@@ -80,7 +80,7 @@ logos_v0_1_0 (
                     for k in 0..tape[1].dyads.size (
                         f := dyad tape[1].dyads[k],
                         if not (f.rhs is static) (
-                            a := f.rhs:type.align_bytes,
+                            a := f.rhs:gives.align_bytes,
                             start := mut u64 0,
                             if f.rhs is offset (
                                 for j in 0..f.rhs:attributes.size (
@@ -91,7 +91,7 @@ logos_v0_1_0 (
                                 start = at,
                                 tape[1].dyads[k].rhs = offset (at * 8) f.rhs
                             ),
-                            stop := start + f.rhs:type.size_bytes,
+                            stop := start + f.rhs:gives.size_bytes,
                             if stop > end ( end = stop ),
                             if a > widest ( widest = a ),
                             at = stop

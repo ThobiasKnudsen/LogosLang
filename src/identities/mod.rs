@@ -38,6 +38,7 @@ pub(crate) mod convert;
 pub(crate) mod copy;
 pub(crate) mod cranelift;
 pub(crate) mod declare;
+pub(crate) mod default;
 pub(crate) mod direction;
 pub(crate) mod drop_model;
 pub(crate) mod dyad_place;
