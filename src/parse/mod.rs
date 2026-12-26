@@ -396,6 +396,12 @@ impl LastWrite {
     };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The most values run early that a scope held on this thread once a sub-parse in it ended.
+    pub(crate) static LONGEST_STOOD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Puts back the context a [`Parser::enter`] set aside, by return or by unwinding.
 struct Entered<'p, 'a>(&'p mut Parser<'a>);
 
@@ -403,11 +409,18 @@ impl Drop for Entered<'_, '_> {
     fn drop(&mut self) {
         let outer = self.0.outer.pop().expect("pushed by enter");
         let inner = std::mem::replace(&mut self.0.cx, outer);
+        let (rt, open) = (&self.0.rt, self.0.cx.open.last_mut().expect("the root scope is open"));
+        // What was taken since goes, so the list of a line that runs many times does not grow.
+        while open.stood.len() > open.stood_from
+            && open.stood.last().is_some_and(|&n| !rt.stands(n))
+        {
+            open.stood.pop();
+        }
         // A value the sub-parse ran early stands in what it built, which may run after it.
         let stood = inner.open.into_iter().flat_map(|mut o| o.take_stood());
-        let open = self.0.cx.open.last_mut().expect("the root scope is open");
-        open.stood.retain(|&n| self.0.rt.stands(n));
-        open.stood.extend(stood);
+        open.stood.extend(stood.filter(|&n| rt.stands(n)));
+        #[cfg(test)]
+        LONGEST_STOOD.with(|n| n.set(n.get().max(open.stood.len())));
     }
 }
 

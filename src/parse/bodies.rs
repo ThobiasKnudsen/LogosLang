@@ -236,6 +236,9 @@ pub(super) struct OpenScope {
     /// line being parsed, or in a scope closed inside it: the line takes them when it closes,
     /// and what nothing took ends where it ends or faults.
     pub(super) stood: Vec<DyadPtr>,
+    /// Where in `stood` what the run under way makes goes ([`Parser::run_held`]): nothing before
+    /// it leaves the list until that run ends.
+    pub(super) stood_from: usize,
     /// The lines the pass has run, up to which a fault's end ends what they hold.
     pub(super) ran: usize,
     /// Names this scope holds, or at the top level an earlier REPL line, whose ending line in

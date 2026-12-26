@@ -4670,6 +4670,56 @@ fn many_points_after_a_group_walk_it_once() {
     });
 }
 
+/// Whether an early value still stands is asked a number of times bounded by how many the line
+/// makes, not once for each value the line made before it (›Reading a program takes time in step
+/// with its size; no walk runs once per path‹ [[R170]]).
+#[test]
+fn a_long_list_asks_a_bounded_number_of_times_which_early_values_stand() {
+    on_work_stack(|| {
+        for items in [50, 400] {
+            let src =
+                format!("v := vec vec i64 [{}], v[0][0]", vec!["vec i64 [7]"; items].join(", "));
+            let asked = || crate::run::STANDS_ASKED.with(|n| n.get());
+            let before = asked();
+            assert_eq!(run_in_pass(&src), 7);
+            let asked = asked() - before;
+            assert!(asked >= items, "{items} items: the count saw {asked}");
+            assert!(asked <= 8 * items, "{items} items: asked {asked} times");
+        }
+    });
+}
+
+/// A line that runs many times holds no more early values after its last run than after its first
+/// ones where a call takes each, in the call's own line or in the line of the function that made
+/// it; where a run leaves one that nothing takes, it adds that one and none a call took.
+#[test]
+fn a_line_that_runs_many_times_holds_no_early_value_a_call_took() {
+    let defs = "tt := mut type ?, tt = i32, \
+                bag := type ( n := pub i32 ?, free := static fn () -> void ( ) ), \
+                k := fn (b := bag ?, z := i32 ?) -> i32 ( z ), \
+                w := fn (t := type ?, n := i32 ?) -> bag ( y := t n, bag(y) ), \
+                f := fn (a := i32 ?, b := bag ?, c := i32 ?) -> i32 ( a + c )";
+    for (line, left) in [
+        ("k(bag(i), tt 1)", 0),
+        ("k(w(i32, i), tt 1)", 0),
+        ("f(k(bag(i), tt 1), w(i32, bag(3).n), tt 0)", 1),
+    ] {
+        let longest = |runs: usize| {
+            let src = format!(
+                "{defs}, s := mut i32 0, i := mut i32 0, \
+                 while i < {runs} ( s = s + {line}, i = i + 1 ), s"
+            );
+            on_work_stack(move || {
+                assert_eq!(run_in_pass(&src), runs as i64, "{src}");
+                crate::parse::LONGEST_STOOD.with(|n| n.get())
+            })
+        };
+        let few = longest(4);
+        assert!(few > 0, "{line}: no early value was held");
+        assert_eq!(longest(100), few + 96 * left, "{line}");
+    }
+}
+
 /// ›Reading a program takes time in step with its size; no walk runs once per path‹ [[R170]]:
 /// in each shape below, the levels from 400 to 800 walk no more scopes per lookup than the levels
 /// from 100 to 400. From the 100th level on, each level adds the same walks and lookups, so a walk
