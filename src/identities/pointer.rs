@@ -196,7 +196,7 @@ pub(crate) unsafe fn build_address(
 }
 
 /// What a pointer to a value of type `t` points at: `t` without its `offset N`, which says where
-/// the value lies in its holder, so `@ offset 4 i32` is `@ i32` and `&` of a field at any byte
+/// the value lies in its holder, so `@ offset 32 i32` is `@ i32` and `&` of a field at any byte
 /// gives one type (›A pointer points at a gated type: `&a` of a `mut i32` is `@ mut i32`, and
 /// `mut` before a pointer gates the pointer itself‹ [[R382]]).
 ///
@@ -443,6 +443,15 @@ pub(crate) unsafe fn deref_parts(node: DyadPtr) -> (DyadPtr, DyadPtr, u64) {
 /// `node` must be a deref node from `build_deref`.
 pub(crate) unsafe fn field_of(node: DyadPtr) -> DyadPtr {
     *(dyad::value(node) as *const DyadPtr).add(3)
+}
+
+/// Whether `place` is a cell, the whole of what a pointer points at, and no field read through one
+/// ([`field_of`]).
+///
+/// # Safety
+/// `place` must be a valid dyad from the store.
+pub(crate) unsafe fn is_cell(types: &Core, place: DyadPtr) -> bool {
+    dyad::ty(place) == types.deref_ && field_of(place).is_null()
 }
 
 /// The type of `place` with its gates, what `&place` points at: the marks

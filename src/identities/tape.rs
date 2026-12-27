@@ -511,7 +511,7 @@ pub(crate) unsafe fn gives_type(types: &Core, node: DyadPtr) -> bool {
     if type_read_of(types, read).is_some() {
         return gives_type(types, slot_parts(read).0);
     }
-    checked_type(types, read) == Some(types.type_)
+    !is_cell_read(types, read) && checked_type(types, read) == Some(types.type_)
 }
 
 /// Which read of a tape node `node` is, a cell or line plain or checked to hold a type, or the
@@ -1589,7 +1589,7 @@ pub(crate) unsafe fn slot_cell_of(
 }
 
 /// Placed, a read of a cell or line is that line itself, kept as graph for the placed node to run;
-/// inside the right side, a line a check narrowed lands in the type it was checked against, or in
+/// inside the right side, a line lands in the type its read takes it as ([`checked_type`]), or in
 /// `type` stays the body it is ([`is_type_body`]).
 ///
 /// # Safety
@@ -1614,24 +1614,25 @@ unsafe fn is_type_body(types: &Core, line: DyadPtr) -> bool {
     dyad::ty(line) == types.scope && super::read::output_type(types, line) == types.void_
 }
 
-/// The type a read of a cell or line takes its line as; `None` for any other node, and for a type
-/// a Logos `parse` builds, whose bracket the call builds.
+/// The type a read of a cell or line takes its line as; `None` for any other node.
 ///
 /// # Safety
 /// `read` must be a reduced dyad from the store.
 pub(crate) unsafe fn checked_type(types: &Core, read: DyadPtr) -> Option<DyadPtr> {
     let ty = dyad::ty(read);
-    if ty != types.tape.cell_number && ty != types.tape.cell_into {
-        return None;
+    let ids = &types.tape;
+    if ty == ids.cell_value {
+        return Some(types.type_);
     }
-    let checked = *(dyad::value(read) as *const DyadPtr).add(3);
-    (!meta::is_node_valued(checked)).then_some(checked)
+    (ty == ids.cell_number || ty == ids.cell_node || ty == ids.cell_into)
+        .then(|| *(dyad::value(read) as *const DyadPtr).add(3))
 }
 
 /// A bracket a type's `parse` hands to the call it places is the list the new value is built
-/// from, so the value owns what its lines hold: a line naming a value whose type fills a `free`
-/// puts a copy of it in (›A value owns what its elements hold and frees it‹ [[R226]]), in a new
-/// bracket of the same kind; `bracket` itself where no line takes a copy.
+/// from, so the value owns what its lines hold: a line naming a value whose type fills a `free`,
+/// or the node another `dyad` place holds, puts a copy of it in (›A value owns what its elements
+/// hold and frees it‹ [[R226]]), in a new bracket of the same kind; `bracket` itself where no line
+/// takes a copy.
 ///
 /// # Safety
 /// `bracket` must be a scope or `square_brackets` node from the store.
@@ -1643,7 +1644,15 @@ unsafe fn owned_lines(
     let lines = super::scope::exprs_of(bracket).unwrap_or(&[]);
     let taken: Vec<DyadPtr> = lines
         .iter()
-        .map(|&line| super::copy::taken(store, types, line))
+        .map(|&line| {
+            if super::read::output_type(types, line) == types.dyad_
+                && !types.is_hole(types.through(line))
+            {
+                Ok(super::dyad_place::owned(store, types, line))
+            } else {
+                super::copy::taken(store, types, line)
+            }
+        })
         .collect::<Result<_, _>>()?;
     if taken == lines {
         return Ok(bracket);

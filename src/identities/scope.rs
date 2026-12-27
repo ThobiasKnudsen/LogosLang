@@ -64,11 +64,13 @@ unsafe fn place(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<Placed, RunEr
     else {
         return super::place::whole(rt, node, at);
     };
-    let make = match super::place::place(rt, line, at)? {
+    let make = match super::place::place(rt, line, at.in_block())? {
         Placed::New(make) => make,
         placed => return Ok(placed),
     };
     Ok(Placed::New(Box::new(move |rt| {
+        // Only the placed block reaches its end, so what runs now is the running line's to end.
+        super::drop_model::hold_made(rt, line, true);
         let made = make(rt)?;
         let types: *const Core = rt.types();
         let mut over = |line| with_exprs(rt.store(), &*types, node, &[line]);

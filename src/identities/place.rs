@@ -117,17 +117,18 @@ pub(crate) enum At {
     /// [[R68]]).
     Field,
     /// An argument of a call in it, with who ends what the parameter takes.
-    Argument(Holder, Runs),
+    Argument(Holder, Within),
     /// An operand of any other node over it.
-    Inside(Runs),
+    Inside(Within),
 }
 
-/// Whether a node runs each time the whole right side does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Runs {
-    Always,
-    /// It stands in an arm, which runs only where it is taken.
-    Perhaps,
+/// What of the right side a node stands in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Within {
+    /// An arm, which runs only where it is taken.
+    pub(crate) arm: bool,
+    /// A block, whose end frees what its lines make each time it runs.
+    pub(crate) block: bool,
 }
 
 impl At {
@@ -135,10 +136,20 @@ impl At {
         matches!(self, At::Cell | At::Field)
     }
 
-    fn runs(self) -> Runs {
+    pub(crate) fn within(self) -> Within {
         match self {
-            At::Cell | At::Field => Runs::Always,
-            At::Argument(_, runs) | At::Inside(runs) => runs,
+            At::Cell | At::Field => Within::default(),
+            At::Argument(_, within) | At::Inside(within) => within,
+        }
+    }
+
+    /// Where the line of a block that stands here stands: the whole stays the whole.
+    pub(crate) fn in_block(self) -> At {
+        let within = Within { block: true, ..self.within() };
+        match self {
+            At::Cell | At::Field => self,
+            At::Argument(holder, _) => At::Argument(holder, within),
+            At::Inside(_) => At::Inside(within),
         }
     }
 }
@@ -200,7 +211,13 @@ pub(crate) unsafe fn make_placed(
     node: DyadPtr,
     at: At,
 ) -> Result<Made, RunError> {
-    match place(rt, node, at)? {
+    let placed = place(rt, node, at)?;
+    make(rt, node, placed)
+}
+
+/// What `placed`, decided of `node`, makes.
+pub(crate) fn make(rt: &mut Runtime, node: DyadPtr, placed: Placed) -> Result<Made, RunError> {
+    match placed {
         Placed::Kept => Ok(Made::Node(node)),
         Placed::New(make) => make(rt),
         Placed::Frame => Ok(Made::Frame(node)),
@@ -307,11 +324,11 @@ unsafe fn with_arms(rt: &mut Runtime, node: DyadPtr, at: At, arms: u8) -> Result
     let mut made = Vec::new();
     for (i, &word) in words.iter().enumerate() {
         let is_arm = i < 8 && arms & 1 << i != 0;
-        let runs = if is_arm { Runs::Perhaps } else { at.runs() };
+        let within = Within { arm: is_arm || at.within().arm, ..at.within() };
         let stands = match callee {
-            Some(callee) => At::Argument(super::param_holder(types, callee, i), runs),
+            Some(callee) => At::Argument(super::param_holder(types, callee, i), within),
             None if layout == Layout::Mark => at,
-            None => At::Inside(runs),
+            None => At::Inside(within),
         };
         match place(rt, word, stands)? {
             Placed::Kept => {}
@@ -340,6 +357,25 @@ unsafe fn with_arms(rt: &mut Runtime, node: DyadPtr, at: At, arms: u8) -> Result
         }
         over_placed(rt, node, layout, &words).map(Made::Node)
     })))
+}
+
+/// The placing of a `move`: of a place of the running call that owns its value it runs as the write
+/// does, since that call ends what the place still holds (›A filled `free` is the value's teardown;
+/// one name owns each value‹ [[R65]]).
+///
+/// # Safety
+/// As [`place`], `node` a `move` node.
+pub(super) unsafe fn place_move(
+    rt: &mut Runtime,
+    node: DyadPtr,
+    at: At,
+) -> Result<Placed, RunError> {
+    use super::drop_model::{moved_place, teardown_of, Teardown};
+    let owner = teardown_of(rt.types(), node) != Teardown::Nothing;
+    match moved_place(rt.types(), node) {
+        Some(moved) if owner && reads_running(rt, moved) => run_whole(rt, node, at),
+        _ => by_operands(rt, node, at),
+    }
 }
 
 /// Whether running `node` reads a place of the running call, which is gone when a placed node
@@ -524,7 +560,7 @@ pub(crate) unsafe fn run_whole(
     node: DyadPtr,
     at: At,
 ) -> Result<Placed, RunError> {
-    if at.runs() == Runs::Perhaps {
+    if at.within().arm {
         return Ok(Placed::Frame);
     }
     let Placed::New(make) = run_now(rt, node, at)? else { return Ok(Placed::Frame) };
@@ -572,8 +608,7 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
                 store.alloc_blob(ty, std::slice::from_raw_parts(bits as usize as *const u8, width))
             }
             Read::Container(t) if t == types.type_ => bits as usize as DyadPtr,
-            _ if at.is_whole() => bits as usize as DyadPtr,
-            _ => super::tape::node_operand(rt, bits as usize as DyadPtr)?,
+            _ => super::dyad_place::placed_node(rt, node, bits as usize as DyadPtr, at)?,
         };
         if is_copied {
             return super::copy::build(rt.store(), types, marked, held);
@@ -583,9 +618,9 @@ pub(crate) unsafe fn run_now(rt: &mut Runtime, node: DyadPtr, at: At) -> Result<
 }
 
 /// Whether the value `node` gives, held by its address, is still there when the placed node runs:
-/// nothing ends it, a `dyad` is a node of the store, or the whole right side made it for the cell
-/// or field that takes the node. A field also takes one moved out of a name (›A filled `free` is
-/// the value's teardown; one name owns each value‹ [[R65]]).
+/// nothing ends it, a `dyad`'s node is the store's to keep ([`super::dyad_place::keep`]), or the
+/// whole right side made it for the cell or field that takes the node. A field also takes one moved
+/// out of a name (›A filled `free` is the value's teardown; one name owns each value‹ [[R65]]).
 ///
 /// # Safety
 /// `node` must be a reduced dyad from the store.
