@@ -598,7 +598,13 @@ impl Passing {
 
     /// The other way round: a body of [`Passing::signature`] that has the interpreter apply `f`,
     /// which jumps where `f` is compiled.
-    fn pack(&self, b: &mut FunctionBuilder, f: DyadPtr, params: &[Value]) {
+    fn pack(
+        &self,
+        b: &mut FunctionBuilder,
+        config: TargetFrontendConfig,
+        f: DyadPtr,
+        params: &[Value],
+    ) {
         let flags = MemFlagsData::new();
         let size = (self.words.max(1) * WORD) as u32;
         let align = WORD.trailing_zeros() as u8;
@@ -619,7 +625,7 @@ impl Passing {
                 }
                 Carry::Bytes(width) => {
                     let to = b.ins().iadd_imm(argv, at as i64);
-                    emit_copy(b, flags, to, param, width);
+                    emit_copy(b, config, flags, to, param, width);
                 }
             }
         }
@@ -717,7 +723,7 @@ pub(super) unsafe fn called_as(rt: &mut Runtime, f: DyadPtr) -> Result<FuncId, R
     }
     let passing = Passing::of(types, f)?;
     let id = state.declare(&passing.signature(state.module.isa().default_call_conv()))?;
-    state.write(id, |b, _, params| passing.pack(b, f, params))?;
+    state.write(id, |b, module, params| passing.pack(b, module.target_config(), f, params))?;
     state.functions.insert(f, id);
     Ok(id)
 }
