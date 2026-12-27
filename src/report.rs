@@ -208,6 +208,12 @@ pub fn parse_message(e: &ParseError) -> String {
              as `i32 lossy (x)`"
                 .into()
         }
+        ParseError::PlaceOfDyad => {
+            "these types do not match: this is the address of a place that holds a dyad, an \
+             `@ own @dyad`, and an `@dyad` is the address of a dyad itself: write `@ own @dyad` for \
+             what takes it, or `@ mut own @dyad` to write through it"
+                .into()
+        }
         ParseError::UncomputableLiteral => {
             "this literal has no exact value in the type it lands in; into a number type, `lossy` \
              converts it anyway, as `f64 lossy 0.1`"
@@ -310,7 +316,7 @@ pub fn parse_message(e: &ParseError) -> String {
             "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, `m[k] = …` a `hashmap K -> mut V` (or write `m.set(k, …)`), and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
         }
         ParseError::DyadPointeeNotMutable => {
-            "`p@ = …` writes a `dyad` only through an `@ mut dyad`, which `&` gives of a `mut dyad` name and of a list's or an `alloc`'s cell: a field and a `mut` parameter hold a node nothing ends yet, so write them by name, as `q = …` or `y.v = …`".into()
+            "`p@ = …` writes a `dyad` only through the address of a place that holds one, which `&` gives of a `mut dyad` name and of a list's or an `alloc`'s cell: an `@dyad` is the address of a dyad itself, and a field and a `mut` parameter hold a node nothing ends yet, so write them by name, as `q = …` or `y.v = …`".into()
         }
         ParseError::MadeNotMutable => {
             "this value is not `mut`, and the function called on it writes it: give it a `mut` name of its own first, as `v := mut …`, or make it `mut` where it is made, as `mut T (…)` or a result `-> mut T`".into()
@@ -807,13 +813,13 @@ pub fn parse_message(e: &ParseError) -> String {
                 .into()
         }
         ParseError::OwnNeedsPointer => {
-            "`own` stands only before a pointer, `own @T ?` or `-> own @T`; a value of any other \
-             type is owned with no word written, where its type fills `free`"
+            "`own` stands only before a pointer, `own @T ?`, `-> own @T` or `@ own @T`; a value of \
+             any other type is owned with no word written, where its type fills `free`"
                 .into()
         }
         ParseError::OwnOutsideType => {
-            "`own` marks a hole, `own @T ?`, or a function's result, `-> own @T`; `move x` moves \
-             a value"
+            "`own` marks a hole, `own @T ?`, a function's result, `-> own @T`, or what a pointer \
+             points at, `@ own @T`; `move x` moves a value"
                 .into()
         }
         ParseError::HandsOnMade(owning) => {
