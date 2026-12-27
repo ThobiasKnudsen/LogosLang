@@ -902,6 +902,14 @@ pub fn parse_message(e: &ParseError) -> String {
                  `free := static fn () -> void ( … )`, which this type body does not declare"
             )
         }
+        ParseError::StartOverOwner(names) => {
+            let (under, over) = &**names;
+            format!(
+                "each new value writes `{over}` over `{under}`, whose default owns something, and \
+                 nothing would free that: let the two share no bytes, or let a new value start \
+                 with only one of them"
+            )
+        }
         ParseError::KeptEntry(name) => format!(
             "`{name}` cannot be kept in this `{{ … }}`'s value: the seed keeps a name whose value \
              moves whole into a field, as a number, a string, a map, a record or a pointer does"

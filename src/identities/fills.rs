@@ -120,16 +120,11 @@ unsafe fn in_new_record(store: &mut Store, types: &Core, t: DyadPtr, parts: &[Pa
             First::Node(_) | First::Record { .. } => in_new(store, types, hole::type_in(field)),
         });
     }
-    let mut by_byte: Vec<usize> = (0..parts.len()).collect();
-    by_byte.sort_by_key(|&k| parts[k].byte);
     let mut fill = Fill::new(store, types);
-    for (i, &first) in by_byte.iter().enumerate() {
-        let end = parts[first].byte + parts[first].length;
-        for &next in by_byte[i + 1..].iter().take_while(|&&k| parts[k].byte < end) {
-            for (k, by) in [(first, next), (next, first)] {
-                let write = Write::start_of(&parts[by]).seen_from(parts[k].byte);
-                waits[k] = fill.after(hole::type_in(fields[k]), waits[k], write);
-            }
+    for (one, other) in start::on_shared_bytes(parts) {
+        for (k, by) in [(one, other), (other, one)] {
+            let write = Write::start_of(&parts[by]).seen_from(parts[k].byte);
+            waits[k] = fill.after(hole::type_in(fields[k]), waits[k], write);
         }
     }
     fill.each_field(t, Waits::All, |_, field, _| waits[field.index])

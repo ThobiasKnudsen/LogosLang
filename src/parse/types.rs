@@ -1646,6 +1646,7 @@ impl<'a> Parser<'a> {
                     field,
                 );
                 self.keep_line(line);
+                self.field_spots.insert(binding, self.spot(start));
             }
             fields.push(field);
             bindings.push(binding);
@@ -2221,9 +2222,9 @@ impl<'a> Parser<'a> {
     ///
     /// # Errors
     /// The first failure of a body, at its place in it; `FieldsNeedFree` for a field that owns
-    /// what it holds where no `free` line frees it.
+    /// what it holds where no `free` line frees it; as [`Self::check_starts`].
     fn build_functions(&mut self, node: DyadPtr, read: ReadBody) -> Result<(), ParseError> {
-        let ReadBody { mut def, fields, field_scope, waiting: mut order, .. } = read;
+        let ReadBody { mut def, fields, bindings, field_scope, waiting: mut order, .. } = read;
         def.block = (field_scope, fields);
         let slots: Vec<_> = def.slot_lines.iter().map(|line| line.built).collect();
         // SAFETY: `node` carries the record `fill_slots` filled, and is laid out.
@@ -2245,7 +2246,39 @@ impl<'a> Parser<'a> {
         self.cx.scopes.truncate(depth);
         built?;
         // SAFETY: `node`'s record holds its fields; each field's binding is a binding dyad.
-        unsafe { check_fields_free(self.types, node) }
+        unsafe {
+            check_fields_free(self.types, node)?;
+            self.check_starts(node, &bindings)
+        }
+    }
+
+    /// Refuses the type `node`, whose fields the lines of `bindings` declare, where a new value
+    /// of it would lose what one of them owns ([`crate::identities::start::over_an_owner`]).
+    ///
+    /// # Errors
+    /// `StartOverOwner`, at the line of the field written over it.
+    ///
+    /// # Safety
+    /// `node` must be a type node carrying its record, laid out.
+    unsafe fn check_starts(
+        &mut self,
+        node: DyadPtr,
+        bindings: &[DyadPtr],
+    ) -> Result<(), ParseError> {
+        use crate::identities::start;
+        let lost = start::over_an_owner(&self.rt.store.starts, self.types, node);
+        let mut line = None;
+        for binding in bindings {
+            let spot = self.field_spots.remove(binding);
+            line = line.or(spot.filter(|_| lost.is_some_and(|(_, over)| over == *binding)));
+        }
+        let Some((under, over)) = lost else { return Ok(()) };
+        let names = Box::new((Binding::spelling(under), Binding::spelling(over)));
+        let error = ParseError::StartOverOwner(names);
+        Err(match line {
+            Some(line) => self.fail_at_spot(&line, error),
+            None => error,
+        })
     }
 
     /// The lines of the type body whose `(` the cursor stands after, read up to its `)` into

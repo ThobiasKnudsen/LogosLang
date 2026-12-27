@@ -9,7 +9,7 @@
 //! which write it each time the line runs.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use cranelift_codegen::ir::{types::I64, Value};
@@ -19,7 +19,10 @@ use super::callable::{self, Callables};
 use super::default::Outside;
 use super::fills::Waits;
 use super::read::{carry_of, place_layout, Carry, Read};
-use super::{array, by_copy, default, drop_model, hashmap, hole, instance, meta, this, union, Cx};
+use super::Cx;
+use super::{
+    array, by_copy, copy, default, drop_model, hashmap, hole, instance, meta, this, union,
+};
 use crate::compile::{CompileError, Lowerer};
 use crate::dyad;
 use crate::dyad::DyadPtr;
@@ -109,6 +112,33 @@ pub(crate) struct Part {
     pub(crate) byte: usize,
     pub(crate) length: usize,
     pub(crate) start: Rc<Start>,
+}
+
+impl Part {
+    /// Whether its start writes one of the bytes from `from` up to `to`, counted as its own are.
+    /// `asked` holds each question that found none, so a type is opened once for each place it lies
+    /// at (›Reading a program takes time in step with its size; no walk runs once per path‹
+    /// [[R170]]).
+    fn writes(
+        &self,
+        from: isize,
+        to: isize,
+        asked: &mut HashSet<(*const Start, isize, isize)>,
+    ) -> bool {
+        let at = self.byte as isize;
+        if from.max(at) >= to.min(at + self.length as isize) {
+            return false;
+        }
+        let (from, to) = (from - at, to - at);
+        match &self.start.first {
+            First::Nothing => false,
+            First::Record { behind: None, parts, .. } => {
+                asked.insert((Rc::as_ptr(&self.start), from, to))
+                    && parts.iter().any(|part| part.writes(from, to, asked))
+            }
+            _ => true,
+        }
+    }
 }
 
 impl Start {
@@ -239,13 +269,7 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
         Some((Read::Aggregate, _)) if meta::defined(t) => None,
         _ => return Start::nothing(),
     };
-    let parts: Vec<Part> = instance::field_offsets(t)
-        .map(|(field, byte)| Part {
-            byte,
-            length: by_copy::place_width(types, hole::type_in(field)),
-            start: of_field(starts, types, t, field),
-        })
-        .collect();
+    let parts = parts_of(starts, types, t);
     let unused = if behind.is_none() { unused_bytes(t, &parts) } else { Vec::new() };
     let first = if !parts.is_empty() && parts.iter().all(|p| p.start.is_nothing()) {
         First::Nothing
@@ -255,6 +279,64 @@ unsafe fn read_off(starts: &Starts, types: &Core, t: DyadPtr) -> Start {
         First::Record { behind, parts, outside }
     };
     Start { unused, first }
+}
+
+/// The fields of the plain record `t`, in the order of its lines.
+///
+/// # Safety
+/// `t` must be a record type from the store.
+unsafe fn parts_of(starts: &Starts, types: &Core, t: DyadPtr) -> Vec<Part> {
+    // SAFETY: each field is a hole from the store.
+    let part = |(field, byte)| unsafe {
+        Part {
+            byte,
+            length: by_copy::place_width(types, hole::type_in(field)),
+            start: of_field(starts, types, t, field),
+        }
+    };
+    instance::field_offsets(t).map(part).collect()
+}
+
+/// Each two of `parts` that share a byte, by their places among them.
+pub(crate) fn on_shared_bytes(parts: &[Part]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut by_byte: Vec<usize> = (0..parts.len()).collect();
+    by_byte.sort_by_key(|&k| parts[k].byte);
+    (0..by_byte.len()).flat_map(move |i| {
+        let first = by_byte[i];
+        let end = parts[first].byte + parts[first].length;
+        let after = by_byte[i + 1..].iter().copied().take_while(|&k| parts[k].byte < end);
+        after.map(|next| (first, next)).collect::<Vec<_>>()
+    })
+}
+
+/// The first field of the record type `t` that each new value writes over what an earlier line's
+/// default gave its field to own, which nothing would end then (›Inside a type body, where a field
+/// starts is its `offset N` relation, counted in bits: `a := offset 8 mut i32`‹ [[R385]]): that
+/// earlier field's binding, then its own.
+///
+/// # Safety
+/// `t` must be a record type from the store, its fields laid out.
+pub(crate) unsafe fn over_an_owner(
+    starts: &Starts,
+    types: &Core,
+    t: DyadPtr,
+) -> Option<(DyadPtr, DyadPtr)> {
+    // A node keeps each field in a slot of its own.
+    if !this::is_plain(t) || copy::owning_fields(types, t).next().is_none() {
+        return None;
+    }
+    let parts = parts_of(starts, types, t);
+    let fields = array::items(meta::record_field_bindings_of(t));
+    let lost = |&(over, under): &(usize, usize)| {
+        let owner = &parts[under];
+        let (from, to) = (owner.byte as isize, (owner.byte + owner.length) as isize);
+        // SAFETY: a record keeps a binding for each field.
+        let owns = unsafe { copy::field_needs_owner(types, fields[under]) };
+        let given = matches!(owner.start.first, First::Default(_));
+        owns && given && parts[over].writes(from, to, &mut HashSet::new())
+    };
+    let pairs = on_shared_bytes(&parts).map(|(a, b)| (a.max(b), a.min(b)));
+    pairs.filter(lost).min().map(|(over, under)| (fields[under], fields[over]))
 }
 
 /// The bytes of a value of the plain record `t`, whose fields are `parts`, that no field lies on,

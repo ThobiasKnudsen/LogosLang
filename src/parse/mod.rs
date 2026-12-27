@@ -113,6 +113,9 @@ pub struct Parser<'a> {
     /// What holds a value of a type still being built, by that type, until it is built
     /// ([`Parser::lay_awaiting`]).
     awaiting: HashMap<DyadPtr, Vec<types::Awaiting<'a>>>,
+    /// Where the line of each field of a type body stands, by its binding, until the type is built
+    /// ([`Parser::check_starts`]).
+    field_spots: HashMap<DyadPtr, bodies::Spot<'a>>,
     /// What waits for the end of a function's body that is being read ([`Parser::finish_facts`]).
     unfinished: facts::Unfinished<'a>,
     /// Each name noted among an open scope's `fallible_names`, so a read of any other name asks
@@ -514,6 +517,7 @@ impl<'a> Parser<'a> {
             waiting_fns: HashMap::new(),
             fn_order: Vec::new(),
             awaiting: HashMap::new(),
+            field_spots: HashMap::new(),
             unfinished: facts::Unfinished::default(),
             fallible: HashSet::new(),
             places: PlaceFunctions::default(),

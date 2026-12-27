@@ -500,6 +500,9 @@ pub enum ParseError {
     DeadThroughPlace(Box<ThroughPlace>),
     /// A type body whose fields, named here, own what they hold, and no `free` to free it.
     FieldsNeedFree(Vec<String>),
+    /// A field that each new value writes over one whose default owns something: that one's name,
+    /// then the field's.
+    StartOverOwner(Box<(String, String)>),
     /// A name of a `{ … }` whose value its scope's end runs a teardown for, or that does not
     /// move whole into a field; carries the name.
     KeptEntry(Box<String>),

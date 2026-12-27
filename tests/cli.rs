@@ -27548,6 +27548,57 @@ fn a_default_that_cannot_run_again_is_refused() {
     );
 }
 
+/// ›Inside a type body, where a field starts is its `offset N` relation, counted in bits: `a :=
+/// offset 8 mut i32`‹ [[R385]]: a type is refused at the field each new value writes over one whose
+/// default owns something, whichever of the two starts first and however few bytes they share.
+#[test]
+fn a_default_over_a_field_that_owns_is_refused_at_its_line() {
+    let defs = "bag := type ( n := pub mut i32, m := pub mut i32, free := static pub fn () -> void ( print «end {n} {m}» ) ), \
+                rec := type ( n := pub mut i32 5, free := static pub fn () -> void ( print «end {n}» ) ), \
+                pair := type ( gap := pub mut u64, n := pub mut i32 7 ), g := fn () -> i32 ( 7 )";
+    let ends = "free := static pub fn () -> void ( a.free() )";
+    let lost = "each new value writes `over` over `a`, whose default owns something";
+    let refused = [
+        "a := pub mut bag (1, 2), over := pub offset 0 mut bag (3, 4)",
+        "a := pub mut bag (1, 2), over := pub offset 0 mut i32 7",
+        "a := pub mut bag (1, 2), over := pub offset 32 mut i32 g()",
+        "a := pub offset 32 mut bag (1, 2), over := pub offset 0 mut u64 7",
+        "a := pub mut vec mut i32 [1], over := pub offset 0 mut vec mut i32 [2]",
+        "a := pub mut bag (1, 2), over := pub offset 0 mut rec",
+        "a := pub mut bag (1, 2), over := pub offset 0 mut hashmap i32 -> i32",
+        "a := pub offset 64 mut bag (1, 2), over := pub offset 0 mut pair",
+        "x := pub i32 1, a := pub offset 64 mut bag (1, 2), y := pub offset 128 i32 2, over := pub offset 96 i32 3",
+    ];
+    let mut cases = Vec::new();
+    for fields in refused {
+        let t = format!("type ( {fields}, {ends} )");
+        cases.push((format!("{defs}, t := {t}, 0"), "over :=", lost));
+        // A type built when its line runs is refused then.
+        assert_refused(&[(&format!("{defs}, f := fn () -> void ( v := {t} ), f()"), lost)]);
+    }
+    assert_refused_at(&cases);
+    // Each type opens the one before it twice, so a walk of every path never ends.
+    let nest: String = (1..40)
+        .map(|k| format!(", p{k} := type ( x := pub mut p{0}, y := pub offset 0 mut p{0} )", k - 1))
+        .collect();
+    assert_runs_in_every_scope(
+        &format!(
+            "{defs}, p0 := type ( gap := pub mut u64, n := pub mut i32 7 ){nest}, \
+             under := type ( x := pub mut u64 7, a := pub offset 0 mut bag (1, 2), {ends} ), \
+             beside := type ( a := pub mut bag (1, 2), p := pub offset 0 mut pair, {ends} ), \
+             waits := type ( a := pub mut bag, x := pub offset 0 mut i32 7, free := static pub fn () -> void ( print «{{x}}» ) ), \
+             plain := type ( x := pub mut i32 1, y := pub offset 0 mut i32 2 ), \
+             deep := type ( a := pub mut bag (1, 2), p := pub offset 0 mut p39, {ends} )"
+        ),
+        &[
+            ("v := under, print «{v.a.n}»", "1|end 1 2"),
+            ("v := beside, print «{v.a.n} {v.p.n}»", "1 7|end 1 2"),
+            ("v := waits, print «{v.x}»", "7|7"),
+            ("v := plain, print «{v.x} {v.y}»", "2 2"),
+        ],
+    );
+}
+
 /// ›Two muts, and the storage partition‹ [[R129]]: a line whose value no field can hold is
 /// refused by that value, and not as a missing type.
 #[test]
