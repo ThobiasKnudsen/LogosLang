@@ -29089,6 +29089,53 @@ fn equals_writes_a_whole_record_into_its_place() {
     assert_runs(&cases);
 }
 
+/// ›`=` sits beside `:=`, and returns nothing‹ [[R277]]: the right side is whole before the write,
+/// so a record copied onto bytes it shares arrives as it was, on both tiers and at every width.
+#[test]
+fn a_record_copied_onto_bytes_it_shares_arrives_whole() {
+    let list =
+        |n: usize, one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<Vec<_>>().join(", ");
+    let mut cases = Vec::new();
+    // The widest record compiled code copies through registers has 14 words.
+    for (field, bits, n) in
+        [("u8", 8, 3), ("u8", 8, 9), ("u64", 64, 2), ("u64", 64, 14), ("u64", 64, 15)]
+    {
+        let fields = list(n, &|i| format!("b{i} := pub mut {field}"));
+        let values = list(n, &|i| (i + 1).to_string());
+        for apart in [0, 1, n / 2, n - 1] {
+            let defs = format!(
+                "p := type ( {fields} ), \
+                 t := type ( x := pub mut p, y := pub offset {} mut p )",
+                apart * bits
+            );
+            let copied = |v: &str, from: &str, to: &str| {
+                let read = list(n, &|i| format!("{{{v}.{to}.b{i}}}"));
+                format!("{v} := mut t, {v}.{from} = p ({values}), {v}.{to} = {v}.{from}, print «{read}»")
+            };
+            let body = format!("{}, {}", copied("up", "x", "y"), copied("down", "y", "x"));
+            cases.push((defs, body, format!("{values}\n{values}")));
+        }
+    }
+    let defs = "p := type ( a := pub mut u64, b := pub mut u64 ), \
+                u := type union ( s := mut p, n := mut u64 ), \
+                t := type ( x := pub mut p, y := pub offset 64 mut p ), \
+                w := type ( x := pub mut u, y := pub offset 64 mut u )";
+    let filled = "v := mut t, v.y = p (9, 9), v.x = p (1, 2)";
+    for body in [
+        format!("{filled}, from := &v.x, to := &v.y, to@ = from@, print «{{v.y.a}} {{v.y.b}}»"),
+        format!("{filled}, a := mut array mut t [v, v], a[1].y = a[1].x, print «{{a[1].y.a}} {{a[1].y.b}}»"),
+        format!("{filled}, a := mut vec mut t [v, v], a[1].y = a[1].x, print «{{a[1].y.a}} {{a[1].y.b}}»"),
+        "k := mut u, k.s = p (1, 2), v := mut w, v.y = k, v.x = k, v.y = v.x, \
+         print «{v.y.s.a} {v.y.s.b}»"
+            .to_string(),
+    ] {
+        cases.push((defs.to_string(), body, "1 2".to_string()));
+    }
+    for (defs, body, want) in &cases {
+        assert_runs_on_both_tiers(defs, &[(body, &format!("{want}\n"))]);
+    }
+}
+
 /// DESIGN ›`:=` decides nothing about copy or reference; the type's reading rule does‹: a plain
 /// record's name gets a copy of its own, from a name, a parameter or a dereference.
 #[test]
