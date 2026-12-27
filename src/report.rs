@@ -309,6 +309,9 @@ pub fn parse_message(e: &ParseError) -> String {
         ParseError::PointeeNotMutable => {
             "this value is not `mut`: `a[0] = …` needs an `array mut T` or a `vec mut T`, and `p@ = …` a pointer to a `mut` value, an `@ mut T`, as `&a` of `a := mut i32 5` or `try alloc 1 of mut i32 5` gives".into()
         }
+        ParseError::DyadPointeeNotMutable => {
+            "`p@ = …` writes a `dyad` only through an `@ mut dyad`, which `&` gives of a `mut dyad` name and of a list's or an `alloc`'s cell: a field and a `mut` parameter hold a node nothing ends yet, so write them by name, as `q = …` or `y.v = …`".into()
+        }
         ParseError::MadeNotMutable => {
             "this value is not `mut`, and the function called on it writes it: give it a `mut` name of its own first, as `v := mut …`, or make it `mut` where it is made, as `mut T (…)` or a result `-> mut T`".into()
         }
@@ -457,8 +460,8 @@ pub fn parse_message(e: &ParseError) -> String {
         }
         ParseError::DyadTakesNode => {
             "a `dyad ?` place does not take this value yet: it takes a node, or a value of a type \
-             whose value moves whole, which it holds in a new node; a field, a cell and a `mut` \
-             parameter take only a node yet"
+             whose value moves whole, which it holds in a new node; a field and a `mut` parameter \
+             take only a node yet"
                 .into()
         }
         ParseError::ContentsKeyTakesBody => {
@@ -1206,6 +1209,10 @@ pub fn run_message(e: &RunError) -> String {
              first, `m = hashmap K -> V`"
                 .into()
         }
+        RunError::KeyOwnsMemory => "this `dyad` key owns memory: the map keeps a copy of each key, \
+                                    and the copy owns memory of its own, so no read would find it; \
+                                    use a number, a text, a type or a record of these as the key"
+            .into(),
         RunError::NoName => "this cell holds no name".into(),
         RunError::CellNotAType => {
             "this cell was checked to hold a type, but the tape changed since and it holds something else"

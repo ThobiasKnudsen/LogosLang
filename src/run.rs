@@ -68,6 +68,8 @@ pub enum RunError {
     MissingKey,
     /// `m[k]` or `m[k] = v` where `m` holds `?`, no map.
     UnknownMap,
+    /// A `dyad` key that owns memory, whose copy, which a map's entry keeps, is another key.
+    KeyOwnsMemory,
     /// `t[k].:name` on a cell holding no named binding.
     NoName,
     /// A tape cell checked to hold a type holds something else by the time it is read.
@@ -624,8 +626,8 @@ pub(crate) struct Host {
     /// constructs a segment, yielding the one node they come to.
     pub(crate) construct: unsafe fn(*mut (), DyadPtr, DyadPtr) -> Result<i64, RunError>,
     /// Parses a line that waits for the run (`identities::waiting`) over the nodes its `dyad`
-    /// names hold now, yielding the node to run.
-    pub(crate) parse_waiting: unsafe fn(*mut (), DyadPtr) -> Result<i64, RunError>,
+    /// names hold now, yielding the node to run, or to place where the flag is set.
+    pub(crate) parse_waiting: unsafe fn(*mut (), DyadPtr, bool) -> Result<i64, RunError>,
     /// Reads the cell `k` right of a tape's center, for itself, its type or what it gives, as the
     /// parse reads what an operation takes, yielding the node it stands for.
     pub(crate) read_tape: unsafe fn(
@@ -1111,16 +1113,21 @@ impl<'a> Runtime<'a> {
         (host.fn_step)(host.parser, step)
     }
 
-    /// Parse `node`, a line that waits for the run, through the parser running the pass.
+    /// Parse `node`, a line that waits for the run, through the parser running the pass; `placed`:
+    /// the write running now keeps what the parse makes of it.
     ///
     /// # Safety
     /// `node` must be a node `identities::waiting` built.
-    pub(crate) unsafe fn parse_waiting(&mut self, node: DyadPtr) -> Result<DyadPtr, RunError> {
+    pub(crate) unsafe fn parse_waiting(
+        &mut self,
+        node: DyadPtr,
+        placed: bool,
+    ) -> Result<DyadPtr, RunError> {
         let Some(host) = self.lexer.and_then(|l| l.host) else {
             return Err(RunError::NoParser);
         };
         // SAFETY: as `mint_held`.
-        (host.parse_waiting)(host.parser, node).map(|p| p as usize as DyadPtr)
+        (host.parse_waiting)(host.parser, node, placed).map(|p| p as usize as DyadPtr)
     }
 
     /// Until the matching [`Runtime::leave_constructor`], `caller.scope` answers and a

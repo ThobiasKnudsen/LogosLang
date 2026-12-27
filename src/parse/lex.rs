@@ -843,8 +843,16 @@ impl<'a> Parser<'a> {
         if held == place || unsafe { crate::identities::type_identity_of(types, held) }.is_some() {
             return Ok(None);
         }
+        // What is placed runs when the place may be gone, so it stands on a node of its own.
         // SAFETY: `held` is the live node the place holds now.
-        Ok(Some(unsafe { crate::identities::dyad_place::stable(self.rt.store, types, held) }))
+        let stood = unsafe {
+            match self.cx.placed_side {
+                Some(_) => crate::identities::dyad_place::keep(&mut self.rt, held)
+                    .map_err(ParseError::Run)?,
+                None => crate::identities::dyad_place::stable(self.rt.store, types, held),
+            }
+        };
+        Ok(Some(stood))
     }
 
     /// [`Self::held_now`] as one value: a node whose reading would run code is the node itself, in
