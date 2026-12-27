@@ -933,7 +933,7 @@ impl<'a> Parser<'a> {
                     return Err(e);
                 }
                 // SAFETY: as above.
-                unsafe { self.note_call_effect(callee) };
+                unsafe { self.note_call_effect(callee, Hands::Call(cell.value(self.types))) };
             }
             let ran = self.run_type_where_built(tape, false)?.is_some();
             if ran {
