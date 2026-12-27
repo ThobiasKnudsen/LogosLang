@@ -36930,6 +36930,12 @@ fn a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value() {
         ("kd(d, gd()).free()", "`gd()` may replace or free `d` while `kd` uses it"),
         ("k(d, gd()).free()", "`gd()` may replace or free `d` while `k` uses it"),
         ("kd(m[1], gm()).free()", "`gm()` may replace or free `m[1]` while `kd` uses it"),
+        // The entry the function sets may be the one it was handed.
+        (
+            "cp := fn (h := mut hashmap i32 -> dyad, i := i32, q := dyad) -> void ( h.set(i, q) ), \
+             cp(m, 1, m[1])",
+            "`cp` may replace or free `m[1]` while `cp` uses it",
+        ),
         // An index known only when it runs may be this one.
         (
             "i := mut u64 1, h := fn (i := u64) -> i32 ( a[i] = mk (7), 5 ), kn(a[0], h(i)).free()",
