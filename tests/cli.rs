@@ -25349,7 +25349,7 @@ fn what_a_dyad_entry_holds_read_before_a_point_is_read_there_and_stays_its_own()
             format!(
                 "{bag}, m := mut {{ d := pub mut dyad (bag(4)) }}, \
                  g := fn () -> i32 ( m = {{ d := pub mut dyad (bag(7)) }}, 0 ), \
-                 k := fn (r := dyad, n := i32, t := i32) -> i32 ( n ), y := k(m.d, g(), tt 1), \
+                 k := fn (r := dyad, n := i32, t := i32) -> i32 ( n ), x := g(), y := k(m.d, x, tt 1), \
                  print «{{y}}», print «after»"
             ),
             "freed 4\n0\nafter\nfreed 7\n",
@@ -36743,7 +36743,7 @@ fn a_call_on_a_value_is_refused_where_something_it_runs_ends_the_value() {
         ("kn(p@, gr()).free()", "`gr()` may replace or free the value `kn` works on"),
         ("kd(d, gd()).free()", "`gd()` may replace or free `d` while `kd` uses it"),
         ("k(d, gd()).free()", "`gd()` may replace or free `d` while `k` uses it"),
-        ("kd(m[1], gm()).free()", "`gm()` ends a `dyad`, and the `free` of what that holds may"),
+        ("kd(m[1], gm()).free()", "`gm()` may replace or free `m[1]` while `kd` uses it"),
         // An index known only when it runs may be this one.
         (
             "i := mut u64 1, h := fn (i := u64) -> i32 ( a[i] = mk (7), 5 ), kn(a[0], h(i)).free()",
@@ -36786,6 +36786,8 @@ fn a_call_on_a_value_runs_where_nothing_it_runs_ends_the_value() {
             ("o := mut { n := pub mut bag (4) }, h := mut gw, print «{kf(o.n, h)}»", "4\n"),
             ("h := fn () -> i32 ( r.ys = z1, 1 ), print «{kx(r.xs, h())}»", "2\n"),
             ("h := fn () -> i32 ( a[1] = mk (7), 1 ), print «{kn(a[0], h())}»", "2\n"),
+            // The node a `dyad` entry holds stays where it is as the map grows.
+            ("m.set(2, m[1]), m.set(1, m[2]), print «{m[1]} {m[2]}»", "3 3\n"),
             // A pointer is no value that owns the place.
             ("r = mk (7), print «{p@.x}»", "7\n"),
             ("h := fn (q := @ mut nd, n := i32) -> i32 ( q@.x + n ), print «{h(p, gr())}»", "12\n"),

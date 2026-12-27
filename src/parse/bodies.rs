@@ -1800,7 +1800,10 @@ impl<'a> Parser<'a> {
         *slots.add(FN_EFFECT) = self.effect_leaf(EFFECT_RUNS);
         use crate::identities::drop_model::{teardown_of_type, Teardown};
         if teardown_of_type(types, ends) != Teardown::Nothing {
-            let words = in_use::Moves::of_dyad(types).words(self.rt.store, types);
+            let entry = in_use::Moves { root: bindings[0], ty: ends, last: None };
+            let words = [entry, in_use::Moves::of_dyad(types)]
+                .map(|moves| moves.words(self.rt.store, types))
+                .concat();
             *slots.add(FN_MOVES) =
                 crate::identities::array::build(self.rt.store, types.array_, &words);
         }

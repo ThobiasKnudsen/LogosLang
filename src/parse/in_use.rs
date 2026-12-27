@@ -590,7 +590,7 @@ impl<'a> Parser<'a> {
         call: &Calls<'_>,
         args: &[DyadPtr],
     ) -> Result<(), ParseError> {
-        use crate::identities::{array, fn_mod, gate, hole, meta};
+        use crate::identities::{array, fn_mod, gate, hashmap, hole, meta};
         let types = self.types;
         let listed = &args[usize::from(call.receives).min(args.len())..];
         let list = self.taken_list(listed);
@@ -623,6 +623,8 @@ impl<'a> Parser<'a> {
         if asked.is_empty() && deeds.is_empty() {
             return Ok(());
         }
+        let copies = meta::is_function(f)
+            && hashmap::is_set(types, *(dyad::value(f) as *const DyadPtr).add(FN_BODY));
         let shared: Rc<[DyadPtr]> = args.into();
         for (used, &arg) in args.iter().enumerate() {
             let works_on = call.receives && used == 0;
@@ -664,7 +666,7 @@ impl<'a> Parser<'a> {
                 places: places.unwrap_or_default(),
                 spot: self.spot(at),
             };
-            for (g, function, by, gives) in &asked {
+            for (g, function, by, gives) in asked.iter().filter(|_| works_on || !copies) {
                 (in_use.function, in_use.by, in_use.gives) = (function.clone(), *by, *gives);
                 let known = self.moves_known(*g);
                 self.refuse_or_await(*g, &in_use, &known)?;
@@ -737,7 +739,7 @@ impl<'a> Parser<'a> {
     /// `part` as it is written.
     fn text_of(&self, part: &Part) -> &'a str {
         let source = self.cx.source;
-        let is_step = source.get(part.from..).is_some_and(|text| text.starts_with('.'));
+        let is_step = source.get(part.from..).is_some_and(|text| text.starts_with(['.', '[']));
         let from = match is_step {
             true => source.len() - path_around(source, part.from).len(),
             false => part.from,
@@ -804,12 +806,15 @@ impl<'a> Parser<'a> {
         }
         let hides = |hidden: Moves| moves.contains(&hidden);
         // The caller answers for the place of a parameter, and what is not known here is asked of
-        // what may move the value as it grows, not of the value itself.
+        // what may move the value as it grows, not of the value itself. The node a `dyad` holds
+        // stays where it is as what holds the `dyad` grows.
         let within = &in_use.holders.within;
-        let further_out =
-            usize::from(in_use.itself)..within.len() - usize::from(!in_use.parameter.is_null());
-        let mut further_out = within.get(further_out).unwrap_or_default().iter();
-        let in_block = further_out.any(|held| may_grow(types, held.ty));
+        let asked = within.len() - usize::from(!in_use.parameter.is_null());
+        let in_block = within[..asked]
+            .iter()
+            .take_while(|held| held.ty != types.dyad_)
+            .skip(usize::from(in_use.itself))
+            .any(|held| may_grow(types, held.ty));
         let ended = match ended {
             Some(k) => Ok(k),
             None if moves.iter().filter(known).any(|&m| self.ends_inside(f, in_use, m)) => {

@@ -286,6 +286,15 @@ pub(crate) unsafe fn is_hashmap(types: &Core, t: DyadPtr) -> bool {
     params_of(types, t).is_some()
 }
 
+/// Whether `body` is a `set`'s, which has made its copy of the value by the time it ends the entry
+/// it replaces.
+///
+/// # Safety
+/// `body` must be null or a dyad from the store.
+pub(crate) unsafe fn is_set(types: &Core, body: DyadPtr) -> bool {
+    !body.is_null() && dyad::ty(body) == types.hashmap.set
+}
+
 /// The map the get node `node` reads an entry of.
 ///
 /// # Safety
