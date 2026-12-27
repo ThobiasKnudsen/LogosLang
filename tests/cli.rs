@@ -16494,6 +16494,82 @@ fn dyad_over_a_node_reached_by_path_holds_a_copy_of_the_node() {
     ]);
 }
 
+/// What a `dyad` place takes of a value reached through `s@` or by path is a new copy, which the
+/// place ends and whose writes the value never sees (›Reading a path runs nothing‹ [[R273]]).
+#[test]
+fn a_value_reached_through_an_address_or_a_path_is_copied_into_the_place() {
+    let defs = "bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «freed {n}» ) ), \
+                bl := ( b := static dyad (bag (7)), b ), l := bl.:start.rhs.dyads, \
+                g := fn (k := u64) -> @dyad ( l[k] ), s := g(1), \
+                r := fn (p := dyad) -> i32 ( p.n )";
+    // The bag of the line and the one `bl` holds end last.
+    let ends = "freed 7\nfreed 7\n";
+    let mut cases = Vec::new();
+    for z in ["z := mut dyad s@", "z := mut dyad ?, z = s@", "z := mut s@", "z := mut dyad l[1]"] {
+        cases.push((
+            format!("{defs}, {z}, z.n = i32 9, y := s@, print «{{z.n}} {{y.n}}»"),
+            "9 7\nfreed 7\nfreed 9\n",
+        ));
+    }
+    for (body, want) in [
+        ("w := fn () -> i32 ( e := mut dyad ?, e = l[1], e.n = i32 9, 6 )", "freed 9\n6 7\n"),
+        ("w := fn () -> i32 ( e := dyad l[1], 6 )", "freed 7\n6 7\n"),
+        ("w := fn () -> i32 ( e := mut dyad ?, e = l[1], e = i32 4, 6 )", "freed 7\n6 7\n"),
+        ("w := fn () -> i32 ( r(l[1]) )", "freed 7\n7 7\n"),
+        (
+            "for i in 0..2 ( z := dyad s@, print «{z.n}» ), w := fn () -> i32 ( 6 )",
+            "7\nfreed 7\n7\nfreed 7\n6 7\n",
+        ),
+    ] {
+        cases.push((format!("{defs}, {body}, print «{{w()}} {{bl.n}}»"), want));
+    }
+    for body in ["e := dyad l[1], 6", "e := mut dyad ?, e = l[1], e = i32 4, 6"] {
+        cases.push((
+            format!("{defs}, w := fn () -> i32 ( {body} ), w.compile(), print «{{w()}} {{bl.n}}»"),
+            "freed 7\n6 7\n",
+        ));
+    }
+    let cases: Vec<(String, String)> =
+        cases.into_iter().map(|(src, want)| (src, format!("{want}{ends}"))).collect();
+    let cases: Vec<(String, &str)> =
+        cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+}
+
+/// A node that holds no value is held as it is by the `dyad` place that reaches it, whichever of
+/// the place and the node's owner ends first (›Reading a path runs nothing‹ [[R273]]): a type, a
+/// binding, a call, a field read, and the unevaluated `array i32 [1, 2]` and `bag (3)`.
+#[test]
+fn a_reached_node_that_holds_no_value_is_not_ended_by_the_place_that_holds_it() {
+    let defs = "import file «./identities/array.logos», \
+                bag := type ( n := pub mut i32, \
+                free := static pub fn () -> void ( print «freed {n}» ) )";
+    let rows = [
+        ("x := i32 2", "dyad type i32", "{z} {x}", "i32 2", ""),
+        ("x := i32 2, b := x + 3", "dyad b.:start.rhs.lhs", "{b} {x}", "5 2", ""),
+        ("h := fn () -> i32 ( 4 ), b := h() + 1", "dyad b.:start.rhs.lhs", "{b} {h()}", "5 4", ""),
+        ("x := bag (2), b := x.n + 1", "dyad b.:start.rhs.lhs", "{b} {x.n}", "3 2", "freed 2\n"),
+        ("a := array i32 [1, 2]", "dyad a.:start.rhs", "{a[0]} {a[1]}", "1 2", ""),
+        ("a := bag (3)", "dyad a.:start.rhs", "{a.n}", "3", "freed 3\n"),
+    ];
+    let mut cases = Vec::new();
+    for (owner, reached, read, want, end) in rows {
+        let inner = read.replace("{z}", "i32");
+        cases.push((
+            format!("{defs}, {owner}, ( z := {reached}, print «in» ), print «{inner}»"),
+            format!("in\n{want}\n{end}"),
+        ));
+        cases.push((
+            format!("{defs}, z := mut dyad (i32 0), ( {owner}, z = {reached}, print «{read}» ), print «out»"),
+            format!("{want}\n{end}out\n"),
+        ));
+    }
+    let cases: Vec<(String, &str)> =
+        cases.iter().map(|(src, want)| (src.clone(), want.as_str())).collect();
+    assert_runs_on_any_heap(&cases);
+}
+
 /// ›Reading a path runs nothing‹ [[R273]]: a read of a `dyad` that holds a copied operator node
 /// runs nothing, the call inside it included, while its fields and `:type` read the node; read as
 /// one value it lands nowhere a number goes, as the node reached by path does.
@@ -33626,7 +33702,7 @@ fn the_address_of_a_dyad_and_of_a_place_that_holds_one_are_two_types() {
             "d := dyad (i32 5), p := &d, print «{p:type == @ own @dyad} {p:type == @dyad}»",
             "true false\n",
         ),
-        // What an `@dyad` reaches is copied, so the copy ends and the dyad stays.
+        // A scope an `@dyad` reaches is held as it is, and no place that holds it ends it.
         (false, "s := here.scope, x := dyad s@, print «{x:type == scope} {is_scope(s)}»", "true true\n"),
         (
             false,
